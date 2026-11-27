@@ -496,6 +496,7 @@ dependencies = [
 name = "cabinpkg-index-http"
 version = "0.18.0"
 dependencies = [
+ "assert_fs",
  "cabinpkg-core",
  "cabinpkg-credentials",
  "cabinpkg-index",
@@ -3282,6 +3283,7 @@ dependencies = [
  "base64ct",
  "cabinpkg-core",
  "cabinpkg-env",
+ "cabinpkg-index-http",
  "clap",
  "predicates",
  "rand",

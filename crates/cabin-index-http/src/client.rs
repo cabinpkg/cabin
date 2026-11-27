@@ -91,10 +91,6 @@ pub struct HttpClient {
     agent: ureq::Agent,
     max_body_bytes: usize,
     auth: Option<RegistryAuth>,
-    /// The agent's redirect budget, kept so [`HttpClient::with_auth`]
-    /// can refuse a redirect-following client: a credential must
-    /// never ride a client that lets the server steer requests.
-    max_redirects: u32,
 }
 
 impl HttpClient {
@@ -103,20 +99,10 @@ impl HttpClient {
     /// disabled.  Disabling redirects keeps fetches pinned to the
     /// origins the registry's own configuration names.
     pub fn new() -> Self {
-        Self::with_redirect_budget(0)
-    }
-
-    /// Build a client whose agent follows up to `max_redirects`
-    /// HTTP 3xx responses.  Use only for downloads whose
-    /// integrity is established by an out-of-band pin (a declared
-    /// `[package.upstream]` SHA-256); the sparse-HTTP-index read path
-    /// must keep using [`HttpClient::new`] so a registry cannot
-    /// redirect metadata fetches to a different origin.
-    pub fn with_redirect_budget(max_redirects: u32) -> Self {
         let agent = ureq::AgentBuilder::new()
             .user_agent(cabin_core::registry::USER_AGENT)
             .timeout(DEFAULT_TIMEOUT)
-            .redirects(max_redirects)
+            .redirects(0)
             // Each parallel index fetch keeps its connection for the next wave.
             .max_idle_connections_per_host(crate::source::PARALLEL_FETCHES)
             .build();
@@ -124,7 +110,6 @@ impl HttpClient {
             agent,
             max_body_bytes: MAX_BODY_BYTES,
             auth: None,
-            max_redirects,
         }
     }
 
@@ -132,19 +117,8 @@ impl HttpClient {
     /// the credential's exact origin (and satisfies the cleartext
     /// rule, see [`RegistryAuth`]) carries `Authorization: Bearer
     /// <token>`; requests to any other origin never do.
-    ///
-    /// # Panics
-    /// Panics when called on a redirect-following client
-    /// ([`HttpClient::with_redirect_budget`], reserved for
-    /// unauthenticated pinned downloads): the origin check runs
-    /// before the agent resolves redirects, so a credentialed client
-    /// must never let the server steer requests.
     #[must_use]
     pub fn with_auth(mut self, auth: RegistryAuth) -> Self {
-        assert!(
-            self.max_redirects == 0,
-            "registry credentials require the redirect-free client (`HttpClient::new`)"
-        );
         self.auth = Some(auth);
         self
     }
@@ -336,22 +310,6 @@ impl HttpClient {
                 message: transport.to_string(),
             }),
         }
-    }
-
-    /// `GET` `url` and return the raw response body, for a caller
-    /// that needs the whole archive in memory.
-    ///
-    /// # Errors
-    /// Mirrors [`HttpClient::get_bytes`] but remaps a 404 into
-    /// [`IndexHttpError::Transport`] ("artifact not found (404)"), so
-    /// it never returns [`IndexHttpError::PackageNotFound`].  All other
-    /// errors ([`IndexHttpError::ServerError`],
-    /// [`IndexHttpError::Transport`]) are propagated unchanged.
-    pub fn download(&self, url: &str, label: &str) -> Result<Vec<u8>, IndexHttpError> {
-        // Download paths share the same plumbing as metadata
-        // requests: the `label` field of the error tells the user
-        // *which* package's archive failed to download.
-        self.get_bytes(url, label).map_err(artifact_not_found)
     }
 }
 
@@ -1007,8 +965,8 @@ mod tests {
     /// read-side budget breaker: the message says reads are paused and
     /// carries the `Retry-After` seconds when the header is usable,
     /// degrading to "try again later" otherwise. The mapping is shared by
-    /// metadata reads and artifact downloads (`download` remaps only the
-    /// 404).
+    /// metadata reads and artifact downloads (`download_stream` remaps
+    /// only the 404).
     #[test]
     fn get_bytes_maps_a_coded_503_to_registry_over_budget() {
         const ENVELOPE: &str = r#"{"errors":[{"detail":"registry downloads are temporarily disabled: the registry's read budget is exhausted","code":"registry_over_budget"}]}"#;
@@ -1035,8 +993,9 @@ mod tests {
 
         let (server, url, thread) = challenge_server(503, ENVELOPE, &[]);
         let err = HttpClient::new()
-            .download(&format!("{url}/archives/smoke/withdep/a.zip"), "pkg")
-            .unwrap_err();
+            .download_stream(&format!("{url}/archives/smoke/withdep/a.zip"), "pkg")
+            .err()
+            .expect("a refused download");
         match &err {
             IndexHttpError::RegistryOverBudget {
                 retry_after_secs: None,
@@ -1222,16 +1181,6 @@ mod tests {
             origin_for_error("https://registry.example.com/x"),
             "https://registry.example.com"
         );
-    }
-
-    /// A credential can never ride a redirect-following client: the
-    /// origin check runs before the agent resolves redirects, so the
-    /// combination is refused outright.
-    #[test]
-    #[should_panic(expected = "redirect-free client")]
-    fn with_auth_refuses_a_redirect_following_client() {
-        let _ =
-            HttpClient::with_redirect_budget(5).with_auth(auth_for("https://registry.example.com"));
     }
 
     /// The redaction contract holds through the client's own Debug
