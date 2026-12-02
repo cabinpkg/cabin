@@ -199,6 +199,13 @@ jobs:
           }
           Write-Output "PROBE passes=$passes failures=$failures"
           if ($failures -ne 0) { exit 1 }
+      - name: Crash events
+        if: always()
+        run: |
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000 } -MaxEvents 2000 -ErrorAction SilentlyContinue |
+            ForEach-Object { 'PROBE-CRASH ' + (($_.Message -split "`n" | Select-Object -First 4 | ForEach-Object { $_.Trim() }) -join ' | ') } |
+            Group-Object | Sort-Object Count -Descending | Select-Object -First 30 |
+            ForEach-Object { "$($_.Count) x $($_.Name)" }
 
   # The fuzz workspace on its own pinned nightly (fuzz/README.md).
   # `build-and-test-required` gates on it too.

@@ -1629,6 +1629,7 @@ fn probe_control_spawnv_tools() {
 #[cfg(windows)]
 const PROBE_AB_SCRIPT: &str = r#"#define _CRT_SECURE_NO_WARNINGS
 #include <windows.h>
+#include <io.h>
 #include <process.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1649,15 +1650,17 @@ struct tally {
     char detail[KEPT][72];
 };
 
-/* What the C runtime passes in `lpReserved2`: 64 descriptors, the first
-   three open. */
+/* What the C runtime passes in `lpReserved2` for a program whose first
+   three descriptors are its only open ones. */
 #pragma pack(push, 1)
 struct inherited {
     int count;
-    unsigned char flags[64];
-    HANDLE handles[64];
+    unsigned char flags[3];
+    HANDLE handles[3];
 };
 #pragma pack(pop)
+
+static struct inherited table;
 
 static unsigned start(int method, const char *program, const char *const argv[], long *strict) {
     if (method == 0) {
@@ -1672,7 +1675,6 @@ static unsigned start(int method, const char *program, const char *const argv[],
         return (unsigned)_spawnv(_P_WAIT, program, args);
     } else {
         static char line[32768];
-        static struct inherited table;
         static void *attributes[32];
         STARTUPINFOEXA startup;
         PROCESS_INFORMATION process;
@@ -1688,17 +1690,17 @@ static unsigned start(int method, const char *program, const char *const argv[],
         for (i = 0; argv[i]; i++)
             used += (size_t)snprintf(line + used, sizeof line - used, "%s\"%s\"", i ? " " : "", argv[i]);
         if (method >= 2) {
-            table.count = 64;
-            for (i = 0; i < 64; i++) {
-                table.flags[i] = 0;
-                table.handles[i] = INVALID_HANDLE_VALUE;
+            /* As the runtime fills it: open, text, and a device or a pipe. */
+            table.count = 3;
+            for (i = 0; i < 3; i++) {
+                HANDLE handle = (HANDLE)_get_osfhandle((int)i);
+                DWORD type = FILE_TYPE_CHAR;
+                if (handle != INVALID_HANDLE_VALUE && handle != (HANDLE)(intptr_t)-2)
+                    type = GetFileType(handle) & 0xff;
+                table.flags[i] = (unsigned char)(0x81 | (type == FILE_TYPE_CHAR ? 0x40 : 0) |
+                                                 (type == FILE_TYPE_PIPE ? 0x08 : 0));
+                table.handles[i] = handle;
             }
-            table.flags[0] = 0xc1;
-            table.flags[1] = 0x81;
-            table.flags[2] = 0x81;
-            table.handles[0] = GetStdHandle(STD_INPUT_HANDLE);
-            table.handles[1] = GetStdHandle(STD_OUTPUT_HANDLE);
-            table.handles[2] = GetStdHandle(STD_ERROR_HANDLE);
             startup.StartupInfo.cbReserved2 = (WORD)sizeof table;
             startup.StartupInfo.lpReserved2 = (LPBYTE)&table;
         }
@@ -1764,7 +1766,11 @@ int main(void) {
             }
         }
     }
-    fprintf(stderr, "\nPROBE-AB tmp=%s\n", getenv("TMP"));
+    fprintf(stderr, "\nPROBE-AB tmp=%s table=[%02x:%p %02x:%p %02x:%p] std=[%p %p %p]\n",
+            getenv("TMP"), table.flags[0], (void *)table.handles[0], table.flags[1],
+            (void *)table.handles[1], table.flags[2], (void *)table.handles[2],
+            (void *)GetStdHandle(STD_INPUT_HANDLE), (void *)GetStdHandle(STD_OUTPUT_HANDLE),
+            (void *)GetStdHandle(STD_ERROR_HANDLE));
     for (method = 0; method < METHODS; method++) {
         const struct tally *tally = &tallies[method];
         int passed = RUNS - tally->failed;
