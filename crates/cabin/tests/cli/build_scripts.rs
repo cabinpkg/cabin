@@ -1624,8 +1624,8 @@ fn probe_control_spawnv_tools() {
     tools_test("1");
 }
 
-/// PROBE (never merge): starts the compiler, then the archiver, 40 times
-/// each way in one confined run, and reports the starts that failed.
+/// PROBE (never merge): starts the compiler 40 times each way in one
+/// confined run, and reports the starts that failed.
 #[cfg(windows)]
 const PROBE_AB_SCRIPT: &str = r#"#define _CRT_SECURE_NO_WARNINGS
 #include <windows.h>
@@ -1636,16 +1636,30 @@ const PROBE_AB_SCRIPT: &str = r#"#define _CRT_SECURE_NO_WARNINGS
 
 #define RUNS 40
 #define KEPT 6
-#define METHODS 3
+#define METHODS 4
 
-static const char *const METHOD[METHODS] = {"spawnv", "create", "create-redirect"};
+/* `table`: the file-handle table `_spawnv` hands a program, passed by
+   hand.  `lax`: strict handle checks turned off for the program. */
+static const char *const METHOD[METHODS] = {"spawnv", "create", "create+table", "create+table+lax"};
 
 struct tally {
     int failed;
+    unsigned long long passed_ms;
+    long strict;
     char detail[KEPT][72];
 };
 
-static unsigned start(int method, const char *program, const char *const argv[]) {
+/* What the C runtime passes in `lpReserved2`: 64 descriptors, the first
+   three open. */
+#pragma pack(push, 1)
+struct inherited {
+    int count;
+    unsigned char flags[64];
+    HANDLE handles[64];
+};
+#pragma pack(pop)
+
+static unsigned start(int method, const char *program, const char *const argv[], long *strict) {
     if (method == 0) {
         char quoted[8][4200];
         const char *args[8];
@@ -1658,88 +1672,107 @@ static unsigned start(int method, const char *program, const char *const argv[])
         return (unsigned)_spawnv(_P_WAIT, program, args);
     } else {
         static char line[32768];
-        STARTUPINFOA startup = {sizeof startup};
+        static struct inherited table;
+        static void *attributes[32];
+        STARTUPINFOEXA startup;
         PROCESS_INFORMATION process;
+        PROCESS_MITIGATION_STRICT_HANDLE_CHECK_POLICY policy;
+        DWORD64 lax = PROCESS_CREATION_MITIGATION_POLICY_STRICT_HANDLE_CHECKS_ALWAYS_OFF;
+        DWORD flags = 0;
         DWORD code = 0xfffffffd;
+        SIZE_T size = sizeof attributes;
         size_t used = 0;
         size_t i;
+        memset(&startup, 0, sizeof startup);
+        startup.StartupInfo.cb = sizeof startup.StartupInfo;
         for (i = 0; argv[i]; i++)
             used += (size_t)snprintf(line + used, sizeof line - used, "%s\"%s\"", i ? " " : "", argv[i]);
-        if (method == 2) {
-            startup.dwFlags = STARTF_USESTDHANDLES;
-            startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-            startup.hStdOutput = startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+        if (method >= 2) {
+            table.count = 64;
+            for (i = 0; i < 64; i++) {
+                table.flags[i] = 0;
+                table.handles[i] = INVALID_HANDLE_VALUE;
+            }
+            table.flags[0] = 0xc1;
+            table.flags[1] = 0x81;
+            table.flags[2] = 0x81;
+            table.handles[0] = GetStdHandle(STD_INPUT_HANDLE);
+            table.handles[1] = GetStdHandle(STD_OUTPUT_HANDLE);
+            table.handles[2] = GetStdHandle(STD_ERROR_HANDLE);
+            startup.StartupInfo.cbReserved2 = (WORD)sizeof table;
+            startup.StartupInfo.lpReserved2 = (LPBYTE)&table;
         }
-        if (!CreateProcessA(program, line, NULL, NULL, TRUE, 0, NULL, NULL, &startup, &process))
+        if (method == 3) {
+            startup.StartupInfo.cb = sizeof startup;
+            startup.lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)attributes;
+            flags = EXTENDED_STARTUPINFO_PRESENT;
+            if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &size) ||
+                !UpdateProcThreadAttribute(startup.lpAttributeList, 0,
+                                           PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &lax,
+                                           sizeof lax, NULL, NULL))
+                return 0xfffffffc;
+        }
+        if (!CreateProcessA(program, line, NULL, NULL, TRUE, flags, NULL, NULL,
+                            &startup.StartupInfo, &process))
             return 0xfffffffe;
+        memset(&policy, 0, sizeof policy);
+        if (GetProcessMitigationPolicy(process.hProcess, ProcessStrictHandleCheckPolicy, &policy,
+                                       sizeof policy))
+            *strict = (long)policy.Flags;
         WaitForSingleObject(process.hProcess, INFINITE);
         GetExitCodeProcess(process.hProcess, &code);
         CloseHandle(process.hProcess);
         CloseHandle(process.hThread);
+        if (method == 3) DeleteProcThreadAttributeList(startup.lpAttributeList);
         return code;
-    }
-}
-
-/* Starts `program` RUNS times each way, the ways taking turns at going
-   first, and notes each start that does not exit with 0: its status, how
-   long it took, and whether it left `made`. */
-static void measure(struct tally tallies[METHODS], const char *program, const char *const argv[],
-                    const char *made) {
-    int run, turn;
-    for (run = 0; run < RUNS; run++) {
-        for (turn = 0; turn < METHODS; turn++) {
-            int method = (run + turn) % METHODS;
-            struct tally *tally = &tallies[method];
-            ULONGLONG began;
-            unsigned status;
-            DeleteFileA(made);
-            began = GetTickCount64();
-            status = start(method, program, argv);
-            if (status != 0) {
-                if (tally->failed < KEPT)
-                    snprintf(tally->detail[tally->failed], sizeof tally->detail[0],
-                             " [run=%d status=0x%x ms=%llu made=%d]", run, status,
-                             GetTickCount64() - began,
-                             GetFileAttributesA(made) != INVALID_FILE_ATTRIBUTES);
-                tally->failed++;
-            }
-        }
-    }
-}
-
-static void report(const struct tally tallies[METHODS], const char *tool) {
-    int method, kept;
-    for (method = 0; method < METHODS; method++) {
-        fprintf(stderr, "PROBE-AB %s %s runs=%d failed=%d", tool, METHOD[method], RUNS,
-                tallies[method].failed);
-        for (kept = 0; kept < tallies[method].failed && kept < KEPT; kept++)
-            fputs(tallies[method].detail[kept], stderr);
-        fputc('\n', stderr);
     }
 }
 
 int main(void) {
     const char *out = getenv("CABIN_OUT_DIR");
     const char *cc = getenv("CABIN_CC");
-    const char *ar = getenv("CABIN_AR");
-    static struct tally compiled[METHODS], archived[METHODS];
-    char object[4096], library[4096], object_flag[4100], library_flag[4100];
-    int tries;
+    static struct tally tallies[METHODS];
+    char object[4096], object_flag[4100];
+    int run, turn, method, kept;
     snprintf(object, sizeof object, "%s/greet.obj", out);
-    snprintf(library, sizeof library, "%s/greet.lib", out);
     snprintf(object_flag, sizeof object_flag, "/Fo%s", object);
-    snprintf(library_flag, sizeof library_flag, "/OUT:%s", library);
+    for (method = 0; method < METHODS; method++) tallies[method].strict = -1;
     {
         const char *const cl[] = {"cc", "/nologo", "/Zl", "/c", "vendor/greet.c", object_flag, NULL};
-        const char *const lib[] = {"ar", "/nologo", library_flag, object, NULL};
-        measure(compiled, cc, cl, object);
-        for (tries = 0; tries < 8 && GetFileAttributesA(object) == INVALID_FILE_ATTRIBUTES; tries++)
-            start(1, cc, cl);
-        measure(archived, ar, lib, library);
+        /* The ways take turns at going first. */
+        for (run = 0; run < RUNS; run++) {
+            for (turn = 0; turn < METHODS; turn++) {
+                struct tally *tally;
+                ULONGLONG began, took;
+                unsigned status;
+                int made;
+                method = (run + turn) % METHODS;
+                tally = &tallies[method];
+                DeleteFileA(object);
+                began = GetTickCount64();
+                status = start(method, cc, cl, &tally->strict);
+                took = GetTickCount64() - began;
+                made = GetFileAttributesA(object) != INVALID_FILE_ATTRIBUTES;
+                if (status == 0 && made) {
+                    tally->passed_ms += took;
+                    continue;
+                }
+                if (tally->failed < KEPT)
+                    snprintf(tally->detail[tally->failed], sizeof tally->detail[0],
+                             " [run=%d status=0x%x ms=%llu made=%d]", run, status, took, made);
+                tally->failed++;
+            }
+        }
     }
     fprintf(stderr, "\nPROBE-AB tmp=%s\n", getenv("TMP"));
-    report(compiled, "cl");
-    report(archived, "lib");
+    for (method = 0; method < METHODS; method++) {
+        const struct tally *tally = &tallies[method];
+        int passed = RUNS - tally->failed;
+        fprintf(stderr, "PROBE-AB cl %s runs=%d failed=%d strict=%ld passed-ms=%llu", METHOD[method],
+                RUNS, tally->failed, tally->strict, passed ? tally->passed_ms / passed : 0);
+        for (kept = 0; kept < tally->failed && kept < KEPT; kept++) fputs(tally->detail[kept], stderr);
+        fputc('\n', stderr);
+    }
     return 1;
 }
 "#;

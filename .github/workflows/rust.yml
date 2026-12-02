@@ -158,9 +158,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-2025-vs2026, leg: module-1, args: "build_scripts::" }
-          - { os: windows-2025-vs2026, leg: module-2, args: "build_scripts::" }
-          - { os: windows-11-vs2026-arm, leg: module-1, args: "build_scripts::" }
           - { os: windows-2025-vs2026, leg: ab-alone, args: "--ignored --nocapture --exact build_scripts::probe_ab_1" }
           - { os: windows-2025-vs2026, leg: ab-four, args: "--ignored --nocapture build_scripts::probe_ab_" }
           - { os: windows-11-vs2026-arm, leg: ab-four, args: "--ignored --nocapture build_scripts::probe_ab_" }
