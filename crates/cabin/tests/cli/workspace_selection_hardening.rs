@@ -274,7 +274,7 @@ version = "0.1.0"
         .unwrap();
     let registry = dir.path().join("registry");
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)

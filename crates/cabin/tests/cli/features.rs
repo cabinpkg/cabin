@@ -162,7 +162,7 @@ sources = ["src/main.cc"]
     let registry = dir.path().join("registry");
     cabin()
         .current_dir(dir.path())
-        .args(["publish", "--registry-dir"])
+        .args(["publish", "--no-verify", "--registry-dir"])
         .arg(&registry)
         .assert()
         .success();

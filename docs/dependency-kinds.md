@@ -166,7 +166,7 @@ dependency, Cabin reports an explicit error naming the section pair.
 | `cabin build`                        | Same resolution as above.  Only **normal**-kind edges link into ordinary C/C++ targets - dev and build deps cannot resolve through `target.<X>.deps`.  Build deps build for the build machine (see [Build dependencies](#build-dependencies)).  With `--test <NAME>` or `--example <NAME>` (also on `cabin check`, and `cabin run --example`), dev deps are walked as under `cabin test`. |
 | `cabin test`                         | Walks normal deps **plus** `[dev-dependencies]` of the selected primary packages, so `test` targets can depend on test-only packages.  Dev-dep activation never propagates to transitive deps. |
 | `cabin package`                      | Includes per-kind dependency tables in the canonical metadata document.                                  |
-| `cabin publish --dry-run`            | Validates the same metadata; never touches the registry.                                                  |
+| `cabin publish --dry-run`            | Validates the same metadata; never modifies a registry.                                                   |
 | `cabin publish --registry-dir`       | Publishes the per-kind metadata into the local file registry.                                             |
 
 Output ordering is deterministic in every command: dependency kinds iterate in canonical order

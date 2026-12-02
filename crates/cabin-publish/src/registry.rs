@@ -102,23 +102,71 @@ fn run_workflow(
     workflow: RegistryPublishWorkflow<'_>,
     dry_run: bool,
 ) -> Result<RegistryPublishReport, PublishError> {
-    let staged = stage_with_project(
+    let staged = stage_for_publish(
         workflow.manifest_path,
         workflow.resolved_project,
         None,
         &workflow.workspace_dep_requirements,
     )?;
-    require_scoped_name(&staged.name, workflow.manifest_path)?;
-    require_scoped_dependency_names(&staged.metadata, workflow.manifest_path)?;
-    require_license(&staged.metadata, workflow.manifest_path)?;
-    require_upstream_in_ports_scope(&staged.name, &staged.metadata, workflow.manifest_path)?;
+    publish_staged_to_file_registry(
+        staged,
+        workflow.registry_dir,
+        workflow.new_revision,
+        dry_run,
+    )
+}
+
+/// Stage the package at `manifest_path` the way every publish
+/// workflow does, and hold the result to the publish gates: a scoped
+/// name, scoped registry dependency keys, a license, and
+/// `[package.upstream]` exactly in the `cabin-ports` scope.
+/// `output_dir`, when given, stays out of the archive.  Nothing is
+/// linted, and no registry is read or written, so the candidate can be
+/// verified before either.
+///
+/// # Errors
+/// Returns [`PublishError::Package`] when staging fails, and the
+/// error of the first gate that refuses the package.
+pub fn stage_for_publish(
+    manifest_path: &Path,
+    resolved_project: Option<cabin_core::Package>,
+    output_dir: Option<&Path>,
+    workspace_dep_requirements: &cabin_core::WorkspaceDepRequirements,
+) -> Result<StagedPackage, PublishError> {
+    let staged = stage_with_project(
+        manifest_path,
+        resolved_project,
+        output_dir,
+        workspace_dep_requirements,
+    )?;
+    require_scoped_name(&staged.name, manifest_path)?;
+    require_scoped_dependency_names(&staged.metadata, manifest_path)?;
+    require_license(&staged.metadata, manifest_path)?;
+    require_upstream_in_ports_scope(&staged.name, &staged.metadata, manifest_path)?;
+    Ok(staged)
+}
+
+/// Lint `staged` against the file registry at `registry_dir`, then
+/// write it there; with `dry_run`, run every pre-write check and
+/// leave the registry untouched.
+///
+/// # Errors
+/// Returns [`PublishError::StandardCompatibility`] when a PL1 lint
+/// rejects the package, or [`PublishError::Registry`] when reading the
+/// PL3 baseline, the validation, or the write fails.
+pub fn publish_staged_to_file_registry(
+    staged: StagedPackage,
+    registry_dir: &Path,
+    new_revision: bool,
+    dry_run: bool,
+) -> Result<RegistryPublishReport, PublishError> {
     // Reject on a PL1 error before touching the registry; a passing
     // check returns the PL2/PL3 warnings to surface.
-    let warnings = evaluate_lints(&staged, workflow.registry_dir)?;
+    let warnings = evaluate_lints(&staged, registry_dir)?;
     let request = RegistryPublishRequest {
-        registry_dir: workflow.registry_dir,
+        registry_dir,
         staged: &staged,
-        new_revision: workflow.new_revision,
+        new_revision,
     };
     let outcome = if dry_run {
         validate_publish(&request)
@@ -126,6 +174,23 @@ fn run_workflow(
         publish_to_registry(&request)
     }?;
     Ok(into_report(staged, outcome, dry_run, warnings))
+}
+
+/// Write `staged` into the scratch file registry at `registry_dir`
+/// that publish verification reads the candidates of a batch from.
+/// No lint runs, and a version the batch carries twice becomes two
+/// revisions: the scratch registry is a carrier, and what the batch
+/// may publish is the real publish's to decide.
+///
+/// # Errors
+/// Returns [`PublishError::Registry`] when the write fails.
+pub fn write_candidate(staged: &StagedPackage, registry_dir: &Path) -> Result<(), PublishError> {
+    publish_to_registry(&RegistryPublishRequest {
+        registry_dir,
+        staged,
+        new_revision: true,
+    })?;
+    Ok(())
 }
 
 /// The publish gate for bare names: registry packages are always

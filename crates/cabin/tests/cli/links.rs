@@ -1503,7 +1503,7 @@ fn publish_pkg(root: &Path, short: &str, manifest: &str) {
         .write_str(&format!("int {short}_stub(void) {{ return 0; }}\n"))
         .unwrap();
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(root.join("registry"))

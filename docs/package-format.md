@@ -13,8 +13,8 @@
    consumers.
 6. Write both files into `--output-dir` (default `dist/`).
 
-`cabin publish --dry-run` adds a "no registry was modified" report.  The dry-run path is
-**local-only**: nothing is uploaded, no registry mutation happens, and `cabin publish` without
+`cabin publish --dry-run` adds a "no registry was modified" report.  The dry-run path writes to
+**no registry**: nothing is uploaded, no registry mutation happens, and `cabin publish` without
 `--dry-run` exits with a clear error unless a local `--registry-dir` is provided or, behind
 `-Z remote-registry`, an HTTP index source is in effect
 ([`remote-registry.md`](remote-registry.md)).
@@ -308,10 +308,12 @@ Default `--manifest-path` is `cabin.toml`, default `--output-dir` is `dist`, def
 cabin publish --dry-run \
   [--manifest-path <path>] \
   [--output-dir <path>] \
+  [--no-verify] \
   [--format human|json]
 ```
 
-Same defaults.  `cabin publish` without `--dry-run`, without `--registry-dir`, and without an
+Same defaults.  Unlike `cabin package`, every `cabin publish` first builds the staged archive
+([Publish verification](#publish-verification)).  `cabin publish` without `--dry-run`, without `--registry-dir`, and without an
 effective HTTP index source exits with a clear error naming both options.  Behind
 `-Z remote-registry`, an HTTP index source (`--index-url` or the `[registry] index-url` config
 setting) publishes the same staged bytes remotely; see
@@ -361,3 +363,35 @@ Behavioral notes specific to registry publish:
   [`package-index.md`](package-index.md#packaging-revisions).
 - Existing artifact bytes are never silently overwritten; if an artifact file is present without a
   matching index entry, the publish run refuses.
+
+## Publish verification
+
+Before `cabin publish` writes a registry entry, the files of a dry-run, or an upload, it builds
+every package of the invocation from the archive it staged.  The archive is extracted into a
+temporary directory outside the checkout and built there with the default target selection of
+`cabin build`, so a file the archive lacks fails the publish however complete the checkout is.  A
+failed build publishes nothing, of any package of the invocation.
+
+- No test target is built or run, and dev-dependencies are not resolved.
+- Registry dependencies are read from the registry the publish targets: the `--registry-dir`
+  registry, the remote registry, or - for `--dry-run` without `--registry-dir` - the index source a
+  build of the package reads.  A `--registry-dir` the publish is about to create holds nothing, so
+  a package published into it can depend only on packages of the same invocation.
+- The packages of one invocation (repeated `--manifest-path`, or a workspace selection) are
+  verified together: a dependency on another package of the invocation resolves to the archive the
+  invocation staged, never to a version the registry already serves under that name.
+- The archive carries neither the project's `.cabin/config.toml` nor its `cabin.lock`, so of the
+  configuration only the user's files apply, and no lockfile pins a version.  `[patch]` entries
+  there are not applied.  `[source-replacement]` has its usual part in choosing the registry when
+  the command line names none - the remote registry a publish targets, the index a `--dry-run`
+  reads - and no other: the build reads the registry so chosen, or the one the command line
+  names, as it is.
+- The package's [build script](build-scripts.md) and those of its dependencies are built and
+  run, as in any build.
+- A package `cabin build` refuses to build as it stands - one without a target, or whose every
+  target requires a feature outside the default set - fails this step.
+- A package that declares [`[package.upstream]`](manifest.md#packageupstream) is published as a
+  [recipe](artifacts.md#recipes), which holds no source tree; this step does not build it.
+- `--no-verify` skips the build and nothing else: the rules of
+  [File-Registry Publish](#file-registry-publish) and the
+  [publish checks](language-standards.md#publish-checks) still apply.

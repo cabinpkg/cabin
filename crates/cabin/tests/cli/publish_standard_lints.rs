@@ -110,7 +110,7 @@ const HDR_SOURCES: &[(&str, &str)] = &[("include/hdr.h", "#pragma once\n#define 
 
 fn publish(pkg_root: &Path, registry: &Path) -> assert_cmd::assert::Assert {
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(registry)
@@ -384,7 +384,7 @@ cxx-standard = "c++20"
     );
 
     let assertion = cabin()
-        .args(["publish", "--dry-run", "--manifest-path"])
+        .args(["publish", "--no-verify", "--dry-run", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--output-dir")
         .arg(&out)
@@ -428,7 +428,7 @@ cxx-standard = "c++20"
     );
 
     let assertion = cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)

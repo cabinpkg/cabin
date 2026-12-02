@@ -37,7 +37,7 @@ fn publish_creates_registry_layout() {
     let registry = dir.path().join("registry");
 
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -68,7 +68,7 @@ fn published_package_index_is_well_formed() {
     let registry = dir.path().join("registry");
 
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -118,7 +118,7 @@ compiler-wrapper = "sccache"
     let registry = dir.path().join("registry");
 
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(&manifest_path)
         .arg("--registry-dir")
         .arg(&registry)
@@ -226,7 +226,7 @@ c-standard = "c11"
     let registry = dir.path().join("registry");
 
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -287,7 +287,7 @@ fn published_index_carries_per_target_standards_table() {
     let registry = dir.path().join("registry");
 
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -338,7 +338,7 @@ fn republishing_a_version_follows_the_revision_rules() {
     let registry = dir.path().join("registry");
 
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -355,7 +355,7 @@ fn republishing_a_version_follows_the_revision_rules() {
     // Byte-identical republish: no-op success, index unchanged.
     let before = fs::read_to_string(&index_path).unwrap();
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -369,7 +369,7 @@ fn republishing_a_version_follows_the_revision_rules() {
         .write_str("#include \"fmt.h\"\nint fmt_value() { return 43; }\n")
         .unwrap();
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -379,7 +379,12 @@ fn republishing_a_version_follows_the_revision_rules() {
 
     // The opt-in publishes the respin as the new current revision.
     cabin()
-        .args(["publish", "--new-revision", "--manifest-path"])
+        .args([
+            "publish",
+            "--no-verify",
+            "--new-revision",
+            "--manifest-path",
+        ])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -413,7 +418,7 @@ fn publish_json_format_emits_machine_readable_summary() {
 
     let value = run_json(
         cabin()
-            .args(["publish", "--manifest-path"])
+            .args(["publish", "--no-verify", "--manifest-path"])
             .arg(pkg_root.join("cabin.toml"))
             .arg("--registry-dir")
             .arg(&registry)
@@ -451,7 +456,7 @@ fn dry_run_against_registry_does_not_mutate() {
     let registry = dir.path().join("registry");
 
     let output = cabin()
-        .args(["publish", "--dry-run", "--manifest-path"])
+        .args(["publish", "--no-verify", "--dry-run", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -476,7 +481,7 @@ fn dry_run_against_registry_json_reports_no_mutation() {
 
     let value = run_json(
         cabin()
-            .args(["publish", "--dry-run", "--manifest-path"])
+            .args(["publish", "--no-verify", "--dry-run", "--manifest-path"])
             .arg(pkg_root.join("cabin.toml"))
             .arg("--registry-dir")
             .arg(&registry)
@@ -493,7 +498,7 @@ fn publish_without_dry_run_or_registry_dir_fails_clearly() {
     let pkg_root = dir.path().join("pkg");
     write_simple_package(&pkg_root);
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .assert()
         .failure()
@@ -508,7 +513,7 @@ fn publish_rejects_output_dir_with_registry_dir() {
     write_simple_package(&pkg_root);
     let registry = dir.path().join("registry");
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -537,7 +542,7 @@ local = { path = "../local" }
         .unwrap();
     let registry = dir.path().join("registry");
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -568,7 +573,7 @@ version = "0.1.0"
     // `cabin publish` against a workspace root must refuse
     // without a single `--package <name>` selection.
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -582,7 +587,7 @@ fn publish_simple_package(dir: &Path) -> std::path::PathBuf {
     write_simple_package(&pkg_root);
     let registry = dir.join("registry");
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -797,7 +802,7 @@ license = "MIT"
     let registry = dir.path().join("registry");
 
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(first.join("cabin.toml"))
         .arg("--manifest-path")
         .arg(second.join("cabin.toml"))
@@ -835,7 +840,7 @@ license = "MIT"
     let registry = dir.path().join("registry");
 
     let assertion = cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(first.join("cabin.toml"))
         .arg("--manifest-path")
         .arg(second.join("cabin.toml"))
@@ -886,7 +891,7 @@ c-standard = "c11"
             .unwrap();
     }
     let assertion = cabin()
-        .args(["publish", "--dry-run", "--manifest-path"])
+        .args(["publish", "--no-verify", "--dry-run", "--manifest-path"])
         .arg(dir.path().join("first/cabin.toml"))
         .arg("--manifest-path")
         .arg(dir.path().join("second/cabin.toml"))
@@ -923,7 +928,7 @@ fn a_bad_manifest_fails_the_batch_before_any_publish() {
     let registry = dir.path().join("registry");
 
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(good.join("cabin.toml"))
         .arg("--manifest-path")
         .arg(bad.join("cabin.toml"))
@@ -949,7 +954,7 @@ fn multiple_manifest_paths_refuse_workspace_selection_flags() {
     write_simple_package(&second);
 
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(first.join("cabin.toml"))
         .arg("--manifest-path")
         .arg(second.join("cabin.toml"))

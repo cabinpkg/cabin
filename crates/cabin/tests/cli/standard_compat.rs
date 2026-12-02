@@ -30,7 +30,7 @@ fn publish(root: &Path, dir: &str, files: &[(&str, &str)]) {
             .unwrap();
     }
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(root.join(dir).join("cabin.toml"))
         .arg("--registry-dir")
         .arg(root.join("registry"))
@@ -700,7 +700,7 @@ include-dirs = ["include"]
         .unwrap();
     let registry = dir.path().join("registry");
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -837,7 +837,7 @@ include-dirs = ["include"]
         .unwrap();
     let registry = dir.path().join("registry");
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)

@@ -503,7 +503,7 @@ sources = ["src/main.cc"]
     let registry = dir.path().join("registry");
 
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -512,7 +512,7 @@ sources = ["src/main.cc"]
         .stderr(predicate::str::contains("--package <name>"));
 
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
         .args(["-p", "acme/alpha", "--registry-dir"])
         .arg(&registry)

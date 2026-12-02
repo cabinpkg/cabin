@@ -2250,6 +2250,13 @@ mod file_registry;
 mod registry_revisions;
 
 // ---------------------------------------------------------------------------
+// cabin publish builds the packaged archive first
+// ---------------------------------------------------------------------------
+
+#[path = "cli/publish_verify.rs"]
+mod publish_verify;
+
+// ---------------------------------------------------------------------------
 // experimental remote-registry gating (`-Z remote-registry`)
 // ---------------------------------------------------------------------------
 

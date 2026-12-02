@@ -450,6 +450,18 @@ pub(crate) fn prepare_workspace(
     args: &WorkspacePipelineArgs<'_>,
     reporter: Reporter,
 ) -> Result<PreparedWorkspace> {
+    prepare_workspace_with(args, None, reporter)
+}
+
+/// [`prepare_workspace`], which publish verification calls with the
+/// `candidates` of the batch: registry dependencies then resolve
+/// against them and their target registry, whatever index the
+/// arguments and the configuration name.
+pub(crate) fn prepare_workspace_with(
+    args: &WorkspacePipelineArgs<'_>,
+    candidates: Option<&super::resolve::Candidates<'_>>,
+    reporter: Reporter,
+) -> Result<PreparedWorkspace> {
     let manifest_path = super::resolve_invocation_manifest(args.manifest_path)?;
     let platform = args.toolchain.platform();
 
@@ -472,9 +484,20 @@ pub(crate) fn prepare_workspace(
         super::workspace_prep::load_workspace_and_patches(&manifest_path, args.no_patches)?
     };
     let patched_names = active_patches.owned_patched_names();
-    let resolved_index_source =
-        super::config::resolve_index_source(args.index_path, args.index_url, &effective_config)?;
-    super::config::enforce_offline_index_source(offline, resolved_index_source.as_ref())?;
+    let configured_index_source;
+    let resolved_index_source = if let Some(candidates) = candidates {
+        // Read only for a registry dependency, so the offline rule
+        // waits for one (`resolve_pipeline_inputs`).
+        Some(candidates.target)
+    } else {
+        configured_index_source = super::config::resolve_index_source(
+            args.index_path,
+            args.index_url,
+            &effective_config,
+        )?;
+        super::config::enforce_offline_index_source(offline, configured_index_source.as_ref())?;
+        configured_index_source.as_ref()
+    };
     let resolved_cache_dir = super::config::resolve_cache_dir(args.cache_dir, &effective_config);
 
     // Only the *selected closure* drives the index requirement: an
@@ -536,7 +559,7 @@ pub(crate) fn prepare_workspace(
     let (registry, lockfile_pinned, checksums, activated_patches, registry_scripts) =
         if has_versioned {
             let inputs = super::config::resolve_pipeline_inputs(
-                resolved_index_source.as_ref(),
+                resolved_index_source,
                 &effective_config,
                 resolved_cache_dir.as_ref(),
                 offline,
@@ -568,6 +591,7 @@ pub(crate) fn prepare_workspace(
                 )?,
                 no_patches: args.no_patches,
                 dev_for: &dev_for,
+                candidates,
             })?;
             (
                 pipeline.registry_sources(),

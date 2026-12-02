@@ -54,8 +54,9 @@ run.
 `cabin package` and `cabin publish` archive the root build script whatever
 [`[package] include`](manifest.md#package) lists, as they do `cabin.toml`, and record it in the
 package's metadata as `build-script`.  What the script reads from the package is archived like any
-other file: list it in `include` when the package has one.  Neither command builds or runs the
-script, and neither does the registry.
+other file: list it in `include` when the package has one.  `cabin package` neither builds nor runs
+the script, and neither does the registry; `cabin publish` does both in the build that
+[verifies the package](package-format.md#publish-verification), unless `--no-verify` skips it.
 
 The hosted registry's [verifier](remote-registry.md#verification-lifecycle) requires the declared
 script to be the one in the archive.  For a package with
@@ -68,8 +69,10 @@ copy step or patch puts it there (`upstream_build_script`), and a patch deletes 
 ## Which commands run build scripts
 
 `cabin build`, `cabin run`, `cabin test`, `cabin check`, and `cabin install` build and run build
-scripts.  No other command does: `cabin metadata`, `cabin tree`, `cabin fetch`, `cabin package`, and
-the rest neither compile nor run one.  [`cabin tidy`](tidy.md) analyzes a package without what its
+scripts, and so does `cabin publish` when it
+[verifies a package](package-format.md#publish-verification).  No other command does:
+`cabin metadata`, `cabin tree`, `cabin fetch`, `cabin package`, and the rest neither compile nor run
+one.  [`cabin tidy`](tidy.md) analyzes a package without what its
 build script reports, so a source that includes a generated header does not compile there.
 
 ## How a script is built

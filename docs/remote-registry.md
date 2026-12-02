@@ -294,8 +294,12 @@ so an index or `api` origin steered by a checked-out project's config never sees
 `publish` scope, so `cabin yank` keeps using the override or a stored session - an auto-exchange
 there would trade a working yank credential for a token the route must refuse.
 
-The exchange runs at most once per command invocation - the minted token is multi-use within its
-30-minute lifetime, and GitHub's OIDC endpoint is rate-limited; the publish flow owns its token
+The uploads of one command invocation share one exchange - the minted token is multi-use within
+its 30-minute lifetime, and GitHub's OIDC endpoint is rate-limited.  One more exchange precedes
+it only when a package of the invocation has dependencies, for the reads of the build that
+[verifies](package-format.md#publish-verification) it: that token is revoked when the build
+ends, so the length of the build spends none of the upload token's lifetime.  The publish flow
+owns its token
 for exactly its own duration and best-effort revokes it on the way out (success and failure
 alike), so concurrent or repeated invocations in one process each mint and revoke their own
 token, never sharing or replaying one.  Both the OIDC token and the minted
@@ -566,6 +570,12 @@ Client-side behavior:
   [publish checks](language-standards.md#publish-checks), same deterministic archive and canonical
   per-version metadata document ([`package-format.md`](package-format.md)).  The uploaded bytes are byte-identical to what `cabin package` writes into
   `dist/` for the same source tree.
+- Before the first upload, every package of the invocation is built from its staged archive, its
+  registry dependencies read from this registry
+  ([publish verification](package-format.md#publish-verification)).  Those reads carry the
+  credential the reads of any build carry; a
+  [trusted-publishing run](#publishing-from-github-actions), which stores none, exchanges a token
+  for them.
 - `config.json` (which supplies the [`api`](#registry-configuration) origin) and the lint baseline
   ride the read path, the baseline with the publisher's token attached when the registry declares
   `auth-required`; the upload carries the same bearer token to the API origin,
@@ -612,12 +622,14 @@ Client-side behavior:
   minutes).  The field is read tolerantly: a registry that omits it changes nothing.
 - Under [offline mode](environment-variables.md) (`CABIN_NET_OFFLINE`), a remote publish fails
   before any request - credential exchange and login included; `--dry-run` and `--registry-dir`
-  still work.
-- `--dry-run` stays entirely local: it stages into `--output-dir` (default `dist/`) and never
-  opens a connection.  In a batch, every dry-run mode rehearses each member against the
-  registry as it stands - members of one invocation are invisible to each other (a dry run
-  writes nothing), so the in-batch lint baseline above and an in-batch bytes conflict surface
-  only on the real publish.  A staging batch shares its one `--output-dir`: distinct names can
+  still work where the build that verifies the package can read its registry dependencies
+  offline.
+- `--dry-run` writes to no registry: it stages into `--output-dir` (default `dist/`), and the
+  only connections it opens are the reads of the build that verifies a package with registry
+  dependencies.  In a batch, every dry-run mode lints each member against the
+  registry as it stands - to the lints, members of one invocation are invisible to each other
+  (a dry run writes nothing), so the in-batch lint baseline above and an in-batch bytes conflict
+  surface only on the real publish; the verifying build does see them.  A staging batch shares its one `--output-dir`: distinct names can
   flatten to the same artifact stem (`a-b/c` and `a/b-c`), and such a same-version collision
   fails closed on the second member - nothing is clobbered - so stem-colliding packages need
   separate invocations with separate output directories.

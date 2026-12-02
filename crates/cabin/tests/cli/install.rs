@@ -887,7 +887,7 @@ fn a_registry_package_installs_by_name_and_generates_for_a_project() {
     let registry = dir.path().join("registry");
     let publish = || {
         cabin()
-            .args(["publish", "--manifest-path"])
+            .args(["publish", "--no-verify", "--manifest-path"])
             .arg(embed.path().join("cabin.toml"))
             .arg("--registry-dir")
             .arg(&registry)
@@ -1030,7 +1030,7 @@ int main(void) {
         .unwrap();
     let registry = dir.path().join("registry");
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(say.path().join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
