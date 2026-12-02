@@ -20,7 +20,7 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 | `cabin build` | `cargo build` | Plans + invokes Ninja |
 | `cabin check` | `cargo check` | Reuses the build graph but compiles in syntax-only mode (`-fsyntax-only`; `/Zs` under MSVC); no objects or binaries |
 | `cabin clean` | `cargo clean` | Removes Cabin-generated build artifacts; `--gc` removes only those unused for a while (see [`profiles.md`](profiles.md#unused-build-outputs)) |
-| `cabin run` | `cargo run` | Builds and runs an exec target; `--` forwards args |
+| `cabin run` | `cargo run` | Builds and runs an exec target; `--` forwards args.  If a signal ends the process Cabin started (the [`[runner]`](config.md#runner), when one is configured), Cabin names that process and the signal on stderr and exits with 1. |
 | `cabin test` | `cargo test` | Builds + runs `test` targets; `--` forwards args to each |
 | `cabin install` | `cargo install` | Builds a package's `executable` targets and copies them into `<root>/bin`: a registry package by name, or the package in `--path <dir>`.  See [`installing-programs.md`](installing-programs.md). |
 | `cabin uninstall` | `cargo uninstall` | Removes the executables `cabin install` put there |

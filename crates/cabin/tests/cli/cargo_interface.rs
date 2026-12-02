@@ -525,3 +525,47 @@ sources = ["src/main.cc"]
         .clone();
     assert_eq!(output.status.code(), Some(42));
 }
+
+#[cfg(unix)]
+#[test]
+fn cabin_run_reports_the_signal_that_ended_the_program() {
+    require_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "killed"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[target.killed]
+type = "executable"
+sources = ["src/main.cc"]
+"#,
+        )
+        .unwrap();
+    dir.child("src/main.cc")
+        .write_str(
+            r#"#include <csignal>
+#include <cstdio>
+int main() {
+    std::puts("before-signal");
+    std::fflush(stdout);
+    std::raise(SIGTERM);
+}
+"#,
+        )
+        .unwrap();
+    cabin()
+        .args(["run", "--manifest-path"])
+        .arg(dir.path().join("cabin.toml"))
+        .arg("--build-dir")
+        .arg(dir.path().join("build"))
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("before-signal"))
+        .stderr(predicate::str::contains(
+            "packages/killed/killed` did not exit normally",
+        ))
+        .stderr(predicate::str::contains("SIGTERM"));
+}
