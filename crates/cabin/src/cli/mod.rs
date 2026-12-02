@@ -358,11 +358,11 @@ pub(crate) enum Command {
     /// resolved `--build-dir`, or with `--gc` only those unused
     /// for a while.  Source files are never touched.
     Clean(CleanArgs),
-    /// Run a binary of the local package.
+    /// Run a binary or example of the local package.
     ///
-    /// Builds the selected `executable` target and executes
-    /// it.  Arguments after `--` are forwarded verbatim to the
-    /// executed program.
+    /// Builds the selected `executable` target, or the `example`
+    /// that `--example` names, and executes it.  Arguments after
+    /// `--` are forwarded verbatim to the executed program.
     #[command(visible_alias = "r")]
     Run(crate::cli::run::RunArgs),
     /// Install a package's executables.
@@ -734,6 +734,28 @@ pub(crate) struct BuildArgs {
     /// names listed under `[features].default` are enabled.
     #[arg(long)]
     pub no_default_features: bool,
+
+    /// Build only the named `library` or `header-only` target.
+    /// `--lib`, `--bin`, `--test`, and `--example` may each be
+    /// passed multiple times and combined; without any of them,
+    /// every library and executable of the selected packages is
+    /// built.
+    #[arg(long = "lib", value_name = "NAME")]
+    pub lib: Vec<String>,
+
+    /// Build only the named `executable` target.
+    #[arg(long = "bin", value_name = "NAME")]
+    pub bin: Vec<String>,
+
+    /// Build only the named `test` target, with the selected
+    /// packages' dev-dependencies active.
+    #[arg(long = "test", value_name = "NAME")]
+    pub test: Vec<String>,
+
+    /// Build only the named `example` target, with the selected
+    /// packages' dev-dependencies active.
+    #[arg(long = "example", value_name = "NAME")]
+    pub example: Vec<String>,
 
     /// Workspace package-selection flags.
     #[command(flatten)]

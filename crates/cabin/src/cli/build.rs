@@ -1,7 +1,11 @@
+use cabin_build::ManifestTargetSelector;
+use cabin_core::TargetKind;
+
 use super::{BuildArgs, Reporter, Result, profile_descriptor};
 use crate::cli::build_prep::{
-    DevActivation, WorkspacePipelineArgs, build_prepared, prepare_workspace,
+    DevActivation, PreparedWorkspace, WorkspacePipelineArgs, build_prepared, prepare_workspace,
 };
+use crate::cli::test::select_named_targets;
 
 /// Whether [`build`] produces real artifacts (`cabin build`) or only
 /// syntax-checks the selected workspace sources (`cabin check`).
@@ -35,7 +39,12 @@ pub(super) fn build(
             release: args.release,
             workspace_selection: &args.workspace_selection,
             toolchain: &args.toolchain,
-            dev: DevActivation::Disabled,
+            // A named test or example may depend on dev-dependencies.
+            dev: if args.test.is_empty() && args.example.is_empty() {
+                DevActivation::Disabled
+            } else {
+                DevActivation::SelectedPrimaries
+            },
             build_context: !matches!(mode, BuildMode::Check),
             install: false,
         },
@@ -65,7 +74,7 @@ pub(super) fn build(
     let jobs = crate::cli::config::resolve_build_jobs(args.jobs, &prepared.effective_config)?;
     let (_, built) = build_prepared(
         &prepared,
-        None,
+        named_targets(args, &prepared)?,
         matches!(mode, BuildMode::Check),
         color,
         jobs,
@@ -83,4 +92,36 @@ pub(super) fn build(
     );
 
     Ok(())
+}
+
+/// The targets `--lib`, `--bin`, `--test`, and `--example` name, or
+/// `None`, the default selection, when none of them is given.
+fn named_targets(
+    args: &BuildArgs,
+    prepared: &PreparedWorkspace,
+) -> Result<Option<Vec<ManifestTargetSelector>>> {
+    let flags: [(&str, &[TargetKind], &[String]); 4] = [
+        (
+            "--lib",
+            &[TargetKind::Library, TargetKind::HeaderOnly],
+            &args.lib,
+        ),
+        ("--bin", &[TargetKind::Executable], &args.bin),
+        ("--test", &[TargetKind::Test], &args.test),
+        ("--example", &[TargetKind::Example], &args.example),
+    ];
+    if flags.iter().all(|(_, _, names)| names.is_empty()) {
+        return Ok(None);
+    }
+    let mut selected = Vec::new();
+    for (flag, kinds, names) in flags {
+        selected.extend(select_named_targets(
+            &prepared.graph,
+            &prepared.resolved_selection.packages,
+            kinds,
+            flag,
+            names,
+        )?);
+    }
+    Ok(Some(selected))
 }

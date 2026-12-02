@@ -53,9 +53,10 @@ The Cabin resolver runs over the union of dependency kinds that participate in *
   `--locked`, and `--offline` cover build tools.  A package used as a build tool and as a library
   resolves to one version for both.
 - **Dev** dependencies - **excluded by default**.  Declaration only for ordinary commands.  They
-  round-trip through metadata but are not resolved, fetched, or built.  `cabin test` activates them
-  as real graph edges for the *selected* primary packages so test executables can link against
-  test-only packages - see [`docs/testing.md`](testing.md).  The activation never propagates: a
+  round-trip through metadata but are not resolved, fetched, or built.  `cabin test`, and a `cabin
+  build`, `cabin check`, or `cabin run` that names a test or an example, activate them as real graph
+  edges for the *selected* primary packages so tests and examples can link against test-only
+  packages - see [`docs/testing.md`](testing.md).  The activation never propagates: a
   transitive dep's own dev-deps stay declaration-only.
 
 The same package name may appear under multiple kinds (e.g. a package used both as a normal dep and
@@ -161,7 +162,7 @@ dependency, Cabin reports an explicit error naming the section pair.
 | `cabin remove`                       | Deletes a named entry from `[dependencies]` (or `[dev-dependencies]` with `--dev`); removes the table when it becomes empty.  Errors if the dependency is absent. |
 | `cabin metadata`                     | Reports each dependency with its `dependency_kind`.                                                      |
 | `cabin resolve` / `update` / `fetch` | Walks normal and build deps; excludes dev deps.                                                          |
-| `cabin build`                        | Same resolution as above.  Only **normal**-kind edges link into ordinary C/C++ targets - dev and build deps cannot resolve through `target.<X>.deps`.  Build deps build for the build machine (see [Build dependencies](#build-dependencies)). |
+| `cabin build`                        | Same resolution as above.  Only **normal**-kind edges link into ordinary C/C++ targets - dev and build deps cannot resolve through `target.<X>.deps`.  Build deps build for the build machine (see [Build dependencies](#build-dependencies)).  With `--test <NAME>` or `--example <NAME>` (also on `cabin check`, and `cabin run --example`), dev deps are walked as under `cabin test`. |
 | `cabin test`                         | Walks normal deps **plus** `[dev-dependencies]` of the selected primary packages, so `test` targets can depend on test-only packages.  Dev-dep activation never propagates to transitive deps. |
 | `cabin package`                      | Includes per-kind dependency tables in the canonical metadata document.                                  |
 | `cabin publish --dry-run`            | Validates the same metadata; never touches the registry.                                                  |

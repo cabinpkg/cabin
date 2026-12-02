@@ -212,7 +212,9 @@ Only dev-only target kinds (`test`, `example`) may list dev dependencies in `dep
 `[dev-dependencies]` policy, so a production target cannot accidentally link test-only code.
 
 `cabin build` continues to ignore `[dev-dependencies]`, so ordinary production builds remain
-unaffected.  Dev-dep activation never propagates: a transitive package's own `[dev-dependencies]`
+unaffected; only a `cabin build`, `cabin check`, or `cabin run` that names a test or an example
+(`--test <NAME>`, `--example <NAME>`) activates them, as `cabin test` does.  Dev-dep activation
+never propagates: a transitive package's own `[dev-dependencies]`
 stay declaration-only even under `cabin test`.
 
 ## Lockfile behavior
@@ -224,12 +226,13 @@ stay declaration-only even under `cabin test`.
 - `--frozen` additionally forbids state-writing side effects (cache population, lockfile mutation).
 
 Because `cabin test` includes `[dev-dependencies]` in resolution, projects that have never run
-`cabin test` may need one un-`--locked` invocation to add dev-deps to the lockfile.
+`cabin test` may need one un-`--locked` invocation to add dev-deps to the lockfile.  The same holds
+for a `cabin build`, `cabin check`, or `cabin run` that names a test or an example.
 
 ## What `cabin test` is *not*
 
-- It does not run examples.  `example` targets are not selectable from the command line - they reach
-  the build graph only as transitive deps of another selected target.
+- It does not run examples.  `cabin run --example <NAME>` builds and runs one, and `cabin build
+  --example <NAME>` builds one without running it.
 - It does not parse GoogleTest / Catch2 / doctest output; its [JUnit report](#junit-reports) has one
   test case per executable.
 - It does not filter test cases inside an executable itself - `--test <NAME>` selects whole `test`

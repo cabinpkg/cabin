@@ -144,10 +144,11 @@ Common fields:
 
 Cross-package deps must reach the consumer through a `[dependencies]` edge.  `[dev-dependencies]`
 are never linked into ordinary targets; the dev-only kinds (`test`, `example`) may additionally
-reference the owning package's `[dev-dependencies]`, which `cabin test` activates for the selected
-packages (see [`testing.md`](testing.md)).  An ordinary target referencing a dev dependency - or a
-dev-only target referencing one outside `cabin test`'s activation - fails with a diagnostic naming
-the `[dev-dependencies]` policy.
+reference the owning package's `[dev-dependencies]`, which `cabin test`, and a `cabin build`,
+`cabin check`, or `cabin run` that names a test or an example, activate for the selected packages
+(see [`testing.md`](testing.md)).  An ordinary target referencing a dev dependency - or a dev-only
+target referencing one outside that activation - fails with a diagnostic naming the
+`[dev-dependencies]` policy.
 
 ### Platform-conditional sources
 
@@ -214,21 +215,27 @@ them, unlike raw `cflags`.
 packages.  A target whose [`required-features`](features.md#feature-gated-targets) are not all
 enabled is skipped by this enumeration (a note-worthy exception: when *every* default-buildable
 target is gated off, the build fails with an error naming the missing features instead of silently
-building nothing).  Naming a gated target explicitly - through a `deps` entry, `cabin test --test`,
-or `cabin run --bin` - is always a hard error that spells out the missing features.
+building nothing).  Naming a gated target explicitly - through a `deps` entry or a flag such as
+`cabin test --test` or `cabin run --bin` - is always a hard error that spells out the missing
+features.
 
 Header-only targets participate in dependency/interface propagation but emit no compile,
 archive, or link action.  Dev-only kinds (`test`, `example`) are excluded from the default
-enumeration; they reach the build graph in two ways:
+enumeration; they reach the build graph in three ways:
 
 - `cabin test` selects every `test` target in the selected packages, or only the named ones when
   `--test <NAME>` is given, builds the chosen test executables, and runs them;
+- `cabin build` and `cabin check` take the ones `--test <NAME>` and `--example <NAME>` name, and
+  `cabin run --example <NAME>` builds and runs one example;
 - any `test` or `example` target may appear in another target's `target.<X>.deps`, in which case it
   is pulled into the build closure as a transitive dependency.
 
-Cabin does not expose a single-target selector flag on `cabin build`; narrow the build scope by
-narrowing the package selection with `--package` / `--workspace` / `--exclude`.  On `cabin test`,
-`--test <NAME>` selects individual `test` targets within the selected packages (see
+`cabin build` and `cabin check` build every default-buildable target of the selected packages, or
+only the targets that `--lib <NAME>`, `--bin <NAME>`, `--test <NAME>`, and `--example <NAME>` name;
+each flag may be repeated, and they combine.  `--lib` names a `library` or `header-only` target.  A
+name is looked up in the selected packages (`--package` / `--workspace` / `--exclude`), every
+package declaring it builds it, and a name that no selected package declares with that kind is an
+error.  On `cabin test`, `--test <NAME>` selects individual `test` targets the same way (see
 [`testing.md`](testing.md)).
 
 This keeps `cabin build` predictable: a package can ship tests and examples without forcing every
@@ -266,9 +273,10 @@ writes anything (see [target names](manifest.md#targetname)).
 | `[dependencies]`     | included      | included     |
 | `[dev-dependencies]`   | declaration-only | included for selected packages |
 
-`cabin test` activates the selected packages' `[dev-dependencies]` as real graph edges.  The
-activation never propagates: a transitive dep's own dev-deps stay declaration-only.  `cabin build`
-continues to ignore all dev-deps so ordinary builds are unaffected.
+`cabin test` activates the selected packages' `[dev-dependencies]` as real graph edges, and so does
+a `cabin build`, `cabin check`, or `cabin run` that names a test or an example.  The activation
+never propagates: a transitive dep's own dev-deps stay declaration-only.  Any other `cabin build`
+ignores all dev-deps, so ordinary builds are unaffected.
 
 ## Packaging behavior
 
@@ -290,6 +298,4 @@ The test surface is intentionally small:
 
 - no test discovery inside binaries (no GoogleTest / Catch2 / doctest output parsing);
 - JUnit reports (`cabin test --junit`) list each test executable as one test case;
-- no `cabin run --example`, and no single-example selector on `cabin build`; `example` targets only
-  reach the build graph as a transitive dep of another selected target;
 - no automatic `tests/` / `examples/` discovery.

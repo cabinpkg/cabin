@@ -55,8 +55,13 @@ pub(crate) struct RunArgs {
     pub profile: Option<String>,
 
     /// Build and run the named `executable` target.
-    #[arg(long = "bin", value_name = "NAME")]
+    #[arg(long = "bin", value_name = "NAME", conflicts_with = "example")]
     pub bin: Option<String>,
+
+    /// Build and run the named `example` target, with the selected
+    /// packages' dev-dependencies active.
+    #[arg(long = "example", value_name = "NAME")]
+    pub example: Option<String>,
 
     /// Path to a directory containing the local JSON package index.
     #[arg(long, value_name = "PATH")]
@@ -153,7 +158,12 @@ pub(crate) fn run(
             release: args.release,
             workspace_selection: &args.workspace_selection,
             toolchain: &args.toolchain,
-            dev: DevActivation::Disabled,
+            // An example may depend on dev-dependencies.
+            dev: if args.example.is_some() {
+                DevActivation::SelectedPrimaries
+            } else {
+                DevActivation::Disabled
+            },
             build_context: true,
             install: false,
         },
@@ -164,6 +174,7 @@ pub(crate) fn run(
         &prepared.graph,
         &prepared.resolved_selection.packages,
         args.bin.as_deref(),
+        args.example.as_deref(),
         &prepared.enabled_features,
     )?;
     let jobs = crate::cli::config::resolve_build_jobs(args.jobs, &prepared.effective_config)?;
@@ -296,6 +307,7 @@ fn pick_run_target(
     graph: &cabin_workspace::PackageGraph,
     selected_packages: &[usize],
     bin: Option<&str>,
+    example: Option<&str>,
     enabled_features: &std::collections::HashMap<usize, BTreeSet<String>>,
 ) -> Result<RunTarget> {
     let pool: Vec<usize> = if selected_packages.is_empty() {
@@ -303,6 +315,9 @@ fn pick_run_target(
     } else {
         selected_packages.to_vec()
     };
+    if let Some(name) = example {
+        return find_target(graph, &pool, name, TargetKind::Example, "--example");
+    }
     if let Some(name) = bin {
         // Explicit `--bin` requests stay hard errors on gated
         // targets: the planner reports the missing features.
