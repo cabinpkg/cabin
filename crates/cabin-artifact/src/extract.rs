@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek as _};
 use std::path::{Component, Path, PathBuf};
@@ -261,6 +261,20 @@ pub struct SafeExtractOptions<'a> {
     /// overlay).  Every other special entry type (hard links,
     /// devices, fifos, ...) is still rejected.
     pub skip_symlinks: bool,
+    /// If `true`, an entry is skipped when its path, or a directory
+    /// above it, differs from an earlier entry's only in letter case
+    /// or Unicode normalization: the first spelling is the one
+    /// extracted.  A filesystem that ignores case writes such an entry
+    /// over the earlier one, and one that respects case writes it
+    /// beside it, so the default extracts a different tree on each.
+    /// Used for upstream archives, whose tree a registry verifies on
+    /// one host and users rebuild on others.
+    ///
+    /// Paths are compared under [`cabin_core::upstream::collision_fold`]
+    /// (Unicode lowercase, then NFC).  A filesystem that equates more
+    /// than that fold does - `ſ` with `s`, `ς` with `σ` - still
+    /// overwrites where another keeps both.
+    pub skip_case_collisions: bool,
 }
 
 /// Safely extract a `.zip` archive into `dest`, with caller-
@@ -465,7 +479,7 @@ fn write_zip_entry<R: Read>(
     else {
         return Ok(());
     };
-    if skip_symlink {
+    if skip_symlink || (options.skip_case_collisions && tree.respelled(&target, dest)) {
         return Ok(());
     }
     let is_dir = entry.is_dir();
@@ -751,6 +765,25 @@ fn extract_tar_entries<R: Read>(
         if entry_kind == tar::EntryType::Symlink && options.skip_symlinks {
             continue;
         }
+        // Only what would be written is skipped for its spelling:
+        // every other entry type still fails in `write_entry`.
+        if options.skip_case_collisions
+            && matches!(
+                entry_kind,
+                tar::EntryType::Regular | tar::EntryType::Directory
+            )
+            && tree.respelled(&target, dest)
+        {
+            // Read past the body as the file bytes it is: left to the
+            // tar reader, it would be charged as metadata.
+            budget
+                .in_body(|| io::copy(&mut entry, &mut io::sink()))
+                .map_err(|source| ArtifactError::Io {
+                    path: target,
+                    source,
+                })?;
+            continue;
+        }
         tree.claim(
             &target,
             dest,
@@ -807,9 +840,40 @@ fn truncate_for_display(raw: &[u8]) -> String {
 struct TargetTree {
     files: HashSet<PathBuf>,
     dirs: HashSet<PathBuf>,
+    /// The first spelling seen of each path, keyed by its collision
+    /// fold.  Filled by [`Self::respelled`] alone.
+    spellings: HashMap<String, PathBuf>,
 }
 
 impl TargetTree {
+    /// Whether `target`, or a directory above it, collides under the
+    /// collision fold with a path an earlier call saw spelled
+    /// differently.  Otherwise records the spelling of `target` and of
+    /// each directory above it.
+    fn respelled(&mut self, target: &Path, dest: &Path) -> bool {
+        let mut spelled = dest.to_path_buf();
+        let mut folded = String::new();
+        for component in target.strip_prefix(dest).unwrap_or(target).components() {
+            let name = component.as_os_str();
+            spelled.push(name);
+            folded.push('/');
+            folded.push_str(&cabin_core::upstream::collision_fold(
+                &name.to_string_lossy(),
+            ));
+            // A component seen for the first time has nothing below
+            // it yet, so nothing is recorded ahead of a collision.
+            if *self
+                .spellings
+                .entry(folded.clone())
+                .or_insert_with(|| spelled.clone())
+                != spelled
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     fn claim(
         &mut self,
         target: &Path,
@@ -1405,12 +1469,131 @@ version = "10.2.1"
             SafeExtractOptions {
                 strip_prefix: Some("uthash-2.4.0"),
                 skip_symlinks: true,
+                ..SafeExtractOptions::default()
             },
         )
         .unwrap();
         dest.child("src/uthash.h")
             .assert(predicate::path::is_file());
         dest.child("include").assert(predicate::path::missing());
+    }
+
+    /// With `skip_case_collisions` the first spelling of a path is the
+    /// one extracted, whatever the filesystem makes of the others: a
+    /// respelled file, a file below a respelled directory and a name
+    /// in the other Unicode normalization are all left out.
+    #[test]
+    fn skip_case_collisions_extracts_the_first_spelling_alone() {
+        let entries = [
+            ("src/lib.c", "first"),
+            ("src/LIB.c", "second"),
+            ("SRC/other.c", "third"),
+            ("e\u{301}.h", "decomposed"),
+            ("\u{e9}.h", "composed"),
+            ("src/kept.c", "kept"),
+        ];
+        let options = SafeExtractOptions {
+            skip_case_collisions: true,
+            ..SafeExtractOptions::default()
+        };
+        let dir = TempDir::new().unwrap();
+        let names = |dir: &Path| {
+            let mut names: Vec<String> = fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        let check = |dest: &Path| {
+            assert_eq!(names(dest), ["e\u{301}.h", "src"]);
+            assert_eq!(names(&dest.join("src")), ["kept.c", "lib.c"]);
+            assert_eq!(fs::read_to_string(dest.join("src/lib.c")).unwrap(), "first");
+        };
+
+        let tar_gz = dir.child("a.tar.gz");
+        make_archive(tar_gz.path(), &entries);
+        let dest = dir.child("from-tar-gz");
+        dest.create_dir_all().unwrap();
+        safe_extract_tar_gz(tar_gz.path(), dest.path(), options).unwrap();
+        check(dest.path());
+
+        let zip = dir.child("a.zip");
+        make_zip(zip.path(), &entries);
+        let dest = dir.child("from-zip");
+        dest.create_dir_all().unwrap();
+        safe_extract_zip(zip.path(), dest.path(), options).unwrap();
+        check(dest.path());
+    }
+
+    /// Only a file or a directory is skipped for its spelling: a
+    /// respelled entry of another type still fails the extraction.
+    #[test]
+    fn skip_case_collisions_still_rejects_a_respelled_hard_link() {
+        let dir = TempDir::new().unwrap();
+        let archive = dir.child("bad.tar.gz");
+        let enc = GzEncoder::new(
+            File::create(archive.path()).unwrap(),
+            Compression::default(),
+        );
+        let mut builder = tar::Builder::new(enc);
+        for (name, kind) in [
+            ("a.c", tar::EntryType::Regular),
+            ("A.c", tar::EntryType::Link),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(0);
+            header.set_mode(0o644);
+            header.set_entry_type(kind);
+            header.set_link_name("a.c").unwrap();
+            builder.append_data(&mut header, name, io::empty()).unwrap();
+        }
+        builder
+            .into_inner()
+            .unwrap()
+            .finish()
+            .unwrap()
+            .flush()
+            .unwrap();
+        let dest = dir.child("out");
+        dest.create_dir_all().unwrap();
+        let err = safe_extract_tar_gz(
+            archive.path(),
+            dest.path(),
+            SafeExtractOptions {
+                skip_case_collisions: true,
+                ..SafeExtractOptions::default()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ArtifactError::UnsupportedArchiveEntry(_)),
+            "{err:?}"
+        );
+    }
+
+    /// A skipped entry's body is larger here than everything the tar
+    /// reader may spend on its own records.
+    #[test]
+    fn a_skipped_entry_body_is_not_charged_as_tar_metadata() {
+        let dir = TempDir::new().unwrap();
+        let archive = dir.child("a.tar.gz");
+        let limits = small_limits(1 << 20, 1 << 20, 4);
+        let body = "x".repeat(usize::try_from(limits.metadata_cap()).unwrap() * 2);
+        make_archive(archive.path(), &[("a.c", "first"), ("A.c", &body)]);
+        let dest = dir.child("out");
+        dest.create_dir_all().unwrap();
+        safe_extract_tar_gz_with_limits(
+            archive.path(),
+            dest.path(),
+            limits,
+            SafeExtractOptions {
+                skip_case_collisions: true,
+                ..SafeExtractOptions::default()
+            },
+        )
+        .unwrap();
+        dest.child("a.c").assert("first");
     }
 
     #[test]
@@ -1497,6 +1680,7 @@ version = "10.2.1"
             SafeExtractOptions {
                 strip_prefix: Some("pkg-1.0"),
                 skip_symlinks: true,
+                ..SafeExtractOptions::default()
             },
         )
         .unwrap_err();

@@ -26,7 +26,9 @@ use camino::Utf8Path;
 
 use crate::error::ArtifactError;
 use crate::extract::{SafeExtractOptions, safe_extract_tar_gz, safe_extract_zip};
-use crate::patch::{PatchError, PatchInput, apply_unified_patches, create_would_conflict};
+use crate::patch::{
+    PatchError, PatchInput, apply_unified_patches, create_would_conflict, path_is_case_exact,
+};
 
 /// A deterministic materialization defect: given the same archive
 /// bytes, declaration, and patch contents, the same defect fires
@@ -149,34 +151,39 @@ pub fn materialize_upstream(
     for step in provenance.copies() {
         let from = dest.join(step.from().as_std_path());
         let to = dest.join(step.to().as_std_path());
-        if !from.is_file() {
+        // Paths are matched by their exact spelling, as a filesystem
+        // that respects case matches them: one that ignores case would
+        // read `from` out of, and write `to` over, a file spelled
+        // differently, and the tree would depend on the host.
+        let spelled = |path: &Utf8Path| {
+            path_is_case_exact(dest, path.as_str()).map_err(|source| MaterializeError::Io {
+                path: dest.join(path.as_std_path()),
+                source,
+            })
+        };
+        if !(spelled(step.from())? && from.is_file()) {
             return Err(MaterializeError::Defect(MaterializeDefect::CopyInvalid(
                 "missing source",
             )));
         }
-        // Pre-flight the destination topology so a copy plan that
-        // cannot apply to this tree - `to` already a directory, or an
-        // ancestor of `to` occupied by a regular file - fails as the
-        // deterministic defect it is instead of surfacing as an
-        // environmental error.  The paths are lexically clean (no
-        // `.`/`..`; validation enforced it) and the tree holds no
-        // symlinks, so ancestry checks are plain component walks.
-        if to.exists() && !to.is_file() {
+        // Pre-flight the destination so a copy plan that cannot apply
+        // to this tree fails as the deterministic defect it is instead
+        // of surfacing as an environmental error: `to` replaces a
+        // regular file of that spelling, or is a new path - not a
+        // directory, not below a regular file, and not a respelling of
+        // an entry the tree holds.
+        let replaces = spelled(step.to())? && to.is_file();
+        if !replaces
+            && create_would_conflict(dest, step.to().as_str()).map_err(|source| {
+                MaterializeError::Io {
+                    path: to.clone(),
+                    source,
+                }
+            })?
+        {
             return Err(MaterializeError::Defect(MaterializeDefect::CopyInvalid(
                 "destination",
             )));
-        }
-        let mut ancestor = to.parent();
-        while let Some(dir) = ancestor {
-            if dir == dest {
-                break;
-            }
-            if dir.exists() && !dir.is_dir() {
-                return Err(MaterializeError::Defect(MaterializeDefect::CopyInvalid(
-                    "destination",
-                )));
-            }
-            ancestor = dir.parent();
         }
         if let Some(parent) = to.parent() {
             fs::create_dir_all(parent).map_err(|source| MaterializeError::Io {
@@ -235,6 +242,10 @@ fn extract_archive(
             // symlinks; nothing is materialized for a skipped entry,
             // so a symlink can never satisfy a published file.
             skip_symlinks: true,
+            // And paths that differ only in case or normalization
+            // (libsass spells one test directory both ways): the tree
+            // must not depend on whether this host tells them apart.
+            skip_case_collisions: true,
         },
     );
     let Err(err) = extracted else { return Ok(()) };
@@ -409,6 +420,72 @@ mod tests {
             patches.iter().map(|p| (*p).to_owned()).collect(),
         )
         .unwrap()
+    }
+
+    /// The tree is the same on a filesystem that ignores case as on
+    /// one that respects it.  Of two archive entries that differ only
+    /// in case the first is extracted, and a copy step matches paths
+    /// by their spelling: it neither reads a source nor replaces a
+    /// destination that only a filesystem ignoring case would find.
+    #[test]
+    fn the_tree_does_not_depend_on_the_filesystem_ignoring_case() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let (archive, digest) = tar_gz_files(
+            dir.path(),
+            "lib-1.0",
+            &[
+                ("src/lib.c", b"first\n"),
+                ("src/LIB.c", b"second\n"),
+                ("config.h.in", b"config\n"),
+            ],
+        );
+        for (from, to, defect) in [
+            ("config.h.in", "src/lib.c", None),
+            ("config.h.in", "include/config.h", None),
+            ("config.h.in", "src/Lib.c", Some("destination")),
+            ("config.h.in", "SRC/config.h", Some("destination")),
+            ("Config.h.in", "config.h", Some("missing source")),
+        ] {
+            let dest = dir.path().join("tree");
+            let _ = fs::remove_dir_all(&dest);
+            fs::create_dir_all(&dest).unwrap();
+            let declared = UpstreamProvenance::new(
+                "https://upstream.invalid/lib-1.0.tar.gz",
+                &format!("sha256:{digest}"),
+                "tar.gz",
+                Some("lib-1.0".to_owned()),
+                vec![cabin_core::UpstreamCopy::new(from.to_owned(), to.to_owned()).unwrap()],
+                Vec::new(),
+            )
+            .unwrap();
+            let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Missing);
+            let result = materialize_upstream(&declared, &archive, &dest, &mut fetch);
+            if let Some(detail) = defect {
+                assert!(
+                    matches!(
+                        &result,
+                        Err(MaterializeError::Defect(MaterializeDefect::CopyInvalid(found)))
+                            if *found == detail
+                    ),
+                    "{from} -> {to}: {result:?}"
+                );
+                continue;
+            }
+            result.unwrap();
+            assert_eq!(fs::read(dest.join(to)).unwrap(), b"config\n");
+            let mut sources: Vec<_> = fs::read_dir(dest.join("src"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            sources.sort();
+            assert_eq!(sources, ["lib.c"], "{from} -> {to}");
+        }
+        // Without a copy over it, `src/lib.c` is the first entry's.
+        let dest = dir.path().join("plain");
+        fs::create_dir_all(&dest).unwrap();
+        let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Missing);
+        materialize_upstream(&provenance(&digest, &[]), &archive, &dest, &mut fetch).unwrap();
+        assert_eq!(fs::read(dest.join("src/lib.c")).unwrap(), b"first\n");
     }
 
     /// Drive a real patch failure end to end and report its defect.
