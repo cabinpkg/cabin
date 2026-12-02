@@ -16,27 +16,7 @@ use assert_fs::TempDir;
 use assert_fs::prelude::*;
 
 fn fake_ninja_path() -> PathBuf {
-    // `cargo test` builds bins in the same target directory as
-    // the test binary.  Walk up to the deps directory's parent
-    // (e.g. `target/debug`) and look for the bin there.
-    let test_exe = std::env::current_exe().expect("current_exe");
-    let mut dir = test_exe
-        .parent()
-        .expect("test exe should live in a directory")
-        .to_path_buf();
-    if dir.file_name().and_then(|n| n.to_str()) == Some("deps") {
-        dir.pop();
-    }
-    let candidate = dir.join(format!(
-        "cabin-ninja-fake-ninja{}",
-        std::env::consts::EXE_SUFFIX
-    ));
-    assert!(
-        candidate.is_file(),
-        "expected fake ninja at {}; build cabin-ninja with `--features test-fake-ninja`",
-        candidate.display()
-    );
-    candidate
+    PathBuf::from(env!("CARGO_BIN_EXE_cabin-ninja-fake-ninja"))
 }
 
 #[test]

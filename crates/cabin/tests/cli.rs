@@ -163,15 +163,10 @@ fn require_external_tool(name: &str) {
 }
 
 fn workspace_test_bin(name: &str) -> PathBuf {
-    let test_exe = std::env::current_exe().expect("current_exe");
-    let mut dir = test_exe
-        .parent()
-        .expect("test exe should live in a directory")
-        .to_path_buf();
-    if dir.file_name().and_then(|n| n.to_str()) == Some("deps") {
-        dir.pop();
-    }
-    let candidate = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    // Cargo puts the binaries of one build side by side; where the test
+    // executable itself lives is not a stable layout.
+    let candidate = assert_cmd::cargo::cargo_bin("cabin")
+        .with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     assert!(
         candidate.is_file(),
         "expected test helper binary at {}; build the workspace tests with the matching fake-tool feature enabled",

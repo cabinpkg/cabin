@@ -21,27 +21,7 @@ use cabin_fmt::{
 };
 
 fn fake_formatter_path() -> PathBuf {
-    // `cargo test` builds bins in the same target directory as
-    // the test binary.  Walk up to the deps directory's parent
-    // (e.g. `target/debug`) and look for the bin there.
-    let test_exe = std::env::current_exe().expect("current_exe");
-    let mut dir = test_exe
-        .parent()
-        .expect("test exe should live in a directory")
-        .to_path_buf();
-    if dir.file_name().and_then(|n| n.to_str()) == Some("deps") {
-        dir.pop();
-    }
-    let candidate = dir.join(format!(
-        "cabin-fmt-fake-formatter{}",
-        std::env::consts::EXE_SUFFIX
-    ));
-    assert!(
-        candidate.is_file(),
-        "expected fake formatter at {}; build cabin-fmt with `--features test-fake-formatter`",
-        candidate.display()
-    );
-    candidate
+    PathBuf::from(env!("CARGO_BIN_EXE_cabin-fmt-fake-formatter"))
 }
 
 #[test]
