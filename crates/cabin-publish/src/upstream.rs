@@ -14,12 +14,13 @@
 //! probes belong to the publisher, not here.
 //!
 //! Only the archive download uses the network, through
-//! [`cabin_index_http::HttpClient`]; its integrity comes from the
+//! [`cabin_index_http::upstream::fetch`]; its integrity comes from the
 //! declared SHA-256, never from the transport.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use cabin_core::{PackageName, UpstreamFormat, UpstreamProvenance};
 use camino::Utf8Path;
@@ -71,8 +72,8 @@ pub enum UpstreamStageError {
     )]
     CacheMiss { package: String, path: PathBuf },
 
-    #[error("failed to download {url}: {message}")]
-    Download { url: String, message: String },
+    #[error(transparent)]
+    Download(#[from] cabin_index_http::upstream::UpstreamFetchError),
 
     #[error("downloaded archive for {label} hashes to {actual}, expected {expected}")]
     ChecksumMismatch {
@@ -141,36 +142,50 @@ pub fn resolve_archive(
             path: cached,
         });
     }
-    let client = cabin_index_http::HttpClient::with_redirect_budget(5);
-    let url = upstream.url().as_str();
-    let label = format!("{}-{}", package.name.base_name(), package.version);
-    let bytes = client
-        .download(url, &label)
-        .map_err(|err| UpstreamStageError::Download {
-            url: url.to_owned(),
-            message: err.to_string(),
-        })?;
-    eprintln!("fetched {url} ({} bytes)", bytes.len());
-    let actual = cabin_core::hash::hash_reader(bytes.as_slice())
-        .map_err(|source| io_error("hashing the download of", Path::new(url), source))?;
+    if let Some(parent) = cached.parent() {
+        fs::create_dir_all(parent).map_err(|source| io_error("creating", parent, source))?;
+    }
+    // Downloaded beside the content-addressed slot, to a file of this
+    // process alone, and renamed into the slot once it hashes to the
+    // pin, so a concurrent reader never sees a partial archive there.
+    // A checksum-invalid entry may still occupy the slot (that is why
+    // this is a miss); the rename replaces it, so cache corruption
+    // self-heals.
+    let staging = cached.with_extension(format!("part.{}", std::process::id()));
+    let staged = download_pinned(package, &staging, expected_hex).and_then(|()| {
+        fs::rename(&staging, &cached).map_err(|source| io_error("moving into", &cached, source))
+    });
+    if staged.is_err() {
+        let _ = fs::remove_file(&staging);
+    }
+    staged.map(|()| cached)
+}
+
+/// Download `package`'s archive to `staging` and require it to hash to
+/// the pin.
+fn download_pinned(
+    package: &UpstreamPackage<'_>,
+    staging: &Path,
+    expected_hex: &str,
+) -> Result<(), UpstreamStageError> {
+    let url = package.upstream.url().as_str();
+    cabin_index_http::upstream::fetch(
+        url,
+        staging,
+        Instant::now() + cabin_index_http::upstream::TRANSFER_CAP,
+    )?;
+    let actual = fs::File::open(staging)
+        .and_then(cabin_core::hash::hash_reader)
+        .map_err(|source| io_error("hashing the download at", staging, source))?;
     if actual != expected_hex {
         return Err(UpstreamStageError::ChecksumMismatch {
-            label,
+            label: format!("{}-{}", package.name.base_name(), package.version),
             actual,
             expected: expected_hex.to_owned(),
         });
     }
-    if let Some(parent) = cached.parent() {
-        fs::create_dir_all(parent).map_err(|source| io_error("creating", parent, source))?;
-    }
-    // Atomic sibling-rename write, so a concurrent reader never sees
-    // a partial archive at the content-addressed slot.  A checksum-
-    // invalid entry may still occupy the slot (that is why this is a
-    // miss); the rename replaces it, so cache corruption self-heals.
-    let staging = cached.with_extension("part");
-    fs::write(&staging, &bytes).map_err(|source| io_error("writing", &staging, source))?;
-    fs::rename(&staging, &cached).map_err(|source| io_error("moving into", &cached, source))?;
-    Ok(cached)
+    eprintln!("fetched {url}");
+    Ok(())
 }
 
 /// Materialize `package` from `archive` into `package_dir`, which

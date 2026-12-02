@@ -49,8 +49,9 @@
 //!
 //! The verifier child inherits the whole environment minus the
 //! credentials (`capture`).  The publisher-controlled upstream download
-//! is the one request that never sees a credential, and it runs on its
-//! own agent so it cannot.
+//! is the one request that never sees a credential: it is the client's
+//! own [`cabin_index_http::upstream::fetch`], which runs on an agent of
+//! its own.
 //!
 //! Ceilings, each either invisible on the ephemeral runner this is
 //! scheduled on or fail-safe:
@@ -62,9 +63,8 @@
 //! - the CA roots are `ureq`'s compiled-in `webpki-roots`, never
 //!   `SSL_CERT_FILE` or the system store - the same environment
 //!   ceiling the crate's proxy handling carries;
-//! - a redirect on the upstream download must be an absolute `https://`
-//!   URL: a relative `Location` fails the download, and a failed
-//!   upstream download is "verifying without it", never a rejection;
+//! - a failed upstream download is "verifying without it", never a
+//!   rejection;
 //! - `entry.json` and the PATCH body are `serde_json`'s compact
 //!   rendering, which may respell an exponent-form float or an integer
 //!   outside `i64`/`u64`.  Both are re-parsed by their only consumer,
@@ -93,7 +93,7 @@
 //!   [`std::process::exit`] and leaves both behind.
 
 use std::fs::File;
-use std::io::{Read, Write as _};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -122,14 +122,6 @@ const BUDGET: i64 = 300;
 /// The time limit for one transfer, never more than this however much
 /// budget is left.
 const TRANSFER_CAP: i64 = 120;
-
-/// The upstream archive's size cap, part of the documented provenance
-/// contract (`docs/manifest.md`) and the bound on runner disk.
-const MAX_UPSTREAM_BYTES: u64 = 268_435_456;
-
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-
-const MAX_REDIRECTS: usize = 50;
 
 /// The verification pass, end to end.
 ///
@@ -795,7 +787,8 @@ impl Pass {
         let cap = transfer_cap(self.budget);
         let began = self.seconds();
         let path = workdir.join("upstream-archive");
-        let downloaded = download_upstream(&url, &path, cap).is_ok();
+        let deadline = Instant::now() + Duration::from_secs(u64::try_from(cap).unwrap_or(0));
+        let downloaded = cabin_index_http::upstream::fetch(&url, &path, deadline).is_ok();
         if !downloaded {
             eprintln!("{name}@{version}: upstream archive download failed; verifying without it");
         }
@@ -1338,47 +1331,6 @@ fn capture(command: &mut Command) -> Option<String> {
         .then(|| captured_bytes(&output.stdout))
 }
 
-/// `ureq` has no per-hop scheme policy, so the redirect chain is walked
-/// by hand over an agent that follows none of it, and no request in the
-/// chain carries a credential.  `cap` bounds the whole transfer,
-/// which an agent timeout alone would not: the deadline is re-derived
-/// for every hop and checked again inside the body copy, so a
-/// slow-dripping server cannot outlive the budget.
-fn download_upstream(url: &str, path: &Path, cap: i64) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(u64::try_from(cap).unwrap_or(0));
-    let mut url = url.to_owned();
-    for _ in 0..=MAX_REDIRECTS {
-        if !is_https(&url) {
-            bail!("the upstream url is not an absolute https url: {url}");
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            bail!("the upstream transfer exceeded {cap}s");
-        }
-        // A connect may never spend more than what is left of the
-        // transfer cap, so the hop's agent clamps one to the other.
-        let agent = ureq::AgentBuilder::new()
-            .redirects(0)
-            .timeout_connect(CONNECT_TIMEOUT.min(remaining))
-            .build();
-        let response = agent.get(&url).timeout(remaining).call()?;
-        match redirect(&response) {
-            Some(location) => url = location,
-            None => return store(response, path, deadline),
-        }
-    }
-    bail!("the upstream url redirected more than {MAX_REDIRECTS} times")
-}
-
-/// Scheme matching is case-insensitive.  The *stored* URL already
-/// passed a lowercase `https://` check in `Pass::upstream`, so only a
-/// redirect hop can arrive spelled `HTTPS://` - and it must still be
-/// absolute (the relative-`Location` ceiling in the module doc).
-fn is_https(url: &str) -> bool {
-    url.get(..8)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
-}
-
 /// The walk's indices: a valid integer count of at least one walks
 /// `0..n`, and everything else - an empty count, a non-integer, zero
 /// or a negative - walks nothing.
@@ -1391,67 +1343,6 @@ fn loop_indices(count: &str) -> Vec<usize> {
     match limit {
         Some(limit) if limit >= 1 => (0..usize::try_from(limit).unwrap_or(0)).collect(),
         _ => Vec::new(),
-    }
-}
-
-/// Where a 3xx points, which is the only reason to make another
-/// request: a redirect is followed exactly when it carries a
-/// `Location`.
-fn redirect(response: &ureq::Response) -> Option<String> {
-    (300..400)
-        .contains(&response.status())
-        .then(|| response.header("Location"))
-        .flatten()
-        .map(str::to_owned)
-}
-
-/// The response body to a file, refusing the size cap on the declared
-/// length *and* on what actually arrives - a server may understate
-/// `Content-Length`, or send none at all.
-fn store(response: ureq::Response, path: &Path, deadline: Instant) -> Result<()> {
-    let declared = response
-        .header("Content-Length")
-        .and_then(|value| value.parse::<u64>().ok());
-    copy_capped(
-        response.into_reader(),
-        declared,
-        path,
-        deadline,
-        MAX_UPSTREAM_BYTES,
-    )
-}
-
-/// Split from [`store`] because a `ureq::Response` needs a live socket:
-/// the cap and the deadline are proven over plain readers, and no
-/// harness can overstate a `Content-Length` or move 256 MiB per run.
-fn copy_capped(
-    mut reader: impl Read,
-    declared: Option<u64>,
-    path: &Path,
-    deadline: Instant,
-    cap: u64,
-) -> Result<()> {
-    if let Some(declared) = declared
-        && declared > cap
-    {
-        bail!("the upstream archive declares {declared} bytes");
-    }
-    let mut file = File::create(path)?;
-    let mut buffer = vec![0_u8; 64 * 1024];
-    let mut total = 0_u64;
-    loop {
-        let read = reader.read(&mut buffer)?;
-        if read == 0 {
-            return Ok(());
-        }
-        total += u64::try_from(read).unwrap_or(u64::MAX);
-        if total > cap {
-            bail!("the upstream archive exceeds {cap} bytes");
-        }
-        if Instant::now() >= deadline {
-            bail!("the upstream transfer ran out of time");
-        }
-        file.write_all(&buffer[..read])?;
     }
 }
 
@@ -1724,46 +1615,6 @@ mod tests {
         assert!(loop_indices("3\n2").is_empty());
         assert!(loop_indices("-3").is_empty());
         assert!(loop_indices("three").is_empty());
-    }
-
-    #[test]
-    fn the_redirect_scheme_matches_case_insensitively() {
-        assert!(is_https("https://example.invalid/a"));
-        assert!(is_https("HTTPS://example.invalid/a"));
-        assert!(is_https("hTtPs://example.invalid/a"));
-        assert!(!is_https("http://example.invalid/a"));
-        assert!(!is_https("HTTP://example.invalid/a"));
-        assert!(!is_https("/relative/path"));
-        assert!(!is_https("https:/"));
-        assert!(!is_https(""));
-    }
-
-    /// The size cap fires on an overstated `Content-Length` before
-    /// a byte moves and on the counted bytes as they arrive, and the
-    /// whole-transfer deadline lives inside the same loop.  The caps
-    /// here are small stand-ins: the real 256 MiB constant reaches
-    /// [`copy_capped`] only through [`store`], and moving that much per
-    /// test is what this seam exists to avoid.
-    #[test]
-    fn the_upstream_copy_refuses_the_cap_and_the_deadline() {
-        let dir = tempfile::TempDir::new().expect("a scratch directory");
-        let path = dir.path().join("upstream-archive");
-        let soon = Instant::now() + Duration::from_mins(1);
-        // Declared over the cap: refused before a byte moves.
-        assert!(copy_capped(std::io::empty(), Some(9), &path, soon, 8).is_err());
-        // Understated declaration: the count catches what arrives, and
-        // so does a body that declared nothing at all.
-        assert!(copy_capped(std::io::repeat(0).take(9), Some(1), &path, soon, 8).is_err());
-        assert!(copy_capped(std::io::repeat(0).take(9), None, &path, soon, 8).is_err());
-        // Under the cap: the bytes land.
-        copy_capped(std::io::repeat(7).take(8), None, &path, soon, 8).expect("under the cap");
-        assert_eq!(std::fs::read(&path).expect("the stored file"), [7; 8]);
-        // A deadline already passed stops a transfer that still has
-        // bytes - but an empty body completes: there is no read left to
-        // run out of time.  `now` is over by the time the loop looks.
-        let passed = Instant::now();
-        assert!(copy_capped(std::io::repeat(0).take(9), None, &path, passed, 100).is_err());
-        copy_capped(std::io::empty(), None, &path, passed, 8).expect("an empty body");
     }
 
     /// The resolution lookup matches the listing's own rendered

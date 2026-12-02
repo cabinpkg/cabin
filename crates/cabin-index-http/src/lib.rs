@@ -16,6 +16,9 @@
 //!
 //! - it issues `GET` requests for `config.json`, `packages/<name>.json`,
 //!   and (when the CLI calls [`HttpClient::download_stream`]) artifact URLs;
+//! - it downloads a `[package.upstream]` archive from the URL a
+//!   manifest pins ([`upstream::fetch`]), on an agent of its own that
+//!   holds no credential;
 //! - it never POSTs, PUTs, or otherwise mutates a remote registry;
 //! - it attaches `Authorization: Bearer <token>` only when the caller
 //!   supplies a credential ([`HttpClient::with_auth`]), only to the
@@ -33,6 +36,7 @@
 pub mod client;
 pub mod error;
 pub mod source;
+pub mod upstream;
 
 pub use client::{HttpClient, RegistryAuth};
 pub use error::IndexHttpError;
