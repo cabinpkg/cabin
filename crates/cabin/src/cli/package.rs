@@ -181,6 +181,19 @@ pub(super) fn publish(
         batch.push((staged, manifest_path));
     }
     if !args.no_verify {
+        // Trusted publishing mints the upload's token after this build,
+        // whose length must not spend that token's lifetime.  The reads
+        // of the build get a token of their own, revoked when dropped.
+        let reads = match &target {
+            PublishTarget::Remote(index)
+                if batch
+                    .iter()
+                    .any(|(staged, _)| !staged.package.dependencies.is_empty()) =>
+            {
+                verification_token(index, reporter)?
+            }
+            _ => None,
+        };
         let mut candidates = Vec::new();
         for (staged, manifest_path) in &batch {
             let dependencies = match &target {
@@ -207,7 +220,14 @@ pub(super) fn publish(
             ResolveFormat::Human => reporter,
             ResolveFormat::Json => reporter.on_stderr(),
         };
-        super::publish_verify::verify(&candidates, reporter, color)?;
+        super::publish_verify::verify(
+            &candidates,
+            reads
+                .as_ref()
+                .map(crate::cli::trustpub::ExchangedToken::token),
+            reporter,
+            color,
+        )?;
     }
 
     match target {
@@ -421,6 +441,48 @@ struct RemotePublishReport {
     warnings: Vec<String>,
 }
 
+fn no_api(origin: &str) -> String {
+    format!(
+        "registry `{origin}` does not declare an `api` URL in its config.json; publishing needs \
+         one to locate the registry API origin"
+    )
+}
+
+/// Exchange the run's OIDC token for a registry token at the `api`
+/// origin the registry's public config.json declares.
+fn exchange_token(index_url: &str, origin: &str) -> Result<crate::cli::trustpub::ExchangedToken> {
+    let discovery =
+        cabin_index_http::HttpIndex::open(index_url, cabin_index_http::HttpClient::new())?;
+    let Some(api) = discovery.api() else {
+        bail!(no_api(origin));
+    };
+    crate::cli::trustpub::exchange(origin, api)
+}
+
+/// The token a trusted-publishing run reads `registry` with while it
+/// verifies; `None` for a run whose credential, if it has one, is the
+/// stored one a build finds by itself.
+fn verification_token(
+    registry: &crate::cli::login::EffectiveRegistryIndex,
+    reporter: Reporter,
+) -> Result<Option<crate::cli::trustpub::ExchangedToken>> {
+    let origin = cabin_credentials::normalize_origin(&registry.url)?;
+    Ok(
+        match crate::cli::trustpub::publish_credential(
+            &registry.url,
+            &origin,
+            registry.user_chosen,
+            registry.from_cli,
+            reporter,
+        )? {
+            crate::cli::trustpub::PublishCredential::NeedsExchange => {
+                Some(exchange_token(&registry.url, &origin)?)
+            }
+            _ => None,
+        },
+    )
+}
+
 /// Publish a staged batch to a remote registry (`-Z remote-registry`):
 /// run the publish lints the local file-registry publish runs for
 /// EVERY package first, then upload the framed bytes - the same
@@ -435,8 +497,9 @@ struct RemotePublishReport {
 /// exchange.  An UPLOAD failure necessarily leaves the earlier
 /// members live (the registry has no cross-package transaction).
 /// One credential serves the whole batch: a trusted-publishing run
-/// exchanges exactly one OIDC token however many packages it
-/// publishes.
+/// exchanges exactly one OIDC token here however many packages it
+/// publishes (the build that precedes may have read the registry on
+/// one of its own, [`verification_token`]).
 ///
 /// The lint baselines ride the sparse-HTTP read path, authenticated
 /// when the registry declares `auth-required`; the uploads themselves go
@@ -462,12 +525,6 @@ fn publish_batch_to_remote_registry(
     // returned guard owns the minted token for exactly this function:
     // dropping it on any exit path best-effort revokes.
     let origin = cabin_credentials::normalize_origin(index_url)?;
-    let no_api = || {
-        format!(
-            "registry `{origin}` does not declare an `api` URL in its config.json; publishing \
-             needs one to locate the registry API origin"
-        )
-    };
     let (exchanged, token, index) = match crate::cli::trustpub::publish_credential(
         index_url,
         &origin,
@@ -476,12 +533,7 @@ fn publish_batch_to_remote_registry(
         reporter,
     )? {
         crate::cli::trustpub::PublishCredential::NeedsExchange => {
-            let discovery =
-                cabin_index_http::HttpIndex::open(index_url, cabin_index_http::HttpClient::new())?;
-            let Some(api) = discovery.api() else {
-                bail!(no_api());
-            };
-            let exchanged = crate::cli::trustpub::exchange(&origin, api)?;
+            let exchanged = exchange_token(index_url, &origin)?;
             let token = exchanged.token().clone();
             let client = cabin_index_http::HttpClient::new().with_auth(
                 cabin_index_http::RegistryAuth::for_index_url(index_url, token.clone())?,
@@ -539,7 +591,7 @@ fn publish_batch_to_remote_registry(
         Some(exchanged) => exchanged.api_url(),
         None => match index.api() {
             Some(api) => api,
-            None => bail!(no_api()),
+            None => bail!(no_api(&origin)),
         },
     };
     reporter.aux_verbose(format_args!(

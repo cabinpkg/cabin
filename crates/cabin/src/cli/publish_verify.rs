@@ -42,8 +42,11 @@ pub(super) fn file_registry(dir: &Path) -> Result<ResolvedIndexSource> {
 /// Build every package of `batch` from its staged archive.  Each
 /// comes with the registry its dependencies are read from, `None`
 /// when there is none to read and the batch is its own only source.
+/// `token` is the credential for those registries when it is not a
+/// stored one.
 pub(super) fn verify(
     batch: &[(&StagedPackage, Option<ResolvedIndexSource>)],
+    token: Option<&cabin_credentials::Token>,
     reporter: Reporter,
     color: cabin_core::ColorChoice,
 ) -> Result<()> {
@@ -80,6 +83,7 @@ pub(super) fn verify(
                 registry: &registry,
                 names: &names,
                 target,
+                token,
             },
             reporter,
             color,

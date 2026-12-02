@@ -3383,18 +3383,35 @@ impl TrustpubRegistryServer {
     /// instead of this server itself - the hostile shape a
     /// project-steered loopback index can take.
     fn start_with_api(api_override: Option<&str>, mutation_statuses: &'static [u16]) -> Self {
+        Self::start_inner(api_override, None, mutation_statuses)
+    }
+
+    /// Like [`Self::start`], but an `auth-required` registry that
+    /// serves the file registry at `root` to a request carrying
+    /// [`MINTED_TOKEN`].
+    fn start_serving(root: PathBuf, mutation_statuses: &'static [u16]) -> Self {
+        Self::start_inner(None, Some(root), mutation_statuses)
+    }
+
+    fn start_inner(
+        api_override: Option<&str>,
+        root: Option<PathBuf>,
+        mutation_statuses: &'static [u16],
+    ) -> Self {
         let server = std::sync::Arc::new(
             tiny_http::Server::http("127.0.0.1:0").expect("bind tiny_http on loopback"),
         );
         let addr = server.server_addr().to_ip().expect("loopback addr");
         let url = format!("http://{addr}");
         let api_value = api_override.map_or_else(|| url.clone(), str::to_owned);
+        let auth_required = root.is_some();
         let config = format!(
             r#"{{
     "schema": 2,
     "kind": "file-registry",
     "packages": "packages",
     "archives": "archives",
+    "auth-required": {auth_required},
     "api": "{api_value}"
 }}"#
         );
@@ -3476,6 +3493,20 @@ impl TrustpubRegistryServer {
                         );
                     }
                     let _ = req.respond(response);
+                } else if authorization.as_deref() != Some(&format!("Bearer {MINTED_TOKEN}"))
+                    && root.is_some()
+                {
+                    let _ = req.respond(
+                        tiny_http::Response::from_string(
+                            r#"{"errors":[{"detail":"authentication required"}]}"#,
+                        )
+                        .with_status_code(401),
+                    );
+                } else if let Some(bytes) = root
+                    .as_ref()
+                    .and_then(|root| fs::read(root.join(path.trim_start_matches('/'))).ok())
+                {
+                    let _ = req.respond(tiny_http::Response::from_data(bytes));
                 } else {
                     // Package reads: nothing is published yet.
                     let _ = req.respond(tiny_http::Response::empty(404));
@@ -3581,21 +3612,18 @@ fn cabin_under_actions(oidc: &OidcServer) -> Command {
 /// The full happy path: with no explicit token under Actions, publish
 /// fetches the run's JWT (bearer + audience), exchanges it, publishes
 /// with the minted token, masks both secrets, and revokes on exit.
+/// The build that verifies a package without a registry dependency
+/// reads no registry, so it exchanges nothing.
 #[test]
 fn publish_auto_exchanges_under_github_actions() {
+    require_c_and_cxx_build_tools();
     let registry = TrustpubRegistryServer::start(&[201]);
     let oidc = OidcServer::start();
     let dir = TempDir::new().unwrap();
     write_scoped_publishable_package(dir.path());
 
     let assertion = cabin_under_actions(&oidc)
-        .args([
-            "-Z",
-            "remote-registry",
-            "publish",
-            "--no-verify",
-            "--manifest-path",
-        ])
+        .args(["-Z", "remote-registry", "publish", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
         .args(["--index-url", &registry.url])
         .assert()
@@ -3652,6 +3680,76 @@ fn publish_auto_exchanges_under_github_actions() {
     assert_eq!(
         captured[1].authorization.as_deref(),
         Some(&*format!("Bearer {MINTED_TOKEN}"))
+    );
+}
+
+/// A trusted-publishing run holds no stored credential, so the build
+/// that verifies a package reads its dependency from an `auth-required`
+/// registry on a token of its own, revoked before the upload's is
+/// minted.
+#[test]
+fn trusted_publishing_reads_the_registry_while_it_verifies() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let dep = dir.path().join("dep");
+    write_scoped_publishable_package(&dep);
+    let served = dir.path().join("registry");
+    cabin()
+        .args(["publish", "--no-verify", "--manifest-path"])
+        .arg(dep.join("cabin.toml"))
+        .arg("--registry-dir")
+        .arg(&served)
+        .assert()
+        .success();
+    let registry = TrustpubRegistryServer::start_serving(served, &[201]);
+    let oidc = OidcServer::start();
+    let app = dir.path().join("app");
+    assert_fs::fixture::ChildPath::new(app.join("cabin.toml"))
+        .write_str(
+            r#"[package]
+name = "acme/app"
+version = "0.1.0"
+license = "MIT"
+c-standard = "c11"
+
+[dependencies]
+"acme/demo" = "0.1.0"
+
+[target.app]
+type = "executable"
+sources = ["src/main.c"]
+deps = ["acme/demo"]
+"#,
+        )
+        .unwrap();
+    assert_fs::fixture::ChildPath::new(app.join("src/main.c"))
+        .write_str("int demo(void);\nint main(void) { return demo(); }\n")
+        .unwrap();
+
+    cabin_under_actions(&oidc)
+        .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+        .arg(app.join("cabin.toml"))
+        .args(["--index-url", &registry.url])
+        .env("CABIN_CACHE_DIR", dir.path().join("cache"))
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Published acme/app 0.1.0"));
+
+    let captured = registry.captured();
+    let sequence: Vec<(&str, &str)> = captured
+        .iter()
+        .map(|c| (c.method.as_str(), c.path.as_str()))
+        .collect();
+    assert_eq!(
+        sequence,
+        [
+            ("PUT", "/api/v1/trusted_publishing/tokens"),
+            ("DELETE", "/api/v1/trusted_publishing/tokens"),
+            ("PUT", "/api/v1/trusted_publishing/tokens"),
+            ("PUT", "/api/v1/packages/acme/app/0.1.0"),
+            ("DELETE", "/api/v1/trusted_publishing/tokens"),
+        ],
+        "unexpected request sequence"
     );
 }
 

@@ -32,6 +32,9 @@ pub(crate) struct Candidates<'a> {
     pub(crate) registry: &'a Path,
     pub(crate) names: &'a BTreeSet<PackageName>,
     pub(crate) target: &'a crate::cli::config::ResolvedIndexSource,
+    /// The credential for `target` when it is not a stored one: the
+    /// token a trusted-publishing run minted.
+    pub(crate) token: Option<&'a cabin_credentials::Token>,
 }
 
 /// Where resolution reads package metadata: a file registry or a
@@ -660,7 +663,7 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
         // HTTP client the helper returns for connection reuse is
         // dropped here.
         cabin_core::SourceLocator::IndexUrl { url } => MetadataSource::Http(Box::new(
-            open_http_index(url, index_user_chosen, reporter)?.0,
+            open_http_index(url, index_user_chosen, None, reporter)?.0,
         )),
     };
     // Standard-aware version preference: the workspace consumer
@@ -1036,6 +1039,7 @@ pub(crate) fn run_artifact_pipeline(
         request.index_source,
         request.index_user_chosen,
         request.policy.frozen(),
+        request.candidates.and_then(|candidates| candidates.token),
         request.reporter,
     )?;
     let source = match request.candidates {
@@ -1179,6 +1183,7 @@ fn open_index_for_pipeline(
     index_source: &cabin_core::SourceLocator,
     index_user_chosen: bool,
     frozen: bool,
+    token: Option<&cabin_credentials::Token>,
     reporter: Reporter,
 ) -> Result<(MetadataSource, IndexAccess)> {
     match index_source {
@@ -1190,7 +1195,7 @@ fn open_index_for_pipeline(
             if frozen {
                 bail!(FROZEN_INDEX_URL_ERR);
             }
-            let (http_index, client) = open_http_index(url, index_user_chosen, reporter)?;
+            let (http_index, client) = open_http_index(url, index_user_chosen, token, reporter)?;
             Ok((
                 MetadataSource::Http(Box::new(http_index)),
                 IndexAccess::Http(client),
@@ -1223,14 +1228,22 @@ fn open_local_index(path: &Path) -> Result<cabin_index::FileIndex> {
 /// `user_chosen` reports how the caller arrived at `url`; it gates
 /// the origin-key-less `CABIN_REGISTRY_TOKEN` override, see
 /// [`index_origin_user_chosen`](crate::cli::config::index_origin_user_chosen).
+/// A `token` the caller holds for `url` takes the stored one's place.
 fn open_http_index(
     url: &str,
     user_chosen: bool,
+    token: Option<&cabin_credentials::Token>,
     reporter: Reporter,
 ) -> Result<(cabin_index_http::HttpIndex, cabin_index_http::HttpClient)> {
     let mut client = cabin_index_http::HttpClient::new();
-    if let Some(auth) = crate::cli::login::registry_auth_for_index_url(url, user_chosen, reporter)?
-    {
+    let auth = match token {
+        Some(token) => Some(cabin_index_http::RegistryAuth::for_index_url(
+            url,
+            token.clone(),
+        )?),
+        None => crate::cli::login::registry_auth_for_index_url(url, user_chosen, reporter)?,
+    };
+    if let Some(auth) = auth {
         client = client.with_auth(auth);
     }
     let http_index = cabin_index_http::HttpIndex::open(url, client)?;
