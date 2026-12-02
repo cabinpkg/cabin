@@ -68,7 +68,12 @@ One duplicate shape is deliberately *not* caught: two entries whose paths differ
 (`foo.c` and `FOO.c`).  They are distinct files on a case-sensitive filesystem, and rejecting them
 would refuse archives that are legitimate on Linux; on a case-insensitive filesystem (the default
 on macOS and Windows) the second overwrites the first.  Both still land inside the extraction
-target, so this is a content-confusion hazard, not a containment one.
+target, so this is a content-confusion hazard, not a containment one.  The upstream archive a
+package pins is extracted differently, because its tree is rebuilt on more than one host and has to
+come out the same on each: an entry whose path, or a directory above it, differs from an earlier
+entry's only by case or Unicode normalization (the paths are equal once lowercased and normalized
+to NFC) is skipped, so the first spelling is the one extracted
+([`foundation-ports.md`](foundation-ports.md#materialization-pipeline)).
 
 The caps are enforced against the bytes actually decompressed, never the sizes an archive's headers
 claim.  They are a *consumer* contract: `cabin package` does not itself enforce them, so a

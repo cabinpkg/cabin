@@ -129,9 +129,14 @@ therefore assembled by exactly what verifies:
 3. Safely extract the archive with the declared `strip-prefix`, under the full
    [extraction safety contract](package-format.md#extraction-safety-contract) - decompression-bomb
    caps, path-traversal protection, duplicate and conflicting entries - applied identically to
-   both formats.
+   both formats.  An entry whose path, or a directory above it, differs from an earlier entry's
+   only by case or Unicode normalization (the paths are equal once lowercased and normalized to
+   NFC) is skipped: the first spelling is the one extracted, whether or not the host's filesystem
+   tells the two apart.
 4. Apply the declared `[[package.upstream.copy]]` steps, placing prebuilt files under their
-   build-time names inside the extracted tree.
+   build-time names inside the extracted tree.  Paths are matched by their exact spelling on
+   every host: `from` names a file of the tree, and `to` replaces a file of that spelling or is a
+   path the tree holds under no spelling.
 5. Apply the declared `patches` as byte-exact unified diffs, then place each patch file itself
    into the tree at its declared path, so the published archive carries the patches its
    declaration names.
