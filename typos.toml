@@ -5,7 +5,7 @@ locale = "en-us"
 # `/Fo` is the MSVC `cl.exe` object-output flag.
 Fo = "Fo"
 # `restat` is the Ninja rule variable that makes Ninja look at an edge's
-# outputs again once its command has run.
+# outputs again once its command has run (maintainer-approved in #2488).
 restat = "restat"
 
 [default.extend-identifiers]
