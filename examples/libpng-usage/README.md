@@ -59,12 +59,12 @@ source set links on every architecture.
 ## Caching and offline
 
 Registry dependencies resolve through the hosted registry by default; verified packages download
-without an account or token - `cabin login` is only needed to
-publish (see
-[`docs/remote-registry.md`](../../docs/remote-registry.md)).  The first `cabin build` downloads both
-the libpng and zlib package archives, verifies their checksums, extracts them under Cabin's cache,
-and builds.  Subsequent builds reuse the cached archives without re-fetching them.  Resolving still
-consults the registry index, so a fully offline build needs a local index; see
+without an account or token - `cabin login` is only needed to publish (see
+[`docs/remote-registry.md`](../../docs/remote-registry.md)).  The first `cabin build` downloads the
+libpng and zlib [recipes](../../docs/artifacts.md#recipes) and the upstream archive each pins,
+verifies their checksums, rebuilds the source trees under Cabin's cache, and builds.  Subsequent
+builds reuse the cached archives without re-fetching them.  Resolving still consults the registry
+index, so a fully offline build needs a local index; see
 [`docs/vendoring-offline.md`](../../docs/vendoring-offline.md) for the `cabin vendor` +
 `--offline --index-path` workflow.
 

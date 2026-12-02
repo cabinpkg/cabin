@@ -17,8 +17,9 @@ target reaches every translation unit that includes spdlog's headers, and all th
 up sharing the single fmt package.
 
 This is **not** itself a port and does not vendor any sources.  The first `cabin build` resolves
-the three pinned dependencies against the registry index, downloads the published archives,
-verifies their checksums, extracts them under Cabin's cache, and then builds normally; subsequent
+the three pinned dependencies against the registry index, downloads each package's
+[recipe](../../docs/artifacts.md#recipes) and the upstream archive it pins, verifies their
+checksums, rebuilds the source trees under Cabin's cache, and then builds normally; subsequent
 builds reuse the cache.
 
 ## Build and run

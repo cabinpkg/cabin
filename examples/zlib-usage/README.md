@@ -10,9 +10,11 @@ This is **not** itself a port and does not vendor or copy zlib
 sources.  It demonstrates how to depend on a published registry
 package from a normal Cabin package.  The first `cabin build`
 resolves `"cabin-ports/zlib" = "=1.3.1"` against the registry
-index, downloads the published package archive, verifies its
-checksum, extracts it under Cabin's cache, and then builds
-normally; subsequent builds reuse the cache.
+index, downloads the package's
+[recipe](../../docs/artifacts.md#recipes) and the upstream
+archive it pins, verifies both checksums, rebuilds the source
+tree under Cabin's cache, and then builds normally; subsequent
+builds reuse the cache.
 
 ## Build and run
 

@@ -8,9 +8,10 @@ a query, and prints the library version and thread-safety mode.
 
 This is **not** itself a port and does not vendor or copy SQLite sources.  It demonstrates depending
 on a published registry package from a normal Cabin package.  The first `cabin build` resolves
-`"cabin-ports/sqlite3" = "=3.53.2"` against the registry index, downloads the published package
-archive, verifies its checksum, extracts it under Cabin's cache, and then builds normally;
-subsequent builds reuse the cache.
+`"cabin-ports/sqlite3" = "=3.53.2"` against the registry index, downloads the package's
+[recipe](../../docs/artifacts.md#recipes) and the upstream archive it pins, verifies both checksums,
+rebuilds the source tree under Cabin's cache, and then builds normally; subsequent builds reuse the
+cache.
 
 ## Build and run
 

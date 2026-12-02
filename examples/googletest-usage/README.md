@@ -15,9 +15,11 @@ calling `InitGoogleTest` + `RUN_ALL_TESTS`.
 
 This is **not** itself a port and does not vendor or copy GoogleTest
 sources.  The first `cabin test` resolves the dependency against the
-registry index, downloads the published package archive, verifies
-its checksum, extracts it under Cabin's cache, and then builds
-normally; subsequent runs reuse the cache.
+registry index, downloads the package's
+[recipe](../../docs/artifacts.md#recipes) and the upstream archive
+it pins, verifies both checksums, rebuilds the source tree under
+Cabin's cache, and then builds normally; subsequent runs reuse the
+cache.
 
 ## Run the tests
 

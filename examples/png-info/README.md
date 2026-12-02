@@ -16,9 +16,10 @@ headers alone.  Where [`libpng-usage/`](../libpng-usage) calls zlib directly, th
 real image data through both libraries without naming zlib.
 
 This is **not** itself a port and does not vendor any sources.  The first `cabin build` resolves
-both packages against the registry index, downloads the published archives, verifies their
-checksums, extracts them under Cabin's cache, and then builds normally; subsequent builds reuse
-the cache.
+both packages against the registry index, downloads each package's
+[recipe](../../docs/artifacts.md#recipes) and the upstream archive it pins, verifies their
+checksums, rebuilds the source trees under Cabin's cache, and then builds normally; subsequent
+builds reuse the cache.
 
 ## Build and run
 

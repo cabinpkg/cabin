@@ -16,10 +16,11 @@ cd examples/unit-test-gtest
 cabin test
 ```
 
-`cabin test` resolves the dependency (the first run downloads the published archive into Cabin's
-cache), builds the `stats` library and the `stats_gtest` test target, runs the produced binary,
-and folds the result into its own summary.  GoogleTest's per-test output goes to the test binary's
-stdout; Cabin reports the target as a whole:
+`cabin test` resolves the dependency (the first run downloads the package's
+[recipe](../../docs/artifacts.md#recipes) and the upstream archive it pins into Cabin's cache),
+builds the `stats` library and the `stats_gtest` test target, runs the produced binary, and folds
+the result into its own summary.  GoogleTest's per-test output goes to the test binary's stdout;
+Cabin reports the target as a whole:
 
 ```
 running 1 test
