@@ -20,7 +20,7 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 | `cabin build` | `cargo build` | Plans + invokes Ninja |
 | `cabin check` | `cargo check` | Reuses the build graph but compiles in syntax-only mode (`-fsyntax-only`; `/Zs` under MSVC); no objects or binaries |
 | `cabin clean` | `cargo clean` | Removes Cabin-generated build artifacts; `--gc` removes only those unused for a while (see [`profiles.md`](profiles.md#unused-build-outputs)) |
-| `cabin run` | `cargo run` | Builds and runs an exec target; `--` forwards args.  If a signal ends the process Cabin started (the [`[runner]`](config.md#runner), when one is configured), Cabin names that process and the signal on stderr and exits with 1. |
+| `cabin run` | `cargo run` | Builds and runs an `executable` target, or an `example` with `--example`; `--` forwards args.  If a signal ends the process Cabin started (the [`[runner]`](config.md#runner), when one is configured), Cabin names that process and the signal on stderr and exits with 1. |
 | `cabin test` | `cargo test` | Builds + runs `test` targets; `--` forwards args to each |
 | `cabin install` | `cargo install` | Builds a package's `executable` targets and copies them into `<root>/bin`: a registry package by name, or the package in `--path <dir>`.  See [`installing-programs.md`](installing-programs.md). |
 | `cabin uninstall` | `cargo uninstall` | Removes the executables `cabin install` put there |
@@ -50,8 +50,10 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 | `-j`, `--jobs <N>` | Number of parallel jobs for the build backend | identical |
 | `--locked` / `--frozen` | Lockfile policy | identical |
 | `--offline` | Forbid network access | identical |
-| `--bin <name>` | Pick an `executable` to run (`cabin run`), or the executables to install or remove (`cabin install` / `cabin uninstall`; repeatable) | matches Cargo's `cargo run --bin`; Cabin does *not* offer a Cargo-style `--target <name>` manifest-target selector on `cabin build` / `cabin test` (see below) |
-| `--test <name>` | Run only the named `test` target(s) (`cabin test` only; repeatable) | matches Cargo's `cargo test --test` |
+| `--bin <name>` | Pick an `executable` to run (`cabin run`), or the executables to build, check, install, or remove (`cabin build` / `cabin check` / `cabin install` / `cabin uninstall`; repeatable) | matches Cargo's `cargo run --bin`; Cabin does *not* offer a Cargo-style `--target <name>` manifest-target selector on `cabin build` / `cabin test` (see below) |
+| `--test <name>` | Run only the named `test` target(s) (`cabin test`), or build or check them (`cabin build` / `cabin check`); repeatable | matches Cargo's `--test` |
+| `--example <name>` | Pick an `example` to run (`cabin run`), or the examples to build or check (`cabin build` / `cabin check`; repeatable) | matches Cargo's `--example` |
+| `--lib <name>` | Build or check only the named `library` / `header-only` target(s) (`cabin build` / `cabin check`; repeatable) | Cargo's `--lib` takes no name: a Cargo package has one library, a Cabin package any number |
 | `--color <when>` | Terminal-color choice (`auto` / `always` / `never`) | identical wording; Cabin's env-var spelling is `CABIN_TERM_COLOR` |
 | `-v`, `--verbose` | Increase Cabin's status output volume; specify twice for very verbose output | identical |
 | `-q`, `--quiet` | Suppress Cabin-owned status messages (errors are unaffected) | identical |
@@ -103,17 +105,20 @@ for, as `cargo build --target` does (see
 
 Selection works through three other surfaces:
 
-- **`cabin run --bin <name>`** picks an `executable` to build and run - the same shape Cargo uses
-  for `cargo run --bin`.
+- **`cabin run --bin <name>`** picks an `executable` to build and run, and **`cabin run --example
+  <name>`** an `example` - the same shapes Cargo uses for `cargo run`.
 - **`cabin test`** builds every `test` target in the selected packages by default; **`cabin test
   --test <name>`** (repeatable) narrows the run to the named `test` targets - the same shape Cargo
   uses for `cargo test --test`.  Package selection narrows where the names are looked up.
 - **`cabin build`** builds every default-buildable target (`library`, `header-only`, `executable`)
-  in the selected packages.  Dev-only kinds (`test`, `example`) are excluded from this default and
-  reach the build graph only as transitive deps of a selected target.
+  in the selected packages.  Dev-only kinds (`test`, `example`) are excluded from this default.
+  **`--lib <name>`**, **`--bin <name>`**, **`--test <name>`**, and **`--example <name>`** (each
+  repeatable, and combinable) build only the named targets instead; `cabin check` takes the same
+  flags.
 
-Each explicit-kind selector uses a distinct flag name (`--bin`, `--test`), keeping `--target` for
-the platform triple.
+Each explicit-kind selector uses a distinct flag name (`--lib`, `--bin`, `--test`, `--example`),
+keeping `--target` for the platform triple.  A name is looked up in the selected packages, and a
+command given `--test` or `--example` activates their `[dev-dependencies]`, as `cabin test` does.
 
 Targets may declare `required-features` - the same feature-gating knob Cargo puts on `[[bin]]` /
 `[[test]]` sections.  Enumeration skips a gated target; explicitly selecting one without its

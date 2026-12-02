@@ -189,9 +189,9 @@ The same flag bundle applies to `cabin build`, `cabin metadata`, `cabin resolve`
 - **`cabin metadata`** reports `workspace.members`, `workspace.default_members`,
   `workspace.excluded_members`, and `workspace.selected_packages`.  All four lists are sorted by
   package name (or path, for `excluded_members`) so the JSON shape is deterministic.
-- **`cabin build`** plans only the C/C++ targets in the selected packages.  `cabin build` does not
-  offer a single-target selector flag, so the build always enumerates every default-buildable target
-  in the selected packages.  Unselected packages are not built, so the resulting `build.ninja` is
+- **`cabin build`** plans only the C/C++ targets in the selected packages: every default-buildable
+  target, or only the ones `--lib`, `--bin`, `--test`, and `--example` name (see
+  [Targets](targets.md)).  Unselected packages are not built, so the resulting `build.ninja` is
   the smallest graph that covers the request.
 - **`cabin resolve`** walks the **selected package closure** - the resolved selection plus every
   local path-dependency reachable from it - and unions every reachable member's versioned

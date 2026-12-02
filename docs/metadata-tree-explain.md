@@ -69,8 +69,8 @@ Rules:
 config inputs.
 
 `--kind {all|normal}` restricts the walk to one edge kind.  `all` (the default) walks every kind.
-Dev edges are declaration-only and never appear in the tree.  `cabin test` activates
-dev-dependencies for the selected primary packages; `cabin run` does not.  The filter therefore
+Dev edges are declaration-only and never appear in the tree.  Only a command that builds tests or
+examples activates dev-dependencies, for the selected primary packages.  The filter therefore
 exposes no `dev` value.
 
 Feature flags (`--features`, `--all-features`, and `--no-default-features`) go through the same

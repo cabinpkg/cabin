@@ -264,10 +264,11 @@ pub(crate) fn test(
             .cloned()
             .collect()
     } else {
-        select_named_test_targets(
+        select_named_targets(
             &prepared.graph,
             &prepared.resolved_selection.packages,
-            &all_test_selectors,
+            &[TargetKind::Test],
+            "--test",
             &args.test,
         )?
     };
@@ -397,47 +398,58 @@ pub(crate) fn test(
     Ok(())
 }
 
-/// Resolve the `--test <NAME>` selection: narrow `all` (the full
-/// `test`-target enumeration for the selected packages) to the
-/// requested names.  Every requested name must match a `test`
-/// target declared by a selected package; every match across
-/// those packages is kept, so two workspace members may run a
-/// same-named test in one invocation.  Diagnostics mirror
-/// `cabin run --bin`: an unknown name and a name that only
-/// matches another target kind get distinct messages.
-fn select_named_test_targets(
+/// Resolve a `--test <NAME>`-style selection: the targets of one
+/// of `kinds` that the selected packages declare under one of
+/// `names`.  Every requested name must match such a target; every
+/// match across those packages is kept, so two workspace members
+/// may build or run a same-named target in one invocation.
+/// Diagnostics mirror `cabin run --bin`: an unknown name and a name
+/// that only matches another target kind get distinct messages.
+pub(crate) fn select_named_targets(
     graph: &cabin_workspace::PackageGraph,
     selected_packages: &[usize],
-    all: &[ManifestTargetSelector],
+    kinds: &[TargetKind],
+    flag: &str,
     names: &[String],
 ) -> Result<Vec<ManifestTargetSelector>> {
-    // A `BTreeSet` dedupes repeated `--test` names and keeps the
-    // validation order deterministic.
+    // A `BTreeSet` dedupes repeated names and keeps the validation
+    // order deterministic.
     let requested: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+    let targets = || {
+        selected_packages.iter().flat_map(|&idx| {
+            let package = &graph.packages[idx].package;
+            package.targets.iter().map(move |target| (package, target))
+        })
+    };
     for &name in &requested {
-        if all.iter().any(|sel| sel.name == name) {
-            continue;
-        }
         // Walk every selected package before deciding which
         // diagnostic to emit: the kind-mismatch message must only
-        // fire when the name exists somewhere with another kind.
-        let other_kind = selected_packages
-            .iter()
-            .flat_map(|&idx| graph.packages[idx].package.targets.iter())
-            .find(|t| t.name.as_str() == name)
-            .map(|t| t.kind);
-        if let Some(kind) = other_kind {
+        // fire when the name exists nowhere with a wanted kind.
+        let mut matching = targets().filter(|(_, target)| target.name.as_str() == name);
+        if matching
+            .clone()
+            .any(|(_, target)| kinds.contains(&target.kind))
+        {
+            continue;
+        }
+        if let Some((_, other)) = matching.next() {
+            let expected: Vec<&str> = kinds.iter().map(|kind| kind.as_str()).collect();
             bail!(
-                "--test `{name}` matched a target of kind `{}`; expected `test`",
-                kind.as_str()
+                "{flag} `{name}` matched a target of kind `{}`; expected `{}`",
+                other.kind.as_str(),
+                expected.join("` or `")
             );
         }
-        bail!("--test `{name}` was not found in the selected packages");
+        bail!("{flag} `{name}` was not found in the selected packages");
     }
-    Ok(all
-        .iter()
-        .filter(|sel| requested.contains(sel.name.as_str()))
-        .cloned()
+    Ok(targets()
+        .filter(|(_, target)| {
+            kinds.contains(&target.kind) && requested.contains(target.name.as_str())
+        })
+        .map(|(package, target)| ManifestTargetSelector {
+            package: Some(package.name.as_str().to_owned()),
+            name: target.name.as_str().to_owned(),
+        })
         .collect())
 }
 
@@ -610,15 +622,13 @@ mod tests {
         }
     }
 
-    /// Enumerate the selection's `test` targets the way the
-    /// command does, then apply the `--test` name filter.
+    /// Apply the `--test` name filter the way the command does.
     fn named_selection(
         graph: &PackageGraph,
         selected: &[usize],
         names: &[String],
     ) -> Result<Vec<ManifestTargetSelector>> {
-        let all = select_targets_of_kind(graph, Some(selected), TargetKind::Test);
-        select_named_test_targets(graph, selected, &all, names)
+        select_named_targets(graph, selected, &[TargetKind::Test], "--test", names)
     }
 
     #[test]

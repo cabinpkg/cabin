@@ -2438,6 +2438,9 @@ mod metadata_tree_explain;
 #[path = "cli/cargo_interface.rs"]
 mod cargo_interface;
 
+#[path = "cli/named_targets.rs"]
+mod named_targets;
+
 // ---------------------------------------------------------------------------
 // diagnostic / error rendering
 // ---------------------------------------------------------------------------

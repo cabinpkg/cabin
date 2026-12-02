@@ -270,12 +270,14 @@ pub(crate) fn select_sysroot(
 /// Which packages' `[dev-dependencies]` a command activates.
 #[derive(Clone, Copy)]
 pub(crate) enum DevActivation {
-    /// `cabin build` / `cabin run`: dev deps stay declaration-only,
-    /// matching the dev-dep activation rule.
+    /// `cabin build` / `cabin run` naming no test or example: dev
+    /// deps stay declaration-only, matching the dev-dep activation
+    /// rule.
     Disabled,
-    /// `cabin test`: activate dev deps for the *selected* primary
-    /// packages so their `[dev-dependencies]` reach the resolver /
-    /// fetch pipeline.  Dev-deps never propagate transitively.
+    /// `cabin test`, and a command that names a test or an example:
+    /// activate dev deps for the *selected* primary packages so
+    /// their `[dev-dependencies]` reach the resolver / fetch
+    /// pipeline.  Dev-deps never propagate transitively.
     SelectedPrimaries,
 }
 
