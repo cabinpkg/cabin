@@ -2,11 +2,14 @@
 //! verifiable claim that a published package's source tree came from
 //! a pinned upstream archive.
 //!
-//! The declaration is inert metadata for consumers - resolving,
-//! fetching, and building a package never touches the upstream URL.
-//! Only the registry's external verification workflow downloads the
-//! archive and checks the published tree against it
-//! (`docs/remote-registry.md`, "The verifier's checks").
+//! For a package whose registry archive holds its source tree, the
+//! declaration is inert metadata for consumers - resolving, fetching,
+//! and building it never touches the upstream URL - and only the
+//! registry's external verification workflow downloads the archive
+//! and checks the published tree against it
+//! (`docs/remote-registry.md`, "The verifier's checks").  A package
+//! the registry stores as a recipe is rebuilt from the pinned archive
+//! where it is fetched (`docs/artifacts.md`, "Recipes").
 //!
 //! The declaration is a pinned HTTPS archive, an algorithm-prefixed
 //! checksum (`sha256:<hex>`), an optional single-component strip

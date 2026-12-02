@@ -1,14 +1,18 @@
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use atomic_write_file::AtomicWriteFile;
-use cabin_core::PackageName;
+use cabin_core::{PackageName, UpstreamProvenance};
 
-use crate::cache::{ArtifactCache, extraction_marker_path, partial_dir_sibling};
+use crate::cache::{
+    ArtifactCache, extraction_marker_path, partial_dir_sibling, upstream_archive_path,
+};
 use crate::error::ArtifactError;
-use crate::extract;
+use crate::extract::{self, SafeExtractOptions};
+use crate::recipe::{Recipe, RecipeError, holds_a_recipe_alone};
 
 /// What to materialize into the cache.
 #[derive(Debug, Clone)]
@@ -29,6 +33,37 @@ pub struct FetchEntry {
     /// hand in a [`FetchSource::LocalArchive`]; the HTTP index source
     /// hands in a [`FetchSource::Remote`] that downloads it.
     pub source: FetchSource,
+    /// `Some` when the archive is a recipe: how the upstream archive
+    /// its manifest pins is obtained, to rebuild the source tree from.
+    pub upstream: Option<UpstreamFetch>,
+}
+
+/// Downloads the upstream archive at a URL into a file.
+pub type DownloadUpstream =
+    dyn Fn(&str, &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> + Send + Sync;
+
+/// Where a recipe's upstream archive comes from when the cache lacks
+/// it.  The recipe's manifest names the archive and its SHA-256, which
+/// the bytes from either place must hash to.
+#[derive(Clone)]
+pub struct UpstreamFetch {
+    /// The root of the file registry the recipe came from, which may
+    /// carry the archive as `upstream/sha256/<hex>.<format>`.  Read
+    /// before the network, and under the rule of
+    /// [`FetchSource::LocalArchive`]: only a regular file inside the
+    /// root, reached without a symlink.
+    pub registry: Option<PathBuf>,
+    /// The download, or `None` when the run may not use the network.
+    pub download: Option<Arc<DownloadUpstream>>,
+}
+
+impl std::fmt::Debug for UpstreamFetch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpstreamFetch")
+            .field("registry", &self.registry)
+            .field("download", &self.download.is_some())
+            .finish()
+    }
 }
 
 /// Opens a remote archive's bytes as a stream.
@@ -80,8 +115,8 @@ pub struct FetchResult {
     pub packages: Vec<FetchedPackage>,
 }
 
-/// One fully-materialized package: archive verified, source extracted,
-/// `cabin.toml` validated.
+/// One fully-materialized package: archive verified, source extracted
+/// or rebuilt from the recipe, `cabin.toml` validated.
 #[derive(Debug, Clone)]
 pub struct FetchedPackage {
     pub name: PackageName,
@@ -129,10 +164,40 @@ fn fetch_one(
 ) -> Result<FetchedPackage, ArtifactError> {
     let hex = entry.checksum.hex();
     let archive_path = cache.archive_path(hex);
-    let source_dir = cache.source_dir(hex);
-
     ensure_archive(entry, &archive_path, hex, options.frozen)?;
-    ensure_source(entry, &archive_path, &source_dir, options.frozen)?;
+    let source_dir = match &entry.upstream {
+        None => {
+            let source_dir = cache.source_dir(hex);
+            let package = ensure_source(entry, &source_dir, options.frozen, |dest| {
+                extract::extract_zip(&archive_path, dest)
+            })?;
+            // A lockfile pins the archive's bytes and not what an index
+            // calls them, so the bytes decide: a tree that is a recipe
+            // and nothing else is never a source tree, cached or not,
+            // and `rebuild_recipe` refuses every other archive.
+            if let Some(upstream) = &package.upstream
+                && holds_a_recipe_alone(upstream, &source_dir, "").map_err(|source| {
+                    ArtifactError::Io {
+                        path: source_dir.clone(),
+                        source,
+                    }
+                })?
+            {
+                return Err(ArtifactError::RecipeAsArchive {
+                    name: entry.name.as_str().to_owned(),
+                    version: entry.version.to_string(),
+                });
+            }
+            source_dir
+        }
+        Some(upstream) => {
+            let source_dir = cache.recipe_dir(hex);
+            ensure_source(entry, &source_dir, options.frozen, |dest| {
+                rebuild_recipe(entry, upstream, cache, &archive_path, dest)
+            })?;
+            source_dir
+        }
+    };
 
     Ok(FetchedPackage {
         name: entry.name.clone(),
@@ -313,19 +378,142 @@ fn populate_archive(
     staged.commit().map_err(io_error)
 }
 
+/// Rebuild the recipe archived at `archive_path` into `dest`.  The
+/// recipe's own files are extracted beside `dest` for as long as that
+/// takes.
+fn rebuild_recipe(
+    entry: &FetchEntry,
+    fetch: &UpstreamFetch,
+    cache: &ArtifactCache,
+    archive_path: &Path,
+    dest: &Path,
+) -> Result<(), ArtifactError> {
+    let mut recipe_dir: OsString = dest.as_os_str().to_owned();
+    recipe_dir.push(".recipe");
+    let recipe_dir = PathBuf::from(recipe_dir);
+    let failed = |source| ArtifactError::Recipe {
+        name: entry.name.as_str().to_owned(),
+        version: entry.version.to_string(),
+        source,
+    };
+    let rebuilt = fs::create_dir_all(&recipe_dir)
+        .map_err(|source| ArtifactError::Io {
+            path: recipe_dir.clone(),
+            source,
+        })
+        .and_then(|()| {
+            // As for the upstream archive: the recipe's files are the
+            // same on a filesystem that ignores case.
+            extract::safe_extract_zip(
+                archive_path,
+                &recipe_dir,
+                SafeExtractOptions {
+                    skip_case_collisions: true,
+                    ..SafeExtractOptions::default()
+                },
+            )
+        })
+        .and_then(|()| {
+            let recipe = Recipe::load(&recipe_dir).map_err(failed)?;
+            if let Some(file) = recipe.foreign(&extract::zip_file_names(archive_path)?) {
+                return Err(failed(RecipeError::ForeignFile(file.to_owned())));
+            }
+            let upstream_archive = ensure_upstream(entry, fetch, cache, recipe.upstream())?;
+            recipe.rebuild(&upstream_archive, dest).map_err(failed)
+        });
+    let _ = fs::remove_dir_all(&recipe_dir);
+    rebuilt
+}
+
+/// The upstream archive `upstream` pins, in the cache: the cached file
+/// when it hashes to the pin, and otherwise one staged from `fetch` in
+/// a directory of this call alone and moved into the cache only once
+/// it hashes to the pin.
+fn ensure_upstream(
+    entry: &FetchEntry,
+    fetch: &UpstreamFetch,
+    cache: &ArtifactCache,
+    upstream: &UpstreamProvenance,
+) -> Result<PathBuf, ArtifactError> {
+    let hex = upstream.checksum().hex();
+    let cached = cache.upstream_path(upstream);
+    if cached.is_file() && hash_file(&cached)? == hex {
+        return Ok(cached);
+    }
+    let io_error = |source| ArtifactError::Io {
+        path: cached.clone(),
+        source,
+    };
+    let parent = cached.parent().unwrap_or(&cached);
+    fs::create_dir_all(parent).map_err(io_error)?;
+    // Created exclusively and removed when dropped: processes that
+    // share a cache, and in containers a process id, never stage into
+    // one file.
+    let scratch = tempfile::tempdir_in(parent).map_err(io_error)?;
+    let staging = scratch.path().join("archive");
+    stage_upstream(entry, fetch, upstream, &staging)?;
+    if hash_file(&staging)? != hex {
+        return Err(ArtifactError::UpstreamChecksumMismatch {
+            name: entry.name.as_str().to_owned(),
+            version: entry.version.to_string(),
+            url: upstream.url().as_str().to_owned(),
+            expected: hex.to_owned(),
+        });
+    }
+    fs::rename(&staging, &cached).map_err(io_error)?;
+    Ok(cached)
+}
+
+/// Write the upstream archive to `staging`: the file registry's copy
+/// when it carries one, a download otherwise.
+fn stage_upstream(
+    entry: &FetchEntry,
+    fetch: &UpstreamFetch,
+    upstream: &UpstreamProvenance,
+    staging: &Path,
+) -> Result<(), ArtifactError> {
+    let carried = fetch.registry.as_ref().and_then(|root| {
+        open_local_archive(entry, root, &root.join(upstream_archive_path(upstream))).ok()
+    });
+    if let Some(mut carried) = carried {
+        return File::create(staging)
+            .and_then(|mut staged| std::io::copy(&mut carried, &mut staged))
+            .map(drop)
+            .map_err(|source| ArtifactError::Io {
+                path: staging.to_path_buf(),
+                source,
+            });
+    }
+    let Some(download) = &fetch.download else {
+        return Err(ArtifactError::UpstreamUnavailable {
+            name: entry.name.as_str().to_owned(),
+            version: entry.version.to_string(),
+            url: upstream.url().as_str().to_owned(),
+        });
+    };
+    download(upstream.url().as_str(), staging).map_err(|source| ArtifactError::UpstreamDownload {
+        name: entry.name.as_str().to_owned(),
+        version: entry.version.to_string(),
+        source,
+    })
+}
+
+/// Make sure `source_dir` holds the entry's source tree: reused when
+/// its marker and manifest check out, and otherwise built by `build`
+/// in a sibling directory that takes its place only once it validates.
 #[tracing::instrument(level = "debug", skip_all, fields(hit = tracing::field::Empty))]
 fn ensure_source(
     entry: &FetchEntry,
-    archive_path: &Path,
     source_dir: &Path,
     frozen: bool,
-) -> Result<(), ArtifactError> {
+    build: impl FnOnce(&Path) -> Result<(), ArtifactError>,
+) -> Result<cabin_core::Package, ArtifactError> {
     let marker = extraction_marker_path(source_dir);
     if marker.is_file()
-        && extract::validate_extracted(source_dir, &entry.name, &entry.version).is_ok()
+        && let Ok(package) = extract::validate_extracted(source_dir, &entry.name, &entry.version)
     {
         tracing::Span::current().record("hit", 1);
-        return Ok(());
+        return Ok(package);
     }
     tracing::Span::current().record("hit", 0);
     if frozen {
@@ -362,12 +550,15 @@ fn ensure_source(
         path: tmp_dir.clone(),
         source,
     })?;
-    let extracted = extract::extract_zip(archive_path, &tmp_dir)
+    let ready = build(&tmp_dir)
         .and_then(|()| extract::validate_extracted(&tmp_dir, &entry.name, &entry.version));
-    if let Err(err) = extracted {
-        let _ = fs::remove_dir_all(&tmp_dir);
-        return Err(err);
-    }
+    let package = match ready {
+        Ok(package) => package,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            return Err(err);
+        }
+    };
     // Rename the validated tree into place.  A failure - including a
     // concurrent process having populated `source_dir` first, which
     // makes the rename onto a non-empty directory fail - removes the
@@ -390,7 +581,7 @@ fn ensure_source(
         path: marker.clone(),
         source,
     })?;
-    Ok(())
+    Ok(package)
 }
 
 fn hash_file(path: &Path) -> Result<String, ArtifactError> {
@@ -496,6 +687,7 @@ version = "{version}"
                 version: ver("10.2.1"),
                 checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
                 source: local(&dir, &archive),
+                upstream: None,
             }],
         };
         let result = fetch(&plan, &cache, FetchOptions::default()).unwrap();
@@ -537,6 +729,7 @@ version = "{version}"
             version: ver("1.0.0"),
             checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
             source,
+            upstream: None,
         };
         let honest = entry(local(&dir, &archive));
         let hostile = entry(remote(b"not the archive", None, &Arc::default()));
@@ -573,6 +766,7 @@ version = "{version}"
                 version: ver("10.2.1"),
                 checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
                 source: local(&dir, &archive),
+                upstream: None,
             }],
         };
         fetch(&plan, &cache, FetchOptions::default()).unwrap();
@@ -596,6 +790,7 @@ version = "{version}"
                 version: ver("10.2.1"),
                 checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
                 source: remote(&fs::read(archive.path()).unwrap(), None, &opened),
+                upstream: None,
             }],
         };
 
@@ -621,6 +816,7 @@ version = "{version}"
                 version: ver("10.2.1"),
                 checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
                 source: remote(&bytes[..bytes.len() / 2], Some("reset"), &Arc::default()),
+                upstream: None,
             }],
         };
 
@@ -654,6 +850,7 @@ version = "{version}"
                 version: ver("10.2.1"),
                 checksum: cabin_core::Checksum::parse(&bogus).unwrap(),
                 source: local(&dir, &archive),
+                upstream: None,
             }],
         };
         let err = fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
@@ -674,6 +871,7 @@ version = "{version}"
                 checksum: cabin_core::Checksum::parse(&format!("sha256:{}", "a".repeat(64)))
                     .unwrap(),
                 source: local(&dir, &dir.child("nope.tar.gz")),
+                upstream: None,
             }],
         };
         let err = fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
@@ -706,6 +904,7 @@ version = "{version}"
                         root: root.to_path_buf(),
                         path,
                     },
+                    upstream: None,
                 }],
             };
             fetch(&plan, &cache, FetchOptions::default()).unwrap_err()
@@ -776,6 +975,7 @@ version = "{version}"
                         root.path().display()
                     )),
                 },
+                upstream: None,
             }],
         };
         let err = fetch(&plan, &cache_root(dir.path()), FetchOptions::default()).unwrap_err();
@@ -803,6 +1003,7 @@ version = "{version}"
                         .path()
                         .join("packages/acme/../../archives/acme/fmt/fmt.zip"),
                 },
+                upstream: None,
             }],
         };
         fetch(&plan, &cache_root(dir.path()), FetchOptions::default()).unwrap();
@@ -820,6 +1021,7 @@ version = "{version}"
                 version: ver("10.2.1"),
                 checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
                 source: local(&dir, &archive),
+                upstream: None,
             }],
         };
         fetch(&plan, &cache, FetchOptions::default()).unwrap();
@@ -837,6 +1039,7 @@ version = "{version}"
                 checksum: cabin_core::Checksum::parse(&format!("sha256:{}", "b".repeat(64)))
                     .unwrap(),
                 source: local(&dir, &dir.child("ignored.tar.gz")),
+                upstream: None,
             }],
         };
         let err = fetch(&plan, &cache, FetchOptions { frozen: true }).unwrap_err();
@@ -855,6 +1058,7 @@ version = "{version}"
                 version: ver("10.2.1"),
                 checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
                 source: local(&dir, &archive),
+                upstream: None,
             }],
         };
         fetch(&plan, &cache, FetchOptions::default()).unwrap();
@@ -893,6 +1097,7 @@ version = "{version}"
                 version: ver("10.2.1"),
                 checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
                 source: local(&dir, &archive),
+                upstream: None,
             }],
         };
         fetch(&plan, &cache, FetchOptions::default()).unwrap();
@@ -933,6 +1138,7 @@ version = "{version}"
                 version: ver("10.2.1"),
                 checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
                 source: local(&dir, &archive),
+                upstream: None,
             }],
         };
         let err = fetch(&plan, &cache, FetchOptions { frozen: true }).unwrap_err();
@@ -973,6 +1179,7 @@ version = "{version}"
                 version: ver("10.2.1"),
                 checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
                 source: local(&dir, &archive),
+                upstream: None,
             }],
         };
         let err = fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
@@ -1004,9 +1211,190 @@ version = "{version}"
                 version: ver("10.2.1"),
                 checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
                 source: local(&dir, &archive),
+                upstream: None,
             }],
         };
         let err = fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
         assert!(matches!(err, ArtifactError::MissingArchiveManifest { .. }));
+    }
+
+    /// A recipe archive in `dir` that holds only its manifest, as a
+    /// local index names it, with the bytes and the SHA-256 of the
+    /// upstream archive the manifest pins.
+    fn recipe(dir: &TempDir, upstream: UpstreamFetch) -> (FetchPlan, Vec<u8>, String) {
+        use crate::recipe::tests::{UPSTREAM, manifest, upstream_archive};
+
+        let scratch = dir.path().join("lib-1.0.tar.gz");
+        let pin = upstream_archive(&scratch, &UPSTREAM);
+        let bytes = fs::read(&scratch).unwrap();
+        fs::remove_file(&scratch).unwrap();
+        let archive = dir.child("archives/lib.zip");
+        let hex = write_archive(&archive, &[("cabin.toml", &manifest(&pin, ""))]);
+        let plan = FetchPlan {
+            entries: vec![FetchEntry {
+                name: pkg("cabin-ports/lib"),
+                version: ver("1.0.0"),
+                checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
+                source: local(dir, &archive),
+                upstream: Some(upstream),
+            }],
+        };
+        (plan, bytes, pin)
+    }
+
+    /// The source tree of a recipe is rebuilt under `recipes/` from the
+    /// upstream archive the file registry carries, once: afterwards the
+    /// tree, and without it the cached upstream archive, serve a run
+    /// that can reach neither the registry's copy nor the network.
+    #[test]
+    fn a_recipe_is_rebuilt_from_the_upstream_archive_its_registry_carries() {
+        let dir = TempDir::new().unwrap();
+        let (plan, bytes, pin) = recipe(
+            &dir,
+            UpstreamFetch {
+                registry: Some(dir.path().to_path_buf()),
+                download: None,
+            },
+        );
+        let carried = dir.child(format!("upstream/sha256/{pin}.tar.gz"));
+        carried.write_binary(&bytes).unwrap();
+        let cache = cache_root(dir.path());
+
+        let fetched = fetch(&plan, &cache, FetchOptions::default()).unwrap();
+        let tree = &fetched.packages[0].source_dir;
+        assert_eq!(*tree, cache.recipe_dir(plan.entries[0].checksum.hex()));
+        assert!(tree.join("cabin.toml").is_file());
+        assert!(tree.join("src/lib.c").is_file());
+        assert!(!tree.join("docs").exists());
+        // The tree and its marker, and no scratch directory.
+        assert_eq!(fs::read_dir(tree.parent().unwrap()).unwrap().count(), 2);
+
+        fs::remove_file(carried.path()).unwrap();
+        fetch(&plan, &cache, FetchOptions { frozen: true }).unwrap();
+        fs::remove_dir_all(tree).unwrap();
+        let err = fetch(&plan, &cache, FetchOptions { frozen: true }).unwrap_err();
+        assert!(
+            matches!(err, ArtifactError::FrozenCacheMiss { .. }),
+            "{err}"
+        );
+        fetch(&plan, &cache, FetchOptions::default()).unwrap();
+        assert!(tree.join("src/lib.c").is_file());
+    }
+
+    /// The checksum a lockfile pins also pins what the archive is,
+    /// whatever an index calls it: one that holds a recipe and nothing
+    /// else is never a source tree, and one that holds any other file
+    /// is never rebuilt as a recipe.
+    #[test]
+    fn an_archive_is_a_recipe_or_a_source_tree_whatever_the_index_calls_it() {
+        use crate::recipe::tests::manifest;
+
+        let dir = TempDir::new().unwrap();
+        let carried = UpstreamFetch {
+            registry: Some(dir.path().to_path_buf()),
+            download: None,
+        };
+        let (mut plan, bytes, pin) = recipe(&dir, carried.clone());
+        dir.child(format!("upstream/sha256/{pin}.tar.gz"))
+            .write_binary(&bytes)
+            .unwrap();
+        let cache = cache_root(dir.path());
+
+        // Freshly extracted, and then as a tree an earlier Cabin left
+        // in the cache.
+        plan.entries[0].upstream = None;
+        for _ in 0..2 {
+            let err = fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
+            assert!(
+                matches!(err, ArtifactError::RecipeAsArchive { .. }),
+                "{err}"
+            );
+            let tree = cache.source_dir(plan.entries[0].checksum.hex());
+            fs::create_dir_all(&tree).unwrap();
+            fs::write(tree.join("cabin.toml"), manifest(&pin, "")).unwrap();
+            File::create(extraction_marker_path(&tree)).unwrap();
+        }
+
+        let archive = dir.child("archives/tree.zip");
+        let hex = write_archive(
+            &archive,
+            &[
+                ("cabin.toml", &manifest(&pin, "")),
+                ("src/lib.c", "int lib(void) { return 99; }\n"),
+            ],
+        );
+        plan.entries[0].checksum = cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap();
+        plan.entries[0].source = local(&dir, &archive);
+        fetch(&plan, &cache, FetchOptions::default()).unwrap();
+        plan.entries[0].upstream = Some(carried);
+        let err = fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                ArtifactError::Recipe { source: RecipeError::ForeignFile(file), .. }
+                    if file == "src/lib.c"
+            ),
+            "{err}"
+        );
+    }
+
+    /// The upstream archive is downloaded when neither the cache nor
+    /// the registry holds it.  Bytes that miss the recipe's pin fail
+    /// the fetch and leave nothing in the cache.
+    #[test]
+    fn a_recipe_downloads_the_upstream_archive_and_holds_it_to_the_pin() {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = TempDir::new().unwrap();
+        let downloads = Arc::new(AtomicUsize::new(0));
+        let served = Arc::new(Mutex::new(b"not the archive".to_vec()));
+        let download: Arc<DownloadUpstream> = {
+            let (downloads, served) = (Arc::clone(&downloads), Arc::clone(&served));
+            Arc::new(move |url: &str, dest: &Path| {
+                assert_eq!(url, "https://example.com/lib-1.0.tar.gz");
+                downloads.fetch_add(1, Ordering::Relaxed);
+                Ok(fs::write(dest, &*served.lock().unwrap())?)
+            })
+        };
+        let (plan, bytes, _) = recipe(
+            &dir,
+            UpstreamFetch {
+                registry: Some(dir.path().to_path_buf()),
+                download: Some(download),
+            },
+        );
+        let cache = cache_root(dir.path());
+
+        let err = fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
+        assert!(
+            matches!(err, ArtifactError::UpstreamChecksumMismatch { .. }),
+            "{err}"
+        );
+        let cached = dir.path().join("cache/upstream/sha256");
+        assert_eq!(fs::read_dir(&cached).unwrap().count(), 0);
+
+        *served.lock().unwrap() = bytes;
+        fetch(&plan, &cache, FetchOptions::default()).unwrap();
+        fetch(&plan, &cache, FetchOptions::default()).unwrap();
+        assert_eq!(downloads.load(Ordering::Relaxed), 2);
+        assert_eq!(fs::read_dir(&cached).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_recipe_fails_when_its_upstream_archive_is_nowhere_and_may_not_be_downloaded() {
+        let dir = TempDir::new().unwrap();
+        let (plan, ..) = recipe(
+            &dir,
+            UpstreamFetch {
+                registry: Some(dir.path().to_path_buf()),
+                download: None,
+            },
+        );
+        let err = fetch(&plan, &cache_root(dir.path()), FetchOptions::default()).unwrap_err();
+        assert!(
+            matches!(err, ArtifactError::UpstreamUnavailable { .. }),
+            "{err}"
+        );
     }
 }

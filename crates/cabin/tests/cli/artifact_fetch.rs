@@ -656,3 +656,165 @@ fn build_uses_separate_cache_dir_when_specified() {
     // The default cache must not have been populated.
     assert!(!cache_home.exists());
 }
+
+/// A registry package that is a recipe - here a C library a C++
+/// program links - is rebuilt from the upstream archive its manifest
+/// pins, which a file registry carries under `upstream/`, with the
+/// recipe's patch applied.  The lockfile pins the recipe's digest.
+/// An offline run with neither a cached nor a carried upstream archive
+/// stops instead of downloading it, and an index that calls the locked
+/// recipe an `archive` does not get it extracted as a source tree.
+#[test]
+fn build_rebuilds_a_recipe_from_the_upstream_archive_it_pins() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let index = dir.path().join("index");
+    let files = [
+        (
+            "include/answer.h",
+            r#"#ifdef __cplusplus
+extern "C" {
+#endif
+int answer(void);
+#ifdef __cplusplus
+}
+#endif
+"#,
+        ),
+        ("src/answer.c", "int answer(void) { return 1; }\n"),
+        ("docs/guide.txt", "not part of the package\n"),
+    ]
+    .map(|(path, body)| (path.to_owned(), body.to_owned()));
+    let pin = write_upstream_archive(&dir.path().join("answer-1.0.tar.gz"), "answer-1.0", &files);
+    let carried = index.join(format!("upstream/sha256/{pin}.tar.gz"));
+    fs::create_dir_all(carried.parent().unwrap()).unwrap();
+    fs::rename(dir.path().join("answer-1.0.tar.gz"), &carried).unwrap();
+
+    let recipe_manifest = format!(
+        r#"[package]
+name = "cabin-ports/answer"
+version = "1.0.0"
+c-standard = "c11"
+include = ["include", "src", "patches"]
+
+[package.upstream]
+url = "https://ports.invalid/answer-1.0.tar.gz"
+checksum = "sha256:{pin}"
+format = "tar.gz"
+strip-prefix = "answer-1.0"
+patches = ["patches/answer.patch"]
+
+[target.answer]
+type = "library"
+sources = ["src/answer.c"]
+include-dirs = ["include"]
+"#
+    );
+    let patch = "--- a/src/answer.c
++++ b/src/answer.c
+@@ -1 +1 @@
+-int answer(void) { return 1; }
++int answer(void) { return 42; }
+";
+    let hex = make_archive(
+        &index.join("archives/answer.zip"),
+        &[
+            ("cabin.toml", &recipe_manifest),
+            ("patches/answer.patch", patch),
+        ],
+    );
+    write_index_entry_of(
+        &index,
+        "cabin-ports/answer",
+        "1.0.0",
+        "{}",
+        &hex,
+        "recipe",
+        "../archives/answer.zip",
+    );
+    let app = assert_fs::fixture::ChildPath::new(dir.path().join("app"));
+    app.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[dependencies]
+"cabin-ports/answer" = "=1.0.0"
+
+[target.app]
+type = "executable"
+sources = ["src/main.cc"]
+deps = ["cabin-ports/answer"]
+"#,
+        )
+        .unwrap();
+    app.child("src/main.cc")
+        .write_str("#include \"answer.h\"\nint main() { return answer() == 42 ? 0 : 1; }\n")
+        .unwrap();
+
+    let build_dir = dir.path().join("build");
+    let cache = dir.path().join("cache");
+    cabin()
+        .args(["build", "--manifest-path"])
+        .arg(app.path().join("cabin.toml"))
+        .arg("--index-path")
+        .arg(&index)
+        .arg("--cache-dir")
+        .arg(&cache)
+        .arg("--build-dir")
+        .arg(&build_dir)
+        .assert()
+        .success();
+    let exe = build_dir.join("dev/packages/app").join(host_exe("app"));
+    assert!(std::process::Command::new(&exe).status().unwrap().success());
+
+    let lock = fs::read_to_string(app.path().join("cabin.lock")).unwrap();
+    assert!(
+        lock.contains(&format!("checksum = \"sha256:{hex}\"")),
+        "{lock}"
+    );
+    let tree = cache.join("recipes/sha256").join(&hex);
+    assert!(tree.join("patches/answer.patch").is_file());
+    assert!(!tree.join("docs").exists());
+    assert!(
+        cache
+            .join(format!("upstream/sha256/{pin}.tar.gz"))
+            .is_file()
+    );
+
+    fs::remove_file(&carried).unwrap();
+    cabin()
+        .args(["fetch", "--offline", "--manifest-path"])
+        .arg(app.path().join("cabin.toml"))
+        .arg("--index-path")
+        .arg(&index)
+        .arg("--cache-dir")
+        .arg(dir.path().join("empty-cache"))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "this run may not download https://ports.invalid/answer-1.0.tar.gz",
+        ));
+
+    write_index_entry_of(
+        &index,
+        "cabin-ports/answer",
+        "1.0.0",
+        "{}",
+        &hex,
+        "archive",
+        "../archives/answer.zip",
+    );
+    cabin()
+        .args(["fetch", "--locked", "--manifest-path"])
+        .arg(app.path().join("cabin.toml"))
+        .arg("--index-path")
+        .arg(&index)
+        .arg("--cache-dir")
+        .arg(&cache)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("holds a recipe and nothing else"));
+}

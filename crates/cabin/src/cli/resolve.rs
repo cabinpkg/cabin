@@ -353,6 +353,7 @@ pub(super) fn fetch(args: &FetchArgs, reporter: Reporter) -> Result<()> {
         index_source: &inputs.index_source,
         index_user_chosen: inputs.index_user_chosen,
         policy: inputs.policy,
+        offline,
         cache_dir: &inputs.cache_dir,
         reporter,
         seed: &seed,
@@ -831,6 +832,10 @@ pub(crate) struct ArtifactPipelineRequest<'a> {
     /// and artifact downloads this pipeline performs.
     pub(crate) index_user_chosen: bool,
     pub(crate) policy: LockPolicy,
+    /// Whether the run may not use the network.  An offline run has a
+    /// local index, so this only withholds the download of the
+    /// upstream archive a recipe pins.
+    pub(crate) offline: bool,
     pub(crate) cache_dir: &'a Path,
     pub(crate) reporter: Reporter,
     /// The pre-resolution seed computed over `initial_graph` with
@@ -1030,7 +1035,7 @@ pub(crate) fn run_artifact_pipeline(
         }
     }
 
-    let plan = build_fetch_plan(&output, &index, &access, &new_lockfile)?;
+    let plan = build_fetch_plan(&output, &index, &access, &new_lockfile, request.offline)?;
     let cache = ArtifactCache::new(request.cache_dir);
     let result = cabin_artifact::fetch(
         &plan,
@@ -1164,13 +1169,22 @@ fn open_http_index(
 /// `access` decides whether HTTP-resolved sources get the opener of
 /// their download here (so `cabin-artifact` stays HTTP-free) or
 /// whether the source path is handed straight through as a local file.
+/// A recipe also gets the download of the upstream archive it pins,
+/// unless the run is `offline`.
 #[tracing::instrument(level = "info", skip_all)]
 fn build_fetch_plan(
     output: &ResolveOutput,
     index: &PackageIndex,
     access: &IndexAccess,
     lockfile: &Lockfile,
+    offline: bool,
 ) -> Result<FetchPlan> {
+    let download_upstream = (!offline).then(|| {
+        std::sync::Arc::new(|url: &str, dest: &Path| {
+            let deadline = std::time::Instant::now() + cabin_index_http::upstream::TRANSFER_CAP;
+            Ok(cabin_index_http::upstream::fetch(url, dest, deadline)?)
+        }) as std::sync::Arc<cabin_artifact::DownloadUpstream>
+    });
     let mut entries = Vec::new();
     for resolved in &output.packages {
         // Local selections (a `[patch]` fork reached through a
@@ -1196,7 +1210,7 @@ fn build_fetch_plan(
             .find(&resolved.name)
             .filter(|locked| locked.version == resolved.version)
             .and_then(|locked| locked.checksum.clone());
-        let (source, checksum) = if let Some(pinned) = pinned_checksum {
+        let (source, checksum, kind) = if let Some(pinned) = pinned_checksum {
             let revision = meta
                 .revisions
                 .values()
@@ -1210,24 +1224,28 @@ fn build_fetch_plan(
                         resolved.version
                     )
                 })?;
-            (&revision.source, pinned.clone())
+            (&revision.source, pinned.clone(), revision.kind)
         } else {
-            let source = meta.source.as_ref().ok_or_else(|| {
-                anyhow::anyhow!(
-                    "package `{} {}` has no source artifact in the index",
-                    resolved.name.as_str(),
-                    resolved.version
-                )
-            })?;
-            let checksum = meta.checksum.clone().ok_or_else(|| {
-                anyhow::anyhow!(
-                    "missing checksum for `{} {}`; cabin fetch requires a sha256:<hex> entry in the index",
-                    resolved.name.as_str(),
-                    resolved.version
-                )
-            })?;
-            (source, checksum)
+            let revision = meta
+                .revision
+                .as_ref()
+                .and_then(|id| meta.revisions.get(id))
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "package `{} {}` has no source artifact in the index",
+                        resolved.name.as_str(),
+                        resolved.version
+                    )
+                })?;
+            (&revision.source, revision.checksum.clone(), revision.kind)
         };
+        // A file registry may carry the upstream archive itself.
+        let upstream =
+            (kind == cabin_index::SourceKind::Recipe).then(|| cabin_artifact::UpstreamFetch {
+                registry: matches!(source, cabin_index::SourceLocation::LocalPath(_))
+                    .then(|| index.root.clone()),
+                download: download_upstream.clone(),
+            });
         let fetch_source = match (source, access) {
             (cabin_index::SourceLocation::LocalPath(p), _) => {
                 cabin_artifact::FetchSource::LocalArchive {
@@ -1255,6 +1273,7 @@ fn build_fetch_plan(
             version: resolved.version.clone(),
             checksum,
             source: fetch_source,
+            upstream,
         });
     }
     Ok(FetchPlan { entries })

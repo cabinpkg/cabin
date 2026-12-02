@@ -134,6 +134,48 @@ pub enum ArtifactError {
         source: Box<dyn std::error::Error + Send + Sync>,
     },
 
+    #[error(
+        "the upstream archive of `{name} {version}` is neither cached nor in the registry directory, and this run may not download {}",
+        escape(url)
+    )]
+    UpstreamUnavailable {
+        name: String,
+        version: String,
+        url: String,
+    },
+
+    #[error("failed to download the upstream archive of `{name} {version}`")]
+    UpstreamDownload {
+        name: String,
+        version: String,
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+
+    #[error(
+        "the upstream archive of `{name} {version}` ({}) does not hash to sha256:{expected}, which its recipe pins",
+        escape(url)
+    )]
+    UpstreamChecksumMismatch {
+        name: String,
+        version: String,
+        url: String,
+        expected: String,
+    },
+
+    #[error(
+        "the index lists `{name} {version}` as a source archive, but its archive holds a recipe and nothing else"
+    )]
+    RecipeAsArchive { name: String, version: String },
+
+    #[error("failed to rebuild `{name} {version}` from its recipe")]
+    Recipe {
+        name: String,
+        version: String,
+        #[source]
+        source: crate::recipe::RecipeError,
+    },
+
     #[error("failed to read {}: {source}", escape(&path.display().to_string()))]
     Io {
         path: PathBuf,

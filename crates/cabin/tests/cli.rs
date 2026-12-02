@@ -266,6 +266,28 @@ fn write_index_entry(
     checksum: &str,
     source_path: &str,
 ) {
+    write_index_entry_of(
+        index_dir,
+        package,
+        version,
+        deps_json,
+        checksum,
+        "archive",
+        source_path,
+    );
+}
+
+/// [`write_index_entry`] for a source of `source_type`: `archive`, or
+/// `recipe` for an archive that holds a recipe.
+fn write_index_entry_of(
+    index_dir: &std::path::Path,
+    package: &str,
+    version: &str,
+    deps_json: &str,
+    checksum: &str,
+    source_type: &str,
+    source_path: &str,
+) {
     let revision = &checksum[..16];
     // Escaped, since a Windows absolute path holds backslashes.
     let source_path = serde_json::to_string(source_path).unwrap();
@@ -282,7 +304,7 @@ fn write_index_entry(
         "{revision}": {{
           "checksum": "sha256:{checksum}",
           "published-at": "2026-01-01T00:00:00Z",
-          "source": {{ "type": "archive", "path": {source_path}, "format": "zip" }}
+          "source": {{ "type": "{source_type}", "path": {source_path}, "format": "zip" }}
         }}
       }}
     }}

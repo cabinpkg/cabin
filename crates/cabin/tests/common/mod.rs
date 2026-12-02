@@ -21,7 +21,7 @@ mod foundation_port_smoke;
 mod ports_registry;
 
 #[allow(unused_imports)]
-pub use fake_ports::FakePortRepo;
+pub use fake_ports::{FakePortRepo, write_archive as write_upstream_archive};
 #[allow(unused_imports)]
 pub use foundation_port_smoke::{PortBuildRun, run_port_build_then_run};
 #[allow(unused_imports)]

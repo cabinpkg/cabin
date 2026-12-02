@@ -7,9 +7,9 @@ revision](#packaging-revisions), so `cabin.lock` can pin exact bytes and `cabin 
 build` can materialize registry packages.
 
 For `--index-path` local file indexes, HTTP, OCI, Git, and remote source paths are **not**
-supported.  The only source shape recognized there is `type = "archive"` / `format = "zip"` with
-a local filesystem `path`.  Sparse HTTP indexes are documented below and use the same archive source
-records after URL resolution.
+supported.  The only source shapes recognized there are `type = "archive"` and `type = "recipe"`,
+both `format = "zip"` with a local filesystem `path`.  Sparse HTTP indexes are documented below and
+use the same source records after URL resolution.
 
 ## Index sources
 
@@ -163,7 +163,7 @@ Each version's metadata:
 | `features` | no | omitted | Declared `[features]`, validated like a manifest's table.  Resolution selects a version for a feature request only when this table declares the feature; an entry that omits the field loads and declares only an empty `default`. |
 | `standards` | no | omitted | Declared per-target language-standard table (interface requirements plus `header-only` / `gnu-extensions` flags).  Absence, at any granularity, means unconstrained, so older entries that omit the field continue to load.  See [Standard metadata](#standard-metadata). |
 | `links` | no | omitted | Declared per-target [`links`](manifest.md#links) claims, keyed by target name.  Absence means the version claims nothing, so older entries that omit the field continue to load.  See [Links metadata](#links-metadata). |
-| `upstream` | no | omitted | Declared `[package.upstream]` provenance: `url`, the algorithm-prefixed upstream `checksum` (`sha256:<hex>`, distinct from a revision's archive `checksum`), `format`, optional `strip-prefix`, optional `patches` list, optional `copy` steps.  Loaded into the typed provenance model, whose validation rules match the manifest's ([`manifest.md`](manifest.md#packageupstream)).  Inert for resolution and fetching; older entries that omit the field continue to load. |
+| `upstream` | no | omitted | Declared `[package.upstream]` provenance: `url`, the algorithm-prefixed upstream `checksum` (`sha256:<hex>`, distinct from a revision's archive `checksum`), `format`, optional `strip-prefix`, optional `patches` list, optional `copy` steps.  Loaded into the typed provenance model, whose validation rules match the manifest's ([`manifest.md`](manifest.md#packageupstream)).  Inert for resolution and fetching - a [recipe](artifacts.md#recipes) is rebuilt from the manifest it stores, not from this field; older entries that omit the field continue to load. |
 | `license` | no | omitted | Declared [`license`](manifest.md#license) SPDX expression of the current revision, as the publishing Cabin validated it.  Metadata only: resolution and fetching never read it, and the index reader does not validate it, so an identifier newer than the reading Cabin's SPDX lists still loads.  Every publish declares one.  An entry published before that was required still loads during the hosted registry's private alpha; readers require the field before the public launch. |
 
 Unknown fields anywhere in the file are rejected.
@@ -248,7 +248,7 @@ Each revision's `source` block must take this exact shape:
 
 | Field | Allowed values | Description |
 | --- | --- | --- |
-| `type` | `"archive"` | Local source archives.  Other values (HTTP, OCI, Git, ...) produce a clear error. |
+| `type` | `"archive"`, `"recipe"` | `archive`: the archive holds the package's source tree.  `recipe`: it holds a [recipe](artifacts.md#recipes) the tree is rebuilt from.  The archive's contents have to agree with the value ([`artifacts.md`](artifacts.md#recipes)).  Other values (HTTP, OCI, Git, ...) produce a clear error. |
 | `path` | non-empty string | Filesystem path to the `.zip` archive, which must lie [inside the index root](#directory-layouts).  Relative paths are resolved against the directory containing the `<package>.json` file at load time. |
 | `format` | `"zip"` | Zip archives. |
 
@@ -384,7 +384,7 @@ these rules:
 - a revision's `published-at` is empty
 - `revisions` is present without a `revision` pointer, or the pointer does not name a listed revision
 - a revision carries `resolution` in a schema-1 file, or the current revision carries one
-- a `source.type` is anything other than `"archive"`
+- a `source.type` is anything other than `"archive"` or `"recipe"`
 - a `source.format` is anything other than `"zip"`
 - a `source.path` is empty
 - a `standards` interface cell carries an empty range (`max` older than `min`), or is a bare

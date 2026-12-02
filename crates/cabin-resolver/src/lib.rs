@@ -1313,6 +1313,7 @@ mod tests {
                     source: cabin_index::SourceLocation::LocalPath(std::path::PathBuf::from(
                         "unused.zip",
                     )),
+                    kind: cabin_index::SourceKind::Archive,
                     resolution: None,
                 },
             );

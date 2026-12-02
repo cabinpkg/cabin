@@ -1120,8 +1120,9 @@ pub struct Package {
     pub patches: PatchManifestSettings,
     /// Optional `[package.upstream]` provenance declaration.  Inert
     /// for consumers - nothing in resolution, fetching, or building
-    /// reads it; the registry's external verifier checks it against
-    /// the pinned upstream archive.
+    /// reads it - unless the registry stores the package as a recipe,
+    /// which fetching rebuilds from the archive this pins; the
+    /// registry's external verifier checks it against that archive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream: Option<crate::UpstreamProvenance>,
     /// `[package] license` - the SPDX license expression the package

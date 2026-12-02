@@ -15,17 +15,18 @@ atomic-write-file = { workspace = true }
 cabin-core = { workspace = true }
 cabin-fs = { workspace = true }
 cabin-manifest = { workspace = true }
+cabin-package = { workspace = true }
 camino = { workspace = true }
 flate2 = { workspace = true }
 semver = { workspace = true }
 tar = { workspace = true }
+tempfile = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 zip = { workspace = true }
 
 [dev-dependencies]
 assert_fs = { workspace = true }
-cabin-package = { workspace = true }
 predicates = "3"
 
 [lints]

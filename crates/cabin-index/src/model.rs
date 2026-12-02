@@ -123,9 +123,10 @@ pub struct VersionMetadata {
     /// claims nothing.
     pub links: BTreeMap<String, String>,
     /// Declared `[package.upstream]` provenance, typed.  Inert for
-    /// resolution and fetching - Cabin never downloads the upstream
-    /// URL; the registry's external verifier consumes it.  `None`
-    /// for entries that declare none.
+    /// resolution and fetching - a recipe is rebuilt from what its
+    /// own manifest pins, never from this field; the registry's
+    /// external verifier consumes it.  `None` for entries that
+    /// declare none.
     pub upstream: Option<cabin_core::UpstreamProvenance>,
     /// Declared `[package] license` SPDX expression of the current
     /// revision, as published and not validated by this reader.
@@ -231,6 +232,8 @@ pub struct RevisionMetadata {
     /// Where this revision's source archive lives, already resolved
     /// by the loader.
     pub source: SourceLocation,
+    /// What that archive holds.
+    pub kind: SourceKind,
     /// This revision's resolution metadata when it differs from the
     /// version's, which belongs to the current revision.  `None` means
     /// the revision resolves exactly as the version does.  Boxed: few
@@ -271,6 +274,17 @@ pub struct IndexPackageDependency {
     /// every platform - and builds evaluate the package manifest's
     /// own copy for the platform they build for.
     pub condition: Option<Condition>,
+}
+
+/// What a revision's archive holds: the `type` of its `source`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceKind {
+    /// `archive`: the package's source tree.
+    Archive,
+    /// `recipe`: the manifest, the patches it declares and its build
+    /// script, from which Cabin rebuilds the source tree out of the
+    /// upstream archive the manifest pins.
+    Recipe,
 }
 
 /// Where a version's source archive lives on disk or on the network,

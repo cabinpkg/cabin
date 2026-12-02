@@ -211,7 +211,9 @@ to = "{}"
     }
 }
 
-fn write_archive(path: &Path, prefix: &str, files: &[(String, String)]) -> String {
+/// Write a `tar.gz` of `files` under the root directory `prefix`,
+/// returning its SHA-256 in hex.
+pub fn write_archive(path: &Path, prefix: &str, files: &[(String, String)]) -> String {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).expect("archive parent dir");
     }

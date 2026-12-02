@@ -211,6 +211,7 @@ pub fn assert_package_round_trips(spec: &[u8]) -> bool {
                 source: FetchSource::Remote(std::sync::Arc::new(move || {
                     Ok(Box::new(std::io::Cursor::new(archive.clone())))
                 })),
+                upstream: None,
             }],
         },
         &ArtifactCache::new(scratch.path().join("cache")),
