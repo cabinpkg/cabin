@@ -270,18 +270,42 @@ pub(crate) fn install(
             runtime_libraries.insert(library.clone());
         }
     }
-    let exports = libraries.iter().map(|library| {
-        let export = plan_graph.exports.get(&(name.to_owned(), library.clone()));
-        export.expect("the plan exports each selected library")
-    });
-    let (archives, include_dirs): (Vec<_>, Vec<_>) = exports
-        .map(|export| (&export.libraries[..], &export.include_dirs[..]))
+    let exported: Vec<_> = libraries
+        .iter()
+        .map(|library| {
+            let export = plan_graph.exports.get(&(name.to_owned(), library.clone()));
+            cabin_install::metadata::Library {
+                name: library,
+                export: export.expect("the plan exports each selected library"),
+            }
+        })
+        .collect();
+    let (archives, include_dirs): (Vec<_>, Vec<_>) = exported
+        .iter()
+        .map(|library| {
+            (
+                &library.export.libraries[..],
+                &library.export.include_dirs[..],
+            )
+        })
         .unzip();
     files.extend(cabin_install::library::files(
         &archives.concat(),
         &include_dirs.concat(),
-        cabin_build::owner::OWNER_FILENAME,
     )?);
+    let headers = files.iter().any(|(path, _)| path.starts_with("include/"));
+    let metadata = cabin_install::metadata::files(
+        &package.package.name,
+        &package.package.version,
+        &exported,
+        headers,
+    )?;
+    for (i, (path, text)) in metadata.into_iter().enumerate() {
+        let written = scratch.path().join(format!("metadata-{i}"));
+        std::fs::write(&written, text)
+            .with_context(|| format!("failed to write {}", written.display()))?;
+        files.push((path, written));
+    }
 
     let identity = &prepared.detection_report.lead().identity;
     let record = cabin_install::Package {

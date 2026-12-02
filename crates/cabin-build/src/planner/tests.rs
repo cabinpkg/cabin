@@ -7044,6 +7044,50 @@ fn the_build_machine_builds_no_shared_library() {
     );
 }
 
+/// A library whose dependents are refused for the two definitions of
+/// a macro it passes on is not exported with one of them picked.
+#[test]
+fn a_library_that_passes_on_conflicting_defines_is_not_exported() {
+    let library = |name: &str, define: &str| {
+        let mut library = target(name, TargetKind::Library, &[&format!("src/{name}.c")], &[]);
+        library.interface_defines = vec![define.to_owned()];
+        library
+    };
+    let mut api = library("api", "MODE=1");
+    api.deps.push(cabin_core::TargetDep {
+        reference: "base".to_owned(),
+        public: true,
+    });
+    let proj = Package::new(
+        pkg_name("proj"),
+        version(),
+        vec![library("base", "MODE=2"), api],
+        vec![],
+    );
+    let graph = graph_with(
+        vec![make_pkg("proj", "/abs/proj", proj.unwrap(), vec![])],
+        vec![0],
+        Some(0),
+    );
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.selected = Some(vec![ManifestTargetSelector {
+        package: None,
+        name: "api".to_owned(),
+    }]);
+    // `api` itself compiles with `base`'s definition alone.
+    crate::validate_planned_standards(&plan(&req).unwrap()).unwrap();
+
+    req.export = true;
+    let err = plan(&req).unwrap_err();
+    assert!(
+        err.to_string().contains(
+            "target \"proj:a dependent of api\" receives conflicting definitions of `MODE`"
+        ),
+        "{err}"
+    );
+}
+
 /// A library is exported with what a dependent of it gets: the
 /// archives of everything behind it, and the include directories of
 /// the public ones only.

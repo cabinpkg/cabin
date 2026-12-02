@@ -9,6 +9,7 @@ use std::path::Path;
 
 use super::{
     PlanRequest, SystemTargetInterface, TargetDepEdge, TargetId, find_target, format_target_id,
+    lookup_target,
 };
 
 /// Resolve one declared `deps` entry into a graph edge.  The alias
@@ -616,23 +617,30 @@ pub(super) fn library_export(
     req: &PlanRequest<'_>,
     output_for_target: &HashMap<TargetId, Utf8PathBuf>,
     module_tables: &HashMap<TargetId, Utf8PathBuf>,
+    links_cxx: bool,
 ) -> Result<LibraryExport, BuildError> {
-    // No manifest names a target ``.
-    let dependent: TargetId = (tid.0, String::new());
+    // No manifest names a target with a space, and an error names this one.
+    let dependent: TargetId = (tid.0, format!("a dependent of {}", tid.1));
     let mut resolved = resolved.clone();
     let edge = TargetDepEdge {
         to: tid.clone(),
         public: false,
     };
     resolved.insert(dependent.clone(), vec![edge]);
+    let mut conflicts = Vec::new();
     let interface = collect_interface(
         &dependent,
         &[],
         &resolved,
         req,
         Utf8Path::new(""),
-        &mut Vec::new(),
+        &mut conflicts,
     )?;
+    // What a dependent is refused for is not exported with one of
+    // the two definitions picked.
+    if let Some(conflict) = conflicts.into_iter().next() {
+        return Err(BuildError::PlannedStandard(conflict.error));
+    }
     let named = |tid: &TargetId| format_target_id(tid, req.graph);
     for reached in link_closure(&dependent, &resolved, req)
         .into_iter()
@@ -659,9 +667,40 @@ pub(super) fn library_export(
             modules: named(modules),
         });
     }
+    let (mut c_standard, mut cxx_standard) = (None, None);
+    for seen in &interface.visible {
+        let package = &req.graph.packages[seen.0].package;
+        let target = lookup_target(seen, req.graph)?;
+        let standards = req.language_standards.get(&seen.0);
+        let standards = standards.copied().unwrap_or_default();
+        let imposes =
+            |language| cabin_core::imposes_requirement(target, &package.language, language);
+        if imposes(SourceLanguage::C) {
+            let interface = cabin_core::interface_c(&standards, &package.language, target);
+            c_standard = c_standard.max(interface.and_then(|i| i.requirement.min()));
+        }
+        if imposes(SourceLanguage::Cxx) {
+            let interface = cabin_core::interface_cxx(&standards, &package.language, target);
+            cxx_standard = cxx_standard.max(interface.and_then(|i| i.requirement.min()));
+        }
+    }
+    // As the link of a program names them.
+    let apple = matches!(req.platform.os.as_str(), "macos" | "ios");
+    let linked = |field, dedup| collect_link_names(&dependent, None, &resolved, req, field, dedup);
     Ok(LibraryExport {
         libraries: collect_link_libs(&dependent, &resolved, req, output_for_target),
         include_dirs: interface.user.into_iter().chain(interface.system).collect(),
+        defines: interface.defines,
+        link_libs: linked(|flags| &flags.link_libs, apple),
+        frameworks: if apple {
+            linked(|flags| &flags.frameworks, true)
+        } else {
+            Vec::new()
+        },
+        c_standard,
+        cxx_standard,
+        links_cxx,
+        own_file: output_for_target.contains_key(tid),
     })
 }
 

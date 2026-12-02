@@ -18,8 +18,8 @@ use crate::{Error, io_at};
 /// `cabin.toml`: a package whose include directory is its own root
 /// has a `README` and a `LICENSE` there, and its sources, build files,
 /// and documentation beside and below its headers.  What a name
-/// starting with `.` or a Cabin build directory, one that holds a file
-/// named `build_marker`, holds is not looked at.
+/// starting with `.` or a Cabin build directory holds is not looked
+/// at.
 ///
 /// # Errors
 /// When two different files would be installed at one path, and when
@@ -29,7 +29,6 @@ use crate::{Error, io_at};
 pub fn files(
     libraries: &[Utf8PathBuf],
     include_dirs: &[Utf8PathBuf],
-    build_marker: &str,
 ) -> Result<Vec<(String, PathBuf)>, Error> {
     let mut files = BTreeMap::new();
     for library in libraries {
@@ -44,7 +43,7 @@ pub fn files(
         if dir.symlink_metadata().is_ok_and(|at| at.is_symlink()) {
             return Err(Error::Link(dir.to_owned()));
         }
-        headers(&mut files, dir, "include", build_marker)?;
+        headers(&mut files, dir, "include")?;
     }
     Ok(files.into_iter().collect())
 }
@@ -56,12 +55,7 @@ const HEADER_EXTENSIONS: [&str; 12] = [
     "h", "hh", "hpp", "hxx", "h++", "H", "inc", "inl", "ipp", "tcc", "tpp", "def",
 ];
 
-fn headers(
-    files: &mut BTreeMap<String, PathBuf>,
-    dir: &Path,
-    at: &str,
-    build_marker: &str,
-) -> Result<(), Error> {
+fn headers(files: &mut BTreeMap<String, PathBuf>, dir: &Path, at: &str) -> Result<(), Error> {
     let package_root = dir.join("cabin.toml").exists();
     let read = || -> std::io::Result<Vec<fs::DirEntry>> { fs::read_dir(dir)?.collect() };
     let mut entries = io_at(dir, read())?;
@@ -81,8 +75,8 @@ fn headers(
             return Err(Error::Link(path));
         }
         if kind.is_dir() {
-            if !path.join(build_marker).exists() {
-                headers(files, &path, &to, build_marker)?;
+            if !path.join(cabin_build::owner::OWNER_FILENAME).exists() {
+                headers(files, &path, &to)?;
             }
         } else if kind.is_file() && header {
             place(files, to, &path)?;
@@ -156,12 +150,7 @@ mod tests {
         ] {
             dir.child(file).write_str(file).unwrap();
         }
-        let files = files(
-            &[utf8(&dir, "out/libgreet.a")],
-            &[utf8(&dir, "pkg")],
-            ".cabin-workspace",
-        )
-        .unwrap();
+        let files = files(&[utf8(&dir, "out/libgreet.a")], &[utf8(&dir, "pkg")]).unwrap();
         assert_eq!(
             placed(&files),
             [
@@ -189,11 +178,11 @@ mod tests {
             let include = dir.child(link);
             include.child("greet.h").write_str("greet").unwrap();
             symlink(dir.path().join(leads_to), include.path().join(link)).unwrap();
-            let err = files(&[], &[utf8(&dir, link)], ".cabin-workspace").unwrap_err();
+            let err = files(&[], &[utf8(&dir, link)]).unwrap_err();
             assert!(err.to_string().contains("is a link"), "{err}");
         }
         // Nor may the include directory itself be one.
-        let err = files(&[], &[utf8(&dir, "api/api")], ".cabin-workspace").unwrap_err();
+        let err = files(&[], &[utf8(&dir, "api/api")]).unwrap_err();
         assert!(err.to_string().contains("api is a link"), "{err}");
 
         // What is not installed may be a link.
@@ -201,7 +190,7 @@ mod tests {
         include.child("cabin.toml").write_str("").unwrap();
         include.child("greet.h").write_str("greet").unwrap();
         symlink(dir.path().join("outside"), include.path().join("LICENSE")).unwrap();
-        let files = files(&[], &[utf8(&dir, "root")], ".cabin-workspace").unwrap();
+        let files = files(&[], &[utf8(&dir, "root")]).unwrap();
         assert_eq!(placed(&files), ["include/greet.h"]);
     }
 
@@ -215,9 +204,9 @@ mod tests {
         dir.child("c/config.h").write_str("different").unwrap();
         let dirs = |names: &[&str]| -> Vec<_> { names.iter().map(|d| utf8(&dir, d)).collect() };
 
-        let merged = files(&[], &dirs(&["a", "b"]), ".cabin-workspace").unwrap();
+        let merged = files(&[], &dirs(&["a", "b"])).unwrap();
         assert_eq!(placed(&merged), ["include/config.h"]);
-        let err = files(&[], &dirs(&["a", "c"]), ".cabin-workspace").unwrap_err();
+        let err = files(&[], &dirs(&["a", "c"])).unwrap_err();
         assert!(err.to_string().contains("`include/config.h`"), "{err}");
     }
 }

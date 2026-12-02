@@ -94,6 +94,23 @@ pub struct LibraryExport {
     /// The include directories its dependents compile with: its own
     /// and those its public dependencies pass on.
     pub include_dirs: Vec<Utf8PathBuf>,
+    /// The `interface-defines` its dependents compile with.
+    pub defines: Vec<String>,
+    /// The system libraries a link names after [`Self::libraries`], by
+    /// bare name.
+    pub link_libs: Vec<String>,
+    /// The Apple frameworks a link names, by bare name.
+    pub frameworks: Vec<String>,
+    /// The oldest C standard its dependents may compile its headers
+    /// with, when it declares one.
+    pub c_standard: Option<cabin_core::CStandard>,
+    /// The oldest C++ standard, likewise.
+    pub cxx_standard: Option<cabin_core::CxxStandard>,
+    /// A link with it takes C++ objects, and so the C++ runtime.
+    pub links_cxx: bool,
+    /// The first of [`Self::libraries`] is the library's own file,
+    /// which a `header-only` target has none of.
+    pub own_file: bool,
 }
 
 impl BuildGraph {

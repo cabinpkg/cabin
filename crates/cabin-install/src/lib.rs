@@ -17,7 +17,8 @@
 //! the record already holds.
 //!
 //! What to build is the caller's, as are the files an executable
-//! comes with; [`library::files`] picks those of a library.
+//! comes with; [`library::files`] picks those of a library, and
+//! [`metadata::files`] describes it to other build systems.
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -28,6 +29,7 @@ use camino::Utf8PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub mod library;
+pub mod metadata;
 #[cfg(test)]
 mod tests;
 
@@ -154,6 +156,10 @@ pub enum Error {
         .0.display()
     )]
     Link(PathBuf),
+    #[error(
+        "`{library}` cannot be installed: neither a CMake package nor a pkg-config file can hold `{value}`"
+    )]
+    Unheld { library: String, value: String },
     #[error("{} is not named in UTF-8", .0.display())]
     NotUtf8(PathBuf),
     #[error("{} and {} would both be installed as `{to}`", first.display(), second.display())]

@@ -1176,13 +1176,11 @@ fn host_archive(name: &str) -> String {
     }
 }
 
-/// `--lib` installs what a build outside Cabin needs to use the
-/// library: its archive and those of every library it links, and the
-/// headers its dependents see, which a private dependency's are not.
-#[test]
-fn a_library_installs_with_its_headers_and_the_libraries_it_links() {
-    require_c_and_cxx_build_tools();
-    let dir = TempDir::new().unwrap();
+/// Packages `base` and `greet` in `dir`: the library `greet:greet`
+/// with a private dependency, `greet:detail`, written in C++, and a
+/// public one, `base:base`; the header-only `greet:wrap` over it; and
+/// the program `greet:tool`.
+fn write_greet(dir: &TempDir) -> assert_fs::fixture::ChildPath {
     let base = dir.child("base");
     base.child("cabin.toml")
         .write_str(
@@ -1212,20 +1210,29 @@ include-dirs = ["include"]
 name = "greet"
 version = "0.2.0"
 c-standard = "c11"
+cxx-standard = "c++17"
 
 [dependencies]
 base = { path = "../base" }
 
 [target.detail]
 type = "library"
-sources = ["detail/detail.c"]
+sources = ["detail/detail.cc"]
 include-dirs = ["detail"]
+interface-c-standard = "c99"
 
 [target.greet]
 type = "library"
 sources = ["greet.c"]
 include-dirs = ["api"]
+interface-defines = ["GREET_OFFSET=2", "GREET_NAME=\"gr eet\""]
 deps = ["detail", { name = "base:base", public = true }]
+
+[target.wrap]
+type = "header-only"
+include-dirs = ["api"]
+interface-c-standard = "c99"
+deps = [{ name = "greet", public = true }]
 
 [target.tool]
 type = "executable"
@@ -1236,11 +1243,24 @@ deps = ["greet"]
         .unwrap();
     greet
         .child("detail/detail.h")
-        .write_str("int detail(void);\n")
+        .write_str("#ifdef __cplusplus\nextern \"C\"\n#endif\nint detail(void);\n")
         .unwrap();
     greet
-        .child("detail/detail.c")
-        .write_str("#include <detail.h>\nint detail(void) { return 2; }\n")
+        .child("detail/detail.cc")
+        .write_str(
+            // A throw needs the C++ runtime at the link of a program.
+            r#"#include <detail.h>
+#include <stdexcept>
+#include <string>
+int detail(void) {
+  try {
+    throw std::runtime_error("ab");
+  } catch (const std::exception& e) {
+    return static_cast<int>(std::string(e.what()).size());
+  }
+}
+"#,
+        )
         .unwrap();
     greet
         .child("api/greet.h")
@@ -1248,12 +1268,25 @@ deps = ["greet"]
         .unwrap();
     greet
         .child("greet.c")
-        .write_str("#include <detail.h>\n#include <greet.h>\nint greet(void) { return base() + detail(); }\n")
+        .write_str("#include <detail.h>\n#include <greet.h>\nint greet(void) { return base() - detail(); }\n")
         .unwrap();
     greet
         .child("tool.c")
-        .write_str("#include <greet.h>\nint main(void) { return greet() == 42 ? 0 : 1; }\n")
+        .write_str(
+            "#include <greet.h>\nint main(void) { return greet() + GREET_OFFSET == 40 ? 0 : 1; }\n",
+        )
         .unwrap();
+    greet
+}
+
+/// `--lib` installs what a build outside Cabin needs to use the
+/// library: its archive and those of every library it links, and the
+/// headers its dependents see, which a private dependency's are not.
+#[test]
+fn a_library_installs_with_its_headers_and_the_libraries_it_links() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let greet = write_greet(&dir);
     let root = dir.path().join("root");
 
     install(greet.path(), &root)
@@ -1267,13 +1300,15 @@ deps = ["greet"]
         .args(["--lib", "greet"])
         .assert()
         .success();
-    let mut archives = [
+    let mut lib = [
         host_archive("base"),
         host_archive("detail"),
         host_archive("greet"),
+        "cmake".to_owned(),
+        "pkgconfig".to_owned(),
     ];
-    archives.sort();
-    assert_eq!(dir_listing(&root.join("lib")), archives);
+    lib.sort();
+    assert_eq!(dir_listing(&root.join("lib")), lib);
     assert_eq!(dir_listing(&root.join("include")), ["base", "greet.h"]);
     assert_eq!(dir_listing(&root.join("include/base")), ["base.h"]);
     assert!(!root.join("bin").exists(), "no `--bin` named the program");
@@ -1298,5 +1333,98 @@ deps = ["greet"]
     // The root keeps its own directories, and no other.
     for kept in ["bin", "include", "lib"] {
         assert_eq!(dir_listing(&root.join(kept)), Vec::<String>::new());
+    }
+}
+
+/// A build that does not use Cabin finds an installed library through
+/// the CMake package and the pkg-config file written with it, from
+/// wherever the root was moved, and gets its headers, its defines,
+/// and every library a link with it needs.
+#[test]
+fn an_installed_library_is_found_by_cmake_and_pkg_config_where_it_is_moved() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let greet = write_greet(&dir);
+    install(greet.path(), &dir.path().join("root"))
+        .args(["--lib", "greet", "--lib", "wrap"])
+        .assert()
+        .success();
+    let root = dir.path().join("moved");
+    fs::rename(dir.path().join("root"), &root).unwrap();
+    fs::remove_dir_all(greet.path()).unwrap();
+    let consumer = dir.child("consumer");
+    consumer
+        .child("main.c")
+        .write_str(
+            "#include <greet.h>\n#include <stdio.h>\nint main(void) { printf(\"%d %s\\n\", greet() + GREET_OFFSET, GREET_NAME); return 0; }\n",
+        )
+        .unwrap();
+
+    if command_exists("cmake") && (cfg!(not(windows)) || command_exists("cl")) {
+        // As Cabin compiled the library: with the static C runtime.
+        // The programs are C, and what they link is partly C++.
+        consumer
+            .child("CMakeLists.txt")
+            .write_str(
+                r#"cmake_minimum_required(VERSION 3.19)
+project(consumer C CXX)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
+find_package(greet 0.1...0.1.9 QUIET)
+if(greet_FOUND)
+  message(FATAL_ERROR "0.2.0 is past 0.1...0.1.9")
+endif()
+find_package(greet 0.2 REQUIRED)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE greet::greet)
+add_executable(wrapped main.c)
+target_link_libraries(wrapped PRIVATE greet::wrap)
+"#,
+            )
+            .unwrap();
+        let build = dir.path().join("cmake-build");
+        let mut configure = StdCommand::new("cmake");
+        configure.args(["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-S"]);
+        configure.arg(consumer.path()).arg("-B").arg(&build);
+        configure.arg(format!("-DCMAKE_PREFIX_PATH={}", root.display()));
+        let configured = configure.output().unwrap();
+        assert!(configured.status.success(), "{configured:?}");
+        let compiled = StdCommand::new("cmake")
+            .arg("--build")
+            .arg(&build)
+            .output()
+            .unwrap();
+        assert!(compiled.status.success(), "{compiled:?}");
+        assert_eq!(output_of(&build.join(host_exe("app"))), "40 gr eet\n");
+        assert_eq!(output_of(&build.join(host_exe("wrapped"))), "40 gr eet\n");
+    } else {
+        eprintln!("skipping the CMake consumer: cmake, or its compiler, is not on PATH");
+    }
+
+    #[cfg(unix)]
+    if command_exists("pkg-config") && command_exists("c++") {
+        // What a static link needs, which every link with an archive is.
+        let flags = StdCommand::new("pkg-config")
+            .args(["--static", "--cflags", "--libs", "greet"])
+            .env("PKG_CONFIG_PATH", root.join("lib/pkgconfig"))
+            .output()
+            .unwrap();
+        assert!(flags.status.success(), "{flags:?}");
+        let app = dir.path().join("pc-app");
+        // The flags are written for a shell, and a C++ library is
+        // among them.
+        let compiled = StdCommand::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "c++ -x c main.c -x none {} -o \"$APP\"",
+                String::from_utf8(flags.stdout).unwrap().trim()
+            ))
+            .env("APP", &app)
+            .current_dir(consumer.path())
+            .output()
+            .unwrap();
+        assert!(compiled.status.success(), "{compiled:?}");
+        assert_eq!(output_of(&app), "40 gr eet\n");
+    } else {
+        eprintln!("skipping the pkg-config consumer: pkg-config or c++ is not on PATH");
     }
 }
