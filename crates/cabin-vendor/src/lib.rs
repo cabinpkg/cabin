@@ -8,7 +8,10 @@
 //! (`<vendor>/config.json`, `<vendor>/packages/<name>.json`,
 //! `<vendor>/archives/<name>/<name>-<version>-<revision>.zip`),
 //! populated only with the versions - at exactly the lockfile-pinned
-//! packaging revisions - the build needs.
+//! packaging revisions - the build needs.  A vendored recipe brings the
+//! upstream archive it is rebuilt from, where a build that reads the
+//! directory as its index looks for it
+//! (`<vendor>/upstream/sha256/<hex>.<format>`).
 //!
 //! This means an offline workflow needs no new resolver, no new
 //! registry protocol, and no new on-disk format:
@@ -80,6 +83,19 @@ pub struct VendorEntry {
     /// fields to the version, and points its `source.path` at the
     /// vendor-relative archive path; the rest is copied verbatim.
     pub index_entry: serde_json::Value,
+    /// The upstream archive a recipe is rebuilt from.
+    pub upstream: Option<VendorUpstream>,
+}
+
+/// A recipe's upstream archive to copy into the vendor directory.
+#[derive(Debug, Clone)]
+pub struct VendorUpstream {
+    /// The verified archive in the artifact cache.
+    pub source: PathBuf,
+    /// Its vendor-relative path, `upstream/sha256/<hex>.<format>`.
+    pub relative: PathBuf,
+    /// The SHA-256 the recipe pins, which the copy is held to.
+    pub hex: String,
 }
 
 /// A finalized vendor plan.  Build it from the orchestration
@@ -291,6 +307,7 @@ pub fn materialize(
                 &entry.name,
                 &entry.version,
             )?;
+            copy_upstream(&vendor_dir, entry)?;
 
             // Build the per-version JSON: copy the source's entry
             // verbatim, then reduce its revision axis to exactly the
@@ -472,6 +489,20 @@ fn canonicalize_or_create(dir: &Path) -> Result<PathBuf, VendorError> {
         path: dir.to_path_buf(),
         source,
     })
+}
+
+fn copy_upstream(vendor_dir: &Path, entry: &VendorEntry) -> Result<(), VendorError> {
+    if let Some(upstream) = &entry.upstream {
+        copy_archive_if_changed(
+            vendor_dir,
+            &upstream.source,
+            &vendor_dir.join(&upstream.relative),
+            &upstream.hex,
+            &entry.name,
+            &entry.version,
+        )?;
+    }
+    Ok(())
 }
 
 fn copy_archive_if_changed(
@@ -736,6 +767,7 @@ mod tests {
                 },
             }),
             checksum,
+            upstream: None,
         }
     }
 
@@ -971,6 +1003,38 @@ mod tests {
         let summary_body = fs::read(report.vendor_dir.join(VENDOR_SUMMARY_FILENAME)).unwrap();
         let summary_body2 = fs::read(report2.vendor_dir.join(VENDOR_SUMMARY_FILENAME)).unwrap();
         assert_eq!(summary_body, summary_body2);
+    }
+
+    /// A recipe's upstream archive is copied to where a build that
+    /// reads the vendor directory as its index looks for it, and held
+    /// to the recipe's pin like the archive itself.
+    #[test]
+    fn materialize_carries_the_upstream_archive_of_a_recipe() {
+        let cache = assert_fs::TempDir::new().unwrap();
+        let vendor = assert_fs::TempDir::new().unwrap();
+        let (archive, checksum) = write_archive(&cache, "fmt", "10.2.1", b"recipe");
+        let (upstream, pin) = write_archive(&cache, "fmt-upstream", "10.2.1", b"upstream");
+        let hex = pin.strip_prefix("sha256:").unwrap();
+        let relative = PathBuf::from(format!("upstream/sha256/{hex}.tar.gz"));
+        let mut carried = entry("fmt", "10.2.1", archive, &checksum);
+        carried.upstream = Some(VendorUpstream {
+            source: upstream,
+            relative: relative.clone(),
+            hex: hex.to_owned(),
+        });
+
+        let plan = VendorPlan::new(vec![carried.clone()]).unwrap();
+        let report = materialize(&plan, vendor.path(), &VendorOptions::default()).unwrap();
+        assert_eq!(
+            fs::read(report.vendor_dir.join(&relative)).unwrap(),
+            b"upstream"
+        );
+
+        carried.upstream.as_mut().unwrap().hex = "0".repeat(64);
+        carried.upstream.as_mut().unwrap().relative = "upstream/sha256/other.tar.gz".into();
+        let plan = VendorPlan::new(vec![carried]).unwrap();
+        let err = materialize(&plan, vendor.path(), &VendorOptions::default()).unwrap_err();
+        assert!(matches!(err, VendorError::ChecksumMismatch { .. }), "{err}");
     }
 
     #[test]

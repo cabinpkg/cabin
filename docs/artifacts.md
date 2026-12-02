@@ -96,7 +96,8 @@ Cabin rebuilds the source tree on the machine that builds the package:
    source and patch is among them.
 
 `--offline` never downloads, so the upstream archive has to be in the cache or in the local index.
-`cabin vendor` copies a recipe as it is and does not copy its upstream archive.
+`cabin vendor` copies a recipe as it is, and its upstream archive to `upstream/sha256/` of the
+vendor directory ([`vendoring-offline.md`](vendoring-offline.md#what-cabin-vendor-produces)).
 
 ## Cache layout
 

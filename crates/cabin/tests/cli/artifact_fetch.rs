@@ -657,17 +657,21 @@ fn build_uses_separate_cache_dir_when_specified() {
     assert!(!cache_home.exists());
 }
 
-/// A registry package that is a recipe - here a C library a C++
-/// program links - is rebuilt from the upstream archive its manifest
-/// pins, which a file registry carries under `upstream/`, with the
-/// recipe's patch applied.  The lockfile pins the recipe's digest.
-/// An offline run with neither a cached nor a carried upstream archive
-/// stops instead of downloading it, and an index that calls the locked
-/// recipe an `archive` does not get it extracted as a source tree.
-#[test]
-fn build_rebuilds_a_recipe_from_the_upstream_archive_it_pins() {
-    require_c_and_cxx_build_tools();
-    let dir = TempDir::new().unwrap();
+/// A local index that lists the C library `cabin-ports/answer 1.0.0`
+/// as a recipe and carries the upstream archive it pins, and a C++
+/// program in `app` that depends on it: `answer()` is 42 only with the
+/// recipe's patch applied.
+struct AnswerRecipe {
+    index: PathBuf,
+    app: assert_fs::fixture::ChildPath,
+    /// The upstream archive in the index.
+    carried: PathBuf,
+    /// SHA-256 of the recipe archive and of the upstream archive.
+    hex: String,
+    pin: String,
+}
+
+fn answer_recipe(dir: &TempDir) -> AnswerRecipe {
     let index = dir.path().join("index");
     let files = [
         (
@@ -753,6 +757,33 @@ deps = ["cabin-ports/answer"]
     app.child("src/main.cc")
         .write_str("#include \"answer.h\"\nint main() { return answer() == 42 ? 0 : 1; }\n")
         .unwrap();
+    AnswerRecipe {
+        index,
+        app,
+        carried,
+        hex,
+        pin,
+    }
+}
+
+/// A registry package that is a recipe - here a C library a C++
+/// program links - is rebuilt from the upstream archive its manifest
+/// pins, which a file registry carries under `upstream/`, with the
+/// recipe's patch applied.  The lockfile pins the recipe's digest.
+/// An offline run with neither a cached nor a carried upstream archive
+/// stops instead of downloading it, and an index that calls the locked
+/// recipe an `archive` does not get it extracted as a source tree.
+#[test]
+fn build_rebuilds_a_recipe_from_the_upstream_archive_it_pins() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let AnswerRecipe {
+        index,
+        app,
+        carried,
+        hex,
+        pin,
+    } = answer_recipe(&dir);
 
     let build_dir = dir.path().join("build");
     let cache = dir.path().join("cache");
@@ -817,4 +848,48 @@ deps = ["cabin-ports/answer"]
         .assert()
         .failure()
         .stderr(predicate::str::contains("holds a recipe and nothing else"));
+}
+
+/// `cabin vendor` copies a recipe together with the upstream archive
+/// it pins, so a build that reads the vendor directory as its index
+/// rebuilds the package with an empty cache and no network.
+#[test]
+fn a_vendored_recipe_builds_offline() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let AnswerRecipe {
+        index, app, pin, ..
+    } = answer_recipe(&dir);
+    let vendor = dir.path().join("vendor");
+    cabin()
+        .args(["vendor", "--manifest-path"])
+        .arg(app.path().join("cabin.toml"))
+        .arg("--index-path")
+        .arg(&index)
+        .arg("--cache-dir")
+        .arg(dir.path().join("cache"))
+        .arg("--vendor-dir")
+        .arg(&vendor)
+        .assert()
+        .success();
+    assert!(
+        vendor
+            .join(format!("upstream/sha256/{pin}.tar.gz"))
+            .is_file()
+    );
+
+    let build_dir = dir.path().join("build");
+    cabin()
+        .args(["build", "--offline", "--manifest-path"])
+        .arg(app.path().join("cabin.toml"))
+        .arg("--index-path")
+        .arg(&vendor)
+        .arg("--cache-dir")
+        .arg(dir.path().join("empty-cache"))
+        .arg("--build-dir")
+        .arg(&build_dir)
+        .assert()
+        .success();
+    let exe = build_dir.join("dev/packages/app").join(host_exe("app"));
+    assert!(std::process::Command::new(&exe).status().unwrap().success());
 }

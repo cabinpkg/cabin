@@ -354,6 +354,7 @@ pub(super) fn fetch(args: &FetchArgs, reporter: Reporter) -> Result<()> {
         index_user_chosen: inputs.index_user_chosen,
         policy: inputs.policy,
         offline,
+        upstream_archives: false,
         cache_dir: &inputs.cache_dir,
         reporter,
         seed: &seed,
@@ -836,6 +837,9 @@ pub(crate) struct ArtifactPipelineRequest<'a> {
     /// local index, so this only withholds the download of the
     /// upstream archive a recipe pins.
     pub(crate) offline: bool,
+    /// Whether the fetch also keeps and reports the upstream archive of
+    /// every recipe, which `cabin vendor` copies.
+    pub(crate) upstream_archives: bool,
     pub(crate) cache_dir: &'a Path,
     pub(crate) reporter: Reporter,
     /// The pre-resolution seed computed over `initial_graph` with
@@ -1042,6 +1046,7 @@ pub(crate) fn run_artifact_pipeline(
         &cache,
         FetchOptions {
             frozen: request.policy.frozen(),
+            upstream_archives: request.upstream_archives,
         },
     )?;
     // `resolve_with_lazy_index` gave every version the lockfile keeps

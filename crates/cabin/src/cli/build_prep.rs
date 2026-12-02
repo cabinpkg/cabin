@@ -554,6 +554,7 @@ pub(crate) fn prepare_workspace(
                     inputs.policy
                 },
                 offline,
+                upstream_archives: false,
                 cache_dir: &inputs.cache_dir,
                 reporter,
                 seed: &seed,
