@@ -265,8 +265,7 @@ fn parsed_from_raw(raw: RawManifest) -> Result<ParsedManifest, ManifestError> {
         compiler_wrapper: compiler_wrapper.clone(),
         patches: patches.clone(),
         allow_standard_header_shadowing: standard_header_shadowing
-            .map(|table| table.allow)
-            .unwrap_or_default(),
+            .map_or_default(|table| table.allow),
     };
 
     let package = if let Some(raw_project) = package {

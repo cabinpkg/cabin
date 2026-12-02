@@ -856,8 +856,7 @@ pub(crate) fn prepare_workspace(
         .target
         .as_ref()
         .and_then(|target| effective_config.runners.get(&target.target))
-        .map(|runner| runner.value.clone())
-        .unwrap_or_default();
+        .map_or_default(|runner| runner.value.clone());
     // A relative program path means the current directory, as a
     // `[toolchain]` path does; `cabin test` starts each test elsewhere.
     if let Some(program) = runner.first_mut()

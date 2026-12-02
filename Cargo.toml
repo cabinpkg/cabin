@@ -59,7 +59,9 @@ version = "0.18.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/cabinpkg/cabin"
-rust-version = "1.95"
+# Not past 1.99 while fuzz/oss-fuzz/Dockerfile pins a 1.99 nightly
+# (fuzz/README.md, "OSS-Fuzz").
+rust-version = "1.99"
 
 [workspace.dependencies]
 anyhow = "1"

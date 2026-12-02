@@ -10,14 +10,12 @@ fn traced(project: &Path, traces: &Path) -> Command {
 }
 
 fn files_with_suffix(dir: &Path, suffix: &str) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .map(|entry| entry.unwrap().path())
-                .filter(|path| path.to_string_lossy().ends_with(suffix))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut found: Vec<PathBuf> = fs::read_dir(dir).map_or_default(|entries| {
+        entries
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.to_string_lossy().ends_with(suffix))
+            .collect()
+    });
     found.sort();
     found
 }

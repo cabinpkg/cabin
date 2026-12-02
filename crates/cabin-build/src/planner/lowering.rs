@@ -653,10 +653,7 @@ pub(super) fn object_path(
     if sanitized.as_str().is_empty() {
         return Err("source path is empty".to_owned());
     }
-    let parent = sanitized
-        .parent()
-        .map(Utf8Path::to_path_buf)
-        .unwrap_or_default();
+    let parent = sanitized.parent().map_or_default(Utf8Path::to_path_buf);
     let name = format!(
         "{}.{}",
         sanitized.file_name().unwrap(),

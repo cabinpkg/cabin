@@ -241,18 +241,15 @@ pub(crate) fn edge_violations(
             .unwrap_or_default();
         let (attributes, node_sites) =
             dependency_attributes(tid, target, pkg_standards, &pkg.package.language, req);
-        let deps = resolved_deps
-            .get(tid)
-            .map(|edges| {
-                edges
-                    .iter()
-                    .map(|edge| TargetEdge {
-                        to: index_of[&edge.to],
-                        public: edge.public,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let deps = resolved_deps.get(tid).map_or_default(|edges| {
+            edges
+                .iter()
+                .map(|edge| TargetEdge {
+                    to: index_of[&edge.to],
+                    public: edge.public,
+                })
+                .collect()
+        });
         nodes.push(TargetNode {
             name: format_target_id(tid, req.graph),
             manifest_path: pkg.manifest_path.clone(),

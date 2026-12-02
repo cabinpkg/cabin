@@ -826,7 +826,7 @@ pub fn suite(
             ready.push(prepared);
         }
         let pace = ready.iter().flatten().map(|(_, pace)| *pace).max();
-        let blocks = pace.map(|pace| schedule.blocks(pace)).unwrap_or_default();
+        let blocks = pace.map_or_default(|pace| schedule.blocks(pace));
         if !blocks.is_empty() {
             eprintln!(
                 "perf: {} ({} runs per binary in {} interleaved blocks)",

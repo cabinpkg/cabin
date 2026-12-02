@@ -258,8 +258,7 @@ impl Root {
         let earlier = packages
             .iter()
             .position(|p| p.name == package.name)
-            .map(|index| packages.remove(index).binaries)
-            .unwrap_or_default();
+            .map_or_default(|index| packages.remove(index).binaries);
         // Names that differ only in case are one file where the file
         // system ignores case, so a root holds one of them everywhere.
         let named = packages

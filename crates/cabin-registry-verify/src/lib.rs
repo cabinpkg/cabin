@@ -404,15 +404,14 @@ pub fn inspect_bytes(
         .get("upstream")
         .and_then(|upstream| upstream.get("patches"))
         .and_then(serde_json::Value::as_array)
-        .map(|entries| {
+        .map_or_default(|entries| {
             entries
                 .iter()
                 .filter_map(serde_json::Value::as_str)
                 .take(cabin_core::MAX_PATCH_FILES)
                 .map(str::to_owned)
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     let (manifest, files, patch_bytes) =
         match scan::scan_archive(archive, limits, &declared_patches) {
             scan::ScanOutcome::Manifest {

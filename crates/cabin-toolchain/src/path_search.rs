@@ -20,7 +20,7 @@ where
 {
     let path_var = env("PATH")?;
     for dir in std::env::split_paths(&path_var) {
-        if dir.as_os_str().is_empty() {
+        if dir.is_empty() {
             continue;
         }
         let candidate = dir.join(name.as_ref());

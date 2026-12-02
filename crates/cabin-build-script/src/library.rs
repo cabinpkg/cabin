@@ -74,11 +74,9 @@ fn machines(path: &Path) -> Vec<Architecture> {
             .into_iter()
             .collect(),
         Ok(FileKind::MachOFat32) => MachOFatFile32::parse(data)
-            .map(|fat| fat.arches().iter().map(FatArch::architecture).collect())
-            .unwrap_or_default(),
+            .map_or_default(|fat| fat.arches().iter().map(FatArch::architecture).collect()),
         Ok(FileKind::MachOFat64) => MachOFatFile64::parse(data)
-            .map(|fat| fat.arches().iter().map(FatArch::architecture).collect())
-            .unwrap_or_default(),
+            .map_or_default(|fat| fat.arches().iter().map(FatArch::architecture).collect()),
         Ok(_) => machine(data).into_iter().collect(),
         Err(_) => Vec::new(),
     }

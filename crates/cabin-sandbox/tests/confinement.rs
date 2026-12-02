@@ -1356,7 +1356,7 @@ mod enforced {
             let action = format!("{verb}:{}", arg(dir.path()));
             let confined = confine(&action, &[], &[dir.path()]).unwrap();
             let unconfined = probe_command(&action).output().unwrap();
-            let control = String::from_utf8_lossy(&unconfined.stdout).into_owned();
+            let control = String::from_utf8_lossy_owned(unconfined.stdout);
             (verb, confined.outcome(verb).to_owned(), control)
         });
         for (verb, outcome, control) in attempts {

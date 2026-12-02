@@ -141,10 +141,7 @@ fn serde_record(
 }
 
 fn unescape_filter(filter: &str) -> String {
-    let literal = filter
-        .strip_prefix('^')
-        .and_then(|f| f.strip_suffix('$'))
-        .unwrap_or(filter);
+    let literal = filter.strip_circumfix('^', '$').unwrap_or(filter);
     let mut path = String::new();
     let mut chars = literal.chars();
     while let Some(c) = chars.next() {

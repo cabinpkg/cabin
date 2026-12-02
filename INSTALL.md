@@ -6,7 +6,7 @@ source is supported for users who need an unreleased revision or want to verify 
 
 ## Prerequisites
 
-- A [Rust toolchain](https://www.rust-lang.org/tools/install) (1.95 or newer) on the stable channel.
+- A [Rust toolchain](https://www.rust-lang.org/tools/install) (1.99 or newer) on the stable channel.
 - A C compiler and archiver for the build scripts of two dependencies that compile bundled C
   sources: `ring` (TLS, every platform) and, on Linux, `libdbus-sys` (the Secret Service credential
   store, built from vendored sources, so no system D-Bus headers or `pkg-config` are needed).  GCC

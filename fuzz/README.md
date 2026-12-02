@@ -90,7 +90,9 @@ The `Dockerfile` pins its own nightly, apart from `rust-toolchain.toml`
 here: OSS-Fuzz's image defaults to one older than Cabin's MSRV, and its
 coverage tools read only LLVM 22's profiles, which nightlies after
 2026-08-05 no longer write. Move it to a later nightly only once
-OSS-Fuzz's LLVM moves.
+OSS-Fuzz's LLVM moves. Until then Cabin's MSRV stays at 1.99 or
+below, and the crates the targets build use nothing newer than that
+nightly, a 1.99 one.
 
 Cabin is not enrolled: enrolling submits these files to google/oss-fuzz
 with a `primary_contact`, which is a maintainer decision, and with the

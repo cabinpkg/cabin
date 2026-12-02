@@ -898,8 +898,7 @@ mod tests {
                         let ps = Command::new("ps")
                             .args(["-A", "-o", "pgid=,pid=,stat=,command="])
                             .output()
-                            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
-                            .unwrap_or_default();
+                            .map_or_default(|out| String::from_utf8_lossy_owned(out.stdout));
                         survivors = Some(
                             ps.lines()
                                 .filter(|line| {

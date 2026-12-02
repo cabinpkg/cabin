@@ -1455,8 +1455,8 @@ fn ordinary_usage(body: &[u8]) -> Result<(i64, String)> {
     let Some(row) = rows(&snapshot, "ops").find(|row| pool(row) == Some("b_ordinary")) else {
         return Ok((0, "-".to_owned()));
     };
-    let used = row.get("used").map(display).unwrap_or_default();
-    let window = row.get("window").map(display).unwrap_or_default();
+    let used = row.get("used").map_or_default(display);
+    let window = row.get("window").map_or_default(display);
     let used = used
         .parse::<i64>()
         .with_context(|| format!("the b_ordinary pool reports a non-integer used count: {used}"))?;
@@ -1509,7 +1509,7 @@ fn await_log(log: &Path, from: usize, needle: &str) -> Result<bool> {
 /// `tail -n +<from>`: the log from that line on, lossily decoded - a
 /// wrangler log carries whatever the Worker printed.
 fn tail(log: &Path, from: usize) -> Result<String> {
-    let text = String::from_utf8_lossy(&read(log)?).into_owned();
+    let text = String::from_utf8_lossy_owned(read(log)?);
     let mut rest = text.as_str();
     for _ in 1..from {
         match rest.find('\n') {

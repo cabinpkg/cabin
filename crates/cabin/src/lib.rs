@@ -98,8 +98,7 @@ pub(crate) fn row_from_subcommand(sub: &clap::Command) -> SubcommandRow {
     }
     let about = sub
         .get_about()
-        .map(|s| s.to_string().lines().next().unwrap_or("").trim().to_owned())
-        .unwrap_or_default();
+        .map_or_default(|s| s.to_string().lines().next().unwrap_or("").trim().to_owned());
     SubcommandRow { tokens, about }
 }
 

@@ -201,8 +201,7 @@ Add the dep to the target:
 /// caller resolves the ambiguity against the loaded workspace.
 pub fn parse_link_failure_candidates(output: &str, dialect: Dialect) -> Vec<LinkFailure> {
     find_failed_target(output, dialect)
-        .map(|(candidates, _)| candidates)
-        .unwrap_or_default()
+        .map_or_default(|(candidates, _)| candidates)
         .into_iter()
         .map(|(_, package, target)| LinkFailure { package, target })
         .collect()
@@ -225,9 +224,7 @@ pub fn parse_link_failure_candidates(output: &str, dialect: Dialect) -> Vec<Link
 /// the dialect's patterns round-trip unchanged.
 fn extract_target_name(filename: &str, dialect: Dialect) -> &str {
     let stem = match dialect {
-        Dialect::GnuLike => filename
-            .strip_prefix("lib")
-            .and_then(|s| s.strip_suffix(".a")),
+        Dialect::GnuLike => filename.strip_circumfix("lib", ".a"),
         Dialect::Msvc => filename
             .strip_suffix(".exe")
             .or_else(|| filename.strip_suffix(".lib")),
