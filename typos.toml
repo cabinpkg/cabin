@@ -4,6 +4,9 @@ locale = "en-us"
 [default.extend-words]
 # `/Fo` is the MSVC `cl.exe` object-output flag.
 Fo = "Fo"
+# `restat` is the Ninja rule variable that makes Ninja look at an edge's
+# outputs again once its command has run.
+restat = "restat"
 
 [default.extend-identifiers]
 # `secur32` is the Windows security-support import library (maintainer-approved in #2052).

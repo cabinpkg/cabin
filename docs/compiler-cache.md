@@ -8,9 +8,10 @@ compiler:
 <compiler-wrapper> <actual-compiler> <compiler-args...>
 ```
 
-Link and archive commands are never wrapped. `compile_commands.json` also
-keeps the underlying compiler first so clangd and other IDE tooling can
-recognize the command.
+Link and archive commands are never wrapped, and neither are the C++ compiles
+Cabin scans for [C++ modules](targets.md#c-modules).
+`compile_commands.json` also keeps the underlying compiler first so clangd and
+other IDE tooling can recognize the command.
 
 ## Configuration
 

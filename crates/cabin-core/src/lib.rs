@@ -100,7 +100,8 @@ pub use profile::{
     available_profile_names, resolve_profile,
 };
 pub use source_language::{
-    AssemblySyntax, SourceLanguage, classify_assembly, classify_source, link_driver_language,
+    AssemblySyntax, MODULE_EXTENSIONS, SourceLanguage, classify_assembly, classify_source,
+    is_module_source, link_driver_language,
 };
 pub use source_replacement::{
     SourceLocator, SourceReplacementEntry, SourceReplacementError, SourceReplacementResolution,

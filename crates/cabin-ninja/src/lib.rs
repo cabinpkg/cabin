@@ -11,11 +11,13 @@
 //! Ninja-specific concerns (rule layout, escaping, depfile wiring) live
 //! here.  The build planner stays Ninja-agnostic.
 
+mod collate;
 pub mod compile_commands;
 pub mod depfile;
 pub mod error;
 pub mod writer;
 
+pub use collate::{CollateError, collate_modules};
 pub use compile_commands::write_compile_commands;
 pub use depfile::msvc_deps_report;
 pub use error::NinjaError;

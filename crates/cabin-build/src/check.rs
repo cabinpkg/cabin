@@ -27,7 +27,10 @@ fn check_stamp_path(object: &Utf8Path) -> Utf8PathBuf {
 /// produces a stamp instead of an object, and all assemble, archive, link,
 /// and dependency-package actions are dropped. `selected_pkg_dirs` are the
 /// per-package build directories (`<build_dir>/<profile>/packages/<pkg>`)
-/// whose translation units should be checked.
+/// whose translation units should be checked.  The scans and collations
+/// of C++ modules stay, and so does the real compile of each source
+/// other sources import, of any package: a check reads the compiled
+/// module interface it writes.
 ///
 /// The transform is purely semantic: it flips each surviving compile's
 /// [`CompileMode`] from [`CompileMode::Object`] to
@@ -46,16 +49,52 @@ fn check_stamp_path(object: &Utf8Path) -> Utf8PathBuf {
 pub fn into_check_graph(graph: BuildGraph, selected_pkg_dirs: &[PathBuf]) -> BuildGraph {
     let mut actions = Vec::new();
     let mut default_outputs = Vec::new();
-    for action in graph.actions {
-        let BuildAction::Compile(mut compile) = action else {
-            continue;
-        };
-        // Workspace-own scope: only check translation units whose
-        // object would live under a selected package's build dir.
-        if !selected_pkg_dirs
+    // Workspace-own scope: only check translation units whose
+    // object would live under a selected package's build dir.
+    let selected = |object: &Utf8Path| {
+        selected_pkg_dirs
             .iter()
-            .any(|dir| compile.object.as_std_path().starts_with(dir))
-        {
+            .any(|dir| object.as_std_path().starts_with(dir))
+    };
+    for action in graph.actions {
+        let mut compile = match action {
+            BuildAction::Compile(compile) => compile,
+            // What its target's kept compiles need, and nothing of
+            // those dropped below: Ninja refuses a dyndep file that
+            // names an edge the build does not have.
+            BuildAction::Collate(mut collate) => {
+                collate
+                    .units
+                    .retain(|unit| unit.interface.is_some() || selected(&unit.output));
+                for unit in &mut collate.units {
+                    if unit.interface.is_none() {
+                        unit.output = check_stamp_path(&unit.output);
+                    }
+                }
+                if !collate.units.is_empty() {
+                    actions.push(BuildAction::Collate(collate));
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        // A check of a source that imports a module reads the module's
+        // compiled interface, which only the real compile of its
+        // source writes, whichever package it is in.
+        let interface = compile
+            .modules
+            .as_ref()
+            .is_some_and(|modules| modules.interface.is_some());
+        if !interface && !selected(&compile.object) {
+            continue;
+        }
+        if interface || matches!(compile.mode, CompileMode::Scan { .. }) {
+            // A dependency's too: Ninja learns which compile writes a
+            // compiled interface only from a compile it was asked for.
+            if compile.mode == CompileMode::Object {
+                default_outputs.push(compile.object.clone());
+            }
+            actions.push(BuildAction::Compile(compile));
             continue;
         }
         let stamp = check_stamp_path(&compile.object);
@@ -66,6 +105,11 @@ pub fn into_check_graph(graph: BuildGraph, selected_pkg_dirs: &[PathBuf]) -> Bui
         actions.push(BuildAction::Compile(compile));
         default_outputs.push(stamp);
     }
+    let compiled = |object: &Utf8Path| {
+        let compiles =
+            |action: &BuildAction| matches!(action, BuildAction::Compile(c) if c.object == object);
+        actions.iter().any(compiles)
+    };
     let standard_violations = graph
         .standard_violations
         .into_iter()
@@ -73,12 +117,9 @@ pub fn into_check_graph(graph: BuildGraph, selected_pkg_dirs: &[PathBuf]) -> Bui
             PlannedStandardError::AssemblyNeedsToolchain { .. } => false,
             // Recorded against an assembly object when the target
             // compiles no C/C++, which a check never assembles.
-            PlannedStandardError::ConflictingInterfaceDefines { .. } => actions.iter().any(
-                |action| matches!(action, BuildAction::Compile(c) if c.object == violation.object),
-            ),
-            _ => selected_pkg_dirs
-                .iter()
-                .any(|dir| violation.object.as_std_path().starts_with(dir)),
+            PlannedStandardError::ConflictingInterfaceDefines { .. } => compiled(&violation.object),
+            // A dependency's compile that stays is held to its standard.
+            _ => selected(&violation.object) || compiled(&violation.object),
         })
         .collect();
     BuildGraph {
@@ -144,6 +185,7 @@ mod tests {
                 provider_flags: vec![],
                 extra_flags: vec![],
             },
+            modules: None,
             description: format!("CXX {object}"),
         })
     }
@@ -360,6 +402,135 @@ mod tests {
             }
         );
         assert_eq!(out.default_outputs, vec![app_stamp]);
+    }
+
+    /// A check of a source that imports a module reads the compiled
+    /// interface only a real compile writes, so those compiles stay,
+    /// in a dependency too, with the scans and collations that order
+    /// them; the collation no longer names a compile the check drops.
+    #[test]
+    fn keeps_what_compiles_the_module_interfaces_a_check_reads() {
+        use cabin_driver::{CollateAction, CollateUnit, ModuleCompile, ModuleFormat};
+        let unit = |object: &str, importable: bool| CollateUnit {
+            source: Utf8PathBuf::from("/src/a.cc"),
+            scan: Utf8PathBuf::from(format!("{object}.ddi")),
+            output: Utf8PathBuf::from(object),
+            map: Utf8PathBuf::from(format!("{object}.modmap")),
+            interface: importable.then(|| Utf8PathBuf::from(format!("{object}.pcm"))),
+        };
+        // The compile of `object` and its scan.
+        let modular = |object: &str, importable: bool| {
+            let BuildAction::Compile(mut compile) = compile(SourceLanguage::Cxx, object) else {
+                unreachable!()
+            };
+            compile.modules = Some(Box::new(ModuleCompile {
+                format: ModuleFormat::Clang,
+                interface: unit(object, importable).interface,
+                map: unit(object, importable).map,
+                dyndep: Utf8PathBuf::from("/build/modules.dd"),
+            }));
+            let mut scan = compile.clone();
+            scan.mode = CompileMode::Scan {
+                report: unit(object, importable).scan,
+                scanner: None,
+            };
+            [BuildAction::Compile(compile), BuildAction::Compile(scan)]
+        };
+        let collate = |units: Vec<CollateUnit>| {
+            BuildAction::Collate(CollateAction {
+                target: "t".to_owned(),
+                format: ModuleFormat::Clang,
+                standard: "c++20".to_owned(),
+                units,
+                dependencies: Vec::new(),
+                dyndep: Utf8PathBuf::from("/build/modules.dd"),
+                table: Utf8PathBuf::from("/build/modules.json"),
+                description: "MODULES t".to_owned(),
+            })
+        };
+        let dep = "/build/dev/packages/dep/obj";
+        let app = "/build/dev/packages/app/obj";
+        let violation = |object: String| crate::graph::StandardViolation {
+            object: Utf8PathBuf::from(object),
+            error: PlannedStandardError::StandardUnsupportedOnMsvcDialect {
+                target: "dep:lib".to_owned(),
+                language: "C++",
+                standard: "c++23",
+            },
+        };
+        let mut actions = Vec::new();
+        actions.extend(modular(&format!("{dep}/m.cppm.o"), true));
+        actions.extend(modular(&format!("{dep}/impl.cc.o"), false));
+        actions.push(collate(vec![
+            unit(&format!("{dep}/m.cppm.o"), true),
+            unit(&format!("{dep}/impl.cc.o"), false),
+        ]));
+        actions.extend(modular(&format!("{app}/n.cppm.o"), true));
+        actions.extend(modular(&format!("{app}/main.cc.o"), false));
+        actions.push(collate(vec![
+            unit(&format!("{app}/n.cppm.o"), true),
+            unit(&format!("{app}/main.cc.o"), false),
+        ]));
+        let checked = into_check_graph(
+            BuildGraph {
+                actions,
+                dialect: Dialect::GnuLike,
+                default_outputs: vec![],
+                target_outputs: std::collections::BTreeMap::new(),
+                dll_dirs: std::collections::BTreeMap::new(),
+                exports: std::collections::BTreeMap::new(),
+                compile_commands: vec![],
+                standard_violations: vec![
+                    violation(format!("{dep}/m.cppm.o")),
+                    violation(format!("{dep}/impl.cc.o")),
+                ],
+                standard_compat_violations: Vec::new(),
+                planned_packages: BTreeSet::default(),
+                build_context_packages: BTreeSet::default(),
+            },
+            &[PathBuf::from("/build/dev/packages/app")],
+        );
+        // A dependency's compile that stays is held to its standard.
+        let violations = checked.standard_violations.iter();
+        assert_eq!(
+            violations.map(|v| v.object.as_str()).collect::<Vec<_>>(),
+            [format!("{dep}/m.cppm.o")]
+        );
+
+        let outputs: Vec<String> = checked
+            .actions
+            .iter()
+            .map(|action| match action {
+                BuildAction::Collate(collate) => {
+                    let units = collate.units.iter().map(|unit| unit.output.as_str());
+                    format!("collate {}", units.collect::<Vec<_>>().join(" "))
+                }
+                action => lower(Dialect::GnuLike, action).outputs[0].to_string(),
+            })
+            .collect();
+        assert_eq!(
+            outputs,
+            [
+                format!("{dep}/m.cppm.o"),
+                format!("{dep}/m.cppm.o.ddi"),
+                format!("collate {dep}/m.cppm.o"),
+                format!("{app}/n.cppm.o"),
+                format!("{app}/n.cppm.o.ddi"),
+                format!("{app}/main.cc.o.check"),
+                format!("{app}/main.cc.o.ddi"),
+                format!("collate {app}/n.cppm.o {app}/main.cc.o.check"),
+            ]
+        );
+        // The selected package's sources, and every compile that
+        // writes a compiled interface.
+        assert_eq!(
+            checked.default_outputs,
+            [
+                format!("{dep}/m.cppm.o"),
+                format!("{app}/n.cppm.o"),
+                format!("{app}/main.cc.o.check")
+            ]
+        );
     }
 
     #[test]

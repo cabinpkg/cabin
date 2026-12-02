@@ -26,6 +26,14 @@ pub enum NinjaError {
     )]
     PathHasNewline(PathBuf),
 
+    /// A dyndep file has no variable to spell a `|` with, as
+    /// `build.ninja` has.
+    #[error(
+        "path {} contains `|`, which Ninja cannot read in the file that orders the compiles of C++ modules; build them in a directory, and from sources, named without one",
+        .0.display()
+    )]
+    DyndepPathHasPipe(PathBuf),
+
     /// A Ninja variable value (e.g. `command` or `description`)
     /// carried a literal `\n` or `\r`.  Such a value would terminate
     /// the variable assignment line and let the next-line content be

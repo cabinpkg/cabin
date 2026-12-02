@@ -64,10 +64,12 @@ fn primary_output(action: &BuildAction) -> &Utf8Path {
         BuildAction::Compile(c) => match &c.mode {
             CompileMode::Object => &c.object,
             CompileMode::SyntaxOnly { stamp } => stamp,
+            CompileMode::Scan { report, .. } => report,
         },
         BuildAction::Assemble(a) => &a.object,
         BuildAction::Archive(a) => &a.output,
         BuildAction::Link(l) => &l.output,
+        BuildAction::Collate(c) => &c.dyndep,
     }
 }
 
@@ -255,6 +257,7 @@ fn plan_request<'a>(
         archiver_windows_rsp_quoting: false,
         msvc_external_includes: true,
         clang_cl: Vec::new(),
+        modules: Err("the test names none".to_owned()),
         enabled_features: None,
         standard_compat: false,
         export: false,
@@ -479,7 +482,7 @@ fn clang_target_and_sysroot_reach_every_compile_assemble_and_link() {
             BuildAction::Compile(a) => Some((a.target.as_deref(), a.sysroot.as_ref())),
             BuildAction::Assemble(a) => Some((a.target.as_deref(), a.sysroot.as_ref())),
             BuildAction::Link(a) => Some((a.target.as_deref(), a.sysroot.as_ref())),
-            BuildAction::Archive(_) => None,
+            BuildAction::Archive(_) | BuildAction::Collate(_) => None,
         })
         .collect();
     assert_eq!(
@@ -647,6 +650,228 @@ fn compiler_wrapper_prefixes_c_compile_commands() {
     );
     assert_eq!(compile.command[0], "/usr/local/bin/ccache");
     assert_eq!(compile.command[1], "/usr/bin/cc");
+}
+
+/// `multi` with a library that declares a module, a program that
+/// depends on it, and a program that does not, the first two as
+/// `standard`.
+fn module_graph(standard: cabin_core::CxxStandard) -> PackageGraph {
+    let with_standard = |mut target: CoreTarget| {
+        let declared = cabin_core::StandardDeclaration::Declared(standard);
+        target.language.cxx_standard = Some(declared);
+        target
+    };
+    let package = Package::new(
+        pkg_name("multi"),
+        version(),
+        vec![
+            with_standard(target(
+                "greet",
+                TargetKind::Library,
+                &["src/greet.cppm", "src/impl.cc"],
+                &[],
+            )),
+            with_standard(target(
+                "hello",
+                TargetKind::Executable,
+                &["src/main.cc"],
+                &["greet"],
+            )),
+            target("alone", TargetKind::Executable, &["src/alone.cc"], &[]),
+        ],
+        Vec::new(),
+    )
+    .unwrap();
+    single_package_graph(package, "/abs/proj")
+}
+
+/// A target with a module source, and each target that depends on
+/// one, has every source scanned and its scans collated before any
+/// compile; a target that can reach no module is planned as it
+/// always was.
+#[test]
+fn a_module_source_has_its_target_and_its_dependents_scanned() {
+    let graph = module_graph(cabin_core::CxxStandard::Cxx20);
+    let tc = toolchain();
+    let wrapper = ResolvedCompilerWrapper {
+        kind: cabin_core::CompilerWrapperKind::from_spec(&cabin_core::ToolSpec::parse("ccache")),
+        path: Utf8PathBuf::from("/usr/local/bin/ccache"),
+        spec: "ccache".into(),
+        source: cabin_core::CompilerWrapperSource::Cli,
+        identity: None,
+    };
+    let mut req = plan_request(&graph, &tc, "/abs/proj/build");
+    req.compiler_wrapper = Some(&wrapper);
+    req.modules = Ok(cabin_driver::ModuleSupport {
+        format: cabin_driver::ModuleFormat::Clang,
+        scanner: Some(Utf8PathBuf::from("/usr/bin/clang-scan-deps")),
+    });
+    let bg = plan(&req).unwrap();
+
+    let obj = "/abs/proj/build/dev/packages/multi/obj";
+    let outputs: Vec<String> = bg
+        .actions
+        .iter()
+        .map(|action| primary_output(action).as_str().replace(obj, ""))
+        .collect();
+    assert_eq!(
+        outputs,
+        [
+            "/alone/src/alone.cc.o",
+            "/abs/proj/build/dev/packages/multi/alone",
+            "/greet/src/greet.cppm.o",
+            "/greet/src/greet.cppm.o.ddi",
+            "/greet/src/impl.cc.o",
+            "/greet/src/impl.cc.o.ddi",
+            "/greet+modules.dd",
+            "/abs/proj/build/dev/packages/multi/libgreet.a",
+            "/hello/src/main.cc.o",
+            "/hello/src/main.cc.o.ddi",
+            "/hello+modules.dd",
+            "/abs/proj/build/dev/packages/multi/hello",
+        ]
+    );
+
+    let compiles = compile_actions(&bg);
+    // The module-free target keeps its compiler cache; a compile that
+    // reads a compiled interface, which no cache keys on, has none.
+    assert!(compiles[0].modules.is_none());
+    assert!(compiles[0].compiler_wrapper.is_some());
+    let interface = compiles[1].modules.as_ref().unwrap();
+    assert_eq!(
+        interface.interface.as_deref(),
+        Some(Utf8Path::new(&format!("{obj}/greet/src/greet.cppm.o.pcm")))
+    );
+    assert_eq!(interface.dyndep, format!("{obj}/greet+modules.dd"));
+    assert!(compiles[1].compiler_wrapper.is_none());
+    // Only a module source writes an interface.
+    assert_eq!(compiles[3].modules.as_ref().unwrap().interface, None);
+    // Ninja is asked for that compile by name, so that a build of what
+    // links nothing of `greet` still knows what writes its interface.
+    assert_eq!(bg.default_outputs[0], compiles[1].object);
+
+    let collations: Vec<&CollateAction> = bg
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            BuildAction::Collate(collate) => Some(collate),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(collations[0].target, "multi:greet");
+    assert_eq!(collations[0].standard, "c++20");
+    assert!(collations[0].dependencies.is_empty());
+    assert_eq!(
+        collations[1].dependencies,
+        [(Utf8PathBuf::from(format!("{obj}/greet+modules.json")), true)]
+    );
+}
+
+/// A module name is declared once among a target's dependencies, and
+/// a collation is what reports a second: a target with no source to
+/// scan has one when two of its dependencies declare modules, and the
+/// build asks for it by name, since no compile does.
+#[test]
+fn a_target_without_scans_collates_what_two_dependencies_declare() {
+    let cxx20 = |mut target: CoreTarget| {
+        let standard = cabin_core::CxxStandard::Cxx20;
+        target.language.cxx_standard = Some(cabin_core::StandardDeclaration::Declared(standard));
+        target
+    };
+    let library =
+        |name: &str, source: &str| cxx20(target(name, TargetKind::Library, &[source], &[]));
+    let program =
+        |name: &str, deps: &[&str]| target(name, TargetKind::Executable, &["src/main.cc"], deps);
+    let package = Package::new(
+        pkg_name("multi"),
+        version(),
+        vec![
+            library("a", "src/a.cppm"),
+            library("b", "src/b.cppm"),
+            program("both", &["a", "b"]),
+            program("one", &["a"]),
+        ],
+        Vec::new(),
+    )
+    .unwrap();
+    let graph = single_package_graph(package, "/abs/proj");
+    let tc = toolchain();
+    let mut req = plan_request(&graph, &tc, "/abs/proj/build");
+    req.modules = Ok(cabin_driver::ModuleSupport {
+        format: cabin_driver::ModuleFormat::Clang,
+        scanner: Some(Utf8PathBuf::from("/usr/bin/clang-scan-deps")),
+    });
+    let bg = plan(&req).unwrap();
+    let unscanned: Vec<&CollateAction> = bg
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            BuildAction::Collate(collate) if collate.units.is_empty() => Some(collate),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(unscanned.len(), 1, "{unscanned:?}");
+    assert_eq!(unscanned[0].target, "multi:both");
+    assert_eq!(unscanned[0].dependencies.len(), 2);
+    assert!(bg.default_outputs.contains(&unscanned[0].dyndep));
+}
+
+/// Nothing installs a module, so a library whose dependents may
+/// import one is not exported.
+#[test]
+fn a_library_that_declares_a_module_is_not_exported() {
+    let graph = module_graph(cabin_core::CxxStandard::Cxx20);
+    let tc = toolchain();
+    let mut req = plan_request(&graph, &tc, "/abs/proj/build");
+    req.modules = Ok(cabin_driver::ModuleSupport {
+        format: cabin_driver::ModuleFormat::Clang,
+        scanner: Some(Utf8PathBuf::from("/usr/bin/clang-scan-deps")),
+    });
+    req.selected = Some(vec![ManifestTargetSelector {
+        package: None,
+        name: "greet".to_owned(),
+    }]);
+    assert!(plan(&req).is_ok());
+
+    req.export = true;
+    let err = plan(&req).unwrap_err();
+    assert!(
+        matches!(&err, BuildError::ExportOfModules { modules, .. } if modules == "multi:greet"),
+        "{err:?}"
+    );
+}
+
+/// A module source needs a C++ standard that has modules and a
+/// compiler Cabin can build them with; the refusal names the target.
+#[test]
+fn a_module_source_is_refused_where_it_cannot_be_built() {
+    let tc = toolchain();
+    let graph = module_graph(cabin_core::CxxStandard::Cxx20);
+    let mut req = plan_request(&graph, &tc, "/abs/proj/build");
+    req.modules = Err("it is too old".to_owned());
+    assert_eq!(
+        plan(&req).unwrap_err().to_string(),
+        "`multi:greet` declares or imports C++ modules, which this toolchain cannot build: it is too old"
+    );
+
+    let graph = module_graph(cabin_core::CxxStandard::Cxx17);
+    let err = plan(&plan_request(&graph, &tc, "/abs/proj/build")).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "`/abs/proj/src/greet.cppm` of `multi:greet` is a C++ module source, which needs C++20 or later; the target compiles as c++17"
+    );
+
+    let graph = module_graph(cabin_core::CxxStandard::Cxx20);
+    let mut req = plan_request(&graph, &tc, "/abs/proj/why?");
+    let support = |format| cabin_driver::ModuleSupport {
+        format,
+        scanner: None,
+    };
+    req.modules = Ok(support(cabin_driver::ModuleFormat::Clang));
+    plan(&req).unwrap();
+    req.modules = Ok(support(cabin_driver::ModuleFormat::Gcc));
+    let err = plan(&req).unwrap_err();
+    assert!(matches!(err, BuildError::ModuleMapPath { .. }), "{err}");
 }
 
 #[test]
@@ -1870,6 +2095,21 @@ fn check_prunes_a_dependency_definition_conflict() {
     );
     let checked = crate::into_check_graph(bg, &[PathBuf::from("/abs/build/dev/packages/top")]);
     crate::validate_planned_standards(&checked).unwrap();
+
+    // A check does compile a dependency's module sources.
+    let mut graph = graph;
+    let mid = &mut graph.packages[2].package.targets[0];
+    mid.sources.push(Utf8PathBuf::from("src/m.cppm"));
+    let cxx20 = cabin_core::StandardDeclaration::Declared(cabin_core::CxxStandard::Cxx20);
+    mid.language.cxx_standard = Some(cxx20);
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.modules = Ok(cabin_driver::ModuleSupport {
+        format: cabin_driver::ModuleFormat::Clang,
+        scanner: None,
+    });
+    let bg = plan(&req).unwrap();
+    let checked = crate::into_check_graph(bg, &[PathBuf::from("/abs/build/dev/packages/top")]);
+    crate::validate_planned_standards(&checked).unwrap_err();
 
     // Nor does a check gate on a selected target's assembly, which it
     // never assembles.
@@ -4402,6 +4642,25 @@ fn dependency_internal_interface_violation_is_pruned_by_check() {
     let checked = crate::into_check_graph(bg, &[PathBuf::from("/abs/build/dev/packages/app")]);
     assert!(checked.standard_violations.is_empty());
     crate::validate_planned_standards(&checked).unwrap();
+
+    // A check does compile liba's module source, with libb's headers.
+    let mut graph = graph;
+    let cxx = |standard| Some(StandardDeclaration::Declared(standard));
+    graph.packages[0].package.targets[0].language.cxx_standard = cxx(CxxStandard::Cxx23);
+    let liba = &mut graph.packages[1].package.targets[0];
+    liba.language.cxx_standard = cxx(CxxStandard::Cxx20);
+    liba.sources.push(Utf8PathBuf::from("src/m.cppm"));
+    let tc = toolchain_with_cc();
+    let standards = standards_for(&graph);
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.language_standards = &standards;
+    req.modules = Ok(cabin_driver::ModuleSupport {
+        format: cabin_driver::ModuleFormat::Clang,
+        scanner: None,
+    });
+    let bg = plan(&req).unwrap();
+    let checked = crate::into_check_graph(bg, &[PathBuf::from("/abs/build/dev/packages/app")]);
+    assert_eq!(checked.standard_violations.len(), 1);
 }
 
 #[test]

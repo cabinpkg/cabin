@@ -260,7 +260,7 @@ pub fn today() -> u64 {
 }
 
 /// Every file `graph`'s actions write with Cabin's own flags: each
-/// action's product and depfile, and a Windows shared library's import
+/// action's products and depfile, and a Windows shared library's import
 /// library.  This is the complete ownership
 /// evidence collection accepts, so an action kind that writes another
 /// file must list it here.  Files user flags add, such as the `.pdb`
@@ -269,19 +269,35 @@ pub fn today() -> u64 {
 // is left behind; list it here once collection should take it too.
 pub fn plan_products(graph: &BuildGraph) -> impl Iterator<Item = &Utf8Path> {
     graph.actions.iter().flat_map(|action| {
-        let (product, second) = match action {
-            BuildAction::Compile(compile) => (
-                match &compile.mode {
+        let mut products: Vec<&camino::Utf8PathBuf> = Vec::new();
+        match action {
+            BuildAction::Compile(compile) => {
+                products.push(match &compile.mode {
                     CompileMode::Object => &compile.object,
                     CompileMode::SyntaxOnly { stamp } => stamp,
-                },
-                compile.depfile.as_ref(),
-            ),
-            BuildAction::Assemble(assemble) => (&assemble.object, assemble.depfile.as_ref()),
-            BuildAction::Archive(archive) => (&archive.output, None),
-            BuildAction::Link(link) => (&link.output, link.import_library()),
-        };
-        std::iter::once(product.as_path()).chain(second.map(camino::Utf8PathBuf::as_path))
+                    CompileMode::Scan { report, .. } => report,
+                });
+                products.extend(&compile.depfile);
+                if compile.mode == CompileMode::Object {
+                    let modules = compile.modules.as_ref();
+                    products.extend(modules.and_then(|modules| modules.interface.as_ref()));
+                }
+            }
+            BuildAction::Assemble(assemble) => {
+                products.push(&assemble.object);
+                products.extend(&assemble.depfile);
+            }
+            BuildAction::Archive(archive) => products.push(&archive.output),
+            BuildAction::Link(link) => {
+                products.push(&link.output);
+                products.extend(link.import_library());
+            }
+            BuildAction::Collate(collate) => {
+                products.extend([&collate.dyndep, &collate.table]);
+                products.extend(collate.units.iter().map(|unit| &unit.map));
+            }
+        }
+        products.into_iter().map(camino::Utf8PathBuf::as_path)
     })
 }
 

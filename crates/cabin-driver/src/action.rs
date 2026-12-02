@@ -8,7 +8,7 @@
 //! it (`-O2` vs `/O2`, `-c` vs `/c`, …).  A new dialect is added in
 //! [`crate::lower()`] without this IR changing.
 
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 
 use cabin_core::{InstructionSet, LanguageStandard, OptLevel, Sysroot};
 
@@ -27,6 +27,9 @@ pub enum BuildAction {
     /// Link object files and libraries into an executable or a
     /// shared library.
     Link(LinkAction),
+    /// Work out, from the scans of a target's C++ sources, the order
+    /// they compile in and the module files each compile reads.
+    Collate(CollateAction),
 }
 
 /// What a compile action should produce.
@@ -39,6 +42,15 @@ pub enum CompileMode {
         /// Stamp file written on a successful check, in place of the
         /// object.
         stamp: Utf8PathBuf,
+    },
+    /// Compile nothing: report the C++ modules the translation unit
+    /// declares and imports, in the P1689 format.
+    Scan {
+        /// The file the report is written to.
+        report: Utf8PathBuf,
+        /// The program that scans in the compiler's place
+        /// (`clang-scan-deps`); `None` when the compiler scans.
+        scanner: Option<Utf8PathBuf>,
     },
 }
 
@@ -92,9 +104,151 @@ pub struct CompileAction {
     pub compiler_wrapper: Option<Utf8PathBuf>,
     /// Semantic compile arguments (optimization, defines, includes).
     pub arguments: CompileArguments,
+    /// Set on a C++ compile whose target declares or imports C++
+    /// modules.
+    pub modules: Option<Box<ModuleCompile>>,
     /// Human-readable description for build output (`CXX foo.o`,
     /// `CHECK foo.o`).
     pub description: String,
+}
+
+/// How a compile takes part in a build of C++ modules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleCompile {
+    /// The compiler family, which decides the flags.
+    pub format: ModuleFormat,
+    /// The compiled module interface the compile also writes, when
+    /// other sources import this one: a module interface unit or a
+    /// partition ([`ModuleFormat::interface_path`]).
+    pub interface: Option<Utf8PathBuf>,
+    /// The file the target's [`CollateAction`] writes for this
+    /// compile ([`ModuleFormat::map`]).
+    pub map: Utf8PathBuf,
+    /// The Ninja dyndep file the same collation writes, which names
+    /// the module files this compile reads and writes.
+    pub dyndep: Utf8PathBuf,
+}
+
+/// How a toolchain builds C++ modules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleSupport {
+    pub format: ModuleFormat,
+    /// [`CompileMode::Scan::scanner`].
+    pub scanner: Option<Utf8PathBuf>,
+}
+
+/// The compiler family whose compiled module interfaces a build reads
+/// and writes.  No two families read each other's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModuleFormat {
+    Clang,
+    Gcc,
+}
+
+impl ModuleFormat {
+    /// Stable name, for the request a collation reads.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Clang => "clang",
+            Self::Gcc => "gcc",
+        }
+    }
+
+    /// The inverse of [`Self::as_str`].
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Clang, Self::Gcc]
+            .into_iter()
+            .find(|format| format.as_str() == name)
+    }
+
+    /// The compiled module interface the compile of an importable
+    /// source writes beside `object`.
+    #[must_use]
+    pub fn interface_path(self, object: &Utf8Path) -> Utf8PathBuf {
+        let extension = match self {
+            Self::Clang => "pcm",
+            Self::Gcc => "gcm",
+        };
+        Utf8PathBuf::from(format!("{object}.{extension}"))
+    }
+
+    /// The content of the file a compile reads its module files from
+    /// ([`ModuleCompile::map`]): the interface it `declares`, by
+    /// module name, and those of every module it `imports`, the ones
+    /// they import in turn included.
+    #[must_use]
+    pub fn map(self, declares: Option<(&str, &Utf8Path)>, imports: &[(&str, &Utf8Path)]) -> String {
+        let mut out = String::new();
+        match self {
+            // A response file, which Clang's GNU driver reads with
+            // POSIX quoting on every host.
+            Self::Clang => {
+                let mut argument = |argument: String| {
+                    out.push('"');
+                    out.push_str(&argument.replace('\\', "\\\\").replace('"', "\\\""));
+                    out.push_str("\"\n");
+                };
+                if let Some((_, interface)) = declares {
+                    argument(format!("-fmodule-output={interface}"));
+                }
+                for (name, interface) in imports {
+                    argument(format!("-fmodule-file={name}={interface}"));
+                }
+            }
+            // A module mapper file: a module name, then the rest of
+            // the line is its interface.
+            Self::Gcc => {
+                for (name, interface) in declares.iter().chain(imports) {
+                    out.extend([name, " ", interface.as_str(), "\n"]);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Collate the scans of one target's C++ sources
+/// ([`CompileMode::Scan`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollateAction {
+    /// The target, as diagnostics name it (`package:target`).
+    pub target: String,
+    /// The compiler family the sources compile with.
+    pub format: ModuleFormat,
+    /// The `-std` the sources compile with.  A module and its
+    /// importers must agree on it.
+    pub standard: String,
+    /// The target's scanned sources.
+    pub units: Vec<CollateUnit>,
+    /// The [`Self::table`] of every target this one depends on that
+    /// declares modules, and whether this target may import them: it
+    /// sees a dependency's modules as it sees its headers.
+    pub dependencies: Vec<(Utf8PathBuf, bool)>,
+    /// Output: the Ninja dyndep file of the target's compiles.
+    pub dyndep: Utf8PathBuf,
+    /// Output: the modules the target declares, for its dependents'
+    /// collations.
+    pub table: Utf8PathBuf,
+    /// Human-readable description (`MODULES app`).
+    pub description: String,
+}
+
+/// One scanned source of a [`CollateAction`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollateUnit {
+    /// The source, as diagnostics name it.
+    pub source: Utf8PathBuf,
+    /// The scan's report.
+    pub scan: Utf8PathBuf,
+    /// What the source's compile edge writes: the object, or a
+    /// check's stamp.
+    pub output: Utf8PathBuf,
+    /// Output: the compile's [`ModuleCompile::map`].
+    pub map: Utf8PathBuf,
+    /// The compile's [`ModuleCompile::interface`].
+    pub interface: Option<Utf8PathBuf>,
 }
 
 /// Semantic arguments for a compile, with no flag spelled out.

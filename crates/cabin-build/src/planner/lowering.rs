@@ -416,6 +416,18 @@ fn reverse_postorder<T: Copy + Eq + std::hash::Hash>(
     post
 }
 
+/// Every target `start` depends on, through any edge.
+pub(super) fn dependencies_of<'a>(
+    start: &'a TargetId,
+    resolved: &'a HashMap<TargetId, Vec<TargetDepEdge>>,
+) -> Vec<&'a TargetId> {
+    let deps = |tid: &'a TargetId| -> Vec<&'a TargetId> {
+        let edges = resolved.get(tid).into_iter().flatten();
+        edges.map(|edge| &edge.to).collect()
+    };
+    reverse_postorder(deps(start), &deps)
+}
+
 pub(super) fn is_shared_library(req: &PlanRequest<'_>, tid: &TargetId) -> bool {
     find_target(&req.graph.packages[tid.0].package, &tid.1)
         .is_some_and(|target| target.kind.produces_shared_library())
@@ -581,13 +593,15 @@ pub(super) fn collect_link_libs(
 ///
 /// # Errors
 ///
-/// When that includes a library a build script supplies, or a shared
-/// library: an installation copies neither.
+/// When that includes a library a build script supplies, a shared
+/// library, or a module (`module_tables` has the targets that declare
+/// one): an installation copies none of them.
 pub(super) fn library_export(
     tid: &TargetId,
     resolved: &HashMap<TargetId, Vec<TargetDepEdge>>,
     req: &PlanRequest<'_>,
     output_for_target: &HashMap<TargetId, Utf8PathBuf>,
+    module_tables: &HashMap<TargetId, Utf8PathBuf>,
 ) -> Result<LibraryExport, BuildError> {
     // No manifest names a target ``.
     let dependent: TargetId = (tid.0, String::new());
@@ -623,6 +637,13 @@ pub(super) fn library_export(
                 shared: named(reached),
             });
         }
+    }
+    let declares = |tid: &&TargetId| module_tables.contains_key(*tid);
+    if let Some(modules) = interface.visible.iter().find(declares) {
+        return Err(BuildError::ExportOfModules {
+            target: named(tid),
+            modules: named(modules),
+        });
     }
     Ok(LibraryExport {
         libraries: collect_link_libs(&dependent, &resolved, req, output_for_target),

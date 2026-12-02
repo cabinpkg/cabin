@@ -731,15 +731,31 @@ fn a_product_that_cannot_be_removed_is_reported_and_stays_tracked() {
 
 #[test]
 fn plan_products_lists_every_product_and_depfile() {
-    use cabin_driver::{ArchiveAction, CompileAction, CompileArguments, Dialect, LinkAction};
+    use cabin_driver::{
+        ArchiveAction, CollateAction, CollateUnit, CompileAction, CompileArguments, Dialect,
+        LinkAction, ModuleCompile, ModuleFormat,
+    };
     let compile = |object: &str, mode: CompileMode| {
+        // A scan stands for a module source.
+        let modules = matches!(mode, CompileMode::Scan { .. }).then(|| {
+            Box::new(ModuleCompile {
+                format: ModuleFormat::Clang,
+                interface: Some(format!("{object}.pcm").into()),
+                map: format!("{object}.modmap").into(),
+                dyndep: "/b/m.dd".into(),
+            })
+        });
+        let depfile = match &mode {
+            CompileMode::Scan { report, .. } => format!("{report}.d"),
+            _ => format!("{object}.d"),
+        };
         BuildAction::Compile(CompileAction {
             standard: cabin_core::LanguageStandard::C(cabin_core::CStandard::C11),
             gnu_extensions: false,
             source: "/src/a.c".into(),
             object: object.into(),
             mode,
-            depfile: Some(format!("{object}.d").into()),
+            depfile: Some(depfile.into()),
             clang_depfile: false,
             compiler: "cc".into(),
             target: None,
@@ -758,12 +774,40 @@ fn plan_products_lists_every_product_and_depfile() {
                 provider_flags: vec![],
                 extra_flags: vec![],
             },
+            modules,
             description: String::new(),
         })
     };
+    let scan = CompileMode::Scan {
+        report: "/b/m.o.ddi".into(),
+        scanner: None,
+    };
+    let BuildAction::Compile(mut interface) = compile("/b/m.o", scan.clone()) else {
+        unreachable!()
+    };
+    interface.mode = CompileMode::Object;
+    interface.depfile = Some("/b/m.o.d".into());
     let graph = BuildGraph {
         actions: vec![
             compile("/b/a.o", CompileMode::Object),
+            BuildAction::Compile(interface),
+            compile("/b/m.o", scan),
+            BuildAction::Collate(CollateAction {
+                target: String::new(),
+                format: ModuleFormat::Clang,
+                standard: String::new(),
+                units: vec![CollateUnit {
+                    source: "/src/m.cppm".into(),
+                    scan: "/b/m.o.ddi".into(),
+                    output: "/b/m.o".into(),
+                    map: "/b/m.o.modmap".into(),
+                    interface: Some("/b/m.o.pcm".into()),
+                }],
+                dependencies: vec![],
+                dyndep: "/b/m.dd".into(),
+                table: "/b/m.json".into(),
+                description: String::new(),
+            }),
             compile(
                 "/b/c.o",
                 CompileMode::SyntaxOnly {
@@ -808,6 +852,14 @@ fn plan_products_lists_every_product_and_depfile() {
         [
             "/b/a.o",
             "/b/a.o.d",
+            "/b/m.o",
+            "/b/m.o.d",
+            "/b/m.o.pcm",
+            "/b/m.o.ddi",
+            "/b/m.o.ddi.d",
+            "/b/m.dd",
+            "/b/m.json",
+            "/b/m.o.modmap",
             "/b/c.o.check",
             "/b/c.o.d",
             "/b/liba.a",
