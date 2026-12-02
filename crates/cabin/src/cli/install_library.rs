@@ -22,9 +22,9 @@ use camino::{Utf8Path, Utf8PathBuf};
 ///
 /// # Errors
 /// When two different files would be installed at one path, and when
-/// an include directory holds a link to a directory or to a header,
-/// which a compile follows and this does not: a link in a package's
-/// sources may lead to any file its user can read.
+/// an include directory is a link, or holds a link to a directory or
+/// to a header, which a compile follows and this does not: a link in
+/// a package's sources may lead to any file its user can read.
 pub(crate) fn files(
     libraries: &[Utf8PathBuf],
     include_dirs: &[Utf8PathBuf],
@@ -35,7 +35,14 @@ pub(crate) fn files(
         place(&mut files, format!("lib/{name}"), library.as_std_path())?;
     }
     for dir in include_dirs {
-        headers(&mut files, dir.as_std_path(), "include")?;
+        let dir = dir.as_std_path();
+        // shortcut: a link in the path above the include directory is
+        // followed, as far up as the package's root is not known here;
+        // pass each directory with its package's root to refuse that too.
+        if dir.symlink_metadata().is_ok_and(|at| at.is_symlink()) {
+            return Err(link(dir));
+        }
+        headers(&mut files, dir, "include")?;
     }
     Ok(files.into_iter().collect())
 }
@@ -46,6 +53,13 @@ pub(crate) fn files(
 const HEADER_EXTENSIONS: [&str; 12] = [
     "h", "hh", "hpp", "hxx", "h++", "H", "inc", "inl", "ipp", "tcc", "tpp", "def",
 ];
+
+fn link(path: &Path) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{} is a link, which `cabin install --lib` does not follow; put what it leads to in its place",
+        path.display()
+    )
+}
 
 fn headers(files: &mut BTreeMap<String, PathBuf>, dir: &Path, at: &str) -> Result<()> {
     let package_root = dir.join("cabin.toml").exists();
@@ -66,10 +80,7 @@ fn headers(files: &mut BTreeMap<String, PathBuf>, dir: &Path, at: &str) -> Resul
             .with_context(|| format!("failed to read {}", path.display()))?;
         let header = is_header(Utf8Path::new(&name), package_root);
         if kind.is_symlink() && (path.is_dir() || header) {
-            bail!(
-                "{} is a link, which `cabin install --lib` does not follow; put what it leads to in its place",
-                path.display()
-            );
+            return Err(link(&path));
         }
         if kind.is_dir() {
             if !path.join(cabin_build::owner::OWNER_FILENAME).exists() {
@@ -180,6 +191,9 @@ mod tests {
             let err = files(&[], &[utf8(&dir, link)]).unwrap_err();
             assert!(err.to_string().contains("is a link"), "{err}");
         }
+        // Nor may the include directory itself be one.
+        let err = files(&[], &[utf8(&dir, "api/api")]).unwrap_err();
+        assert!(err.to_string().contains("api is a link"), "{err}");
 
         // What is not installed may be a link.
         let include = dir.child("root");
