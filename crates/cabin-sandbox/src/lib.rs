@@ -56,10 +56,14 @@
 //!   a write grant, for one).  Cabin is not meant to run as root.
 //! - Windows: whatever an access-control list already opens to every
 //!   `AppContainer` stays open, the system directories and Program Files
-//!   for reading among them.  The program chooses the list of what it
-//!   creates: what it leaves open to every `AppContainer`, a later run's
-//!   program reads and writes without a grant, and a directory it closes
-//!   to everyone, Cabin's user cannot remove before resetting the list.
+//!   for reading among them.  A volume that keeps no lists (FAT32,
+//!   exFAT) has none to close it: unless Windows closes its device to
+//!   the program's `AppContainer`, the program reads and writes the
+//!   files there, those a [`Confinement::hidden`] path leads to
+//!   included.  The program chooses the list of what it creates: what
+//!   it leaves open to every `AppContainer`, a later run's program reads
+//!   and writes without a grant, and a directory it closes to everyone,
+//!   Cabin's user cannot remove before resetting the list.
 //!   The program can see whether any path exists.  What it sends to the
 //!   machine's own addresses is dropped, not refused, so a connection it
 //!   attempts there waits out its timeout.  Where the null device admits
@@ -70,14 +74,15 @@
 //! - Windows: a grant is an entry Cabin adds to the access-control list
 //!   of the path and of all beneath it, and removes after the run.  The
 //!   cost grows with what the path holds, and a path whose list Cabin's
-//!   user may not change fails the run.  A user's runs change lists one
-//!   at a time, by locking a file in `LOCALAPPDATA`; two users' runs
-//!   granting one path at once can drop each other's entry.  As after any
-//!   change made with the system's own tools, the lists beneath the path
-//!   then match what their directories pass down, which a file moved in
-//!   with a narrower list, or holding none, did not.  Killed during a run,
-//!   Ctrl-C included, Cabin leaves the entries and the run's container
-//!   behind; the program dies with it.
+//!   user may not change fails the run, as does one with no list, which
+//!   is every path of a volume that keeps none.  A user's runs change
+//!   lists one at a time, by locking a file in `LOCALAPPDATA`; two
+//!   users' runs granting one path at once can drop each other's entry.
+//!   As after any change made with the system's own tools, the lists
+//!   beneath the path then match what their directories pass down,
+//!   which a file moved in with a narrower list, or holding none, did
+//!   not.  Killed during a run, Ctrl-C included, Cabin leaves the
+//!   entries and the run's container behind; the program dies with it.
 //! - Windows: the program can turn an empty directory it may write into
 //!   a junction, though only to a directory it may write, the one made
 //!   for the run included.  Cabin's entry then stays on the junction, and

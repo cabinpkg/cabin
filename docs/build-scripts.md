@@ -331,6 +331,11 @@ Limits to know:
   script of a package kept elsewhere can read the package's neighbors and the build directory.
   The root's entries named above stay unreadable on every platform; a `.git` or `build` deeper in
   the package is read like any other directory.
+- On Windows, a volume that keeps no access-control lists (FAT32, exFAT) is outside what Cabin
+  confines: unless Windows itself closes the drive to the script, the script reads and writes the
+  files there without a grant, even those one of the root's entries named above leads to.  Where
+  Cabin would have to grant the script a path on such a volume (the package's root, the build
+  directory, a `CABIN_SDK_*` directory), the build fails instead.
 - On macOS a program a script starts that leaves the script's process group outlives the run,
   still confined, and can write `CABIN_OUT_DIR` after Cabin has checked it.
 - On Linux a script can see whether any path exists, with its size and times, change the mode,
