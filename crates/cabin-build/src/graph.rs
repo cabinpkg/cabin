@@ -38,6 +38,10 @@ pub struct BuildGraph {
     /// the program puts them on `PATH`.  Empty for other platforms,
     /// where the run path recorded in the program names them.
     pub dll_dirs: std::collections::BTreeMap<(String, String), Vec<Utf8PathBuf>>,
+    /// With [`crate::PlanRequest::export`], for each selected `library`
+    /// and `header-only` target, keyed as [`Self::target_outputs`],
+    /// what a build outside this one needs to use it.
+    pub exports: std::collections::BTreeMap<(String, String), LibraryExport>,
     /// Full names of every package with at least one planned target
     /// in this graph's own context.  Consumers that map build paths
     /// back to packages (progress banners, link diagnostics) restrict
@@ -72,6 +76,19 @@ pub struct BuildGraph {
     /// rewrite carries them through unchanged (they describe
     /// resolved edges, not planned compiles).
     pub standard_compat_violations: Vec<StandardCompatViolation>,
+}
+
+/// What a build outside this one needs to use a library target: what
+/// a target with that one dependency compiles and links with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryExport {
+    /// The files a link names, in link order: the library's own (none
+    /// for a `header-only` target), then those of every library it
+    /// depends on.
+    pub libraries: Vec<Utf8PathBuf>,
+    /// The include directories its dependents compile with: its own
+    /// and those its public dependencies pass on.
+    pub include_dirs: Vec<Utf8PathBuf>,
 }
 
 impl BuildGraph {

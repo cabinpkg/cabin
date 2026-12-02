@@ -356,6 +356,8 @@ pub(crate) struct PreparedWorkspace {
     /// The build context, when the target context's packages declare
     /// build dependencies or the build runs a build script.
     pub build_context: Option<BuildContextPrep>,
+    /// `cabin install` prepared the workspace.
+    pub install: bool,
     /// The build scripts of the packages the build reaches, a registry
     /// package's only when its index entry declares it
     /// ([`find_build_scripts`]): each as its package's index, whether it
@@ -896,6 +898,7 @@ pub(crate) fn prepare_workspace(
         configured_sysroot,
         runner,
         build_context,
+        install: args.install,
         build_scripts: scripts,
     })
 }
@@ -1285,6 +1288,7 @@ fn target_request<'a>(
         clang_target: prepared.clang_target.clone(),
         sysroot: prepared.sysroot.clone(),
         build_context: false,
+        export: prepared.install,
     }
 }
 
@@ -1332,6 +1336,7 @@ pub(crate) fn plan_build_context(
         clang_cl: cabin_build::clang_cl_languages(&context.detection_report),
         enabled_features: Some(&context.enabled_features),
         standard_compat: true,
+        export: false,
         clang_target: None,
         sysroot: None,
         build_context: true,

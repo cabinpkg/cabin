@@ -21,6 +21,7 @@ pub(crate) mod fetch_output;
 pub(crate) mod fmt;
 pub(crate) mod gc;
 pub(crate) mod install;
+mod install_library;
 pub(crate) mod login;
 pub(crate) mod metadata;
 pub(crate) mod ninja;
@@ -365,14 +366,16 @@ pub(crate) enum Command {
     /// `--` are forwarded verbatim to the executed program.
     #[command(visible_alias = "r")]
     Run(crate::cli::run::RunArgs),
-    /// Install a package's executables.
+    /// Install a package's executables, or its libraries.
     ///
     /// Builds the `executable` targets of a registry package, or of
     /// the package in `--path`, and copies them into the `bin`
     /// directory of the install root: `--root`, or `.cabin` in the
-    /// home directory.  The directory is not added to `PATH`.
+    /// home directory.  The directory is not added to `PATH`.  With
+    /// `--lib`, the named libraries go into `lib` and their headers
+    /// into `include`.
     Install(crate::cli::install::InstallArgs),
-    /// Remove an installed package's executables.
+    /// Remove an installed package's files.
     ///
     /// Removes the files `cabin install` put into the install
     /// root for the package.  A file changed since then is left

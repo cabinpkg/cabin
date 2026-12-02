@@ -257,6 +257,7 @@ fn plan_request<'a>(
         clang_cl: Vec::new(),
         enabled_features: None,
         standard_compat: false,
+        export: false,
     }
 }
 
@@ -6598,6 +6599,85 @@ fn the_build_machine_builds_no_shared_library() {
     let err = plan(&req).unwrap_err();
     assert!(
         matches!(err, BuildError::SharedLibraryOnBuildMachine { .. }),
+        "{err:?}"
+    );
+}
+
+/// A library is exported with what a dependent of it gets: the
+/// archives of everything behind it, and the include directories of
+/// the public ones only.
+#[test]
+fn a_library_is_exported_with_what_its_dependents_get() {
+    let library = |name: &str, deps: &[&str]| {
+        let mut library = target(name, TargetKind::Library, &[&format!("src/{name}.c")], deps);
+        library.include_dirs = vec![Utf8PathBuf::from(format!("include/{name}"))];
+        library
+    };
+    let mut api = library("api", &["detail"]);
+    api.deps.push(cabin_core::TargetDep {
+        reference: "dep:base".to_owned(),
+        public: true,
+    });
+    let base = Package::new(
+        pkg_name("dep"),
+        version(),
+        vec![library("base", &[])],
+        vec![],
+    );
+    let proj = Package::new(
+        pkg_name("proj"),
+        version(),
+        vec![library("detail", &[]), api, library("other", &[])],
+        vec![dep("dep", "../dep")],
+    );
+    let graph = graph_with(
+        vec![
+            make_pkg("dep", "/abs/dep", base.unwrap(), vec![]),
+            make_pkg("proj", "/abs/proj", proj.unwrap(), vec![0]),
+        ],
+        vec![1],
+        Some(1),
+    );
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.selected = Some(vec![ManifestTargetSelector {
+        package: None,
+        name: "api".to_owned(),
+    }]);
+    let key = ("proj".to_owned(), "api".to_owned());
+    assert!(plan(&req).unwrap().exports.is_empty());
+
+    req.export = true;
+    let bg = plan(&req).unwrap();
+    assert_eq!(bg.exports.keys().collect::<Vec<_>>(), [&key]);
+    let export = &bg.exports[&key];
+    assert_eq!(export.libraries[0].file_name(), Some("libapi.a"));
+    // The build makes them all, not `api`'s archive alone.
+    assert_eq!(bg.default_outputs, export.libraries);
+    assert_eq!(
+        sorted(&export.libraries[1..])
+            .iter()
+            .map(|f| f.file_name().unwrap().to_owned())
+            .collect::<Vec<_>>(),
+        ["libbase.a", "libdetail.a"]
+    );
+    assert_eq!(
+        sorted(&export.include_dirs),
+        ["/abs/dep/include/base", "/abs/proj/include/api"]
+    );
+
+    // A build script supplies `base` in place of the build.
+    let outputs = HashMap::from([(
+        (0, "base".to_owned()),
+        BuildScriptOutput {
+            external: true,
+            ..BuildScriptOutput::default()
+        },
+    )]);
+    req.build_script_outputs = &outputs;
+    let err = plan(&req).unwrap_err();
+    assert!(
+        matches!(&err, BuildError::ExportOfSuppliedLibrary { supplied, .. } if supplied == "dep:base"),
         "{err:?}"
     );
 }

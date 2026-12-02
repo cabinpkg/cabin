@@ -19,27 +19,27 @@ fn package(name: &str) -> Package {
         },
         dependencies: Vec::new(),
         runtime_libraries: Vec::new(),
-        binaries: Vec::new(),
+        files: Vec::new(),
     }
 }
 
-/// A built file holding `contents`, to install as `name`.
+/// A built file holding `contents`, to install as `name` in `bin/`.
 fn built(dir: &TempDir, name: &str, contents: &str) -> (String, PathBuf) {
     let file = dir.child("built").child(contents);
     file.write_str(contents).unwrap();
-    (name.to_owned(), file.to_path_buf())
+    (format!("bin/{name}"), file.to_path_buf())
 }
 
 fn never_waits() {
     panic!("nothing else holds the root");
 }
 
-/// Each package with the file names it owns.
+/// Each package with the files it owns.
 fn owners(root: &Root) -> Vec<(String, Vec<String>)> {
     root.packages()
         .unwrap()
         .into_iter()
-        .map(|p| (p.name, p.binaries.into_iter().map(|b| b.name).collect()))
+        .map(|p| (p.name, p.files.into_iter().map(|f| f.path).collect()))
         .collect()
 }
 
@@ -58,11 +58,20 @@ fn a_name_differing_only_in_case_is_refused() {
         root.install(self::package(package), &files, true, never_waits)
     };
     install("a", &["Tool"]).unwrap();
-    for (package, names) in [("a", &["tool"][..]), ("b", &["TOOL"]), ("c", &["x", "X"])] {
+    let cases = [
+        ("a", &["tool"][..]),
+        ("b", &["TOOL"]),
+        ("c", &["x", "X"]),
+        ("d", &["Ä", "ä"]),
+    ];
+    for (package, names) in cases {
         let refused = install(package, names).unwrap_err();
         assert!(matches!(refused, Error::Case { .. }), "{refused}");
     }
-    assert_eq!(owners(&root), [("a".to_owned(), vec!["Tool".to_owned()])]);
+    assert_eq!(
+        owners(&root),
+        [("a".to_owned(), vec!["bin/Tool".to_owned()])]
+    );
     assert_eq!(read(&root, "Tool"), "Tool");
 }
 
@@ -111,20 +120,23 @@ fn a_name_in_use_is_refused_unless_forced() {
     assert_eq!(
         taken,
         [
-            ("tool".to_owned(), Some("a".to_owned())),
-            ("stray".to_owned(), None)
+            ("bin/tool".to_owned(), Some("a".to_owned())),
+            ("bin/stray".to_owned(), None)
         ]
     );
     assert_eq!(read(&root, "tool"), "a's");
     assert_eq!(read(&root, "stray"), "the user's");
     assert!(!root.bin().join("new").exists());
-    assert_eq!(owners(&root), [("a".to_owned(), vec!["tool".to_owned()])]);
+    assert_eq!(
+        owners(&root),
+        [("a".to_owned(), vec!["bin/tool".to_owned()])]
+    );
 
     let done = root
         .install(package("b"), &files, true, never_waits)
         .unwrap();
-    assert_eq!(done.replaced, ["tool", "stray"]);
-    assert_eq!(done.added, ["new"]);
+    assert_eq!(done.replaced, ["bin/tool", "bin/stray"]);
+    assert_eq!(done.added, ["bin/new"]);
     assert_eq!(read(&root, "tool"), "b's tool");
     assert_eq!(read(&root, "stray"), "b's stray");
     // `a` owned nothing else, so it is no longer installed.
@@ -132,7 +144,11 @@ fn a_name_in_use_is_refused_unless_forced() {
         owners(&root),
         [(
             "b".to_owned(),
-            vec!["new".to_owned(), "stray".to_owned(), "tool".to_owned()]
+            vec![
+                "bin/new".to_owned(),
+                "bin/stray".to_owned(),
+                "bin/tool".to_owned()
+            ]
         )]
     );
 }
@@ -166,15 +182,18 @@ fn installing_a_package_again_replaces_its_installation() {
         done,
         Installed {
             added: Vec::new(),
-            replaced: vec!["kept".to_owned()],
-            removed: vec!["dropped".to_owned()],
-            left: vec!["edited".to_owned()],
+            replaced: vec!["bin/kept".to_owned()],
+            removed: vec!["bin/dropped".to_owned()],
+            left: vec!["bin/edited".to_owned()],
         }
     );
     assert_eq!(read(&root, "kept"), "kept 2");
     assert!(!root.bin().join("dropped").exists());
     assert_eq!(read(&root, "edited"), "the user's");
-    assert_eq!(owners(&root), [("a".to_owned(), vec!["kept".to_owned()])]);
+    assert_eq!(
+        owners(&root),
+        [("a".to_owned(), vec!["bin/kept".to_owned()])]
+    );
     assert!(!root.state().join("tmp").exists());
 }
 
@@ -196,20 +215,23 @@ fn uninstall_removes_only_the_files_cabin_installed() {
     assert_eq!(owners(&root).len(), 1);
 
     let unknown = root
-        .uninstall("a", &["three".to_owned()], never_waits)
+        .uninstall("a", &["bin/three".to_owned()], never_waits)
         .unwrap_err();
-    assert!(matches!(unknown, Error::NotABinary { .. }), "{unknown}");
+    assert!(matches!(unknown, Error::NotOwned { .. }), "{unknown}");
 
     let removed = root
-        .uninstall("a", &["one".to_owned()], never_waits)
+        .uninstall("a", &["bin/one".to_owned()], never_waits)
         .unwrap();
-    assert_eq!(removed, ["one"]);
+    assert_eq!(removed, ["bin/one"]);
     assert!(!root.bin().join("one").exists());
-    assert_eq!(owners(&root), [("a".to_owned(), vec!["two".to_owned()])]);
+    assert_eq!(
+        owners(&root),
+        [("a".to_owned(), vec!["bin/two".to_owned()])]
+    );
 
     // A file the user deleted is no reason to keep the package.
     fs::remove_file(root.bin().join("two")).unwrap();
-    assert_eq!(root.uninstall("a", &[], never_waits).unwrap(), ["two"]);
+    assert_eq!(root.uninstall("a", &[], never_waits).unwrap(), ["bin/two"]);
     assert_eq!(owners(&root), []);
     let gone = root.uninstall("a", &[], never_waits).unwrap_err();
     assert!(matches!(gone, Error::NotInstalled(_)), "{gone}");
@@ -221,16 +243,23 @@ fn a_change_that_fails_puts_every_file_back() {
     let (bin, tmp) = (dir.child("bin"), dir.child("tmp"));
     bin.child("replaced").write_str("old").unwrap();
     bin.child("removed").write_str("old").unwrap();
-    tmp.child("new-0").write_str("new").unwrap();
-    tmp.child("new-1").write_str("new").unwrap();
+    bin.child("nested/file").write_str("old").unwrap();
+    bin.child("a/b/replaced").write_str("old").unwrap();
+    for new in ["new-0", "new-1", "new-2", "new-3"] {
+        tmp.child(new).write_str("new").unwrap();
+    }
 
+    // One goes where the change makes a directory, and one into a
+    // directory that is empty while the change is undone.
     let failed = swap(
         bin.path(),
         tmp.path(),
-        &["replaced", "removed"],
+        &["replaced", "removed", "nested/file", "a/b/replaced"],
         &[
             (tmp.path().join("new-0"), "replaced"),
             (tmp.path().join("new-1"), "added"),
+            (tmp.path().join("new-2"), "nested/file/below"),
+            (tmp.path().join("new-3"), "a/b/replaced"),
         ],
         || {
             Err(Error::NotInstalled(
@@ -241,6 +270,8 @@ fn a_change_that_fails_puts_every_file_back() {
     assert!(failed.is_err());
     bin.child("replaced").assert("old");
     bin.child("removed").assert("old");
+    bin.child("nested/file").assert("old");
+    bin.child("a/b/replaced").assert("old");
     bin.child("added").assert(predicates::path::missing());
 }
 
@@ -259,5 +290,80 @@ fn a_change_waits_for_the_one_before_it() {
         drop(held);
         install.join().unwrap().unwrap();
     });
-    assert_eq!(owners(&root), [("a".to_owned(), vec!["tool".to_owned()])]);
+    assert_eq!(
+        owners(&root),
+        [("a".to_owned(), vec!["bin/tool".to_owned()])]
+    );
+}
+
+/// A package owns files anywhere in the root but in Cabin's own
+/// directory, and a directory below the root's own lasts as long as a
+/// file in it.
+#[test]
+fn files_outside_bin_are_installed_and_their_directories_removed_with_them() {
+    let dir = TempDir::new().unwrap();
+    let root = Root::new(dir.path().join("root"));
+    let source = built(&dir, "x", "contents").1;
+    let file = |path: &str| (path.to_owned(), source.clone());
+    for outside in [
+        "../escaped",
+        "/absolute",
+        "include/../../escaped",
+        ".cabin-install/installs.json",
+        "./.cabin-install/tmp/header.h",
+        ".CABIN-INSTALL/tmp/header.h",
+        "share/doc",
+        "bin",
+        "",
+    ] {
+        let refused = root
+            .install(package("z"), &[file(outside)], true, never_waits)
+            .unwrap_err();
+        assert!(matches!(refused, Error::Outside(_)), "{outside}: {refused}");
+    }
+    assert!(!dir.child("escaped").exists());
+
+    let files = [file("lib/libz.a"), file("include/z/z.h")];
+    root.install(package("z"), &files, false, never_waits)
+        .unwrap();
+    root.install(package("y"), &[file("include/y.h")], false, never_waits)
+        .unwrap();
+    let header = root.dir().join("include/z/z.h");
+    assert_eq!(fs::read_to_string(&header).unwrap(), "contents");
+
+    root.uninstall("z", &[], never_waits).unwrap();
+    assert!(!root.dir().join("lib/libz.a").exists());
+    assert!(!root.dir().join("include/z").exists());
+    assert!(root.dir().join("include/y.h").exists());
+}
+
+/// A version 1 record named the files in `bin/` alone.
+#[test]
+fn a_version_1_record_is_read() {
+    let dir = TempDir::new().unwrap();
+    let root = Root::new(dir.path().to_owned());
+    dir.child(".cabin-install/installs.json")
+        .write_str(
+            r#"{
+  "version": 1,
+  "packages": [
+    {
+      "name": "a",
+      "version": "1.0.0",
+      "source": { "path": "src" },
+      "features": [],
+      "profile": "release",
+      "toolchain": { "compiler": "clang", "version": null },
+      "dependencies": [],
+      "binaries": [{ "name": "tool", "sha256": "00" }]
+    }
+  ]
+}
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        owners(&root),
+        [("a".to_owned(), vec!["bin/tool".to_owned()])]
+    );
 }

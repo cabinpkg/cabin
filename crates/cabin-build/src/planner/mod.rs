@@ -28,8 +28,8 @@ mod tests;
 
 use self::lowering::{
     collect_interface, collect_link_libs, collect_link_names, collect_system_link_args,
-    compile_dispatch, depfile_path, is_shared_library, link_closure, object_path, promote_dir,
-    resolve_target_dep_edge, shared_library_dirs, topo_sort_targets,
+    compile_dispatch, depfile_path, is_shared_library, library_export, link_closure, object_path,
+    promote_dir, resolve_target_dep_edge, shared_library_dirs, topo_sort_targets,
 };
 
 /// Reference to a manifest target - one of the `[target.<name>]`
@@ -297,6 +297,10 @@ pub struct PlanRequest<'a> {
     /// leaves it `false`, and then the graph's
     /// `standard_compat_violations` stay empty.
     pub standard_compat: bool,
+    /// Build each selected `library` and `header-only` target for use
+    /// outside the build: with every library a link with it names,
+    /// and described in [`BuildGraph::exports`].
+    pub export: bool,
 }
 
 /// One manifest-declared source resolved to its absolute path and the
@@ -774,7 +778,7 @@ fn emit_actions(
             .map_or_else(|| &assembly[0].object, |source| &source.object);
         let collected = collect_interface(
             tid,
-            target,
+            &target.include_dirs,
             &resolved_deps,
             req,
             object,
@@ -1217,7 +1221,7 @@ fn emit_actions(
         target_languages.insert(tid.clone(), linked);
     }
 
-    let default_outputs: Vec<Utf8PathBuf> = selected
+    let mut default_outputs: Vec<Utf8PathBuf> = selected
         .iter()
         .filter_map(|tid| output_for_target.get(tid).cloned())
         .collect();
@@ -1234,6 +1238,21 @@ fn emit_actions(
         .filter_map(|tid| Some((named(tid), dll_dirs.remove(tid)?)))
         .collect();
 
+    let mut exports = std::collections::BTreeMap::new();
+    for tid in selected.iter().filter(|_| req.export) {
+        let package = &req.graph.packages[tid.0].package;
+        let kind = find_target(package, &tid.1).map(|target| target.kind);
+        if matches!(kind, Some(TargetKind::Library | TargetKind::HeaderOnly)) {
+            let export = library_export(tid, &resolved_deps, req, &output_for_target)?;
+            for file in &export.libraries {
+                if !default_outputs.contains(file) {
+                    default_outputs.push(file.clone());
+                }
+            }
+            exports.insert(named(tid), export);
+        }
+    }
+
     let planned_packages: BTreeSet<String> = reachable
         .iter()
         .map(|tid| req.graph.packages[tid.0].package.name.as_str().to_owned())
@@ -1245,6 +1264,7 @@ fn emit_actions(
         default_outputs,
         target_outputs,
         dll_dirs,
+        exports,
         planned_packages,
         build_context_packages: BTreeSet::new(),
         compile_commands,

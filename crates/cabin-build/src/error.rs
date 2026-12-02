@@ -223,6 +223,16 @@ pub enum BuildError {
     )]
     RunPathDirectory { dir: Utf8PathBuf },
 
+    #[error(
+        "`{target}` cannot be installed: a build script supplies `{supplied}` instead of building it, and what it supplies is not the build's to copy"
+    )]
+    ExportOfSuppliedLibrary { target: String, supplied: String },
+
+    #[error(
+        "`{target}` cannot be installed: it links the shared library `{shared}`, and a shared library cannot be installed yet"
+    )]
+    ExportOfSharedLibrary { target: String, shared: String },
+
     #[error("source path {path} for target {target:?} is not supported: {reason}")]
     InvalidSourcePath {
         target: String,

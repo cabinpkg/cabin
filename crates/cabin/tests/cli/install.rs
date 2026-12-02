@@ -1166,3 +1166,137 @@ int main(void) {{
         .success();
     assert_eq!(dir_listing(&root.join("bin")), Vec::<String>::new());
 }
+
+/// The file a `library` target named `name` builds.
+fn host_archive(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.lib")
+    } else {
+        format!("lib{name}.a")
+    }
+}
+
+/// `--lib` installs what a build outside Cabin needs to use the
+/// library: its archive and those of every library it links, and the
+/// headers its dependents see, which a private dependency's are not.
+#[test]
+fn a_library_installs_with_its_headers_and_the_libraries_it_links() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let base = dir.child("base");
+    base.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "base"
+version = "0.1.0"
+c-standard = "c11"
+
+[target.base]
+type = "library"
+sources = ["src/base.c"]
+include-dirs = ["include"]
+"#,
+        )
+        .unwrap();
+    base.child("include/base/base.h")
+        .write_str("int base(void);\n")
+        .unwrap();
+    base.child("src/base.c")
+        .write_str("#include <base/base.h>\nint base(void) { return 40; }\n")
+        .unwrap();
+    let greet = dir.child("greet");
+    greet
+        .child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "greet"
+version = "0.2.0"
+c-standard = "c11"
+
+[dependencies]
+base = { path = "../base" }
+
+[target.detail]
+type = "library"
+sources = ["detail/detail.c"]
+include-dirs = ["detail"]
+
+[target.greet]
+type = "library"
+sources = ["greet.c"]
+include-dirs = ["api"]
+deps = ["detail", { name = "base:base", public = true }]
+
+[target.tool]
+type = "executable"
+sources = ["tool.c"]
+deps = ["greet"]
+"#,
+        )
+        .unwrap();
+    greet
+        .child("detail/detail.h")
+        .write_str("int detail(void);\n")
+        .unwrap();
+    greet
+        .child("detail/detail.c")
+        .write_str("#include <detail.h>\nint detail(void) { return 2; }\n")
+        .unwrap();
+    greet
+        .child("api/greet.h")
+        .write_str("#include <base/base.h>\nint greet(void);\n")
+        .unwrap();
+    greet
+        .child("greet.c")
+        .write_str("#include <detail.h>\n#include <greet.h>\nint greet(void) { return base() + detail(); }\n")
+        .unwrap();
+    greet
+        .child("tool.c")
+        .write_str("#include <greet.h>\nint main(void) { return greet() == 42 ? 0 : 1; }\n")
+        .unwrap();
+    let root = dir.path().join("root");
+
+    install(greet.path(), &root)
+        .args(["--lib", "tool"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "--lib `tool` is a `executable` target of package `greet`",
+        ));
+    install(greet.path(), &root)
+        .args(["--lib", "greet"])
+        .assert()
+        .success();
+    let mut archives = [
+        host_archive("base"),
+        host_archive("detail"),
+        host_archive("greet"),
+    ];
+    archives.sort();
+    assert_eq!(dir_listing(&root.join("lib")), archives);
+    assert_eq!(dir_listing(&root.join("include")), ["base", "greet.h"]);
+    assert_eq!(dir_listing(&root.join("include/base")), ["base.h"]);
+    assert!(!root.join("bin").exists(), "no `--bin` named the program");
+    let listed = list(&root);
+    assert!(
+        listed.contains(&format!("    lib/{}\n", host_archive("greet"))),
+        "{listed}"
+    );
+    assert!(!listed.contains("greet.h"), "{listed}");
+
+    // With `--bin`, the program as well; then nothing is left.
+    install(greet.path(), &root)
+        .args(["--lib", "greet", "--bin", "tool"])
+        .assert()
+        .success();
+    assert_eq!(dir_listing(&root.join("bin")), [host_exe("tool")]);
+    cabin()
+        .args(["uninstall", "greet", "--root"])
+        .arg(&root)
+        .assert()
+        .success();
+    // The root keeps its own directories, and no other.
+    for kept in ["bin", "include", "lib"] {
+        assert_eq!(dir_listing(&root.join(kept)), Vec::<String>::new());
+    }
+}

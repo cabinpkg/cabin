@@ -1,5 +1,5 @@
 use crate::error::BuildError;
-use crate::{PlannedStandardError, StandardViolation};
+use crate::{LibraryExport, PlannedStandardError, StandardViolation};
 use cabin_core::{SourceLanguage, Target, macro_name};
 use cabin_driver::Dialect;
 use cabin_workspace::PackageGraph;
@@ -238,7 +238,7 @@ pub(super) struct CollectedInterface {
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) fn collect_interface(
     start: &TargetId,
-    target: &Target,
+    include_dirs: &[Utf8PathBuf],
     resolved: &HashMap<TargetId, Vec<TargetDepEdge>>,
     req: &PlanRequest<'_>,
     object: &Utf8Path,
@@ -248,8 +248,7 @@ pub(super) fn collect_interface(
     let manifest_dir = promote_dir(&graph.packages[start.0].manifest_dir)?;
     let reported = |tid: &TargetId| req.build_script_outputs.get(tid).into_iter();
     let mut collected = CollectedInterface {
-        user: target
-            .include_dirs
+        user: include_dirs
             .iter()
             .map(|d| manifest_dir.join(d))
             .chain(reported(start).flat_map(|r| r.include_dirs.iter().cloned()))
@@ -574,6 +573,61 @@ pub(super) fn collect_link_libs(
             output_for_target.get(tid).into_iter().chain(files).cloned()
         })
         .collect()
+}
+
+/// What a build outside this one needs to use the library `tid`.  A
+/// target whose one dependency is `tid` stands in for that build, so
+/// the export is what Cabin's own dependents of `tid` get.
+///
+/// # Errors
+///
+/// When that includes a library a build script supplies, or a shared
+/// library: an installation copies neither.
+pub(super) fn library_export(
+    tid: &TargetId,
+    resolved: &HashMap<TargetId, Vec<TargetDepEdge>>,
+    req: &PlanRequest<'_>,
+    output_for_target: &HashMap<TargetId, Utf8PathBuf>,
+) -> Result<LibraryExport, BuildError> {
+    // No manifest names a target ``.
+    let dependent: TargetId = (tid.0, String::new());
+    let mut resolved = resolved.clone();
+    let edge = TargetDepEdge {
+        to: tid.clone(),
+        public: false,
+    };
+    resolved.insert(dependent.clone(), vec![edge]);
+    let interface = collect_interface(
+        &dependent,
+        &[],
+        &resolved,
+        req,
+        Utf8Path::new(""),
+        &mut Vec::new(),
+    )?;
+    let named = |tid: &TargetId| format_target_id(tid, req.graph);
+    for reached in link_closure(&dependent, &resolved, req)
+        .into_iter()
+        .chain(&interface.visible)
+    {
+        let reported = req.build_script_outputs.get(reached);
+        if reported.is_some_and(|reported| reported.external) {
+            return Err(BuildError::ExportOfSuppliedLibrary {
+                target: named(tid),
+                supplied: named(reached),
+            });
+        }
+        if is_shared_library(req, reached) {
+            return Err(BuildError::ExportOfSharedLibrary {
+                target: named(tid),
+                shared: named(reached),
+            });
+        }
+    }
+    Ok(LibraryExport {
+        libraries: collect_link_libs(&dependent, &resolved, req, output_for_target),
+        include_dirs: interface.user.into_iter().chain(interface.system).collect(),
+    })
 }
 
 /// The directories of the shared libraries `start` loads when it runs,

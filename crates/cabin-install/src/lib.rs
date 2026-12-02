@@ -1,23 +1,22 @@
-//! The executables a user installed with `cabin install`, and the
-//! record of which package owns each.
+//! The files a user installed with `cabin install`, and the record of
+//! which package owns each.
 //!
-//! An install root holds the executables in `bin/` and Cabin's own
-//! files in `.cabin-install/`: `installs.json`, the record; `lock`,
-//! which lets one command at a time change the root; and `tmp/`, the
-//! files a change is moving.
+//! An install root holds the installed files, executables in `bin/`,
+//! and Cabin's own files in `.cabin-install/`: `installs.json`, the
+//! record; `lock`, which lets one command at a time change the root;
+//! and `tmp/`, the files a change is moving.
 //!
 //! A change copies its new files into `tmp/`, renames each file it
 //! replaces or removes there as well, renames the new files into
-//! `bin/`, and writes the record last.  A failure before the record is
+//! place, and writes the record last.  A failure before the record is
 //! written renames everything back.  Nothing is journaled: running the
 //! command again completes a change that was interrupted.  Files a
-//! package's first installation had already put in `bin/` are then in
+//! package's first installation had already put in place are then in
 //! the way like any the record does not name, and need `force`.
 //! Nothing but the record is synced, so a power loss can undo a change
-//! to `bin/` the record already holds.
+//! the record already holds.
 //!
-//! What to build, and which executables a package offers, are the
-//! caller's.
+//! What to build, and which files a package offers, are the caller's.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
@@ -29,7 +28,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 mod tests;
 
-const RECORD_VERSION: u32 = 1;
+const RECORD_VERSION: u32 = 2;
 
 /// A package installed into a root.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,8 +48,10 @@ pub struct Package {
     /// that a program finds them.
     #[serde(default)]
     pub runtime_libraries: Vec<Utf8PathBuf>,
-    /// The files in `bin/` the package owns.
-    pub binaries: Vec<Binary>,
+    /// The files the package owns.  A version 1 record named those in
+    /// `bin/` as `binaries`.
+    #[serde(alias = "binaries")]
+    pub files: Vec<InstalledFile>,
 }
 
 /// Where a package's sources came from.
@@ -85,11 +86,14 @@ pub struct Dependency {
     pub source: Source,
 }
 
-/// A file in `bin/`, with the SHA-256 of what Cabin put there.
+/// A file of the root, with the SHA-256 of what Cabin put there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub struct Binary {
-    pub name: String,
+pub struct InstalledFile {
+    /// Relative to the root, with `/` between its components:
+    /// `bin/tool`.  A version 1 record held the `name` in `bin/`.
+    #[serde(alias = "name")]
+    pub path: String,
     pub sha256: String,
 }
 
@@ -100,7 +104,7 @@ struct Record {
     packages: Vec<Package>,
 }
 
-/// What [`Root::install`] did to `bin/`, by file name.
+/// What [`Root::install`] did to the root, by [`InstalledFile::path`].
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Installed {
     pub added: Vec<String>,
@@ -121,32 +125,34 @@ pub enum Error {
     Record { path: PathBuf, reason: String },
     /// Files in the way, each with the package that owns it, if one
     /// does.
-    #[error("{}", collisions(.bin, .files))]
+    #[error("{}", collisions(.root, .files))]
     Collision {
-        bin: PathBuf,
+        root: PathBuf,
         files: Vec<(String, Option<String>)>,
     },
     #[error(
-        "`{binary}` differs only in case from `{other}` of package `{owner}`, and a root holds one of the two"
+        "`{file}` differs only in case from `{other}` of package `{owner}`, and a root holds one of the two"
     )]
     Case {
-        binary: String,
+        file: String,
         other: String,
         owner: String,
     },
+    #[error("`{0}` does not name a file below the root's `bin`, `lib`, or `include`")]
+    Outside(String),
     #[error("package `{0}` is not installed")]
     NotInstalled(String),
-    #[error("package `{package}` did not install `{binary}`")]
-    NotABinary { package: String, binary: String },
+    #[error("package `{package}` did not install `{file}`")]
+    NotOwned { package: String, file: String },
     #[error("{}", modified(.0))]
     Modified(Vec<PathBuf>),
 }
 
-fn collisions(bin: &Path, files: &[(String, Option<String>)]) -> String {
+fn collisions(root: &Path, files: &[(String, Option<String>)]) -> String {
     let lines: Vec<String> = files
         .iter()
         .map(|(name, owner)| {
-            let path = bin.join(name);
+            let path = root.join(name);
             match owner {
                 Some(owner) => format!("{} belongs to package `{owner}`", path.display()),
                 None => format!("{} exists and Cabin did not install it", path.display()),
@@ -175,6 +181,10 @@ impl Root {
         Self { dir }
     }
 
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// Where the root's executables are.
     pub fn bin(&self) -> PathBuf {
         self.dir.join("bin")
@@ -201,15 +211,23 @@ impl Root {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(source) => return Err(Error::Io { path, source }),
         };
-        let record: Record = serde_json::from_slice(&bytes).map_err(|err| Error::Record {
+        let mut record: Record = serde_json::from_slice(&bytes).map_err(|err| Error::Record {
             path: path.clone(),
             reason: err.to_string(),
         })?;
-        if record.version != RECORD_VERSION {
-            return Err(Error::Record {
-                path,
-                reason: format!("it is version {}, not {RECORD_VERSION}", record.version),
-            });
+        match record.version {
+            RECORD_VERSION => {}
+            1 => {
+                for file in record.packages.iter_mut().flat_map(|p| &mut p.files) {
+                    file.path.insert_str(0, "bin/");
+                }
+            }
+            version => {
+                return Err(Error::Record {
+                    path,
+                    reason: format!("it is version {version}, not {RECORD_VERSION}"),
+                });
+            }
         }
         Ok(record.packages)
     }
@@ -231,20 +249,21 @@ impl Root {
         }
     }
 
-    /// Install `files`, each a file name in `bin/` and the built file
-    /// to copy there, as `package`'s executables, replacing what the
-    /// root has of an earlier installation of the package.
-    /// `package.binaries` is ignored: the record gets what was
-    /// installed.  `on_wait` runs once before waiting for another
-    /// command to finish with the root.
+    /// Install `files`, each an [`InstalledFile::path`] and the built
+    /// file to copy there, as `package`'s, replacing what the root has
+    /// of an earlier installation of the package.  `package.files` is
+    /// ignored: the record gets what was installed.  `on_wait` runs
+    /// once before waiting for another command to finish with the
+    /// root.
     ///
     /// # Errors
-    /// [`Error::Collision`], with nothing changed, when a file name is
+    /// [`Error::Collision`], with nothing changed, when a path is
     /// taken by another package or by a file Cabin did not install,
-    /// unless `force`, which takes the name over.  [`Error::Case`]
-    /// when a name differs only in case from one the root has or is
-    /// getting.  Any other error leaves `bin/` and the record as they
-    /// were.
+    /// unless `force`, which takes the path over.  [`Error::Case`]
+    /// when a path differs only in case from one the root has or is
+    /// getting.  [`Error::Outside`] for a path that is not below the
+    /// root's `bin`, `lib`, or `include`.  Any other error leaves the root's
+    /// files and the record as they were.
     pub fn install(
         &self,
         mut package: Package,
@@ -252,26 +271,34 @@ impl Root {
         force: bool,
         on_wait: impl FnOnce(),
     ) -> Result<Installed, Error> {
+        if let Some((path, _)) = files.iter().find(|(path, _)| !inside(path)) {
+            return Err(Error::Outside(path.clone()));
+        }
         let _lock = self.lock(on_wait)?;
-        let bin = self.bin();
+        let dir = &self.dir;
         let mut packages = self.packages()?;
         let earlier = packages
             .iter()
             .position(|p| p.name == package.name)
-            .map_or_default(|index| packages.remove(index).binaries);
+            .map_or_default(|index| packages.remove(index).files);
         // Names that differ only in case are one file where the file
         // system ignores case, so a root holds one of them everywhere.
         let named = packages
             .iter()
-            .flat_map(|p| p.binaries.iter().map(move |b| (&p.name, &b.name)))
-            .chain(earlier.iter().map(|b| (&package.name, &b.name)))
+            .flat_map(|p| p.files.iter().map(move |f| (&p.name, &f.path)))
+            .chain(earlier.iter().map(|f| (&package.name, &f.path)))
             .chain(files.iter().map(|(name, _)| (&package.name, name)));
+        // shortcut: names that only Unicode normalization or full case
+        // folding make one (composed and decomposed letters, `σ` and
+        // `ς`), which APFS also takes for one name, are not compared;
+        // add both when a package ships such a pair.
         for (owner, other) in named {
-            let clash =
-                |(name, _): &&(String, PathBuf)| name != other && name.eq_ignore_ascii_case(other);
+            let clash = |(name, _): &&(String, PathBuf)| {
+                name != other && name.to_lowercase() == other.to_lowercase()
+            };
             if let Some((name, _)) = files.iter().find(clash) {
                 return Err(Error::Case {
-                    binary: name.clone(),
+                    file: name.clone(),
                     other: other.clone(),
                     owner: owner.clone(),
                 });
@@ -280,18 +307,18 @@ impl Root {
         let mut done = Installed::default();
         let mut taken = Vec::new();
         for (name, _) in files {
-            let path = bin.join(name);
+            let path = dir.join(name);
             // Replacing a directory would delete what it holds.
             if path.symlink_metadata().is_ok_and(|at| at.is_dir()) {
                 return io_at(&path, Err(io::ErrorKind::IsADirectory.into()));
             }
-            if earlier.iter().any(|b| b.name == *name) {
+            if earlier.iter().any(|f| f.path == *name) {
                 done.replaced.push(name.clone());
                 continue;
             }
             let owner = packages
                 .iter()
-                .find(|p| p.binaries.iter().any(|b| b.name == *name));
+                .find(|p| p.files.iter().any(|f| f.path == *name));
             if owner.is_some() || exists(&path) {
                 taken.push((name.clone(), owner.map(|p| p.name.clone())));
                 done.replaced.push(name.clone());
@@ -300,59 +327,62 @@ impl Root {
             }
         }
         if !taken.is_empty() && !force {
-            return Err(Error::Collision { bin, files: taken });
+            return Err(Error::Collision {
+                root: dir.clone(),
+                files: taken,
+            });
         }
         for other in &mut packages {
             other
-                .binaries
-                .retain(|b| files.iter().all(|(name, _)| *name != b.name));
+                .files
+                .retain(|f| files.iter().all(|(name, _)| *name != f.path));
         }
-        packages.retain(|p| !p.binaries.is_empty());
+        packages.retain(|p| !p.files.is_empty());
 
         let mut out: Vec<&str> = done
             .replaced
             .iter()
             .map(String::as_str)
-            .filter(|name| exists(&bin.join(name)))
+            .filter(|name| exists(&dir.join(name)))
             .collect();
         for stale in &earlier {
-            if files.iter().any(|(name, _)| *name == stale.name) {
+            if files.iter().any(|(name, _)| *name == stale.path) {
                 continue;
             }
-            match installed_sha256(&bin.join(&stale.name))? {
-                Some(hash) if hash != stale.sha256 => done.left.push(stale.name.clone()),
+            match installed_sha256(&dir.join(&stale.path))? {
+                Some(hash) if hash != stale.sha256 => done.left.push(stale.path.clone()),
                 Some(_) => {
-                    out.push(&stale.name);
-                    done.removed.push(stale.name.clone());
+                    out.push(&stale.path);
+                    done.removed.push(stale.path.clone());
                 }
                 None => {}
             }
         }
 
         let tmp = self.tmp()?;
-        io_at(&bin, fs::create_dir_all(&bin))?;
         let mut staged = Vec::new();
-        package.binaries.clear();
+        package.files.clear();
         for (index, (name, built)) in files.iter().enumerate() {
             let copy = tmp.join(format!("new-{index}"));
             io_at(built, fs::copy(built, &copy))?;
             let sha256 = io_at(&copy, sha256(&copy))?;
-            package.binaries.push(Binary {
-                name: name.clone(),
+            package.files.push(InstalledFile {
+                path: name.clone(),
                 sha256,
             });
             staged.push((copy, name.as_str()));
         }
-        package.binaries.sort_by(|a, b| a.name.cmp(&b.name));
+        package.files.sort_by(|a, b| a.path.cmp(&b.path));
         packages.push(package);
-        swap(&bin, &tmp, &out, &staged, || self.write(packages))?;
+        swap(dir, &tmp, &out, &staged, || self.write(packages))?;
+        prune(dir, &done.removed);
         self.sweep();
         Ok(done)
     }
 
-    /// Remove `package`'s executables, or only those named in
-    /// `binaries`, and return the file names removed from the record.
-    /// A file already gone is fine.
+    /// Remove `package`'s files, or only those `files` names by
+    /// [`InstalledFile::path`], and return the paths removed from the
+    /// record.  A file already gone is fine.
     ///
     /// # Errors
     /// [`Error::Modified`], with nothing removed, when a file is not
@@ -360,7 +390,7 @@ impl Root {
     pub fn uninstall(
         &self,
         package: &str,
-        binaries: &[String],
+        files: &[String],
         on_wait: impl FnOnce(),
     ) -> Result<Vec<String>, Error> {
         // A root nothing was installed into is not created to say so.
@@ -368,32 +398,32 @@ impl Root {
             return Err(Error::NotInstalled(package.to_owned()));
         }
         let _lock = self.lock(on_wait)?;
-        let bin = self.bin();
+        let dir = &self.dir;
         let mut packages = self.packages()?;
         let index = packages
             .iter()
             .position(|p| p.name == package)
             .ok_or_else(|| Error::NotInstalled(package.to_owned()))?;
-        let owned = &mut packages[index].binaries;
-        if let Some(binary) = binaries
+        let owned = &mut packages[index].files;
+        if let Some(file) = files
             .iter()
-            .find(|name| owned.iter().all(|b| b.name != **name))
+            .find(|path| owned.iter().all(|f| f.path != **path))
         {
-            return Err(Error::NotABinary {
+            return Err(Error::NotOwned {
                 package: package.to_owned(),
-                binary: binary.clone(),
+                file: file.clone(),
             });
         }
-        let (gone, kept): (Vec<Binary>, Vec<Binary>) = std::mem::take(owned)
+        let (gone, kept): (Vec<InstalledFile>, Vec<InstalledFile>) = std::mem::take(owned)
             .into_iter()
-            .partition(|b| binaries.is_empty() || binaries.contains(&b.name));
+            .partition(|f| files.is_empty() || files.contains(&f.path));
         let mut out = Vec::new();
         let mut changed = Vec::new();
-        for binary in &gone {
-            let path = bin.join(&binary.name);
+        for file in &gone {
+            let path = dir.join(&file.path);
             match installed_sha256(&path)? {
-                Some(hash) if hash != binary.sha256 => changed.push(path),
-                Some(_) => out.push(binary.name.as_str()),
+                Some(hash) if hash != file.sha256 => changed.push(path),
+                Some(_) => out.push(file.path.as_str()),
                 None => {}
             }
         }
@@ -403,12 +433,13 @@ impl Root {
         if kept.is_empty() {
             packages.remove(index);
         } else {
-            packages[index].binaries = kept;
+            packages[index].files = kept;
         }
         let tmp = self.tmp()?;
-        swap(&bin, &tmp, &out, &[], || self.write(packages))?;
+        swap(dir, &tmp, &out, &[], || self.write(packages))?;
+        prune(dir, &out);
         self.sweep();
-        Ok(gone.into_iter().map(|b| b.name).collect())
+        Ok(gone.into_iter().map(|f| f.path).collect())
     }
 
     /// Held until the returned file is dropped.
@@ -461,11 +492,41 @@ impl Root {
     }
 }
 
-/// Rename each of `out` from `bin` into `tmp` and each of `staged`
-/// into `bin`, then run `record`.  When a step fails, the renames
+/// Whether `path` names a file a package may own: one below the root's
+/// `bin`, `lib`, or `include`.  Nothing else in the root is a
+/// package's, Cabin's own directory under any spelling least of all.
+fn inside(path: &str) -> bool {
+    let path = Path::new(path);
+    let mut components = path.components();
+    let top = components.next().and_then(|top| top.as_os_str().to_str());
+    matches!(top, Some("bin" | "lib" | "include"))
+        && components.next().is_some()
+        && cabin_fs::path::is_safe_relative_path(path)
+}
+
+/// Remove the directories that removing `paths` emptied, but for
+/// those directly in `dir`: `bin/` and its like stay.
+fn prune(dir: &Path, paths: &[impl AsRef<str>]) {
+    let nested = |parent: &&Path| parent.parent().is_some_and(|up| up.file_name().is_some());
+    for path in paths {
+        let parents = Path::new(path.as_ref()).ancestors().skip(1);
+        for parent in parents.take_while(nested) {
+            let parent = dir.join(parent);
+            // Windows removes a junction whatever it leads to holds.
+            let linked = !parent.symlink_metadata().is_ok_and(|at| at.is_dir());
+            // Not empty, or not ours to judge: it stays.
+            if linked || fs::remove_dir(parent).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+/// Rename each of `out` from `dir` into `tmp` and each of `staged`
+/// into `dir`, then run `record`.  When a step fails, the renames
 /// made are undone and its error returned.
 fn swap(
-    bin: &Path,
+    dir: &Path,
     tmp: &Path,
     out: &[&str],
     staged: &[(PathBuf, &str)],
@@ -480,18 +541,33 @@ fn swap(
     let moved = out
         .iter()
         .enumerate()
-        .try_for_each(|(index, name)| rename(bin.join(name), tmp.join(format!("old-{index}"))))
+        .try_for_each(|(index, name)| rename(dir.join(name), tmp.join(format!("old-{index}"))))
         .and_then(|()| {
-            staged
-                .iter()
-                .try_for_each(|(copy, name)| rename(copy.clone(), bin.join(name)))
+            staged.iter().try_for_each(|(copy, name)| {
+                let to = dir.join(name);
+                let parent = to.parent().expect("a file of the root");
+                io_at(parent, fs::create_dir_all(parent))?;
+                rename(copy.clone(), to)
+            })
         });
     let result = moved.and_then(|()| record());
     if result.is_err() {
-        for (from, to) in renamed.iter().rev() {
-            // The first failure is the one to report.
-            let _ = fs::rename(to, from);
-        }
+        // The first failure is the one to report.
+        let undo = |renames: &[(PathBuf, PathBuf)]| {
+            for (from, to) in renames.iter().rev() {
+                // The pruning below may have taken an old file's directory.
+                if let Some(parent) = from.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::rename(to, from);
+            }
+        };
+        let (old, new) = renamed.split_at(renamed.len().min(out.len()));
+        undo(new);
+        // A directory made for a new file may be where an old file was.
+        let made: Vec<&str> = staged.iter().map(|(_, name)| *name).collect();
+        prune(dir, &made);
+        undo(old);
     }
     result
 }
