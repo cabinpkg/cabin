@@ -65,8 +65,8 @@ deps = ["greet", "fmt"]
 | `license` | string | no | [SPDX license expression](#license) describing the package's licensing, such as `"MIT OR Apache-2.0"`.  Omitted means unspecified.  A package that is published must declare it; see [`license`](#license). |
 | `c-standard` | string | no | Package-wide C implementation standard (`c89`, `c99`, `c11`, `c17`, `c23`; `c90` is an alias of `c89`).  There is no built-in default: every target that compiles C sources needs an effective value from this field or its own `[target.<name>]` override.  See [Language standards](language-standards.md). |
 | `cxx-standard` | string | no | Package-wide C++ implementation standard (`c++98` … `c++26`; `c++03` is an alias of `c++98`).  There is no built-in default: every target that compiles C++ sources needs an effective value from this field or its own `[target.<name>]` override. |
-| `interface-c-standard` | string or `{ min, max }` table | no | Package-wide default C interface requirement for `library` / `header-only` targets: a string minimum (`"c11"`), a bounded inclusive range (`{ min = "c99", max = "c17" }`, `max` optional), or `"none"` (headers not consumable from C). |
-| `interface-cxx-standard` | string or `{ min, max }` table | no | Package-wide default C++ interface requirement for `library` / `header-only` targets; same forms as the C field. |
+| `interface-c-standard` | string or `{ min, max }` table | no | Package-wide default C interface requirement for `library` / `shared-library` / `header-only` targets: a string minimum (`"c11"`), a bounded inclusive range (`{ min = "c99", max = "c17" }`, `max` optional), or `"none"` (headers not consumable from C). |
+| `interface-cxx-standard` | string or `{ min, max }` table | no | Package-wide default C++ interface requirement for `library` / `shared-library` / `header-only` targets; same forms as the C field. |
 | `gnu-extensions` | boolean | no | Package-wide default for the per-target GNU-extensions dialect knob (default `false`).  See [Language standards](language-standards.md). |
 | `include` | array of strings | no | The files and directories, relative to the package root, that `cabin package` archives besides the root `cabin.toml` and the root [build script](build-scripts.md); omitted, the whole tree is archived.  Each entry is a literal forward-slash path (no `.` or `..` component, no trailing `/`, and no `*` or `?`); list the `patches` directory too when the package declares patches.  See [Package format](package-format.md#include--exclude-policy). |
 
@@ -216,22 +216,22 @@ volume, is not looked up on its own.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `type` | string | yes | - | Target kind.  One of `library`, `header-only`, `executable`, `test`, `example`.  Each kind describes artifact role only; a target may freely mix `.c` and C++ sources.  See [Targets](targets.md). |
+| `type` | string | yes | - | Target kind.  One of `library`, `shared-library`, `header-only`, `executable`, `test`, `example`.  Each kind describes artifact role only; a target may freely mix `.c` and C++ sources.  See [Targets](targets.md). |
 | `sources` | array of strings | no | `[]` | Source files, relative to the manifest directory (no `..`). |
 | `include-dirs` | array of strings | no | `[]` | Additional include directories, relative to the manifest directory (no `..`, no absolute paths).  A dependency's entries reach its consumers' compile lines, so they may never point outside the declaring package. |
 | `defines` | array of strings | no | `[]` | Preprocessor definitions for this target's own compiles, e.g. `"FOO=1"`; never reach consumers.  Rejected on `header-only`, which compiles nothing. |
-| `interface-defines` | array of strings | no | `[]` | Preprocessor definitions for consumers' compiles, not this target's own: `NAME` or `NAME=value`, `NAME` a C identifier, no control characters; `library` / `header-only` only.  List a macro in both fields when the target's own sources need it too.  See [Edge visibility](#edge-visibility). |
+| `interface-defines` | array of strings | no | `[]` | Preprocessor definitions for consumers' compiles, not this target's own: `NAME` or `NAME=value`, `NAME` a C identifier, no control characters; `library` / `shared-library` / `header-only` only.  List a macro in both fields when the target's own sources need it too.  See [Edge visibility](#edge-visibility). |
 | `deps` | array of strings or tables | no | `[]` | Target dependencies.  A string entry declares a private edge; the table form adds per-edge visibility: `{ name = "foo", public = true }`.  See [Target dependencies](#target-dependencies). |
 | `required-features` | array of strings | no | `[]` | Package features (declared in this package's `[features]` table) that must all be enabled for this target to be built or used.  Unknown names are rejected at manifest load.  See [Feature-gated targets](features.md#feature-gated-targets). |
 | `c-standard` | string | no | package value | Per-target C implementation standard override.  See [Language standards](language-standards.md). |
 | `cxx-standard` | string | no | package value | Per-target C++ implementation standard override. |
-| `interface-c-standard` | string or `{ min, max }` table | no | effective `c-standard` | C interface requirement: a string minimum, a bounded `{ min, max }` range, or `"none"`; `library` / `header-only` only.  A `header-only` target must have at least one interface standard (either language, target or package level). |
-| `interface-cxx-standard` | string or `{ min, max }` table | no | effective `cxx-standard` | C++ interface requirement; same forms as the C field; `library` / `header-only` only. |
+| `interface-c-standard` | string or `{ min, max }` table | no | effective `c-standard` | C interface requirement: a string minimum, a bounded `{ min, max }` range, or `"none"`; `library` / `shared-library` / `header-only` only.  A `header-only` target must have at least one interface standard (either language, target or package level). |
+| `interface-cxx-standard` | string or `{ min, max }` table | no | effective `cxx-standard` | C++ interface requirement; same forms as the C field; `library` / `shared-library` / `header-only` only. |
 | `gnu-extensions` | boolean | no | package value, else `false` | Per-target GNU-extensions dialect override. |
-| `links` | string | no | - | Native-library identity this target claims, e.g. `"z"` for a target embodying zlib; `library` only.  See [`links`](#links). |
+| `links` | string | no | - | Native-library identity this target claims, e.g. `"z"` for a target embodying zlib; `library` / `shared-library` only.  See [`links`](#links). |
 | `instruction-sets` | table | no | `{}` | x86 instruction sets one of this target's C or C++ sources may use beyond the platform baseline, keyed by its path: `{ "src/sum_avx2.c" = ["avx2"] }`.  See [Per-source instruction sets](targets.md#per-source-instruction-sets). |
 
-`include-dirs` of a `library` or `header-only` target apply to its own compiles and, with its
+`include-dirs` of a `library`, `shared-library` or `header-only` target apply to its own compiles and, with its
 `interface-defines`, to every target that depends on it - transitively only along public edges
 ([Edge visibility](#edge-visibility)).
 
@@ -260,7 +260,7 @@ a fork's optional dependencies that its dependents' feature requests enable.  Th
 re-check the final loaded graph.
 
 `links` is uniqueness enforcement only.  There is no metadata passing between packages and no
-build-hook integration, and only `library` targets may claim (header-only targets emit no linkable
+build-hook integration, and only `library` and `shared-library` targets may claim (header-only targets emit no linkable
 artifact, so two wrappers of one library must not conflict).
 
 ## `[dependencies]`
@@ -416,7 +416,7 @@ path-dependency, and registry manifests, so a dependency cannot exempt itself.
 Inside a target's `deps` array, each entry is a reference string or a table wrapping one:
 
 - `"name"` - a same-package target.  When no local target matches and `name` is a declared package
-  dependency, the entry resolves to *that dependency's sole `library` or `header-only` target*,
+  dependency, the entry resolves to *that dependency's sole `library`, `shared-library` or `header-only` target*,
   whatever it is named - `"zlib"` links `zlib:z` when `z` is the only library target `zlib`
   declares, and a scoped `"fmtlib/fmt"` resolves the same way.  Non-library targets (such as
   executables) are never candidates.  A dependency that declares several library or header-only
@@ -462,7 +462,9 @@ Visibility decides which compiles see a dependency's consumer interface - its `i
 So with `app -> net -> util` above, `app` compiles against `net`'s interface but not `util`'s,
 while `fmt`'s reaches `app` through the public edge.  Linking ignores visibility: every library in
 the dependency closure joins the final link of each executable that depends on it, private edges
-included, in dependency order (dependents first).
+included, in dependency order (dependents first).  A
+[shared library](targets.md#what-gets-linked) is the exception: what depends on one does not link
+the shared library's private dependencies again.
 
 Two dependencies that reach one compile with different values for the same macro fail the build,
 naming both dependency paths; agreeing values (`FOO` and `FOO=1`) count once.  A target's own

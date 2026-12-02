@@ -433,6 +433,10 @@ pub enum TargetKind {
     /// MSVC).
     #[serde(rename = "library")]
     Library,
+    /// A shared library other targets link (`lib<name>.so`,
+    /// `lib<name>.dylib`, or `<name>.dll` with its import library).
+    #[serde(rename = "shared-library")]
+    SharedLibrary,
     /// A header-only library.  Has no translation units of its own;
     /// the planner emits no compile or archive actions, and consumers
     /// pick up its `include_dirs` through the dependency graph.
@@ -457,6 +461,7 @@ impl TargetKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Library => "library",
+            Self::SharedLibrary => "shared-library",
             Self::HeaderOnly => "header-only",
             Self::Executable => "executable",
             Self::Test => "test",
@@ -469,6 +474,7 @@ impl TargetKind {
     pub const fn all() -> &'static [TargetKind] {
         &[
             Self::Library,
+            Self::SharedLibrary,
             Self::HeaderOnly,
             Self::Executable,
             Self::Test,
@@ -487,18 +493,29 @@ impl TargetKind {
         matches!(self, Self::Library)
     }
 
+    /// Whether this kind produces a shared library.
+    pub const fn produces_shared_library(self) -> bool {
+        matches!(self, Self::SharedLibrary)
+    }
+
+    /// Whether this kind produces a file other targets' links take:
+    /// a static archive or a shared library.
+    pub const fn is_linkable(self) -> bool {
+        self.produces_archive() || self.produces_shared_library()
+    }
+
     /// Whether this kind is a header-only library (no compile/
     /// archive actions; consumers pick up `include_dirs`).
     pub const fn is_header_only(self) -> bool {
         matches!(self, Self::HeaderOnly)
     }
 
-    /// Whether this kind is "library-like" - a static-archive
-    /// library or a header-only library.  These are the kinds that
+    /// Whether this kind is "library-like" - a static-archive,
+    /// shared, or header-only library.  These are the kinds that
     /// carry a public interface (include dirs, interface standards)
     /// to their consumers, as opposed to executable-like kinds.
     pub const fn is_library_like(self) -> bool {
-        self.produces_archive() || self.is_header_only()
+        self.is_linkable() || self.is_header_only()
     }
 
     /// Whether ordinary `cabin build` selects this kind by default.
@@ -511,7 +528,10 @@ impl TargetKind {
     /// closure walk reaches them; the planner emits no compile or
     /// archive actions for them.
     pub const fn is_default_buildable(self) -> bool {
-        matches!(self, Self::Library | Self::HeaderOnly | Self::Executable)
+        matches!(
+            self,
+            Self::Library | Self::SharedLibrary | Self::HeaderOnly | Self::Executable
+        )
     }
 
     /// Whether this kind is a *development-only* target - a target
@@ -718,9 +738,10 @@ pub struct Target {
     /// link `"openssl"`).  Post-resolution validation refuses a
     /// graph in which two distinct packages claim the same identity,
     /// because duplicate native symbols fail at the final link
-    /// regardless of dependency visibility.  Only `library` targets
-    /// may claim one; `Package` validation enforces the grammar,
-    /// the kind gate, and per-package claim uniqueness.
+    /// regardless of dependency visibility.  Only `library` and
+    /// `shared-library` targets may claim one; `Package` validation
+    /// enforces the grammar, the kind gate, and per-package claim
+    /// uniqueness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub links: Option<String>,
     /// Sources added on the platforms a `[target.'cfg(...)'.sources]`
@@ -1360,7 +1381,7 @@ impl Package {
             // claim there would make two wrappers of the same headers
             // falsely conflict; executables have no consumers to
             // collide in.
-            if target.kind != TargetKind::Library {
+            if !target.kind.is_linkable() {
                 return Err(ValidationError::LinksOnNonLibraryTarget {
                     target: target.name.as_str().to_owned(),
                     kind: target.kind.as_str().to_owned(),
@@ -1481,7 +1502,7 @@ mod tests {
             version(),
             vec![
                 with_links("one", TargetKind::Library, "z"),
-                with_links("two", TargetKind::Library, "png"),
+                with_links("two", TargetKind::SharedLibrary, "png"),
             ],
             Vec::new(),
         );

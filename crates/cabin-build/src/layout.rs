@@ -40,6 +40,14 @@ pub const BUILD_CONTEXT_DIR: &str = "build-machine";
 /// output is named like it.
 pub const BUILD_SCRIPT_DIR: &str = ".build-script";
 
+/// The entry of a package's output directory holding one directory per
+/// shared library the package builds, named after the target.  A
+/// program finds a shared library by searching directories for its
+/// file name, so each such directory holds that one library and no
+/// file an earlier build left beside it.  A target name cannot start
+/// with `.`.
+pub const SHARED_LIBRARY_DIR: &str = ".shared";
+
 /// The entry of [`BUILD_SCRIPT_DIR`] a build script writes its outputs
 /// to: the generated sources and headers the package's targets take in.
 pub const BUILD_SCRIPT_OUT_DIR: &str = "out";

@@ -312,6 +312,7 @@ pub(super) fn parse_target_kind(
 ) -> Result<TargetKind, ManifestError> {
     match value {
         "library" => Ok(TargetKind::Library),
+        "shared-library" => Ok(TargetKind::SharedLibrary),
         "header-only" => Ok(TargetKind::HeaderOnly),
         "executable" => Ok(TargetKind::Executable),
         "test" => Ok(TargetKind::Test),

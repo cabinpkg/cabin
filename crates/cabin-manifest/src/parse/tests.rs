@@ -176,6 +176,31 @@ fn header_only_kind_is_accepted() {
     assert!(target.sources.is_empty());
 }
 
+/// A shared library is library-like: it carries a consumer interface
+/// and may claim a native-library identity.
+#[test]
+fn shared_library_kind_is_accepted_with_an_interface() {
+    let manifest = r#"
+            [package]
+            name = "greet"
+            version = "0.1.0"
+            c-standard = "c11"
+
+            [target.greet]
+            type = "shared-library"
+            sources = ["src/greet.c"]
+            include-dirs = ["include"]
+            defines = ["GREET_BUILD"]
+            interface-defines = ["GREET_SHARED"]
+            links = "greet"
+        "#;
+    let package = parse_project(manifest);
+    let target = &package.targets[0];
+    assert_eq!(target.kind, TargetKind::SharedLibrary);
+    assert_eq!(target.interface_defines, ["GREET_SHARED"]);
+    assert_eq!(target.links.as_deref(), Some("greet"));
+}
+
 #[test]
 fn header_only_snake_case_kind_is_rejected() {
     let manifest = r#"

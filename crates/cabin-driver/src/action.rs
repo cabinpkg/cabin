@@ -24,7 +24,8 @@ pub enum BuildAction {
     Assemble(AssembleAction),
     /// Archive object files into a static library.
     Archive(ArchiveAction),
-    /// Link object files and static archives into an executable.
+    /// Link object files and libraries into an executable or a
+    /// shared library.
     Link(LinkAction),
 }
 
@@ -102,6 +103,8 @@ pub struct CompileAction {
 /// dialect spells it (`-std=c++20` vs `/std:c++20`).  The
 /// optimization / debug / assertion intent comes from the resolved
 /// profile.
+// Independent switches, each one flag in the lowered command.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileArguments {
     /// Optimization level the active profile selected (`-O0` / `/Od`,
@@ -130,6 +133,14 @@ pub struct CompileArguments {
     /// leaves it empty for `cl.exe`, which exposes every intrinsic
     /// without a flag, so on the MSVC dialect only `clang-cl` gets it.
     pub instruction_sets: Vec<InstructionSet>,
+    /// Compile position-independent code (`-fPIC`), as an object
+    /// linked into a shared library needs.  The planner sets it only
+    /// for the GNU/Clang dialect off Windows, where all code is
+    /// position-independent.
+    pub pic: bool,
+    /// Compile against the DLL C runtime (`/MD`) in place of the
+    /// static one `cl` defaults to.  MSVC dialect only.
+    pub dynamic_runtime: bool,
     /// Compile arguments system providers supply for the dependencies
     /// this source sees, verbatim.  Spelled ahead of the standard and
     /// profile flags, so the compile's own choices win over a
@@ -169,6 +180,10 @@ pub struct AssembleAction {
     pub include_dirs: Vec<Utf8PathBuf>,
     /// Preprocessor defines, without any prefix.
     pub defines: Vec<String>,
+    /// Preprocess as for position-independent code (`-fPIC`, which
+    /// defines `__PIC__`), like [`CompileArguments::pic`]; what the
+    /// source then assembles to is its author's.
+    pub pic: bool,
     /// Human-readable description (`AS foo.o`).
     pub description: String,
 }
@@ -190,7 +205,29 @@ pub struct ArchiveAction {
     pub description: String,
 }
 
-/// Link objects and static archives into an executable.
+/// What a link produces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkOutput {
+    /// A program.
+    Executable,
+    /// A shared library that other links take.
+    SharedLibrary(SharedLibraryFormat),
+}
+
+/// The object-file format a shared library is written in, which
+/// decides how its link is spelled and what its dependents link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SharedLibraryFormat {
+    /// Linux and the other ELF platforms.
+    Elf,
+    /// Apple platforms.
+    MachO,
+    /// Windows, where dependents link the import library the same
+    /// link writes, not the library itself.
+    Coff { import_library: Utf8PathBuf },
+}
+
+/// Link objects and libraries into an executable or a shared library.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkAction {
     /// Link-driver executable (the C or C++ compiler, chosen per
@@ -203,9 +240,17 @@ pub struct LinkAction {
     /// Sysroot spelled right after the target; `None` keeps the
     /// driver's default.  Set only on the GNU/Clang dialect.
     pub sysroot: Option<Sysroot>,
-    /// Executable to produce.
+    /// File to produce.
     pub output: Utf8PathBuf,
-    /// Link inputs (objects then static archives), in link order.
+    /// What [`Self::output`] is.
+    pub produces: LinkOutput,
+    /// Directories recorded in [`Self::output`] as its run path: where
+    /// it finds the shared libraries it loads.  The planner fills it
+    /// only on ELF and Mach-O; Windows has no run path.
+    pub rpath: Vec<Utf8PathBuf>,
+    /// Link inputs (objects, then libraries), in link order.  A shared
+    /// library stands here as the file a link takes: itself, or on
+    /// Windows its import library.
     pub inputs: Vec<Utf8PathBuf>,
     /// Extra linker flags (`ldflags`), inserted after the inputs.  On
     /// MSVC they follow `/link`, so they are `link.exe` options.
@@ -223,4 +268,18 @@ pub struct LinkAction {
     pub frameworks: Vec<String>,
     /// Human-readable description (`LINK app`).
     pub description: String,
+}
+
+impl LinkAction {
+    /// The import library the link writes beside [`Self::output`], if
+    /// it produces a Windows shared library.
+    #[must_use]
+    pub fn import_library(&self) -> Option<&Utf8PathBuf> {
+        match &self.produces {
+            LinkOutput::SharedLibrary(SharedLibraryFormat::Coff { import_library }) => {
+                Some(import_library)
+            }
+            _ => None,
+        }
+    }
 }

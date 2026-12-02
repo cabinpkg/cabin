@@ -9,7 +9,7 @@ use cabin_core::{
 };
 use cabin_driver::{
     ArchiveAction, AssembleAction, BuildAction, CompileAction, CompileArguments, CompileMode,
-    Dialect, LinkAction, compile_argv,
+    Dialect, LinkAction, LinkOutput, SharedLibraryFormat, compile_argv,
 };
 use cabin_workspace::PackageGraph;
 use camino::Utf8PathBuf;
@@ -28,8 +28,8 @@ mod tests;
 
 use self::lowering::{
     collect_interface, collect_link_libs, collect_link_names, collect_system_link_args,
-    compile_dispatch, depfile_path, object_path, promote_dir, resolve_target_dep_edge,
-    topo_sort_targets,
+    compile_dispatch, depfile_path, is_shared_library, link_closure, object_path, promote_dir,
+    resolve_target_dep_edge, shared_library_dirs, topo_sort_targets,
 };
 
 /// Reference to a manifest target - one of the `[target.<name>]`
@@ -600,11 +600,43 @@ fn emit_actions(
     let mut actions: Vec<BuildAction> = Vec::new();
     let mut compile_commands: Vec<CompileCommand> = Vec::new();
     let mut standard_violations: Vec<StandardViolation> = Vec::new();
+    // The file a dependent's link takes for each target, which for a
+    // Windows shared library is its import library.
     let mut output_for_target: HashMap<TargetId, Utf8PathBuf> = HashMap::new();
+    let mut dll_dirs: HashMap<TargetId, Vec<Utf8PathBuf>> = HashMap::new();
     // Per-target source-language manifest, including transitive
     // contributions through `target.deps`; picks each executable's
     // link driver.
     let mut target_languages: HashMap<TargetId, BTreeSet<SourceLanguage>> = HashMap::new();
+
+    let windows = req.platform.os == "windows";
+    // An object linked into a shared library must be
+    // position-independent, a static library's included.  Windows code
+    // always is, and its compilers take no flag for it.
+    let shared = || topo.iter().filter(|tid| is_shared_library(req, tid));
+    let pic: HashSet<&TargetId> = if req.dialect == Dialect::GnuLike && !windows {
+        shared()
+            .flat_map(|tid| std::iter::once(tid).chain(link_closure(tid, &resolved_deps, req)))
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    // A program and the DLLs it loads must share one C runtime, or
+    // memory one allocates cannot be freed by another.  `cl` links the
+    // static runtime by default, a copy per DLL, so a plan that builds
+    // a shared library compiles everything against the DLL runtime.
+    let dynamic_runtime = req.dialect == Dialect::Msvc && shared().next().is_some();
+    // shortcut: a build script and its tools start from a fixed
+    // environment, read only what the sandbox grants, and are cached by
+    // their own bytes; give all three the shared libraries when a
+    // build-machine tool needs one.
+    if req.build_context
+        && let Some(tid) = shared().next()
+    {
+        return Err(BuildError::SharedLibraryOnBuildMachine {
+            target: format_target_id(tid, req.graph),
+        });
+    }
 
     for tid in &topo {
         let script = script_of(req, tid);
@@ -638,14 +670,18 @@ fn emit_actions(
         // through its dependencies takes in: every direct target dep's
         // entry in `target_languages`.  The topo iteration guarantees
         // dependencies are populated before we visit the dependent.
-        let linked_through: BTreeSet<SourceLanguage> = resolved_deps
-            .get(tid)
-            .into_iter()
-            .flatten()
-            .filter_map(|edge| target_languages.get(&edge.to))
-            .flatten()
-            .copied()
-            .collect();
+        let languages_through = |public_only: bool| -> BTreeSet<SourceLanguage> {
+            resolved_deps
+                .get(tid)
+                .into_iter()
+                .flatten()
+                .filter(|edge| edge.public || !public_only)
+                .filter_map(|edge| target_languages.get(&edge.to))
+                .flatten()
+                .copied()
+                .collect()
+        };
+        let linked_through = languages_through(false);
 
         // Header-only libraries declare include dirs but no
         // translation units.  Skip every action - `collect_link_libs`
@@ -947,6 +983,8 @@ fn emit_actions(
                     system_include_dirs: system_include_dirs.clone(),
                     defines: defines.clone(),
                     instruction_sets: ps.instruction_sets.clone(),
+                    pic: pic.contains(tid),
+                    dynamic_runtime,
                     provider_flags: collected.args.clone(),
                     extra_flags,
                 },
@@ -1015,6 +1053,7 @@ fn emit_actions(
                     .cloned()
                     .collect(),
                 defines: defines.clone(),
+                pic: pic.contains(tid),
                 description: format!("AS {}", asm.object),
             }));
             objects.push(asm.object.clone());
@@ -1036,11 +1075,33 @@ fn emit_actions(
                 }));
                 output_for_target.insert(tid.clone(), lib_path);
             }
-            TargetKind::Executable | TargetKind::Test | TargetKind::Example => {
-                let exe_path = pkg_build_dir.join(
-                    req.dialect
-                        .executable_name(target.name.as_str(), &req.platform),
-                );
+            TargetKind::Executable
+            | TargetKind::Test
+            | TargetKind::Example
+            | TargetKind::SharedLibrary => {
+                let apple = matches!(req.platform.os.as_str(), "macos" | "ios");
+                let name = target.name.as_str();
+                let (exe_path, produces) = if target.kind.produces_shared_library() {
+                    let dir = pkg_build_dir
+                        .join(crate::layout::SHARED_LIBRARY_DIR)
+                        .join(name);
+                    let format = match req.dialect.import_library_name(name, &req.platform) {
+                        Some(import_library) => SharedLibraryFormat::Coff {
+                            import_library: dir.join(import_library),
+                        },
+                        None if apple => SharedLibraryFormat::MachO,
+                        None => SharedLibraryFormat::Elf,
+                    };
+                    (
+                        dir.join(req.dialect.shared_library_name(name, &req.platform)),
+                        LinkOutput::SharedLibrary(format),
+                    )
+                } else {
+                    (
+                        pkg_build_dir.join(req.dialect.executable_name(name, &req.platform)),
+                        LinkOutput::Executable,
+                    )
+                };
                 let lib_paths = collect_link_libs(tid, &resolved_deps, req, &output_for_target);
 
                 let mut inputs = objects;
@@ -1057,7 +1118,6 @@ fn emit_actions(
                 // Apple's linker resolves archives in any order and
                 // warns on a repeated library, so its links name each
                 // once; other linkers search left to right.
-                let apple = matches!(req.platform.os.as_str(), "macos" | "ios");
                 let mut link_arguments = ldflags.to_vec();
                 link_arguments.extend(collect_system_link_args(
                     tid,
@@ -1070,7 +1130,7 @@ fn emit_actions(
                     tid,
                     script.map(|script| &script.flags),
                     &resolved_deps,
-                    req.build_flags,
+                    req,
                     |flags| &flags.link_libs,
                     apple,
                 );
@@ -1081,7 +1141,7 @@ fn emit_actions(
                         tid,
                         script.map(|script| &script.flags),
                         &resolved_deps,
-                        req.build_flags,
+                        req,
                         |flags| &flags.frameworks,
                         true,
                     )
@@ -1110,29 +1170,49 @@ fn emit_actions(
                         .expect("a C object in the link closure was compiled with `cc`")
                         .path(),
                 };
-                actions.push(BuildAction::Link(LinkAction {
+                let dirs = shared_library_dirs(tid, &resolved_deps, req, &output_for_target)?;
+                // An ELF loader splits a run path at each `:` and
+                // expands `$ORIGIN`, `$LIB` and `$PLATFORM` in it.
+                if !windows
+                    && !apple
+                    && let Some(dir) = dirs.iter().find(|dir| dir.as_str().contains([':', '$']))
+                {
+                    return Err(BuildError::RunPathDirectory { dir: dir.clone() });
+                }
+                let link = LinkAction {
                     linker: driver_path.to_path_buf(),
                     target: req.clang_target.clone(),
                     sysroot: req.sysroot.clone(),
                     output: exe_path.clone(),
+                    produces,
+                    // Windows has no run path: `dll_dirs` instead.
+                    rpath: if windows { Vec::new() } else { dirs.clone() },
                     inputs,
                     arguments: link_arguments,
                     link_libs,
                     frameworks,
                     description: format!("LINK {exe_path}"),
-                }));
-                output_for_target.insert(tid.clone(), exe_path);
+                };
+                // A dependent's link takes the import library.
+                let linked_as = link.import_library().unwrap_or(&exe_path).clone();
+                actions.push(BuildAction::Link(link));
+                output_for_target.insert(tid.clone(), linked_as);
+                if windows && !dirs.is_empty() {
+                    dll_dirs.insert(tid.clone(), dirs);
+                }
             }
             TargetKind::HeaderOnly => {
                 unreachable!("header-only targets are skipped before action generation")
             }
         }
         // A dependent links this target's own objects only when they
-        // are archived (`collect_link_libs` keeps libraries).
-        let linked = if matches!(target.kind, TargetKind::Library) {
-            languages_here
-        } else {
-            linked_through
+        // are archived (`collect_link_libs` keeps libraries).  A shared
+        // library is linked whole, its language runtimes with it, and
+        // past it the dependent's link follows public edges only.
+        let linked = match target.kind {
+            TargetKind::Library => languages_here,
+            TargetKind::SharedLibrary => languages_through(true),
+            _ => linked_through,
         };
         target_languages.insert(tid.clone(), linked);
     }
@@ -1141,15 +1221,17 @@ fn emit_actions(
         .iter()
         .filter_map(|tid| output_for_target.get(tid).cloned())
         .collect();
+    let named = |tid: &TargetId| {
+        let package = req.graph.packages[tid.0].package.name.as_str().to_owned();
+        (package, tid.1.clone())
+    };
     let target_outputs = selected
         .iter()
-        .filter_map(|tid| {
-            let package = req.graph.packages[tid.0].package.name.as_str().to_owned();
-            Some((
-                (package, tid.1.clone()),
-                output_for_target.get(tid)?.clone(),
-            ))
-        })
+        .filter_map(|tid| Some((named(tid), output_for_target.get(tid)?.clone())))
+        .collect();
+    let dll_dirs = selected
+        .iter()
+        .filter_map(|tid| Some((named(tid), dll_dirs.remove(tid)?)))
         .collect();
 
     let planned_packages: BTreeSet<String> = reachable
@@ -1162,6 +1244,7 @@ fn emit_actions(
         dialect: req.dialect,
         default_outputs,
         target_outputs,
+        dll_dirs,
         planned_packages,
         build_context_packages: BTreeSet::new(),
         compile_commands,

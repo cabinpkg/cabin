@@ -66,6 +66,30 @@ impl Dialect {
         }
     }
 
+    /// File name of the shared library built from target `stem` for
+    /// `platform`: the file a program loads at run time.
+    #[must_use]
+    pub fn shared_library_name(self, stem: &str, platform: &TargetPlatform) -> String {
+        match (self, platform.os.as_str()) {
+            (Dialect::Msvc, _) => format!("{stem}.dll"),
+            (Dialect::GnuLike, "windows") => format!("lib{stem}.dll"),
+            (Dialect::GnuLike, "macos" | "ios") => format!("lib{stem}.dylib"),
+            (Dialect::GnuLike, _) => format!("lib{stem}.so"),
+        }
+    }
+
+    /// File name of the import library a link takes in place of the
+    /// Windows shared library built from target `stem`; `None` off
+    /// Windows, where a link takes the shared library itself.
+    #[must_use]
+    pub fn import_library_name(self, stem: &str, platform: &TargetPlatform) -> Option<String> {
+        match (self, platform.os.as_str()) {
+            (Dialect::Msvc, _) => Some(format!("{stem}.lib")),
+            (Dialect::GnuLike, "windows") => Some(format!("lib{stem}.dll.a")),
+            (Dialect::GnuLike, _) => None,
+        }
+    }
+
     /// File name of the executable built from target `stem` for
     /// `platform`: `<stem>.exe` for Windows, which GCC and Clang
     /// (MinGW) write there too.

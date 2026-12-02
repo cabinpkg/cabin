@@ -25,11 +25,19 @@ pub struct BuildGraph {
     /// The final output of every selected library, executable, test,
     /// and example target in this graph's own context - an archive or
     /// a linked binary - keyed by `(package name, target name)`.  A
-    /// target built only because a selected one depends on it is
-    /// absent, so `cabin test --test a` never runs a test `a` depends on.
+    /// Windows shared library is here as its import library, the file
+    /// a link takes.  A target built only because a selected one
+    /// depends on it is absent, so `cabin test --test a` never runs a
+    /// test `a` depends on.
     /// A build script's executable is here too, under
     /// [`crate::BuildScript::name`].
     pub target_outputs: std::collections::BTreeMap<(String, String), Utf8PathBuf>,
+    /// For each selected target built for Windows, keyed as
+    /// [`Self::target_outputs`], the directories of the shared
+    /// libraries it loads.  Windows has no run path, so whoever starts
+    /// the program puts them on `PATH`.  Empty for other platforms,
+    /// where the run path recorded in the program names them.
+    pub dll_dirs: std::collections::BTreeMap<(String, String), Vec<Utf8PathBuf>>,
     /// Full names of every package with at least one planned target
     /// in this graph's own context.  Consumers that map build paths
     /// back to packages (progress banners, link diagnostics) restrict

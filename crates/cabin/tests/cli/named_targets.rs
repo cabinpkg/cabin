@@ -178,6 +178,6 @@ fn build_refuses_a_name_of_another_kind() {
         .assert()
         .failure()
         .stderr(predicate::str::contains(
-            "--lib `tool` matched a target of kind `executable`; expected `library` or `header-only`",
+            "--lib `tool` matched a target of kind `executable`; expected `library` or `shared-library` or `header-only`",
         ));
 }

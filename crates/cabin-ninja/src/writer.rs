@@ -666,6 +666,8 @@ mod tests {
                 system_include_dirs: vec![],
                 defines: vec![],
                 instruction_sets: vec![],
+                pic: false,
+                dynamic_runtime: false,
                 provider_flags: vec![],
                 extra_flags: vec![],
             },
@@ -698,6 +700,8 @@ mod tests {
             target: None,
             sysroot: None,
             output: Utf8PathBuf::from("/abs/build/hello"),
+            produces: cabin_driver::LinkOutput::Executable,
+            rpath: Vec::new(),
             inputs: vec![Utf8PathBuf::from("/abs/build/main.o")],
             arguments: vec![],
             link_libs: vec![],
@@ -729,6 +733,8 @@ mod tests {
                 system_include_dirs: vec![],
                 defines: vec![],
                 instruction_sets: vec![],
+                pic: false,
+                dynamic_runtime: false,
                 provider_flags: vec![],
                 extra_flags: vec![],
             },
@@ -742,6 +748,7 @@ mod tests {
             dialect: Dialect::GnuLike,
             default_outputs: defaults,
             target_outputs: std::collections::BTreeMap::new(),
+            dll_dirs: std::collections::BTreeMap::new(),
             compile_commands: Vec::<CompileCommand>::new(),
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
@@ -805,6 +812,7 @@ mod tests {
             depfile: Some(Utf8PathBuf::from("/abs/build/jump.o.d")),
             include_dirs: vec![],
             defines: vec![],
+            pic: false,
             description: "AS /abs/build/jump.o".into(),
         });
         let gnu = render(&graph_with(vec![assemble.clone()], vec![])).unwrap();
@@ -835,6 +843,7 @@ mod tests {
             dialect: Dialect::Msvc,
             default_outputs: vec![],
             target_outputs: std::collections::BTreeMap::new(),
+            dll_dirs: std::collections::BTreeMap::new(),
             compile_commands: Vec::<CompileCommand>::new(),
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
@@ -1208,6 +1217,7 @@ mod tests {
             depfile: None,
             include_dirs: vec![],
             defines: vec![],
+            pic: false,
             description: "AS /abs/build/jump.o".into(),
         });
         let graph = graph_with(
@@ -1337,6 +1347,7 @@ mod tests {
                 depfile: Some(Utf8PathBuf::from("/abs/build/main.o.d")),
                 include_dirs: vec![],
                 defines: vec![],
+                pic: false,
                 description: "AS /abs/build/main.o".into(),
             }),
         ];
@@ -1454,6 +1465,8 @@ mod tests {
             target: None,
             sysroot: None,
             output: Utf8PathBuf::from("C:/b/$app.exe"),
+            produces: cabin_driver::LinkOutput::Executable,
+            rpath: Vec::new(),
             inputs: vec![
                 Utf8PathBuf::from("C:/b/main.obj"),
                 Utf8PathBuf::from("C:/b/foo.lib"),

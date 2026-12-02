@@ -711,7 +711,9 @@ the example packages that need no outbound network on a `windows-2025-vs2026` ru
   ... /c /Tp<src> /Fo<obj>` for compiles (Ninja consumes `/showIncludes` via `deps = msvc`);
   `lib /nologo /OUT:<lib> <objs>` for archives;
   `ml64 /nologo /c /D ... /I ... /Fo <obj> <src>` for assembly;
-  `cl /nologo <inputs> /Fe<exe> /link /SUBSYSTEM:CONSOLE <ldflags>` for links.  Naming the
+  `cl /nologo <inputs> /Fe<exe> /link /SUBSYSTEM:CONSOLE <ldflags>` for links, and
+  `cl /nologo <inputs> /Fe<dll> /link /DLL /IMPLIB:<lib> <ldflags>` for a
+  [shared library](targets.md#shared-libraries), whose build also adds `/MD` to every compile.  Naming the
   subsystem lets `main` come from a static library: `link.exe` infers the subsystem before it
   searches archives, so a `main` that only an archive member defines, with nothing else pulling
   that member in, otherwise fails with LNK1561.

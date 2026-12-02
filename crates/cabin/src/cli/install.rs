@@ -225,6 +225,18 @@ pub(crate) fn install(
             .with_context(|| format!("the build produced no executable for `{name}:{target}`"))?;
         let file_name = output.file_name().expect("an executable has a file name");
         files.push((file_name.to_owned(), output.as_std_path().to_owned()));
+        // What the check below sees only by a link input's format.
+        if let Some(dirs) = plan_graph.dll_dirs.get(&(name.to_owned(), target.clone())) {
+            bail!(
+                "`{name}:{target}` loads the shared libraries its build made in {}: the \
+                 installed program would not find them, and the build directory does not \
+                 outlast the installation",
+                dirs.iter()
+                    .map(|dir| dir.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
         let linked = plan_graph.actions.iter().find_map(|action| match action {
             BuildAction::Link(link) if link.output == *output => Some(&link.inputs),
             _ => None,

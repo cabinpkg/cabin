@@ -53,7 +53,7 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 | `--bin <name>` | Pick an `executable` to run (`cabin run`), or the executables to build, check, install, or remove (`cabin build` / `cabin check` / `cabin install` / `cabin uninstall`; repeatable) | matches Cargo's `cargo run --bin`; Cabin does *not* offer a Cargo-style `--target <name>` manifest-target selector on `cabin build` / `cabin test` (see below) |
 | `--test <name>` | Run only the named `test` target(s) (`cabin test`), or build or check them (`cabin build` / `cabin check`); repeatable | matches Cargo's `--test` |
 | `--example <name>` | Pick an `example` to run (`cabin run`), or the examples to build or check (`cabin build` / `cabin check`; repeatable) | matches Cargo's `--example` |
-| `--lib <name>` | Build or check only the named `library` / `header-only` target(s) (`cabin build` / `cabin check`; repeatable) | Cargo's `--lib` takes no name: a Cargo package has one library, a Cabin package any number |
+| `--lib <name>` | Build or check only the named `library` / `shared-library` / `header-only` target(s) (`cabin build` / `cabin check`; repeatable) | Cargo's `--lib` takes no name: a Cargo package has one library, a Cabin package any number |
 | `--color <when>` | Terminal-color choice (`auto` / `always` / `never`) | identical wording; Cabin's env-var spelling is `CABIN_TERM_COLOR` |
 | `-v`, `--verbose` | Increase Cabin's status output volume; specify twice for very verbose output | identical |
 | `-q`, `--quiet` | Suppress Cabin-owned status messages (errors are unaffected) | identical |
@@ -110,11 +110,11 @@ Selection works through three other surfaces:
 - **`cabin test`** builds every `test` target in the selected packages by default; **`cabin test
   --test <name>`** (repeatable) narrows the run to the named `test` targets - the same shape Cargo
   uses for `cargo test --test`.  Package selection narrows where the names are looked up.
-- **`cabin build`** builds every default-buildable target (`library`, `header-only`, `executable`)
-  in the selected packages.  Dev-only kinds (`test`, `example`) are excluded from this default.
-  **`--lib <name>`**, **`--bin <name>`**, **`--test <name>`**, and **`--example <name>`** (each
-  repeatable, and combinable) build only the named targets instead; `cabin check` takes the same
-  flags.
+- **`cabin build`** builds every default-buildable target (`library`, `shared-library`,
+  `header-only`, `executable`) in the selected packages.  Dev-only kinds (`test`, `example`) are
+  excluded from this default.  **`--lib <name>`**, **`--bin <name>`**, **`--test <name>`**, and
+  **`--example <name>`** (each repeatable, and combinable) build only the named targets instead;
+  `cabin check` takes the same flags.
 
 Each explicit-kind selector uses a distinct flag name (`--lib`, `--bin`, `--test`, `--example`),
 keeping `--target` for the platform triple.  A name is looked up in the selected packages, and a
@@ -156,11 +156,11 @@ feature / configuration in the resolved state?" without re-deriving it by hand. 
 
 Cargo's `links` is a package-level key coupled to build scripts: it feeds `DEP_<LINKS>_*` metadata
 between build scripts and gates who may wrap a native library.  Cabin's [`links`](manifest.md#links)
-is declared on the `library` target that embodies the native library (a package may carry several
-libraries) and enforces exactly one thing: no two packages in a resolution graph may claim the same
-identity.  There is no metadata passing, and Cabin's [build scripts](build-scripts.md) take no part
-in it, so the key exists purely to turn a duplicate-symbol failure deep in the final link into a
-clear post-resolution diagnostic.
+is declared on the `library` or `shared-library` target that embodies the native library (a package
+may carry several libraries) and enforces exactly one thing: no two packages in a resolution graph
+may claim the same identity.  There is no metadata passing, and Cabin's
+[build scripts](build-scripts.md) take no part in it, so the key exists purely to turn a
+duplicate-symbol failure deep in the final link into a clear post-resolution diagnostic.
 
 ## What Cabin intentionally does not have
 

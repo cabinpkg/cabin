@@ -2417,6 +2417,8 @@ mod standard_compat;
 
 #[path = "cli/links.rs"]
 mod links;
+#[path = "cli/shared_libraries.rs"]
+mod shared_libraries;
 
 #[path = "cli/license.rs"]
 mod license;

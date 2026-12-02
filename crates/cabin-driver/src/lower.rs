@@ -14,7 +14,8 @@ use cabin_core::{CStandard, CxxStandard};
 use cabin_core::{LanguageStandard, OptLevel, SourceLanguage, Sysroot};
 
 use crate::action::{
-    ArchiveAction, AssembleAction, BuildAction, CompileAction, CompileMode, LinkAction,
+    ArchiveAction, AssembleAction, BuildAction, CompileAction, CompileMode, LinkAction, LinkOutput,
+    SharedLibraryFormat,
 };
 use crate::dialect::Dialect;
 
@@ -56,7 +57,8 @@ pub enum LoweredActionKind {
     Assemble,
     /// Archive a set of object files into a static library.
     ArchiveStaticLibrary,
-    /// Link object files plus static archives into an executable.
+    /// Link object files plus libraries into an executable or a
+    /// shared library.
     LinkExecutable,
 }
 
@@ -165,6 +167,9 @@ fn compile_argv_gnu(compile: &CompileAction) -> Vec<String> {
     if args.debug_info {
         out.push("-g".to_owned());
     }
+    if args.pic {
+        out.push("-fPIC".to_owned());
+    }
     if args.define_ndebug {
         out.push("-DNDEBUG".to_owned());
     }
@@ -255,6 +260,9 @@ fn lower_assemble_gnu(assemble: &AssembleAction) -> Vec<String> {
         command.push("-I".to_owned());
         command.push(include.to_string());
     }
+    if assemble.pic {
+        command.push("-fPIC".to_owned());
+    }
     command.push("-c".to_owned());
     command.push(assemble.source.to_string());
     command.push("-o".to_owned());
@@ -277,7 +285,7 @@ fn lower_archive_gnu(archive: &ArchiveAction) -> Vec<String> {
 }
 
 fn lower_link_gnu(link: &LinkAction) -> Vec<String> {
-    // `<driver> <inputs...> <ldflags...> -l<lib>... -framework <name>... -o <exe>`.
+    // `<driver> [-shared] <inputs...> <ldflags...> -l<lib>... -framework <name>... -o <output>`.
     // System libraries follow the archives so a static library's
     // dependencies resolve left-to-right under GNU `ld`.
     let mut command = vec![link.linker.to_string()];
@@ -285,6 +293,13 @@ fn lower_link_gnu(link: &LinkAction) -> Vec<String> {
         link.target.as_deref(),
         link.sysroot.as_ref(),
     ));
+    if let LinkOutput::SharedLibrary(format) = &link.produces {
+        let flag = match format {
+            SharedLibraryFormat::MachO => "-dynamiclib",
+            SharedLibraryFormat::Elf | SharedLibraryFormat::Coff { .. } => "-shared",
+        };
+        command.push(flag.to_owned());
+    }
     for input in &link.inputs {
         command.push(input.to_string());
     }
@@ -296,9 +311,37 @@ fn lower_link_gnu(link: &LinkAction) -> Vec<String> {
         command.push("-framework".to_owned());
         command.push(framework.clone());
     }
+    // `-Xlinker` hands a path to the linker whole; `-Wl,` would split
+    // it at a comma.
+    if let LinkOutput::SharedLibrary(format) = &link.produces {
+        // The name a dependent records for the library and loads it
+        // by: the bare file name, found through the dependent's run
+        // path, never the build-tree path the link was given.
+        let name = link.output.file_name().unwrap_or(link.output.as_str());
+        match format {
+            SharedLibraryFormat::Elf => command.extend(xlinker(["-soname", name])),
+            SharedLibraryFormat::MachO => {
+                command.push("-install_name".to_owned());
+                command.push(format!("@rpath/{name}"));
+            }
+            SharedLibraryFormat::Coff { import_library } => {
+                command.extend(xlinker(["--out-implib", import_library.as_str()]));
+            }
+        }
+    }
+    for dir in &link.rpath {
+        command.extend(xlinker(["-rpath", dir.as_str()]));
+    }
     command.push("-o".to_owned());
     command.push(link.output.to_string());
     command
+}
+
+/// `args` handed to the linker through the GCC/Clang driver, one
+/// `-Xlinker` each.
+fn xlinker<const N: usize>(args: [&str; N]) -> impl Iterator<Item = String> {
+    args.into_iter()
+        .flat_map(|arg| ["-Xlinker".to_owned(), arg.to_owned()])
 }
 
 // ---------------------------------------------------------------
@@ -372,6 +415,9 @@ fn compile_argv_msvc(compile: &CompileAction) -> Vec<String> {
     }
     if args.define_ndebug {
         out.push("/DNDEBUG".to_owned());
+    }
+    if args.dynamic_runtime {
+        out.push("/MD".to_owned());
     }
     // `/showIncludes` drives Ninja's `deps = msvc`.  Emitted whenever
     // the planner asked for dependency tracking, matching the GNU
@@ -464,7 +510,15 @@ fn lower_link_msvc(link: &LinkAction) -> Vec<String> {
     }
     command.push(format!("/Fe{}", link.output));
     command.push("/link".to_owned());
-    command.push("/SUBSYSTEM:CONSOLE".to_owned());
+    match &link.produces {
+        LinkOutput::Executable => command.push("/SUBSYSTEM:CONSOLE".to_owned()),
+        LinkOutput::SharedLibrary(format) => {
+            command.push("/DLL".to_owned());
+            if let SharedLibraryFormat::Coff { import_library } = format {
+                command.push(format!("/IMPLIB:{import_library}"));
+            }
+        }
+    }
     command.extend(link.arguments.iter().cloned());
     command
 }
@@ -535,7 +589,10 @@ fn lower_link(dialect: Dialect, link: &LinkAction) -> LoweredAction {
     LoweredAction {
         kind: LoweredActionKind::LinkExecutable,
         inputs: link.inputs.clone(),
-        outputs: vec![link.output.clone()],
+        outputs: std::iter::once(&link.output)
+            .chain(link.import_library())
+            .cloned()
+            .collect(),
         depfile: None,
         command,
         description: link.description.clone(),
@@ -572,6 +629,8 @@ mod tests {
                 system_include_dirs: vec![Utf8PathBuf::from("/abs/dep/include")],
                 defines: strs(&["FOO=1"]),
                 instruction_sets: vec![],
+                pic: false,
+                dynamic_runtime: false,
                 provider_flags: vec![],
                 extra_flags: strs(&["-Wall"]),
             },
@@ -591,6 +650,7 @@ mod tests {
                 depfile: Some(Utf8PathBuf::from("/abs/build/jump.o.d")),
                 include_dirs: vec![Utf8PathBuf::from("/abs/include")],
                 defines: strs(&["FOO=1"]),
+                pic: false,
                 description: "AS /abs/build/jump.o".to_owned(),
             })
         };
@@ -682,6 +742,7 @@ mod tests {
             depfile: None,
             include_dirs: vec![],
             defines: vec![],
+            pic: false,
             description: String::new(),
         });
         let link = BuildAction::Link(LinkAction {
@@ -689,6 +750,8 @@ mod tests {
             target,
             sysroot: sysroot.clone(),
             output: Utf8PathBuf::from("/abs/build/app"),
+            produces: LinkOutput::Executable,
+            rpath: Vec::new(),
             inputs: vec![],
             arguments: vec![],
             link_libs: vec![],
@@ -700,6 +763,124 @@ mod tests {
             assert_eq!(command[1], "--target=x86_64-apple-macos13", "{command:?}");
             assert_eq!(command[2..2 + spelled.len()], *spelled, "{command:?}");
         }
+    }
+
+    /// A shared library's link says what its platform records in the
+    /// file and what dependents link; any link records its run path.
+    #[test]
+    fn shared_library_links_lower_per_format() {
+        let link = |output: &str, produces: LinkOutput, rpath: &[&str]| {
+            BuildAction::Link(LinkAction {
+                linker: Utf8PathBuf::from("cc"),
+                target: None,
+                sysroot: None,
+                output: Utf8PathBuf::from(output),
+                produces,
+                rpath: rpath.iter().map(Utf8PathBuf::from).collect(),
+                inputs: vec![Utf8PathBuf::from("/b/a.o")],
+                arguments: vec![],
+                link_libs: vec![],
+                frameworks: vec![],
+                description: String::new(),
+            })
+        };
+        let shared = LinkOutput::SharedLibrary;
+        let coff = |import_library: &str| SharedLibraryFormat::Coff {
+            import_library: Utf8PathBuf::from(import_library),
+        };
+
+        let elf = link(
+            "/b/libfoo.so",
+            shared(SharedLibraryFormat::Elf),
+            &["/b/dep"],
+        );
+        assert_eq!(
+            lower(Dialect::GnuLike, &elf).command,
+            strs(&[
+                "cc",
+                "-shared",
+                "/b/a.o",
+                "-Xlinker",
+                "-soname",
+                "-Xlinker",
+                "libfoo.so",
+                "-Xlinker",
+                "-rpath",
+                "-Xlinker",
+                "/b/dep",
+                "-o",
+                "/b/libfoo.so",
+            ])
+        );
+        let macho = link("/b/libfoo.dylib", shared(SharedLibraryFormat::MachO), &[]);
+        assert_eq!(
+            lower(Dialect::GnuLike, &macho).command,
+            strs(&[
+                "cc",
+                "-dynamiclib",
+                "/b/a.o",
+                "-install_name",
+                "@rpath/libfoo.dylib",
+                "-o",
+                "/b/libfoo.dylib",
+            ])
+        );
+        let mingw = lower(
+            Dialect::GnuLike,
+            &link("/b/libfoo.dll", shared(coff("/b/libfoo.dll.a")), &[]),
+        );
+        assert_eq!(
+            mingw.command,
+            strs(&[
+                "cc",
+                "-shared",
+                "/b/a.o",
+                "-Xlinker",
+                "--out-implib",
+                "-Xlinker",
+                "/b/libfoo.dll.a",
+                "-o",
+                "/b/libfoo.dll",
+            ])
+        );
+        assert_eq!(mingw.outputs, ["/b/libfoo.dll", "/b/libfoo.dll.a"]);
+        let msvc = lower(
+            Dialect::Msvc,
+            &link("/b/foo.dll", shared(coff("/b/foo.lib")), &[]),
+        );
+        assert_eq!(
+            msvc.command,
+            strs(&[
+                "cc",
+                "/nologo",
+                "/b/a.o",
+                "/Fe/b/foo.dll",
+                "/link",
+                "/DLL",
+                "/IMPLIB:/b/foo.lib"
+            ])
+        );
+        assert_eq!(msvc.outputs, ["/b/foo.dll", "/b/foo.lib"]);
+
+        let program = link("/b/app", LinkOutput::Executable, &["/b/dep"]);
+        assert_eq!(
+            lower(Dialect::GnuLike, &program).command,
+            strs(&[
+                "cc", "/b/a.o", "-Xlinker", "-rpath", "-Xlinker", "/b/dep", "-o", "/b/app"
+            ])
+        );
+    }
+
+    #[test]
+    fn position_independence_and_the_dll_runtime_lower_to_their_flags() {
+        let mut compile = cxx_compile(CompileMode::Object);
+        let argv = |compile: &CompileAction, dialect| compile_argv(dialect, compile);
+        assert!(!argv(&compile, Dialect::GnuLike).contains(&"-fPIC".to_owned()));
+        assert!(!argv(&compile, Dialect::Msvc).contains(&"/MD".to_owned()));
+        compile.arguments.pic = true;
+        compile.arguments.dynamic_runtime = true;
+        assert!(argv(&compile, Dialect::GnuLike).contains(&"-fPIC".to_owned()));
+        assert!(argv(&compile, Dialect::Msvc).contains(&"/MD".to_owned()));
     }
 
     #[test]
@@ -922,6 +1103,8 @@ mod tests {
             target: None,
             sysroot: None,
             output: Utf8PathBuf::from("/abs/build/app"),
+            produces: LinkOutput::Executable,
+            rpath: Vec::new(),
             inputs: vec![
                 Utf8PathBuf::from("/abs/build/main.o"),
                 Utf8PathBuf::from("/abs/build/libfoo.a"),
@@ -973,6 +1156,8 @@ mod tests {
                 system_include_dirs: vec![Utf8PathBuf::from("C:/dep/include")],
                 defines: strs(&["FOO=1"]),
                 instruction_sets: vec![],
+                pic: false,
+                dynamic_runtime: false,
                 provider_flags: vec![],
                 extra_flags: strs(&["/W4"]),
             },
@@ -1193,6 +1378,8 @@ mod tests {
             target: None,
             sysroot: None,
             output: Utf8PathBuf::from("C:/build/app.exe"),
+            produces: LinkOutput::Executable,
+            rpath: Vec::new(),
             inputs: vec![
                 Utf8PathBuf::from("C:/build/main.obj"),
                 Utf8PathBuf::from("C:/build/foo.lib"),
@@ -1225,6 +1412,8 @@ mod tests {
             target: None,
             sysroot: None,
             output: Utf8PathBuf::from("C:/build/app.exe"),
+            produces: LinkOutput::Executable,
+            rpath: Vec::new(),
             inputs: vec![Utf8PathBuf::from("C:/build/main.obj")],
             arguments: vec![],
             link_libs: vec![],
@@ -1252,6 +1441,8 @@ mod tests {
             target: None,
             sysroot: None,
             output: Utf8PathBuf::from("/abs/build/app"),
+            produces: LinkOutput::Executable,
+            rpath: Vec::new(),
             inputs: vec![
                 Utf8PathBuf::from("/abs/build/main.o"),
                 Utf8PathBuf::from("/abs/build/libsqlite3.a"),
@@ -1285,6 +1476,8 @@ mod tests {
             target: None,
             sysroot: None,
             output: Utf8PathBuf::from("C:/build/app.exe"),
+            produces: LinkOutput::Executable,
+            rpath: Vec::new(),
             inputs: vec![Utf8PathBuf::from("C:/build/main.obj")],
             arguments: vec![],
             link_libs: strs(&["user32"]),

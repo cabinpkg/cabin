@@ -46,7 +46,7 @@ gnu-extensions = true             # GNU-extension dialect for this target
   consumers must sit inside the inclusive range - the way to publish headers that use a
   construct a later standard *removed* (dynamic exception specifications, `register`, ...).
   `min` is required in the table form (omit `max` for minimum-only); an empty range
-  (`max` older than `min`) is a manifest error.  Only meaningful on `library` / `header-only`
+  (`max` older than `min`) is a manifest error.  Only meaningful on `library` / `shared-library` / `header-only`
   targets; a target-level interface field on an `executable` / `test` / `example` target is a
   manifest error.  Package-level interface fields are defaults consumed only by library-like
   targets (they are allowed, and inert, in packages without any).  The special value `"none"`
@@ -311,7 +311,7 @@ Sources are `package` / `target` / `workspace`, plus `compile-standard` for an i
 defaulted from the effective implementation standard.  A language with no declaration anywhere
 reports no entry at all - there is no built-in default.  A workspace-inherited value reports
 `"source": "workspace"` - for implementation standards and for package-level inherited interface
-standards alike.  `interface_*` keys appear only on `library` / `header-only` targets; their
+standards alike.  `interface_*` keys appear only on `library` / `shared-library` / `header-only` targets; their
 `requirement` is the `{ min, max }` pair (an explicit `"none"` reports as the string `"none"`),
 with `max` present exactly when the requirement is bounded.  `gnu_extensions` is the target's
 effective value and appears only when `true`.  The block is deterministic and additive to the
