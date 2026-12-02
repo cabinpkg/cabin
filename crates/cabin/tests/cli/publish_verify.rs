@@ -321,8 +321,9 @@ fn publish_reads_dependencies_from_the_target_registry_and_its_own_batch() {
 
 /// A dry-run that names no registry reads dependencies from the index
 /// source a build of the package reads - here the flat index the
-/// user's configuration names - and from nothing a `[patch]` there
-/// puts in its place.
+/// user's configuration names, as its registry or as the replacement
+/// of the default one - and from nothing a `[patch]` there puts in its
+/// place.
 #[test]
 fn a_staging_dry_run_reads_dependencies_from_the_configured_index() {
     require_c_and_cxx_build_tools();
@@ -373,6 +374,25 @@ fn a_staging_dry_run_reads_dependencies_from_the_configured_index() {
         .success()
         .stdout(predicate::str::contains("Verifying acme/app 0.1.0"));
     assert!(dir.path().join("staging/acme-app-0.1.0.zip").is_file());
+
+    let replaced = dir.path().join("replaced");
+    assert_fs::fixture::ChildPath::new(replaced.join("config.toml"))
+        .write_str(&format!(
+            "[source-replacement]\n\"https://registry.cabinpkg.com\" = {{ index-path = {} }}\n",
+            serde_json::to_string(index.to_str().unwrap()).unwrap()
+        ))
+        .unwrap();
+    cabin_with_config()
+        .env("CABIN_CONFIG_HOME", &replaced)
+        .env("CABIN_CACHE_DIR", dir.path().join("cache"))
+        // The default registry itself is out of reach.
+        .env("CABIN_NET_OFFLINE", "1")
+        .args(["publish", "--dry-run", "--output-dir"])
+        .arg(dir.path().join("staging-replaced"))
+        .arg("--manifest-path")
+        .arg(app.join("cabin.toml"))
+        .assert()
+        .success();
 }
 
 /// The package built is the one staged, whatever the archive's own

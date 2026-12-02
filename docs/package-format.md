@@ -381,9 +381,11 @@ failed build publishes nothing, of any package of the invocation.
   verified together: a dependency on another package of the invocation resolves to the archive the
   invocation staged, never to a version the registry already serves under that name.
 - The archive carries neither the project's `.cabin/config.toml` nor its `cabin.lock`, so of the
-  configuration only the user's files apply, and no lockfile pins a version.  `[patch]` and
-  `[source-replacement]` entries there are not applied: nothing local stands in for what the
-  registry serves.
+  configuration only the user's files apply, and no lockfile pins a version.  `[patch]` entries
+  there are not applied.  `[source-replacement]` has its usual part in choosing the registry when
+  the command line names none - the remote registry a publish targets, the index a `--dry-run`
+  reads - and no other: the build reads the registry so chosen, or the one the command line
+  names, as it is.
 - The package's [build script](build-scripts.md) and those of its dependencies are built and
   run, as in any build.
 - A package `cabin build` refuses to build as it stands - one without a target, or whose every
