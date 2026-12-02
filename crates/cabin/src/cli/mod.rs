@@ -21,7 +21,6 @@ pub(crate) mod fetch_output;
 pub(crate) mod fmt;
 pub(crate) mod gc;
 pub(crate) mod install;
-mod install_library;
 pub(crate) mod login;
 pub(crate) mod metadata;
 pub(crate) mod ninja;

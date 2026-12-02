@@ -277,9 +277,10 @@ pub(crate) fn install(
     let (archives, include_dirs): (Vec<_>, Vec<_>) = exports
         .map(|export| (&export.libraries[..], &export.include_dirs[..]))
         .unzip();
-    files.extend(super::install_library::files(
+    files.extend(cabin_install::library::files(
         &archives.concat(),
         &include_dirs.concat(),
+        cabin_build::owner::OWNER_FILENAME,
     )?);
 
     let identity = &prepared.detection_report.lead().identity;

@@ -16,7 +16,8 @@
 //! Nothing but the record is synced, so a power loss can undo a change
 //! the record already holds.
 //!
-//! What to build, and which files a package offers, are the caller's.
+//! What to build is the caller's, as are the files an executable
+//! comes with; [`library::files`] picks those of a library.
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -26,6 +27,7 @@ use std::path::{Path, PathBuf};
 use camino::Utf8PathBuf;
 use serde::{Deserialize, Serialize};
 
+pub mod library;
 #[cfg(test)]
 mod tests;
 
@@ -147,6 +149,19 @@ pub enum Error {
     NotOwned { package: String, file: String },
     #[error("{}", modified(.0))]
     Modified(Vec<PathBuf>),
+    #[error(
+        "{} is a link, which `cabin install --lib` does not follow; put what it leads to in its place",
+        .0.display()
+    )]
+    Link(PathBuf),
+    #[error("{} is not named in UTF-8", .0.display())]
+    NotUtf8(PathBuf),
+    #[error("{} and {} would both be installed as `{to}`", first.display(), second.display())]
+    SamePath {
+        first: PathBuf,
+        second: PathBuf,
+        to: String,
+    },
 }
 
 fn collisions(root: &Path, files: &[(String, Option<String>)]) -> String {
