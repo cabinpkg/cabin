@@ -36,6 +36,9 @@
 //!   (on macOS, all but where user data lives).  In a package there,
 //!   the names an archive leaves out stay unreadable, but what holds
 //!   the build directory does not.
+//! - On Windows, a volume that keeps no access-control lists stays
+//!   readable and writable, even where one of those names leads to it,
+//!   unless Windows itself closes the drive to the script.
 //! - A program that opens its standard output or error again by name
 //!   (`/dev/stderr`) is refused: both lead outside what it reaches.
 //! - Only the run is confined.  What a script generates is compiled as

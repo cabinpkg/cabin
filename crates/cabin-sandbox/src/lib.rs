@@ -56,10 +56,14 @@
 //!   a write grant, for one).  Cabin is not meant to run as root.
 //! - Windows: whatever an access-control list already opens to every
 //!   `AppContainer` stays open, the system directories and Program Files
-//!   for reading among them.  The program chooses the list of what it
-//!   creates: what it leaves open to every `AppContainer`, a later run's
-//!   program reads and writes without a grant, and a directory it closes
-//!   to everyone, Cabin's user cannot remove before resetting the list.
+//!   for reading among them.  A volume that keeps no lists (FAT32,
+//!   exFAT) has none to close it: unless Windows closes its device to
+//!   the program's `AppContainer`, the program reads and writes the
+//!   files there, those a [`Confinement::hidden`] path leads to
+//!   included.  The program chooses the list of what it creates: what
+//!   it leaves open to every `AppContainer`, a later run's program reads
+//!   and writes without a grant, and a directory it closes to everyone,
+//!   Cabin's user cannot remove before resetting the list.
 //!   The program can see whether any path exists.  What it sends to the
 //!   machine's own addresses is dropped, not refused, so a connection it
 //!   attempts there waits out its timeout.  Where the null device admits
