@@ -2493,6 +2493,68 @@ fn publish_rejects_a_package_without_a_license_before_any_connection() {
         .success();
 }
 
+/// `[package.upstream]` belongs to the `cabin-ports` scope: `cabin
+/// publish` refuses a package of another scope that declares it, and
+/// a `cabin-ports` package that does not, before credentials or any
+/// connection, to a remote registry and to a file registry alike.
+#[test]
+fn publish_holds_upstream_to_the_ports_scope_before_any_connection() {
+    let dir = TempDir::new().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+
+    write_scoped_publishable_package(dir.path());
+    let manifest = dir.path().join("cabin.toml");
+    let plain = std::fs::read_to_string(&manifest).unwrap();
+    let outside = format!(
+        r#"{plain}
+[package.upstream]
+url = "https://upstream.invalid/demo-0.1.0.tar.gz"
+checksum = "sha256:9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
+format = "tar.gz"
+"#
+    );
+    let port = plain.replace("acme/demo", "cabin-ports/demo");
+    assert_ne!(port, plain, "the fixture is named `acme/demo`");
+
+    for (body, expected) in [
+        (&outside, "`acme/demo` in"),
+        (&port, "declares no `[package.upstream]`"),
+    ] {
+        std::fs::write(&manifest, body).unwrap();
+        let remote = cabin()
+            .args(["-Z", "remote-registry", "publish", "--index-url"])
+            .arg(&url)
+            .args(["--manifest-path"])
+            .arg(&manifest)
+            .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
+            .assert()
+            .failure();
+        let file = cabin()
+            .args(["publish", "--manifest-path"])
+            .arg(&manifest)
+            .arg("--registry-dir")
+            .arg(dir.path().join("registry"))
+            .assert()
+            .failure();
+        for assertion in [remote, file] {
+            let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
+            assert!(
+                flat_contains(&stderr, "`cabin-ports` scope") && flat_contains(&stderr, expected),
+                "expected the ports-scope diagnostic in: {stderr}"
+            );
+        }
+    }
+
+    match listener.accept() {
+        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
+        Ok(_) => panic!("a refused publish must not open a connection to the registry"),
+        Err(err) => panic!("unexpected listener state: {err}"),
+    }
+    assert!(!dir.path().join("registry").exists());
+}
+
 /// The full upload path: the PUT hits the registry's `api` origin on
 /// the scoped route with the bearer token, and the framed metadata +
 /// archive bytes are byte-identical to what `cabin package` produces

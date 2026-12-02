@@ -59,7 +59,10 @@ pub struct DryRunReport {
 /// [`PublishError::InvalidDependencyName`] for an unscoped package
 /// name or registry dependency key,
 /// [`PublishError::MissingLicense`] when the manifest declares no
-/// license, [`PublishError::StandardCompatibility`] when a PL1 lint
+/// license, [`PublishError::PortWithoutUpstream`] or
+/// [`PublishError::UpstreamOutsidePorts`] when the scope and
+/// `[package.upstream]` disagree,
+/// [`PublishError::StandardCompatibility`] when a PL1 lint
 /// rejects the package, and [`PublishError::Package`] when staging,
 /// archiving, or writing the artifacts fails - it propagates every
 /// `cabin_package::PackageError` raised by `stage_with_project` /
@@ -78,6 +81,11 @@ pub fn dry_run(request: DryRunRequest<'_>) -> Result<DryRunReport, PublishError>
     crate::registry::require_scoped_name(&staged.name, request.manifest_path)?;
     crate::registry::require_scoped_dependency_names(&staged.metadata, request.manifest_path)?;
     crate::registry::require_license(&staged.metadata, request.manifest_path)?;
+    crate::registry::require_upstream_in_ports_scope(
+        &staged.name,
+        &staged.metadata,
+        request.manifest_path,
+    )?;
     // Reject on a PL1 error before writing any staging output.
     let warnings = crate::lints::split(crate::lints::manifest_findings(&staged.package))
         .map_err(PublishError::StandardCompatibility)?;
@@ -223,6 +231,53 @@ version = "10.2.1"
             "expected MissingLicense, got {err:?}"
         );
         out.assert(predicates::path::missing());
+    }
+
+    /// A foundation port is a `cabin-ports` package that declares
+    /// upstream: either without the other is refused, and the scope is
+    /// matched whole.
+    #[test]
+    fn dry_run_holds_upstream_to_the_ports_scope() {
+        let upstream = r#"
+[package.upstream]
+url = "https://upstream.invalid/lib-1.0.tar.gz"
+checksum = "sha256:9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
+format = "tar.gz"
+"#;
+        let run = |name: &str, upstream: &str| {
+            let dir = TempDir::new().unwrap();
+            let manifest = dir.child("cabin.toml");
+            manifest
+                .write_str(&format!(
+                    r#"[package]
+name = "{name}"
+version = "1.0.0"
+license = "MIT"
+{upstream}"#
+                ))
+                .unwrap();
+            dry_run(DryRunRequest {
+                manifest_path: manifest.path(),
+                output_dir: dir.child("dist").path(),
+                resolved_project: None,
+                workspace_dep_requirements: cabin_core::WorkspaceDepRequirements::default(),
+            })
+            .map(|report| report.name.as_str().to_owned())
+        };
+        assert_eq!(run("cabin-ports/lib", upstream).unwrap(), "cabin-ports/lib");
+        assert_eq!(run("fmtlib/lib", "").unwrap(), "fmtlib/lib");
+        let err = run("cabin-ports/lib", "").unwrap_err();
+        assert!(
+            matches!(&err, PublishError::PortWithoutUpstream { name, .. } if name == "cabin-ports/lib"),
+            "{err:?}"
+        );
+        for name in ["fmtlib/lib", "cabin-ports-extra/lib"] {
+            let err = run(name, upstream).unwrap_err();
+            assert!(
+                matches!(&err, PublishError::UpstreamOutsidePorts { name: refused, .. } if refused == name),
+                "{err:?}"
+            );
+        }
     }
 
     /// The dependency-key gate fires in the staging dry-run too, for

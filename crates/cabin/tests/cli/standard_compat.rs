@@ -1341,7 +1341,7 @@ const LIBNONE_FILES: &[(&str, &str)] = &[
     (
         "cabin.toml",
         r#"[package]
-name = "cabin-ports/libnone"
+name = "libs/libnone"
 version = "0.1.0"
 license = "MIT"
 cxx-standard = "c++17"
@@ -1360,8 +1360,8 @@ include-dirs = ["include"]
     ),
 ];
 
-/// The files of a mixed C/C++ library `cabin-ports/<name>` whose
-/// private edge to `cabin-ports/libnone` violates both languages,
+/// The files of a mixed C/C++ library `libs/<name>` whose
+/// private edge to `libs/libnone` violates both languages,
 /// optionally overridden.
 fn mixed_consumer_files(name: &str, ignore: bool) -> Vec<(String, String)> {
     let dep = if ignore {
@@ -1374,20 +1374,20 @@ fn mixed_consumer_files(name: &str, ignore: bool) -> Vec<(String, String)> {
             "cabin.toml".to_owned(),
             format!(
                 r#"[package]
-name = "cabin-ports/{name}"
+name = "libs/{name}"
 version = "0.1.0"
 license = "MIT"
 c-standard = "c11"
 cxx-standard = "c++17"
 
 [dependencies]
-"cabin-ports/libnone" = {dep}
+"libs/libnone" = {dep}
 
 [target.{name}]
 type = "library"
 sources = ["src/{name}.c", "src/{name}_cxx.cc"]
 include-dirs = ["include"]
-deps = ["cabin-ports/libnone"]
+deps = ["libs/libnone"]
 "#
             ),
         ),
@@ -1414,11 +1414,11 @@ fn borrowed(files: &[(String, String)]) -> Vec<(&str, &str)> {
 }
 
 /// Edge naming of the unchecked-edge note for `consumer`'s override
-/// on its edge to `cabin-ports/libnone`.
+/// on its edge to `libs/libnone`.
 fn unchecked_libnone_note(consumer: &str) -> String {
     format!(
-        "dependency edge `{consumer}` -> `cabin-ports/libnone:libnone` is unchecked: \
-         `ignore-interface-standard = true` is set for `cabin-ports/libnone` in the \
+        "dependency edge `{consumer}` -> `libs/libnone:libnone` is unchecked: \
+         `ignore-interface-standard = true` is set for `libs/libnone` in the \
          `[dependencies]` table of"
     )
 }
@@ -1426,7 +1426,7 @@ fn unchecked_libnone_note(consumer: &str) -> String {
 /// The unchecked-edge note follows the override's owner, never the
 /// package name: the local root's override shows at every
 /// verbosity, while the identical override inside the registry
-/// package `cabin-ports/mid` shows only at verbose - through `-v`
+/// package `libs/mid` shows only at verbose - through `-v`
 /// or `CABIN_TERM_VERBOSE` - across build, check, run, and test,
 /// and again at normal verbosity once `mid` itself is the local
 /// root.  An overridden edge with nothing to report (`app` ->
@@ -1452,18 +1452,18 @@ version = "0.1.0"
 cxx-standard = "c++17"
 
 [dependencies]
-"cabin-ports/libnone" = { version = "0.1.0", ignore-interface-standard = true }
-"cabin-ports/mid" = { version = "0.1.0", ignore-interface-standard = true }
+"libs/libnone" = { version = "0.1.0", ignore-interface-standard = true }
+"libs/mid" = { version = "0.1.0", ignore-interface-standard = true }
 
 [target.app]
 type = "executable"
 sources = ["src/main.cc"]
-deps = ["cabin-ports/libnone", "cabin-ports/mid"]
+deps = ["libs/libnone", "libs/mid"]
 
 [target.smoke]
 type = "test"
 sources = ["tests/smoke.cc"]
-deps = ["cabin-ports/mid"]
+deps = ["libs/mid"]
 "#,
         ),
         ("app/src/main.cc", "int main() { return 0; }\n"),
@@ -1493,7 +1493,7 @@ deps = ["cabin-ports/mid"]
         String::from_utf8_lossy(&assertion.get_output().stderr).to_string()
     };
     let local_note = unchecked_libnone_note("app:app");
-    let registry_note = unchecked_libnone_note("cabin-ports/mid:mid");
+    let registry_note = unchecked_libnone_note("libs/mid:mid");
 
     for args in [&["build"][..], &["-q", "check"]] {
         let stderr = run(args, None);
@@ -1521,7 +1521,7 @@ deps = ["cabin-ports/mid"]
         flatten(&stderr)
     );
     assert!(
-        !flat_contains(&stderr, "`app:app` -> `cabin-ports/mid:mid`"),
+        !flat_contains(&stderr, "`app:app` -> `libs/mid:mid`"),
         "an override without a violation reports nothing: {}",
         flatten(&stderr)
     );
@@ -1553,7 +1553,7 @@ deps = ["cabin-ports/mid"]
         "one note for the two violated languages: {stderr}"
     );
     assert!(
-        flat_contains(&stderr, &unchecked_libnone_note("cabin-ports/mid:mid")),
+        flat_contains(&stderr, &unchecked_libnone_note("libs/mid:mid")),
         "expected the local package's note in: {}",
         flatten(&stderr)
     );
@@ -1581,7 +1581,7 @@ fn registry_internal_violations_still_fail() {
             (
                 "cabin.toml",
                 r#"[package]
-name = "cabin-ports/legacy"
+name = "libs/legacy"
 version = "0.1.0"
 license = "MIT"
 cxx-standard = "c++14"
@@ -1607,18 +1607,18 @@ include-dirs = ["include"]
             (
                 "cabin.toml",
                 r#"[package]
-name = "cabin-ports/modern"
+name = "libs/modern"
 version = "0.1.0"
 license = "MIT"
 cxx-standard = "c++17"
 
 [dependencies]
-"cabin-ports/legacy" = { version = "0.1.0", ignore-interface-standard = true }
+"libs/legacy" = { version = "0.1.0", ignore-interface-standard = true }
 
 [target.modern]
 type = "library"
 sources = ["src/modern.cc"]
-deps = ["cabin-ports/legacy"]
+deps = ["libs/legacy"]
 "#,
             ),
             (
@@ -1665,25 +1665,25 @@ deps = ["{dep}"]
     };
 
     for verbosity in [&[][..], &["-q"], &["-v"]] {
-        let stderr = build("cabin-ports/strict", verbosity);
+        let stderr = build("libs/strict", verbosity);
         assert_eq!(
             stderr.matches(VIOLATION_CODE).count(),
             2,
             "both languages of the registry edge error under {verbosity:?}: {stderr}"
         );
         assert!(
-            flat_contains(&stderr, "`cabin-ports/strict:strict` (c11,")
+            flat_contains(&stderr, "`libs/strict:strict` (c11,")
                 && flat_contains(&stderr, "2 standard compatibility violations"),
             "expected the registry consumer's gating errors under {verbosity:?} in: {}",
             flatten(&stderr)
         );
     }
 
-    let stderr = build("cabin-ports/modern", &[]);
+    let stderr = build("libs/modern", &[]);
     assert!(
         flat_contains(
             &stderr,
-            "lower `cabin-ports/modern:modern`'s C++ standard to at most `c++14`"
+            "lower `libs/modern:modern`'s C++ standard to at most `c++14`"
         ),
         "the build-time layer must still reject the overridden range violation: {}",
         flatten(&stderr)
