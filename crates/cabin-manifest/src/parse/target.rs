@@ -72,15 +72,18 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
         gnu_extensions,
     )?;
     // Interface fields describe what consumers of a library's
-    // public headers need; executable-like targets have no
-    // consumers, so a declared interface field there is a mistake.
-    if kind.produces_executable() {
+    // public headers need; an executable-like target or a plugin has
+    // no consumers, so a declared interface field there is a mistake.
+    if !kind.is_library_like() {
         let offending = if language.interface_c_standard.is_some() {
             Some("interface-c-standard")
         } else if language.interface_cxx_standard.is_some() {
             Some("interface-cxx-standard")
         } else if !interface_defines.is_empty() {
             Some("interface-defines")
+        } else if kind == TargetKind::Plugin && deps.iter().any(|dep| dep.public) {
+            // What names a plugin only has it built.
+            Some("public")
         } else {
             None
         };
@@ -313,6 +316,7 @@ pub(super) fn parse_target_kind(
     match value {
         "library" => Ok(TargetKind::Library),
         "shared-library" => Ok(TargetKind::SharedLibrary),
+        "plugin" => Ok(TargetKind::Plugin),
         "header-only" => Ok(TargetKind::HeaderOnly),
         "executable" => Ok(TargetKind::Executable),
         "test" => Ok(TargetKind::Test),

@@ -273,7 +273,9 @@ overlay:
 | `CABIN_PROFILE_DIR` | Absolute path to the directory holding the profile's outputs: `$CABIN_BUILD_DIR/$CABIN_PROFILE`, or `$CABIN_BUILD_DIR/.targets/<triple>/$CABIN_PROFILE` under `--target` |
 | `CABIN_BUILD_DIRS_IN_USE` | The build directories that this and any enclosing `cabin run` or `cabin test` keep in use until the program exits, one per line.  A `cabin clean` of one fails instead of waiting for them forever |
 
-This is the entire injected contract: the overlay is the same for `cabin run` and `cabin test` and
+A program whose target names [`plugin` targets](targets.md#plugins) in `deps` is also given the path
+of each in `CABIN_PLUGIN_<NAME>`.  This is the entire injected contract: the rest of the overlay is
+the same for `cabin run` and `cabin test` and
 does not depend on the target's name or kind.  The user's `PATH`, `LANG`, etc. are inherited
 unchanged, with one subtraction: `CABIN_REGISTRY_TOKEN` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` are
 removed from the child environment -

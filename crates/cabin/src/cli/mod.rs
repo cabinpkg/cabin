@@ -738,8 +738,8 @@ pub(crate) struct BuildArgs {
     #[arg(long)]
     pub no_default_features: bool,
 
-    /// Build only the named `library`, `shared-library`, or
-    /// `header-only` target.
+    /// Build only the named `library`, `shared-library`, `plugin`,
+    /// or `header-only` target.
     /// `--lib`, `--bin`, `--test`, and `--example` may each be
     /// passed multiple times and combined; without any of them,
     /// every library and executable of the selected packages is

@@ -202,10 +202,10 @@ pub enum BuildError {
     #[error("target {0:?} has no source files; nothing to build")]
     EmptyTargetSources(String),
 
-    /// A program finds a shared library by its file name, which is
-    /// the target's name on every platform.
+    /// A program finds a shared library or a plugin by its file name,
+    /// which is made of the target's name.
     #[error(
-        "`{target}` would load two shared libraries of one file name, `{first}` and `{second}`; a process loads a shared library by its file name, so rename one of the two targets"
+        "`{target}` would load two files of one name, `{first}` and `{second}`; a process loads a shared library or a plugin by its file name, so rename one of the two targets"
     )]
     SharedLibraryNameCollision {
         target: String,
@@ -214,7 +214,7 @@ pub enum BuildError {
     },
 
     #[error(
-        "`{target}` is a shared library, which a build script and the tools it runs cannot load yet; link a `library` target into what the build machine runs"
+        "`{target}` is a shared library or a plugin, which a build script and the tools it runs cannot load yet; link a `library` target into what the build machine runs"
     )]
     SharedLibraryOnBuildMachine { target: String },
 

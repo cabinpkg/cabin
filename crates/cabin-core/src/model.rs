@@ -437,6 +437,10 @@ pub enum TargetKind {
     /// `lib<name>.dylib`, or `<name>.dll` with its import library).
     #[serde(rename = "shared-library")]
     SharedLibrary,
+    /// A file a program loads while it runs (`<name>.so`, or
+    /// `<name>.dll` on Windows).  No link takes it.
+    #[serde(rename = "plugin")]
+    Plugin,
     /// A header-only library.  Has no translation units of its own;
     /// the planner emits no compile or archive actions, and consumers
     /// pick up its `include_dirs` through the dependency graph.
@@ -462,6 +466,7 @@ impl TargetKind {
         match self {
             Self::Library => "library",
             Self::SharedLibrary => "shared-library",
+            Self::Plugin => "plugin",
             Self::HeaderOnly => "header-only",
             Self::Executable => "executable",
             Self::Test => "test",
@@ -475,6 +480,7 @@ impl TargetKind {
         &[
             Self::Library,
             Self::SharedLibrary,
+            Self::Plugin,
             Self::HeaderOnly,
             Self::Executable,
             Self::Test,
@@ -496,6 +502,12 @@ impl TargetKind {
     /// Whether this kind produces a shared library.
     pub const fn produces_shared_library(self) -> bool {
         matches!(self, Self::SharedLibrary)
+    }
+
+    /// Whether this kind produces a file a program loads while it
+    /// runs: a shared library or a plugin.
+    pub const fn is_loaded(self) -> bool {
+        matches!(self, Self::SharedLibrary | Self::Plugin)
     }
 
     /// Whether this kind produces a file other targets' links take:
@@ -530,7 +542,11 @@ impl TargetKind {
     pub const fn is_default_buildable(self) -> bool {
         matches!(
             self,
-            Self::Library | Self::SharedLibrary | Self::HeaderOnly | Self::Executable
+            Self::Library
+                | Self::SharedLibrary
+                | Self::Plugin
+                | Self::HeaderOnly
+                | Self::Executable
         )
     }
 

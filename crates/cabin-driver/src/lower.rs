@@ -401,11 +401,14 @@ fn lower_link_gnu(link: &LinkAction) -> Vec<String> {
         link.sysroot.as_ref(),
     ));
     if let LinkOutput::SharedLibrary(format) = &link.produces {
-        let flag = match format {
-            SharedLibraryFormat::MachO => "-dynamiclib",
-            SharedLibraryFormat::Elf | SharedLibraryFormat::Coff { .. } => "-shared",
+        let flags: &[&str] = match format {
+            SharedLibraryFormat::MachO => &["-dynamiclib"],
+            // What a plugin leaves undefined the program that loads it
+            // defines, which `-shared` takes for granted.
+            SharedLibraryFormat::MachOBundle => &["-bundle", "-undefined", "dynamic_lookup"],
+            SharedLibraryFormat::Elf | SharedLibraryFormat::Coff { .. } => &["-shared"],
         };
-        command.push(flag.to_owned());
+        command.extend(flags.iter().map(|&flag| flag.to_owned()));
     }
     for input in &link.inputs {
         command.push(input.to_string());
@@ -431,6 +434,7 @@ fn lower_link_gnu(link: &LinkAction) -> Vec<String> {
                 command.push("-install_name".to_owned());
                 command.push(format!("@rpath/{name}"));
             }
+            SharedLibraryFormat::MachOBundle => {}
             SharedLibraryFormat::Coff { import_library } => {
                 command.extend(xlinker(["--out-implib", import_library.as_str()]));
             }
@@ -1060,6 +1064,7 @@ mod tests {
     /// A shared library's link says what its platform records in the
     /// file and what dependents link; any link records its run path.
     #[test]
+    #[allow(clippy::too_many_lines)] // one command line per format
     fn shared_library_links_lower_per_format() {
         let link = |output: &str, produces: LinkOutput, rpath: &[&str]| {
             BuildAction::Link(LinkAction {
@@ -1115,6 +1120,19 @@ mod tests {
                 "@rpath/libfoo.dylib",
                 "-o",
                 "/b/libfoo.dylib",
+            ])
+        );
+        let bundle = link("/b/foo.so", shared(SharedLibraryFormat::MachOBundle), &[]);
+        assert_eq!(
+            lower(Dialect::GnuLike, &bundle).command,
+            strs(&[
+                "cc",
+                "-bundle",
+                "-undefined",
+                "dynamic_lookup",
+                "/b/a.o",
+                "-o",
+                "/b/foo.so",
             ])
         );
         let mingw = lower(

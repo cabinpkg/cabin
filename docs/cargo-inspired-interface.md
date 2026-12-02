@@ -53,7 +53,7 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 | `--bin <name>` | Pick an `executable` to run (`cabin run`), or the executables to build, check, install, or remove (`cabin build` / `cabin check` / `cabin install` / `cabin uninstall`; repeatable) | matches Cargo's `cargo run --bin`; Cabin does *not* offer a Cargo-style `--target <name>` manifest-target selector on `cabin build` / `cabin test` (see below) |
 | `--test <name>` | Run only the named `test` target(s) (`cabin test`), or build or check them (`cabin build` / `cabin check`); repeatable | matches Cargo's `--test` |
 | `--example <name>` | Pick an `example` to run (`cabin run`), or the examples to build or check (`cabin build` / `cabin check`; repeatable) | matches Cargo's `--example` |
-| `--lib <name>` | Build or check only the named `library` / `shared-library` / `header-only` target(s) (`cabin build` / `cabin check`; repeatable), or install a `library` / `header-only` target with its headers (`cabin install`) | Cargo's `--lib` takes no name: a Cargo package has one library, a Cabin package any number |
+| `--lib <name>` | Build or check only the named `library` / `shared-library` / `plugin` / `header-only` target(s) (`cabin build` / `cabin check`; repeatable), or install a `library` / `header-only` target with its headers (`cabin install`) | Cargo's `--lib` takes no name: a Cargo package has one library, a Cabin package any number |
 | `--color <when>` | Terminal-color choice (`auto` / `always` / `never`) | identical wording; Cabin's env-var spelling is `CABIN_TERM_COLOR` |
 | `-v`, `--verbose` | Increase Cabin's status output volume; specify twice for very verbose output | identical |
 | `-q`, `--quiet` | Suppress Cabin-owned status messages (errors are unaffected) | identical |
@@ -110,7 +110,7 @@ Selection works through three other surfaces:
 - **`cabin test`** builds every `test` target in the selected packages by default; **`cabin test
   --test <name>`** (repeatable) narrows the run to the named `test` targets - the same shape Cargo
   uses for `cargo test --test`.  Package selection narrows where the names are looked up.
-- **`cabin build`** builds every default-buildable target (`library`, `shared-library`,
+- **`cabin build`** builds every default-buildable target (`library`, `shared-library`, `plugin`,
   `header-only`, `executable`) in the selected packages.  Dev-only kinds (`test`, `example`) are
   excluded from this default.  **`--lib <name>`**, **`--bin <name>`**, **`--test <name>`**, and
   **`--example <name>`** (each repeatable, and combinable) build only the named targets instead;

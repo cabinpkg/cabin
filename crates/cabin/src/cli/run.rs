@@ -241,7 +241,7 @@ pub(crate) fn run(
         profile_dir: &cabin_build::layout::profile_dir(&prepared.build_dir, &prepared.profile.name),
         inherited_build_dirs_in_use: in_use.as_deref(),
     });
-    add_dll_dirs(
+    add_loaded_files(
         &mut env_overlay,
         &plan_graph,
         run_target.package_name.as_str(),
@@ -464,17 +464,45 @@ fn display_run_path(executable: &Path, manifest_path: &Path) -> String {
         )
 }
 
-/// Put on `env`'s `PATH`, ahead of the inherited one, the directories
-/// of the shared libraries the Windows program `package:target` loads
+/// Give `env` what the program `package:target` finds the files it
+/// loads by.  Each `plugin` target its `deps` name
+/// ([`cabin_build::BuildGraph::plugins`]) is in `CABIN_PLUGIN_<NAME>`,
+/// the target's name in upper case with `_` for every other character.
+/// On `PATH`, ahead of the inherited one, are the directories of the
+/// shared libraries a Windows program loads
 /// ([`cabin_build::BuildGraph::dll_dirs`]): Windows finds a DLL
 /// outside the program's own directory nowhere else.
-pub(crate) fn add_dll_dirs(
+pub(crate) fn add_loaded_files(
     env: &mut BTreeMap<String, OsString>,
     graph: &cabin_build::BuildGraph,
     package: &str,
     target: &str,
 ) -> Result<()> {
-    let Some(dirs) = graph.dll_dirs.get(&(package.to_owned(), target.to_owned())) else {
+    let key = (package.to_owned(), target.to_owned());
+    for (plugin, file) in graph.plugins.get(&key).into_iter().flatten() {
+        let name: String = plugin
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_uppercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let variable = format!("CABIN_PLUGIN_{name}");
+        let file = OsString::from(file.as_str());
+        // `deps` may name one plugin twice.
+        if env
+            .insert(variable.clone(), file.clone())
+            .is_some_and(|first| first != file)
+        {
+            bail!(
+                "`{package}:{target}` depends on two plugins that `{variable}` would name; rename one of the two targets"
+            );
+        }
+    }
+    let Some(dirs) = graph.dll_dirs.get(&key) else {
         return Ok(());
     };
     let inherited = std::env::var_os("PATH");

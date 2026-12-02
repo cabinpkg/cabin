@@ -19,6 +19,7 @@ external linting.  Cabin accepts C++ sources in any target kind, including `exec
 | ---------------- | ----------------------------------- | -------------------------------- | ------------------- |
 | `library`        | static archive (`.a`)               | yes                              | no                  |
 | `shared-library` | [shared library](#shared-libraries) | yes                              | no                  |
+| `plugin`         | [plugin](#plugins)                  | yes                              | no                  |
 | `header-only`    | none                                | yes, graph/interface only        | no                  |
 | `executable`     | linked executable                   | yes                              | no                  |
 | `test`           | linked executable                   | no, only when explicit           | yes                 |
@@ -89,7 +90,7 @@ A unit that implements a module (`module greet;`) and a source that only imports
 C++ extension.  A module source needs `cxx-standard` `c++20` or later.
 
 When a target has a module source, or depends on a target that has one, directly or through other
-targets, Cabin has the compiler scan each of that target's C++20-or-later sources for the modules it
+targets (a [plugin](#plugins) aside), Cabin has the compiler scan each of that target's C++20-or-later sources for the modules it
 declares and imports, and compiles them in the order the imports need.  A build with no module
 source runs no scan and is unchanged.
 
@@ -247,14 +248,16 @@ Each shared library is built in a directory of its own,
 holds that one library and nothing an earlier build left.
 
 A process finds a shared library by its file name, so a build is refused when one program would
-load two `shared-library` targets of the same name from different packages.  Names that differ only
-in the case of their letters count as the same.
+load two `shared-library` targets of the same name from different packages, or one whose file has
+the name of a [plugin](#plugins)'s.  Names that differ only in the case of their letters count as
+the same.
 
 ### Windows C runtime
 
-With `cl` and `clang-cl`, a build that builds a shared library compiles every source with `/MD`, so
-that a program and its DLLs share one C runtime and memory one of them allocates can be freed by
-another.  A build without a shared library keeps the compiler's default, the static runtime.  Cabin
+With `cl` and `clang-cl`, a build that builds a shared library or a [plugin](#plugins) compiles
+every source with `/MD`, so that a program and its DLLs share one C runtime and memory one of them
+allocates can be freed by another.  A build with neither keeps the compiler's default, the static
+runtime.  Cabin
 does not check a library built elsewhere, such as one a build script supplies: it must use the same
 runtime.
 
@@ -267,8 +270,62 @@ runtime.
 - A [build script](build-scripts.md) cannot supply a `shared-library` target's file: the libraries
   it reports are `library` targets.
 - Versioned file names (`libgreet.so.1`) and compatibility versions.
-- A module that a program loads with `dlopen` or `LoadLibrary` instead of linking it, such as a
-  plugin or a Python extension.
+
+## Plugins
+
+A `plugin` target is a file a program loads while it runs, with `dlopen`, `LoadLibrary`, or an
+interpreter's `import`, and that no link takes.  The file is `<name>.so` on Linux and macOS and
+`<name>.dll` on Windows, without a `lib` prefix.
+
+```toml
+[target.answer]
+type = "plugin"
+sources = ["src/answer.cc"]
+deps = ["base"]              # linked into the plugin
+
+[target.host]
+type = "executable"
+sources = ["src/host.c"]
+deps = ["answer"]            # built with `host`, not linked
+```
+
+A plugin is linked as a [shared library](#shared-libraries) is.  Its link takes
+[the same libraries](#what-gets-linked), its sources and those of the static libraries it links
+compile [position-independent](#position-independent-code), it
+[finds the shared libraries](#finding-a-shared-library-at-run-time) it links the same way, and a
+build with one uses the same [Windows C runtime](#windows-c-runtime) rule.  On Windows the program
+looks up only what the plugin [exports](#exported-symbols).  On macOS the file is a bundle
+(`-bundle`).  A plugin is built in a directory of its own,
+`<build-dir>/<profile>/packages/<package>/.plugins/<target>/`.
+
+A symbol the plugin uses and does not define is left for the program that loads it to define, as
+an interpreter does for its extensions.  A Linux link does that by itself, and on macOS Cabin
+links the plugin with `-undefined dynamic_lookup`.  A Windows link resolves every symbol, so there
+the plugin links what defines them.
+
+A plugin has no interface: it takes no `interface-*` field and no `public` entry in `deps`, and a
+target that names one in `deps` neither links it nor compiles with its `include-dirs`.  Its
+[C++ modules](#c-modules), and those of the libraries only it links, are its own too: the target
+that names it cannot import them, and two plugins may declare one module name.  For an `executable`, `test`, or `example`
+target the entry does two things:
+
+- The plugin is built whenever that target is.
+- `cabin run` and `cabin test` tell the program where the plugin is, in the environment variable
+  `CABIN_PLUGIN_<NAME>`: the plugin target's name in upper case, with `_` for every character
+  that is not an ASCII letter or digit (`CABIN_PLUGIN_ANSWER`; `CABIN_PLUGIN_MY_CODEC` for
+  `my-codec`).  The value is the file's absolute path in the build directory.  Two plugins of one
+  target that would share a variable stop the command.
+
+Only the `deps` of the target that runs count, not those of the libraries it links.  A program
+started another way is told nothing.  The shared libraries a named plugin loads count among those
+the program loads: their directories are in its run path, and on its `PATH` on Windows under
+`cabin run` and `cabin test`.
+
+Not supported yet:
+
+- Another file name.  Python on Windows loads an extension only as `<name>.pyd`.
+- `cabin install` does not install a plugin.
+- A build script, and a tool it runs from `[build-dependencies]`, cannot use a `plugin` target.
 
 ## Manifest syntax
 
@@ -407,7 +464,7 @@ them, unlike raw `cflags`.
 
 ## Default-build vs. explicit selection
 
-`cabin build` enumerates every `library`, `shared-library`, `header-only`, and `executable` target in the selected
+`cabin build` enumerates every `library`, `shared-library`, `plugin`, `header-only`, and `executable` target in the selected
 packages.  A target whose [`required-features`](features.md#feature-gated-targets) are not all
 enabled is skipped by this enumeration (a note-worthy exception: when *every* default-buildable
 target is gated off, the build fails with an error naming the missing features instead of silently
@@ -428,7 +485,7 @@ enumeration; they reach the build graph in three ways:
 
 `cabin build` and `cabin check` build every default-buildable target of the selected packages, or
 only the targets that `--lib <NAME>`, `--bin <NAME>`, `--test <NAME>`, and `--example <NAME>` name;
-each flag may be repeated, and they combine.  `--lib` names a `library`, `shared-library`, or
+each flag may be repeated, and they combine.  `--lib` names a `library`, `shared-library`, `plugin`, or
 `header-only` target.  A name is looked up in the selected packages (`--package` / `--workspace` /
 `--exclude`), every package declaring it builds it, and a name that no selected package declares
 with that kind is an error.  On `cabin test`, `--test <NAME>` selects individual `test` targets the same way (see

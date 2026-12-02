@@ -840,6 +840,7 @@ fn plan_products_lists_every_product_and_depfile() {
         target_outputs: std::collections::BTreeMap::new(),
         dll_dirs: std::collections::BTreeMap::new(),
         exports: std::collections::BTreeMap::new(),
+        plugins: std::collections::BTreeMap::new(),
         planned_packages: BTreeSet::new(),
         build_context_packages: BTreeSet::new(),
         compile_commands: vec![],

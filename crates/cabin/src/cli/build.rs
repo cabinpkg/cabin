@@ -106,6 +106,7 @@ fn named_targets(
             &[
                 TargetKind::Library,
                 TargetKind::SharedLibrary,
+                TargetKind::Plugin,
                 TargetKind::HeaderOnly,
             ],
             &args.lib,

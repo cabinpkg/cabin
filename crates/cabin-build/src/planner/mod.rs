@@ -29,7 +29,7 @@ mod tests;
 
 use self::lowering::{
     collect_interface, collect_link_libs, collect_link_names, collect_system_link_args,
-    compile_dispatch, dependencies_of, depfile_path, is_shared_library, library_export,
+    compile_dispatch, dependencies_of, depfile_path, is_plugin, kind_of, library_export,
     link_closure, object_path, promote_dir, resolve_target_dep_edge, shared_library_dirs,
     topo_sort_targets,
 };
@@ -613,6 +613,7 @@ fn emit_actions(
     // Windows shared library is its import library.
     let mut output_for_target: HashMap<TargetId, Utf8PathBuf> = HashMap::new();
     let mut dll_dirs: HashMap<TargetId, Vec<Utf8PathBuf>> = HashMap::new();
+    let mut plugins: HashMap<TargetId, Vec<(String, Utf8PathBuf)>> = HashMap::new();
     // Per-target source-language manifest, including transitive
     // contributions through `target.deps`; picks each executable's
     // link driver.
@@ -622,10 +623,11 @@ fn emit_actions(
     let mut module_tables: HashMap<TargetId, Utf8PathBuf> = HashMap::new();
 
     let windows = req.platform.os == "windows";
-    // An object linked into a shared library must be
+    // An object linked into a shared library or a plugin must be
     // position-independent, a static library's included.  Windows code
     // always is, and its compilers take no flag for it.
-    let shared = || topo.iter().filter(|tid| is_shared_library(req, tid));
+    let loaded = |tid: &&TargetId| kind_of(req, tid).is_some_and(TargetKind::is_loaded);
+    let shared = || topo.iter().filter(loaded);
     let pic: HashSet<&TargetId> = if req.dialect == Dialect::GnuLike && !windows {
         shared()
             .flat_map(|tid| std::iter::once(tid).chain(link_closure(tid, &resolved_deps, req)))
@@ -636,7 +638,8 @@ fn emit_actions(
     // A program and the DLLs it loads must share one C runtime, or
     // memory one allocates cannot be freed by another.  `cl` links the
     // static runtime by default, a copy per DLL, so a plan that builds
-    // a shared library compiles everything against the DLL runtime.
+    // a shared library or a plugin compiles everything against the DLL
+    // runtime.
     let dynamic_runtime = req.dialect == Dialect::Msvc && shared().next().is_some();
     // shortcut: a build script and its tools start from a fixed
     // environment, read only what the sandbox grants, and are cached by
@@ -887,13 +890,14 @@ fn emit_actions(
         // import when it, or a target it depends on, declares one: a
         // build without module sources runs no scanner.
         let declares_modules = prepared.iter().any(|ps| is_module_source(&ps.abs_source));
-        let module_dependencies: Vec<(Utf8PathBuf, bool)> = dependencies_of(tid, &resolved_deps)
-            .into_iter()
-            .filter_map(|dep| {
-                let visible = collected.visible.contains(dep);
-                Some((module_tables.get(dep)?.clone(), visible))
-            })
-            .collect();
+        let module_dependencies: Vec<(Utf8PathBuf, bool)> =
+            dependencies_of(tid, &resolved_deps, req)
+                .into_iter()
+                .filter_map(|dep| {
+                    let visible = collected.visible.contains(dep);
+                    Some((module_tables.get(dep)?.clone(), visible))
+                })
+                .collect();
         let scanned = declares_modules || !module_dependencies.is_empty();
         // `+` is outside the target-name grammar, so no object
         // directory has these names.
@@ -1206,24 +1210,32 @@ fn emit_actions(
             TargetKind::Executable
             | TargetKind::Test
             | TargetKind::Example
-            | TargetKind::SharedLibrary => {
+            | TargetKind::SharedLibrary
+            | TargetKind::Plugin => {
                 let apple = matches!(req.platform.os.as_str(), "macos" | "ios");
                 let name = target.name.as_str();
-                let (exe_path, produces) = if target.kind.produces_shared_library() {
-                    let dir = pkg_build_dir
-                        .join(crate::layout::SHARED_LIBRARY_DIR)
-                        .join(name);
+                let plugin = target.kind == TargetKind::Plugin;
+                let (exe_path, produces) = if target.kind.is_loaded() {
+                    let dir = if plugin {
+                        crate::layout::PLUGIN_DIR
+                    } else {
+                        crate::layout::SHARED_LIBRARY_DIR
+                    };
+                    let dir = pkg_build_dir.join(dir).join(name);
                     let format = match req.dialect.import_library_name(name, &req.platform) {
                         Some(import_library) => SharedLibraryFormat::Coff {
                             import_library: dir.join(import_library),
                         },
+                        None if apple && plugin => SharedLibraryFormat::MachOBundle,
                         None if apple => SharedLibraryFormat::MachO,
                         None => SharedLibraryFormat::Elf,
                     };
-                    (
-                        dir.join(req.dialect.shared_library_name(name, &req.platform)),
-                        LinkOutput::SharedLibrary(format),
-                    )
+                    let file = if plugin {
+                        req.dialect.plugin_name(name, &req.platform)
+                    } else {
+                        req.dialect.shared_library_name(name, &req.platform)
+                    };
+                    (dir.join(file), LinkOutput::SharedLibrary(format))
                 } else {
                     (
                         pkg_build_dir.join(req.dialect.executable_name(name, &req.platform)),
@@ -1321,10 +1333,23 @@ fn emit_actions(
                     frameworks,
                     description: format!("LINK {exe_path}"),
                 };
-                // A dependent's link takes the import library.
-                let linked_as = link.import_library().unwrap_or(&exe_path).clone();
+                // A dependent's link takes the import library, and no
+                // link takes a plugin.
+                let import_library = link.import_library().filter(|_| !plugin);
+                let linked_as = import_library.unwrap_or(&exe_path).clone();
                 actions.push(BuildAction::Link(link));
                 output_for_target.insert(tid.clone(), linked_as);
+                // In the order of `deps`, which the manifest keeps.
+                let named = resolved_deps.get(tid).into_iter().flatten();
+                let named: Vec<(String, Utf8PathBuf)> = named
+                    .filter(|edge| is_plugin(req, &edge.to))
+                    .filter_map(|edge| {
+                        Some((edge.to.1.clone(), output_for_target.get(&edge.to)?.clone()))
+                    })
+                    .collect();
+                if !named.is_empty() {
+                    plugins.insert(tid.clone(), named);
+                }
                 if windows && !dirs.is_empty() {
                     dll_dirs.insert(tid.clone(), dirs);
                 }
@@ -1340,6 +1365,8 @@ fn emit_actions(
         let linked = match target.kind {
             TargetKind::Library => languages_here,
             TargetKind::SharedLibrary => languages_through(true),
+            // Nothing of a plugin is in a dependent's link.
+            TargetKind::Plugin => BTreeSet::new(),
             _ => linked_through,
         };
         target_languages.insert(tid.clone(), linked);
@@ -1357,12 +1384,14 @@ fn emit_actions(
         BuildAction::Collate(collate) if collate.units.is_empty() => Some(collate.dyndep.clone()),
         _ => None,
     });
+    // No link reads a plugin, so a target's plugins are asked for
+    // beside it.
     let mut default_outputs: Vec<Utf8PathBuf> = interfaces
-        .chain(
-            selected
-                .iter()
-                .filter_map(|tid| output_for_target.get(tid).cloned()),
-        )
+        .chain(selected.iter().flat_map(|tid| {
+            let own = output_for_target.get(tid);
+            let loaded = plugins.get(tid).into_iter().flatten();
+            own.into_iter().chain(loaded.map(|(_, file)| file)).cloned()
+        }))
         .collect();
     let named = |tid: &TargetId| {
         let package = req.graph.packages[tid.0].package.name.as_str().to_owned();
@@ -1375,6 +1404,10 @@ fn emit_actions(
     let dll_dirs = selected
         .iter()
         .filter_map(|tid| Some((named(tid), dll_dirs.remove(tid)?)))
+        .collect();
+    let plugins = selected
+        .iter()
+        .filter_map(|tid| Some((named(tid), plugins.remove(tid)?)))
         .collect();
 
     let mut exports = std::collections::BTreeMap::new();
@@ -1405,6 +1438,7 @@ fn emit_actions(
         target_outputs,
         dll_dirs,
         exports,
+        plugins,
         planned_packages,
         build_context_packages: BTreeSet::new(),
         compile_commands,

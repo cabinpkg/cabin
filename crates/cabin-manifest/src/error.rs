@@ -259,7 +259,7 @@ pub enum ManifestError {
     /// A target-level interface field was declared on a target kind
     /// that has no public interface for consumers.
     #[error(
-        "target {target:?} is `{kind}`; `{field}` describes a library's public interface and only applies to `library` / `header-only` targets"
+        "target {target:?} is `{kind}`; `{field}` describes a library's public interface and only applies to `library` / `shared-library` / `header-only` targets"
     )]
     InterfaceFieldOnNonLibrary {
         target: String,

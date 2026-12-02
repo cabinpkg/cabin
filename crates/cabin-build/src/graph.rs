@@ -42,6 +42,11 @@ pub struct BuildGraph {
     /// and `header-only` target, keyed as [`Self::target_outputs`],
     /// what a build outside this one needs to use it.
     pub exports: std::collections::BTreeMap<(String, String), LibraryExport>,
+    /// For each selected target, keyed as [`Self::target_outputs`], the
+    /// `plugin` targets its `deps` name: the target name and the file
+    /// of each, in the order of `deps`.  They are built with the
+    /// target, and whoever starts the program tells it where they are.
+    pub plugins: std::collections::BTreeMap<(String, String), Vec<(String, Utf8PathBuf)>>,
     /// Full names of every package with at least one planned target
     /// in this graph's own context.  Consumers that map build paths
     /// back to packages (progress banners, link diagnostics) restrict

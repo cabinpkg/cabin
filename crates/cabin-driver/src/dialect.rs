@@ -78,6 +78,18 @@ impl Dialect {
         }
     }
 
+    /// File name of the plugin built from target `stem` for
+    /// `platform`.  It has no `lib` prefix: what loads a plugin names
+    /// the file, and an interpreter derives the name from the module's.
+    #[must_use]
+    pub fn plugin_name(self, stem: &str, platform: &TargetPlatform) -> String {
+        if self == Dialect::Msvc || platform.os == "windows" {
+            format!("{stem}.dll")
+        } else {
+            format!("{stem}.so")
+        }
+    }
+
     /// File name of the import library a link takes in place of the
     /// Windows shared library built from target `stem`; `None` off
     /// Windows, where a link takes the shared library itself.
