@@ -790,6 +790,32 @@ int main(void) {
         assert!(lines[1].ends_with(&format!("{built}capp")), "{log}");
         assert!(lines[4].ends_with(&format!("{built}smoke")), "{log}");
     }
+
+    #[test]
+    fn run_reports_the_signal_that_ended_the_runner() {
+        require_c_and_cxx_build_tools();
+        let dir = TempDir::new().unwrap();
+        write_project(dir.path());
+        let (triple, ..) = cross();
+        write_executable(&dir.path().join("runner.sh"), "#!/bin/sh\nkill -TERM $$\n");
+        fs::create_dir(dir.path().join(".cabin")).unwrap();
+        fs::write(
+            dir.path().join(".cabin/config.toml"),
+            format!("[runner]\n\"{triple}\" = [\"./runner.sh\"]\n"),
+        )
+        .unwrap();
+
+        // Cabin waited on the runner, so that is the process it names.
+        cabin_with_config()
+            .current_dir(dir.path())
+            .args(["run", "--target", triple, "--bin", "capp"])
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(
+                "/runner.sh` did not exit normally",
+            ))
+            .stderr(predicate::str::contains("SIGTERM"));
+    }
 }
 
 #[cfg(target_os = "linux")]

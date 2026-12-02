@@ -127,9 +127,9 @@ pub(crate) struct RunArgs {
 ///
 /// Returns an `ExitCode` so the spawned program's exit status
 /// becomes Cabin's own exit status.  Failing to start the
-/// program (or any pipeline error) surfaces as an
-/// [`anyhow::Error`] and Cabin exits non-zero from the
-/// top-level dispatcher.
+/// program, a program ended by a signal, or any pipeline error
+/// surfaces as an [`anyhow::Error`] and Cabin exits non-zero from
+/// the top-level dispatcher.
 pub(crate) fn run(
     args: &RunArgs,
     reporter: crate::cli::term_verbosity::Reporter,
@@ -261,25 +261,24 @@ pub(crate) fn run(
             run_target.target_name
         )
     })?;
-    Ok(exit_code_for(status))
+    let Some(code) = status.code() else {
+        // No exit code: on Unix a signal ended the process Cabin
+        // started, and the status names that signal.  `ExitCode` cannot
+        // carry a signal, so this exits 1 like any other error.
+        bail!(
+            "`{}` did not exit normally: {status}",
+            command.get_program().display()
+        );
+    };
+    Ok(ExitCode::from(exit_code_byte(code)))
 }
 
-/// Map the spawned program's exit status onto a `process::ExitCode`
-/// so `cabin run`'s own exit code is the program's exit code.
-/// Signal-terminated children produce exit code `1` because
-/// `ExitCode` cannot represent signal kills directly.  Codes
+/// Map the spawned program's exit code onto `cabin run`'s own.  Codes
 /// outside `u8` range (Windows reports full 32-bit statuses)
 /// collapse to `1` rather than being masked: `256 & 0xff` would
 /// report a failing program as success.
-fn exit_code_for(status: std::process::ExitStatus) -> ExitCode {
-    ExitCode::from(exit_code_byte(status.code()))
-}
-
-fn exit_code_byte(code: Option<i32>) -> u8 {
-    match code {
-        Some(code) => u8::try_from(code).unwrap_or(1),
-        None => 1,
-    }
+fn exit_code_byte(code: i32) -> u8 {
+    u8::try_from(code).unwrap_or(1)
 }
 
 /// Resolved run target.  The orchestration layer narrows to
@@ -452,13 +451,11 @@ mod tests {
 
     #[test]
     fn exit_code_byte_maps_out_of_range_codes_to_failure() {
-        assert_eq!(exit_code_byte(Some(0)), 0);
-        assert_eq!(exit_code_byte(Some(3)), 3);
-        assert_eq!(exit_code_byte(Some(255)), 255);
-        assert_eq!(exit_code_byte(Some(256)), 1);
-        assert_eq!(exit_code_byte(Some(-1)), 1);
-        // Signal-terminated child: no code at all.
-        assert_eq!(exit_code_byte(None), 1);
+        assert_eq!(exit_code_byte(0), 0);
+        assert_eq!(exit_code_byte(3), 3);
+        assert_eq!(exit_code_byte(255), 255);
+        assert_eq!(exit_code_byte(256), 1);
+        assert_eq!(exit_code_byte(-1), 1);
     }
 
     fn target(name: &str, kind: TargetKind) -> Target {
