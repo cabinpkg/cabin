@@ -18,8 +18,9 @@ The workspace root is a *virtual* manifest (no `[package]`) with `members = ["pa
 `default-members = ["packages/app"]` makes `cabin run` launch the app without `-p`.
 
 The first workspace build resolves `"cabin-ports/fmt" = "=12.2.0"` against the registry index,
-downloads the published archive, verifies its checksum, extracts it under Cabin's cache, and then
-builds normally; subsequent builds reuse the cache.
+downloads the package's [recipe](../../docs/artifacts.md#recipes) and the upstream archive it
+pins, verifies both checksums, rebuilds the source tree under Cabin's cache, and then builds
+normally; subsequent builds reuse the cache.
 
 ## Build and run
 

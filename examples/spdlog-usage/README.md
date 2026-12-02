@@ -11,9 +11,11 @@ This is **not** itself a port and does not vendor or copy spdlog
 sources.  It demonstrates depending on a published header-only C++
 registry package from a normal Cabin package.  The first
 `cabin build` resolves `"cabin-ports/spdlog" = "=1.17.0"` against
-the registry index, downloads the published package archive,
-verifies its checksum, extracts it under Cabin's cache, and
-then builds normally; subsequent builds reuse the cache.
+the registry index, downloads the package's
+[recipe](../../docs/artifacts.md#recipes) and the upstream archive
+it pins, verifies both checksums, rebuilds the source tree under
+Cabin's cache, and then builds normally; subsequent builds reuse
+the cache.
 
 ## Build and run
 

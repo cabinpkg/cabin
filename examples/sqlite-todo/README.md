@@ -12,9 +12,10 @@ The database lives in `:memory:`, so every run is deterministic and leaves no fi
 persist between runs, open a file path instead of `:memory:`.
 
 This is **not** itself a port and does not vendor any sources.  The first `cabin build` resolves
-the pinned dependency against the registry index, downloads the published archive, verifies its
-checksum, extracts it under Cabin's cache, and then builds normally; subsequent builds reuse the
-cache.
+the pinned dependency against the registry index, downloads the package's
+[recipe](../../docs/artifacts.md#recipes) and the upstream archive it pins, verifies both
+checksums, rebuilds the source tree under Cabin's cache, and then builds normally; subsequent
+builds reuse the cache.
 
 ## Build and run
 
