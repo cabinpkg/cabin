@@ -102,10 +102,9 @@ pub struct PackageMetadata {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub links: BTreeMap<String, String>,
     /// Manifest-declared `[package.upstream]` provenance (the URL in
-    /// its normalized `url`-crate serialization), preserved so the
-    /// registry's external verifier can check the published tree
-    /// against the pinned upstream archive.  Omitted when the
-    /// manifest declares none.
+    /// its normalized `url`-crate serialization): the archive the
+    /// package's recipe is rebuilt from.  Omitted when the manifest
+    /// declares none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upstream: Option<cabin_core::UpstreamProvenance>,
     /// Manifest-declared `[package] license` SPDX expression, exactly
@@ -220,9 +219,10 @@ pub struct SourceMetadata {
 }
 
 /// Build the canonical [`PackageMetadata`] document for `package`,
-/// referring to a freshly-archived source tree by `checksum`, with
+/// referring to its fresh archive by `checksum`, with
 /// `build_script` as [`crate::archive::build_script`] finds it in that
-/// archive.
+/// archive.  The archive is a `recipe` exactly when the package
+/// declares `[package.upstream]`.
 ///
 /// `source.path` is the file-registry relative reference
 /// (`../archives/<name>/<name>-<version>-<revision>.zip`, the
@@ -293,7 +293,13 @@ pub fn canonical_metadata(
         yanked: false,
         checksum: checksum.clone(),
         source: SourceMetadata {
-            kind: "archive".to_owned(),
+            // What `stage_with_project` archives for the package.
+            kind: if package.upstream.is_some() {
+                "recipe"
+            } else {
+                "archive"
+            }
+            .to_owned(),
             path: source_path,
             format: "zip".to_owned(),
         },

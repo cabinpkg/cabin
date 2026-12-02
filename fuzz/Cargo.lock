@@ -155,12 +155,10 @@ dependencies = [
  "cabinpkg-fs",
  "cabinpkg-manifest",
  "cabinpkg-package",
- "camino",
  "crc32fast",
  "flate2",
  "serde",
  "serde_json",
- "sha2",
  "thiserror",
 ]
 

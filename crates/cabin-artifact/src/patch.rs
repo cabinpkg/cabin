@@ -3,7 +3,7 @@
 //!
 //! Every application of a patch declaration goes through this module,
 //! so the transformation is identical on every platform and between
-//! the producer and the verifier.  The ports publisher and the
+//! a build and the verifier.  The Cabin that builds a recipe and the
 //! registry's external verifier (`cabin-registry-verify`) both reach
 //! it through [`materialize_upstream`](crate::materialize_upstream).
 //! Application is strict so two runs over the same bytes can never
@@ -24,9 +24,9 @@
 //!   rejected because their effect is not representable as pure hunk
 //!   application.  All other free text - a `format-patch` commit
 //!   message, a signature trailer, arbitrary bytes around the diff -
-//!   is rejected.  Declared patch files are exempt from the
-//!   verifier's tree comparison, so this grammar is the only
-//!   constraint on their bytes: free text would allow a single file
+//!   is rejected.  A declared patch file is placed in the rebuilt
+//!   tree as it is, so this grammar is the only
+//!   constraint on its bytes: free text would allow a single file
 //!   to be both a valid patch and valid C/C++ source (the diff
 //!   wrapped in comments), laundering unverified code past
 //!   verification whenever the file is also reachable as a build
@@ -705,7 +705,7 @@ fn header_path(
     // `b`, the only prefixes `git diff` emits at this strip level (the
     // `diff --git` line is held to the same pair).  Accepting an
     // arbitrary non-empty component would leave a free-text field in
-    // the one file the verifier's tree comparison exempts - the
+    // a file the rebuilt tree takes as it is - the
     // C/diff-polyglot hole the module doc's grammar argument closes.
     let (prefix, stripped) = text.split_once('/').ok_or_else(|| unsafe_path(&decoded))?;
     if prefix != expected_prefix || !cabin_core::upstream::is_safe_archive_path(stripped) {
@@ -1377,7 +1377,7 @@ mod tests {
     #[test]
     fn free_text_around_the_diff_is_rejected() {
         // Free text is how a C/diff polyglot smuggles compilable
-        // source into a file the verifier's tree comparison exempts:
+        // source into a file the rebuilt tree takes as it is:
         // C code before the diff, or a comment opener in a
         // loosely-checked preamble field would let the same bytes be
         // both a valid patch and a valid translation unit.  Every

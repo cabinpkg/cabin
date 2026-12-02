@@ -602,11 +602,8 @@ dependencies = [
  "cabinpkg-package",
  "cabinpkg-registry-file",
  "camino",
- "flate2",
  "predicates",
  "semver",
- "sha2",
- "tar",
  "thiserror",
 ]
 
@@ -653,12 +650,10 @@ dependencies = [
  "cabinpkg-fs",
  "cabinpkg-manifest",
  "cabinpkg-package",
- "camino",
  "crc32fast",
  "flate2",
  "serde",
  "serde_json",
- "sha2",
  "tar",
  "thiserror",
 ]

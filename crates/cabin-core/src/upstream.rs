@@ -1,15 +1,12 @@
-//! Typed `[package.upstream]` provenance: an optional, machine-
-//! verifiable claim that a published package's source tree came from
-//! a pinned upstream archive.
+//! Typed `[package.upstream]` provenance: the pinned upstream archive
+//! a package's source tree is rebuilt from.
 //!
-//! For a package whose registry archive holds its source tree, the
-//! declaration is inert metadata for consumers - resolving, fetching,
-//! and building it never touches the upstream URL - and only the
-//! registry's external verification workflow downloads the archive
-//! and checks the published tree against it
-//! (`docs/remote-registry.md`, "The verifier's checks").  A package
-//! the registry stores as a recipe is rebuilt from the pinned archive
-//! where it is fetched (`docs/artifacts.md`, "Recipes").
+//! A package that declares it is packaged as a recipe, which is
+//! rebuilt from the pinned archive where it is fetched
+//! (`docs/artifacts.md`, "Recipes") and by the registry's external
+//! verification workflow (`docs/remote-registry.md`, "The verifier's
+//! checks").  For a revision published with its whole source tree,
+//! the declaration is inert metadata for consumers.
 //!
 //! The declaration is a pinned HTTPS archive, an algorithm-prefixed
 //! checksum (`sha256:<hex>`), an optional single-component strip
@@ -108,18 +105,17 @@ pub const MAX_COPY_STEPS: usize = 16;
 
 /// Cap on declared `patches` entries, matching [`MAX_COPY_STEPS`]:
 /// real corrections need one or two patch files, and every declared
-/// patch is a file the verifier retains in memory.
+/// patch is a file the patch engine holds in memory.
 pub const MAX_PATCH_FILES: usize = 16;
 
 /// Byte cap on one declared patch file's contents.  Enforced at
-/// packaging (against the on-disk file size), during upstream
-/// materialization, and by the verifier (against the patch bytes it
-/// retains from the published archive) - so an over-cap patch fails
-/// client-side rather than publishing and then being terminally
-/// rejected.  Patches are small build-system and portability
-/// corrections; an unbounded patch would be a memory lever on the
-/// verifier, which holds every declared patch's bytes while checking
-/// a version.
+/// packaging (against the on-disk file size) and during upstream
+/// materialization, which the verifier runs too - so an over-cap
+/// patch fails client-side rather than publishing and then being
+/// terminally rejected.  Patches are small build-system and
+/// portability corrections; an unbounded patch would be a memory
+/// lever on whoever rebuilds the tree, since every declared patch's
+/// bytes are held while it is applied.
 pub const MAX_PATCH_BYTES: usize = 1024 * 1024;
 
 /// Declared container format of the pinned upstream archive.  The
@@ -218,13 +214,12 @@ const MAX_COPY_PATH_BYTES: usize = 256;
 /// the copy could only ever fail operationally.
 const MAX_COPY_COMPONENT_BYTES: usize = 255;
 
-/// Copy paths are the canonical forward-slash spelling of entries in
-/// the verifier's tree comparison, so anything the published-archive
-/// path rules would reject - an overlong path, any non-canonical
+/// Copy paths are the canonical forward-slash spelling of files in
+/// the rebuilt tree, so anything the archive path rules would
+/// reject - an overlong path, any non-canonical
 /// alias (`./a`), a backslash, or a `.`/`..`/empty component - is
 /// rejected here too.  A looser rule would only produce declarations
-/// that can never verify (the published archive cannot contain the
-/// matching entry, or the verifier cannot materialize the copy).
+/// that can never be rebuilt.
 fn safe_copy_path(field: &'static str, value: String) -> Result<Utf8PathBuf, UpstreamError> {
     if !is_safe_archive_path(&value) {
         return Err(UpstreamError::UnsafeCopyPath { field, value });
@@ -251,8 +246,8 @@ pub fn collision_fold(value: &str) -> String {
 }
 
 /// Validate the declared patch list against the copy plan.  A patch
-/// file is a publisher-authored archive entry excluded from the tree
-/// comparison on both sides, so any collision - byte-identical,
+/// file is a publisher-authored file placed in the rebuilt tree at
+/// its own path, so any collision - byte-identical,
 /// case-folded, normalization-folded, or nesting - with a copy plan
 /// path, another patch, or the root manifest is ambiguous or a
 /// guaranteed conflict no archive can satisfy.  Unlike copies, byte-identical repeats
@@ -511,17 +506,6 @@ impl UpstreamProvenance {
     #[must_use]
     pub fn patches(&self) -> &[Utf8PathBuf] {
         &self.patches
-    }
-
-    /// This declaration without its copy steps and patches: the
-    /// archive as upstream ships it.
-    #[must_use]
-    pub fn pristine(&self) -> Self {
-        Self {
-            copies: Vec::new(),
-            patches: Vec::new(),
-            ..self.clone()
-        }
     }
 }
 
@@ -999,9 +983,9 @@ mod tests {
     fn rejects_conflicting_patch_paths() {
         // Duplicate, case-folded, and nesting conflicts against other
         // patches, copy plan paths (`from` and `to`), and the root
-        // manifest are all guaranteed dead ends: patch files are
-        // excluded from the tree comparison, so an alias would leave
-        // bytes unverified or materialize a case conflict.
+        // manifest are all guaranteed dead ends: a patch file is
+        // placed in the tree as it is, so an alias would replace
+        // another file's bytes or materialize a case conflict.
         let copy = || UpstreamCopy::new("scripts/config.h.prebuilt".into(), "config.h".into());
         let cases: &[(&[&str], &[&str])] = &[
             (&["patches/a.patch", "patches/a.patch"], &[]),

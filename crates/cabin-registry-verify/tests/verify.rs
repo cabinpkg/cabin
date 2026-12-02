@@ -1350,12 +1350,11 @@ mod binary {
 
 // ---- Upstream provenance ----
 //
-// A provenance-bearing package must be the declared transformation
-// of its pinned upstream archive: extract (with `strip-prefix`),
-// apply the copy steps and declared patches, collect under the
-// packaging include/exclude policy, and match the published tree
-// byte-for-byte except the root `cabin.toml` and the declared patch
-// files.
+// A package that declares upstream is a recipe, and its source tree
+// must rebuild from the pinned upstream archive: extract (with
+// `strip-prefix`), apply the copy steps and declared patches, place
+// the recipe's own files, and collect under the packaging
+// include/exclude policy.
 
 const UPSTREAM_LIB_CC: &str = "int lib() { return 42; }\n";
 const UPSTREAM_LIB_H: &str = "#pragma once\nint lib();\n";
@@ -1386,7 +1385,8 @@ fn upstream_tar_gz(dir: &TempDir, name: &str, entries: &[(&str, &str)]) -> (Path
 
 /// The upstream archive most provenance tests pin: a `lib-1.0/`
 /// prefixed tree whose stripped contents (plus the declared
-/// `config.h` copy) are exactly what [`provenance_staged`] packages.
+/// `config.h` copy) are what the recipe [`provenance_staged`]
+/// packages rebuilds into.
 fn default_upstream(dir: &TempDir) -> (PathBuf, String) {
     upstream_tar_gz(
         dir,
@@ -1399,11 +1399,8 @@ fn default_upstream(dir: &TempDir) -> (PathBuf, String) {
     )
 }
 
-/// Stage a provenance-bearing package through the real packager.
-/// The source tree is what a client materializes from the archive in
-/// [`default_upstream`]: the stripped files, the declared
-/// `config.h` copy (source file left in place), and the author's
-/// `cabin.toml`.
+/// Stage a provenance-bearing package through the real packager: its
+/// recipe for the archive in [`default_upstream`].
 fn provenance_staged(dir: &TempDir, upstream_sha: &str) -> cabin_package::StagedPackage {
     provenance_staged_with(dir, upstream_sha, "lib-1.0", "scripts/config.h.prebuilt")
 }
@@ -1437,18 +1434,6 @@ sources = ["src/lib.cc"]
 interface-cxx-standard = "c++17"
 "#,
         ))
-        .unwrap();
-    dir.child("pkg/src/lib.cc")
-        .write_str(UPSTREAM_LIB_CC)
-        .unwrap();
-    dir.child("pkg/include/lib.h")
-        .write_str(UPSTREAM_LIB_H)
-        .unwrap();
-    dir.child("pkg/scripts/config.h.prebuilt")
-        .write_str(UPSTREAM_CONFIG_H)
-        .unwrap();
-    dir.child("pkg/config.h")
-        .write_str(UPSTREAM_CONFIG_H)
         .unwrap();
     cabin_package::stage_with_project(
         dir.child("pkg/cabin.toml").path(),
@@ -1537,9 +1522,9 @@ interface-cxx-standard = "c++17"
 }
 
 /// A `[package] include` list drops the rest of the upstream tree
-/// from the expected side too, so a package that ships only the listed
-/// paths of a larger upstream archive verifies - including the listed
-/// `patches` directory, which the upstream tree never contains.
+/// from the rebuilt tree, so a recipe that lists only some paths of a
+/// larger upstream archive verifies - including the listed `patches`
+/// directory, which the upstream tree never contains.
 #[test]
 fn upstream_files_outside_include_are_not_expected() {
     let dir = TempDir::new().unwrap();
@@ -1600,9 +1585,9 @@ interface-cxx-standard = "c++17"
 
 /// Names the packaging policy excludes (`.git`, `cabin.lock`) and an
 /// upstream root `cabin.toml` do not break verification: the
-/// expected tree is collected under the same include/exclude walk
-/// `cabin package` runs, and the root manifest is exempt on both
-/// sides.
+/// rebuilt tree is collected under the same include/exclude walk
+/// `cabin package` runs, and the recipe's manifest replaces
+/// upstream's.
 #[test]
 fn upstream_only_policy_excluded_files_still_verify() {
     let dir = TempDir::new().unwrap();
@@ -1639,60 +1624,41 @@ fn upstream_checksum_mismatch_is_rejected() {
     );
 }
 
+/// A recipe's sources are in the upstream archive, so a source a
+/// target declares has to be in the tree rebuilt from it.
 #[test]
-fn upstream_content_divergence_is_rejected() {
+fn a_recipe_whose_upstream_lacks_a_declared_source_is_rejected() {
     let dir = TempDir::new().unwrap();
     let (upstream, hex) = upstream_tar_gz(
         &dir,
         "lib-1.0.tar.gz",
         &[
-            ("lib-1.0/src/lib.cc", "int lib() { return 7; } // differs\n"),
             ("lib-1.0/include/lib.h", UPSTREAM_LIB_H),
             ("lib-1.0/scripts/config.h.prebuilt", UPSTREAM_CONFIG_H),
         ],
     );
     let staged = provenance_staged(&dir, &hex);
     let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
-    assert_upstream_rejected(
-        &archive,
-        &pending,
-        &upstream,
-        Reason::UpstreamTreeMismatch("file contents"),
-    );
+    assert_upstream_rejected(&archive, &pending, &upstream, Reason::MissingSource);
 }
 
+/// A recipe holds its manifest, its declared patches and its build
+/// script.  `cabin package` archives nothing else, so the verifier has
+/// to catch the hand-assembled form.
 #[test]
-fn published_archive_missing_an_upstream_file_is_rejected() {
-    let dir = TempDir::new().unwrap();
-    let (upstream, hex) = upstream_tar_gz(
-        &dir,
-        "lib-1.0.tar.gz",
-        &[
-            ("lib-1.0/src/lib.cc", UPSTREAM_LIB_CC),
-            ("lib-1.0/src/extra.cc", "int extra();\n"),
-            ("lib-1.0/include/lib.h", UPSTREAM_LIB_H),
-            ("lib-1.0/scripts/config.h.prebuilt", UPSTREAM_CONFIG_H),
-        ],
-    );
-    let staged = provenance_staged(&dir, &hex);
-    let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
-    assert_upstream_rejected(
-        &archive,
-        &pending,
-        &upstream,
-        Reason::UpstreamTreeMismatch("missing file"),
-    );
-}
-
-#[test]
-fn published_archive_with_an_unexplained_file_is_rejected() {
+fn a_recipe_holding_any_other_file_is_rejected() {
     let dir = TempDir::new().unwrap();
     let (upstream, hex) = default_upstream(&dir);
-    dir.child("pkg/NOTICE.txt")
-        .write_str("added by hand\n")
-        .unwrap();
-    let staged = provenance_staged(&dir, &hex);
-    let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
+    provenance_staged(&dir, &hex);
+    let manifest = fs::read_to_string(dir.child("pkg/cabin.toml").path()).unwrap();
+    let (archive, pending) = hand_pending(
+        &dir,
+        &[
+            Entry::deflated("cabin.toml", manifest.as_bytes()),
+            Entry::deflated("NOTICE.txt", b"added by hand\n"),
+        ],
+        &manifest,
+    );
     assert_upstream_rejected(
         &archive,
         &pending,
@@ -1893,9 +1859,8 @@ fn stored_upstream_divergence_is_rejected_as_upstream_mismatch() {
 
 // ---- Declared patch files -------------------------------------
 //
-// The published tree must be the declared transformation of the
-// upstream archive with the declared patches applied on top, using
-// the patch bytes shipped inside the published archive itself.
+// The tree is rebuilt with the declared patches applied on top of
+// the upstream archive, using the patch bytes the recipe holds.
 
 const UPSTREAM_PATCH: &str = r"--- a/src/lib.cc
 +++ b/src/lib.cc
@@ -1906,9 +1871,9 @@ const UPSTREAM_PATCH: &str = r"--- a/src/lib.cc
 
 const PATCHED_LIB_CC: &str = "int lib() { return 43; }\n";
 
-/// Stage a package that declares one patch: the tree carries the
-/// *patched* source plus the patch file itself at its declared path.
-fn patched_staged(dir: &TempDir, upstream_sha: &str, lib_cc: &str) -> cabin_package::StagedPackage {
+/// Stage a package that declares one patch, with the patch file at
+/// its declared path.
+fn patched_staged(dir: &TempDir, upstream_sha: &str) -> cabin_package::StagedPackage {
     dir.child("pkg/cabin.toml")
         .write_str(&format!(
             r#"[package]
@@ -1929,10 +1894,6 @@ sources = ["src/lib.cc"]
 interface-cxx-standard = "c++17"
 "#,
         ))
-        .unwrap();
-    dir.child("pkg/src/lib.cc").write_str(lib_cc).unwrap();
-    dir.child("pkg/include/lib.h")
-        .write_str(UPSTREAM_LIB_H)
         .unwrap();
     dir.child("pkg/patches/0001-fix.patch")
         .write_str(UPSTREAM_PATCH)
@@ -1959,23 +1920,32 @@ fn patched_upstream(dir: &TempDir) -> (std::path::PathBuf, String) {
 
 #[test]
 fn patched_provenance_verifies() {
-    // Also the exclusion proof: the patch file exists only in the
-    // published archive (never in the assembled upstream tree), so a
-    // verified verdict shows it was exempted from the extras sweep.
+    // The patch file exists only in the recipe, never in the upstream
+    // archive: the rebuild applies it and places it in the tree.
     let dir = TempDir::new().unwrap();
     let (upstream, hex) = patched_upstream(&dir);
-    let staged = patched_staged(&dir, &hex, PATCHED_LIB_CC);
+    let staged = patched_staged(&dir, &hex);
     let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
     let verdict = inspect(&archive, &pending, &Limits::default(), Some(&upstream)).unwrap();
     assert_eq!(verdict, Verdict::Verified);
 }
 
-/// A build script the upstream archive ships is the package's only
-/// once a declared patch has changed it: unchanged, it is a file
-/// nobody chose to run on every machine that builds the package.
+/// A build script runs on the machine of everyone who builds the
+/// package, so it is the recipe's own file: one the upstream archive
+/// ships, even one a declared patch changes, refuses the package.
 #[test]
-fn an_upstream_file_is_no_build_script_until_a_patch_changes_it() {
+fn a_build_script_is_the_recipes_and_never_the_upstream_archives() {
     let dir = TempDir::new().unwrap();
+    let verdict = |upstream: &std::path::Path, hex: &str| {
+        let staged = patched_staged(&dir, hex);
+        assert_eq!(staged.metadata.build_script, Some("build.c"));
+        let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
+        inspect(&archive, &pending, &Limits::default(), Some(upstream)).unwrap()
+    };
+    dir.child("pkg/build.c").write_str(PATCHED_LIB_CC).unwrap();
+    let (upstream, hex) = patched_upstream(&dir);
+    assert_eq!(verdict(&upstream, &hex), Verdict::Verified);
+
     let (upstream, hex) = upstream_tar_gz(
         &dir,
         "lib-1.0.tar.gz",
@@ -1985,37 +1955,10 @@ fn an_upstream_file_is_no_build_script_until_a_patch_changes_it() {
             ("lib-1.0/build.c", UPSTREAM_LIB_CC),
         ],
     );
-    let verdict = |staged: &cabin_package::StagedPackage| {
-        assert_eq!(staged.metadata.build_script, Some("build.c"));
-        let (archive, pending) = write_pending(&dir, &staged.archive_bytes, staged);
-        inspect(&archive, &pending, &Limits::default(), Some(&upstream)).unwrap()
-    };
-    dir.child("pkg/build.c").write_str(UPSTREAM_LIB_CC).unwrap();
     assert_eq!(
-        verdict(&patched_staged(&dir, &hex, PATCHED_LIB_CC)),
+        verdict(&upstream, &hex),
         Verdict::Rejected(vec![Reason::UpstreamBuildScript])
     );
-
-    dir.child("pkg/build.c").write_str(PATCHED_LIB_CC).unwrap();
-    dir.child("pkg/patches/0002-script.patch")
-        .write_str(&UPSTREAM_PATCH.replace("src/lib.cc", "build.c"))
-        .unwrap();
-    let manifest = dir.child("pkg/cabin.toml");
-    let text = fs::read_to_string(manifest.path()).unwrap();
-    manifest
-        .write_str(&text.replace(
-            r#"["patches/0001-fix.patch"]"#,
-            r#"["patches/0001-fix.patch", "patches/0002-script.patch"]"#,
-        ))
-        .unwrap();
-    let staged = cabin_package::stage_with_project(
-        manifest.path(),
-        None,
-        None,
-        &cabin_core::WorkspaceDepRequirements::default(),
-    )
-    .unwrap();
-    assert_eq!(verdict(&staged), Verdict::Verified);
 }
 
 #[test]
@@ -2031,7 +1974,7 @@ fn patch_context_divergence_is_rejected() {
             ("lib-1.0/include/lib.h", UPSTREAM_LIB_H),
         ],
     );
-    let staged = patched_staged(&dir, &hex, PATCHED_LIB_CC);
+    let staged = patched_staged(&dir, &hex);
     let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
     assert_upstream_rejected(
         &archive,
@@ -2042,26 +1985,9 @@ fn patch_context_divergence_is_rejected() {
 }
 
 #[test]
-fn published_tree_must_reflect_the_declared_patches() {
-    // The archive ships the patch and it applies cleanly, but the
-    // published source still carries the unpatched bytes: the
-    // expected (patched) tree diverges from the published one.
-    let dir = TempDir::new().unwrap();
-    let (upstream, hex) = patched_upstream(&dir);
-    let staged = patched_staged(&dir, &hex, UPSTREAM_LIB_CC);
-    let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
-    assert_upstream_rejected(
-        &archive,
-        &pending,
-        &upstream,
-        Reason::UpstreamTreeMismatch("file contents"),
-    );
-}
-
-#[test]
 fn declared_patch_missing_from_the_archive_is_rejected() {
-    // Hand-assembled archive: the manifest declares a patch the
-    // archive does not ship (`cabin package` refuses to stage this
+    // Hand-assembled recipe: the manifest declares a patch the
+    // recipe does not hold (`cabin package` refuses to stage this
     // shape, so the verifier must catch the hand-crafted form).
     let dir = TempDir::new().unwrap();
     let (upstream, hex) = patched_upstream(&dir);
@@ -2086,11 +2012,7 @@ interface-cxx-standard = "c++17"
     );
     let (archive, pending) = hand_pending(
         &dir,
-        &[
-            Entry::deflated("cabin.toml", manifest.as_bytes()),
-            Entry::deflated("src/lib.cc", PATCHED_LIB_CC.as_bytes()),
-            Entry::deflated("include/lib.h", UPSTREAM_LIB_H.as_bytes()),
-        ],
+        &[Entry::deflated("cabin.toml", manifest.as_bytes())],
         &manifest,
     );
     assert_upstream_rejected(
@@ -2105,8 +2027,7 @@ interface-cxx-standard = "c++17"
 fn malformed_patch_bytes_are_rejected() {
     let dir = TempDir::new().unwrap();
     let (upstream, hex) = patched_upstream(&dir);
-    // Hand-assemble the published archive so it ships garbage patch
-    // bytes; `cabin package` would refuse to stage this shape.
+    // Hand-assemble the recipe so it holds garbage patch bytes.
     let manifest = format!(
         r#"[package]
 name = "demo"
@@ -2130,8 +2051,6 @@ interface-cxx-standard = "c++17"
         &dir,
         &[
             Entry::deflated("cabin.toml", manifest.as_bytes()),
-            Entry::deflated("src/lib.cc", PATCHED_LIB_CC.as_bytes()),
-            Entry::deflated("include/lib.h", UPSTREAM_LIB_H.as_bytes()),
             Entry::deflated("patches/0001-fix.patch", b"this is not a diff\n"),
         ],
         &manifest,
@@ -2148,9 +2067,9 @@ interface-cxx-standard = "c++17"
 fn a_patch_path_shadowing_an_upstream_file_is_rejected() {
     // A publisher declares a real upstream source file as a "patch"
     // and ships arbitrary bytes there; without the shadow guard the
-    // exclusion would launder those bytes past the tree comparison.
-    // The shadow check runs after the patches apply, so the patch
-    // file must be a valid no-op diff to reach it.
+    // recipe's file would replace the upstream one in the rebuilt
+    // tree.  The shadow check runs after the patches apply, so the
+    // patch file must be a valid no-op diff to reach it.
     let dir = TempDir::new().unwrap();
     let (upstream, hex) = patched_upstream(&dir);
     let manifest = format!(
@@ -2185,7 +2104,6 @@ interface-cxx-standard = "c++17"
         &[
             Entry::deflated("cabin.toml", manifest.as_bytes()),
             Entry::deflated("src/lib.cc", backdoor_diff.as_bytes()),
-            Entry::deflated("include/lib.h", UPSTREAM_LIB_H.as_bytes()),
         ],
         &manifest,
     );
@@ -2200,14 +2118,13 @@ interface-cxx-standard = "c++17"
 #[test]
 fn a_polyglot_patch_doubling_as_a_build_input_is_rejected() {
     // The complement of the shadow test: the declared patch path does
-    // not exist upstream, so the exclusion would exempt its bytes from
-    // the tree comparison entirely, and the manifest also lists the
-    // path as a target source.  The shipped bytes are valid C followed
-    // by a comment-wrapped no-op diff - a C/diff polyglot that a
-    // parser skipping free-text preamble would apply cleanly,
-    // verifying publisher-authored source that no declared
-    // transformation produced.  The strict grammar rejects the free
-    // text as `malformed` before any application.
+    // not exist upstream, so the recipe's file is placed there, and
+    // the manifest also lists the path as a target source.  The bytes
+    // are valid C followed by a comment-wrapped no-op diff - a C/diff
+    // polyglot that a parser skipping free-text preamble would apply
+    // cleanly, building publisher-authored source that is no reviewed
+    // diff.  The strict grammar rejects the free text as `malformed`
+    // before any application.
     let dir = TempDir::new().unwrap();
     let (upstream, hex) = patched_upstream(&dir);
     let manifest = format!(
@@ -2242,9 +2159,7 @@ interface-cxx-standard = "c++17"
         &dir,
         &[
             Entry::deflated("cabin.toml", manifest.as_bytes()),
-            Entry::deflated("src/lib.cc", UPSTREAM_LIB_CC.as_bytes()),
             Entry::deflated("src/extra.cc", polyglot.as_bytes()),
-            Entry::deflated("include/lib.h", UPSTREAM_LIB_H.as_bytes()),
         ],
         &manifest,
     );
@@ -2258,11 +2173,8 @@ interface-cxx-standard = "c++17"
 
 #[test]
 fn an_oversized_declared_patch_is_rejected() {
-    // End-to-end through the scan: a declared patch whose entry
-    // exceeds the 1 MiB cap must reject `too large`.  The structure
-    // pass declines to retain it (its declared size is over the cap),
-    // and the upstream pass reads the verdict from its presence in
-    // the file set.
+    // A declared patch whose entry exceeds the 1 MiB cap must reject
+    // `too large`.
     let dir = TempDir::new().unwrap();
     let (upstream, hex) = patched_upstream(&dir);
     let manifest = format!(
@@ -2289,8 +2201,6 @@ interface-cxx-standard = "c++17"
         &dir,
         &[
             Entry::deflated("cabin.toml", manifest.as_bytes()),
-            Entry::deflated("src/lib.cc", PATCHED_LIB_CC.as_bytes()),
-            Entry::deflated("include/lib.h", UPSTREAM_LIB_H.as_bytes()),
             Entry::deflated("patches/0001-fix.patch", &oversized),
         ],
         &manifest,
@@ -2310,7 +2220,7 @@ fn a_patch_declaring_version_without_the_upstream_archive_stays_pending() {
     // bytes.
     let dir = TempDir::new().unwrap();
     let (_upstream, hex) = patched_upstream(&dir);
-    let staged = patched_staged(&dir, &hex, PATCHED_LIB_CC);
+    let staged = patched_staged(&dir, &hex);
     let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
     let err = inspect(&archive, &pending, &Limits::default(), None).unwrap_err();
     assert!(

@@ -37,7 +37,8 @@ dependency field.
 ## Anatomy of a foundation port
 
 A port is an ordinary Cabin package directory: one `cabin.toml`, plus a `patches/` subdirectory
-when it declares any and a `tests/` directory when it has tests.
+when it declares any, a root `build.c` or `build.cpp` when it has a build script, and a `tests/`
+directory when it has tests.
 
 ```
 ports/<prefix>/<name>/<version>/
@@ -46,6 +47,7 @@ ports/<prefix>/<name>/<version>/
                    upstream sources described as Cabin targets
   patches/    - optional unified-diff files declared by
                    [package.upstream].patches
+  build.c     - optional build script (or build.cpp)
   tests/      - optional consumer test the preflight probe
                    compiles and runs, and probe packages;
                    never published
@@ -112,11 +114,11 @@ alternative implementation with its own symbol namespace claims its own identity
 
 ## Materialization pipeline
 
-A port materializes through
-`cabin_artifact::materialize_upstream` - the one upstream-provenance
-materialization pipeline, and the same implementation the hosted registry's external verifier
-replays against a published package's `[package.upstream]` declaration.  What publishes is
-therefore assembled by exactly what verifies:
+A port is published as a [recipe](artifacts.md#recipes), and its source tree is assembled from
+the upstream archive it pins by `cabin_artifact::materialize_upstream` - the one upstream
+materialization pipeline, which the Cabin that builds the port runs and the hosted registry's
+external verifier runs on the same recipe.  What builds is therefore assembled by exactly what
+verifies:
 
 1. Fetch the pinned archive.  Published provenance pins a credential-free `https://` URL, and the
    download sends none of the user's.  It follows at most ten redirects, each of which must lead to an
@@ -137,23 +139,24 @@ therefore assembled by exactly what verifies:
    build-time names inside the extracted tree.  Paths are matched by their exact spelling on
    every host: `from` names a file of the tree, and `to` replaces a file of that spelling or is a
    path the tree holds under no spelling.
-5. Apply the declared `patches` as byte-exact unified diffs, then place each patch file itself
-   into the tree at its declared path, so the published archive carries the patches its
-   declaration names.
-6. Write the committed `cabin.toml` last, so an upstream archive shipping its own root manifest
-   can never displace the published one.
+5. Apply the declared `patches` as byte-exact unified diffs.
+
+The recipe's own files then go on top, as [Recipes](artifacts.md#recipes) describes: its patch
+files, its build script, and last its `cabin.toml`, so an upstream archive shipping its own root
+manifest can never displace the published one.
 
 Every step is declarative: no commands run, and the only inputs are the pinned archive and the
-port's own committed files - its `cabin.toml` and its declared patches.  The result is an ordinary
-Cabin package directory, which is what the publisher packages and uploads.  A port whose upstream
+port's own committed files - its `cabin.toml`, its declared patches, and its build script.  The
+result is an ordinary Cabin package directory.  A port whose upstream
 archive carries documentation or test trees consumers never build lists the paths they need in
 [`[package] include`](manifest.md#package) (for example `include = ["include", "src"]`, plus
-`"patches"` when it declares patches), which keeps the rest out of the published archive; the
-verifier expects only those paths.
+`"patches"` when it declares patches), which keeps the rest out of the rebuilt tree.
 
 ## Cache layout
 
-Pinned upstream archives live under the same root the rest of Cabin's artifact cache uses:
+A build keeps the upstream archive a port pins in Cabin's artifact cache, under
+`<cache>/upstream/sha256/` ([`artifacts.md`](artifacts.md#cache-layout)).  The publisher's staging
+keeps its own downloads apart from it, under the same root:
 
 ```
 <cache>/ports/
@@ -183,13 +186,13 @@ pin before use, so a stale or corrupt entry is a miss, never a substitution.
   `[[package.upstream.copy]]` step or correcting one with a declared byte-exact patch.  A port
   carries a [build script](build-scripts.md), which runs for whoever depends on it, only when that
   model cannot build the library: its upstream build configures or generates what it compiles.
-  The script is the port's own file, added by a declared patch.  Such a port, where systems also
+  The script is the port's own file, at the root of the port directory.  Such a port, where systems also
   install the library, links
   [the system's copy](build-scripts.md#a-package-for-a-system-library) by default and builds its
   own sources under a feature named `vendored`; a library a manifest can describe is built from
   its sources, whether or not systems install it.  A port whose upstream archive ships a root
-  `build.c` or `build.cpp` deletes or replaces that file with a declared patch: the verifier
-  refuses an upstream file as a build script (`upstream_build_script`).
+  `build.c` or `build.cpp` deletes that file with a declared patch: Cabin and the verifier
+  refuse a build script the upstream tree supplies (`upstream_build_script`).
 - Not a variant-selection mechanism.  A published port carries whatever `[features]` its manifest
   declares (`cabin-ports/sqlite3` ships a `single-threaded` feature), but nothing in the port
   vocabulary selects a shared or static build.
@@ -244,8 +247,8 @@ the manifest committed in it.  The rules that manifest must meet:
   post-resolution uniqueness check reads the published claims from the index.
 - **Provenance.**  A port declares `[package.upstream]`, `[[package.upstream.copy]]`, and
   `[package.upstream].patches` itself and publishes them verbatim, so the hosted registry's
-  verifier can check the published tree against the upstream archive.  The patch files themselves
-  ship inside the published package at their declared paths.
+  verifier and each user's Cabin rebuild the same tree from the upstream archive.  The patch
+  files themselves ship inside the published recipe at their declared paths.
 - **Dependencies.**  A published port names its dependencies as scoped registry packages
   (`cabin-ports/libpng` depends on `"cabin-ports/zlib" = "^1.3"`), and target `deps` references use
   the bare-package shorthand when the dependency exposes exactly one library-like target, or an

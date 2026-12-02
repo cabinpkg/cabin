@@ -4,10 +4,11 @@
 //! the declared patches - in exactly that order, which
 //! `docs/manifest.md` pins as normative.
 //!
-//! The registry verifier and the ports publisher both run every
-//! declaration through this module, so a byte the publisher assembles
-//! is a byte the verifier derives.  The caller keeps only where patch
-//! bytes come from and what happens to the assembled tree afterwards.
+//! The registry verifier and the Cabin that builds a recipe both run
+//! every declaration through this module, so the tree a build
+//! compiles is the tree the verifier rebuilt.  The caller keeps only
+//! where patch bytes come from and what happens to the assembled tree
+//! afterwards.
 //!
 //! Error channel: defects ([`MaterializeDefect`]) are deterministic
 //! consequences of the declared inputs - the pinned bytes, the
@@ -105,10 +106,6 @@ pub enum PatchFetch {
     /// The declared file does not exist where this caller reads
     /// patches from.
     Missing,
-    /// The declared file exists but exceeds the shared
-    /// [`cabin_core::MAX_PATCH_BYTES`] cap (callers that stream from
-    /// bounded storage report it without buffering).
-    Oversized,
 }
 
 /// Materialize `provenance` from the archive at `archive` into the
@@ -300,11 +297,6 @@ fn apply_declared_patches(
             PatchFetch::Missing => {
                 return Err(MaterializeError::Defect(MaterializeDefect::PatchInvalid(
                     "missing file",
-                )));
-            }
-            PatchFetch::Oversized => {
-                return Err(MaterializeError::Defect(MaterializeDefect::PatchInvalid(
-                    "too large",
                 )));
             }
         };
@@ -550,27 +542,24 @@ mod tests {
         }
     }
 
-    /// The caller's patch source decides `missing file` vs `too
-    /// large`; both are deterministic defects, never I/O errors.
+    /// A patch the caller's source does not hold is a deterministic
+    /// defect, never an I/O error.
     #[test]
-    fn absent_and_oversized_patch_sources_are_deterministic_defects() {
+    fn an_absent_patch_source_is_a_deterministic_defect() {
         let dir = assert_fs::TempDir::new().unwrap();
         let (archive, digest) = tar_gz(dir.path(), "lib-1.0", "t.txt", "old\n");
         let declared = provenance(&digest, &["patches/p.patch"]);
-        for (fetched, expected) in [
-            (PatchFetch::Missing, "missing file"),
-            (PatchFetch::Oversized, "too large"),
-        ] {
-            let dest = dir.path().join(format!("tree-{expected}"));
-            fs::create_dir_all(&dest).unwrap();
-            let mut once = Some(fetched);
-            let mut fetch = |_: &Utf8Path| Ok(once.take().expect("one patch declared"));
-            let err = materialize_upstream(&declared, &archive, &dest, &mut fetch).unwrap_err();
-            assert!(
-                matches!(err, MaterializeError::Defect(MaterializeDefect::PatchInvalid(d)) if d == expected),
-                "{err:?}"
-            );
-        }
+        let dest = dir.path().join("tree");
+        fs::create_dir_all(&dest).unwrap();
+        let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Missing);
+        let err = materialize_upstream(&declared, &archive, &dest, &mut fetch).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                MaterializeError::Defect(MaterializeDefect::PatchInvalid("missing file"))
+            ),
+            "{err:?}"
+        );
     }
 
     /// A checksum that does not match the pin is a defect, and
@@ -693,9 +682,7 @@ mod tests {
         );
     }
 
-    /// `Found` bytes over the per-patch cap are the same defect as a
-    /// caller-declared `Oversized`: the cap must hold whichever side
-    /// enforces it.
+    /// `Found` bytes over the per-patch cap are a deterministic defect.
     #[test]
     fn oversized_fetched_patch_bytes_are_refused() {
         let dir = assert_fs::TempDir::new().unwrap();
@@ -744,9 +731,9 @@ mod tests {
     }
 
     /// A declared patch path that names a file the assembled tree
-    /// produces is the `shadows tree` defect: the published archive
-    /// could only carry one file there, and declared patch entries
-    /// are exempt from the verifier's tree comparison.
+    /// produces is the `shadows tree` defect: the patch file is
+    /// placed at that path, and would replace the tree's file with
+    /// bytes no diff accounts for.
     #[test]
     fn a_patch_path_shadowing_the_assembled_tree_is_refused() {
         let dir = assert_fs::TempDir::new().unwrap();

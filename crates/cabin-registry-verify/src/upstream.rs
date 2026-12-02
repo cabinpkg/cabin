@@ -1,77 +1,55 @@
-//! The upstream-provenance pass: check a `[package.upstream]`-bearing
-//! version against the pinned upstream archive the workflow
-//! downloaded (`docs/remote-registry.md`, "The verifier's checks").
+//! The upstream pass: rebuild the package a recipe describes from the
+//! pinned upstream archive the workflow downloaded
+//! (`docs/remote-registry.md`, "The verifier's checks").
 //!
-//! The consistency pass already proved the stored metadata equals
-//! what the archived manifest derives, so the stored `upstream`
-//! block is the declaration to enforce.  This pass:
-//!
-//! 1. materializes the declaration through
-//!    [`cabin_artifact::materialize_upstream`] - the same pipeline
-//!    the ports publisher stages every committed port through:
-//!    checksum pin, hardened
-//!    extraction (`strip_prefix` matching, symlinks skipped), copy
-//!    steps, then the declared patches, applied byte-exactly with
-//!    the patch bytes retained from the published archive - so
-//!    verification stays self-contained: pinned upstream archive
-//!    plus published package, nothing else;
-//! 2. collects the resulting tree under `cabin-package`'s archive
-//!    include / exclude policy - the same walk `cabin package` runs -
-//!    and hashes each file;
-//! 3. requires the published archive's entries to match the expected
-//!    tree byte-for-byte, except the root `cabin.toml` (the manifest
-//!    is the publisher's, never upstream's) and the declared patch
-//!    files (publisher-authored inputs to the patch step, not
-//!    products of the upstream transformation);
-//! 4. refuses a root `build.c` / `build.cpp` the upstream archive
-//!    itself ships with the same bytes: a build script is the
-//!    publisher's.
+//! The consistency pass already proved the stored metadata is what
+//! the archived manifest derives, so the archive is a recipe and its
+//! manifest's `[package.upstream]` is the declaration.  This pass does
+//! with the recipe what a user's Cabin does ([`cabin_artifact::recipe`]):
+//! extract it, refuse an entry that is not the recipe's own, and
+//! rebuild the source tree from the upstream archive.  A recipe that
+//! passes is one a user's Cabin rebuilds, by the same code.
 //!
 //! The upstream archive is publisher-pinned but untrusted; the
 //! error-channel split mirrors the crate doctrine.  Deterministic
-//! materialization defects - a digest mismatch, a hostile or
-//! malformed archive, a missing copy source, a patch that does not
-//! apply, a diverging tree - are verdicts.  Filesystem failures
-//! ([`MaterializeError::Io`], scratch-directory I/O) are
-//! [`VerifyError`]s: the version stays pending.  Unlike the registry
-//! archive this pass extracts to disk - the tree comparison needs
-//! the exact extraction and collection semantics clients use, and
-//! the hardened extractor already bounds every dimension of it.
+//! defects - a digest mismatch, a hostile or malformed archive, a
+//! missing copy source, a patch that does not apply, a build script
+//! the recipe does not hold, a declared source the tree lacks - are
+//! verdicts.  Filesystem failures are [`VerifyError`]s: the version
+//! stays pending.  This pass extracts to disk, the recipe included -
+//! the rebuild needs the exact extraction and collection semantics
+//! clients use, the scan has already accepted the recipe, and the
+//! hardened extractor bounds every dimension of the upstream archive.
 
-use std::collections::BTreeMap;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
-use cabin_artifact::{MaterializeDefect, MaterializeError, PatchFetch, materialize_upstream};
+use cabin_artifact::recipe::{Recipe, RecipeError};
+use cabin_artifact::{
+    ArtifactError, MaterializeDefect, MaterializeError, SafeExtractOptions, safe_extract_zip,
+};
 use cabin_core::UpstreamProvenance;
 use cabin_package::PackageError;
-use camino::Utf8PathBuf;
 
 use crate::scan::Contents;
 use crate::{Reason, VerifyError};
 
-/// The one entry excluded from the tree comparison, on both sides:
-/// the published root manifest is authored by the publisher, and an
-/// upstream tree that happens to ship its own root `cabin.toml` is
-/// overwritten by it during publisher materialization.
-const ROOT_MANIFEST: &str = "cabin.toml";
-
-/// Check the published archive's `files` against the pinned upstream
-/// archive at `upstream_archive`.  `Ok(Some(reason))` is a
-/// rejection; `Ok(None)` means the published tree is exactly the
-/// declared transformation of the upstream archive.
+/// Rebuild the recipe in `archive`, whose entries are `files`, from
+/// the pinned upstream archive at `upstream_archive`.  `Ok(Some(reason))`
+/// is a rejection; `Ok(None)` means the recipe holds only its own
+/// files and its source tree rebuilds.
 ///
 /// # Errors
 ///
 /// [`VerifyError::Io`] for filesystem failures (reading the
-/// downloaded archive, the scratch directory, hashing extracted
-/// files); the caller must leave the version pending.
+/// downloaded archive, the scratch directory); the caller must leave
+/// the version pending.
 pub(crate) fn check(
     upstream_archive: &Path,
     declared: &UpstreamProvenance,
-    include: &[Utf8PathBuf],
+    archive: &[u8],
     files: &Contents,
-    patch_bytes: &BTreeMap<String, Vec<u8>>,
 ) -> Result<Option<Reason>, VerifyError> {
     // Checksum before any scratch work, though the shared pipeline
     // verifies it again: a mismatching archive must classify as the
@@ -90,25 +68,92 @@ pub(crate) fn check(
         return Ok(Some(Reason::UpstreamChecksumMismatch));
     }
 
-    let tree = scratch_dir(upstream_archive);
-    fresh_scratch(&tree)?;
-    let mut outcome = check_extracted(
-        upstream_archive,
-        declared,
-        include,
-        files,
-        patch_bytes,
-        &tree,
-    );
-    if let (Ok(None), Ok(Some(script))) = (
-        &outcome,
-        cabin_package::archive::build_script(files.keys().map(String::as_str)),
-    ) {
-        outcome = check_build_script(upstream_archive, declared, script, &files[script], &tree);
-    }
+    let scratch = scratch_dir(upstream_archive);
+    fresh_scratch(&scratch)?;
+    let outcome = rebuild(upstream_archive, archive, files, &scratch);
     // Best-effort cleanup; the verdict (or error) already stands.
-    let _ = fs::remove_dir_all(&tree);
+    let _ = fs::remove_dir_all(&scratch);
     outcome
+}
+
+fn rebuild(
+    upstream_archive: &Path,
+    archive: &[u8],
+    files: &Contents,
+    scratch: &Path,
+) -> Result<Option<Reason>, VerifyError> {
+    let zip = scratch.join("recipe.zip");
+    let dir = scratch.join("recipe");
+    fs::write(&zip, archive)
+        .and_then(|()| fs::create_dir(&dir))
+        .map_err(|source| VerifyError::Io {
+            path: scratch.to_path_buf(),
+            source,
+        })?;
+    let options = SafeExtractOptions {
+        skip_case_collisions: true,
+        ..SafeExtractOptions::default()
+    };
+    match safe_extract_zip(&zip, &dir, options) {
+        Ok(()) => {}
+        // The scan accepted these bytes, so nothing but the
+        // filesystem should fail here; a decode failure is the
+        // archive's all the same (`materialize_upstream` splits its
+        // extraction errors the same way).
+        Err(ArtifactError::Io { path, source })
+            if !matches!(
+                source.kind(),
+                io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::InvalidData
+                    | io::ErrorKind::InvalidInput
+                    | io::ErrorKind::InvalidFilename
+            ) =>
+        {
+            return Err(VerifyError::Io { path, source });
+        }
+        Err(_) => return Ok(Some(Reason::ArchiveInvalid)),
+    }
+    let rebuilt = Recipe::load(&dir).and_then(|recipe| {
+        let names: Vec<String> = files.iter().cloned().collect();
+        match recipe.foreign(&names) {
+            Some(file) => Err(RecipeError::ForeignFile(file.to_owned())),
+            None => recipe.rebuild(upstream_archive, &scratch.join("tree")),
+        }
+    });
+    match rebuilt {
+        Ok(()) => Ok(None),
+        Err(err) => recipe_reason(err).map(Some),
+    }
+}
+
+/// The rejection a recipe that does not rebuild earns, or the
+/// filesystem failure that leaves its version pending.
+fn recipe_reason(err: RecipeError) -> Result<Reason, VerifyError> {
+    Ok(match err {
+        RecipeError::Materialize(MaterializeError::Defect(defect)) => defect_reason(defect),
+        RecipeError::UpstreamBuildScript(_) => Reason::UpstreamBuildScript,
+        RecipeError::ForeignFile(_) => Reason::UpstreamTreeMismatch("extra file"),
+        RecipeError::Package(PackageError::SourceMissing { .. }) => Reason::MissingSource,
+        RecipeError::Package(PackageError::IncludeMatchedNothing(_)) => {
+            Reason::UpstreamTreeMismatch("missing file")
+        }
+        RecipeError::Materialize(MaterializeError::Io { path, source })
+        | RecipeError::Package(PackageError::Io { path, source })
+        | RecipeError::Io { path, source } => return Err(VerifyError::Io { path, source }),
+        // The walk reads a tree this process just wrote, so every
+        // other refusal (a non-UTF-8 name, a case conflict) is the
+        // upstream archive's.
+        RecipeError::Package(_) => Reason::UpstreamArchiveInvalid(Some("file set")),
+        // The consistency pass parsed this manifest from the same
+        // bytes.
+        RecipeError::Manifest { source, .. } => match *source {
+            cabin_manifest::ManifestError::Io { path, source } => {
+                return Err(VerifyError::Io { path, source });
+            }
+            _ => Reason::ManifestInvalid,
+        },
+        RecipeError::NoUpstream { .. } => Reason::ManifestInvalid,
+    })
 }
 
 /// Scratch directory the upstream archive extracts into: a sibling
@@ -135,108 +180,6 @@ fn fresh_scratch(tree: &Path) -> Result<(), VerifyError> {
     fs::create_dir_all(tree).map_err(io)
 }
 
-fn digest(path: &Path) -> Result<String, VerifyError> {
-    fs::File::open(path)
-        .and_then(cabin_core::hash::hash_reader)
-        .map_err(|source| VerifyError::Io {
-            path: path.to_path_buf(),
-            source,
-        })
-}
-
-/// Reject a published build script, with the digest `published`, that
-/// is the upstream archive's own file of that name, unchanged.  A
-/// build script runs on the machine of everyone who builds the
-/// package, so it has to be one the publisher wrote or changed; a
-/// file upstream happens to ship under the name is not.
-fn check_build_script(
-    upstream_archive: &Path,
-    declared: &UpstreamProvenance,
-    script: &str,
-    published: &str,
-    tree: &Path,
-) -> Result<Option<Reason>, VerifyError> {
-    fresh_scratch(tree)?;
-    let mut no_patch = |_: &camino::Utf8Path| Ok(PatchFetch::Missing);
-    if let Some(reason) = materialize(&declared.pristine(), upstream_archive, tree, &mut no_patch)?
-    {
-        return Ok(Some(reason));
-    }
-    let upstream = tree.join(script);
-    Ok((upstream.is_file() && digest(&upstream)? == published)
-        .then_some(Reason::UpstreamBuildScript))
-}
-
-/// [`materialize_upstream`], with a defect as its rejection reason.
-fn materialize(
-    declared: &UpstreamProvenance,
-    upstream_archive: &Path,
-    tree: &Path,
-    fetch_patch: &mut dyn FnMut(&camino::Utf8Path) -> Result<PatchFetch, MaterializeError>,
-) -> Result<Option<Reason>, VerifyError> {
-    match materialize_upstream(declared, upstream_archive, tree, fetch_patch) {
-        Ok(()) => Ok(None),
-        Err(MaterializeError::Defect(defect)) => Ok(Some(defect_reason(defect))),
-        Err(MaterializeError::Io { path, source }) => Err(VerifyError::Io { path, source }),
-    }
-}
-
-fn check_extracted(
-    upstream_archive: &Path,
-    declared: &UpstreamProvenance,
-    include: &[Utf8PathBuf],
-    files: &Contents,
-    patch_bytes: &BTreeMap<String, Vec<u8>>,
-    tree: &Path,
-) -> Result<Option<Reason>, VerifyError> {
-    // Patch bytes come from the published archive: the structure pass
-    // retains a declared entry only when its declared size fits the
-    // shared cap, so an entry present in `files` but absent from
-    // `patch_bytes` is an oversized patch, not a missing one (the
-    // tree-comparison exclusion means nothing else checks presence).
-    let mut fetch_patch = |path: &camino::Utf8Path| {
-        Ok(match patch_bytes.get(path.as_str()) {
-            Some(bytes) => PatchFetch::Found(bytes.clone()),
-            None if files.contains_key(path.as_str()) => PatchFetch::Oversized,
-            None => PatchFetch::Missing,
-        })
-    };
-    if let Some(reason) = materialize(declared, upstream_archive, tree, &mut fetch_patch)? {
-        return Ok(Some(reason));
-    }
-
-    // The same walk `cabin package` runs, under the archived
-    // manifest's `include`, so the expected tree drops exactly what
-    // packaging drops (`.git`, `build`, `cabin.lock`, unlisted paths,
-    // ...) and refuses exactly what packaging refuses.
-    let collected = match cabin_package::archive::collect_package_files(tree, None, include) {
-        Ok(collected) => collected,
-        // The walk reads directories this process just wrote, so
-        // I/O faults are environmental; every content refusal
-        // (non-UTF-8 name, case conflict) is the archive's.
-        Err(PackageError::Io { path, source }) => return Err(VerifyError::Io { path, source }),
-        Err(_) => return Ok(Some(Reason::UpstreamArchiveInvalid(Some("file set")))),
-    };
-
-    let mut expected: BTreeMap<String, String> = BTreeMap::new();
-    for file in collected {
-        // Only the root manifest is dropped from the *expected*
-        // (upstream-derived) side.  Declared patch paths are NOT
-        // dropped here: a patch path that names a file the upstream
-        // transformation produces was already rejected as a shadow by
-        // the materializer, and excluding it on both sides would let
-        // the published archive carry arbitrary bytes at that path
-        // unverified.
-        if file.rel_path == ROOT_MANIFEST {
-            continue;
-        }
-        let digest = digest(&file.abs_path)?;
-        expected.insert(file.rel_path, digest);
-    }
-
-    Ok(compare_trees(declared, &expected, files))
-}
-
 /// Map a deterministic materialization defect to its rejection
 /// reason.  The detail strings ride through verbatim: the shared
 /// pipeline's vocabulary is this verifier's stable reason vocabulary.
@@ -249,75 +192,20 @@ fn defect_reason(defect: MaterializeDefect) -> Reason {
     }
 }
 
-/// Whether a *published-side* entry is exempt from the extras sweep:
-/// the root manifest (the publisher's, never upstream's) and every
-/// declared patch file (a publisher-authored application input the
-/// published archive legitimately carries, but which the upstream
-/// transformation never produces).  This exemption is published-side
-/// only - the expected-side loop drops solely the root manifest, and
-/// the materializer rejects any patch path that shadows an
-/// upstream-produced file, so a patch entry can never launder
-/// unverified bytes past the comparison.
-fn excluded_from_published_sweep(declared: &UpstreamProvenance, path: &str) -> bool {
-    path == ROOT_MANIFEST
-        || declared
-            .patches()
-            .iter()
-            .any(|patch| patch.as_str() == path)
-}
-
-/// Compare the expected (upstream-derived) tree against the
-/// published archive's entries, ignoring the root manifest and the
-/// declared patch files on the published side.  Both maps iterate in
-/// sorted order and missing / diverging files are reported before
-/// unexplained extras, so the reported divergence is deterministic.
-fn compare_trees(
-    declared: &UpstreamProvenance,
-    expected: &Contents,
-    published: &Contents,
-) -> Option<Reason> {
-    for (path, digest) in expected {
-        match published.get(path) {
-            None => return Some(Reason::UpstreamTreeMismatch("missing file")),
-            Some(actual) if actual != digest => {
-                return Some(Reason::UpstreamTreeMismatch("file contents"));
-            }
-            Some(_) => {}
-        }
-    }
-    for path in published.keys() {
-        if !excluded_from_published_sweep(declared, path) && !expected.contains_key(path) {
-            return Some(Reason::UpstreamTreeMismatch("extra file"));
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn map(entries: &[(&str, &str)]) -> Contents {
-        entries
-            .iter()
-            .map(|(path, digest)| ((*path).to_owned(), (*digest).to_owned()))
-            .collect()
-    }
-
-    fn declaration(patches: &[&str]) -> UpstreamProvenance {
+    fn declaration() -> UpstreamProvenance {
         UpstreamProvenance::new(
             "https://upstream.invalid/lib-1.0.tar.gz",
             "sha256:9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
             "tar.gz",
             None,
             Vec::new(),
-            patches.iter().map(|p| (*p).to_owned()).collect(),
+            Vec::new(),
         )
         .unwrap()
-    }
-
-    fn compare(expected: &Contents, published: &Contents) -> Option<Reason> {
-        compare_trees(&declaration(&[]), expected, published)
     }
 
     /// The scratch here is a directory whose read-only subdirectory
@@ -337,13 +225,7 @@ mod tests {
         std::fs::write(locked.join("f"), b"x").unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
 
-        let outcome = check(
-            &archive,
-            &declaration(&[]),
-            &[],
-            &map(&[]),
-            &std::collections::BTreeMap::new(),
-        );
+        let outcome = check(&archive, &declaration(), &[], &Contents::new());
         // Restore before asserting so the TempDir can drop either way.
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(
@@ -390,90 +272,5 @@ mod tests {
                 Reason::UpstreamPatchInvalid(detail)
             );
         }
-    }
-
-    #[test]
-    fn identical_trees_match() {
-        let expected = map(&[("a.c", "1"), ("src/b.h", "2")]);
-        let published = map(&[("a.c", "1"), ("cabin.toml", "m"), ("src/b.h", "2")]);
-        assert_eq!(compare(&expected, &published), None);
-    }
-
-    #[test]
-    fn published_root_manifest_is_always_ignored() {
-        // The expected side never records cabin.toml
-        // (`check_extracted` drops it); the published side always
-        // has one.
-        let expected = map(&[]);
-        let published = map(&[("cabin.toml", "m")]);
-        assert_eq!(compare(&expected, &published), None);
-    }
-
-    #[test]
-    fn missing_file_reports_deterministically() {
-        let expected = map(&[("a.c", "1"), ("b.c", "2")]);
-        let published = map(&[("a.c", "1"), ("cabin.toml", "m")]);
-        assert_eq!(
-            compare(&expected, &published),
-            Some(Reason::UpstreamTreeMismatch("missing file"))
-        );
-    }
-
-    #[test]
-    fn extra_file_reports_deterministically() {
-        let expected = map(&[("a.c", "1")]);
-        let published = map(&[("a.c", "1"), ("cabin.toml", "m"), ("smuggled.c", "3")]);
-        assert_eq!(
-            compare(&expected, &published),
-            Some(Reason::UpstreamTreeMismatch("extra file"))
-        );
-    }
-
-    #[test]
-    fn content_divergence_reports_deterministically() {
-        let expected = map(&[("a.c", "1")]);
-        let published = map(&[("a.c", "tampered"), ("cabin.toml", "m")]);
-        assert_eq!(
-            compare(&expected, &published),
-            Some(Reason::UpstreamTreeMismatch("file contents"))
-        );
-    }
-
-    #[test]
-    fn declared_patch_files_are_exempt_from_the_extras_sweep() {
-        // The published archive ships the declared patch file; the
-        // expected (upstream-derived) side never contains it.  Only
-        // the declared spelling is exempt - an undeclared sibling is
-        // still an extra.
-        let declared = declaration(&["patches/0001-fix.patch"]);
-        let expected = map(&[("a.c", "1")]);
-        let published = map(&[
-            ("a.c", "1"),
-            ("cabin.toml", "m"),
-            ("patches/0001-fix.patch", "p"),
-        ]);
-        assert_eq!(compare_trees(&declared, &expected, &published), None);
-
-        let smuggled = map(&[
-            ("a.c", "1"),
-            ("cabin.toml", "m"),
-            ("patches/0002-smuggled.patch", "p"),
-        ]);
-        assert_eq!(
-            compare_trees(&declared, &expected, &smuggled),
-            Some(Reason::UpstreamTreeMismatch("extra file"))
-        );
-    }
-
-    #[test]
-    fn nested_cabin_toml_is_not_exempt() {
-        // Only the root manifest is excluded; a nested one must
-        // match like any other file.
-        let expected = map(&[("examples/demo/cabin.toml", "1")]);
-        let published = map(&[("cabin.toml", "m")]);
-        assert_eq!(
-            compare(&expected, &published),
-            Some(Reason::UpstreamTreeMismatch("missing file"))
-        );
     }
 }

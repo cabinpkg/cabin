@@ -464,8 +464,8 @@ Server-side behavior is part of the contract:
   the URL's `<scope>/<name>` / `<version>` segments to match the metadata (the metadata's `name` field carries the full `<scope>/<name>` string), requires every key of the
   metadata's `dependencies`, `dev-dependencies`, and `build-dependencies` maps to be a canonical `<scope>/<name>`
   name, neither part a Windows device name, requires the `source` type to be `"archive"` or `"recipe"`
-  and admits a [recipe](artifacts.md#recipes) only for a package of the `cabin-ports` scope whose
-  metadata declares `upstream`, requires a declared `build-script` to be `"build.c"` or `"build.cpp"`, requires a declared `upstream` provenance block to pass a lexical mirror of the
+  and holds that a package of the `cabin-ports` scope declares `upstream` and is a
+  [recipe](artifacts.md#recipes), and that no other package declares `upstream` or is a recipe, requires a declared `build-script` to be `"build.c"` or `"build.cpp"`, requires a declared `upstream` provenance block to pass a lexical mirror of the
   manifest's provenance rules (credential-free HTTPS URL, `sha256:`-prefixed 64-hex `checksum`,
   `"tar.gz"` / `"zip"` format, single-component `strip-prefix`, non-escaping copy paths,
   non-escaping `patches`
@@ -734,8 +734,9 @@ authenticated `404`.
 The hosted registry's verifier is `cabin-registry-verify`, run by a GitHub
 Actions workflow (operations live in the service runbook).  It inspects each pending archive
 against the canonical metadata the listing reported - parsing the zip container by hand,
-metering every entry's decompressed output against one archive-global budget, never extracting
-the registry archive to disk, and assuming the archive is hostile.  The archive must conform to the strict zip profile whose normative
+metering every entry's decompressed output against one archive-global budget, extracting
+nothing to disk before these checks have accepted it (and then only a recipe, in check 4), and
+assuming the archive is hostile.  The archive must conform to the strict zip profile whose normative
 definition is `api/docs/archive-format.md`; this section is the user-facing summary.  The
 checks, in order:
 
@@ -763,32 +764,30 @@ checks, in order:
    pass the same publishability rules `cabin package` enforces (no `[patch]` table, no path
    dependencies, no escaping source paths, no standard contradictions), must have every
    target source it declares present in the archive (a package missing a declared source would
-   extract but fail to build), and must reproduce the
+   extract but fail to build; a recipe's sources are held to this in check 4), and must reproduce the
    entire stored canonical metadata document through the same derivation publish used - name,
    version, the four dependency tables, language-standard fields and the per-target standards
    table, the per-target links claims, features, profiles, toolchain, build settings, the declared
    license, the upstream provenance block, the build script the archive holds in its root, and the
-   source block - and the archive
+   source block, whose type is `recipe` exactly when the manifest declares `[package.upstream]` -
+   and the archive
    bytes must hash to the recorded checksum (defense in depth; the server already checked at
    publish).
-4. **Upstream provenance**, when the metadata declares a `[package.upstream]` block
-   ([`manifest.md`](manifest.md#packageupstream)).  The workflow downloads the pinned upstream
+4. **Upstream**, when the manifest declares a `[package.upstream]` block
+   ([`manifest.md`](manifest.md#packageupstream)), which makes the archive a
+   [recipe](artifacts.md#recipes).  The workflow downloads the pinned upstream
    archive itself - the binary still performs no HTTP, and the privileged token is never sent to
    the publisher-controlled URL - and passes it to the verifier, which requires the bytes to hash
-   to the pinned SHA-256, interprets the archive with the same hardened extraction foundation
-   ports use (bomb caps, lexical path safety, `strip-prefix` matching, symlinks skipped) in a
-   scratch directory, applies the declared copy steps in order, then applies the declared
-   `patches` in order - byte-exact unified diffs, using the patch bytes shipped inside the
-   published archive itself, so verification needs exactly two inputs: the pinned upstream
-   archive and the published package - collects the resulting tree under
-   `cabin package`'s include / exclude policy (with the archived manifest's `[package] include`),
-   and requires the published archive's entries to
-   match the expected tree byte for byte - except the root `cabin.toml`, which is the publisher's
-   manifest, never upstream's, and the declared patch files themselves, which are
-   publisher-authored transformation inputs rather than products of the upstream tree (and are
-   for that reason held to a strict diff-only grammar: free text around the diff would let one
-   file be both a valid patch and valid source code, laundering unverified bytes past the
-   comparison).  When the
+   to the pinned SHA-256, requires the recipe to hold nothing but its manifest, the patches the
+   manifest declares and a root build script, and then rebuilds the package's source tree in a
+   scratch directory with the code a user's Cabin runs: the hardened extraction of the upstream
+   archive (bomb caps, lexical path safety, `strip-prefix` matching, symlinks skipped), the
+   declared copy steps in order, the declared `patches` in order - byte-exact unified diffs, held
+   to a strict diff-only grammar (free text around the diff would let one file be both a valid
+   patch and valid source code) - then the recipe's own files, and last the cut to the files
+   `cabin package`'s include / exclude policy keeps (with the manifest's `[package] include`),
+   among which every source a target declares has to be.  Verification so needs exactly two
+   inputs: the pinned upstream archive and the recipe.  When the
    upstream download fails - including a pinned archive over
    the 256 MiB download cap, which is part of the provenance contract
    ([`manifest.md`](manifest.md#packageupstream)), or when the run's bounded upstream-download time
@@ -798,9 +797,11 @@ checks, in order:
    be checked stays pending, because a transport failure must not terminally reject a package
    (the stuck-pending alert summons an operator instead).  Deterministic disagreements - a digest
    mismatch, an uninterpretable archive, an inapplicable copy step, a malformed or inapplicable
-   patch, a diverging tree - are rejections with the stable codes below.  A root `build.c` or
-   `build.cpp` the upstream archive itself ships with the same bytes is one too: a
-   [build script](build-scripts.md#publishing-a-package-with-a-build-script) is the publisher's.
+   patch, a file in the recipe that is not its own, a declared source the tree lacks - are
+   rejections with the stable codes below.  A root `build.c` or `build.cpp` in the upstream tree,
+   shipped by the archive or put there by a copy step or a patch, is one too: a
+   [build script](build-scripts.md#publishing-a-package-with-a-build-script) is a file of the
+   recipe.
 
 A rejection records machine-readable reason codes in the revision's `verification_reason`:
 
@@ -818,7 +819,7 @@ A rejection records machine-readable reason codes in the revision's `verificatio
 | `duplicate_path` | the same path (byte for byte) twice |
 | `case_conflict` | two paths that fold to the same string under Unicode default lowercasing, including a file used as a case-folded parent directory |
 | `path_conflict` | a regular file used as another entry's parent directory |
-| `missing_source` | the manifest declares a target source absent from the archive |
+| `missing_source` | the manifest declares a target source absent from the archive, or, for a recipe, from the tree rebuilt from it |
 | `manifest_missing` | no `cabin.toml` at the archive root |
 | `manifest_invalid` | the manifest does not parse as a publishable package |
 | `name_mismatch` | manifest name disagrees with metadata or the listing |
@@ -830,11 +831,11 @@ A rejection records machine-readable reason codes in the revision's `verificatio
 | `archive_invalid` | not a well-formed zip container: a bad or misplaced EOCD, a non-contiguous layout, or bytes outside the tiled regions |
 | `upstream_mismatch` | the stored `upstream` block disagrees with the manifest's `[package.upstream]` declaration |
 | `upstream_checksum_mismatch` | the downloaded upstream archive does not hash to the pinned SHA-256 |
-| `upstream_archive_invalid` | the pinned upstream archive cannot be interpreted as declared: the hardened extractor refused it, its compressed stream would not decode (`stream`), an entry name cannot be materialized on the verifier's filesystem (`file name`), the declared strip prefix is absent (`strip prefix`), or the extracted file set violates packaging rules (`file set`) |
+| `upstream_archive_invalid` | the pinned upstream archive cannot be interpreted as declared: the hardened extractor refused it, its compressed stream would not decode (`stream`), an entry name cannot be materialized on the verifier's filesystem (`file name`), the declared strip prefix is absent (`strip prefix`), or the rebuilt tree's file set violates packaging rules (`file set`) |
 | `upstream_copy_invalid` | a declared copy step cannot be applied to the extracted upstream tree: its `from` file is absent (`missing source`), or its `to` cannot name a regular file there (`destination`) |
-| `upstream_patch_invalid` | a declared patch file cannot be applied to the assembled upstream tree: the published archive lacks the declared entry (`missing file`), the patch exceeds the 1 MiB per-file cap (`too large`), the patch path also names a file the upstream transformation produces (`shadows tree`), it is not strictly a unified diff - free text around the diff or inside git's preamble lines is rejected along with structural corruption (`malformed`), it carries binary content (`binary`), a diff header path cannot address the tree (`unsafe path`), the patched file is absent (`missing target`), the patched or created path cannot name a regular file (`target conflict`), the patched file exceeds the 16 MiB per-target cap (`target too large`), the `patches` list carries more than 1024 file entries (`too many file entries`), applying the whole list would read or rewrite more than 128 MiB of the tree (`work budget exceeded`), or the tree's bytes do not match the patch context exactly (`context mismatch`) |
-| `upstream_tree_mismatch` | the published tree is not the declared transformation of the upstream archive; the detail names the first divergence in sorted-path order, reporting missing and diverging files before unexplained extras: `missing file`, `file contents`, or `extra file` |
-| `upstream_build_script` | the archive's root `build.c` or `build.cpp` is the upstream archive's own file of that name, unchanged; a [build script](build-scripts.md#publishing-a-package-with-a-build-script) is one a declared copy step or patch puts there or changes |
+| `upstream_patch_invalid` | a declared patch file cannot be applied to the assembled upstream tree: the recipe lacks the declared entry (`missing file`), the patch exceeds the 1 MiB per-file cap (`too large`), the patch path also names a file the upstream transformation produces (`shadows tree`), it is not strictly a unified diff - free text around the diff or inside git's preamble lines is rejected along with structural corruption (`malformed`), it carries binary content (`binary`), a diff header path cannot address the tree (`unsafe path`), the patched file is absent (`missing target`), the patched or created path cannot name a regular file (`target conflict`), the patched file exceeds the 16 MiB per-target cap (`target too large`), the `patches` list carries more than 1024 file entries (`too many file entries`), applying the whole list would read or rewrite more than 128 MiB of the tree (`work budget exceeded`), or the tree's bytes do not match the patch context exactly (`context mismatch`) |
+| `upstream_tree_mismatch` | the recipe holds a file that is not its manifest, a patch the manifest declares or a root build script (`extra file`), or the rebuilt tree has no file at or below a `[package] include` entry (`missing file`) |
+| `upstream_build_script` | the upstream tree holds a root `build.c` or `build.cpp`, shipped by the archive or put there by a copy step or a patch; a [build script](build-scripts.md#publishing-a-package-with-a-build-script) is a file of the recipe |
 
 A recorded reason is the `code` above, optionally followed by one parenthesized detail that
 narrows the cause - `unsupported_zip_feature (zip64)`, `header_mismatch (crc)`,

@@ -10,8 +10,10 @@
 //!   `cabin-registry-file` to mutate (or validate without
 //!   mutating) a local file registry.
 //!
-//! [`upstream`] stages a committed package that declares
-//! `[package.upstream]` into a publishable directory first.
+//! [`upstream`] publishes a committed package that declares
+//! `[package.upstream]` into a file registry as its recipe, beside
+//! the upstream archive the recipe pins; it does not rebuild the
+//! package's source tree.
 //!
 //! Crate boundaries:
 //! - this crate must not implement HTTP / sparse / OCI publish; its

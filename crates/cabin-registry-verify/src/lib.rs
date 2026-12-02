@@ -13,8 +13,9 @@
 //! a client of the registry service and never appears in the `cabin`
 //! binary's dependency graph.
 //!
-//! The inspector assumes the archive is hostile: it never extracts
-//! to disk, reads the container into memory once (bounded by the
+//! The inspector assumes the archive is hostile: it extracts nothing
+//! to disk before checks 1 and 2 have accepted it, reads the
+//! container into memory once (bounded by the
 //! registry's publish size limit) and hand-parses it, metering
 //! every entry against an archive-global budget so the bomb caps
 //! hold no matter what the deflate layer does.  It bounds every dimension of
@@ -34,14 +35,14 @@
 //!    manifest parser, must agree with the canonical metadata the
 //!    registry stored, and the archive bytes must hash to the
 //!    checksum the registry recorded;
-//! 3. upstream provenance, when the metadata declares it: the
-//!    workflow-downloaded upstream archive must hash to the pinned
-//!    SHA-256, interpret safely under `cabin-artifact`'s hardened
-//!    extraction (this pass extracts to a scratch directory - the
-//!    never-extract rule binds the hostile *registry* archive, and
-//!    the upstream bytes only reach extraction after their digest
-//!    pin holds), and reproduce the published tree exactly, except
-//!    the root `cabin.toml` (see `upstream`).  The binary still
+//! 3. upstream, when the manifest declares it, which makes the
+//!    archive a recipe: the workflow-downloaded upstream archive must
+//!    hash to the pinned SHA-256, the recipe must hold nothing but
+//!    its own files, and the package's source tree must rebuild from
+//!    the two in a scratch directory through `cabin-artifact`'s
+//!    `Recipe`, the code a user's Cabin runs (see `upstream`; the
+//!    upstream bytes only reach extraction after their digest pin
+//!    holds).  The binary still
 //!    performs no HTTP: the workflow downloads the upstream archive
 //!    (with no bearer token - the URL is publisher-controlled) and
 //!    passes it as `--upstream <file>`.
@@ -52,7 +53,6 @@
 //! that is not the shape the registry stores) are [`VerifyError`]s,
 //! which the caller must treat as "leave the version pending".
 
-use std::collections::BTreeSet;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -158,7 +158,8 @@ pub enum Reason {
     /// materialize both.
     PathConflict,
     /// The manifest declares a target source that is not present in
-    /// the archive - the package would extract but fail to build.
+    /// the archive or, for a recipe, in the tree rebuilt from it -
+    /// the package would extract but fail to build.
     MissingSource,
     /// No `cabin.toml` at the archive root.
     ManifestMissing,
@@ -201,8 +202,8 @@ pub enum Reason {
     /// bomb caps), its compressed stream would not decode
     /// (`stream`), an entry name cannot be materialized on the
     /// verifier's filesystem (`file name`), the declared strip
-    /// prefix is absent (`strip prefix`), or the extracted file set
-    /// violates packaging rules (`file set`).
+    /// prefix is absent (`strip prefix`), or the rebuilt tree's file
+    /// set violates packaging rules (`file set`).
     UpstreamArchiveInvalid(Option<&'static str>),
     /// A declared copy step cannot be applied to the extracted
     /// upstream tree: its `from` file is absent (`missing source`),
@@ -212,10 +213,10 @@ pub enum Reason {
     UpstreamCopyInvalid(&'static str),
     /// A declared patch file cannot be applied to the assembled
     /// upstream tree.  The detail names the deterministic cause:
-    /// `missing file` (the published archive lacks the declared patch
-    /// entry), `too large` (the patch exceeds the per-file byte cap),
+    /// `missing file` (the recipe lacks the declared patch
+    /// file), `too large` (the patch exceeds the per-file byte cap),
     /// `shadows tree` (the patch path also names a file the upstream
-    /// transformation produces, so its bytes would go unverified),
+    /// transformation produces, which the patch file would replace),
     /// `malformed` (not a valid unified diff), `binary` (binary
     /// content in the patch), `unsafe path` (a diff header path that
     /// cannot address the tree), `missing target` (the patched file
@@ -228,16 +229,14 @@ pub enum Reason {
     /// `context mismatch` (the tree's bytes do not match the patch
     /// context exactly).
     UpstreamPatchInvalid(&'static str),
-    /// The published source tree is not the declared transformation
-    /// of the pinned upstream archive.  The detail names the first
-    /// divergence in sorted-path order - missing and diverging files
-    /// are reported before unexplained extras: `missing file` (the
-    /// archive lacks a file the upstream tree produces),
-    /// `file contents`, or `extra file` (the archive carries a file
-    /// upstream does not explain).
+    /// The recipe and the tree rebuilt from it disagree on a file
+    /// set: `extra file` (the recipe holds a file that is not its
+    /// manifest, a declared patch or a root build script) or
+    /// `missing file` (the rebuilt tree has no file at or below a
+    /// `[package] include` entry).
     UpstreamTreeMismatch(&'static str),
-    /// The archive's build script is the upstream archive's own file
-    /// of that name, unchanged.
+    /// The upstream tree holds a root `build.c` or `build.cpp`: a
+    /// build script is a file of the recipe.
     UpstreamBuildScript,
 }
 
@@ -391,36 +390,10 @@ pub fn inspect_bytes(
         });
     }
 
-    // The scan retains the bytes of every entry the stored metadata
-    // declares as an upstream patch file (the upstream pass applies
-    // them; apart from the root manifest, no other entry is kept
-    // decompressed).  The list
-    // is peeked tolerantly: the declaration is only *enforced* after
-    // the consistency pass proves the stored document equals what the
-    // manifest derives, and a garbage `patches` value simply retains
-    // nothing and rejects downstream.
-    let declared_patches: BTreeSet<String> = pending
-        .metadata
-        .get("upstream")
-        .and_then(|upstream| upstream.get("patches"))
-        .and_then(serde_json::Value::as_array)
-        .map_or_default(|entries| {
-            entries
-                .iter()
-                .filter_map(serde_json::Value::as_str)
-                .take(cabin_core::MAX_PATCH_FILES)
-                .map(str::to_owned)
-                .collect()
-        });
-    let (manifest, files, patch_bytes) =
-        match scan::scan_archive(archive, limits, &declared_patches) {
-            scan::ScanOutcome::Manifest {
-                bytes,
-                files,
-                retained,
-            } => (bytes, files, retained),
-            scan::ScanOutcome::Reject(reason) => return Ok(Verdict::Rejected(vec![reason])),
-        };
+    let (manifest, files) = match scan::scan_archive(archive, limits) {
+        scan::ScanOutcome::Manifest { bytes, files } => (bytes, files),
+        scan::ScanOutcome::Reject(reason) => return Ok(Verdict::Rejected(vec![reason])),
+    };
     let archive_checksum = cabin_core::Checksum::of_bytes(archive);
 
     let package = match consistency::check(&manifest, &files, pending, &archive_checksum)? {
@@ -428,21 +401,15 @@ pub fn inspect_bytes(
         Err(reason) => return Ok(Verdict::Rejected(vec![reason])),
     };
 
-    // The consistency pass just proved the stored document equals
-    // what the archived manifest derives, so the stored `upstream`
-    // block (already validated at publish) is the declaration to
-    // enforce against the downloaded bytes.
-    let declared = pending.metadata.get("upstream");
-    match (declared, upstream_archive) {
+    // The consistency pass just proved the stored document is what
+    // the archived manifest derives, so the archive is a recipe
+    // exactly when that manifest declares `[package.upstream]`.
+    match (&package.upstream, upstream_archive) {
         (None, None) => Ok(Verdict::Verified),
-        (Some(value), Some(path)) => {
-            let declared: cabin_core::UpstreamProvenance = serde_json::from_value(value.clone())
-                .map_err(|_| VerifyError::MalformedMetadata("upstream"))?;
-            match upstream::check(path, &declared, &package.include, &files, &patch_bytes)? {
-                Some(reason) => Ok(Verdict::Rejected(vec![reason])),
-                None => Ok(Verdict::Verified),
-            }
-        }
+        (Some(declared), Some(path)) => match upstream::check(path, declared, archive, &files)? {
+            Some(reason) => Ok(Verdict::Rejected(vec![reason])),
+            None => Ok(Verdict::Verified),
+        },
         (Some(_), None) => Err(VerifyError::MissingUpstreamArchive),
         (None, Some(_)) => Err(VerifyError::UnexpectedUpstreamArchive),
     }

@@ -1132,7 +1132,9 @@ pub struct Package {
     pub license: Option<crate::LicenseExpression>,
     /// `[package] include` - the package-root-relative files and
     /// directories `cabin package` archives, besides the root
-    /// manifest.  Empty archives the whole tree.
+    /// manifest.  Empty archives the whole tree.  For a package that
+    /// declares `upstream` it selects from the tree rebuilt from the
+    /// upstream archive instead.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub include: Vec<Utf8PathBuf>,
 }

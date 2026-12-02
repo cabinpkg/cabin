@@ -16,8 +16,7 @@
 //! the deflate path inside [`inflate`], the store path against the
 //! slice itself - so the bomb caps hold regardless of
 //! what the deflate layer does; the retained state is the
-//! `cabin.toml` bytes, the declared upstream patch files' bytes, and
-//! each entry's path and SHA-256 digest, all bounded by the caps.
+//! `cabin.toml` bytes and each entry's path, all bounded by the caps.
 //! Following the verifier's enforce/client-only split
 //! (see the archive-format spec's "Determinism"), only what changes
 //! what an extractor materializes or how the container parses is
@@ -25,10 +24,9 @@
 //! entry order) are pinned by the client and its own tests, not by
 //! this pass.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet};
 
 use flate2::{Decompress, FlushDecompress, Status};
-use sha2::{Digest, Sha256};
 
 use crate::{Limits, Reason};
 
@@ -83,37 +81,23 @@ const U32_SENTINEL: u32 = 0xFFFF_FFFF;
 /// What the structure pass concluded.
 pub(crate) enum ScanOutcome {
     /// Structure is sound; the embedded manifest bytes plus the
-    /// entry paths and content digests (so the consistency pass can
+    /// entry paths (so the consistency pass can
     /// check the manifest's declared sources are present and the
-    /// upstream pass can compare trees), and the bytes of every
-    /// `wanted` entry (the declared upstream patch files the
-    /// upstream pass applies).
+    /// upstream pass can hold a recipe to its own files).
     Manifest {
         bytes: Vec<u8>,
         files: Contents,
-        retained: RetainedBytes,
     },
     Reject(Reason),
 }
 
-/// The regular-file entries the scan saw: entry path mapped to the
-/// lowercase SHA-256 hex of its decompressed bytes.  The digests are
-/// computed while the CRC pass already streams every entry, so
-/// retaining them costs no extra decode and no per-file body memory.
-pub(crate) type Contents = BTreeMap<String, String>;
-
-/// Entry path → raw decompressed bytes, for the entries the caller
-/// asked the scan to retain (declared upstream patch files).
-pub(crate) type RetainedBytes = BTreeMap<String, Vec<u8>>;
+/// The paths of the regular-file entries the scan saw.
+pub(crate) type Contents = BTreeSet<String>;
 
 /// Inspect the archive `bytes`.  Every parse failure is a verdict, not
 /// an error: a container that will not parse in the strict profile is
 /// a hostile or corrupt archive.
-pub(crate) fn scan_archive(
-    bytes: &[u8],
-    limits: &Limits,
-    wanted: &BTreeSet<String>,
-) -> ScanOutcome {
+pub(crate) fn scan_archive(bytes: &[u8], limits: &Limits) -> ScanOutcome {
     let compressed_size = bytes.len() as u64;
     let floor = RATIO_FLOOR_BASE_BYTES
         .saturating_add((limits.max_entries as u64).saturating_mul(FLOOR_BYTES_PER_ENTRY));
@@ -122,12 +106,8 @@ pub(crate) fn scan_archive(
         .saturating_mul(compressed_size)
         .max(floor)
         .min(limits.abs_cap_bytes);
-    match parse(bytes, cap, limits, wanted) {
-        Ok((bytes, files, retained)) => ScanOutcome::Manifest {
-            bytes,
-            files,
-            retained,
-        },
+    match parse(bytes, cap, limits) {
+        Ok((bytes, files)) => ScanOutcome::Manifest { bytes, files },
         Err(reason) => ScanOutcome::Reject(reason),
     }
 }
@@ -145,8 +125,8 @@ struct Central {
     local_offset: u32,
 }
 
-/// Parse the strict-profile container.  `Ok((manifest, files,
-/// retained))` on success; `Err(reason)` is a rejection verdict.
+/// Parse the strict-profile container.  `Ok((manifest, files))` on
+/// success; `Err(reason)` is a rejection verdict.
 /// Bounds failures map to [`Reason::ArchiveInvalid`]; specific
 /// violations return their own code.
 // One linear pass over the strict profile: the shared cursor, decode
@@ -154,12 +134,7 @@ struct Central {
 // splitting it would scatter that state across helpers rather than
 // clarify it.
 #[allow(clippy::too_many_lines)]
-fn parse(
-    bytes: &[u8],
-    cap: u64,
-    limits: &Limits,
-    wanted: &BTreeSet<String>,
-) -> Result<(Vec<u8>, Contents, RetainedBytes), Reason> {
+fn parse(bytes: &[u8], cap: u64, limits: &Limits) -> Result<(Vec<u8>, Contents), Reason> {
     // Step 1: a container is at least a bare EOCD.
     if bytes.len() < EOCD_LEN {
         return Err(Reason::ArchiveInvalid);
@@ -210,7 +185,7 @@ fn parse(
 
     // Step 4: walk the central directory, consuming exactly
     // `total` records and exactly `cd_size` bytes.
-    let mut files: Contents = BTreeMap::new();
+    let mut files: Contents = BTreeSet::new();
     let mut folded: HashSet<String> = HashSet::new();
     let mut records: Vec<Central> = Vec::with_capacity(usize::from(total));
     let mut off = cd_start;
@@ -286,9 +261,7 @@ fn parse(
             return Err(reason);
         }
 
-        // Placeholder digest; the local-record walk below fills in
-        // the real one once the entry's bytes are decoded.
-        if files.insert(name.to_owned(), String::new()).is_some() {
+        if !files.insert(name.to_owned()) {
             return Err(Reason::DuplicatePath);
         }
         if !folded.insert(name.to_lowercase()) {
@@ -313,12 +286,12 @@ fn parse(
     // consistent extraction.  Exact-name form is `path_conflict`;
     // case-folded form (`a` vs `A/b`) is `case_conflict`, checked
     // second so the more specific exact form wins.
-    for path in files.keys() {
+    for path in &files {
         let mut boundary = 0;
         while let Some(slash) = path[boundary..].find('/') {
             boundary += slash;
             let prefix = &path[..boundary];
-            if files.contains_key(prefix) {
+            if files.contains(prefix) {
                 return Err(Reason::PathConflict);
             }
             if folded.contains(&prefix.to_lowercase()) {
@@ -344,7 +317,6 @@ fn parse(
     // its CRC.
     let mut budget = cap;
     let mut manifest: Option<Vec<u8>> = None;
-    let mut retained: RetainedBytes = RetainedBytes::new();
     let mut pos = 0usize;
     for record in &records {
         // Tiling and bijection: the local record the directory names
@@ -386,21 +358,11 @@ fn parse(
         }
         let data = &bytes[name_end..data_end];
 
-        // The root manifest is always retained (the consistency pass
-        // parses it).  A `wanted` entry - a declared upstream patch
-        // file - is retained for the upstream pass, but only when its
-        // declared uncompressed size is within the patch cap: an
-        // honestly-oversized patch is left unretained (bounding peak
-        // memory) and the upstream pass reads its `too large` verdict
-        // from its presence in `files`.  A header that lies about the
-        // size is caught by the deflate/CRC checks below regardless.
-        let keep = record.name == ROOT_MANIFEST
-            || (wanted.contains(&record.name)
-                && record.uncompressed as usize <= cabin_core::MAX_PATCH_BYTES);
-        let mut collector = keep.then(Vec::new);
-        let mut sha = Sha256::new();
+        // The root manifest is retained: the consistency pass parses
+        // it.
+        let mut collector = (record.name == ROOT_MANIFEST).then(Vec::new);
         let (crc, produced, consumed) =
-            decode_entry(record.method, data, budget, &mut sha, collector.as_mut())?;
+            decode_entry(record.method, data, budget, collector.as_mut())?;
         if record.method == 8
             && (consumed != u64::from(record.compressed)
                 || produced != u64::from(record.uncompressed))
@@ -411,17 +373,9 @@ fn parse(
             return Err(Reason::HeaderMismatch("crc"));
         }
         budget -= produced;
-        if let Some(bytes) = collector {
-            if record.name == ROOT_MANIFEST {
-                manifest = Some(bytes);
-            } else {
-                retained.insert(record.name.clone(), bytes);
-            }
+        if collector.is_some() {
+            manifest = collector;
         }
-        files.insert(
-            record.name.clone(),
-            cabin_core::hash::hex_digest(&sha.finalize()),
-        );
         pos = data_end;
     }
     if pos != cd_start {
@@ -430,7 +384,7 @@ fn parse(
 
     // Step 8: the archive root manifest must be present.
     manifest
-        .map(|bytes| (bytes, files, retained))
+        .map(|bytes| (bytes, files))
         .ok_or(Reason::ManifestMissing)
 }
 
@@ -449,14 +403,12 @@ fn entry_type_gate(external_attrs: u32) -> Option<Reason> {
 /// Decompress one entry against the archive-global `budget`,
 /// returning `(crc, produced, consumed)` where `consumed` is
 /// the compressed input the deflate layer read (equal to `produced`
-/// for a stored entry).  Every decompressed byte updates `sha`; a
-/// retained entry's bytes (the manifest or a declared patch file) are
-/// additionally collected into `collect`.
+/// for a stored entry).  The manifest's bytes are collected into
+/// `collect`.
 fn decode_entry(
     method: u16,
     data: &[u8],
     budget: u64,
-    sha: &mut Sha256,
     collect: Option<&mut Vec<u8>>,
 ) -> Result<(u32, u64, u64), Reason> {
     match method {
@@ -472,7 +424,6 @@ fn decode_entry(
             }
             let mut hasher = crc32fast::Hasher::new();
             hasher.update(data);
-            sha.update(data);
             if let Some(sink) = collect {
                 sink.extend_from_slice(data);
             }
@@ -483,7 +434,7 @@ fn decode_entry(
         // prove the stream ended - a non-final block followed by EOF
         // could produce exactly the declared bytes and pass.  Hence
         // the raw inflater in `inflate`.
-        8 => inflate(data, budget, sha, collect),
+        8 => inflate(data, budget, collect),
         _ => unreachable!("method restricted to store/deflate in the central-directory walk"),
     }
 }
@@ -498,7 +449,6 @@ fn decode_entry(
 fn inflate(
     data: &[u8],
     budget: u64,
-    sha: &mut Sha256,
     mut collect: Option<&mut Vec<u8>>,
 ) -> Result<(u32, u64, u64), Reason> {
     let mut dec = Decompress::new(false);
@@ -518,7 +468,6 @@ fn inflate(
                 return Err(Reason::DecompressedTooLarge);
             }
             hasher.update(&out[..written]);
-            sha.update(&out[..written]);
             if let Some(sink) = collect.as_deref_mut() {
                 sink.extend_from_slice(&out[..written]);
             }
@@ -594,16 +543,14 @@ mod tests {
 
     #[test]
     fn a_stored_slice_over_the_budget_is_rejected() {
-        let mut sha = Sha256::new();
-        let err = decode_entry(0, b"hello", 4, &mut sha, None).unwrap_err();
+        let err = decode_entry(0, b"hello", 4, None).unwrap_err();
         assert_eq!(err, Reason::DecompressedTooLarge);
     }
 
     #[test]
     fn a_stored_slice_exactly_filling_the_budget_is_accepted() {
-        let mut sha = Sha256::new();
         let (_, produced, consumed) =
-            decode_entry(0, b"hello", 5, &mut sha, None).expect("exactly at the budget");
+            decode_entry(0, b"hello", 5, None).expect("exactly at the budget");
         assert_eq!((produced, consumed), (5, 5));
     }
 
@@ -616,8 +563,7 @@ mod tests {
         compressor
             .compress_vec(&payload, &mut compressed, FlushCompress::Finish)
             .expect("compress the fixture payload");
-        let mut sha = Sha256::new();
-        let err = decode_entry(8, &compressed, 1024, &mut sha, None).unwrap_err();
+        let err = decode_entry(8, &compressed, 1024, None).unwrap_err();
         assert_eq!(err, Reason::DecompressedTooLarge);
     }
 

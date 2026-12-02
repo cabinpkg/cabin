@@ -1,7 +1,8 @@
 //! Real-world inputs: a few foundation ports of the pinned catalog
-//! (`--ports`), staged into a file registry by the publisher's own
-//! staging step (`cabin_publish::upstream`).  The first staging
-//! downloads the pinned upstream archives; later runs reuse them.
+//! (`--ports`), staged into a file registry as recipes beside the
+//! upstream archives they pin (`cabin_publish::upstream`).  The first
+//! staging downloads the pinned upstream archives; later runs reuse
+//! them.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -33,7 +34,6 @@ pub fn stage_registry(ports: &Path, download_cache: &Path, work: &Path) -> Resul
             stage_committed_package(
                 &package_dir,
                 download_cache,
-                &work.join("src"),
                 &registry,
                 ArchiveFetch::CacheOrDownload,
             )
