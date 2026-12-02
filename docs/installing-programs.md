@@ -65,14 +65,15 @@ $ cc main.c -I/opt/greet/include /opt/greet/lib/libgreet.a
   file there is a header when its extension is `.h`, `.hh`, `.hpp`, `.hxx`, `.h++`, `.H`, `.inc`,
   `.inl`, `.ipp`, `.tcc`, `.tpp`, or `.def`, or when it has no extension and is not beside a
   `cabin.toml`, where a `README` or `LICENSE` is: an include directory that is the package's root
-  holds more than headers.  A header that is a link is installed as the file it leads to.
-  Nothing is taken from a directory whose name starts with `.` or from a Cabin build directory.
+  holds more than headers.  Nothing is taken from a directory whose name starts with `.` or from a
+  Cabin build directory.
 
-Two different files that would be installed at one path stop the command, as do an include
-directory that holds a link to a directory, which is not followed.  All the libraries of one
-command go into one `lib` and one `include`, so two of them cannot have archives of one name or
-different headers at one path; neither can a later `cabin install` into the same root without
-`--force`, such as of another library that uses the same dependency.  So do a library in
+Two different files that would be installed at one path stop the command, as does an include
+directory that holds a link to a directory or to a header: a link may lead out of the package, so
+none is followed.  All the libraries of one command go into one `lib` and one `include`, so two of
+them cannot have archives of one name or different headers at one path; neither can a later
+`cabin install` into the same root without `--force`, such as of another library that uses the
+same dependency.  So do a library in
 what `--lib` names or links that a [build script](build-scripts.md) supplies instead of building
 it, and a `shared-library` target: Cabin copies neither.  `link-libs`, `frameworks`, and
 `interface-defines` are not written anywhere yet: pass what the library's manifest lists to your

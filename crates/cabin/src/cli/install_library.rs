@@ -22,8 +22,9 @@ use camino::{Utf8Path, Utf8PathBuf};
 ///
 /// # Errors
 /// When two different files would be installed at one path, and when
-/// an include directory holds a link to a directory, which a compile
-/// follows and this does not.
+/// an include directory holds a link to a directory or to a header,
+/// which a compile follows and this does not: a link in a package's
+/// sources may lead to any file its user can read.
 pub(crate) fn files(
     libraries: &[Utf8PathBuf],
     include_dirs: &[Utf8PathBuf],
@@ -63,17 +64,18 @@ fn headers(files: &mut BTreeMap<String, PathBuf>, dir: &Path, at: &str) -> Resul
         let kind = entry
             .file_type()
             .with_context(|| format!("failed to read {}", path.display()))?;
+        let header = is_header(Utf8Path::new(&name), package_root);
+        if kind.is_symlink() && (path.is_dir() || header) {
+            bail!(
+                "{} is a link, which `cabin install --lib` does not follow; put what it leads to in its place",
+                path.display()
+            );
+        }
         if kind.is_dir() {
             if !path.join(cabin_build::owner::OWNER_FILENAME).exists() {
                 headers(files, &path, &to)?;
             }
-        } else if path.is_dir() {
-            bail!(
-                "{} is a link to a directory, which `cabin install --lib` does not follow; make it a directory",
-                path.display()
-            );
-        } else if path.is_file() && is_header(Utf8Path::new(&name), package_root) {
-            // A link is installed as the file it leads to.
+        } else if kind.is_file() && header {
             place(files, to, &path)?;
         }
     }
@@ -160,21 +162,32 @@ mod tests {
         );
     }
 
-    /// A compile reads headers through a link to a directory, so
-    /// leaving them out would install a library that does not compile.
+    /// A compile reads headers through a link, so leaving them out
+    /// would install a library that does not compile, and copying one
+    /// would install a file from outside the package.
     #[cfg(unix)]
     #[test]
-    fn a_link_to_a_directory_is_refused() {
+    fn a_link_to_a_directory_or_a_header_is_refused() {
+        use std::os::unix::fs::symlink;
+
         let dir = TempDir::new().unwrap();
         dir.child("headers/api.h").write_str("api").unwrap();
-        dir.child("include/greet.h").write_str("greet").unwrap();
-        std::os::unix::fs::symlink(dir.path().join("headers"), dir.path().join("include/api"))
-            .unwrap();
-        let err = files(&[], &[utf8(&dir, "include")]).unwrap_err();
-        assert!(
-            err.to_string().contains("is a link to a directory"),
-            "{err}"
-        );
+        dir.child("outside").write_str("not the package's").unwrap();
+        for (leads_to, link) in [("headers", "api"), ("outside", "api.h")] {
+            let include = dir.child(link);
+            include.child("greet.h").write_str("greet").unwrap();
+            symlink(dir.path().join(leads_to), include.path().join(link)).unwrap();
+            let err = files(&[], &[utf8(&dir, link)]).unwrap_err();
+            assert!(err.to_string().contains("is a link"), "{err}");
+        }
+
+        // What is not installed may be a link.
+        let include = dir.child("root");
+        include.child("cabin.toml").write_str("").unwrap();
+        include.child("greet.h").write_str("greet").unwrap();
+        symlink(dir.path().join("outside"), include.path().join("LICENSE")).unwrap();
+        let files = files(&[], &[utf8(&dir, "root")]).unwrap();
+        assert_eq!(placed(&files), ["include/greet.h"]);
     }
 
     /// Two include directories merge into one, which holds one file
