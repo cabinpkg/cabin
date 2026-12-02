@@ -64,7 +64,7 @@ pub enum ValidationError {
     InvalidLinksValue(String),
 
     #[error(
-        "target {target:?} ({kind}) cannot claim `links` {links:?}; only `library` targets produce a linkable artifact that can embody a native-library identity"
+        "target {target:?} ({kind}) cannot claim `links` {links:?}; only `library` and `shared-library` targets produce a linkable artifact that can embody a native-library identity"
     )]
     LinksOnNonLibraryTarget {
         target: String,

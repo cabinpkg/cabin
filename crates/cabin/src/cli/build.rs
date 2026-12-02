@@ -103,7 +103,11 @@ fn named_targets(
     let flags: [(&str, &[TargetKind], &[String]); 4] = [
         (
             "--lib",
-            &[TargetKind::Library, TargetKind::HeaderOnly],
+            &[
+                TargetKind::Library,
+                TargetKind::SharedLibrary,
+                TargetKind::HeaderOnly,
+            ],
             &args.lib,
         ),
         ("--bin", &[TargetKind::Executable], &args.bin),

@@ -6303,3 +6303,301 @@ fn a_build_script_takes_what_its_build_dependencies_select() {
     graph.packages[3].deps = vec![normal, elsewhere];
     assert_eq!(inputs(&graph).unwrap(), BuildScriptInputs::default());
 }
+
+/// `proj:app` links the static `solo` and the C++ shared library
+/// `engine`, which takes a private and a public static library (`core`,
+/// `api`) and a private and a public shared one (`dep:base`, `plug`).
+fn shared_library_fixture(api_source: &str) -> PackageGraph {
+    let library = |name: &str, kind| target(name, kind, &[&format!("src/{name}.c")], &[]);
+    let public = |reference: &str| cabin_core::TargetDep {
+        reference: reference.to_owned(),
+        public: true,
+    };
+    let mut engine = target(
+        "engine",
+        TargetKind::SharedLibrary,
+        &["src/engine.cc"],
+        &["core", "dep:base"],
+    );
+    engine.deps.extend([public("api"), public("plug")]);
+    let base = Package::new(
+        pkg_name("dep"),
+        version(),
+        vec![library("base", TargetKind::SharedLibrary)],
+        Vec::new(),
+    )
+    .unwrap();
+    let proj = Package::new(
+        pkg_name("proj"),
+        version(),
+        vec![
+            library("core", TargetKind::Library),
+            library("detail", TargetKind::Library),
+            target("api", TargetKind::Library, &[api_source], &["detail"]),
+            library("plug", TargetKind::SharedLibrary),
+            library("solo", TargetKind::Library),
+            engine,
+            target(
+                "app",
+                TargetKind::Executable,
+                &["src/main.c"],
+                &["engine", "solo"],
+            ),
+        ],
+        vec![dep("dep", "../dep")],
+    )
+    .unwrap();
+    graph_with(
+        vec![
+            make_pkg("dep", "/abs/dep", base, vec![]),
+            make_pkg("proj", "/abs/proj", proj, vec![0]),
+        ],
+        vec![1],
+        Some(1),
+    )
+}
+
+/// The link writing the file named `file`.
+fn link_of<'a>(bg: &'a BuildGraph, file: &str) -> &'a LinkAction {
+    let links = bg.actions.iter().filter_map(|action| match action {
+        BuildAction::Link(link) => Some(link),
+        _ => None,
+    });
+    let mut found = links.filter(|link| link.output.file_name() == Some(file));
+    found.next().expect("a link of that file")
+}
+
+/// The file names of the libraries `link` takes, sorted.
+fn libraries_of(link: &LinkAction) -> Vec<&str> {
+    let inputs = link.inputs.iter();
+    let mut libraries: Vec<&str> = inputs
+        .filter(|input| !matches!(input.extension(), Some("o" | "obj")))
+        .filter_map(|input| input.file_name())
+        .collect();
+    libraries.sort_unstable();
+    libraries
+}
+
+fn sorted(dirs: &[Utf8PathBuf]) -> Vec<Utf8PathBuf> {
+    let mut dirs = dirs.to_vec();
+    dirs.sort();
+    dirs
+}
+
+/// The directory `/abs/build` holds the shared library `target` of
+/// `package` in.
+fn shared_dir(package: &str, target: &str) -> Utf8PathBuf {
+    Utf8PathBuf::from(format!(
+        "/abs/build/dev/packages/{package}/.shared/{target}"
+    ))
+}
+
+/// A shared library's link takes everything it reaches.  A dependent
+/// links the shared library and, of what lies beyond it, what its
+/// public edges lead to, an archive there with all the archive needs;
+/// its run path still names every shared library it loads.  What is
+/// linked into a shared library is compiled position-independent, and
+/// nothing else is.
+#[test]
+fn a_shared_library_ends_its_dependents_link_closure() {
+    let graph = shared_library_fixture("src/api.c");
+    let tc = toolchain_with_cc();
+    let bg = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap();
+    let (base, plug) = (shared_dir("dep", "base"), shared_dir("proj", "plug"));
+
+    let engine = link_of(&bg, "libengine.so");
+    assert_eq!(
+        engine.produces,
+        LinkOutput::SharedLibrary(SharedLibraryFormat::Elf)
+    );
+    assert_eq!(
+        libraries_of(engine),
+        [
+            "libapi.a",
+            "libbase.so",
+            "libcore.a",
+            "libdetail.a",
+            "libplug.so"
+        ]
+    );
+    assert_eq!(sorted(&engine.rpath), [base.clone(), plug.clone()]);
+    assert_eq!(engine.linker, "/usr/bin/g++");
+
+    let app = link_of(&bg, "app");
+    assert_eq!(app.produces, LinkOutput::Executable);
+    assert_eq!(
+        libraries_of(app),
+        [
+            "libapi.a",
+            "libdetail.a",
+            "libengine.so",
+            "libplug.so",
+            "libsolo.a"
+        ]
+    );
+    assert_eq!(
+        sorted(&app.rpath),
+        [base, shared_dir("proj", "engine"), plug]
+    );
+    // The C++ runtime is `engine`'s to link.
+    assert_eq!(app.linker, "/usr/bin/cc");
+    // Not so for a C++ archive `engine` passes on to `app`'s own link.
+    let graph = shared_library_fixture("src/api.cc");
+    let passed_on = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap();
+    assert_eq!(link_of(&passed_on, "app").linker, "/usr/bin/g++");
+    assert!(bg.dll_dirs.is_empty());
+
+    let mut pic: Vec<&str> = compile_actions(&bg)
+        .into_iter()
+        .filter(|compile| compile.arguments.pic)
+        .filter_map(|compile| compile.source.file_name())
+        .collect();
+    pic.sort_unstable();
+    assert_eq!(
+        pic,
+        [
+            "api.c",
+            "base.c",
+            "core.c",
+            "detail.c",
+            "engine.cc",
+            "plug.c"
+        ]
+    );
+    assert!(
+        compile_actions(&bg)
+            .iter()
+            .all(|c| !c.arguments.dynamic_runtime)
+    );
+}
+
+/// A Windows shared library is linked through its import library and
+/// found on `PATH`, and a plan building one compiles against the DLL
+/// C runtime.
+#[test]
+fn a_windows_shared_library_is_linked_by_its_import_library() {
+    let graph = shared_library_fixture("src/api.c");
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.dialect = Dialect::Msvc;
+    req.platform = cabin_core::TargetPlatform::from_triple("x86_64-pc-windows-msvc").unwrap();
+    let bg = plan(&req).unwrap();
+    let dir = shared_dir("proj", "engine");
+
+    let engine = link_of(&bg, "engine.dll");
+    assert_eq!(engine.import_library(), Some(&dir.join("engine.lib")));
+    assert!(engine.rpath.is_empty());
+    let app = link_of(&bg, "app.exe");
+    assert_eq!(
+        libraries_of(app),
+        [
+            "api.lib",
+            "detail.lib",
+            "engine.lib",
+            "plug.lib",
+            "solo.lib"
+        ]
+    );
+    assert!(app.rpath.is_empty());
+    let key = |target: &str| ("proj".to_owned(), target.to_owned());
+    assert_eq!(
+        bg.dll_dirs.keys().collect::<Vec<_>>(),
+        [&key("app"), &key("engine")]
+    );
+    assert_eq!(
+        sorted(&bg.dll_dirs[&key("app")]),
+        [shared_dir("dep", "base"), dir, shared_dir("proj", "plug")]
+    );
+    let compiles = compile_actions(&bg);
+    assert!(
+        compiles
+            .iter()
+            .all(|c| c.arguments.dynamic_runtime && !c.arguments.pic)
+    );
+
+    // A plan that builds no shared library keeps `cl`'s default.
+    req.selected = Some(vec![ManifestTargetSelector {
+        package: None,
+        name: "solo".to_owned(),
+    }]);
+    let bg = plan(&req).unwrap();
+    assert!(
+        compile_actions(&bg)
+            .iter()
+            .all(|c| !c.arguments.dynamic_runtime)
+    );
+}
+
+/// An ELF loader would read the one directory as two, and replace the
+/// other's `$LIB`.
+#[test]
+fn an_elf_run_path_directory_the_loader_would_misread_is_refused() {
+    let graph = shared_library_fixture("src/api.c");
+    let tc = toolchain_with_cc();
+    for build_dir in ["/abs/bu:ild", "/abs/$LIB/build"] {
+        let err = plan(&plan_request(&graph, &tc, build_dir)).unwrap_err();
+        assert!(
+            matches!(err, BuildError::RunPathDirectory { .. }),
+            "{build_dir}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn two_shared_libraries_of_one_name_in_a_program_are_refused() {
+    // One name to Windows, and to a file system that ignores case.
+    let core = |package: &str, name: &str| {
+        Package::new(
+            pkg_name(package),
+            version(),
+            vec![target(
+                name,
+                TargetKind::SharedLibrary,
+                &["src/core.c"],
+                &[],
+            )],
+            Vec::new(),
+        )
+        .unwrap()
+    };
+    let app = Package::new(
+        pkg_name("app"),
+        version(),
+        vec![target(
+            "app",
+            TargetKind::Executable,
+            &["src/main.c"],
+            &["a:Core", "b:core"],
+        )],
+        vec![dep("a", "../a"), dep("b", "../b")],
+    )
+    .unwrap();
+    let graph = graph_with(
+        vec![
+            make_pkg("a", "/abs/a", core("a", "Core"), vec![]),
+            make_pkg("b", "/abs/b", core("b", "core"), vec![]),
+            make_pkg("app", "/abs/app", app, vec![0, 1]),
+        ],
+        vec![2],
+        Some(2),
+    );
+    let tc = toolchain_with_cc();
+    let err = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap_err();
+    assert!(
+        matches!(&err, BuildError::SharedLibraryNameCollision { target, .. } if target == "app:app"),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn the_build_machine_builds_no_shared_library() {
+    let graph = shared_library_fixture("src/api.c");
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.build_context = true;
+    let err = plan(&req).unwrap_err();
+    assert!(
+        matches!(err, BuildError::SharedLibraryOnBuildMachine { .. }),
+        "{err:?}"
+    );
+}

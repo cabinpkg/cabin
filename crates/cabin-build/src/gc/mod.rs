@@ -260,13 +260,16 @@ pub fn today() -> u64 {
 }
 
 /// Every file `graph`'s actions write with Cabin's own flags: each
-/// action's product and depfile.  This is the complete ownership
+/// action's product and depfile, and a Windows shared library's import
+/// library.  This is the complete ownership
 /// evidence collection accepts, so an action kind that writes another
 /// file must list it here.  Files user flags add, such as the `.pdb`
 /// and `.ilk` an MSVC link writes for `/DEBUG`, are never collected.
+// shortcut: the `.exp` file `link.exe` writes beside an import library
+// is left behind; list it here once collection should take it too.
 pub fn plan_products(graph: &BuildGraph) -> impl Iterator<Item = &Utf8Path> {
     graph.actions.iter().flat_map(|action| {
-        let (product, depfile) = match action {
+        let (product, second) = match action {
             BuildAction::Compile(compile) => (
                 match &compile.mode {
                     CompileMode::Object => &compile.object,
@@ -276,9 +279,9 @@ pub fn plan_products(graph: &BuildGraph) -> impl Iterator<Item = &Utf8Path> {
             ),
             BuildAction::Assemble(assemble) => (&assemble.object, assemble.depfile.as_ref()),
             BuildAction::Archive(archive) => (&archive.output, None),
-            BuildAction::Link(link) => (&link.output, None),
+            BuildAction::Link(link) => (&link.output, link.import_library()),
         };
-        std::iter::once(product.as_path()).chain(depfile.map(camino::Utf8PathBuf::as_path))
+        std::iter::once(product.as_path()).chain(second.map(camino::Utf8PathBuf::as_path))
     })
 }
 

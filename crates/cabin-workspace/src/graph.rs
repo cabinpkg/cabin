@@ -184,7 +184,7 @@ impl PackageGraph {
                 let built = if is_primary {
                     target.kind.is_default_buildable() || (dev_active && target.kind.is_dev_only())
                 } else {
-                    target.kind.produces_archive()
+                    target.kind.is_linkable()
                 };
                 if !built || !target.missing_required_features(enabled).is_empty() {
                     continue;

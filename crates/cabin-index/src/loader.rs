@@ -437,8 +437,9 @@ fn validate_links(
                     package: package.to_owned(),
                     version: version.to_owned(),
                     message: format!(
-                        "target {target:?} is header-only; only `library` targets produce a \
-                         linkable artifact that can embody a native-library identity"
+                        "target {target:?} is header-only; only `library` and `shared-library` \
+                         targets produce a linkable artifact that can embody a native-library \
+                         identity"
                     ),
                 });
             }

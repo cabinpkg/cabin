@@ -417,24 +417,46 @@ fn reverse_postorder<T: Copy + Eq + std::hash::Hash>(
     post
 }
 
-/// Every target the link of `start` reaches through any edge, private
-/// ones included since the final link ignores visibility, dependents
-/// before dependencies.  The target graph is acyclic, so this order
-/// resolves every archive in one left-to-right pass and no linker
-/// group is needed.
-fn link_closure<'a>(
+pub(super) fn is_shared_library(req: &PlanRequest<'_>, tid: &TargetId) -> bool {
+    find_target(&req.graph.packages[tid.0].package, &tid.1)
+        .is_some_and(|target| target.kind.produces_shared_library())
+}
+
+/// Where the link of `start` goes on from each target it reaches.  A
+/// link ignores visibility: an archive holds its own objects only, so
+/// whatever links it takes its dependencies too, private ones included.
+/// A shared library other than `start` is linked as it is, with what
+/// its own link took, so past one the link follows the public edges
+/// only: the ones through which `start`'s sources may name what lies
+/// there, and so must link it themselves.
+fn link_successors<'a>(
     start: &'a TargetId,
     resolved: &'a HashMap<TargetId, Vec<TargetDepEdge>>,
-) -> Vec<&'a TargetId> {
-    let deps = |tid: &'a TargetId| -> Vec<&'a TargetId> {
+    req: &'a PlanRequest<'_>,
+) -> impl Fn(&'a TargetId) -> Vec<&'a TargetId> {
+    move |tid| {
+        let linked_whole = tid != start && is_shared_library(req, tid);
         resolved
             .get(tid)
             .into_iter()
             .flatten()
+            .filter(|edge| edge.public || !linked_whole)
             .map(|edge| &edge.to)
             .collect()
-    };
-    reverse_postorder(deps(start), &deps)
+    }
+}
+
+/// Every target the link of `start` reaches, dependents before
+/// dependencies.  The target graph is acyclic, so this order resolves
+/// every archive in one left-to-right pass and no linker group is
+/// needed.
+pub(super) fn link_closure<'a>(
+    start: &'a TargetId,
+    resolved: &'a HashMap<TargetId, Vec<TargetDepEdge>>,
+    req: &'a PlanRequest<'_>,
+) -> Vec<&'a TargetId> {
+    let successors = link_successors(start, resolved, req);
+    reverse_postorder(successors(start), &successors)
 }
 
 /// The bare names one field of the resolved build flags
@@ -452,12 +474,14 @@ pub(super) fn collect_link_names(
     start: &TargetId,
     script: Option<&cabin_core::ResolvedProfileFlags>,
     resolved: &HashMap<TargetId, Vec<TargetDepEdge>>,
-    build_flags: &HashMap<usize, cabin_core::ResolvedProfileFlags>,
+    req: &PlanRequest<'_>,
     field: fn(&cabin_core::ResolvedProfileFlags) -> &[String],
     dedup: bool,
 ) -> Vec<String> {
+    let build_flags = req.build_flags;
+    let successors = link_successors(start, resolved, req);
     let linked: Vec<&TargetId> = std::iter::once(start)
-        .chain(link_closure(start, resolved))
+        .chain(link_closure(start, resolved, req))
         .collect();
     // Package edges come from linked targets only: a target the link
     // never reaches must not reorder its package.
@@ -471,8 +495,8 @@ pub(super) fn collect_link_names(
         linked
             .iter()
             .filter(|tid| tid.0 == pkg)
-            .flat_map(|tid| resolved.get(*tid).into_iter().flatten())
-            .map(|edge| edge.to.0)
+            .flat_map(|&tid| successors(tid))
+            .map(|to| to.0)
             .filter(|&to| to != pkg)
             .collect()
     });
@@ -513,7 +537,7 @@ pub(super) fn collect_system_link_args(
     repeat: bool,
 ) -> Vec<String> {
     let mut arguments = Vec::new();
-    for tid in link_closure(start, resolved) {
+    for tid in link_closure(start, resolved, req) {
         let Some(system) = provided(req, tid).filter(|system| !system.link_args.is_empty()) else {
             continue;
         };
@@ -527,8 +551,8 @@ pub(super) fn collect_system_link_args(
 }
 
 /// The libraries the link of `start` takes, dependents before
-/// dependencies: each library target's archive, or the files a build
-/// script supplies in its place.
+/// dependencies: each shared library, and each library target's
+/// archive, or the files a build script supplies in its place.
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) fn collect_link_libs(
     start: &TargetId,
@@ -536,11 +560,11 @@ pub(super) fn collect_link_libs(
     req: &PlanRequest<'_>,
     output_for_target: &HashMap<TargetId, Utf8PathBuf>,
 ) -> Vec<Utf8PathBuf> {
-    link_closure(start, resolved)
+    link_closure(start, resolved, req)
         .into_iter()
         .filter(|tid| {
             find_target(&req.graph.packages[tid.0].package, &tid.1)
-                .is_some_and(|target| target.kind.produces_archive())
+                .is_some_and(|target| target.kind.is_linkable())
         })
         .flat_map(|tid| {
             let supplied = req.build_script_outputs.get(tid);
@@ -550,6 +574,49 @@ pub(super) fn collect_link_libs(
             output_for_target.get(tid).into_iter().chain(files).cloned()
         })
         .collect()
+}
+
+/// The directories of the shared libraries `start` loads when it runs,
+/// those its shared libraries load in turn included.
+///
+/// # Errors
+///
+/// [`BuildError::SharedLibraryNameCollision`] when two of them share a
+/// target name, and with it a file name: the loader finds a shared
+/// library by its file name, so a process holds one of the two.  Names
+/// that differ only in case are one name to Windows and to a file
+/// system that ignores case.
+pub(super) fn shared_library_dirs(
+    start: &TargetId,
+    resolved: &HashMap<TargetId, Vec<TargetDepEdge>>,
+    req: &PlanRequest<'_>,
+    output_for_target: &HashMap<TargetId, Utf8PathBuf>,
+) -> Result<Vec<Utf8PathBuf>, BuildError> {
+    let deps = |tid: &TargetId| -> Vec<&TargetId> {
+        let edges = resolved.get(tid).into_iter().flatten();
+        edges.map(|edge| &edge.to).collect()
+    };
+    let mut named: HashMap<String, &TargetId> = HashMap::new();
+    let mut dirs: Vec<Utf8PathBuf> = Vec::new();
+    for tid in reverse_postorder([start], &deps) {
+        if !is_shared_library(req, tid) {
+            continue;
+        }
+        if let Some(first) = named.insert(tid.1.to_ascii_lowercase(), tid) {
+            return Err(BuildError::SharedLibraryNameCollision {
+                target: format_target_id(start, req.graph),
+                first: format_target_id(first, req.graph),
+                second: format_target_id(tid, req.graph),
+            });
+        }
+        // Its own directory: `layout::SHARED_LIBRARY_DIR`.
+        if tid != start
+            && let Some(dir) = output_for_target.get(tid).and_then(|lib| lib.parent())
+        {
+            dirs.push(dir.to_owned());
+        }
+    }
+    Ok(dirs)
 }
 
 /// The per-language parts of one source's compile.

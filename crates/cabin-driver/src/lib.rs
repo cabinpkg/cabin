@@ -34,7 +34,7 @@ pub mod lower;
 
 pub use action::{
     ArchiveAction, AssembleAction, BuildAction, CompileAction, CompileArguments, CompileMode,
-    LinkAction,
+    LinkAction, LinkOutput, SharedLibraryFormat,
 };
 pub use dialect::{Dialect, NinjaDeps, windows_quote_arg};
 pub use lower::{LoweredAction, LoweredActionKind, compile_argv, lower};

@@ -202,6 +202,27 @@ pub enum BuildError {
     #[error("target {0:?} has no source files; nothing to build")]
     EmptyTargetSources(String),
 
+    /// A program finds a shared library by its file name, which is
+    /// the target's name on every platform.
+    #[error(
+        "`{target}` would load two shared libraries of one file name, `{first}` and `{second}`; a process loads a shared library by its file name, so rename one of the two targets"
+    )]
+    SharedLibraryNameCollision {
+        target: String,
+        first: String,
+        second: String,
+    },
+
+    #[error(
+        "`{target}` is a shared library, which a build script and the tools it runs cannot load yet; link a `library` target into what the build machine runs"
+    )]
+    SharedLibraryOnBuildMachine { target: String },
+
+    #[error(
+        "the build directory holds a shared library in {dir}, and a run path cannot name a directory with `:` or `$` in it: programs would not find the library; choose a `--build-dir` without them"
+    )]
+    RunPathDirectory { dir: Utf8PathBuf },
+
     #[error("source path {path} for target {target:?} is not supported: {reason}")]
     InvalidSourcePath {
         target: String,

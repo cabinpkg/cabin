@@ -278,8 +278,8 @@ downloading the source archive:
 }
 ```
 
-- `targets` is keyed by the version's **library-like** target names (`library` and `header-only`
-  kinds); executables, tests, and examples never constrain consumers and are omitted.
+- `targets` is keyed by the version's **library-like** target names (`library`, `shared-library`
+  and `header-only` kinds); executables, tests, and examples never constrain consumers and are omitted.
 - `interface` maps a language key (`"c"`, `"c++"`) to a requirement cell.  A **missing** key is
   unconstrained; `"none"` marks the target's headers as not consumable from that language; a
   `{ "min": "<level>" }` table is a minimum-only requirement, and
@@ -307,9 +307,9 @@ claims without downloading the source archive:
 "links": { "z": "z" }
 ```
 
-- Keys are target names (only `library` targets may claim); values are the claimed identities.
-  Keys satisfy the target-name grammar, values the links identity grammar, and each identity
-  appears at most once - the manifest and publish rules, re-validated on load.
+- Keys are target names (only `library` and `shared-library` targets may claim); values are the
+  claimed identities.  Keys satisfy the target-name grammar, values the links identity grammar, and
+  each identity appears at most once - the manifest and publish rules, re-validated on load.
 - Each claimed target must also have a [standard metadata](#standard-metadata) row that is not
   `header-only`.  Publishing writes a row for every library-like target, so a missing row (or a
   header-only one) marks a claim the manifest's library-only rule would have rejected; the loader

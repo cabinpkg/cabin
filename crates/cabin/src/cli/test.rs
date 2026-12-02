@@ -334,6 +334,7 @@ pub(crate) fn test(
     populate_test_env_overlay(
         &mut test_plan,
         &prepared.graph,
+        &plan_graph,
         &prepared.profile,
         &prepared.build_root,
         &prepared.build_dir,
@@ -454,12 +455,14 @@ pub(crate) fn select_named_targets(
 }
 
 /// Attach the `CABIN_*` overlay produced by
-/// [`cabin_env::package_env`] to every executable in `plan`.  The
+/// [`cabin_env::package_env`] to every executable in `plan`, with the
+/// `PATH` a Windows test finds its shared libraries on.  The
 /// overlay is applied on top of the inherited environment at run
 /// time.  Fails when an executable's package is not in `graph`.
 fn populate_test_env_overlay(
     plan: &mut cabin_test::TestPlan,
     graph: &cabin_workspace::PackageGraph,
+    build_graph: &cabin_build::BuildGraph,
     profile: &cabin_core::ResolvedProfile,
     build_root: &std::path::Path,
     platform_dir: &std::path::Path,
@@ -490,6 +493,8 @@ fn populate_test_env_overlay(
             profile_dir: &profile_dir,
             inherited_build_dirs_in_use: in_use.as_deref(),
         });
+        failure = crate::cli::run::add_dll_dirs(&mut exe.env, build_graph, &exe.package, &exe.target)
+            .err();
     });
     if let Some(err) = failure {
         return Err(err);
@@ -746,6 +751,7 @@ mod tests {
                 ("demo".to_owned(), "demo_test".to_owned()),
                 Utf8PathBuf::from("build/dev/packages/demo/demo_test"),
             )]),
+            dll_dirs: std::collections::BTreeMap::new(),
             compile_commands: Vec::new(),
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
@@ -761,6 +767,7 @@ mod tests {
         let err = populate_test_env_overlay(
             &mut plan,
             &graph,
+            &build_graph,
             &dev_profile(),
             Path::new("build"),
             Path::new("build"),

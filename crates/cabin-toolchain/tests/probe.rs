@@ -70,6 +70,8 @@ fn ask(
             system_include_dirs: Vec::new(),
             defines: Vec::new(),
             instruction_sets: Vec::new(),
+            pic: false,
+            dynamic_runtime: false,
             provider_flags: Vec::new(),
             extra_flags: Vec::new(),
         },

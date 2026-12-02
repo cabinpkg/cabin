@@ -13,7 +13,8 @@
 //! The typed `CABIN_*` env overlay is built by
 //! `cabin_env::package_env`; this module only orchestrates.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -230,7 +231,7 @@ pub(crate) fn run(
     // The program inherits Cabin's environment with the `CABIN_*`
     // package overlay applied on top.
     let in_use = std::env::var_os(cabin_env::CABIN_BUILD_DIRS_IN_USE);
-    let env_overlay = cabin_env::package_env(&cabin_env::PackageEnvInputs {
+    let mut env_overlay = cabin_env::package_env(&cabin_env::PackageEnvInputs {
         manifest_dir: &run_target.manifest_dir,
         manifest_path: &run_target.manifest_path,
         package_name: run_target.package_name.as_str(),
@@ -240,6 +241,12 @@ pub(crate) fn run(
         profile_dir: &cabin_build::layout::profile_dir(&prepared.build_dir, &prepared.profile.name),
         inherited_build_dirs_in_use: in_use.as_deref(),
     });
+    add_dll_dirs(
+        &mut env_overlay,
+        &plan_graph,
+        run_target.package_name.as_str(),
+        &run_target.target_name,
+    )?;
 
     let mut shown = prepared.runner.clone();
     shown.push(display_run_path(&executable, &prepared.manifest_path));
@@ -455,6 +462,29 @@ fn display_run_path(executable: &Path, manifest_path: &Path) -> String {
             || executable.display().to_string(),
             |rel| rel.display().to_string(),
         )
+}
+
+/// Put on `env`'s `PATH`, ahead of the inherited one, the directories
+/// of the shared libraries the Windows program `package:target` loads
+/// ([`cabin_build::BuildGraph::dll_dirs`]): Windows finds a DLL
+/// outside the program's own directory nowhere else.
+pub(crate) fn add_dll_dirs(
+    env: &mut BTreeMap<String, OsString>,
+    graph: &cabin_build::BuildGraph,
+    package: &str,
+    target: &str,
+) -> Result<()> {
+    let Some(dirs) = graph.dll_dirs.get(&(package.to_owned(), target.to_owned())) else {
+        return Ok(());
+    };
+    let inherited = std::env::var_os("PATH");
+    let inherited = inherited.iter().flat_map(std::env::split_paths);
+    let dirs = dirs.iter().map(PathBuf::from);
+    let path = std::env::join_paths(dirs.chain(inherited)).with_context(|| {
+        format!("cannot put the shared libraries of `{package}:{target}` on PATH")
+    })?;
+    env.insert("PATH".to_owned(), path);
+    Ok(())
 }
 
 #[cfg(test)]

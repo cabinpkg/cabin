@@ -15,13 +15,14 @@ external linting.  Cabin accepts C++ sources in any target kind, including `exec
 
 ## Supported target kinds
 
-| Type          | Output                | Built by `cabin build` (default) | Run by `cabin test` |
-| ------------- | --------------------- | -------------------------------- | ------------------- |
-| `library`     | static archive (`.a`) | yes                              | no                  |
-| `header-only` | none                  | yes, graph/interface only        | no                  |
-| `executable`  | linked executable     | yes                              | no                  |
-| `test`        | linked executable     | no, only when explicit           | yes                 |
-| `example`     | linked executable     | no, only when explicit           | no                  |
+| Type             | Output                              | Built by `cabin build` (default) | Run by `cabin test` |
+| ---------------- | ----------------------------------- | -------------------------------- | ------------------- |
+| `library`        | static archive (`.a`)               | yes                              | no                  |
+| `shared-library` | [shared library](#shared-libraries) | yes                              | no                  |
+| `header-only`    | none                                | yes, graph/interface only        | no                  |
+| `executable`     | linked executable                   | yes                              | no                  |
+| `test`           | linked executable                   | no, only when explicit           | yes                 |
+| `example`        | linked executable                   | no, only when explicit           | no                  |
 
 `header-only` libraries declare `include-dirs` instead of `sources`; declaring `sources` on a
 `header-only` target is rejected at manifest-load time.  The other kinds all carry a `sources` list
@@ -43,8 +44,9 @@ The planner then:
   effective C standard (required; see [Language standards](language-standards.md));
 - compiles C++ sources with the **C++ compiler driver** (`c++` / `clang++` / `g++`) and the target's
   effective C++ standard (required);
-- chooses the **link driver** by walking the target's own objects plus every transitively reachable
-  library object: if any object came from a C++ source, or none came from a C or C++ source
+- chooses the **link driver** by walking the target's own objects plus the objects of every static
+  library its link takes (see [What gets linked](#what-gets-linked) for where a shared library ends
+  that walk): if any object came from a C++ source, or none came from a C or C++ source
   (assembly only), link with the C++ driver (the C driver when no C++ compiler resolves);
   otherwise link with the C driver.  Pure-C executables
   therefore stay off the C++ runtime; mixed targets inherit the C++ runtime as required.
@@ -73,6 +75,117 @@ There is no `language = "c"` / `language = "cpp"` switch on a package or target.
 behavior is decided by per-source classification (`.c` -> C, `.cc` / `.cpp` / `.cxx` -> C++) plus
 the target kind.  The *standard* each language compiles with is declared separately via `c-standard`
 / `cxx-standard` (package or target level); see [Language standards](language-standards.md).
+
+## Shared libraries
+
+A `shared-library` target links its objects into a shared library, which other targets link and
+programs load when they run.  It is declared as a `library` is: it lists `sources`, hands its
+`include-dirs`, `interface-defines` and interface standards to its consumers, and may claim
+[`links`](manifest.md#links).  `library` still means a static archive.  A package that offers both
+forms declares two targets, and a consumer names the one it links (`deps = ["z:z_shared"]`).
+
+```toml
+[target.greet]
+type = "shared-library"
+sources = ["src/greet.c"]
+include-dirs = ["include"]
+defines = ["GREET_BUILD"]    # this target's own compiles only
+```
+
+| Platform                      | Built file        | What a dependent links               |
+| ----------------------------- | ----------------- | ------------------------------------ |
+| Linux and other ELF platforms | `lib<name>.so`    | the same file                        |
+| macOS                         | `lib<name>.dylib` | the same file                        |
+| Windows, MSVC                 | `<name>.dll`      | the import library `<name>.lib`      |
+| Windows, MinGW-w64            | `lib<name>.dll`   | the import library `lib<name>.dll.a` |
+
+### What gets linked
+
+A link takes what its target reaches through `deps`, private edges included, and that holds for the
+link of a shared library as for a program's: the static libraries reached go into the file being
+linked.  A shared library met on the way is linked as it is.  Of what lies beyond it, the link
+takes only what that shared library's [public edges](manifest.md#edge-visibility) lead to: the
+targets whose headers the dependent may include itself.
+
+- A private static dependency stays inside the shared library.  Its consumers do not link it.
+- A public static dependency is given to the link of the shared library and to the link of each of
+  its consumers, with every library that static library itself depends on.  A consumer's linker
+  takes from the archive the code the shared library does not already give it, so the consumer can
+  end up with its own copy of that code and of any global state in it.  Keep a static library with
+  state private, and reach it through the shared library's own functions.
+- A public shared dependency is linked by each consumer as well.
+
+A C program that links a C++ shared library links with the C compiler driver: the shared library
+brings its own language runtime.  A C++ static library the shared library passes on through a public
+edge is the program's own to link, with the C++ driver.
+
+### Exported symbols
+
+Cabin passes no visibility flag.  GCC and Clang export every external symbol unless the sources
+or a `cflags` entry (`-fvisibility=hidden`) say otherwise.  A Windows DLL exports what is marked
+`__declspec(dllexport)` (MinGW-w64 exports everything when nothing is marked), and its consumers
+should see `__declspec(dllimport)`.  Select the exporting form with a macro in `defines`, which
+reaches the library's own compiles and not its consumers':
+
+```c
+#if !defined(_WIN32)
+#  define GREET_API __attribute__((visibility("default")))
+#elif defined(GREET_BUILD)
+#  define GREET_API __declspec(dllexport)
+#else
+#  define GREET_API __declspec(dllimport)
+#endif
+```
+
+`link.exe` writes an import library only for a DLL that exports a symbol, so a Windows shared
+library that exports nothing cannot be linked by another target.
+
+### Position-independent code
+
+With GCC and Clang, off Windows, the sources of a shared library and of every static library linked
+into one compile with `-fPIC`.  Other targets compile as before.  An assembly source is preprocessed
+with `-fPIC`, which defines `__PIC__`; whether what it assembles to is position-independent is the
+source's matter, as it is for an archive a [build script supplies](build-scripts.md#supplying-a-library).
+
+### Finding a shared library at run time
+
+A shared library is recorded under its file name alone: `SONAME` `lib<name>.so` on ELF, install name
+`@rpath/lib<name>.dylib` on macOS.  On those platforms every program and shared library Cabin links
+records, as its run path, the build directories of the shared libraries it loads, so a built
+program runs on the machine that built it without `LD_LIBRARY_PATH` or `DYLD_LIBRARY_PATH`.  An ELF
+run path separates its directories with `:` and gives `$` a meaning, so there a build with a shared
+library is refused when the path of the build directory contains either.
+
+Windows has no run path.  `cabin run` and `cabin test` put those directories at the front of the
+program's `PATH`; a program started another way needs the same.
+
+Each shared library is built in a directory of its own,
+`<build-dir>/<profile>/packages/<package>/.shared/<target>/`, so a directory a program searches
+holds that one library and nothing an earlier build left.
+
+A process finds a shared library by its file name, so a build is refused when one program would
+load two `shared-library` targets of the same name from different packages.  Names that differ only
+in the case of their letters count as the same.
+
+### Windows C runtime
+
+With `cl` and `clang-cl`, a build that builds a shared library compiles every source with `/MD`, so
+that a program and its DLLs share one C runtime and memory one of them allocates can be freed by
+another.  A build without a shared library keeps the compiler's default, the static runtime.  Cabin
+does not check a library built elsewhere, such as one a build script supplies: it must use the same
+runtime.
+
+### Not supported yet
+
+- `cabin install` installs executables alone, and refuses one that links a `shared-library` target
+  (see [Installing programs](installing-programs.md)).
+- A build script, and a tool it runs from `[build-dependencies]`, cannot link a `shared-library`
+  target.
+- A [build script](build-scripts.md) cannot supply a `shared-library` target's file: the libraries
+  it reports are `library` targets.
+- Versioned file names (`libgreet.so.1`) and compatibility versions.
+- A module that a program loads with `dlopen` or `LoadLibrary` instead of linking it, such as a
+  plugin or a Python extension.
 
 ## Manifest syntax
 
@@ -109,11 +222,11 @@ Common fields:
   see [System include directories](toolchains.md#system-include-directories).
 - `defines`: preprocessor defines applied to this target's compile actions only.
 - `interface-defines`: preprocessor defines applied to the compiles of this target's consumers,
-  with the same reach as `include-dirs` (`library` / `header-only` only).
+  with the same reach as `include-dirs` (`library` / `shared-library` / `header-only` only).
 - `deps`: explicit references to the linked targets:
   - same-package by bare name: `deps = ["lib"]`;
   - cross-package by bare package name: `deps = ["cabin-ports/zlib"]` resolves to the
-    `cabin-ports/zlib` package's sole `library` (or `header-only`) target, whatever it is named -
+    `cabin-ports/zlib` package's sole `library`, `shared-library` or `header-only` target, whatever it is named -
     `cabin-ports/zlib:z` when `z` is the only one;
   - qualified `package:target`: `deps = ["fmt:fmt"]` - the only spelling for a non-library
     dependency target (`deps = ["foo:opt"]`), and the required one when the dependency declares
@@ -132,13 +245,13 @@ Common fields:
   Any of these references may be wrapped in the table form `{ name = "fmt", public = true }` to
   declare the edge **public** - meaning this target's public headers include headers of that
   dependency.  String entries are private edges: the dependency's include dirs and interface
-  defines reach this target's compiles but not its consumers'.  Linking ignores visibility; see
-  [Edge visibility](manifest.md#edge-visibility).
+  defines reach this target's compiles but not its consumers'.  Linking ignores visibility, except
+  past a shared library; see [Edge visibility](manifest.md#edge-visibility).
 - `required-features`: package features that must all be enabled for this target to be built or
   used; see [Feature-gated targets](features.md#feature-gated-targets).  Entries must name features
   declared in this package's `[features]` table.
-- `links`: the native-library identity a `library` target claims (`links = "z"`), enforced unique
-  across a resolution graph; see [`links`](manifest.md#links).
+- `links`: the native-library identity a `library` or `shared-library` target claims
+  (`links = "z"`), enforced unique across a resolution graph; see [`links`](manifest.md#links).
 - `instruction-sets`: x86 instruction sets one of the target's C or C++ sources may use beyond the
   platform baseline; see [Per-source instruction sets](#per-source-instruction-sets).
 
@@ -211,7 +324,7 @@ them, unlike raw `cflags`.
 
 ## Default-build vs. explicit selection
 
-`cabin build` enumerates every `library`, `header-only`, and `executable` target in the selected
+`cabin build` enumerates every `library`, `shared-library`, `header-only`, and `executable` target in the selected
 packages.  A target whose [`required-features`](features.md#feature-gated-targets) are not all
 enabled is skipped by this enumeration (a note-worthy exception: when *every* default-buildable
 target is gated off, the build fails with an error naming the missing features instead of silently
@@ -232,10 +345,10 @@ enumeration; they reach the build graph in three ways:
 
 `cabin build` and `cabin check` build every default-buildable target of the selected packages, or
 only the targets that `--lib <NAME>`, `--bin <NAME>`, `--test <NAME>`, and `--example <NAME>` name;
-each flag may be repeated, and they combine.  `--lib` names a `library` or `header-only` target.  A
-name is looked up in the selected packages (`--package` / `--workspace` / `--exclude`), every
-package declaring it builds it, and a name that no selected package declares with that kind is an
-error.  On `cabin test`, `--test <NAME>` selects individual `test` targets the same way (see
+each flag may be repeated, and they combine.  `--lib` names a `library`, `shared-library`, or
+`header-only` target.  A name is looked up in the selected packages (`--package` / `--workspace` /
+`--exclude`), every package declaring it builds it, and a name that no selected package declares
+with that kind is an error.  On `cabin test`, `--test <NAME>` selects individual `test` targets the same way (see
 [`testing.md`](testing.md)).
 
 This keeps `cabin build` predictable: a package can ship tests and examples without forcing every
