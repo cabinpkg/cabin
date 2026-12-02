@@ -146,7 +146,8 @@ does an index entry published before a license was required.
 
 An optional machine-verifiable claim that the package's source tree came from a pinned upstream
 archive.  The URL must be credential-free HTTPS and the archive format is declared explicitly,
-never inferred from the URL.  Every [foundation port](foundation-ports.md) declares one.
+never inferred from the URL.  Every [foundation port](foundation-ports.md) declares one, and
+`cabin publish` accepts the table from a package of the `cabin-ports` scope alone.
 
 ```toml
 [package.upstream]

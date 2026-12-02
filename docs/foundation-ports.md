@@ -174,9 +174,10 @@ pin before use, so a stale or corrupt entry is a miss, never a substitution.
 
 - Not Cabin's public registry.  Cabin's registry layer is documented in
   [`registry-design.md`](registry-design.md) and evolves independently.
-- Not a private metadata dialect.  A port's provenance is the ordinary `[package.upstream]` table
-  every package may declare ([`manifest.md`](manifest.md#packageupstream)), which the hosted
-  registry's external verifier checks against the pinned upstream archive.
+- Not a private metadata dialect.  A port's provenance is the `[package.upstream]` table of the
+  manifest reference ([`manifest.md`](manifest.md#packageupstream)), which the hosted registry's
+  external verifier checks against the pinned upstream archive.  `cabin publish` and the hosted
+  registry accept the table from the `cabin-ports` scope alone, and require it there.
 - Not a submission queue.  New foundation ports require a curated review; this directory is
   intentionally small.
 - Not a vehicle for binary distribution.  Only source archives are supported.

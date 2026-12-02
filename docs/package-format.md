@@ -348,6 +348,9 @@ Behavioral notes specific to registry publish:
 - Published packages always declare a license: the publish is rejected at the same point when the
   manifest has no [`[package] license`](manifest.md#license).  Local-only builds, path
   dependencies, and `cabin package` may omit it.
+- [`[package.upstream]`](manifest.md#packageupstream) belongs to the `cabin-ports` scope: the
+  publish is rejected at the same point when a package of that scope declares none, or a package of
+  another scope declares one.  `cabin package` stages either.
 - `source.path` in the registry's package index file is the registry-relative reference described
   above, regardless of what the dry-run metadata happened to carry.  The registry crate normalizes
   this so static sparse-HTTP serving can read the same layout without rewriting.

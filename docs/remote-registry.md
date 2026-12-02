@@ -24,6 +24,12 @@
 > [`[package] license`](manifest.md#license) before any connection, and the registry rejects an
 > upload whose metadata lacks one.
 
+> **`[package.upstream]` belongs to the `cabin-ports` scope.** A package of that scope is a
+> [foundation port](foundation-ports.md), published as the recipe for the upstream archive it pins,
+> so it declares [`[package.upstream]`](manifest.md#packageupstream), and no package of another
+> scope does.  `cabin publish` rejects either mismatch before any connection, and the registry
+> rejects it in an upload.
+
 This is the authoritative contract for Cabin's remote registry protocol: exactly what the Cabin
 client (this repository) and a conforming registry server implement.  The registry *service*
 itself - accounts, token issuance, hosted storage - is not part of the Cabin crates; its hosted

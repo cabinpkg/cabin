@@ -69,7 +69,10 @@ pub struct RegistryPublishReport {
 /// [`PublishError::InvalidDependencyName`] for an unscoped package
 /// name or registry dependency key,
 /// [`PublishError::MissingLicense`] when the manifest declares no
-/// license, [`PublishError::StandardCompatibility`] when a PL1 lint rejects
+/// license, [`PublishError::PortWithoutUpstream`] or
+/// [`PublishError::UpstreamOutsidePorts`] when the scope and
+/// `[package.upstream]` disagree,
+/// [`PublishError::StandardCompatibility`] when a PL1 lint rejects
 /// the package, or [`PublishError::Registry`] when reading the PL3
 /// baseline or the registry write fails - the latter propagated from
 /// `publish_to_registry` (a respin without the opt-in, registry
@@ -108,6 +111,7 @@ fn run_workflow(
     require_scoped_name(&staged.name, workflow.manifest_path)?;
     require_scoped_dependency_names(&staged.metadata, workflow.manifest_path)?;
     require_license(&staged.metadata, workflow.manifest_path)?;
+    require_upstream_in_ports_scope(&staged.name, &staged.metadata, workflow.manifest_path)?;
     // Reject on a PL1 error before touching the registry; a passing
     // check returns the PL2/PL3 warnings to surface.
     let warnings = evaluate_lints(&staged, workflow.registry_dir)?;
@@ -166,6 +170,42 @@ pub fn require_license(
         });
     }
     Ok(())
+}
+
+/// The publish gate for foundation ports, fired beside
+/// [`require_scoped_name`] in every publish workflow: a package of the
+/// `cabin-ports` scope is published as the recipe for the upstream
+/// archive it pins, so it declares `[package.upstream]`, and no other
+/// package does.  The scope is matched whole.  This selects how the
+/// package is published and authorizes nothing: the hosted registry
+/// holds the same rule against whoever uploads (`api/src/publish.rs`).
+/// Local staging via `cabin package` stays ungated.
+///
+/// # Errors
+/// Returns [`PublishError::PortWithoutUpstream`] or
+/// [`PublishError::UpstreamOutsidePorts`] for the two mismatches.
+pub fn require_upstream_in_ports_scope(
+    name: &cabin_core::PackageName,
+    metadata: &cabin_package::metadata::PackageMetadata,
+    manifest_path: &Path,
+) -> Result<(), PublishError> {
+    let port = name.scope() == Some("cabin-ports");
+    if port == metadata.upstream.is_some() {
+        return Ok(());
+    }
+    let name = name.as_str().to_owned();
+    let manifest_path = manifest_path.display().to_string();
+    Err(if port {
+        PublishError::PortWithoutUpstream {
+            name,
+            manifest_path,
+        }
+    } else {
+        PublishError::UpstreamOutsidePorts {
+            name,
+            manifest_path,
+        }
+    })
 }
 
 /// The publish gate for bare dependency keys, fired beside

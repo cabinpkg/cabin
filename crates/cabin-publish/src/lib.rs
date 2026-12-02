@@ -38,5 +38,5 @@ pub use lints::{LintFinding, LintSeverity, manifest_findings, patch_release_find
 pub use registry::{
     RegistryPublishReport, RegistryPublishWorkflow, dry_run_against_file_registry,
     publish_to_file_registry, require_license, require_scoped_dependency_names,
-    require_scoped_name, staged_lint_warnings,
+    require_scoped_name, require_upstream_in_ports_scope, staged_lint_warnings,
 };
