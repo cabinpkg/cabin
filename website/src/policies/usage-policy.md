@@ -62,8 +62,8 @@ We do not allow content or activity on the Cabin registry that:
   get-rich-quick schemes
 - is using our servers for other automated excessive bulk activity or
   coordinated inauthentic activity, such as
-  - spamming
-  - cryptocurrency mining
+    - spamming
+    - cryptocurrency mining
 - is not functionally compatible with the `cabin` build tool (for example, a
   "package" cannot simply be a PNG or JPEG image, a movie file, or a text
   document uploaded directly to the registry)
@@ -235,12 +235,12 @@ sign-in, this should not be an additional barrier for most users.
 
 - If your report only involves information that is already public or can be
   shared publicly — for example, spam, name squatting, name trading, or
-  impersonation — please open an issue on our [issue
-  tracker](https://github.com/cabinpkg/cabin/issues).
+  impersonation — please open an issue on our
+  [issue tracker](https://github.com/cabinpkg/cabin/issues).
 - If your report involves suspected malware, sensitive material, another
   person's private information, or anything else that should not be posted
-  publicly, please use our [private reporting
-  form](https://github.com/cabinpkg/cabin/security/advisories/new) instead,
+  publicly, please use our
+  [private reporting form](https://github.com/cabinpkg/cabin/security/advisories/new) instead,
   even if the report is not a vulnerability in Cabin itself. This also applies
   to legal requests such as DMCA takedown notices.
 
