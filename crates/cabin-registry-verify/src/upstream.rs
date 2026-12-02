@@ -196,18 +196,6 @@ fn defect_reason(defect: MaterializeDefect) -> Reason {
 mod tests {
     use super::*;
 
-    fn declaration() -> UpstreamProvenance {
-        UpstreamProvenance::new(
-            "https://upstream.invalid/lib-1.0.tar.gz",
-            "sha256:9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
-            "tar.gz",
-            None,
-            Vec::new(),
-            Vec::new(),
-        )
-        .unwrap()
-    }
-
     /// The scratch here is a directory whose read-only subdirectory
     /// makes `remove_dir_all` fail, so any pre-checksum scratch work
     /// would surface as `Io` and fail this test.
@@ -225,7 +213,16 @@ mod tests {
         std::fs::write(locked.join("f"), b"x").unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
 
-        let outcome = check(&archive, &declaration(), &[], &Contents::new());
+        let declared = UpstreamProvenance::new(
+            "https://upstream.invalid/lib-1.0.tar.gz",
+            "sha256:9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
+            "tar.gz",
+            None,
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        let outcome = check(&archive, &declared, &[], &Contents::new());
         // Restore before asserting so the TempDir can drop either way.
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(
