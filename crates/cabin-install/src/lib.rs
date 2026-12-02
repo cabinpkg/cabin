@@ -18,6 +18,7 @@
 //!
 //! What to build, and which files a package offers, are the caller's.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -283,20 +284,20 @@ impl Root {
             .map_or_default(|index| packages.remove(index).files);
         // Names that differ only in case are one file where the file
         // system ignores case, so a root holds one of them everywhere.
-        let named = packages
+        // In one pass: a library's headers are thousands of names.
+        let mut named: HashMap<String, (&String, &String)> = packages
             .iter()
             .flat_map(|p| p.files.iter().map(move |f| (&p.name, &f.path)))
             .chain(earlier.iter().map(|f| (&package.name, &f.path)))
-            .chain(files.iter().map(|(name, _)| (&package.name, name)));
+            .map(|(owner, name)| (name.to_lowercase(), (owner, name)))
+            .collect();
         // shortcut: names that only Unicode normalization or full case
         // folding make one (composed and decomposed letters, `σ` and
         // `ς`), which APFS also takes for one name, are not compared;
         // add both when a package ships such a pair.
-        for (owner, other) in named {
-            let clash = |(name, _): &&(String, PathBuf)| {
-                name != other && name.to_lowercase() == other.to_lowercase()
-            };
-            if let Some((name, _)) = files.iter().find(clash) {
+        for (name, _) in files {
+            let first = named.insert(name.to_lowercase(), (&package.name, name));
+            if let Some((owner, other)) = first.filter(|(_, other)| *other != name) {
                 return Err(Error::Case {
                     file: name.clone(),
                     other: other.clone(),
