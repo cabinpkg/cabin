@@ -7,6 +7,9 @@
 //!   enumerated under the fixed exclusions and the manifest's optional
 //!   `include` list, and a deterministic `.zip` plus a canonical
 //!   per-version metadata document are written to an output directory.
+//!   A package that declares `[package.upstream]` is archived as a
+//!   recipe instead: its manifest, its declared patches and its root
+//!   build script, and none of its source tree.
 //! - `cabin init` and `cabin new`: a minimal `cabin.toml` plus a
 //!   binary or library C++ source tree are generated at a target
 //!   directory through the shared [`scaffold`] entry point so both CLI
@@ -96,6 +99,11 @@ pub struct StagedPackage {
 /// the `cabin-package`-level convenience that combines this with a
 /// disk write into `output_dir`.
 ///
+/// A package that declares `[package.upstream]` is staged as a recipe
+/// ([`archive::collect_recipe_files`]): its sources are in the
+/// upstream archive, so what each target declares is checked where the
+/// tree is rebuilt, not here.
+///
 /// The `project_override` argument lets the CLI hand in a
 /// pre-resolved `Package` from inside a workspace so member
 /// manifests with `dep = { workspace = true }` can be resolved
@@ -126,8 +134,8 @@ pub struct StagedPackage {
 /// [`archive::ensure_manifest_included`],
 /// [`archive::ensure_include_matched`]), and archive construction
 /// ([`archive::build_zip`]), and returns
-/// [`PackageError::SourceMissing`] for a target source the archive
-/// would not contain.  When the on-disk manifest carries
+/// [`PackageError::SourceMissing`] for a target source a source
+/// archive would not contain.  When the on-disk manifest carries
 /// `{ workspace = true }` markers - standard fields or dependency
 /// entries - rewriting them into the resolved literals yields
 /// [`PackageError::Io`] if the manifest cannot be re-read,
@@ -154,11 +162,29 @@ pub fn stage_with_project(
         }
         None => None,
     };
-    let files = package_files(
-        &validated.package,
-        &validated.package_root,
-        staging_exclude.as_deref(),
-    )?;
+    let files = match &validated.package.upstream {
+        Some(upstream) => {
+            // The tree rebuilt from the recipe is cut to `include`,
+            // which then has to keep the patches.
+            let include = &validated.package.include;
+            if let Some(patch) = upstream.patches().iter().find(|patch| {
+                !include.is_empty() && !archive::included(patch.as_str(), false, include)
+            }) {
+                return Err(PackageError::UpstreamPatchMissing {
+                    path: patch.as_str().to_owned(),
+                });
+            }
+            let files = archive::collect_recipe_files(&validated.package_root, upstream.patches())?;
+            archive::ensure_manifest_included(&files)?;
+            ensure_declared_patches_included(&validated.package, &files)?;
+            files
+        }
+        None => package_files(
+            &validated.package,
+            &validated.package_root,
+            staging_exclude.as_deref(),
+        )?,
+    };
 
     let manifest_substitute = resolve_manifest_substitute(&validated, workspace_dep_requirements)?;
 
@@ -178,12 +204,12 @@ pub fn stage_with_project(
     })
 }
 
-/// The files of `package`'s archive, collected from the package tree
-/// at `root` and held to what every archive must contain: the root
-/// manifest, a file for each `include` entry, each target's declared
-/// sources and each declared patch.  A recipe's reconstructed tree is
-/// collected through here too, so it holds exactly the files packaging
-/// that tree would.
+/// The files of `package`'s source tree, collected from the package
+/// tree at `root` and held to what every source tree must contain: the
+/// root manifest, a file for each `include` entry, each target's
+/// declared sources and each declared patch.  This is the archive of a
+/// package without `[package.upstream]`, and what a recipe's rebuilt
+/// tree is cut down to.
 ///
 /// # Errors
 /// Every error of [`archive::collect_package_files`],
@@ -671,6 +697,63 @@ demo = ["src/win32.c"]
         }
     }
 
+    /// A package that declares `[package.upstream]` is archived as its
+    /// recipe.  The files beside it stay out, and one of them that a
+    /// source archive refuses does not refuse the recipe.
+    #[test]
+    fn a_package_with_an_upstream_is_staged_as_its_recipe() {
+        let dir = TempDir::new().unwrap();
+        write_patched_upstream_package(&dir, true);
+        dir.child("build.c")
+            .write_str("int main(void) {}\n")
+            .unwrap();
+        dir.child("tests/main.c")
+            .write_str("int main(void) {}\n")
+            .unwrap();
+        dir.child("patches/unused.patch").write_str("").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("src", dir.path().join("link")).unwrap();
+        let staged = stage_with_project(
+            &dir.path().join("cabin.toml"),
+            None,
+            None,
+            &cabin_core::WorkspaceDepRequirements::default(),
+        )
+        .unwrap();
+        let zip = zip::ZipArchive::new(std::io::Cursor::new(&staged.archive_bytes)).unwrap();
+        let names: Vec<_> = zip.file_names().map(Result::unwrap).collect();
+        assert_eq!(names, ["build.c", "cabin.toml", "patches/0001-fix.patch"]);
+        assert_eq!(staged.metadata.source.kind, "recipe");
+        assert_eq!(staged.metadata.build_script, Some("build.c"));
+    }
+
+    /// A recipe carries the bytes of the committed files themselves,
+    /// never what a link points at.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_patch_refuses_the_recipe() {
+        let dir = TempDir::new().unwrap();
+        write_patched_upstream_package(&dir, false);
+        dir.child("outside.patch").write_str("").unwrap();
+        dir.child("patches").create_dir_all().unwrap();
+        std::os::unix::fs::symlink(
+            dir.path().join("outside.patch"),
+            dir.path().join("patches/0001-fix.patch"),
+        )
+        .unwrap();
+        let err = stage_with_project(
+            &dir.path().join("cabin.toml"),
+            None,
+            None,
+            &cabin_core::WorkspaceDepRequirements::default(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&err, PackageError::SymlinkNotSupported(path) if path == "patches/0001-fix.patch"),
+            "{err}"
+        );
+    }
+
     #[test]
     fn staging_requires_declared_upstream_patches_in_the_archive() {
         let dir = TempDir::new().unwrap();
@@ -703,6 +786,32 @@ demo = ["src/win32.c"]
             }
             other => panic!("expected UpstreamPatchMissing, got {other:?}"),
         }
+    }
+
+    /// The tree rebuilt from a recipe is cut to `include`, so a patch
+    /// it leaves out would be missing where the package is built.
+    #[test]
+    fn a_recipe_whose_include_omits_a_declared_patch_is_refused() {
+        let dir = TempDir::new().unwrap();
+        write_patched_upstream_package(&dir, true);
+        let manifest = std::fs::read_to_string(dir.path().join("cabin.toml")).unwrap();
+        let stage = |include: &str| {
+            dir.child("cabin.toml")
+                .write_str(&manifest.replacen("[package]", &format!("[package]\n{include}"), 1))
+                .unwrap();
+            stage_with_project(
+                &dir.path().join("cabin.toml"),
+                None,
+                None,
+                &cabin_core::WorkspaceDepRequirements::default(),
+            )
+        };
+        assert!(stage(r#"include = ["src", "patches"]"#).is_ok());
+        let err = stage(r#"include = ["src"]"#).unwrap_err();
+        assert!(
+            matches!(&err, PackageError::UpstreamPatchMissing { path } if path == "patches/0001-fix.patch"),
+            "{err}"
+        );
     }
 
     #[test]

@@ -84,6 +84,6 @@ a C/C++ compiler is missing.  The tests
 for the examples consuming `cabin-ports/*` packages are `#[ignore]`d because they need outbound
 network; run them with `FOUNDATION_PORTS_DIR=<dir> cargo test --test cabin_examples -- --ignored`,
 where `<dir>` holds the pinned foundation ports
-([`docs/foundation-ports.md`](../docs/foundation-ports.md#the-pinned-catalog)).  They stage those
-ports into a local file registry through the publisher's staging step - downloading the pinned
-upstream archives - and build each example against that registry with `--index-path`.
+([`docs/foundation-ports.md`](../docs/foundation-ports.md#the-pinned-catalog)).  They publish those
+ports into a local file registry as recipes, beside the pinned upstream archives they download,
+and build each example against that registry with `--index-path`.

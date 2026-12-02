@@ -59,10 +59,11 @@ script, and neither does the registry.
 
 The hosted registry's [verifier](remote-registry.md#verification-lifecycle) requires the declared
 script to be the one in the archive.  For a package with
-[`[package.upstream]`](manifest.md#packageupstream) it also refuses a script that is the upstream
-archive's own file at that path, unchanged (`upstream_build_script`): a build script there is one a
-declared copy step or patch puts there or changes, and a patch deletes an upstream `build.c` that is
-not meant to be one.
+[`[package.upstream]`](manifest.md#packageupstream), which is archived as a
+[recipe](artifacts.md#recipes), the script is the recipe's root `build.c` or `build.cpp`: Cabin and
+the verifier refuse one in the upstream tree, whether the upstream archive ships it or a declared
+copy step or patch puts it there (`upstream_build_script`), and a patch deletes an upstream
+`build.c`.
 
 ## Which commands run build scripts
 

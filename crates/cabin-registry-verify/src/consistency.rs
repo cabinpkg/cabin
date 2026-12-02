@@ -73,16 +73,20 @@ pub(crate) fn check(
     // package would extract but fail to build (the planner emits a
     // compile action for a file that is not there) - a verified
     // version consumers cannot build.  Header-only targets declare no
-    // sources (the parser enforces it), so they check nothing.
-    for target in &package.targets {
-        for source in target.declared_sources() {
-            match cabin_package::archive::source_entry(source) {
-                Some(path) if files.contains_key(&path) => {}
-                // A source path that does not reduce to a plain
-                // relative path cannot name an archive entry;
-                // `validate_publishable` already rejected escaping or
-                // absolute ones, so this is the archive missing it.
-                _ => return Ok(Err(Reason::MissingSource)),
+    // sources (the parser enforces it), so they check nothing.  A
+    // recipe's sources are in the upstream archive: the upstream pass
+    // holds the rebuilt tree to the same rule.
+    if package.upstream.is_none() {
+        for target in &package.targets {
+            for source in target.declared_sources() {
+                match cabin_package::archive::source_entry(source) {
+                    Some(path) if files.contains(&path) => {}
+                    // A source path that does not reduce to a plain
+                    // relative path cannot name an archive entry;
+                    // `validate_publishable` already rejected escaping or
+                    // absolute ones, so this is the archive missing it.
+                    _ => return Ok(Err(Reason::MissingSource)),
+                }
             }
         }
     }
@@ -113,7 +117,7 @@ pub(crate) fn check(
     // `revision` being threaded in separately.
     // An archive holding both build scripts derives none: declaring
     // either is then a mismatch, and neither runs undeclared.
-    let build_script = cabin_package::archive::build_script(files.keys().map(String::as_str))
+    let build_script = cabin_package::archive::build_script(files.iter().map(String::as_str))
         .ok()
         .flatten();
     let expected = serde_json::to_value(canonical_metadata(&package, archive, build_script))

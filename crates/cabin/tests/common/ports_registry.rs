@@ -1,11 +1,10 @@
 //! Registry-fixture staging for integration tests that consume
 //! `cabin-ports/*` packages.
 //!
-//! Fixtures are generated through the foundation-port publisher's
-//! own staging step (`cabin_publish::upstream`): materialization
-//! from the pinned archive, then the file-registry publish.  Tests
-//! therefore consume byte-identical packages to what the publisher
-//! stages, instead of hand-written index metadata that could drift
+//! Fixtures are staged through `cabin_publish::upstream`: each port
+//! is published as its recipe, beside the upstream archive it pins.
+//! Tests therefore rebuild and consume the packages a registry
+//! serves, instead of hand-written index metadata that could drift
 //! from the real conversion rules.
 
 use std::fs;
@@ -119,7 +118,6 @@ struct StagedCommitted {
 
 fn stage(ports_dir: &Path, cache_dir: &Path, work_dir: &Path, fetch: ArchiveFetch) -> PathBuf {
     let registry_dir = work_dir.join("registry");
-    let sources_dir = work_dir.join("src");
     let ports_cache = cache_dir.join("ports");
     // `<prefix>/<name>/<version>/` directories; a file registry
     // accepts packages in any order, so no publication order is needed.
@@ -134,19 +132,14 @@ fn stage(ports_dir: &Path, cache_dir: &Path, work_dir: &Path, fetch: ArchiveFetc
         ports_dir.display()
     );
     for package_dir in package_dirs {
-        stage_committed_package(
-            &package_dir,
-            &ports_cache,
-            &sources_dir,
-            &registry_dir,
-            fetch,
-        )
-        .unwrap_or_else(|err| {
-            panic!(
-                "staging {} into the fixture registry: {err}",
-                package_dir.display()
-            )
-        });
+        stage_committed_package(&package_dir, &ports_cache, &registry_dir, fetch).unwrap_or_else(
+            |err| {
+                panic!(
+                    "staging {} into the fixture registry: {err}",
+                    package_dir.display()
+                )
+            },
+        );
     }
     registry_dir
 }

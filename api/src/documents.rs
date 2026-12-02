@@ -135,17 +135,18 @@ pub fn package_json(
         for revision in revisions.iter().filter(|r| r.version == row.version) {
             let path =
                 crate::publish::source_path(scope, package, &revision.version, &revision.revision);
+            let stored = stored_entry(&name, &revision.version, &revision.metadata_json)?;
             let mut listed = serde_json::json!({
                 "checksum": revision.checksum,
                 "published-at": revision.published_at,
-                "source": { "type": "archive", "path": path, "format": "zip" },
+                "source": {
+                    "type": stored.get("source").map(|source| &source["type"]),
+                    "path": path,
+                    "format": "zip",
+                },
             });
             if revision.revision != row.revision {
-                let own = resolution_fields(&stored_entry(
-                    &name,
-                    &revision.version,
-                    &revision.metadata_json,
-                )?);
+                let own = resolution_fields(&stored);
                 if own != current {
                     listed["resolution"] = Value::Object(own);
                     schema = 2;
@@ -411,7 +412,7 @@ mod tests {
                 std::iter::repeat_n(seed, 64).collect::<String>()
             ),
             published_at: format!("2026-01-01T00:00:0{seed}Z"),
-            metadata_json: r#"{"dependencies":{}}"#.to_owned(),
+            metadata_json: r#"{"dependencies":{},"source":{"type":"archive"}}"#.to_owned(),
         }
     }
 
@@ -568,6 +569,25 @@ mod tests {
             err.contains("missing from the verified revision set"),
             "{err}"
         );
+    }
+
+    /// Each revision is listed as what it was published as: a version
+    /// republished as a recipe keeps its superseded source archive.
+    #[test]
+    fn package_json_lists_each_revision_under_its_own_source_type() {
+        let mut recipe = revision("1.0.0", REV_B, 'b');
+        recipe.metadata_json = r#"{"dependencies":{},"source":{"type":"recipe"}}"#.to_owned();
+        let body = package_json(
+            "cabin-ports",
+            "fmt",
+            &[row("1.0.0", REV_B, &recipe.metadata_json, false)],
+            &[revision("1.0.0", REV_A, 'a'), recipe],
+        )
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let revisions = &value["versions"]["1.0.0"]["revisions"];
+        assert_eq!(revisions[REV_A]["source"]["type"], "archive");
+        assert_eq!(revisions[REV_B]["source"]["type"], "recipe");
     }
 
     #[test]

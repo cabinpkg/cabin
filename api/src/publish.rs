@@ -66,6 +66,8 @@ pub const METADATA_NOT_CANONICAL: &str =
 pub const UNSUPPORTED_SCHEMA: &str = "unsupported metadata schema";
 pub const IDENTITY_MISMATCH: &str =
     "metadata name, version, or source path does not match the request URL";
+pub const PORT_RECIPE_MISMATCH: &str = "a cabin-ports package declares upstream and is published as a recipe; \
+     no other package declares upstream or is a recipe";
 pub const INVALID_NAME: &str = "invalid package name";
 pub const RESERVED_NAME: &str = "package name is reserved";
 /// The deterministic anti-typosquat reject (`docs/remote-registry.md`,
@@ -101,6 +103,9 @@ pub const LINKS_TARGET_NOT_LIBRARY: &str = "links claims must name library targe
      claimed target needs a `standards` row that is not header-only";
 pub const LINKS_NOT_SORTED: &str = "links targets must be listed in ascending order; the \
      canonical package metadata document renders the table name-sorted";
+
+/// The scope of the Foundation Ports.
+const PORTS_SCOPE: &str = "cabin-ports";
 
 /// Mirror of the client-side `cabin_core::MAX_COPY_STEPS` cap.
 const MAX_UPSTREAM_COPY_STEPS: usize = 16;
@@ -345,7 +350,7 @@ fn folded_paths_conflict(first: &str, second: &str) -> bool {
 
 /// Lexical mirror of the client's patch-path rules: the same path
 /// shape as copy paths, and the guaranteed-dead-end conflict set - a
-/// patch path is excluded from the verifier's tree comparison, so
+/// patch file is placed in the rebuilt tree at its own path, so
 /// any collision (byte-identical, case-folded, or nesting) with a
 /// copy path, another patch, or the root manifest is rejected.
 fn validate_upstream_patches(patches: &[String], plan_paths: &[&str]) -> Result<(), &'static str> {
@@ -431,11 +436,19 @@ pub fn validate_metadata(
     let canonical_name = format!("{url_scope}/{url_name}");
     if parsed.name != canonical_name
         || parsed.version != url_version
-        || parsed.source.kind != "archive"
+        || !matches!(parsed.source.kind.as_str(), "archive" | "recipe")
         || parsed.source.format != "zip"
         || parsed.source.path != source_path(url_scope, url_name, url_version, revision)
     {
         return Err(IDENTITY_MISMATCH);
+    }
+    // A recipe is rebuilt on its user's machine from the upstream
+    // archive it pins, so only the reviewed ports scope publishes one;
+    // and what declares `upstream` is a recipe, as the verifier
+    // derives from the archived manifest.
+    let recipe = parsed.source.kind == "recipe";
+    if recipe != (url_scope == PORTS_SCOPE) || recipe != parsed.upstream.is_some() {
+        return Err(PORT_RECIPE_MISMATCH);
     }
     if !is_valid_publish_name(url_scope, url_name) {
         return Err(INVALID_NAME);
@@ -941,7 +954,7 @@ mod tests {
         format!(
             r#"{{
   "schema": 1,
-  "name": "fmtlib/fmt",
+  "name": "cabin-ports/fmt",
   "version": "1.0.0",
   "dependencies": {{}},
   "upstream": {upstream},
@@ -949,8 +962,8 @@ mod tests {
   "yanked": false,
   "checksum": "sha256:aa",
   "source": {{
-    "type": "archive",
-    "path": "../../archives/fmtlib/fmt/fmtlib-fmt-1.0.0-{REV}.zip",
+    "type": "recipe",
+    "path": "../../archives/cabin-ports/fmt/cabin-ports-fmt-1.0.0-{REV}.zip",
     "format": "zip"
   }}
 }}"#
@@ -958,6 +971,55 @@ mod tests {
     }
 
     const UPSTREAM_SHA: &str = "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23";
+
+    /// A package of the ports scope declares `upstream` and is a
+    /// recipe; no other package does either.
+    #[test]
+    fn a_recipe_is_what_a_port_publishes_and_nothing_else_does() {
+        let upstream = format!(
+            r#""upstream": {{
+    "url": "https://example.com/fmt-1.0.0.tar.gz",
+    "checksum": "sha256:{UPSTREAM_SHA}",
+    "format": "tar.gz"
+  }},
+  "#
+        );
+        let admit = |scope: &str, upstream: &str, kind: &str| {
+            let body = format!(
+                r#"{{
+  "schema": 1,
+  "name": "{scope}/fmt",
+  "version": "1.0.0",
+  "dependencies": {{}},
+  {upstream}"license": "MIT",
+  "yanked": false,
+  "checksum": "sha256:aa",
+  "source": {{
+    "type": "{kind}",
+    "path": "../../archives/{scope}/fmt/{scope}-fmt-1.0.0-{REV}.zip",
+    "format": "zip"
+  }}
+}}"#
+            );
+            validate_metadata(scope, "fmt", "1.0.0", REV, body.as_bytes()).map(|_| ())
+        };
+        assert_eq!(admit("cabin-ports", &upstream, "recipe"), Ok(()));
+        assert_eq!(admit("fmtlib", "", "archive"), Ok(()));
+        for (scope, upstream, kind) in [
+            ("fmtlib", upstream.as_str(), "recipe"),
+            ("fmtlib", "", "recipe"),
+            ("cabin-ports", "", "recipe"),
+            ("cabin-ports", upstream.as_str(), "archive"),
+            ("cabin-ports", "", "archive"),
+            ("fmtlib", upstream.as_str(), "archive"),
+        ] {
+            assert_eq!(
+                admit(scope, upstream, kind),
+                Err(PORT_RECIPE_MISMATCH),
+                "{scope} {kind} {upstream}"
+            );
+        }
+    }
 
     #[test]
     fn validate_metadata_accepts_upstream_provenance() {
@@ -970,7 +1032,8 @@ mod tests {
     "copy": [{{"from": "support/config.h.in", "to": "config.h"}}]
   }}"#
         ));
-        let parsed = validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap();
+        let parsed =
+            validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap();
         let upstream = parsed.upstream.expect("upstream parsed");
         assert_eq!(upstream.url, "https://example.com/fmt-1.0.0.tar.gz");
         assert_eq!(upstream.strip_prefix.as_deref(), Some("fmt-1.0.0"));
@@ -982,7 +1045,7 @@ mod tests {
         let body = upstream_metadata_json(&format!(
             r#"{{"url": "https://example.com/fmt.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip"}}"#
         ));
-        validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap();
+        validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap();
     }
 
     #[test]
@@ -998,7 +1061,7 @@ mod tests {
                 r#"{{"url": "{url}", "checksum": "sha256:{UPSTREAM_SHA}", "format": "tar.gz"}}"#
             ));
             assert_eq!(
-                validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
                 INVALID_UPSTREAM_URL,
                 "url: {url}"
             );
@@ -1019,7 +1082,7 @@ mod tests {
                 r#"{{"url": "https://example.com/a.zip", "checksum": "{checksum}", "format": "zip"}}"#
             ));
             assert_eq!(
-                validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
                 INVALID_UPSTREAM_CHECKSUM,
                 "checksum: {checksum}"
             );
@@ -1033,7 +1096,7 @@ mod tests {
                 r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "{format}"}}"#
             ));
             assert_eq!(
-                validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
                 UNSUPPORTED_UPSTREAM_FORMAT,
                 "format: {format}"
             );
@@ -1049,7 +1112,7 @@ mod tests {
                 r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "strip-prefix": "{prefix}"}}"#
             ));
             assert_eq!(
-                validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
                 INVALID_UPSTREAM_STRIP_PREFIX,
                 "prefix: {prefix}"
             );
@@ -1068,7 +1131,7 @@ mod tests {
                 r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "copy": [{{"from": "{from}", "to": "{to}"}}]}}"#
             ));
             assert_eq!(
-                validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
                 INVALID_UPSTREAM_COPY_PATH,
                 "copy: {from} -> {to}"
             );
@@ -1089,7 +1152,7 @@ mod tests {
                 r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "copy": [{{"from": "{from}", "to": "{to}"}}]}}"#
             ));
             assert_eq!(
-                validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
                 INVALID_UPSTREAM_COPY_PATH,
                 "copy: {from} -> {to}"
             );
@@ -1106,7 +1169,7 @@ mod tests {
                 r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "copy": [{{"from": "{path}", "to": "b"}}]}}"#
             ));
             assert_eq!(
-                validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
                 INVALID_UPSTREAM_COPY_PATH,
                 "path len {}",
                 path.len()
@@ -1121,7 +1184,7 @@ mod tests {
             r#"{{"url": "{url}", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip"}}"#
         ));
         assert_eq!(
-            validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+            validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
             INVALID_UPSTREAM_URL
         );
     }
@@ -1134,7 +1197,7 @@ mod tests {
             r#"{{"url": "https://example.com/a.tar.gz", "checksum": "sha256:{UPSTREAM_SHA}", "format": "tar.gz", "strip-prefix": "{prefix}", "copy": [{{"from": "{from}", "to": "b"}}]}}"#
         ));
         assert_eq!(
-            validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+            validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
             INVALID_UPSTREAM_COPY_PATH
         );
     }
@@ -1151,7 +1214,7 @@ mod tests {
                 r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "copy": {copies}}}"#
             ));
             assert_eq!(
-                validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
                 INVALID_UPSTREAM_COPY_PATH,
                 "copies: {copies}"
             );
@@ -1168,7 +1231,7 @@ mod tests {
             copies = steps.join(",")
         ));
         assert_eq!(
-            validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+            validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
             TOO_MANY_UPSTREAM_COPIES
         );
     }
@@ -1178,7 +1241,8 @@ mod tests {
         let body = upstream_metadata_json(&format!(
             r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "patches": ["patches/0001-fix-msvc-build.patch"], "copy": [{{"from": "scripts/config.h.prebuilt", "to": "config.h"}}]}}"#
         ));
-        let parsed = validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap();
+        let parsed =
+            validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap();
         let upstream = parsed.upstream.expect("upstream block parsed");
         assert_eq!(upstream.patches, ["patches/0001-fix-msvc-build.patch"]);
     }
@@ -1202,7 +1266,7 @@ mod tests {
                 r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "patches": [{patch:?}]}}"#
             ));
             assert_eq!(
-                validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
                 INVALID_UPSTREAM_PATCH_PATH,
                 "{patch:?}"
             );
@@ -1231,7 +1295,7 @@ mod tests {
                 r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", {case}}}"#
             ));
             assert_eq!(
-                validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
                 INVALID_UPSTREAM_PATCH_PATH,
                 "{case}"
             );
@@ -1248,7 +1312,7 @@ mod tests {
             patches = entries.join(",")
         ));
         assert_eq!(
-            validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+            validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
             TOO_MANY_UPSTREAM_PATCHES
         );
     }
@@ -1261,7 +1325,7 @@ mod tests {
             r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "mirror": "x"}}"#
         ));
         assert_eq!(
-            validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+            validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
             METADATA_NOT_CANONICAL
         );
 
@@ -1271,7 +1335,7 @@ mod tests {
             r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "sha256": "{UPSTREAM_SHA}"}}"#
         ));
         assert_eq!(
-            validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+            validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
             METADATA_NOT_CANONICAL
         );
     }

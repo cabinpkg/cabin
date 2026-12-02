@@ -1,17 +1,12 @@
-//! The canonical staging step for a committed package that declares
-//! `[package.upstream]`: resolve its pinned archive through a
-//! content-addressed cache, materialize it through
-//! [`cabin_artifact::materialize_upstream`] (the pipeline the registry
-//! verifier replays), lay the committed patch files on top, and write
-//! the committed manifest last.  The result is an ordinary package
-//! directory, ready for [`crate::publish_to_file_registry`] or
-//! `cabin publish`.
+//! Staging a committed package that declares `[package.upstream]` into
+//! a file registry a build can read without the network: publish its
+//! recipe, and put the upstream archive the recipe pins where a build
+//! that reads the registry looks for it
+//! (`upstream/sha256/<hex>.<format>` under the registry root).
 //!
-//! The foundation-port publisher and Cabin's own `cabin-ports/*`
-//! registry fixtures both stage through this module, so the fixtures
-//! are byte-identical to what the publisher stages.  Port discovery,
-//! the `cabin-ports` naming policy, publication order, and preflight
-//! probes belong to the publisher, not here.
+//! Cabin's own `cabin-ports/*` registry fixtures and benchmarks stage
+//! through this module.  Port discovery, publication order, and
+//! preflight probes belong to the caller, not here.
 //!
 //! Only the archive download uses the network, through
 //! [`cabin_index_http::upstream::fetch`]; its integrity comes from the
@@ -23,24 +18,16 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use cabin_core::{PackageName, UpstreamFormat, UpstreamProvenance};
-use camino::Utf8Path;
 use thiserror::Error;
 
 use crate::{PublishError, RegistryPublishReport, RegistryPublishWorkflow};
 
-/// One committed package directory and the declarations staging it
-/// reads.
+/// A package and the upstream archive its manifest pins.
 #[derive(Debug, Clone, Copy)]
 pub struct UpstreamPackage<'a> {
     pub name: &'a PackageName,
     pub version: &'a semver::Version,
-    /// The declared provenance the shared materializer runs.
     pub upstream: &'a UpstreamProvenance,
-    /// The committed package directory; declared patches are read
-    /// from it.
-    pub committed_dir: &'a Path,
-    /// The manifest that publishes, verbatim.
-    pub manifest: &'a str,
 }
 
 /// Where [`resolve_archive`] may get a package's pinned archive.
@@ -80,24 +67,6 @@ pub enum UpstreamStageError {
         label: String,
         actual: String,
         expected: String,
-    },
-
-    #[error(
-        "package directory {} already exists; stage into a fresh sources directory",
-        path.display()
-    )]
-    PackageDirExists { path: PathBuf },
-
-    #[error(
-        "declared patch path {} is (or crosses) a symlink; commit regular files",
-        path.display()
-    )]
-    SymlinkedPatch { path: PathBuf },
-
-    #[error("materializing {package}: {source}")]
-    Materialize {
-        package: String,
-        source: cabin_artifact::MaterializeError,
     },
 
     #[error("{}: {message}", path.display())]
@@ -188,80 +157,10 @@ fn download_pinned(
     Ok(())
 }
 
-/// Materialize `package` from `archive` into `package_dir`, which
-/// must not exist yet, and write the committed manifest last.  The
-/// committed directory is never mutated.
-///
-/// # Errors
-/// A pre-existing `package_dir`, a symlinked declared patch, a
-/// materialization defect, and I/O failures.
-pub fn materialize(
-    package: &UpstreamPackage<'_>,
-    archive: &Path,
-    package_dir: &Path,
-) -> Result<(), UpstreamStageError> {
-    // Materialization extracts on top of this directory without ever
-    // clearing it, so a directory left by a previous run could
-    // smuggle stale files into the packaged archive.
-    if package_dir.exists() {
-        return Err(UpstreamStageError::PackageDirExists {
-            path: package_dir.to_path_buf(),
-        });
-    }
-    fs::create_dir_all(package_dir).map_err(|source| io_error("creating", package_dir, source))?;
-
-    // Patch bytes come from the committed package directory - the
-    // same files the packaged archive will carry.
-    let mut fetch_patch = |path: &Utf8Path| {
-        let committed = committed_patch_path(package.committed_dir, path).map_err(|err| {
-            cabin_artifact::MaterializeError::Io {
-                path: package.committed_dir.join(path.as_std_path()),
-                source: io::Error::other(err.to_string()),
-            }
-        })?;
-        match fs::read(&committed) {
-            Ok(bytes) => Ok(cabin_artifact::PatchFetch::Found(bytes)),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                Ok(cabin_artifact::PatchFetch::Missing)
-            }
-            Err(source) => Err(cabin_artifact::MaterializeError::Io {
-                path: committed,
-                source,
-            }),
-        }
-    };
-    cabin_artifact::materialize_upstream(package.upstream, archive, package_dir, &mut fetch_patch)
-        .map_err(|source| UpstreamStageError::Materialize {
-            package: package.label(),
-            source,
-        })?;
-
-    // Place the declared patch files at their declared paths - the
-    // published archive carries them, and the shared pipeline already
-    // proved none shadows a produced file.
-    for path in package.upstream.patches() {
-        let committed = committed_patch_path(package.committed_dir, path)?;
-        let placed = package_dir.join(path.as_std_path());
-        if let Some(parent) = placed.parent() {
-            fs::create_dir_all(parent).map_err(|source| io_error("creating", parent, source))?;
-        }
-        fs::copy(&committed, &placed).map_err(|source| io_error("placing", &placed, source))?;
-    }
-
-    // Written last: the upstream archive extracts on top of
-    // `package_dir`, so an upstream shipping its own root `cabin.toml`
-    // would otherwise overwrite the committed manifest and publish in
-    // its place.
-    let manifest_path = package_dir.join("cabin.toml");
-    fs::write(&manifest_path, package.manifest)
-        .map_err(|source| io_error("writing the manifest into", package_dir, source))
-}
-
 /// Stage the committed package at `committed_dir` into the file
-/// registry at `registry_dir`: [`resolve_archive`] under
-/// `archive_cache`, [`materialize`] into
-/// `<sources_dir>/<base name>/<version>`, then publish that directory.
-/// Returns the staged directory and the publish report.
+/// registry at `registry_dir`: publish its recipe, and copy the
+/// upstream archive [`resolve_archive`] finds under `archive_cache` to
+/// the registry's `upstream/sha256/<hex>.<format>`.
 ///
 /// # Errors
 /// An unreadable or unparsable manifest, one without a `[package]`
@@ -270,10 +169,9 @@ pub fn materialize(
 pub fn stage_committed_package(
     committed_dir: &Path,
     archive_cache: &Path,
-    sources_dir: &Path,
     registry_dir: &Path,
     fetch: ArchiveFetch,
-) -> Result<(PathBuf, RegistryPublishReport), UpstreamStageError> {
+) -> Result<RegistryPublishReport, UpstreamStageError> {
     let manifest_path = committed_dir.join("cabin.toml");
     let manifest = fs::read_to_string(&manifest_path)
         .map_err(|source| io_error("reading", &manifest_path, source))?;
@@ -294,16 +192,10 @@ pub fn stage_committed_package(
         name: &declared.name,
         version: &declared.version,
         upstream,
-        committed_dir,
-        manifest: &manifest,
     };
     let archive = resolve_archive(&package, archive_cache, fetch)?;
-    let package_dir = sources_dir
-        .join(package.name.base_name())
-        .join(package.version.to_string());
-    materialize(&package, &archive, &package_dir)?;
     let report = crate::publish_to_file_registry(RegistryPublishWorkflow {
-        manifest_path: &package_dir.join("cabin.toml"),
+        manifest_path: &manifest_path,
         registry_dir,
         resolved_project: None,
         workspace_dep_requirements: cabin_core::WorkspaceDepRequirements::default(),
@@ -315,7 +207,12 @@ pub fn stage_committed_package(
         package: package.label(),
         source,
     })?;
-    Ok((package_dir, report))
+    let carried = registry_dir.join(cabin_artifact::cache::upstream_archive_path(upstream));
+    if let Some(parent) = carried.parent() {
+        fs::create_dir_all(parent).map_err(|source| io_error("creating", parent, source))?;
+    }
+    fs::copy(&archive, &carried).map_err(|source| io_error("copying to", &carried, source))?;
+    Ok(report)
 }
 
 fn io_error(action: &'static str, path: &Path, source: io::Error) -> UpstreamStageError {
@@ -324,29 +221,6 @@ fn io_error(action: &'static str, path: &Path, source: io::Error) -> UpstreamSta
         path: path.to_path_buf(),
         source,
     }
-}
-
-/// Resolve a declared patch path inside the committed package
-/// directory, refusing symlinks on every component below it - the
-/// bytes entering the published archive must be the committed
-/// regular files themselves, never something a link points at.
-/// Declared patch entries are exempt from the verifier's tree
-/// comparison, so a followed link would smuggle uncommitted
-/// host-local bytes into a verified package.
-fn committed_patch_path(
-    committed_dir: &Path,
-    path: &Utf8Path,
-) -> Result<PathBuf, UpstreamStageError> {
-    let mut current = committed_dir.to_path_buf();
-    for component in path.as_str().split('/') {
-        current.push(component);
-        if let Ok(metadata) = fs::symlink_metadata(&current)
-            && metadata.file_type().is_symlink()
-        {
-            return Err(UpstreamStageError::SymlinkedPatch { path: current });
-        }
-    }
-    Ok(current)
 }
 
 /// Content-addressed slot for a pinned upstream archive, keyed by the
@@ -378,76 +252,26 @@ fn archive_matches(path: &Path, expected_hex: &str) -> Result<bool, UpstreamStag
 
 #[cfg(test)]
 mod tests {
+    use assert_fs::prelude::*;
+
     use super::*;
 
-    fn provenance(hex: &str, strip_prefix: Option<&str>) -> UpstreamProvenance {
-        UpstreamProvenance::new(
-            "https://ports.invalid/zlib-1.3.1.tar.gz",
-            &format!("sha256:{hex}"),
-            "tar.gz",
-            strip_prefix.map(str::to_owned),
-            Vec::new(),
-            Vec::new(),
-        )
-        .unwrap()
-    }
+    const MANIFEST: &str = r#"[package]
+name = "cabin-ports/zlib"
+version = "1.3.1"
+license = "Zlib"
+c-standard = "c11"
 
-    fn zlib<'a>(
-        name: &'a PackageName,
-        version: &'a semver::Version,
-        upstream: &'a UpstreamProvenance,
-        committed_dir: &'a Path,
-        manifest: &'a str,
-    ) -> UpstreamPackage<'a> {
-        UpstreamPackage {
-            name,
-            version,
-            upstream,
-            committed_dir,
-            manifest,
-        }
-    }
+[package.upstream]
+url = "https://ports.invalid/zlib-1.3.1.tar.gz"
+checksum = "sha256:9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
+format = "tar.gz"
 
-    /// Build a gzipped tarball from `(path, contents)` entries and
-    /// return `(bytes, sha256_hex)`.
-    fn tar_gz(entries: &[(&str, &str)]) -> (Vec<u8>, String) {
-        use sha2::Digest as _;
-        let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        let mut builder = tar::Builder::new(encoder);
-        for (rel, body) in entries {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(body.len() as u64);
-            header.set_mode(0o644);
-            header.set_entry_type(tar::EntryType::Regular);
-            header.set_cksum();
-            builder
-                .append_data(&mut header, rel, body.as_bytes())
-                .unwrap();
-        }
-        let bytes = builder.into_inner().unwrap().finish().unwrap();
-        let hex = cabin_core::hash::hex_digest(&sha2::Sha256::digest(&bytes));
-        (bytes, hex)
-    }
-
-    /// The committed-patch resolver is the only barrier between a
-    /// symlinked patch file and the published archive.
-    #[cfg(unix)]
-    #[test]
-    fn a_symlinked_committed_patch_is_refused() {
-        let dir = assert_fs::TempDir::new().unwrap();
-        let package_dir = dir.path().join("ports/zlib/1.3.1");
-        fs::create_dir_all(package_dir.join("patches")).unwrap();
-        fs::write(dir.path().join("outside.patch"), "not committed\n").unwrap();
-        std::os::unix::fs::symlink(
-            dir.path().join("outside.patch"),
-            package_dir.join("patches/0001-fix.patch"),
-        )
-        .unwrap();
-
-        let err = committed_patch_path(&package_dir, Utf8Path::new("patches/0001-fix.patch"))
-            .unwrap_err();
-        assert!(err.to_string().contains("symlink"), "{err}");
-    }
+[target.zlib]
+type = "library"
+sources = ["zlib.c"]
+"#;
+    const PIN: &str = "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23";
 
     /// A cache miss under `CacheOnly` must fail before any network
     /// machinery runs: the fixture pins an RFC 2606 `.invalid` host,
@@ -456,83 +280,51 @@ mod tests {
     #[test]
     fn cache_only_staging_fails_on_a_cache_miss_without_downloading() {
         let dir = assert_fs::TempDir::new().unwrap();
-        let (name, version) = (
-            PackageName::new("cabin-ports/zlib").unwrap(),
-            semver::Version::new(1, 3, 1),
-        );
-        let upstream = provenance(&"a".repeat(64), None);
-        let package = zlib(&name, &version, &upstream, dir.path(), "");
-        let err = resolve_archive(
-            &package,
+        dir.child("port/cabin.toml").write_str(MANIFEST).unwrap();
+        let err = stage_committed_package(
+            &dir.path().join("port"),
             &dir.path().join("cache/ports"),
+            &dir.path().join("registry"),
             ArchiveFetch::CacheOnly,
         )
         .unwrap_err();
         let message = err.to_string();
         assert!(
-            message.contains("no cached archive for cabin-ports/zlib 1.3.1")
-                && message.contains("downloads are disabled"),
+            message.contains("no cached archive for cabin-ports/zlib 1.3.1"),
             "{message}"
         );
+        assert!(message.contains("downloads are disabled"), "{message}");
     }
 
-    /// The committed manifest is written *after* materialization, so
-    /// an upstream archive shipping its own root `cabin.toml` cannot
-    /// displace what publishes.
+    /// A staged registry is all a build needs: the recipe, and the
+    /// upstream archive where a build that reads the registry looks.
     #[test]
-    fn an_upstream_root_manifest_never_displaces_the_committed_one() {
-        const COMMITTED: &str = r#"[package]
-name = "cabin-ports/zlib"
-version = "1.3.1"
-"#;
+    fn staging_publishes_the_recipe_and_carries_its_upstream_archive() {
         let dir = assert_fs::TempDir::new().unwrap();
-        let (bytes, hex) = tar_gz(&[
-            (
-                "zlib-1.3.1/cabin.toml",
-                r#"[package]
-name = "upstream-decoy"
-version = "9.9.9"
-"#,
-            ),
-            ("zlib-1.3.1/zlib.c", "int z(void) { return 0; }\n"),
-        ]);
-        let cache = dir.path().join("cache/ports");
-        let slot = cache.join("archives/sha256").join(format!("{hex}.tar.gz"));
-        fs::create_dir_all(slot.parent().unwrap()).unwrap();
-        fs::write(&slot, &bytes).unwrap();
-
-        let (name, version) = (
-            PackageName::new("cabin-ports/zlib").unwrap(),
-            semver::Version::new(1, 3, 1),
-        );
-        let upstream = provenance(&hex, Some("zlib-1.3.1"));
-        let package = zlib(&name, &version, &upstream, dir.path(), COMMITTED);
-        let archive = resolve_archive(&package, &cache, ArchiveFetch::CacheOnly).unwrap();
-        assert_eq!(archive, slot);
-        let package_dir = dir.path().join("src/zlib/1.3.1");
-        materialize(&package, &archive, &package_dir).unwrap();
+        // The pin is never checked against these bytes' contents
+        // here, only against their hash.
+        let archive = b"upstream bytes";
+        let hex = cabin_core::Checksum::of_bytes(archive).hex().to_owned();
+        dir.child("port/cabin.toml")
+            .write_str(&MANIFEST.replace(PIN, &hex))
+            .unwrap();
+        dir.child(format!("cache/archives/sha256/{hex}.tar.gz"))
+            .write_binary(archive)
+            .unwrap();
+        let registry = dir.path().join("registry");
+        let report = stage_committed_package(
+            &dir.path().join("port"),
+            &dir.path().join("cache"),
+            &registry,
+            ArchiveFetch::CacheOnly,
+        )
+        .unwrap();
+        assert_eq!(report.name.as_str(), "cabin-ports/zlib");
         assert_eq!(
-            fs::read_to_string(package_dir.join("cabin.toml")).unwrap(),
-            COMMITTED
+            fs::read(registry.join(format!("upstream/sha256/{hex}.tar.gz"))).unwrap(),
+            archive
         );
-        assert!(package_dir.join("zlib.c").is_file());
-    }
-
-    /// Materialization extracts without clearing, so staging into a
-    /// package directory left by a previous run must refuse instead
-    /// of packaging stale files.
-    #[test]
-    fn staging_refuses_a_reused_package_directory() {
-        let dir = assert_fs::TempDir::new().unwrap();
-        let stale = dir.path().join("src/zlib/1.3.1");
-        fs::create_dir_all(&stale).unwrap();
-        let (name, version) = (
-            PackageName::new("cabin-ports/zlib").unwrap(),
-            semver::Version::new(1, 3, 1),
-        );
-        let upstream = provenance(&"a".repeat(64), None);
-        let package = zlib(&name, &version, &upstream, dir.path(), "");
-        let err = materialize(&package, &dir.path().join("missing.tar.gz"), &stale).unwrap_err();
-        assert!(err.to_string().contains("already exists"), "{err}");
+        let index = fs::read_to_string(registry.join("packages/cabin-ports/zlib.json")).unwrap();
+        assert!(index.contains(r#""type": "recipe""#), "{index}");
     }
 }

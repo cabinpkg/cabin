@@ -21,7 +21,7 @@ use cabin_package::archive::BUILD_SCRIPT_NAMES;
 use camino::Utf8Path;
 use thiserror::Error;
 
-use crate::materialize::{MaterializeError, PatchFetch, materialize_upstream};
+use crate::materialize::{MaterializeDefect, MaterializeError, PatchFetch, materialize_upstream};
 use crate::patch::{create_would_conflict, path_is_case_exact};
 
 const MANIFEST: &str = "cabin.toml";
@@ -171,6 +171,21 @@ impl Recipe {
             if create_would_conflict(tree, script).map_err(|source| io_error(tree, source))? {
                 return Err(RecipeError::UpstreamBuildScript(script));
             }
+        }
+
+        // The manifest replaces a root `cabin.toml` upstream ships.  A
+        // directory of that name, or another spelling of it, would make
+        // the tree depend on whether the filesystem ignores case.
+        let replaces = path_is_case_exact(tree, MANIFEST)
+            .map_err(|source| io_error(tree, source))?
+            && tree.join(MANIFEST).is_file();
+        if !replaces
+            && create_would_conflict(tree, MANIFEST).map_err(|source| io_error(tree, source))?
+        {
+            return Err(
+                MaterializeError::Defect(MaterializeDefect::ArchiveInvalid(Some("file set")))
+                    .into(),
+            );
         }
 
         // The recipe's files go on top: its patches, which
@@ -426,6 +441,45 @@ include-dirs = ["include"]
             matches!(result, Err(RecipeError::UpstreamBuildScript("build.cpp"))),
             "{result:?}"
         );
+    }
+
+    /// The manifest replaces a root `cabin.toml` the upstream archive
+    /// ships; where the archive holds another spelling of the name or
+    /// a directory there, a filesystem that ignores case would build
+    /// another tree, so every host refuses.
+    #[test]
+    fn an_upstream_entry_in_the_manifests_place_is_refused() {
+        let dir = TempDir::new().unwrap();
+        let rebuild = |name: &str, extra: (&str, &str)| {
+            let archive = dir.path().join(format!("{name}.tar.gz"));
+            let mut upstream = UPSTREAM.to_vec();
+            upstream.push(extra);
+            let checksum = upstream_archive(&archive, &upstream);
+            let recipe = dir.child(format!("{name}-recipe"));
+            recipe
+                .child("cabin.toml")
+                .write_str(&manifest(&checksum, ""))
+                .unwrap();
+            Recipe::load(recipe.path())
+                .unwrap()
+                .rebuild(&archive, &dir.path().join(format!("{name}-tree")))
+        };
+        rebuild("replaced", ("cabin.toml", "upstream's own\n")).unwrap();
+        for (name, extra) in [
+            ("respelled", ("Cabin.toml", "upstream's own\n")),
+            ("directory", ("cabin.toml/notes.txt", "a directory\n")),
+        ] {
+            let result = rebuild(name, extra);
+            assert!(
+                matches!(
+                    result,
+                    Err(RecipeError::Materialize(MaterializeError::Defect(
+                        MaterializeDefect::ArchiveInvalid(Some("file set"))
+                    )))
+                ),
+                "{name}: {result:?}"
+            );
+        }
     }
 
     /// The checks packaging runs hold for the rebuilt tree: here a

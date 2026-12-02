@@ -88,6 +88,30 @@ pub fn collect_package_files(
     exclude_dir: Option<&Path>,
     include: &[Utf8PathBuf],
 ) -> Result<Vec<PackageFile>, PackageError> {
+    collect(root, exclude_dir, (!include.is_empty()).then_some(include))
+}
+
+/// The files of the recipe of the package at `root`: its root
+/// manifest, its root build script and the files at or below
+/// `patches`, the paths its `[package.upstream]` declares, collected as
+/// [`collect_package_files`] collects a listed path.  Nothing else
+/// under `root` is read, so a file beside them can neither enter the
+/// recipe nor refuse it.
+///
+/// # Errors
+/// As [`collect_package_files`], for the entries it reads.
+pub fn collect_recipe_files(
+    root: &Path,
+    patches: &[Utf8PathBuf],
+) -> Result<Vec<PackageFile>, PackageError> {
+    collect(root, None, Some(patches))
+}
+
+fn collect(
+    root: &Path,
+    exclude_dir: Option<&Path>,
+    include: Option<&[Utf8PathBuf]>,
+) -> Result<Vec<PackageFile>, PackageError> {
     let mut out = Vec::new();
     walk(root, root, exclude_dir, include, &mut out)?;
     out.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
@@ -196,8 +220,6 @@ pub fn build_script<'a>(
 /// Reject an `include` entry no collected file is at or below: it
 /// would silently ship a package without the files it was meant to
 /// carry (a header-only target declares no sources to catch it).
-/// Staging-only - the verifier's upstream tree legitimately lacks a
-/// listed `patches/` directory and the root manifest.
 ///
 /// # Errors
 /// Returns [`PackageError::IncludeMatchedNothing`] for the first such
@@ -285,10 +307,10 @@ fn below(path: &str, base: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-/// Whether the walk keeps `rel` under a non-empty `include`: the root
+/// Whether the walk keeps `rel` under `include`: the root
 /// manifest, the root build script, anything at or below a listed
 /// path, and a directory on the way down to one.
-fn included(rel: &str, is_dir: bool, include: &[Utf8PathBuf]) -> bool {
+pub(crate) fn included(rel: &str, is_dir: bool, include: &[Utf8PathBuf]) -> bool {
     rel == ROOT_MANIFEST_NAME
         || (!is_dir && BUILD_SCRIPT_NAMES.contains(&rel))
         || include
@@ -300,7 +322,7 @@ fn walk(
     root: &Path,
     dir: &Path,
     exclude_dir: Option<&Path>,
-    include: &[Utf8PathBuf],
+    include: Option<&[Utf8PathBuf]>,
     out: &mut Vec<PackageFile>,
 ) -> Result<(), PackageError> {
     let read = fs::read_dir(dir).map_err(|source| PackageError::Io {
@@ -324,11 +346,11 @@ fn walk(
         let Some(name) = name_os.to_str() else {
             // No `include` entry can name a non-UTF-8 component, so the
             // entry refuses the package only inside a listed directory.
-            if include.is_empty()
-                || include
+            if include.is_none_or(|include| {
+                include
                     .iter()
                     .any(|entry| below(&rel_str(root, dir), entry.as_str()))
-            {
+            }) {
                 return Err(PackageError::NonUtf8Path { path });
             }
             continue;
@@ -337,7 +359,9 @@ fn walk(
             path: path.clone(),
             source,
         })?;
-        if !include.is_empty() && !included(&rel_str(root, &path), file_type.is_dir(), include) {
+        if include
+            .is_some_and(|include| !included(&rel_str(root, &path), file_type.is_dir(), include))
+        {
             continue;
         }
         if file_type.is_symlink() {

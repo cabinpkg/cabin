@@ -3,7 +3,10 @@
 `cabin package` and `cabin publish --dry-run` run the same staging pipeline:
 
 1. Validate the package's `cabin.toml`.
-2. Walk the source tree under the include / exclude policy.
+2. Walk the source tree under the include / exclude policy.  A package that declares
+   [`[package.upstream]`](manifest.md#packageupstream) is archived as a
+   [recipe](artifacts.md#recipes) instead: its `cabin.toml`, the patches the manifest declares and
+   its root build script, and nothing else of the directory.
 3. Build a deterministic `.zip` archive whose root holds `cabin.toml`.
 4. Compute the archive's SHA-256 digest.
 5. Generate canonical per-version JSON metadata in the same shape a Cabin file registry serves to
@@ -162,7 +165,9 @@ when there is one, and only the files at or below a listed path, matched by whol
 components and exact spelling (`include` matches neither `includes/` nor `Include/`).  The walk
 never enters a directory outside the list and skips every unlisted entry, so nothing outside the
 listed paths can refuse the package, while the exclusions above still apply inside them.  An entry that matches no file, and a list that leaves out
-a declared source or patch, fail staging.
+a declared source or patch, fail staging.  For a [recipe](artifacts.md#recipes) the list cuts the
+tree rebuilt from it instead: staging refuses only a list that leaves out a declared patch, and an
+entry that matches no file or a declared source the tree lacks is refused where the tree is rebuilt.
 
 A `.cabinignore` file format is **not** part of the current local archive format and should not be
 implemented opportunistically.
@@ -208,8 +213,9 @@ Before archive bytes are written, `cabin-package` validates:
   single-component `strip-prefix`, canonical portable copy paths, safe non-conflicting `patches`
   entries - see [`manifest.md`](manifest.md#packageupstream)); packaging carries it into the
   canonical metadata (the URL in its normalized serialization) and never fetches it.  Every
-  declared `patches` entry must additionally name a file the archive walk collected - the patch
-  files ship inside the published archive - or staging fails with
+  declared `patches` entry must additionally name a file of the package directory that
+  `[package] include`, when the manifest has one, keeps - the patch
+  files ship inside the recipe and stay in the tree rebuilt from it - or staging fails with
   `manifest declares upstream patch <path> but the package archive would not contain it`; and each
   such file must be at most 1 MiB (the same cap the verifier applies), or staging fails with
   `upstream patch <path> is <n> bytes; at most <limit> are supported`.
@@ -227,7 +233,8 @@ If the archive enumeration yields no `cabin.toml` at the root the run fails with
 would not contain cabin.toml`.  Every target source must be a file the enumeration collected, so a
 source that is absent, or that sits under an excluded directory such as `build/`, fails staging with
 `target "<name>" declares source <path> but the package archive would not contain it` instead of
-publishing a version the registry verifier rejects as `missing_source`.
+publishing a version the registry verifier rejects as `missing_source`.  A recipe's sources are in
+the upstream archive, which packaging never fetches, so they are checked where the tree is rebuilt.
 
 ## Canonical metadata
 
@@ -272,12 +279,12 @@ publishing a version the registry verifier rejects as `missing_source`.
 | `build` *(optional)* | The package's `[profile]` plus any general `[target.'cfg(...)'.profile]` and named `[target.'cfg(...)'.profile.<name>]` overrides.  Named entries carry an optional profile-name discriminator.  Omitted when empty. |
 | `compiler_wrapper` *(optional)* | The workspace root's `[build] compiler-wrapper` declaration, written as the typed compiler-wrapper request. Environment- or CLI-derived wrapper selections are deliberately not written here. Omitted when no wrapper was declared. See [`compiler-cache.md`](compiler-cache.md). |
 | `links` *(optional)* | Declared per-target [`links`](manifest.md#links) claims, as a `{ "<target>": "<identity>" }` map sorted by target name.  A pure projection of the manifest so index consumers can run the post-resolution uniqueness check without downloading the archive.  Omitted when no target declares one. |
-| `upstream` *(optional)* | The manifest's `[package.upstream]` provenance declaration: `url` (in its normalized `url`-crate serialization - lowercased scheme and host), the upstream archive's algorithm-prefixed `checksum` (distinct from the document's own published-archive `checksum` below), `format`, optional `strip-prefix`, the `patches` list, and the `copy` steps (`patches` and `copy` are each omitted when empty; `patches` renders between `strip-prefix` and `copy`, matching the manifest's only valid layout).  Inert for consumers; the hosted registry's external verifier checks the published tree against the pinned archive ([`remote-registry.md`](remote-registry.md#the-verifiers-checks)).  Omitted when the manifest declares none. |
+| `upstream` *(optional)* | The manifest's `[package.upstream]` provenance declaration: `url` (in its normalized `url`-crate serialization - lowercased scheme and host), the upstream archive's algorithm-prefixed `checksum` (distinct from the document's own published-archive `checksum` below), `format`, optional `strip-prefix`, the `patches` list, and the `copy` steps (`patches` and `copy` are each omitted when empty; `patches` renders between `strip-prefix` and `copy`, matching the manifest's only valid layout).  What a [recipe](artifacts.md#recipes) is rebuilt from; the hosted registry's external verifier rebuilds it the same way ([`remote-registry.md`](remote-registry.md#the-verifiers-checks)).  Omitted when the manifest declares none. |
 | `license` *(optional)* | The manifest's [`license`](manifest.md#license) SPDX expression, exactly as written.  Omitted when the manifest declares none, which only local staging with `cabin package` allows: every publish requires it ([`manifest.md`](manifest.md#license)). |
 | `build-script` *(optional)* | The [build script](build-scripts.md) in the archive's root, `"build.c"` or `"build.cpp"`.  Omitted when the archive holds none.  A package whose root holds both is not packaged. |
 | `yanked` | Always `false` from `cabin package`. |
 | `checksum` | `sha256:<hex>` digest of the archive bytes the run produced.  Its leading 16 hex characters are the [packaging revision](package-index.md#packaging-revisions) this document describes. |
-| `source.type` | Always `"archive"`. |
+| `source.type` | `"recipe"` when the manifest declares `[package.upstream]`, otherwise `"archive"`. |
 | `source.format` | Always `"zip"`. |
 | `source.path` | File-registry relative reference: `../archives/<name>/<name>-<version>-<revision>.zip` for a bare name, `../../archives/<scope>/<name>/<scope>-<name>-<version>-<revision>.zip` for a scoped one (the index document nests one scope directory deeper, and the filename embeds the scope and the packaging revision).  Dry-run staging records this value for parity with the package-index `source` block.  It does not publish that path. |
 

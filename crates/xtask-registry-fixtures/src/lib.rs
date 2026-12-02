@@ -59,10 +59,11 @@ links = "withdep-native"
         source: "src/withdep.cc",
         code: "void withdep() {}\n",
     },
+    // A port, packaged as a recipe: its source file is not in it.
     Package {
         name: "withupstream",
         manifest: r#"[package]
-name = "smoke/withupstream"
+name = "cabin-ports/withupstream"
 version = "0.3.0"
 license = "MIT"
 c-standard = "c11"
