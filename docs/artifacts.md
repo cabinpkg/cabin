@@ -55,7 +55,7 @@ version carries a `source` block alongside its `checksum`:
 
 | Field | Allowed values | Description |
 | --- | --- | --- |
-| `type` | `"archive"` | Local source archive. |
+| `type` | `"archive"`, `"recipe"` | What the archive holds: the package's source tree, or a [recipe](#recipes) for it. |
 | `format` | `"zip"` | Zip archive. |
 | `path` | non-empty string | Filesystem path to a file inside the index root.  Relative paths resolve against the directory containing the `<package>.json` index file. |
 
@@ -63,6 +63,40 @@ version carries a `source` block alongside its `checksum`:
 characters are the revision id.  A version `cabin fetch` or `cabin build` is asked to materialize
 must carry at least one revision; resolver-only fixtures may omit the axis entirely.  Which revision
 is fetched comes from the lockfile's pin, falling back to the version's current one.
+
+## Recipes
+
+A revision whose `source` has `"type": "recipe"` stores a recipe in place of the package's source
+tree: the package's `cabin.toml`, which declares
+[`[package.upstream]`](manifest.md#packageupstream), the patch files that table lists, and the
+package's root `build.c` or `build.cpp` when it has one.  The archive follows the format above, and
+its `checksum` - the digest the lockfile pins - is the recipe's.  Each of those files is the one
+spelled exactly so: `Build.c` is not a build script on any host, and of two entries that differ
+only by case or Unicode normalization the first is the one extracted, as for an
+[upstream archive](foundation-ports.md#materialization-pipeline).
+
+A recipe holds no other file, and that is what makes an archive one.  Cabin refuses a `recipe`
+whose archive holds anything else, and refuses an `archive` that holds a manifest declaring
+`[package.upstream]` and nothing but that manifest's recipe files.  The checksum a lockfile pins
+therefore pins which of the two the archive is, whatever an index calls it.
+
+Cabin rebuilds the source tree on the machine that builds the package:
+
+1. Find the upstream archive the manifest pins: in the cache, else at
+   `upstream/sha256/<hex>.<format>` under the root of a local index, else by downloading the pinned
+   URL as [`foundation-ports.md`](foundation-ports.md#materialization-pipeline) step 1 describes.
+   Wherever the bytes come from, they enter the cache only once they hash to the pinned SHA-256.
+2. Extract the archive and apply the declared `strip-prefix`, `copy` steps, and patches, through
+   the same pipeline.
+3. Refuse a root `build.c` or `build.cpp` that the upstream archive or a patch supplied: a build
+   script is a file of the recipe.
+4. Place the recipe's patch files, its build script, and last its `cabin.toml` in the tree.
+5. Keep the files `cabin package` would archive from that tree - the manifest's
+   [`include`](manifest.md#package) applies - and require what packaging requires: every declared
+   source and patch is among them.
+
+`--offline` never downloads, so the upstream archive has to be in the cache or in the local index.
+`cabin vendor` copies a recipe as it is and does not copy its upstream archive.
 
 ## Cache layout
 
@@ -80,10 +114,22 @@ system; see the precedence chain below):
         cabin.toml
         include/
         src/
+  upstream/
+    sha256/
+      <upstream hex>.tar.gz
+  recipes/
+    sha256/
+      <hex>/
+        cabin.toml
+        include/
+        src/
 ```
 
 - The archive cache key is the lower-case hex of the archive's SHA-256.
 - The source cache key is the same hex; the extracted tree lives at `sources/sha256/<hex>/`.
+- The tree rebuilt from a [recipe](#recipes) lives at `recipes/sha256/<hex>/` instead, under the
+  recipe archive's hex.  The upstream archive it pins is kept under that archive's own SHA-256 and
+  declared format (`.tar.gz` or `.zip`), and is hashed again before each use.
 - If a cached archive's bytes still hash to the expected value, it is reused as-is.
 - If a cached source directory exists and its `cabin.toml` matches the resolved name and version, it
   is reused as-is.

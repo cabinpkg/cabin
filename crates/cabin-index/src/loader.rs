@@ -10,7 +10,7 @@ use serde::Deserialize;
 use crate::error::IndexError;
 use crate::model::{
     BuildScript, IndexEntry, IndexPackageDependency, PackageIndex, ResolutionMetadata,
-    RevisionMetadata, SourceLocation, VersionMetadata,
+    RevisionMetadata, SourceKind, SourceLocation, VersionMetadata,
 };
 use crate::walk::walk_dependencies;
 
@@ -590,7 +590,7 @@ fn parse_revisions(
                 "revision {id:?} has an empty `published-at`"
             )));
         }
-        let source = parse_source_location(raw.source, package, version, context)?;
+        let (kind, source) = parse_source_location(raw.source, package, version, context)?;
         // The current revision's metadata is the version's, and only a
         // schema-2 document may carry another revision's.
         let resolution = match raw.resolution {
@@ -613,6 +613,7 @@ fn parse_revisions(
                 checksum,
                 published_at: raw.published_at,
                 source,
+                kind,
                 resolution,
             },
         );
@@ -649,8 +650,8 @@ fn parse_resolution(
 
 /// Parse and resolve a `source` block on an index version entry.
 ///
-/// Validates `type` and `format` (`archive` / `zip` only), then
-/// hands the raw `path` value to `context` to decide whether it
+/// Validates `type` (`archive` or `recipe`) and `format` (`zip` only),
+/// then hands the raw `path` value to `context` to decide whether it
 /// becomes a [`SourceLocation::LocalPath`] or a
 /// [`SourceLocation::HttpUrl`].
 fn parse_source_location(
@@ -658,15 +659,19 @@ fn parse_source_location(
     package: &str,
     version: &str,
     context: &SourceContext<'_>,
-) -> Result<SourceLocation, IndexError> {
+) -> Result<(SourceKind, SourceLocation), IndexError> {
     let RawSourceArtifact { kind, path, format } = raw;
-    if kind != "archive" {
-        return Err(IndexError::UnsupportedSourceType {
-            package: package.to_owned(),
-            version: version.to_owned(),
-            value: kind,
-        });
-    }
+    let kind = match kind.as_str() {
+        "archive" => SourceKind::Archive,
+        "recipe" => SourceKind::Recipe,
+        _ => {
+            return Err(IndexError::UnsupportedSourceType {
+                package: package.to_owned(),
+                version: version.to_owned(),
+                value: kind,
+            });
+        }
+    };
     if format != "zip" {
         return Err(IndexError::UnsupportedSourceFormat {
             package: package.to_owned(),
@@ -681,7 +686,7 @@ fn parse_source_location(
         });
     }
 
-    Ok(match context {
+    let location = match context {
         SourceContext::LocalDir(parent_dir) => {
             let raw_path = PathBuf::from(&path);
             let resolved = if raw_path.is_absolute() {
@@ -692,7 +697,8 @@ fn parse_source_location(
             SourceLocation::LocalPath(resolved)
         }
         SourceContext::HttpUrl(resolver) => SourceLocation::HttpUrl(resolver(&path)?),
-    })
+    };
+    Ok((kind, location))
 }
 
 // ---------------------------------------------------------------------------
@@ -1476,6 +1482,43 @@ mod tests {
             SourceLocation::LocalPath(p) => assert_eq!(p, &std::path::PathBuf::from(abs)),
             SourceLocation::HttpUrl(_) => panic!("expected LocalPath, got {source:?}"),
         }
+    }
+
+    /// One version with an `archive` revision and a `recipe` one: each
+    /// keeps the kind its `source` names.
+    #[test]
+    fn a_revision_carries_its_source_kind() {
+        let dir = TempDir::new().unwrap();
+        dir.child("fmt.json")
+            .write_str(
+                r#"{
+                "schema": 1,
+                "name": "fmt",
+                "versions": {
+                    "10.2.1": {
+                        "revision": "bbbbbbbbbbbbbbbb",
+                        "revisions": {
+                            "aaaaaaaaaaaaaaaa": {
+                                "checksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                                "published-at": "2026-01-01T00:00:00Z",
+                                "source": { "type": "archive", "path": "a.zip", "format": "zip" }
+                            },
+                            "bbbbbbbbbbbbbbbb": {
+                                "checksum": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                                "published-at": "2026-01-02T00:00:00Z",
+                                "source": { "type": "recipe", "path": "b.zip", "format": "zip" }
+                            }
+                        }
+                    }
+                }
+            }"#,
+            )
+            .unwrap();
+        let index = load(dir.path(), &["fmt"]).unwrap();
+        let entry = index.package(&PackageName::new("fmt").unwrap()).unwrap();
+        let revisions = &entry.versions[&semver::Version::parse("10.2.1").unwrap()].revisions;
+        assert_eq!(revisions["aaaaaaaaaaaaaaaa"].kind, SourceKind::Archive);
+        assert_eq!(revisions["bbbbbbbbbbbbbbbb"].kind, SourceKind::Recipe);
     }
 
     #[test]

@@ -154,15 +154,11 @@ pub fn stage_with_project(
         }
         None => None,
     };
-    let files = archive::collect_package_files(
+    let files = package_files(
+        &validated.package,
         &validated.package_root,
         staging_exclude.as_deref(),
-        &validated.package.include,
     )?;
-    archive::ensure_manifest_included(&files)?;
-    archive::ensure_include_matched(&files, &validated.package.include)?;
-    ensure_declared_sources_included(&validated.package, &files)?;
-    ensure_declared_patches_included(&validated.package, &files)?;
 
     let manifest_substitute = resolve_manifest_substitute(&validated, workspace_dep_requirements)?;
 
@@ -180,6 +176,33 @@ pub fn stage_with_project(
         metadata,
         package: validated.package,
     })
+}
+
+/// The files of `package`'s archive, collected from the package tree
+/// at `root` and held to what every archive must contain: the root
+/// manifest, a file for each `include` entry, each target's declared
+/// sources and each declared patch.  A recipe's reconstructed tree is
+/// collected through here too, so it holds exactly the files packaging
+/// that tree would.
+///
+/// # Errors
+/// Every error of [`archive::collect_package_files`],
+/// [`archive::ensure_manifest_included`] and
+/// [`archive::ensure_include_matched`], [`PackageError::SourceMissing`]
+/// for a declared source the walk did not collect, and
+/// [`PackageError::UpstreamPatchMissing`] or
+/// [`PackageError::UpstreamPatchTooLarge`] for a declared patch.
+pub fn package_files(
+    package: &cabin_core::Package,
+    root: &Path,
+    exclude_dir: Option<&Path>,
+) -> Result<Vec<archive::PackageFile>, PackageError> {
+    let files = archive::collect_package_files(root, exclude_dir, &package.include)?;
+    archive::ensure_manifest_included(&files)?;
+    archive::ensure_include_matched(&files, &package.include)?;
+    ensure_declared_sources_included(package, &files)?;
+    ensure_declared_patches_included(package, &files)?;
+    Ok(files)
 }
 
 /// A target's declared source the walk did not collect - absent, or

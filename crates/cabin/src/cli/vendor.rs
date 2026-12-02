@@ -210,6 +210,7 @@ pub(crate) fn vendor(
         index_source: &inputs.index_source,
         index_user_chosen: inputs.index_user_chosen,
         policy: inputs.policy,
+        offline,
         cache_dir: &inputs.cache_dir,
         reporter,
         seed: &seed,

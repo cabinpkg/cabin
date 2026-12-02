@@ -10,11 +10,17 @@ use std::path::{Path, PathBuf};
 ///   archives/sha256/<hex>.zip
 ///   sources/sha256/<hex>/cabin.toml
 ///                       /...
+///   upstream/sha256/<hex>.<format>
+///   recipes/sha256/<hex>/cabin.toml
+///                       /...
 /// ```
 ///
 /// No per-package or per-version directories appear at the top level,
 /// which keeps reuse trivial: the same hash always maps to the same
-/// archive and the same extracted source tree.
+/// archive and the same extracted source tree.  An archive that is a
+/// recipe has its source tree under `recipes/`, rebuilt from the
+/// upstream archive its manifest pins, which `upstream/` holds under
+/// that archive's own digest.
 #[derive(Debug, Clone)]
 pub struct ArtifactCache {
     root: PathBuf,
@@ -42,6 +48,28 @@ impl ArtifactCache {
     pub fn source_dir(&self, hex: &str) -> PathBuf {
         self.root.join("sources").join("sha256").join(hex)
     }
+
+    /// Filesystem path for the source tree rebuilt from the recipe
+    /// archive with the `sha256` hex digest `hex`.
+    pub fn recipe_dir(&self, hex: &str) -> PathBuf {
+        self.root.join("recipes").join("sha256").join(hex)
+    }
+
+    /// Filesystem path for the upstream archive `upstream` pins.
+    pub fn upstream_path(&self, upstream: &cabin_core::UpstreamProvenance) -> PathBuf {
+        self.root.join(upstream_archive_path(upstream))
+    }
+}
+
+/// Where an upstream archive lives below a cache root or a file
+/// registry's root: `upstream/sha256/<hex>.<format>`.
+#[must_use]
+pub fn upstream_archive_path(upstream: &cabin_core::UpstreamProvenance) -> PathBuf {
+    Path::new("upstream").join("sha256").join(format!(
+        "{}.{}",
+        upstream.checksum().hex(),
+        upstream.format().as_str()
+    ))
 }
 
 /// Sibling `<dir>.partial.<pid>` scratch directory used while

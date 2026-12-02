@@ -8,7 +8,8 @@
 //! - byte-exact unified-diff application for declared upstream
 //!   patches ([`mod@patch`]),
 //! - the one upstream-provenance materialization pipeline
-//!   ([`materialize`]).
+//!   ([`materialize`]),
+//! - rebuilding a package's source tree from its recipe ([`recipe`]).
 //!
 //! Crate boundaries:
 //! - this crate must not run the resolver, write Ninja, or invoke
@@ -25,12 +26,14 @@ pub mod extract;
 pub mod fetch;
 pub mod materialize;
 pub mod patch;
+pub mod recipe;
 
 pub use cache::ArtifactCache;
 pub use error::ArtifactError;
 pub use extract::{SafeExtractOptions, safe_extract_tar_gz, safe_extract_zip};
 pub use fetch::{
-    FetchEntry, FetchOptions, FetchPlan, FetchResult, FetchSource, FetchedPackage, fetch,
+    DownloadUpstream, FetchEntry, FetchOptions, FetchPlan, FetchResult, FetchSource,
+    FetchedPackage, UpstreamFetch, fetch,
 };
 pub use materialize::{MaterializeDefect, MaterializeError, PatchFetch, materialize_upstream};
 pub use patch::{

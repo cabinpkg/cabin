@@ -351,9 +351,9 @@ fn committed_patch_path(
 
 /// Content-addressed slot for a pinned upstream archive, keyed by the
 /// declared SHA-256 and the declared format's manifest spelling.
-/// This layout is distinct from `cabin-artifact`'s registry archive
-/// cache, and an ordinary build never fetches an `[package.upstream]`
-/// archive at all.  Keeping it stable lets repeat runs - and the
+/// This layout is distinct from `cabin-artifact`'s cache, where a
+/// build keeps the upstream archive of a recipe under
+/// `upstream/sha256/`.  Keeping it stable lets repeat runs - and the
 /// hermetic test fixtures that pre-seed it - reuse a download.
 fn cached_archive_path(archive_cache: &Path, hex: &str, format: UpstreamFormat) -> PathBuf {
     archive_cache

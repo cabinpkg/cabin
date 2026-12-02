@@ -76,10 +76,14 @@ vendored unless they are in the selection's build closure.
 
 | Flag         | Lockfile       | Artifact cache | Vendor directory          | Network / HTTP index source |
 | ------------ | -------------- | -------------- | ------------------------- | --------------------------- |
-| (default)    | written        | populated      | written                   | not used; HTTP index rejected |
-| `--locked`   | required, kept | populated      | written                   | not used; HTTP index rejected |
+| (default)    | written        | populated      | written                   | HTTP index rejected; upstream archives only |
+| `--locked`   | required, kept | populated      | written                   | HTTP index rejected; upstream archives only |
 | `--frozen`   | required, kept | not populated  | written (explicit output) | not used; HTTP index rejected |
 | `--offline`  | written        | populated      | written                   | **forbidden** |
+
+"Upstream archives only" is the one download a local index leaves: the upstream archive a
+[recipe](artifacts.md#recipes) pins, when neither the artifact cache nor the index directory holds
+it.  `--frozen` and `--offline` never download it.
 
 `cabin vendor` reads per-package metadata from a local file-registry index so the documents it
 copies into the vendor directory are byte-stable.  The rule applies to the index source left after

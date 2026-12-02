@@ -553,6 +553,7 @@ pub(crate) fn prepare_workspace(
                 } else {
                     inputs.policy
                 },
+                offline,
                 cache_dir: &inputs.cache_dir,
                 reporter,
                 seed: &seed,

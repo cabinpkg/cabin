@@ -316,6 +316,7 @@ dependencies = [
  "predicates",
  "semver",
  "tar",
+ "tempfile",
  "thiserror",
  "tracing",
  "zip",

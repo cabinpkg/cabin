@@ -561,6 +561,28 @@ fn zip_eocd_entry_count(f: &mut File) -> Option<u64> {
     None
 }
 
+/// The names of the file entries of a zip this module has extracted,
+/// as the archive spells them.
+pub(crate) fn zip_file_names(archive: &Path) -> Result<Vec<String>, ArtifactError> {
+    let extract_err = |source: zip::result::ZipError| ArtifactError::Extract {
+        path: archive.to_path_buf(),
+        detail: source.to_string(),
+    };
+    let file = File::open(archive).map_err(|source| ArtifactError::Io {
+        path: archive.to_path_buf(),
+        source,
+    })?;
+    let mut zip = zip::ZipArchive::new(file).map_err(extract_err)?;
+    let mut names = Vec::new();
+    for index in 0..zip.len() {
+        let entry = zip.by_index(index).map_err(extract_err)?;
+        if !entry.is_dir() {
+            names.push(entry.name().map_err(extract_err)?.into_owned());
+        }
+    }
+    Ok(names)
+}
+
 /// Safely extract a `.zip` archive into `dest` with the default
 /// production caps and no prefix stripping.  The crate-internal entry
 /// point used by the source-archive fetcher: published registry
@@ -1158,12 +1180,12 @@ fn write_file_capped<R: Read>(
 }
 
 /// Validate that an extracted source tree at `source_dir` matches the
-/// resolved package's `name` and `version`.
+/// resolved package's `name` and `version`, and return its package.
 pub(crate) fn validate_extracted(
     source_dir: &Path,
     name: &PackageName,
     version: &semver::Version,
-) -> Result<(), ArtifactError> {
+) -> Result<cabin_core::Package, ArtifactError> {
     let manifest_path = source_dir.join("cabin.toml");
     if !manifest_path.is_file() {
         return Err(ArtifactError::MissingArchiveManifest {
@@ -1191,7 +1213,7 @@ pub(crate) fn validate_extracted(
             actual_version: package.version.to_string(),
         });
     }
-    Ok(())
+    Ok(package)
 }
 
 #[cfg(test)]
