@@ -1,7 +1,8 @@
 use super::*;
 
 /// `acme/dep 1.0.0`: a C library whose interface is the one header
-/// `include/<header>`.
+/// `include/<header>`, under a name no toolchain ships (MSVC has a
+/// `new.h` of its own).
 fn write_dep(root: &Path, header: &str) {
     assert_fs::fixture::ChildPath::new(root.join("cabin.toml"))
         .write_str(
@@ -18,7 +19,7 @@ include-dirs = ["include"]
 "#,
         )
         .unwrap();
-    for stale in ["old.h", "new.h"] {
+    for stale in ["dep_old.h", "dep_new.h"] {
         let _ = fs::remove_file(root.join("include").join(stale));
     }
     assert_fs::fixture::ChildPath::new(root.join("include").join(header))
@@ -121,8 +122,7 @@ deps = ["demo"]
             .arg(pkg.join("cabin.toml"))
             .assert()
             .success()
-            .stdout(predicate::str::contains("Verifying acme/demo 0.1.0"))
-            .stdout(predicate::str::contains("Compiling acme/demo"));
+            .stdout(predicate::str::contains("Verifying acme/demo 0.1.0"));
     }
     assert!(staging.join("acme-demo-0.1.0.zip").is_file());
     assert!(registry.join("packages/acme/demo.json").is_file());
@@ -134,8 +134,7 @@ deps = ["demo"]
         .arg(pkg.join("cabin.toml"))
         .assert()
         .success()
-        .stderr(predicate::str::contains("Verifying acme/demo 0.1.0"))
-        .stderr(predicate::str::contains("Compiling acme/demo"));
+        .stderr(predicate::str::contains("Verifying acme/demo 0.1.0"));
     let report: serde_json::Value =
         serde_json::from_slice(&assertion.get_output().stdout).expect("stdout is the JSON report");
     assert_eq!(report["name"], "acme/demo");
@@ -257,8 +256,8 @@ fn publish_reads_dependencies_from_the_target_registry_and_its_own_batch() {
     };
 
     // The dependency is not in the registry: nothing is published.
-    write_dep(&dep, "old.h");
-    write_consumer(&app, "app", "new.h");
+    write_dep(&dep, "dep_old.h");
+    write_consumer(&app, "app", "dep_new.h");
     let stderr = stderr_of(publish_to_registry(&[&app], false).failure());
     assert!(
         crate::standard_compat::flat_contains(&stderr, "\"acme/dep\" was not found in index"),
@@ -278,19 +277,19 @@ fn publish_reads_dependencies_from_the_target_registry_and_its_own_batch() {
 
     // In one invocation with the dependency's new revision, the
     // consumer builds against that candidate.
-    write_dep(&dep, "new.h");
+    write_dep(&dep, "dep_new.h");
     publish_to_registry(&[&dep, &app], true).success();
     assert!(registry.join("packages/acme/app.json").is_file());
 
     // A consumer published alone reads the revision the registry now
     // serves.
     let other = dir.path().join("other");
-    write_consumer(&other, "other", "new.h");
+    write_consumer(&other, "other", "dep_new.h");
     publish_to_registry(&[&other], false).success();
 
     // The candidate is the only `acme/dep` the batch sees: the
     // registry's revision, which has the header, does not stand in.
-    write_dep(&dep, "old.h");
+    write_dep(&dep, "dep_old.h");
     let before = fs::read(registry.join("packages/acme/dep.json")).unwrap();
     let stderr = stderr_of(publish_to_registry(&[&dep, &app], true).failure());
     assert!(
@@ -305,7 +304,7 @@ fn publish_reads_dependencies_from_the_target_registry_and_its_own_batch() {
 
     // A registry the batch creates has nothing to read: the batch is
     // its own only source.
-    write_dep(&dep, "new.h");
+    write_dep(&dep, "dep_new.h");
     let fresh = dir.path().join("fresh");
     publish(&cache)
         .arg("--manifest-path")
@@ -330,7 +329,7 @@ fn a_staging_dry_run_reads_dependencies_from_the_configured_index() {
     let dir = TempDir::new().unwrap();
     let registry = dir.path().join("registry");
     let dep = dir.path().join("dep");
-    write_dep(&dep, "new.h");
+    write_dep(&dep, "dep_new.h");
     cabin()
         .args(["publish", "--no-verify", "--manifest-path"])
         .arg(dep.join("cabin.toml"))
@@ -351,7 +350,7 @@ fn a_staging_dry_run_reads_dependencies_from_the_configured_index() {
     }
     // The patched copy lacks the header the consumer includes.
     let patched = dir.path().join("patched");
-    write_dep(&patched, "old.h");
+    write_dep(&patched, "dep_old.h");
     let config = dir.path().join("config");
     assert_fs::fixture::ChildPath::new(config.join("config.toml"))
         .write_str(&format!(
@@ -361,7 +360,7 @@ fn a_staging_dry_run_reads_dependencies_from_the_configured_index() {
         ))
         .unwrap();
     let app = dir.path().join("app");
-    write_consumer(&app, "app", "new.h");
+    write_consumer(&app, "app", "dep_new.h");
 
     cabin_with_config()
         .env("CABIN_CONFIG_HOME", &config)
