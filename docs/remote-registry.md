@@ -463,7 +463,9 @@ Server-side behavior is part of the contract:
   [verifier](#the-verifiers-checks) cannot judge must never enter the pending queue), requires
   the URL's `<scope>/<name>` / `<version>` segments to match the metadata (the metadata's `name` field carries the full `<scope>/<name>` string), requires every key of the
   metadata's `dependencies`, `dev-dependencies`, and `build-dependencies` maps to be a canonical `<scope>/<name>`
-  name, neither part a Windows device name, requires a declared `build-script` to be `"build.c"` or `"build.cpp"`, requires a declared `upstream` provenance block to pass a lexical mirror of the
+  name, neither part a Windows device name, requires the `source` type to be `"archive"` or `"recipe"`
+  and admits a [recipe](artifacts.md#recipes) only for a package of the `cabin-ports` scope whose
+  metadata declares `upstream`, requires a declared `build-script` to be `"build.c"` or `"build.cpp"`, requires a declared `upstream` provenance block to pass a lexical mirror of the
   manifest's provenance rules (credential-free HTTPS URL, `sha256:`-prefixed 64-hex `checksum`,
   `"tar.gz"` / `"zip"` format, single-component `strip-prefix`, non-escaping copy paths,
   non-escaping `patches`

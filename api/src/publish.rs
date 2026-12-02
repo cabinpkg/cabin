@@ -66,6 +66,8 @@ pub const METADATA_NOT_CANONICAL: &str =
 pub const UNSUPPORTED_SCHEMA: &str = "unsupported metadata schema";
 pub const IDENTITY_MISMATCH: &str =
     "metadata name, version, or source path does not match the request URL";
+pub const RECIPE_NOT_A_PORT: &str =
+    "only a cabin-ports package that declares upstream is published as a recipe";
 pub const INVALID_NAME: &str = "invalid package name";
 pub const RESERVED_NAME: &str = "package name is reserved";
 /// The deterministic anti-typosquat reject (`docs/remote-registry.md`,
@@ -101,6 +103,9 @@ pub const LINKS_TARGET_NOT_LIBRARY: &str = "links claims must name library targe
      claimed target needs a `standards` row that is not header-only";
 pub const LINKS_NOT_SORTED: &str = "links targets must be listed in ascending order; the \
      canonical package metadata document renders the table name-sorted";
+
+/// The scope of the Foundation Ports.
+const PORTS_SCOPE: &str = "cabin-ports";
 
 /// Mirror of the client-side `cabin_core::MAX_COPY_STEPS` cap.
 const MAX_UPSTREAM_COPY_STEPS: usize = 16;
@@ -431,11 +436,16 @@ pub fn validate_metadata(
     let canonical_name = format!("{url_scope}/{url_name}");
     if parsed.name != canonical_name
         || parsed.version != url_version
-        || parsed.source.kind != "archive"
+        || !matches!(parsed.source.kind.as_str(), "archive" | "recipe")
         || parsed.source.format != "zip"
         || parsed.source.path != source_path(url_scope, url_name, url_version, revision)
     {
         return Err(IDENTITY_MISMATCH);
+    }
+    // A recipe is rebuilt on its user's machine from the upstream
+    // archive it pins, so only the reviewed ports scope publishes one.
+    if parsed.source.kind == "recipe" && (url_scope != PORTS_SCOPE || parsed.upstream.is_none()) {
+        return Err(RECIPE_NOT_A_PORT);
     }
     if !is_valid_publish_name(url_scope, url_name) {
         return Err(INVALID_NAME);
@@ -958,6 +968,40 @@ mod tests {
     }
 
     const UPSTREAM_SHA: &str = "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23";
+
+    #[test]
+    fn a_recipe_is_admitted_for_a_ports_package_that_declares_upstream() {
+        let upstream = format!(
+            r#""upstream": {{
+    "url": "https://example.com/fmt-1.0.0.tar.gz",
+    "checksum": "sha256:{UPSTREAM_SHA}",
+    "format": "tar.gz"
+  }},
+  "#
+        );
+        let recipe = |scope: &str, upstream: &str| {
+            let body = format!(
+                r#"{{
+  "schema": 1,
+  "name": "{scope}/fmt",
+  "version": "1.0.0",
+  "dependencies": {{}},
+  {upstream}"license": "MIT",
+  "yanked": false,
+  "checksum": "sha256:aa",
+  "source": {{
+    "type": "recipe",
+    "path": "../../archives/{scope}/fmt/{scope}-fmt-1.0.0-{REV}.zip",
+    "format": "zip"
+  }}
+}}"#
+            );
+            validate_metadata(scope, "fmt", "1.0.0", REV, body.as_bytes()).map(|_| ())
+        };
+        assert_eq!(recipe("cabin-ports", &upstream), Ok(()));
+        assert_eq!(recipe("fmtlib", &upstream), Err(RECIPE_NOT_A_PORT));
+        assert_eq!(recipe("cabin-ports", ""), Err(RECIPE_NOT_A_PORT));
+    }
 
     #[test]
     fn validate_metadata_accepts_upstream_provenance() {
