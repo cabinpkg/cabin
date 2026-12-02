@@ -292,10 +292,13 @@ fn compile_argv_gnu(compile: &CompileAction) -> Vec<String> {
                 out.push(format!("-fmodule-mapper={}", modules.map));
                 // Without it the depfile gains module rules, which
                 // Ninja cannot read.  It needs `-MD`, and writes a
-                // report of its own, which nothing reads.
+                // report of its own, which nothing reads.  GCC 14
+                // derives a missing `-fdeps-target` from `-o` split at
+                // its spaces.
                 if compile.depfile.is_some() {
                     out.push("-fdeps-format=p1689r5".to_owned());
                     out.push(format!("-fdeps-file={NULL_DEVICE}"));
+                    out.push(format!("-fdeps-target={}", compile.object));
                 }
             }
         }
@@ -821,6 +824,7 @@ mod tests {
                 "-fmodule-mapper=/abs/build/main.o.modmap",
                 "-fdeps-format=p1689r5",
                 &format!("-fdeps-file={NULL_DEVICE}"),
+                "-fdeps-target=/abs/build/main.o",
                 "-c",
                 "/abs/src/greet.cppm",
                 "-o",
