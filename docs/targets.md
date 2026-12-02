@@ -177,8 +177,8 @@ runtime.
 
 ### Not supported yet
 
-- `cabin install` installs executables alone, and refuses one that links a `shared-library` target
-  (see [Installing programs](installing-programs.md)).
+- `cabin install` copies no shared library: it refuses a program, and a library named with `--lib`,
+  that links a `shared-library` target (see [Installing programs](installing-programs.md)).
 - A build script, and a tool it runs from `[build-dependencies]`, cannot link a `shared-library`
   target.
 - A [build script](build-scripts.md) cannot supply a `shared-library` target's file: the libraries

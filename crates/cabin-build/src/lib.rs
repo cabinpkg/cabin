@@ -37,7 +37,9 @@ pub use cabin_driver::{
 };
 pub use check::into_check_graph;
 pub use error::{BuildError, FeatureGateFix, PlannedStandardError};
-pub use graph::{BuildGraph, CompileCommand, InterfaceViolationKind, StandardViolation};
+pub use graph::{
+    BuildGraph, CompileCommand, InterfaceViolationKind, LibraryExport, StandardViolation,
+};
 pub use planner::{
     BuildScript, BuildScriptInputs, BuildScriptOutput, ManifestTargetSelector, PlanRequest,
     SystemTargetInterface, build_script_inputs, libraries_left_to_build_scripts, plan,

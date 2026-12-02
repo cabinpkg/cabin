@@ -752,6 +752,7 @@ mod tests {
                 Utf8PathBuf::from("build/dev/packages/demo/demo_test"),
             )]),
             dll_dirs: std::collections::BTreeMap::new(),
+            exports: std::collections::BTreeMap::new(),
             compile_commands: Vec::new(),
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),

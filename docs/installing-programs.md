@@ -1,7 +1,8 @@
-# Installing programs with `cabin install`
+# Installing programs and libraries with `cabin install`
 
 `cabin install` builds a package's `executable` targets and copies them into a directory you run
-programs from.  `cabin uninstall` removes them again.
+programs from.  With `--lib` it installs a library with its headers, for builds that do not use
+Cabin.  `cabin uninstall` removes them again.
 
 It is for programs you use yourself.  A package that needs a program to build - a code generator,
 say - declares it under `[build-dependencies]` and is built with exactly that one, whatever is
@@ -10,8 +11,8 @@ installed (see [`build-scripts.md`](build-scripts.md)).
 ## Usage
 
 ```text
-cabin install <PACKAGE>[@<REQ>] [--bin <NAME>]... [--root <DIR>] [OPTIONS]
-cabin install --path <DIR> [--bin <NAME>]... [--root <DIR>] [OPTIONS]
+cabin install <PACKAGE>[@<REQ>] [--bin <NAME>]... [--lib <NAME>]... [--root <DIR>] [OPTIONS]
+cabin install --path <DIR> [--bin <NAME>]... [--lib <NAME>]... [--root <DIR>] [OPTIONS]
 cabin install --list [--root <DIR>]
 cabin uninstall <PACKAGE> [--bin <NAME>]... [--root <DIR>]
 ```
@@ -32,17 +33,51 @@ workspace root, and the root's `[patch]` and `[profile]` tables.
 ## What is installed, and where
 
 Every `executable` target of the package that its enabled features allow is installed, or only
-those named with `--bin`, which can be repeated.  Libraries, headers, and `test` targets are never
-installed, and a package without an `executable` target is an error.
+those named with `--bin`, which can be repeated.  A library is installed only when `--lib` names
+it (see [Installing a library](#installing-a-library)), and a `test` or `example` target never.
+Without `--lib`, a package without an `executable` target is an error.
 
-The files go into `<root>/bin`.  The root is `--root <DIR>`, or `.cabin` in your home directory:
+Executables go into `<root>/bin`.  The root is `--root <DIR>`, or `.cabin` in your home directory:
 `~/.cabin/bin`, or `%USERPROFILE%\.cabin\bin` on Windows.  Cabin does not edit `PATH` or a shell
-profile.  When the directory is not on `PATH`, it warns and says what to add: the line for the
-startup file of your login shell (`SHELL`) when that is zsh, bash, or fish, and on Windows the
-entry for your user `Path` variable.
+profile.  When an installed executable's directory is not on `PATH`, it warns and says what to
+add: the line for the startup file of your login shell (`SHELL`) when that is zsh, bash, or fish,
+and on Windows the entry for your user `Path` variable.
 
 Cabin keeps its record of what it installed in `<root>/.cabin-install/`.  The directory is Cabin's
 own: its files are not an interface.
+
+## Installing a library
+
+`--lib <NAME>` installs a `library` or `header-only` target of the package for a build that does
+not use Cabin, and can be repeated.  With `--lib` and no `--bin`, no executable is installed.
+
+```text
+$ cabin install --path . --lib greet --root /opt/greet
+$ cc main.c -I/opt/greet/include /opt/greet/lib/libgreet.a
+```
+
+- `<root>/lib` gets the library's archive and the archive of every library it depends on, in the
+  package and in its dependencies: a static library does not hold the libraries it uses, so a
+  link with it names them all, the library first.
+- `<root>/include` gets the headers a target that depends on the library compiles with: the files
+  under the library's `include-dirs` and under those of the dependencies it declares
+  [`public`](manifest.md#target-dependencies), each at the path an `#include` names it by.  A
+  file there is a header when its extension is `.h`, `.hh`, `.hpp`, `.hxx`, `.h++`, `.H`, `.inc`,
+  `.inl`, `.ipp`, `.tcc`, `.tpp`, or `.def`, or when it has no extension and is not beside a
+  `cabin.toml`, where a `README` or `LICENSE` is: an include directory that is the package's root
+  holds more than headers.  Nothing is taken from a directory whose name starts with `.` or from a
+  Cabin build directory.
+
+Two different files that would be installed at one path stop the command, as does an include
+directory that is a link, or holds a link to a directory or to a header: such a link may lead out
+of the package, so it is not followed.  All the libraries of one command go into one `lib` and one
+`include`, so two of them cannot have archives of one name or different headers at one path;
+neither can a later `cabin install` into the same root without `--force`, such as of another
+library that uses the same dependency.  So do a library in
+what `--lib` names or links that a [build script](build-scripts.md) supplies instead of building
+it, and a `shared-library` target: Cabin copies neither.  `link-libs`, `frameworks`, and
+`interface-defines` are not written anywhere yet: pass what the library's manifest lists to your
+own build.
 
 ## How the package is built
 
@@ -72,8 +107,8 @@ A registry package is built as a dependency is, so less of its manifest applies 
 
 Install such a package from a copy of its sources with `--path`.
 
-Only the executable is copied.  A `library` target is linked into the program, so the program does
-not need its build.  A shared library is never copied with a program:
+Of a program only the executable is copied.  A `library` target is linked into the program, so the
+program does not need its build.  A shared library is never copied with a program:
 
 - One a [build script supplies](build-scripts.md#supplying-a-library) from outside the build, such
   as an SDK's, is the platform's loader's to find when the program runs.  Cabin's record of the
@@ -109,17 +144,17 @@ archive, and whether the lockfile chose it.
 
 ## Installing again, and files in the way
 
-Installing a package again replaces what was installed from it: its executables are replaced,
-whatever is at their names now, and those the new installation does not have are removed.  One of
-those that changed since Cabin installed it is left in place with a warning, and Cabin no longer
-tracks it.
+Installing a package again replaces what was installed from it: its files are replaced, whatever
+is at their paths now, and those the new installation does not have are removed, so a second
+command with other `--bin` or `--lib` names leaves only what it names.  One of those that changed
+since Cabin installed it is left in place with a warning, and Cabin no longer tracks it.
 
-A file name in `bin` that belongs to another installed package, or to a file Cabin did not
-install, stops the command before it changes anything.  `--force` replaces those files and makes
-them the package's.
+A path in the root that belongs to another installed package, or to a file Cabin did not install,
+stops the command before it changes anything.  `--force` replaces those files and makes them the
+package's.
 
-Two executables whose names differ only in the case of their letters do not go into one root, on
-any file system: uninstall the package that has the other one first.
+Two files whose paths differ only in the case of their letters do not go into one root, on any
+file system: uninstall the package that has the other one first.
 
 The build finishes before the root is touched, so a failed build changes nothing.  One command at
 a time changes a root, and a second one waits.  When changing the root fails partway, Cabin puts
@@ -141,11 +176,14 @@ hello v0.1.0 (/home/me/src/hello):
 ```
 
 Each installed package is listed with its version, its executables, and the directory it was
-installed from or, for a registry package, the checksum of its archive.
+installed from or, for a registry package, the checksum of its archive.  An installed library's
+files are listed by their path in the root (`lib/libgreet.a`), its headers aside.
 
 ## Uninstalling
 
-`cabin uninstall <PACKAGE>` removes the package's executables, or only those named with `--bin`.
+`cabin uninstall <PACKAGE>` removes the package's files, or only the executables named with
+`--bin`.  A directory the removal empties goes with them, but for the root's own `bin`, `lib`, and
+`include`.
 
 It removes only files that are still the ones Cabin installed.  When one has changed, the command
 names it and removes nothing: delete or restore that file, then run the command again.  A file

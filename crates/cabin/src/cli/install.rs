@@ -1,10 +1,11 @@
 //! Glue layer for `cabin install` and `cabin uninstall`.
 //!
-//! `cabin install` builds one package's `executable` targets with the
-//! pipeline `cabin build` runs - the same planner, the same confinement
-//! of build scripts - in a temporary build directory of its own, and
-//! hands the built files to `cabin-install`, which owns what an install
-//! root holds and how it changes.  Two things differ from a build: only
+//! `cabin install` builds one package's `executable` targets, or the
+//! libraries `--lib` names, with the pipeline `cabin build` runs - the
+//! same planner, the same confinement of build scripts - in a
+//! temporary build directory of its own, and hands the built files to
+//! `cabin-install`, which owns what an install root holds and how it
+//! changes.  Two things differ from a build: only
 //! the user's configuration files are read, and the lockfile is read
 //! but never written.  A registry package is built as the one
 //! dependency of a package written into that temporary directory, so
@@ -47,12 +48,20 @@ pub(crate) struct InstallArgs {
     #[arg(long = "bin", value_name = "NAME")]
     pub bin: Vec<String>,
 
-    /// Install into `<DIR>/bin` instead of `.cabin/bin` in the home
+    /// Install the named `library` or `header-only` target for builds
+    /// outside Cabin: its file and those of the libraries it depends
+    /// on into `lib`, and its headers into `include`.  Repeat the
+    /// flag to install several.  Without `--bin`, no executable is
+    /// installed.
+    #[arg(long = "lib", value_name = "NAME")]
+    pub lib: Vec<String>,
+
+    /// Install into `<DIR>` instead of `.cabin` in the home
     /// directory.
     #[arg(long, value_name = "DIR")]
     pub root: Option<PathBuf>,
 
-    /// List the installed packages and their executables.
+    /// List the installed packages and their files, headers aside.
     #[arg(long)]
     pub list: bool,
 
@@ -99,7 +108,7 @@ pub(crate) struct UninstallArgs {
     #[arg(long = "bin", value_name = "NAME")]
     pub bin: Vec<String>,
 
-    /// Uninstall from `<DIR>/bin` instead of `.cabin/bin` in the home
+    /// Uninstall from `<DIR>` instead of `.cabin` in the home
     /// directory.
     #[arg(long, value_name = "DIR")]
     pub root: Option<PathBuf>,
@@ -193,13 +202,19 @@ pub(crate) fn install(
     };
     let package = &prepared.graph.packages[index];
     let name = package.package.name.as_str();
-    let targets = executables(&prepared, index, &args.bin)?;
+    let libraries = libraries(&package.package, &args.lib)?;
+    let targets = if libraries.is_empty() || !args.bin.is_empty() {
+        executables(&prepared, index, &args.bin)?
+    } else {
+        Vec::new()
+    };
     let jobs = crate::cli::config::resolve_build_jobs(None, &prepared.effective_config)?;
     let (plan_graph, built) = build_prepared(
         &prepared,
         Some(
             targets
                 .iter()
+                .chain(&libraries)
                 .map(|target| ManifestTargetSelector {
                     package: Some(name.to_owned()),
                     name: target.clone(),
@@ -218,13 +233,13 @@ pub(crate) fn install(
     // copied with them.
     let mut runtime_libraries = BTreeSet::new();
     let build_dir = cabin_fs::canonicalize_or_input(&prepared.build_root);
-    for target in targets {
+    for target in &targets {
         let output = plan_graph
             .target_outputs
             .get(&(name.to_owned(), target.clone()))
             .with_context(|| format!("the build produced no executable for `{name}:{target}`"))?;
         let file_name = output.file_name().expect("an executable has a file name");
-        files.push((file_name.to_owned(), output.as_std_path().to_owned()));
+        files.push((format!("bin/{file_name}"), output.as_std_path().to_owned()));
         // What the check below sees only by a link input's format.
         if let Some(dirs) = plan_graph.dll_dirs.get(&(name.to_owned(), target.clone())) {
             bail!(
@@ -255,6 +270,18 @@ pub(crate) fn install(
             runtime_libraries.insert(library.clone());
         }
     }
+    let exports = libraries.iter().map(|library| {
+        let export = plan_graph.exports.get(&(name.to_owned(), library.clone()));
+        export.expect("the plan exports each selected library")
+    });
+    let (archives, include_dirs): (Vec<_>, Vec<_>) = exports
+        .map(|export| (&export.libraries[..], &export.include_dirs[..]))
+        .unzip();
+    files.extend(cabin_install::library::files(
+        &archives.concat(),
+        &include_dirs.concat(),
+        cabin_build::owner::OWNER_FILENAME,
+    )?);
 
     let identity = &prepared.detection_report.lead().identity;
     let record = cabin_install::Package {
@@ -272,7 +299,7 @@ pub(crate) fn install(
         },
         dependencies,
         runtime_libraries: runtime_libraries.into_iter().collect(),
-        binaries: Vec::new(),
+        files: Vec::new(),
     };
     let shown = format!("{name} v{} ({})", record.version, shown(&record.source));
     let done = match root.install(record, &files, args.force, wait_message(reporter, &root)) {
@@ -290,17 +317,17 @@ pub(crate) fn install(
         ("Removing", &done.removed),
     ] {
         for file in names {
-            reporter.status(verb, format_args!("{}", bin.join(file).display()));
+            reporter.status(verb, format_args!("{}", root.dir().join(file).display()));
         }
     }
     for file in &done.left {
         reporter.warning(format_args!(
             "{} changed since Cabin installed it, so it stays; Cabin no longer tracks it",
-            bin.join(file).display()
+            root.dir().join(file).display()
         ));
     }
     reporter.status("Installed", format_args!("{shown}"));
-    if !on_path(&bin) {
+    if !targets.is_empty() && !on_path(&bin) {
         reporter.warning(format_args!("{}", path_hint(&bin)));
     }
     Ok(())
@@ -313,7 +340,7 @@ pub(crate) fn uninstall(args: &UninstallArgs, reporter: Reporter) -> Result<()> 
     let bins: Vec<String> = args
         .bin
         .iter()
-        .map(|name| format!("{name}{}", std::env::consts::EXE_SUFFIX))
+        .map(|name| format!("bin/{name}{}", std::env::consts::EXE_SUFFIX))
         .collect();
     let removed = match root.uninstall(&args.package, &bins, wait_message(reporter, &root)) {
         Err(err @ cabin_install::Error::Modified(_)) => {
@@ -321,9 +348,11 @@ pub(crate) fn uninstall(args: &UninstallArgs, reporter: Reporter) -> Result<()> 
         }
         removed => removed?,
     };
-    let bin = root.bin();
     for file in removed {
-        reporter.status("Removing", format_args!("{}", bin.join(file).display()));
+        reporter.status(
+            "Removing",
+            format_args!("{}", root.dir().join(file).display()),
+        );
     }
     Ok(())
 }
@@ -334,8 +363,12 @@ fn list(root: &Root) -> Result<()> {
         // The record is a file: nothing in it reaches the terminal raw.
         let header = format!("{} v{} ({source}):", package.name, package.version);
         println!("{}", cabin_core::escape_control_chars(&header));
-        for binary in &package.binaries {
-            println!("    {}", cabin_core::escape_control_chars(&binary.name));
+        for file in &package.files {
+            // An executable by its name, as `--bin` takes it.
+            let shown = file.path.strip_prefix("bin/").unwrap_or(&file.path);
+            if !shown.starts_with("include/") {
+                println!("    {}", cabin_core::escape_control_chars(shown));
+            }
         }
     }
     Ok(())
@@ -417,6 +450,27 @@ fn wait_message(reporter: Reporter, root: &Root) -> impl FnOnce() {
             ),
         );
     }
+}
+
+/// The targets `--lib` names, sorted.
+fn libraries(package: &cabin_core::Package, libs: &[String]) -> Result<Vec<String>> {
+    let name = package.name.as_str();
+    for lib in libs {
+        match package.targets.iter().find(|t| t.name.as_str() == lib) {
+            Some(target) if matches!(target.kind, TargetKind::Library | TargetKind::HeaderOnly) => {
+            }
+            Some(target) => bail!(
+                "--lib `{lib}` is a `{}` target of package `{name}`; only a `library` or \
+                 `header-only` target installs with its headers",
+                target.kind.as_str()
+            ),
+            None => bail!("--lib `{lib}` was not found in package `{name}`"),
+        }
+    }
+    let mut libs = libs.to_vec();
+    libs.sort();
+    libs.dedup();
+    Ok(libs)
 }
 
 /// The targets to install: those `--bin` names, else every
