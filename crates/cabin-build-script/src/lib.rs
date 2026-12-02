@@ -38,7 +38,8 @@
 //!   the build directory does not.
 //! - On Windows, a volume that keeps no access-control lists stays
 //!   readable and writable, even where one of those names leads to it,
-//!   unless Windows itself closes the drive to the script.
+//!   unless Windows itself closes the drive to the script.  Nothing on
+//!   it can be granted, so a package or build directory there fails.
 //! - A program that opens its standard output or error again by name
 //!   (`/dev/stderr`) is refused: both lead outside what it reaches.
 //! - Only the run is confined.  What a script generates is compiled as
