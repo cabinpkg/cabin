@@ -62,10 +62,7 @@ fn print_fetch_json(fetched: &[FetchedPackage], manifest_path: &Path) -> Result<
 /// manifest's package root so output stays readable; if the path is
 /// not under that root, return it unchanged.
 fn display_relative(path: &Path, manifest_path: &Path) -> String {
-    let project_root = manifest_path
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_default();
+    let project_root = manifest_path.parent().map_or_default(Path::to_path_buf);
     if let Ok(stripped) = path.strip_prefix(&project_root) {
         return stripped.display().to_string();
     }

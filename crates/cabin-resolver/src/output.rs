@@ -200,14 +200,12 @@ pub(crate) fn selected_dependencies_to_output(
     });
     for (name, version) in selected {
         let features = features.remove(&name).unwrap_or_default();
-        let dependencies = version_metadata(input, index, &name, &version)
-            .map(|meta| {
-                meta.resolved_dependencies(active_dependency(meta, &features))
-                    .into_keys()
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
+        let dependencies = version_metadata(input, index, &name, &version).map_or_default(|meta| {
+            meta.resolved_dependencies(active_dependency(meta, &features))
+                .into_keys()
+                .cloned()
+                .collect()
+        });
         let source = if input.local_packages.contains_key(&name) {
             ResolvedSource::Local
         } else {

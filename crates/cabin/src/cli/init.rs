@@ -49,7 +49,7 @@ pub(super) fn init(args: &InitArgs, reporter: Reporter) -> Result<()> {
 
 pub(super) fn new(args: &NewArgs, reporter: Reporter) -> Result<()> {
     let target = args.path.clone();
-    if target.as_os_str().is_empty() {
+    if target.is_empty() {
         bail!("destination path must not be empty");
     }
     if target.exists() {
@@ -59,7 +59,7 @@ pub(super) fn new(args: &NewArgs, reporter: Reporter) -> Result<()> {
         );
     }
     if let Some(parent) = target.parent()
-        && !parent.as_os_str().is_empty()
+        && !parent.is_empty()
         && !parent.is_dir()
     {
         bail!(

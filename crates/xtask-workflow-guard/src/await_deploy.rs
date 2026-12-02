@@ -520,7 +520,7 @@ fn jq(shell: &mut dyn Shell, runs: &[u8], argv: &[&str]) -> String {
 /// A capture as it is compared: `substitute`'s byte rules, then the
 /// lossy decode the module documents as a ceiling.
 fn text(captured: Vec<u8>) -> String {
-    String::from_utf8_lossy(&crate::substitute(captured)).into_owned()
+    String::from_utf8_lossy_owned(crate::substitute(captured))
 }
 
 /// Every listing is limited to `push` runs, the only event that runs

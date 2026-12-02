@@ -188,8 +188,8 @@ pub(crate) fn run_command_with_timeout(
     let stdout = collect_pipe(stdout_reader, path)?;
     Ok(RunOutput {
         status: status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        stdout: String::from_utf8_lossy_owned(stdout),
+        stderr: String::from_utf8_lossy_owned(stderr),
     })
 }
 

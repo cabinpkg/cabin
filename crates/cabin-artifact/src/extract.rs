@@ -1038,7 +1038,7 @@ fn resolve_safe_target(
         }
     };
 
-    if stripped.as_os_str().is_empty() {
+    if stripped.is_empty() {
         return Ok(None);
     }
 

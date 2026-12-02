@@ -291,7 +291,7 @@ pub fn parse_package_entry(
     error_path: Option<&Path>,
 ) -> Result<IndexEntry, IndexError> {
     let raw: RawIndexFile = serde_json::from_str(body).map_err(|error| IndexError::Json {
-        path: error_path.map(Path::to_path_buf).unwrap_or_default(),
+        path: error_path.map_or_default(Path::to_path_buf),
         error,
     })?;
 
@@ -300,7 +300,7 @@ pub fn parse_package_entry(
     // resolve against the current revision's metadata.
     if !matches!(raw.schema, 1 | 2) {
         return Err(IndexError::UnsupportedSchema {
-            path: error_path.map(Path::to_path_buf).unwrap_or_default(),
+            path: error_path.map_or_default(Path::to_path_buf),
             schema: raw.schema,
         });
     }
@@ -309,7 +309,7 @@ pub fn parse_package_entry(
         && raw.name != stem
     {
         return Err(IndexError::NameMismatch {
-            path: error_path.map(Path::to_path_buf).unwrap_or_default(),
+            path: error_path.map_or_default(Path::to_path_buf),
             declared: raw.name,
             expected: stem.to_owned(),
         });

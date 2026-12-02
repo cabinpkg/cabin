@@ -307,7 +307,7 @@ pub fn validate_safe_build_dir(
     package_roots: &[PathBuf],
     protected_source_paths: &[PathBuf],
 ) -> Result<(), CleanError> {
-    if build_dir.as_os_str().is_empty() {
+    if build_dir.is_empty() {
         return Err(CleanError::EmptyBuildDir);
     }
     if build_dir.parent().is_none() {

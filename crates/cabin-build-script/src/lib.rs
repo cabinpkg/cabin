@@ -55,7 +55,7 @@ pub mod result;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File, FileTimes, Metadata};
 use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
@@ -585,10 +585,7 @@ fn restore(out: &Path, before: &BTreeMap<PathBuf, (String, SystemTime)>) {
             && let Some((old, modified)) = before.get(path)
             && hash(path).is_ok_and(|new| new == *old)
         {
-            let _ = File::options()
-                .write(true)
-                .open(path)
-                .and_then(|file| file.set_modified(*modified));
+            let _ = fs::set_times_nofollow(path, FileTimes::new().set_modified(*modified));
         }
         Ok(true)
     });

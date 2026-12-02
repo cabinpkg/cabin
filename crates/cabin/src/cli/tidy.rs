@@ -318,8 +318,7 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
         }),
         clang_cl: detection_report
             .as_ref()
-            .map(cabin_build::clang_cl_languages)
-            .unwrap_or_default(),
+            .map_or_default(cabin_build::clang_cl_languages),
         enabled_features: Some(&enabled_features),
         standard_compat: false,
     })?;

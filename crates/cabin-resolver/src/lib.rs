@@ -966,8 +966,7 @@ mod tests {
                         .map(|j| {
                             let deps = names
                                 .get(i + 1)
-                                .map(|next| vec![(next.as_str(), below[j].as_str())])
-                                .unwrap_or_default();
+                                .map_or_default(|next| vec![(next.as_str(), below[j].as_str())]);
                             (versions[j].as_str(), deps, false)
                         })
                         .collect();

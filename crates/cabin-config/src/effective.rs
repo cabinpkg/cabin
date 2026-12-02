@@ -253,11 +253,7 @@ pub fn merge_loaded_files(loaded: Vec<LoadedConfigFile>) -> EffectiveConfig {
 }
 
 fn apply_file(effective: &mut EffectiveConfig, file: &LoadedConfigFile) {
-    let base = file
-        .path
-        .parent()
-        .map(Utf8Path::to_path_buf)
-        .unwrap_or_default();
+    let base = file.path.parent().map_or_default(Utf8Path::to_path_buf);
     apply_parsed(effective, file.source, &base, &file.parsed, file);
 }
 

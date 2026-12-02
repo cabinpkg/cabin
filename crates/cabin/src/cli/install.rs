@@ -252,8 +252,7 @@ pub(crate) fn install(
         features: prepared
             .enabled_features
             .get(&index)
-            .map(|features| features.iter().cloned().collect())
-            .unwrap_or_default(),
+            .map_or_default(|features| features.iter().cloned().collect()),
         profile: prepared.profile.name.as_str().to_owned(),
         toolchain: Toolchain {
             compiler: identity.kind.as_key().to_owned(),

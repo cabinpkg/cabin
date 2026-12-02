@@ -125,8 +125,7 @@ pub(crate) fn filter_entries(text: &str, name: &str) -> Option<Vec<String>> {
             in_section = section == name;
         } else if in_section {
             let entry = line
-                .strip_prefix("  - \"")
-                .and_then(|rest| rest.strip_suffix('"'))
+                .strip_circumfix("  - \"", '"')
                 .filter(|entry| !entry.is_empty() && !entry.contains(['"', '\\']))?;
             entries.push(entry.to_owned());
         }
