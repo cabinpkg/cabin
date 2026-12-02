@@ -118,8 +118,7 @@ pub(super) async fn trustpub_exchange_response(
         let account = env
             .var("VERIFIER_BACKING_ACCOUNT_ID")
             .ok()
-            .map(|value| value.to_string())
-            .unwrap_or_default();
+            .map_or_default(|value| value.to_string());
         if account.is_empty() {
             return refused("the VERIFIER_BACKING_ACCOUNT_ID var is unset".to_owned());
         }

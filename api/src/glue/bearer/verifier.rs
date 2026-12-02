@@ -272,8 +272,7 @@ pub(super) async fn verdict_authn(
     // private-alpha admission as that account's tokens.
     let account = env
         .var("VERIFIER_BACKING_ACCOUNT_ID")
-        .map(|value| value.to_string())
-        .unwrap_or_default();
+        .map_or_default(|value| value.to_string());
     if !crate::allowlist::admits(&crate::glue::allowed_ids(env)?, Some(&account)) {
         return refused("the verifier backing account is not admitted");
     }

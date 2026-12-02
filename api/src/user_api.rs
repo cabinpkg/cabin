@@ -365,8 +365,7 @@ pub fn package_detail_json(
     let mut dependencies: Vec<(&String, &serde_json::Value)> = metadata
         .get("dependencies")
         .and_then(serde_json::Value::as_object)
-        .map(|map| map.iter().collect())
-        .unwrap_or_default();
+        .map_or_default(|map| map.iter().collect());
     dependencies.sort_by_key(|(dependency, _)| *dependency);
     let mut dependency_map = serde_json::Map::new();
     for (dependency, entry) in dependencies {

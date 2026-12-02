@@ -629,8 +629,7 @@ async fn claim_scope(
     // through their separate OAuth roundtrips cannot both land.
     let exempt = names::parse_scope_list(
         &env.var("CLAIM_SKELETON_EXEMPT_SCOPES")
-            .map(|value| value.to_string())
-            .unwrap_or_default(),
+            .map_or_default(|value| value.to_string()),
     );
     if claim::scope_refusal(scope, &claimed_scope_names(db).await?, &exempt) {
         return claim_denied(&[clear_state]);
