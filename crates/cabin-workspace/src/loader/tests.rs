@@ -1,6 +1,7 @@
 use super::*;
 use assert_fs::TempDir;
 use assert_fs::prelude::*;
+use std::assert_matches;
 
 #[test]
 fn loads_single_package_with_no_deps() {
@@ -168,10 +169,7 @@ a = { path = "../a" }
         )
         .unwrap();
     let err = load_workspace(dir.path().join("a/cabin.toml")).unwrap_err();
-    assert!(
-        matches!(err, WorkspaceError::PackageDependencyCycle(_)),
-        "{err:?}"
-    );
+    assert_matches!(err, WorkspaceError::PackageDependencyCycle(_));
 }
 
 #[test]
@@ -346,10 +344,7 @@ greet = { path = "../greet" }
         )
         .unwrap();
     let err = load_workspace(dir.path().join("app/cabin.toml")).unwrap_err();
-    assert!(matches!(
-        err,
-        WorkspaceError::LocalDependencyManifestMissing { .. }
-    ));
+    assert_matches!(err, WorkspaceError::LocalDependencyManifestMissing { .. });
 }
 
 #[test]
@@ -408,10 +403,10 @@ fmt = ">=10.0.0 <11.0.0"
     assert!(app.deps.is_empty());
     assert_eq!(app.package.dependencies.len(), 1);
     assert_eq!(app.package.dependencies[0].name.as_str(), "fmt");
-    assert!(matches!(
+    assert_matches!(
         &app.package.dependencies[0].source,
         cabin_core::DependencySource::Version(_)
-    ));
+    );
 }
 
 #[test]
@@ -433,10 +428,7 @@ version = "0.1.0"
         )
         .unwrap();
     let err = load_workspace(dir.path().join("cabin.toml")).unwrap_err();
-    assert!(matches!(
-        err,
-        WorkspaceError::UnsupportedWorkspacePattern { .. }
-    ));
+    assert_matches!(err, WorkspaceError::UnsupportedWorkspacePattern { .. });
 }
 
 #[test]
@@ -450,7 +442,7 @@ members = ["packages/missing"]
         )
         .unwrap();
     let err = load_workspace(dir.path().join("cabin.toml")).unwrap_err();
-    assert!(matches!(err, WorkspaceError::WorkspaceMemberMissing { .. }));
+    assert_matches!(err, WorkspaceError::WorkspaceMemberMissing { .. });
 }
 
 // -------------------------------------------------------------------
@@ -573,11 +565,9 @@ cxxflags = ["-fplugin=evil.so"]
         },
     )
     .unwrap_err();
-    assert!(
-        matches!(
-            err,
-            WorkspaceError::RegistryPackageDeclaresPathDependency { .. }
-        ),
+    assert_matches!(
+        err,
+        WorkspaceError::RegistryPackageDeclaresPathDependency { .. },
         "expected RegistryPackageDeclaresPathDependency, got {err:?}"
     );
 }
@@ -736,10 +726,7 @@ version = "10.1.0"
         },
     )
     .unwrap_err();
-    assert!(matches!(
-        err,
-        WorkspaceError::RegistryPackageMismatch { .. }
-    ));
+    assert_matches!(err, WorkspaceError::RegistryPackageMismatch { .. });
 }
 
 #[test]
@@ -843,8 +830,9 @@ fmt = ">=10"
             },
         )
         .unwrap_err();
-        assert!(
-            matches!(err, WorkspaceError::PackageSourceIsWorkspace { .. }),
+        assert_matches!(
+            err,
+            WorkspaceError::PackageSourceIsWorkspace { .. },
             "registry of {}: got: {err:?}",
             registry.len()
         );
@@ -1164,8 +1152,9 @@ gtest = { workspace = true }
             .iter()
             .find(|d| d.name.as_str() == name && d.kind == kind)
             .unwrap_or_else(|| panic!("expected {name} in {kind:?}"));
-        assert!(
-            matches!(dep.source, cabin_core::DependencySource::Version(_)),
+        assert_matches!(
+            dep.source,
+            cabin_core::DependencySource::Version(_),
             "workspace inheritance should rewrite {name} into a Version source"
         );
     }
@@ -1375,15 +1364,13 @@ sources = ["src/core.cc"]
     let err = load_workspace(dir.path().join("cabin.toml")).unwrap_err();
     match err {
         WorkspaceError::InterfaceStandardContradiction { source, .. } => {
-            assert!(
-                matches!(
-                    &source,
-                    cabin_core::InterfaceStandardContradiction::MinAboveImplementation {
-                        target,
-                        field: "interface-cxx-standard",
-                        ..
-                    } if target == "core"
-                ),
+            assert_matches!(
+                &source,
+                cabin_core::InterfaceStandardContradiction::MinAboveImplementation {
+                    target,
+                    field: "interface-cxx-standard",
+                    ..
+                } if target == "core",
                 "unexpected contradiction: {source:?}"
             );
             assert!(
@@ -1485,13 +1472,13 @@ cxx-standard = { workspace = true }
         )
         .unwrap();
     let err = load_workspace(dir.path().join("cabin.toml")).unwrap_err();
-    assert!(matches!(
+    assert_matches!(
         err,
         WorkspaceError::UnresolvedWorkspaceStandard {
             field: "cxx-standard",
             ..
         }
-    ));
+    );
 }
 
 #[test]

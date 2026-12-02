@@ -219,16 +219,17 @@ pub(crate) fn configured_terminal_settings() -> anyhow::Result<TerminalSettings>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn automatic_color_remains_terminal_aware() {
-        assert!(matches!(
+        assert_matches!(
             termcolor_choice(ColorChoice::Auto, true),
             termcolor::ColorChoice::Auto
-        ));
-        assert!(matches!(
+        );
+        assert_matches!(
             termcolor_choice(ColorChoice::Auto, false),
             termcolor::ColorChoice::Never
-        ));
+        );
     }
 }

@@ -1319,6 +1319,7 @@ mod tests {
     use super::*;
     use crate::{TargetKind, TargetName};
     use camino::Utf8PathBuf;
+    use std::assert_matches;
 
     fn target(kind: TargetKind, sources: &[&str], language: LanguageStandardSettings) -> Target {
         Target {
@@ -1378,8 +1379,9 @@ mod tests {
     fn gnu_spellings_are_ordinary_unknown_values() {
         for value in ["gnu89", "gnu99", "gnu11", "gnu17", "gnu23", "gnu90"] {
             let err = CStandard::parse(value).unwrap_err();
-            assert!(
-                matches!(&err, LanguageStandardParseError::Unknown { value: v, .. } if v == value),
+            assert_matches!(
+                &err,
+                LanguageStandardParseError::Unknown { value: v, .. } if v == value,
                 "unexpected error for {value}: {err}"
             );
             // No special-cased hint: gnu spellings are unknown
@@ -1390,8 +1392,9 @@ mod tests {
             "gnu++98", "gnu++03", "gnu++11", "gnu++14", "gnu++17", "gnu++20", "gnu++23", "gnu++26",
         ] {
             let err = CxxStandard::parse(value).unwrap_err();
-            assert!(
-                matches!(&err, LanguageStandardParseError::Unknown { value: v, .. } if v == value),
+            assert_matches!(
+                &err,
+                LanguageStandardParseError::Unknown { value: v, .. } if v == value,
                 "unexpected error for {value}: {err}"
             );
             assert!(!err.to_string().contains("gnu-extensions"));
@@ -1404,8 +1407,9 @@ mod tests {
             ">=c11", "<=c17", ">c99", "<c23", "c11,c17", "c11, c17", "c11..c17",
         ] {
             let err = CStandard::parse(value).unwrap_err();
-            assert!(
-                matches!(err, LanguageStandardParseError::RangeSyntax { .. }),
+            assert_matches!(
+                err,
+                LanguageStandardParseError::RangeSyntax { .. },
                 "expected range-syntax error for {value}, got: {err}"
             );
             assert!(err.to_string().contains(r#"{ min = "...", max = "..." }"#));
@@ -1419,22 +1423,23 @@ mod tests {
             "c++17..c++20",
         ] {
             let err = CxxStandard::parse(value).unwrap_err();
-            assert!(
-                matches!(err, LanguageStandardParseError::RangeSyntax { .. }),
+            assert_matches!(
+                err,
+                LanguageStandardParseError::RangeSyntax { .. },
                 "expected range-syntax error for {value}, got: {err}"
             );
         }
         // The interface parsers share the same rejection: the string
         // form stays minimum-only, and the diagnostic names the
         // table form that declares a bounded range.
-        assert!(matches!(
+        assert_matches!(
             parse_interface_c(">=c11").unwrap_err(),
             LanguageStandardParseError::RangeSyntax { .. }
-        ));
-        assert!(matches!(
+        );
+        assert_matches!(
             parse_interface_cxx("c++17..c++20").unwrap_err(),
             LanguageStandardParseError::RangeSyntax { .. }
-        ));
+        );
     }
 
     #[test]
@@ -1454,8 +1459,9 @@ mod tests {
         );
         let err =
             StandardRequirement::bounded(CxxStandard::Cxx20, Some(CxxStandard::Cxx14)).unwrap_err();
-        assert!(
-            matches!(err, LanguageStandardParseError::EmptyRange { .. }),
+        assert_matches!(
+            err,
+            LanguageStandardParseError::EmptyRange { .. },
             "expected empty-range error, got: {err}"
         );
         assert_eq!(
@@ -1475,16 +1481,14 @@ mod tests {
             InterfaceRequirement::None
         );
         let err = CStandard::parse("none").unwrap_err();
-        assert!(
-            matches!(err, LanguageStandardParseError::NoneOnImplementation { .. }),
+        assert_matches!(
+            err,
+            LanguageStandardParseError::NoneOnImplementation { .. },
             "expected misplaced-none error, got: {err}"
         );
         assert!(err.to_string().contains("interface-c-standard"));
         let err = CxxStandard::parse("none").unwrap_err();
-        assert!(matches!(
-            err,
-            LanguageStandardParseError::NoneOnImplementation { .. }
-        ));
+        assert_matches!(err, LanguageStandardParseError::NoneOnImplementation { .. });
     }
 
     #[test]
@@ -1967,13 +1971,13 @@ mod tests {
         );
         let contradictions = find_interface_standard_contradictions(&package);
         assert_eq!(contradictions.len(), 1);
-        assert!(matches!(
+        assert_matches!(
             contradictions[0],
             InterfaceStandardContradiction::MinAboveImplementation {
                 field: "interface-c-standard",
                 ..
             }
-        ));
+        );
     }
 
     #[test]

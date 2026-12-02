@@ -4,6 +4,7 @@
 //! returns `None`, which ends each test at once, and [`script`] alone
 //! acts, as the `CABIN_SDK_ACTION` it is passed says.
 
+use std::assert_matches;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -561,7 +562,7 @@ fn what_a_script_links_into_its_directories_is_refused() {
         }
         // Nor may a directory itself have become one.
         let refused = crate::scan(link.as_std_path()).unwrap_err();
-        assert!(matches!(refused, Error::Link(path) if path == link));
+        assert_matches!(refused, Error::Link(path) if path == link);
     }
 
     // A confined script cannot give a file of the package a second
@@ -577,7 +578,7 @@ fn what_a_script_links_into_its_directories_is_refused() {
     {
         fs::hard_link(fixture.root.join("src").join("table.def"), &second).unwrap();
         let refused = crate::scan(fixture.out().as_std_path()).unwrap_err();
-        assert!(matches!(refused, Error::Link(path) if path == second));
+        assert_matches!(refused, Error::Link(path) if path == second);
     }
 }
 
@@ -943,7 +944,7 @@ source demo {out}/./gen.c
         build_dir: &fixture.base,
         ..script
     };
-    assert!(matches!(run(&around), Err(Error::PackageInBuildDir(at)) if at == *root));
+    assert_matches!(run(&around), Err(Error::PackageInBuildDir(at)) if at == *root);
 }
 
 /// A static library of one ELF object for `machine`, an `e_machine`.
@@ -1113,14 +1114,12 @@ fn a_library_names_its_machine_in_its_header() {
         fs::write(sdk.join(name), file).unwrap();
         let text = format!("external demo\nlink-file demo {sdk}/{name}");
         let (_, problem) = result::parse(text.as_bytes(), &script, &regions).unwrap_err();
-        assert!(
-            matches!(
-                problem,
-                Invalid::Machine {
-                    built: "aarch64",
-                    ..
-                }
-            ),
+        assert_matches!(
+            problem,
+            Invalid::Machine {
+                built: "aarch64",
+                ..
+            },
             "{name}: {problem:?}"
         );
     }
@@ -1214,7 +1213,7 @@ fn a_build_script_is_found_by_its_exact_name() {
     assert_eq!(find(root).unwrap(), Some("build.cpp"));
     fs::remove_dir(root.join("build.c")).unwrap();
     fs::write(root.join("build.c"), "").unwrap();
-    assert!(matches!(find(root).unwrap_err(), Error::Ambiguous(at) if at == *root));
+    assert_matches!(find(root).unwrap_err(), Error::Ambiguous(at) if at == *root);
     fs::remove_file(root.join("build.cpp")).unwrap();
     assert_eq!(find(root).unwrap(), Some("build.c"));
 }

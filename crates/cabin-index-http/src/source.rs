@@ -675,6 +675,7 @@ fn validate_subdir(base: &url::Url, field: &str, value: &str) -> Result<(), Inde
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     fn package_url(s: &str) -> url::Url {
         url::Url::parse(s).unwrap()
@@ -707,8 +708,9 @@ mod tests {
             "http://localhost.example.com/",
         ] {
             let err = parse_base_url(remote).unwrap_err();
-            assert!(
-                matches!(&err, IndexHttpError::InvalidUrl { message, .. } if message.contains("loopback")),
+            assert_matches!(
+                &err,
+                IndexHttpError::InvalidUrl { message, .. } if message.contains("loopback"),
                 "{remote}: {err:?}"
             );
         }
@@ -726,7 +728,7 @@ mod tests {
     #[test]
     fn parse_base_url_rejects_garbage() {
         let err = parse_base_url("not a url").unwrap_err();
-        assert!(matches!(err, IndexHttpError::InvalidUrl { .. }));
+        assert_matches!(err, IndexHttpError::InvalidUrl { .. });
     }
 
     #[test]
@@ -850,7 +852,7 @@ mod tests {
     fn resolve_source_url_rejects_garbage_absolute_url() {
         let pkg = package_url("http://localhost/registry/packages/fmt.json");
         let err = resolve_source_url(&pkg, None, "https://[::not::a::url::").unwrap_err();
-        assert!(matches!(err, IndexHttpError::InvalidMetadata { .. }));
+        assert_matches!(err, IndexHttpError::InvalidMetadata { .. });
     }
 
     #[test]
@@ -868,7 +870,7 @@ mod tests {
     fn validate_subdir_rejects_traversal() {
         let base = url::Url::parse("http://localhost/").unwrap();
         let err = validate_subdir(&base, "packages", "../escape").unwrap_err();
-        assert!(matches!(err, IndexHttpError::InvalidConfig { .. }));
+        assert_matches!(err, IndexHttpError::InvalidConfig { .. });
     }
 
     #[test]
@@ -881,19 +883,17 @@ mod tests {
             "http:evil.example",
             "https://user:pw@registry.example.com/registry/pkgs",
         ] {
-            assert!(
-                matches!(
-                    validate_subdir(&base, "packages", value),
-                    Err(IndexHttpError::InvalidConfig { .. })
-                ),
+            assert_matches!(
+                validate_subdir(&base, "packages", value),
+                Err(IndexHttpError::InvalidConfig { .. }),
                 "accepted {value:?}"
             );
         }
         // Both fields route through the one guard.
-        assert!(matches!(
+        assert_matches!(
             validate_subdir(&base, "archives", "https://evil.example/a"),
             Err(IndexHttpError::InvalidConfig { .. })
-        ));
+        );
         // Credentials never reach the error text, from either gate: the
         // scheme-relative form is rejected by the first one.
         for value in [
@@ -937,11 +937,9 @@ mod tests {
                 "packages?x=1",
                 "packages#x",
             ] {
-                assert!(
-                    matches!(
-                        validate_subdir(&base, "packages", value),
-                        Err(IndexHttpError::InvalidConfig { .. })
-                    ),
+                assert_matches!(
+                    validate_subdir(&base, "packages", value),
+                    Err(IndexHttpError::InvalidConfig { .. }),
                     "accepted {value:?} against {base}"
                 );
             }
@@ -959,10 +957,10 @@ mod tests {
             )
             .is_ok()
         );
-        assert!(matches!(
+        assert_matches!(
             validate_subdir(&base, "packages", "https://registry.example.com/pkgs"),
             Err(IndexHttpError::InvalidConfig { .. })
-        ));
+        );
     }
 
     // -----------------------------------------------------------------
@@ -1222,8 +1220,9 @@ mod tests {
             "/",
         ] {
             let err = ensure_path_safe(raw).unwrap_err();
-            assert!(
-                matches!(err, IndexHttpError::UnsafePackageName { .. }),
+            assert_matches!(
+                err,
+                IndexHttpError::UnsafePackageName { .. },
                 "{raw:?} should produce UnsafePackageName, got {err:?}"
             );
         }
@@ -1232,7 +1231,7 @@ mod tests {
     #[test]
     fn ensure_path_safe_rejects_leading_dot() {
         let err = ensure_path_safe(".hidden").unwrap_err();
-        assert!(matches!(err, IndexHttpError::UnsafePackageName { .. }));
+        assert_matches!(err, IndexHttpError::UnsafePackageName { .. });
     }
 
     /// A leading `-` is rejected so the name cannot be parsed as
@@ -1245,8 +1244,9 @@ mod tests {
     fn ensure_path_safe_rejects_leading_dash() {
         for raw in ["-foo", "--list-all", "-Lfoo"] {
             let err = ensure_path_safe(raw).unwrap_err();
-            assert!(
-                matches!(err, IndexHttpError::UnsafePackageName { .. }),
+            assert_matches!(
+                err,
+                IndexHttpError::UnsafePackageName { .. },
                 "{raw:?} should produce UnsafePackageName, got {err:?}"
             );
         }
@@ -1255,7 +1255,7 @@ mod tests {
     #[test]
     fn ensure_path_safe_rejects_drive_prefix() {
         let err = ensure_path_safe("C:foo").unwrap_err();
-        assert!(matches!(err, IndexHttpError::UnsafePackageName { .. }));
+        assert_matches!(err, IndexHttpError::UnsafePackageName { .. });
     }
 
     #[test]
@@ -1318,8 +1318,9 @@ mod tests {
             "foo@bar",
         ] {
             let err = ensure_path_safe(raw).unwrap_err();
-            assert!(
-                matches!(err, IndexHttpError::UnsafePackageName { .. }),
+            assert_matches!(
+                err,
+                IndexHttpError::UnsafePackageName { .. },
                 "{raw:?} should produce UnsafePackageName, got {err:?}"
             );
         }
@@ -1709,8 +1710,9 @@ mod tests {
         let err = index
             .fetch_package(&PackageName::new("fmt").unwrap())
             .unwrap_err();
-        assert!(
-            matches!(err, IndexHttpError::AuthRequired { .. }),
+        assert_matches!(
+            err,
+            IndexHttpError::AuthRequired { .. },
             "expected AuthRequired, got {err:?}"
         );
 

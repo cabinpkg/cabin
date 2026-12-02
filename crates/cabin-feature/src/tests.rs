@@ -3,6 +3,7 @@
 //! filesystem path is exercised end-to-end by the CLI integration
 //! tests in `cabin/tests/cli.rs`.
 
+use std::assert_matches;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -267,10 +268,7 @@ fn activated_versioned_dev_dep_participates_before_fetch() {
         &no_dev(),
     )
     .unwrap_err();
-    assert!(matches!(
-        err,
-        FeatureResolverError::UnknownDependency { .. }
-    ));
+    assert_matches!(err, FeatureResolverError::UnknownDependency { .. });
 }
 
 /// Requests on registry dependencies are recorded for resolution:
@@ -769,7 +767,7 @@ fn unknown_local_feature_in_chain_errors_clearly() {
         &no_dev(),
     )
     .unwrap_err();
-    assert!(matches!(err, FeatureResolverError::UnknownFeature { .. }));
+    assert_matches!(err, FeatureResolverError::UnknownFeature { .. });
 }
 
 #[test]
@@ -1060,10 +1058,10 @@ fn feature_entries_reach_build_dependencies_in_the_build_context() {
         );
     }
 
-    assert!(matches!(
+    assert_matches!(
         resolve(Some("bad")).unwrap_err(),
         FeatureResolverError::DepIsNotOptional { dependency, .. } if dependency == "util"
-    ));
+    );
 }
 
 /// `dep:foo` is no error on a platform that gates the optional

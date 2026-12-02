@@ -400,6 +400,7 @@ mod tests {
         ToolSpec, derive_ar_capabilities, derive_cxx_capabilities,
     };
     use camino::Utf8PathBuf;
+    use std::assert_matches;
 
     fn requested(c: &[CStandard], cxx: &[CxxStandard]) -> RequestedStandards {
         RequestedStandards {
@@ -568,8 +569,9 @@ mod tests {
         let mixed = report_for(clang_cl, gnu_ar);
         let err =
             validate_toolchain_for_backend(&make_toolchain("clang-cl", "ar"), &mixed).unwrap_err();
-        assert!(
-            matches!(err, BuildError::MixedToolchainDialects { .. }),
+        assert_matches!(
+            err,
+            BuildError::MixedToolchainDialects { .. },
             "clang-cl + GNU ar should be rejected as mixed-dialect, got: {err}"
         );
     }
@@ -599,10 +601,7 @@ mod tests {
             raw_version_line: "GNU ar".into(),
         };
         let err = c_only(msvc, gnu_ar.clone(), "ar").unwrap_err();
-        assert!(
-            matches!(err, BuildError::MixedToolchainDialects { .. }),
-            "{err}"
-        );
+        assert_matches!(err, BuildError::MixedToolchainDialects { .. }, "{err}");
         let unknown = CompilerIdentity {
             kind: CompilerKind::Unknown,
             version: None,
@@ -610,7 +609,7 @@ mod tests {
             raw_version_line: "mystery".into(),
         };
         let err = c_only(unknown, gnu_ar, "ar").unwrap_err();
-        assert!(matches!(err, BuildError::UnsupportedToolchain(_)), "{err}");
+        assert_matches!(err, BuildError::UnsupportedToolchain(_), "{err}");
     }
 
     #[test]
@@ -632,8 +631,9 @@ mod tests {
             },
         );
         let err = validate_toolchain_for_backend(&toolchain, &report).unwrap_err();
-        assert!(
-            matches!(err, BuildError::MixedToolchainDialects { .. }),
+        assert_matches!(
+            err,
+            BuildError::MixedToolchainDialects { .. },
             "expected mixed-dialect rejection, got: {err}"
         );
     }
@@ -682,8 +682,9 @@ mod tests {
         validate_toolchain_standards(&toolchain, &report, &requested_defaults(false)).unwrap();
         let err = validate_toolchain_standards(&toolchain, &report, &requested_defaults(true))
             .unwrap_err();
-        assert!(
-            matches!(err, BuildError::MixedToolchainDialects { .. }),
+        assert_matches!(
+            err,
+            BuildError::MixedToolchainDialects { .. },
             "expected mixed-dialect rejection once C compiles are planned, got: {err}"
         );
     }

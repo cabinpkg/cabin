@@ -464,6 +464,7 @@ mod tests {
     use cabin_core::{
         ArchiverKind, CompilerKind, ResolvedTool, ResolvedToolchain, ToolKind, ToolSource, ToolSpec,
     };
+    use std::assert_matches;
     use std::time::Duration;
 
     use camino::Utf8PathBuf;
@@ -946,8 +947,9 @@ cl : Command line error D8003 : missing source filename
         )
         .expect_err("sleeping helper should exceed runner deadline");
 
-        assert!(
-            matches!(err, RunError::Timeout { .. }),
+        assert_matches!(
+            err,
+            RunError::Timeout { .. },
             "expected timeout error, got {err:?}"
         );
     }

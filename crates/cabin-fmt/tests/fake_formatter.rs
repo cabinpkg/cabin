@@ -11,6 +11,7 @@
 
 #![cfg(feature = "test-fake-formatter")]
 
+use std::assert_matches;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -100,14 +101,12 @@ fn check_mode_aggregates_mixed_files() {
         mode: FormatMode::Check,
     };
     let report = run_formatter(&req).unwrap();
-    assert!(
-        matches!(
-            report,
-            FormatReport::NeedsFormatting {
-                files_inspected: 2,
-                ..
-            }
-        ),
+    assert_matches!(
+        report,
+        FormatReport::NeedsFormatting {
+            files_inspected: 2,
+            ..
+        },
         "expected NeedsFormatting over 2 files, got {report:?}"
     );
 }

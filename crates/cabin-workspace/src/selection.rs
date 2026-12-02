@@ -421,6 +421,7 @@ fn workspace_member_names(graph: &PackageGraph) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::fmt::Write as _;
 
     use super::*;
@@ -545,7 +546,7 @@ version = "0.1.0"
             },
         )
         .unwrap_err();
-        assert!(matches!(err, WorkspaceError::PackageNotInWorkspace { .. }));
+        assert_matches!(err, WorkspaceError::PackageNotInWorkspace { .. });
     }
 
     #[test]
@@ -560,10 +561,7 @@ version = "0.1.0"
             },
         )
         .unwrap_err();
-        assert!(matches!(
-            err,
-            WorkspaceError::DefaultMemberNotInMembers { .. }
-        ));
+        assert_matches!(err, WorkspaceError::DefaultMemberNotInMembers { .. });
     }
 
     #[test]
@@ -578,10 +576,7 @@ version = "0.1.0"
             },
         )
         .unwrap_err();
-        assert!(matches!(
-            err,
-            WorkspaceError::ExcludeWithoutWorkspaceSelection
-        ));
+        assert_matches!(err, WorkspaceError::ExcludeWithoutWorkspaceSelection);
     }
 
     // -----------------------------------------------------------------

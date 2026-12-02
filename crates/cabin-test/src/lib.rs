@@ -951,6 +951,7 @@ pub enum TestRunError {
 mod tests {
     use super::*;
     use assert_fs::TempDir;
+    use std::assert_matches;
     // The prelude is only used by the Unix-only fixture tests below.
     #[cfg(unix)]
     use assert_fs::prelude::*;
@@ -1594,10 +1595,7 @@ while [ ! -f seen ]; do sleep 0.01; done
         let summary = run_tests(&plan, &options(1, None), &mut sink).unwrap();
 
         for result in &summary.results {
-            assert!(
-                matches!(result.status, TestRunStatus::SpawnFailed(_)),
-                "{result:?}"
-            );
+            assert_matches!(result.status, TestRunStatus::SpawnFailed(_), "{result:?}");
         }
         assert_eq!(summary.failed(), 2);
         assert_eq!(sink.finished(), ["a_test", "b_test"]);
@@ -1754,7 +1752,7 @@ head -c {MIB} /dev/zero | tr '\0' '{byte}' >&2
 
         let err = run_tests(&plan, &options(2, None), &mut FailingSink).unwrap_err();
 
-        assert!(matches!(err, TestRunError::SinkIo(_)), "{err}");
+        assert_matches!(err, TestRunError::SinkIo(_), "{err}");
         assert!(started.elapsed() < Duration::from_secs(10));
         let pid = std::fs::read_to_string(dir.child("hang.pid").path()).unwrap();
         let alive = Command::new("kill")

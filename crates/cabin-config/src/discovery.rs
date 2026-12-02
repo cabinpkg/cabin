@@ -263,6 +263,7 @@ mod tests {
     use super::*;
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
+    use std::assert_matches;
     use std::collections::HashMap;
     use std::ffi::OsString;
 
@@ -687,8 +688,9 @@ mod tests {
                 xdg_user_config_home: None,
             };
             let err = discover_config_files(&inputs).unwrap_err();
-            assert!(
-                matches!(&err, ConfigError::TrustOutsideUserConfig { path: p } if *p == path),
+            assert_matches!(
+                &err,
+                ConfigError::TrustOutsideUserConfig { path: p } if *p == path,
                 "{err}"
             );
         }
@@ -713,8 +715,9 @@ mod tests {
                 xdg_user_config_home: None,
             };
             let err = discover_config_files(&inputs).unwrap_err();
-            assert!(
-                matches!(&err, ConfigError::TermOutsideUserConfig { path: p } if *p == path),
+            assert_matches!(
+                &err,
+                ConfigError::TermOutsideUserConfig { path: p } if *p == path,
                 "{err}"
             );
         }

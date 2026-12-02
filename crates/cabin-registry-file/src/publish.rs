@@ -289,6 +289,7 @@ mod tests {
     use cabin_core::PackageName;
     use cabin_package::{PackageMetadata, SourceMetadata};
     use predicates::prelude::*;
+    use std::assert_matches;
     use std::collections::BTreeMap;
 
     fn pkg(name: &str) -> PackageName {
@@ -576,10 +577,7 @@ mod tests {
             new_revision: false,
         })
         .unwrap_err();
-        assert!(matches!(
-            err,
-            RegistryError::NewRevisionRequiresOptIn { .. }
-        ));
+        assert_matches!(err, RegistryError::NewRevisionRequiresOptIn { .. });
         // The dry run reports the respin outcome without writing when
         // the opt-in is given.
         let outcome = validate_publish(&RegistryPublishRequest {
@@ -615,7 +613,7 @@ mod tests {
             new_revision: false,
         })
         .unwrap_err();
-        assert!(matches!(err, RegistryError::OrphanedArtifact { .. }));
+        assert_matches!(err, RegistryError::OrphanedArtifact { .. });
     }
 
     #[test]
@@ -631,7 +629,7 @@ mod tests {
             new_revision: false,
         })
         .unwrap_err();
-        assert!(matches!(err, RegistryError::Locked));
+        assert_matches!(err, RegistryError::Locked);
     }
 
     #[test]

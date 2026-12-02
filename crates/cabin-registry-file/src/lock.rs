@@ -103,6 +103,7 @@ mod tests {
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
     use predicates::prelude::*;
+    use std::assert_matches;
 
     #[test]
     fn acquire_creates_lock_file() {
@@ -116,7 +117,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let lock = RegistryLock::acquire(dir.path()).unwrap();
         let err = RegistryLock::acquire(dir.path()).unwrap_err();
-        assert!(matches!(err, RegistryError::Locked));
+        assert_matches!(err, RegistryError::Locked);
         drop(lock);
         let _again = RegistryLock::acquire(dir.path()).unwrap();
     }
@@ -159,7 +160,7 @@ mod tests {
         target.write_binary(b"").unwrap();
         std::os::unix::fs::symlink(target.path(), dir.path().join(LOCK_FILENAME)).unwrap();
         let err = RegistryLock::acquire(dir.path()).unwrap_err();
-        assert!(matches!(err, RegistryError::Io { .. }), "{err:?}");
+        assert_matches!(err, RegistryError::Io { .. });
     }
 
     #[test]

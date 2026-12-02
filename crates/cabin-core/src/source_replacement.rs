@@ -206,6 +206,7 @@ fn format_chain(hops: &[SourceLocator]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     fn entry(original: SourceLocator, replacement: SourceLocator) -> SourceReplacementEntry {
         SourceReplacementEntry {
@@ -304,7 +305,7 @@ mod tests {
             .entries
             .insert(a.clone(), entry(a.clone(), a.clone()));
         let err = settings.resolve(&a).unwrap_err();
-        assert!(matches!(err, SourceReplacementError::Cycle { .. }));
+        assert_matches!(err, SourceReplacementError::Cycle { .. });
     }
 
     #[test]

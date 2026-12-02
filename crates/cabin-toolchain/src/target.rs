@@ -253,6 +253,7 @@ mod tests {
     use super::*;
     use crate::detect::test_support::FakeRunner;
     use cabin_core::{ArchiverIdentity, ArchiverKind};
+    use std::assert_matches;
 
     fn compiler(
         kind: CompilerKind,
@@ -329,8 +330,9 @@ mod tests {
         let runner =
             FakeRunner::new().with("/bin/g++", &["-dumpmachine"], "x86_64-linux-gnu\n", "", 0);
         let err = check_compiler_targets(&report, &linux_arm64(), true, &runner).unwrap_err();
-        assert!(
-            matches!(&err, CompilerTargetError::Mismatch { actual, .. } if actual == "x86_64-linux-gnu"),
+        assert_matches!(
+            &err,
+            CompilerTargetError::Mismatch { actual, .. } if actual == "x86_64-linux-gnu",
             "{err}"
         );
     }
@@ -346,10 +348,10 @@ mod tests {
             None,
         );
         let arm64 = TargetPlatform::from_triple("aarch64-pc-windows-msvc").unwrap();
-        assert!(matches!(
+        assert_matches!(
             check_compiler_targets(&msvc, &arm64, true, &FakeRunner::new()),
             Err(CompilerTargetError::Mismatch { .. })
-        ));
+        );
         let x64 = TargetPlatform::from_triple("x86_64-pc-windows-msvc").unwrap();
         check_compiler_targets(&msvc, &x64, true, &FakeRunner::new()).unwrap();
     }
@@ -367,10 +369,10 @@ mod tests {
             0,
         );
         check_compiler_targets(&gcc, &mingw, true, &runner).unwrap();
-        assert!(matches!(
+        assert_matches!(
             check_compiler_targets(&gcc, &msvc, true, &runner),
             Err(CompilerTargetError::Mismatch { .. })
-        ));
+        );
         let cl = report(
             compiler(
                 CompilerKind::Msvc,
@@ -379,10 +381,10 @@ mod tests {
             ),
             None,
         );
-        assert!(matches!(
+        assert_matches!(
             check_compiler_targets(&cl, &mingw, true, &FakeRunner::new()),
             Err(CompilerTargetError::Mismatch { .. })
-        ));
+        );
     }
 
     #[test]
@@ -391,15 +393,15 @@ mod tests {
             compiler(CompilerKind::Clang, "/bin/clang++", None),
             Some(compiler(CompilerKind::Gcc, "/bin/gcc", None)),
         );
-        assert!(matches!(
+        assert_matches!(
             check_compiler_targets(&mixed, &linux_arm64(), true, &FakeRunner::new()),
             Err(CompilerTargetError::MixedFamilies { .. })
-        ));
+        );
         let unknown = report(compiler(CompilerKind::Unknown, "/bin/c++", None), None);
-        assert!(matches!(
+        assert_matches!(
             check_compiler_targets(&unknown, &linux_arm64(), true, &FakeRunner::new()),
             Err(CompilerTargetError::Unknown { .. })
-        ));
+        );
     }
 
     #[test]
@@ -411,10 +413,10 @@ mod tests {
         check_build_machine_compilers(&gcc, &target, &linux_arm64(), &runner).unwrap();
         let runner =
             FakeRunner::new().with("/bin/g++", &["-dumpmachine"], "riscv64-linux-gnu\n", "", 0);
-        assert!(matches!(
+        assert_matches!(
             check_build_machine_compilers(&gcc, &target, &linux_arm64(), &runner),
             Err(BuildMachineToolchainError::Mismatch { actual, .. }) if actual == "riscv64-linux-gnu"
-        ));
+        );
         // The build-machine plan passes Clang no `--target=`.
         let clang = report(
             compiler(
@@ -424,10 +426,10 @@ mod tests {
             ),
             None,
         );
-        assert!(matches!(
+        assert_matches!(
             check_build_machine_compilers(&clang, &target, &linux_arm64(), &FakeRunner::new()),
             Err(BuildMachineToolchainError::Mismatch { .. })
-        ));
+        );
     }
 
     #[test]

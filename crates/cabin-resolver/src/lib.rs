@@ -631,6 +631,7 @@ mod tests {
     use super::*;
     use cabin_core::PackageName;
     use cabin_index::{IndexEntry, PackageIndex, VersionMetadata};
+    use std::assert_matches;
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::PathBuf;
 
@@ -896,14 +897,14 @@ mod tests {
     fn all_yanked_errors() {
         let index = build_index(vec![entry("fmt", vec![("10.2.1", vec![], true)])]);
         let err = resolve(&make_input(vec![("fmt", ">=10, <11")]), &index).unwrap_err();
-        assert!(matches!(err, ResolveError::AllMatchingVersionsYanked(name) if name == "fmt"));
+        assert_matches!(err, ResolveError::AllMatchingVersionsYanked(name) if name == "fmt");
     }
 
     #[test]
     fn missing_package_errors() {
         let index = build_index(vec![]);
         let err = resolve(&make_input(vec![("fmt", "*")]), &index).unwrap_err();
-        assert!(matches!(err, ResolveError::UnknownPackage(name) if name == "fmt"));
+        assert_matches!(err, ResolveError::UnknownPackage(name) if name == "fmt");
     }
 
     #[test]
@@ -1103,7 +1104,7 @@ mod tests {
             ResolveMode::Locked,
         );
         let err = resolve(&input, &index).unwrap_err();
-        assert!(matches!(err, ResolveError::LockfileMissingPackage(name) if name == "fmt"));
+        assert_matches!(err, ResolveError::LockfileMissingPackage(name) if name == "fmt");
     }
 
     #[test]
@@ -1147,11 +1148,11 @@ mod tests {
             ResolveMode::Locked,
         );
         let err = resolve(&input, &index).unwrap_err();
-        assert!(matches!(
+        assert_matches!(
             err,
             ResolveError::LockedVersionMissing { name, version }
-            if name == "fmt" && version == "9.9.9"
-        ));
+                if name == "fmt" && version == "9.9.9"
+        );
     }
 
     #[test]
@@ -1166,11 +1167,11 @@ mod tests {
             ResolveMode::Locked,
         );
         let err = resolve(&input, &index).unwrap_err();
-        assert!(matches!(
+        assert_matches!(
             err,
             ResolveError::LockedVersionYanked { name, version }
-            if name == "fmt" && version == "10.2.1"
-        ));
+                if name == "fmt" && version == "10.2.1"
+        );
     }
 
     #[test]
@@ -1341,16 +1342,16 @@ mod tests {
         );
         input.locked.get_mut(&pkg_name("fmt")).unwrap().checksum =
             Some(cabin_core::Checksum::parse(&format!("sha256:{REV_B}")).unwrap());
-        assert!(matches!(
+        assert_matches!(
             resolve_packages(&input, &index).unwrap_err(),
             ResolveError::LockedChecksumMismatch { name, .. } if name == "fmt"
-        ));
+        );
 
         input.locked.get_mut(&pkg_name("fmt")).unwrap().version = version("10.2.0");
-        assert!(matches!(
+        assert_matches!(
             resolve_packages(&input, &index).unwrap_err(),
             ResolveError::LockedVersionMissing { name, .. } if name == "fmt"
-        ));
+        );
 
         // Updating the package lets it move.
         input.mode = ResolveMode::UpdatePackage(pkg_name("fmt"));
@@ -1372,10 +1373,7 @@ mod tests {
             Some(cabin_core::Checksum::parse(&format!("sha256:{REV_B}")).unwrap());
 
         let err = resolve(&input, &index).unwrap_err();
-        assert!(matches!(
-            err,
-            ResolveError::LockedChecksumMismatch { name, .. } if name == "fmt"
-        ));
+        assert_matches!(err, ResolveError::LockedChecksumMismatch { name, .. } if name == "fmt");
     }
 
     /// A locked entry without a checksum cannot pin a revision of a
@@ -1391,10 +1389,7 @@ mod tests {
             ResolveMode::Locked,
         );
         let err = resolve(&input, &index).unwrap_err();
-        assert!(matches!(
-            err,
-            ResolveError::LockedChecksumMissing { name, .. } if name == "fmt"
-        ));
+        assert_matches!(err, ResolveError::LockedChecksumMissing { name, .. } if name == "fmt");
     }
 
     /// The lockfile checksum pins a packaging revision, and a
@@ -1643,8 +1638,9 @@ mod tests {
             for (direct, nested) in SPLIT_REQUIREMENTS {
                 let index = split_edges_index(direct, nested, fmt);
                 let result = resolve(&make_input(vec![("aaa", "*"), ("bbb", "*")]), &index);
-                assert!(
-                    matches!(result, Err(ResolveError::Conflict { .. })),
+                assert_matches!(
+                    result,
+                    Err(ResolveError::Conflict { .. }),
                     "{fmt:?}, direct {direct}, nested {nested}: {result:?}"
                 );
             }
@@ -1684,10 +1680,7 @@ mod tests {
             ),
         ]);
         let result = resolve(&make_input(vec![("aaa", "*"), ("fmt", "^1.0")]), &index);
-        assert!(
-            matches!(result, Err(ResolveError::Conflict { .. })),
-            "{result:?}"
-        );
+        assert_matches!(result, Err(ResolveError::Conflict { .. }));
     }
 
     /// `--locked` accepts every selection the default mode makes.
@@ -2084,10 +2077,7 @@ mod tests {
         set_links(&mut index, "x", "1.0.0", &[("x", "sqlite3")]);
         set_links(&mut index, "y", "1.0.0", &[("y", "sqlite3")]);
         let err = resolve(&make_input(vec![("a", "*"), ("b", "*")]), &index).unwrap_err();
-        assert!(matches!(
-            err,
-            ResolveError::LinksCollision { links, .. } if links == "sqlite3"
-        ));
+        assert_matches!(err, ResolveError::LinksCollision { links, .. } if links == "sqlite3");
     }
 
     /// With link domains, a build tool's closure and the target
@@ -2116,7 +2106,7 @@ mod tests {
             domain(&["gen-support"], vec![]),
         ]);
         let err = resolve_packages(&input, &index).unwrap_err();
-        assert!(matches!(err, ResolveError::LinksCollision { links, .. } if links == "z"));
+        assert_matches!(err, ResolveError::LinksCollision { links, .. } if links == "z");
 
         input.link_domains = Some([
             domain(&["zlib"], vec![]),
@@ -2126,7 +2116,7 @@ mod tests {
             ),
         ]);
         let err = resolve_packages(&input, &index).unwrap_err();
-        assert!(matches!(err, ResolveError::LinksCollision { links, .. } if links == "z"));
+        assert_matches!(err, ResolveError::LinksCollision { links, .. } if links == "z");
     }
 
     /// The check runs on the lean `resolve_packages` path too - the
@@ -2141,7 +2131,7 @@ mod tests {
         set_links(&mut index, "miniz", "3.1.2", &[("miniz", "z")]);
         let err =
             resolve_packages(&make_input(vec![("zlib", "*"), ("miniz", "*")]), &index).unwrap_err();
-        assert!(matches!(err, ResolveError::LinksCollision { .. }));
+        assert_matches!(err, ResolveError::LinksCollision { .. });
     }
 
     /// A caller-supplied local claim (workspace member, path dep,
@@ -2207,7 +2197,7 @@ mod tests {
             BTreeMap::from([("z".to_owned(), "z".to_owned())]);
         input.local_packages.insert(pkg_name("zlib"), claiming);
         let err = resolve(&input, &index).unwrap_err();
-        assert!(matches!(err, ResolveError::LinksCollision { .. }));
+        assert_matches!(err, ResolveError::LinksCollision { .. });
     }
 
     /// A transitively reached local package (a `[patch]` fork) uses its
@@ -2315,7 +2305,7 @@ mod tests {
             local_claim("member-b", "0.1.0", "zb", "z"),
         ])
         .unwrap_err();
-        assert!(matches!(err, ResolveError::LinksCollision { .. }));
+        assert_matches!(err, ResolveError::LinksCollision { .. });
     }
 
     /// The rendered diagnostic carries the stable resolver code, the
@@ -3492,7 +3482,7 @@ mod tests {
             .insert(pkg_name("fork"), featured("fork", vec![("1.0.0", fork)]));
         request(&mut input, "fork", &[]);
         let err = resolve_packages(&input, &index).unwrap_err();
-        assert!(matches!(err, ResolveError::LinksCollision { links, .. } if links == "z"));
+        assert_matches!(err, ResolveError::LinksCollision { links, .. } if links == "z");
     }
 
     /// Default features are additive per edge: `left` turns them off
@@ -3767,10 +3757,10 @@ mod tests {
         let mut input = make_input(vec![("a", "^1")]);
         request(&mut input, "a", &["nope"]);
         let err = resolve(&input, &index).unwrap_err();
-        assert!(
-            matches!(&err, ResolveError::UnknownFeature { package, feature }
-                if package == "a" && feature == "nope"),
-            "{err:?}"
+        assert_matches!(
+            &err,
+            ResolveError::UnknownFeature { package, feature }
+                if package == "a" && feature == "nope"
         );
 
         request(&mut input, "a", &["x"]);
@@ -3808,10 +3798,7 @@ mod tests {
         );
         request(&mut input, "d", &["f"]);
         let err = resolve(&input, &index).unwrap_err();
-        assert!(
-            matches!(err, ResolveError::LockedVersionLacksFeature { .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, ResolveError::LockedVersionLacksFeature { .. });
     }
 
     /// `--locked` checks the edge a forwarded feature of a non-optional
@@ -3890,9 +3877,9 @@ mod tests {
 
         request(&mut input, "a", &["x"]);
         let err = resolve(&input, &index).unwrap_err();
-        assert!(
-            matches!(&err, ResolveError::MetadataNeeded(names) if names.iter().map(PackageName::as_str).eq(["d"])),
-            "{err:?}"
+        assert_matches!(
+            &err,
+            ResolveError::MetadataNeeded(names) if names.iter().map(PackageName::as_str).eq(["d"])
         );
     }
 
@@ -3935,9 +3922,9 @@ mod tests {
         request(&mut input, "a", &["f"]);
         request(&mut input, "b", &["f"]);
         let err = resolve(&input, &index).unwrap_err();
-        assert!(
-            matches!(&err, ResolveError::MetadataNeeded(names) if names.contains(&pkg_name("u"))),
-            "{err:?}"
+        assert_matches!(
+            &err,
+            ResolveError::MetadataNeeded(names) if names.contains(&pkg_name("u"))
         );
     }
 
@@ -3955,7 +3942,7 @@ mod tests {
         let mut input = make_input(vec![("a", "^1")]);
         input.lazy_index = true;
         let err = resolve(&input, &index).unwrap_err();
-        assert!(matches!(err, ResolveError::ReservedRootName(_)), "{err:?}");
+        assert_matches!(err, ResolveError::ReservedRootName(_));
     }
 
     /// A round stops for every unfetched package it reached, not one
@@ -3984,9 +3971,9 @@ mod tests {
         request(&mut input, "a", &["x"]);
         request(&mut input, "b", &["y"]);
         let err = resolve(&input, &index).unwrap_err();
-        assert!(
-            matches!(&err, ResolveError::MetadataNeeded(names) if names.iter().map(PackageName::as_str).eq(["d", "e"])),
-            "{err:?}"
+        assert_matches!(
+            &err,
+            ResolveError::MetadataNeeded(names) if names.iter().map(PackageName::as_str).eq(["d", "e"])
         );
     }
 

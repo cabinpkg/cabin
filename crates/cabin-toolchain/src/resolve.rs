@@ -496,6 +496,7 @@ mod tests {
     use super::*;
     use cabin_core::{ToolchainDecl, ToolchainSelection};
     use camino::Utf8PathBuf;
+    use std::assert_matches;
     use std::collections::HashSet;
 
     fn host() -> TargetPlatform {
@@ -660,13 +661,13 @@ mod tests {
         let existing = path_set(&["/usr/bin/ar"]);
         let inputs = make_inputs(&selection, &manifest, &host, env, existing);
         let err = resolve_toolchain(&inputs).unwrap_err();
-        assert!(matches!(
+        assert_matches!(
             err,
             ToolchainResolutionError::NonUtf8Path {
                 kind: ToolKind::CxxCompiler,
                 ..
             }
-        ));
+        );
     }
 
     #[test]
@@ -775,13 +776,13 @@ mod tests {
         let existing = path_set(&["/usr/bin/lib", "/usr/bin/ar"]);
         let inputs = make_inputs(&selection, &manifest, &host, env, existing);
         let err = resolve_toolchain(&inputs).unwrap_err();
-        assert!(matches!(
+        assert_matches!(
             err,
             ToolchainResolutionError::UnsupportedCompiler {
                 kind: ToolKind::CxxCompiler,
                 ..
             }
-        ));
+        );
     }
 
     #[test]
@@ -817,14 +818,14 @@ mod tests {
         let inputs = make_inputs(&selection, &manifest, &host, env, existing);
         let result = resolve_toolchain(&inputs);
         if cfg!(windows) {
-            assert!(matches!(
+            assert_matches!(
                 result,
                 Err(ToolchainResolutionError::BatchFile {
                     kind: ToolKind::CCompiler,
                     selected_from: ToolSource::Cli,
                     ..
                 })
-            ));
+            );
         } else {
             assert!(result.is_ok());
         }

@@ -326,6 +326,7 @@ mod tests {
     use crate::detect::test_support::FakeRunner;
     use cabin_core::{CompilerWrapperKind, CompilerWrapperRequest, TargetPlatform, ToolSpec};
     use camino::Utf8PathBuf;
+    use std::assert_matches;
     use std::collections::{HashMap, HashSet};
     use std::ffi::OsString;
 
@@ -488,10 +489,7 @@ mod tests {
         let existing = path_set(&["/usr/bin/ccache"]);
         let inputs = make_inputs(None, &manifest, &host, env, existing);
         let err = resolve_compiler_wrapper(&inputs, None).unwrap_err();
-        assert!(matches!(
-            err,
-            CompilerWrapperResolutionError::EnvParse { .. }
-        ));
+        assert_matches!(err, CompilerWrapperResolutionError::EnvParse { .. });
     }
 
     #[test]
@@ -509,13 +507,13 @@ mod tests {
         );
         let result = resolve_compiler_wrapper(&inputs, None);
         if cfg!(windows) {
-            assert!(matches!(
+            assert_matches!(
                 result,
                 Err(CompilerWrapperResolutionError::BatchFile {
                     selected_from: CompilerWrapperSource::Cli,
                     ..
                 })
-            ));
+            );
         } else {
             assert!(result.is_ok());
         }
@@ -533,7 +531,7 @@ mod tests {
         let existing = path_set(&["/usr/bin/ccache"]);
         let inputs = make_inputs(None, &manifest, &host, env, existing);
         let err = resolve_compiler_wrapper(&inputs, None).unwrap_err();
-        assert!(matches!(err, CompilerWrapperResolutionError::EnvNotUtf8));
+        assert_matches!(err, CompilerWrapperResolutionError::EnvNotUtf8);
     }
 
     #[test]

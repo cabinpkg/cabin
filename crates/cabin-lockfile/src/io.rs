@@ -433,6 +433,7 @@ struct RawSourceReplacement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     fn pkg(name: &str) -> PackageName {
         PackageName::new(name).unwrap()
@@ -505,10 +506,7 @@ mod tests {
             source = "index"
         "#;
         let err = parse_lockfile_str(body).unwrap_err();
-        assert!(matches!(
-            err,
-            LockfileError::UnsupportedVersion { version: 2, .. }
-        ));
+        assert_matches!(err, LockfileError::UnsupportedVersion { version: 2, .. });
     }
 
     #[test]
@@ -527,7 +525,7 @@ mod tests {
             source = "index"
         "#;
         let err = parse_lockfile_str(body).unwrap_err();
-        assert!(matches!(err, LockfileError::DuplicatePackage { name } if name == "fmt"));
+        assert_matches!(err, LockfileError::DuplicatePackage { name } if name == "fmt");
     }
 
     /// A lockfile cannot reintroduce a name the manifest grammar
@@ -546,8 +544,9 @@ dependencies = {deps}
 "#
             );
             let err = parse_lockfile_str(&body).unwrap_err();
-            assert!(
-                matches!(err, LockfileError::InvalidPackageName { .. }),
+            assert_matches!(
+                err,
+                LockfileError::InvalidPackageName { .. },
                 "{body}: {err:?}"
             );
         }
@@ -563,7 +562,7 @@ dependencies = {deps}
             source = "index"
         "#;
         let err = parse_lockfile_str(body).unwrap_err();
-        assert!(matches!(err, LockfileError::Toml(_)));
+        assert_matches!(err, LockfileError::Toml(_));
     }
 
     #[test]
@@ -577,10 +576,10 @@ dependencies = {deps}
             source = "index"
         "#;
         let err = parse_lockfile_str(body).unwrap_err();
-        assert!(matches!(
+        assert_matches!(
             err,
             LockfileError::VersionBuildMetadata { name, .. } if name == "cabin-ports/zlib"
-        ));
+        );
     }
 
     #[test]
@@ -594,7 +593,7 @@ dependencies = {deps}
             source = "index"
         "#;
         let err = parse_lockfile_str(body).unwrap_err();
-        assert!(matches!(err, LockfileError::InvalidVersion { name, .. } if name == "fmt"));
+        assert_matches!(err, LockfileError::InvalidVersion { name, .. } if name == "fmt");
     }
 
     #[test]
@@ -609,7 +608,7 @@ dependencies = {deps}
             extras = "nope"
         "#;
         let err = parse_lockfile_str(body).unwrap_err();
-        assert!(matches!(err, LockfileError::Toml(_)));
+        assert_matches!(err, LockfileError::Toml(_));
     }
 
     #[test]
@@ -623,8 +622,9 @@ dependencies = {deps}
             source = "git"
         "#;
         let err = parse_lockfile_str(body).unwrap_err();
-        assert!(
-            matches!(err, LockfileError::UnknownSource { name, value } if name == "fmt" && value == "git")
+        assert_matches!(
+            err,
+            LockfileError::UnknownSource { name, value } if name == "fmt" && value == "git"
         );
     }
 
@@ -640,10 +640,7 @@ dependencies = {deps}
             checksum = "blake3:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         "#;
         let err = parse_lockfile_str(body).unwrap_err();
-        assert!(
-            matches!(err, LockfileError::UnsupportedVersion { version: 2, .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, LockfileError::UnsupportedVersion { version: 2, .. });
     }
 
     /// A recorded checksum must be the canonical `sha256:<64
@@ -669,8 +666,9 @@ dependencies = {deps}
             "#
             );
             let err = parse_lockfile_str(&body).unwrap_err();
-            assert!(
-                matches!(&err, LockfileError::InvalidChecksum { name, .. } if name == "fmt"),
+            assert_matches!(
+                &err,
+                LockfileError::InvalidChecksum { name, .. } if name == "fmt",
                 "{checksum:?}: {err:?}"
             );
             let message = err.to_string();

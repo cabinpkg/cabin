@@ -1069,6 +1069,7 @@ pub enum CredentialsError {
 mod tests {
     use super::*;
     use assert_fs::TempDir;
+    use std::assert_matches;
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::time::Duration;
@@ -1122,8 +1123,9 @@ mod tests {
             "cabin_tp_has=pad999",    // padding never appears unpadded
         ] {
             let err = Token::parse(raw).unwrap_err();
-            assert!(
-                matches!(err, CredentialsError::InvalidToken { .. }),
+            assert_matches!(
+                err,
+                CredentialsError::InvalidToken { .. },
                 "{raw:?} should be rejected, got {err:?}"
             );
         }
@@ -1155,8 +1157,9 @@ mod tests {
             "cabin_ses_has=pad99",    // padding never appears unpadded
         ] {
             let err = Token::parse(raw).unwrap_err();
-            assert!(
-                matches!(err, CredentialsError::InvalidToken { .. }),
+            assert_matches!(
+                err,
+                CredentialsError::InvalidToken { .. },
                 "{raw:?} should be rejected, got {err:?}"
             );
         }
@@ -1175,8 +1178,9 @@ mod tests {
             "cabin_evil\r\nHeader: x1",
         ] {
             let err = Token::parse(raw).unwrap_err();
-            assert!(
-                matches!(err, CredentialsError::InvalidToken { .. }),
+            assert_matches!(
+                err,
+                CredentialsError::InvalidToken { .. },
                 "{raw:?} should be rejected, got {err:?}"
             );
         }
@@ -1457,8 +1461,9 @@ api-url = "{API}"
             std::fs::write(store.path(), &body).unwrap();
             let err = CredentialStore::load(&store).unwrap_err();
             let message = err.to_string();
-            assert!(
-                matches!(err, CredentialsError::Parse { .. }),
+            assert_matches!(
+                err,
+                CredentialsError::Parse { .. },
                 "expected Parse error for {body:?}, got {err:?}"
             );
             assert!(
@@ -1482,8 +1487,9 @@ api-url = "{API}"
         )
         .unwrap();
         let err = CredentialStore::load(&store).unwrap_err();
-        assert!(
-            matches!(err, CredentialsError::Parse { .. }),
+        assert_matches!(
+            err,
+            CredentialsError::Parse { .. },
             "expected Parse error, got {err:?}"
         );
         let message = err.to_string();
@@ -1513,8 +1519,9 @@ api-url = "{API}"
             )
             .unwrap();
             let err = CredentialStore::load(&store).unwrap_err();
-            assert!(
-                matches!(err, CredentialsError::NonNormalizedKey { .. }),
+            assert_matches!(
+                err,
+                CredentialsError::NonNormalizedKey { .. },
                 "{key:?} should be rejected as non-normalized, got {err:?}"
             );
         }
@@ -1568,7 +1575,7 @@ api-url = "{API}"
         let err =
             lookup_token_with_env(Some(OsStr::new("not-a-token")), "https://example.com", true)
                 .unwrap_err();
-        assert!(matches!(err, CredentialsError::InvalidToken { .. }));
+        assert_matches!(err, CredentialsError::InvalidToken { .. });
     }
 
     #[test]
@@ -1888,7 +1895,7 @@ api-url = "{API}"
     fn storage_store_without_any_backend_is_a_hard_error() {
         let storage = SessionStorage::from_parts(Some(Box::new(MemoryStore::new(true))), None);
         let err = storage.store(ORIGIN, &session()).unwrap_err();
-        assert!(matches!(err, CredentialsError::NoConfigHome), "{err:?}");
+        assert_matches!(err, CredentialsError::NoConfigHome);
         // Loads and removals just answer "nothing stored".
         assert!(storage.load(ORIGIN).unwrap().session.is_none());
         assert!(!storage.remove(ORIGIN).unwrap().removed);

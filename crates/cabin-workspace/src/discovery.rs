@@ -357,6 +357,7 @@ mod tests {
     use super::*;
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
+    use std::assert_matches;
 
     #[test]
     fn finds_workspace_root_from_member_dir() {
@@ -612,10 +613,10 @@ version = "0.1.0"
         elsewhere.child("config.toml").write_str("").unwrap();
         std::fs::remove_file(&config).unwrap();
         std::os::unix::fs::symlink(elsewhere.path().join("config.toml"), &config).unwrap();
-        assert!(matches!(
+        assert_matches!(
             discover_workspace_root(&dir.path().join("app")),
             Err(WorkspaceError::UntrustedWorkspaceRoot { .. })
-        ));
+        );
     }
 
     /// A root and `.cabin/config.toml` the current user created are
@@ -658,10 +659,10 @@ version = "0.1.0"
         // Creating a symlink needs Developer Mode or elevation.
         if std::os::windows::fs::symlink_file(elsewhere.path().join("config.toml"), &config).is_ok()
         {
-            assert!(matches!(
+            assert_matches!(
                 discover_workspace_root(&dir.path().join("app")),
                 Err(WorkspaceError::UntrustedWorkspaceRoot { .. })
-            ));
+            );
         }
     }
 
@@ -776,9 +777,6 @@ members = []
             .unwrap();
         let err = discover_workspace_root(&dir.path().join("nested"))
             .expect_err("expected NestedWorkspaceDiscovery");
-        assert!(matches!(
-            err,
-            WorkspaceError::NestedWorkspaceDiscovery { .. }
-        ));
+        assert_matches!(err, WorkspaceError::NestedWorkspaceDiscovery { .. });
     }
 }

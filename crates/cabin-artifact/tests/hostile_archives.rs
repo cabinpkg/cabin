@@ -17,6 +17,7 @@
 //! hold for archives from any source: the hosted registry, a
 //! third-party one, or a local file registry.
 
+use std::assert_matches;
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::path::Path;
@@ -194,10 +195,10 @@ fn deep_traversal_below_a_normal_component_is_rejected() {
         b"pwned",
     );
     finish(b);
-    assert!(matches!(
+    assert_matches!(
         corpus.expect_rejected(),
         ArtifactError::UnsafeArchiveEntry(_)
-    ));
+    );
 }
 
 #[test]
@@ -212,10 +213,10 @@ fn absolute_path_is_rejected() {
         b"pwned",
     );
     finish(b);
-    assert!(matches!(
+    assert_matches!(
         corpus.expect_rejected(),
         ArtifactError::UnsafeArchiveEntry(_)
-    ));
+    );
 }
 
 #[test]
@@ -397,11 +398,9 @@ fn windows_aliasing_and_device_paths_are_rejected() {
         let mut b = builder(corpus.archive().path());
         append_file(&mut b, name, b"x");
         finish(b);
-        assert!(
-            matches!(
-                corpus.expect_rejected(),
-                ArtifactError::UnsafeArchiveEntry(_)
-            ),
+        assert_matches!(
+            corpus.expect_rejected(),
+            ArtifactError::UnsafeArchiveEntry(_),
             "{name:?} was not rejected"
         );
     }
@@ -433,10 +432,10 @@ fn deep_nesting_is_bounded_by_the_path_cap() {
     let deep = vec!["d"; 200].join("/");
     append_file(&mut b, &format!("{deep}/leaf"), b"x");
     finish(b);
-    assert!(matches!(
+    assert_matches!(
         corpus.expect_rejected(),
         ArtifactError::ArchiveEntryPathTooLong { .. }
-    ));
+    );
 }
 
 #[test]
@@ -472,10 +471,7 @@ fn a_high_ratio_decompression_bomb_is_rejected() {
 
     let compressed = fs::metadata(corpus.archive().path()).unwrap().len();
     let err = corpus.expect_rejected();
-    assert!(
-        matches!(err, ArtifactError::ArchiveStreamTooLarge { .. }),
-        "{err:?}"
-    );
+    assert_matches!(err, ArtifactError::ArchiveStreamTooLarge { .. });
     // The floor (64 MiB) is what a tiny archive is allowed; nothing
     // near the 256 MiB the bomb wanted reached the disk.
     let written = corpus.extracted_bytes();
@@ -565,12 +561,9 @@ fn a_header_size_smaller_than_the_content_is_rejected() {
 
     let err = corpus.extract().unwrap_err();
     corpus.assert_contained();
-    assert!(
-        matches!(
-            err,
-            ArtifactError::Extract { .. } | ArtifactError::ArchiveEntryTruncated { .. }
-        ),
-        "{err:?}"
+    assert_matches!(
+        err,
+        ArtifactError::Extract { .. } | ArtifactError::ArchiveEntryTruncated { .. }
     );
 }
 

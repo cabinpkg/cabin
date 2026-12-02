@@ -222,6 +222,7 @@ mod tests {
     use super::*;
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
+    use std::assert_matches;
 
     #[test]
     fn accepts_simple_package() {
@@ -249,7 +250,7 @@ members = ["packages/*"]
             )
             .unwrap();
         let err = load_and_validate(&dir.path().join("cabin.toml")).unwrap_err();
-        assert!(matches!(err, PackageError::WorkspaceRootHasNoProject));
+        assert_matches!(err, PackageError::WorkspaceRootHasNoProject);
     }
 
     #[test]
@@ -308,7 +309,7 @@ sources = ["../outside.cc"]
             )
             .unwrap();
         let err = load_and_validate(&dir.path().join("cabin.toml")).unwrap_err();
-        assert!(matches!(err, PackageError::SourceEscapesPackageRoot { .. }));
+        assert_matches!(err, PackageError::SourceEscapesPackageRoot { .. });
     }
 
     #[test]
@@ -358,8 +359,9 @@ interface-cxx-standard = "c++20"
             )
             .unwrap();
         let err = load_and_validate(&dir.path().join("cabin.toml")).unwrap_err();
-        assert!(
-            matches!(err, PackageError::InterfaceStandardContradiction(_)),
+        assert_matches!(
+            err,
+            PackageError::InterfaceStandardContradiction(_),
             "got {err:?}"
         );
         assert!(
@@ -391,6 +393,6 @@ sources = ["{abs}"]
             ))
             .unwrap();
         let err = load_and_validate(&dir.path().join("cabin.toml")).unwrap_err();
-        assert!(matches!(err, PackageError::SourceEscapesPackageRoot { .. }));
+        assert_matches!(err, PackageError::SourceEscapesPackageRoot { .. });
     }
 }

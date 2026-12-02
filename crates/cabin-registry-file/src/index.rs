@@ -474,6 +474,7 @@ fn version_value_from_metadata(
 mod tests {
     use super::*;
     use cabin_package::SourceMetadata;
+    use std::assert_matches;
     use std::collections::BTreeMap;
 
     /// `StandardsMetadata` denies unknown fields, so a registry-authored
@@ -509,7 +510,7 @@ mod tests {
         let file = dir.path().join("packages");
         fs::write(&file, "").unwrap();
         let err = read_optional(&file.join("demo.json")).unwrap_err();
-        assert!(matches!(err, RegistryError::Io { .. }), "{err:?}");
+        assert_matches!(err, RegistryError::Io { .. });
         assert_eq!(
             read_optional(&dir.path().join("absent.json")).unwrap(),
             None
@@ -649,9 +650,10 @@ mod tests {
             false,
         )
         .unwrap_err();
-        assert!(
-            matches!(&err, RegistryError::NewRevisionRequiresOptIn { name, version }
-                if name == "fmt" && version == "10.2.1"),
+        assert_matches!(
+            &err,
+            RegistryError::NewRevisionRequiresOptIn { name, version }
+                if name == "fmt" && version == "10.2.1",
             "{err}"
         );
         assert!(err.to_string().contains("--new-revision"), "{err}");
@@ -690,9 +692,10 @@ mod tests {
             cabin_core::Checksum::parse(&format!("sha256:{}{}", "a".repeat(16), "c".repeat(48)))
                 .unwrap();
         let err = insert_version(Some(initial), &colliding, STAMP, true).unwrap_err();
-        assert!(
-            matches!(&err, RegistryError::RevisionCollision { revision, .. }
-                if revision == "aaaaaaaaaaaaaaaa"),
+        assert_matches!(
+            &err,
+            RegistryError::RevisionCollision { revision, .. }
+                if revision == "aaaaaaaaaaaaaaaa",
             "{err}"
         );
     }
@@ -778,10 +781,7 @@ mod tests {
     fn name_mismatch_fails() {
         let initial = insert_new(None, &metadata("fmt", "10.2.1")).unwrap();
         let err = insert_new(Some(initial), &metadata("spdlog", "1.13.0")).unwrap_err();
-        assert!(matches!(
-            err,
-            RegistryError::PackageIndexNameMismatch { .. }
-        ));
+        assert_matches!(err, RegistryError::PackageIndexNameMismatch { .. });
     }
 
     #[test]
