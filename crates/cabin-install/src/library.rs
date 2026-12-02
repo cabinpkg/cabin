@@ -32,8 +32,7 @@ pub fn files(
 ) -> Result<Vec<(String, PathBuf)>, Error> {
     let mut files = BTreeMap::new();
     for library in libraries {
-        let name = library.file_name().unwrap_or(library.as_str());
-        place(&mut files, format!("lib/{name}"), library.as_std_path())?;
+        place(&mut files, placed(library), library.as_std_path())?;
     }
     for dir in include_dirs {
         let dir = dir.as_std_path();
@@ -46,6 +45,18 @@ pub fn files(
         headers(&mut files, dir, "include")?;
     }
     Ok(files.into_iter().collect())
+}
+
+/// Where in the root the library file `file` goes: a DLL beside the
+/// programs, where Windows looks for what they load, and every other
+/// file a link names or a program loads in `lib`.
+#[must_use]
+pub fn placed(file: &Utf8Path) -> String {
+    let name = file.file_name().unwrap_or(file.as_str());
+    let dll = file
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("dll"));
+    format!("{}/{name}", if dll { "bin" } else { "lib" })
 }
 
 /// The extensions of the files C and C++ sources include, those of

@@ -6710,7 +6710,7 @@ fn a_shared_library_ends_its_dependents_link_closure() {
     );
     assert_eq!(
         sorted(&app.rpath),
-        [base, shared_dir("proj", "engine"), plug]
+        [base.clone(), shared_dir("proj", "engine"), plug.clone()]
     );
     // The C++ runtime is `engine`'s to link.
     assert_eq!(app.linker, "/usr/bin/cc");
@@ -6718,7 +6718,36 @@ fn a_shared_library_ends_its_dependents_link_closure() {
     let graph = shared_library_fixture("src/api.cc");
     let passed_on = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap();
     assert_eq!(link_of(&passed_on, "app").linker, "/usr/bin/g++");
-    assert!(bg.dll_dirs.is_empty());
+    let loaded = [
+        base.join("libbase.so"),
+        shared_dir("proj", "engine").join("libengine.so"),
+        plug.join("libplug.so"),
+    ];
+    let key = |target: &str| ("proj".to_owned(), target.to_owned());
+    assert_eq!(sorted(&bg.shared_libraries[&key("app")]), loaded);
+
+    // An installation holds `app` in `bin` and the three in `lib`.
+    // The link finds in the build what `engine` loads in turn.
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.export = true;
+    let installed = plan(&req).unwrap();
+    assert_eq!(link_of(&installed, "app").rpath, ["$ORIGIN/../lib"]);
+    assert_eq!(
+        sorted(&link_of(&installed, "app").rpath_link),
+        sorted(&app.rpath)
+    );
+    assert!(app.rpath_link.is_empty());
+    assert_eq!(link_of(&installed, "libengine.so").rpath, ["$ORIGIN"]);
+    assert!(link_of(&installed, "libplug.so").rpath.is_empty());
+    let export = &installed.exports[&key("engine")];
+    assert!(export.shared);
+    assert_eq!(export.libraries[0].file_name(), Some("libengine.so"));
+    assert_eq!(export.shared_libraries[0], loaded[1]);
+    assert_eq!(sorted(&export.shared_libraries), loaded);
+    req.platform = cabin_core::TargetPlatform::from_triple("aarch64-apple-darwin").unwrap();
+    let installed = plan(&req).unwrap();
+    assert_eq!(link_of(&installed, "app").rpath, ["@loader_path/../lib"]);
+    assert!(link_of(&installed, "app").rpath_link.is_empty());
 
     let mut pic: Vec<&str> = compile_actions(&bg)
         .into_iter()
@@ -6774,12 +6803,16 @@ fn a_windows_shared_library_is_linked_by_its_import_library() {
     assert!(app.rpath.is_empty());
     let key = |target: &str| ("proj".to_owned(), target.to_owned());
     assert_eq!(
-        bg.dll_dirs.keys().collect::<Vec<_>>(),
+        bg.shared_libraries.keys().collect::<Vec<_>>(),
         [&key("app"), &key("engine")]
     );
     assert_eq!(
-        sorted(&bg.dll_dirs[&key("app")]),
-        [shared_dir("dep", "base"), dir, shared_dir("proj", "plug")]
+        sorted(&bg.shared_libraries[&key("app")]),
+        [
+            shared_dir("dep", "base").join("base.dll"),
+            dir.join("engine.dll"),
+            shared_dir("proj", "plug").join("plug.dll")
+        ]
     );
     let compiles = compile_actions(&bg);
     assert!(
@@ -7026,7 +7059,8 @@ fn a_plugin_is_built_for_its_dependents_and_linked_into_none() {
     assert_eq!(bg.plugins[&key][0].1, dir.join("answer.dll"));
     assert!(libraries_of(link_of(&bg, "app.exe")).is_empty());
     // Windows looks for `codec.dll` on the program's `PATH`.
-    assert_eq!(bg.dll_dirs[&key], [shared_dir("proj", "codec")]);
+    let codec = shared_dir("proj", "codec").join("codec.dll");
+    assert_eq!(bg.shared_libraries[&key], [codec]);
     let compiles = compile_actions(&bg);
     assert!(compiles.iter().all(|c| c.arguments.dynamic_runtime));
 }

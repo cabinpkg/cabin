@@ -300,6 +300,7 @@ fn probe_in(
         output: executable.clone(),
         produces: cabin_driver::LinkOutput::Executable,
         rpath: Vec::new(),
+        rpath_link: Vec::new(),
         inputs: vec![object],
         arguments: request.link_flags.clone(),
         link_libs: request.link_libs.clone(),

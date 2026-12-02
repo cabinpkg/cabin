@@ -243,6 +243,9 @@ library is refused when the path of the build directory contains either.
 Windows has no run path.  `cabin run` and `cabin test` put those directories at the front of the
 program's `PATH`; a program started another way needs the same.
 
+[`cabin install`](installing-programs.md) copies the shared libraries with the programs and
+libraries that load them, which then find each other from where they are installed.
+
 Each shared library is built in a directory of its own,
 `<build-dir>/<profile>/packages/<package>/.shared/<target>/`, so a directory a program searches
 holds that one library and nothing an earlier build left.
@@ -263,8 +266,6 @@ runtime.
 
 ### Not supported yet
 
-- `cabin install` copies no shared library: it refuses a program, and a library named with `--lib`,
-  that links a `shared-library` target (see [Installing programs](installing-programs.md)).
 - A build script, and a tool it runs from `[build-dependencies]`, cannot link a `shared-library`
   target.
 - A [build script](build-scripts.md) cannot supply a `shared-library` target's file: the libraries

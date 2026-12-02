@@ -48,11 +48,11 @@ pub(crate) struct InstallArgs {
     #[arg(long = "bin", value_name = "NAME")]
     pub bin: Vec<String>,
 
-    /// Install the named `library` or `header-only` target for builds
-    /// outside Cabin: its file and those of the libraries it depends
-    /// on into `lib`, and its headers into `include`.  Repeat the
-    /// flag to install several.  Without `--bin`, no executable is
-    /// installed.
+    /// Install the named `library`, `shared-library`, or `header-only`
+    /// target for builds outside Cabin: its file and those of the
+    /// libraries it depends on into `lib` (a DLL into `bin`), and its
+    /// headers into `include`.  Repeat the flag to install several.
+    /// Without `--bin`, no executable is installed.
     #[arg(long = "lib", value_name = "NAME")]
     pub lib: Vec<String>,
 
@@ -229,10 +229,11 @@ pub(crate) fn install(
     let dependencies = dependencies(&prepared, &plan_graph, index)?;
     report_resolution(&dependencies, &manifest_path, reporter);
     let mut files = Vec::new();
-    // Shared libraries the programs load when they run, which are not
-    // copied with them.
-    let mut runtime_libraries = BTreeSet::new();
-    let build_dir = cabin_fs::canonicalize_or_input(&prepared.build_root);
+    let mut built_libraries = Vec::new();
+    // What a link wrote of all that is installed: the programs, and
+    // the `shared-library` targets they and the libraries load.
+    let mut programs = Vec::new();
+    let mut shared = Vec::new();
     for target in &targets {
         let output = plan_graph
             .target_outputs
@@ -240,35 +241,13 @@ pub(crate) fn install(
             .with_context(|| format!("the build produced no executable for `{name}:{target}`"))?;
         let file_name = output.file_name().expect("an executable has a file name");
         files.push((format!("bin/{file_name}"), output.as_std_path().to_owned()));
-        // What the check below sees only by a link input's format.
-        if let Some(dirs) = plan_graph.dll_dirs.get(&(name.to_owned(), target.clone())) {
-            bail!(
-                "`{name}:{target}` loads the shared libraries its build made in {}: the \
-                 installed program would not find them, and the build directory does not \
-                 outlast the installation",
-                dirs.iter()
-                    .map(|dir| dir.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
-        }
-        let linked = plan_graph.actions.iter().find_map(|action| match action {
-            BuildAction::Link(link) if link.output == *output => Some(&link.inputs),
-            _ => None,
-        });
-        for library in linked.into_iter().flatten() {
-            if !cabin_build_script::loads_at_run_time(library.as_std_path()) {
-                continue;
-            }
-            if cabin_fs::canonicalize_or_input(library.as_std_path()).starts_with(&build_dir) {
-                bail!(
-                    "`{name}:{target}` links the shared library {library}, which its build \
-                     made: the installed program would look for it in the build directory, \
-                     which does not outlast the installation"
-                );
-            }
-            runtime_libraries.insert(library.clone());
-        }
+        programs.push(output);
+        let loaded = plan_graph
+            .shared_libraries
+            .get(&(name.to_owned(), target.clone()));
+        let loaded = loaded.map_or(&[][..], Vec::as_slice);
+        built_libraries.extend_from_slice(loaded);
+        shared.extend(loaded);
     }
     let exported: Vec<_> = libraries
         .iter()
@@ -280,18 +259,47 @@ pub(crate) fn install(
             }
         })
         .collect();
-    let (archives, include_dirs): (Vec<_>, Vec<_>) = exported
-        .iter()
-        .map(|library| {
-            (
-                &library.export.libraries[..],
-                &library.export.include_dirs[..],
-            )
-        })
-        .unzip();
+    let mut include_dirs = Vec::new();
+    for library in &exported {
+        built_libraries.extend_from_slice(&library.export.libraries);
+        built_libraries.extend_from_slice(&library.export.shared_libraries);
+        shared.extend(&library.export.shared_libraries);
+        include_dirs.extend_from_slice(&library.export.include_dirs);
+    }
+    // The shared libraries those load when they run that are not such
+    // targets, so that nothing copies them.
+    let mut runtime_libraries = BTreeSet::new();
+    let build_dir = cabin_fs::canonicalize_or_input(&prepared.build_root);
+    for action in &plan_graph.actions {
+        let BuildAction::Link(link) = action else {
+            continue;
+        };
+        if !programs.contains(&&link.output) && !shared.contains(&&link.output) {
+            continue;
+        }
+        for library in &link.inputs {
+            if !cabin_build_script::loads_at_run_time(library.as_std_path()) {
+                continue;
+            }
+            // A `shared-library` target's, in a directory of its own:
+            // on Windows the link takes the import library beside it.
+            if shared.iter().any(|file| file.parent() == library.parent()) {
+                continue;
+            }
+            if cabin_fs::canonicalize_or_input(library.as_std_path()).starts_with(&build_dir) {
+                let linked = link.output.file_name().expect("a link writes a file");
+                bail!(
+                    "`{linked}` links the shared library {library}, which its build made: \
+                     once installed it would look for it in the build directory, which does \
+                     not outlast the installation"
+                );
+            }
+            runtime_libraries.insert(library.clone());
+        }
+    }
     files.extend(cabin_install::library::files(
-        &archives.concat(),
-        &include_dirs.concat(),
+        &built_libraries,
+        &include_dirs,
     )?);
     let headers = files.iter().any(|(path, _)| path.starts_with("include/"));
     let metadata = cabin_install::metadata::files(
@@ -481,11 +489,10 @@ fn libraries(package: &cabin_core::Package, libs: &[String]) -> Result<Vec<Strin
     let name = package.name.as_str();
     for lib in libs {
         match package.targets.iter().find(|t| t.name.as_str() == lib) {
-            Some(target) if matches!(target.kind, TargetKind::Library | TargetKind::HeaderOnly) => {
-            }
+            Some(target) if target.kind.is_library_like() => {}
             Some(target) => bail!(
-                "--lib `{lib}` is a `{}` target of package `{name}`; only a `library` or \
-                 `header-only` target installs with its headers",
+                "--lib `{lib}` is a `{}` target of package `{name}`; only a `library`, \
+                 `shared-library`, or `header-only` target installs with its headers",
                 target.kind.as_str()
             ),
             None => bail!("--lib `{lib}` was not found in package `{name}`"),

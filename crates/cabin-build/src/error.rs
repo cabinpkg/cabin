@@ -229,11 +229,6 @@ pub enum BuildError {
     ExportOfSuppliedLibrary { target: String, supplied: String },
 
     #[error(
-        "`{target}` cannot be installed: it links the shared library `{shared}`, and a shared library cannot be installed yet"
-    )]
-    ExportOfSharedLibrary { target: String, shared: String },
-
-    #[error(
         "`{target}` cannot be installed: what depends on it may import the C++ modules of `{modules}`, and a module cannot be installed yet"
     )]
     ExportOfModules { target: String, modules: String },

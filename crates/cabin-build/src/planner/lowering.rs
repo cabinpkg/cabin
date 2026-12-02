@@ -608,9 +608,9 @@ pub(super) fn collect_link_libs(
 ///
 /// # Errors
 ///
-/// When that includes a library a build script supplies, a shared
-/// library, or a module (`module_tables` has the targets that declare
-/// one): an installation copies none of them.
+/// When that includes a library a build script supplies, or a module
+/// (`module_tables` has the targets that declare one): an installation
+/// copies neither.
 pub(super) fn library_export(
     tid: &TargetId,
     resolved: &HashMap<TargetId, Vec<TargetDepEdge>>,
@@ -651,12 +651,6 @@ pub(super) fn library_export(
             return Err(BuildError::ExportOfSuppliedLibrary {
                 target: named(tid),
                 supplied: named(reached),
-            });
-        }
-        if is_shared_library(req, reached) {
-            return Err(BuildError::ExportOfSharedLibrary {
-                target: named(tid),
-                shared: named(reached),
             });
         }
     }
@@ -701,12 +695,14 @@ pub(super) fn library_export(
         cxx_standard,
         links_cxx,
         own_file: output_for_target.contains_key(tid),
+        shared_libraries: loaded_libraries(&dependent, &resolved, req, output_for_target)?,
+        shared: is_shared_library(req, tid),
     })
 }
 
-/// The directories of the shared libraries `start` loads when it runs,
-/// those its shared libraries and the plugins it names load in turn
-/// included.
+/// The shared libraries `start` loads when it runs, those its shared
+/// libraries and the plugins it names load in turn included, each
+/// ahead of what it loads.
 ///
 /// # Errors
 ///
@@ -715,7 +711,7 @@ pub(super) fn library_export(
 /// finds a loaded file by its name, so a process holds one of the two.
 /// Names that differ only in case are one name to Windows and to a
 /// file system that ignores case.
-pub(super) fn shared_library_dirs(
+pub(super) fn loaded_libraries(
     start: &TargetId,
     resolved: &HashMap<TargetId, Vec<TargetDepEdge>>,
     req: &PlanRequest<'_>,
@@ -728,7 +724,7 @@ pub(super) fn shared_library_dirs(
         loaded.map(|edge| &edge.to).collect()
     };
     let mut named: HashMap<String, &TargetId> = HashMap::new();
-    let mut dirs: Vec<Utf8PathBuf> = Vec::new();
+    let mut files: Vec<Utf8PathBuf> = Vec::new();
     for tid in reverse_postorder([start], &deps) {
         let file = match kind_of(req, tid) {
             Some(TargetKind::SharedLibrary) => {
@@ -744,15 +740,16 @@ pub(super) fn shared_library_dirs(
                 second: format_target_id(tid, req.graph),
             });
         }
-        // Its own directory: `layout::SHARED_LIBRARY_DIR`.
+        // Beside what a link takes for it, which on Windows is its
+        // import library.
         if tid != start
             && !is_plugin(req, tid)
             && let Some(dir) = output_for_target.get(tid).and_then(|lib| lib.parent())
         {
-            dirs.push(dir.to_owned());
+            files.push(dir.join(req.dialect.shared_library_name(&tid.1, &req.platform)));
         }
     }
-    Ok(dirs)
+    Ok(files)
 }
 
 /// The per-language parts of one source's compile.

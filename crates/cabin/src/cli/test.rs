@@ -752,7 +752,7 @@ mod tests {
                 ("demo".to_owned(), "demo_test".to_owned()),
                 Utf8PathBuf::from("build/dev/packages/demo/demo_test"),
             )]),
-            dll_dirs: std::collections::BTreeMap::new(),
+            shared_libraries: std::collections::BTreeMap::new(),
             exports: std::collections::BTreeMap::new(),
             plugins: std::collections::BTreeMap::new(),
             compile_commands: Vec::new(),

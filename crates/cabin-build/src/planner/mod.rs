@@ -30,7 +30,7 @@ mod tests;
 use self::lowering::{
     collect_interface, collect_link_libs, collect_link_names, collect_system_link_args,
     compile_dispatch, dependencies_of, depfile_path, is_plugin, kind_of, library_export,
-    link_closure, object_path, promote_dir, resolve_target_dep_edge, shared_library_dirs,
+    link_closure, loaded_libraries, object_path, promote_dir, resolve_target_dep_edge,
     topo_sort_targets,
 };
 
@@ -302,9 +302,12 @@ pub struct PlanRequest<'a> {
     /// leaves it `false`, and then the graph's
     /// `standard_compat_violations` stay empty.
     pub standard_compat: bool,
-    /// Build each selected `library` and `header-only` target for use
-    /// outside the build: with every library a link with it names,
-    /// and described in [`BuildGraph::exports`].
+    /// Build each selected target for an installation, which holds
+    /// programs in `bin` and what they link or load in `lib`: a
+    /// program or shared library finds the shared libraries it loads
+    /// from where it is itself, and each selected library comes with
+    /// every library a link with it names, described in
+    /// [`BuildGraph::exports`].
     pub export: bool,
 }
 
@@ -612,7 +615,7 @@ fn emit_actions(
     // The file a dependent's link takes for each target, which for a
     // Windows shared library is its import library.
     let mut output_for_target: HashMap<TargetId, Utf8PathBuf> = HashMap::new();
-    let mut dll_dirs: HashMap<TargetId, Vec<Utf8PathBuf>> = HashMap::new();
+    let mut shared_libraries: HashMap<TargetId, Vec<Utf8PathBuf>> = HashMap::new();
     let mut plugins: HashMap<TargetId, Vec<(String, Utf8PathBuf)>> = HashMap::new();
     // Per-target source-language manifest, including transitive
     // contributions through `target.deps`; picks each executable's
@@ -1310,23 +1313,45 @@ fn emit_actions(
                         .expect("a C object in the link closure was compiled with `cc`")
                         .path(),
                 };
-                let dirs = shared_library_dirs(tid, &resolved_deps, req, &output_for_target)?;
-                // An ELF loader splits a run path at each `:` and
-                // expands `$ORIGIN`, `$LIB` and `$PLATFORM` in it.
-                if !windows
-                    && !apple
+                let loaded = loaded_libraries(tid, &resolved_deps, req, &output_for_target)?;
+                // Windows has no run path: `shared_libraries` instead.
+                let dirs = loaded.iter().filter_map(|file| file.parent());
+                let mut dirs: Vec<Utf8PathBuf> = dirs
+                    .filter(|_| !windows)
+                    .map(camino::Utf8Path::to_owned)
+                    .collect();
+                // An ELF loader, and a linker that reads the same list,
+                // splits it at each `:` and expands `$ORIGIN`, `$LIB`
+                // and `$PLATFORM` in it.
+                if !apple
                     && let Some(dir) = dirs.iter().find(|dir| dir.as_str().contains([':', '$']))
                 {
                     return Err(BuildError::RunPathDirectory { dir: dir.clone() });
                 }
+                let mut rpath_link = Vec::new();
+                if req.export && !dirs.is_empty() {
+                    let origin = if apple { "@loader_path" } else { "$ORIGIN" };
+                    let lib = if target.kind.produces_shared_library() {
+                        origin.to_owned()
+                    } else {
+                        format!("{origin}/../lib")
+                    };
+                    // The link still finds in the build what the
+                    // installed file finds beside itself.
+                    rpath_link = std::mem::replace(&mut dirs, vec![lib.into()]);
+                    if apple {
+                        rpath_link.clear();
+                    }
+                }
+                let rpath = dirs;
                 let link = LinkAction {
                     linker: driver_path.to_path_buf(),
                     target: req.clang_target.clone(),
                     sysroot: req.sysroot.clone(),
                     output: exe_path.clone(),
                     produces,
-                    // Windows has no run path: `dll_dirs` instead.
-                    rpath: if windows { Vec::new() } else { dirs.clone() },
+                    rpath,
+                    rpath_link,
                     inputs,
                     arguments: link_arguments,
                     link_libs,
@@ -1350,8 +1375,8 @@ fn emit_actions(
                 if !named.is_empty() {
                     plugins.insert(tid.clone(), named);
                 }
-                if windows && !dirs.is_empty() {
-                    dll_dirs.insert(tid.clone(), dirs);
+                if !loaded.is_empty() {
+                    shared_libraries.insert(tid.clone(), loaded);
                 }
             }
             TargetKind::HeaderOnly => {
@@ -1401,9 +1426,9 @@ fn emit_actions(
         .iter()
         .filter_map(|tid| Some((named(tid), output_for_target.get(tid)?.clone())))
         .collect();
-    let dll_dirs = selected
+    let shared_libraries = selected
         .iter()
-        .filter_map(|tid| Some((named(tid), dll_dirs.remove(tid)?)))
+        .filter_map(|tid| Some((named(tid), shared_libraries.remove(tid)?)))
         .collect();
     let plugins = selected
         .iter()
@@ -1414,7 +1439,7 @@ fn emit_actions(
     for tid in selected.iter().filter(|_| req.export) {
         let package = &req.graph.packages[tid.0].package;
         let kind = find_target(package, &tid.1).map(|target| target.kind);
-        if matches!(kind, Some(TargetKind::Library | TargetKind::HeaderOnly)) {
+        if kind.is_some_and(TargetKind::is_library_like) {
             let links_cxx = target_languages
                 .get(tid)
                 .is_some_and(|languages| languages.contains(&SourceLanguage::Cxx));
@@ -1445,7 +1470,7 @@ fn emit_actions(
         dialect: req.dialect,
         default_outputs,
         target_outputs,
-        dll_dirs,
+        shared_libraries,
         exports,
         plugins,
         planned_packages,
