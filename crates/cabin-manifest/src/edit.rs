@@ -426,6 +426,7 @@ fn dependency_value(dep: &NewDependency) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     const PACKAGE_ONLY: &str = r#"[package]
 name = "demo"
@@ -660,13 +661,11 @@ version = "0.1.0"
         .unwrap();
         let err =
             upsert_dependency(&mut doc, DepTable::Normal, &registry_dep("zlib", "^1")).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                EditError::NotATable {
-                    table: "dependencies"
-                }
-            ),
+        assert_matches!(
+            err,
+            EditError::NotATable {
+                table: "dependencies"
+            },
             "expected NotATable, got {err:?}"
         );
     }
@@ -942,12 +941,12 @@ cxx-standard = { workspace = true }
             &cabin_core::WorkspaceDepRequirements::default(),
         )
         .unwrap_err();
-        assert!(matches!(
+        assert_matches!(
             err,
             EditError::MissingResolvedStandard {
                 field: "cxx-standard"
             }
-        ));
+        );
     }
 
     #[test]
@@ -1059,10 +1058,7 @@ gtest = { workspace = true }
             &wrong_kind,
         )
         .unwrap_err();
-        assert!(matches!(
-            err,
-            EditError::MissingWorkspaceDependency { ref name } if name == "gtest"
-        ));
+        assert_matches!(err, EditError::MissingWorkspaceDependency { ref name } if name == "gtest");
         let right_kind = dep_requirements(&[(cabin_core::DependencyKind::Dev, "gtest", "^1")]);
         let out = normalize_workspace_markers(
             text,
@@ -1104,8 +1100,9 @@ workspace = true
             let parsed = crate::parse_manifest_str(&out).unwrap();
             let pkg = parsed.package.unwrap();
             assert_eq!(pkg.dependencies.len(), 1);
-            assert!(
-                matches!(&pkg.dependencies[0].source, cabin_core::DependencySource::Version(req) if req.to_string().starts_with("^0.2")),
+            assert_matches!(
+                &pkg.dependencies[0].source,
+                cabin_core::DependencySource::Version(req) if req.to_string().starts_with("^0.2"),
                 "unexpected source: {:?}",
                 pkg.dependencies[0].source
             );
@@ -1134,8 +1131,9 @@ version = "0.1.0"
         let parsed = crate::parse_manifest_str(&out).unwrap();
         let pkg = parsed.package.unwrap();
         assert_eq!(pkg.dependencies.len(), 1);
-        assert!(
-            matches!(&pkg.dependencies[0].source, cabin_core::DependencySource::Version(req) if req.to_string().starts_with("^0.2")),
+        assert_matches!(
+            &pkg.dependencies[0].source,
+            cabin_core::DependencySource::Version(req) if req.to_string().starts_with("^0.2"),
             "unexpected source: {:?}",
             pkg.dependencies[0].source
         );

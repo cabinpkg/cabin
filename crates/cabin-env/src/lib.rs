@@ -390,6 +390,7 @@ pub enum BoolError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn parse_bool_recognizes_documented_truthy_and_falsy_spellings() {
@@ -404,7 +405,7 @@ mod tests {
 
     #[test]
     fn parse_bool_rejects_unknown_spellings() {
-        assert!(matches!(parse_bool("maybe"), Err(BoolError::Invalid(_))));
+        assert_matches!(parse_bool("maybe"), Err(BoolError::Invalid(_)));
     }
 
     #[test]

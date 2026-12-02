@@ -535,6 +535,7 @@ fn write_new_file(path: &Path, body: &[u8]) -> Result<(), ScaffoldError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
@@ -682,7 +683,7 @@ mod tests {
             .write_str("# preexisting\n")
             .unwrap();
         let err = scaffold(binary_request(dir.path())).unwrap_err();
-        assert!(matches!(err, ScaffoldError::ManifestAlreadyExists { .. }));
+        assert_matches!(err, ScaffoldError::ManifestAlreadyExists { .. });
         let displayed = format!("{err}");
         assert!(
             displayed.contains("cabin.toml already exists"),
@@ -728,7 +729,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         for raw in ["", "foo bar", "foo.bar", "-foo", "_foo"] {
             let err = scaffold(binary_request(dir.path()).with_name(Some(raw))).unwrap_err();
-            assert!(matches!(err, ScaffoldError::InvalidName(_)), "{raw:?}");
+            assert_matches!(err, ScaffoldError::InvalidName(_), "{raw:?}");
         }
         assert!(!dir.child(MANIFEST_FILENAME).exists());
     }
@@ -739,7 +740,7 @@ mod tests {
     fn scaffold_rejects_an_uppercase_explicit_name_with_a_suggestion() {
         let dir = TempDir::new().unwrap();
         let err = scaffold(binary_request(dir.path()).with_name(Some("Boa"))).unwrap_err();
-        assert!(matches!(err, ScaffoldError::InvalidName(_)));
+        assert_matches!(err, ScaffoldError::InvalidName(_));
         assert!(err.to_string().contains("did you mean \"boa\"?"), "{err}");
     }
 
@@ -747,10 +748,7 @@ mod tests {
     fn scaffold_rejects_a_scoped_explicit_name() {
         let dir = TempDir::new().unwrap();
         let err = scaffold(binary_request(dir.path()).with_name(Some("acme/foo"))).unwrap_err();
-        assert!(
-            matches!(&err, ScaffoldError::ScopedName { base, .. } if base == "foo"),
-            "{err}"
-        );
+        assert_matches!(&err, ScaffoldError::ScopedName { base, .. } if base == "foo", "{err}");
     }
 
     #[test]

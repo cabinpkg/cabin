@@ -635,6 +635,7 @@ mod tests {
     use assert_fs::TempDir;
     use assert_fs::fixture::ChildPath;
     use assert_fs::prelude::*;
+    use std::assert_matches;
     use std::io::Write;
 
     fn pkg(name: &str) -> PackageName {
@@ -909,7 +910,7 @@ version = "{version}"
             }],
         };
         let err = fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
-        assert!(matches!(err, ArtifactError::MissingArchive { .. }));
+        assert_matches!(err, ArtifactError::MissingArchive { .. });
     }
 
     /// A hostile local index can name any path in `source.path`; only a
@@ -945,10 +946,10 @@ version = "{version}"
         };
         // The probe itself is read, so the refusals below are not
         // explained by the probe being unreadable.
-        assert!(matches!(
+        assert_matches!(
             fetch_path(root.path().join("probe.zip")),
             ArtifactError::ChecksumMismatch { .. }
-        ));
+        );
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut escapes = vec![
             secret.to_path_buf(),
@@ -973,8 +974,9 @@ version = "{version}"
         }
         for path in escapes {
             let err = fetch_path(path.clone());
-            assert!(
-                matches!(err, ArtifactError::MissingArchive { .. }),
+            assert_matches!(
+                err,
+                ArtifactError::MissingArchive { .. },
                 "{path:?}: {err:?}"
             );
             assert!(!err.to_string().contains(&secret_hex), "{err}");
@@ -1013,10 +1015,7 @@ version = "{version}"
             }],
         };
         let err = fetch(&plan, &cache_root(dir.path()), FetchOptions::default()).unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::MissingArchive { .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, ArtifactError::MissingArchive { .. });
     }
 
     #[test]
@@ -1093,7 +1092,7 @@ version = "{version}"
             },
         )
         .unwrap_err();
-        assert!(matches!(err, ArtifactError::FrozenCacheMiss { .. }));
+        assert_matches!(err, ArtifactError::FrozenCacheMiss { .. });
     }
 
     #[test]
@@ -1200,7 +1199,7 @@ version = "{version}"
             },
         )
         .unwrap_err();
-        assert!(matches!(err, ArtifactError::FrozenCacheMiss { .. }));
+        assert_matches!(err, ArtifactError::FrozenCacheMiss { .. });
     }
 
     #[test]
@@ -1241,10 +1240,7 @@ version = "{version}"
             }],
         };
         let err = fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::UnsupportedArchiveEntry(_)),
-            "{err:?}"
-        );
+        assert_matches!(err, ArtifactError::UnsupportedArchiveEntry(_));
         let source_dir = cache.source_dir(&hex);
         assert!(!source_dir.exists(), "partial source tree left behind");
         assert!(!extraction_marker_path(&source_dir).exists());
@@ -1273,7 +1269,7 @@ version = "{version}"
             }],
         };
         let err = fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
-        assert!(matches!(err, ArtifactError::MissingArchiveManifest { .. }));
+        assert_matches!(err, ArtifactError::MissingArchiveManifest { .. });
     }
 
     /// A recipe archive in `dir` that holds only its manifest, as a
@@ -1347,10 +1343,7 @@ version = "{version}"
             },
         )
         .unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::FrozenCacheMiss { .. }),
-            "{err}"
-        );
+        assert_matches!(err, ArtifactError::FrozenCacheMiss { .. }, "{err}");
         fetch(&plan, &cache, FetchOptions::default()).unwrap();
         assert!(tree.join("src/lib.c").is_file());
     }
@@ -1388,10 +1381,7 @@ version = "{version}"
             ..keep
         };
         let err = fetch(&plan, &cache, frozen).unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::FrozenCacheMiss { .. }),
-            "{err}"
-        );
+        assert_matches!(err, ArtifactError::FrozenCacheMiss { .. }, "{err}");
         for options in [keep, frozen] {
             let fetched = fetch(&plan, &cache, options).unwrap();
             let archive = fetched.packages[0].upstream_archive.as_ref().unwrap();
@@ -1426,10 +1416,7 @@ version = "{version}"
         plan.entries[0].upstream = None;
         for _ in 0..2 {
             let err = fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
-            assert!(
-                matches!(err, ArtifactError::RecipeAsArchive { .. }),
-                "{err}"
-            );
+            assert_matches!(err, ArtifactError::RecipeAsArchive { .. }, "{err}");
             let tree = cache.source_dir(plan.entries[0].checksum.hex());
             fs::create_dir_all(&tree).unwrap();
             fs::write(tree.join("cabin.toml"), manifest(&pin, "")).unwrap();
@@ -1449,12 +1436,10 @@ version = "{version}"
         fetch(&plan, &cache, FetchOptions::default()).unwrap();
         plan.entries[0].upstream = Some(carried);
         let err = fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
-        assert!(
-            matches!(
-                &err,
-                ArtifactError::Recipe { source: RecipeError::ForeignFile(file), .. }
-                    if file == "src/lib.c"
-            ),
+        assert_matches!(
+            &err,
+            ArtifactError::Recipe { source: RecipeError::ForeignFile(file), .. }
+                if file == "src/lib.c",
             "{err}"
         );
     }
@@ -1488,10 +1473,7 @@ version = "{version}"
         let cache = cache_root(dir.path());
 
         let err = fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::UpstreamChecksumMismatch { .. }),
-            "{err}"
-        );
+        assert_matches!(err, ArtifactError::UpstreamChecksumMismatch { .. }, "{err}");
         let cached = dir.path().join("cache/upstream/sha256");
         assert_eq!(fs::read_dir(&cached).unwrap().count(), 0);
 
@@ -1513,9 +1495,6 @@ version = "{version}"
             },
         );
         let err = fetch(&plan, &cache_root(dir.path()), FetchOptions::default()).unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::UpstreamUnavailable { .. }),
-            "{err}"
-        );
+        assert_matches!(err, ArtifactError::UpstreamUnavailable { .. }, "{err}");
     }
 }

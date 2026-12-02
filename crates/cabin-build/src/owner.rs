@@ -243,6 +243,7 @@ fn resolve(build_dir: &Path, workspace: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     use assert_fs::TempDir;
 
@@ -261,14 +262,8 @@ mod tests {
         claim(&build, &ws).unwrap();
         assert_eq!(owner(&build, &ws).unwrap(), Owner::This);
         claim(&build, &ws).unwrap();
-        assert!(matches!(
-            owner(&build, &other),
-            Err(OwnerError::Foreign { .. })
-        ));
-        assert!(matches!(
-            claim(&build, &other),
-            Err(OwnerError::Foreign { .. })
-        ));
+        assert_matches!(owner(&build, &other), Err(OwnerError::Foreign { .. }));
+        assert_matches!(claim(&build, &other), Err(OwnerError::Foreign { .. }));
     }
 
     #[test]
@@ -287,10 +282,10 @@ mod tests {
         );
         // A build directory outside the workspace still names where
         // the workspace was.
-        assert!(matches!(
+        assert_matches!(
             owner(&outside, &moved),
             Err(OwnerError::Foreign { owner, .. }) if owner == canonical(tmp.path()).unwrap().join("ws")
-        ));
+        );
     }
 
     #[cfg(unix)]
@@ -328,14 +323,8 @@ mod tests {
         std::fs::write(build.join(".gitignore"), "*\n").unwrap();
         assert_eq!(owner(&build, &ws).unwrap(), Owner::Nobody);
         std::fs::create_dir(build.join("dev")).unwrap();
-        assert!(matches!(
-            owner(&build, &ws),
-            Err(OwnerError::Unrecorded { .. })
-        ));
-        assert!(matches!(
-            claim(&build, &ws),
-            Err(OwnerError::Unrecorded { .. })
-        ));
+        assert_matches!(owner(&build, &ws), Err(OwnerError::Unrecorded { .. }));
+        assert_matches!(claim(&build, &ws), Err(OwnerError::Unrecorded { .. }));
         assert!(!build.join(OWNER_FILENAME).exists());
     }
 
@@ -350,8 +339,9 @@ mod tests {
             r#"{"version":1,"workspace":"../ws"}"#,
         ] {
             std::fs::write(build.join(OWNER_FILENAME), record).unwrap();
-            assert!(
-                matches!(owner(&build, &ws), Err(OwnerError::Unreadable { .. })),
+            assert_matches!(
+                owner(&build, &ws),
+                Err(OwnerError::Unreadable { .. }),
                 "{record}"
             );
         }

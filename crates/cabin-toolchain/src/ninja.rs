@@ -41,6 +41,7 @@ fn find_ninja(env: &dyn Fn(&str) -> Option<OsString>) -> Result<PathBuf, Toolcha
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
     use std::collections::HashMap;
 
     fn fake_env(map: HashMap<&'static str, OsString>) -> impl Fn(&str) -> Option<OsString> {
@@ -130,6 +131,6 @@ mod tests {
         let mut env = HashMap::new();
         env.insert("PATH", OsString::from(""));
         let err = find_ninja(&fake_env(env)).unwrap_err();
-        assert!(matches!(err, ToolchainError::NoNinja));
+        assert_matches!(err, ToolchainError::NoNinja);
     }
 }

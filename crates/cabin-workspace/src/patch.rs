@@ -538,6 +538,7 @@ mod tests {
     use crate::load_workspace;
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
+    use std::assert_matches;
 
     /// Build a workspace where `app` references `fmt` through
     /// `dep_block` and patches it with a local fork at version
@@ -595,8 +596,9 @@ fmt = {{ path = "../fmt" }}
         let err = resolve_with(&graph).expect_err("workspace-only patch target must be rejected");
         match err {
             PatchResolutionError::Validation { source, .. } => {
-                assert!(
-                    matches!(source, PatchValidationError::ManifestHasNoPackage { .. }),
+                assert_matches!(
+                    source,
+                    PatchValidationError::ManifestHasNoPackage { .. },
                     "expected ManifestHasNoPackage, got {source:?}"
                 );
             }
@@ -645,13 +647,13 @@ fmt = {{ path = "../fmt" }}
             "[target.'cfg(os = \"never-an-os\")'.dependencies]\nfmt = \">=99\"",
         );
         let err = resolve_with(&graph).expect_err("a gated requirement must reject the patch");
-        assert!(matches!(
+        assert_matches!(
             err,
             PatchResolutionError::Validation {
                 source: PatchValidationError::VersionMismatch { .. },
                 ..
             }
-        ));
+        );
     }
 
     #[test]
@@ -664,8 +666,9 @@ fmt = {{ path = "../fmt" }}
         let err = resolve_with(&graph).expect_err("active requirement must reject patch");
         match err {
             PatchResolutionError::Validation { source, .. } => {
-                assert!(
-                    matches!(source, PatchValidationError::VersionMismatch { .. }),
+                assert_matches!(
+                    source,
+                    PatchValidationError::VersionMismatch { .. },
                     "expected VersionMismatch, got {source:?}"
                 );
             }

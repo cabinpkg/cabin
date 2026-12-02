@@ -212,6 +212,7 @@ fn copy_capped(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
     use std::sync::Arc;
 
     fn soon() -> Instant {
@@ -287,10 +288,7 @@ mod tests {
         let dir = assert_fs::TempDir::new().expect("a scratch directory");
         let dest = dir.path().join("archive");
         let result = fetch(&format!("{base}/archive"), &dest, soon());
-        assert!(
-            matches!(result, Err(UpstreamFetchError::NotHttps { .. })),
-            "{result:?}"
-        );
+        assert_matches!(result, Err(UpstreamFetchError::NotHttps { .. }));
         assert!(!dest.exists());
         server.unblock();
     }
@@ -302,10 +300,7 @@ mod tests {
         let dest = dir.path().join("archive");
         fetch_with(&format!("{base}/hops/10"), &dest, soon(), false).expect("ten redirects");
         let result = fetch_with(&format!("{base}/hops/11"), &dest, soon(), false);
-        assert!(
-            matches!(result, Err(UpstreamFetchError::TooManyRedirects { .. })),
-            "{result:?}"
-        );
+        assert_matches!(result, Err(UpstreamFetchError::TooManyRedirects { .. }));
         server.unblock();
     }
 
@@ -321,18 +316,18 @@ mod tests {
                 false,
             )
         };
-        assert!(matches!(
+        assert_matches!(
             fetched("/gone"),
             Err(UpstreamFetchError::NotFound { status: 404, .. })
-        ));
-        assert!(matches!(
+        );
+        assert_matches!(
             fetched("/throttled"),
             Err(UpstreamFetchError::Unavailable { status: 429, .. })
-        ));
-        assert!(matches!(
+        );
+        assert_matches!(
             fetched("/broken"),
             Err(UpstreamFetchError::Status { status: 500, .. })
-        ));
+        );
         server.unblock();
     }
 
@@ -355,17 +350,17 @@ mod tests {
             )
         };
         // Declared over the cap: refused before a byte moves.
-        assert!(matches!(
+        assert_matches!(
             copy(&mut std::io::empty(), Some(9), soon(), 8),
             Err(UpstreamFetchError::TooLarge { .. })
-        ));
+        );
         // Understated declaration: the count catches what arrives, and
         // so does a body that declared nothing at all.
         for declared in [Some(1), None] {
-            assert!(matches!(
+            assert_matches!(
                 copy(&mut std::io::repeat(0).take(9), declared, soon(), 8),
                 Err(UpstreamFetchError::TooLarge { .. })
-            ));
+            );
         }
         // Under the cap: the bytes land.
         copy(&mut std::io::repeat(7).take(8), None, soon(), 8).expect("under the cap");
@@ -374,10 +369,10 @@ mod tests {
         // bytes - but an empty body completes: there is no read left to
         // run out of time.
         let passed = Instant::now();
-        assert!(matches!(
+        assert_matches!(
             copy(&mut std::io::repeat(0).take(9), None, passed, 100),
             Err(UpstreamFetchError::TimedOut { .. })
-        ));
+        );
         copy(&mut std::io::empty(), None, passed, 8).expect("an empty body");
     }
 }

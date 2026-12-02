@@ -316,6 +316,7 @@ mod tests {
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
     use predicates::prelude::*;
+    use std::assert_matches;
 
     #[test]
     fn open_or_initialize_creates_layout() {
@@ -391,7 +392,7 @@ mod tests {
             )
             .unwrap();
         let err = FileRegistry::open(dir.path()).unwrap_err();
-        assert!(matches!(err, RegistryError::InvalidConfig { .. }));
+        assert_matches!(err, RegistryError::InvalidConfig { .. });
     }
 
     #[test]
@@ -403,7 +404,7 @@ mod tests {
             )
             .unwrap();
         let err = FileRegistry::open(dir.path()).unwrap_err();
-        assert!(matches!(err, RegistryError::ConfigJson { .. }));
+        assert_matches!(err, RegistryError::ConfigJson { .. });
     }
 
     /// Schema 1 named the directory field `artifacts`; it has no alias.

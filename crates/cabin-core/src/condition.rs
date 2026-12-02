@@ -1030,6 +1030,7 @@ impl<'de> Deserialize<'de> for Condition {
 mod tests {
     use super::*;
     use crate::compiler::{CompilerIdentity, CompilerKind, CompilerVersion};
+    use std::assert_matches;
 
     fn identity(kind: CompilerKind, version: &str) -> CompilerIdentity {
         CompilerIdentity {
@@ -1391,9 +1392,9 @@ mod tests {
         let all = Condition::parse_cfg(r#"cfg(all(os = "linux", arch = "x86_64"))"#).unwrap();
         let any = Condition::parse_cfg(r#"cfg(any(os = "macos", os = "linux"))"#).unwrap();
         let not = Condition::parse_cfg(r#"cfg(not(os = "windows"))"#).unwrap();
-        assert!(matches!(all, Condition::All(ref v) if v.len() == 2));
-        assert!(matches!(any, Condition::Any(ref v) if v.len() == 2));
-        assert!(matches!(not, Condition::Not(_)));
+        assert_matches!(all, Condition::All(ref v) if v.len() == 2);
+        assert_matches!(any, Condition::Any(ref v) if v.len() == 2);
+        assert_matches!(not, Condition::Not(_));
     }
 
     #[test]
@@ -1416,20 +1417,20 @@ mod tests {
 
     #[test]
     fn rejects_empty_all_and_any() {
-        assert!(matches!(
+        assert_matches!(
             Condition::parse_cfg("cfg(all())").unwrap_err(),
             ConditionParseError::EmptyAll
-        ));
-        assert!(matches!(
+        );
+        assert_matches!(
             Condition::parse_cfg("cfg(any())").unwrap_err(),
             ConditionParseError::EmptyAny
-        ));
+        );
     }
 
     #[test]
     fn rejects_not_with_arity_other_than_one() {
         let err = Condition::parse_cfg(r#"cfg(not(os = "linux", arch = "x86_64"))"#).unwrap_err();
-        assert!(matches!(err, ConditionParseError::NotArity(2)));
+        assert_matches!(err, ConditionParseError::NotArity(2));
     }
 
     fn nested_not(levels: usize) -> String {
@@ -1449,10 +1450,10 @@ mod tests {
         assert!(Condition::parse_cfg(&format!("cfg({at_cap})")).is_ok());
         let over_cap = nested_not(MAX_CONDITION_DEPTH);
         let err = Condition::parse_cfg(&format!("cfg({over_cap})")).unwrap_err();
-        assert!(matches!(
+        assert_matches!(
             err,
             ConditionParseError::NestingTooDeep { limit } if limit == MAX_CONDITION_DEPTH
-        ));
+        );
     }
 
     #[test]
@@ -1483,23 +1484,23 @@ mod tests {
         // cheapest form of the attack, and it proves the guard fires
         // before the parser walks the rest of the input.
         let err = Condition::parse_inner(&"not(".repeat(100_000)).unwrap_err();
-        assert!(matches!(err, ConditionParseError::NestingTooDeep { .. }));
+        assert_matches!(err, ConditionParseError::NestingTooDeep { .. });
     }
 
     #[test]
     fn rejects_missing_cfg_prefix() {
-        assert!(matches!(
+        assert_matches!(
             Condition::parse_cfg(r#"os = "linux""#).unwrap_err(),
             ConditionParseError::ExpectedCfgPrefix(_)
-        ));
+        );
     }
 
     #[test]
     fn rejects_unbalanced_parens() {
-        assert!(matches!(
+        assert_matches!(
             Condition::parse_cfg("cfg(os = \"linux\"").unwrap_err(),
             ConditionParseError::UnbalancedParens(_)
-        ));
+        );
     }
 
     #[test]

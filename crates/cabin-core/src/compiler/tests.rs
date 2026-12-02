@@ -1,6 +1,7 @@
 use super::report::{ar_capabilities_as_json, cxx_capabilities_as_json};
 use super::*;
 use crate::language_standard::{CStandard, CxxStandard};
+use std::assert_matches;
 
 #[test]
 fn parses_clang_first_line() {
@@ -490,13 +491,13 @@ fn validate_standards_rejects_msvc_too_old_for_std_flags() {
         &std::collections::BTreeSet::from([CxxStandard::Cxx17]),
     )
     .unwrap_err();
-    assert!(matches!(
+    assert_matches!(
         err,
         ToolDetectionError::CxxLacksStandard {
             standard: CxxStandard::Cxx17,
             ..
         }
-    ));
+    );
     // C build requesting the default c11: rejected.
     let err = validate_c_standards(
         "cl.exe",
@@ -504,13 +505,13 @@ fn validate_standards_rejects_msvc_too_old_for_std_flags() {
         &std::collections::BTreeSet::from([CStandard::C11]),
     )
     .unwrap_err();
-    assert!(matches!(
+    assert_matches!(
         err,
         ToolDetectionError::CLacksStandard {
             standard: CStandard::C11,
             ..
         }
-    ));
+    );
     // The set is validated, not the maximum: modern cl supports
     // c++20 but still rejects a c++11 request, with the
     // no-stable-flag detail.
@@ -564,10 +565,7 @@ fn clang_cl_speaks_msvc_dialect_with_version_gated_standards() {
 #[test]
 fn validate_rejects_unknown_cxx() {
     let err = validate_cxx_for_backend("custom-cxx", CompilerKind::Unknown).unwrap_err();
-    assert!(matches!(
-        err,
-        ToolDetectionError::UnknownCxxRequiresGccStyle { .. }
-    ));
+    assert_matches!(err, ToolDetectionError::UnknownCxxRequiresGccStyle { .. });
 }
 
 #[test]
@@ -598,10 +596,7 @@ fn validate_standards_rejects_gcc_too_old_for_cxx17() {
 #[test]
 fn validate_cc_rejects_unknown_compiler_without_gcc_style() {
     let err = validate_cc_for_backend("custom-cc", CompilerKind::Unknown).unwrap_err();
-    assert!(matches!(
-        err,
-        ToolDetectionError::UnknownCRequiresGccStyle { .. }
-    ));
+    assert_matches!(err, ToolDetectionError::UnknownCRequiresGccStyle { .. });
 }
 
 #[test]

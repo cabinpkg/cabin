@@ -859,6 +859,7 @@ fn best_effort_modversion(tool: &PkgConfigTool, name: &str) -> Option<String> {
 mod tests {
     use super::*;
     use camino::Utf8PathBuf;
+    use std::assert_matches;
 
     fn env_returning<'a>(
         pairs: &'a [(&'a str, &'a str)],
@@ -1221,8 +1222,9 @@ mod tests {
             ">= 1.0,x",
         ] {
             let err = build_constraints("zlib", requirement).unwrap_err();
-            assert!(
-                matches!(err, PkgConfigError::InvalidVersionRequirement { .. }),
+            assert_matches!(
+                err,
+                PkgConfigError::InvalidVersionRequirement { .. },
                 "{requirement}: {err:?}"
             );
         }

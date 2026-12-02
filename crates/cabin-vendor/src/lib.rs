@@ -720,6 +720,7 @@ mod tests {
     use assert_fs::prelude::*;
     use cabin_core::hash::hex_digest;
     use sha2::{Digest, Sha256};
+    use std::assert_matches;
     use std::collections::BTreeMap as BTreeMapStd;
 
     fn pkg(name: &str) -> PackageName {
@@ -1034,7 +1035,7 @@ mod tests {
         carried.upstream.as_mut().unwrap().relative = "upstream/sha256/other.tar.gz".into();
         let plan = VendorPlan::new(vec![carried]).unwrap();
         let err = materialize(&plan, vendor.path(), &VendorOptions::default()).unwrap_err();
-        assert!(matches!(err, VendorError::ChecksumMismatch { .. }), "{err}");
+        assert_matches!(err, VendorError::ChecksumMismatch { .. }, "{err}");
     }
 
     #[test]
@@ -1170,8 +1171,9 @@ mod tests {
             let plan =
                 VendorPlan::new(vec![entry("acme/foo", "1.0.0", archive, &checksum)]).unwrap();
             let err = materialize(&plan, vendor.path(), &VendorOptions::default()).unwrap_err();
-            assert!(
-                matches!(err, VendorError::SymlinkInVendorDir { .. }),
+            assert_matches!(
+                err,
+                VendorError::SymlinkInVendorDir { .. },
                 "{rel}: expected SymlinkInVendorDir, got {err:?}"
             );
             assert_eq!(fs::read_to_string(sentinel.path()).unwrap(), "keep");
@@ -1196,8 +1198,9 @@ mod tests {
             &VendorOptions::default(),
         )
         .unwrap_err();
-        assert!(
-            matches!(err, VendorError::SymlinkInVendorDir { .. }),
+        assert_matches!(
+            err,
+            VendorError::SymlinkInVendorDir { .. },
             "expected SymlinkInVendorDir, got {err:?}"
         );
         assert_eq!(fs::read_dir(other.path()).unwrap().count(), 0);
@@ -1239,8 +1242,9 @@ mod tests {
                 &VendorOptions::default(),
             )
             .unwrap_err();
-            assert!(
-                matches!(err, VendorError::SymlinkInVendorDir { .. }),
+            assert_matches!(
+                err,
+                VendorError::SymlinkInVendorDir { .. },
                 "{case}: expected SymlinkInVendorDir, got {err:?}"
             );
             assert_eq!(

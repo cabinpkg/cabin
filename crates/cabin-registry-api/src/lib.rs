@@ -1295,6 +1295,7 @@ pub enum RegistryApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
     use std::sync::Arc;
     use std::sync::mpsc;
     use std::thread::JoinHandle;
@@ -1363,8 +1364,9 @@ mod tests {
         ] {
             let err = RegistryApi::new(api, None).unwrap_err();
             let message = err.to_string();
-            assert!(
-                matches!(err, RegistryApiError::InvalidApiUrl { .. }),
+            assert_matches!(
+                err,
+                RegistryApiError::InvalidApiUrl { .. },
                 "{api}: {err:?}"
             );
             assert!(
@@ -1373,10 +1375,7 @@ mod tests {
             );
         }
         let err = RegistryApi::new("http://registry.example.com", Some(token())).unwrap_err();
-        assert!(
-            matches!(err, RegistryApiError::CleartextApiUrl { .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, RegistryApiError::CleartextApiUrl { .. });
         // Loopback http is the documented local-testing exception.
         RegistryApi::new("http://127.0.0.1:8080", Some(token())).unwrap();
         RegistryApi::new("http://localhost:8080/base", None).unwrap();
@@ -1419,13 +1418,15 @@ mod tests {
                     &UploadId::random(),
                 )
                 .unwrap_err();
-            assert!(
-                matches!(err, RegistryApiError::UnsafePackageName { .. }),
+            assert_matches!(
+                err,
+                RegistryApiError::UnsafePackageName { .. },
                 "{name}: {err:?}"
             );
             let err = api.set_yanked(name, &version("1.0.0"), true).unwrap_err();
-            assert!(
-                matches!(err, RegistryApiError::UnsafePackageName { .. }),
+            assert_matches!(
+                err,
+                RegistryApiError::UnsafePackageName { .. },
                 "{name}: {err:?}"
             );
         }
@@ -1447,15 +1448,9 @@ mod tests {
                 &UploadId::random(),
             )
             .unwrap_err();
-        assert!(
-            matches!(err, RegistryApiError::VersionBuildMetadata { .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, RegistryApiError::VersionBuildMetadata { .. });
         let err = api.set_yanked("fmtlib/fmt", &versioned, true).unwrap_err();
-        assert!(
-            matches!(err, RegistryApiError::VersionBuildMetadata { .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, RegistryApiError::VersionBuildMetadata { .. });
     }
 
     #[test]
@@ -1831,10 +1826,7 @@ mod tests {
                 &UploadId::random(),
             )
             .unwrap_err();
-        assert!(
-            matches!(err, RegistryApiError::AuthRequired { .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, RegistryApiError::AuthRequired { .. });
         assert_eq!(mock.captured().authorization, None);
 
         let err = mock
@@ -1848,10 +1840,7 @@ mod tests {
                 &UploadId::random(),
             )
             .unwrap_err();
-        assert!(
-            matches!(err, RegistryApiError::TokenRejected { .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, RegistryApiError::TokenRejected { .. });
         assert!(
             !err.to_string().contains("apiTestToken"),
             "token bytes leaked: {err}"
@@ -2251,12 +2240,12 @@ mod tests {
                 &UploadId::random(),
             )
             .unwrap_err();
-        assert!(matches!(err, RegistryApiError::PrivateAlpha), "{err:?}");
+        assert_matches!(err, RegistryApiError::PrivateAlpha);
         assert!(err.to_string().contains("private alpha"), "{err}");
 
         let mock = MockApi::respond_with_headers(403, ENVELOPE, &[]);
         let err = exchange_login_session(&mock.url, "gho_secret1").unwrap_err();
-        assert!(matches!(err, RegistryApiError::PrivateAlpha), "{err:?}");
+        assert_matches!(err, RegistryApiError::PrivateAlpha);
     }
 
     /// 429: the publish token bucket is empty; `Retry-After` says when
@@ -2572,19 +2561,13 @@ mod tests {
         let request_url = format!("{}/token?api-version=2", mock.url);
         let err = fetch_github_actions_jwt(&request_url, "runner-request-token", "cabinpkg.com")
             .unwrap_err();
-        assert!(
-            matches!(err, RegistryApiError::GithubOidc { .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, RegistryApiError::GithubOidc { .. });
 
         let mock = MockApi::respond_with(200, r#"{"unexpected":true}"#);
         let request_url = format!("{}/token?api-version=2", mock.url);
         let err = fetch_github_actions_jwt(&request_url, "runner-request-token", "cabinpkg.com")
             .unwrap_err();
-        assert!(
-            matches!(err, RegistryApiError::GithubOidc { .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, RegistryApiError::GithubOidc { .. });
     }
 
     /// The exchange: `PUT /api/v1/trusted_publishing/tokens` with the
@@ -2615,10 +2598,7 @@ mod tests {
     fn exchange_trusted_publishing_maps_the_uniform_401() {
         let mock = MockApi::respond_with(401, r#"{"errors":[{"detail":"unauthorized"}]}"#);
         let err = exchange_trusted_publishing(&mock.url, "header.payload.signature").unwrap_err();
-        assert!(
-            matches!(err, RegistryApiError::TrustedPublishingRefused { .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, RegistryApiError::TrustedPublishingRefused { .. });
         let message = err.to_string();
         assert!(
             !message.contains("cabin login"),
@@ -2633,10 +2613,7 @@ mod tests {
     fn exchange_trusted_publishing_rejects_an_unparsable_token() {
         let mock = MockApi::respond_with(200, r#"{"token":"not a cabin token"}"#);
         let err = exchange_trusted_publishing(&mock.url, "header.payload.signature").unwrap_err();
-        assert!(
-            matches!(err, RegistryApiError::ServerError { .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, RegistryApiError::ServerError { .. });
     }
 
     /// Self-revocation: `DELETE /api/v1/trusted_publishing/tokens`
@@ -2805,17 +2782,11 @@ mod tests {
     fn exchange_login_session_maps_the_uniform_401_and_unparsable_grants() {
         let mock = MockApi::respond_with(401, r#"{"errors":[{"detail":"unauthorized"}]}"#);
         let err = exchange_login_session(&mock.url, "gho_secret1").unwrap_err();
-        assert!(
-            matches!(err, RegistryApiError::SessionRefused { .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, RegistryApiError::SessionRefused { .. });
 
         let mock = MockApi::respond_with(200, r#"{"token":"not a cabin token"}"#);
         let err = exchange_login_session(&mock.url, "gho_secret1").unwrap_err();
-        assert!(
-            matches!(err, RegistryApiError::ServerError { .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, RegistryApiError::ServerError { .. });
 
         // A syntactically valid NON-session Cabin credential is not
         // a session grant: wrong scopes, and beyond the session
@@ -2926,9 +2897,6 @@ mod tests {
 
         let mock = MockApi::respond_with(401, r#"{"errors":[{"detail":"unauthorized"}]}"#);
         let err = mock.client(Some(minted)).revoke_session().unwrap_err();
-        assert!(
-            matches!(err, RegistryApiError::SessionRefused { .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, RegistryApiError::SessionRefused { .. });
     }
 }

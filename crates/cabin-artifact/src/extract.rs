@@ -1224,6 +1224,7 @@ mod tests {
     use flate2::Compression;
     use flate2::write::GzEncoder;
     use predicates::prelude::*;
+    use std::assert_matches;
     use std::io::Write;
 
     fn pkg(name: &str) -> PackageName {
@@ -1385,7 +1386,7 @@ version = "10.2.1"
         dest.create_dir_all().unwrap();
         let err = safe_extract_tar_gz(archive.path(), dest.path(), SafeExtractOptions::default())
             .unwrap_err();
-        assert!(matches!(err, ArtifactError::UnsafeArchiveEntry(_)));
+        assert_matches!(err, ArtifactError::UnsafeArchiveEntry(_));
     }
 
     #[test]
@@ -1403,7 +1404,7 @@ version = "10.2.1"
         dest.create_dir_all().unwrap();
         let err = safe_extract_tar_gz(archive.path(), dest.path(), SafeExtractOptions::default())
             .unwrap_err();
-        assert!(matches!(err, ArtifactError::UnsupportedArchiveEntry(_)));
+        assert_matches!(err, ArtifactError::UnsupportedArchiveEntry(_));
     }
 
     #[test]
@@ -1421,7 +1422,7 @@ version = "10.2.1"
         dest.create_dir_all().unwrap();
         let err = safe_extract_tar_gz(archive.path(), dest.path(), SafeExtractOptions::default())
             .unwrap_err();
-        assert!(matches!(err, ArtifactError::UnsupportedArchiveEntry(_)));
+        assert_matches!(err, ArtifactError::UnsupportedArchiveEntry(_));
     }
 
     #[test]
@@ -1480,10 +1481,7 @@ version = "10.2.1"
             },
         )
         .unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::UnsupportedArchiveEntry(_)),
-            "{err:?}"
-        );
+        assert_matches!(err, ArtifactError::UnsupportedArchiveEntry(_));
         // Opting in skips the symlink and extracts the rest.
         safe_extract_tar_gz(
             archive.path(),
@@ -1588,10 +1586,7 @@ version = "10.2.1"
             },
         )
         .unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::UnsupportedArchiveEntry(_)),
-            "{err:?}"
-        );
+        assert_matches!(err, ArtifactError::UnsupportedArchiveEntry(_));
     }
 
     /// A skipped entry's body is larger here than everything the tar
@@ -1642,10 +1637,7 @@ version = "10.2.1"
             },
         )
         .unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::UnsupportedArchiveEntry(_)),
-            "{err:?}"
-        );
+        assert_matches!(err, ArtifactError::UnsupportedArchiveEntry(_));
     }
 
     #[test]
@@ -1706,10 +1698,7 @@ version = "10.2.1"
             },
         )
         .unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::UnsafeArchiveEntry(_)),
-            "{err:?}"
-        );
+        assert_matches!(err, ArtifactError::UnsafeArchiveEntry(_));
         dir.child("escape").assert(predicate::path::missing());
     }
 
@@ -1731,7 +1720,7 @@ version = "10.2.1"
     fn validate_extracted_rejects_missing_manifest() {
         let dir = TempDir::new().unwrap();
         let err = validate_extracted(dir.path(), &pkg("fmt"), &ver("10.2.1")).unwrap_err();
-        assert!(matches!(err, ArtifactError::MissingArchiveManifest { .. }));
+        assert_matches!(err, ArtifactError::MissingArchiveManifest { .. });
     }
 
     #[test]
@@ -2063,9 +2052,9 @@ version = "10.2.1"
             },
         )
         .unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::MissingStripPrefix { ref strip_prefix } if strip_prefix == "zlib-1.3.1"),
-            "{err:?}"
+        assert_matches!(
+            err,
+            ArtifactError::MissingStripPrefix { ref strip_prefix } if strip_prefix == "zlib-1.3.1"
         );
     }
 
@@ -2092,9 +2081,9 @@ version = "10.2.1"
             },
         )
         .unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::MissingStripPrefix { ref strip_prefix } if strip_prefix == "zlib-1.3.1"),
-            "{err:?}"
+        assert_matches!(
+            err,
+            ArtifactError::MissingStripPrefix { ref strip_prefix } if strip_prefix == "zlib-1.3.1"
         );
     }
 
@@ -2124,10 +2113,7 @@ version = "10.2.1"
         .unwrap_err();
         // The pre-strip path-safety check fires first because
         // the literal entry contains `..`.
-        assert!(
-            matches!(err, ArtifactError::UnsafeArchiveEntry(_)),
-            "{err:?}"
-        );
+        assert_matches!(err, ArtifactError::UnsafeArchiveEntry(_));
         dir.child("escape.txt").assert(predicate::path::missing());
     }
 
@@ -2181,10 +2167,7 @@ version = "10.2.1"
         dest.create_dir_all().unwrap();
         let err = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default())
             .unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::UnsafeArchiveEntry(_)),
-            "{err:?}"
-        );
+        assert_matches!(err, ArtifactError::UnsafeArchiveEntry(_));
         dir.child("escape.txt").assert(predicate::path::missing());
     }
 
@@ -2197,10 +2180,7 @@ version = "10.2.1"
         dest.create_dir_all().unwrap();
         let err = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default())
             .unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::UnsafeArchiveEntry(_)),
-            "{err:?}"
-        );
+        assert_matches!(err, ArtifactError::UnsafeArchiveEntry(_));
     }
 
     #[test]
@@ -2220,10 +2200,7 @@ version = "10.2.1"
         dest.create_dir_all().unwrap();
         let err = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default())
             .unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::UnsupportedArchiveEntry(_)),
-            "{err:?}"
-        );
+        assert_matches!(err, ArtifactError::UnsupportedArchiveEntry(_));
         dest.child("evil").assert(predicate::path::missing());
     }
 
@@ -2242,10 +2219,7 @@ version = "10.2.1"
             SafeExtractOptions::default(),
         )
         .unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::ArchiveEntryTooLarge { limit: 1024, .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, ArtifactError::ArchiveEntryTooLarge { limit: 1024, .. });
         dest.child("cabin.toml").assert(predicate::path::missing());
     }
 
@@ -2267,10 +2241,7 @@ version = "10.2.1"
             SafeExtractOptions::default(),
         )
         .unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::ArchiveTooLarge { limit: 1000 }),
-            "{err:?}"
-        );
+        assert_matches!(err, ArtifactError::ArchiveTooLarge { limit: 1000 });
         dest.child("b.txt").assert(predicate::path::missing());
     }
 
@@ -2298,10 +2269,7 @@ version = "10.2.1"
             SafeExtractOptions::default(),
         )
         .unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::ArchiveTooManyEntries { limit: 3 }),
-            "{err:?}"
-        );
+        assert_matches!(err, ArtifactError::ArchiveTooManyEntries { limit: 3 });
         dest.child("a.txt").assert(predicate::path::missing());
     }
 
@@ -2326,10 +2294,7 @@ version = "10.2.1"
         dest.create_dir_all().unwrap();
         let err = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default())
             .unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::ArchiveTooManyEntries { .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, ArtifactError::ArchiveTooManyEntries { .. });
     }
 
     #[test]
@@ -2484,10 +2449,7 @@ version = "10.2.1"
         dest.create_dir_all().unwrap();
         let err = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default())
             .unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::ArchiveDuplicateNames),
-            "{err:?}"
-        );
+        assert_matches!(err, ArtifactError::ArchiveDuplicateNames);
         dest.child("cabin.toml").assert(predicate::path::missing());
 
         // The classic bypass: bytes appended after the EOCD defeat a
@@ -2504,8 +2466,9 @@ version = "10.2.1"
         dest2.create_dir_all().unwrap();
         let err = safe_extract_zip(archive2.path(), dest2.path(), SafeExtractOptions::default())
             .unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::ArchiveDuplicateNames),
+        assert_matches!(
+            err,
+            ArtifactError::ArchiveDuplicateNames,
             "appended-byte duplicate slipped through: {err:?}"
         );
         dest2.child("cabin.toml").assert(predicate::path::missing());
@@ -2528,12 +2491,9 @@ version = "10.2.1"
         dest.create_dir_all().unwrap();
         let err = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default())
             .unwrap_err();
-        assert!(
-            matches!(
-                err,
-                ArtifactError::ArchiveEntryTruncated { expected: 4096, .. }
-            ),
-            "{err:?}"
+        assert_matches!(
+            err,
+            ArtifactError::ArchiveEntryTruncated { expected: 4096, .. }
         );
         dest.child("cabin.toml").assert(predicate::path::missing());
     }
@@ -2558,10 +2518,7 @@ version = "10.2.1"
             SafeExtractOptions::default(),
         )
         .unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::ArchiveFileTooLarge { limit: 8, .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, ArtifactError::ArchiveFileTooLarge { limit: 8, .. });
     }
 
     #[test]
@@ -2575,7 +2532,7 @@ version = "10.2.1"
         dest.create_dir_all().unwrap();
         let err = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default())
             .unwrap_err();
-        assert!(matches!(err, ArtifactError::Extract { .. }), "{err:?}");
+        assert_matches!(err, ArtifactError::Extract { .. });
     }
 
     #[test]
@@ -2618,9 +2575,9 @@ version = "10.2.1"
         dest.create_dir_all().unwrap();
         let err = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default())
             .unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::ConflictingArchiveEntry { ref conflict, .. } if conflict == "src"),
-            "{err:?}"
+        assert_matches!(
+            err,
+            ArtifactError::ConflictingArchiveEntry { ref conflict, .. } if conflict == "src"
         );
     }
 
@@ -2667,10 +2624,7 @@ version = "10.2.1"
             SafeExtractOptions::default(),
         )
         .unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::ArchiveTooLarge { .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, ArtifactError::ArchiveTooLarge { .. });
         dest.child("bomb.bin").assert(predicate::path::missing());
     }
 
@@ -2690,9 +2644,9 @@ version = "10.2.1"
             },
         )
         .unwrap_err();
-        assert!(
-            matches!(err, ArtifactError::MissingStripPrefix { ref strip_prefix } if strip_prefix == "miniz-3.1.2"),
-            "{err:?}"
+        assert_matches!(
+            err,
+            ArtifactError::MissingStripPrefix { ref strip_prefix } if strip_prefix == "miniz-3.1.2"
         );
     }
 
@@ -2708,6 +2662,6 @@ version = "10.1.0"
             )
             .unwrap();
         let err = validate_extracted(dir.path(), &pkg("fmt"), &ver("10.2.1")).unwrap_err();
-        assert!(matches!(err, ArtifactError::ManifestMismatch { .. }));
+        assert_matches!(err, ArtifactError::ManifestMismatch { .. });
     }
 }

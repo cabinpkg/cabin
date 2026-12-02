@@ -543,6 +543,7 @@ fn unsupported_auth_table_key(key: &str) -> Option<ConfigParseError> {
 mod tests {
     use super::*;
     use camino::Utf8Path;
+    use std::assert_matches;
 
     #[test]
     fn empty_config_parses_to_default() {
@@ -708,10 +709,7 @@ mod tests {
             "#,
         )
         .unwrap_err();
-        assert!(matches!(
-            err,
-            ConfigParseError::EmptyPath { key: "cache-dir" }
-        ));
+        assert_matches!(err, ConfigParseError::EmptyPath { key: "cache-dir" });
     }
 
     #[test]
@@ -800,10 +798,7 @@ mod tests {
             "#,
         )
         .unwrap_err();
-        assert!(matches!(
-            err,
-            ConfigParseError::EmptyToolSpec { key: "cxx" }
-        ));
+        assert_matches!(err, ConfigParseError::EmptyToolSpec { key: "cxx" });
     }
 
     #[test]
@@ -877,7 +872,7 @@ mod tests {
         .unwrap_err();
         // Mirror is not a known field on `[registry]`; the
         // serde-level rejection surfaces as a Toml error.
-        assert!(matches!(err, ConfigParseError::Toml(_)));
+        assert_matches!(err, ConfigParseError::Toml(_));
     }
 
     #[test]
@@ -935,7 +930,7 @@ mod tests {
         )
         .unwrap_err();
         // `deny_unknown_fields` on the row catches `branch`.
-        assert!(matches!(err, ConfigParseError::Toml(_)));
+        assert_matches!(err, ConfigParseError::Toml(_));
     }
 
     #[test]
@@ -955,10 +950,10 @@ mod tests {
             .source_replacements
             .get(&original)
             .expect("entry present");
-        assert!(matches!(
+        assert_matches!(
             replacement,
             SourceLocator::IndexPath { path } if path == &Utf8PathBuf::from("../mirror")
-        ));
+        );
     }
 
     #[test]
@@ -1021,10 +1016,10 @@ mod tests {
         )
         .unwrap_err();
         match err {
-            ConfigParseError::InvalidSourceReplacement { source, .. } => assert!(matches!(
+            ConfigParseError::InvalidSourceReplacement { source, .. } => assert_matches!(
                 source,
                 cabin_core::SourceReplacementError::AmbiguousReplacement { .. }
-            )),
+            ),
             other => panic!("expected InvalidSourceReplacement, got {other:?}"),
         }
     }
@@ -1087,7 +1082,7 @@ mod tests {
             "#,
         )
         .unwrap_err();
-        assert!(matches!(err, ConfigParseError::Toml(_)));
+        assert_matches!(err, ConfigParseError::Toml(_));
     }
 
     #[test]
@@ -1100,10 +1095,10 @@ mod tests {
         )
         .unwrap_err();
         match err {
-            ConfigParseError::InvalidSourceReplacement { source, .. } => assert!(matches!(
+            ConfigParseError::InvalidSourceReplacement { source, .. } => assert_matches!(
                 source,
                 cabin_core::SourceReplacementError::MissingReplacement { .. }
-            )),
+            ),
             other => panic!("expected InvalidSourceReplacement, got {other:?}"),
         }
     }
@@ -1160,8 +1155,9 @@ mod tests {
         let parsed = parse_config_str(&format!("[trust]\nprojects = ['{root}']\n")).unwrap();
         assert_eq!(parsed.trusted_projects, Some(vec![Utf8PathBuf::from(root)]));
         let err = parse_config_str("[trust]\nprojects = ['src']\n").unwrap_err();
-        assert!(
-            matches!(&err, ConfigParseError::RelativeTrustedProject { path } if path == "src"),
+        assert_matches!(
+            &err,
+            ConfigParseError::RelativeTrustedProject { path } if path == "src",
             "{err}"
         );
     }
@@ -1179,7 +1175,7 @@ mod tests {
         // except the documented set (`color`, `verbose`,
         // `quiet`).  The serde-level rejection surfaces as a TOML
         // error.
-        assert!(matches!(err, ConfigParseError::Toml(_)));
+        assert_matches!(err, ConfigParseError::Toml(_));
     }
 
     #[test]
@@ -1209,10 +1205,7 @@ quiet = true
 ",
         )
         .unwrap_err();
-        assert!(matches!(
-            err,
-            ConfigParseError::InvalidTermVerbosityCombination
-        ));
+        assert_matches!(err, ConfigParseError::InvalidTermVerbosityCombination);
     }
 
     #[test]
@@ -1269,7 +1262,7 @@ quiet = false
     #[test]
     fn build_jobs_non_integer_is_rejected_by_serde() {
         let err = parse_config_str("[build]\njobs = \"many\"\n").unwrap_err();
-        assert!(matches!(err, ConfigParseError::Toml(_)));
+        assert_matches!(err, ConfigParseError::Toml(_));
     }
 
     #[test]
@@ -1298,16 +1291,14 @@ max-size = "2 GiB"
         );
         for bad in ["max-age = 0", "max-age = -3", "max-age = 4294967296"] {
             let err = parse_config_str(&format!("[gc]\n{bad}\n")).unwrap_err();
-            assert!(
-                matches!(err, ConfigParseError::InvalidGcMaxAge { .. }),
+            assert_matches!(
+                err,
+                ConfigParseError::InvalidGcMaxAge { .. },
                 "{bad}: {err}"
             );
         }
         let err = parse_config_str("[gc]\nmax-size = \"lots\"\n").unwrap_err();
-        assert!(
-            matches!(err, ConfigParseError::InvalidGcMaxSize(_)),
-            "{err}"
-        );
+        assert_matches!(err, ConfigParseError::InvalidGcMaxSize(_), "{err}");
     }
 
     #[test]
@@ -1342,6 +1333,6 @@ max-size = "2 GiB"
     #[test]
     fn resolver_unknown_field_is_rejected_by_serde() {
         let err = parse_config_str("[resolver]\nprefer = \"newest\"\n").unwrap_err();
-        assert!(matches!(err, ConfigParseError::Toml(_)));
+        assert_matches!(err, ConfigParseError::Toml(_));
     }
 }

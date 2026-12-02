@@ -284,6 +284,7 @@ pub fn run_formatter(request: &FormatRequest) -> Result<FormatReport, FormatErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     fn env_returning<'a>(
         pairs: &'a [(&'a str, &'a str)],
@@ -324,14 +325,14 @@ mod tests {
             mode: FormatMode::Check,
         };
         let report = run_formatter(&req).unwrap();
-        assert!(matches!(report, FormatReport::Clean { files_inspected: 0 }));
+        assert_matches!(report, FormatReport::Clean { files_inspected: 0 });
 
         let req = FormatRequest {
             mode: FormatMode::Write,
             ..req
         };
         let report = run_formatter(&req).unwrap();
-        assert!(matches!(report, FormatReport::Wrote { files_processed: 0 }));
+        assert_matches!(report, FormatReport::Wrote { files_processed: 0 });
     }
 
     #[test]

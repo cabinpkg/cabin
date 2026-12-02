@@ -450,6 +450,7 @@ mod tests {
     use crate::profile::{
         ProfileDefinition, ProfileName, ProfileSelection, ResolvedProfile, resolve_profile,
     };
+    use std::assert_matches;
     use std::collections::{BTreeMap, BTreeSet};
 
     fn host_for(os: &str) -> TargetPlatform {
@@ -1192,22 +1193,18 @@ mod tests {
                 link_libs: vec![bad.into()],
                 ..Default::default()
             };
-            assert!(
-                matches!(
-                    decl.validate(),
-                    Err(BuildFlagsValidationError::InvalidLinkLib { .. })
-                ),
+            assert_matches!(
+                decl.validate(),
+                Err(BuildFlagsValidationError::InvalidLinkLib { .. }),
                 "expected {bad:?} to be rejected"
             );
             let decl = ProfileFlags {
                 frameworks: vec![bad.into()],
                 ..Default::default()
             };
-            assert!(
-                matches!(
-                    decl.validate(),
-                    Err(BuildFlagsValidationError::InvalidFramework { .. })
-                ),
+            assert_matches!(
+                decl.validate(),
+                Err(BuildFlagsValidationError::InvalidFramework { .. }),
                 "expected framework {bad:?} to be rejected"
             );
         }
@@ -1229,10 +1226,7 @@ mod tests {
             ..Default::default()
         };
         let err = decl.validate().unwrap_err();
-        assert!(matches!(
-            err,
-            BuildFlagsValidationError::AbsoluteIncludeDir { .. }
-        ));
+        assert_matches!(err, BuildFlagsValidationError::AbsoluteIncludeDir { .. });
     }
 
     #[test]
@@ -1242,10 +1236,7 @@ mod tests {
             ..Default::default()
         };
         let err = decl.validate().unwrap_err();
-        assert!(matches!(
-            err,
-            BuildFlagsValidationError::IncludeDirHasParent { .. }
-        ));
+        assert_matches!(err, BuildFlagsValidationError::IncludeDirHasParent { .. });
     }
 
     #[test]
@@ -1254,10 +1245,10 @@ mod tests {
             defines: vec![String::new()],
             ..Default::default()
         };
-        assert!(matches!(
+        assert_matches!(
             decl.validate().unwrap_err(),
             BuildFlagsValidationError::EmptyDefine
-        ));
+        );
     }
 
     #[test]
@@ -1266,9 +1257,9 @@ mod tests {
             defines: vec!["=oops".into()],
             ..Default::default()
         };
-        assert!(matches!(
+        assert_matches!(
             decl.validate().unwrap_err(),
             BuildFlagsValidationError::DefineMissingName { .. }
-        ));
+        );
     }
 }

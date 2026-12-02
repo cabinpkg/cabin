@@ -425,6 +425,7 @@ mod tests {
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
     use predicates::prelude::*;
+    use std::assert_matches;
 
     fn profile(name: &str) -> ProfileName {
         ProfileName::new(name.to_owned()).unwrap()
@@ -628,21 +629,21 @@ mod tests {
     fn rejects_root_build_dir() {
         let workspace = PathBuf::from("/tmp/x");
         let err = plan_clean(&req(Path::new("/"), &workspace, CleanScope::Whole)).unwrap_err();
-        assert!(matches!(err, CleanError::RootBuildDir(_)));
+        assert_matches!(err, CleanError::RootBuildDir(_));
     }
 
     #[test]
     fn rejects_empty_build_dir() {
         let workspace = PathBuf::from("/tmp/x");
         let err = plan_clean(&req(Path::new(""), &workspace, CleanScope::Whole)).unwrap_err();
-        assert!(matches!(err, CleanError::EmptyBuildDir));
+        assert_matches!(err, CleanError::EmptyBuildDir);
     }
 
     #[test]
     fn rejects_workspace_root_build_dir() {
         let tmp = TempDir::new().unwrap();
         let err = plan_clean(&req(tmp.path(), tmp.path(), CleanScope::Whole)).unwrap_err();
-        assert!(matches!(err, CleanError::WorkspaceRootBuildDir(_)));
+        assert_matches!(err, CleanError::WorkspaceRootBuildDir(_));
     }
 
     #[test]
@@ -660,7 +661,7 @@ mod tests {
             target: None,
         };
         let err = plan_clean(&request).unwrap_err();
-        assert!(matches!(err, CleanError::PackageRootBuildDir(_)));
+        assert_matches!(err, CleanError::PackageRootBuildDir(_));
     }
 
     #[test]
@@ -679,7 +680,7 @@ mod tests {
             target: None,
         };
         let err = plan_clean(&request).unwrap_err();
-        assert!(matches!(err, CleanError::SourcePathBuildDir { .. }));
+        assert_matches!(err, CleanError::SourcePathBuildDir { .. });
     }
 
     #[test]
@@ -703,7 +704,7 @@ mod tests {
             target: None,
         };
         let err = plan_clean(&request).unwrap_err();
-        assert!(matches!(err, CleanError::SourcePathBuildDir { .. }));
+        assert_matches!(err, CleanError::SourcePathBuildDir { .. });
     }
 
     /// `cabin clean --target <triple> -p <pkg>` removes the package
@@ -818,9 +819,10 @@ mod tests {
             },
         ] {
             let err = plan_clean(&req(build.path(), tmp.path(), scope)).unwrap_err();
-            assert!(
-                matches!(&err, CleanError::PreviousTargetLayout { dir, nested, .. }
-                    if *dir == build.child(triple).path() && *nested == build.child(format!("{triple}/dev")).path()),
+            assert_matches!(
+                &err,
+                CleanError::PreviousTargetLayout { dir, nested, .. }
+                    if *dir == build.child(triple).path() && *nested == build.child(format!("{triple}/dev")).path(),
                 "{err}"
             );
         }
@@ -841,14 +843,14 @@ mod tests {
         let link = tmp.child("link");
         std::os::unix::fs::symlink(target.path(), link.path()).unwrap();
         let err = plan_clean(&req(link.path(), tmp.path(), CleanScope::Whole)).unwrap_err();
-        assert!(matches!(err, CleanError::SymlinkBuildDir(_)));
+        assert_matches!(err, CleanError::SymlinkBuildDir(_));
         // Narrowing to one triple's tree still checks the build dir,
         // `.targets`, and the triple's own directory.
         let x86 = cabin_core::TargetPlatform::from_triple("x86_64-pc-linux-gnu").unwrap();
         let mut narrowed = req(link.path(), tmp.path(), CleanScope::Whole);
         narrowed.target = Some(&x86);
         let err = plan_clean(&narrowed).unwrap_err();
-        assert!(matches!(err, CleanError::SymlinkBuildDir(_)));
+        assert_matches!(err, CleanError::SymlinkBuildDir(_));
         let arm = cabin_core::TargetPlatform::from_triple("aarch64-unknown-linux-gnu").unwrap();
         let build = tmp.child("build");
         build.child(".targets").create_dir_all().unwrap();
@@ -860,8 +862,9 @@ mod tests {
         let mut narrowed = req(build.path(), tmp.path(), CleanScope::Whole);
         narrowed.target = Some(&arm);
         let err = plan_clean(&narrowed).unwrap_err();
-        assert!(
-            matches!(&err, CleanError::SymlinkBuildDir(dir) if dir.ends_with("aarch64-unknown-linux-gnu"))
+        assert_matches!(
+            &err,
+            CleanError::SymlinkBuildDir(dir) if dir.ends_with("aarch64-unknown-linux-gnu")
         );
         let linked = tmp.child("linked");
         linked.create_dir_all().unwrap();
@@ -869,7 +872,7 @@ mod tests {
         let mut narrowed = req(linked.path(), tmp.path(), CleanScope::Whole);
         narrowed.target = Some(&x86);
         let err = plan_clean(&narrowed).unwrap_err();
-        assert!(matches!(&err, CleanError::SymlinkBuildDir(dir) if dir.ends_with(".targets")));
+        assert_matches!(&err, CleanError::SymlinkBuildDir(dir) if dir.ends_with(".targets"));
     }
 
     /// An outside tree shaped like the one a package-scoped clean of
@@ -901,8 +904,9 @@ mod tests {
             std::os::unix::fs::symlink(outside.child(target).path(), build.child(link).path())
                 .unwrap();
             let err = plan_clean(&req(build.path(), tmp.path(), dev_hello())).unwrap_err();
-            assert!(
-                matches!(&err, CleanError::SymlinkBuildDir(dir) if dir.ends_with(link)),
+            assert_matches!(
+                &err,
+                CleanError::SymlinkBuildDir(dir) if dir.ends_with(link),
                 "{link}: {err:?}"
             );
             outside

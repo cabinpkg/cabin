@@ -13,6 +13,7 @@
     windows
 ))]
 mod enforced {
+    use std::assert_matches;
     use std::ffi::OsString;
     use std::fs::File;
     use std::path::Path;
@@ -836,6 +837,7 @@ mod enforced {
         command
     }
 
+    #[derive(Debug)]
     struct Probed {
         status: ExitStatus,
         stdout: String,
@@ -1240,10 +1242,7 @@ mod enforced {
         std::os::unix::fs::symlink(["d"; 500].join("/"), &deep).unwrap();
         for hidden in [&a, &deep] {
             let result = confine_hiding("exit:0", &[package.path()], &[], &[hidden]);
-            assert!(
-                matches!(result, Err(SandboxError::Run { .. })),
-                "{hidden:?}"
-            );
+            assert_matches!(result, Err(SandboxError::Run { .. }), "{hidden:?}");
         }
     }
 
@@ -1254,7 +1253,7 @@ mod enforced {
         let package = TempDir::new().unwrap();
         let hidden = package.path().join("future/../secret");
         let result = confine_hiding("exit:0", &[package.path()], &[], &[&hidden]);
-        assert!(matches!(result, Err(SandboxError::Run { .. })));
+        assert_matches!(result, Err(SandboxError::Run { .. }));
     }
 
     /// Nor can Cabin tell where a symlink it may not read leads.
@@ -1276,7 +1275,7 @@ mod enforced {
         }
         let result = confine_hiding("exit:0", &[package.path()], &[], &[&git]);
         mode(0o700).unwrap();
-        assert!(matches!(result, Err(SandboxError::Run { .. })));
+        assert_matches!(result, Err(SandboxError::Run { .. }));
     }
 
     #[test]
@@ -1634,7 +1633,7 @@ mod enforced {
         };
         assert_eq!(error, 0);
         let result = confine("exit:0", &[dir.path()], &[]);
-        assert!(matches!(result, Err(SandboxError::Run { .. })));
+        assert_matches!(result, Err(SandboxError::Run { .. }));
         assert!(std::fs::read_dir(dir.path()).is_ok());
     }
 
@@ -1775,7 +1774,7 @@ mod enforced {
     #[test]
     fn a_nul_in_the_environment_fails_the_run() {
         let result = confine("exit:0\0SMUGGLED=1", &[], &[]);
-        assert!(matches!(result, Err(SandboxError::Run { .. })));
+        assert_matches!(result, Err(SandboxError::Run { .. }));
     }
 
     #[test]

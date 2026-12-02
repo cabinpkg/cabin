@@ -693,6 +693,7 @@ pub fn available_profile_names(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     fn name(s: &str) -> ProfileName {
         ProfileName::new(s).unwrap()
@@ -861,10 +862,10 @@ mod tests {
             &BTreeMap::new(),
         )
         .unwrap_err();
-        assert!(matches!(
+        assert_matches!(
             err,
             ProfileResolutionError::UnknownProfile { ref name } if name == "fastdebug"
-        ));
+        );
         assert_eq!(
             err.to_string(),
             "unknown profile `fastdebug`; define it with `[profile.fastdebug]` and an `inherits` field",
@@ -891,20 +892,20 @@ mod tests {
     fn custom_without_inherits_is_rejected() {
         let d = defs(vec![def("ci", None, Some(true), None, None)]);
         let err = resolve_profile(&ProfileSelection::from_name(name("ci")), &d).unwrap_err();
-        assert!(matches!(
+        assert_matches!(
             err,
             ProfileResolutionError::CustomMissingInherits { ref name } if name == "ci"
-        ));
+        );
     }
 
     #[test]
     fn builtin_with_inherits_is_rejected() {
         let d = defs(vec![def("dev", Some("release"), None, None, None)]);
         let err = resolve_profile(&ProfileSelection::default_dev(), &d).unwrap_err();
-        assert!(matches!(
+        assert_matches!(
             err,
             ProfileResolutionError::BuiltinCannotInherit { ref name } if name == "dev"
-        ));
+        );
     }
 
     #[test]
@@ -1028,10 +1029,10 @@ mod tests {
         }
         // The collision outranks the missing-`inherits` diagnosis.
         let d = defs(vec![def("Dev", None, None, None, None)]);
-        assert!(matches!(
+        assert_matches!(
             resolve_profile(&ProfileSelection::default_dev(), &d),
             Err(ProfileResolutionError::CaseInsensitiveNameCollision { .. })
-        ));
+        );
     }
 
     #[test]
