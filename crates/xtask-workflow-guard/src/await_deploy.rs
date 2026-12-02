@@ -140,7 +140,6 @@ const IFS: [char; 2] = [' ', '\t'];
 /// Wait for a successful `main` Registry deploy of `repository` whose
 /// head contains `sha`, or for one of the answers that ends the wait
 /// early.
-#[must_use]
 pub fn run(sha: &str, repository: &str) -> ExitCode {
     // Anything else splices into the same-SHA listing as no filter at
     // all, whose newest run would answer for this SHA.

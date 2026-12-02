@@ -252,8 +252,7 @@ async fn gather_usage(env: &Env, db: &D1Database, now: &str) -> worker::Result<b
 
     let account = env
         .var("CF_ACCOUNT_ID")
-        .map(|var| var.to_string())
-        .unwrap_or_default();
+        .map_or_default(|var| var.to_string());
     let workers_requests_today = match analytics::utc_day_start(now) {
         Some(start) => {
             fetch_metric(
