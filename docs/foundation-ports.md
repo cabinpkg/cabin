@@ -118,13 +118,13 @@ materialization pipeline, and the same implementation the hosted registry's exte
 replays against a published package's `[package.upstream]` declaration.  What publishes is
 therefore assembled by exactly what verifies:
 
-1. Fetch the pinned archive.  Published provenance pins a credential-free `https://` URL,
-   downloaded via the same HTTP client `cabin-index-http` uses, with a five-hop redirect budget.
-   Following redirects is safe because the declared SHA-256 is verified against the final response
-   bytes, and upstream release archives commonly hop from a forge (e.g. GitHub) to a CDN.
-   Compressed archives larger than 64 MiB are refused by the HTTP client; no foundation port
-   currently approaches that limit.  A cached archive already hashing to the pin short-circuits
-   the download, so repeat invocations stay network-free.
+1. Fetch the pinned archive.  Published provenance pins a credential-free `https://` URL, and the
+   download sends none of the user's.  It follows at most ten redirects, each of which must lead to an
+   `https://` URL: upstream release archives commonly hop from a forge (e.g. GitHub) to a CDN, and
+   the declared SHA-256 is verified against the final response bytes.  An archive larger
+   than 256 MiB is refused, the cap the registry's verifier downloads under
+   ([`manifest.md`](manifest.md#packageupstream)).  A cached archive already hashing to the pin
+   short-circuits the download, so repeat invocations stay network-free.
 2. Verify the archive's SHA-256 against the declaration.
 3. Safely extract the archive with the declared `strip-prefix`, under the full
    [extraction safety contract](package-format.md#extraction-safety-contract) - decompression-bomb
