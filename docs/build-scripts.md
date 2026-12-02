@@ -56,7 +56,8 @@ run.
 package's metadata as `build-script`.  What the script reads from the package is archived like any
 other file: list it in `include` when the package has one.  `cabin package` neither builds nor runs
 the script, and neither does the registry; `cabin publish` does both in the build that
-[verifies the package](package-format.md#publish-verification), unless `--no-verify` skips it.
+[verifies the package](package-format.md#publish-verification), unless `--no-verify` skips it;
+for a port, that is the build of its consumer tests, which `--no-verify` cannot skip.
 
 The hosted registry's [verifier](remote-registry.md#verification-lifecycle) requires the declared
 script to be the one in the archive.  For a package with

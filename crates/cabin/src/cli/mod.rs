@@ -1057,9 +1057,15 @@ pub(crate) struct PublishArgs {
     pub new_revision: bool,
 
     /// Do not build the packaged archive before publishing it.  Every
-    /// other publish requirement still applies.
+    /// other publish requirement still applies.  A port, whose consumer
+    /// tests are its verification, cannot skip it.
     #[arg(long)]
     pub no_verify: bool,
+
+    /// Kill a port's consumer test still running after this many
+    /// seconds, which refuses the publish.
+    #[arg(long, value_name = "SECONDS")]
+    pub test_timeout: Option<std::num::NonZeroU64>,
 
     /// Wait out registry rate limits (`429`) instead of failing fast:
     /// retry after the advertised delay, a few attempts, capped.

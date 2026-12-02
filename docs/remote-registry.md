@@ -296,9 +296,9 @@ there would trade a working yank credential for a token the route must refuse.
 
 The uploads of one command invocation share one exchange - the minted token is multi-use within
 its 30-minute lifetime, and GitHub's OIDC endpoint is rate-limited.  One more exchange precedes
-it only when a package of the invocation has dependencies, for the reads of the build that
-[verifies](package-format.md#publish-verification) it: that token is revoked when the build
-ends, so the length of the build spends none of the upload token's lifetime.  The publish flow
+it only when a package of the invocation has dependencies or is a port, for the reads of the
+build that [verifies](package-format.md#publish-verification) it: that token is revoked when the
+build ends, so the length of the build spends none of the upload token's lifetime.  The publish flow
 owns its token
 for exactly its own duration and best-effort revokes it on the way out (success and failure
 alike), so concurrent or repeated invocations in one process each mint and revoke their own
@@ -570,8 +570,8 @@ Client-side behavior:
   [publish checks](language-standards.md#publish-checks), same deterministic archive and canonical
   per-version metadata document ([`package-format.md`](package-format.md)).  The uploaded bytes are byte-identical to what `cabin package` writes into
   `dist/` for the same source tree.
-- Before the first upload, every package of the invocation is built from its staged archive, its
-  registry dependencies read from this registry
+- Before the first upload, every package of the invocation is built from its staged archive, and
+  every port is tested through its consumers, their registry dependencies read from this registry
   ([publish verification](package-format.md#publish-verification)).  Those reads carry the
   credential the reads of any build carry; a
   [trusted-publishing run](#publishing-from-github-actions), which stores none, exchanges a token

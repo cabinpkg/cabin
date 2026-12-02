@@ -178,9 +178,8 @@ pub fn publish_staged_to_file_registry(
 
 /// Write `staged` into the scratch file registry at `registry_dir`
 /// that publish verification reads the candidates of a batch from.
-/// No lint runs, and a version the batch carries twice becomes two
-/// revisions: the scratch registry is a carrier, and what the batch
-/// may publish is the real publish's to decide.
+/// No lint runs: the scratch registry is a carrier, and what the
+/// batch may publish is the real publish's to decide.
 ///
 /// # Errors
 /// Returns [`PublishError::Registry`] when the write fails.
