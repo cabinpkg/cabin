@@ -1558,7 +1558,7 @@ const char *greet(void) { return "built by the script"; }
 #include <string.h>
 
 #ifdef _WIN32
-#include <process.h>
+#include <windows.h>
 #else
 #include <sys/wait.h>
 #include <unistd.h>
@@ -1567,16 +1567,27 @@ const char *greet(void) { return "built by the script"; }
 /* Runs `program` with `argv` and waits for it, without a shell. */
 static int run(const char *program, const char *const argv[]) {
 #ifdef _WIN32
-    /* `_spawnv` passes the arguments on unquoted. */
-    char quoted[8][4200];
-    const char *args[8];
-    size_t count = 0;
-    for (; argv[count]; count++) {
-        snprintf(quoted[count], sizeof quoted[count], "\"%s\"", argv[count]);
-        args[count] = quoted[count];
-    }
-    args[count] = NULL;
-    return (int)_spawnv(_P_WAIT, program, args);
+    /* Not `_spawnv`: confined, the compiler it starts fails now and then
+       (docs/build-scripts.md, "Limits to know"). */
+    static char line[32768];
+    STARTUPINFOA startup = {sizeof startup};
+    PROCESS_INFORMATION process;
+    DWORD code = 1;
+    size_t used = 0;
+    size_t i;
+    for (i = 0; argv[i]; i++)
+        used += (size_t)snprintf(line + used, sizeof line - used, "%s\"%s\"", i ? " " : "", argv[i]);
+    /* The Microsoft tools report errors on standard output, and Cabin
+       shows the end of a failed script's standard error. */
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdOutput = startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    if (!CreateProcessA(program, line, NULL, NULL, TRUE, 0, NULL, NULL, &startup, &process)) return -1;
+    WaitForSingleObject(process.hProcess, INFINITE);
+    GetExitCodeProcess(process.hProcess, &code);
+    CloseHandle(process.hProcess);
+    CloseHandle(process.hThread);
+    return (int)code;
 #else
     int status = 0;
     pid_t child = fork();
@@ -1596,6 +1607,7 @@ int main(void) {
     int msvc = strcmp(getenv("CABIN_TARGET_DIALECT"), "msvc") == 0;
     char object[4096], library[4096], object_flag[4100], library_flag[4100];
     FILE *file;
+    int status;
     if (!cc || !ar) return 1;
     snprintf(object, sizeof object, "%s/greet.%s", out, msvc ? "obj" : "o");
     snprintf(library, sizeof library, "%s/%s", out, msvc ? "greet.lib" : "libgreet.a");
@@ -1607,7 +1619,14 @@ int main(void) {
         const char *const lib[] = {"ar", "/nologo", library_flag, object, NULL};
         const char *const compile[] = {"cc", "-c", "vendor/greet.c", "-o", object, NULL};
         const char *const archive[] = {"ar", "rcs", library, object, NULL};
-        if (run(cc, msvc ? cl : compile) != 0 || run(ar, msvc ? lib : archive) != 0) return 1;
+        if ((status = run(cc, msvc ? cl : compile)) != 0) {
+            fprintf(stderr, "%s: exit status %d (0x%x)\n", cc, status, (unsigned)status);
+            return 1;
+        }
+        if ((status = run(ar, msvc ? lib : archive)) != 0) {
+            fprintf(stderr, "%s: exit status %d (0x%x)\n", ar, status, (unsigned)status);
+            return 1;
+        }
     }
     if (!(file = fopen(getenv("CABIN_RESULT_FILE"), "w"))) return 1;
     fprintf(file, "external greet\nlink-file greet %s\n", library);
