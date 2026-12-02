@@ -292,7 +292,7 @@ license = "MIT"
         .write_str(body)
         .unwrap();
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(root.join("registry"))

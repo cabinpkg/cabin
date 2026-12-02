@@ -493,7 +493,7 @@ include-dirs = ["include"]
     }
     let registry = dir.path().join("registry");
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(lib.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)

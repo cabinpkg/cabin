@@ -159,8 +159,9 @@ pub(crate) fn run_ninja(
     let stderr_thread = child.stderr.take().map(|stderr| {
         std::thread::spawn(move || {
             let mut captured = String::new();
-            let real_stderr = std::io::stderr();
-            let mut sink = real_stderr.lock();
+            // Locked a line at a time: the other stream of the child
+            // may be bound for stderr too (`Reporter::on_stderr`).
+            let mut sink = std::io::stderr();
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                 let _ = writeln!(sink, "{line}");
                 captured.push_str(&line);
@@ -172,8 +173,7 @@ pub(crate) fn run_ninja(
 
     let mut captured_stdout = String::new();
     if let Some(stdout) = child.stdout.take() {
-        let stdout_handle = std::io::stdout();
-        let mut sink = stdout_handle.lock();
+        let mut sink = reporter.out();
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             captured_stdout.push_str(&line);
             captured_stdout.push('\n');

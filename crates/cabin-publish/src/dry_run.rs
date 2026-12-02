@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use cabin_core::PackageName;
-use cabin_package::{stage_with_project, write_staged};
+use cabin_package::write_staged;
 
 use crate::error::PublishError;
 
@@ -70,27 +70,34 @@ pub struct DryRunReport {
 /// dependencies, I/O, or a conflicting non-identical file already
 /// present in `output_dir`).
 pub fn dry_run(request: DryRunRequest<'_>) -> Result<DryRunReport, PublishError> {
-    let staged = stage_with_project(
+    // A dry-run rehearses a publish, so the publish gates fire here
+    // too.
+    let staged = crate::registry::stage_for_publish(
         request.manifest_path,
         request.resolved_project,
         Some(request.output_dir),
         &request.workspace_dep_requirements,
     )?;
-    // A dry-run rehearses a publish, so the publish gates fire here
-    // too.
-    crate::registry::require_scoped_name(&staged.name, request.manifest_path)?;
-    crate::registry::require_scoped_dependency_names(&staged.metadata, request.manifest_path)?;
-    crate::registry::require_license(&staged.metadata, request.manifest_path)?;
-    crate::registry::require_upstream_in_ports_scope(
-        &staged.name,
-        &staged.metadata,
-        request.manifest_path,
-    )?;
+    write_dry_run(&staged, request.output_dir)
+}
+
+/// The second half of [`dry_run`], for a package
+/// [`crate::stage_for_publish`] staged with the same `output_dir`:
+/// run the PL1/PL2 lints and write the archive and metadata.
+///
+/// # Errors
+/// Returns [`PublishError::StandardCompatibility`] when a PL1 lint
+/// rejects the package and [`PublishError::Package`] when writing the
+/// artifacts fails.
+pub fn write_dry_run(
+    staged: &cabin_package::StagedPackage,
+    output_dir: &Path,
+) -> Result<DryRunReport, PublishError> {
     // Reject on a PL1 error before writing any staging output.
     let warnings = crate::lints::split(crate::lints::manifest_findings(&staged.package))
         .map_err(PublishError::StandardCompatibility)?;
     let standards_check_skipped = !staged.metadata.standards.is_empty();
-    let artifact = write_staged(&staged, request.output_dir)?;
+    let artifact = write_staged(staged, output_dir)?;
     Ok(DryRunReport {
         name: artifact.name,
         version: artifact.version,

@@ -106,7 +106,7 @@ void say_hello() { std::cout << "hello from fmt\n"; }
         .unwrap();
     let registry = dir.join("registry");
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)

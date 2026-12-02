@@ -47,6 +47,7 @@ mod clean;
 mod init;
 mod manifest_edit;
 mod package;
+mod publish_verify;
 mod resolve;
 
 use self::build::{BuildMode, build};
@@ -1041,8 +1042,9 @@ pub(crate) struct PublishArgs {
     /// back to the `[registry] index-url` config setting.  Requires
     /// `-Z remote-registry`; the staged archive and metadata are
     /// uploaded to the API origin the registry's `config.json`
-    /// declares.  Combines with `--dry-run` (which stays entirely
-    /// local); `--output-dir` then names the staging directory.
+    /// declares.  Combines with `--dry-run` (which reads the registry
+    /// and writes nothing to it); `--output-dir` then names the
+    /// staging directory.
     #[arg(long, value_name = "URL", conflicts_with = "registry_dir")]
     pub index_url: Option<String>,
 
@@ -1053,6 +1055,11 @@ pub(crate) struct PublishArgs {
     /// means a forgotten version bump.
     #[arg(long)]
     pub new_revision: bool,
+
+    /// Do not build the packaged archive before publishing it.  Every
+    /// other publish requirement still applies.
+    #[arg(long)]
+    pub no_verify: bool,
 
     /// Wait out registry rate limits (`429`) instead of failing fast:
     /// retry after the advertised delay, a few attempts, capped.
@@ -1292,7 +1299,7 @@ pub(crate) fn run(
         }
         Command::Package(args) => package(&args, reporter).map(|()| ExitCode::SUCCESS),
         Command::Publish(args) => {
-            publish(&args, reporter, &experimental_features).map(|()| ExitCode::SUCCESS)
+            publish(&args, reporter, &experimental_features, color).map(|()| ExitCode::SUCCESS)
         }
         Command::Login(args) => {
             crate::cli::login::login(&args, reporter).map(|()| ExitCode::SUCCESS)

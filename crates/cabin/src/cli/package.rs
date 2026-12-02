@@ -23,10 +23,24 @@ pub(super) fn package(args: &PackageArgs, _reporter: Reporter) -> Result<()> {
     Ok(())
 }
 
+/// Where one `cabin publish` invocation puts its batch.
+enum PublishTarget {
+    /// `--registry-dir`: a local file registry, validated or written.
+    FileRegistry {
+        dir: PathBuf,
+        dry_run: bool,
+    },
+    /// `--dry-run` alone: the archive and metadata, written to a
+    /// directory.
+    Staging(PathBuf),
+    Remote(crate::cli::login::EffectiveRegistryIndex),
+}
+
 pub(super) fn publish(
     args: &PublishArgs,
     reporter: Reporter,
     features: &ExperimentalFeatures,
+    color: cabin_core::ColorChoice,
 ) -> Result<()> {
     // `--output-dir` belongs to the staging-only `dist/` flow and has
     // no meaning with `--registry-dir`.
@@ -34,8 +48,8 @@ pub(super) fn publish(
         bail!("--output-dir is not compatible with --registry-dir; pick one");
     }
     // The `--index-url` flag is remote-publish surface: presence
-    // without the feature is an error even on the (entirely local)
-    // dry-run path - silently ignoring it would let the same command
+    // without the feature is an error even on the dry-run path, which
+    // uploads nothing - silently ignoring it would let the same command
     // line mean "stage locally" today and "upload" once the feature
     // stabilizes.
     if args.index_url.is_some() && !features.is_enabled(ExperimentalFeature::RemoteRegistry) {
@@ -82,67 +96,23 @@ pub(super) fn publish(
         }
     }
 
-    match (args.registry_dir.as_deref(), args.dry_run) {
-        (Some(registry_dir), true) => {
-            let registry_dir = absolutise(registry_dir)
-                .with_context(|| format!("failed to resolve {}", registry_dir.display()))?;
-            for selected in selections {
-                let report = cabin_publish::dry_run_against_file_registry(
-                    cabin_publish::RegistryPublishWorkflow {
-                        manifest_path: &selected.manifest_path,
-                        registry_dir: &registry_dir,
-                        resolved_project: selected.resolved_project,
-                        workspace_dep_requirements: selected.workspace_dep_requirements,
-                        new_revision: args.new_revision,
-                    },
-                )
-                .with_context(|| format!("dry-running {}", selected.manifest_path.display()))?;
-                emit_registry_publish_output(&report, args.format, reporter)?;
-            }
-        }
-        (Some(registry_dir), false) => {
-            let registry_dir = absolutise(registry_dir)
-                .with_context(|| format!("failed to resolve {}", registry_dir.display()))?;
-            for selected in selections {
-                // A failure mid-batch leaves the earlier members
-                // published; the context names the member it stopped
-                // on (lint errors alone render only target names).
-                let report = cabin_publish::publish_to_file_registry(
-                    cabin_publish::RegistryPublishWorkflow {
-                        manifest_path: &selected.manifest_path,
-                        registry_dir: &registry_dir,
-                        resolved_project: selected.resolved_project,
-                        workspace_dep_requirements: selected.workspace_dep_requirements,
-                        new_revision: args.new_revision,
-                    },
-                )
-                .with_context(|| format!("publishing {}", selected.manifest_path.display()))?;
-                emit_registry_publish_output(&report, args.format, reporter)?;
-            }
-        }
+    // Where the batch goes is settled before anything is staged or
+    // built, so a refusal costs nothing.
+    let target = match (args.registry_dir.as_deref(), args.dry_run) {
+        (Some(registry_dir), dry_run) => PublishTarget::FileRegistry {
+            dir: absolutise(registry_dir)
+                .with_context(|| format!("failed to resolve {}", registry_dir.display()))?,
+            dry_run,
+        },
         (None, true) => {
             let output_dir = args
                 .output_dir
                 .clone()
                 .unwrap_or_else(|| PathBuf::from("dist"));
-            let output_dir = absolutise(&output_dir)
-                .with_context(|| format!("failed to resolve {}", output_dir.display()))?;
-            // One shared `--output-dir` for the whole batch: distinct
-            // names can flatten to one artifact stem (cabin-package's
-            // filename rule), and the staging write fails CLOSED on a
-            // byte mismatch - a stem-colliding same-version member
-            // refuses, naming the file, rather than clobbering an
-            // earlier member; such batches need separate invocations.
-            for selected in selections {
-                let report = cabin_publish::dry_run(cabin_publish::DryRunRequest {
-                    manifest_path: &selected.manifest_path,
-                    output_dir: &output_dir,
-                    resolved_project: selected.resolved_project,
-                    workspace_dep_requirements: selected.workspace_dep_requirements,
-                })
-                .with_context(|| format!("dry-running {}", selected.manifest_path.display()))?;
-                emit_dry_run_output(&report, args.format, reporter)?;
-            }
+            PublishTarget::Staging(
+                absolutise(&output_dir)
+                    .with_context(|| format!("failed to resolve {}", output_dir.display()))?,
+            )
         }
         (None, false) => {
             // `--output-dir` belongs to the dry-run staging flow.  A
@@ -178,15 +148,103 @@ pub(super) fn publish(
                     index.url
                 );
             }
-            publish_batch_to_remote_registry(
-                &index,
-                selections,
-                args.new_revision,
-                args.retry_rate_limits,
-                args.format,
-                reporter,
-            )?;
+            PublishTarget::Remote(index)
         }
+    };
+
+    // Stage the whole batch, then verify it, before the first write or
+    // upload: a member that fails either publishes nothing of the
+    // batch.  The context names the member a batch stopped on (lint
+    // errors alone render only target names).
+    let label = if args.dry_run {
+        "dry-running"
+    } else {
+        "publishing"
+    };
+    let mut batch = Vec::new();
+    for selected in selections {
+        let SinglePackage {
+            manifest_path,
+            resolved_project,
+            workspace_dep_requirements,
+        } = selected;
+        let staged = cabin_publish::stage_for_publish(
+            &manifest_path,
+            resolved_project,
+            match &target {
+                PublishTarget::Staging(output_dir) => Some(output_dir),
+                _ => None,
+            },
+            &workspace_dep_requirements,
+        )
+        .with_context(|| format!("{label} {}", manifest_path.display()))?;
+        batch.push((staged, manifest_path));
+    }
+    if !args.no_verify {
+        let mut candidates = Vec::new();
+        for (staged, manifest_path) in &batch {
+            let dependencies = match &target {
+                // A registry this publish creates has nothing to read.
+                PublishTarget::FileRegistry { dir, .. } => dir
+                    .join("config.json")
+                    .is_file()
+                    .then(|| super::publish_verify::file_registry(dir))
+                    .transpose()?,
+                PublishTarget::Staging(_) => Some(build_index_source(
+                    args.index_url.as_deref(),
+                    manifest_path,
+                )?),
+                PublishTarget::Remote(index) => Some(crate::cli::config::ResolvedIndexSource {
+                    kind: crate::cli::config::IndexSourceKind::Url(index.url.clone()),
+                    user_chosen: index.user_chosen,
+                    from_project: false,
+                }),
+            };
+            candidates.push((staged, dependencies));
+        }
+        // The JSON report owns stdout.
+        let reporter = match args.format {
+            ResolveFormat::Human => reporter,
+            ResolveFormat::Json => reporter.on_stderr(),
+        };
+        super::publish_verify::verify(&candidates, reporter, color)?;
+    }
+
+    match target {
+        // A failure mid-batch leaves the earlier members published.
+        PublishTarget::FileRegistry { dir, dry_run } => {
+            for (staged, manifest_path) in batch {
+                let report = cabin_publish::publish_staged_to_file_registry(
+                    staged,
+                    &dir,
+                    args.new_revision,
+                    dry_run,
+                )
+                .with_context(|| format!("{label} {}", manifest_path.display()))?;
+                emit_registry_publish_output(&report, args.format, reporter)?;
+            }
+        }
+        // One shared `--output-dir` for the whole batch: distinct
+        // names can flatten to one artifact stem (cabin-package's
+        // filename rule), and the staging write fails CLOSED on a
+        // byte mismatch - a stem-colliding same-version member
+        // refuses, naming the file, rather than clobbering an
+        // earlier member; such batches need separate invocations.
+        PublishTarget::Staging(output_dir) => {
+            for (staged, manifest_path) in batch {
+                let report = cabin_publish::write_dry_run(&staged, &output_dir)
+                    .with_context(|| format!("{label} {}", manifest_path.display()))?;
+                emit_dry_run_output(&report, args.format, reporter)?;
+            }
+        }
+        PublishTarget::Remote(index) => publish_batch_to_remote_registry(
+            &index,
+            batch.into_iter().map(|(staged, _)| staged).collect(),
+            args.new_revision,
+            args.retry_rate_limits,
+            args.format,
+            reporter,
+        )?,
     }
     Ok(())
 }
@@ -224,6 +282,48 @@ fn effective_publish_index_url(
             }))
         }
     }
+}
+
+/// The index a build of the package at `manifest_path` reads its
+/// registry dependencies from, which a dry-run that names no registry
+/// verifies against: `--index-url` (which skips config discovery, as
+/// it does for a publish), else the configured source, else the
+/// default registry, with `[source-replacement]` applied.
+fn build_index_source(
+    cli_index_url: Option<&str>,
+    manifest_path: &Path,
+) -> Result<crate::cli::config::ResolvedIndexSource> {
+    let config = if cli_index_url.is_some() {
+        cabin_config::EffectiveConfig::default()
+    } else {
+        crate::cli::config::load_effective_config_for_manifest(manifest_path)?
+    };
+    // Offline rules are the build's to apply, once it knows whether
+    // the package has a registry dependency to read at all.
+    let (locator, user_chosen) =
+        match crate::cli::config::resolve_index_source(None, cli_index_url, &config)? {
+            Some(source) => {
+                let (resolution, user_chosen) =
+                    crate::cli::config::resolve_index_locator(&source, &config, false, false)?;
+                (resolution.resolved, user_chosen)
+            }
+            None => (
+                crate::cli::config::default_index_locator(false, false, &config, false)?,
+                false,
+            ),
+        };
+    Ok(crate::cli::config::ResolvedIndexSource {
+        kind: match locator {
+            cabin_core::SourceLocator::IndexPath { path } => {
+                crate::cli::config::IndexSourceKind::Path(path)
+            }
+            cabin_core::SourceLocator::IndexUrl { url } => {
+                crate::cli::config::IndexSourceKind::Url(url)
+            }
+        },
+        user_chosen,
+        from_project: false,
+    })
 }
 
 /// The one registry a registry-less batch publishes to.  `--index-url`
@@ -321,17 +421,17 @@ struct RemotePublishReport {
     warnings: Vec<String>,
 }
 
-/// Publish a batch to a remote registry (`-Z remote-registry`): run
-/// the exact staging pipeline the local file-registry publish runs -
-/// same validation, same publish lints, same deterministic archive
-/// and canonical per-version metadata document - for EVERY package
-/// first, then upload the framed bytes to the API origin the
-/// registry's `config.json` declares, in the order given.  Staging,
-/// baselines, and publish lints all complete before the first upload,
+/// Publish a staged batch to a remote registry (`-Z remote-registry`):
+/// run the publish lints the local file-registry publish runs for
+/// EVERY package first, then upload the framed bytes - the same
+/// deterministic archive and canonical per-version metadata document -
+/// to the API origin the registry's `config.json` declares, in the
+/// order given.  Staging, verification, baselines, and publish lints
+/// all complete before the first upload,
 /// so a validation failure anywhere in the batch publishes nothing -
 /// and, on the trusted-publishing leg, the minted token is spent only
 /// on the registry round-trips (the baseline reads and
-/// the uploads), never on the staging work that precedes the
+/// the uploads), never on the staging and build that precede the
 /// exchange.  An UPLOAD failure necessarily leaves the earlier
 /// members live (the registry has no cross-package transaction).
 /// One credential serves the whole batch: a trusted-publishing run
@@ -345,38 +445,13 @@ struct RemotePublishReport {
 /// [`publish_with_rate_limit_pacing`] describes.
 fn publish_batch_to_remote_registry(
     registry: &crate::cli::login::EffectiveRegistryIndex,
-    packages: Vec<SinglePackage>,
+    all_staged: Vec<cabin_package::StagedPackage>,
     new_revision: bool,
     retry_rate_limits: bool,
     format: ResolveFormat,
     reporter: Reporter,
 ) -> Result<()> {
     let index_url = registry.url.as_str();
-    // Stage before touching the network so validation failures never
-    // need a connection - the whole batch, before any upload.
-    let mut all_staged = Vec::new();
-    for package in packages {
-        let staged = cabin_package::stage_with_project(
-            &package.manifest_path,
-            package.resolved_project,
-            None,
-            &package.workspace_dep_requirements,
-        )?;
-        // Registry packages are always `<scope>/<name>`, so are the
-        // keys of their registry dependency maps, each declares a
-        // license, and `[package.upstream]` belongs to the
-        // `cabin-ports` scope: fail any of these here, before
-        // credentials, index reads, or the API call.
-        cabin_publish::require_scoped_name(&staged.name, &package.manifest_path)?;
-        cabin_publish::require_scoped_dependency_names(&staged.metadata, &package.manifest_path)?;
-        cabin_publish::require_license(&staged.metadata, &package.manifest_path)?;
-        cabin_publish::require_upstream_in_ports_scope(
-            &staged.name,
-            &staged.metadata,
-            &package.manifest_path,
-        )?;
-        all_staged.push(staged);
-    }
 
     // One credential resolution serves the reads and the API call
     // alike (`cli::trustpub` defines the precedence).  The

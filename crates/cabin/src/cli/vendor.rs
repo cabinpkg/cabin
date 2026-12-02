@@ -223,6 +223,7 @@ pub(crate) fn vendor(
         )?,
         no_patches: args.no_patches,
         dev_for: &dev_for,
+        candidates: None,
     })?;
 
     // `resolve_pipeline_inputs` already rejected a URL left by

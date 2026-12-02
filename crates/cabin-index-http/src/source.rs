@@ -252,10 +252,16 @@ impl HttpIndex {
     }
 
     /// Fetch one wave of the dependency walk, `names` in order, over up
-    /// to [`PARALLEL_FETCHES`] threads, this one included; a 404 is
+    /// to `PARALLEL_FETCHES` threads, this one included; a 404 is
     /// `None`.  The trace capture is scoped to this thread, so each
     /// helper is handed its dispatcher.
-    fn fetch_wave(&self, names: &[PackageName]) -> Result<Vec<Option<IndexEntry>>, IndexHttpError> {
+    ///
+    /// # Errors
+    /// Returns every error of [`HttpIndex::fetch_package`] but a 404.
+    pub fn fetch_wave(
+        &self,
+        names: &[PackageName],
+    ) -> Result<Vec<Option<IndexEntry>>, IndexHttpError> {
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let fetch = |chunk: &[PackageName]| {
             tracing::dispatcher::with_default(&dispatch, || {

@@ -394,7 +394,7 @@ include-dirs = ["include"]
         .unwrap();
     let registry = dir.path().join("registry");
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -442,7 +442,7 @@ include-dirs = ["include"]
         .unwrap();
     let registry = dir.path().join("registry");
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -500,7 +500,7 @@ include-dirs = ["include"]
         .unwrap();
     let registry = dir.path().join("registry");
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -1402,7 +1402,7 @@ cxx-standard = "c++14"
         .unwrap();
     let registry = dir.path().join("registry");
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)

@@ -725,7 +725,7 @@ fn a_published_package_brings_its_build_dependencies() {
         root.child("cabin.toml").write_str(manifest).unwrap();
         root.child("src/main.c").write_str(source).unwrap();
         cabin()
-            .args(["publish", "--manifest-path"])
+            .args(["publish", "--no-verify", "--manifest-path"])
             .arg(root.path().join("cabin.toml"))
             .arg("--registry-dir")
             .arg(&registry)
@@ -839,7 +839,7 @@ fn a_published_packages_optional_build_dependency_follows_its_feature() {
         root.child("cabin.toml").write_str(manifest).unwrap();
         root.child("src/main.c").write_str(source).unwrap();
         cabin()
-            .args(["publish", "--manifest-path"])
+            .args(["publish", "--no-verify", "--manifest-path"])
             .arg(root.path().join("cabin.toml"))
             .arg("--registry-dir")
             .arg(&registry)

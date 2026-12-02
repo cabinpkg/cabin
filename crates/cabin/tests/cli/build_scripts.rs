@@ -498,8 +498,9 @@ fn a_build_script_runs_again_only_when_what_it_depends_on_changes() {
 }
 
 /// Only the building commands build and run a build script, `cabin
-/// check` among them, and publishing is not one; a root holding both
-/// spellings is refused; and a file of another name is no build script.
+/// check` among them, and so does the build `cabin publish` verifies a
+/// package with; a root holding both spellings is refused; and a file
+/// of another name is no build script.
 #[test]
 fn check_runs_a_build_script_and_inspection_does_not() {
     require_c_and_cxx_build_tools();
@@ -522,7 +523,8 @@ fn check_runs_a_build_script_and_inspection_does_not() {
     }
     cabin_in(dir.path(), &["check"]).assert().failure();
 
-    // Publishing declares the script without building it either.
+    // Publishing builds the script unless `--no-verify` skips the
+    // build, and declares it either way.
     let registry = TempDir::new().unwrap();
     let manifest = fs::read_to_string(dir.path().join("cabin.toml")).unwrap();
     dir.child("cabin.toml")
@@ -530,8 +532,12 @@ fn check_runs_a_build_script_and_inspection_does_not() {
         .unwrap();
     cabin_in(dir.path(), &["publish", "--dry-run"])
         .assert()
+        .failure()
+        .stdout(predicate::str::contains("this is not to be compiled"));
+    cabin_in(dir.path(), &["publish", "--no-verify", "--dry-run"])
+        .assert()
         .success();
-    cabin_in(dir.path(), &["publish", "--registry-dir"])
+    cabin_in(dir.path(), &["publish", "--no-verify", "--registry-dir"])
         .arg(registry.path())
         .assert()
         .success();
@@ -681,7 +687,7 @@ fn publish_packages_with_build_scripts(dir: &Path) -> PathBuf {
             root.child(path).write_str(text).unwrap();
         }
         cabin()
-            .args(["publish", "--manifest-path"])
+            .args(["publish", "--no-verify", "--manifest-path"])
             .arg(root.path().join("cabin.toml"))
             .arg("--registry-dir")
             .arg(&registry)
@@ -953,7 +959,12 @@ fn a_respin_that_drops_the_build_script_leaves_old_pins_running_it() {
     )
     .unwrap();
     cabin()
-        .args(["publish", "--new-revision", "--manifest-path"])
+        .args([
+            "publish",
+            "--no-verify",
+            "--new-revision",
+            "--manifest-path",
+        ])
         .arg(helper.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -1105,7 +1116,7 @@ int main(void) {
         )
         .unwrap();
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(shadow.path().join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)

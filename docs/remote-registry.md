@@ -566,6 +566,9 @@ Client-side behavior:
   [publish checks](language-standards.md#publish-checks), same deterministic archive and canonical
   per-version metadata document ([`package-format.md`](package-format.md)).  The uploaded bytes are byte-identical to what `cabin package` writes into
   `dist/` for the same source tree.
+- Before the publish credential is resolved and before the first upload, every package of the
+  invocation is built from its staged archive, its registry dependencies read from this registry
+  ([publish verification](package-format.md#publish-verification)).
 - `config.json` (which supplies the [`api`](#registry-configuration) origin) and the lint baseline
   ride the read path, the baseline with the publisher's token attached when the registry declares
   `auth-required`; the upload carries the same bearer token to the API origin,
@@ -612,12 +615,14 @@ Client-side behavior:
   minutes).  The field is read tolerantly: a registry that omits it changes nothing.
 - Under [offline mode](environment-variables.md) (`CABIN_NET_OFFLINE`), a remote publish fails
   before any request - credential exchange and login included; `--dry-run` and `--registry-dir`
-  still work.
-- `--dry-run` stays entirely local: it stages into `--output-dir` (default `dist/`) and never
-  opens a connection.  In a batch, every dry-run mode rehearses each member against the
-  registry as it stands - members of one invocation are invisible to each other (a dry run
-  writes nothing), so the in-batch lint baseline above and an in-batch bytes conflict surface
-  only on the real publish.  A staging batch shares its one `--output-dir`: distinct names can
+  still work where the build that verifies the package can read its registry dependencies
+  offline.
+- `--dry-run` writes to no registry: it stages into `--output-dir` (default `dist/`), and the
+  only connections it opens are the reads of the build that verifies a package with registry
+  dependencies.  In a batch, every dry-run mode lints each member against the
+  registry as it stands - to the lints, members of one invocation are invisible to each other
+  (a dry run writes nothing), so the in-batch lint baseline above and an in-batch bytes conflict
+  surface only on the real publish; the verifying build does see them.  A staging batch shares its one `--output-dir`: distinct names can
   flatten to the same artifact stem (`a-b/c` and `a/b-c`), and such a same-version collision
   fails closed on the second member - nothing is clobbered - so stem-colliding packages need
   separate invocations with separate output directories.

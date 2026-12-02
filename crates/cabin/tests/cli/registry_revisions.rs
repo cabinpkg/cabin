@@ -69,7 +69,7 @@ include-dirs = ["include"]
         ))
         .unwrap();
     let mut cmd = cabin();
-    cmd.args(["publish", "--manifest-path"]);
+    cmd.args(["publish", "--no-verify", "--manifest-path"]);
     cmd.arg(pkg_root.join("cabin.toml"));
     cmd.arg("--registry-dir").arg(registry);
     if new_revision {
@@ -349,7 +349,7 @@ include-dirs = ["include"]
         .write_str("#pragma once\nstatic inline int b_value(void) { return 7; }\n")
         .unwrap();
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(registry)

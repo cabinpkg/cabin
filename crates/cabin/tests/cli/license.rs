@@ -78,7 +78,7 @@ fn package_and_publish_dry_run_carry_the_license() {
 
     for (out, args) in [
         ("packaged", &["package"][..]),
-        ("dry-run", &["publish", "--dry-run"][..]),
+        ("dry-run", &["publish", "--no-verify", "--dry-run"][..]),
     ] {
         let dist = dir.path().join(out);
         cabin()
@@ -105,7 +105,7 @@ fn file_registry_index_carries_the_license() {
     write_licensed_package(&pkg_root, GCC_RUNTIME_EXCEPTION);
     let registry = dir.path().join("registry");
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)

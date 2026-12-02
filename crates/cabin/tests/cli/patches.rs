@@ -1396,7 +1396,7 @@ sources = ["src/lib.cc"]
             .write_str("int x() { return 0; }\n")
             .unwrap();
         cabin()
-            .args(["publish", "--manifest-path"])
+            .args(["publish", "--no-verify", "--manifest-path"])
             .arg(pkg_root.join("cabin.toml"))
             .arg("--registry-dir")
             .arg(tmp.path().join("registry"))
@@ -1575,7 +1575,7 @@ sources = ["src/lib.cc"]
             .write_str("int x() { return 0; }\n")
             .unwrap();
         cabin()
-            .args(["publish", "--manifest-path"])
+            .args(["publish", "--no-verify", "--manifest-path"])
             .arg(pkg_root.join("cabin.toml"))
             .arg("--registry-dir")
             .arg(tmp.path().join("registry"))

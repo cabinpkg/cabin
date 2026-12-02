@@ -32,11 +32,12 @@ pub mod lints;
 pub mod registry;
 pub mod upstream;
 
-pub use dry_run::{DryRunReport, DryRunRequest, dry_run};
+pub use dry_run::{DryRunReport, DryRunRequest, dry_run, write_dry_run};
 pub use error::PublishError;
 pub use lints::{LintFinding, LintSeverity, manifest_findings, patch_release_findings};
 pub use registry::{
     RegistryPublishReport, RegistryPublishWorkflow, dry_run_against_file_registry,
-    publish_to_file_registry, require_license, require_scoped_dependency_names,
-    require_scoped_name, require_upstream_in_ports_scope, staged_lint_warnings,
+    publish_staged_to_file_registry, publish_to_file_registry, require_license,
+    require_scoped_dependency_names, require_scoped_name, require_upstream_in_ports_scope,
+    stage_for_publish, staged_lint_warnings, write_candidate,
 };

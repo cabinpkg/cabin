@@ -166,6 +166,8 @@ pub(crate) struct Reporter {
     /// be redirected without the other, so each is decided alone.
     stdout_styled: bool,
     stderr_styled: bool,
+    /// See [`Reporter::on_stderr`].
+    on_stderr: bool,
 }
 
 impl Reporter {
@@ -176,6 +178,30 @@ impl Reporter {
             verbosity,
             stdout_styled: emits_ansi(&crate::term_setup::stdout_stream(color)),
             stderr_styled: emits_ansi(&crate::term_setup::stderr_stream(color)),
+            on_stderr: false,
+        }
+    }
+
+    /// This reporter with every line it would write to stdout, and
+    /// the output of a build it reports, on stderr instead: for a
+    /// build inside a command whose stdout is a machine-readable
+    /// document.
+    pub(crate) fn on_stderr(self) -> Self {
+        Self {
+            stdout_styled: self.stderr_styled,
+            on_stderr: true,
+            ..self
+        }
+    }
+
+    /// Where status lines and a build's output go: stdout, unless
+    /// [`Reporter::on_stderr`] moved them.  Each write locks the
+    /// stream for its own length.
+    pub(crate) fn out(self) -> Box<dyn Write> {
+        if self.on_stderr {
+            Box::new(std::io::stderr())
+        } else {
+            Box::new(std::io::stdout())
         }
     }
 
@@ -198,8 +224,7 @@ impl Reporter {
         // alignment is plain text; only the verb itself carries
         // the ANSI escape.
         let padding = COLUMN_WIDTH.saturating_sub(verb.len());
-        let stdout = std::io::stdout();
-        let mut handle = stdout.lock();
+        let mut handle = self.out();
         let _ = if self.stdout_styled {
             // SGR 1 (bold) + 32 (green foreground), reset
             // afterwards so the rest of the line stays plain.
@@ -334,9 +359,7 @@ impl Reporter {
         let args = escaped(args);
         match stream {
             Stream::Stdout => {
-                let stdout = std::io::stdout();
-                let mut handle = stdout.lock();
-                let _ = writeln!(handle, "{args}");
+                let _ = writeln!(self.out(), "{args}");
             }
             Stream::Stderr => {
                 let stderr = std::io::stderr();

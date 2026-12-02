@@ -147,7 +147,7 @@ include-dirs = ["include"]
         .unwrap();
     let registry = dir.path().join("registry");
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(core_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -185,7 +185,7 @@ deps = ["acme/core"]
         .write_str("#include \"core.h\"\nint main() { return core_value() == 42 ? 0 : 1; }\n")
         .unwrap();
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(publisher.join("cabin.toml"))
         .args(["--package", "acme/app", "--registry-dir"])
         .arg(&registry)

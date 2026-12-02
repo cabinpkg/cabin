@@ -294,7 +294,7 @@ fn publish_dry_run_creates_archive_and_reports_no_registry_modified() {
     write_scoped_package(dir.path());
     let dist = dir.path().join("dist");
     let output = cabin()
-        .args(["publish", "--dry-run", "--manifest-path"])
+        .args(["publish", "--no-verify", "--dry-run", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
         .arg("--output-dir")
         .arg(&dist)
@@ -316,7 +316,7 @@ fn publish_dry_run_json_format_is_valid_json() {
     let dist = dir.path().join("dist");
     let value = run_json(
         cabin()
-            .args(["publish", "--dry-run", "--manifest-path"])
+            .args(["publish", "--no-verify", "--dry-run", "--manifest-path"])
             .arg(dir.path().join("cabin.toml"))
             .arg("--output-dir")
             .arg(&dist)
@@ -333,7 +333,7 @@ fn publish_without_dry_run_fails_clearly() {
     let dir = TempDir::new().unwrap();
     write_simple_package(dir.path());
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
         .assert()
         .failure()

@@ -691,7 +691,13 @@ fn remote_publish_and_yank_refuse_to_run_offline() {
         ] {
             let mut publish = cabin();
             publish
-                .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+                .args([
+                    "-Z",
+                    "remote-registry",
+                    "publish",
+                    "--no-verify",
+                    "--manifest-path",
+                ])
                 .arg(dir.path().join("cabin.toml"))
                 .args(["--index-url", &url]);
             let mut yank = cabin();
@@ -730,7 +736,13 @@ fn remote_publish_and_yank_refuse_to_run_offline() {
 
     let registry = RemoteRegistryServer::start(true, true, &[201, 200]);
     cabin()
-        .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--manifest-path",
+        ])
         .arg(dir.path().join("cabin.toml"))
         .args(["--index-url", &registry.url])
         .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
@@ -1426,7 +1438,13 @@ fn publish_with_an_expired_session_fails_actionably() {
     let home = dir.path().join("config-home");
     write_session_credentials_full(&home, &base, TEST_TOKEN, PAST_EXPIRES_AT);
     let assertion = cabin()
-        .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--manifest-path",
+        ])
         .arg(dir.path().join("cabin.toml"))
         .args(["--index-url", &base])
         .env("CABIN_CONFIG_HOME", &home)
@@ -1495,7 +1513,7 @@ fn fetch_scoped_package_from_an_auth_required_registry() {
     write_scoped_publishable_package(&pkg_root);
     let registry = dir.path().join("registry");
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -1563,7 +1581,7 @@ fn stage_auth_required_registry(dir: &Path) -> PathBuf {
     write_scoped_publishable_package(&pkg_root);
     let registry = dir.join("registry");
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -1793,7 +1811,7 @@ fn build_scoped_package_from_a_public_registry_sends_no_credentials() {
     write_scoped_publishable_package(&pkg_root);
     let registry = dir.path().join("registry");
     cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(pkg_root.join("cabin.toml"))
         .arg("--registry-dir")
         .arg(&registry)
@@ -2306,7 +2324,7 @@ fn publish_against_an_http_index_requires_the_feature() {
     write_publishable_package(dir.path());
     for dry_run in [false, true] {
         let mut cmd = cabin();
-        cmd.arg("publish");
+        cmd.args(["publish", "--no-verify"]);
         if dry_run {
             cmd.arg("--dry-run");
         }
@@ -2331,11 +2349,13 @@ fn publish_against_an_http_index_requires_the_feature() {
     }
 }
 
-/// `--dry-run` stays entirely local: the staging artifacts land in
-/// the output directory and no connection is ever opened to the
-/// index URL.
+/// `--dry-run` writes nothing to the registry: the staging artifacts
+/// land in the output directory, and for a package with no registry
+/// dependency to read, the build that verifies it opens no connection
+/// to the index URL either.
 #[test]
 fn publish_dry_run_with_an_http_index_opens_no_connection() {
+    require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     write_scoped_publishable_package(dir.path());
     // A bound-but-unaccepting listener: any connection attempt would
@@ -2387,7 +2407,13 @@ fn publish_rejects_bare_names_before_any_connection() {
 
     write_publishable_package(dir.path());
     let assertion = cabin()
-        .args(["-Z", "remote-registry", "publish", "--index-url"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--index-url",
+        ])
         .arg(&url)
         .args(["--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
@@ -2424,7 +2450,13 @@ fn publish_rejects_bare_dependency_names_before_any_connection() {
     std::fs::write(&manifest, body).unwrap();
 
     let assertion = cabin()
-        .args(["-Z", "remote-registry", "publish", "--index-url"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--index-url",
+        ])
         .arg(&url)
         .args(["--manifest-path"])
         .arg(&manifest)
@@ -2465,7 +2497,13 @@ fn publish_rejects_a_package_without_a_license_before_any_connection() {
     std::fs::write(&manifest, unlicensed).unwrap();
 
     let assertion = cabin()
-        .args(["-Z", "remote-registry", "publish", "--index-url"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--index-url",
+        ])
         .arg(&url)
         .args(["--manifest-path"])
         .arg(&manifest)
@@ -2524,7 +2562,13 @@ format = "tar.gz"
     ] {
         std::fs::write(&manifest, body).unwrap();
         let remote = cabin()
-            .args(["-Z", "remote-registry", "publish", "--index-url"])
+            .args([
+                "-Z",
+                "remote-registry",
+                "publish",
+                "--no-verify",
+                "--index-url",
+            ])
             .arg(&url)
             .args(["--manifest-path"])
             .arg(&manifest)
@@ -2532,7 +2576,7 @@ format = "tar.gz"
             .assert()
             .failure();
         let file = cabin()
-            .args(["publish", "--manifest-path"])
+            .args(["publish", "--no-verify", "--manifest-path"])
             .arg(&manifest)
             .arg("--registry-dir")
             .arg(dir.path().join("registry"))
@@ -2553,6 +2597,104 @@ format = "tar.gz"
         Err(err) => panic!("unexpected listener state: {err}"),
     }
     assert!(!dir.path().join("registry").exists());
+}
+
+/// A remote publish builds the package before the first upload, its
+/// registry dependencies read from the registry it targets: one the
+/// registry does not serve fails the publish with nothing uploaded,
+/// and an offline dry-run that would have to read one is refused.
+#[test]
+fn publish_builds_against_the_remote_registry_before_any_upload() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    // One origin serves the reads - `acme/demo` among them - and its
+    // `config.json` names the origin that takes the uploads.
+    let dep = dir.path().join("dep");
+    write_scoped_publishable_package(&dep);
+    let registry = dir.path().join("registry");
+    cabin()
+        .args(["publish", "--no-verify", "--manifest-path"])
+        .arg(dep.join("cabin.toml"))
+        .arg("--registry-dir")
+        .arg(&registry)
+        .assert()
+        .success();
+    let api = RemoteRegistryServer::start(true, false, &[201]);
+    let config = fs::read_to_string(registry.join("config.json")).unwrap();
+    fs::write(
+        registry.join("config.json"),
+        config.replace("\"kind\"", &format!("\"api\": \"{}\", \"kind\"", api.url)),
+    )
+    .unwrap();
+    let index = crate::sparse_http::TestServer::serve(registry);
+
+    let app = dir.path().join("app");
+    let write_app = |dependency: &str| {
+        assert_fs::fixture::ChildPath::new(app.join("cabin.toml"))
+            .write_str(&format!(
+                r#"[package]
+name = "acme/app"
+version = "0.1.0"
+license = "MIT"
+c-standard = "c11"
+
+[dependencies]
+"{dependency}" = "0.1.0"
+
+[target.app]
+type = "executable"
+sources = ["src/main.c"]
+deps = ["{dependency}"]
+"#
+            ))
+            .unwrap();
+        assert_fs::fixture::ChildPath::new(app.join("src/main.c"))
+            .write_str("int demo(void);\nint main(void) { return demo(); }\n")
+            .unwrap();
+    };
+    let publish = || {
+        let mut cmd = cabin();
+        cmd.args(["-Z", "remote-registry", "publish", "--index-url"])
+            .arg(index.url())
+            .arg("--manifest-path")
+            .arg(app.join("cabin.toml"))
+            .env("CABIN_CACHE_DIR", dir.path().join("cache"))
+            .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN);
+        cmd
+    };
+
+    write_app("acme/missing");
+    let assertion = publish().assert().failure();
+    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
+    assert!(
+        flat_contains(&stderr, "\"acme/missing\" was not found in index"),
+        "{stderr}"
+    );
+    assert!(api.puts.lock().unwrap().is_empty());
+
+    write_app("acme/demo");
+    publish()
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Verifying acme/app 0.1.0"));
+    {
+        let puts = api.puts.lock().unwrap();
+        assert_eq!(puts.len(), 1);
+        assert_eq!(puts[0].path, "/api/v1/packages/acme/app/0.1.0");
+    }
+
+    // Offline, a dry-run cannot read that dependency over HTTP.
+    let assertion = publish()
+        .env("CABIN_NET_OFFLINE", "1")
+        .args(["--dry-run", "--output-dir"])
+        .arg(dir.path().join("staging"))
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
+    assert!(
+        flat_contains(&stderr, "--offline forbids network access"),
+        "{stderr}"
+    );
 }
 
 /// The full upload path: the PUT hits the registry's `api` origin on
@@ -2578,7 +2720,13 @@ fn publish_uploads_bytes_identical_to_cabin_package() {
 
     let server = RemoteRegistryServer::start(true, true, &[201]);
     let assertion = cabin()
-        .args(["-Z", "remote-registry", "publish", "--index-url"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--index-url",
+        ])
         .arg(&server.url)
         .args(["--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
@@ -2648,7 +2796,14 @@ fn publish_sends_the_token_to_the_config_declared_api_origin() {
     // `-v` names the discovered api origin, so the destination is
     // visible from the client side too.
     cabin()
-        .args(["-v", "-Z", "remote-registry", "publish", "--index-url"])
+        .args([
+            "-v",
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--index-url",
+        ])
         .arg(&index_server.url)
         .args(["--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
@@ -2684,7 +2839,13 @@ fn publish_reports_no_op_and_conflict_outcomes() {
     let server = RemoteRegistryServer::start(true, false, &[201, 200]);
     for _ in 0..2 {
         cabin()
-            .args(["-Z", "remote-registry", "publish", "--index-url"])
+            .args([
+                "-Z",
+                "remote-registry",
+                "publish",
+                "--no-verify",
+                "--index-url",
+            ])
             .arg(&server.url)
             .args(["--manifest-path"])
             .arg(dir.path().join("cabin.toml"))
@@ -2696,7 +2857,13 @@ fn publish_reports_no_op_and_conflict_outcomes() {
 
     let server = RemoteRegistryServer::start(true, false, &[200]);
     let assertion = cabin()
-        .args(["-Z", "remote-registry", "publish", "--index-url"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--index-url",
+        ])
         .arg(&server.url)
         .args(["--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
@@ -2713,7 +2880,13 @@ fn publish_reports_no_op_and_conflict_outcomes() {
 
     let server = RemoteRegistryServer::start(true, false, &[409]);
     let assertion = cabin()
-        .args(["-Z", "remote-registry", "publish", "--index-url"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--index-url",
+        ])
         .arg(&server.url)
         .args(["--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
@@ -2753,7 +2926,13 @@ fn publish_reports_pending_verification() {
         ),
     );
     let assertion = cabin()
-        .args(["-Z", "remote-registry", "publish", "--index-url"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--index-url",
+        ])
         .arg(&server.url)
         .args(["--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
@@ -2783,7 +2962,13 @@ fn publish_requires_the_api_url_in_the_registry_config() {
     write_scoped_publishable_package(dir.path());
     let server = RemoteRegistryServer::start(false, false, &[201]);
     let assertion = cabin()
-        .args(["-Z", "remote-registry", "publish", "--index-url"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--index-url",
+        ])
         .arg(&server.url)
         .args(["--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
@@ -2823,7 +3008,13 @@ fn publish_output_dir_without_dry_run_never_publishes_remotely() {
         .unwrap();
 
     let assertion = cabin_with_config()
-        .args(["-Z", "remote-registry", "publish", "--output-dir"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--output-dir",
+        ])
         .arg(dir.path().join("staging"))
         .args(["--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
@@ -3398,7 +3589,13 @@ fn publish_auto_exchanges_under_github_actions() {
     write_scoped_publishable_package(dir.path());
 
     let assertion = cabin_under_actions(&oidc)
-        .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--manifest-path",
+        ])
         .arg(dir.path().join("cabin.toml"))
         .args(["--index-url", &registry.url])
         .assert()
@@ -3468,7 +3665,13 @@ fn revoke_runs_when_the_publish_fails() {
     write_scoped_publishable_package(dir.path());
 
     cabin_under_actions(&oidc)
-        .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--manifest-path",
+        ])
         .arg(dir.path().join("cabin.toml"))
         .args(["--index-url", &registry.url])
         .assert()
@@ -3494,7 +3697,13 @@ fn explicit_env_token_wins_over_the_exchange() {
 
     cabin_under_actions(&oidc)
         .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
-        .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--manifest-path",
+        ])
         .arg(dir.path().join("cabin.toml"))
         .args(["--index-url", &registry.url])
         .assert()
@@ -3526,7 +3735,13 @@ fn the_exchange_outranks_a_stored_credential() {
 
     cabin_under_actions(&oidc)
         .env("CABIN_CONFIG_HOME", &home)
-        .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--manifest-path",
+        ])
         .arg(dir.path().join("cabin.toml"))
         .args(["--index-url", &registry.url])
         .assert()
@@ -3554,7 +3769,13 @@ fn github_actions_without_the_oidc_endpoint_fails_actionably() {
 
     cabin()
         .env("GITHUB_ACTIONS", "true")
-        .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--manifest-path",
+        ])
         .arg(dir.path().join("cabin.toml"))
         .args(["--index-url", &registry.url])
         .assert()
@@ -3627,7 +3848,13 @@ fn a_loopback_index_cannot_route_the_jwt_off_loopback() {
     write_scoped_publishable_package(dir.path());
 
     cabin_under_actions(&oidc)
-        .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--manifest-path",
+        ])
         .arg(dir.path().join("cabin.toml"))
         .args(["--index-url", &registry.url])
         .assert()
@@ -3662,7 +3889,13 @@ fn a_config_selected_loopback_index_never_exchanges() {
     cabin_under_actions(&oidc)
         .env_remove("CABIN_NO_CONFIG")
         .env("CABIN_CONFIG_HOME", &home)
-        .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--manifest-path",
+        ])
         .arg(dir.path().join("cabin.toml"))
         .assert()
         .success();
@@ -3716,7 +3949,13 @@ sources = ["src/z.c"]
     write_scoped_publishable_package(&demo);
 
     cabin_under_actions(&oidc)
-        .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--manifest-path",
+        ])
         .arg(zlib.join("cabin.toml"))
         .arg("--manifest-path")
         .arg(demo.join("cabin.toml"))
@@ -3763,7 +4002,13 @@ fn an_in_batch_earlier_version_joins_the_lint_baseline() {
 
     let server = RemoteRegistryServer::start(true, false, &[201, 201]);
     let assertion = cabin()
-        .args(["-Z", "remote-registry", "publish", "--index-url"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--index-url",
+        ])
         .arg(&server.url)
         .args(["--manifest-path"])
         .arg(older.join("cabin.toml"))
@@ -3814,7 +4059,13 @@ interface-cxx-standard = "c++20"
 
     let server = RemoteRegistryServer::start(true, false, &[201, 201]);
     let assertion = cabin()
-        .args(["-Z", "remote-registry", "publish", "--index-url"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--index-url",
+        ])
         .arg(&server.url)
         .args(["--manifest-path"])
         .arg(good.join("cabin.toml"))
@@ -3866,7 +4117,13 @@ sources = ["src/z.c"]
     write_scoped_publishable_package(&demo);
 
     cabin_under_actions(&oidc)
-        .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--manifest-path",
+        ])
         .arg(zlib.join("cabin.toml"))
         .arg("--manifest-path")
         .arg(demo.join("cabin.toml"))
@@ -3901,7 +4158,13 @@ sources = ["src/z.c"]
     let registry = TrustpubRegistryServer::start(&[429]);
     let oidc = OidcServer::start();
     cabin_under_actions(&oidc)
-        .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--manifest-path",
+        ])
         .arg(demo.join("cabin.toml"))
         .args(["--index-url", &registry.url])
         .assert()
@@ -3929,7 +4192,13 @@ fn a_daily_upload_limit_is_not_retried_in_a_batch() {
     write_scoped_publishable_package(&demo);
 
     let assertion = cabin_under_actions(&oidc)
-        .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--manifest-path",
+        ])
         .arg(zlib.join("cabin.toml"))
         .arg("--manifest-path")
         .arg(demo.join("cabin.toml"))
@@ -3980,7 +4249,13 @@ sources = ["src/z.c"]
     write_scoped_publishable_package(&demo);
 
     cabin_under_actions(&oidc)
-        .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--manifest-path",
+        ])
         .arg(zlib.join("cabin.toml"))
         .arg("--manifest-path")
         .arg(demo.join("cabin.toml"))
@@ -4030,7 +4305,13 @@ fn a_batch_publishes_to_the_shared_user_config_registry() {
         .unwrap();
 
     cabin()
-        .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--manifest-path",
+        ])
         .arg(zlib.join("cabin.toml"))
         .arg("--manifest-path")
         .arg(demo.join("cabin.toml"))
@@ -4090,7 +4371,13 @@ index-url = "{}"
         .unwrap();
 
     cabin()
-        .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--manifest-path",
+        ])
         .arg(zlib.join("cabin.toml"))
         .arg("--manifest-path")
         .arg(demo.join("cabin.toml"))
@@ -4134,7 +4421,13 @@ fn a_batch_disagreeing_on_the_registry_fails_before_any_network() {
         .unwrap();
 
     let assertion = cabin()
-        .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--manifest-path",
+        ])
         .arg(zlib.join("cabin.toml"))
         .arg("--manifest-path")
         .arg(demo.join("cabin.toml"))
@@ -4177,7 +4470,7 @@ fn a_flagless_disagreeing_batch_answers_the_feature_error() {
         .unwrap();
 
     let assertion = cabin()
-        .args(["publish", "--manifest-path"])
+        .args(["publish", "--no-verify", "--manifest-path"])
         .arg(zlib.join("cabin.toml"))
         .arg("--manifest-path")
         .arg(demo.join("cabin.toml"))
@@ -4222,7 +4515,13 @@ index-url = "{declared}"
         .unwrap();
 
     let assertion = cabin()
-        .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--manifest-path",
+        ])
         .arg(zlib.join("cabin.toml"))
         .arg("--manifest-path")
         .arg(demo.join("cabin.toml"))
@@ -4270,7 +4569,13 @@ fn a_remote_and_local_mix_in_a_batch_is_refused() {
                 .unwrap();
         }
         let assertion = cabin()
-            .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+            .args([
+                "-Z",
+                "remote-registry",
+                "publish",
+                "--no-verify",
+                "--manifest-path",
+            ])
             .arg(zlib.join("cabin.toml"))
             .arg("--manifest-path")
             .arg(demo.join("cabin.toml"))
@@ -4306,7 +4611,13 @@ fn an_explicit_index_url_overrides_every_member_config() {
         .unwrap();
 
     cabin()
-        .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--manifest-path",
+        ])
         .arg(zlib.join("cabin.toml"))
         .arg("--manifest-path")
         .arg(demo.join("cabin.toml"))

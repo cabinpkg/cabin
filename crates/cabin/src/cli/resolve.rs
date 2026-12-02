@@ -23,11 +23,28 @@ use super::{
     resolve_invocation_manifest,
 };
 
+/// The candidates of one `cabin publish` batch, for publish
+/// verification: `names` are read from the scratch file registry at
+/// `registry` and from nowhere else, so a version the target registry
+/// already serves under a candidate's name never stands in for the
+/// candidate.  Every other name is read from `target`.
+pub(crate) struct Candidates<'a> {
+    pub(crate) registry: &'a Path,
+    pub(crate) names: &'a BTreeSet<PackageName>,
+    pub(crate) target: &'a crate::cli::config::ResolvedIndexSource,
+}
+
 /// Where resolution reads package metadata: a file registry or a
 /// sparse HTTP one, each read one package document at a time by name.
 enum MetadataSource {
     File(cabin_index::FileIndex),
     Http(Box<cabin_index_http::HttpIndex>),
+    /// A registry under the [`Candidates`] of a publish.
+    Candidates {
+        candidates: cabin_index::FileIndex,
+        names: BTreeSet<PackageName>,
+        target: Box<MetadataSource>,
+    },
 }
 
 impl MetadataSource {
@@ -39,6 +56,50 @@ impl MetadataSource {
                 .load_package_index(roots, known)
                 .with_context(|| format!("failed to load index at {}", index.root().display())),
             Self::Http(index) => Ok(index.load_package_index(roots, known)?),
+            Self::Candidates { target, .. } => {
+                // The walk crosses between the two registries, so it
+                // runs here; the empty load gives the target's root.
+                let mut index = target.load(&[], known)?;
+                index.packages =
+                    cabin_index::walk_dependencies(roots, known, |wave| self.read(wave))?;
+                Ok(index)
+            }
+        }
+    }
+
+    /// Read each of `names`, `None` for one the source does not have.
+    fn read(&self, names: &[PackageName]) -> Result<Vec<Option<cabin_index::IndexEntry>>> {
+        match self {
+            Self::File(index) => names
+                .iter()
+                .map(|name| index.read_package(name))
+                .collect::<Result<_, _>>()
+                .with_context(|| format!("failed to load index at {}", index.root().display())),
+            Self::Http(index) => Ok(index.fetch_wave(names)?),
+            Self::Candidates {
+                candidates,
+                names: own,
+                target,
+            } => {
+                let other: Vec<PackageName> = names
+                    .iter()
+                    .filter(|name| !own.contains(*name))
+                    .cloned()
+                    .collect();
+                let mut theirs = target.read(&other)?.into_iter();
+                names
+                    .iter()
+                    .map(|name| {
+                        if own.contains(name) {
+                            Ok(candidates.read_package(name)?)
+                        } else {
+                            Ok(theirs
+                                .next()
+                                .expect("the target answers every name it is asked"))
+                        }
+                    })
+                    .collect()
+            }
         }
     }
 }
@@ -366,6 +427,7 @@ pub(super) fn fetch(args: &FetchArgs, reporter: Reporter) -> Result<()> {
         )?,
         no_patches: args.no_patches,
         dev_for: &dev_for,
+        candidates: None,
     })?;
 
     // Every fetched archive was hashed this run, cache hits included.
@@ -872,6 +934,8 @@ pub(crate) struct ArtifactPipelineRequest<'a> {
     /// pipeline's resolution so `build` / `run` / `test` / `fetch`
     /// select the same versions `cabin resolve` / `cabin update` would.
     pub(crate) incompatible_standards: cabin_core::IncompatibleStandards,
+    /// `Some` for publish verification only.
+    pub(crate) candidates: Option<&'a Candidates<'a>>,
 }
 
 pub(crate) struct ArtifactPipeline {
@@ -974,6 +1038,14 @@ pub(crate) fn run_artifact_pipeline(
         request.policy.frozen(),
         request.reporter,
     )?;
+    let source = match request.candidates {
+        Some(candidates) => MetadataSource::Candidates {
+            candidates: open_local_index(candidates.registry)?,
+            names: candidates.names.clone(),
+            target: Box::new(source),
+        },
+        None => source,
+    };
     // Standard-aware version preference, matching `cabin resolve`, so a
     // fresh `cabin build` writes the same lockfile.  Scoped to the
     // selected closure - an unselected member must not lower it.
@@ -1039,7 +1111,14 @@ pub(crate) fn run_artifact_pipeline(
         }
     }
 
-    let plan = build_fetch_plan(&output, &index, &access, &new_lockfile, request.offline)?;
+    let plan = build_fetch_plan(
+        &output,
+        &index,
+        &access,
+        &new_lockfile,
+        request.offline,
+        request.candidates,
+    )?;
     let cache = ArtifactCache::new(request.cache_dir);
     let result = cabin_artifact::fetch(
         &plan,
@@ -1183,6 +1262,7 @@ fn build_fetch_plan(
     access: &IndexAccess,
     lockfile: &Lockfile,
     offline: bool,
+    candidates: Option<&Candidates<'_>>,
 ) -> Result<FetchPlan> {
     let download_upstream = (!offline).then(|| {
         std::sync::Arc::new(|url: &str, dest: &Path| {
@@ -1244,17 +1324,22 @@ fn build_fetch_plan(
                 })?;
             (&revision.source, revision.checksum.clone(), revision.kind)
         };
+        // A candidate's archive lies in the registry it was read from.
+        let root = match candidates {
+            Some(candidates) if candidates.names.contains(&resolved.name) => candidates.registry,
+            _ => index.root.as_path(),
+        };
         // A file registry may carry the upstream archive itself.
         let upstream =
             (kind == cabin_index::SourceKind::Recipe).then(|| cabin_artifact::UpstreamFetch {
                 registry: matches!(source, cabin_index::SourceLocation::LocalPath(_))
-                    .then(|| index.root.clone()),
+                    .then(|| root.to_path_buf()),
                 download: download_upstream.clone(),
             });
         let fetch_source = match (source, access) {
             (cabin_index::SourceLocation::LocalPath(p), _) => {
                 cabin_artifact::FetchSource::LocalArchive {
-                    root: index.root.clone(),
+                    root: root.to_path_buf(),
                     path: p.clone(),
                 }
             }
