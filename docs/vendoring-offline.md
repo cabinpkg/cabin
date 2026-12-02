@@ -2,8 +2,8 @@
 
 `cabin vendor` materializes the external versioned dependencies the selected packages need into a
 deterministic local file-registry directory.  The output is an ordinary Cabin file registry, the
-same shape `cabin publish --registry-dir` writes, so every existing read-path command knows how to
-consume it without any new protocol.
+same shape `cabin publish --registry-dir` writes, with the upstream archives its recipes pin beside
+it, so every existing read-path command knows how to consume it without any new protocol.
 
 The core offline-consumption workflow is:
 
@@ -30,6 +30,7 @@ vendor/
   packages/<scope>/<name>.json                # per-package version index
   archives/<scope>/<name>/                    # verified source archives
     <scope>-<name>-<version>-<revision>.zip
+  upstream/sha256/<hex>.<format>              # the upstream archive each recipe pins
   cabin-vendor.json                           # deterministic summary of this run
 ```
 
@@ -54,6 +55,10 @@ revision's own declaration is in its archive's `cabin.toml`.
 
 Every archive is re-verified against the checksum recorded in the source index; a checksum mismatch
 surfaces as an explicit error and never overwrites the destination.
+
+A [recipe](artifacts.md#recipes) is vendored unchanged, together with the upstream archive its
+manifest pins, which is held to that pin in the same way.  A build that reads the vendor directory
+as its index finds the upstream archive there and rebuilds the package without the network.
 
 ## Selection
 
@@ -83,7 +88,8 @@ vendored unless they are in the selection's build closure.
 
 "Upstream archives only" is the one download a local index leaves: the upstream archive a
 [recipe](artifacts.md#recipes) pins, when neither the artifact cache nor the index directory holds
-it.  `--frozen` and `--offline` never download it.
+it.  `--frozen` and `--offline` never download it, so with either flag `cabin vendor` fails for a
+recipe whose upstream archive is in neither place - under `--frozen`, in the cache.
 
 `cabin vendor` reads per-package metadata from a local file-registry index so the documents it
 copies into the vendor directory are byte-stable.  The rule applies to the index source left after
@@ -167,7 +173,7 @@ environment policy.
 | `--offline forbids network access, but the resolved index source is the URL …` | A `[registry] index-url` config setting is active.                         | Pass `--index-path <vendor-dir>` or remove the URL setting from the active config.        |
 | `--offline forbids network access, but no index source is configured, so versioned dependencies would resolve through the default registry …` | Nothing names an index, so the default hosted registry applies.            | Pass `--index-path <vendor-dir>` (a `cabin vendor` output) and re-run.                     |
 | `cabin vendor requires a local index source …`                                 | The index source left after `[source-replacement]` is a URL.                | Pass `--index-path`, map the URL to a local `index-path` with `[source-replacement]`, or fix the offending entry. |
-| `vendor directory already contains <path> with checksum sha256:… which does not match …` | A previous run left a stale archive on disk.                               | Delete the offending file (or the whole `vendor/archives/<scope>/<name>/` subdir) and re-run. |
+| `vendor directory already contains <path> with checksum sha256:… which does not match …` | A previous run left a stale archive on disk.                               | Delete the file the message names and re-run. |
 | `refusing to vendor through symlink <path> inside the vendor directory …`       | A symlink inside the vendor directory, or a default `vendor/` that is itself a symlink (for example one a checkout shipped). | Remove the symlink and re-run.  To vendor into a symlinked directory on purpose, name it with `--vendor-dir`. |
 | `checksum mismatch while vendoring …`                                           | The artifact in the cache no longer matches the index's recorded checksum. | Clear the cache (`--cache-dir <new-dir>`) or refresh the index, then re-run `cabin vendor`. |
 | `vendoring requires the source index to expose <name>'s metadata at …`          | The local `--index-path` is missing per-package metadata.                  | Re-publish the package with `cabin publish --registry-dir <dir>` so the file appears.       |

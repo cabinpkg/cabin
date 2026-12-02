@@ -107,6 +107,11 @@ pub struct FetchOptions {
     /// extracted source tree is not already cached and valid, fail with
     /// [`ArtifactError::FrozenCacheMiss`].
     pub frozen: bool,
+    /// Also keep the upstream archive of every recipe in the cache and
+    /// report it ([`FetchedPackage::upstream_archive`]), for a caller
+    /// that copies it.  A build needs only the rebuilt tree, which
+    /// outlives the archive in the cache.
+    pub upstream_archives: bool,
 }
 
 /// Fetch result, carrying the materialized cache locations.
@@ -124,6 +129,20 @@ pub struct FetchedPackage {
     pub checksum: cabin_core::Checksum,
     pub archive_path: PathBuf,
     pub source_dir: PathBuf,
+    /// A recipe's upstream archive, when
+    /// [`FetchOptions::upstream_archives`] asked for it.
+    pub upstream_archive: Option<UpstreamArchive>,
+}
+
+/// A recipe's upstream archive in the cache.
+#[derive(Debug, Clone)]
+pub struct UpstreamArchive {
+    pub path: PathBuf,
+    /// Its path below the cache root, which is also where a file
+    /// registry carries it below its own root.
+    pub relative: PathBuf,
+    /// The SHA-256 the recipe pins, which the file hashed to.
+    pub hex: String,
 }
 
 /// Materialize every entry in `plan` into the cache, observing
@@ -165,6 +184,7 @@ fn fetch_one(
     let hex = entry.checksum.hex();
     let archive_path = cache.archive_path(hex);
     ensure_archive(entry, &archive_path, hex, options.frozen)?;
+    let mut upstream_archive = None;
     let source_dir = match &entry.upstream {
         None => {
             let source_dir = cache.source_dir(hex);
@@ -192,9 +212,18 @@ fn fetch_one(
         }
         Some(upstream) => {
             let source_dir = cache.recipe_dir(hex);
-            ensure_source(entry, &source_dir, options.frozen, |dest| {
+            let package = ensure_source(entry, &source_dir, options.frozen, |dest| {
                 rebuild_recipe(entry, upstream, cache, &archive_path, dest)
             })?;
+            if options.upstream_archives
+                && let Some(pinned) = &package.upstream
+            {
+                upstream_archive = Some(UpstreamArchive {
+                    path: ensure_upstream(entry, upstream, cache, pinned, options.frozen)?,
+                    relative: upstream_archive_path(pinned),
+                    hex: pinned.checksum().hex().to_owned(),
+                });
+            }
             source_dir
         }
     };
@@ -205,6 +234,7 @@ fn fetch_one(
         checksum: entry.checksum.clone(),
         archive_path,
         source_dir,
+        upstream_archive,
     })
 }
 
@@ -418,7 +448,7 @@ fn rebuild_recipe(
             if let Some(file) = recipe.foreign(&extract::zip_file_names(archive_path)?) {
                 return Err(failed(RecipeError::ForeignFile(file.to_owned())));
             }
-            let upstream_archive = ensure_upstream(entry, fetch, cache, recipe.upstream())?;
+            let upstream_archive = ensure_upstream(entry, fetch, cache, recipe.upstream(), false)?;
             recipe.rebuild(&upstream_archive, dest).map_err(failed)
         });
     let _ = fs::remove_dir_all(&recipe_dir);
@@ -426,19 +456,23 @@ fn rebuild_recipe(
 }
 
 /// The upstream archive `upstream` pins, in the cache: the cached file
-/// when it hashes to the pin, and otherwise one staged from `fetch` in
-/// a directory of this call alone and moved into the cache only once
-/// it hashes to the pin.
+/// when it hashes to the pin, and otherwise - unless the run is
+/// `frozen` - one staged from `fetch` in a directory of this call alone
+/// and moved into the cache only once it hashes to the pin.
 fn ensure_upstream(
     entry: &FetchEntry,
     fetch: &UpstreamFetch,
     cache: &ArtifactCache,
     upstream: &UpstreamProvenance,
+    frozen: bool,
 ) -> Result<PathBuf, ArtifactError> {
     let hex = upstream.checksum().hex();
     let cached = cache.upstream_path(upstream);
     if cached.is_file() && hash_file(&cached)? == hex {
         return Ok(cached);
+    }
+    if frozen {
+        return Err(frozen_cache_miss(entry));
     }
     let io_error = |source| ArtifactError::Io {
         path: cached.clone(),
@@ -1025,7 +1059,15 @@ version = "{version}"
             }],
         };
         fetch(&plan, &cache, FetchOptions::default()).unwrap();
-        fetch(&plan, &cache, FetchOptions { frozen: true }).unwrap();
+        fetch(
+            &plan,
+            &cache,
+            FetchOptions {
+                frozen: true,
+                ..FetchOptions::default()
+            },
+        )
+        .unwrap();
     }
 
     #[test]
@@ -1042,7 +1084,15 @@ version = "{version}"
                 upstream: None,
             }],
         };
-        let err = fetch(&plan, &cache, FetchOptions { frozen: true }).unwrap_err();
+        let err = fetch(
+            &plan,
+            &cache,
+            FetchOptions {
+                frozen: true,
+                ..FetchOptions::default()
+            },
+        )
+        .unwrap_err();
         assert!(matches!(err, ArtifactError::FrozenCacheMiss { .. }));
     }
 
@@ -1141,7 +1191,15 @@ version = "{version}"
                 upstream: None,
             }],
         };
-        let err = fetch(&plan, &cache, FetchOptions { frozen: true }).unwrap_err();
+        let err = fetch(
+            &plan,
+            &cache,
+            FetchOptions {
+                frozen: true,
+                ..FetchOptions::default()
+            },
+        )
+        .unwrap_err();
         assert!(matches!(err, ArtifactError::FrozenCacheMiss { .. }));
     }
 
@@ -1270,15 +1328,78 @@ version = "{version}"
         assert_eq!(fs::read_dir(tree.parent().unwrap()).unwrap().count(), 2);
 
         fs::remove_file(carried.path()).unwrap();
-        fetch(&plan, &cache, FetchOptions { frozen: true }).unwrap();
+        fetch(
+            &plan,
+            &cache,
+            FetchOptions {
+                frozen: true,
+                ..FetchOptions::default()
+            },
+        )
+        .unwrap();
         fs::remove_dir_all(tree).unwrap();
-        let err = fetch(&plan, &cache, FetchOptions { frozen: true }).unwrap_err();
+        let err = fetch(
+            &plan,
+            &cache,
+            FetchOptions {
+                frozen: true,
+                ..FetchOptions::default()
+            },
+        )
+        .unwrap_err();
         assert!(
             matches!(err, ArtifactError::FrozenCacheMiss { .. }),
             "{err}"
         );
         fetch(&plan, &cache, FetchOptions::default()).unwrap();
         assert!(tree.join("src/lib.c").is_file());
+    }
+
+    /// A caller that copies upstream archives is told where each
+    /// recipe's is.  When only the rebuilt tree is still cached the
+    /// archive is obtained again, except in a frozen run, which fails.
+    #[test]
+    fn a_fetch_keeps_and_reports_the_upstream_archive_when_asked() {
+        let dir = TempDir::new().unwrap();
+        let (plan, bytes, pin) = recipe(
+            &dir,
+            UpstreamFetch {
+                registry: Some(dir.path().to_path_buf()),
+                download: None,
+            },
+        );
+        dir.child(format!("upstream/sha256/{pin}.tar.gz"))
+            .write_binary(&bytes)
+            .unwrap();
+        let cache = cache_root(dir.path());
+        let relative = Path::new("upstream/sha256").join(format!("{pin}.tar.gz"));
+        let cached = dir.path().join("cache").join(&relative);
+
+        let fetched = fetch(&plan, &cache, FetchOptions::default()).unwrap();
+        assert!(fetched.packages[0].upstream_archive.is_none());
+        fs::remove_file(&cached).unwrap();
+
+        let keep = FetchOptions {
+            upstream_archives: true,
+            ..FetchOptions::default()
+        };
+        let frozen = FetchOptions {
+            frozen: true,
+            ..keep
+        };
+        let err = fetch(&plan, &cache, frozen).unwrap_err();
+        assert!(
+            matches!(err, ArtifactError::FrozenCacheMiss { .. }),
+            "{err}"
+        );
+        for options in [keep, frozen] {
+            let fetched = fetch(&plan, &cache, options).unwrap();
+            let archive = fetched.packages[0].upstream_archive.as_ref().unwrap();
+            assert_eq!(archive.path, cached);
+            assert_eq!(archive.relative, relative);
+            assert_eq!(archive.hex, pin);
+            assert_eq!(fs::read(&cached).unwrap(), bytes);
+        }
     }
 
     /// The checksum a lockfile pins also pins what the archive is,

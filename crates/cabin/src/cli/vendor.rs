@@ -34,7 +34,7 @@ use clap::Args;
 
 use cabin_artifact::FetchedPackage;
 use cabin_vendor::{
-    DEFAULT_VENDOR_DIRNAME, VendorEntry, VendorOptions, VendorPlan,
+    DEFAULT_VENDOR_DIRNAME, VendorEntry, VendorOptions, VendorPlan, VendorUpstream,
     materialize as vendor_materialize,
 };
 
@@ -211,6 +211,7 @@ pub(crate) fn vendor(
         index_user_chosen: inputs.index_user_chosen,
         policy: inputs.policy,
         offline,
+        upstream_archives: true,
         cache_dir: &inputs.cache_dir,
         reporter,
         seed: &seed,
@@ -309,6 +310,14 @@ fn build_vendor_plan(
             checksum: pkg.checksum.clone(),
             archive_source: pkg.archive_path.clone(),
             index_entry: version_entry,
+            upstream: pkg
+                .upstream_archive
+                .as_ref()
+                .map(|upstream| VendorUpstream {
+                    source: upstream.path.clone(),
+                    relative: upstream.relative.clone(),
+                    hex: upstream.hex.clone(),
+                }),
         });
     }
     VendorPlan::new(entries).map_err(|err| anyhow::anyhow!(err.to_string()))
