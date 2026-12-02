@@ -159,9 +159,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-2025-vs2026, leg: ab-alone, args: "--ignored --nocapture --exact build_scripts::probe_ab_1" }
-          - { os: windows-2025-vs2026, leg: ab-four, args: "--ignored --nocapture build_scripts::probe_ab_" }
-          - { os: windows-11-vs2026-arm, leg: ab-four, args: "--ignored --nocapture build_scripts::probe_ab_" }
+          - { os: windows-2025-vs2026, leg: module-1, args: "build_scripts::" }
+          - { os: windows-2025-vs2026, leg: module-2, args: "build_scripts::" }
+          - { os: windows-2025-vs2026, leg: module-3, args: "build_scripts::" }
+          - { os: windows-11-vs2026-arm, leg: module-1, args: "build_scripts::" }
+          - { os: windows-11-vs2026-arm, leg: module-2, args: "build_scripts::" }
+          - { os: windows-2025-vs2026, leg: alone-1, args: "--exact build_scripts::a_build_script_builds_a_library_with_the_builds_own_tools" }
+          - { os: windows-2025-vs2026, leg: once-diag, args: "--nocapture --exact build_scripts::probe_a_failing_compile_is_shown" }
+          - { os: windows-11-vs2026-arm, leg: once-diag, args: "--nocapture --exact build_scripts::probe_a_failing_compile_is_shown" }
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -183,7 +188,7 @@ jobs:
           PROBE_LEG: ${{ matrix.leg }}
         run: |
           $arguments = $env:PROBE_ARGS.Split(' ')
-          if ($env:PROBE_LEG.StartsWith('ab')) {
+          if ($env:PROBE_LEG.StartsWith('once')) {
             cargo test --workspace --all-features --locked --test cli -- @arguments
             exit $LASTEXITCODE
           }

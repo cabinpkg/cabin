@@ -1496,10 +1496,14 @@ fn a_build_script_supplies_a_library_from_an_sdk() {
     }
 }
 
-/// PROBE (never merge): the package of the tools test, with `build_c`
-/// as its build script.
-fn write_tools_package(root: &Path, build_c: &str) {
-    let root = assert_fs::fixture::ChildPath::new(root);
+/// A build script builds the library it supplies with the compiler and
+/// the archiver Cabin tells it the build runs, started directly: the
+/// program links what the script compiled against the system's headers.
+#[test]
+fn a_build_script_builds_a_library_with_the_builds_own_tools() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let root = assert_fs::fixture::ChildPath::new(dir.path());
     root.child("cabin.toml")
         .write_str(
             r#"[package]
@@ -1534,12 +1538,9 @@ const char *greet(void) { return "built by the script"; }
 "#,
         )
         .unwrap();
-    root.child("build.c").write_str(build_c).unwrap();
-}
-
-/// PROBE (never merge): the tools test's script.  `PROBE_SPAWN`, defined
-/// ahead of it, picks `_spawnv` (1) or `CreateProcess` (0) on Windows.
-const TOOLS_SCRIPT: &str = r#"#define _POSIX_C_SOURCE 200809L
+    root.child("build.c")
+        .write_str(
+            r#"#define _POSIX_C_SOURCE 200809L
 #define _CRT_SECURE_NO_WARNINGS
 #include <stdio.h>
 #include <stdlib.h>
@@ -1547,7 +1548,6 @@ const TOOLS_SCRIPT: &str = r#"#define _POSIX_C_SOURCE 200809L
 
 #ifdef _WIN32
 #include <windows.h>
-#include <process.h>
 #else
 #include <sys/wait.h>
 #include <unistd.h>
@@ -1556,18 +1556,8 @@ const TOOLS_SCRIPT: &str = r#"#define _POSIX_C_SOURCE 200809L
 /* Runs `program` with `argv` and waits for it, without a shell. */
 static int run(const char *program, const char *const argv[]) {
 #ifdef _WIN32
-#if PROBE_SPAWN
-    /* `_spawnv` passes the arguments on unquoted. */
-    char quoted[8][4200];
-    const char *args[8];
-    size_t count = 0;
-    for (; argv[count]; count++) {
-        snprintf(quoted[count], sizeof quoted[count], "\"%s\"", argv[count]);
-        args[count] = quoted[count];
-    }
-    args[count] = NULL;
-    return (int)_spawnv(_P_WAIT, program, args);
-#else
+    /* Not `_spawnv`: confined, the compiler it starts fails now and then
+       (docs/build-scripts.md, "Limits to know"). */
     static char line[32768];
     STARTUPINFOA startup = {sizeof startup};
     PROCESS_INFORMATION process;
@@ -1587,7 +1577,6 @@ static int run(const char *program, const char *const argv[]) {
     CloseHandle(process.hProcess);
     CloseHandle(process.hThread);
     return (int)code;
-#endif
 #else
     int status = 0;
     pid_t child = fork();
@@ -1620,11 +1609,11 @@ int main(void) {
         const char *const compile[] = {"cc", "-c", "vendor/greet.c", "-o", object, NULL};
         const char *const archive[] = {"ar", "rcs", library, object, NULL};
         if ((status = run(cc, msvc ? cl : compile)) != 0) {
-            fprintf(stderr, "PROBE-TOOL %s: exit status %d (0x%x)\n", cc, status, (unsigned)status);
+            fprintf(stderr, "%s: exit status %d (0x%x)\n", cc, status, (unsigned)status);
             return 1;
         }
         if ((status = run(ar, msvc ? lib : archive)) != 0) {
-            fprintf(stderr, "PROBE-TOOL %s: exit status %d (0x%x)\n", ar, status, (unsigned)status);
+            fprintf(stderr, "%s: exit status %d (0x%x)\n", ar, status, (unsigned)status);
             return 1;
         }
     }
@@ -1632,247 +1621,12 @@ int main(void) {
     fprintf(file, "external greet\nlink-file greet %s\n", library);
     return fclose(file) != 0;
 }
-"#;
+"#,
+        )
+        .unwrap();
 
-fn tools_test(spawn: &str) {
-    require_c_and_cxx_build_tools();
-    let dir = TempDir::new().unwrap();
-    write_tools_package(
-        dir.path(),
-        &["#define PROBE_SPAWN ", spawn, "\n", TOOLS_SCRIPT].concat(),
-    );
     let ran = printed(&cabin_in(dir.path(), &["run"]).assert().success());
     assert!(ran.contains("\nbuilt by the script\n"), "{ran}");
-}
-
-/// A build script builds the library it supplies with the compiler and
-/// the archiver Cabin tells it the build runs, started directly: the
-/// program links what the script compiled against the system's headers.
-#[test]
-fn a_build_script_builds_a_library_with_the_builds_own_tools() {
-    tools_test("0");
-}
-
-/// PROBE (never merge): the same, starting the tools with `_spawnv`.
-#[test]
-fn probe_control_spawnv_tools() {
-    tools_test("1");
-}
-
-/// PROBE (never merge): starts the compiler 40 times each way in one
-/// confined run, and reports the starts that failed.
-#[cfg(windows)]
-const PROBE_AB_SCRIPT: &str = r#"#define _CRT_SECURE_NO_WARNINGS
-#include <windows.h>
-#include <io.h>
-#include <process.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-#define RUNS 40
-#define KEPT 6
-#define METHODS 4
-
-/* `table`: the file-handle table `_spawnv` hands a program, passed by
-   hand.  `lax`: strict handle checks turned off for the program. */
-static const char *const METHOD[METHODS] = {"spawnv", "create", "create+table", "create+table+lax"};
-
-struct tally {
-    int failed;
-    unsigned long long passed_ms;
-    long strict;
-    char detail[KEPT][72];
-};
-
-/* What the C runtime passes in `lpReserved2` for a program whose first
-   three descriptors are its only open ones. */
-#pragma pack(push, 1)
-struct inherited {
-    int count;
-    unsigned char flags[3];
-    HANDLE handles[3];
-};
-#pragma pack(pop)
-
-static struct inherited table;
-
-static unsigned start(int method, const char *program, const char *const argv[], long *strict) {
-    if (method == 0) {
-        char quoted[8][4200];
-        const char *args[8];
-        size_t count = 0;
-        for (; argv[count]; count++) {
-            snprintf(quoted[count], sizeof quoted[count], "\"%s\"", argv[count]);
-            args[count] = quoted[count];
-        }
-        args[count] = NULL;
-        return (unsigned)_spawnv(_P_WAIT, program, args);
-    } else {
-        static char line[32768];
-        static void *attributes[32];
-        STARTUPINFOEXA startup;
-        PROCESS_INFORMATION process;
-        PROCESS_MITIGATION_STRICT_HANDLE_CHECK_POLICY policy;
-        DWORD64 lax = PROCESS_CREATION_MITIGATION_POLICY_STRICT_HANDLE_CHECKS_ALWAYS_OFF;
-        DWORD flags = 0;
-        DWORD code = 0xfffffffd;
-        SIZE_T size = sizeof attributes;
-        size_t used = 0;
-        size_t i;
-        memset(&startup, 0, sizeof startup);
-        startup.StartupInfo.cb = sizeof startup.StartupInfo;
-        for (i = 0; argv[i]; i++)
-            used += (size_t)snprintf(line + used, sizeof line - used, "%s\"%s\"", i ? " " : "", argv[i]);
-        if (method >= 2) {
-            /* As the runtime fills it: open, text, and a device or a pipe. */
-            table.count = 3;
-            for (i = 0; i < 3; i++) {
-                HANDLE handle = (HANDLE)_get_osfhandle((int)i);
-                DWORD type = FILE_TYPE_CHAR;
-                if (handle != INVALID_HANDLE_VALUE && handle != (HANDLE)(intptr_t)-2)
-                    type = GetFileType(handle) & 0xff;
-                table.flags[i] = (unsigned char)(0x81 | (type == FILE_TYPE_CHAR ? 0x40 : 0) |
-                                                 (type == FILE_TYPE_PIPE ? 0x08 : 0));
-                table.handles[i] = handle;
-            }
-            startup.StartupInfo.cbReserved2 = (WORD)sizeof table;
-            startup.StartupInfo.lpReserved2 = (LPBYTE)&table;
-        }
-        if (method == 3) {
-            startup.StartupInfo.cb = sizeof startup;
-            startup.lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)attributes;
-            flags = EXTENDED_STARTUPINFO_PRESENT;
-            if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &size) ||
-                !UpdateProcThreadAttribute(startup.lpAttributeList, 0,
-                                           PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &lax,
-                                           sizeof lax, NULL, NULL))
-                return 0xfffffffc;
-        }
-        if (!CreateProcessA(program, line, NULL, NULL, TRUE, flags, NULL, NULL,
-                            &startup.StartupInfo, &process))
-            return 0xfffffffe;
-        memset(&policy, 0, sizeof policy);
-        if (GetProcessMitigationPolicy(process.hProcess, ProcessStrictHandleCheckPolicy, &policy,
-                                       sizeof policy))
-            *strict = (long)policy.Flags;
-        WaitForSingleObject(process.hProcess, INFINITE);
-        GetExitCodeProcess(process.hProcess, &code);
-        CloseHandle(process.hProcess);
-        CloseHandle(process.hThread);
-        if (method == 3) DeleteProcThreadAttributeList(startup.lpAttributeList);
-        return code;
-    }
-}
-
-int main(void) {
-    const char *out = getenv("CABIN_OUT_DIR");
-    const char *cc = getenv("CABIN_CC");
-    static struct tally tallies[METHODS];
-    char object[4096], object_flag[4100];
-    int run, turn, method, kept;
-    snprintf(object, sizeof object, "%s/greet.obj", out);
-    snprintf(object_flag, sizeof object_flag, "/Fo%s", object);
-    for (method = 0; method < METHODS; method++) tallies[method].strict = -1;
-    {
-        const char *const cl[] = {"cc", "/nologo", "/Zl", "/c", "vendor/greet.c", object_flag, NULL};
-        /* The ways take turns at going first. */
-        for (run = 0; run < RUNS; run++) {
-            for (turn = 0; turn < METHODS; turn++) {
-                struct tally *tally;
-                ULONGLONG began, took;
-                unsigned status;
-                int made;
-                method = (run + turn) % METHODS;
-                tally = &tallies[method];
-                DeleteFileA(object);
-                began = GetTickCount64();
-                status = start(method, cc, cl, &tally->strict);
-                took = GetTickCount64() - began;
-                made = GetFileAttributesA(object) != INVALID_FILE_ATTRIBUTES;
-                if (status == 0 && made) {
-                    tally->passed_ms += took;
-                    continue;
-                }
-                if (tally->failed < KEPT)
-                    snprintf(tally->detail[tally->failed], sizeof tally->detail[0],
-                             " [run=%d status=0x%x ms=%llu made=%d]", run, status, took, made);
-                tally->failed++;
-            }
-        }
-    }
-    fprintf(stderr, "\nPROBE-AB tmp=%s table=[%02x:%p %02x:%p %02x:%p] std=[%p %p %p]\n",
-            getenv("TMP"), table.flags[0], (void *)table.handles[0], table.flags[1],
-            (void *)table.handles[1], table.flags[2], (void *)table.handles[2],
-            (void *)GetStdHandle(STD_INPUT_HANDLE), (void *)GetStdHandle(STD_OUTPUT_HANDLE),
-            (void *)GetStdHandle(STD_ERROR_HANDLE));
-    for (method = 0; method < METHODS; method++) {
-        const struct tally *tally = &tallies[method];
-        int passed = RUNS - tally->failed;
-        fprintf(stderr, "PROBE-AB cl %s runs=%d failed=%d strict=%ld passed-ms=%llu", METHOD[method],
-                RUNS, tally->failed, tally->strict, passed ? tally->passed_ms / passed : 0);
-        for (kept = 0; kept < tally->failed && kept < KEPT; kept++) fputs(tally->detail[kept], stderr);
-        fputc('\n', stderr);
-    }
-    return 1;
-}
-"#;
-
-/// PROBE (never merge): runs [`PROBE_AB_SCRIPT`] again and again for 36
-/// minutes, printing each run's report.
-#[cfg(windows)]
-fn probe_ab() {
-    require_c_and_cxx_build_tools();
-    let dir = TempDir::new().unwrap();
-    write_tools_package(dir.path(), PROBE_AB_SCRIPT);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(36 * 60);
-    let mut round = 0;
-    while std::time::Instant::now() < deadline {
-        round += 1;
-        let output = cabin_in(dir.path(), &["build"]).output().unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let lines: Vec<_> = stderr
-            .lines()
-            .filter(|line| line.contains("PROBE-AB"))
-            .collect();
-        if lines.is_empty() {
-            println!(
-                "PROBE-AB round {round} NO SUMMARY {:?}\n{stderr}",
-                output.status
-            );
-        }
-        for line in lines {
-            println!("round {round}: {}", line.trim_start_matches([' ', '│']));
-        }
-    }
-}
-
-#[cfg(windows)]
-#[test]
-#[ignore = "probe"]
-fn probe_ab_1() {
-    probe_ab();
-}
-
-#[cfg(windows)]
-#[test]
-#[ignore = "probe"]
-fn probe_ab_2() {
-    probe_ab();
-}
-
-#[cfg(windows)]
-#[test]
-#[ignore = "probe"]
-fn probe_ab_3() {
-    probe_ab();
-}
-
-#[cfg(windows)]
-#[test]
-#[ignore = "probe"]
-fn probe_ab_4() {
-    probe_ab();
 }
 
 /// A build needs the scripts of what it builds, and no other is built,
@@ -2112,4 +1866,147 @@ fn a_build_script_supplies_a_library_from_pkg_config() {
     write_greet_consumer(dir.path());
     let said = printed(&run("consumer", &[]).success());
     assert!(said.contains("\ntwo\n"), "{said}");
+}
+
+/// PROBE (never merge).
+#[test]
+fn probe_a_failing_compile_is_shown() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let root = assert_fs::fixture::ChildPath::new(dir.path());
+    root.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+c-standard = "c11"
+interface-c-standard = "c11"
+
+[target.greet]
+type = "library"
+sources = []
+
+[target.app]
+type = "executable"
+sources = ["src/main.c"]
+deps = ["greet"]
+"#,
+        )
+        .unwrap();
+    root.child("src/main.c")
+        .write_str(
+            r"#include <stdio.h>
+const char *greet(void);
+int main(void) { puts(greet()); return 0; }
+",
+        )
+        .unwrap();
+    root.child("vendor/greet.c")
+        .write_str(
+            r#"#include <stdio.h>
+const char *greet(void) { return "built by the script" }
+"#,
+        )
+        .unwrap();
+    root.child("build.c")
+        .write_str(
+            r#"#define _POSIX_C_SOURCE 200809L
+#define _CRT_SECURE_NO_WARNINGS
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+/* Runs `program` with `argv` and waits for it, without a shell. */
+static int run(const char *program, const char *const argv[]) {
+#ifdef _WIN32
+    /* Not `_spawnv`: confined, the compiler it starts fails now and then
+       (docs/build-scripts.md, "Limits to know"). */
+    static char line[32768];
+    STARTUPINFOA startup = {sizeof startup};
+    PROCESS_INFORMATION process;
+    DWORD code = 1;
+    size_t used = 0;
+    size_t i;
+    for (i = 0; argv[i]; i++)
+        used += (size_t)snprintf(line + used, sizeof line - used, "%s\"%s\"", i ? " " : "", argv[i]);
+    /* The Microsoft tools report errors on standard output, and Cabin
+       shows the end of a failed script's standard error. */
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdOutput = startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    if (!CreateProcessA(program, line, NULL, NULL, TRUE, 0, NULL, NULL, &startup, &process)) return -1;
+    WaitForSingleObject(process.hProcess, INFINITE);
+    GetExitCodeProcess(process.hProcess, &code);
+    CloseHandle(process.hProcess);
+    CloseHandle(process.hThread);
+    return (int)code;
+#else
+    int status = 0;
+    pid_t child = fork();
+    if (child == 0) {
+        execv(program, (char *const *)argv);
+        _exit(127);
+    }
+    if (child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status)) return -1;
+    return WEXITSTATUS(status);
+#endif
+}
+
+int main(void) {
+    const char *out = getenv("CABIN_OUT_DIR");
+    const char *cc = getenv("CABIN_CC");
+    const char *ar = getenv("CABIN_AR");
+    int msvc = strcmp(getenv("CABIN_TARGET_DIALECT"), "msvc") == 0;
+    char object[4096], library[4096], object_flag[4100], library_flag[4100];
+    FILE *file;
+    int status;
+    if (!cc || !ar) return 1;
+    snprintf(object, sizeof object, "%s/greet.%s", out, msvc ? "obj" : "o");
+    snprintf(library, sizeof library, "%s/%s", out, msvc ? "greet.lib" : "libgreet.a");
+    snprintf(object_flag, sizeof object_flag, "/Fo%s", object);
+    snprintf(library_flag, sizeof library_flag, "/OUT:%s", library);
+    {
+        /* `/Zl` names no C runtime, so the object links with any. */
+        const char *const cl[] = {"cc", "/nologo", "/Zl", "/c", "vendor/greet.c", object_flag, NULL};
+        const char *const lib[] = {"ar", "/nologo", library_flag, object, NULL};
+        const char *const compile[] = {"cc", "-c", "vendor/greet.c", "-o", object, NULL};
+        const char *const archive[] = {"ar", "rcs", library, object, NULL};
+        if ((status = run(cc, msvc ? cl : compile)) != 0) {
+            fprintf(stderr, "%s: exit status %d (0x%x)\n", cc, status, (unsigned)status);
+            return 1;
+        }
+        if ((status = run(ar, msvc ? lib : archive)) != 0) {
+            fprintf(stderr, "%s: exit status %d (0x%x)\n", ar, status, (unsigned)status);
+            return 1;
+        }
+    }
+    if (!(file = fopen(getenv("CABIN_RESULT_FILE"), "w"))) return 1;
+    fprintf(file, "external greet\nlink-file greet %s\n", library);
+    return fclose(file) != 0;
+}
+"#,
+        )
+        .unwrap();
+
+    let output = cabin_in(dir.path(), &["build"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    println!("PROBE-DIAG {stderr}");
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("greet.c") && stderr.contains("exit status"),
+        "{stderr}"
+    );
+    if cfg!(windows) {
+        assert!(
+            stderr.contains("error C") && stderr.contains("exit status 2 (0x2)"),
+            "{stderr}"
+        );
+    }
 }
