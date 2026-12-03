@@ -48,6 +48,10 @@ pub const BUILD_SCRIPT_DIR: &str = ".build-script";
 /// with `.`.
 pub const SHARED_LIBRARY_DIR: &str = ".shared";
 
+/// As [`SHARED_LIBRARY_DIR`], for the plugins the package builds: a
+/// directory a program searches for shared libraries holds no plugin.
+pub const PLUGIN_DIR: &str = ".plugins";
+
 /// The entry of [`BUILD_SCRIPT_DIR`] a build script writes its outputs
 /// to: the generated sources and headers the package's targets take in.
 pub const BUILD_SCRIPT_OUT_DIR: &str = "out";

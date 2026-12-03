@@ -1,6 +1,6 @@
 use crate::error::BuildError;
 use crate::{LibraryExport, PlannedStandardError, StandardViolation};
-use cabin_core::{SourceLanguage, Target, macro_name};
+use cabin_core::{SourceLanguage, Target, TargetKind, macro_name};
 use cabin_driver::Dialect;
 use cabin_workspace::PackageGraph;
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
@@ -416,21 +416,34 @@ fn reverse_postorder<T: Copy + Eq + std::hash::Hash>(
     post
 }
 
-/// Every target `start` depends on, through any edge.
+/// Every target `start` depends on, through any edge but one to a
+/// plugin: nothing links a plugin, so what lies past one is in another
+/// linked image.
 pub(super) fn dependencies_of<'a>(
     start: &'a TargetId,
     resolved: &'a HashMap<TargetId, Vec<TargetDepEdge>>,
+    req: &'a PlanRequest<'_>,
 ) -> Vec<&'a TargetId> {
     let deps = |tid: &'a TargetId| -> Vec<&'a TargetId> {
         let edges = resolved.get(tid).into_iter().flatten();
-        edges.map(|edge| &edge.to).collect()
+        let linked = edges.filter(|edge| !is_plugin(req, &edge.to));
+        linked.map(|edge| &edge.to).collect()
     };
     reverse_postorder(deps(start), &deps)
 }
 
+pub(super) fn kind_of(req: &PlanRequest<'_>, tid: &TargetId) -> Option<TargetKind> {
+    find_target(&req.graph.packages[tid.0].package, &tid.1).map(|target| target.kind)
+}
+
 pub(super) fn is_shared_library(req: &PlanRequest<'_>, tid: &TargetId) -> bool {
-    find_target(&req.graph.packages[tid.0].package, &tid.1)
-        .is_some_and(|target| target.kind.produces_shared_library())
+    kind_of(req, tid) == Some(TargetKind::SharedLibrary)
+}
+
+/// Whether a dependent of `tid` only has it built: its link reaches
+/// neither a plugin nor anything through one.
+pub(super) fn is_plugin(req: &PlanRequest<'_>, tid: &TargetId) -> bool {
+    kind_of(req, tid) == Some(TargetKind::Plugin)
 }
 
 /// Where the link of `start` goes on from each target it reaches.  A
@@ -452,6 +465,7 @@ fn link_successors<'a>(
             .into_iter()
             .flatten()
             .filter(|edge| edge.public || !linked_whole)
+            .filter(|edge| !is_plugin(req, &edge.to))
             .map(|edge| &edge.to)
             .collect()
     }
@@ -652,15 +666,16 @@ pub(super) fn library_export(
 }
 
 /// The directories of the shared libraries `start` loads when it runs,
-/// those its shared libraries load in turn included.
+/// those its shared libraries and the plugins it names load in turn
+/// included.
 ///
 /// # Errors
 ///
-/// [`BuildError::SharedLibraryNameCollision`] when two of them share a
-/// target name, and with it a file name: the loader finds a shared
-/// library by its file name, so a process holds one of the two.  Names
-/// that differ only in case are one name to Windows and to a file
-/// system that ignores case.
+/// [`BuildError::SharedLibraryNameCollision`] when two of them, `start`
+/// and the plugins it names included, share a file name: the loader
+/// finds a loaded file by its name, so a process holds one of the two.
+/// Names that differ only in case are one name to Windows and to a
+/// file system that ignores case.
 pub(super) fn shared_library_dirs(
     start: &TargetId,
     resolved: &HashMap<TargetId, Vec<TargetDepEdge>>,
@@ -669,15 +684,21 @@ pub(super) fn shared_library_dirs(
 ) -> Result<Vec<Utf8PathBuf>, BuildError> {
     let deps = |tid: &TargetId| -> Vec<&TargetId> {
         let edges = resolved.get(tid).into_iter().flatten();
-        edges.map(|edge| &edge.to).collect()
+        // A plugin is loaded by the target that names it.
+        let loaded = edges.filter(|edge| tid == start || !is_plugin(req, &edge.to));
+        loaded.map(|edge| &edge.to).collect()
     };
     let mut named: HashMap<String, &TargetId> = HashMap::new();
     let mut dirs: Vec<Utf8PathBuf> = Vec::new();
     for tid in reverse_postorder([start], &deps) {
-        if !is_shared_library(req, tid) {
-            continue;
-        }
-        if let Some(first) = named.insert(tid.1.to_ascii_lowercase(), tid) {
+        let file = match kind_of(req, tid) {
+            Some(TargetKind::SharedLibrary) => {
+                req.dialect.shared_library_name(&tid.1, &req.platform)
+            }
+            Some(TargetKind::Plugin) => req.dialect.plugin_name(&tid.1, &req.platform),
+            _ => continue,
+        };
+        if let Some(first) = named.insert(file.to_ascii_lowercase(), tid) {
             return Err(BuildError::SharedLibraryNameCollision {
                 target: format_target_id(start, req.graph),
                 first: format_target_id(first, req.graph),
@@ -686,6 +707,7 @@ pub(super) fn shared_library_dirs(
         }
         // Its own directory: `layout::SHARED_LIBRARY_DIR`.
         if tid != start
+            && !is_plugin(req, tid)
             && let Some(dir) = output_for_target.get(tid).and_then(|lib| lib.parent())
         {
             dirs.push(dir.to_owned());

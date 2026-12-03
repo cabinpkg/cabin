@@ -371,7 +371,7 @@ pub struct ArchiveAction {
 pub enum LinkOutput {
     /// A program.
     Executable,
-    /// A shared library that other links take.
+    /// A shared library that other links take, or a plugin.
     SharedLibrary(SharedLibraryFormat),
 }
 
@@ -383,6 +383,9 @@ pub enum SharedLibraryFormat {
     Elf,
     /// Apple platforms.
     MachO,
+    /// A plugin for Apple platforms: a bundle, which a program loads
+    /// and no link takes.
+    MachOBundle,
     /// Windows, where dependents link the import library the same
     /// link writes, not the library itself.
     Coff { import_library: Utf8PathBuf },

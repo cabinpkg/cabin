@@ -6862,6 +6862,175 @@ fn two_shared_libraries_of_one_name_in_a_program_are_refused() {
     );
 }
 
+/// A plugin's modules, and those of what it links, are its own: the
+/// target that names it is not scanned for imports of them.
+#[test]
+fn a_plugin_s_modules_are_no_dependent_s_to_import() {
+    let cxx20 = |mut target: CoreTarget| {
+        let standard = cabin_core::CxxStandard::Cxx20;
+        target.language.cxx_standard = Some(cabin_core::StandardDeclaration::Declared(standard));
+        target
+    };
+    let package = Package::new(
+        pkg_name("proj"),
+        version(),
+        vec![
+            cxx20(target(
+                "codec",
+                TargetKind::Library,
+                &["src/codec.cppm"],
+                &[],
+            )),
+            cxx20(target(
+                "answer",
+                TargetKind::Plugin,
+                &["src/answer.cppm"],
+                &["codec"],
+            )),
+            cxx20(target(
+                "app",
+                TargetKind::Executable,
+                &["src/main.cc"],
+                &["answer"],
+            )),
+        ],
+        Vec::new(),
+    )
+    .unwrap();
+    let graph = single_package_graph(package, "/abs/proj");
+    let tc = toolchain();
+    let mut req = plan_request(&graph, &tc, "/abs/proj/build");
+    req.modules = Ok(cabin_driver::ModuleSupport {
+        format: cabin_driver::ModuleFormat::Clang,
+        scanner: Some(Utf8PathBuf::from("/usr/bin/clang-scan-deps")),
+        scan_compiler: None,
+    });
+    let bg = plan(&req).unwrap();
+    let collated: Vec<&str> = bg
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            BuildAction::Collate(collate) => Some(collate.target.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(collated, ["proj:codec", "proj:answer"]);
+}
+
+/// A plugin is linked like a shared library, and into nothing: what
+/// names it in `deps` has it built and is told where it is, and links
+/// neither the plugin nor what the plugin links.
+#[test]
+fn a_plugin_is_built_for_its_dependents_and_linked_into_none() {
+    let package = Package::new(
+        pkg_name("proj"),
+        version(),
+        vec![
+            target("base", TargetKind::Library, &["src/base.c"], &[]),
+            target("codec", TargetKind::SharedLibrary, &["src/codec.c"], &[]),
+            target(
+                "answer",
+                TargetKind::Plugin,
+                &["src/answer.cc"],
+                &["base", "codec"],
+            ),
+            target("app", TargetKind::Executable, &["src/main.c"], &["answer"]),
+        ],
+        Vec::new(),
+    )
+    .unwrap();
+    let graph = single_package_graph(package, "/abs/proj");
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.selected = Some(vec![ManifestTargetSelector {
+        package: None,
+        name: "app".to_owned(),
+    }]);
+    let bg = plan(&req).unwrap();
+    let dir = Utf8PathBuf::from("/abs/build/dev/packages/proj/.plugins/answer");
+    let key = ("proj".to_owned(), "app".to_owned());
+
+    let plugin = link_of(&bg, "answer.so");
+    assert_eq!(
+        plugin.produces,
+        LinkOutput::SharedLibrary(SharedLibraryFormat::Elf)
+    );
+    assert_eq!(libraries_of(plugin), ["libbase.a", "libcodec.so"]);
+    assert_eq!(plugin.rpath, [shared_dir("proj", "codec")]);
+    let app = link_of(&bg, "app");
+    assert!(libraries_of(app).is_empty(), "{:?}", app.inputs);
+    // The program that loads the plugin loads `codec` with it.
+    assert_eq!(app.rpath, [shared_dir("proj", "codec")]);
+    // The C++ runtime is the plugin's to link.
+    assert_eq!(app.linker, "/usr/bin/cc");
+    let mut pic: Vec<&str> = compile_actions(&bg)
+        .into_iter()
+        .filter(|compile| compile.arguments.pic)
+        .filter_map(|compile| compile.source.file_name())
+        .collect();
+    pic.sort_unstable();
+    assert_eq!(pic, ["answer.cc", "base.c", "codec.c"]);
+    // No edge of the build ties the plugin to `app`.
+    assert!(bg.default_outputs.contains(&dir.join("answer.so")));
+    assert_eq!(
+        bg.plugins[&key],
+        [("answer".to_owned(), dir.join("answer.so"))]
+    );
+
+    // A plugin is loaded by what names it, not by what links that.
+    let mut indirect = graph.clone();
+    let targets = &mut indirect.packages[0].package.targets;
+    targets.push(target(
+        "wrap",
+        TargetKind::Library,
+        &["src/wrap.c"],
+        &["answer"],
+    ));
+    targets.push(target(
+        "tool",
+        TargetKind::Executable,
+        &["src/tool.c"],
+        &["wrap"],
+    ));
+    // `libcodec.so` is the file of the shared library `codec` too.
+    targets.push(target(
+        "libcodec",
+        TargetKind::Plugin,
+        &["src/p.c"],
+        &["codec"],
+    ));
+    let mut indirect = plan_request(&indirect, &tc, "/abs/build");
+    indirect.selected = Some(vec![ManifestTargetSelector {
+        package: None,
+        name: "tool".to_owned(),
+    }]);
+    assert!(link_of(&plan(&indirect).unwrap(), "tool").rpath.is_empty());
+    indirect.selected.as_mut().unwrap()[0].name = "libcodec".to_owned();
+    let err = plan(&indirect).unwrap_err();
+    assert!(
+        matches!(&err, BuildError::SharedLibraryNameCollision { target, .. } if target == "proj:libcodec"),
+        "{err:?}"
+    );
+
+    req.platform = cabin_core::TargetPlatform::from_triple("aarch64-apple-darwin").unwrap();
+    let bundle = plan(&req).unwrap();
+    assert_eq!(
+        link_of(&bundle, "answer.so").produces,
+        LinkOutput::SharedLibrary(SharedLibraryFormat::MachOBundle)
+    );
+
+    req.dialect = Dialect::Msvc;
+    req.platform = cabin_core::TargetPlatform::from_triple("x86_64-pc-windows-msvc").unwrap();
+    let bg = plan(&req).unwrap();
+    // Not the import library its link writes.
+    assert_eq!(bg.plugins[&key][0].1, dir.join("answer.dll"));
+    assert!(libraries_of(link_of(&bg, "app.exe")).is_empty());
+    // Windows looks for `codec.dll` on the program's `PATH`.
+    assert_eq!(bg.dll_dirs[&key], [shared_dir("proj", "codec")]);
+    let compiles = compile_actions(&bg);
+    assert!(compiles.iter().all(|c| c.arguments.dynamic_runtime));
+}
+
 #[test]
 fn the_build_machine_builds_no_shared_library() {
     let graph = shared_library_fixture("src/api.c");

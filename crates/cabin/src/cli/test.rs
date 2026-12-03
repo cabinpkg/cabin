@@ -493,8 +493,9 @@ fn populate_test_env_overlay(
             profile_dir: &profile_dir,
             inherited_build_dirs_in_use: in_use.as_deref(),
         });
-        failure = crate::cli::run::add_dll_dirs(&mut exe.env, build_graph, &exe.package, &exe.target)
-            .err();
+        failure =
+            crate::cli::run::add_loaded_files(&mut exe.env, build_graph, &exe.package, &exe.target)
+                .err();
     });
     if let Some(err) = failure {
         return Err(err);
@@ -753,6 +754,7 @@ mod tests {
             )]),
             dll_dirs: std::collections::BTreeMap::new(),
             exports: std::collections::BTreeMap::new(),
+            plugins: std::collections::BTreeMap::new(),
             compile_commands: Vec::new(),
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),

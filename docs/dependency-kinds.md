@@ -97,7 +97,7 @@ gen = { path = "../gen", targets = ["gen"] }
 
 The build machine then builds the listed targets, and the libraries a listed executable links,
 instead of the dependency's other targets.  Each name must be a library, header-only, or executable target of that dependency
-(the build machine does not build a `shared-library` target yet);
+(the build machine does not build a `shared-library` or `plugin` target yet);
 an unknown name, a test or example target, or a target whose `required-features` the build context
 leaves off is an error.  When several edges reach one dependency, the build machine builds every
 listed target, plus the default targets if any edge omits `targets`.  A member's

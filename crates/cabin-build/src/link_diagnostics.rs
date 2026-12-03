@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cabin_driver::Dialect;
 
-use crate::layout::SHARED_LIBRARY_DIR;
+use crate::layout::{PLUGIN_DIR, SHARED_LIBRARY_DIR};
 
 /// Parsed picture of one failing link action.  Only the *first*
 /// failure ninja reports is extracted; secondary failures in a
@@ -250,8 +250,8 @@ type Reading = (FailedStep, String, String);
 /// platform-dependent build-root noise.  A two-component tail is a
 /// bare link output and a three-component tail a scoped one, since a
 /// bare package writes nothing at that depth; a deeper tail is an
-/// object file, or a shared library in the directory named after its
-/// target ([`SHARED_LIBRARY_DIR`]).
+/// object file, or a shared library or plugin in the directory named
+/// after its target ([`SHARED_LIBRARY_DIR`], [`PLUGIN_DIR`]).
 fn find_failed_target(output: &str, dialect: Dialect) -> Option<(Vec<Reading>, bool)> {
     let mut lines = output.lines();
     while let Some(line) = lines.next() {
@@ -324,10 +324,11 @@ fn readings(tail: &[&str], dialect: Dialect) -> Vec<Reading> {
             if tail.len() >= 5 && tail[2] == "obj" {
                 candidates.push(compile(format!("{}/{}", tail[0], tail[1]), tail[3]));
             }
-            if tail.len() == 4 && tail[1] == SHARED_LIBRARY_DIR {
+            let loaded = |dir: &str| dir == SHARED_LIBRARY_DIR || dir == PLUGIN_DIR;
+            if tail.len() == 4 && loaded(tail[1]) {
                 candidates.push(shared(tail[0].to_owned(), tail[2]));
             }
-            if tail.len() == 5 && tail[2] == SHARED_LIBRARY_DIR {
+            if tail.len() == 5 && loaded(tail[2]) {
                 candidates.push(shared(format!("{}/{}", tail[0], tail[1]), tail[3]));
             }
             candidates
@@ -403,6 +404,11 @@ mod tests {
                 r"FAILED: build\dev\packages\acme\mylib\.shared\core\core.dll build\dev\packages\acme\mylib\.shared\core\core.lib",
                 Dialect::Msvc,
                 "acme/mylib",
+            ),
+            (
+                "FAILED: build/dev/packages/mylib/.plugins/core/core.so",
+                Dialect::GnuLike,
+                "mylib",
             ),
         ] {
             let failures = parse_link_failure_candidates(&format!("{line}\nld ...\n"), dialect);

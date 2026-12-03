@@ -833,7 +833,7 @@ pub fn explain_target(
         languages: languages.into_iter().map(str::to_owned).collect(),
         deps: target.deps.iter().map(|d| d.reference.clone()).collect(),
         required_features: target.required_features.clone(),
-        is_buildable: kind.is_linkable() || kind.produces_executable(),
+        is_buildable: !kind.is_header_only(),
         is_test: kind.is_test(),
         is_dev_only: kind.is_dev_only(),
     })

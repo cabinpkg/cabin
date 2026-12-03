@@ -733,14 +733,26 @@ fn interface_defines_parse_on_libraries_only() {
     );
 
     let err = parse_project_err(&target(
-        "executable",
+        "plugin",
         r#"sources = ["main.c"]
-                interface-defines = ["FOO"]"#,
+                deps = [{ name = "other", public = true }]"#,
     ));
     assert!(
-        matches!(&err, ManifestError::InterfaceFieldOnNonLibrary { field, .. } if *field == "interface-defines"),
+        matches!(&err, ManifestError::InterfaceFieldOnNonLibrary { field, .. } if *field == "public"),
         "{err:?}"
     );
+
+    for kind in ["executable", "plugin"] {
+        let err = parse_project_err(&target(
+            kind,
+            r#"sources = ["main.c"]
+                interface-defines = ["FOO"]"#,
+        ));
+        assert!(
+            matches!(&err, ManifestError::InterfaceFieldOnNonLibrary { field, .. } if *field == "interface-defines"),
+            "{err:?}"
+        );
+    }
 }
 
 #[test]

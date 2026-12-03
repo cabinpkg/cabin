@@ -218,7 +218,7 @@ volume, is not looked up on its own.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `type` | string | yes | - | Target kind.  One of `library`, `shared-library`, `header-only`, `executable`, `test`, `example`.  Each kind describes artifact role only; a target may freely mix `.c` and C++ sources.  See [Targets](targets.md). |
+| `type` | string | yes | - | Target kind.  One of `library`, `shared-library`, `plugin`, `header-only`, `executable`, `test`, `example`.  Each kind describes artifact role only; a target may freely mix `.c` and C++ sources.  See [Targets](targets.md). |
 | `sources` | array of strings | no | `[]` | Source files, relative to the manifest directory (no `..`). |
 | `include-dirs` | array of strings | no | `[]` | Additional include directories, relative to the manifest directory (no `..`, no absolute paths).  A dependency's entries reach its consumers' compile lines, so they may never point outside the declaring package. |
 | `defines` | array of strings | no | `[]` | Preprocessor definitions for this target's own compiles, e.g. `"FOO=1"`; never reach consumers.  Rejected on `header-only`, which compiles nothing. |
@@ -465,8 +465,9 @@ So with `app -> net -> util` above, `app` compiles against `net`'s interface but
 while `fmt`'s reaches `app` through the public edge.  Linking ignores visibility: every library in
 the dependency closure joins the final link of each executable that depends on it, private edges
 included, in dependency order (dependents first).  A
-[shared library](targets.md#what-gets-linked) is the exception: what depends on one does not link
-the shared library's private dependencies again.
+[shared library](targets.md#what-gets-linked) is one exception: what depends on one does not link
+the shared library's private dependencies again.  A [plugin](targets.md#plugins) is the other: no
+link takes it, nor a library reached only through it.
 
 Two dependencies that reach one compile with different values for the same macro fail the build,
 naming both dependency paths; agreeing values (`FOO` and `FOO=1`) count once.  A target's own

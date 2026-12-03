@@ -120,6 +120,8 @@ program does not need its build.  A shared library is never copied with a progra
   it is not installed.
 - One a package names through raw `ldflags` is found only where those flags said.
 
+A [`plugin` target](targets.md#plugins) the program names in `deps` is not copied either.
+
 Cabin knows its own `shared-library` targets.  It tells any other such library by its file's
 header (an ELF shared object, a Mach-O dynamic library, a DLL, an import library in MSVC's format)
 or, for an Apple text stub, by the name `.tbd`.  It does not recognize a MinGW import library
