@@ -395,6 +395,8 @@ Common fields:
   (`links = "z"`), enforced unique across a resolution graph; see [`links`](manifest.md#links).
 - `instruction-sets`: x86 instruction sets one of the target's C or C++ sources may use beyond the
   platform baseline; see [Per-source instruction sets](#per-source-instruction-sets).
+- `c-pch`, `cxx-pch`, `pch-exclude`: a header the target's C or C++ sources compile after,
+  precompiled, and the sources that do without it; see [Precompiled headers](#precompiled-headers).
 
 Cross-package deps must reach the consumer through a `[dependencies]` edge.  `[dev-dependencies]`
 are never linked into ordinary targets; the dev-only kinds (`test`, `example`) may additionally
@@ -462,6 +464,76 @@ since it exposes every intrinsic without one.  Off x86 (an `arch` other than `x8
 and `x86_64`) the table is ignored, like a non-matching `cfg`, so a source that guards its
 intrinsics with `#ifdef` builds on every platform.  The names are typed, so registry packages keep
 them, unlike raw `cflags`.
+
+### Precompiled headers
+
+A target whose sources share a heavy set of includes can name a header that collects them, and
+Cabin precompiles it once instead of parsing it again for every source:
+
+```toml
+[target.app]
+type = "executable"
+sources = ["src/main.cc", "src/parse.cc", "src/legacy.cc", "src/hash.c"]
+cxx-pch = "src/pch.h"
+c-pch = "src/c_pch.h"
+pch-exclude = ["src/legacy.cc"]
+```
+
+The key names the language: `cxx-pch` serves the target's C++ sources, `c-pch` its C sources.
+The value is a path inside the package, relative to `cabin.toml`.  `pch-exclude` lists sources
+that compile without it, each exactly as `sources` or a
+[conditional list](#platform-conditional-sources) names it; there are no globs.  Each source that
+reads the header compiles as if `#include "src/pch.h"` came ahead of its first line.  The header
+belongs to the target alone: it never reaches the target's dependents, and a `header-only` target
+cannot declare one.
+
+The header is a forced prefix, so keep every source buildable without it.  A source still
+includes what it uses, and each builds with `--no-pch`, which compiles the target with no
+precompiled header and no prefix.  What the header defines is visible in every source that reads
+it, and a source cannot define a macro the header reads ahead of it.  A compile that reads the
+header refuses flags that force an include or manage a precompiled header themselves, since the
+header comes first: flags that start with `-include` or `-imacros`, `--include` and `--imacros`
+with or without `=`, and flags that start with `/FI`, `/Yc`, `/Yu` or `/Fp` (or `-FI`, `-Yc`, `-Yu`,
+`-Fp`).  Include such a header from the
+precompiled one instead.
+
+Cabin precompiles the header once for each set of compile flags the target's sources of that
+language share, so a source with its own `instruction-sets` gets a precompiled header of its own.
+The header and what it includes are dependencies of the precompile: editing any of them
+precompiles again and recompiles the sources that read it.  Sources a build script generates read
+the header like declared ones, and the header may include a header a build script generates.  The
+build script itself, and a library a build script supplies as `external`, compile without it.
+
+| Compiler | What Cabin passes |
+|----------|-------------------|
+| GCC | `-x c++-header` writes a `.gch`; a source reads it through `-include` of a stub beside it. When GCC rejects the `.gch`, `-Winvalid-pch` says why and the stub stops the compile with `#error`, so a source never quietly compiles without it. |
+| Clang, Apple Clang | `-x c++-header` writes a `.pch`; a source reads it with `-include-pch`, and Clang stops the compile when it does not match. |
+| MSVC `cl.exe`, `clang-cl` | `/Yc` writes the `.pch` from a generated source; a source reads it with `/Yu`, `/FI`, and `/Fp`. The object the precompile writes is linked into the target, or archived into its library. |
+
+Some compiles do without the header:
+
+- a source in `pch-exclude`;
+- a C++ module interface unit (`.cppm` and the other module extensions), since nothing may come
+  ahead of a module's declaration;
+- with GCC, every compile of a target that uses [C++ modules](#c-modules), since GCC reads no
+  precompiled header in a compile with modules enabled.  With Clang, a source that imports a
+  module reads the precompiled header, and so does its scan;
+- every compile, when Cabin does not know how the compiler precompiles a header.
+
+`--verbose` names each source that compiles without the declared header and why.  A header that
+no compile reads at all is a warning, and nothing is precompiled for it.
+
+`cabin check` and `compile_commands.json` give each source the header itself (`-include`,
+`/FI`) rather than the precompiled form, which only the compiler that wrote it can read.  A check
+of a source that imports a module is the exception: it compiles with the precompiled form, as the
+build does.  Under `--no-pch` neither has a prefix.
+
+A [compiler wrapper](compiler-cache.md) still runs every compile.  ccache does not cache a
+compile that reads a precompiled header unless it is configured for them
+(`sloppiness = pch_defines,time_macros`, and for Clang `-Xclang -fno-pch-timestamp`), which Cabin
+leaves to you.
+
+`cabin package` archives the header, and the registry verifier requires it, like a source.
 
 ## Default-build vs. explicit selection
 

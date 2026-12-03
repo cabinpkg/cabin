@@ -157,6 +157,30 @@ fn simd_dispatch_builds_and_runs() {
 }
 
 #[test]
+fn precompiled_headers_builds_and_runs_with_and_without_them() {
+    require_c_and_cxx_build_tools();
+    let dir = copy_example("precompiled-headers");
+    for no_pch in [false, true] {
+        let mut cmd = cabin();
+        cmd.args(["run", "--manifest-path"])
+            .arg(dir.path().join("cabin.toml"))
+            .arg("--build-dir")
+            .arg(dir.path().join("build"));
+        if no_pch {
+            cmd.arg("--no-pch");
+        }
+        let output = cmd.assert().success().get_output().clone();
+        let stdout = String::from_utf8(output.stdout).expect("stdout is utf-8");
+        assert!(
+            stdout
+                .replace("\r\n", "\n")
+                .ends_with("word counts:\nbuild 1\nfast 1\npch 2\nchecksum 844\n"),
+            "--no-pch: {no_pch}: stdout = {stdout}"
+        );
+    }
+}
+
+#[test]
 fn platform_cfg_builds_and_runs() {
     require_c_and_cxx_build_tools();
     let dir = copy_example("platform-cfg");

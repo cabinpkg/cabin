@@ -333,6 +333,12 @@ pub(crate) struct RawTarget {
     #[serde(default, rename = "instruction-sets")]
     pub(crate) instruction_sets:
         std::collections::BTreeMap<Utf8PathBuf, Vec<cabin_core::InstructionSet>>,
+    #[serde(default, rename = "c-pch")]
+    pub(crate) c_pch: Option<Utf8PathBuf>,
+    #[serde(default, rename = "cxx-pch")]
+    pub(crate) cxx_pch: Option<Utf8PathBuf>,
+    #[serde(default, rename = "pch-exclude")]
+    pub(crate) pch_exclude: std::collections::BTreeSet<Utf8PathBuf>,
 }
 
 /// One row of `[dependencies]`, `[dev-dependencies]`, or

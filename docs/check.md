@@ -104,7 +104,9 @@ are validated through the targets that include them.
   analysis, no code generation) and stops there - producing only diagnostics.
 
 Both write the same `compile_commands.json`, so editor tooling (clangd) sees a consistent database
-regardless of which you run.  For the related source-tooling commands, see [`cabin fmt`](fmt.md)
+regardless of which you run.  A check reads a target's
+[precompiled header](targets.md#precompiled-headers) as the header itself rather than precompiling
+it, except where a source imports a C++ module; `cabin check --no-pch` checks without it.  For the related source-tooling commands, see [`cabin fmt`](fmt.md)
 (formatting) and [`cabin tidy`](tidy.md) (static analysis).
 
 ## Toolchain support

@@ -273,11 +273,19 @@ pub fn plan_products(graph: &BuildGraph) -> impl Iterator<Item = &Utf8Path> {
         match action {
             BuildAction::Compile(compile) => {
                 products.push(match &compile.mode {
-                    CompileMode::Object => &compile.object,
+                    CompileMode::Object | CompileMode::Precompile(_) => &compile.object,
                     CompileMode::SyntaxOnly { stamp } => stamp,
                     CompileMode::Scan { report, .. } => report,
                 });
                 products.extend(&compile.depfile);
+                // The stub is the writer's, not the command's, and MSVC
+                // writes the artifact beside the object.
+                if let CompileMode::Precompile(pch) = &compile.mode {
+                    products.extend(&pch.stub);
+                    if pch.artifact != compile.object {
+                        products.push(&pch.artifact);
+                    }
+                }
                 if compile.mode == CompileMode::Object {
                     let modules = compile.modules.as_ref();
                     products.extend(modules.and_then(|modules| modules.interface.as_ref()));

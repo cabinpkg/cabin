@@ -965,6 +965,28 @@ sources = ["src/lib.cc"]
     assert_rejected(&archive, &pending, Reason::MissingSource);
 }
 
+/// A precompiled header is part of the target's build like a source.
+#[test]
+fn manifest_declaring_an_absent_precompiled_header_is_rejected() {
+    let dir = TempDir::new().unwrap();
+    let manifest = r#"[package]
+name = "demo"
+version = "1.2.3"
+cxx-standard = "c++20"
+
+[target.demo]
+type = "library"
+sources = ["src/lib.cc"]
+cxx-pch = "src/pch.h"
+"#;
+    let bytes = assemble(&[
+        Entry::deflated("cabin.toml", manifest.as_bytes()),
+        Entry::deflated("src/lib.cc", b"int demo() { return 0; }\n"),
+    ]);
+    let (archive, pending) = hostile_pending(&dir, &bytes);
+    assert_rejected(&archive, &pending, Reason::MissingSource);
+}
+
 /// The verifier never evaluates a predicate: a source only another
 /// platform compiles must be archived too, or that platform's
 /// consumers get a verified version they cannot build.

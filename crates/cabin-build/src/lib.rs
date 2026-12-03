@@ -38,7 +38,7 @@ pub use cabin_driver::{
 pub use check::into_check_graph;
 pub use error::{BuildError, FeatureGateFix, PlannedStandardError};
 pub use graph::{
-    BuildGraph, CompileCommand, InterfaceViolationKind, LibraryExport, StandardViolation,
+    BuildGraph, CompileCommand, InterfaceViolationKind, LibraryExport, PchNote, StandardViolation,
 };
 pub use planner::{
     BuildScript, BuildScriptInputs, BuildScriptOutput, ManifestTargetSelector, PlanRequest,
@@ -51,6 +51,6 @@ pub use standard_compat::{
 };
 pub use validate::{
     RequestedStandards, clang_cl_languages, collect_requested_standards,
-    msvc_external_includes_supported, requested_standards_of, validate_output_paths,
+    msvc_external_includes_supported, pch_formats, requested_standards_of, validate_output_paths,
     validate_planned_standards, validate_toolchain_for_backend, validate_toolchain_standards,
 };

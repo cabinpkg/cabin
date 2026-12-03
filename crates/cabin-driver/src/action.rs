@@ -52,6 +52,61 @@ pub enum CompileMode {
         /// (`clang-scan-deps`); `None` when the compiler scans.
         scanner: Option<Utf8PathBuf>,
     },
+    /// Precompile a header for the compiles that read it
+    /// ([`PchUse::Binary`]).  The source is the header itself, or for
+    /// [`PchFormat::Msvc`] the [`PrecompiledHeader::stub`], whose
+    /// object the target links like any other.
+    Precompile(Box<PrecompiledHeader>),
+}
+
+/// A header precompiled once for those of a target's compiles that
+/// share every flag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrecompiledHeader {
+    pub format: PchFormat,
+    /// The header, as the target declares it, made absolute.
+    pub header: Utf8PathBuf,
+    /// What a compile reads: GCC's `.gch`, Clang's or MSVC's `.pch`.
+    pub artifact: Utf8PathBuf,
+    /// The file Cabin writes ([`PchFormat::stub`]) beside the
+    /// artifact: for GCC, the header the compiles include, which GCC
+    /// replaces with the `.gch` of its name; for MSVC, the source
+    /// the precompile compiles.
+    pub stub: Option<Utf8PathBuf>,
+}
+
+/// How a compiler family precompiles a header.  None reads another's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PchFormat {
+    Gcc,
+    Clang,
+    Msvc,
+}
+
+impl PchFormat {
+    /// The content of [`PrecompiledHeader::stub`].  GCC includes the
+    /// header itself when it cannot use the `.gch`, having said why
+    /// under `-Winvalid-pch`: this one stops the compile there.
+    #[must_use]
+    pub const fn stub(self) -> Option<&'static str> {
+        match self {
+            Self::Gcc => Some(
+                "#error \"GCC did not use the precompiled header Cabin built for this compile; the warning above says why\"\n",
+            ),
+            Self::Clang => None,
+            Self::Msvc => Some("/* Cabin precompiles the header forced into this file. */\n"),
+        }
+    }
+}
+
+/// How a compile reads its target's precompiled header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PchUse {
+    /// The precompiled form.
+    Binary(Box<PrecompiledHeader>),
+    /// The header, included ahead of the source: what a check and a
+    /// compilation database see.
+    Text(Utf8PathBuf),
 }
 
 /// Compile one translation unit.
@@ -107,6 +162,8 @@ pub struct CompileAction {
     /// Set on a C++ compile whose target declares or imports C++
     /// modules.
     pub modules: Option<Box<ModuleCompile>>,
+    /// Set on a compile its target's precompiled header prefixes.
+    pub pch: Option<PchUse>,
     /// Human-readable description for build output (`CXX foo.o`,
     /// `CHECK foo.o`).
     pub description: String,

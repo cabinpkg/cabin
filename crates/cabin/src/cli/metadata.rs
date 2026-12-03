@@ -596,6 +596,7 @@ pub(crate) fn metadata(args: &ManifestArgs, reporter: Reporter) -> Result<()> {
         &profile,
         &toolchain_summary,
         &build_flags,
+        args.toolchain.no_pch,
     )?;
     let resolver_incompatible_standards =
         crate::cli::config::resolve_incompatible_standards_sourced(&effective_config)?;

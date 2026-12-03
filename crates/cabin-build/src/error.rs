@@ -289,6 +289,11 @@ pub enum BuildError {
     )]
     ModuleMapPath { path: Utf8PathBuf },
 
+    #[error(
+        "`{target}` declares a precompiled header, which Cabin forces ahead of each source itself, and its compiles pass `{flag}`, from its own flags or what a dependency supplies; remove that flag (include its header from the precompiled one instead), or the `c-pch`/`cxx-pch` key"
+    )]
+    PchFlagConflict { target: String, flag: String },
+
     /// A target carries `.c` source(s) but no C compiler is
     /// available.
     #[error(

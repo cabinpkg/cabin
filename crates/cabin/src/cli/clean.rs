@@ -189,6 +189,7 @@ pub(super) fn clean_protected_source_paths(graph: &cabin_workspace::PackageGraph
             paths.extend(
                 target
                     .declared_sources()
+                    .chain(target.pch.headers())
                     .map(|source| pkg.manifest_dir.join(source)),
             );
             paths.extend(

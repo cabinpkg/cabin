@@ -280,6 +280,7 @@ fn probe_in(
         compiler_wrapper: None,
         arguments: request.arguments.clone(),
         modules: None,
+        pch: None,
         description: String::new(),
     };
     let argv = cabin_driver::compile_argv(toolchain.dialect, &compile);

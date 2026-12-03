@@ -935,6 +935,7 @@ mod tests {
             compile_commands: Vec::new(),
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
+            pch_notes: Vec::new(),
         }
     }
 

@@ -1,0 +1,314 @@
+//! Precompiled headers against real compilers.
+
+use super::*;
+
+/// The default compilers, then the others on this machine under the
+/// names CI's images and Homebrew install them by.  `clang-cl` only
+/// on x64: a native ARM64 one builds for ARM64, which an x64 MSVC
+/// environment cannot link.
+fn compilers() -> Vec<Option<[&'static str; 2]>> {
+    let known: &[[&'static str; 2]] = if cfg!(unix) {
+        &[
+            ["clang", "clang++"],
+            ["gcc-14", "g++-14"],
+            ["gcc-16", "g++-16"],
+        ]
+    } else if cfg!(target_arch = "x86_64") {
+        &[["clang-cl", "clang-cl"]]
+    } else {
+        &[]
+    };
+    let found = known
+        .iter()
+        .filter(|[cc, cxx]| command_exists(cc) && command_exists(cxx));
+    std::iter::once(None)
+        .chain(found.copied().map(Some))
+        .collect()
+}
+
+fn write(dir: &Path, path: &str, body: &str) {
+    assert_fs::fixture::ChildPath::new(dir.join(path))
+        .write_str(body)
+        .unwrap();
+}
+
+const MANIFEST: &str = r#"[package]
+name = "words"
+version = "0.1.0"
+c-standard = "c11"
+cxx-standard = "c++17"
+
+[target.util]
+type = "library"
+sources = ["src/util.cc", "src/util.c"]
+cxx-pch = "src/pch.h"
+c-pch = "src/c_pch.h"
+
+[target.app]
+type = "executable"
+sources = ["src/main.cc", "src/excluded.cc"]
+deps = ["util"]
+cxx-pch = "src/pch.h"
+pch-exclude = ["src/excluded.cc"]
+"#;
+
+/// The C and C++ library `util` reads a precompiled header per
+/// language; the program `app` reads the C++ one in `main.cc` and not
+/// in the source it excludes.  It prints a sum of what `inner.h`
+/// defines, and whether each language's header came first.
+fn write_project(dir: &Path) {
+    write(dir, "cabin.toml", MANIFEST);
+    write(dir, "src/inner.h", "#pragma once\n#define INNER 40\n");
+    write(
+        dir,
+        "src/pch.h",
+        "#pragma once\n#include <string>\n#include \"inner.h\"\n#define CXX_PCH_FIRST 1\n",
+    );
+    write(
+        dir,
+        "src/c_pch.h",
+        "#pragma once\n#include \"inner.h\"\n#define C_PCH_FIRST 1\n",
+    );
+    write(
+        dir,
+        "src/util.c",
+        r#"#include "inner.h"
+int util_c(void) { return INNER - 38; }
+#ifdef C_PCH_FIRST
+int c_prefixed(void) { return 1; }
+#else
+int c_prefixed(void) { return 0; }
+#endif
+"#,
+    );
+    write(
+        dir,
+        "src/util.cc",
+        r#"#include <string>
+#include "inner.h"
+#ifdef EXTRA
+int util_cxx() { return static_cast<int>(std::string("ab").size()) + INNER - 39; }
+#else
+int util_cxx() { return static_cast<int>(std::string("ab").size()) + INNER - 40; }
+#endif
+"#,
+    );
+    write(
+        dir,
+        "src/excluded.cc",
+        r#"#include "inner.h"
+#ifdef CXX_PCH_FIRST
+#error "excluded.cc read the precompiled header"
+#endif
+int excluded() { return INNER - 40; }
+"#,
+    );
+    write(
+        dir,
+        "src/main.cc",
+        r#"#include <cstdio>
+#include <string>
+#include "inner.h"
+extern "C" int util_c(void);
+extern "C" int c_prefixed(void);
+int util_cxx();
+int excluded();
+#ifdef CXX_PCH_FIRST
+const int cxx_prefixed = 1;
+#else
+const int cxx_prefixed = 0;
+#endif
+int main() {
+  std::printf("%d %d %d\n", util_c() + util_cxx() + excluded() + INNER - 2, cxx_prefixed, c_prefixed());
+}
+"#,
+    );
+}
+
+/// The arguments `compile_commands.json` gives `source`.
+fn database(build: &Path, source: &str) -> Vec<String> {
+    let database = fs::read_to_string(build.join("dev/compile_commands.json")).unwrap();
+    let database: Vec<serde_json::Value> = serde_json::from_str(&database).unwrap();
+    let entry = database
+        .iter()
+        .find(|entry| entry["file"].as_str().unwrap().ends_with(source));
+    let arguments = entry.unwrap()["arguments"].as_array().unwrap();
+    arguments
+        .iter()
+        .map(|a| a.as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn files_named(dir: &Path, names: &[&str]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_named(&path, names));
+        } else if names
+            .iter()
+            .any(|name| path.file_name() == Some(name.as_ref()))
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// Each compiler builds and runs the program with its precompiled
+/// headers and without them, in one build directory: after an edit to
+/// a header one of them includes, a define the target adds, and the
+/// loss of the precompiled files.  A check of a clean checkout and
+/// the compile database read each header as text.
+#[test]
+fn each_compiler_builds_with_and_without_the_precompiled_headers() {
+    require_c_and_cxx_build_tools();
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("words");
+    for (n, compilers) in compilers().into_iter().enumerate() {
+        write_project(&dir);
+        let build = tmp.path().join(format!("build-{n}"));
+        let cabin_with = |args: &[&str]| {
+            let mut cmd = cabin();
+            cmd.args(args)
+                .arg("--build-dir")
+                .arg(&build)
+                .current_dir(&dir);
+            if let Some([cc, cxx]) = compilers {
+                cmd.env("CC", cc).env("CXX", cxx);
+            }
+            let output = cmd.output().unwrap();
+            let stdout = String::from_utf8(output.stdout)
+                .unwrap()
+                .replace("\r\n", "\n");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success(),
+                "{compilers:?} {args:?}: {stdout}{stderr}"
+            );
+            stdout
+        };
+        let run = |args: &[&str], expected: &str| {
+            let stdout = cabin_with(&[&["run"][..], args].concat());
+            assert!(
+                stdout.ends_with(expected),
+                "{compilers:?} {args:?}: {stdout}"
+            );
+        };
+
+        cabin_with(&["check"]);
+        cabin_with(&["check", "--no-pch"]);
+        let main = database(&build, "main.cc");
+        assert!(!main.iter().any(|a| a.contains("pch")), "{main:?}");
+        run(&[], "42 1 1\n");
+        let no_op = cabin_with(&["-v", "build"]);
+        assert!(
+            no_op.contains("ninja: no work to do."),
+            "{compilers:?}: {no_op}"
+        );
+
+        write(&dir, "src/inner.h", "#pragma once\n#define INNER 41\n");
+        run(&[], "46 1 1\n");
+        run(&["--no-pch"], "46 0 0\n");
+        run(&[], "46 1 1\n");
+
+        let precompiled = files_named(&build, &["pch.h.gch", "pch.pch"]);
+        assert_eq!(precompiled.len(), 3, "{compilers:?}: {precompiled:?}");
+        for file in precompiled {
+            fs::remove_file(file).unwrap();
+        }
+        run(&[], "46 1 1\n");
+
+        let manifest = MANIFEST.replace(
+            "c-pch = \"src/c_pch.h\"",
+            "c-pch = \"src/c_pch.h\"\ndefines = [\"EXTRA=1\"]",
+        );
+        write(&dir, "cabin.toml", &manifest);
+        run(&[], "47 1 1\n");
+
+        cabin_with(&["check"]);
+        let main = database(&build, "main.cc");
+        assert!(main.iter().any(|a| a.ends_with("pch.h")), "{main:?}");
+        assert!(
+            !main.iter().any(|a| Path::new(a)
+                .extension()
+                .is_some_and(|e| e == "gch" || e == "pch")),
+            "{main:?}"
+        );
+        let excluded = database(&build, "excluded.cc");
+        assert!(!excluded.iter().any(|a| a.contains("pch")), "{excluded:?}");
+    }
+}
+
+/// A precompiled header may include what a build script generates,
+/// and a source the script adds reads it as the target's own do.
+#[test]
+fn a_precompiled_header_includes_a_generated_header() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let dir = dir.path();
+    write(
+        dir,
+        "cabin.toml",
+        r#"[package]
+name = "gen"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[target.gen]
+type = "executable"
+sources = ["src/main.cc"]
+cxx-pch = "src/pch.h"
+"#,
+    );
+    write(
+        dir,
+        "src/pch.h",
+        "#pragma once\n#include \"generated.h\"\n#define PCH_FIRST 1\n",
+    );
+    write(
+        dir,
+        "src/main.cc",
+        "#include <cstdio>\n#include \"generated.h\"\nint added();\nint main() { std::printf(\"%d\\n\", GENERATED + added()); }\n",
+    );
+    write(
+        dir,
+        "build.c",
+        r##"#define _CRT_SECURE_NO_WARNINGS
+#include <stdio.h>
+#include <stdlib.h>
+
+static int put(const char *path, const char *text) {
+    FILE *file = fopen(path, "w");
+    return file && fputs(text, file) >= 0 && fclose(file) == 0;
+}
+
+int main(void) {
+    const char *out = getenv("CABIN_OUT_DIR");
+    char header[4096], source[4096], lines[8192];
+    snprintf(header, sizeof header, "%s/generated.h", out);
+    snprintf(source, sizeof source, "%s/added.cc", out);
+    snprintf(lines, sizeof lines, "include-dir gen %s\nsource gen %s\n", out, source);
+    return !(put(header, "#pragma once\n#define GENERATED 40\n")
+        && put(source, "#include \"generated.h\"\n#ifdef PCH_FIRST\nint added() { return GENERATED - 38; }\n#else\nint added() { return 0; }\n#endif\n")
+        && put(getenv("CABIN_RESULT_FILE"), lines));
+}
+"##,
+    );
+    let output = cabin()
+        .args(["run", "--build-dir"])
+        .arg(dir.join("build"))
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout)
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // 40 alone if `added.cc` compiled without the header.
+    assert!(stdout.ends_with("\n42\n"), "{stdout}");
+}

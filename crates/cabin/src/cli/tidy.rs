@@ -103,6 +103,11 @@ pub(crate) struct TidyArgs {
     /// setting, then the backend's own default.
     #[arg(short = 'j', long = "jobs", value_name = "N")]
     pub jobs: Option<cabin_core::BuildJobs>,
+
+    /// Analyze each source without its target's precompiled header
+    /// ahead of it (`c-pch`, `cxx-pch`).
+    #[arg(long)]
+    pub no_pch: bool,
 }
 
 /// Entry point invoked by the top-level dispatcher.
@@ -323,6 +328,11 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
             Some(report) => cabin_toolchain::module_support(report),
             None => Err("Cabin does not know its C++ compiler".to_owned()),
         },
+        pch: (!args.no_pch).then(|| {
+            detection_report
+                .as_ref()
+                .map_or_default(cabin_build::pch_formats)
+        }),
         enabled_features: Some(&enabled_features),
         standard_compat: false,
         export: false,
@@ -558,6 +568,7 @@ mod tests {
             interface_defines: Vec::new(),
             conditional_sources: Vec::new(),
             instruction_sets: std::collections::BTreeMap::new(),
+            pch: cabin_core::PrecompiledHeaders::default(),
         };
         let package = Package::new(
             PackageName::new("demo").unwrap(),

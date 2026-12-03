@@ -222,3 +222,73 @@ fn a_module_of_a_private_dependency_is_not_importable() {
             ));
     }
 }
+
+/// A precompiled header serves a source that imports a module with
+/// Clang, and none with GCC, which reads none in a compile that uses
+/// modules and which Cabin reports; neither falls back to the header
+/// as text, and the program runs the same with `--no-pch`.
+#[test]
+fn a_precompiled_header_serves_module_importers_where_the_compiler_can() {
+    for [cc, cxx] in module_compilers() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        write(
+            dir,
+            "cabin.toml",
+            r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++20"
+
+[target.app]
+type = "executable"
+sources = ["src/answer.cppm", "src/main.cc"]
+cxx-pch = "src/pch.h"
+"#,
+        );
+        write(
+            dir,
+            "src/pch.h",
+            "#pragma once\n#include <cstdio>\n#define PCH_FIRST 1\n",
+        );
+        write(
+            dir,
+            "src/answer.cppm",
+            "export module answer;\nexport int answer() { return 42; }\n",
+        );
+        write(
+            dir,
+            "src/main.cc",
+            r#"#include <cstdio>
+import answer;
+#ifdef PCH_FIRST
+const int prefixed = 1;
+#else
+const int prefixed = 0;
+#endif
+int main() { std::printf("%d %d\n", answer(), prefixed); }
+"#,
+        );
+        let gcc = cc.starts_with("gcc");
+        let run = |args: &[&str]| {
+            cabin()
+                .arg("run")
+                .args(args)
+                .args(["--build-dir", "build"])
+                .env("CC", cc)
+                .env("CXX", cxx)
+                .current_dir(dir)
+                .assert()
+                .success()
+        };
+        let expected = if gcc { "42 0\n" } else { "42 1\n" };
+        let output = run(&[]).stdout(predicate::str::ends_with(expected));
+        let stderr = String::from_utf8_lossy(&output.get_output().stderr).into_owned();
+        assert_eq!(
+            stderr.contains("which no compile reads"),
+            gcc,
+            "{cc}: {stderr}"
+        );
+        run(&["--no-pch"]).stdout(predicate::str::ends_with("42 0\n"));
+    }
+}

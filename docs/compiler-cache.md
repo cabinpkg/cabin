@@ -93,3 +93,5 @@ are local policy and are not written into package metadata.
 Cabin only selects and invokes the wrapper executable. Configure wrapper
 behavior through the wrapper's own files or environment variables, such as
 `CCACHE_DIR`, `CCACHE_MAXSIZE`, and `SCCACHE_*`.
+ccache caches a compile that reads a
+[precompiled header](targets.md#precompiled-headers) only with the settings that page names.

@@ -491,8 +491,8 @@ pub struct BuildConfigurationInput<'a> {
     pub build_flags: ResolvedProfileFlags,
     /// Already-resolved per-package language standards summary.
     pub language: LanguageStandardsSummary,
-    /// The package's targets, for the per-source settings the
-    /// fingerprint covers (`instruction-sets`).
+    /// The package's targets, for the per-target settings the
+    /// fingerprint covers (`instruction-sets`, the precompiled headers).
     pub targets: &'a [crate::Target],
 }
 
@@ -656,6 +656,25 @@ fn compute_fingerprint(
                 let sets: Vec<_> = sets.iter().map(|set| set.as_str()).collect();
                 format!("{}:{source}={}", target.name.as_str(), sets.join(","))
             })
+        }),
+    );
+    hash_section(
+        &mut hasher,
+        "pch",
+        targets.iter().flat_map(|target| {
+            let name = target.name.as_str();
+            let pch = &target.pch;
+            (pch.c.iter().map(move |header| format!("{name}:c={header}")))
+                .chain(
+                    pch.cxx
+                        .iter()
+                        .map(move |header| format!("{name}:cxx={header}")),
+                )
+                .chain(
+                    pch.exclude
+                        .iter()
+                        .map(move |source| format!("{name}:exclude={source}")),
+                )
         }),
     );
     crate::hash::hex_digest(&hasher.finalize())
@@ -1321,6 +1340,7 @@ mod tests {
                 interface_defines: Vec::new(),
                 conditional_sources: Vec::new(),
                 instruction_sets: BTreeMap::from([(Utf8PathBuf::from("src/sum_simd.c"), sets)]),
+                pch: crate::PrecompiledHeaders::default(),
             };
             BuildConfiguration::resolve(BuildConfigurationInput {
                 package: "demo",
@@ -1340,6 +1360,63 @@ mod tests {
             resolve(vec![InstructionSet::Avx2])
         );
         assert_ne!(resolve(Vec::new()), resolve(vec![InstructionSet::Avx2]));
+    }
+
+    #[test]
+    fn fingerprint_differs_when_precompiled_headers_change() {
+        use crate::{PrecompiledHeaders, TargetKind, TargetName};
+        let resolve = |pch: PrecompiledHeaders| {
+            let target = crate::Target {
+                name: TargetName::new("app").unwrap(),
+                kind: TargetKind::Executable,
+                sources: vec![Utf8PathBuf::from("src/main.cc")],
+                include_dirs: Vec::new(),
+                defines: Vec::new(),
+                deps: Vec::new(),
+                required_features: Vec::new(),
+                language: crate::LanguageStandardSettings::default(),
+                links: None,
+                interface_defines: Vec::new(),
+                conditional_sources: Vec::new(),
+                instruction_sets: BTreeMap::new(),
+                pch,
+            };
+            BuildConfiguration::resolve(BuildConfigurationInput {
+                package: "demo",
+                features: &Features::default(),
+                request: &SelectionRequest::default(),
+                profile: dev(),
+                toolchain: ToolchainSummary::default(),
+                build_flags: ResolvedProfileFlags::default(),
+                language: LanguageStandardsSummary::default(),
+                targets: &[target],
+            })
+            .unwrap()
+            .fingerprint
+        };
+        let header = PrecompiledHeaders {
+            cxx: Some(Utf8PathBuf::from("pch.h")),
+            ..PrecompiledHeaders::default()
+        };
+        assert_ne!(
+            resolve(PrecompiledHeaders::default()),
+            resolve(header.clone())
+        );
+        assert_ne!(
+            resolve(header.clone()),
+            resolve(PrecompiledHeaders {
+                c: header.cxx.clone(),
+                cxx: None,
+                ..PrecompiledHeaders::default()
+            })
+        );
+        assert_ne!(
+            resolve(header.clone()),
+            resolve(PrecompiledHeaders {
+                exclude: [Utf8PathBuf::from("src/main.cc")].into(),
+                ..header
+            })
+        );
     }
 
     #[test]

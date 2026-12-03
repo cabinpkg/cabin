@@ -80,6 +80,20 @@ pub struct BuildGraph {
     /// rewrite carries them through unchanged (they describe
     /// resolved edges, not planned compiles).
     pub standard_compat_violations: Vec<StandardCompatViolation>,
+    /// Where a declared precompiled header goes unread.
+    pub pch_notes: Vec<PchNote>,
+}
+
+/// A compile that does not read its target's precompiled header, or
+/// (with no `source`) a precompiled header no compile reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PchNote {
+    pub target: String,
+    pub language: cabin_core::SourceLanguage,
+    /// The header, as the manifest declares it.
+    pub header: Utf8PathBuf,
+    pub source: Option<Utf8PathBuf>,
+    pub reason: &'static str,
 }
 
 /// What a build outside this one needs to use a library target: what
@@ -133,6 +147,7 @@ impl BuildGraph {
         self.standard_violations.extend(other.standard_violations);
         self.standard_compat_violations
             .extend(other.standard_compat_violations);
+        self.pch_notes.extend(other.pch_notes);
     }
 }
 

@@ -1335,6 +1335,7 @@ mod tests {
             interface_defines: Vec::new(),
             conditional_sources: Vec::new(),
             instruction_sets: BTreeMap::new(),
+            pch: crate::PrecompiledHeaders::default(),
         }
     }
 
@@ -2183,6 +2184,7 @@ mod tests {
                     interface_defines: Vec::new(),
                     conditional_sources: Vec::new(),
                     instruction_sets: BTreeMap::new(),
+                    pch: crate::PrecompiledHeaders::default(),
                 },
             ],
             Vec::new(),

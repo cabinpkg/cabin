@@ -17,7 +17,7 @@ use cabin_core::{LanguageStandard, OptLevel, SourceLanguage, Sysroot};
 
 use crate::action::{
     ArchiveAction, AssembleAction, BuildAction, CollateAction, CompileAction, CompileMode,
-    LinkAction, LinkOutput, ModuleFormat, SharedLibraryFormat,
+    LinkAction, LinkOutput, ModuleFormat, PchFormat, PchUse, SharedLibraryFormat,
 };
 use crate::dialect::Dialect;
 
@@ -129,12 +129,19 @@ fn lower_compile(dialect: Dialect, compile: &CompileAction) -> LoweredAction {
         (_, None) => {}
     }
     let (kind, outputs) = match &compile.mode {
-        CompileMode::Object => {
+        CompileMode::Object | CompileMode::Precompile(_) => {
             let kind = match compile.standard.language() {
                 SourceLanguage::C => LoweredActionKind::CompileC,
                 SourceLanguage::Cxx => LoweredActionKind::CompileCpp,
             };
-            (kind, vec![compile.object.clone()])
+            let mut outputs = vec![compile.object.clone()];
+            // MSVC writes the object and the precompiled header.
+            if let CompileMode::Precompile(pch) = &compile.mode
+                && pch.artifact != compile.object
+            {
+                outputs.push(pch.artifact.clone());
+            }
+            (kind, outputs)
         }
         CompileMode::SyntaxOnly { stamp } => {
             let kind = match compile.standard.language() {
@@ -154,10 +161,18 @@ fn lower_compile(dialect: Dialect, compile: &CompileAction) -> LoweredAction {
         CompileMode::Scan { report, scanner } => (Some((report, scanner)), None),
         _ => (None, compile.modules.as_ref()),
     };
+    let pch = match &compile.pch {
+        Some(PchUse::Binary(pch)) => Some(pch.artifact.clone()),
+        _ => None,
+    };
     LoweredAction {
         kind,
         inputs: vec![compile.source.clone()],
-        implicit_inputs: modules.map(|m| m.map.clone()).into_iter().collect(),
+        implicit_inputs: modules
+            .map(|m| m.map.clone())
+            .into_iter()
+            .chain(pch)
+            .collect(),
         outputs,
         // `clang-scan-deps` prints its report.
         stdout: scan.and_then(|(report, scanner)| scanner.as_ref().map(|_| report.clone())),
@@ -214,6 +229,7 @@ fn gnu_std_flag(standard: LanguageStandard, gnu_extensions: bool) -> String {
 /// and the mode-specific tail.
 const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 
+#[allow(clippy::too_many_lines)] // the command line, in order
 fn compile_argv_gnu(compile: &CompileAction) -> Vec<String> {
     let args = &compile.arguments;
     let mut out: Vec<String> = Vec::new();
@@ -252,6 +268,10 @@ fn compile_argv_gnu(compile: &CompileAction) -> Vec<String> {
             out.push("-MT".to_owned());
             out.push(output.to_string());
         }
+        if let CompileMode::Precompile(_) = &compile.mode {
+            out.push("-MT".to_owned());
+            out.push(compile.object.to_string());
+        }
     }
     for define in &args.defines {
         out.push(format!("-D{define}"));
@@ -271,6 +291,12 @@ fn compile_argv_gnu(compile: &CompileAction) -> Vec<String> {
         args.instruction_sets
             .iter()
             .map(|isa| format!("-m{}", isa.as_str())),
+    );
+    out.extend(
+        compile
+            .pch
+            .iter()
+            .flat_map(|pch| pch_flags(Dialect::GnuLike, pch)),
     );
     out.extend(args.extra_flags.iter().cloned());
     let scan = matches!(compile.mode, CompileMode::Scan { .. });
@@ -327,8 +353,47 @@ fn compile_argv_gnu(compile: &CompileAction) -> Vec<String> {
             out.push(compile.source.to_string());
             out.push("-fsyntax-only".to_owned());
         }
+        CompileMode::Precompile(_) => {
+            let header = match compile.standard.language() {
+                SourceLanguage::C => "c-header",
+                SourceLanguage::Cxx => "c++-header",
+            };
+            out.extend(["-x", header].map(str::to_owned));
+            out.push(compile.source.to_string());
+            out.push("-o".to_owned());
+            out.push(compile.object.to_string());
+        }
     }
     out
+}
+
+/// What makes a compile read `pch`, ahead of the flags a user adds,
+/// one of which could be a forced include of its own: GCC uses a
+/// `.gch` only for the first.
+fn pch_flags(dialect: Dialect, pch: &PchUse) -> Vec<String> {
+    match (pch, dialect) {
+        (PchUse::Text(header), Dialect::GnuLike) => vec!["-include".to_owned(), header.to_string()],
+        (PchUse::Text(header), Dialect::Msvc) => vec![format!("/FI{header}")],
+        (PchUse::Binary(pch), _) => match (pch.format, &pch.stub) {
+            (PchFormat::Gcc, Some(stub)) => {
+                vec![
+                    "-Winvalid-pch".to_owned(),
+                    // So a compiler cache that preprocesses first reads
+                    // the `.gch` there too, not the stub.
+                    "-fpch-preprocess".to_owned(),
+                    "-include".to_owned(),
+                    stub.to_string(),
+                ]
+            }
+            (PchFormat::Clang, _) => vec!["-include-pch".to_owned(), pch.artifact.to_string()],
+            (PchFormat::Msvc, _) => vec![
+                format!("/Yu{}", pch.header),
+                format!("/FI{}", pch.header),
+                format!("/Fp{}", pch.artifact),
+            ],
+            (PchFormat::Gcc, None) => unreachable!("the planner gives GCC's header a stub"),
+        },
+    }
 }
 
 /// `--target=<triple>` and the sysroot, right after the driver.
@@ -572,6 +637,17 @@ fn compile_argv_msvc(compile: &CompileAction) -> Vec<String> {
             .iter()
             .map(|isa| format!("-m{}", isa.as_str())),
     );
+    out.extend(
+        compile
+            .pch
+            .iter()
+            .flat_map(|pch| pch_flags(Dialect::Msvc, pch)),
+    );
+    if let CompileMode::Precompile(pch) = &compile.mode {
+        out.push(format!("/Yc{}", pch.header));
+        out.push(format!("/FI{}", pch.header));
+        out.push(format!("/Fp{}", pch.artifact));
+    }
     out.extend(args.extra_flags.iter().cloned());
     let source = format!(
         "{}{}",
@@ -579,7 +655,7 @@ fn compile_argv_msvc(compile: &CompileAction) -> Vec<String> {
         compile.source.as_str()
     );
     match &compile.mode {
-        CompileMode::Object => {
+        CompileMode::Object | CompileMode::Precompile(_) => {
             out.push("/c".to_owned());
             out.push(source);
             out.push(format!("/Fo{}", compile.object));
@@ -728,7 +804,7 @@ fn lower_link(dialect: Dialect, link: &LinkAction) -> LoweredAction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::action::CompileArguments;
+    use crate::action::{CompileArguments, PrecompiledHeader};
 
     fn strs(v: &[&str]) -> Vec<String> {
         v.iter().map(|&s| s.to_string()).collect()
@@ -761,6 +837,7 @@ mod tests {
                 extra_flags: strs(&["-Wall"]),
             },
             modules: None,
+            pch: None,
             description: "CXX /abs/build/main.o".to_owned(),
         }
     }
@@ -1493,6 +1570,7 @@ mod tests {
                 extra_flags: strs(&["/W4"]),
             },
             modules: None,
+            pch: None,
             description: "CXX C:/build/main.obj".to_owned(),
         }
     }
@@ -1529,6 +1607,146 @@ mod tests {
                 "/TpC:/src/main.cc",
                 "/FoC:/build/main.obj",
             ])
+        );
+    }
+
+    fn precompiled(format: PchFormat, stub: Option<&str>, artifact: &str) -> PrecompiledHeader {
+        PrecompiledHeader {
+            format,
+            header: Utf8PathBuf::from("/abs/src/pch.h"),
+            artifact: Utf8PathBuf::from(artifact),
+            stub: stub.map(Utf8PathBuf::from),
+        }
+    }
+
+    #[test]
+    fn gnu_precompiled_headers_lower_to_each_compilers_flags() {
+        let gch = precompiled(
+            PchFormat::Gcc,
+            Some("/abs/build/pch.h"),
+            "/abs/build/pch.h.gch",
+        );
+        let mut generate = cxx_compile(CompileMode::Precompile(Box::new(gch.clone())));
+        generate.source = gch.header.clone();
+        generate.object = gch.artifact.clone();
+        let lowered = lower(Dialect::GnuLike, &BuildAction::Compile(generate));
+        assert_eq!(lowered.outputs, vec![gch.artifact.clone()]);
+        let tail = &lowered.command[lowered.command.len() - 8..];
+        assert_eq!(
+            tail,
+            strs(&[
+                "-isystem",
+                "/abs/dep/include",
+                "-Wall",
+                "-x",
+                "c++-header",
+                "/abs/src/pch.h",
+                "-o",
+                "/abs/build/pch.h.gch"
+            ])
+        );
+        assert!(
+            lowered
+                .command
+                .windows(2)
+                .any(|w| w == ["-MT", "/abs/build/pch.h.gch"])
+        );
+
+        let consumers = [
+            (
+                PchUse::Binary(Box::new(gch.clone())),
+                strs(&[
+                    "-Winvalid-pch",
+                    "-fpch-preprocess",
+                    "-include",
+                    "/abs/build/pch.h",
+                ]),
+                vec![gch.artifact.clone()],
+            ),
+            (
+                PchUse::Binary(Box::new(precompiled(
+                    PchFormat::Clang,
+                    None,
+                    "/abs/build/pch.pch",
+                ))),
+                strs(&["-include-pch", "/abs/build/pch.pch"]),
+                vec![Utf8PathBuf::from("/abs/build/pch.pch")],
+            ),
+            (
+                PchUse::Text(gch.header.clone()),
+                strs(&["-include", "/abs/src/pch.h"]),
+                vec![],
+            ),
+        ];
+        for (pch, flags, implicit_inputs) in consumers {
+            let mut compile = cxx_compile(CompileMode::Object);
+            compile.pch = Some(pch);
+            let lowered = lower(Dialect::GnuLike, &BuildAction::Compile(compile));
+            // Ahead of the user's flags, which may force an include of their own.
+            let wall = lowered.command.iter().position(|a| a == "-Wall").unwrap();
+            assert_eq!(lowered.command[wall - flags.len()..wall], flags[..]);
+            assert_eq!(lowered.implicit_inputs, implicit_inputs);
+        }
+    }
+
+    #[test]
+    fn msvc_precompiled_headers_lower_to_create_and_use_flags() {
+        let pch = precompiled(
+            PchFormat::Msvc,
+            Some("C:/build/pch.cpp"),
+            "C:/build/pch.pch",
+        );
+        let mut generate = msvc_cxx_compile(CompileMode::Precompile(Box::new(pch.clone())));
+        generate.source = Utf8PathBuf::from("C:/build/pch.cpp");
+        generate.object = Utf8PathBuf::from("C:/build/pch.obj");
+        let lowered = lower(Dialect::Msvc, &BuildAction::Compile(generate));
+        assert_eq!(
+            lowered.outputs,
+            vec![Utf8PathBuf::from("C:/build/pch.obj"), pch.artifact.clone()]
+        );
+        let tail = &lowered.command[lowered.command.len() - 7..];
+        assert_eq!(
+            tail,
+            strs(&[
+                "/Yc/abs/src/pch.h",
+                "/FI/abs/src/pch.h",
+                "/FpC:/build/pch.pch",
+                "/W4",
+                "/c",
+                "/TpC:/build/pch.cpp",
+                "/FoC:/build/pch.obj"
+            ])
+        );
+
+        let mut consume = msvc_cxx_compile(CompileMode::Object);
+        consume.pch = Some(PchUse::Binary(Box::new(pch.clone())));
+        let lowered = lower(Dialect::Msvc, &BuildAction::Compile(consume));
+        let tail = &lowered.command[lowered.command.len() - 7..];
+        assert_eq!(
+            tail,
+            strs(&[
+                "/Yu/abs/src/pch.h",
+                "/FI/abs/src/pch.h",
+                "/FpC:/build/pch.pch",
+                "/W4",
+                "/c",
+                "/TpC:/src/main.cc",
+                "/FoC:/build/main.obj",
+            ]),
+            "{:?}",
+            lowered.command
+        );
+        assert_eq!(lowered.implicit_inputs, vec![pch.artifact.clone()]);
+
+        let mut check = msvc_cxx_compile(CompileMode::Object);
+        check.pch = Some(PchUse::Text(pch.header.clone()));
+        let lowered = lower(Dialect::Msvc, &BuildAction::Compile(check));
+        assert!(lowered.command.contains(&"/FI/abs/src/pch.h".to_owned()));
+        assert!(
+            !lowered
+                .command
+                .iter()
+                .any(|a| a.starts_with("/Y") || a.starts_with("/Fp"))
         );
     }
 

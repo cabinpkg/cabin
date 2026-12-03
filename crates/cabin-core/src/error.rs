@@ -90,6 +90,22 @@ pub enum ValidationError {
     },
 
     #[error(
+        "target {target:?} declares the precompiled header {path:?}, which is not a relative path inside the package"
+    )]
+    PchOutsidePackage {
+        target: String,
+        path: camino::Utf8PathBuf,
+    },
+
+    #[error(
+        "target {target:?} lists {path:?} in `pch-exclude`, which is not one of its C or C++ sources; each entry must be a path from the target's `sources` or a `[target.'cfg(...)'.sources]` list"
+    )]
+    PchExcludeOfUnknownSource {
+        target: String,
+        path: camino::Utf8PathBuf,
+    },
+
+    #[error(
         "target {target:?} include directory {path:?} must be relative to the manifest directory; absolute paths are not allowed"
     )]
     TargetIncludeDirIsAbsolute { target: String, path: String },

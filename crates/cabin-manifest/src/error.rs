@@ -111,6 +111,11 @@ pub enum ManifestError {
     HeaderOnlyDeclaresDefines { target: String },
 
     #[error(
+        "target {target:?} declares `type = \"header-only\"` but declares a precompiled header; a header-only library compiles nothing to precompile one for"
+    )]
+    HeaderOnlyDeclaresPch { target: String },
+
+    #[error(
         "target {target:?} has an invalid `interface-defines` entry {value:?}; expected `NAME` or `NAME=value` with a C identifier for NAME, no control or bidirectional-formatting characters, and each NAME defined once"
     )]
     InvalidInterfaceDefine { target: String, value: String },

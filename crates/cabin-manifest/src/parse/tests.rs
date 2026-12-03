@@ -4170,6 +4170,82 @@ fn instruction_sets_key_plain_and_conditional_sources() {
     assert!(err.to_string().contains("unknown variant"), "{err:?}");
 }
 
+#[test]
+fn precompiled_header_keys_name_package_headers_and_declared_sources() {
+    let base = r#"
+            [package]
+            name = "words"
+            version = "0.1.0"
+            c-standard = "c11"
+            cxx-standard = "c++17"
+
+            [target.words]
+            type = "executable"
+            sources = ["src/main.cc", "src/x.c"]
+
+            [target.'cfg(os = "linux")'.sources]
+            words = ["src/unix.cc"]
+        "#;
+    let manifest = |keys: &str| {
+        base.replace(
+            "sources = [\"src/main.cc\", \"src/x.c\"]",
+            &format!("sources = [\"src/main.cc\", \"src/x.c\"]\n{keys}"),
+        )
+    };
+    let package = parse_project(&manifest(
+        r#"cxx-pch = "src/pch.h"
+c-pch = "include/c_pch.h"
+pch-exclude = ["src/x.c", "src/unix.cc"]"#,
+    ));
+    let pch = &package.targets[0].pch;
+    assert_eq!(pch.cxx.as_deref(), Some(camino::Utf8Path::new("src/pch.h")));
+    assert_eq!(
+        pch.c.as_deref(),
+        Some(camino::Utf8Path::new("include/c_pch.h"))
+    );
+    assert_eq!(
+        pch.exclude,
+        ["src/unix.cc", "src/x.c"].map(Utf8PathBuf::from).into()
+    );
+
+    for (keys, outside) in [
+        (r#"cxx-pch = "/abs/pch.h""#, "/abs/pch.h"),
+        (r#"c-pch = "../pch.h""#, "../pch.h"),
+    ] {
+        let err = parse_project_err(&manifest(keys));
+        assert!(
+            matches!(&err, ManifestError::Validation(ValidationError::PchOutsidePackage { path, .. })
+                if path == outside),
+            "{err:?}"
+        );
+    }
+    for unknown in ["src/other.cc", "src/*.cc", "src/pch.h"] {
+        let err = parse_project_err(&manifest(&format!("pch-exclude = [\"{unknown}\"]")));
+        assert!(
+            matches!(&err, ManifestError::Validation(ValidationError::PchExcludeOfUnknownSource { path, .. })
+                if path == unknown),
+            "{err:?}"
+        );
+    }
+
+    let err = parse_project_err(
+        r#"
+            [package]
+            name = "headers"
+            version = "0.1.0"
+
+            [target.headers]
+            type = "header-only"
+            include-dirs = ["include"]
+            cxx-pch = "include/pch.h"
+        "#,
+    );
+    assert!(
+        matches!(&err, ManifestError::HeaderOnlyDeclaresPch { target } if target == "headers"),
+        "{err:?}"
+    );
+}
+
 fn manifest_with_license(license: &str) -> String {
     format!(
         r#"

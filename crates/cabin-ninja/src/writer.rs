@@ -5,7 +5,7 @@ use std::path::Path;
 use cabin_build::BuildGraph;
 use cabin_driver::{
     BuildAction, CompileAction, CompileMode, Dialect, LoweredAction, LoweredActionKind, NinjaDeps,
-    lower, windows_quote_arg,
+    PchUse, lower, windows_quote_arg,
 };
 use cabin_fs::write_atomic;
 
@@ -71,6 +71,25 @@ pub fn write_build_ninja(
     toolchain_identity: &str,
 ) -> Result<bool, NinjaError> {
     let body = render_build_ninja(graph, check_stamp_runner)?;
+    // Unchanged, a stub keeps the time that the compiles which include
+    // it compare their outputs with.
+    for action in &graph.actions {
+        if let BuildAction::Compile(CompileAction {
+            mode: CompileMode::Precompile(pch),
+            ..
+        }) = action
+            && let (Some(stub), Some(text)) = (&pch.stub, pch.format.stub())
+        {
+            let stub = stub.as_std_path();
+            if let Some(dir) = stub.parent() {
+                std::fs::create_dir_all(dir).map_err(|source| NinjaError::Io {
+                    path: dir.to_path_buf(),
+                    source,
+                })?;
+            }
+            write_if_changed(stub, text.as_bytes())?;
+        }
+    }
     let changed = write_if_changed(path, body.as_bytes())?;
     write_if_changed(
         &path.with_file_name(TOOLCHAIN_STAMP),
@@ -352,12 +371,23 @@ fn depfile_needs_translation(action: &BuildAction) -> bool {
             let stamp = match &compile.mode {
                 CompileMode::SyntaxOnly { stamp: output }
                 | CompileMode::Scan { report: output, .. } => Some(output),
-                CompileMode::Object => None,
+                CompileMode::Object | CompileMode::Precompile(_) => None,
+            };
+            let pch = match (&compile.mode, &compile.pch) {
+                (CompileMode::Precompile(pch), _) | (_, Some(PchUse::Binary(pch))) => {
+                    vec![&pch.header, &pch.artifact]
+                        .into_iter()
+                        .chain(&pch.stub)
+                        .collect()
+                }
+                (_, Some(PchUse::Text(header))) => vec![header],
+                (_, None) => Vec::new(),
             };
             [&compile.source, &compile.object, &compile.compiler]
                 .into_iter()
                 .chain(&compile.depfile)
                 .chain(stamp)
+                .chain(pch)
                 .chain(compile.sysroot.as_ref().map(|sysroot| &sysroot.path))
                 .chain(&compile.arguments.include_dirs)
                 .chain(&compile.arguments.system_include_dirs)
@@ -731,6 +761,7 @@ mod tests {
                 extra_flags: vec![],
             },
             modules: None,
+            pch: None,
             description: "CXX /abs/build/main.o".into(),
         })
     }
@@ -800,6 +831,7 @@ mod tests {
                 extra_flags: vec![],
             },
             modules: None,
+            pch: None,
             description: "CHECK /abs/build/main.o".into(),
         })
     }
@@ -816,6 +848,7 @@ mod tests {
             compile_commands: Vec::<CompileCommand>::new(),
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
+            pch_notes: Vec::new(),
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
         }
@@ -913,6 +946,7 @@ mod tests {
             compile_commands: Vec::<CompileCommand>::new(),
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
+            pch_notes: Vec::new(),
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
         }

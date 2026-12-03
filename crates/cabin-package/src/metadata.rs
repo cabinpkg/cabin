@@ -642,6 +642,7 @@ mod tests {
             interface_defines: Vec::new(),
             conditional_sources: Vec::new(),
             instruction_sets: BTreeMap::new(),
+            pch: cabin_core::PrecompiledHeaders::default(),
         };
         let proj = Package::new(
             pkg("zlib"),

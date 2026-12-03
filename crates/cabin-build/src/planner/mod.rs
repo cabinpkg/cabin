@@ -9,8 +9,8 @@ use cabin_core::{
 };
 use cabin_driver::{
     ArchiveAction, AssembleAction, BuildAction, CollateAction, CollateUnit, CompileAction,
-    CompileArguments, CompileMode, Dialect, LinkAction, LinkOutput, ModuleCompile,
-    SharedLibraryFormat, compile_argv,
+    CompileArguments, CompileMode, Dialect, LinkAction, LinkOutput, ModuleCompile, PchFormat,
+    PchUse, PrecompiledHeader, SharedLibraryFormat, compile_argv,
 };
 use cabin_workspace::PackageGraph;
 use camino::Utf8PathBuf;
@@ -288,6 +288,10 @@ pub struct PlanRequest<'a> {
     /// How the C++ compiler builds C++ modules, or why it cannot.
     /// Read only when a planned target declares or imports one.
     pub modules: Result<cabin_driver::ModuleSupport, String>,
+    /// How each language's compiler precompiles a header
+    /// ([`crate::pch_formats`]); `None` under `--no-pch`, when no
+    /// compile reads one or names one.
+    pub pch: Option<Vec<(SourceLanguage, cabin_driver::PchFormat)>>,
     /// Per-package enabled feature names from the cross-package
     /// feature resolver, keyed by `graph.packages` index.  Gates
     /// targets that declare `required-features`: default
@@ -318,6 +322,8 @@ struct PreparedSource {
     object: Utf8PathBuf,
     language: SourceLanguage,
     instruction_sets: Vec<cabin_core::InstructionSet>,
+    /// Named in `pch-exclude`.
+    pch_excluded: bool,
 }
 
 struct PreparedAssembly {
@@ -612,6 +618,7 @@ fn emit_actions(
     let mut actions: Vec<BuildAction> = Vec::new();
     let mut compile_commands: Vec<CompileCommand> = Vec::new();
     let mut standard_violations: Vec<StandardViolation> = Vec::new();
+    let mut pch_notes: Vec<crate::PchNote> = Vec::new();
     // The file a dependent's link takes for each target, which for a
     // Windows shared library is its import library.
     let mut output_for_target: HashMap<TargetId, Utf8PathBuf> = HashMap::new();
@@ -770,6 +777,7 @@ fn emit_actions(
                     object,
                     language,
                     instruction_sets,
+                    pch_excluded: !generated && target.pch.exclude.contains(source),
                 });
             } else if let Some(syntax) = syntax {
                 assembly.push(PreparedAssembly {
@@ -911,6 +919,9 @@ fn emit_actions(
         };
         let mut units: Vec<CollateUnit> = Vec::new();
         let mut objects: Vec<Utf8PathBuf> = Vec::with_capacity(prepared.len());
+        // Each set of compile flags the target's compiles of a language
+        // share, with the header precompiled for it.
+        let mut precompiled: Vec<(CompileAction, Box<PrecompiledHeader>)> = Vec::new();
         for ps in &prepared {
             let depfile = depfile_path(&ps.object);
             let dispatch = compile_dispatch(ps.language, req)
@@ -1031,6 +1042,7 @@ fn emit_actions(
                     extra_flags,
                 },
                 modules: None,
+                pch: None,
                 description: format!("{} {}", dispatch.description_tag, ps.object),
             };
             // `compile_commands.json` records the unwrapped, object-mode
@@ -1054,6 +1066,95 @@ fn emit_actions(
                 }
                 _ => false,
             };
+            if let (Some(header), Some(formats)) = (target.pch.header(ps.language), &req.pch)
+                && !ps.pch_excluded
+            {
+                let format = formats
+                    .iter()
+                    .find(|(language, _)| *language == ps.language)
+                    .map(|(_, format)| *format);
+                let unread = match format {
+                    None => Some("Cabin does not know how its compiler precompiles a header"),
+                    Some(PchFormat::Gcc) if modular => {
+                        Some("GCC reads no precompiled header in a compile that uses C++ modules")
+                    }
+                    // Nothing comes ahead of a module's declaration.
+                    Some(_) if importable => Some("it is a C++ module interface"),
+                    Some(_) => None,
+                };
+                if let (None, Some(format)) = (unread, format) {
+                    // A forced include would land ahead of the header in
+                    // the precompile and after it everywhere else.
+                    // `--include-directory` and its kin name include paths.
+                    let refused = |flag: &str| match req.dialect {
+                        Dialect::GnuLike => {
+                            ["-include", "-imacros"].iter().any(|p| flag.starts_with(p))
+                                || ["--include", "--imacros"].iter().any(|p| {
+                                    flag.strip_prefix(p).is_some_and(|rest| {
+                                        rest.is_empty() || rest.starts_with('=')
+                                    })
+                                })
+                        }
+                        Dialect::Msvc => ["/FI", "/Yc", "/Yu", "/Fp", "-FI", "-Yc", "-Yu", "-Fp"]
+                            .iter()
+                            .any(|p| flag.starts_with(p)),
+                    };
+                    let arguments = &compile.arguments;
+                    let mut flags = arguments
+                        .provider_flags
+                        .iter()
+                        .chain(&arguments.extra_flags);
+                    if let Some(flag) = flags.find(|f| refused(f)) {
+                        return Err(BuildError::PchFlagConflict {
+                            target: format_target_id(tid, req.graph),
+                            flag: flag.clone(),
+                        });
+                    }
+                    let key = CompileAction {
+                        source: Utf8PathBuf::new(),
+                        object: Utf8PathBuf::new(),
+                        depfile: None,
+                        description: String::new(),
+                        ..compile.clone()
+                    };
+                    let found = precompiled.iter().find(|(flags, _)| *flags == key);
+                    let pch = if let Some((_, pch)) = found {
+                        pch.clone()
+                    } else {
+                        let tag = match ps.language {
+                            SourceLanguage::C => "c-pch",
+                            SourceLanguage::Cxx => "cxx-pch",
+                        };
+                        let dir = match precompiled
+                            .iter()
+                            .filter(|(flags, _)| flags.standard.language() == ps.language)
+                            .count()
+                        {
+                            0 => collated(tag),
+                            n => collated(&format!("{tag}-{}", n + 1)),
+                        };
+                        let (action, pch) =
+                            precompile(&key, format, manifest_dir.join(header), &dir, req);
+                        // MSVC's precompile writes the object that
+                        // carries what the header defines.
+                        if format == PchFormat::Msvc {
+                            objects.push(action.object.clone());
+                        }
+                        actions.push(BuildAction::Compile(action));
+                        precompiled.push((key, pch.clone()));
+                        pch
+                    };
+                    compile.pch = Some(PchUse::Binary(pch));
+                } else if let Some(reason) = unread {
+                    pch_notes.push(crate::PchNote {
+                        target: format_target_id(tid, req.graph),
+                        language: ps.language,
+                        header: header.clone(),
+                        source: Some(ps.abs_source.clone()),
+                        reason,
+                    });
+                }
+            }
             let mut scan = None;
             if modular {
                 let support =
@@ -1104,10 +1205,22 @@ fn emit_actions(
                 });
             }
             if !msvc_spelling_missing && !msvc_gnu_extensions {
+                // A tool reads the header itself: it cannot read what
+                // another compiler, or another version, precompiled.
+                let arguments = match &compile.pch {
+                    Some(PchUse::Binary(pch)) => compile_argv(
+                        req.dialect,
+                        &CompileAction {
+                            pch: Some(PchUse::Text(pch.header.clone())),
+                            ..compile.clone()
+                        },
+                    ),
+                    _ => compile_argv(req.dialect, &compile),
+                };
                 compile_commands.push(CompileCommand {
                     directory: profile_dir.to_path_buf(),
                     file: ps.abs_source.clone(),
-                    arguments: compile_argv(req.dialect, &compile),
+                    arguments,
                     output: ps.object.clone(),
                 });
             }
@@ -1122,6 +1235,38 @@ fn emit_actions(
             objects.push(ps.object.clone());
             actions.push(BuildAction::Compile(compile));
             actions.extend(scan.map(BuildAction::Compile));
+        }
+        if req.pch.is_some() {
+            for language in [SourceLanguage::C, SourceLanguage::Cxx] {
+                let Some(header) = target.pch.header(language) else {
+                    continue;
+                };
+                if precompiled
+                    .iter()
+                    .any(|(flags, _)| flags.standard.language() == language)
+                {
+                    continue;
+                }
+                let target_name = format_target_id(tid, req.graph);
+                let mut sources = prepared.iter().filter(|ps| ps.language == language);
+                let reason = if sources.clone().next().is_none() {
+                    "the target has no source in that language"
+                } else if sources.all(|ps| ps.pch_excluded) {
+                    "each of its sources in that language is in `pch-exclude`"
+                } else {
+                    pch_notes
+                        .iter()
+                        .find(|note| note.target == target_name && note.language == language)
+                        .map_or("no source reads it", |note| note.reason)
+                };
+                pch_notes.push(crate::PchNote {
+                    target: target_name,
+                    language,
+                    header: header.clone(),
+                    source: None,
+                    reason,
+                });
+            }
         }
         // With nothing to scan, a target still collates what two
         // dependencies declare: only that reports a module name both
@@ -1478,7 +1623,63 @@ fn emit_actions(
         compile_commands,
         standard_violations,
         standard_compat_violations,
+        pch_notes,
     })
+}
+
+/// The compile, with `flags`, that precompiles `header` into `dir`.
+fn precompile(
+    flags: &CompileAction,
+    format: PchFormat,
+    header: Utf8PathBuf,
+    dir: &camino::Utf8Path,
+    req: &PlanRequest<'_>,
+) -> (CompileAction, Box<PrecompiledHeader>) {
+    let language = flags.standard.language();
+    let (source, object, artifact, stub) = match format {
+        // GCC reads `pch.h.gch` in place of `pch.h`.
+        PchFormat::Gcc => {
+            let artifact = dir.join("pch.h.gch");
+            (
+                header.clone(),
+                artifact.clone(),
+                artifact,
+                Some(dir.join("pch.h")),
+            )
+        }
+        PchFormat::Clang => {
+            let artifact = dir.join("pch.pch");
+            (header.clone(), artifact.clone(), artifact, None)
+        }
+        PchFormat::Msvc => {
+            let stub = dir.join(match language {
+                SourceLanguage::C => "pch.c",
+                SourceLanguage::Cxx => "pch.cpp",
+            });
+            (
+                stub.clone(),
+                dir.join("pch.obj"),
+                dir.join("pch.pch"),
+                Some(stub),
+            )
+        }
+    };
+    let pch = Box::new(PrecompiledHeader {
+        format,
+        header,
+        artifact: artifact.clone(),
+        stub,
+    });
+    let action = CompileAction {
+        source,
+        depfile: Some(depfile_path(&object)),
+        object,
+        mode: CompileMode::Precompile(pch.clone()),
+        clang_depfile: req.clang_cl.contains(&language) && req.compiler_wrapper.is_none(),
+        description: format!("PCH {artifact}"),
+        ..flags.clone()
+    };
+    (action, pch)
 }
 
 // ---------------------------------------------------------------------------
@@ -1546,6 +1747,7 @@ fn executable_of(script: &BuildScript) -> Target {
         links: None,
         conditional_sources: Vec::new(),
         instruction_sets: std::collections::BTreeMap::new(),
+        pch: cabin_core::PrecompiledHeaders::default(),
     }
 }
 
