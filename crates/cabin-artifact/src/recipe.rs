@@ -290,6 +290,7 @@ pub(crate) mod tests {
     use assert_fs::prelude::*;
     use flate2::Compression;
     use flate2::write::GzEncoder;
+    use std::assert_matches;
 
     /// A `tar.gz` of `files` under the root directory `lib-1.0/`,
     /// returning its SHA-256.
@@ -413,10 +414,7 @@ include-dirs = ["include"]
             .write_str(&manifest(&"0".repeat(64), ""))
             .unwrap();
         let result = Recipe::load(recipe.path());
-        assert!(
-            matches!(result, Err(RecipeError::Manifest { .. })),
-            "{result:?}"
-        );
+        assert_matches!(result, Err(RecipeError::Manifest { .. }));
     }
 
     /// A root build script that the upstream archive ships, or that a
@@ -437,10 +435,7 @@ include-dirs = ["include"]
         let result = Recipe::load(recipe.path())
             .unwrap()
             .rebuild(&archive, &dir.path().join("tree"));
-        assert!(
-            matches!(result, Err(RecipeError::UpstreamBuildScript("build.cpp"))),
-            "{result:?}"
-        );
+        assert_matches!(result, Err(RecipeError::UpstreamBuildScript("build.cpp")));
     }
 
     /// The manifest replaces a root `cabin.toml` the upstream archive
@@ -470,13 +465,11 @@ include-dirs = ["include"]
             ("directory", ("cabin.toml/notes.txt", "a directory\n")),
         ] {
             let result = rebuild(name, extra);
-            assert!(
-                matches!(
-                    result,
-                    Err(RecipeError::Materialize(MaterializeError::Defect(
-                        MaterializeDefect::ArchiveInvalid(Some("file set"))
-                    )))
-                ),
+            assert_matches!(
+                result,
+                Err(RecipeError::Materialize(MaterializeError::Defect(
+                    MaterializeDefect::ArchiveInvalid(Some("file set"))
+                ))),
                 "{name}: {result:?}"
             );
         }
@@ -504,14 +497,11 @@ include-dirs = ["include"]
         let result = Recipe::load(recipe.path())
             .unwrap()
             .rebuild(&archive, &dir.path().join("tree"));
-        assert!(
-            matches!(
-                result,
-                Err(RecipeError::Package(
-                    cabin_package::PackageError::SourceMissing { .. }
-                ))
-            ),
-            "{result:?}"
+        assert_matches!(
+            result,
+            Err(RecipeError::Package(
+                cabin_package::PackageError::SourceMissing { .. }
+            ))
         );
     }
 }

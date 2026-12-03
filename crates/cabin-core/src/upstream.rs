@@ -590,6 +590,7 @@ impl<'de> Deserialize<'de> for UpstreamProvenance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     const SHA: &str = "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23";
     const CHECKSUM: &str =
@@ -629,10 +630,7 @@ mod tests {
             let err =
                 UpstreamProvenance::new(url, CHECKSUM, "tar.gz", None, Vec::new(), Vec::new())
                     .unwrap_err();
-            assert!(
-                matches!(err, UpstreamError::InsecureUrl { .. }),
-                "{url}: {err:?}"
-            );
+            assert_matches!(err, UpstreamError::InsecureUrl { .. }, "{url}: {err:?}");
         }
     }
 
@@ -645,8 +643,9 @@ mod tests {
             let err =
                 UpstreamProvenance::new(url, CHECKSUM, "tar.gz", None, Vec::new(), Vec::new())
                     .unwrap_err();
-            assert!(
-                matches!(err, UpstreamError::UrlWithCredentials { .. }),
+            assert_matches!(
+                err,
+                UpstreamError::UrlWithCredentials { .. },
                 "{url}: {err:?}"
             );
         }
@@ -663,7 +662,7 @@ mod tests {
             Vec::new(),
         )
         .unwrap_err();
-        assert!(matches!(err, UpstreamError::InvalidUrl { .. }), "{err:?}");
+        assert_matches!(err, UpstreamError::InvalidUrl { .. });
     }
 
     #[test]
@@ -684,8 +683,9 @@ mod tests {
             let err =
                 UpstreamProvenance::new(URL, checksum, "tar.gz", None, Vec::new(), Vec::new())
                     .unwrap_err();
-            assert!(
-                matches!(err, UpstreamError::InvalidChecksum(_)),
+            assert_matches!(
+                err,
+                UpstreamError::InvalidChecksum(_),
                 "{checksum:?}: {err:?}"
             );
         }
@@ -706,8 +706,9 @@ mod tests {
         for format in ["tar.xz", "tar.bz2", "7z", "rar", ""] {
             let err = UpstreamProvenance::new(URL, CHECKSUM, format, None, Vec::new(), Vec::new())
                 .unwrap_err();
-            assert!(
-                matches!(err, UpstreamError::UnsupportedFormat { .. }),
+            assert_matches!(
+                err,
+                UpstreamError::UnsupportedFormat { .. },
                 "{format:?}: {err:?}"
             );
         }
@@ -745,8 +746,9 @@ mod tests {
                 Vec::new(),
             )
             .unwrap_err();
-            assert!(
-                matches!(err, UpstreamError::InvalidStripPrefix { .. }),
+            assert_matches!(
+                err,
+                UpstreamError::InvalidStripPrefix { .. },
                 "{prefix:?}: {err:?}"
             );
         }
@@ -773,8 +775,9 @@ mod tests {
             ("scripts/conf.prebuilt", "con", "to"),
         ] {
             let err = UpstreamCopy::new(from.into(), to.into()).unwrap_err();
-            assert!(
-                matches!(err, UpstreamError::UnsafeCopyPath { field: f, .. } if f == field),
+            assert_matches!(
+                err,
+                UpstreamError::UnsafeCopyPath { field: f, .. } if f == field,
                 "{from:?} -> {to:?}: {err:?}"
             );
         }
@@ -789,8 +792,9 @@ mod tests {
         let long_path = format!("{}/{}", "d".repeat(200), "f".repeat(60));
         for path in [long_component, long_path] {
             let err = UpstreamCopy::new(path.clone(), "conf.h".into()).unwrap_err();
-            assert!(
-                matches!(err, UpstreamError::UnsafeCopyPath { field: "from", .. }),
+            assert_matches!(
+                err,
+                UpstreamError::UnsafeCopyPath { field: "from", .. },
                 "{path:?}: {err:?}"
             );
         }
@@ -803,7 +807,7 @@ mod tests {
         let url = format!("https://example.com/{}", "a".repeat(MAX_URL_BYTES));
         let err = UpstreamProvenance::new(&url, CHECKSUM, "tar.gz", None, Vec::new(), Vec::new())
             .unwrap_err();
-        assert!(matches!(err, UpstreamError::UrlTooLong { .. }), "{err:?}");
+        assert_matches!(err, UpstreamError::UrlTooLong { .. });
     }
 
     #[test]
@@ -821,10 +825,7 @@ mod tests {
             Vec::new(),
         )
         .unwrap_err();
-        assert!(
-            matches!(err, UpstreamError::PrefixedCopySourceTooLong { .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, UpstreamError::PrefixedCopySourceTooLong { .. });
         // Without the prefix the same step is fine.
         UpstreamProvenance::new(URL, CHECKSUM, "tar.gz", None, vec![copy], Vec::new()).unwrap();
     }
@@ -836,8 +837,9 @@ mod tests {
         // conflict on a case-sensitive one - never verifiable.
         for (from, to) in [("config.h", "config.h"), ("README", "readme")] {
             let err = UpstreamCopy::new(from.into(), to.into()).unwrap_err();
-            assert!(
-                matches!(err, UpstreamError::SelfReferentialCopy { .. }),
+            assert_matches!(
+                err,
+                UpstreamError::SelfReferentialCopy { .. },
                 "{from:?} -> {to:?}: {err:?}"
             );
         }
@@ -860,8 +862,9 @@ mod tests {
             ];
             let err = UpstreamProvenance::new(URL, CHECKSUM, "tar.gz", None, copies, Vec::new())
                 .unwrap_err();
-            assert!(
-                matches!(err, UpstreamError::CaseCollidingCopies { .. }),
+            assert_matches!(
+                err,
+                UpstreamError::CaseCollidingCopies { .. },
                 "{from1}->{to1} + {from2}->{to2}: {err:?}"
             );
         }
@@ -894,8 +897,9 @@ mod tests {
             ];
             let err = UpstreamProvenance::new(URL, CHECKSUM, "tar.gz", None, copies, Vec::new())
                 .unwrap_err();
-            assert!(
-                matches!(err, UpstreamError::NestedCopyPaths { .. }),
+            assert_matches!(
+                err,
+                UpstreamError::NestedCopyPaths { .. },
                 "{from1}->{to1} + {from2}->{to2}: {err:?}"
             );
         }
@@ -908,10 +912,7 @@ mod tests {
             .collect();
         let err =
             UpstreamProvenance::new(URL, CHECKSUM, "tar.gz", None, copies, Vec::new()).unwrap_err();
-        assert!(
-            matches!(err, UpstreamError::TooManyCopies { .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, UpstreamError::TooManyCopies { .. });
     }
 
     #[test]
@@ -959,8 +960,9 @@ mod tests {
                 vec![path.to_owned()],
             )
             .unwrap_err();
-            assert!(
-                matches!(err, UpstreamError::UnsafePatchPath { .. }),
+            assert_matches!(
+                err,
+                UpstreamError::UnsafePatchPath { .. },
                 "{path:?}: {err:?}"
             );
         }
@@ -973,10 +975,7 @@ mod tests {
             .collect();
         let err = UpstreamProvenance::new(URL, CHECKSUM, "tar.gz", None, Vec::new(), patches)
             .unwrap_err();
-        assert!(
-            matches!(err, UpstreamError::TooManyPatches { .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, UpstreamError::TooManyPatches { .. });
     }
 
     #[test]
@@ -1021,8 +1020,9 @@ mod tests {
                 patches.iter().map(|p| (*p).to_owned()).collect(),
             )
             .unwrap_err();
-            assert!(
-                matches!(err, UpstreamError::ConflictingPatchPath { .. }),
+            assert_matches!(
+                err,
+                UpstreamError::ConflictingPatchPath { .. },
                 "{patches:?}: {err:?}"
             );
         }

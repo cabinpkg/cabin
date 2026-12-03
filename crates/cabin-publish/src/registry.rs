@@ -375,6 +375,7 @@ mod tests {
     use super::*;
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
+    use std::assert_matches;
 
     #[test]
     fn registry_publish_writes_layout() {
@@ -468,9 +469,9 @@ version = "10.2.1"
             new_revision: false,
         };
         let err = publish_to_file_registry(workflow()).unwrap_err();
-        assert!(matches!(err, PublishError::BarePackageName { .. }));
+        assert_matches!(err, PublishError::BarePackageName { .. });
         let err = dry_run_against_file_registry(workflow()).unwrap_err();
-        assert!(matches!(err, PublishError::BarePackageName { .. }));
+        assert_matches!(err, PublishError::BarePackageName { .. });
         registry
             .child("config.json")
             .assert(predicates::path::missing());
@@ -499,14 +500,14 @@ version = "10.2.1"
             new_revision: false,
         };
         let err = publish_to_file_registry(workflow()).unwrap_err();
-        assert!(matches!(err, PublishError::MissingLicense { .. }));
+        assert_matches!(err, PublishError::MissingLicense { .. });
         assert!(
             err.to_string()
                 .contains(&manifest.path().display().to_string()),
             "diagnostic must name the manifest, got: {err}"
         );
         let err = dry_run_against_file_registry(workflow()).unwrap_err();
-        assert!(matches!(err, PublishError::MissingLicense { .. }));
+        assert_matches!(err, PublishError::MissingLicense { .. });
         registry
             .child("config.json")
             .assert(predicates::path::missing());
@@ -538,16 +539,14 @@ license = "MIT"
 zlib = "^1.3"
 "#;
         let err = publish_to_file_registry(workflow(body)).unwrap_err();
-        assert!(
-            matches!(
-                &err,
-                PublishError::InvalidDependencyName { table, name, .. }
-                    if *table == "dependencies" && name == "zlib"
-            ),
+        assert_matches!(
+            &err,
+            PublishError::InvalidDependencyName { table, name, .. }
+                if *table == "dependencies" && name == "zlib",
             "err: {err}"
         );
         let err = dry_run_against_file_registry(workflow(body)).unwrap_err();
-        assert!(matches!(err, PublishError::InvalidDependencyName { .. }));
+        assert_matches!(err, PublishError::InvalidDependencyName { .. });
         for table in ["dev-dependencies", "build-dependencies"] {
             let err = publish_to_file_registry(workflow(&format!(
                 r#"[package]
@@ -559,11 +558,9 @@ catch2 = "^3"
 "#
             )))
             .unwrap_err();
-            assert!(
-                matches!(
-                    &err,
-                    PublishError::InvalidDependencyName { table: found, .. } if *found == table
-                ),
+            assert_matches!(
+                &err,
+                PublishError::InvalidDependencyName { table: found, .. } if *found == table,
                 "err: {err}"
             );
         }

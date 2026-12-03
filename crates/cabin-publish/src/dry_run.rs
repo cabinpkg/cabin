@@ -115,6 +115,7 @@ mod tests {
     use super::*;
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
+    use std::assert_matches;
 
     #[test]
     fn dry_run_produces_archive_and_metadata() {
@@ -233,8 +234,9 @@ version = "10.2.1"
             workspace_dep_requirements: cabin_core::WorkspaceDepRequirements::default(),
         })
         .unwrap_err();
-        assert!(
-            matches!(err, PublishError::MissingLicense { .. }),
+        assert_matches!(
+            err,
+            PublishError::MissingLicense { .. },
             "expected MissingLicense, got {err:?}"
         );
         out.assert(predicates::path::missing());
@@ -274,15 +276,15 @@ license = "MIT"
         assert_eq!(run("cabin-ports/lib", upstream).unwrap(), "cabin-ports/lib");
         assert_eq!(run("fmtlib/lib", "").unwrap(), "fmtlib/lib");
         let err = run("cabin-ports/lib", "").unwrap_err();
-        assert!(
-            matches!(&err, PublishError::PortWithoutUpstream { name, .. } if name == "cabin-ports/lib"),
-            "{err:?}"
+        assert_matches!(
+            &err,
+            PublishError::PortWithoutUpstream { name, .. } if name == "cabin-ports/lib"
         );
         for name in ["fmtlib/lib", "cabin-ports-extra/lib"] {
             let err = run(name, upstream).unwrap_err();
-            assert!(
-                matches!(&err, PublishError::UpstreamOutsidePorts { name: refused, .. } if refused == name),
-                "{err:?}"
+            assert_matches!(
+                &err,
+                PublishError::UpstreamOutsidePorts { name: refused, .. } if refused == name
             );
         }
     }

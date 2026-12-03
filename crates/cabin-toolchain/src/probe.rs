@@ -358,6 +358,7 @@ fn run_step(
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::cell::RefCell;
     use std::path::PathBuf;
 
@@ -526,16 +527,13 @@ mod tests {
         let check = || Check::Links("int main(void) { return 0; }".into());
         let runner = Scripted::new(&[Err(())]);
         let (answer, _scratch) = run(Execution::Native, &request(c(), check()), &runner);
-        assert!(matches!(
-            answer,
-            Err(ProbeError::Run(RunError::Spawn { .. }))
-        ));
+        assert_matches!(answer, Err(ProbeError::Run(RunError::Spawn { .. })));
 
         // Killed by a signal, and crashed with an access violation on Windows.
         for statuses in [&[Ok(0), Ok(-1)][..], &[Ok(-1_073_741_819)][..]] {
             let runner = Scripted::new(statuses);
             let (answer, _scratch) = run(Execution::Native, &request(c(), check()), &runner);
-            assert!(matches!(answer, Err(ProbeError::Killed { .. })));
+            assert_matches!(answer, Err(ProbeError::Killed { .. }));
         }
     }
 
@@ -544,19 +542,19 @@ mod tests {
         let runs = || Check::Runs("int main(void) { return 0; }".into());
         let runner = Scripted::new(&[Ok(0), Ok(0)]);
         let (answer, _scratch) = run(Execution::Unavailable, &request(c(), runs()), &runner);
-        assert!(matches!(answer.unwrap(), Answer::Unknown { .. }));
+        assert_matches!(answer.unwrap(), Answer::Unknown { .. });
         assert_eq!(runner.argvs().len(), 2);
 
         // What cannot build cannot run either.
         let runner = Scripted::new(&[Ok(0), Ok(1)]);
         let (answer, _scratch) = run(Execution::Unavailable, &request(c(), runs()), &runner);
-        assert!(matches!(
+        assert_matches!(
             answer.unwrap(),
             Answer::No {
                 step: Step::Link,
                 ..
             }
-        ));
+        );
     }
 
     #[test]

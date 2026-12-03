@@ -435,6 +435,7 @@ mod tests {
     use super::*;
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
+    use std::assert_matches;
 
     #[test]
     fn source_entry_resolves_a_source_to_its_entry() {
@@ -517,7 +518,7 @@ mod tests {
 
         dir.child("build.c").write_str("b").unwrap();
         let files = collect_package_files(dir.path(), None, &[Utf8PathBuf::from("src")]).unwrap();
-        assert!(matches!(script(&files), Err(PackageError::TwoBuildScripts)));
+        assert_matches!(script(&files), Err(PackageError::TwoBuildScripts));
 
         // A directory of the name is an unlisted directory like any
         // other: the walk does not enter it.
@@ -541,7 +542,7 @@ mod tests {
         assert_eq!(paths(&files), vec!["cabin.toml", "include/a.h"]);
         fs::write(dir.path().join("include").join(bad), "z").unwrap();
         let err = collect_package_files(dir.path(), None, &include).unwrap_err();
-        assert!(matches!(err, PackageError::NonUtf8Path { .. }), "{err:?}");
+        assert_matches!(err, PackageError::NonUtf8Path { .. });
     }
 
     /// An entry no file matches - here a case variant, which a
@@ -555,10 +556,7 @@ mod tests {
         let include = [Utf8PathBuf::from("Include")];
         let files = collect_package_files(dir.path(), None, &include).unwrap();
         let err = ensure_include_matched(&files, &include).unwrap_err();
-        assert!(
-            matches!(&err, PackageError::IncludeMatchedNothing(entry) if entry == "Include"),
-            "{err:?}"
-        );
+        assert_matches!(&err, PackageError::IncludeMatchedNothing(entry) if entry == "Include");
     }
 
     #[test]
@@ -686,10 +684,7 @@ mod tests {
             },
         ];
         let err = reject_case_conflicts(&files).unwrap_err();
-        assert!(
-            matches!(err, PackageError::CaseConflictingPaths { .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, PackageError::CaseConflictingPaths { .. });
     }
 
     #[test]
@@ -707,10 +702,7 @@ mod tests {
             },
         ];
         let err = reject_case_conflicts(&files).unwrap_err();
-        assert!(
-            matches!(err, PackageError::CaseConflictingPaths { .. }),
-            "{err:?}"
-        );
+        assert_matches!(err, PackageError::CaseConflictingPaths { .. });
     }
 
     #[test]
@@ -735,7 +727,7 @@ mod tests {
             abs_path: PathBuf::from("/abs/src/main.cc"),
         }];
         let err = ensure_manifest_included(&files).unwrap_err();
-        assert!(matches!(err, PackageError::ArchiveMissingManifest));
+        assert_matches!(err, PackageError::ArchiveMissingManifest);
     }
 
     #[test]

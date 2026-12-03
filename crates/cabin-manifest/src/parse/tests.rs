@@ -1,4 +1,5 @@
 use camino::Utf8PathBuf;
+use std::assert_matches;
 
 use super::target::parse_target_kind;
 use super::*;
@@ -382,7 +383,7 @@ fn gnu_extensions_parses_at_package_and_target_level() {
             gnu-extensions = "true"
         "#,
     );
-    assert!(matches!(err, ManifestError::Toml(_)), "got {err:?}");
+    assert_matches!(err, ManifestError::Toml(_), "got {err:?}");
 }
 
 #[test]
@@ -716,8 +717,9 @@ fn interface_defines_parse_on_libraries_only() {
                 interface-defines = ["{value}"]"#
             ),
         ));
-        assert!(
-            matches!(&err, ManifestError::InvalidInterfaceDefine { target, .. } if target == "lib"),
+        assert_matches!(
+            &err,
+            ManifestError::InvalidInterfaceDefine { target, .. } if target == "lib",
             "{value:?}: {err:?}"
         );
     }
@@ -727,19 +729,16 @@ fn interface_defines_parse_on_libraries_only() {
         r#"interface-cxx-standard = "c++17"
                 defines = ["FOO"]"#,
     ));
-    assert!(
-        matches!(&err, ManifestError::HeaderOnlyDeclaresDefines { target } if target == "lib"),
-        "{err:?}"
-    );
+    assert_matches!(&err, ManifestError::HeaderOnlyDeclaresDefines { target } if target == "lib");
 
     let err = parse_project_err(&target(
         "plugin",
         r#"sources = ["main.c"]
                 deps = [{ name = "other", public = true }]"#,
     ));
-    assert!(
-        matches!(&err, ManifestError::InterfaceFieldOnNonLibrary { field, .. } if *field == "public"),
-        "{err:?}"
+    assert_matches!(
+        &err,
+        ManifestError::InterfaceFieldOnNonLibrary { field, .. } if *field == "public"
     );
 
     for kind in ["executable", "plugin"] {
@@ -748,9 +747,9 @@ fn interface_defines_parse_on_libraries_only() {
             r#"sources = ["main.c"]
                 interface-defines = ["FOO"]"#,
         ));
-        assert!(
-            matches!(&err, ManifestError::InterfaceFieldOnNonLibrary { field, .. } if *field == "interface-defines"),
-            "{err:?}"
+        assert_matches!(
+            &err,
+            ManifestError::InterfaceFieldOnNonLibrary { field, .. } if *field == "interface-defines"
         );
     }
 }
@@ -900,10 +899,10 @@ fn header_only_without_interface_standard_is_rejected() {
             include-dirs = ["include"]
         "#;
     let err = parse_project_err(manifest);
-    assert!(matches!(
+    assert_matches!(
         err,
         ManifestError::HeaderOnlyMissingInterfaceStandard { .. }
-    ));
+    );
 }
 
 #[test]
@@ -1041,7 +1040,7 @@ fn parses_all_supported_target_kinds() {
 #[test]
 fn empty_manifest_errors() {
     let err = parse_manifest_str("").unwrap_err();
-    assert!(matches!(err, ManifestError::EmptyManifest));
+    assert_matches!(err, ManifestError::EmptyManifest);
 }
 
 #[test]
@@ -1051,7 +1050,7 @@ fn missing_project_name_errors() {
             version = "0.1.0"
         "#;
     let err = parse_manifest_str(manifest).unwrap_err();
-    assert!(matches!(err, ManifestError::Toml(_)));
+    assert_matches!(err, ManifestError::Toml(_));
 }
 
 #[test]
@@ -1114,10 +1113,10 @@ fn empty_package_name_errors() {
             version = "0.1.0"
         "#;
     let err = parse_manifest_str(manifest).unwrap_err();
-    assert!(matches!(
+    assert_matches!(
         err,
         ManifestError::Validation(ValidationError::EmptyPackageName)
-    ));
+    );
 }
 
 #[test]
@@ -1128,10 +1127,10 @@ fn whitespace_package_name_errors() {
             version = "0.1.0"
         "#;
     let err = parse_manifest_str(manifest).unwrap_err();
-    assert!(matches!(
+    assert_matches!(
         err,
         ManifestError::Validation(ValidationError::PackageNameContainsWhitespace(_))
-    ));
+    );
 }
 
 /// The manifest is an identity boundary: `[package].name` and every
@@ -1158,11 +1157,9 @@ version = "0.1.0"
 "#,
     ] {
         let err = parse_manifest_str(manifest).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                ManifestError::Validation(ValidationError::InvalidPackageName(_))
-            ),
+        assert_matches!(
+            err,
+            ManifestError::Validation(ValidationError::InvalidPackageName(_)),
             "{manifest}: {err:?}"
         );
     }
@@ -1179,10 +1176,10 @@ fn empty_target_name_errors() {
             type = "executable"
         "#;
     let err = parse_manifest_str(manifest).unwrap_err();
-    assert!(matches!(
+    assert_matches!(
         err,
         ManifestError::Validation(ValidationError::EmptyTargetName)
-    ));
+    );
 }
 
 #[test]
@@ -1196,10 +1193,10 @@ fn whitespace_target_name_errors() {
             type = "executable"
         "#;
     let err = parse_manifest_str(manifest).unwrap_err();
-    assert!(matches!(
+    assert_matches!(
         err,
         ManifestError::Validation(ValidationError::TargetNameContainsWhitespace(_))
-    ));
+    );
 }
 
 /// A quoted target name with path metacharacters must be rejected
@@ -1218,11 +1215,9 @@ fn path_unsafe_target_name_errors() {
             type = "executable"
         "#;
     let err = parse_manifest_str(manifest).unwrap_err();
-    assert!(
-        matches!(
-            err,
-            ManifestError::Validation(ValidationError::UnsafeTargetName(_))
-        ),
+    assert_matches!(
+        err,
+        ManifestError::Validation(ValidationError::UnsafeTargetName(_)),
         "expected UnsafeTargetName, got {err:?}"
     );
 }
@@ -1520,7 +1515,7 @@ fn invalid_workspace_members_errors() {
             members = "not-an-array"
         "#;
     let err = parse_manifest_str(manifest).unwrap_err();
-    assert!(matches!(err, ManifestError::Toml(_)));
+    assert_matches!(err, ManifestError::Toml(_));
 }
 
 // -------------------------------------------------------------------
@@ -1612,9 +1607,9 @@ fn parses_mixed_path_and_version_dependencies() {
     let fmt = &package.dependencies[0];
     let greet = &package.dependencies[1];
     assert_eq!(fmt.name.as_str(), "fmt");
-    assert!(matches!(fmt.source, DependencySource::Version(_)));
+    assert_matches!(fmt.source, DependencySource::Version(_));
     assert_eq!(greet.name.as_str(), "greet");
-    assert!(matches!(greet.source, DependencySource::Path(_)));
+    assert_matches!(greet.source, DependencySource::Path(_));
 }
 
 #[test]
@@ -1687,7 +1682,7 @@ fn dependency_table_with_truly_unknown_field_errors_at_toml_layer() {
     // are still rejected at the TOML layer via `deny_unknown_fields`,
     // by name.
     let err = parse_manifest_str(manifest).unwrap_err();
-    assert!(matches!(err, ManifestError::Toml(_)));
+    assert_matches!(err, ManifestError::Toml(_));
     assert!(
         err.to_string().contains("unknown field `made-up-key`"),
         "{err}"
@@ -2097,8 +2092,9 @@ fn links_under_cfg_target_table_is_rejected_generically() {
             links = "z"
         "#;
     let err = parse_manifest_str(manifest).unwrap_err();
-    assert!(
-        matches!(err, ManifestError::InvalidConditionalTargetTable { .. }),
+    assert_matches!(
+        err,
+        ManifestError::InvalidConditionalTargetTable { .. },
         "expected the generic conditional-table rejection, got {err:?}"
     );
 }
@@ -2216,8 +2212,9 @@ fn unknown_top_level_table_is_rejected_by_deny_unknown_fields() {
             anything = 1
         "#;
     let err = parse_manifest_str(manifest).unwrap_err();
-    assert!(
-        matches!(err, ManifestError::Toml(_) | ManifestError::TomlAt(_)),
+    assert_matches!(
+        err,
+        ManifestError::Toml(_) | ManifestError::TomlAt(_),
         "expected unknown-table TOML error, got {err:?}"
     );
 }
@@ -2244,12 +2241,10 @@ zlib = {{ version = ">=1.2", system = {value} }}
 "#
             );
             let err = parse_manifest_str(&manifest).unwrap_err();
-            assert!(
-                matches!(
-                    &err,
-                    ManifestError::SystemDependencyRemoved { name, table: at }
-                        if name == "zlib" && at == table
-                ),
+            assert_matches!(
+                &err,
+                ManifestError::SystemDependencyRemoved { name, table: at }
+                    if name == "zlib" && at == table,
                 "{table} {value}: {err:?}"
             );
         }
@@ -2296,7 +2291,7 @@ fn dev_dependency_path_dependency_is_accepted_in_metadata() {
     assert_eq!(deps.len(), 1);
     assert_eq!(deps[0].name.as_str(), "harness");
     assert_eq!(deps[0].kind, DependencyKind::Dev);
-    assert!(matches!(deps[0].source, DependencySource::Path(_)));
+    assert_matches!(deps[0].source, DependencySource::Path(_));
 }
 
 #[test]
@@ -2347,8 +2342,9 @@ version = "0.1.0"
 gen = {{ path = "../gen", targets = ["gen"] }}
 "#
         ));
-        assert!(
-            matches!(err, ManifestError::TargetsNotSupportedForKind { .. }),
+        assert_matches!(
+            err,
+            ManifestError::TargetsNotSupportedForKind { .. },
             "{section}: {err:?}"
         );
     }
@@ -2361,10 +2357,7 @@ version = "0.1.0"
 gen = { path = "../gen", targets = [] }
 "#,
     );
-    assert!(
-        matches!(err, ManifestError::EmptyDependencyTargets { .. }),
-        "{err:?}"
-    );
+    assert_matches!(err, ManifestError::EmptyDependencyTargets { .. });
 }
 
 #[test]
@@ -2542,9 +2535,10 @@ fn target_cfg_workspace_inheritance_is_rejected() {
             fmt = { workspace = true }
         "#;
     let err = parse_manifest_str(manifest).unwrap_err();
-    assert!(
-        matches!(err, ManifestError::WorkspaceInsideConditionalTarget { .. }),
-        "expected WorkspaceInsideConditionalTarget, got {err:?}",
+    assert_matches!(
+        err,
+        ManifestError::WorkspaceInsideConditionalTarget { .. },
+        "expected WorkspaceInsideConditionalTarget, got {err:?}"
     );
 }
 
@@ -2730,8 +2724,9 @@ fn profile_accepts_frameworks_and_rejects_flag_like_ones() {
             frameworks = ["-Wl,-evil"]
         "#,
     );
-    assert!(
-        matches!(err, ManifestError::InvalidBuildFlags(_)),
+    assert_matches!(
+        err,
+        ManifestError::InvalidBuildFlags(_),
         "expected InvalidBuildFlags, got {err:?}"
     );
 }
@@ -2903,7 +2898,7 @@ fn target_named_profile_overlay_rejects_invalid_profile_name() {
             ldflags = ["bad"]
         "#,
     );
-    assert!(matches!(err, ManifestError::InvalidProfileName(_)));
+    assert_matches!(err, ManifestError::InvalidProfileName(_));
 }
 
 #[test]
@@ -2974,7 +2969,7 @@ fn profile_is_not_a_cfg_key() {
             ldflags = ["bad"]
         "#,
     );
-    assert!(matches!(err, ManifestError::InvalidTargetCfg { .. }));
+    assert_matches!(err, ManifestError::InvalidTargetCfg { .. });
     assert!(err.to_string().contains("profile"));
 }
 
@@ -3132,8 +3127,9 @@ fn invalid_link_lib_name_is_rejected() {
             link-libs = ["-levil"]
         "#;
     let err = parse_project_err(manifest);
-    assert!(
-        matches!(err, ManifestError::InvalidBuildFlags(_)),
+    assert_matches!(
+        err,
+        ManifestError::InvalidBuildFlags(_),
         "expected InvalidBuildFlags, got {err:?}"
     );
 }
@@ -3153,7 +3149,7 @@ fn unknown_profile_field_is_rejected() {
             not-a-real-key = "x"
         "#;
     let err = parse_manifest_str(manifest).unwrap_err();
-    assert!(matches!(err, ManifestError::Toml(_)));
+    assert_matches!(err, ManifestError::Toml(_));
     let msg = err.to_string();
     assert!(msg.contains("not-a-real-key"), "{msg}");
 }
@@ -3202,10 +3198,10 @@ version = "0.1.0"
 inherits = "release."
 "#;
     let err = parse_manifest_str(manifest).unwrap_err();
-    assert!(
-        matches!(&err, ManifestError::InvalidInheritedProfileName { profile, source }
-            if profile == "ci" && source.value == "release."),
-        "{err:?}"
+    assert_matches!(
+        &err,
+        ManifestError::InvalidInheritedProfileName { profile, source }
+            if profile == "ci" && source.value == "release."
     );
     assert!(err.to_string().contains("must not end with `.`"), "{err}");
 }
@@ -3361,10 +3357,9 @@ fn empty_build_compiler_wrapper_value_is_rejected() {
     )
     .unwrap_err();
     match err {
-        ManifestError::InvalidCompilerWrapper { source, .. } => assert!(matches!(
-            source,
-            cabin_core::CompilerWrapperParseError::Empty
-        )),
+        ManifestError::InvalidCompilerWrapper { source, .. } => {
+            assert_matches!(source, cabin_core::CompilerWrapperParseError::Empty);
+        }
         other => panic!("expected InvalidCompilerWrapper, got {other:?}"),
     }
 }
@@ -3382,13 +3377,13 @@ fn whitespace_build_compiler_wrapper_value_is_rejected() {
         "#,
     )
     .unwrap_err();
-    assert!(matches!(
+    assert_matches!(
         err,
         ManifestError::InvalidCompilerWrapper {
             source: cabin_core::CompilerWrapperParseError::Empty,
             ..
         }
-    ));
+    );
 }
 
 #[test]
@@ -3456,7 +3451,7 @@ fn patch_table_rejects_unknown_field_via_serde() {
     )
     .unwrap_err();
     // `deny_unknown_fields` on the row catches this.
-    assert!(matches!(err, ManifestError::Toml(_)));
+    assert_matches!(err, ManifestError::Toml(_));
 }
 
 #[test]
@@ -3475,10 +3470,10 @@ fn patch_table_rejects_empty_path() {
     match err {
         ManifestError::InvalidPatch { package, source } => {
             assert_eq!(package, "fmt");
-            assert!(matches!(
+            assert_matches!(
                 source,
                 cabin_core::PatchValidationError::MissingSource { .. }
-            ));
+            );
         }
         other => panic!("expected InvalidPatch, got {other:?}"),
     }
@@ -3549,10 +3544,7 @@ fn the_removed_system_provided_table_is_refused() {
         "#,
     ] {
         let err = parse_manifest_str(manifest).unwrap_err();
-        assert!(
-            matches!(err, ManifestError::SystemProvidedRemoved),
-            "{err:?}"
-        );
+        assert_matches!(err, ManifestError::SystemProvidedRemoved);
     }
 }
 
@@ -3794,8 +3786,9 @@ fn package_include_rejects_non_canonical_paths() {
             "version = \"0.1.0\"",
             &format!("version = \"0.1.0\"\ninclude = ['{path}']"),
         ));
-        assert!(
-            matches!(&err, ManifestError::InvalidInclude { .. }),
+        assert_matches!(
+            &err,
+            ManifestError::InvalidInclude { .. },
             "{path:?}: {err:?}"
         );
     }
@@ -3833,13 +3826,11 @@ fn package_upstream_rejects_unsafe_patch_paths() {
                 path.replace('\\', "\\\\")
             ),
         ));
-        assert!(
-            matches!(
-                &err,
-                ManifestError::Upstream {
-                    source: cabin_core::UpstreamError::UnsafePatchPath { .. }
-                }
-            ),
+        assert_matches!(
+            &err,
+            ManifestError::Upstream {
+                source: cabin_core::UpstreamError::UnsafePatchPath { .. }
+            },
             "{path:?}: {err:?}"
         );
     }
@@ -3851,14 +3842,11 @@ fn package_upstream_rejects_patch_conflicting_with_copy_path() {
         "format = \"tar.gz\"",
         "format = \"tar.gz\"\n        patches = [\"zconf.h\"]",
     ));
-    assert!(
-        matches!(
-            &err,
-            ManifestError::Upstream {
-                source: cabin_core::UpstreamError::ConflictingPatchPath { .. }
-            }
-        ),
-        "{err:?}"
+    assert_matches!(
+        &err,
+        ManifestError::Upstream {
+            source: cabin_core::UpstreamError::ConflictingPatchPath { .. }
+        }
     );
 }
 
@@ -3885,14 +3873,11 @@ fn package_upstream_zip_without_strip_prefix_or_copies() {
 #[test]
 fn package_upstream_rejects_http_url() {
     let err = parse_project_err(&UPSTREAM.replace("https://", "http://"));
-    assert!(
-        matches!(
-            &err,
-            ManifestError::Upstream {
-                source: cabin_core::UpstreamError::InsecureUrl { .. }
-            }
-        ),
-        "{err:?}"
+    assert_matches!(
+        &err,
+        ManifestError::Upstream {
+            source: cabin_core::UpstreamError::InsecureUrl { .. }
+        }
     );
 }
 
@@ -3900,14 +3885,11 @@ fn package_upstream_rejects_http_url() {
 fn package_upstream_rejects_url_credentials() {
     let err =
         parse_project_err(&UPSTREAM.replace("https://example.com", "https://u:p@example.com"));
-    assert!(
-        matches!(
-            &err,
-            ManifestError::Upstream {
-                source: cabin_core::UpstreamError::UrlWithCredentials { .. }
-            }
-        ),
-        "{err:?}"
+    assert_matches!(
+        &err,
+        ManifestError::Upstream {
+            source: cabin_core::UpstreamError::UrlWithCredentials { .. }
+        }
     );
 }
 
@@ -3924,13 +3906,11 @@ fn package_upstream_rejects_bad_checksums() {
             "sha256:9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
             replacement,
         ));
-        assert!(
-            matches!(
-                &err,
-                ManifestError::Upstream {
-                    source: cabin_core::UpstreamError::InvalidChecksum(_)
-                }
-            ),
+        assert_matches!(
+            &err,
+            ManifestError::Upstream {
+                source: cabin_core::UpstreamError::InvalidChecksum(_)
+            },
             "{replacement}: {err:?}"
         );
     }
@@ -3939,14 +3919,11 @@ fn package_upstream_rejects_bad_checksums() {
 #[test]
 fn package_upstream_rejects_unsupported_format() {
     let err = parse_project_err(&UPSTREAM.replace("format = \"tar.gz\"", "format = \"tar.xz\""));
-    assert!(
-        matches!(
-            &err,
-            ManifestError::Upstream {
-                source: cabin_core::UpstreamError::UnsupportedFormat { .. }
-            }
-        ),
-        "{err:?}"
+    assert_matches!(
+        &err,
+        ManifestError::Upstream {
+            source: cabin_core::UpstreamError::UnsupportedFormat { .. }
+        }
     );
 }
 
@@ -3966,14 +3943,11 @@ fn package_upstream_rejects_multi_component_strip_prefix() {
     let err = parse_project_err(
         &UPSTREAM.replace("strip-prefix = \"zlib-1.3.1\"", "strip-prefix = \"a/b\""),
     );
-    assert!(
-        matches!(
-            &err,
-            ManifestError::Upstream {
-                source: cabin_core::UpstreamError::InvalidStripPrefix { .. }
-            }
-        ),
-        "{err:?}"
+    assert_matches!(
+        &err,
+        ManifestError::Upstream {
+            source: cabin_core::UpstreamError::InvalidStripPrefix { .. }
+        }
     );
 }
 
@@ -3996,13 +3970,11 @@ fn package_upstream_rejects_escaping_copy_paths() {
         ("to = \"zconf.h\"", "to = \"/etc/zconf.h\"", "to"),
     ] {
         let err = parse_project_err(&UPSTREAM.replace(needle, replacement));
-        assert!(
-            matches!(
-                &err,
-                ManifestError::Upstream {
-                    source: cabin_core::UpstreamError::UnsafeCopyPath { field: f, .. }
-                } if *f == field
-            ),
+        assert_matches!(
+            &err,
+            ManifestError::Upstream {
+                source: cabin_core::UpstreamError::UnsafeCopyPath { field: f, .. }
+            } if *f == field,
             "{replacement}: {err:?}"
         );
     }
@@ -4088,9 +4060,9 @@ fn conditional_sources_need_a_compiled_target_and_a_platform_condition() {
 missing = ["linux.c"]
 "#
     ));
-    assert!(
-        matches!(&err, ManifestError::ConditionalSourcesUnknownTarget { target, .. } if target == "missing"),
-        "{err:?}"
+    assert_matches!(
+        &err,
+        ManifestError::ConditionalSourcesUnknownTarget { target, .. } if target == "missing"
     );
     let err = parse_project_err(&format!(
         r#"{base}
@@ -4098,9 +4070,9 @@ missing = ["linux.c"]
 headers = ["linux.c"]
 "#
     ));
-    assert!(
-        matches!(&err, ManifestError::HeaderOnlyDeclaresSources { target } if target == "headers"),
-        "{err:?}"
+    assert_matches!(
+        &err,
+        ManifestError::HeaderOnlyDeclaresSources { target } if target == "headers"
     );
     let err = parse_project_err(&format!(
         r#"{base}
@@ -4108,10 +4080,7 @@ headers = ["linux.c"]
 lib = ["simd.c"]
 "#
     ));
-    assert!(
-        matches!(err, ManifestError::ConditionalSourcesNotPlatformOnly { .. }),
-        "{err:?}"
-    );
+    assert_matches!(err, ManifestError::ConditionalSourcesNotPlatformOnly { .. });
 }
 
 #[test]
@@ -4156,10 +4125,10 @@ fn instruction_sets_key_plain_and_conditional_sources() {
 "src/other.c" = ["avx2"]
 "#
     ));
-    assert!(
-        matches!(&err, ManifestError::Validation(ValidationError::InstructionSetsForUnknownSource { path, .. })
-            if path == "src/other.c"),
-        "{err:?}"
+    assert_matches!(
+        &err,
+        ManifestError::Validation(ValidationError::InstructionSetsForUnknownSource { path, .. })
+            if path == "src/other.c"
     );
     let err = parse_project_err(&format!(
         r#"{base}
@@ -4213,18 +4182,18 @@ pch-exclude = ["src/x.c", "src/unix.cc"]"#,
         (r#"c-pch = "../pch.h""#, "../pch.h"),
     ] {
         let err = parse_project_err(&manifest(keys));
-        assert!(
-            matches!(&err, ManifestError::Validation(ValidationError::PchOutsidePackage { path, .. })
-                if path == outside),
-            "{err:?}"
+        assert_matches!(
+            &err,
+            ManifestError::Validation(ValidationError::PchOutsidePackage { path, .. })
+                if path == outside
         );
     }
     for unknown in ["src/other.cc", "src/*.cc", "src/pch.h"] {
         let err = parse_project_err(&manifest(&format!("pch-exclude = [\"{unknown}\"]")));
-        assert!(
-            matches!(&err, ManifestError::Validation(ValidationError::PchExcludeOfUnknownSource { path, .. })
-                if path == unknown),
-            "{err:?}"
+        assert_matches!(
+            &err,
+            ManifestError::Validation(ValidationError::PchExcludeOfUnknownSource { path, .. })
+                if path == unknown
         );
     }
 
@@ -4240,10 +4209,7 @@ pch-exclude = ["src/x.c", "src/unix.cc"]"#,
             cxx-pch = "include/pch.h"
         "#,
     );
-    assert!(
-        matches!(&err, ManifestError::HeaderOnlyDeclaresPch { target } if target == "headers"),
-        "{err:?}"
-    );
+    assert_matches!(&err, ManifestError::HeaderOnlyDeclaresPch { target } if target == "headers");
 }
 
 fn manifest_with_license(license: &str) -> String {
@@ -4279,7 +4245,7 @@ fn package_without_license_is_unspecified() {
 #[test]
 fn package_license_rejects_an_invalid_expression() {
     let err = parse_project_err(&manifest_with_license("MIT OR Apache2"));
-    assert!(matches!(err, ManifestError::License { .. }), "{err:?}");
+    assert_matches!(err, ManifestError::License { .. });
     let rendered = err.to_string();
     assert!(
         rendered.starts_with(

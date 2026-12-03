@@ -1310,6 +1310,7 @@ mod tests {
     use super::*;
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
+    use std::assert_matches;
 
     fn tree(files: &[(&str, &str)]) -> TempDir {
         let dir = TempDir::new().unwrap();
@@ -1436,10 +1437,7 @@ new file mode 100644 /*
             ),
         ] {
             let err = apply(&dir, patch).unwrap_err();
-            assert!(
-                matches!(err, PatchError::Malformed { .. }),
-                "{why}: {err:?}"
-            );
+            assert_matches!(err, PatchError::Malformed { .. }, "{why}: {err:?}");
         }
     }
 
@@ -1513,7 +1511,7 @@ new file mode 100644 /*
         // Reversed order is a deterministic context mismatch.
         let dir = tree(&[("conf.h", "#define A 1\n")]);
         let err = apply_unified_patches(dir.path(), &[second, first]).unwrap_err();
-        assert!(matches!(err, PatchError::ContextMismatch { .. }), "{err:?}");
+        assert_matches!(err, PatchError::ContextMismatch { .. });
     }
 
     #[test]
@@ -1574,7 +1572,7 @@ new file mode 100644 /*
 ",
         )
         .unwrap_err();
-        assert!(matches!(err, PatchError::ContextMismatch { .. }), "{err:?}");
+        assert_matches!(err, PatchError::ContextMismatch { .. });
     }
 
     #[test]
@@ -1611,7 +1609,7 @@ new file mode 100644 /*
 ",
         )
         .unwrap_err();
-        assert!(matches!(err, PatchError::ContextMismatch { .. }), "{err:?}");
+        assert_matches!(err, PatchError::ContextMismatch { .. });
     }
 
     #[test]
@@ -1631,7 +1629,7 @@ new file mode 100644 /*
 +new",
         )
         .unwrap_err();
-        assert!(matches!(err, PatchError::Malformed { .. }), "{err:?}");
+        assert_matches!(err, PatchError::Malformed { .. });
         assert_eq!(read(&dir, "a.txt"), b"old\n", "no partial application");
 
         // A truncated creation is rejected the same way, so the file
@@ -1644,7 +1642,7 @@ new file mode 100644 /*
 +#pragma on",
         )
         .unwrap_err();
-        assert!(matches!(err, PatchError::Malformed { .. }), "{err:?}");
+        assert_matches!(err, PatchError::Malformed { .. });
         assert!(!dir.child("n.h").path().exists());
     }
 
@@ -1667,7 +1665,7 @@ new file mode 100644 /*
 ",
         )
         .unwrap_err();
-        assert!(matches!(err, PatchError::Malformed { .. }), "{err:?}");
+        assert_matches!(err, PatchError::Malformed { .. });
         assert_eq!(
             read(&dir, "frag.txt"),
             b"line\nend",
@@ -1693,7 +1691,7 @@ new file mode 100644 /*
 ",
         )
         .unwrap_err();
-        assert!(matches!(err, PatchError::TargetTooLarge { .. }), "{err:?}");
+        assert_matches!(err, PatchError::TargetTooLarge { .. });
     }
 
     #[test]
@@ -1758,10 +1756,7 @@ new file mode 100644 /*
             ),
         ] {
             let err = apply(&dir, patch).unwrap_err();
-            assert!(
-                matches!(err, PatchError::UnsafePath { .. }),
-                "{why}: {err:?}"
-            );
+            assert_matches!(err, PatchError::UnsafePath { .. }, "{why}: {err:?}");
         }
         assert_eq!(read(&dir, "a.txt"), b"x\n");
     }
@@ -1855,7 +1850,7 @@ new file mode 100644 /*
 ",
         )
         .unwrap_err();
-        assert!(matches!(err, PatchError::Malformed { .. }), "{err:?}");
+        assert_matches!(err, PatchError::Malformed { .. });
         assert_eq!(read(&dir, "a.txt"), b"x\ny\n");
     }
 
@@ -1886,7 +1881,7 @@ new file mode 100644 /*
 ",
         ] {
             let err = apply(&dir, patch).unwrap_err();
-            assert!(matches!(err, PatchError::Malformed { .. }), "{err:?}");
+            assert_matches!(err, PatchError::Malformed { .. });
         }
         assert_eq!(read(&dir, "a.txt"), b"x\ny\n");
     }
@@ -1915,7 +1910,7 @@ new file mode 100644 /*
             ),
         )
         .unwrap_err();
-        assert!(matches!(err, PatchError::TargetConflict { .. }), "{err:?}");
+        assert_matches!(err, PatchError::TargetConflict { .. });
         // The upstream file must be untouched under either spelling.
         assert_eq!(read(&dir, nfd), b"int lib();\n");
     }
@@ -1983,7 +1978,7 @@ new file mode 100644 /*
 ",
         )
         .unwrap_err();
-        assert!(matches!(err, PatchError::TargetTooLarge { .. }), "{err:?}");
+        assert_matches!(err, PatchError::TargetTooLarge { .. });
     }
 
     #[test]
@@ -2047,7 +2042,7 @@ int b;
 ",
         )
         .unwrap_err();
-        assert!(matches!(err, PatchError::ContextMismatch { .. }), "{err:?}");
+        assert_matches!(err, PatchError::ContextMismatch { .. });
     }
 
     #[test]
@@ -2112,10 +2107,7 @@ int b;
             ),
         ] {
             let err = apply(&dir, patch).unwrap_err();
-            assert!(
-                matches!(err, PatchError::Malformed { .. }),
-                "{why}: {err:?}"
-            );
+            assert_matches!(err, PatchError::Malformed { .. }, "{why}: {err:?}");
         }
     }
 
@@ -2133,7 +2125,7 @@ int b;
 ",
         )
         .unwrap_err();
-        assert!(matches!(err, PatchError::Malformed { .. }), "{err:?}");
+        assert_matches!(err, PatchError::Malformed { .. });
         assert!(!dir.child("empty.txt").path().exists());
     }
 
@@ -2155,7 +2147,7 @@ int b;
 ",
         )
         .unwrap_err();
-        assert!(matches!(err, PatchError::Malformed { .. }), "{err:?}");
+        assert_matches!(err, PatchError::Malformed { .. });
         assert_eq!(read(&dir, "a.txt"), b"old", "no partial application");
     }
 
@@ -2178,7 +2170,7 @@ index 0000000..1111111
 ",
         )
         .unwrap_err();
-        assert!(matches!(err, PatchError::Malformed { .. }), "{err:?}");
+        assert_matches!(err, PatchError::Malformed { .. });
         assert!(!dir.child("link").path().exists());
     }
 
@@ -2202,7 +2194,7 @@ diff --git a/real.c b/real.c
 ",
         )
         .unwrap_err();
-        assert!(matches!(err, PatchError::Malformed { .. }), "{err:?}");
+        assert_matches!(err, PatchError::Malformed { .. });
         assert_eq!(read(&dir, "real.c"), b"x\n", "no partial application");
     }
 
@@ -2242,7 +2234,7 @@ index 1111111..2222222 100644
                 }],
             )
             .unwrap_err();
-            assert!(matches!(err, PatchError::Binary { .. }), "{err:?}");
+            assert_matches!(err, PatchError::Binary { .. });
         }
     }
 
@@ -2280,7 +2272,7 @@ index 1111111..2222222 100644
 "#,
         )
         .unwrap_err();
-        assert!(matches!(err, PatchError::UnsafePath { .. }), "{err:?}");
+        assert_matches!(err, PatchError::UnsafePath { .. });
     }
 
     #[test]
@@ -2304,10 +2296,7 @@ index 1111111..2222222 100644
 "
             );
             let err = apply(&dir, &patch).unwrap_err();
-            assert!(
-                matches!(err, PatchError::UnsafePath { .. }),
-                "{header}: {err:?}"
-            );
+            assert_matches!(err, PatchError::UnsafePath { .. }, "{header}: {err:?}");
         }
     }
 
@@ -2324,10 +2313,7 @@ index 1111111..2222222 100644
 ",
         )
         .unwrap_err();
-        assert!(
-            matches!(missing, PatchError::MissingTarget { .. }),
-            "{missing:?}"
-        );
+        assert_matches!(missing, PatchError::MissingTarget { .. });
 
         // Modifying a directory, creating over an existing file, and
         // creating below a path occupied by a regular file all fail
@@ -2342,10 +2328,7 @@ index 1111111..2222222 100644
 ",
         )
         .unwrap_err();
-        assert!(
-            matches!(dir_target, PatchError::TargetConflict { .. }),
-            "{dir_target:?}"
-        );
+        assert_matches!(dir_target, PatchError::TargetConflict { .. });
         let exists = apply(
             &dir,
             r"--- /dev/null
@@ -2355,10 +2338,7 @@ index 1111111..2222222 100644
 ",
         )
         .unwrap_err();
-        assert!(
-            matches!(exists, PatchError::TargetConflict { .. }),
-            "{exists:?}"
-        );
+        assert_matches!(exists, PatchError::TargetConflict { .. });
         let through_file = apply(
             &dir,
             r"--- /dev/null
@@ -2368,10 +2348,7 @@ index 1111111..2222222 100644
 ",
         )
         .unwrap_err();
-        assert!(
-            matches!(through_file, PatchError::TargetConflict { .. }),
-            "{through_file:?}"
-        );
+        assert_matches!(through_file, PatchError::TargetConflict { .. });
     }
 
     #[test]
@@ -2386,7 +2363,7 @@ index 1111111..2222222 100644
 ",
         )
         .unwrap_err();
-        assert!(matches!(err, PatchError::ContextMismatch { .. }), "{err:?}");
+        assert_matches!(err, PatchError::ContextMismatch { .. });
         // The file survives an inapplicable deletion attempt.
         assert_eq!(read(&dir, "two.txt"), b"one\ntwo\n");
     }

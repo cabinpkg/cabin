@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::path::Path;
 
 use assert_fs::TempDir;
@@ -665,8 +666,9 @@ fn a_newer_catalog_is_neither_recorded_into_nor_collected() {
     assert!(!record_use(&fx.build_dir(), [product.as_path()], DAY + 9).unwrap());
     assert_eq!(std::fs::read_to_string(&state).unwrap(), newer);
     let err = fx.try_collect(max_age(1), false, None).unwrap_err();
-    assert!(
-        matches!(err, GcError::UnsupportedVersion { found, .. } if found == FORMAT_VERSION + 1),
+    assert_matches!(
+        err,
+        GcError::UnsupportedVersion { found, .. } if found == FORMAT_VERSION + 1,
         "{err}"
     );
 }
@@ -703,10 +705,10 @@ fn an_unsafe_build_directory_is_refused() {
         time_limit: None,
     })
     .unwrap_err();
-    assert!(matches!(
+    assert_matches!(
         err,
         GcError::UnsafeBuildDir(CleanError::WorkspaceRootBuildDir(_))
-    ));
+    );
 }
 
 #[cfg(unix)]

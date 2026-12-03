@@ -521,6 +521,7 @@ mod tests {
     use super::*;
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
+    use std::assert_matches;
 
     const VALID_MANIFEST: &str = r#"[package]
 name = "demo"
@@ -791,8 +792,9 @@ demo = ["src/win32.c"]
             &cabin_core::WorkspaceDepRequirements::default(),
         )
         .unwrap_err();
-        assert!(
-            matches!(&err, PackageError::SymlinkNotSupported(path) if path == "patches/0001-fix.patch"),
+        assert_matches!(
+            &err,
+            PackageError::SymlinkNotSupported(path) if path == "patches/0001-fix.patch",
             "{err}"
         );
     }
@@ -851,8 +853,9 @@ demo = ["src/win32.c"]
         };
         assert!(stage(r#"include = ["src", "patches"]"#).is_ok());
         let err = stage(r#"include = ["src"]"#).unwrap_err();
-        assert!(
-            matches!(&err, PackageError::UpstreamPatchMissing { path } if path == "patches/0001-fix.patch"),
+        assert_matches!(
+            &err,
+            PackageError::UpstreamPatchMissing { path } if path == "patches/0001-fix.patch",
             "{err}"
         );
     }
@@ -957,12 +960,12 @@ sources = ["src/main.cc"]
             &cabin_core::WorkspaceDepRequirements::default(),
         )
         .unwrap_err();
-        assert!(matches!(
+        assert_matches!(
             err,
             PackageError::UnresolvedWorkspaceStandard {
                 field: "cxx-standard"
             }
-        ));
+        );
     }
 
     #[test]
@@ -1049,7 +1052,7 @@ sources = ["src/main.cc"]
             &cabin_core::WorkspaceDepRequirements::default(),
         )
         .unwrap_err();
-        assert!(matches!(err, PackageError::ManifestNormalization { .. }));
+        assert_matches!(err, PackageError::ManifestNormalization { .. });
     }
 
     #[test]
@@ -1168,11 +1171,11 @@ sources = ["src/main.cc"]
         .unwrap_err();
         match err {
             PackageError::ManifestNormalization { source, .. } => {
-                assert!(matches!(
+                assert_matches!(
                     *source,
                     cabin_manifest::edit::EditError::MissingWorkspaceDependency { ref name }
                         if name == "fmt"
-                ));
+                );
             }
             other => panic!("expected ManifestNormalization, got {other:?}"),
         }

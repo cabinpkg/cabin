@@ -925,6 +925,7 @@ mod tests {
     use super::*;
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
+    use std::assert_matches;
 
     /// Load `names`, and what they reach, the way resolution reads the
     /// index.
@@ -1006,15 +1007,12 @@ mod tests {
 
         let err = parse_package_entry(&doc(2, rev_b, "not a requirement"), None, &context, None)
             .unwrap_err();
-        assert!(
-            matches!(err, IndexError::InvalidRequirement { .. }),
-            "{err}"
-        );
+        assert_matches!(err, IndexError::InvalidRequirement { .. }, "{err}");
         // A schema-1 document cannot carry `resolution`, and neither can
         // the current revision, whose metadata the version fields hold.
         for bad in [doc(1, rev_b, "^2"), doc(2, rev_a, "^2")] {
             let err = parse_package_entry(&bad, None, &context, None).unwrap_err();
-            assert!(matches!(err, IndexError::InvalidRevision { .. }), "{err}");
+            assert_matches!(err, IndexError::InvalidRevision { .. }, "{err}");
         }
     }
 
@@ -1306,10 +1304,7 @@ mod tests {
             .write_str(r#"{ "schema": 99, "name": "fmt", "versions": {} }"#)
             .unwrap();
         let err = load(dir.path(), &["fmt"]).unwrap_err();
-        assert!(matches!(
-            err,
-            IndexError::UnsupportedSchema { schema: 99, .. }
-        ));
+        assert_matches!(err, IndexError::UnsupportedSchema { schema: 99, .. });
     }
 
     #[test]
@@ -1380,14 +1375,14 @@ mod tests {
             )
             .unwrap();
         let err = load(dir.path(), &["fmt"]).unwrap_err();
-        assert!(matches!(err, IndexError::Json { .. }));
+        assert_matches!(err, IndexError::Json { .. });
     }
 
     #[test]
     fn missing_directory_errors() {
         let dir = TempDir::new().unwrap();
         let err = load(&dir.path().join("does-not-exist"), &[]).unwrap_err();
-        assert!(matches!(err, IndexError::NotADirectory { .. }));
+        assert_matches!(err, IndexError::NotADirectory { .. });
     }
 
     // -------------------------------------------------------------------
@@ -1614,7 +1609,7 @@ mod tests {
             )
             .unwrap();
         let err = load(dir.path(), &["fmt"]).unwrap_err();
-        assert!(matches!(err, IndexError::MissingSourcePath { .. }));
+        assert_matches!(err, IndexError::MissingSourcePath { .. });
     }
 
     // -------------------------------------------------------------------
@@ -1651,8 +1646,9 @@ mod tests {
             )
             .unwrap();
         let err = load(dir.path(), &["fmt"]).unwrap_err();
-        assert!(
-            matches!(&err, IndexError::VersionBuildMetadata { value, .. } if value == "10.2.1+cabin.1"),
+        assert_matches!(
+            &err,
+            IndexError::VersionBuildMetadata { value, .. } if value == "10.2.1+cabin.1",
             "{err}"
         );
     }
@@ -1673,8 +1669,9 @@ mod tests {
             }"#,
         )
         .unwrap_err();
-        assert!(
-            matches!(&err, IndexError::Json { .. }),
+        assert_matches!(
+            &err,
+            IndexError::Json { .. },
             "the legacy fields must fail as ordinary unknown fields: {err}"
         );
     }
@@ -1693,8 +1690,9 @@ mod tests {
             }"#,
         )
         .unwrap_err();
-        assert!(
-            matches!(&err, IndexError::InvalidRevision { message, .. } if message.contains("requires a `revision`")),
+        assert_matches!(
+            &err,
+            IndexError::InvalidRevision { message, .. } if message.contains("requires a `revision`"),
             "{err}"
         );
     }
@@ -1702,8 +1700,9 @@ mod tests {
     #[test]
     fn current_pointer_must_name_a_listed_revision() {
         let err = load_single_version_entry(r#"{ "revision": "aaaaaaaaaaaaaaaa" }"#).unwrap_err();
-        assert!(
-            matches!(&err, IndexError::InvalidRevision { message, .. } if message.contains("does not name an entry")),
+        assert_matches!(
+            &err,
+            IndexError::InvalidRevision { message, .. } if message.contains("does not name an entry"),
             "{err}"
         );
     }
@@ -1726,8 +1725,9 @@ mod tests {
             }"#,
         )
         .unwrap_err();
-        assert!(
-            matches!(&err, IndexError::InvalidRevision { message, .. } if message.contains("not the prefix")),
+        assert_matches!(
+            &err,
+            IndexError::InvalidRevision { message, .. } if message.contains("not the prefix"),
             "{err}"
         );
     }
@@ -1748,8 +1748,9 @@ mod tests {
             }"#,
         )
         .unwrap_err();
-        assert!(
-            matches!(&err, IndexError::InvalidRevision { message, .. } if message.contains("lowercase hex")),
+        assert_matches!(
+            &err,
+            IndexError::InvalidRevision { message, .. } if message.contains("lowercase hex"),
             "{err}"
         );
 
@@ -1766,8 +1767,9 @@ mod tests {
             }"#,
         )
         .unwrap_err();
-        assert!(
-            matches!(&err, IndexError::InvalidRevision { message, .. } if message.contains("published-at")),
+        assert_matches!(
+            &err,
+            IndexError::InvalidRevision { message, .. } if message.contains("published-at"),
             "{err}"
         );
     }
@@ -1799,9 +1801,10 @@ mod tests {
                 }}"#,
             ))
             .unwrap_err();
-            assert!(
-                matches!(&err, IndexError::InvalidRevision { message, .. }
-                    if message.contains("64 lowercase hexadecimal")),
+            assert_matches!(
+                &err,
+                IndexError::InvalidRevision { message, .. }
+                    if message.contains("64 lowercase hexadecimal"),
                 "{checksum:?}: {err}"
             );
         }
@@ -1947,7 +1950,7 @@ mod tests {
             )
             .unwrap();
         let err = load(dir.path(), &[]).unwrap_err();
-        assert!(matches!(err, IndexError::InvalidRegistryConfig { .. }));
+        assert_matches!(err, IndexError::InvalidRegistryConfig { .. });
     }
 
     #[test]
@@ -2049,8 +2052,9 @@ mod tests {
         let dir = TempDir::new().unwrap();
         for extra in [r#", "auth-required": null"#, r#", "api": null"#] {
             write_registry_with_config_fields(&dir, extra);
-            assert!(
-                matches!(load(dir.path(), &[]).unwrap_err(), IndexError::Json { .. }),
+            assert_matches!(
+                load(dir.path(), &[]).unwrap_err(),
+                IndexError::Json { .. },
                 "{extra}"
             );
         }
@@ -2062,10 +2066,7 @@ mod tests {
     fn unknown_config_field_is_still_rejected() {
         let dir = TempDir::new().unwrap();
         write_registry_with_config_fields(&dir, r#", "auth": true"#);
-        assert!(matches!(
-            load(dir.path(), &[]).unwrap_err(),
-            IndexError::Json { .. }
-        ));
+        assert_matches!(load(dir.path(), &[]).unwrap_err(), IndexError::Json { .. });
     }
 
     // -----------------------------------------------------------------
@@ -2155,8 +2156,9 @@ mod tests {
             )
             .unwrap();
         let err = load(dir.path(), &["fmt"]).unwrap_err();
-        assert!(
-            matches!(err, IndexError::InvalidFeatures { .. }),
+        assert_matches!(
+            err,
+            IndexError::InvalidFeatures { .. },
             "unexpected error: {err}"
         );
     }
@@ -2364,9 +2366,10 @@ mod tests {
                 ))
                 .unwrap();
             let err = load(dir.path(), &["zlib"]).unwrap_err();
-            assert!(
-                matches!(&err, IndexError::InvalidLinks { package, version, .. }
-                    if package == "zlib" && version == "1.3.1"),
+            assert_matches!(
+                &err,
+                IndexError::InvalidLinks { package, version, .. }
+                    if package == "zlib" && version == "1.3.1",
                 "{label}: expected InvalidLinks, got {err:?}"
             );
         }
@@ -2599,10 +2602,10 @@ mod tests {
             }"#,
             )
             .unwrap();
-        assert!(matches!(
+        assert_matches!(
             load(dir.path(), &["fmt"]).unwrap_err(),
             IndexError::Json { .. }
-        ));
+        );
     }
 
     /// One version of `name` depending on `deps`, each `(name,
@@ -2675,6 +2678,6 @@ mod tests {
             .unwrap()
             .load_package_index(&[PackageName::new("app").unwrap()], &BTreeSet::new())
             .unwrap_err();
-        assert!(matches!(err, IndexError::NameMismatch { .. }), "{err:?}");
+        assert_matches!(err, IndexError::NameMismatch { .. });
     }
 }

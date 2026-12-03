@@ -11,6 +11,7 @@ use cabin_toolchain::{
     ResolveInputs, Step, detect_toolchain, msvc_environment, probe, resolve_toolchain,
 };
 use camino::{Utf8Path, Utf8PathBuf};
+use std::assert_matches;
 
 struct Host {
     dialect: Dialect,
@@ -199,17 +200,17 @@ fn cxx_checks_answer_from_the_real_compiler() {
 fn a_program_that_cannot_run_here_is_unknown_and_a_missing_compiler_is_an_error() {
     let host = host();
     let runs = || Check::Runs("int main(void) { return 3; }".into());
-    assert!(matches!(
+    assert_matches!(
         ask(&host, C, runs(), Execution::Unavailable, None).unwrap(),
         Answer::Unknown { .. }
-    ));
+    );
 
     let missing = assert_fs::TempDir::new().unwrap();
     let missing = Utf8Path::from_path(missing.path())
         .unwrap()
         .join("no-such-cc");
-    assert!(matches!(
+    assert_matches!(
         ask(&host, C, runs(), Execution::Native, Some(&missing)),
         Err(ProbeError::Run(_))
-    ));
+    );
 }

@@ -186,6 +186,7 @@ mod tests {
         ArchiveAction, CompileAction, CompileArguments, Dialect, LinkAction, LoweredActionKind,
         lower,
     };
+    use std::assert_matches;
     use std::collections::BTreeSet;
 
     fn compile(language: SourceLanguage, object: &str) -> BuildAction {
@@ -375,10 +376,10 @@ mod tests {
         };
         let out = into_check_graph(graph, &[PathBuf::from("/b/dev/packages/app")]);
         assert_eq!(out.actions.len(), 1, "only the compile survives");
-        assert!(matches!(
+        assert_matches!(
             &out.actions[0],
             BuildAction::Compile(c) if matches!(c.mode, CompileMode::SyntaxOnly { .. })
-        ));
+        );
     }
 
     #[test]
