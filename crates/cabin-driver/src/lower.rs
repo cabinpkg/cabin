@@ -7,6 +7,8 @@
 //! the IR, and the Ninja writer never spell a flag themselves - they
 //! call [`lower()`] (or [`compile_argv`] for the compilation database).
 
+#[cfg(test)]
+use camino::Utf8Path;
 use camino::Utf8PathBuf;
 
 #[cfg(test)]
@@ -14,8 +16,8 @@ use cabin_core::{CStandard, CxxStandard};
 use cabin_core::{LanguageStandard, OptLevel, SourceLanguage, Sysroot};
 
 use crate::action::{
-    ArchiveAction, AssembleAction, BuildAction, CompileAction, CompileMode, LinkAction, LinkOutput,
-    SharedLibraryFormat,
+    ArchiveAction, AssembleAction, BuildAction, CollateAction, CompileAction, CompileMode,
+    LinkAction, LinkOutput, ModuleFormat, SharedLibraryFormat,
 };
 use crate::dialect::Dialect;
 
@@ -27,14 +29,25 @@ pub struct LoweredAction {
     pub kind: LoweredActionKind,
     /// Inputs that participate in the command.
     pub inputs: Vec<Utf8PathBuf>,
+    /// Files the action reads beside its inputs, which rerun it when
+    /// they change.
+    pub implicit_inputs: Vec<Utf8PathBuf>,
     /// Files this action produces.
     pub outputs: Vec<Utf8PathBuf>,
+    /// The one of [`Self::outputs`] that holds what the command prints
+    /// to its standard output.
+    pub stdout: Option<Utf8PathBuf>,
+    /// The Ninja dyndep file that names the module files the action
+    /// reads and writes, which exist only once its target is collated.
+    pub dyndep: Option<Utf8PathBuf>,
     /// Optional Makefile-style depfile path.  The GNU/Clang dialect
     /// and a `clang-cl` compile with [`CompileAction::clang_depfile`]
     /// populate this; the MSVC dialect otherwise tracks dependencies
     /// through Ninja's `deps = msvc` and leaves it `None`.
     pub depfile: Option<Utf8PathBuf>,
     /// Argv-style command, ready to be shell-quoted by the backend.
+    /// Empty for [`LoweredActionKind::CollateModules`], which the
+    /// backend runs itself.
     pub command: Vec<String>,
     /// Short, human-readable description for build output.
     pub description: String,
@@ -60,6 +73,10 @@ pub enum LoweredActionKind {
     /// Link object files plus libraries into an executable or a
     /// shared library.
     LinkExecutable,
+    /// Report the modules a C++ translation unit declares and imports.
+    ScanCpp,
+    /// Collate a target's scans into its compiles' module files.
+    CollateModules,
 }
 
 /// Lower one semantic [`BuildAction`] for `dialect`.
@@ -82,6 +99,7 @@ pub fn lower(dialect: Dialect, action: &BuildAction) -> LoweredAction {
         BuildAction::Assemble(assemble) => lower_assemble(dialect, assemble),
         BuildAction::Archive(archive) => lower_archive(dialect, archive),
         BuildAction::Link(link) => lower_link(dialect, link),
+        BuildAction::Collate(collate) => lower_collate(collate),
     }
 }
 
@@ -99,8 +117,16 @@ pub fn compile_argv(dialect: Dialect, compile: &CompileAction) -> Vec<String> {
 
 fn lower_compile(dialect: Dialect, compile: &CompileAction) -> LoweredAction {
     let mut command = compile_argv(dialect, compile);
-    if let Some(wrapper) = &compile.compiler_wrapper {
-        command.insert(0, wrapper.to_string());
+    match (&compile.mode, &compile.compiler_wrapper) {
+        // The scanner takes the compile's command line.
+        (CompileMode::Scan { scanner, .. }, _) => {
+            if let Some(scanner) = scanner {
+                let scan = [scanner.as_str(), "-format=p1689", "--"].map(str::to_owned);
+                command.splice(0..0, scan);
+            }
+        }
+        (_, Some(wrapper)) => command.insert(0, wrapper.to_string()),
+        (_, None) => {}
     }
     let (kind, outputs) = match &compile.mode {
         CompileMode::Object => {
@@ -117,18 +143,51 @@ fn lower_compile(dialect: Dialect, compile: &CompileAction) -> LoweredAction {
             };
             (kind, vec![stamp.clone()])
         }
+        CompileMode::Scan { report, .. } => (LoweredActionKind::ScanCpp, vec![report.clone()]),
     };
     let depfile = match dialect {
         Dialect::GnuLike => compile.depfile.clone(),
         Dialect::Msvc => compile.depfile.clone().filter(|_| compile.clang_depfile),
     };
+    // A scan reads no module file: it is what finds them.
+    let (scan, modules) = match &compile.mode {
+        CompileMode::Scan { report, scanner } => (Some((report, scanner)), None),
+        _ => (None, compile.modules.as_ref()),
+    };
     LoweredAction {
         kind,
         inputs: vec![compile.source.clone()],
+        implicit_inputs: modules.map(|m| m.map.clone()).into_iter().collect(),
         outputs,
+        // `clang-scan-deps` prints its report.
+        stdout: scan.and_then(|(report, scanner)| scanner.as_ref().map(|_| report.clone())),
+        dyndep: modules.map(|m| m.dyndep.clone()),
         depfile,
         command,
         description: compile.description.clone(),
+    }
+}
+
+fn lower_collate(collate: &CollateAction) -> LoweredAction {
+    let units = collate.units.iter();
+    LoweredAction {
+        kind: LoweredActionKind::CollateModules,
+        inputs: units.clone().map(|unit| unit.scan.clone()).collect(),
+        implicit_inputs: collate
+            .dependencies
+            .iter()
+            .map(|(table, _)| table.clone())
+            .collect(),
+        outputs: [&collate.dyndep, &collate.table]
+            .into_iter()
+            .chain(units.map(|unit| &unit.map))
+            .cloned()
+            .collect(),
+        stdout: None,
+        dyndep: None,
+        depfile: None,
+        command: Vec::new(),
+        description: collate.description.clone(),
     }
 }
 
@@ -153,6 +212,8 @@ fn gnu_std_flag(standard: LanguageStandard, gnu_extensions: bool) -> String {
 /// (plus `-MT <stamp>` in syntax-only mode) dependency block, defines,
 /// includes, system includes, instruction sets, escape-hatch flags,
 /// and the mode-specific tail.
+const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
+
 fn compile_argv_gnu(compile: &CompileAction) -> Vec<String> {
     let args = &compile.arguments;
     let mut out: Vec<String> = Vec::new();
@@ -183,10 +244,13 @@ fn compile_argv_gnu(compile: &CompileAction) -> Vec<String> {
         out.push(depfile.to_string());
         // In syntax-only mode `-MT` names the stamp, the edge's
         // output, as the depfile's target; the driver's default target
-        // is `<source stem>.o`, which this edge does not produce.
-        if let CompileMode::SyntaxOnly { stamp } = &compile.mode {
+        // is `<source stem>.o`, which this edge does not produce.  A
+        // scan's is its report.
+        if let CompileMode::SyntaxOnly { stamp: output }
+        | CompileMode::Scan { report: output, .. } = &compile.mode
+        {
             out.push("-MT".to_owned());
-            out.push(stamp.to_string());
+            out.push(output.to_string());
         }
     }
     for define in &args.defines {
@@ -209,8 +273,51 @@ fn compile_argv_gnu(compile: &CompileAction) -> Vec<String> {
             .map(|isa| format!("-m{}", isa.as_str())),
     );
     out.extend(args.extra_flags.iter().cloned());
+    let scan = matches!(compile.mode, CompileMode::Scan { .. });
+    let format = compile.modules.as_ref().map(|modules| modules.format);
+    // Before the source, whose language `-x` sets.
+    match &compile.modules {
+        Some(modules) if modules.format == ModuleFormat::Clang => {
+            if modules.interface.is_some() {
+                out.extend(["-x", "c++-module"].map(str::to_owned));
+            }
+            if !scan {
+                out.push(format!("@{}", modules.map));
+            }
+        }
+        Some(modules) => {
+            // GCC takes a module extension for a file to link.
+            out.extend(["-fmodules-ts", "-x", "c++"].map(str::to_owned));
+            if !scan {
+                out.push(format!("-fmodule-mapper={}", modules.map));
+                // Without it the depfile gains module rules, which
+                // Ninja cannot read.  It needs `-MD`, and writes a
+                // report of its own, which nothing reads.  GCC 14
+                // derives a missing `-fdeps-target` from `-o` split at
+                // its spaces.
+                if compile.depfile.is_some() {
+                    out.push("-fdeps-format=p1689r5".to_owned());
+                    out.push(format!("-fdeps-file={NULL_DEVICE}"));
+                    out.push(format!("-fdeps-target={}", compile.object));
+                }
+            }
+        }
+        None => {}
+    }
     match &compile.mode {
-        CompileMode::Object => {
+        // GCC reports while it preprocesses, and what it preprocessed
+        // is of no use.
+        CompileMode::Scan { report, .. } if format == Some(ModuleFormat::Gcc) => {
+            out.push("-E".to_owned());
+            out.push(compile.source.to_string());
+            out.push(format!("-fdeps-file={report}"));
+            out.push(format!("-fdeps-target={}", compile.object));
+            out.push("-fdeps-format=p1689r5".to_owned());
+            out.push("-o".to_owned());
+            out.push(NULL_DEVICE.to_owned());
+        }
+        // `clang-scan-deps` reads the compile it reports on.
+        CompileMode::Object | CompileMode::Scan { .. } => {
             out.push("-c".to_owned());
             out.push(compile.source.to_string());
             out.push("-o".to_owned());
@@ -474,6 +581,9 @@ fn compile_argv_msvc(compile: &CompileAction) -> Vec<String> {
             out.push(source);
             out.push("/Zs".to_owned());
         }
+        CompileMode::Scan { .. } => {
+            unreachable!("the planner scans for C++ modules only with GCC and Clang")
+        }
     }
     out
 }
@@ -560,6 +670,9 @@ fn lower_assemble(dialect: Dialect, assemble: &AssembleAction) -> LoweredAction 
         kind: LoweredActionKind::Assemble,
         inputs: vec![assemble.source.clone()],
         outputs: vec![assemble.object.clone()],
+        implicit_inputs: Vec::new(),
+        stdout: None,
+        dyndep: None,
         depfile,
         command,
         description: assemble.description.clone(),
@@ -575,6 +688,9 @@ fn lower_archive(dialect: Dialect, archive: &ArchiveAction) -> LoweredAction {
         kind: LoweredActionKind::ArchiveStaticLibrary,
         inputs: archive.inputs.clone(),
         outputs: vec![archive.output.clone()],
+        implicit_inputs: Vec::new(),
+        stdout: None,
+        dyndep: None,
         depfile: None,
         command,
         description: archive.description.clone(),
@@ -593,6 +709,9 @@ fn lower_link(dialect: Dialect, link: &LinkAction) -> LoweredAction {
             .chain(link.import_library())
             .cloned()
             .collect(),
+        implicit_inputs: Vec::new(),
+        stdout: None,
+        dyndep: None,
         depfile: None,
         command,
         description: link.description.clone(),
@@ -634,8 +753,181 @@ mod tests {
                 provider_flags: vec![],
                 extra_flags: strs(&["-Wall"]),
             },
+            modules: None,
             description: "CXX /abs/build/main.o".to_owned(),
         }
+    }
+
+    fn module_compile(format: ModuleFormat, importable: bool, mode: CompileMode) -> CompileAction {
+        let mut compile = cxx_compile(mode);
+        compile.source = Utf8PathBuf::from("/abs/src/greet.cppm");
+        compile.modules = Some(Box::new(crate::ModuleCompile {
+            format,
+            interface: importable.then(|| Utf8PathBuf::from("/abs/build/main.o.pcm")),
+            map: Utf8PathBuf::from("/abs/build/main.o.modmap"),
+            dyndep: Utf8PathBuf::from("/abs/build/app+modules.dd"),
+        }));
+        compile
+    }
+
+    /// The tail of `command` from its first `from`.
+    fn tail_from<'a>(command: &'a [String], from: &str) -> Vec<&'a str> {
+        let start = command.iter().position(|arg| arg == from).unwrap();
+        command[start..].iter().map(String::as_str).collect()
+    }
+
+    /// A compile in a build of C++ modules reads the map its target's
+    /// collation writes, which Ninja must have before it and whose
+    /// change reruns it, and learns from the dyndep file which
+    /// compiled interfaces it reads and writes.
+    #[test]
+    fn a_module_compile_reads_its_map_with_each_compilers_flags() {
+        let clang = BuildAction::Compile(module_compile(
+            ModuleFormat::Clang,
+            true,
+            CompileMode::Object,
+        ));
+        let lowered = lower(Dialect::GnuLike, &clang);
+        assert_eq!(
+            tail_from(&lowered.command, "-Wall"),
+            [
+                "-Wall",
+                "-x",
+                "c++-module",
+                "@/abs/build/main.o.modmap",
+                "-c",
+                "/abs/src/greet.cppm",
+                "-o",
+                "/abs/build/main.o"
+            ]
+        );
+        assert_eq!(lowered.implicit_inputs, ["/abs/build/main.o.modmap"]);
+        assert_eq!(
+            lowered.dyndep.as_deref(),
+            Some(Utf8Path::new("/abs/build/app+modules.dd"))
+        );
+        assert_eq!(lowered.stdout, None);
+
+        // A source no other imports is an ordinary C++ source to Clang.
+        let importer = module_compile(ModuleFormat::Clang, false, CompileMode::Object);
+        let command = compile_argv(Dialect::GnuLike, &importer);
+        assert!(!command.contains(&"c++-module".to_owned()), "{command:?}");
+
+        let gcc = module_compile(ModuleFormat::Gcc, true, CompileMode::Object);
+        assert_eq!(
+            tail_from(&compile_argv(Dialect::GnuLike, &gcc), "-Wall"),
+            [
+                "-Wall",
+                "-fmodules-ts",
+                "-x",
+                "c++",
+                "-fmodule-mapper=/abs/build/main.o.modmap",
+                "-fdeps-format=p1689r5",
+                &format!("-fdeps-file={NULL_DEVICE}"),
+                "-fdeps-target=/abs/build/main.o",
+                "-c",
+                "/abs/src/greet.cppm",
+                "-o",
+                "/abs/build/main.o"
+            ]
+        );
+    }
+
+    /// A scan is the compile's own command line, so that it finds what
+    /// the compile will, handed to the compiler's scanner; it reads no
+    /// module map, which does not exist yet, and never goes through a
+    /// compiler wrapper.
+    #[test]
+    fn a_scan_hands_the_compile_to_each_compilers_scanner() {
+        let report = Utf8PathBuf::from("/abs/build/main.o.ddi");
+        let scan = |format, scanner: Option<&str>| {
+            let mut compile = module_compile(
+                format,
+                true,
+                CompileMode::Scan {
+                    report: report.clone(),
+                    scanner: scanner.map(Utf8PathBuf::from),
+                },
+            );
+            compile.depfile = Some(Utf8PathBuf::from("/abs/build/main.o.ddi.d"));
+            compile.compiler_wrapper = Some(Utf8PathBuf::from("/usr/bin/ccache"));
+            lower(Dialect::GnuLike, &BuildAction::Compile(compile))
+        };
+
+        let clang = scan(ModuleFormat::Clang, Some("/usr/bin/clang-scan-deps"));
+        assert_eq!(clang.kind, LoweredActionKind::ScanCpp);
+        assert_eq!(clang.outputs, std::slice::from_ref(&report));
+        assert_eq!(clang.stdout.as_ref(), Some(&report));
+        assert_eq!(clang.dyndep, None);
+        assert!(clang.implicit_inputs.is_empty());
+        assert_eq!(
+            clang.command[..4],
+            [
+                "/usr/bin/clang-scan-deps",
+                "-format=p1689",
+                "--",
+                "/usr/bin/g++"
+            ]
+        );
+        let depfile = [
+            "-MD",
+            "-MF",
+            "/abs/build/main.o.ddi.d",
+            "-MT",
+            "/abs/build/main.o.ddi",
+        ];
+        assert_eq!(tail_from(&clang.command, "-MD")[..5], depfile);
+        assert_eq!(
+            tail_from(&clang.command, "-Wall"),
+            [
+                "-Wall",
+                "-x",
+                "c++-module",
+                "-c",
+                "/abs/src/greet.cppm",
+                "-o",
+                "/abs/build/main.o"
+            ]
+        );
+
+        let gcc = scan(ModuleFormat::Gcc, None);
+        assert_eq!(gcc.stdout, None);
+        assert_eq!(gcc.command[0], "/usr/bin/g++");
+        assert_eq!(tail_from(&gcc.command, "-MD")[..5], depfile);
+        assert_eq!(
+            tail_from(&gcc.command, "-Wall")[..9],
+            [
+                "-Wall",
+                "-fmodules-ts",
+                "-x",
+                "c++",
+                "-E",
+                "/abs/src/greet.cppm",
+                "-fdeps-file=/abs/build/main.o.ddi",
+                "-fdeps-target=/abs/build/main.o",
+                "-fdeps-format=p1689r5",
+            ]
+        );
+    }
+
+    /// A module map names the interface a compile writes and those it
+    /// reads in the form its compiler reads: quoted arguments for
+    /// Clang, and a line per module for GCC.
+    #[test]
+    fn a_module_map_is_spelled_for_its_compiler() {
+        let own = Utf8Path::new("/b d/greet.pcm");
+        let part = Utf8Path::new(r#"/b/a"\part.pcm"#);
+        let declares = Some(("greet", own));
+        let imports = [("greet:part", part)];
+        assert_eq!(
+            ModuleFormat::Clang.map(declares, &imports),
+            "\"-fmodule-output=/b d/greet.pcm\"\n\"-fmodule-file=greet:part=/b/a\\\"\\\\part.pcm\"\n"
+        );
+        assert_eq!(
+            ModuleFormat::Gcc.map(declares, &imports),
+            "greet /b d/greet.pcm\ngreet:part /b/a\"\\part.pcm\n"
+        );
+        assert_eq!(ModuleFormat::Clang.map(None, &[]), "");
     }
 
     #[test]
@@ -1161,6 +1453,7 @@ mod tests {
                 provider_flags: vec![],
                 extra_flags: strs(&["/W4"]),
             },
+            modules: None,
             description: "CXX C:/build/main.obj".to_owned(),
         }
     }

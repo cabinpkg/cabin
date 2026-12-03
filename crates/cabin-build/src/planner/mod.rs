@@ -4,12 +4,13 @@ use cabin_core::{AssemblySyntax, classify_assembly};
 use cabin_core::{
     InterfaceStandardSource, LanguageStandard, Package, ResolvedCompilerWrapper,
     ResolvedLanguageStandards, ResolvedProfile, ResolvedProfileFlags, ResolvedToolchain,
-    SourceLanguage, StandardFlagConflict, Target, TargetKind, classify_source,
+    SourceLanguage, StandardFlagConflict, Target, TargetKind, classify_source, is_module_source,
     link_driver_language, macro_name,
 };
 use cabin_driver::{
-    ArchiveAction, AssembleAction, BuildAction, CompileAction, CompileArguments, CompileMode,
-    Dialect, LinkAction, LinkOutput, SharedLibraryFormat, compile_argv,
+    ArchiveAction, AssembleAction, BuildAction, CollateAction, CollateUnit, CompileAction,
+    CompileArguments, CompileMode, Dialect, LinkAction, LinkOutput, ModuleCompile,
+    SharedLibraryFormat, compile_argv,
 };
 use cabin_workspace::PackageGraph;
 use camino::Utf8PathBuf;
@@ -28,8 +29,9 @@ mod tests;
 
 use self::lowering::{
     collect_interface, collect_link_libs, collect_link_names, collect_system_link_args,
-    compile_dispatch, depfile_path, is_shared_library, library_export, link_closure, object_path,
-    promote_dir, resolve_target_dep_edge, shared_library_dirs, topo_sort_targets,
+    compile_dispatch, dependencies_of, depfile_path, is_shared_library, library_export,
+    link_closure, object_path, promote_dir, resolve_target_dep_edge, shared_library_dirs,
+    topo_sort_targets,
 };
 
 /// Reference to a manifest target - one of the `[target.<name>]`
@@ -283,6 +285,9 @@ pub struct PlanRequest<'a> {
     /// ([`cabin_driver::CompileAction::clang_depfile`]).  Ignored by the
     /// GCC/Clang dialect, which always takes the flag.
     pub clang_cl: Vec<SourceLanguage>,
+    /// How the C++ compiler builds C++ modules, or why it cannot.
+    /// Read only when a planned target declares or imports one.
+    pub modules: Result<cabin_driver::ModuleSupport, String>,
     /// Per-package enabled feature names from the cross-package
     /// feature resolver, keyed by `graph.packages` index.  Gates
     /// targets that declare `required-features`: default
@@ -612,6 +617,9 @@ fn emit_actions(
     // contributions through `target.deps`; picks each executable's
     // link driver.
     let mut target_languages: HashMap<TargetId, BTreeSet<SourceLanguage>> = HashMap::new();
+    // The table of its modules each target that declares any has its
+    // collation write, for its dependents' collations.
+    let mut module_tables: HashMap<TargetId, Utf8PathBuf> = HashMap::new();
 
     let windows = req.platform.os == "windows";
     // An object linked into a shared library must be
@@ -772,9 +780,12 @@ fn emit_actions(
         }
 
         // A C/C++ compile when the target has one: the `cabin check`
-        // rewrite keeps a definition conflict only with that compile.
+        // rewrite keeps a definition conflict only with that compile,
+        // and of a dependency it keeps the compiles of module sources.
         let object = prepared
-            .first()
+            .iter()
+            .find(|source| is_module_source(&source.abs_source))
+            .or(prepared.first())
             .map_or_else(|| &assembly[0].object, |source| &source.object);
         let collected = collect_interface(
             tid,
@@ -872,6 +883,26 @@ fn emit_actions(
             &req.graph.packages[tid.0].package.language,
             target,
         );
+        // A target's C++ sources are scanned for the modules they
+        // import when it, or a target it depends on, declares one: a
+        // build without module sources runs no scanner.
+        let declares_modules = prepared.iter().any(|ps| is_module_source(&ps.abs_source));
+        let module_dependencies: Vec<(Utf8PathBuf, bool)> = dependencies_of(tid, &resolved_deps)
+            .into_iter()
+            .filter_map(|dep| {
+                let visible = collected.visible.contains(dep);
+                Some((module_tables.get(dep)?.clone(), visible))
+            })
+            .collect();
+        let scanned = declares_modules || !module_dependencies.is_empty();
+        // `+` is outside the target-name grammar, so no object
+        // directory has these names.
+        let collated = |file: &str| {
+            pkg_build_dir
+                .join("obj")
+                .join(format!("{}+{file}", target.name))
+        };
+        let mut units: Vec<CollateUnit> = Vec::new();
         let mut objects: Vec<Utf8PathBuf> = Vec::with_capacity(prepared.len());
         for ps in &prepared {
             let depfile = depfile_path(&ps.object);
@@ -992,6 +1023,7 @@ fn emit_actions(
                     provider_flags: collected.args.clone(),
                     extra_flags,
                 },
+                modules: None,
                 description: format!("{} {}", dispatch.description_tag, ps.object),
             };
             // `compile_commands.json` records the unwrapped, object-mode
@@ -1000,6 +1032,70 @@ fn emit_actions(
             // violating compile has no lowerable argv, so its entry is
             // omitted - the violation above makes that loud, never
             // silent.
+            let importable = is_module_source(&ps.abs_source);
+            let modular = match standard {
+                LanguageStandard::Cxx(standard) if standard >= cabin_core::CxxStandard::Cxx20 => {
+                    scanned
+                }
+                // An older C++ source can import nothing.
+                _ if importable => {
+                    return Err(BuildError::ModuleNeedsCxx20 {
+                        target: format_target_id(tid, req.graph),
+                        path: ps.abs_source.clone(),
+                        standard: standard.as_str(),
+                    });
+                }
+                _ => false,
+            };
+            let mut scan = None;
+            if modular {
+                let support =
+                    req.modules
+                        .as_ref()
+                        .map_err(|reason| BuildError::ModulesUnsupported {
+                            target: format_target_id(tid, req.graph),
+                            reason: reason.clone(),
+                        })?;
+                let map = Utf8PathBuf::from(format!("{}.modmap", ps.object));
+                // GCC takes what follows a `?` in `-fmodule-mapper=`
+                // for something other than the file's name.
+                if support.format == cabin_driver::ModuleFormat::Gcc && map.as_str().contains('?') {
+                    return Err(BuildError::ModuleMapPath { path: map });
+                }
+                let interface = importable.then(|| support.format.interface_path(&ps.object));
+                compile.modules = Some(Box::new(ModuleCompile {
+                    format: support.format,
+                    interface: interface.clone(),
+                    map: map.clone(),
+                    dyndep: collated("modules.dd"),
+                }));
+                // A compiler cache keys a compile on its command line
+                // and the headers it reads, and would reuse an object
+                // compiled against a module interface that has since
+                // changed.
+                compile.compiler_wrapper = None;
+                let report = Utf8PathBuf::from(format!("{}.ddi", ps.object));
+                units.push(CollateUnit {
+                    source: ps.abs_source.clone(),
+                    scan: report.clone(),
+                    output: ps.object.clone(),
+                    map,
+                    interface,
+                });
+                scan = Some(CompileAction {
+                    depfile: Some(depfile_path(&report)),
+                    mode: CompileMode::Scan {
+                        report,
+                        scanner: support.scanner.clone(),
+                    },
+                    description: format!("SCAN {}", ps.object),
+                    compiler: support
+                        .scan_compiler
+                        .clone()
+                        .unwrap_or_else(|| compile.compiler.clone()),
+                    ..compile.clone()
+                });
+            }
             if !msvc_spelling_missing && !msvc_gnu_extensions {
                 compile_commands.push(CompileCommand {
                     directory: profile_dir.to_path_buf(),
@@ -1018,6 +1114,34 @@ fn emit_actions(
                 req.clang_cl.contains(&ps.language) && req.compiler_wrapper.is_none();
             objects.push(ps.object.clone());
             actions.push(BuildAction::Compile(compile));
+            actions.extend(scan.map(BuildAction::Compile));
+        }
+        // With nothing to scan, a target still collates what two
+        // dependencies declare: only that reports a module name both
+        // of them declare.
+        let needed = !units.is_empty() || module_dependencies.len() > 1;
+        if let (true, Ok(support)) = (needed, &req.modules) {
+            let standard = cabin_core::effective_cxx(&pkg_standards, target)
+                .map_or("", |effective| effective.standard.as_str());
+            let table = collated("modules.json");
+            if declares_modules {
+                module_tables.insert(tid.clone(), table.clone());
+            }
+            let name = format_target_id(tid, req.graph);
+            actions.push(BuildAction::Collate(CollateAction {
+                format: support.format,
+                standard: if gnu_extensions {
+                    standard.replacen("c++", "gnu++", 1)
+                } else {
+                    standard.to_owned()
+                },
+                dependencies: module_dependencies,
+                dyndep: collated("modules.dd"),
+                table,
+                description: format!("MODULES {name}"),
+                target: name,
+                units,
+            }));
         }
         for asm in &assembly {
             // The lead compiler is the one the dialect was detected
@@ -1221,9 +1345,24 @@ fn emit_actions(
         target_languages.insert(tid.clone(), linked);
     }
 
-    let mut default_outputs: Vec<Utf8PathBuf> = selected
-        .iter()
-        .filter_map(|tid| output_for_target.get(tid).cloned())
+    // First what every compiled interface is written with: Ninja learns
+    // which compile writes one only from a compile it was asked for,
+    // and a library's archive asks for none of its dependencies'.
+    // No compile asks for the collation of a target without scans.
+    let interfaces = actions.iter().filter_map(|action| match action {
+        BuildAction::Compile(compile) if compile.mode == CompileMode::Object => {
+            let modules = compile.modules.as_ref()?;
+            modules.interface.is_some().then(|| compile.object.clone())
+        }
+        BuildAction::Collate(collate) if collate.units.is_empty() => Some(collate.dyndep.clone()),
+        _ => None,
+    });
+    let mut default_outputs: Vec<Utf8PathBuf> = interfaces
+        .chain(
+            selected
+                .iter()
+                .filter_map(|tid| output_for_target.get(tid).cloned()),
+        )
         .collect();
     let named = |tid: &TargetId| {
         let package = req.graph.packages[tid.0].package.name.as_str().to_owned();
@@ -1243,7 +1382,8 @@ fn emit_actions(
         let package = &req.graph.packages[tid.0].package;
         let kind = find_target(package, &tid.1).map(|target| target.kind);
         if matches!(kind, Some(TargetKind::Library | TargetKind::HeaderOnly)) {
-            let export = library_export(tid, &resolved_deps, req, &output_for_target)?;
+            let export =
+                library_export(tid, &resolved_deps, req, &output_for_target, &module_tables)?;
             for file in &export.libraries {
                 if !default_outputs.contains(file) {
                     default_outputs.push(file.clone());
@@ -1456,10 +1596,11 @@ fn reject_bare_name_scope_collisions(
 /// `docs/language-standards.md`.
 ///
 /// Incompatibilities are *recorded* on the consumer's first compile
-/// of the offending language rather than failing the plan: the
-/// `cabin check` rewrite prunes dependency compiles after planning,
-/// and an incompatibility between two dependencies whose compiles
-/// are all pruned must not gate the command.
+/// of the offending language, a module source's when it has one,
+/// rather than failing the plan: the `cabin check` rewrite prunes
+/// dependency compiles after planning, all but those of module
+/// sources, and an incompatibility between two dependencies whose
+/// compiles are all pruned must not gate the command.
 /// `validate_planned_standards` surfaces the survivors.
 fn enforce_interface_standards(
     tid: &TargetId,
@@ -1471,9 +1612,10 @@ fn enforce_interface_standards(
     violations: &mut Vec<StandardViolation>,
 ) -> Result<(), BuildError> {
     let object_of = |language: SourceLanguage| {
-        prepared
-            .iter()
-            .find(|p| p.language == language)
+        let compiled = || prepared.iter().filter(|p| p.language == language);
+        let module = compiled().find(|p| is_module_source(&p.abs_source));
+        module
+            .or_else(|| compiled().next())
             .map(|p| p.object.clone())
     };
     for dep_tid in visible {

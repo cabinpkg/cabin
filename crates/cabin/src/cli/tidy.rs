@@ -319,6 +319,10 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
         clang_cl: detection_report
             .as_ref()
             .map_or_default(cabin_build::clang_cl_languages),
+        modules: match &detection_report {
+            Some(report) => cabin_toolchain::module_support(report),
+            None => Err("Cabin does not know its C++ compiler".to_owned()),
+        },
         enabled_features: Some(&enabled_features),
         standard_compat: false,
         export: false,

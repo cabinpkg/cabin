@@ -1,5 +1,6 @@
-//! The internal `cabin stamp`, `cabin recreate`, and `cabin depfile`
-//! commands - shell-free Ninja plumbing.
+//! The internal `cabin stamp`, `cabin recreate`, `cabin depfile`,
+//! `cabin capture`, and `cabin collate-modules` commands - shell-free
+//! Ninja plumbing.
 //!
 //! A `cabin check` syntax-only compile (`-fsyntax-only` / `/Zs`) produces
 //! no object, so Ninja needs a witness file to track the edge
@@ -18,7 +19,12 @@
 //! which prints the depfile's prerequisites in the line format of
 //! Ninja's `deps = msvc` after the compiler succeeds.
 //!
-//! All three are dispatched in [`crate::run`] *before* clap, so they stay out
+//! `clang-scan-deps` prints the report of a C++ module scan, which
+//! `cabin capture <file> -- <argv…>` writes to the file Ninja waits
+//! for.  `cabin collate-modules <request>` then turns a target's
+//! reports into its compiles' order (`cabin_ninja::collate_modules`).
+//!
+//! All of them are dispatched in [`crate::run`] *before* clap, so they stay out
 //! of the user-facing command surface entirely: they never appear in
 //! `--help`, `--list`, shell completions, or man pages, and so need no
 //! special-case filtering in any of them.
@@ -36,17 +42,30 @@ use clap::Parser;
 const STAMP: &str = "stamp";
 const RECREATE: &str = "recreate";
 const DEPFILE: &str = "depfile";
+const CAPTURE: &str = "capture";
+const COLLATE: &str = "collate-modules";
 
-/// If this process was invoked as `cabin stamp …`, `cabin recreate …`, or
-/// `cabin depfile …`, run that command and return its exit code;
-/// otherwise return `None` so normal CLI parsing proceeds. `argv` is the
-/// full process argument vector, including `argv[0]`.
+/// If this process was invoked as one of the internal commands, run
+/// that command and return its exit code; otherwise return `None` so
+/// normal CLI parsing proceeds. `argv` is the full process argument
+/// vector, including `argv[0]`.
 pub(crate) fn dispatch(argv: &[OsString]) -> Option<ExitCode> {
-    let Some(verb @ (STAMP | RECREATE | DEPFILE)) = argv.get(1).and_then(|first| first.to_str())
+    let Some(verb @ (STAMP | RECREATE | DEPFILE | CAPTURE | COLLATE)) =
+        argv.get(1).and_then(|first| first.to_str())
     else {
         return None;
     };
     let operands = &argv[2..];
+    if verb == COLLATE {
+        let request = operands.first().map_or_default(PathBuf::from);
+        return Some(match cabin_ninja::collate_modules(&request) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                crate::error_rendering::render_error(&err.into(), ColorChoice::Never);
+                ExitCode::FAILURE
+            }
+        });
+    }
     // Parse with a synthetic program name so any usage / error text reads
     // as `cabin stamp …` (and so on) rather than the bare binary path.
     let program_name = OsString::from(format!("cabin {verb}"));
@@ -74,10 +93,12 @@ pub(crate) fn dispatch(argv: &[OsString]) -> Option<ExitCode> {
 /// remove `FILE`, then run `COMMAND`, which writes it from scratch.
 /// `cabin depfile <FILE> -- <COMMAND>…`: run `COMMAND`; on a zero exit,
 /// print the prerequisites of the depfile `FILE` it wrote.
+/// `cabin capture <FILE> -- <COMMAND>…`: run `COMMAND`, writing what it
+/// prints to its standard output to `FILE`.
 #[derive(Parser)]
 struct StampArgs {
     /// Witness file to create (`stamp`), output to remove (`recreate`),
-    /// or depfile to report (`depfile`).
+    /// depfile to report (`depfile`), or output to write (`capture`).
     #[arg(value_name = "FILE")]
     file: PathBuf,
 
@@ -118,7 +139,18 @@ fn execute(verb: &str, args: &StampArgs) -> anyhow::Result<ExitCode> {
             args.file.display()
         );
     }
-    match std::process::Command::new(program).args(rest).status() {
+    let mut command = std::process::Command::new(program);
+    command.args(rest);
+    if verb == CAPTURE {
+        let file = std::fs::File::create(&args.file).map_err(|err| {
+            anyhow!(
+                "cabin capture: failed to write {}: {err}",
+                args.file.display()
+            )
+        })?;
+        command.stdout(file);
+    }
+    match command.status() {
         Ok(status) if status.success() => {
             match verb {
                 STAMP => std::fs::write(&args.file, []).map_err(|err| {

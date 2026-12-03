@@ -75,7 +75,9 @@ of the package, so it is not followed.  All the libraries of one command go into
 neither can a later `cabin install` into the same root without `--force`, such as of another
 library that uses the same dependency.  So do a library in
 what `--lib` names or links that a [build script](build-scripts.md) supplies instead of building
-it, and a `shared-library` target: Cabin copies neither.  `link-libs`, `frameworks`, and
+it, and a `shared-library` target: Cabin copies neither.  So does a library that declares a
+[C++ module](targets.md#c-modules), or passes one on from a `public` dependency: no module is
+installed.  `link-libs`, `frameworks`, and
 `interface-defines` are not written anywhere yet: pass what the library's manifest lists to your
 own build.
 

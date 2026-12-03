@@ -233,6 +233,11 @@ pub enum BuildError {
     )]
     ExportOfSharedLibrary { target: String, shared: String },
 
+    #[error(
+        "`{target}` cannot be installed: what depends on it may import the C++ modules of `{modules}`, and a module cannot be installed yet"
+    )]
+    ExportOfModules { target: String, modules: String },
+
     #[error("source path {path} for target {target:?} is not supported: {reason}")]
     InvalidSourcePath {
         target: String,
@@ -266,9 +271,28 @@ pub enum BuildError {
     /// A target carries a source whose extension does not match
     /// any of Cabin's recognized C/C++ extensions.
     #[error(
-        "target {target:?} has source `{path}` with an unrecognized extension; supported extensions are .c (C), .cc / .cpp / .cxx / .c++ / .C (C++), .S (GNU assembly), and .asm (MASM)"
+        "target {target:?} has source `{path}` with an unrecognized extension; supported extensions are .c (C), .cc / .cpp / .cxx / .c++ / .C (C++), .cppm / .ccm / .cxxm / .c++m / .ixx (C++ module), .S (GNU assembly), and .asm (MASM)"
     )]
     UnrecognizedSourceExtension { target: String, path: Utf8PathBuf },
+
+    #[error(
+        "`{target}` declares or imports C++ modules, which this toolchain cannot build: {reason}"
+    )]
+    ModulesUnsupported { target: String, reason: String },
+
+    #[error(
+        "`{path}` of `{target}` is a C++ module source, which needs C++20 or later; the target compiles as {standard}"
+    )]
+    ModuleNeedsCxx20 {
+        target: String,
+        path: Utf8PathBuf,
+        standard: &'static str,
+    },
+
+    #[error(
+        "GCC cannot read the module map {path}, whose path has a `?` in it; build C++ modules in a directory, and from sources, named without one"
+    )]
+    ModuleMapPath { path: Utf8PathBuf },
 
     /// A target carries `.c` source(s) but no C compiler is
     /// available.

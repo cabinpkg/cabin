@@ -33,10 +33,11 @@ of `.c` and/or C++ source files, optionally with [assembly sources](#assembly-so
 Cabin treats C/C++ as related but distinct source languages.  Every source file is classified by its
 filename extension:
 
-| Extension                               | Language |
-| --------------------------------------- | -------- |
-| `.c`                                    | C        |
-| `.cc`, `.cpp`, `.cxx`, `.c++`, `.C`     | C++      |
+| Extension                                   | Language                                    |
+| ------------------------------------------- | ------------------------------------------- |
+| `.c`                                        | C                                           |
+| `.cc`, `.cpp`, `.cxx`, `.c++`, `.C`         | C++                                         |
+| `.cppm`, `.ccm`, `.cxxm`, `.c++m`, `.ixx`   | C++, declaring a [module](#c-modules)       |
 
 The planner then:
 
@@ -53,6 +54,88 @@ The planner then:
 
 Sources whose extension is not recognized produce an explicit `unrecognized extension` build error
 so a misnamed file never silently picks the wrong compiler.
+
+### C++ modules
+
+A source with a module extension declares a C++ named module, or a partition of one, that other
+sources `import`:
+
+```toml
+[package]
+name = "greet"
+version = "0.1.0"
+cxx-standard = "c++20"
+
+[target.greet]
+type = "library"
+sources = ["src/greet.cppm", "src/greet_part.cppm", "src/greet.cc"]
+
+[target.app]
+type = "executable"
+sources = ["src/main.cc"]
+deps = ["greet"]
+```
+
+```cpp
+// src/greet.cppm           // src/greet_part.cppm        // src/greet.cc
+export module greet;        export module greet:part;     module greet;
+export import :part;        export int part();            int part() { return 2; }
+```
+
+The extension is what tells Cabin a source is one others import, and it is checked both ways: a
+source with a module extension must declare a module or a partition (`export module greet;`,
+`export module greet:part;`, `module greet:part;`), and a source with another extension must not.
+A unit that implements a module (`module greet;`) and a source that only imports keep an ordinary
+C++ extension.  A module source needs `cxx-standard` `c++20` or later.
+
+When a target has a module source, or depends on a target that has one, directly or through other
+targets, Cabin has the compiler scan each of that target's C++20-or-later sources for the modules it
+declares and imports, and compiles them in the order the imports need.  A build with no module
+source runs no scan and is unchanged.
+
+- **What a source may import.**  The modules of its own target, and those of the targets whose
+  headers it may include: the target's `deps`, and what those pass on through
+  [public edges](manifest.md#edge-visibility).  Importing a module that only a private dependency
+  of another target declares is an error that names the `deps` entry to add.
+- **One declaration of a name.**  A target and the targets it depends on declare each module name
+  once.  Cabin reports a second declaration when it builds a target that has sources.  A
+  `header-only` target has none, so two of its dependencies that declare one name are reported
+  when a target that depends on it is built.
+- **One C++ standard.**  A module and a source that imports it compile as the same C++ standard,
+  GNU extensions included (`c++20` and `gnu++20` differ, as do `c++20` and `c++23`): compilers
+  refuse a compiled module interface built as another.  The other flags that compilers require to
+  agree, such as `-fno-exceptions`, are not checked by Cabin; the compiler reports them.
+- **Not built.**  Header units (`import <vector>;`, `import "config.h";`) and the standard library
+  modules (`import std;`).
+- **Not installed.**  [`cabin install --lib`](installing-programs.md#installing-a-library) refuses
+  a library that declares a module, or passes one on from a `public` dependency.
+
+Toolchains:
+
+| C++ compiler | C++ modules |
+| --- | --- |
+| LLVM Clang 16 or later, with its `clang-scan-deps` beside `clang++` or beside the file `clang++` links to | Built.  CI tests Clang 18 on Linux and Clang 20 on macOS. |
+| GCC 14 or later | Built.  CI tests GCC 14 on Linux. |
+| Apple Clang | Refused: Xcode ships no `clang-scan-deps`. |
+| MSVC `cl`, `clang-cl` | Refused: not implemented. |
+
+A refusal is a planning error that names the target and the reason, before anything compiles.  On
+Windows no toolchain is tested: MinGW-w64 GCC and the `clang++` driver take the same path as on
+Unix, untested.
+
+What else changes for a target whose sources are scanned:
+
+- The build needs Ninja 1.11 or later.
+- The compiles of its scanned sources are not prefixed with the
+  [compiler wrapper](compiler-cache.md): a compiler cache keys a compile on its command line and
+  the headers it reads, not on the compiled module interfaces it reads.
+- [`cabin check`](check.md) still compiles each module source to an object, in dependencies too,
+  since a check of a source that imports a module reads the compiled interface only that compile
+  writes.  For the same reason a build of a `library` alone compiles the module sources of its
+  dependencies, which its archive holds nothing of.
+- `compile_commands.json` names, per compile, a module map file (`@<object>.modmap`) that a build
+  writes.  [`cabin tidy`](tidy.md) therefore checks such a target only after a `cabin build` with
+  a Clang whose compiled interfaces `clang-tidy` reads, which means the same LLVM release.
 
 ### Assembly sources
 

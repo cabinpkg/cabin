@@ -275,12 +275,15 @@ fn path_under_any(path: &Path, dirs: &BTreeSet<PathBuf>) -> bool {
 ///
 /// - C source: `.c`
 /// - C++ source: `.cc`, `.cpp`, `.cxx`, `.c++`, `.C`
+/// - C++ module source: `.cppm`, `.ccm`, `.cxxm`, `.c++m`, `.ixx`
 /// - C/C++ headers: `.h`, `.hh`, `.hpp`, `.hxx`
 ///
 /// Sources mirror `cabin_core::classify_source`.  Headers cover the
 /// extensions the toolchain treats as C/C++ headers.
-pub(crate) const RECOGNIZED_EXTENSIONS: &[&str] =
-    &["c", "cc", "cpp", "cxx", "c++", "C", "h", "hh", "hpp", "hxx"];
+pub(crate) const RECOGNIZED_EXTENSIONS: &[&str] = &[
+    "c", "cc", "cpp", "cxx", "c++", "C", "cppm", "ccm", "cxxm", "c++m", "ixx", "h", "hh", "hpp",
+    "hxx",
+];
 
 fn has_recognized_extension(path: &Path) -> bool {
     // Case-sensitive on the lower-case forms, with the

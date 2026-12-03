@@ -279,6 +279,7 @@ fn probe_in(
         sysroot: toolchain.sysroot.cloned(),
         compiler_wrapper: None,
         arguments: request.arguments.clone(),
+        modules: None,
         description: String::new(),
     };
     let argv = cabin_driver::compile_argv(toolchain.dialect, &compile);

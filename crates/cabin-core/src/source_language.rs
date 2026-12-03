@@ -69,15 +69,29 @@ impl std::fmt::Display for SourceLanguage {
 /// Extension matching is case-sensitive on the lower-case forms
 /// (`.c`, `.cc`, `.cpp`, `.cxx`, `.c++`) and accepts the
 /// upper-case `.C` extension that traditionally indicates a C++
-/// translation unit on POSIX systems.
+/// translation unit on POSIX systems.  A C++ module source
+/// ([`is_module_source`]) is a C++ source.
 pub fn classify_source(path: &Utf8Path) -> Option<SourceLanguage> {
     // Lower-casing the extension would classify `.C` (C++) as `.c` (C).
     let ext = path.extension()?;
     match ext {
         "c" => Some(SourceLanguage::C),
         "cc" | "cpp" | "cxx" | "c++" | "C" => Some(SourceLanguage::Cxx),
+        _ if MODULE_EXTENSIONS.contains(&ext) => Some(SourceLanguage::Cxx),
         _ => None,
     }
+}
+
+/// The extensions of a C++ module source: `.cppm`, `.ccm`, `.cxxm`,
+/// and `.c++m`, which Clang names, and MSVC's `.ixx`.
+pub const MODULE_EXTENSIONS: [&str; 5] = ["cppm", "ccm", "cxxm", "c++m", "ixx"];
+
+/// Whether `path` is a C++ source other sources import: a module
+/// interface unit or a partition, which its extension says it is.  No
+/// compiler tells one from the source without compiling it.
+pub fn is_module_source(path: &Utf8Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| MODULE_EXTENSIONS.contains(&ext))
 }
 
 /// Assembler syntax of an assembly source.
@@ -159,6 +173,12 @@ mod tests {
             Some(SourceLanguage::Cxx)
         );
         assert!(classify_source(&Utf8PathBuf::from("file.CPP")).is_none());
+        for module in ["greet.cppm", "greet.ixx", "a/part.c++m"] {
+            let module = Utf8PathBuf::from(module);
+            assert_eq!(classify_source(&module), Some(SourceLanguage::Cxx));
+            assert!(is_module_source(&module));
+        }
+        assert!(!is_module_source(&Utf8PathBuf::from("greet.cpp")));
     }
 
     #[test]

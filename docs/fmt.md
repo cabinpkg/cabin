@@ -93,6 +93,7 @@ Source discovery only emits files whose extension is one of:
 
 - C sources: `.c`
 - C++ sources: `.cc`, `.cpp`, `.cxx`, `.c++`, `.C`
+- C++ module sources: `.cppm`, `.ccm`, `.cxxm`, `.c++m`, `.ixx`
 - C/C++ headers: `.h`, `.hh`, `.hpp`, `.hxx`
 
 The walk skips:
