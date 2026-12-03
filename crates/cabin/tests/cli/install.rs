@@ -1336,6 +1336,78 @@ fn a_library_installs_with_its_headers_and_the_libraries_it_links() {
     }
 }
 
+/// CMake takes an installed pre-release for older than the release of
+/// its numbers, as Cabin does, at either end of a requested range.
+#[test]
+fn cmake_finds_a_pre_release_below_the_release_it_names() {
+    require_c_and_cxx_build_tools();
+    if !command_exists("cmake") {
+        eprintln!("skipping: cmake is not on PATH");
+        return;
+    }
+    let dir = TempDir::new().unwrap();
+    let pre = dir.child("pre");
+    pre.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "pre"
+version = "1.2.3-rc.1"
+
+[target.pre]
+type = "header-only"
+include-dirs = ["include"]
+interface-c-standard = "c99"
+"#,
+        )
+        .unwrap();
+    pre.child("include/pre.h")
+        .write_str("#define PRE 1\n")
+        .unwrap();
+    let root = dir.path().join("root");
+    install(pre.path(), &root)
+        .args(["--lib", "pre"])
+        .assert()
+        .success();
+    let version = root.join("lib/cmake/pre/preConfigVersion.cmake");
+    let found = |installed: &Path, requested: &str| {
+        let (min, max, range_max) = match requested.split_once("...") {
+            Some((min, max)) => match max.strip_prefix('<') {
+                Some(max) => (min, max, "EXCLUDE"),
+                None => (min, max, "INCLUDE"),
+            },
+            None => (requested, "", ""),
+        };
+        let script = dir.path().join("find.cmake");
+        fs::write(
+            &script,
+            format!(
+                r#"set(PACKAGE_FIND_VERSION {min})
+string(REGEX MATCH "^[0-9]+" PACKAGE_FIND_VERSION_MAJOR {min})
+set(PACKAGE_FIND_VERSION_RANGE "{range}")
+set(PACKAGE_FIND_VERSION_MAX "{max}")
+set(PACKAGE_FIND_VERSION_RANGE_MAX "{range_max}")
+include("{}")
+message("${{PACKAGE_VERSION_COMPATIBLE}}")
+"#,
+                installed.display().to_string().replace('\\', "/"),
+                range = if max.is_empty() { "" } else { requested },
+            ),
+        )
+        .unwrap();
+        let out = StdCommand::new("cmake")
+            .arg("-P")
+            .arg(&script)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stderr).unwrap().trim() == "TRUE"
+    };
+    assert!(found(&version, "1.0...<1.2.3"));
+    assert!(found(&version, "1.0...1.2.3"));
+    assert!(!found(&version, "1.0...<1.2.2"));
+    assert!(!found(&version, "1.2.3"));
+}
+
 /// A build that does not use Cabin finds an installed library through
 /// the CMake package and the pkg-config file written with it, from
 /// wherever the root was moved, and gets its headers, its defines,
