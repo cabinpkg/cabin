@@ -220,11 +220,12 @@ fn cmake_version(version: &semver::Version) -> String {
         ..
     } = version;
     // CMake's numbers have no place for a pre-release, which is older
-    // than the release they name.
-    let older = if pre.is_empty() {
-        "VERSION_LESS"
+    // than the release they name: below a requested version of those
+    // numbers, and below a range that ends before it.
+    let (older, past_end) = if pre.is_empty() {
+        ("VERSION_LESS", "VERSION_EQUAL")
     } else {
-        "VERSION_LESS_EQUAL"
+        ("VERSION_LESS_EQUAL", "VERSION_GREATER")
     };
     format!(
         "# Written by `cabin install`.\n\
@@ -235,7 +236,7 @@ fn cmake_version(version: &semver::Version) -> String {
          set(PACKAGE_VERSION_COMPATIBLE FALSE)\n\
          elseif(PACKAGE_FIND_VERSION_RANGE AND (PACKAGE_VERSION VERSION_GREATER PACKAGE_FIND_VERSION_MAX\n    \
          OR (PACKAGE_FIND_VERSION_RANGE_MAX STREQUAL \"EXCLUDE\"\n      \
-         AND PACKAGE_VERSION VERSION_EQUAL PACKAGE_FIND_VERSION_MAX)))\n  \
+         AND PACKAGE_VERSION {past_end} PACKAGE_FIND_VERSION_MAX)))\n  \
          set(PACKAGE_VERSION_COMPATIBLE FALSE)\n\
          else()\n  \
          set(PACKAGE_VERSION_COMPATIBLE TRUE)\n  \
@@ -392,6 +393,63 @@ mod tests {
             "{}",
             files[2].1
         );
+    }
+
+    /// `find_package` takes a pre-release for older than the release
+    /// of its numbers, as `cabin` does, at either end of a range.
+    #[test]
+    fn a_pre_release_is_older_than_the_release_it_names() {
+        if std::process::Command::new("cmake")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipping: cmake is not on PATH");
+            return;
+        }
+        let dir = assert_fs::TempDir::new().unwrap();
+        let found = |installed: &str, requested: &str| {
+            let file = dir.path().join("version.cmake");
+            let installed = semver::Version::parse(installed).unwrap();
+            std::fs::write(&file, cmake_version(&installed)).unwrap();
+            let (min, max, range_max) = match requested.split_once("...") {
+                Some((min, max)) => match max.strip_prefix('<') {
+                    Some(max) => (min, max, "EXCLUDE"),
+                    None => (min, max, "INCLUDE"),
+                },
+                None => (requested, "", ""),
+            };
+            let script = dir.path().join("find.cmake");
+            std::fs::write(
+                &script,
+                format!(
+                    "set(PACKAGE_FIND_VERSION {min})\n\
+                     string(REGEX MATCH \"^[0-9]+\" PACKAGE_FIND_VERSION_MAJOR {min})\n\
+                     set(PACKAGE_FIND_VERSION_RANGE \"{range}\")\n\
+                     set(PACKAGE_FIND_VERSION_MAX \"{max}\")\n\
+                     set(PACKAGE_FIND_VERSION_RANGE_MAX \"{range_max}\")\n\
+                     include(\"{}\")\n\
+                     message(\"${{PACKAGE_VERSION_COMPATIBLE}}\")\n",
+                    file.to_string_lossy().replace('\\', "/"),
+                    range = if max.is_empty() { "" } else { requested },
+                ),
+            )
+            .unwrap();
+            let out = std::process::Command::new("cmake")
+                .arg("-P")
+                .arg(&script)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stderr).unwrap().trim() == "TRUE"
+        };
+        assert!(found("1.2.3-rc.1", "1.0...<1.2.3"));
+        assert!(found("1.2.3-rc.1", "1.0...1.2.3"));
+        assert!(!found("1.2.3-rc.1", "1.0...<1.2.2"));
+        assert!(!found("1.2.3-rc.1", "1.2.3"));
+        assert!(found("1.2.3", "1.0...1.2.3"));
+        assert!(!found("1.2.3", "1.0...<1.2.3"));
+        assert!(found("1.2.3", "1.2.3"));
     }
 
     /// A header-only library has no file of its own: every library
