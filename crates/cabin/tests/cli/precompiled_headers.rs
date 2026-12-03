@@ -55,14 +55,16 @@ pch-exclude = ["src/excluded.cc"]
 /// The C and C++ library `util` reads a precompiled header per
 /// language; the program `app` reads the C++ one in `main.cc` and not
 /// in the source it excludes.  It prints a sum of what `inner.h`
-/// defines, and whether each language's header came first.
+/// defines, and whether each language's header came first.  Only C
+/// library headers: CI's `clang-cl` is older than the Clang its MSVC
+/// C++ library accepts.
 fn write_project(dir: &Path) {
     write(dir, "cabin.toml", MANIFEST);
     write(dir, "src/inner.h", "#pragma once\n#define INNER 40\n");
     write(
         dir,
         "src/pch.h",
-        "#pragma once\n#include <string>\n#include \"inner.h\"\n#define CXX_PCH_FIRST 1\n",
+        "#pragma once\n#include <string.h>\n#include \"inner.h\"\n#define CXX_PCH_FIRST 1\n",
     );
     write(
         dir,
@@ -84,12 +86,12 @@ int c_prefixed(void) { return 0; }
     write(
         dir,
         "src/util.cc",
-        r#"#include <string>
+        r#"#include <string.h>
 #include "inner.h"
 #ifdef EXTRA
-int util_cxx() { return static_cast<int>(std::string("ab").size()) + INNER - 39; }
+int util_cxx() { return static_cast<int>(strlen("ab")) + INNER - 39; }
 #else
-int util_cxx() { return static_cast<int>(std::string("ab").size()) + INNER - 40; }
+int util_cxx() { return static_cast<int>(strlen("ab")) + INNER - 40; }
 #endif
 "#,
     );
@@ -106,8 +108,8 @@ int excluded() { return INNER - 40; }
     write(
         dir,
         "src/main.cc",
-        r#"#include <cstdio>
-#include <string>
+        r#"#include <stdio.h>
+#include <string.h>
 #include "inner.h"
 extern "C" int util_c(void);
 extern "C" int c_prefixed(void);
@@ -119,7 +121,7 @@ const int cxx_prefixed = 1;
 const int cxx_prefixed = 0;
 #endif
 int main() {
-  std::printf("%d %d %d\n", util_c() + util_cxx() + excluded() + INNER - 2, cxx_prefixed, c_prefixed());
+  printf("%d %d %d\n", util_c() + util_cxx() + excluded() + INNER - 2, cxx_prefixed, c_prefixed());
 }
 "#,
     );

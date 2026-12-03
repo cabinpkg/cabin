@@ -7285,7 +7285,7 @@ fn precompiled_headers_are_shared_by_the_sources_that_compile_alike() {
             .compile_commands
             .iter()
             .find(|c| c.file.as_str().ends_with(source));
-        entry.unwrap().arguments.join(" ")
+        entry.unwrap().arguments.join(" ").replace('\\', "/")
     };
     assert!(
         database("/a.cc").contains("-include /abs/proj/src/pch.h"),
