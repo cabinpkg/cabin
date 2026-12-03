@@ -308,14 +308,16 @@ fn test_port(
                 staged.version
             );
         }
-        // A path dependency wins over the candidates.
+        // A path dependency wins over the candidates.  The graph holds
+        // one an optional dependency left off declares too, and that
+        // refuses as well: telling it apart is not worth the case.
         if let Some(copied) = candidates.names.iter().find(|name| {
             graph.index_of(name.as_str()).is_some_and(|package| {
                 graph.packages[package].kind != cabin_workspace::PackageKind::Registry
             })
         }) {
             bail!(
-                "consumer package {} builds a local copy of `{}`, not the one this publish stages",
+                "consumer package {} depends on a local copy of `{}`, not the one this publish stages",
                 path.display(),
                 copied.as_str()
             );

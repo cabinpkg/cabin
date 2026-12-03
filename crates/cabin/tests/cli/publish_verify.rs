@@ -907,7 +907,7 @@ default-members = ["tests/child"]
                 if case == "optional" {
                     "does not build `cabin-ports/answer`: its dependency on it is optional"
                 } else {
-                    "builds a local copy of `cabin-ports/answer`"
+                    "depends on a local copy of `cabin-ports/answer`"
                 }
             }
             _ => unreachable!(),
