@@ -771,6 +771,38 @@ fn publish_runs_the_consumer_tests_of_a_port() {
         ),
         "{stderr}"
     );
+
+    // A local copy of another package of the batch that no active
+    // dependency reaches is not built.
+    let other = dir.path().join("other");
+    write_answer_port(&other);
+    let renamed = other.join("port/cabin.toml");
+    let text = fs::read_to_string(&renamed).unwrap();
+    let text_renamed = text.replace(
+        "name = \"cabin-ports/answer\"",
+        "name = \"cabin-ports/other\"",
+    );
+    assert_ne!(text_renamed, text);
+    fs::write(&renamed, text_renamed).unwrap();
+    write_consumer_package(
+        &second.join("port"),
+        "probe",
+        "[dependencies]\n\"cabin-ports/other\" = { path = \"copy\", optional = true }",
+        true,
+    );
+    assert_fs::fixture::ChildPath::new(second.join("port/tests/probe/copy/cabin.toml"))
+        .write_str("[package]\nname = \"cabin-ports/other\"\nversion = \"1.0.0\"\n")
+        .unwrap();
+    publish(&cache)
+        .env("CABIN_NET_OFFLINE", "1")
+        .args(["--dry-run", "--registry-dir"])
+        .arg(dir.path().join("fresh"))
+        .arg("--manifest-path")
+        .arg(second.join("port/cabin.toml"))
+        .arg("--manifest-path")
+        .arg(&renamed)
+        .assert()
+        .success();
 }
 
 /// Whatever keeps a port's consumer tests from passing refuses its
@@ -930,7 +962,7 @@ default-members = ["tests/child"]
                 if case == "optional" {
                     "does not build `cabin-ports/answer`: its dependency on it is optional"
                 } else {
-                    "depends on a local copy of `cabin-ports/answer`"
+                    "builds a local copy of `cabin-ports/answer`"
                 }
             }
             _ => unreachable!(),

@@ -417,8 +417,8 @@ patches and `include` applied.
   targets are built and run as `cabin test --package <root>` runs them, with no `cabin.lock` of
   its own; its other workspace members are not tested.  One whose dependency on the port does not
   apply on the build machine is skipped; one that does not build the port - its dependency on it
-  optional and left off - or builds another version of it fails the publish, and so does one with
-  a path dependency on a package of the invocation, even an optional one left off.
+  optional and left off - or builds another version of it, or a local copy of a package of the
+  invocation, fails the publish.
 - The tests run as `cabin test` runs them, unconfined, with the access of whoever publishes.  A
   test can read the environment of the process that runs it, so a port is not published where
   `CABIN_REGISTRY_TOKEN` or `ACTIONS_ID_TOKEN_REQUEST_TOKEN` is set.
