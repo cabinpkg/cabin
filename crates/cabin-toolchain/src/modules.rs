@@ -39,6 +39,7 @@ pub fn module_support(report: &ToolchainDetectionReport) -> Result<ModuleSupport
             Ok(ModuleSupport {
                 format: ModuleFormat::Clang,
                 scanner: Some(scanner),
+                scan_compiler: cxx.path.canonicalize_utf8().ok(),
             })
         }
         CompilerKind::Gcc => match older_than(14) {
@@ -46,6 +47,7 @@ pub fn module_support(report: &ToolchainDetectionReport) -> Result<ModuleSupport
             None => Ok(ModuleSupport {
                 format: ModuleFormat::Gcc,
                 scanner: None,
+                scan_compiler: None,
             }),
         },
         CompilerKind::AppleClang => Err(

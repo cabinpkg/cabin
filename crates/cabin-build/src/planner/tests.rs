@@ -705,6 +705,7 @@ fn a_module_source_has_its_target_and_its_dependents_scanned() {
     req.modules = Ok(cabin_driver::ModuleSupport {
         format: cabin_driver::ModuleFormat::Clang,
         scanner: Some(Utf8PathBuf::from("/usr/bin/clang-scan-deps")),
+        scan_compiler: Some(Utf8PathBuf::from("/opt/llvm/bin/clang++")),
     });
     let bg = plan(&req).unwrap();
 
@@ -744,6 +745,10 @@ fn a_module_source_has_its_target_and_its_dependents_scanned() {
     );
     assert_eq!(interface.dyndep, format!("{obj}/greet+modules.dd"));
     assert!(compiles[1].compiler_wrapper.is_none());
+    // The scan names the compiler as the toolchain resolved it, the
+    // compile as it was given.
+    assert_eq!(compiles[2].compiler, "/opt/llvm/bin/clang++");
+    assert_ne!(compiles[1].compiler, compiles[2].compiler);
     // Only a module source writes an interface.
     assert_eq!(compiles[3].modules.as_ref().unwrap().interface, None);
     // Ninja is asked for that compile by name, so that a build of what
@@ -800,6 +805,7 @@ fn a_target_without_scans_collates_what_two_dependencies_declare() {
     req.modules = Ok(cabin_driver::ModuleSupport {
         format: cabin_driver::ModuleFormat::Clang,
         scanner: Some(Utf8PathBuf::from("/usr/bin/clang-scan-deps")),
+        scan_compiler: None,
     });
     let bg = plan(&req).unwrap();
     let unscanned: Vec<&CollateAction> = bg
@@ -826,6 +832,7 @@ fn a_library_that_declares_a_module_is_not_exported() {
     req.modules = Ok(cabin_driver::ModuleSupport {
         format: cabin_driver::ModuleFormat::Clang,
         scanner: Some(Utf8PathBuf::from("/usr/bin/clang-scan-deps")),
+        scan_compiler: None,
     });
     req.selected = Some(vec![ManifestTargetSelector {
         package: None,
@@ -866,6 +873,7 @@ fn a_module_source_is_refused_where_it_cannot_be_built() {
     let support = |format| cabin_driver::ModuleSupport {
         format,
         scanner: None,
+        scan_compiler: None,
     };
     req.modules = Ok(support(cabin_driver::ModuleFormat::Clang));
     plan(&req).unwrap();
@@ -2106,6 +2114,7 @@ fn check_prunes_a_dependency_definition_conflict() {
     req.modules = Ok(cabin_driver::ModuleSupport {
         format: cabin_driver::ModuleFormat::Clang,
         scanner: None,
+        scan_compiler: None,
     });
     let bg = plan(&req).unwrap();
     let checked = crate::into_check_graph(bg, &[PathBuf::from("/abs/build/dev/packages/top")]);
@@ -4657,6 +4666,7 @@ fn dependency_internal_interface_violation_is_pruned_by_check() {
     req.modules = Ok(cabin_driver::ModuleSupport {
         format: cabin_driver::ModuleFormat::Clang,
         scanner: None,
+        scan_compiler: None,
     });
     let bg = plan(&req).unwrap();
     let checked = crate::into_check_graph(bg, &[PathBuf::from("/abs/build/dev/packages/app")]);

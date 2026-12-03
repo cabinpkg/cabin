@@ -1089,6 +1089,10 @@ fn emit_actions(
                         scanner: support.scanner.clone(),
                     },
                     description: format!("SCAN {}", ps.object),
+                    compiler: support
+                        .scan_compiler
+                        .clone()
+                        .unwrap_or_else(|| compile.compiler.clone()),
                     ..compile.clone()
                 });
             }

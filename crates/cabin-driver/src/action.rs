@@ -135,6 +135,13 @@ pub struct ModuleSupport {
     pub format: ModuleFormat,
     /// [`CompileMode::Scan::scanner`].
     pub scanner: Option<Utf8PathBuf>,
+    /// The C++ compiler a scan names to the scanner, when not the one
+    /// the compile names.  `clang-scan-deps` finds Clang's resource and
+    /// configuration directories from the compiler's path as written,
+    /// where Clang finds them from the file it is, so a link such as
+    /// Homebrew's `opt/llvm/bin/clang++` leaves the scan without the
+    /// headers the compile finds.
+    pub scan_compiler: Option<Utf8PathBuf>,
 }
 
 /// The compiler family whose compiled module interfaces a build reads
