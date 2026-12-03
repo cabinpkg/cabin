@@ -134,6 +134,12 @@ pub(super) fn publish(
                 &selections,
             )?
             else {
+                if args.verified.is_some() {
+                    bail!(
+                        "`--verified` uploads to a remote registry, but none is configured: \
+                         pass `--index-url <URL>`"
+                    );
+                }
                 return Err(cabin_publish::PublishError::DryRunRequired.into());
             };
             if !features.is_enabled(ExperimentalFeature::RemoteRegistry) {
@@ -150,6 +156,16 @@ pub(super) fn publish(
             }
             PublishTarget::Remote(index)
         }
+    };
+    let verified = args
+        .verified
+        .as_deref()
+        .map(|path| cabin_publish::VerificationRecord::read(path).map(|record| (path, record)))
+        .transpose()?;
+    let ci = if args.record.is_some() || verified.is_some() {
+        ci_run()?
+    } else {
+        None
     };
 
     // Stage the whole batch, then verify it, before the first write or
@@ -205,32 +221,19 @@ pub(super) fn publish(
         }
         // The tests run upstream code, which can read whatever this
         // process can, the credential an upload needs included.
-        if matches!(target, PublishTarget::Remote(_)) {
+        if matches!(target, PublishTarget::Remote(_)) && verified.is_none() {
             bail!(
                 "`{} {}` is a port, whose consumer tests could read the credential that \
-                 uploads it: it is not published to a remote registry",
+                 uploads it: verify it with `--dry-run --record <PATH>` where that \
+                 credential is not, then upload it with `--verified <PATH>`",
                 port.name.as_str(),
                 port.version
             );
         }
     }
-    if !args.no_verify {
-        // Trusted publishing mints the upload's token after this build,
-        // whose length must not spend that token's lifetime.  The reads
-        // of the build get a token of their own, revoked when dropped.
-        let reads = match &target {
-            PublishTarget::Remote(index)
-                if batch
-                    .iter()
-                    .any(|(staged, _)| !staged.package.dependencies.is_empty()) =>
-            {
-                verification_token(index, reporter)?
-            }
-            _ => None,
-        };
-        let mut candidates = Vec::new();
-        for (staged, manifest_path) in &batch {
-            let dependencies = match &target {
+    let dependency_source =
+        |manifest_path: &Path| -> Result<Option<crate::cli::config::ResolvedIndexSource>> {
+            Ok(match &target {
                 // A registry this publish creates has nothing to read.
                 PublishTarget::FileRegistry { dir, .. } => dir
                     .join("config.json")
@@ -246,7 +249,51 @@ pub(super) fn publish(
                     user_chosen: index.user_chosen,
                     from_project: false,
                 }),
-            };
+            })
+        };
+    let mut record = std::collections::BTreeMap::new();
+    if let Some((path, verified)) = &verified {
+        for (staged, manifest_path) in &batch {
+            let package = verified_package(
+                staged,
+                manifest_path,
+                dependency_source(manifest_path)?.as_ref(),
+            )?;
+            verified
+                .vouch_for(ci.as_ref(), &cabin_publish::record_key(staged), &package)
+                .with_context(|| {
+                    format!(
+                        "checking {} against {}",
+                        manifest_path.display(),
+                        path.display()
+                    )
+                })?;
+        }
+    } else if !args.no_verify {
+        // Trusted publishing mints the upload's token after this build,
+        // whose length must not spend that token's lifetime.  The reads
+        // of the build get a token of their own, revoked when dropped.
+        let reads = match &target {
+            PublishTarget::Remote(index)
+                if batch
+                    .iter()
+                    .any(|(staged, _)| !staged.package.dependencies.is_empty()) =>
+            {
+                verification_token(index, reporter)?
+            }
+            _ => None,
+        };
+        let mut candidates = Vec::new();
+        for (staged, manifest_path) in &batch {
+            let dependencies = dependency_source(manifest_path)?;
+            // What the verification starts from, which the code it runs
+            // could change.
+            if args.record.is_some() {
+                record.insert(
+                    cabin_publish::record_key(staged),
+                    verified_package(staged, manifest_path, dependencies.as_ref())?,
+                );
+            }
             candidates.push((staged, manifest_path.as_path(), dependencies));
         }
         // The JSON report owns stdout.
@@ -302,7 +349,50 @@ pub(super) fn publish(
             reporter,
         )?,
     }
+    if let Some(path) = &args.record {
+        cabin_publish::VerificationRecord::new(ci, record).write(path)?;
+    }
     Ok(())
+}
+
+/// What `--record` records of `staged`, and `--verified` requires of
+/// it, when its dependencies are read from `dependencies`.
+fn verified_package(
+    staged: &cabin_package::StagedPackage,
+    manifest_path: &Path,
+    dependencies: Option<&crate::cli::config::ResolvedIndexSource>,
+) -> Result<cabin_publish::VerifiedPackage> {
+    let tests = if staged.metadata.upstream.is_some() {
+        let dir = super::publish_verify::consumer_tests(manifest_path)?;
+        Some(
+            cabin_publish::tree_digest(&dir)
+                .with_context(|| format!("failed to read {}", dir.display()))?,
+        )
+    } else {
+        None
+    };
+    let index = dependencies.map(|source| match &source.kind {
+        crate::cli::config::IndexSourceKind::Url(url) => url.clone(),
+        crate::cli::config::IndexSourceKind::Path(path) => path.to_string(),
+    });
+    Ok(cabin_publish::VerifiedPackage::of(staged, tests, index)?)
+}
+
+/// The GitHub Actions run this process is a job of, as its runner
+/// describes it.
+fn ci_run() -> Result<Option<cabin_publish::CiRun>> {
+    if std::env::var(cabin_env::GITHUB_ACTIONS).as_deref() != Ok("true") {
+        return Ok(None);
+    }
+    let var = |name: &str| {
+        std::env::var(name).with_context(|| format!("GitHub Actions did not set `{name}`"))
+    };
+    Ok(Some(cabin_publish::CiRun {
+        repository: var(cabin_env::GITHUB_REPOSITORY)?,
+        commit: var(cabin_env::GITHUB_SHA)?,
+        run: var(cabin_env::GITHUB_RUN_ID)?,
+        attempt: var(cabin_env::GITHUB_RUN_ATTEMPT)?,
+    }))
 }
 
 /// Resolve the index source a registry-less `cabin publish` targets:

@@ -459,7 +459,7 @@ sources = ["src/child.c"]
 /// C++20, the least its interface admits.  The
 /// archive also carries the program `src/tool.c` and `src/broken.c`,
 /// which does not compile.  Returns the port's manifest.
-fn write_answer_port(dir: &Path) -> String {
+pub(crate) fn write_answer_port(dir: &Path) -> String {
     let port = dir.join("port");
     let _ = fs::remove_dir_all(&port);
     let files = [
@@ -539,7 +539,7 @@ include-dirs = ["include"]
 /// `dependencies` as its dependency table and one `test` target that
 /// exits 0 when `answer()` is 42, or without linking the port when
 /// `link` is false.
-fn write_consumer_package(port: &Path, name: &str, dependencies: &str, link: bool) {
+pub(crate) fn write_consumer_package(port: &Path, name: &str, dependencies: &str, link: bool) {
     let package = port.join("tests").join(name);
     let deps = if link {
         r#"["cabin-ports/answer"]"#
@@ -679,7 +679,7 @@ fn publish_runs_the_consumer_tests_of_a_port() {
     assert!(
         crate::standard_compat::flat_contains(
             &stderr,
-            "could read the credential that uploads it: it is not published to a remote registry"
+            "could read the credential that uploads it: verify it with `--dry-run --record <PATH>`"
         ),
         "{stderr}"
     );

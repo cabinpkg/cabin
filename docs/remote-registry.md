@@ -312,6 +312,12 @@ server-side anyway.  A run under GitHub Actions *without* the OIDC endpoint (the
 [no token](#read-routes), and a `cabin build` inside an unrelated workflow that granted
 `id-token: write` for some other service must not mint publish-capable tokens as a side effect.
 
+Verification runs the build scripts of a package and, for a port, its consumer tests: code that can
+read any credential of its job.  A workflow can verify with `cabin publish --dry-run --record
+<path>` in a job that has no token and no `id-token: write`, and upload from a later job of the
+same run with `cabin publish --verified <path>`, which runs none of that code
+([verification records](package-format.md#verification-records)).
+
 ### When the token is sent
 
 `config.json` is always requested without a credential: it is public by the protocol, and its
@@ -576,9 +582,10 @@ Client-side behavior:
   credential the reads of any build carry; a
   [trusted-publishing run](#publishing-from-github-actions), which stores none, exchanges a token
   for them.
-- A [port](foundation-ports.md) is refused: its
+- A [port](foundation-ports.md) is uploaded only with `--verified`, from a
+  [verification record](package-format.md#verification-records): its
   [consumer tests](package-format.md#port-consumer-tests) run upstream code, which could read the
-  credential the upload carries.
+  credential the upload carries.  `--verified` replaces the build above for any package.
 - `config.json` (which supplies the [`api`](#registry-configuration) origin) and the lint baseline
   ride the read path, the baseline with the publisher's token attached when the registry declares
   `auth-required`; the upload carries the same bearer token to the API origin,

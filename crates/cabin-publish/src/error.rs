@@ -99,6 +99,46 @@ using identifiers exactly as listed at https://spdx.org/licenses/ (local-only bu
         language: &'static str,
     },
 
+    /// A verification record that cannot be read or written (see
+    /// [`crate::VerificationRecord`]).
+    #[error("verification record {path}: {source}")]
+    RecordIo {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// A file that is not a verification record.  This and the errors
+    /// below show no text of the record: code verification ran could
+    /// have written it, and the log of an upload runs the workflow
+    /// commands it prints.
+    #[error("{path} is not a verification record (line {line}, column {column})")]
+    RecordFormat {
+        path: String,
+        line: usize,
+        column: usize,
+    },
+
+    /// `cabin publish --verified` given the record of another run.
+    #[error("the record is not of this {current}; uploaded nothing")]
+    RecordOfAnotherRun { current: String },
+
+    /// `cabin publish --verified` given a record that does not list a
+    /// package it would upload.
+    #[error("the record does not list `{package}`, so nothing verified it; uploaded nothing")]
+    RecordLacks { package: String },
+
+    /// `cabin publish --verified` given a record that verified other
+    /// bytes, tests or dependencies than this process staged.
+    #[error(
+        "`{package}` has {what} {staged} here, not the one the record verified; uploaded nothing"
+    )]
+    RecordDiffers {
+        package: String,
+        what: &'static str,
+        staged: String,
+    },
+
     /// One or more rejecting standard-compatibility lints (PL1) failed
     /// the publish before any registry artifact or index write.
     #[error("{}", format_lint_errors(.0))]

@@ -308,7 +308,7 @@ Default `--manifest-path` is `cabin.toml`, default `--output-dir` is `dist`, def
 cabin publish --dry-run \
   [--manifest-path <path>] \
   [--output-dir <path>] \
-  [--no-verify] \
+  [--no-verify | --record <path>] \
   [--format human|json]
 ```
 
@@ -420,8 +420,29 @@ patches and `include` applied.
   optional and left off - or builds another version of it, or a local copy of a package of the
   invocation, fails the publish.
 - The tests run as `cabin test` runs them, unconfined, with the access of whoever publishes.  A
-  test can read what the process that runs it can, so a port is not published to a
-  [remote registry](remote-registry.md), whose upload needs a credential.
+  test can read what the process that runs it can, so a port reaches a
+  [remote registry](remote-registry.md), whose upload needs a credential, only through a
+  [verification record](#verification-records).
 - Every test runs, one at a time; a non-zero exit fails the publish, and so does a test still
   running after `--test-timeout <SECONDS>`.  At least one test must run, so a port without a
   library needs a consumer package that runs on the build machine.
+
+### Verification records
+
+Verification runs code a credential should not be exposed to, so it can run apart from the upload.
+`cabin publish --dry-run --record <path>` writes a JSON record of what it verified, and
+`cabin publish --verified <path>` uploads to a [remote registry](remote-registry.md) without
+building, testing or downloading anything.  The upload stages every package again from its own
+sources and uploads only when the record lists each one with what it stages:
+
+- the checksum of its archive and of its canonical metadata;
+- for a port, a digest of its `tests/` directory;
+- the registry its dependencies were read from, which must be the registry the upload targets.
+
+The record must also come from the same GitHub Actions run: the repository, commit and run id
+the runner sets (`GITHUB_REPOSITORY`, `GITHUB_SHA`, `GITHUB_RUN_ID`) must match, while a re-run's
+attempt number may differ.  Outside GitHub Actions, neither side may name a run.  Otherwise
+nothing is uploaded.  The record never changes the bytes uploaded, but the code verification runs
+could have written it, so it shows that verification passed only as far as the job that ran it is
+trusted.  Keep it outside the packages it lists, or in `dist/`, since a file added to a
+package changes its archive.
