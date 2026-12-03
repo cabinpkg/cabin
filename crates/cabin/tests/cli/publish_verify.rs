@@ -662,28 +662,31 @@ fn publish_runs_the_consumer_tests_of_a_port() {
     );
     assert!(!dir.path().join("unverified").exists());
 
-    // Nor do they run beside a credential they could read from cabin.
-    for variable in ["CABIN_REGISTRY_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"] {
-        let stderr = stderr_of(
-            publish(&cache)
-                .env("CABIN_NET_OFFLINE", "1")
-                .env(variable, "forbidden")
-                .args(["--dry-run", "--registry-dir"])
-                .arg(dir.path().join("unverified"))
-                .arg("--manifest-path")
-                .arg(port.join("cabin.toml"))
-                .assert()
-                .failure(),
-        );
-        assert!(
-            crate::standard_compat::flat_contains(
-                &stderr,
-                &format!("could read {variable} from this process")
-            ),
-            "{stderr}"
-        );
-        assert!(!dir.path().join("unverified").exists());
-    }
+    // Nor do they run beside the credential of an upload.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let stderr = stderr_of(
+        cabin()
+            .env("CABIN_CACHE_DIR", &cache)
+            .env("CABIN_REGISTRY_TOKEN", "forbidden")
+            .args(["-Z", "remote-registry", "publish", "--index-url"])
+            .arg(format!("http://{}", listener.local_addr().unwrap()))
+            .arg("--manifest-path")
+            .arg(port.join("cabin.toml"))
+            .assert()
+            .failure(),
+    );
+    assert!(
+        crate::standard_compat::flat_contains(
+            &stderr,
+            "could read the credential that uploads it: it is not published to a remote registry"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 
     // The registry's revision passes; the candidate's patch does not.
     assert_fs::fixture::ChildPath::new(port.join("patches/answer.patch"))

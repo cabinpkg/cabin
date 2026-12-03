@@ -420,8 +420,8 @@ patches and `include` applied.
   optional and left off - or builds another version of it, or a local copy of a package of the
   invocation, fails the publish.
 - The tests run as `cabin test` runs them, unconfined, with the access of whoever publishes.  A
-  test can read the environment of the process that runs it, so a port is not published where
-  `CABIN_REGISTRY_TOKEN` or `ACTIONS_ID_TOKEN_REQUEST_TOKEN` is set.
+  test can read what the process that runs it can, so a port is not published to a
+  [remote registry](remote-registry.md), whose upload needs a credential.
 - Every test runs, one at a time; a non-zero exit fails the publish, and so does a test still
   running after `--test-timeout <SECONDS>`.  At least one test must run, so a port without a
   library needs a consumer package that runs on the build machine.

@@ -203,18 +203,12 @@ pub(super) fn publish(
                 port.version
             );
         }
-        // The tests run upstream code, which can read this process's
-        // environment whatever their own leaves out.
-        if let Some(variable) = [
-            cabin_env::CABIN_REGISTRY_TOKEN,
-            cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN,
-        ]
-        .into_iter()
-        .find(|variable| std::env::var_os(variable).is_some_and(|value| !value.is_empty()))
-        {
+        // The tests run upstream code, which can read whatever this
+        // process can, the credential an upload needs included.
+        if matches!(target, PublishTarget::Remote(_)) {
             bail!(
-                "`{} {}` is a port, whose consumer tests could read {variable} from this \
-                 process: publish it where {variable} is not set",
+                "`{} {}` is a port, whose consumer tests could read the credential that \
+                 uploads it: it is not published to a remote registry",
                 port.name.as_str(),
                 port.version
             );
