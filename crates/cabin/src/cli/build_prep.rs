@@ -358,6 +358,8 @@ pub(crate) struct PreparedWorkspace {
     pub build_context: Option<BuildContextPrep>,
     /// `cabin install` prepared the workspace.
     pub install: bool,
+    /// `--no-pch`.
+    pub no_pch: bool,
     /// The build scripts of the packages the build reaches, a registry
     /// package's only when its index entry declares it
     /// ([`find_build_scripts`]): each as its package's index, whether it
@@ -923,6 +925,7 @@ pub(crate) fn prepare_workspace_with(
         runner,
         build_context,
         install: args.install,
+        no_pch: args.toolchain.no_pch,
         build_scripts: scripts,
     })
 }
@@ -1171,6 +1174,19 @@ pub(crate) fn build_prepared(
         reporter.verbosity(),
         &outputs,
     )?;
+    for note in &plan_graph.pch_notes {
+        let language = note.language.human_label();
+        match &note.source {
+            None => reporter.warning(format_args!(
+                "target `{}` declares the {language} precompiled header `{}`, which no compile reads: {}",
+                note.target, note.header, note.reason,
+            )),
+            Some(source) => reporter.verbose(format_args!(
+                "{source} of target `{}` compiles without the {language} precompiled header `{}`: {}",
+                note.target, note.header, note.reason,
+            )),
+        }
+    }
     let mut built = super::ninja::invoke_ninja_and_report(
         &prepared.ninja_request(&plan_graph, jobs, reporter),
         locks,
@@ -1308,6 +1324,7 @@ fn target_request<'a>(
         ),
         clang_cl: cabin_build::clang_cl_languages(&prepared.detection_report),
         modules: cabin_toolchain::module_support(&prepared.detection_report),
+        pch: (!prepared.no_pch).then(|| cabin_build::pch_formats(&prepared.detection_report)),
         enabled_features: Some(&prepared.enabled_features),
         standard_compat: true,
         clang_target: prepared.clang_target.clone(),
@@ -1360,6 +1377,7 @@ pub(crate) fn plan_build_context(
         ),
         clang_cl: cabin_build::clang_cl_languages(&context.detection_report),
         modules: cabin_toolchain::module_support(&context.detection_report),
+        pch: (!prepared.no_pch).then(|| cabin_build::pch_formats(&context.detection_report)),
         enabled_features: Some(&context.enabled_features),
         standard_compat: true,
         export: false,
@@ -1768,13 +1786,15 @@ pub(crate) fn augment_build_flags(
 /// A package the selection includes carries the features `features`
 /// enabled on it - the CLI selection on selected packages plus every
 /// dependency edge's requests; one outside the selection, such as an
-/// unselected workspace sibling, shows its declared defaults.
+/// unselected workspace sibling, shows its declared defaults.  Under
+/// `no_pch` (`--no-pch`) no target has a precompiled header.
 pub(crate) fn resolve_build_configurations(
     graph: &PackageGraph,
     features: &cabin_feature::FeatureResolution,
     profile: &cabin_core::ResolvedProfile,
     toolchain: &cabin_core::ToolchainSummary,
     build_flags: &HashMap<usize, cabin_core::ResolvedProfileFlags>,
+    no_pch: bool,
 ) -> Result<HashMap<usize, cabin_core::BuildConfiguration>> {
     let mut out: HashMap<usize, cabin_core::BuildConfiguration> = HashMap::new();
     for (idx, pkg) in graph.packages.iter().enumerate() {
@@ -1794,6 +1814,18 @@ pub(crate) fn resolve_build_configurations(
             cabin_core::SelectionRequest::default()
         };
         let pkg_flags = build_flags.get(&idx).cloned().unwrap_or_default();
+        let without_pch: Vec<cabin_core::Target>;
+        let targets = if no_pch {
+            without_pch = (pkg.package.targets.iter())
+                .map(|target| cabin_core::Target {
+                    pch: cabin_core::PrecompiledHeaders::default(),
+                    ..target.clone()
+                })
+                .collect();
+            &without_pch
+        } else {
+            &pkg.package.targets
+        };
         let cfg = cabin_core::BuildConfiguration::resolve(cabin_core::BuildConfigurationInput {
             package: pkg.package.name.as_str(),
             features: &pkg.package.features,
@@ -1802,7 +1834,7 @@ pub(crate) fn resolve_build_configurations(
             toolchain: toolchain.clone(),
             build_flags: pkg_flags,
             language: cabin_core::LanguageStandardsSummary::from_package(&pkg.package),
-            targets: &pkg.package.targets,
+            targets,
         })
         .with_context(|| {
             format!(

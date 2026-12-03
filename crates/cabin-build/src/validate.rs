@@ -391,6 +391,32 @@ pub fn clang_cl_languages(report: &ToolchainDetectionReport) -> Vec<SourceLangua
     .collect()
 }
 
+/// How each language's detected compiler precompiles a header, for
+/// [`crate::PlanRequest::pch`]; a compiler Cabin does not know has
+/// no entry.
+#[must_use]
+pub fn pch_formats(
+    report: &ToolchainDetectionReport,
+) -> Vec<(SourceLanguage, cabin_driver::PchFormat)> {
+    use cabin_core::CompilerKind;
+    use cabin_driver::PchFormat;
+    [
+        (SourceLanguage::C, report.cc.as_ref()),
+        (SourceLanguage::Cxx, report.cxx.as_ref()),
+    ]
+    .into_iter()
+    .filter_map(|(language, compiler)| {
+        let format = match compiler?.identity.kind {
+            CompilerKind::Gcc => PchFormat::Gcc,
+            CompilerKind::Clang | CompilerKind::AppleClang => PchFormat::Clang,
+            CompilerKind::Msvc | CompilerKind::ClangCl => PchFormat::Msvc,
+            CompilerKind::Unknown => return None,
+        };
+        Some((language, format))
+    })
+    .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -731,6 +757,7 @@ mod tests {
                 interface_defines: Vec::new(),
                 conditional_sources: Vec::new(),
                 instruction_sets: std::collections::BTreeMap::new(),
+                pch: cabin_core::PrecompiledHeaders::default(),
             };
             let package = Package::new(
                 PackageName::new(name).unwrap(),
@@ -808,6 +835,7 @@ mod tests {
             interface_defines: Vec::new(),
             conditional_sources: Vec::new(),
             instruction_sets: std::collections::BTreeMap::new(),
+            pch: cabin_core::PrecompiledHeaders::default(),
         };
         let package = Package::new(
             PackageName::new("demo").unwrap(),

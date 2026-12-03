@@ -206,6 +206,7 @@ pub(crate) fn explain(
                 &inspection.profile,
                 &prep.toolchain_summary,
                 &prep.build_flags,
+                args.toolchain.no_pch,
             )?;
             let config = cabin_explain::explain_build_config(&configurations, &graph, name)?;
             // Rendered outside `Explanation` so the JSON matches

@@ -110,7 +110,10 @@ driver:
   unnecessary, except for a target that uses [C++ modules](targets.md#c-modules), which is
   checked only after a `cabin build`;
 - each entry records its compile as an `arguments` array, one verbatim argument per element, so
-  Clang tooling reads the same arguments on every host.
+  Clang tooling reads the same arguments on every host;
+- a source that reads its target's [precompiled header](targets.md#precompiled-headers) gets the
+  header itself ahead of it (`-include`, `/FI`), which clang-tidy can read whatever compiler
+  precompiled it; `cabin tidy --no-pch` analyzes each source without it.
 
 The build directory honors the same precedence chain as `cabin build`: `--build-dir` >
 `CABIN_BUILD_DIR` > `[paths] build-dir` config setting > built-in default `build`.

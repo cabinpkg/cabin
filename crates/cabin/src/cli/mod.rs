@@ -834,6 +834,12 @@ pub(crate) struct ToolchainSelectionArgs {
     #[arg(long)]
     pub no_compiler_wrapper: bool,
 
+    /// Compile without the targets' precompiled headers (`c-pch`,
+    /// `cxx-pch`): each source compiles on its own includes, as it
+    /// must be able to.  Applies to build dependencies too.
+    #[arg(long)]
+    pub no_pch: bool,
+
     /// Build for the platform named by a target triple such as
     /// `aarch64-unknown-linux-gnu` instead of the build machine.
     /// `cfg(...)` conditions evaluate for that platform, outputs go

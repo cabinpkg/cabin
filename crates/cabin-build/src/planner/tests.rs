@@ -62,7 +62,7 @@ fn link_action(bg: &BuildGraph) -> &LinkAction {
 fn primary_output(action: &BuildAction) -> &Utf8Path {
     match action {
         BuildAction::Compile(c) => match &c.mode {
-            CompileMode::Object => &c.object,
+            CompileMode::Object | CompileMode::Precompile(_) => &c.object,
             CompileMode::SyntaxOnly { stamp } => stamp,
             CompileMode::Scan { report, .. } => report,
         },
@@ -141,6 +141,7 @@ fn target(name: &str, kind: TargetKind, sources: &[&str], deps: &[&str]) -> Core
         interface_defines: Vec::new(),
         conditional_sources: Vec::new(),
         instruction_sets: BTreeMap::new(),
+        pch: cabin_core::PrecompiledHeaders::default(),
     }
 }
 
@@ -167,6 +168,7 @@ fn target_with_includes(
         interface_defines: Vec::new(),
         conditional_sources: Vec::new(),
         instruction_sets: BTreeMap::new(),
+        pch: cabin_core::PrecompiledHeaders::default(),
     }
 }
 
@@ -258,6 +260,7 @@ fn plan_request<'a>(
         msvc_external_includes: true,
         clang_cl: Vec::new(),
         modules: Err("the test names none".to_owned()),
+        pch: None,
         enabled_features: None,
         standard_compat: false,
         export: false,
@@ -7198,5 +7201,315 @@ fn a_library_is_exported_with_what_its_dependents_get() {
     assert!(
         matches!(&err, BuildError::ExportOfSuppliedLibrary { supplied, .. } if supplied == "dep:base"),
         "{err:?}"
+    );
+}
+
+/// `words` declares a C++ and a C precompiled header for its sources,
+/// one of which compiles with AVX2 and one of which is excluded.
+fn pch_graph() -> PackageGraph {
+    let mut words = target(
+        "words",
+        TargetKind::Executable,
+        &[
+            "src/a.cc",
+            "src/b.cc",
+            "src/simd.cc",
+            "src/x.c",
+            "src/ex.cc",
+        ],
+        &[],
+    );
+    words.instruction_sets = BTreeMap::from([(
+        Utf8PathBuf::from("src/simd.cc"),
+        vec![cabin_core::InstructionSet::Avx2],
+    )]);
+    words.pch = cabin_core::PrecompiledHeaders {
+        c: Some(Utf8PathBuf::from("src/c_pch.h")),
+        cxx: Some(Utf8PathBuf::from("src/pch.h")),
+        exclude: [Utf8PathBuf::from("src/ex.cc")].into(),
+    };
+    let package = Package::new(pkg_name("words"), version(), vec![words], Vec::new()).unwrap();
+    single_package_graph(package, "/abs/proj")
+}
+
+fn pch_formats(format: cabin_driver::PchFormat) -> Vec<(SourceLanguage, cabin_driver::PchFormat)> {
+    vec![(SourceLanguage::C, format), (SourceLanguage::Cxx, format)]
+}
+
+fn precompiles(bg: &BuildGraph) -> Vec<&CompileAction> {
+    compile_actions(bg)
+        .into_iter()
+        .filter(|c| matches!(c.mode, CompileMode::Precompile(_)))
+        .collect()
+}
+
+fn pch_artifact(compile: &CompileAction) -> Option<&Utf8Path> {
+    match &compile.pch {
+        Some(cabin_driver::PchUse::Binary(pch)) => Some(&pch.artifact),
+        _ => None,
+    }
+}
+
+/// Sources that compile alike share one precompiled header per
+/// language; a source with its own instruction set gets its own, an
+/// excluded one none, and the database spells the header itself.
+#[test]
+fn precompiled_headers_are_shared_by_the_sources_that_compile_alike() {
+    let graph = pch_graph();
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, "/abs/proj/build");
+    req.pch = Some(pch_formats(cabin_driver::PchFormat::Gcc));
+    let bg = plan(&req).unwrap();
+
+    let generated = precompiles(&bg);
+    assert_eq!(generated.len(), 3, "{generated:#?}");
+    let a = pch_artifact(compile_for(&bg, "/a.cc")).unwrap();
+    assert_eq!(pch_artifact(compile_for(&bg, "/b.cc")), Some(a));
+    let simd = pch_artifact(compile_for(&bg, "/simd.cc")).unwrap();
+    let x = pch_artifact(compile_for(&bg, "/x.c")).unwrap();
+    assert!(a != simd && a != x && simd != x);
+    assert_eq!(pch_artifact(compile_for(&bg, "/ex.cc")), None);
+    let simd_generate = generated.iter().find(|c| c.object == simd).unwrap();
+    assert_eq!(
+        simd_generate.arguments.instruction_sets,
+        [cabin_core::InstructionSet::Avx2]
+    );
+    let header = |c: &CompileAction| match &c.mode {
+        CompileMode::Precompile(pch) => pch.header.clone(),
+        _ => unreachable!(),
+    };
+    assert_eq!(header(simd_generate), "/abs/proj/src/pch.h");
+    let x_generate = generated.iter().find(|c| c.object == x).unwrap();
+    assert_eq!(x_generate.standard.language(), SourceLanguage::C);
+    assert_eq!(header(x_generate), "/abs/proj/src/c_pch.h");
+    assert!(bg.pch_notes.is_empty(), "{:?}", bg.pch_notes);
+
+    let database = |source: &str| {
+        let entry = bg
+            .compile_commands
+            .iter()
+            .find(|c| c.file.as_str().ends_with(source));
+        entry.unwrap().arguments.join(" ").replace('\\', "/")
+    };
+    assert!(
+        database("/a.cc").contains("-include /abs/proj/src/pch.h"),
+        "{}",
+        database("/a.cc")
+    );
+    assert!(!database("/a.cc").contains("pch-preprocess"));
+    assert!(!database("/ex.cc").contains("-include"));
+
+    req.pch = None;
+    let bg = plan(&req).unwrap();
+    assert!(precompiles(&bg).is_empty());
+    assert!(compile_actions(&bg).iter().all(|c| c.pch.is_none()));
+    assert!(bg.pch_notes.is_empty());
+}
+
+/// `cl.exe` writes an object beside the precompiled header, which the
+/// target links; it takes no flag for AVX2, so all C++ sources share.
+#[test]
+fn msvc_links_the_object_its_precompiled_header_compiles_to() {
+    let graph = pch_graph();
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, "/abs/proj/build");
+    req.dialect = Dialect::Msvc;
+    req.pch = Some(pch_formats(cabin_driver::PchFormat::Msvc));
+    let bg = plan(&req).unwrap();
+    let generated = precompiles(&bg);
+    assert_eq!(generated.len(), 2, "{generated:#?}");
+    let inputs = &link_action(&bg).inputs;
+    for compile in generated {
+        assert!(inputs.contains(&compile.object), "{inputs:?}");
+        assert!(compile.object.as_str().ends_with("pch.obj"));
+    }
+}
+
+/// A precompiled header the compiler cannot read in a compile is
+/// reported per source, and once for the target when none reads it.
+#[test]
+fn modules_and_unknown_compilers_leave_a_precompiled_header_unread() {
+    use cabin_driver::{ModuleFormat, ModuleSupport, PchFormat};
+    let with_pch = |mut graph: PackageGraph| {
+        let greet = &mut graph.packages[0].package.targets[0];
+        assert_eq!(greet.name.as_str(), "greet");
+        greet.pch.cxx = Some(Utf8PathBuf::from("src/pch.h"));
+        graph
+    };
+    let graph = with_pch(module_graph(cabin_core::CxxStandard::Cxx20));
+    let tc = toolchain();
+    let notes = |module: ModuleFormat, pch: Option<PchFormat>| {
+        let mut req = plan_request(&graph, &tc, "/abs/proj/build");
+        req.modules = Ok(ModuleSupport {
+            format: module,
+            scanner: None,
+            scan_compiler: None,
+        });
+        req.pch = Some(
+            pch.map(|pch| (SourceLanguage::Cxx, pch))
+                .into_iter()
+                .collect(),
+        );
+        let bg = plan(&req).unwrap();
+        let reads = |marker| pch_artifact(compile_for(&bg, marker)).is_some();
+        let read = [reads("greet.cppm.o"), reads("impl.cc.o")];
+        let notes = bg.pch_notes.iter().map(|note| {
+            let source = note
+                .source
+                .as_ref()
+                .map(|s| s.file_name().unwrap().to_owned());
+            (source, note.reason)
+        });
+        (read, notes.collect::<Vec<_>>())
+    };
+
+    let interface = "it is a C++ module interface";
+    assert_eq!(
+        notes(ModuleFormat::Clang, Some(PchFormat::Clang)),
+        (
+            [false, true],
+            vec![(Some("greet.cppm".to_owned()), interface)]
+        )
+    );
+    let gcc = "GCC reads no precompiled header in a compile that uses C++ modules";
+    assert_eq!(
+        notes(ModuleFormat::Gcc, Some(PchFormat::Gcc)),
+        (
+            [false, false],
+            vec![
+                (Some("greet.cppm".to_owned()), gcc),
+                (Some("impl.cc".to_owned()), gcc),
+                (None, gcc)
+            ]
+        )
+    );
+    let unknown = "Cabin does not know how its compiler precompiles a header";
+    assert_eq!(
+        notes(ModuleFormat::Clang, None).1.last(),
+        Some(&(None, unknown))
+    );
+}
+
+/// A header declared for a language that no source of the target
+/// compiles in, or whose sources are all excluded, is reported.
+#[test]
+fn a_precompiled_header_without_a_reader_is_reported() {
+    let mut graph = pch_graph();
+    let words = &mut graph.packages[0].package.targets[0];
+    words.pch.exclude.insert(Utf8PathBuf::from("src/x.c"));
+    words.sources.retain(|source| source != "src/simd.cc");
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, "/abs/proj/build");
+    req.pch = Some(pch_formats(cabin_driver::PchFormat::Clang));
+    let bg = plan(&req).unwrap();
+    let notes: Vec<_> = bg
+        .pch_notes
+        .iter()
+        .map(|n| (n.language, n.source.is_some(), n.reason))
+        .collect();
+    assert_eq!(
+        notes,
+        [(
+            SourceLanguage::C,
+            false,
+            "each of its sources in that language is in `pch-exclude`"
+        )]
+    );
+
+    let words = &mut graph.packages[0].package.targets[0];
+    words.sources.retain(|source| source != "src/x.c");
+    let bg = plan(&plan_request_with_pch(&graph, &tc)).unwrap();
+    assert_eq!(
+        bg.pch_notes[0].reason,
+        "the target has no source in that language"
+    );
+}
+
+fn plan_request_with_pch<'a>(
+    graph: &'a PackageGraph,
+    tc: &'a ResolvedToolchain,
+) -> PlanRequest<'a> {
+    let mut req = plan_request(graph, tc, "/abs/proj/build");
+    req.pch = Some(pch_formats(cabin_driver::PchFormat::Clang));
+    req
+}
+
+/// A target's own flags cannot also pass a precompiled header.
+#[test]
+fn a_flag_that_passes_its_own_precompiled_header_is_refused() {
+    let graph = pch_graph();
+    let tc = toolchain_with_cc();
+    for (dialect, flag) in [
+        (Dialect::GnuLike, "-include-pch"),
+        (Dialect::GnuLike, "-include"),
+        (Dialect::Msvc, "/FIconfig.h"),
+        (Dialect::Msvc, "-Yupch.h"),
+    ] {
+        let build_flags = HashMap::from([(
+            0,
+            ResolvedProfileFlags {
+                cxxflags: vec![flag.to_owned(), "other.h".to_owned()],
+                ..Default::default()
+            },
+        )]);
+        let mut req = plan_request_with_pch(&graph, &tc);
+        req.dialect = dialect;
+        req.build_flags = &build_flags;
+        let error = plan(&req).unwrap_err();
+        assert!(
+            matches!(&error, BuildError::PchFlagConflict { flag: found, .. } if found == flag),
+            "{error}"
+        );
+    }
+    // Only a compile that reads the header refuses one, and an include
+    // path is no forced include.
+    let build_flags = HashMap::from([(
+        0,
+        ResolvedProfileFlags {
+            cflags: vec!["-include".to_owned(), "config.h".to_owned()],
+            cxxflags: vec!["--include-directory=inc".to_owned()],
+            ..Default::default()
+        },
+    )]);
+    let mut graph = graph;
+    graph.packages[0].package.targets[0].pch.c = None;
+    let mut req = plan_request_with_pch(&graph, &tc);
+    req.build_flags = &build_flags;
+    plan(&req).unwrap();
+
+    // What a system library supplies its dependents counts too.
+    let mut words = pch_graph().packages.remove(0).package;
+    words.targets[0].deps = target("w", TargetKind::Executable, &[], &["sys"]).deps;
+    words.dependencies = vec![dep("sys", "../sys")];
+    let sys = Package::new(
+        pkg_name("sys"),
+        version(),
+        vec![target("sys", TargetKind::Library, &["src/s.c"], &[])],
+        Vec::new(),
+    )
+    .unwrap();
+    let graph = graph_with(
+        vec![
+            make_pkg("sys", "/abs/sys", sys, vec![]),
+            make_pkg("words", "/abs/proj", words, vec![0]),
+        ],
+        vec![1],
+        Some(1),
+    );
+    let output = BuildScriptOutput {
+        external: true,
+        provided: crate::SystemTargetInterface {
+            compile_args: vec!["-include".to_owned(), "config.h".to_owned()],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let outputs = HashMap::from([((0, "sys".to_owned()), output)]);
+    let mut req = plan_request_with_pch(&graph, &tc);
+    req.build_script_outputs = &outputs;
+    let error = plan(&req).unwrap_err();
+    assert!(
+        matches!(&error, BuildError::PchFlagConflict { flag, .. } if flag == "-include"),
+        "{error}"
     );
 }

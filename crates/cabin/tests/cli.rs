@@ -2431,6 +2431,8 @@ mod standard_compat;
 mod links;
 #[path = "cli/plugins.rs"]
 mod plugins;
+#[path = "cli/precompiled_headers.rs"]
+mod precompiled_headers;
 #[path = "cli/shared_libraries.rs"]
 mod shared_libraries;
 

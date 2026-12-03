@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use camino::{Utf8Path, Utf8PathBuf};
 
-use cabin_driver::{BuildAction, CompileMode};
+use cabin_driver::{BuildAction, CompileAction, CompileMode, PchUse};
 
 use crate::PlannedStandardError;
 use crate::graph::BuildGraph;
@@ -56,8 +56,13 @@ pub fn into_check_graph(graph: BuildGraph, selected_pkg_dirs: &[PathBuf]) -> Bui
             .iter()
             .any(|dir| object.as_std_path().starts_with(dir))
     };
+    let mut precompiles = Vec::new();
     for action in graph.actions {
         let mut compile = match action {
+            BuildAction::Compile(compile) if matches!(compile.mode, CompileMode::Precompile(_)) => {
+                precompiles.push(compile);
+                continue;
+            }
             BuildAction::Compile(compile) => compile,
             // What its target's kept compiles need, and nothing of
             // those dropped below: Ninja refuses a dyndep file that
@@ -102,9 +107,38 @@ pub fn into_check_graph(graph: BuildGraph, selected_pkg_dirs: &[PathBuf]) -> Bui
         compile.mode = CompileMode::SyntaxOnly {
             stamp: stamp.clone(),
         };
+        // A check reads the header itself rather than build what it
+        // does not otherwise need.  A modular compile keeps the
+        // precompiled form: Clang reads a module's interface with the
+        // same flags it was compiled with.
+        if compile.modules.is_none()
+            && let Some(PchUse::Binary(pch)) = &compile.pch
+        {
+            compile.pch = Some(PchUse::Text(pch.header.clone()));
+        }
         actions.push(BuildAction::Compile(compile));
         default_outputs.push(stamp);
     }
+    // The precompiles that the compiles kept still read.
+    let read: Vec<Utf8PathBuf> = actions
+        .iter()
+        .filter_map(|action| match action {
+            BuildAction::Compile(CompileAction {
+                pch: Some(PchUse::Binary(pch)),
+                ..
+            }) => Some(pch.artifact.clone()),
+            _ => None,
+        })
+        .collect();
+    actions.extend(
+        precompiles
+            .into_iter()
+            .filter(|precompile| match &precompile.mode {
+                CompileMode::Precompile(pch) => read.contains(&pch.artifact),
+                _ => false,
+            })
+            .map(BuildAction::Compile),
+    );
     let compiled = |object: &Utf8Path| {
         let compiles =
             |action: &BuildAction| matches!(action, BuildAction::Compile(c) if c.object == object);
@@ -139,6 +173,7 @@ pub fn into_check_graph(graph: BuildGraph, selected_pkg_dirs: &[PathBuf]) -> Bui
         // resolved dependency graph, not planned compiles, so the
         // check rewrite's compile pruning does not apply to them.
         standard_compat_violations: graph.standard_compat_violations,
+        pch_notes: graph.pch_notes,
     }
 }
 
@@ -187,6 +222,7 @@ mod tests {
                 extra_flags: vec![],
             },
             modules: None,
+            pch: None,
             description: format!("CXX {object}"),
         })
     }
@@ -232,6 +268,7 @@ mod tests {
             compile_commands: Vec::<CompileCommand>::new(),
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
+            pch_notes: Vec::new(),
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
         };
@@ -303,6 +340,7 @@ mod tests {
             compile_commands: Vec::<CompileCommand>::new(),
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
+            pch_notes: Vec::new(),
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
         };
@@ -331,6 +369,7 @@ mod tests {
             compile_commands: Vec::<CompileCommand>::new(),
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
+            pch_notes: Vec::new(),
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
         };
@@ -363,6 +402,7 @@ mod tests {
             compile_commands: Vec::<CompileCommand>::new(),
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
+            pch_notes: Vec::new(),
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
         };
@@ -393,6 +433,7 @@ mod tests {
             compile_commands: Vec::<CompileCommand>::new(),
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
+            pch_notes: Vec::new(),
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
         };
@@ -493,6 +534,7 @@ mod tests {
                     violation(format!("{dep}/impl.cc.o")),
                 ],
                 standard_compat_violations: Vec::new(),
+                pch_notes: Vec::new(),
                 planned_packages: BTreeSet::default(),
                 build_context_packages: BTreeSet::default(),
             },
@@ -560,6 +602,7 @@ mod tests {
             compile_commands: vec![cc.clone()],
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
+            pch_notes: Vec::new(),
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
         };
@@ -595,6 +638,7 @@ mod tests {
                 violation("/abs/build/dev/packages/app/app/exotic.o"),
             ],
             standard_compat_violations: Vec::new(),
+            pch_notes: Vec::new(),
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
         };

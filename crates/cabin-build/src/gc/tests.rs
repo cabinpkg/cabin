@@ -733,7 +733,7 @@ fn a_product_that_cannot_be_removed_is_reported_and_stays_tracked() {
 fn plan_products_lists_every_product_and_depfile() {
     use cabin_driver::{
         ArchiveAction, CollateAction, CollateUnit, CompileAction, CompileArguments, Dialect,
-        LinkAction, ModuleCompile, ModuleFormat,
+        LinkAction, ModuleCompile, ModuleFormat, PchFormat, PrecompiledHeader,
     };
     let compile = |object: &str, mode: CompileMode| {
         // A scan stands for a module source.
@@ -775,6 +775,7 @@ fn plan_products_lists_every_product_and_depfile() {
                 extra_flags: vec![],
             },
             modules,
+            pch: None,
             description: String::new(),
         })
     };
@@ -787,9 +788,39 @@ fn plan_products_lists_every_product_and_depfile() {
     };
     interface.mode = CompileMode::Object;
     interface.depfile = Some("/b/m.o.d".into());
+    // GCC's artifact is the compile's object; MSVC's is beside it.
+    let precompile = |format, object: &str, artifact: &str, stub: &str, source: &str| {
+        let pch = PrecompiledHeader {
+            format,
+            header: "/src/pch.h".into(),
+            artifact: artifact.into(),
+            stub: Some(stub.into()),
+        };
+        let BuildAction::Compile(mut action) =
+            compile(object, CompileMode::Precompile(Box::new(pch)))
+        else {
+            unreachable!()
+        };
+        action.source = source.into();
+        BuildAction::Compile(action)
+    };
     let graph = BuildGraph {
         actions: vec![
             compile("/b/a.o", CompileMode::Object),
+            precompile(
+                PchFormat::Gcc,
+                "/b/g/pch.h.gch",
+                "/b/g/pch.h.gch",
+                "/b/g/pch.h",
+                "/b/g/pch-source.h",
+            ),
+            precompile(
+                PchFormat::Msvc,
+                "/b/v/pch.obj",
+                "/b/v/pch.pch",
+                "/b/v/pch.cpp",
+                "/b/v/pch.cpp",
+            ),
             BuildAction::Compile(interface),
             compile("/b/m.o", scan),
             BuildAction::Collate(CollateAction {
@@ -847,6 +878,7 @@ fn plan_products_lists_every_product_and_depfile() {
         compile_commands: vec![],
         standard_violations: vec![],
         standard_compat_violations: vec![],
+        pch_notes: Vec::new(),
     };
     let products: Vec<&str> = plan_products(&graph).map(Utf8Path::as_str).collect();
     assert_eq!(
@@ -854,6 +886,14 @@ fn plan_products_lists_every_product_and_depfile() {
         [
             "/b/a.o",
             "/b/a.o.d",
+            "/b/g/pch.h.gch",
+            "/b/g/pch.h.gch.d",
+            "/b/g/pch.h",
+            "/b/g/pch-source.h",
+            "/b/v/pch.obj",
+            "/b/v/pch.obj.d",
+            "/b/v/pch.cpp",
+            "/b/v/pch.pch",
             "/b/m.o",
             "/b/m.o.d",
             "/b/m.o.pcm",

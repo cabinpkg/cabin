@@ -21,7 +21,15 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
         gnu_extensions,
         links,
         instruction_sets,
+        c_pch,
+        cxx_pch,
+        pch_exclude,
     } = raw;
+    let pch = cabin_core::PrecompiledHeaders {
+        c: c_pch,
+        cxx: cxx_pch,
+        exclude: pch_exclude,
+    };
 
     let target_name = TargetName::new(name.clone())?;
     let kind = parse_target_kind(&name, &kind)?;
@@ -31,6 +39,9 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
     }
     if kind.is_header_only() && !defines.is_empty() {
         return Err(ManifestError::HeaderOnlyDeclaresDefines { target: name });
+    }
+    if kind.is_header_only() && !pch.is_empty() {
+        return Err(ManifestError::HeaderOnlyDeclaresPch { target: name });
     }
     // Interface definitions reach consumers' compiles, registry
     // packages' included, so they get a strict grammar, and one
@@ -109,6 +120,7 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
         interface_defines,
         conditional_sources: Vec::new(),
         instruction_sets,
+        pch,
     })
 }
 

@@ -541,6 +541,7 @@ mod tests {
             interface_defines: Vec::new(),
             conditional_sources: Vec::new(),
             instruction_sets: BTreeMap::new(),
+            pch: cabin_core::PrecompiledHeaders::default(),
         };
         let package = Package::new(
             PackageName::new("demo").unwrap(),
@@ -586,6 +587,7 @@ mod tests {
             interface_defines: Vec::new(),
             conditional_sources: Vec::new(),
             instruction_sets: BTreeMap::new(),
+            pch: cabin_core::PrecompiledHeaders::default(),
         };
         let alpha = Package::new(
             PackageName::new("alpha").unwrap(),
@@ -758,6 +760,7 @@ mod tests {
             compile_commands: Vec::new(),
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
+            pch_notes: Vec::new(),
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
         };

@@ -232,6 +232,9 @@ volume, is not looked up on its own.
 | `gnu-extensions` | boolean | no | package value, else `false` | Per-target GNU-extensions dialect override. |
 | `links` | string | no | - | Native-library identity this target claims, e.g. `"z"` for a target embodying zlib; `library` / `shared-library` only.  See [`links`](#links). |
 | `instruction-sets` | table | no | `{}` | x86 instruction sets one of this target's C or C++ sources may use beyond the platform baseline, keyed by its path: `{ "src/sum_avx2.c" = ["avx2"] }`.  See [Per-source instruction sets](targets.md#per-source-instruction-sets). |
+| `c-pch` | string | no | none | A header inside the package that this target's C sources compile after, precompiled.  Not on a `header-only` target.  See [Precompiled headers](targets.md#precompiled-headers). |
+| `cxx-pch` | string | no | none | The same for this target's C++ sources. |
+| `pch-exclude` | array of strings | no | `[]` | Sources, as `sources` or a conditional list names them, that compile without the precompiled header. |
 
 `include-dirs` of a `library`, `shared-library` or `header-only` target apply to its own compiles and, with its
 `interface-defines`, to every target that depends on it - transitively only along public edges

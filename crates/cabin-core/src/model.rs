@@ -772,6 +772,50 @@ pub struct Target {
     /// declared C or C++ source.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub instruction_sets: BTreeMap<Utf8PathBuf, Vec<InstructionSet>>,
+    /// The headers the target's sources compile after, precompiled
+    /// (`c-pch`, `cxx-pch`, `pch-exclude`).
+    #[serde(default, skip_serializing_if = "PrecompiledHeaders::is_empty")]
+    pub pch: PrecompiledHeaders,
+}
+
+/// A target's precompiled headers: one header per language, which the
+/// build precompiles and every C or C++ source of the target, other
+/// than those `exclude` names, compiles after.  Private to the target:
+/// no dependent sees them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrecompiledHeaders {
+    /// `c-pch`, relative to the package root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub c: Option<Utf8PathBuf>,
+    /// `cxx-pch`, relative to the package root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cxx: Option<Utf8PathBuf>,
+    /// `pch-exclude`: declared sources that compile without one.
+    /// `Package` validation requires each to name a declared C or C++
+    /// source.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub exclude: BTreeSet<Utf8PathBuf>,
+}
+
+impl PrecompiledHeaders {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The header the target's `language` sources compile after.
+    #[must_use]
+    pub fn header(&self, language: crate::SourceLanguage) -> Option<&Utf8PathBuf> {
+        match language {
+            crate::SourceLanguage::C => self.c.as_ref(),
+            crate::SourceLanguage::Cxx => self.cxx.as_ref(),
+        }
+    }
+
+    /// Both headers, as declared: files a package must carry.
+    pub fn headers(&self) -> impl Iterator<Item = &Utf8PathBuf> {
+        self.c.iter().chain(&self.cxx)
+    }
 }
 
 /// An x86 instruction-set extension a source may use beyond the
@@ -1387,6 +1431,27 @@ impl Package {
                     path: path.clone(),
                 });
             }
+            if let Some(path) = target
+                .pch
+                .headers()
+                .find(|header| crate::build_flags::include_dir_escape(header).is_some())
+            {
+                return Err(ValidationError::PchOutsidePackage {
+                    target: target.name.as_str().to_owned(),
+                    path: path.clone(),
+                });
+            }
+            if let Some(path) = target.pch.exclude.iter().find(|path| {
+                crate::classify_source(path).is_none()
+                    || !target
+                        .declared_sources()
+                        .any(|source| source.as_str() == path.as_str())
+            }) {
+                return Err(ValidationError::PchExcludeOfUnknownSource {
+                    target: target.name.as_str().to_owned(),
+                    path: path.clone(),
+                });
+            }
         }
         let mut claimed: BTreeMap<&str, &str> = BTreeMap::new();
         for target in targets {
@@ -1483,6 +1548,7 @@ mod tests {
             interface_defines: Vec::new(),
             conditional_sources: Vec::new(),
             instruction_sets: BTreeMap::new(),
+            pch: crate::PrecompiledHeaders::default(),
         }
     }
 
