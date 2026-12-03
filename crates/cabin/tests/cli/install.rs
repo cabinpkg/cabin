@@ -486,8 +486,10 @@ sources = ["src/main.c"]
 
 /// An installed program outlives its build directory, so one that
 /// would load a shared library its build script made there is not
-/// installed.  A shared library from elsewhere is the system's to
-/// find: the program installs, and the record names the library.
+/// installed, whether it links that library itself or loads a
+/// `shared-library` target that does.  A shared library from elsewhere
+/// is the system's to find: the program installs, and the record
+/// names the library.
 #[cfg(unix)]
 #[test]
 fn a_program_that_loads_a_library_of_its_build_is_not_installed() {
@@ -543,15 +545,39 @@ copied = []
 type = "library"
 sources = ["greet.c"]
 
+[target.wrap]
+type = "shared-library"
+sources = ["wrap.c"]
+deps = ["greet"]
+
 [target.tool]
 type = "executable"
 sources = ["main.c"]
 deps = ["greet"]
+
+[target.wrapped]
+type = "executable"
+sources = ["wrapped.c"]
+deps = ["wrap"]
 "#,
         )
         .unwrap();
     tool.child("greet.c")
         .write_str("const char *greet(void) { return \"bundled\"; }\n")
+        .unwrap();
+    tool.child("wrap.c")
+        .write_str("const char *greet(void);\nconst char *wrap(void) { return greet(); }\n")
+        .unwrap();
+    tool.child("wrapped.c")
+        .write_str(
+            r#"#include <stdio.h>
+const char *wrap(void);
+int main(void) {
+    puts(wrap());
+    return 0;
+}
+"#,
+        )
         .unwrap();
     tool.child("main.c")
         .write_str(
@@ -597,16 +623,20 @@ int main(void) {
         cmd.assert()
     };
 
-    let refused = install(&["--features", "copied"]).failure();
-    let stderr = String::from_utf8_lossy(&refused.get_output().stderr).into_owned();
-    assert!(
-        crate::standard_compat::flat_contains(&stderr, "`tool:tool` links the shared library"),
-        "{stderr}"
-    );
+    for (bin, linked) in [("tool", "`tool` links"), ("wrapped", "`libwrap.")] {
+        let refused = install(&["--features", "copied", "--bin", bin]).failure();
+        let stderr = String::from_utf8_lossy(&refused.get_output().stderr).into_owned();
+        assert!(
+            crate::standard_compat::flat_contains(&stderr, linked)
+                && crate::standard_compat::flat_contains(&stderr, "links the shared library"),
+            "{stderr}"
+        );
+    }
     assert!(!root.join("bin").exists() && !root.join(".cabin-install/installs.json").exists());
 
     install(&[]).success();
     assert_eq!(output_of(&installed(&root, "tool")), "shared\n");
+    assert_eq!(output_of(&installed(&root, "wrapped")), "shared\n");
     let record: serde_json::Value = serde_json::from_str(&record(&root)).unwrap();
     let libraries = record["packages"][0]["runtime-libraries"]
         .as_array()

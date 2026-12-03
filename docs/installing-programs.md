@@ -33,8 +33,10 @@ workspace root, and the root's `[patch]` and `[profile]` tables.
 ## What is installed, and where
 
 Every `executable` target of the package that its enabled features allow is installed, or only
-those named with `--bin`, which can be repeated.  A library is installed only when `--lib` names
-it (see [Installing a library](#installing-a-library)), and a `test` or `example` target never.
+those named with `--bin`, which can be repeated.  A library is installed for other builds to use
+only when `--lib` names it (see [Installing a library](#installing-a-library)); a `shared-library`
+target that an installed program loads is [copied with it](#how-the-package-is-built).  A `test`
+or `example` target is never installed.
 Without `--lib`, a package without an `executable` target is an error.
 
 Executables go into `<root>/bin`.  The root is `--root <DIR>`, or `.cabin` in your home directory:
@@ -48,8 +50,8 @@ own: its files are not an interface.
 
 ## Installing a library
 
-`--lib <NAME>` installs a `library` or `header-only` target of the package for a build that does
-not use Cabin, and can be repeated.  With `--lib` and no `--bin`, no executable is installed.
+`--lib <NAME>` installs a `library`, `shared-library`, or `header-only` target of the package for a
+build that does not use Cabin, and can be repeated.  With `--lib` and no `--bin`, no executable is installed.
 
 ```text
 $ cabin install --path . --lib greet --root /opt/greet
@@ -58,7 +60,11 @@ $ cc main.c -I/opt/greet/include /opt/greet/lib/libgreet.a
 
 - `<root>/lib` gets the library's archive and the archive of every library it depends on, in the
   package and in its dependencies: a static library does not hold the libraries it uses, so a
-  link with it names them all, the library first.
+  link with it names them all, the library first.  A
+  [`shared-library` target](targets.md#shared-libraries) is one file there, with every shared
+  library of the build it loads and without the static libraries it has linked into itself, apart
+  from those it declares `public`, which a link with it names too.  On Windows the DLLs go to
+  `<root>/bin` and their import libraries to `<root>/lib`.
 - `<root>/include` gets the headers a target that depends on the library compiles with: the files
   under the library's `include-dirs` and under those of the dependencies it declares
   [`public`](manifest.md#target-dependencies), each at the path an `#include` names it by.  A
@@ -73,9 +79,9 @@ directory that is a link, or holds a link to a directory or to a header: such a 
 of the package, so it is not followed.  All the libraries of one command go into one `lib` and one
 `include`, so two of them cannot have archives of one name or different headers at one path;
 neither can a later `cabin install` into the same root without `--force`, such as of another
-library that uses the same dependency.  So do a library in
+library that uses the same dependency.  So does a library in
 what `--lib` names or links that a [build script](build-scripts.md) supplies instead of building
-it, and a `shared-library` target: Cabin copies neither.  So does a library that declares a
+it: Cabin does not copy it.  So does a library that declares a
 [C++ module](targets.md#c-modules), or passes one on from a `public` dependency: no module is
 installed.
 
@@ -97,7 +103,7 @@ $ PKG_CONFIG_PATH=/opt/greet/lib/pkgconfig pkg-config --static --cflags --libs g
 
 - **CMake**: `<root>/lib/cmake/<package>/` holds a package named as the Cabin package, without its
   scope (`acme/greet` is `greet`).  It defines one imported target `<package>::<target>` for each
-  installed library, which carries the include directory, the library's
+  installed library (a `SHARED` one for a shared library), which carries the include directory, the library's
   [`interface-defines`](targets.md) and those its public dependencies pass on, every library file
   and [`link-libs`](profiles.md#link-libs) or `frameworks` name a link needs, and the oldest C and
   C++ standard the headers accept as `c_std_*` and `cxx_std_*` compile features.
@@ -109,7 +115,8 @@ $ PKG_CONFIG_PATH=/opt/greet/lib/pkgconfig pkg-config --static --cflags --libs g
 - **pkg-config**: `<root>/lib/pkgconfig/<package>.pc` describes the target named as the package,
   and `<package>-<target>.pc` any other.  `Cflags` holds the include directory and the defines,
   `Libs` the library alone, and `Libs.private` what it links.  A link with an archive needs them
-  all, so ask with `--static`.  Meson and other build systems that read pkg-config files find the
+  all, so ask with `--static`.  A shared library has linked what it uses, so its `Libs` holds all
+  a link with it names.  Meson and other build systems that read pkg-config files find the
   library the same way.
 
 Both name every file relative to where they are found, so the root can be moved or renamed, and
@@ -122,6 +129,9 @@ What the files do not say:
   static one (`/MT`, CMake's `MultiThreaded`), or the DLL one (`/MD`, `MultiThreadedDLL`) when
   the build that installed it [built a shared library or a plugin](targets.md#windows-c-runtime)
   too.
+- Where a program of the other build finds an installed shared library when it runs.  CMake
+  records the library's directory in the programs it builds; with pkg-config, pass a run path or
+  install into a directory the loader searches.  On Windows the DLL is in `<root>/bin`.
 - pkg-config has no field for a language standard, nor for the C++ runtime a C program needs when
   one of the libraries is written in C++: link with the C++ compiler driver then.
 - An upper bound on the standard (`interface-cxx-standard = { max = ... }`) is not written.
@@ -165,18 +175,25 @@ A registry package is built as a dependency is, so less of its manifest applies 
 
 Install such a package from a copy of its sources with `--path`.
 
-Of a program only the executable is copied.  A `library` target is linked into the program, so the
-program does not need its build.  A shared library is never copied with a program:
+A `library` target is linked into the program, so the program does not need its build.  A
+[`shared-library` target](targets.md#shared-libraries) the program loads is installed with it: in
+`<root>/lib`, or on Windows beside the program in `<root>/bin`.  The program and each such library
+record where the others are from where they are themselves (`$ORIGIN/../lib` on ELF,
+`@loader_path/../lib` on macOS), so the root can be moved as a whole, and a program moved out of
+its `bin` alone no longer finds them.  Like every installed file, such a library belongs to the
+package it was installed with: a second package whose programs load the same library is refused in
+that root, and `--force` hands the file over to it, so uninstalling that package then takes the
+library from the first.  No other shared library is copied:
 
 - One a [build script supplies](build-scripts.md#supplying-a-library) from outside the build, such
   as an SDK's, is the platform's loader's to find when the program runs.  Cabin's record of the
   installation names it, and Cabin does not check that the loader finds it.
-- One the build made in the build directory, a [`shared-library` target](targets.md#shared-libraries)
-  or a file a build script wrote there, would be gone with that directory, so a program that links
-  it is not installed.
+- One a build script wrote in the build directory would be gone with that directory, so a program
+  or a `shared-library` target that links it is not installed.
 - One a package names through raw `ldflags` is found only where those flags said.
 
-A [`plugin` target](targets.md#plugins) the program names in `deps` is not copied either.
+A [`plugin` target](targets.md#plugins) the program names in `deps` is not copied either; the
+`shared-library` targets that plugin loads are, as they count among those the program loads.
 
 Cabin knows its own `shared-library` targets.  It tells any other such library by its file's
 header (an ELF shared object, a Mach-O dynamic library, a DLL, an import library in MSVC's format)

@@ -10,6 +10,7 @@
 use std::fmt::Write as _;
 
 use cabin_build::LibraryExport;
+use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::Error;
 
@@ -21,15 +22,12 @@ pub struct Library<'a> {
 }
 
 impl Library<'_> {
-    /// The library's own file and the files a link names after it,
-    /// each by its name in `lib/`.
-    fn files(&self) -> (Option<&str>, Vec<&str>) {
+    /// The library's own file and the files a link names after it.
+    fn files(&self) -> (Option<&Utf8Path>, Vec<&Utf8Path>) {
         let libraries = self.export.libraries.iter();
-        let mut names: Vec<&str> = libraries
-            .map(|file| file.file_name().expect("a library has a file name"))
-            .collect();
-        let own = self.export.own_file.then(|| names.remove(0));
-        (own, names)
+        let mut files: Vec<&Utf8Path> = libraries.map(Utf8PathBuf::as_path).collect();
+        let own = self.export.own_file.then(|| files.remove(0));
+        (own, files)
     }
 
     /// The values a manifest gave, which the formats below hold as one
@@ -114,6 +112,31 @@ fn cmake_list<S: AsRef<str>>(values: impl IntoIterator<Item = S>) -> String {
     list
 }
 
+/// The standards a library's headers need, as compile features:
+/// `c_std_90` is C89, and `cxx_std_17` is `c++17`.
+fn cmake_features(export: &LibraryExport) -> Vec<String> {
+    let c = export.c_standard.map(|c| match c {
+        cabin_core::CStandard::C89 => "c_std_90".to_owned(),
+        c => format!("c_std_{}", &c.as_str()[1..]),
+    });
+    let cxx = export.cxx_standard;
+    let cxx = cxx.map(|cxx| format!("cxx_std_{}", &cxx.as_str()[3..]));
+    c.into_iter().chain(cxx).collect()
+}
+
+/// One imported target of a `<package>Config.cmake`.
+fn cmake_target(config: &mut String, target: &str, kind: &str, properties: &[(&str, String)]) {
+    let _ = writeln!(
+        config,
+        "\nif(NOT TARGET {target})\n  add_library({target} {kind} IMPORTED)\n  \
+         set_target_properties({target} PROPERTIES"
+    );
+    for (property, value) in properties {
+        let _ = writeln!(config, "    {property} {value}");
+    }
+    config.push_str("  )\nendif()\n");
+}
+
 /// `<package>Config.cmake`: one imported target `<package>::<name>`
 /// for each library, carrying what its dependents compile and link
 /// with.
@@ -136,30 +159,47 @@ fn cmake_config(package: &str, libraries: &[Library<'_>], headers: bool) -> Stri
     config.push_str(
         "get_filename_component(_cabin_root \"${CMAKE_CURRENT_LIST_DIR}/../../..\" ABSOLUTE)\n",
     );
-    let in_lib = |file: &str| {
+    // Each file where the installation holds it.
+    let in_root = |file: &Utf8Path| {
+        let placed = crate::library::placed(file);
         format!(
-            "${{_cabin_root}}/lib/{}",
-            cmake_list([file]).trim_matches('"')
+            "${{_cabin_root}}/{}",
+            cmake_list([placed]).trim_matches('"')
         )
     };
     for library in libraries {
         let export = library.export;
         let target = format!("{package}::{}", library.name);
-        let (own, mut rest) = library.files();
-        // Only an imported static library tells CMake the language of
-        // a link, so a library without a file of its own is declared
-        // as the first one it links.
-        let own = own.or_else(|| (!rest.is_empty()).then(|| rest.remove(0)));
-        let kind = if own.is_some() { "STATIC" } else { "INTERFACE" };
+        let (own, rest) = library.files();
+        // The file a program loads, of a shared library.
+        let loaded = export.shared_libraries.first().filter(|_| export.shared);
+        // A shared library is built in a directory of its own, on
+        // Windows with its import library.
+        let shared = |file: &&Utf8Path| {
+            let dirs = export.shared_libraries.iter().map(|shared| shared.parent());
+            dirs.into_iter().any(|dir| dir == file.parent())
+        };
         let mut properties = Vec::new();
-        if let Some(own) = own {
-            properties.push(("IMPORTED_LOCATION", format!("\"{}\"", in_lib(own))));
-            let language = if export.links_cxx { "CXX" } else { "C" };
-            properties.push((
-                "IMPORTED_LINK_INTERFACE_LANGUAGES",
-                format!("\"{language}\""),
-            ));
-        }
+        let kind = match (own, loaded) {
+            (Some(own), Some(loaded)) => {
+                properties.push(("IMPORTED_LOCATION", format!("\"{}\"", in_root(loaded))));
+                // Windows links an import library and loads the DLL.
+                if loaded != own {
+                    properties.push(("IMPORTED_IMPLIB", format!("\"{}\"", in_root(own))));
+                }
+                "SHARED"
+            }
+            (Some(own), None) => {
+                properties.push(("IMPORTED_LOCATION", format!("\"{}\"", in_root(own))));
+                let language = if export.links_cxx { "CXX" } else { "C" };
+                properties.push((
+                    "IMPORTED_LINK_INTERFACE_LANGUAGES",
+                    format!("\"{language}\""),
+                ));
+                "STATIC"
+            }
+            (None, _) => "INTERFACE",
+        };
         if headers {
             properties.push((
                 "INTERFACE_INCLUDE_DIRECTORIES",
@@ -169,21 +209,27 @@ fn cmake_config(package: &str, libraries: &[Library<'_>], headers: bool) -> Stri
         if !export.defines.is_empty() {
             properties.push(("INTERFACE_COMPILE_DEFINITIONS", cmake_list(&export.defines)));
         }
-        // CMake's names: `c_std_90` is C89, and `cxx_std_17` is `c++17`.
-        let c = export.c_standard.map(|c| match c {
-            cabin_core::CStandard::C89 => "c_std_90".to_owned(),
-            c => format!("c_std_{}", &c.as_str()[1..]),
-        });
-        let cxx = export.cxx_standard;
-        let cxx = cxx.map(|cxx| format!("cxx_std_{}", &cxx.as_str()[3..]));
-        let features: Vec<String> = c.into_iter().chain(cxx).collect();
+        let features = cmake_features(export);
         if !features.is_empty() {
             properties.push(("INTERFACE_COMPILE_FEATURES", cmake_list(features)));
         }
+        let mut files: Vec<String> = rest.iter().map(|file| in_root(file)).collect();
+        // Only an imported static library tells CMake the language of
+        // a link.  For a library that is not one, the first archive its
+        // link names says it, as a target of its own where the link
+        // names that archive.  `+` is in no Cabin target's name.
+        let archive = rest.iter().position(|file| !shared(file));
+        if let (true, Some(archive)) = (export.links_cxx && kind != "STATIC", archive) {
+            let carrier = format!("{target}+cxx");
+            let location = format!("\"{}\"", files[archive]);
+            let language = ("IMPORTED_LINK_INTERFACE_LANGUAGES", "\"CXX\"".to_owned());
+            let properties = [("IMPORTED_LOCATION", location), language];
+            cmake_target(&mut config, &carrier, "STATIC", &properties);
+            files[archive] = carrier;
+        }
         let frameworks = export.frameworks.iter();
-        let links: Vec<String> = rest
+        let links: Vec<String> = files
             .into_iter()
-            .map(in_lib)
             .chain(export.link_libs.iter().map(|lib| cmake_list([lib])))
             .chain(frameworks.map(|framework| cmake_list([format!("-framework {framework}")])))
             .map(|link| link.trim_matches('"').to_owned())
@@ -194,15 +240,7 @@ fn cmake_config(package: &str, libraries: &[Library<'_>], headers: bool) -> Stri
                 format!("\"{}\"", links.join(";")),
             ));
         }
-        let _ = writeln!(
-            config,
-            "\nif(NOT TARGET {target})\n  add_library({target} {kind} IMPORTED)\n  \
-             set_target_properties({target} PROPERTIES"
-        );
-        for (property, value) in properties {
-            let _ = writeln!(config, "    {property} {value}");
-        }
-        config.push_str("  )\nendif()\n");
+        cmake_target(&mut config, &target, kind, &properties);
     }
     config.push_str("\nunset(_cabin_root)\n");
     config
@@ -264,9 +302,11 @@ fn pc_argument(argument: &str) -> String {
     escaped
 }
 
-/// `<name>.pc`.  `Libs` names the library alone: what it links, a
+/// `<name>.pc`.  `Libs` names an archive alone: what it links, a
 /// program needs only for a static link, which `pkg-config --static`
-/// asks for and every link with an archive is.
+/// asks for and every link with an archive is.  A link with a shared
+/// library names nothing the library itself has linked, so all the
+/// link of a program names beside it is in `Libs`.
 fn pkg_config(
     name: &str,
     version: &semver::Version,
@@ -275,7 +315,10 @@ fn pkg_config(
 ) -> String {
     let export = library.export;
     let (own, rest) = library.files();
-    let in_lib = |file: &str| format!("${{libdir}}/{}", pc_argument(file));
+    let in_lib = |file: &Utf8Path| {
+        let name = file.file_name().expect("a library has a file name");
+        format!("${{libdir}}/{}", pc_argument(name))
+    };
     let defines = export.defines.iter();
     let cflags: Vec<String> = headers
         .then(|| "-I${includedir}".to_owned())
@@ -306,8 +349,14 @@ fn pkg_config(
         library.name,
         cflags.join(" ")
     );
-    if let Some(own) = own {
-        let _ = writeln!(pc, "Libs: {}", in_lib(own));
+    let own: Vec<String> = own.into_iter().map(in_lib).collect();
+    let (libs, private) = if export.shared {
+        (own.into_iter().chain(private).collect(), Vec::new())
+    } else {
+        (own, private)
+    };
+    if !libs.is_empty() {
+        let _ = writeln!(pc, "Libs: {}", libs.join(" "));
     }
     if !private.is_empty() {
         let _ = writeln!(pc, "Libs.private: {}", private.join(" "));
@@ -330,6 +379,8 @@ mod tests {
             c_standard: Some(cabin_core::CStandard::C11),
             cxx_standard: None,
             links_cxx: true,
+            shared_libraries: Vec::new(),
+            shared: false,
         }
     }
 
@@ -412,9 +463,11 @@ mod tests {
             "{}",
             files[0].1
         );
+        // The first archive of its link says the link's language.
         let cmake = &files[1].1;
         assert!(
-            cmake.contains("add_library(greet::headers STATIC IMPORTED)"),
+            cmake.contains("add_library(greet::headers INTERFACE IMPORTED)")
+                && cmake.contains("add_library(greet::headers+cxx STATIC IMPORTED)"),
             "{cmake}"
         );
         assert!(
@@ -422,7 +475,9 @@ mod tests {
             "{cmake}"
         );
         assert!(
-            cmake.contains(r#"INTERFACE_LINK_LIBRARIES "${_cabin_root}/lib/libbase.a;m;"#),
+            cmake.contains(
+                r#"INTERFACE_LINK_LIBRARIES "greet::headers+cxx;${_cabin_root}/lib/libbase.a;m;"#
+            ),
             "{cmake}"
         );
     }
@@ -448,6 +503,67 @@ mod tests {
             "{cmake}"
         );
         assert!(!cmake.contains("INCLUDE_DIRECTORIES"), "{cmake}");
+    }
+
+    /// A shared library is one file where a link loads what it names,
+    /// and two on Windows; what it has linked, its users do not link.
+    #[test]
+    fn a_shared_library_is_loaded_from_where_its_platform_looks() {
+        let mut export = export();
+        export.shared = true;
+        export.libraries = vec!["/b/.shared/greet/libgreet.so".into(), "/b/libbase.a".into()];
+        export.shared_libraries = vec!["/b/.shared/greet/libgreet.so".into()];
+        let files = written("greet", &export);
+        let (pc, cmake) = (&files[0].1, &files[1].1);
+        assert!(
+            pc.contains("Libs: ${libdir}/libgreet.so ${libdir}/libbase.a -lm"),
+            "{pc}"
+        );
+        assert!(!pc.contains("Libs.private"), "{pc}");
+        assert!(
+            cmake.contains("add_library(greet::greet SHARED IMPORTED)"),
+            "{cmake}"
+        );
+        assert!(
+            cmake.contains(r#"IMPORTED_LOCATION "${_cabin_root}/lib/libgreet.so""#),
+            "{cmake}"
+        );
+        assert!(!cmake.contains("IMPORTED_IMPLIB"), "{cmake}");
+        // The archive a link with it names carries the link's
+        // language, which a shared library's target cannot.
+        assert!(
+            cmake.contains("add_library(greet::greet+cxx STATIC IMPORTED)")
+                && cmake.contains(r#"INTERFACE_LINK_LIBRARIES "greet::greet+cxx;m;"#),
+            "{cmake}"
+        );
+
+        export.libraries[0] = "/b/.shared/greet/greet.lib".into();
+        export.shared_libraries = vec!["/b/.shared/greet/greet.dll".into()];
+        let cmake = &written("greet", &export)[1].1;
+        assert!(
+            cmake.contains(r#"IMPORTED_LOCATION "${_cabin_root}/bin/greet.dll""#),
+            "{cmake}"
+        );
+        assert!(
+            cmake.contains(r#"IMPORTED_IMPLIB "${_cabin_root}/lib/greet.lib""#),
+            "{cmake}"
+        );
+
+        // A header-only library over it keeps the order of its link:
+        // the shared library, then the archive.
+        export.shared = false;
+        export.own_file = false;
+        let cmake = &written("headers", &export)[1].1;
+        assert!(
+            cmake.contains(r#"IMPORTED_LOCATION "${_cabin_root}/lib/libbase.a""#),
+            "{cmake}"
+        );
+        assert!(
+            cmake.contains(
+                r#"INTERFACE_LINK_LIBRARIES "${_cabin_root}/lib/greet.lib;greet::headers+cxx;m;"#
+            ),
+            "{cmake}"
+        );
     }
 
     #[test]

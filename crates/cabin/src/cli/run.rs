@@ -468,10 +468,11 @@ fn display_run_path(executable: &Path, manifest_path: &Path) -> String {
 /// loads by.  Each `plugin` target its `deps` name
 /// ([`cabin_build::BuildGraph::plugins`]) is in `CABIN_PLUGIN_<NAME>`,
 /// the target's name in upper case with `_` for every other character.
-/// On `PATH`, ahead of the inherited one, are the directories of the
-/// shared libraries a Windows program loads
-/// ([`cabin_build::BuildGraph::dll_dirs`]): Windows finds a DLL
-/// outside the program's own directory nowhere else.
+/// On Windows, `PATH` has, ahead of the inherited one, the directories
+/// of the shared libraries the program loads
+/// ([`cabin_build::BuildGraph::shared_libraries`]): Windows finds a DLL
+/// outside the program's own directory nowhere else.  Elsewhere the
+/// program's run path names them.
 pub(crate) fn add_loaded_files(
     env: &mut BTreeMap<String, OsString>,
     graph: &cabin_build::BuildGraph,
@@ -502,12 +503,13 @@ pub(crate) fn add_loaded_files(
             );
         }
     }
-    let Some(dirs) = graph.dll_dirs.get(&key) else {
+    let Some(loaded) = graph.shared_libraries.get(&key).filter(|_| cfg!(windows)) else {
         return Ok(());
     };
     let inherited = std::env::var_os("PATH");
     let inherited = inherited.iter().flat_map(std::env::split_paths);
-    let dirs = dirs.iter().map(PathBuf::from);
+    let dirs = loaded.iter().filter_map(|file| file.parent());
+    let dirs = dirs.map(PathBuf::from);
     let path = std::env::join_paths(dirs.chain(inherited)).with_context(|| {
         format!("cannot put the shared libraries of `{package}:{target}` on PATH")
     })?;

@@ -443,6 +443,9 @@ fn lower_link_gnu(link: &LinkAction) -> Vec<String> {
     for dir in &link.rpath {
         command.extend(xlinker(["-rpath", dir.as_str()]));
     }
+    for dir in &link.rpath_link {
+        command.extend(xlinker(["-rpath-link", dir.as_str()]));
+    }
     command.push("-o".to_owned());
     command.push(link.output.to_string());
     command
@@ -1048,6 +1051,7 @@ mod tests {
             output: Utf8PathBuf::from("/abs/build/app"),
             produces: LinkOutput::Executable,
             rpath: Vec::new(),
+            rpath_link: Vec::new(),
             inputs: vec![],
             arguments: vec![],
             link_libs: vec![],
@@ -1074,6 +1078,7 @@ mod tests {
                 output: Utf8PathBuf::from(output),
                 produces,
                 rpath: rpath.iter().map(Utf8PathBuf::from).collect(),
+                rpath_link: Vec::new(),
                 inputs: vec![Utf8PathBuf::from("/b/a.o")],
                 arguments: vec![],
                 link_libs: vec![],
@@ -1171,13 +1176,28 @@ mod tests {
             ])
         );
         assert_eq!(msvc.outputs, ["/b/foo.dll", "/b/foo.lib"]);
+    }
 
-        let program = link("/b/app", LinkOutput::Executable, &["/b/dep"]);
+    /// A program records its run path, and its link may look further.
+    #[test]
+    fn a_link_searches_more_than_the_run_path_it_records() {
+        let program = BuildAction::Link(LinkAction {
+            linker: Utf8PathBuf::from("cc"),
+            target: None,
+            sysroot: None,
+            output: Utf8PathBuf::from("/b/app"),
+            produces: LinkOutput::Executable,
+            rpath: vec![Utf8PathBuf::from("/b/dep")],
+            rpath_link: vec![Utf8PathBuf::from("/b/far")],
+            inputs: vec![Utf8PathBuf::from("/b/a.o")],
+            arguments: vec![],
+            link_libs: vec![],
+            frameworks: vec![],
+            description: String::new(),
+        });
         assert_eq!(
-            lower(Dialect::GnuLike, &program).command,
-            strs(&[
-                "cc", "/b/a.o", "-Xlinker", "-rpath", "-Xlinker", "/b/dep", "-o", "/b/app"
-            ])
+            lower(Dialect::GnuLike, &program).command.join(" "),
+            "cc /b/a.o -Xlinker -rpath -Xlinker /b/dep -Xlinker -rpath-link -Xlinker /b/far -o /b/app"
         );
     }
 
@@ -1415,6 +1435,7 @@ mod tests {
             output: Utf8PathBuf::from("/abs/build/app"),
             produces: LinkOutput::Executable,
             rpath: Vec::new(),
+            rpath_link: Vec::new(),
             inputs: vec![
                 Utf8PathBuf::from("/abs/build/main.o"),
                 Utf8PathBuf::from("/abs/build/libfoo.a"),
@@ -1691,6 +1712,7 @@ mod tests {
             output: Utf8PathBuf::from("C:/build/app.exe"),
             produces: LinkOutput::Executable,
             rpath: Vec::new(),
+            rpath_link: Vec::new(),
             inputs: vec![
                 Utf8PathBuf::from("C:/build/main.obj"),
                 Utf8PathBuf::from("C:/build/foo.lib"),
@@ -1725,6 +1747,7 @@ mod tests {
             output: Utf8PathBuf::from("C:/build/app.exe"),
             produces: LinkOutput::Executable,
             rpath: Vec::new(),
+            rpath_link: Vec::new(),
             inputs: vec![Utf8PathBuf::from("C:/build/main.obj")],
             arguments: vec![],
             link_libs: vec![],
@@ -1754,6 +1777,7 @@ mod tests {
             output: Utf8PathBuf::from("/abs/build/app"),
             produces: LinkOutput::Executable,
             rpath: Vec::new(),
+            rpath_link: Vec::new(),
             inputs: vec![
                 Utf8PathBuf::from("/abs/build/main.o"),
                 Utf8PathBuf::from("/abs/build/libsqlite3.a"),
@@ -1789,6 +1813,7 @@ mod tests {
             output: Utf8PathBuf::from("C:/build/app.exe"),
             produces: LinkOutput::Executable,
             rpath: Vec::new(),
+            rpath_link: Vec::new(),
             inputs: vec![Utf8PathBuf::from("C:/build/main.obj")],
             arguments: vec![],
             link_libs: strs(&["user32"]),

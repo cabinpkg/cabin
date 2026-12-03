@@ -927,7 +927,7 @@ mod tests {
             dialect: cabin_build::Dialect::GnuLike,
             default_outputs: Vec::new(),
             target_outputs: std::collections::BTreeMap::new(),
-            dll_dirs: std::collections::BTreeMap::new(),
+            shared_libraries: std::collections::BTreeMap::new(),
             exports: std::collections::BTreeMap::new(),
             plugins: std::collections::BTreeMap::new(),
             planned_packages: planned.iter().map(|name| (*name).to_owned()).collect(),

@@ -412,6 +412,13 @@ pub struct LinkAction {
     /// it finds the shared libraries it loads.  The planner fills it
     /// only on ELF and Mach-O; Windows has no run path.
     pub rpath: Vec<Utf8PathBuf>,
+    /// Directories a GNU linker searches, during the link only, for
+    /// the shared libraries [`Self::inputs`] load in turn: it checks
+    /// what a program's shared libraries leave undefined, and finds
+    /// those not on [`Self::rpath`] nowhere else.  The planner fills
+    /// it on ELF, for a link whose run path names no directory of
+    /// the build.
+    pub rpath_link: Vec<Utf8PathBuf>,
     /// Link inputs (objects, then libraries), in link order.  A shared
     /// library stands here as the file a link takes: itself, or on
     /// Windows its import library.
