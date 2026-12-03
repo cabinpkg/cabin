@@ -229,6 +229,7 @@ fn a_module_of_a_private_dependency_is_not_importable() {
 /// as text, and the program runs the same with `--no-pch`.
 #[test]
 fn a_precompiled_header_serves_module_importers_where_the_compiler_can() {
+    require_cxx_build_tools();
     for [cc, cxx] in module_compilers() {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path();
