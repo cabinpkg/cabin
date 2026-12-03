@@ -517,6 +517,10 @@ pub(crate) struct InitArgs {
     /// Conflicts with `--bin`.
     #[arg(short = 'l', long, group = "init_scaffold_kind")]
     pub lib: bool,
+
+    /// Write the template's code as a C++20 named module.
+    #[arg(long)]
+    pub modules: bool,
 }
 
 #[derive(Debug, Args)]
@@ -540,6 +544,10 @@ pub(crate) struct NewArgs {
     /// Conflicts with `--bin`.
     #[arg(short = 'l', long, group = "new_scaffold_kind")]
     pub lib: bool,
+
+    /// Write the template's code as a C++20 named module.
+    #[arg(long)]
+    pub modules: bool,
 }
 
 #[derive(Debug, Args)]
@@ -1591,23 +1599,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rendered_binary_template_round_trips_through_parser() {
-        let manifest = scaffold::render_manifest("hello", scaffold::ScaffoldKind::Binary);
-        let parsed = cabin_manifest::parse_manifest_str(&manifest).unwrap();
-        let package = parsed.package.expect("template should parse as a package");
-        assert_eq!(package.name.as_str(), "hello");
-        assert_eq!(package.targets.len(), 1);
-        assert_eq!(package.targets[0].name.as_str(), "hello");
-    }
-
-    #[test]
-    fn rendered_library_template_round_trips_through_parser() {
-        let manifest = scaffold::render_manifest("hello", scaffold::ScaffoldKind::Library);
-        let parsed = cabin_manifest::parse_manifest_str(&manifest).unwrap();
-        let package = parsed.package.expect("template should parse as a package");
-        assert_eq!(package.name.as_str(), "hello");
-        assert_eq!(package.targets.len(), 1);
-        assert_eq!(package.targets[0].name.as_str(), "hello");
+    fn rendered_templates_round_trip_through_parser() {
+        use scaffold::ScaffoldKind::{Binary, Library};
+        for (kind, modules) in [
+            (Binary, false),
+            (Binary, true),
+            (Library, false),
+            (Library, true),
+        ] {
+            let manifest = scaffold::render_manifest("hello", kind, modules);
+            let parsed = cabin_manifest::parse_manifest_str(&manifest).unwrap();
+            let package = parsed.package.expect("template should parse as a package");
+            assert_eq!(package.name.as_str(), "hello");
+            assert_eq!(package.targets.len(), 1);
+            assert_eq!(package.targets[0].name.as_str(), "hello");
+        }
     }
 
     // -------------------------------------------------------------

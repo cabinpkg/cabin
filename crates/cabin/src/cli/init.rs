@@ -39,6 +39,7 @@ pub(super) fn init(args: &InitArgs, reporter: Reporter) -> Result<()> {
     let request = scaffold::ScaffoldRequest::new(&cwd)
         .with_name(args.name.as_deref())
         .with_kind(kind)
+        .with_modules(args.modules)
         .with_gitignore(true);
     let report = scaffold::scaffold(request)?;
     // `cabin init` and `cabin new` share the same `Created …`
@@ -75,6 +76,7 @@ pub(super) fn new(args: &NewArgs, reporter: Reporter) -> Result<()> {
     let request = scaffold::ScaffoldRequest::new(&target)
         .with_name(args.name.as_deref())
         .with_kind(kind)
+        .with_modules(args.modules)
         .with_gitignore(true);
     match scaffold::scaffold(request) {
         Ok(report) => {

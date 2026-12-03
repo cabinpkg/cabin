@@ -170,6 +170,32 @@ fn modules_build_rebuild_and_check_across_packages() {
     }
 }
 
+/// What `cabin new --modules` writes builds as it is: a program that
+/// imports its module, and a library that is one.
+#[test]
+fn module_scaffolds_build() {
+    require_cxx_build_tools();
+    let compilers = module_compilers();
+    if compilers.is_empty() {
+        eprintln!("skipping: no LLVM Clang with clang-scan-deps and no GCC 14 or later on PATH");
+        return;
+    }
+    for [cc, cxx] in compilers {
+        let dir = TempDir::new().unwrap();
+        let cabin_in = |package: &str, args: &[&str]| {
+            let mut cmd = cabin();
+            cmd.args(args).env("CC", cc).env("CXX", cxx);
+            cmd.current_dir(dir.path().join(package)).assert()
+        };
+        // Names the templates cannot use as they are: a program
+        // defines `main`, and no module is named `import`.
+        cabin_in("", &["new", "--modules", "main"]).success();
+        cabin_in("main", &["run"]).success();
+        cabin_in("", &["new", "--lib", "--modules", "import"]).success();
+        cabin_in("import", &["build"]).success();
+    }
+}
+
 /// A module is imported across the same boundary a header is included
 /// across: one of a target's private dependency is not its
 /// dependents' to import.
