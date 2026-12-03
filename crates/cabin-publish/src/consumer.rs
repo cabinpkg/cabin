@@ -36,7 +36,10 @@ pub struct GeneratedConsumer {
 /// A library is tested from C++ unless it declares no C++ interface,
 /// and from C when it declares that or a C interface, as the ports
 /// have always been tested.  Each language compiles at C11 / C++17,
-/// moved into the range its libraries' interfaces admit.
+/// moved into the range its libraries' interfaces admit.  That range is
+/// what the libraries declare, before resolution: a stricter
+/// requirement a public dependency adds is not in it, and the build
+/// refuses a consumer below that one, so such a library declares it.
 ///
 /// # Errors
 /// [`PublishError::MissingConsumerTest`] when a library needs a
