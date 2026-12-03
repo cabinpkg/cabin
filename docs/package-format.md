@@ -419,7 +419,9 @@ patches and `include` applied.
   apply on the build machine is skipped; one that does not build the port - its dependency on it
   optional and left off - or builds another version of it fails the publish, and so does one with
   a path dependency on a package of the invocation, even an optional one left off.
-- The tests run as `cabin test` runs them, unconfined, with the access of whoever publishes.
+- The tests run as `cabin test` runs them, unconfined, with the access of whoever publishes.  A
+  test can read the environment of the process that runs it, so a port is not published where
+  `CABIN_REGISTRY_TOKEN` or `ACTIONS_ID_TOKEN_REQUEST_TOKEN` is set.
 - Every test runs, one at a time; a non-zero exit fails the publish, and so does a test still
   running after `--test-timeout <SECONDS>`.  At least one test must run, so a port without a
   library needs a consumer package that runs on the build machine.

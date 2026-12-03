@@ -296,9 +296,11 @@ there would trade a working yank credential for a token the route must refuse.
 
 The uploads of one command invocation share one exchange - the minted token is multi-use within
 its 30-minute lifetime, and GitHub's OIDC endpoint is rate-limited.  One more exchange precedes
-it only when a package of the invocation has dependencies or is a port, for the reads of the
-build that [verifies](package-format.md#publish-verification) it: that token is revoked when the
-build ends, so the length of the build spends none of the upload token's lifetime.  The publish flow
+it only when a package of the invocation has dependencies, for the reads of the build that
+[verifies](package-format.md#publish-verification) it: that token is revoked when the build
+ends, so the length of the build spends none of the upload token's lifetime.  A
+[port](foundation-ports.md) cannot be published from such a run: its consumer tests could read
+`ACTIONS_ID_TOKEN_REQUEST_TOKEN` from the publishing process.  The publish flow
 owns its token
 for exactly its own duration and best-effort revokes it on the way out (success and failure
 alike), so concurrent or repeated invocations in one process each mint and revoke their own

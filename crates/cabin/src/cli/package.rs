@@ -192,16 +192,33 @@ pub(super) fn publish(
             staged.version
         );
     }
-    if args.no_verify
-        && let Some((staged, _)) = batch
-            .iter()
-            .find(|(staged, _)| staged.metadata.upstream.is_some())
+    if let Some((port, _)) = batch
+        .iter()
+        .find(|(staged, _)| staged.metadata.upstream.is_some())
     {
-        bail!(
-            "`{} {}` is a port: its consumer tests verify it, and `--no-verify` cannot skip them",
-            staged.name.as_str(),
-            staged.version
-        );
+        if args.no_verify {
+            bail!(
+                "`{} {}` is a port: its consumer tests verify it, and `--no-verify` cannot skip them",
+                port.name.as_str(),
+                port.version
+            );
+        }
+        // The tests run upstream code, which can read this process's
+        // environment whatever their own leaves out.
+        if let Some(variable) = [
+            cabin_env::CABIN_REGISTRY_TOKEN,
+            cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN,
+        ]
+        .into_iter()
+        .find(|variable| std::env::var_os(variable).is_some_and(|value| !value.is_empty()))
+        {
+            bail!(
+                "`{} {}` is a port, whose consumer tests could read {variable} from this \
+                 process: publish it where {variable} is not set",
+                port.name.as_str(),
+                port.version
+            );
+        }
     }
     if !args.no_verify {
         // Trusted publishing mints the upload's token after this build,
@@ -209,10 +226,9 @@ pub(super) fn publish(
         // of the build get a token of their own, revoked when dropped.
         let reads = match &target {
             PublishTarget::Remote(index)
-                if batch.iter().any(|(staged, _)| {
-                    // A port's consumer packages may read the registry.
-                    !staged.package.dependencies.is_empty() || staged.metadata.upstream.is_some()
-                }) =>
+                if batch
+                    .iter()
+                    .any(|(staged, _)| !staged.package.dependencies.is_empty()) =>
             {
                 verification_token(index, reporter)?
             }
