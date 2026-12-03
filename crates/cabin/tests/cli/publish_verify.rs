@@ -451,3 +451,677 @@ sources = ["src/child.c"]
             "the staged package is the one built",
         ));
 }
+
+/// The C library `cabin-ports/answer 1.0.0`, a port in `<dir>/port`,
+/// from scratch: its upstream archive, seeded into the artifact cache
+/// `<dir>/cache`, has `answer()` return 1, and the port's patch makes
+/// it 42, which its consumer tests check from C and from C++ - from
+/// C++20, the least its interface admits.  The
+/// archive also carries the program `src/tool.c` and `src/broken.c`,
+/// which does not compile.  Returns the port's manifest.
+fn write_answer_port(dir: &Path) -> String {
+    let port = dir.join("port");
+    let _ = fs::remove_dir_all(&port);
+    let files = [
+        (
+            "include/answer.h",
+            r#"#ifdef __cplusplus
+extern "C" {
+#endif
+int answer(void);
+#ifdef __cplusplus
+}
+#endif
+"#,
+        ),
+        ("src/answer.c", "int answer(void) { return 1; }\n"),
+        ("src/tool.c", "int main(void) { return 0; }\n"),
+        ("src/broken.c", "#error the program does not compile\n"),
+    ]
+    .map(|(path, body)| (path.to_owned(), body.to_owned()));
+    let upstream = dir.join("answer-1.0.tar.gz");
+    let pin = write_upstream_archive(&upstream, "answer-1.0", &files);
+    let cached = dir.join(format!("cache/upstream/sha256/{pin}.tar.gz"));
+    fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    fs::rename(&upstream, &cached).unwrap();
+
+    let manifest = format!(
+        r#"[package]
+name = "cabin-ports/answer"
+version = "1.0.0"
+license = "MIT"
+c-standard = "c11"
+interface-c-standard = "c11"
+interface-cxx-standard = "c++20"
+include = ["include", "src", "patches"]
+
+[package.upstream]
+url = "https://ports.invalid/answer-1.0.tar.gz"
+checksum = "sha256:{pin}"
+format = "tar.gz"
+strip-prefix = "answer-1.0"
+patches = ["patches/answer.patch"]
+
+[target.answer]
+type = "library"
+sources = ["src/answer.c"]
+include-dirs = ["include"]
+"#
+    );
+    for (path, body) in [
+        ("cabin.toml", manifest.as_str()),
+        (
+            "patches/answer.patch",
+            r#"--- a/src/answer.c
++++ b/src/answer.c
+@@ -1 +1 @@
+-int answer(void) { return 1; }
++int answer(void) { return 42; }
+"#,
+        ),
+        (
+            "tests/main.c",
+            "#include \"answer.h\"\nint main(void) { return answer() == 42 ? 0 : 1; }\n",
+        ),
+        (
+            "tests/main.cc",
+            "#include \"answer.h\"\nint main() { return answer() == 42 ? 0 : 1; }\n",
+        ),
+    ] {
+        assert_fs::fixture::ChildPath::new(port.join(path))
+            .write_str(body)
+            .unwrap();
+    }
+    manifest
+}
+
+/// A consumer package `tests/<name>` of `cabin-ports/answer`, with
+/// `dependencies` as its dependency table and one `test` target that
+/// exits 0 when `answer()` is 42, or without linking the port when
+/// `link` is false.
+fn write_consumer_package(port: &Path, name: &str, dependencies: &str, link: bool) {
+    let package = port.join("tests").join(name);
+    let deps = if link {
+        r#"["cabin-ports/answer"]"#
+    } else {
+        "[]"
+    };
+    assert_fs::fixture::ChildPath::new(package.join("cabin.toml"))
+        .write_str(&format!(
+            r#"[package]
+name = "{name}"
+version = "0.1.0"
+c-standard = "c11"
+
+{dependencies}
+"cabin-ports/answer" = "=1.0.0"
+
+[target.{name}]
+type = "test"
+sources = ["{name}.c"]
+deps = {deps}
+"#
+        ))
+        .unwrap();
+    let source = if link {
+        "#include \"answer.h\"\nint main(void) { return answer() == 42 ? 0 : 1; }\n"
+    } else {
+        "int main(void) { return 0; }\n"
+    };
+    assert_fs::fixture::ChildPath::new(package.join(format!("{name}.c")))
+        .write_str(source)
+        .unwrap();
+}
+
+/// A port is verified by its consumer tests, built against the recipe
+/// it stages and run: the generated consumer's C and C++ programs,
+/// which see the patched upstream tree, and each consumer package in
+/// `tests/`.  `--no-verify` cannot skip them, and what they test is the
+/// candidate, never a version the registry already serves, so an
+/// invocation may not stage one version twice.
+#[test]
+fn publish_runs_the_consumer_tests_of_a_port() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let port = dir.path().join("port");
+    write_answer_port(dir.path());
+    write_consumer_package(&port, "probe", "[dependencies]", true);
+    let cache = dir.path().join("cache");
+    let registry = dir.path().join("registry");
+
+    for mode in [&["--dry-run", "--registry-dir"][..], &["--registry-dir"]] {
+        let assertion = publish(&cache)
+            .env("CABIN_NET_OFFLINE", "1")
+            .args(mode)
+            .arg(&registry)
+            .arg("--manifest-path")
+            .arg(port.join("cabin.toml"))
+            .assert()
+            .success();
+        assert_eq!(registry.exists(), mode.len() == 1);
+        let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).replace("\r\n", "\n");
+        for expected in [
+            "Verifying cabin-ports/answer 1.0.0",
+            "test cabin-publish-consumer:c ... ok",
+            "test cabin-publish-consumer:cxx ... ok",
+            "test probe:probe ... ok",
+        ] {
+            assert!(
+                stdout.contains(expected),
+                "expected `{expected}` in: {stdout}"
+            );
+        }
+    }
+    // A consumer package's lockfile pins the revision published so
+    // far; the candidate of a respin is what its tests build.
+    cabin()
+        .env("CABIN_CACHE_DIR", &cache)
+        .env("CABIN_NET_OFFLINE", "1")
+        .args(["test", "--manifest-path"])
+        .arg(port.join("tests/probe/cabin.toml"))
+        .arg("--index-path")
+        .arg(&registry)
+        .arg("--build-dir")
+        .arg(dir.path().join("probe-build"))
+        .assert()
+        .success();
+    assert!(port.join("tests/probe/cabin.lock").is_file());
+    let manifest = port.join("cabin.toml");
+    let respun = format!("{}# respun\n", fs::read_to_string(&manifest).unwrap());
+    fs::write(&manifest, respun).unwrap();
+    publish(&cache)
+        .env("CABIN_NET_OFFLINE", "1")
+        .args(["--new-revision", "--registry-dir"])
+        .arg(&registry)
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .assert()
+        .success();
+    let published = registry.join("packages/cabin-ports/answer.json");
+    let before = fs::read(&published).unwrap();
+
+    let stderr_of = |assertion: assert_cmd::assert::Assert| {
+        String::from_utf8_lossy(&assertion.get_output().stderr).to_string()
+    };
+    let stderr = stderr_of(
+        publish(&cache)
+            .env("CABIN_NET_OFFLINE", "1")
+            .args(["--no-verify", "--dry-run", "--registry-dir"])
+            .arg(dir.path().join("unverified"))
+            .arg("--manifest-path")
+            .arg(port.join("cabin.toml"))
+            .assert()
+            .failure(),
+    );
+    assert!(
+        crate::standard_compat::flat_contains(
+            &stderr,
+            "`cabin-ports/answer 1.0.0` is a port: its consumer tests verify it"
+        ),
+        "{stderr}"
+    );
+    assert!(!dir.path().join("unverified").exists());
+
+    // Nor do they run beside the credential of an upload.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let stderr = stderr_of(
+        cabin()
+            .env("CABIN_CACHE_DIR", &cache)
+            .env("CABIN_REGISTRY_TOKEN", "forbidden")
+            .args(["-Z", "remote-registry", "publish", "--index-url"])
+            .arg(format!("http://{}", listener.local_addr().unwrap()))
+            .arg("--manifest-path")
+            .arg(port.join("cabin.toml"))
+            .assert()
+            .failure(),
+    );
+    assert!(
+        crate::standard_compat::flat_contains(
+            &stderr,
+            "could read the credential that uploads it: it is not published to a remote registry"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    // The registry's revision passes; the candidate's patch does not.
+    assert_fs::fixture::ChildPath::new(port.join("patches/answer.patch"))
+        .write_str(
+            r#"--- a/src/answer.c
++++ b/src/answer.c
+@@ -1 +1 @@
+-int answer(void) { return 1; }
++int answer(void) { return 7; }
+"#,
+        )
+        .unwrap();
+    let stderr = stderr_of(
+        publish(&cache)
+            .env("CABIN_NET_OFFLINE", "1")
+            .args(["--new-revision", "--registry-dir"])
+            .arg(&registry)
+            .arg("--manifest-path")
+            .arg(port.join("cabin.toml"))
+            .assert()
+            .failure(),
+    );
+    assert!(
+        crate::standard_compat::flat_contains(
+            &stderr,
+            "failed to verify `cabin-ports/answer 1.0.0` by running its consumer tests"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(fs::read(&published).unwrap(), before);
+
+    let second = dir.path().join("second");
+    write_answer_port(&second);
+    let stderr = stderr_of(
+        publish(&cache)
+            .env("CABIN_NET_OFFLINE", "1")
+            .args(["--new-revision", "--dry-run", "--registry-dir"])
+            .arg(&registry)
+            .arg("--manifest-path")
+            .arg(port.join("cabin.toml"))
+            .arg("--manifest-path")
+            .arg(second.join("port/cabin.toml"))
+            .assert()
+            .failure(),
+    );
+    assert!(
+        crate::standard_compat::flat_contains(
+            &stderr,
+            "`cabin-ports/answer 1.0.0` is in this publish twice"
+        ),
+        "{stderr}"
+    );
+
+    // A consumer package of one staged version that resolves another
+    // tests the wrong one.
+    let third = dir.path().join("third");
+    write_answer_port(&third);
+    let next = third.join("port/cabin.toml");
+    let text = fs::read_to_string(&next).unwrap();
+    fs::write(
+        &next,
+        text.replace("version = \"1.0.0\"", "version = \"1.1.0\""),
+    )
+    .unwrap();
+    write_consumer_package(&second.join("port"), "probe", "[dependencies]", true);
+    let probe = second.join("port/tests/probe/cabin.toml");
+    let text = fs::read_to_string(&probe).unwrap();
+    fs::write(&probe, text.replace("\"=1.0.0\"", "\"^1\"")).unwrap();
+    let stderr = stderr_of(
+        publish(&cache)
+            .env("CABIN_NET_OFFLINE", "1")
+            .args(["--dry-run", "--registry-dir"])
+            .arg(dir.path().join("fresh"))
+            .arg("--manifest-path")
+            .arg(second.join("port/cabin.toml"))
+            .arg("--manifest-path")
+            .arg(&next)
+            .assert()
+            .failure(),
+    );
+    assert!(
+        crate::standard_compat::flat_contains(
+            &stderr,
+            "builds `cabin-ports/answer 1.1.0`, not the 1.0.0 it tests"
+        ),
+        "{stderr}"
+    );
+
+    // A local copy of another package of the batch that no active
+    // dependency reaches is not built.
+    let other = dir.path().join("other");
+    write_answer_port(&other);
+    let renamed = other.join("port/cabin.toml");
+    let text = fs::read_to_string(&renamed).unwrap();
+    let text_renamed = text.replace(
+        "name = \"cabin-ports/answer\"",
+        "name = \"cabin-ports/other\"",
+    );
+    assert_ne!(text_renamed, text);
+    fs::write(&renamed, text_renamed).unwrap();
+    write_consumer_package(
+        &second.join("port"),
+        "probe",
+        "[dependencies]\n\"cabin-ports/other\" = { path = \"copy\", optional = true }",
+        true,
+    );
+    assert_fs::fixture::ChildPath::new(second.join("port/tests/probe/copy/cabin.toml"))
+        .write_str("[package]\nname = \"cabin-ports/other\"\nversion = \"1.0.0\"\n")
+        .unwrap();
+    publish(&cache)
+        .env("CABIN_NET_OFFLINE", "1")
+        .args(["--dry-run", "--registry-dir"])
+        .arg(dir.path().join("fresh"))
+        .arg("--manifest-path")
+        .arg(second.join("port/cabin.toml"))
+        .arg("--manifest-path")
+        .arg(&renamed)
+        .assert()
+        .success();
+}
+
+/// Whatever keeps a port's consumer tests from passing refuses its
+/// publish before anything is written: a missing or an unused consumer
+/// test, one that fails or outlives `--test-timeout`, an `include` that
+/// drops the header the consumers include, a program of the port that
+/// does not compile though every test passes, and a consumer package
+/// that does not depend on the port, or does not build the candidate:
+/// its dependency on the port optional and left off, or a path to a
+/// copy.
+#[test]
+fn publish_refuses_a_port_whose_consumer_tests_do_not_pass() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let port = dir.path().join("port");
+    let cache = dir.path().join("cache");
+    let other_os = if std::env::consts::OS == "linux" {
+        "macos"
+    } else {
+        "linux"
+    };
+    for case in [
+        "missing",
+        "unused",
+        "c-only",
+        "failing",
+        "hanging",
+        "include",
+        "program",
+        "stranger",
+        "optional",
+        "copy",
+        "workspace",
+    ] {
+        let manifest = write_answer_port(dir.path());
+        let mut args = Vec::new();
+        let expected = match case {
+            "missing" => {
+                fs::remove_file(port.join("tests/main.c")).unwrap();
+                "has no consumer test"
+            }
+            "unused" => {
+                let without = manifest.replace("interface-c-standard = \"c11\"\n", "");
+                assert_ne!(without, manifest);
+                fs::write(port.join("cabin.toml"), without).unwrap();
+                "is unused: no library `cabin-ports/answer` builds by default has a C interface"
+            }
+            "c-only" => {
+                let without = manifest.replace(
+                    "interface-c-standard = \"c11\"\ninterface-cxx-standard = \"c++20\"\n",
+                    "interface-cxx-standard = \"none\"\n",
+                );
+                assert_ne!(without, manifest);
+                fs::write(port.join("cabin.toml"), without).unwrap();
+                "is unused: no library `cabin-ports/answer` builds by default has a C++ interface"
+            }
+            "failing" => {
+                fs::write(port.join("tests/main.cc"), "int main() { return 1; }\n").unwrap();
+                "1 of 2 consumer tests failed"
+            }
+            "hanging" => {
+                fs::write(
+                    port.join("tests/main.c"),
+                    "int main(void) { for (;;) {} }\n",
+                )
+                .unwrap();
+                args.extend(["--test-timeout", "1"]);
+                "1 of 2 consumer tests failed"
+            }
+            "include" => {
+                let without = manifest.replace(
+                    r#"include = ["include", "src", "patches"]"#,
+                    r#"include = ["src", "patches"]"#,
+                );
+                assert_ne!(without, manifest);
+                fs::write(port.join("cabin.toml"), without).unwrap();
+                "by running its consumer tests"
+            }
+            "program" => {
+                fs::write(
+                    port.join("cabin.toml"),
+                    format!(
+                        "{manifest}\n[target.broken]\ntype = \"executable\"\nsources = [\"src/broken.c\"]\n"
+                    ),
+                )
+                .unwrap();
+                "the program does not compile"
+            }
+            "stranger" => {
+                write_consumer_package(&port, "stranger", "[dev-dependencies]", false);
+                let stranger = port.join("tests/stranger/cabin.toml");
+                let text = fs::read_to_string(&stranger).unwrap();
+                fs::write(
+                    &stranger,
+                    text.replace("\"cabin-ports/answer\"", "\"acme/other\""),
+                )
+                .unwrap();
+                "is no consumer package of `cabin-ports/answer`"
+            }
+            "workspace" => {
+                // Its root, which depends on the port, has no test; the
+                // member it selects has one, and depends on the port only
+                // on another platform.
+                let consumer = port.join("tests").join(case);
+                assert_fs::fixture::ChildPath::new(consumer.join("cabin.toml"))
+                    .write_str(
+                        r#"[package]
+name = "workspace"
+version = "0.1.0"
+
+[dependencies]
+"cabin-ports/answer" = "=1.0.0"
+
+[workspace]
+members = ["tests/child"]
+default-members = ["tests/child"]
+"#,
+                    )
+                    .unwrap();
+                write_consumer_package(
+                    &consumer,
+                    "child",
+                    &format!("[target.'cfg(os = \"{other_os}\")'.dependencies]"),
+                    false,
+                );
+                "has no `test` target to run"
+            }
+            "optional" | "copy" => {
+                write_consumer_package(&port, case, "[dependencies]", false);
+                let consumer = port.join("tests").join(case);
+                let manifest = consumer.join("cabin.toml");
+                let text = fs::read_to_string(&manifest).unwrap();
+                let dependency = if case == "optional" {
+                    // Another platform's dependency on the port brings it
+                    // into the graph, not into this build.
+                    fs::write(
+                        consumer.join("cabin.toml"),
+                        format!(
+                            "{text}\n[target.'cfg(os = \"{other_os}\")'.dev-dependencies]\n\
+                             \"cabin-ports/answer\" = \"=1.0.0\"\n"
+                        ),
+                    )
+                    .unwrap();
+                    r#"{ version = "=1.0.0", optional = true }"#
+                } else {
+                    assert_fs::fixture::ChildPath::new(consumer.join("copy/cabin.toml"))
+                        .write_str(
+                            "[package]\nname = \"cabin-ports/answer\"\nversion = \"1.0.0\"\n\
+                             interface-c-standard = \"c11\"\n\n\
+                             [target.answer]\ntype = \"header-only\"\n",
+                        )
+                        .unwrap();
+                    r#"{ path = "copy" }"#
+                };
+                let text = fs::read_to_string(&manifest).unwrap();
+                fs::write(&manifest, text.replacen(r#""=1.0.0""#, dependency, 1)).unwrap();
+                if case == "optional" {
+                    "does not build `cabin-ports/answer`: its dependency on it is optional"
+                } else {
+                    "builds a local copy of `cabin-ports/answer`"
+                }
+            }
+            _ => unreachable!(),
+        };
+        let target = dir.path().join("registry");
+        for dry_run in [true, false] {
+            let mut cmd = publish(&cache);
+            if dry_run {
+                cmd.arg("--dry-run");
+            }
+            let assertion = cmd
+                .env("CABIN_NET_OFFLINE", "1")
+                .args(&args)
+                .arg("--registry-dir")
+                .arg(&target)
+                .arg("--manifest-path")
+                .arg(port.join("cabin.toml"))
+                .assert()
+                .failure();
+            let output = assertion.get_output();
+            let all = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            for expected in [
+                "failed to verify `cabin-ports/answer 1.0.0` by running its consumer tests",
+                expected,
+            ] {
+                assert!(
+                    crate::standard_compat::flat_contains(&all, expected),
+                    "{case}: expected `{expected}` in: {all}"
+                );
+            }
+            if case == "hanging" {
+                assert!(all.contains("timed out after 1s"), "{all}");
+            }
+            assert!(
+                !target.exists(),
+                "{case}: a refused publish wrote {target:?}"
+            );
+        }
+    }
+}
+
+/// A manifest path through a symlink stages the directory the symlink
+/// points into, and the consumer tests there are the ones that run.
+#[cfg(unix)]
+#[test]
+fn publish_runs_the_consumer_tests_beside_the_staged_manifest() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    write_answer_port(dir.path());
+    let port = dir.path().join("port");
+    let alias = dir.path().join("alias");
+    fs::create_dir_all(alias.join("tests")).unwrap();
+    std::os::unix::fs::symlink(port.join("cabin.toml"), alias.join("cabin.toml")).unwrap();
+    for test in ["main.c", "main.cc"] {
+        fs::copy(
+            port.join("tests").join(test),
+            alias.join("tests").join(test),
+        )
+        .unwrap();
+    }
+    fs::write(port.join("tests/main.c"), "int main(void) { return 1; }\n").unwrap();
+    let assertion = publish(&dir.path().join("cache"))
+        .env("CABIN_NET_OFFLINE", "1")
+        .args(["--dry-run", "--registry-dir"])
+        .arg(dir.path().join("registry"))
+        .arg("--manifest-path")
+        .arg(alias.join("cabin.toml"))
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+    assert!(
+        crate::standard_compat::flat_contains(&stderr, "1 of 2 consumer tests failed"),
+        "{stderr}"
+    );
+}
+
+/// A port without a library has no generated consumer test: a consumer
+/// package tests it, and one whose dependency on the port does not
+/// apply on this platform is skipped, which leaves nothing to run.
+#[test]
+fn a_port_without_a_library_is_tested_by_a_consumer_package_that_runs_here() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let port = dir.path().join("port");
+    let cache = dir.path().join("cache");
+    let manifest = write_answer_port(dir.path());
+    let library = "[target.answer]\ntype = \"library\"\nsources = [\"src/answer.c\"]\ninclude-dirs = [\"include\"]\n";
+    assert!(manifest.contains(library));
+    fs::write(
+        port.join("cabin.toml"),
+        manifest
+            .replace("interface-c-standard = \"c11\"\n", "")
+            .replace(
+                library,
+                "[target.tool]\ntype = \"executable\"\nsources = [\"src/tool.c\"]\n",
+            ),
+    )
+    .unwrap();
+    fs::remove_dir_all(port.join("tests")).unwrap();
+    let other_os = if std::env::consts::OS == "linux" {
+        "macos"
+    } else {
+        "linux"
+    };
+    let dry_run = || {
+        let mut cmd = publish(&cache);
+        cmd.env("CABIN_NET_OFFLINE", "1")
+            .args(["--dry-run", "--registry-dir"])
+            .arg(dir.path().join("registry"))
+            .arg("--manifest-path")
+            .arg(port.join("cabin.toml"));
+        cmd
+    };
+    let nothing_runs = "no consumer test of `cabin-ports/answer` runs on this platform";
+
+    let assertion = dry_run().assert().failure();
+    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
+    assert!(
+        crate::standard_compat::flat_contains(&stderr, nothing_runs),
+        "{stderr}"
+    );
+
+    // Skipped before its build is prepared, which would fail here.
+    write_consumer_package(
+        &port,
+        "elsewhere",
+        &format!("[target.'cfg(os = \"{other_os}\")'.dependencies]"),
+        false,
+    );
+    let elsewhere = port.join("tests/elsewhere/cabin.toml");
+    let text = fs::read_to_string(&elsewhere).unwrap();
+    fs::write(
+        &elsewhere,
+        format!("{text}\n[dependencies]\n\"acme/missing\" = \"=1.0.0\"\n"),
+    )
+    .unwrap();
+    let assertion = dry_run().assert().failure();
+    let output = assertion.get_output();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    assert!(
+        crate::standard_compat::flat_contains(&stderr, nothing_runs),
+        "{stderr}"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("Skipping"),
+        "{stderr}"
+    );
+
+    // A dev-dependency on the port is one, too.
+    write_consumer_package(&port, "here", "[dev-dependencies]", false);
+    dry_run()
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("test here:here ... ok"));
+}

@@ -459,7 +459,7 @@ pub(crate) fn select_named_targets(
 /// `PATH` a Windows test finds its shared libraries on.  The
 /// overlay is applied on top of the inherited environment at run
 /// time.  Fails when an executable's package is not in `graph`.
-fn populate_test_env_overlay(
+pub(super) fn populate_test_env_overlay(
     plan: &mut cabin_test::TestPlan,
     graph: &cabin_workspace::PackageGraph,
     build_graph: &cabin_build::BuildGraph,

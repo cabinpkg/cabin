@@ -75,6 +75,30 @@ using identifiers exactly as listed at https://spdx.org/licenses/ (local-only bu
     )]
     UpstreamOutsidePorts { name: String, manifest_path: String },
 
+    /// A library of a port has an interface in `language`, but the
+    /// consumer test that tests it from that language does not exist
+    /// (see [`crate::generated_consumer`]).
+    #[error(
+        "`{port}` has no consumer test tests/{file}, which the {language} interface of {libraries} needs"
+    )]
+    MissingConsumerTest {
+        port: String,
+        file: &'static str,
+        language: &'static str,
+        libraries: String,
+    },
+
+    /// A port has a consumer test for a language none of its libraries
+    /// has an interface in (see [`crate::generated_consumer`]).
+    #[error(
+        "tests/{file} is unused: no library `{port}` builds by default has a {language} interface"
+    )]
+    UnusedConsumerTest {
+        port: String,
+        file: &'static str,
+        language: &'static str,
+    },
+
     /// One or more rejecting standard-compatibility lints (PL1) failed
     /// the publish before any registry artifact or index write.
     #[error("{}", format_lint_errors(.0))]

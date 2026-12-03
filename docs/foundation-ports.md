@@ -307,6 +307,11 @@ token.  Running the probes is the pull-request dry-run's job.  Packaging
 copies only the manifest and its declared patches from the port directory, so `tests/` is never
 published: editing a test changes no archive bytes.
 
+`cabin publish` runs a port's consumer tests itself before it publishes the port
+([Port consumer tests](package-format.md#port-consumer-tests)), more strictly than the preflight:
+a library's `tests/main.cc` or `tests/main.c` is required rather than replaced by an empty `main`,
+and a probe package is tested through its `test` targets.
+
 ```console
 $ cargo run --locked -- --dry-run --cabin <cabin>
 ```

@@ -367,18 +367,19 @@ Behavioral notes specific to registry publish:
 ## Publish verification
 
 Before `cabin publish` writes a registry entry, the files of a dry-run, or an upload, it builds
-every package of the invocation from the archive it staged.  The archive is extracted into a
+every package of the invocation from the archive it staged, and tests every port through its
+consumers ([below](#port-consumer-tests)).  The archive is extracted into a
 temporary directory outside the checkout and built there with the default target selection of
 `cabin build`, so a file the archive lacks fails the publish however complete the checkout is.  A
 failed build publishes nothing, of any package of the invocation.
 
-- No test target is built or run, and dev-dependencies are not resolved.
+- No test target of the package is built or run, and dev-dependencies are not resolved.
 - Registry dependencies are read from the registry the publish targets: the `--registry-dir`
   registry, the remote registry, or - for `--dry-run` without `--registry-dir` - the index source a
   build of the package reads.  A `--registry-dir` the publish is about to create holds nothing, so
   a package published into it can depend only on packages of the same invocation.
-- The packages of one invocation (repeated `--manifest-path`, or a workspace selection) are
-  verified together: a dependency on another package of the invocation resolves to the archive the
+- The packages of one invocation (repeated `--manifest-path`, or a workspace selection), which
+  may not name one version twice, are verified together: a dependency on another package of the invocation resolves to the archive the
   invocation staged, never to a version the registry already serves under that name.
 - The archive carries neither the project's `.cabin/config.toml` nor its `cabin.lock`, so of the
   configuration only the user's files apply, and no lockfile pins a version.  `[patch]` entries
@@ -390,8 +391,37 @@ failed build publishes nothing, of any package of the invocation.
   run, as in any build.
 - A package `cabin build` refuses to build as it stands - one without a target, or whose every
   target requires a feature outside the default set - fails this step.
-- A package that declares [`[package.upstream]`](manifest.md#packageupstream) is published as a
-  [recipe](artifacts.md#recipes), which holds no source tree; this step does not build it.
 - `--no-verify` skips the build and nothing else: the rules of
   [File-Registry Publish](#file-registry-publish) and the
-  [publish checks](language-standards.md#publish-checks) still apply.
+  [publish checks](language-standards.md#publish-checks) still apply.  A port cannot skip it.
+
+### Port consumer tests
+
+A package that declares [`[package.upstream]`](manifest.md#packageupstream) - a
+[foundation port](foundation-ports.md) - is published as a [recipe](artifacts.md#recipes), which
+holds no source tree.  It is verified by its consumer tests instead: the `tests/` directory beside
+its manifest, which the recipe does not carry, built against the recipe as a registry consumer
+builds it - from the upstream archive it pins, read from the artifact cache or downloaded, with its
+patches and `include` applied.
+
+- A generated consumer depends on exactly the staged version and builds every target the port
+  builds by default.  For the libraries among them it compiles `tests/main.cc` as a C++ test
+  program, unless every one declares `interface-cxx-standard = "none"`, and `tests/main.c` as a C
+  test program when one declares an `interface-c-standard` other than `"none"` or no C++ interface.
+  Each program links the libraries with an interface in its language and is compiled at C11 /
+  C++17, moved into the range their declared interfaces admit; a library whose public dependency
+  requires more declares that requirement, or the build refuses the consumer.  A file the port's
+  libraries need that is missing, or one they do not need, fails the publish.
+- Each directory of `tests/` that holds a `cabin.toml`, other than a dotfile, is a consumer
+  package: its root package must depend on the port and have a `test` target, and those `test`
+  targets are built and run as `cabin test --package <root>` runs them, with no `cabin.lock` of
+  its own; its other workspace members are not tested.  One whose dependency on the port does not
+  apply on the build machine is skipped; one that does not build the port - its dependency on it
+  optional and left off - or builds another version of it, or a local copy of a package of the
+  invocation, fails the publish.
+- The tests run as `cabin test` runs them, unconfined, with the access of whoever publishes.  A
+  test can read what the process that runs it can, so a port is not published to a
+  [remote registry](remote-registry.md), whose upload needs a credential.
+- Every test runs, one at a time; a non-zero exit fails the publish, and so does a test still
+  running after `--test-timeout <SECONDS>`.  At least one test must run, so a port without a
+  library needs a consumer package that runs on the build machine.

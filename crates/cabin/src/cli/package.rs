@@ -180,6 +180,40 @@ pub(super) fn publish(
         .with_context(|| format!("{label} {}", manifest_path.display()))?;
         batch.push((staged, manifest_path));
     }
+    // Verification resolves a version to its last candidate revision.
+    let mut versions = std::collections::BTreeSet::new();
+    if let Some((staged, _)) = batch
+        .iter()
+        .find(|(staged, _)| !versions.insert((&staged.name, &staged.version)))
+    {
+        bail!(
+            "`{} {}` is in this publish twice",
+            staged.name.as_str(),
+            staged.version
+        );
+    }
+    if let Some((port, _)) = batch
+        .iter()
+        .find(|(staged, _)| staged.metadata.upstream.is_some())
+    {
+        if args.no_verify {
+            bail!(
+                "`{} {}` is a port: its consumer tests verify it, and `--no-verify` cannot skip them",
+                port.name.as_str(),
+                port.version
+            );
+        }
+        // The tests run upstream code, which can read whatever this
+        // process can, the credential an upload needs included.
+        if matches!(target, PublishTarget::Remote(_)) {
+            bail!(
+                "`{} {}` is a port, whose consumer tests could read the credential that \
+                 uploads it: it is not published to a remote registry",
+                port.name.as_str(),
+                port.version
+            );
+        }
+    }
     if !args.no_verify {
         // Trusted publishing mints the upload's token after this build,
         // whose length must not spend that token's lifetime.  The reads
@@ -213,7 +247,7 @@ pub(super) fn publish(
                     from_project: false,
                 }),
             };
-            candidates.push((staged, dependencies));
+            candidates.push((staged, manifest_path.as_path(), dependencies));
         }
         // The JSON report owns stdout.
         let reporter = match args.format {
@@ -225,6 +259,8 @@ pub(super) fn publish(
             reads
                 .as_ref()
                 .map(crate::cli::trustpub::ExchangedToken::token),
+            args.test_timeout
+                .map(|seconds| std::time::Duration::from_secs(seconds.get())),
             reporter,
             color,
         )?;

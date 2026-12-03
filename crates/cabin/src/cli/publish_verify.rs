@@ -1,27 +1,35 @@
 //! Publish verification: before `cabin publish` writes or uploads
 //! anything, each package of the batch is built from the archive that
-//! would be published.
+//! would be published, and each port is tested through its consumers.
 //!
 //! The archive is extracted into a temporary directory and built there
 //! as `cabin build` builds a package, so a file the archive lacks
-//! fails the build however complete the checkout is.  Registry
+//! fails the build however complete the checkout is.  A port's archive
+//! is a recipe, not a source tree: its consumer tests, in the port's
+//! `tests/` directory, are built against it and run instead.  Registry
 //! dependencies resolve through the usual pipeline against the
 //! registry the publish targets, with one substitution
 //! ([`Candidates`]): the names of the batch's own packages are read
 //! from a scratch file registry that holds exactly the staged
 //! candidates.  No `[patch]` or `[source-replacement]` applies, so
-//! nothing local stands in for what the registry serves.  No test
-//! target is built or run.
+//! nothing local stands in for what the registry serves.  Apart from a
+//! port's consumer tests, no test target is built or run.
 
 use std::collections::BTreeSet;
+use std::fs;
+use std::num::NonZeroUsize;
 use std::path::Path;
+use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
+use cabin_build::ManifestTargetSelector;
+use cabin_core::TargetKind;
 use cabin_package::StagedPackage;
+use cabin_publish::GENERATED_CONSUMER;
 use camino::Utf8Path;
 
 use super::build_prep::{
-    DevActivation, WorkspacePipelineArgs, build_prepared, prepare_workspace_with,
+    DevActivation, PreparedWorkspace, WorkspacePipelineArgs, build_prepared, prepare_workspace_with,
 };
 use super::config::{IndexSourceKind, ResolvedIndexSource};
 use super::resolve::Candidates;
@@ -39,14 +47,16 @@ pub(super) fn file_registry(dir: &Path) -> Result<ResolvedIndexSource> {
     })
 }
 
-/// Build every package of `batch` from its staged archive.  Each
-/// comes with the registry its dependencies are read from, `None`
-/// when there is none to read and the batch is its own only source.
-/// `token` is the credential for those registries when it is not a
-/// stored one.
+/// Verify every package of `batch`.  Each comes with the manifest it
+/// was staged from and the registry its dependencies are read from,
+/// `None` when there is none to read and the batch is its own only
+/// source.  `token` is the credential for those registries when it is
+/// not a stored one; `test_timeout` limits each consumer test of a
+/// port.
 pub(super) fn verify(
-    batch: &[(&StagedPackage, Option<ResolvedIndexSource>)],
+    batch: &[(&StagedPackage, &Path, Option<ResolvedIndexSource>)],
     token: Option<&cabin_credentials::Token>,
+    test_timeout: Option<Duration>,
     reporter: Reporter,
     color: cabin_core::ColorChoice,
 ) -> Result<()> {
@@ -57,40 +67,53 @@ pub(super) fn verify(
         .context("failed to create a temporary build directory")?;
     let registry = scratch.path().join("registry");
     let mut names = BTreeSet::new();
-    for (staged, _) in batch {
+    for (staged, _, _) in batch {
         cabin_publish::write_candidate(staged, &registry)?;
         names.insert(staged.name.clone());
     }
     let candidates_alone = file_registry(&registry)?;
-    for (number, (staged, target)) in batch.iter().enumerate() {
-        // A recipe is not a source tree: there is nothing to build.
-        if staged.metadata.upstream.is_some() {
-            continue;
-        }
+    for (number, (staged, manifest_path, target)) in batch.iter().enumerate() {
         let target = target.as_ref().unwrap_or(&candidates_alone);
         reporter.status(
             "Verifying",
             format_args!("{} {}", staged.name.as_str(), staged.version),
         );
-        let archive = scratch.path().join(format!("{number}.zip"));
-        let package = scratch.path().join(format!("{number}"));
-        build(
-            staged,
-            &archive,
-            &package,
-            &scratch.path().join(format!("{number}-build")),
-            &Candidates {
-                registry: &registry,
-                names: &names,
-                target,
-                token,
-            },
-            reporter,
-            color,
-        )
-        .with_context(|| {
+        let candidates = Candidates {
+            registry: &registry,
+            names: &names,
+            target,
+            token,
+        };
+        let work = scratch.path().join(number.to_string());
+        let (verified, how) = if staged.metadata.upstream.is_some() {
+            // Beside the manifest staging packaged, which a symlink to it
+            // does not move.
+            let tests = cabin_fs::canonicalize(manifest_path)
+                .with_context(|| format!("failed to resolve {}", manifest_path.display()))?
+                .parent()
+                .expect("a manifest path names a file")
+                .join("tests");
+            (
+                test_port(
+                    staged,
+                    &tests,
+                    &work,
+                    &candidates,
+                    test_timeout,
+                    reporter,
+                    color,
+                ),
+                "running its consumer tests",
+            )
+        } else {
+            (
+                build(staged, &work, &candidates, reporter, color),
+                "building its packaged archive",
+            )
+        };
+        verified.with_context(|| {
             format!(
-                "failed to verify `{} {}` by building its packaged archive",
+                "failed to verify `{} {}` by {how}",
                 staged.name.as_str(),
                 staged.version
             )
@@ -101,24 +124,250 @@ pub(super) fn verify(
 
 fn build(
     staged: &StagedPackage,
-    archive: &Path,
-    package: &Path,
-    build_dir: &Path,
+    work: &Path,
     candidates: &Candidates<'_>,
     reporter: Reporter,
     color: cabin_core::ColorChoice,
 ) -> Result<()> {
-    std::fs::write(archive, &staged.archive_bytes)
+    let archive = work.join("archive.zip");
+    let package = work.join("package");
+    fs::create_dir_all(work).with_context(|| format!("failed to create {}", work.display()))?;
+    fs::write(&archive, &staged.archive_bytes)
         .with_context(|| format!("failed to write {}", archive.display()))?;
     cabin_artifact::safe_extract_zip(
-        archive,
-        package,
+        &archive,
+        &package,
         cabin_artifact::SafeExtractOptions::default(),
     )?;
+    // The archive of a workspace's root package is a workspace with a
+    // default selection of its own.
+    let prepared = prepare(
+        &package.join("cabin.toml"),
+        &work.join("build"),
+        Some(staged.name.as_str()),
+        DevActivation::Disabled,
+        candidates,
+        reporter,
+    )?;
+    let jobs = super::config::resolve_build_jobs(None, &prepared.effective_config)?;
+    build_prepared(&prepared, None, false, color, jobs, reporter)?;
+    Ok(())
+}
+
+/// Test the port `staged` through its consumers in `tests`: the
+/// generated one, which builds every target the port builds by default
+/// and links its libraries from `tests/main.cc` and `tests/main.c`, and
+/// each consumer package, a directory of `tests` that holds a
+/// `cabin.toml`.  At least one consumer test must run on this platform.
+fn test_port(
+    staged: &StagedPackage,
+    tests: &Path,
+    work: &Path,
+    candidates: &Candidates<'_>,
+    timeout: Option<Duration>,
+    reporter: Reporter,
+    color: cabin_core::ColorChoice,
+) -> Result<()> {
+    let port = staged.name.as_str();
+    let generated =
+        cabin_publish::generated_consumer(&staged.package, |file| tests.join(file).is_file())?;
+    let consumer = work.join("consumer");
+    fs::create_dir_all(&consumer)
+        .with_context(|| format!("failed to create {}", consumer.display()))?;
+    let mut selectors: Vec<ManifestTargetSelector> = generated
+        .port_targets
+        .iter()
+        .map(|name| ManifestTargetSelector {
+            package: Some(port.to_owned()),
+            name: name.clone(),
+        })
+        .collect();
+    for (target, source) in &generated.tests {
+        fs::copy(tests.join(source), consumer.join(source))
+            .with_context(|| format!("failed to copy {}", tests.join(source).display()))?;
+        selectors.push(ManifestTargetSelector {
+            package: Some(GENERATED_CONSUMER.to_owned()),
+            name: (*target).to_owned(),
+        });
+    }
+    let mut ran = 0;
+    if !selectors.is_empty() {
+        fs::write(consumer.join("cabin.toml"), generated.manifest)
+            .with_context(|| format!("failed to write {}", consumer.display()))?;
+        let prepared = prepare(
+            &consumer.join("cabin.toml"),
+            &work.join("build"),
+            Some(GENERATED_CONSUMER),
+            // Its tests then count toward the standards resolution prefers.
+            DevActivation::SelectedPrimaries,
+            candidates,
+            reporter,
+        )?;
+        ran += build_and_run(&prepared, selectors, timeout, reporter, color)?;
+    }
+
+    let mut packages = Vec::new();
+    match fs::read_dir(tests) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        entries => {
+            for entry in entries.with_context(|| format!("failed to read {}", tests.display()))? {
+                let path = entry
+                    .with_context(|| format!("failed to read {}", tests.display()))?
+                    .path();
+                let hidden = path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with('.'));
+                if !hidden && path.join("cabin.toml").is_file() {
+                    packages.push(path);
+                }
+            }
+        }
+    }
+    packages.sort();
+    let platform = cabin_core::TargetPlatform::current();
+    let here = cabin_core::ConditionContext::platform_only(&platform);
+    for (number, path) in packages.iter().enumerate() {
+        let declared = cabin_manifest::load_manifest(path.join("cabin.toml"))?.package;
+        let uses: Vec<&cabin_core::Dependency> = declared
+            .iter()
+            .flat_map(|declared| &declared.dependencies)
+            .filter(|dependency| dependency.name == staged.name)
+            .collect();
+        let (Some(declared), false) = (&declared, uses.is_empty()) else {
+            bail!(
+                "{} is no consumer package of `{port}`: it does not depend on it",
+                path.display()
+            );
+        };
+        let applies: Vec<_> = uses
+            .into_iter()
+            .filter(|dependency| {
+                dependency
+                    .condition
+                    .as_ref()
+                    .is_none_or(|condition| condition.evaluate(&here))
+            })
+            .collect();
+        // Before its build is prepared, which another platform's
+        // consumer may not survive here.
+        if applies.is_empty() {
+            reporter.status(
+                "Skipping",
+                format_args!(
+                    "{}: its dependency on `{port}` does not apply on this platform",
+                    path.display()
+                ),
+            );
+            continue;
+        }
+        // Built from a copy, as a build writes a lockfile beside the
+        // manifest, and resolved afresh, as one there pins what the
+        // registry served before.
+        let copy = work.join("packages").join(number.to_string());
+        copy_dir(path, &copy)
+            .with_context(|| format!("failed to copy {} to {}", path.display(), copy.display()))?;
+        match fs::remove_file(copy.join("cabin.lock")) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                return Err(err).context(format!("failed to remove {}", copy.display()));
+            }
+            _ => {}
+        }
+        let prepared = prepare(
+            &copy.join("cabin.toml"),
+            &work.join(format!("build-{number}")),
+            // Its workspace members, whose declarations are not read here,
+            // are not built.
+            Some(declared.name.as_str()),
+            DevActivation::SelectedPrimaries,
+            candidates,
+            reporter,
+        )?;
+        let graph = &prepared.graph;
+        // The graph holds the port whenever any platform's dependency
+        // on it is active, so its presence does not say this build uses it.
+        let builds = graph.root_package.is_some_and(|consumer| {
+            applies.iter().any(|dependency| {
+                !dependency.optional
+                    || prepared
+                        .feature_resolution
+                        .is_optional_dep_enabled(consumer, port)
+            })
+        });
+        let Some(index) = graph.index_of(port).filter(|_| builds) else {
+            bail!(
+                "consumer package {} does not build `{port}`: its dependency on it is optional \
+                 and left off",
+                path.display()
+            );
+        };
+        let version = &graph.packages[index].package.version;
+        if *version != staged.version {
+            bail!(
+                "consumer package {} builds `{port} {version}`, not the {} it tests",
+                path.display(),
+                staged.version
+            );
+        }
+        // A path dependency wins over the candidates.  The graph also
+        // holds one an optional dependency left off declares.
+        if let Some(copied) = candidates.names.iter().find(|name| {
+            graph.index_of(name.as_str()).is_some_and(|package| {
+                graph.packages[package].kind != cabin_workspace::PackageKind::Registry
+                    && prepared.feature_resolution.included.contains(&package)
+            })
+        }) {
+            bail!(
+                "consumer package {} builds a local copy of `{}`, not the one this publish stages",
+                path.display(),
+                copied.as_str()
+            );
+        }
+        let selectors: Vec<ManifestTargetSelector> = cabin_build::select_targets_of_kind(
+            &prepared.graph,
+            Some(&prepared.resolved_selection.packages),
+            TargetKind::Test,
+        )
+        .into_iter()
+        .filter(|selector| {
+            cabin_build::selector_required_features_met(
+                selector,
+                &prepared.graph,
+                &prepared.enabled_features,
+            )
+        })
+        .collect();
+        if selectors.is_empty() {
+            bail!(
+                "consumer package {} has no `test` target to run",
+                path.display()
+            );
+        }
+        ran += build_and_run(&prepared, selectors, timeout, reporter, color)?;
+    }
+    if ran == 0 {
+        bail!(
+            "no consumer test of `{port}` runs on this platform: a port with a library tests it \
+             from {}, and one without tests its programs from a consumer package there",
+            tests.display()
+        );
+    }
+    Ok(())
+}
+
+/// Prepare the workspace of `manifest` for a verifying build in
+/// `build_dir`, selecting `package` (else the default selection).
+fn prepare(
+    manifest: &Path,
+    build_dir: &Path,
+    package: Option<&str>,
+    dev: DevActivation,
+    candidates: &Candidates<'_>,
+    reporter: Reporter,
+) -> Result<PreparedWorkspace> {
     // `no_patches`: the registry is read as it is.
-    let prepared = prepare_workspace_with(
+    prepare_workspace_with(
         &WorkspacePipelineArgs {
-            manifest_path: Some(&package.join("cabin.toml")),
+            manifest_path: Some(manifest),
             offline: false,
             cache_dir: None,
             build_dir: Some(build_dir),
@@ -132,21 +381,80 @@ fn build(
             index_url: None,
             profile: None,
             release: false,
-            // The archive of a workspace's root package is a workspace
-            // with a default selection of its own.
             workspace_selection: &WorkspaceSelectionArgs {
-                package: vec![staged.name.as_str().to_owned()],
+                package: package.into_iter().map(str::to_owned).collect(),
                 ..WorkspaceSelectionArgs::default()
             },
             toolchain: &ToolchainSelectionArgs::default(),
-            dev: DevActivation::Disabled,
+            dev,
             build_context: true,
             install: false,
         },
         Some(candidates),
         reporter,
-    )?;
+    )
+}
+
+/// Build `selectors` of `prepared` and run the `test` targets of its
+/// selected packages among them, one at a time.  Returns how many ran;
+/// any that failed, timed out or did not start refuses the publish.
+fn build_and_run(
+    prepared: &PreparedWorkspace,
+    selectors: Vec<ManifestTargetSelector>,
+    timeout: Option<Duration>,
+    reporter: Reporter,
+    color: cabin_core::ColorChoice,
+) -> Result<usize> {
     let jobs = super::config::resolve_build_jobs(None, &prepared.effective_config)?;
-    build_prepared(&prepared, None, false, color, jobs, reporter)?;
+    // The lock stays held until the tests have run.
+    let (plan_graph, _built) =
+        build_prepared(prepared, Some(selectors), false, color, jobs, reporter)?;
+    let mut plan = cabin_test::plan_tests(
+        &prepared.graph,
+        &plan_graph,
+        Some(&prepared.resolved_selection.packages),
+    );
+    super::test::populate_test_env_overlay(
+        &mut plan,
+        &prepared.graph,
+        &plan_graph,
+        &prepared.profile,
+        &prepared.build_root,
+        &prepared.build_dir,
+    )?;
+    let summary = cabin_test::run_tests(
+        &plan,
+        &cabin_test::TestRunOptions {
+            args: Vec::new(),
+            jobs: NonZeroUsize::MIN,
+            timeout,
+            runner: prepared.runner.clone(),
+        },
+        &mut cabin_test::StreamingSink {
+            stdout: reporter.out(),
+            stderr: std::io::stderr(),
+        },
+    )?;
+    if !summary.all_passed() {
+        bail!(
+            "{} of {} consumer tests failed",
+            summary.failed(),
+            summary.total()
+        );
+    }
+    Ok(summary.total())
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let to = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &to)?;
+        } else {
+            fs::copy(entry.path(), to)?;
+        }
+    }
     Ok(())
 }

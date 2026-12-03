@@ -576,6 +576,9 @@ Client-side behavior:
   credential the reads of any build carry; a
   [trusted-publishing run](#publishing-from-github-actions), which stores none, exchanges a token
   for them.
+- A [port](foundation-ports.md) is refused: its
+  [consumer tests](package-format.md#port-consumer-tests) run upstream code, which could read the
+  credential the upload carries.
 - `config.json` (which supplies the [`api`](#registry-configuration) origin) and the lint baseline
   ride the read path, the baseline with the publisher's token attached when the registry declares
   `auth-required`; the upload carries the same bearer token to the API origin,
