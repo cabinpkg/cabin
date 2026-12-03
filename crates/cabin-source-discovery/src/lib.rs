@@ -327,6 +327,7 @@ pub(crate) const BUILTIN_EXCLUDED_DIR_NAMES: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
@@ -593,10 +594,7 @@ mod tests {
         let mut req = request(dir.path());
         req.excluded_paths.push(PathBuf::from("src/main.cc"));
         let err = discover_sources(&req).unwrap_err();
-        assert!(matches!(
-            err,
-            SourceDiscoveryError::ExcludeNotAbsolute { .. }
-        ));
+        assert_matches!(err, SourceDiscoveryError::ExcludeNotAbsolute { .. });
     }
 
     #[test]

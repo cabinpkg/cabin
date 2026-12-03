@@ -1134,6 +1134,7 @@ mod tests {
     use cabin_core::{Dependency, DependencyKind, DependencySource, Package, PackageName};
     use cabin_workspace::{DependencyEdge, PackageGraph, PackageKind, WorkspacePackage};
     use camino::Utf8PathBuf;
+    use std::assert_matches;
 
     fn pkg_name(s: &str) -> PackageName {
         PackageName::new(s.to_owned()).unwrap()
@@ -1528,7 +1529,7 @@ mod tests {
     fn explain_feature_invalid_query_form_is_rejected() {
         let graph = three_pkg_graph();
         let err = explain_feature(&graph, None, "noseparator").unwrap_err();
-        assert!(matches!(err, ExplainError::InvalidFeatureQuery { .. }));
+        assert_matches!(err, ExplainError::InvalidFeatureQuery { .. });
     }
 
     #[test]

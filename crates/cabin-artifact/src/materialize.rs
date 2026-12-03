@@ -342,6 +342,7 @@ mod tests {
     use super::*;
     use flate2::Compression;
     use flate2::write::GzEncoder;
+    use std::assert_matches;
     use std::io::Write as _;
 
     /// A one-file tar.gz under `prefix/`, plus its SHA-256.
@@ -453,12 +454,10 @@ mod tests {
             let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Missing);
             let result = materialize_upstream(&declared, &archive, &dest, &mut fetch);
             if let Some(detail) = defect {
-                assert!(
-                    matches!(
-                        &result,
-                        Err(MaterializeError::Defect(MaterializeDefect::CopyInvalid(found)))
-                            if *found == detail
-                    ),
+                assert_matches!(
+                    &result,
+                    Err(MaterializeError::Defect(MaterializeDefect::CopyInvalid(found)))
+                        if *found == detail,
                     "{from} -> {to}: {result:?}"
                 );
                 continue;
@@ -553,12 +552,9 @@ mod tests {
         fs::create_dir_all(&dest).unwrap();
         let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Missing);
         let err = materialize_upstream(&declared, &archive, &dest, &mut fetch).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                MaterializeError::Defect(MaterializeDefect::PatchInvalid("missing file"))
-            ),
-            "{err:?}"
+        assert_matches!(
+            err,
+            MaterializeError::Defect(MaterializeDefect::PatchInvalid("missing file"))
         );
     }
 
@@ -573,12 +569,9 @@ mod tests {
         let declared = provenance(&"a".repeat(64), &[]);
         let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Missing);
         let err = materialize_upstream(&declared, &archive, &dest, &mut fetch).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                MaterializeError::Defect(MaterializeDefect::ChecksumMismatch)
-            ),
-            "{err:?}"
+        assert_matches!(
+            err,
+            MaterializeError::Defect(MaterializeDefect::ChecksumMismatch)
         );
         assert!(fs::read_dir(&dest).unwrap().next().is_none());
     }
@@ -607,12 +600,9 @@ mod tests {
         .to_vec();
         let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Found(patch.clone()));
         let err = materialize_upstream(&declared, &archive, &dest, &mut fetch).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                MaterializeError::Defect(MaterializeDefect::PatchInvalid("target conflict"))
-            ),
-            "{err:?}"
+        assert_matches!(
+            err,
+            MaterializeError::Defect(MaterializeDefect::PatchInvalid("target conflict"))
         );
 
         // A target one byte over the per-target cap: "target too
@@ -633,12 +623,9 @@ mod tests {
         .to_vec();
         let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Found(patch.clone()));
         let err = materialize_upstream(&declared, &archive, &dest, &mut fetch).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                MaterializeError::Defect(MaterializeDefect::PatchInvalid("target too large"))
-            ),
-            "{err:?}"
+        assert_matches!(
+            err,
+            MaterializeError::Defect(MaterializeDefect::PatchInvalid("target too large"))
         );
 
         // The work-budget cap alone cannot be driven end to end
@@ -673,12 +660,9 @@ mod tests {
         let patch = many.into_bytes();
         let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Found(patch.clone()));
         let err = materialize_upstream(&declared, &archive, &dest, &mut fetch).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                MaterializeError::Defect(MaterializeDefect::PatchInvalid("too many file entries"))
-            ),
-            "{err:?}"
+        assert_matches!(
+            err,
+            MaterializeError::Defect(MaterializeDefect::PatchInvalid("too many file entries"))
         );
     }
 
@@ -693,12 +677,9 @@ mod tests {
         let huge = vec![b' '; cabin_core::MAX_PATCH_BYTES + 1];
         let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Found(huge.clone()));
         let err = materialize_upstream(&declared, &archive, &dest, &mut fetch).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                MaterializeError::Defect(MaterializeDefect::PatchInvalid("too large"))
-            ),
-            "{err:?}"
+        assert_matches!(
+            err,
+            MaterializeError::Defect(MaterializeDefect::PatchInvalid("too large"))
         );
     }
 
@@ -721,12 +702,9 @@ mod tests {
         .to_vec();
         let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Found(patch.clone()));
         let err = materialize_upstream(&declared, &archive, &dest, &mut fetch).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                MaterializeError::Defect(MaterializeDefect::PatchInvalid("shadows tree"))
-            ),
-            "{err:?}"
+        assert_matches!(
+            err,
+            MaterializeError::Defect(MaterializeDefect::PatchInvalid("shadows tree"))
         );
     }
 
@@ -750,12 +728,9 @@ mod tests {
         .to_vec();
         let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Found(patch.clone()));
         let err = materialize_upstream(&declared, &archive, &dest, &mut fetch).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                MaterializeError::Defect(MaterializeDefect::PatchInvalid("shadows tree"))
-            ),
-            "{err:?}"
+        assert_matches!(
+            err,
+            MaterializeError::Defect(MaterializeDefect::PatchInvalid("shadows tree"))
         );
     }
 }

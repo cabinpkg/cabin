@@ -1,3 +1,4 @@
+use std::assert_matches;
 #[cfg(unix)]
 use std::path::Path;
 
@@ -533,11 +534,9 @@ fn assembly_syntax_must_match_the_toolchain_dialect() {
         request.dialect = dialect;
         let bg = plan(&request).unwrap();
         let err = crate::validate_planned_standards(&bg).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                BuildError::PlannedStandard(PlannedStandardError::AssemblyNeedsToolchain { .. })
-            ),
+        assert_matches!(
+            err,
+            BuildError::PlannedStandard(PlannedStandardError::AssemblyNeedsToolchain { .. }),
             "{source}: {err}"
         );
         // `cabin check` assembles nothing, so the source does not gate
@@ -563,7 +562,7 @@ fn default_selection_without_buildable_targets_errors() {
     let graph = single_package_graph(package, "/abs/proj");
     let tc = toolchain();
     let req = plan_request(&graph, &tc, "/abs/proj/build");
-    assert!(matches!(plan(&req), Err(BuildError::EmptySelectedPackages)));
+    assert_matches!(plan(&req), Err(BuildError::EmptySelectedPackages));
 }
 
 #[test]
@@ -848,10 +847,7 @@ fn a_library_that_declares_a_module_is_not_exported() {
 
     req.export = true;
     let err = plan(&req).unwrap_err();
-    assert!(
-        matches!(&err, BuildError::ExportOfModules { modules, .. } if modules == "multi:greet"),
-        "{err:?}"
-    );
+    assert_matches!(&err, BuildError::ExportOfModules { modules, .. } if modules == "multi:greet");
 }
 
 /// A module source needs a C++ standard that has modules and a
@@ -885,7 +881,7 @@ fn a_module_source_is_refused_where_it_cannot_be_built() {
     plan(&req).unwrap();
     req.modules = Ok(support(cabin_driver::ModuleFormat::Gcc));
     let err = plan(&req).unwrap_err();
-    assert!(matches!(err, BuildError::ModuleMapPath { .. }), "{err}");
+    assert_matches!(err, BuildError::ModuleMapPath { .. }, "{err}");
 }
 
 #[test]
@@ -1169,8 +1165,9 @@ fn a_system_library_supplies_its_interface_and_link_arguments() {
     let mut req = plan_request(&graph, &tc, "/abs/build");
     req.build_script_outputs = &outputs;
     let err = crate::validate_planned_standards(&plan(&req).unwrap()).unwrap_err();
-    assert!(
-        matches!(&err, BuildError::PlannedStandard(PlannedStandardError::ConflictingInterfaceDefines { name, .. }) if name == "ZLIB_CONST"),
+    assert_matches!(
+        &err,
+        BuildError::PlannedStandard(PlannedStandardError::ConflictingInterfaceDefines { name, .. }) if name == "ZLIB_CONST",
         "{err}"
     );
 }
@@ -2103,8 +2100,9 @@ fn check_prunes_a_dependency_definition_conflict() {
 
     let bg = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap();
     let err = crate::validate_planned_standards(&bg).unwrap_err();
-    assert!(
-        matches!(&err, BuildError::PlannedStandard(PlannedStandardError::ConflictingInterfaceDefines { target, .. }) if target == "mid:mid"),
+    assert_matches!(
+        &err,
+        BuildError::PlannedStandard(PlannedStandardError::ConflictingInterfaceDefines { target, .. }) if target == "mid:mid",
         "{err}"
     );
     let checked = crate::into_check_graph(bg, &[PathBuf::from("/abs/build/dev/packages/top")]);
@@ -2424,14 +2422,12 @@ fn dev_edge_dep_on_gated_target_points_help_at_dev_dependencies() {
     let mut req = plan_request(&graph, &tc, "/abs/build");
     req.selected = Some(vec![ManifestTargetSelector::parse("consumer")]);
     let err = plan(&req).unwrap_err();
-    assert!(
-        matches!(
-            err,
-            BuildError::TargetDepRequiresFeatures {
-                fix: crate::FeatureGateFix::DevDependencyEdge,
-                ..
-            }
-        ),
+    assert_matches!(
+        err,
+        BuildError::TargetDepRequiresFeatures {
+            fix: crate::FeatureGateFix::DevDependencyEdge,
+            ..
+        },
         "expected a dev-edge diagnostic, got {err:?}"
     );
     let rendered = err.to_string();
@@ -2520,14 +2516,12 @@ fn transitive_gate_inside_dependency_points_help_upstream() {
     let graph = graph_with(vec![foo_pkg, app_pkg], vec![1], Some(1));
     let tc = toolchain();
     let err = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap_err();
-    assert!(
-        matches!(
-            &err,
-            BuildError::TargetDepRequiresFeatures {
-                fix: crate::FeatureGateFix::UpstreamEdge,
-                ..
-            }
-        ),
+    assert_matches!(
+        &err,
+        BuildError::TargetDepRequiresFeatures {
+            fix: crate::FeatureGateFix::UpstreamEdge,
+            ..
+        },
         "expected an upstream-edge diagnostic, got {err:?}"
     );
     let rendered = err.to_string();
@@ -2695,8 +2689,9 @@ fn ordinary_target_cannot_link_dev_dependency_edge() {
     // build`.
     let graph = dev_dep_graph(TargetKind::Executable, "gtestish", true);
     let err = plan_dev_dep_consumer(&graph).unwrap_err();
-    assert!(
-        matches!(err, BuildError::DevDependencyNotActive { ref dep, ref package } if dep == "gtestish" && package == "app"),
+    assert_matches!(
+        err,
+        BuildError::DevDependencyNotActive { ref dep, ref package } if dep == "gtestish" && package == "app",
         "expected DevDependencyNotActive, got {err:?}"
     );
 }
@@ -2709,8 +2704,9 @@ fn dev_dependency_without_activated_edge_diagnoses() {
     // reference.
     let graph = dev_dep_graph(TargetKind::Test, "gtestish", false);
     let err = plan_dev_dep_consumer(&graph).unwrap_err();
-    assert!(
-        matches!(err, BuildError::DevDependencyNotActive { ref dep, ref package } if dep == "gtestish" && package == "app"),
+    assert_matches!(
+        err,
+        BuildError::DevDependencyNotActive { ref dep, ref package } if dep == "gtestish" && package == "app",
         "expected DevDependencyNotActive, got {err:?}"
     );
 }
@@ -2719,8 +2715,9 @@ fn dev_dependency_without_activated_edge_diagnoses() {
 fn qualified_dev_dependency_without_activated_edge_diagnoses() {
     let graph = dev_dep_graph(TargetKind::Test, "gtestish:gtestish", false);
     let err = plan_dev_dep_consumer(&graph).unwrap_err();
-    assert!(
-        matches!(err, BuildError::DevDependencyNotActive { ref dep, .. } if dep == "gtestish"),
+    assert_matches!(
+        err,
+        BuildError::DevDependencyNotActive { ref dep, .. } if dep == "gtestish",
         "expected DevDependencyNotActive, got {err:?}"
     );
 }
@@ -3285,7 +3282,7 @@ fn ambiguous_unqualified_target_errors() {
     let mut req = plan_request(&graph, &tc, "/abs/build");
     req.selected = Some(vec![ManifestTargetSelector::parse("build")]);
     let err = plan(&req).unwrap_err();
-    assert!(matches!(err, BuildError::AmbiguousTarget(_, _)));
+    assert_matches!(err, BuildError::AmbiguousTarget(_, _));
 }
 
 #[test]
@@ -3307,10 +3304,7 @@ fn unknown_package_in_qualified_selector_errors() {
     let mut req = plan_request(&graph, &tc, "/abs/build");
     req.selected = Some(vec![ManifestTargetSelector::parse("nope:thing")]);
     let err = plan(&req).unwrap_err();
-    assert!(matches!(
-        err,
-        BuildError::UnknownPackageInTargetSelector { .. }
-    ));
+    assert_matches!(err, BuildError::UnknownPackageInTargetSelector { .. });
 }
 
 #[test]
@@ -3366,7 +3360,7 @@ fn unknown_target_in_qualified_selector_errors() {
     let mut req = plan_request(&graph, &tc, "/abs/build");
     req.selected = Some(vec![ManifestTargetSelector::parse("hello:missing")]);
     let err = plan(&req).unwrap_err();
-    assert!(matches!(err, BuildError::UnknownTargetInPackage { .. }));
+    assert_matches!(err, BuildError::UnknownTargetInPackage { .. });
 }
 
 /// Helper: the lowered link-action argv of a planned graph, so
@@ -3579,10 +3573,10 @@ fn missing_cxx_compiler_yields_actionable_error_with_target_id() {
     let graph = single_package_graph(package, "/abs/cxxdemo");
     let tc = c_only_toolchain();
     let err = plan(&plan_request(&graph, &tc, "/abs/cxxdemo/build")).unwrap_err();
-    assert!(
-        matches!(&err, BuildError::MissingCxxCompiler { target, path }
-            if target == "cxxdemo:cxxdemo_exe" && path == Utf8Path::new("/abs/cxxdemo/src/main.cc")),
-        "{err:?}"
+    assert_matches!(
+        &err,
+        BuildError::MissingCxxCompiler { target, path }
+            if target == "cxxdemo:cxxdemo_exe" && path == Utf8Path::new("/abs/cxxdemo/src/main.cc")
     );
 }
 
@@ -3889,7 +3883,7 @@ fn promote_dir_rejects_non_utf8() {
     // UTF-8 build model, so the planner rejects it with a typed
     // error rather than lossily promoting it.
     let p = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/\xff/build"));
-    assert!(matches!(promote_dir(p), Err(BuildError::NonUtf8Path(_))));
+    assert_matches!(promote_dir(p), Err(BuildError::NonUtf8Path(_)));
 }
 
 // ---------------------------------------------------------------------------
@@ -4034,13 +4028,13 @@ fn msvc_dialect_rejects_standards_without_stable_flag() {
     // `validate_planned_standards`' job.
     let bg = plan_with_standards(&graph, Dialect::Msvc).unwrap();
     assert_eq!(bg.standard_violations.len(), 1);
-    assert!(matches!(
+    assert_matches!(
         bg.standard_violations[0].error,
         PlannedStandardError::StandardUnsupportedOnMsvcDialect {
             standard: "c++23",
             ..
         }
-    ));
+    );
     assert!(
         bg.compile_commands.is_empty(),
         "a compile without a stable /std: flag has no lowerable argv"
@@ -4146,10 +4140,10 @@ fn msvc_dialect_rejects_gnu_extensions_at_planning_time() {
     // ignored: the un-honorable compile-commands entry is omitted.
     let bg = plan_with_standards(&graph, Dialect::Msvc).unwrap();
     assert_eq!(bg.standard_violations.len(), 1);
-    assert!(matches!(
+    assert_matches!(
         bg.standard_violations[0].error,
         PlannedStandardError::GnuExtensionsUnsupportedOnMsvcDialect { .. }
-    ));
+    );
     assert!(
         bg.compile_commands.is_empty(),
         "a gnu-extensions compile cannot be honored on the MSVC dialect"
@@ -4790,10 +4784,10 @@ fn flag_conflicts_scope_to_planned_compiles() {
 
     // Default selection plans `exotic` too: the conflict surfaces.
     let full = plan_for(None);
-    assert!(matches!(
+    assert_matches!(
         full.standard_violations.first().map(|v| &v.error),
         Some(PlannedStandardError::StandardFlagConflict(_))
-    ));
+    );
     let err = crate::validate_planned_standards(&full).unwrap_err();
     assert!(
         std::error::Error::source(&err).is_some_and(|s| s.to_string().contains("cxx-standard")),
@@ -5130,10 +5124,10 @@ fn target_deps_resolve_through_edges_active_on_the_planned_platform() {
         Some(cabin_core::Condition::parse_cfg(r#"cfg(os = "plan9")"#).unwrap());
     let tc = toolchain_with_cc();
     let req = plan_request(&graph, &tc, "/abs/app/build");
-    assert!(matches!(
+    assert_matches!(
         plan(&req).unwrap_err(),
         BuildError::UnknownTargetReference(reference) if reference == "lib"
-    ));
+    );
 
     let mut req = plan_request(&graph, &tc, "/abs/app/build");
     req.platform.os = "plan9".to_owned();
@@ -5159,10 +5153,10 @@ fn standard_compat_imposes_nothing_for_compiled_without_declaration() {
     // The build-time layer still catches it through its documented
     // implementation-standard fallback - the two layers differ here,
     // as `docs/language-standards.md` documents.
-    assert!(matches!(
+    assert_matches!(
         bg.standard_violations.first().map(|v| &v.error),
         Some(PlannedStandardError::IncompatibleLanguageStandard(_))
-    ));
+    );
 }
 
 /// D9 row 1: `interface-cxx-standard = "none"` is forbidden -
@@ -5231,7 +5225,7 @@ fn standard_compat_propagates_through_public_edges_with_provenance() {
         vec!["liba:liba".to_owned(), "libb:libb".to_owned()]
     );
     assert_eq!(w.requirement, EdgeRequirement::Min("c++20"));
-    assert!(matches!(w.origin, RequirementOrigin::Declared { .. }));
+    assert_matches!(w.origin, RequirementOrigin::Declared { .. });
 }
 
 /// D10: private edges do not propagate - the same graph with a
@@ -6166,10 +6160,10 @@ fn a_build_script_does_not_stand_in_for_gated_targets() {
     req.build_context = true;
     req.selected_packages = Some(&[0]);
     req.build_scripts = &scripts;
-    assert!(matches!(
+    assert_matches!(
         plan(&req),
         Err(BuildError::AllDefaultTargetsRequireFeatures { .. })
-    ));
+    );
 }
 
 /// No manifest field sets a script's standard, so it follows the
@@ -6845,8 +6839,9 @@ fn an_elf_run_path_directory_the_loader_would_misread_is_refused() {
     let tc = toolchain_with_cc();
     for build_dir in ["/abs/bu:ild", "/abs/$LIB/build"] {
         let err = plan(&plan_request(&graph, &tc, build_dir)).unwrap_err();
-        assert!(
-            matches!(err, BuildError::RunPathDirectory { .. }),
+        assert_matches!(
+            err,
+            BuildError::RunPathDirectory { .. },
             "{build_dir}: {err:?}"
         );
     }
@@ -6892,9 +6887,9 @@ fn two_shared_libraries_of_one_name_in_a_program_are_refused() {
     );
     let tc = toolchain_with_cc();
     let err = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap_err();
-    assert!(
-        matches!(&err, BuildError::SharedLibraryNameCollision { target, .. } if target == "app:app"),
-        "{err:?}"
+    assert_matches!(
+        &err,
+        BuildError::SharedLibraryNameCollision { target, .. } if target == "app:app"
     );
 }
 
@@ -7043,9 +7038,9 @@ fn a_plugin_is_built_for_its_dependents_and_linked_into_none() {
     assert!(link_of(&plan(&indirect).unwrap(), "tool").rpath.is_empty());
     indirect.selected.as_mut().unwrap()[0].name = "libcodec".to_owned();
     let err = plan(&indirect).unwrap_err();
-    assert!(
-        matches!(&err, BuildError::SharedLibraryNameCollision { target, .. } if target == "proj:libcodec"),
-        "{err:?}"
+    assert_matches!(
+        &err,
+        BuildError::SharedLibraryNameCollision { target, .. } if target == "proj:libcodec"
     );
 
     req.platform = cabin_core::TargetPlatform::from_triple("aarch64-apple-darwin").unwrap();
@@ -7075,10 +7070,7 @@ fn the_build_machine_builds_no_shared_library() {
     let mut req = plan_request(&graph, &tc, "/abs/build");
     req.build_context = true;
     let err = plan(&req).unwrap_err();
-    assert!(
-        matches!(err, BuildError::SharedLibraryOnBuildMachine { .. }),
-        "{err:?}"
-    );
+    assert_matches!(err, BuildError::SharedLibraryOnBuildMachine { .. });
 }
 
 /// A library whose dependents are refused for the two definitions of
@@ -7198,9 +7190,9 @@ fn a_library_is_exported_with_what_its_dependents_get() {
     )]);
     req.build_script_outputs = &outputs;
     let err = plan(&req).unwrap_err();
-    assert!(
-        matches!(&err, BuildError::ExportOfSuppliedLibrary { supplied, .. } if supplied == "dep:base"),
-        "{err:?}"
+    assert_matches!(
+        &err,
+        BuildError::ExportOfSuppliedLibrary { supplied, .. } if supplied == "dep:base"
     );
 }
 
@@ -7456,8 +7448,9 @@ fn a_flag_that_passes_its_own_precompiled_header_is_refused() {
         req.dialect = dialect;
         req.build_flags = &build_flags;
         let error = plan(&req).unwrap_err();
-        assert!(
-            matches!(&error, BuildError::PchFlagConflict { flag: found, .. } if found == flag),
+        assert_matches!(
+            &error,
+            BuildError::PchFlagConflict { flag: found, .. } if found == flag,
             "{error}"
         );
     }
@@ -7508,8 +7501,9 @@ fn a_flag_that_passes_its_own_precompiled_header_is_refused() {
     let mut req = plan_request_with_pch(&graph, &tc);
     req.build_script_outputs = &outputs;
     let error = plan(&req).unwrap_err();
-    assert!(
-        matches!(&error, BuildError::PchFlagConflict { flag, .. } if flag == "-include"),
+    assert_matches!(
+        &error,
+        BuildError::PchFlagConflict { flag, .. } if flag == "-include",
         "{error}"
     );
 }

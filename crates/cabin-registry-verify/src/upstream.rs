@@ -202,6 +202,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_checksum_mismatch_outranks_an_unusable_scratch() {
+        use std::assert_matches;
         use std::os::unix::fs::PermissionsExt as _;
 
         let dir = assert_fs::TempDir::new().unwrap();
@@ -225,10 +226,7 @@ mod tests {
         let outcome = check(&archive, &declared, &[], &Contents::new());
         // Restore before asserting so the TempDir can drop either way.
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(
-            matches!(outcome, Ok(Some(Reason::UpstreamChecksumMismatch))),
-            "{outcome:?}"
-        );
+        assert_matches!(outcome, Ok(Some(Reason::UpstreamChecksumMismatch)));
     }
 
     /// Pin the `MaterializeDefect` → `Reason` mapping: every detail

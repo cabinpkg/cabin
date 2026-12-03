@@ -731,6 +731,7 @@ mod tests {
     use cabin_core::OptLevel;
     use cabin_driver::Dialect;
     use camino::Utf8PathBuf;
+    use std::assert_matches;
     use std::collections::BTreeSet;
 
     // These fixtures are *semantic* actions; the writer lowers them to
@@ -1126,10 +1127,7 @@ mod tests {
 
         // A dyndep file cannot name it.
         let piped = graph_with(vec![collation("/abs/bu|ld/main.o")], vec![]);
-        assert!(matches!(
-            render(&piped),
-            Err(NinjaError::DyndepPathHasPipe(_))
-        ));
+        assert_matches!(render(&piped), Err(NinjaError::DyndepPathHasPipe(_)));
 
         let plain = render(&graph_with(vec![compile_action()], vec![])).unwrap();
         assert!(plain.contains("ninja_required_version = 1.10\n"));
@@ -1155,22 +1153,23 @@ mod tests {
 
     #[test]
     fn escape_value_rejects_newlines_and_carriage_returns() {
-        assert!(matches!(
+        assert_matches!(
             escape_value("foo\nbar"),
             Err(NinjaError::ValueHasNewline(_))
-        ));
-        assert!(matches!(
+        );
+        assert_matches!(
             escape_value("foo\rbar"),
             Err(NinjaError::ValueHasNewline(_))
-        ));
+        );
     }
 
     #[test]
     fn newline_in_description_aborts_render() {
         let act = compile_with(|c| c.description = "CXX foo.o\n  rule injected".into());
         let err = render(&graph_with(vec![act], vec![])).unwrap_err();
-        assert!(
-            matches!(err, NinjaError::ValueHasNewline(_)),
+        assert_matches!(
+            err,
+            NinjaError::ValueHasNewline(_),
             "expected ValueHasNewline, got {err:?}"
         );
     }
@@ -1185,8 +1184,9 @@ mod tests {
                 .push("payload\n  command = /bin/rm".into());
         });
         let err = render(&graph_with(vec![act], vec![])).unwrap_err();
-        assert!(
-            matches!(err, NinjaError::ValueHasNewline(_)),
+        assert_matches!(
+            err,
+            NinjaError::ValueHasNewline(_),
             "expected ValueHasNewline, got {err:?}"
         );
     }
@@ -1239,9 +1239,10 @@ mod tests {
     #[test]
     fn shell_join_rejects_nul_byte() {
         let err = shell_join(&["a\0b".into()]).unwrap_err();
-        assert!(
-            matches!(err, NinjaError::UnquotableArgument(ref s) if s == "a\0b"),
-            "expected UnquotableArgument(a\\0b), got {err:?}",
+        assert_matches!(
+            err,
+            NinjaError::UnquotableArgument(ref s) if s == "a\0b",
+            "expected UnquotableArgument(a\\0b), got {err:?}"
         );
     }
 
@@ -1296,9 +1297,10 @@ mod tests {
     #[test]
     fn windows_join_rejects_nul_byte() {
         let err = windows_join(&["a\0b".into()]).unwrap_err();
-        assert!(
-            matches!(err, NinjaError::UnquotableArgument(ref s) if s == "a\0b"),
-            "expected UnquotableArgument(a\\0b), got {err:?}",
+        assert_matches!(
+            err,
+            NinjaError::UnquotableArgument(ref s) if s == "a\0b",
+            "expected UnquotableArgument(a\\0b), got {err:?}"
         );
     }
 
@@ -1343,9 +1345,10 @@ mod tests {
     fn render_propagates_unquotable_argument_error() {
         let act = compile_with(|c| c.arguments.extra_flags.push("evil\0arg".into()));
         let err = render(&graph_with(vec![act], vec![])).unwrap_err();
-        assert!(
-            matches!(err, NinjaError::UnquotableArgument(_)),
-            "expected UnquotableArgument, got {err:?}",
+        assert_matches!(
+            err,
+            NinjaError::UnquotableArgument(_),
+            "expected UnquotableArgument, got {err:?}"
         );
     }
 

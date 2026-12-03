@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -66,7 +67,7 @@ fn a_name_differing_only_in_case_is_refused() {
     ];
     for (package, names) in cases {
         let refused = install(package, names).unwrap_err();
-        assert!(matches!(refused, Error::Case { .. }), "{refused}");
+        assert_matches!(refused, Error::Case { .. }, "{refused}");
     }
     assert_eq!(
         owners(&root),
@@ -217,7 +218,7 @@ fn uninstall_removes_only_the_files_cabin_installed() {
     let unknown = root
         .uninstall("a", &["bin/three".to_owned()], never_waits)
         .unwrap_err();
-    assert!(matches!(unknown, Error::NotOwned { .. }), "{unknown}");
+    assert_matches!(unknown, Error::NotOwned { .. }, "{unknown}");
 
     let removed = root
         .uninstall("a", &["bin/one".to_owned()], never_waits)
@@ -234,7 +235,7 @@ fn uninstall_removes_only_the_files_cabin_installed() {
     assert_eq!(root.uninstall("a", &[], never_waits).unwrap(), ["bin/two"]);
     assert_eq!(owners(&root), []);
     let gone = root.uninstall("a", &[], never_waits).unwrap_err();
-    assert!(matches!(gone, Error::NotInstalled(_)), "{gone}");
+    assert_matches!(gone, Error::NotInstalled(_), "{gone}");
 }
 
 #[test]
@@ -319,7 +320,7 @@ fn files_outside_bin_are_installed_and_their_directories_removed_with_them() {
         let refused = root
             .install(package("z"), &[file(outside)], true, never_waits)
             .unwrap_err();
-        assert!(matches!(refused, Error::Outside(_)), "{outside}: {refused}");
+        assert_matches!(refused, Error::Outside(_), "{outside}: {refused}");
     }
     assert!(!dir.child("escaped").exists());
 

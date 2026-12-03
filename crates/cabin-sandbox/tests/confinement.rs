@@ -2224,8 +2224,5 @@ fn confinement_is_unavailable() {
         stdout: log("stdout"),
         stderr: log("stderr"),
     });
-    assert!(matches!(
-        result,
-        Err(cabin_sandbox::SandboxError::Unavailable(_))
-    ));
+    std::assert_matches!(result, Err(cabin_sandbox::SandboxError::Unavailable(_)));
 }

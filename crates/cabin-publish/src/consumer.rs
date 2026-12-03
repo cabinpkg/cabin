@@ -173,6 +173,7 @@ fn standard_line<S: StandardLevel>(
 #[cfg(test)]
 mod tests {
     use cabin_core::StandardDeclaration;
+    use std::assert_matches;
 
     use super::*;
 
@@ -232,16 +233,16 @@ sources = ["src/tool.c"]
         )
         .unwrap();
         assert_eq!(consumer.tests, [("c", "main.c")]);
-        assert!(matches!(
+        assert_matches!(
             plan("interface-cxx-standard = \"none\"", &["main.c", "main.cc"]),
             Err(PublishError::UnusedConsumerTest {
                 file: "main.cc",
                 ..
             })
-        ));
-        assert!(matches!(
+        );
+        assert_matches!(
             plan("interface-cxx-standard = \"none\"", &[]),
             Err(PublishError::MissingConsumerTest { file: "main.c", .. })
-        ));
+        );
     }
 }

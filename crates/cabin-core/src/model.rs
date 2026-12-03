@@ -1521,6 +1521,7 @@ impl Package {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     fn version() -> semver::Version {
         semver::Version::parse("0.1.0").unwrap()
@@ -1561,11 +1562,9 @@ mod tests {
             );
         }
         for bad in ["", " ", "lib z", "z/1", "z:1", "z\u{e9}"] {
-            assert!(
-                matches!(
-                    validate_links_identity(bad),
-                    Err(ValidationError::InvalidLinksValue(_))
-                ),
+            assert_matches!(
+                validate_links_identity(bad),
+                Err(ValidationError::InvalidLinksValue(_)),
                 "expected {bad:?} to be rejected"
             );
         }
@@ -1602,11 +1601,11 @@ mod tests {
             Vec::new(),
         )
         .unwrap_err();
-        assert!(matches!(
+        assert_matches!(
             dup,
             ValidationError::DuplicateTargetLinks { links, first, second }
                 if links == "z" && first == "one" && second == "two"
-        ));
+        );
 
         for kind in [
             TargetKind::Executable,
@@ -1621,9 +1620,10 @@ mod tests {
                 Vec::new(),
             )
             .unwrap_err();
-            assert!(
-                matches!(&err, ValidationError::LinksOnNonLibraryTarget { kind: k, .. }
-                    if k == kind.as_str()),
+            assert_matches!(
+                &err,
+                ValidationError::LinksOnNonLibraryTarget { kind: k, .. }
+                    if k == kind.as_str(),
                 "expected LinksOnNonLibraryTarget for {kind:?}, got {err:?}"
             );
         }
@@ -1635,7 +1635,7 @@ mod tests {
             Vec::new(),
         )
         .unwrap_err();
-        assert!(matches!(bad_value, ValidationError::InvalidLinksValue(_)));
+        assert_matches!(bad_value, ValidationError::InvalidLinksValue(_));
     }
 
     #[test]
@@ -1654,9 +1654,10 @@ mod tests {
         assert!(with_sets("src/lib_avx2.c").is_ok());
         for path in ["src/missing.c", "src/start.S", "src\\lib.c"] {
             let err = with_sets(path).unwrap_err();
-            assert!(
-                matches!(&err, ValidationError::InstructionSetsForUnknownSource { target, path: p }
-                    if target == "lib" && p == path),
+            assert_matches!(
+                &err,
+                ValidationError::InstructionSetsForUnknownSource { target, path: p }
+                    if target == "lib" && p == path,
                 "expected InstructionSetsForUnknownSource for {path}, got {err:?}"
             );
         }
@@ -1673,10 +1674,7 @@ mod tests {
     #[test]
     fn package_name_rejects_whitespace() {
         let err = PackageName::new("hello world").unwrap_err();
-        assert!(matches!(
-            err,
-            ValidationError::PackageNameContainsWhitespace(_)
-        ));
+        assert_matches!(err, ValidationError::PackageNameContainsWhitespace(_));
     }
 
     /// The displayed error must name the grammar so a user reading the
@@ -1757,21 +1755,19 @@ mod tests {
             "scope/pkg.name",
             "scope/_pkg",
         ] {
-            assert!(
-                matches!(
-                    PackageName::new(raw).unwrap_err(),
-                    ValidationError::InvalidPackageName(_)
-                ),
+            assert_matches!(
+                PackageName::new(raw).unwrap_err(),
+                ValidationError::InvalidPackageName(_),
                 "{raw:?} should be rejected"
             );
         }
         // `../evil` parses as scope `..` + package `evil`; the dot is
         // outside the scope alphabet, so the traversal is rejected as
         // an invalid scope rather than an invalid bare name.
-        assert!(matches!(
+        assert_matches!(
             PackageName::new("../evil").unwrap_err(),
             ValidationError::InvalidPackageScope { .. }
-        ));
+        );
     }
 
     // -----------------------------------------------------------------
@@ -1781,11 +1777,9 @@ mod tests {
     #[test]
     fn package_name_rejects_more_than_one_slash() {
         for raw in ["a/b/c", "a//b", "fmtlib/fmt/extra", "a/b/"] {
-            assert!(
-                matches!(
-                    PackageName::new(raw).unwrap_err(),
-                    ValidationError::PackageNameTooManySlashes(_)
-                ),
+            assert_matches!(
+                PackageName::new(raw).unwrap_err(),
+                ValidationError::PackageNameTooManySlashes(_),
                 "{raw:?} should be rejected: more than one `/`"
             );
         }
@@ -1807,11 +1801,9 @@ mod tests {
             "../fmt",
             too_long.as_str(),
         ] {
-            assert!(
-                matches!(
-                    PackageName::new(raw).unwrap_err(),
-                    ValidationError::InvalidPackageScope { .. }
-                ),
+            assert_matches!(
+                PackageName::new(raw).unwrap_err(),
+                ValidationError::InvalidPackageScope { .. },
                 "{raw:?} should be rejected: invalid scope"
             );
         }
@@ -1821,11 +1813,9 @@ mod tests {
     #[test]
     fn package_name_rejects_invalid_scoped_package_part() {
         for raw in ["fmtlib/", "fmtlib/..", "fmtlib/.hidden", "fmtlib/-flag"] {
-            assert!(
-                matches!(
-                    PackageName::new(raw).unwrap_err(),
-                    ValidationError::InvalidPackageName(_)
-                ),
+            assert_matches!(
+                PackageName::new(raw).unwrap_err(),
+                ValidationError::InvalidPackageName(_),
                 "{raw:?} should be rejected: invalid package part"
             );
         }
@@ -1885,11 +1875,9 @@ mod tests {
     #[test]
     fn package_name_rejects_leading_dash() {
         for raw in ["-foo", "--list-all", "-Lfoo", "-"] {
-            assert!(
-                matches!(
-                    PackageName::new(raw).unwrap_err(),
-                    ValidationError::InvalidPackageName(_)
-                ),
+            assert_matches!(
+                PackageName::new(raw).unwrap_err(),
+                ValidationError::InvalidPackageName(_),
                 "{raw:?} must be rejected because of the leading `-`"
             );
         }
@@ -1910,11 +1898,9 @@ mod tests {
             "foo+bar",
             "foo@bar",
         ] {
-            assert!(
-                matches!(
-                    PackageName::new(raw).unwrap_err(),
-                    ValidationError::InvalidPackageName(_)
-                ),
+            assert_matches!(
+                PackageName::new(raw).unwrap_err(),
+                ValidationError::InvalidPackageName(_),
                 "{raw:?} should be rejected as URL-reserved / outside grammar"
             );
         }
@@ -1925,11 +1911,9 @@ mod tests {
         for raw in [
             "foo<bar", "foo>bar", "foo|bar", "foo\"bar", "foo*bar", "foo:bar",
         ] {
-            assert!(
-                matches!(
-                    PackageName::new(raw).unwrap_err(),
-                    ValidationError::InvalidPackageName(_)
-                ),
+            assert_matches!(
+                PackageName::new(raw).unwrap_err(),
+                ValidationError::InvalidPackageName(_),
                 "{raw:?} should be rejected as Windows-reserved filename char"
             );
         }
@@ -1940,11 +1924,9 @@ mod tests {
         // An ASCII-only grammar keeps the encoding in URLs and
         // archive file names unambiguous.
         for raw in ["foo\u{00E9}bar", "\u{4E2D}\u{6587}", "emoji\u{1F600}"] {
-            assert!(
-                matches!(
-                    PackageName::new(raw).unwrap_err(),
-                    ValidationError::InvalidPackageName(_)
-                ),
+            assert_matches!(
+                PackageName::new(raw).unwrap_err(),
+                ValidationError::InvalidPackageName(_),
                 "{raw:?} should be rejected as non-ASCII"
             );
         }
@@ -1968,10 +1950,7 @@ mod tests {
     #[test]
     fn target_name_rejects_whitespace() {
         let err = TargetName::new("a b").unwrap_err();
-        assert!(matches!(
-            err,
-            ValidationError::TargetNameContainsWhitespace(_)
-        ));
+        assert_matches!(err, ValidationError::TargetNameContainsWhitespace(_));
     }
 
     /// Symmetric with `package_name_rejects_leading_dash`.  Target
@@ -1981,11 +1960,9 @@ mod tests {
     #[test]
     fn target_name_rejects_leading_dash() {
         for raw in ["-foo", "--release", "-"] {
-            assert!(
-                matches!(
-                    TargetName::new(raw).unwrap_err(),
-                    ValidationError::UnsafeTargetName(_)
-                ),
+            assert_matches!(
+                TargetName::new(raw).unwrap_err(),
+                ValidationError::UnsafeTargetName(_),
                 "{raw:?} must be rejected because of the leading `-`"
             );
         }
@@ -2016,11 +1993,9 @@ mod tests {
             "foo\u{00E9}bar",
             "foo\u{0000}bar",
         ] {
-            assert!(
-                matches!(
-                    TargetName::new(raw).unwrap_err(),
-                    ValidationError::UnsafeTargetName(_)
-                ),
+            assert_matches!(
+                TargetName::new(raw).unwrap_err(),
+                ValidationError::UnsafeTargetName(_),
                 "{raw:?} should be rejected as path-unsafe"
             );
         }
@@ -2046,8 +2021,9 @@ mod tests {
             ("LPT9.lib", "device name"),
         ] {
             let err = TargetName::new(raw).unwrap_err();
-            assert!(
-                matches!(&err, ValidationError::NonPortableTargetName { name, .. } if name == raw),
+            assert_matches!(
+                &err,
+                ValidationError::NonPortableTargetName { name, .. } if name == raw,
                 "{raw:?}: {err:?}"
             );
             assert!(err.to_string().contains(reason), "{raw:?}: {err}");

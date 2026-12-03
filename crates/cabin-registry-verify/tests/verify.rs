@@ -13,6 +13,7 @@
 // u16/u32 field widths, so the narrowing casts are intentional.
 #![allow(clippy::cast_possible_truncation)]
 
+use std::assert_matches;
 use std::fs;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -1177,10 +1178,7 @@ fn a_revision_contradicting_the_checksum_is_an_operational_failure() {
     let (archive, mut pending) = benign(&dir);
     pending.revision = "0".repeat(16);
     let err = inspect(&archive, &pending, &Limits::default(), None).unwrap_err();
-    assert!(
-        matches!(err, VerifyError::RevisionMismatch { .. }),
-        "{err:?}"
-    );
+    assert_matches!(err, VerifyError::RevisionMismatch { .. });
 }
 
 #[test]
@@ -2245,10 +2243,7 @@ fn a_patch_declaring_version_without_the_upstream_archive_stays_pending() {
     let staged = patched_staged(&dir, &hex);
     let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
     let err = inspect(&archive, &pending, &Limits::default(), None).unwrap_err();
-    assert!(
-        matches!(err, VerifyError::MissingUpstreamArchive),
-        "{err:?}"
-    );
+    assert_matches!(err, VerifyError::MissingUpstreamArchive);
 }
 
 /// Declared provenance with no downloaded archive - and the
@@ -2261,10 +2256,7 @@ fn upstream_archive_presence_must_match_the_declaration() {
     let staged = provenance_staged(&dir, &hex);
     let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
     let err = inspect(&archive, &pending, &Limits::default(), None).unwrap_err();
-    assert!(
-        matches!(err, VerifyError::MissingUpstreamArchive),
-        "{err:?}"
-    );
+    assert_matches!(err, VerifyError::MissingUpstreamArchive);
 
     let plain_dir = TempDir::new().unwrap();
     let (plain_archive, plain_pending) = benign(&plain_dir);
@@ -2275,8 +2267,5 @@ fn upstream_archive_presence_must_match_the_declaration() {
         Some(&archive),
     )
     .unwrap_err();
-    assert!(
-        matches!(err, VerifyError::UnexpectedUpstreamArchive),
-        "{err:?}"
-    );
+    assert_matches!(err, VerifyError::UnexpectedUpstreamArchive);
 }
