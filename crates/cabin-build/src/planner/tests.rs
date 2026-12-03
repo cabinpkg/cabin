@@ -713,7 +713,10 @@ fn a_module_source_has_its_target_and_its_dependents_scanned() {
     let outputs: Vec<String> = bg
         .actions
         .iter()
-        .map(|action| primary_output(action).as_str().replace(obj, ""))
+        .map(|action| {
+            let output = primary_output(action).as_str().replace('\\', "/");
+            output.replace(obj, "")
+        })
         .collect();
     assert_eq!(
         outputs,
@@ -864,7 +867,7 @@ fn a_module_source_is_refused_where_it_cannot_be_built() {
     let graph = module_graph(cabin_core::CxxStandard::Cxx17);
     let err = plan(&plan_request(&graph, &tc, "/abs/proj/build")).unwrap_err();
     assert_eq!(
-        err.to_string(),
+        err.to_string().replace('\\', "/"),
         "`/abs/proj/src/greet.cppm` of `multi:greet` is a C++ module source, which needs C++20 or later; the target compiles as c++17"
     );
 
