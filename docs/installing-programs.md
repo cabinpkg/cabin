@@ -77,9 +77,65 @@ library that uses the same dependency.  So do a library in
 what `--lib` names or links that a [build script](build-scripts.md) supplies instead of building
 it, and a `shared-library` target: Cabin copies neither.  So does a library that declares a
 [C++ module](targets.md#c-modules), or passes one on from a `public` dependency: no module is
-installed.  `link-libs`, `frameworks`, and
-`interface-defines` are not written anywhere yet: pass what the library's manifest lists to your
-own build.
+installed.
+
+### Finding the library from CMake and pkg-config
+
+Beside the library, Cabin writes what the two common lookups read, so the other build needs no
+handwritten paths or flags.  A Cabin package does not read them: it depends on another package
+through [`[dependencies]`](manifest.md#dependencies).
+
+```cmake
+# cmake -DCMAKE_PREFIX_PATH=/opt/greet ...
+find_package(greet 0.2 REQUIRED)
+target_link_libraries(app PRIVATE greet::greet)
+```
+
+```text
+$ PKG_CONFIG_PATH=/opt/greet/lib/pkgconfig pkg-config --static --cflags --libs greet
+```
+
+- **CMake**: `<root>/lib/cmake/<package>/` holds a package named as the Cabin package, without its
+  scope (`acme/greet` is `greet`).  It defines one imported target `<package>::<target>` for each
+  installed library, which carries the include directory, the library's
+  [`interface-defines`](targets.md) and those its public dependencies pass on, every library file
+  and [`link-libs`](profiles.md#link-libs) or `frameworks` name a link needs, and the oldest C and
+  C++ standard the headers accept as `c_std_*` and `cxx_std_*` compile features.
+  `find_package(<package> <version>)` accepts an installed version that is not older than the one
+  asked for and starts with the same number, and not one past the end of a range; a pre-release
+  counts as older than its release.  A package with a library that links C++ code is found only
+  by a project that enables `CXX`, since CMake links a program with the compiler of a language
+  the project has.
+- **pkg-config**: `<root>/lib/pkgconfig/<package>.pc` describes the target named as the package,
+  and `<package>-<target>.pc` any other.  `Cflags` holds the include directory and the defines,
+  `Libs` the library alone, and `Libs.private` what it links.  A link with an archive needs them
+  all, so ask with `--static`.  Meson and other build systems that read pkg-config files find the
+  library the same way.
+
+Both name every file relative to where they are found, so the root can be moved or renamed, and
+what was installed into a staging directory works from its final place.  Neither names a file of
+the build or of the package's sources.
+
+What the files do not say:
+
+- On Windows, the other build must compile with the C runtime the library was compiled with: the
+  static one (`/MT`, CMake's `MultiThreaded`), or the DLL one (`/MD`, `MultiThreadedDLL`) when
+  the build that installed it [built a shared library or a plugin](targets.md#windows-c-runtime)
+  too.
+- pkg-config has no field for a language standard, nor for the C++ runtime a C program needs when
+  one of the libraries is written in C++: link with the C++ compiler driver then.
+- An upper bound on the standard (`interface-cxx-standard = { max = ... }`) is not written.
+- A define, `link-libs` name, or framework name that holds `$`, `\`, `[`, `]`, `#`, or a control
+  character, or ends in a space, stops the installation, since the two files cannot both hold it
+  as data.
+- pkgconf prints a `(` or `)` of a define as it is, so a Makefile that hands the flags to a shell
+  again has to quote them.
+- freedesktop's `pkg-config` splits the paths of a root whose path holds a space; pkgconf does not.
+  CMake splits them at a `;`, as it does those of the packages it writes itself.
+
+`cabin install` copies what a build made.  [`cabin package`](package-format.md) makes the source
+archive a registry holds, and a [build script](build-scripts.md) is how a Cabin package *builds* a
+library with another build system; neither is involved here.
 
 ## How the package is built
 

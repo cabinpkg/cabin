@@ -515,10 +515,12 @@ name = "cabinpkg-install"
 version = "0.18.0"
 dependencies = [
  "assert_fs",
+ "cabinpkg-build",
  "cabinpkg-core",
  "cabinpkg-fs",
  "camino",
  "predicates",
+ "semver",
  "serde",
  "serde_json",
  "thiserror",

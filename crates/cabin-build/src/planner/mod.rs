@@ -1415,8 +1415,17 @@ fn emit_actions(
         let package = &req.graph.packages[tid.0].package;
         let kind = find_target(package, &tid.1).map(|target| target.kind);
         if matches!(kind, Some(TargetKind::Library | TargetKind::HeaderOnly)) {
-            let export =
-                library_export(tid, &resolved_deps, req, &output_for_target, &module_tables)?;
+            let links_cxx = target_languages
+                .get(tid)
+                .is_some_and(|languages| languages.contains(&SourceLanguage::Cxx));
+            let export = library_export(
+                tid,
+                &resolved_deps,
+                req,
+                &output_for_target,
+                &module_tables,
+                links_cxx,
+            )?;
             for file in &export.libraries {
                 if !default_outputs.contains(file) {
                     default_outputs.push(file.clone());

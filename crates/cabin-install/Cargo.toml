@@ -11,9 +11,11 @@ description = "Install roots: the executables a user installed with Cabin and th
 name = "cabin_install"
 
 [dependencies]
+cabin-build = { workspace = true }
 cabin-core = { workspace = true }
 cabin-fs = { workspace = true }
 camino = { workspace = true }
+semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
