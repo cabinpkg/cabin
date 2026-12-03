@@ -7274,10 +7274,14 @@ fn precompiled_headers_are_shared_by_the_sources_that_compile_alike() {
         simd_generate.arguments.instruction_sets,
         [cabin_core::InstructionSet::Avx2]
     );
-    assert_eq!(simd_generate.source, "/abs/proj/src/pch.h");
+    let header = |c: &CompileAction| match &c.mode {
+        CompileMode::Precompile(pch) => pch.header.clone(),
+        _ => unreachable!(),
+    };
+    assert_eq!(header(simd_generate), "/abs/proj/src/pch.h");
     let x_generate = generated.iter().find(|c| c.object == x).unwrap();
     assert_eq!(x_generate.standard.language(), SourceLanguage::C);
-    assert_eq!(x_generate.source, "/abs/proj/src/c_pch.h");
+    assert_eq!(header(x_generate), "/abs/proj/src/c_pch.h");
     assert!(bg.pch_notes.is_empty(), "{:?}", bg.pch_notes);
 
     let database = |source: &str| {

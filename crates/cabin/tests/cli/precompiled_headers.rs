@@ -179,6 +179,11 @@ fn each_compiler_builds_with_and_without_the_precompiled_headers() {
             if let Some([cc, cxx]) = compilers {
                 cmd.env("CC", cc).env("CXX", cxx);
             }
+            // GCC before 15 warns of the headers' `#pragma once` where
+            // a header is the file it compiles.
+            if cfg!(unix) {
+                cmd.env("CFLAGS", "-Werror").env("CXXFLAGS", "-Werror");
+            }
             let output = cmd.output().unwrap();
             let stdout = String::from_utf8(output.stdout)
                 .unwrap()

@@ -789,14 +789,20 @@ fn plan_products_lists_every_product_and_depfile() {
     interface.mode = CompileMode::Object;
     interface.depfile = Some("/b/m.o.d".into());
     // GCC's artifact is the compile's object; MSVC's is beside it.
-    let precompile = |format, object: &str, artifact: &str, stub: &str| {
+    let precompile = |format, object: &str, artifact: &str, stub: &str, source: &str| {
         let pch = PrecompiledHeader {
             format,
             header: "/src/pch.h".into(),
             artifact: artifact.into(),
             stub: Some(stub.into()),
         };
-        compile(object, CompileMode::Precompile(Box::new(pch)))
+        let BuildAction::Compile(mut action) =
+            compile(object, CompileMode::Precompile(Box::new(pch)))
+        else {
+            unreachable!()
+        };
+        action.source = source.into();
+        BuildAction::Compile(action)
     };
     let graph = BuildGraph {
         actions: vec![
@@ -806,11 +812,13 @@ fn plan_products_lists_every_product_and_depfile() {
                 "/b/g/pch.h.gch",
                 "/b/g/pch.h.gch",
                 "/b/g/pch.h",
+                "/b/g/pch-source.h",
             ),
             precompile(
                 PchFormat::Msvc,
                 "/b/v/pch.obj",
                 "/b/v/pch.pch",
+                "/b/v/pch.cpp",
                 "/b/v/pch.cpp",
             ),
             BuildAction::Compile(interface),
@@ -881,6 +889,7 @@ fn plan_products_lists_every_product_and_depfile() {
             "/b/g/pch.h.gch",
             "/b/g/pch.h.gch.d",
             "/b/g/pch.h",
+            "/b/g/pch-source.h",
             "/b/v/pch.obj",
             "/b/v/pch.obj.d",
             "/b/v/pch.cpp",

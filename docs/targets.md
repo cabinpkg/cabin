@@ -506,7 +506,7 @@ build script itself, and a library a build script supplies as `external`, compil
 
 | Compiler | What Cabin passes |
 |----------|-------------------|
-| GCC | `-x c++-header` writes a `.gch`; a source reads it through `-include` of a stub beside it. When GCC rejects the `.gch`, `-Winvalid-pch` says why and the stub stops the compile with `#error`, so a source never quietly compiles without it. |
+| GCC | `-x c++-header` writes a `.gch`, from a file of Cabin's the header is forced into, so a `#pragma once` in the header does not warn; a source reads it through `-include` of a stub beside it. When GCC rejects the `.gch`, `-Winvalid-pch` says why and the stub stops the compile with `#error`, so a source never quietly compiles without it. |
 | Clang, Apple Clang | `-x c++-header` writes a `.pch`; a source reads it with `-include-pch`, and Clang stops the compile when it does not match. |
 | MSVC `cl.exe`, `clang-cl` | `/Yc` writes the `.pch` from a generated source; a source reads it with `/Yu`, `/FI`, and `/Fp`. The object the precompile writes is linked into the target, or archived into its library. |
 

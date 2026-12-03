@@ -53,8 +53,11 @@ pub enum CompileMode {
         scanner: Option<Utf8PathBuf>,
     },
     /// Precompile a header for the compiles that read it
-    /// ([`PchUse::Binary`]).  The source is the header itself, or for
-    /// [`PchFormat::Msvc`] the [`PrecompiledHeader::stub`], whose
+    /// ([`PchUse::Binary`]).  The source is the header itself for
+    /// [`PchFormat::Clang`]; for GCC, a file Cabin writes
+    /// ([`PchFormat::source`]) that the header is forced into, since
+    /// GCC before 15 warns of a `#pragma once` in its main file; for
+    /// [`PchFormat::Msvc`], the [`PrecompiledHeader::stub`], whose
     /// object the target links like any other.
     Precompile(Box<PrecompiledHeader>),
 }
@@ -83,6 +86,9 @@ pub enum PchFormat {
     Msvc,
 }
 
+/// A source that a precompile forces its header into.
+const FORCED: &str = "/* Cabin precompiles the header forced into this file. */\n";
+
 impl PchFormat {
     /// The content of [`PrecompiledHeader::stub`].  GCC includes the
     /// header itself when it cannot use the `.gch`, having said why
@@ -94,7 +100,17 @@ impl PchFormat {
                 "#error \"GCC did not use the precompiled header Cabin built for this compile; the warning above says why\"\n",
             ),
             Self::Clang => None,
-            Self::Msvc => Some("/* Cabin precompiles the header forced into this file. */\n"),
+            Self::Msvc => Some(FORCED),
+        }
+    }
+
+    /// The content of the source a precompile compiles, where Cabin
+    /// writes it apart from the stub: GCC's.
+    #[must_use]
+    pub const fn source(self) -> Option<&'static str> {
+        match self {
+            Self::Gcc => Some(FORCED),
+            Self::Clang | Self::Msvc => None,
         }
     }
 }

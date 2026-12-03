@@ -1641,7 +1641,7 @@ fn precompile(
         PchFormat::Gcc => {
             let artifact = dir.join("pch.h.gch");
             (
-                header.clone(),
+                dir.join("pch-source.h"),
                 artifact.clone(),
                 artifact,
                 Some(dir.join("pch.h")),

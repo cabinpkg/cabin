@@ -71,23 +71,26 @@ pub fn write_build_ninja(
     toolchain_identity: &str,
 ) -> Result<bool, NinjaError> {
     let body = render_build_ninja(graph, check_stamp_runner)?;
-    // Unchanged, a stub keeps the time that the compiles which include
-    // it compare their outputs with.
+    // Unchanged, a file Cabin writes keeps the time that the compiles
+    // which read it compare their outputs with.
     for action in &graph.actions {
-        if let BuildAction::Compile(CompileAction {
-            mode: CompileMode::Precompile(pch),
-            ..
-        }) = action
-            && let (Some(stub), Some(text)) = (&pch.stub, pch.format.stub())
-        {
-            let stub = stub.as_std_path();
-            if let Some(dir) = stub.parent() {
+        let BuildAction::Compile(compile) = action else {
+            continue;
+        };
+        let CompileMode::Precompile(pch) = &compile.mode else {
+            continue;
+        };
+        let stub = pch.stub.as_ref().zip(pch.format.stub());
+        let source = pch.format.source().map(|text| (&compile.source, text));
+        for (file, text) in stub.into_iter().chain(source) {
+            let file = file.as_std_path();
+            if let Some(dir) = file.parent() {
                 std::fs::create_dir_all(dir).map_err(|source| NinjaError::Io {
                     path: dir.to_path_buf(),
                     source,
                 })?;
             }
-            write_if_changed(stub, text.as_bytes())?;
+            write_if_changed(file, text.as_bytes())?;
         }
     }
     let changed = write_if_changed(path, body.as_bytes())?;

@@ -278,10 +278,14 @@ pub fn plan_products(graph: &BuildGraph) -> impl Iterator<Item = &Utf8Path> {
                     CompileMode::Scan { report, .. } => report,
                 });
                 products.extend(&compile.depfile);
-                // The stub is the writer's, not the command's, and MSVC
-                // writes the artifact beside the object.
+                // The stub and GCC's source are the writer's, not the
+                // command's, and MSVC writes the artifact beside the
+                // object.
                 if let CompileMode::Precompile(pch) = &compile.mode {
                     products.extend(&pch.stub);
+                    if pch.format.source().is_some() {
+                        products.push(&compile.source);
+                    }
                     if pch.artifact != compile.object {
                         products.push(&pch.artifact);
                     }

@@ -353,12 +353,16 @@ fn compile_argv_gnu(compile: &CompileAction) -> Vec<String> {
             out.push(compile.source.to_string());
             out.push("-fsyntax-only".to_owned());
         }
-        CompileMode::Precompile(_) => {
-            let header = match compile.standard.language() {
+        CompileMode::Precompile(pch) => {
+            if compile.source != pch.header {
+                out.push("-include".to_owned());
+                out.push(pch.header.to_string());
+            }
+            let kind = match compile.standard.language() {
                 SourceLanguage::C => "c-header",
                 SourceLanguage::Cxx => "c++-header",
             };
-            out.extend(["-x", header].map(str::to_owned));
+            out.extend(["-x", kind].map(str::to_owned));
             out.push(compile.source.to_string());
             out.push("-o".to_owned());
             out.push(compile.object.to_string());
@@ -1627,20 +1631,22 @@ mod tests {
             "/abs/build/pch.h.gch",
         );
         let mut generate = cxx_compile(CompileMode::Precompile(Box::new(gch.clone())));
-        generate.source = gch.header.clone();
+        generate.source = "/abs/build/pch-source.h".into();
         generate.object = gch.artifact.clone();
         let lowered = lower(Dialect::GnuLike, &BuildAction::Compile(generate));
         assert_eq!(lowered.outputs, vec![gch.artifact.clone()]);
-        let tail = &lowered.command[lowered.command.len() - 8..];
+        let tail = &lowered.command[lowered.command.len() - 10..];
         assert_eq!(
             tail,
             strs(&[
                 "-isystem",
                 "/abs/dep/include",
                 "-Wall",
+                "-include",
+                "/abs/src/pch.h",
                 "-x",
                 "c++-header",
-                "/abs/src/pch.h",
+                "/abs/build/pch-source.h",
                 "-o",
                 "/abs/build/pch.h.gch"
             ])
