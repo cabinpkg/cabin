@@ -16,7 +16,6 @@
 //! port's consumer tests, no test target is built or run.
 
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -24,11 +23,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use cabin_build::ManifestTargetSelector;
-use cabin_core::standard_compatibility::{
-    Requirement, dependency_attributes, req_of_c, req_of_cxx,
-};
-use cabin_core::{CStandard, CxxStandard, InterfaceRequirement, StandardLevel, TargetKind};
+use cabin_core::TargetKind;
 use cabin_package::StagedPackage;
+use cabin_publish::GENERATED_CONSUMER;
 use camino::Utf8Path;
 
 use super::build_prep::{
@@ -37,12 +34,6 @@ use super::build_prep::{
 use super::config::{IndexSourceKind, ResolvedIndexSource};
 use super::resolve::Candidates;
 use super::{Reporter, ToolchainSelectionArgs, WorkspaceSelectionArgs};
-
-/// The package `cabin publish` generates to test a port: it requires the
-/// candidate and links its libraries from one `test` target per
-/// language.  A published package's name has a scope, so none is this
-/// one.
-const CONSUMER: &str = "cabin-publish-consumer";
 
 /// The file registry at `dir` as the source of a build's registry
 /// dependencies.
@@ -178,93 +169,35 @@ fn test_port(
     color: cabin_core::ColorChoice,
 ) -> Result<()> {
     let port = staged.name.as_str();
-    let package = &staged.package;
-    let defaults = package
-        .features
-        .expand(&package.features.default.iter().cloned().collect());
-    let built: Vec<&cabin_core::Target> = package
-        .targets
-        .iter()
-        .filter(|target| {
-            target.kind.is_default_buildable()
-                && target.missing_required_features(&defaults).is_empty()
-        })
-        .collect();
-    // The consumers a library has, as the ports have always been
-    // tested: C++ unless it declares no C++ interface, and C when it
-    // declares that or a C interface.
-    let standards = cabin_core::resolve_language_standards(&package.language);
-    let (mut c, mut cxx) = (Vec::new(), Vec::new());
-    for target in built.iter().filter(|target| target.kind.is_library_like()) {
-        let attributes = dependency_attributes(target, &standards, &package.language);
-        let no_cxx = attributes.decl_cxx == Some(InterfaceRequirement::None);
-        if !no_cxx {
-            cxx.push((target.name.as_str(), req_of_cxx(&attributes)));
-        }
-        if no_cxx
-            || matches!(
-                attributes.decl_c,
-                Some(InterfaceRequirement::Requirement(_))
-            )
-        {
-            c.push((target.name.as_str(), req_of_c(&attributes)));
-        }
-    }
-
+    let generated =
+        cabin_publish::generated_consumer(&staged.package, |file| tests.join(file).is_file())?;
     let consumer = work.join("consumer");
     fs::create_dir_all(&consumer)
         .with_context(|| format!("failed to create {}", consumer.display()))?;
-    let mut manifest = format!(
-        "[package]\nname = \"{CONSUMER}\"\nversion = \"0.0.0\"\n{}{}\n[dependencies]\n\"{port}\" = \"={}\"\n",
-        consumer_standard("c-standard", tests, "main.c", "C", port, &c, CStandard::C11)?,
-        consumer_standard(
-            "cxx-standard",
-            tests,
-            "main.cc",
-            "C++",
-            port,
-            &cxx,
-            CxxStandard::Cxx17
-        )?,
-        staged.version
-    );
-    let mut selectors: Vec<ManifestTargetSelector> = built
+    let mut selectors: Vec<ManifestTargetSelector> = generated
+        .port_targets
         .iter()
-        .map(|target| ManifestTargetSelector {
+        .map(|name| ManifestTargetSelector {
             package: Some(port.to_owned()),
-            name: target.name.as_str().to_owned(),
+            name: name.clone(),
         })
         .collect();
-    let c_links: Vec<&str> = c.iter().map(|(target, _)| *target).collect();
-    let cxx_links: Vec<&str> = cxx.iter().map(|(target, _)| *target).collect();
-    for (name, source, links) in [("c", "main.c", c_links), ("cxx", "main.cc", cxx_links)] {
-        if links.is_empty() {
-            continue;
-        }
+    for (target, source) in &generated.tests {
         fs::copy(tests.join(source), consumer.join(source))
             .with_context(|| format!("failed to copy {}", tests.join(source).display()))?;
-        let deps: Vec<String> = links
-            .iter()
-            .map(|target| format!("\"{port}:{target}\""))
-            .collect();
-        let _ = write!(
-            manifest,
-            "\n[target.{name}]\ntype = \"test\"\nsources = [\"{source}\"]\ndeps = [{}]\n",
-            deps.join(", ")
-        );
         selectors.push(ManifestTargetSelector {
-            package: Some(CONSUMER.to_owned()),
-            name: name.to_owned(),
+            package: Some(GENERATED_CONSUMER.to_owned()),
+            name: (*target).to_owned(),
         });
     }
     let mut ran = 0;
     if !selectors.is_empty() {
-        fs::write(consumer.join("cabin.toml"), manifest)
+        fs::write(consumer.join("cabin.toml"), generated.manifest)
             .with_context(|| format!("failed to write {}", consumer.display()))?;
         let prepared = prepare(
             &consumer.join("cabin.toml"),
             &work.join("build"),
-            Some(CONSUMER),
+            Some(GENERATED_CONSUMER),
             // Its tests then count toward the standards resolution prefers.
             DevActivation::SelectedPrimaries,
             candidates,
@@ -417,45 +350,6 @@ fn test_port(
         );
     }
     Ok(())
-}
-
-/// The `<key> = "<level>"` line of the generated consumer for one
-/// language, empty when no library of `port` has an interface in it.
-/// `links` are those libraries with what each requires of a consumer;
-/// the level is `default`, moved into what they all admit.  The
-/// consumer test `tests/<source>` must exist exactly when `links` is
-/// not empty.
-fn consumer_standard<S: StandardLevel>(
-    key: &str,
-    tests: &Path,
-    source: &str,
-    language: &str,
-    port: &str,
-    links: &[(&str, Requirement<S>)],
-    default: S,
-) -> Result<String> {
-    let file = tests.join(source);
-    if links.is_empty() {
-        if file.exists() {
-            bail!(
-                "{} is unused: no library `{port}` builds by default has a {language} interface",
-                file.display()
-            );
-        }
-        return Ok(String::new());
-    }
-    if !file.is_file() {
-        let names: Vec<&str> = links.iter().map(|(name, _)| *name).collect();
-        bail!(
-            "`{port}` has no consumer test {}, which the {language} interface of {} needs",
-            file.display(),
-            names.join(", ")
-        );
-    }
-    let joined = Requirement::join_all(links.iter().map(|(_, requirement)| *requirement));
-    let level = joined.lower_bound().map_or(default, |min| default.max(min));
-    let level = joined.upper_bound().map_or(level, |max| level.min(max));
-    Ok(format!("{key} = \"{}\"\n", level.level_str()))
 }
 
 /// Prepare the workspace of `manifest` for a verifying build in

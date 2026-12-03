@@ -15,6 +15,9 @@
 //! the upstream archive the recipe pins; it does not rebuild the
 //! package's source tree.
 //!
+//! [`consumer`] plans the consumer publish verification generates to
+//! test a port through.
+//!
 //! Crate boundaries:
 //! - this crate must not implement HTTP / sparse / OCI publish; its
 //!   only network access is [`upstream`]'s pinned-archive download
@@ -26,12 +29,14 @@
 //!   higher-level (CLI flag handling, output formatting) belongs
 //!   here.
 
+pub mod consumer;
 pub mod dry_run;
 pub mod error;
 pub mod lints;
 pub mod registry;
 pub mod upstream;
 
+pub use consumer::{GENERATED_CONSUMER, GeneratedConsumer, generated_consumer};
 pub use dry_run::{DryRunReport, DryRunRequest, dry_run, write_dry_run};
 pub use error::PublishError;
 pub use lints::{LintFinding, LintSeverity, manifest_findings, patch_release_findings};
