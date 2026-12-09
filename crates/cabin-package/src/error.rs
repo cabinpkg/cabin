@@ -83,11 +83,14 @@ pub enum PackageError {
     )]
     NonPortablePath { path: String, detail: &'static str },
 
-    /// Two archive paths that collide under case folding: equal when
-    /// lowercased, or a file whose name folds to another entry's
-    /// directory component.  A case-insensitive filesystem (macOS,
-    /// Windows) would materialize one over the other.
-    #[error("refusing to package `{first}` and `{second}`: paths collide when case is ignored")]
+    /// Two archive paths that collide under case or Unicode
+    /// normalization folding: equal when lowercased and NFC-normalized,
+    /// or a file whose name folds to another entry's directory
+    /// component.  A filesystem that ignores either (macOS, and for
+    /// case Windows) would materialize one over the other.
+    #[error(
+        "refusing to package `{first}` and `{second}`: paths collide when case and Unicode normalization form are ignored"
+    )]
     CaseConflictingPaths { first: String, second: String },
 
     #[error("path `{}` is not valid UTF-8 and cannot appear in a package archive", path.display())]

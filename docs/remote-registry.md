@@ -788,8 +788,9 @@ checks, in order:
    directories are implied), with safe relative paths - no absolute paths, no `..`, no duplicates,
    no `\`, no empty or `.` component, and none of the Windows-hostile shapes the shared path
    predicate forbids (`:`, a control character, `< > " | ? *`, a leading or trailing space, a
-   trailing dot, or a reserved device name) - no name colliding with another under case-insensitive folding, no
-   regular file used as another entry's parent directory, and `cabin.toml` at the archive root.
+   trailing dot, or a reserved device name) - no name equal to another after Unicode lowercasing
+   and NFC normalization, no regular file used as another entry's parent directory, and
+   `cabin.toml` at the archive root.
 3. **Consistency**: the embedded manifest is parsed with Cabin's real manifest parser, must
    pass the same publishability rules `cabin package` enforces (no `[patch]` table, no path
    dependencies, no escaping source paths, no standard contradictions), must have every
@@ -847,7 +848,7 @@ A rejection records machine-readable reason codes in the revision's `verificatio
 | `path_traversal` | `..` path component |
 | `invalid_path` | empty, non-UTF-8, `\`-bearing, or an empty/`.` component; a trailing-slash directory marker; or a Windows-hostile shape (`:`, a control character, `< > " | ? *`, a leading or trailing space, a trailing dot, or a reserved device name) |
 | `duplicate_path` | the same path (byte for byte) twice |
-| `case_conflict` | two paths that fold to the same string under Unicode default lowercasing, including a file used as a case-folded parent directory |
+| `case_conflict` | two paths equal after Unicode default lowercasing and NFC normalization, including a file used as a folded parent directory |
 | `path_conflict` | a regular file used as another entry's parent directory |
 | `missing_source` | the manifest declares a target source absent from the archive, or, for a recipe, from the tree rebuilt from it |
 | `manifest_missing` | no `cabin.toml` at the archive root |
@@ -902,10 +903,11 @@ merely tolerates.  It shares the client's lexical path-portability predicate thr
 the two reject the same Windows-hostile shapes (`\`, `:`, control characters, `< > " | ? *`,
 leading or trailing spaces, trailing dots, reserved device names) by construction rather than by
 parallel maintenance.
-It additionally rejects case-folded name collisions the client deliberately tolerates (they would
-refuse archives legitimate on case-sensitive Linux).  Its default caps (10x ratio, 256 MiB, 10000
-entries, 256-byte paths) sit at or below the client's (32x ratio, 1 GiB, 10000 entries, 256-byte
-paths).  A version that passes verification therefore clears the client's extraction rules.
+It additionally rejects names that differ only by case or Unicode normalization form, which the
+client deliberately tolerates (they would refuse archives legitimate on case-sensitive Linux).  Its
+default caps (10x ratio, 256 MiB, 10000 entries, 256-byte paths) sit at or below the client's (32x
+ratio, 1 GiB, 10000 entries, 256-byte paths).  A version that passes verification therefore clears
+the client's extraction rules.
 
 That the verifier is stricter does not fold the two into one.  The caps above are *configurable*,
 so a registry operator cannot widen the client's limits by widening their own - only the client's
