@@ -11,7 +11,8 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 
 use crate::common::{
-    batch, count, migrated_connection, resolve, rows, seed_scope_collision, sign_in, verify_beta,
+    Limits, Op, admit_new, batch, confirm, count, fresh_upload_id, migrated_connection, resolve,
+    rows, seed_scope_collision, sign_in, verify_beta,
 };
 
 /// The time `minutes` after the first pass, as the cron's clock writes it.
@@ -135,8 +136,13 @@ fn text(value: &str) -> Value {
 /// the seed's `beta/pkg@1.0.0#bb` with, at `minutes`; each statement's
 /// changed rows.
 fn place_beta(conn: &Connection, minutes: u32) -> Vec<usize> {
-    let package = || vec![text("beta"), text("pkg")];
-    let revision = || [package(), vec![text("1.0.0"), text("bb")]].concat();
+    place(conn, ["beta", "pkg", "1.0.0", "bb"], minutes)
+}
+
+/// That batch for the revision `[scope, name, version, revision]`.
+fn place(conn: &Connection, revision: [&str; 4], minutes: u32) -> Vec<usize> {
+    let package = || vec![text(revision[0]), text(revision[1])];
+    let revision = || [package(), vec![text(revision[2]), text(revision[3])]].concat();
     batch(
         conn,
         vec![
@@ -576,6 +582,82 @@ fn a_placed_revision_owes_its_publisher_one_mail() {
         .expect("forget the mail");
     assert_eq!(place_beta(&conn, 60), [0; 5]);
     assert!(rows(&conn, published).is_empty());
+}
+
+/// A port's recipe that its workflow publishes owes one mail, to the
+/// account trusted publishing mints the workflow's token for: the
+/// scope's oldest owner, whom the publish stamps as the publisher. The
+/// scope's other owner is owed none.
+#[test]
+fn a_recipe_a_workflow_publishes_owes_the_scopes_backing_owner_one_mail() {
+    let conn = migrated_connection();
+    let backing = addressed_account(&conn, "1001", "operator");
+    let later = addressed_account(&conn, "1002", "maintainer");
+    conn.execute(
+        "INSERT INTO scopes (name, proof_provider, proof_account_id, claimed_at) \
+         VALUES ('cabin-ports', 'github', '1001', ?1)",
+        [at(0)],
+    )
+    .expect("the scope");
+    for owner in [later, backing] {
+        conn.execute(
+            "INSERT INTO scope_members (scope_name, user_id, role) \
+             VALUES ('cabin-ports', ?1, 'owner')",
+            [owner],
+        )
+        .expect("an owner");
+    }
+    let minted_for: i64 = conn
+        .query_row(sql::TRUSTPUB_BACKING_OWNER, ["cabin-ports"], |row| {
+            row.get(0)
+        })
+        .expect("the user the exchange mints for");
+    assert_eq!(minted_for, backing);
+
+    let (published_at, upload_id) = (at(1), fresh_upload_id());
+    let op = Op {
+        user: f64::from(i32::try_from(minted_for).expect("a small id")),
+        class: "operator",
+        scope: "cabin-ports",
+        name: "zlib",
+        version: "1.3.1",
+        revision: "cc",
+        metadata: r#"{"upstream":{"url":"https://example.com/zlib-1.3.1.tar.gz"}}"#,
+        size: 10.0,
+        opt_in: false,
+        stamp: &published_at,
+        upload_id: &upload_id,
+    };
+    admit_new(&conn, &op, &Limits::of("operator"));
+    assert_eq!(confirm(&conn, &op, &published_at, &at(2)), 1);
+    let verified = conn
+        .execute(
+            sql::MARK_REVISION_VERIFIED,
+            rusqlite::params![
+                at(3),
+                op.scope,
+                op.name,
+                op.version,
+                "cc",
+                published_at,
+                "cc"
+            ],
+        )
+        .expect("MARK_REVISION_VERIFIED");
+    assert_eq!(verified, 1);
+
+    let zlib = [op.scope, op.name, op.version, op.revision];
+    assert_eq!(place(&conn, zlib, 15), [1; 5]);
+    assert_eq!(place(&conn, zlib, 30), [0; 5], "recorded already");
+    assert_eq!(
+        rows(
+            &conn,
+            "SELECT event, recipient FROM notifications WHERE kind = 'revision_published'"
+        ),
+        [format!(
+            r#"Text("cabin-ports/zlib@1.3.1#cc") | Integer({backing})"#
+        )]
+    );
 }
 
 /// A publication's mail is not claimed while the job of its change is
