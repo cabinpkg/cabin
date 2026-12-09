@@ -55,9 +55,15 @@ pub fn is_safe_single_component(value: &str) -> bool {
 /// Microsoft's "Naming Files, Paths, and Namespaces" dropped the two
 /// from its reserved list in 2025 for that reason.  `OneDrive` refuses
 /// them as a sync-service rule, not a filesystem one.
+///
+/// `CONIN$` and `CONOUT$` are absent from that page, but `CreateFile`
+/// documents both as names that open the console.  Windows Server 2022
+/// resolves them in any directory, with or without an extension, as it
+/// does `CON`; Windows Server 2025 creates an ordinary file.
 const DOS_DEVICE_NAMES: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "CONIN$",
+    "CONOUT$",
 ];
 
 /// Superscript digit stems Windows also reserves for `COM`/`LPT`.
@@ -360,6 +366,9 @@ mod tests {
             "aux.h",
             "nul .txt",
             "COM1  .h",
+            "CONIN$",
+            "conout$",
+            "ConOut$.log",
         ] {
             assert_eq!(
                 component_portability(name),
@@ -377,6 +386,8 @@ mod tests {
             "console",
             "nul_check",
             "con-x",
+            "CONIN",
+            "CONIN$x",
         ] {
             assert_eq!(component_portability(name), None, "{name}");
         }
