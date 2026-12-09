@@ -164,7 +164,12 @@ fn standard_line<S: StandardLevel>(
             libraries: names.join(", "),
         });
     }
-    let joined = Requirement::join_all(links.iter().map(|(_, requirement)| *requirement));
+    let joined = Requirement::join_all(
+        &links
+            .iter()
+            .map(|(_, requirement)| *requirement)
+            .collect::<Vec<_>>(),
+    );
     let level = joined.lower_bound().map_or(default, |min| default.max(min));
     let level = joined.upper_bound().map_or(level, |max| level.min(max));
     Ok(format!("{key} = \"{}\"\n", level.level_str()))

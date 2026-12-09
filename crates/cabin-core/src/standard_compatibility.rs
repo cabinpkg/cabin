@@ -372,15 +372,6 @@ impl<S: Copy + Ord> Requirement<S> {
         joined
     }
 
-    /// D4: the set join `⨆ S` over a finite (multi)set, with
-    /// `⨆ ∅ = unconstrained`.
-    #[must_use]
-    pub fn join_all(requirements: impl IntoIterator<Item = Self>) -> Self {
-        requirements
-            .into_iter()
-            .fold(Self::Unconstrained, Self::join)
-    }
-
     /// D11: `satisfies(c, L, r)` for a consumer whose effective
     /// compile level in `L` is `level` - membership in the denoted
     /// set.
@@ -401,20 +392,71 @@ impl<S: Copy + Ord> Requirement<S> {
             Self::Forbidden => false,
         }
     }
+}
 
-    /// D12: the satisfaction set `Sat_L(r)`, as the sub-slice
-    /// of `levels` a consumer may compile at.  `levels` must be the
-    /// full chain `Level_L` of D2 ([`CStandard::ALL`] /
-    /// [`CxxStandard::ALL`]).
+verus! {
+
+impl<S: Copy + Ord> Requirement<S> {
+    /// D4: the join of every requirement in `requirements`, which
+    /// accepts the levels all of them accept; `Unconstrained` for none.
     #[must_use]
-    pub fn sat(self, levels: &[S]) -> Vec<S> {
-        levels
-            .iter()
-            .copied()
-            .filter(|&level| self.satisfied_by(level))
-            .collect()
+    pub fn join_all(requirements: &[Self]) -> (joined: Self)
+        ensures
+            obeys_cmp::<S>() ==> forall|level: S| #[trigger]
+                joined.accepts(level) == (forall|i: int|
+                    0 <= i < requirements@.len() ==> (#[trigger] requirements@[i]).accepts(level)),
+    {
+        let mut joined = Self::Unconstrained;
+        let mut i = 0;
+        while i < requirements.len()
+            invariant
+                i <= requirements@.len(),
+                obeys_cmp::<S>() ==> forall|level: S| #[trigger]
+                    joined.accepts(level) == (forall|k: int|
+                        0 <= k < i ==> (#[trigger] requirements@[k]).accepts(level)),
+            decreases requirements@.len() - i,
+        {
+            joined = joined.join(requirements[i]);
+            i += 1;
+        }
+        joined
+    }
+
+    /// D12: the levels of `levels` a consumer may compile at, in
+    /// their order.  `levels` must be the full chain `Level_L` of D2
+    /// ([`CStandard::ALL`] / [`CxxStandard::ALL`]).
+    #[must_use]
+    pub fn sat(self, levels: &[S]) -> (accepted: Vec<S>)
+        ensures
+            obeys_cmp::<S>() ==> accepted@ == levels@.filter(|level: S| self.accepts(level)),
+    {
+        let ghost accepts = |level: S| self.accepts(level);
+        let mut accepted = Vec::new();
+        let mut i = 0;
+        while i < levels.len()
+            invariant
+                i <= levels@.len(),
+                accepts == (|level: S| self.accepts(level)),
+                obeys_cmp::<S>() ==> accepted@ == levels@.take(i as int).filter(accepts),
+            decreases levels@.len() - i,
+        {
+            proof {
+                assert(levels@.take(i + 1) == levels@.take(i as int).push(levels@[i as int]));
+                levels@.take(i as int).lemma_filter_push(levels@[i as int], accepts);
+            }
+            if self.satisfied_by(levels[i]) {
+                accepted.push(levels[i]);
+            }
+            i += 1;
+        }
+        proof {
+            assert(levels@.take(i as int) == levels@);
+        }
+        accepted
     }
 }
+
+} // verus!
 
 impl<S: crate::language_standard::StandardLevel> std::fmt::Display for Requirement<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -773,23 +815,22 @@ fn language_compatible<S: Copy + Ord>(consumer: Option<S>, dependency: Requireme
     }
 }
 
-/// D14: package-version viability - the conjunction of edge
-/// compatibility (D13) over every dependency edge resolving to
-/// the candidate version.  One incompatible edge excludes the
-/// version.
-#[must_use]
-pub fn version_viable(
-    edges: impl IntoIterator<Item = (ConsumerStandards, EffectiveRequirements)>,
-) -> bool {
-    edges
-        .into_iter()
-        .all(|(consumer, dependency)| edge_compatible(consumer, dependency))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::language_standard::{StandardLevel, StandardRequirement};
+
+    /// D14: a package version is viable when every dependency edge
+    /// resolving to it is compatible (D13).  Production has no such
+    /// function: the resolver only ranks candidates, and the build
+    /// reports each incompatible edge of the resolved graph.
+    fn version_viable(
+        edges: impl IntoIterator<Item = (ConsumerStandards, EffectiveRequirements)>,
+    ) -> bool {
+        edges
+            .into_iter()
+            .all(|(consumer, dependency)| edge_compatible(consumer, dependency))
+    }
 
     const KINDS: [DependencyKind; 2] = [DependencyKind::Compiled, DependencyKind::HeaderOnly];
 
@@ -867,10 +908,7 @@ mod tests {
                     );
                 }
             }
-            assert_eq!(
-                Requirement::join_all(std::iter::empty::<Requirement<S>>()).sat(levels),
-                levels
-            );
+            assert_eq!(Requirement::<S>::join_all(&[]).sat(levels), levels);
         }
         check(&CStandard::ALL);
         check(&CxxStandard::ALL);
@@ -891,9 +929,9 @@ mod tests {
                         &intersect(&sat_set(r1, levels), &sat_set(r2, levels)),
                         &sat_set(r3, levels),
                     );
-                    let joined = Requirement::join_all([r1, r2, r3]);
+                    let joined = Requirement::join_all(&[r1, r2, r3]);
                     assert_eq!(sat_set(joined, levels), expected);
-                    assert_eq!(Requirement::join_all([r3, r1, r2]), joined);
+                    assert_eq!(Requirement::join_all(&[r3, r1, r2]), joined);
                 }
             }
         }
@@ -1277,33 +1315,6 @@ mod tests {
         }
     }
 
-    /// D14: viability is a conjunction over the version's incoming
-    /// edges - vacuously true with no edges, and one incompatible
-    /// edge excludes the version.
-    #[test]
-    fn d14_viability_is_a_conjunction_over_edges() {
-        assert!(version_viable(std::iter::empty()));
-        let compatible = (
-            ConsumerStandards {
-                c: None,
-                cxx: Some(CxxStandard::Cxx20),
-            },
-            EffectiveRequirements {
-                c: Requirement::Forbidden,
-                cxx: Requirement::Min(CxxStandard::Cxx17),
-            },
-        );
-        let incompatible = (
-            ConsumerStandards {
-                c: None,
-                cxx: Some(CxxStandard::Cxx11),
-            },
-            compatible.1,
-        );
-        assert!(version_viable([compatible]));
-        assert!(!version_viable([compatible, incompatible]));
-    }
-
     /// `IncompatibleStandards` round-trips Cargo's verbatim vocabulary
     /// and rejects anything else; `fallback` is the default.
     #[test]
@@ -1370,7 +1381,7 @@ mod tests {
         assert_eq!(req_of_cxx(&z_undeclared), Requirement::Unconstrained);
         // R(Z) = ReqOf(Z) ⊔ ⨆∅ = [c++17] (D10's arithmetic on a
         // dependency with no public deps, composed here by hand).
-        let r_z = req_of_cxx(&z).join(Requirement::join_all([]));
+        let r_z = req_of_cxx(&z).join(Requirement::join_all(&[]));
         assert_eq!(r_z, Requirement::Min(CxxStandard::Cxx17));
         // Edge (X, Z) at c++17 is compatible; Z's C-side forbidden
         // (row 6) is inert for a language X does not compile.
@@ -1400,7 +1411,7 @@ mod tests {
         );
         let z_requirements = EffectiveRequirements {
             c: req_of_c(&z),
-            cxx: req_of_cxx(&z).join(Requirement::join_all([])),
+            cxx: req_of_cxx(&z).join(Requirement::join_all(&[])),
         };
         assert_eq!(z_requirements.cxx, Requirement::Min(CxxStandard::Cxx20));
         let y = ConsumerStandards {
