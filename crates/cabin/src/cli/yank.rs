@@ -102,7 +102,7 @@ pub(crate) fn yank(
         )?;
     }
     let index = cabin_index_http::HttpIndex::open(&index_url, cabin_index_http::HttpClient::new())?;
-    let Some(api) = index.api() else {
+    let Some(api) = index.api()? else {
         bail!(
             "registry `{origin}` does not declare an `api` URL in its config.json; yanking needs \
              one to locate the registry API origin"

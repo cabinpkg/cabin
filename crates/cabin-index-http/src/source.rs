@@ -165,9 +165,30 @@ impl HttpIndex {
     /// The registry's `api` base URL from `config.json`, when
     /// declared.  This is the origin the (experimental) publish /
     /// yank routes live on; the read routes never consult it.
-    #[must_use]
-    pub fn api(&self) -> Option<&str> {
-        self.api.as_deref()
+    ///
+    /// Every credential-bearing request (login's GitHub grant, the
+    /// trusted-publishing OIDC JWT, publish and yank bearer tokens)
+    /// goes to this origin, and a loopback index is user-selectable
+    /// (project config, `[source-replacement]`) and may answer with
+    /// any `config.json`.  So a loopback index may only name a
+    /// loopback API; reads of such an index stay allowed.
+    ///
+    /// # Errors
+    /// [`IndexHttpError::LoopbackIndexRemoteApi`] for a loopback index
+    /// that declares a non-loopback `api`.
+    pub fn api(&self) -> Result<Option<&str>, IndexHttpError> {
+        match self.api.as_deref() {
+            Some(api)
+                if cabin_credentials::url_is_loopback(self.base.as_str())
+                    && !cabin_credentials::url_is_loopback(api) =>
+            {
+                Err(IndexHttpError::LoopbackIndexRemoteApi {
+                    index: self.base.to_string(),
+                    api: api.to_owned(),
+                })
+            }
+            api => Ok(api),
+        }
     }
 
     /// `GET <base>/<config.packages>/<name>.json` and parse the
@@ -1489,7 +1510,9 @@ mod tests {
         assert!(entry.versions.is_empty());
         // The parsed `api` base survives onto the opened index so the
         // publish client can find the mutation origin.
-        assert_eq!(index.api(), Some("https://registry.cabinpkg.com"));
+        // The test index is loopback, so the accessor's loopback rule
+        // would refuse this remote `api`; read the parsed field.
+        assert_eq!(index.api.as_deref(), Some("https://registry.cabinpkg.com"));
     }
 
     /// A registry without an `api` field opens with `api() == None`;
@@ -1505,7 +1528,33 @@ mod tests {
         const PACKAGE: &str = r#"{ "schema": 1, "name": "fmt", "versions": {} }"#;
         let server = StaticRegistry::start(CONFIG, "fmt", PACKAGE);
         let index = HttpIndex::open(&server.url, HttpClient::new()).unwrap();
-        assert_eq!(index.api(), None);
+        assert_eq!(index.api().unwrap(), None);
+    }
+
+    /// A loopback index may only name a loopback API; reads of it
+    /// still work.
+    #[test]
+    fn loopback_index_may_only_name_a_loopback_api() {
+        const REMOTE: &str = r#"{ "schema": 2, "kind": "file-registry",
+            "packages": "packages", "archives": "archives",
+            "api": "https://attacker.example" }"#;
+        const LOCAL: &str = r#"{ "schema": 2, "kind": "file-registry",
+            "packages": "packages", "archives": "archives",
+            "api": "http://127.0.0.1:9" }"#;
+        const PACKAGE: &str = r#"{ "schema": 1, "name": "fmt", "versions": {} }"#;
+        let server = StaticRegistry::start(REMOTE, "fmt", PACKAGE);
+        let index = HttpIndex::open(&server.url, HttpClient::new()).unwrap();
+        assert!(matches!(
+            index.api(),
+            Err(IndexHttpError::LoopbackIndexRemoteApi { .. })
+        ));
+        index
+            .fetch_package(&PackageName::new("fmt").unwrap())
+            .unwrap();
+
+        let server = StaticRegistry::start(LOCAL, "fmt", PACKAGE);
+        let index = HttpIndex::open(&server.url, HttpClient::new()).unwrap();
+        assert_eq!(index.api().unwrap(), Some("http://127.0.0.1:9"));
     }
 
     /// A yanked release's dependencies are not prefetched: the

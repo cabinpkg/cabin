@@ -79,6 +79,14 @@ pub enum IndexHttpError {
     #[error("invalid file registry at `{base_url}`: {detail}", detail = escape_control_chars(message))]
     InvalidConfig { base_url: String, message: String },
 
+    #[error(
+        "loopback registry `{index}` declares the non-loopback API origin `{api}`, which must not \
+         receive a credential - a loopback index (which project config or `[source-replacement]` \
+         can select) may only name a loopback API",
+        api = escape_control_chars(api),
+    )]
+    LoopbackIndexRemoteApi { index: String, api: String },
+
     #[error(transparent)]
     Index(#[from] cabin_index::IndexError),
 

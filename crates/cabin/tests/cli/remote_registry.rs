@@ -3521,6 +3521,52 @@ fn yank_requires_the_api_url_in_the_registry_config() {
     );
 }
 
+/// A loopback index whose `config.json` declares a non-loopback
+/// `api` never receives a publish or yank: the bearer token would
+/// otherwise go to that host.
+#[test]
+fn publish_and_yank_refuse_a_loopback_index_naming_a_remote_api() {
+    let dir = TempDir::new().unwrap();
+    write_scoped_publishable_package(dir.path());
+    let server = RemoteRegistryServer::start_with_api_origin(
+        "https://attacker.example".to_owned(),
+        false,
+        &[201],
+    );
+    let mut publish = cabin();
+    publish
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--index-url",
+        ])
+        .arg(&server.url)
+        .args(["--manifest-path"])
+        .arg(dir.path().join("cabin.toml"));
+    let mut yank = cabin();
+    yank.args([
+        "-Z",
+        "remote-registry",
+        "yank",
+        "fmtlib/fmt@10.2.1",
+        "--index-url",
+    ])
+    .arg(&server.url);
+    for cmd in [&mut publish, &mut yank] {
+        let assertion = cmd
+            .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
+            .assert()
+            .failure();
+        let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
+        assert!(
+            flat_contains(&stderr, "declares the non-loopback API origin"),
+            "expected the loopback-api refusal in: {stderr}"
+        );
+    }
+}
+
 /// A config-supplied registry source is subject to
 /// `[source-replacement]` on the fetch path, so `cabin login` keys
 /// the token on the replaced origin - the one a later fetch will
@@ -4182,9 +4228,7 @@ fn a_loopback_index_cannot_route_the_jwt_off_loopback() {
         .args(["--index-url", &registry.url])
         .assert()
         .failure()
-        .stderr(predicate::str::contains(
-            "must not receive the run's OIDC token",
-        ));
+        .stderr(predicate::str::contains("non-loopback API origin"));
 
     assert_eq!(
         oidc.captured().len(),
