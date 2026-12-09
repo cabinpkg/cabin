@@ -172,7 +172,7 @@ fn covering_pair(keys: &[Vec<u8>]) -> (found: Option<(usize, usize)>)
     // it, so only neighbors need comparing.
     let order = sorted_places(keys);
     let ghost sorted = in_order(order@, keys@);
-    let mut next = 1;
+    let mut next = 2;
     while next < order.len()
         invariant
             1 <= next,
