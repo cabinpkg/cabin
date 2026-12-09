@@ -43,6 +43,79 @@ pub open spec fn is_cycle(graph: Seq<Vec<usize>>, cycle: Seq<usize>) -> bool {
     &&& is_edge(graph, cycle.last(), cycle[0])
 }
 
+/// `walk` is a chain of edges: each node has an edge to the next.  One
+/// node alone is a walk.
+pub open spec fn is_walk(graph: Seq<Vec<usize>>, walk: Seq<usize>) -> bool {
+    &&& walk.len() > 0
+    &&& forall|k: int| 0 <= k < walk.len() - 1 ==> is_edge(graph, #[trigger] walk[k], walk[k + 1])
+}
+
+/// Some walk starts at `from` and ends at `to`.
+pub open spec fn reaches(graph: Seq<Vec<usize>>, from: usize, to: usize) -> bool {
+    exists|walk: Seq<usize>| #[trigger] is_walk(graph, walk) && walk[0] == from && walk.last() == to
+}
+
+/// `node` is reached from some node of `roots`.
+pub open spec fn reached(graph: Seq<Vec<usize>>, roots: Seq<usize>, node: usize) -> bool {
+    exists|k: int| 0 <= k < roots.len() && #[trigger] reaches(graph, roots[k], node)
+}
+
+/// Reversing an order whose nodes follow their successors puts each
+/// node before the nodes it has an edge to: in the reversed order,
+/// whose place `p` holds `order[order.len() - 1 - p]`.
+pub proof fn lemma_reversed_order(graph: Seq<Vec<usize>>, order: Seq<usize>)
+    requires
+        forall|p: int, q: int|
+            0 <= p < order.len() && 0 <= q < order.len() && is_edge(graph, order[p], order[q]) ==> q
+                < p,
+    ensures
+        forall|p: int, q: int|
+            0 <= p < order.len() && 0 <= q < order.len() && is_edge(
+                graph,
+                #[trigger] order[order.len() - 1 - p],
+                #[trigger] order[order.len() - 1 - q],
+            ) ==> p < q,
+{
+    assert forall|p: int, q: int|
+        0 <= p < order.len() && 0 <= q < order.len() && is_edge(
+            graph,
+            #[trigger] order[order.len() - 1 - p],
+            #[trigger] order[order.len() - 1 - q],
+        ) implies p < q by {
+        assert(0 <= order.len() - 1 - p < order.len());
+        assert(0 <= order.len() - 1 - q < order.len());
+    }
+}
+
+proof fn lemma_reaches_self(graph: Seq<Vec<usize>>, node: usize)
+    ensures
+        reaches(graph, node, node),
+{
+    let walk = seq![node];
+    assert(is_walk(graph, walk));
+}
+
+proof fn lemma_reaches_step(graph: Seq<Vec<usize>>, from: usize, mid: usize, to: usize)
+    requires
+        is_edge(graph, from, mid),
+        reaches(graph, mid, to),
+    ensures
+        reaches(graph, from, to),
+{
+    let walk = choose|walk: Seq<usize>| #[trigger] is_walk(graph, walk) && walk[0] == mid && walk.last() == to;
+    let longer = seq![from].add(walk);
+    assert(longer[0] == from);
+    assert(longer[1] == mid);
+    assert forall|k: int| 0 <= k < longer.len() - 1 implies is_edge(graph, #[trigger] longer[k], longer[k + 1]) by {
+        if k > 0 {
+            assert(longer[k] == walk[k - 1]);
+            assert(longer[k + 1] == walk[k]);
+        }
+    }
+    assert(longer.last() == to);
+    assert(is_walk(graph, longer));
+}
+
 /// Where `node` stands in `order`.
 spec fn position(order: Seq<usize>, node: usize) -> int {
     choose|p: int| 0 <= p < order.len() && order[p] == node
@@ -388,6 +461,81 @@ proof fn lemma_back_edge(
     }
 }
 
+/// A done node's successors are done.
+proof fn lemma_done_step(
+    graph: Seq<Vec<usize>>,
+    marks: Seq<Mark>,
+    path: Seq<usize>,
+    order: Seq<usize>,
+    from: usize,
+    to: usize,
+)
+    requires
+        walking(graph, marks, path, order),
+        from < marks.len(),
+        marks[from as int] is Done,
+        is_edge(graph, from, to),
+    ensures
+        to < marks.len(),
+        marks[to as int] is Done,
+{
+    reveal(walking);
+    assert(order.contains(from));
+    let p = choose|p: int| 0 <= p < order.len() && order[p] == from;
+    assert(is_edge(graph, order[p], to));
+    assert(order.contains(to));
+    let q = choose|q: int| 0 <= q < order.len() && order[q] == to;
+    assert(order[q] < graph.len() && marks[order[q] as int] is Done);
+}
+
+/// Everything a done node reaches is done.
+proof fn lemma_done_reaches(
+    graph: Seq<Vec<usize>>,
+    marks: Seq<Mark>,
+    path: Seq<usize>,
+    order: Seq<usize>,
+    from: usize,
+    to: usize,
+)
+    requires
+        walking(graph, marks, path, order),
+        from < marks.len(),
+        marks[from as int] is Done,
+        reaches(graph, from, to),
+    ensures
+        to < marks.len(),
+        marks[to as int] is Done,
+{
+    let walk = choose|walk: Seq<usize>| #[trigger] is_walk(graph, walk) && walk[0] == from && walk.last() == to;
+    lemma_done_along(graph, marks, path, order, walk, walk.len() - 1);
+}
+
+proof fn lemma_done_along(
+    graph: Seq<Vec<usize>>,
+    marks: Seq<Mark>,
+    path: Seq<usize>,
+    order: Seq<usize>,
+    walk: Seq<usize>,
+    k: int,
+)
+    requires
+        walking(graph, marks, path, order),
+        is_walk(graph, walk),
+        walk[0] < marks.len(),
+        marks[walk[0] as int] is Done,
+        0 <= k < walk.len(),
+    ensures
+        walk[k] < marks.len(),
+        marks[walk[k] as int] is Done,
+    decreases k,
+{
+    if k > 0 {
+        lemma_done_along(graph, marks, path, order, walk, k - 1);
+        assert(is_edge(graph, walk[k - 1], walk[k]));
+        lemma_done_step(graph, marks, path, order, walk[k - 1], walk[k]);
+    }
+}
+
 fn visit(
     graph: &[Vec<usize>],
     node: usize,
@@ -411,6 +559,10 @@ fn visit(
                 &&& new_count(final(marks)@) <= new_count(old(marks)@)
                 &&& forall|v: int|
                     0 <= v < old(marks)@.len() && old(marks)@[v] is Done ==> #[trigger] final(marks)@[v] is Done
+                &&& forall|v: usize|
+                    v < final(marks)@.len() && #[trigger] final(marks)@[v as int] is Done ==> old(
+                        marks,
+                    )@[v as int] is Done || reaches(graph@, node, v)
             },
             Err(cycle) => is_cycle(graph@, cycle@) && distinct(cycle@),
         },
@@ -465,12 +617,26 @@ fn visit(
             new_count(marks@) < new_count(old(marks)@),
             forall|v: int|
                 0 <= v < marks@.len() && old(marks)@[v] is Done ==> #[trigger] marks@[v] is Done,
+            forall|v: usize|
+                v < marks@.len() && #[trigger] marks@[v as int] is Done ==> old(marks)@[v as int] is Done
+                    || reaches(graph@, node, v),
         decreases graph@[node as int]@.len() - k,
     {
         let next = graph[node][k];
         assert(graph@[node as int]@[k as int] == next);
         assert(path@.last() == node);
+        let ghost before = marks@;
         visit(graph, next, marks, path, order)?;
+        proof {
+            assert(is_edge(graph@, node, next));
+            assert forall|v: usize|
+                v < marks@.len() && #[trigger] marks@[v as int] is Done implies old(marks)@[v as int] is Done
+                || reaches(graph@, node, v) by {
+                if !(before[v as int] is Done) {
+                    lemma_reaches_step(graph@, node, next, v);
+                }
+            }
+        }
         k += 1;
     }
     proof {
@@ -479,9 +645,127 @@ fn visit(
         assert(path@.drop_last() =~= old(path)@);
     }
     path.pop();
+    let ghost open = marks@;
     marks.set(node, Mark::Done);
     order.push(node);
+    proof {
+        lemma_reaches_self(graph@, node);
+        assert forall|v: usize|
+            v < marks@.len() && #[trigger] marks@[v as int] is Done implies old(marks)@[v as int] is Done
+            || reaches(graph@, node, v) by {
+            if v != node {
+                assert(open[v as int] is Done);
+            }
+        }
+    }
     Ok(())
+}
+
+/// The marks of a walk that has not begun: every node new.
+fn new_walk(graph: &[Vec<usize>]) -> (marks: Vec<Mark>)
+    ensures
+        marks@.len() == graph@.len(),
+        forall|v: int| 0 <= v < marks@.len() ==> #[trigger] marks@[v] is New,
+        walking(graph@, marks@, Seq::empty(), Seq::empty()),
+{
+    let mut marks = Vec::new();
+    while marks.len() < graph.len()
+        invariant
+            marks.len() <= graph.len(),
+            forall|v: int| 0 <= v < marks@.len() ==> #[trigger] marks@[v] is New,
+            new_count(marks@) == marks@.len(),
+        decreases graph.len() - marks.len(),
+    {
+        proof {
+            assert(marks@.push(Mark::New).drop_last() =~= marks@);
+        }
+        marks.push(Mark::New);
+    }
+    proof {
+        reveal(walking);
+        reveal(distinct);
+    }
+    marks
+}
+
+/// The nodes `roots` reach, each after all its successors, or a cycle.
+///
+/// The order is the one a depth-first walk from each root in turn
+/// finishes nodes in, following successors as listed.
+///
+/// # Errors
+/// A cycle of `graph` that passes no node twice, as for
+/// [`topological_order`].
+pub fn postorder_from(graph: &[Vec<usize>], roots: &[usize]) -> (result: Result<Vec<usize>, Vec<usize>>)
+    requires
+        in_bounds(graph@),
+        forall|k: int| 0 <= k < roots@.len() ==> #[trigger] roots@[k] < graph@.len(),
+    ensures
+        match result {
+            Ok(order) => {
+                &&& distinct(order@)
+                &&& forall|node: usize| #[trigger] order@.contains(node) <==> reached(graph@, roots@, node)
+                &&& forall|p: int, q: int|
+                    0 <= p < order@.len() && 0 <= q < order@.len() && is_edge(
+                        graph@,
+                        #[trigger] order@[p],
+                        #[trigger] order@[q],
+                    ) ==> q < p
+            },
+            Err(cycle) => is_cycle(graph@, cycle@) && distinct(cycle@),
+        },
+{
+    let mut marks = new_walk(graph);
+    let mut path = Vec::new();
+    let mut order = Vec::new();
+    let mut i = 0;
+    while i < roots.len()
+        invariant
+            in_bounds(graph@),
+            forall|k: int| 0 <= k < roots@.len() ==> #[trigger] roots@[k] < graph@.len(),
+            i <= roots.len(),
+            marks@.len() == graph@.len(),
+            walking(graph@, marks@, path@, order@),
+            path@.len() == 0,
+            forall|k: int| 0 <= k < i ==> marks@[#[trigger] roots@[k] as int] is Done,
+            forall|v: usize|
+                v < marks@.len() && #[trigger] marks@[v as int] is Done ==> exists|k: int|
+                    0 <= k < i && #[trigger] reaches(graph@, roots@[k], v),
+        decreases roots.len() - i,
+    {
+        let ghost before = marks@;
+        visit(graph, roots[i], &mut marks, &mut path, &mut order)?;
+        proof {
+            assert forall|v: usize|
+                v < marks@.len() && #[trigger] marks@[v as int] is Done implies exists|k: int|
+                0 <= k < i + 1 && #[trigger] reaches(graph@, roots@[k], v) by {
+                if !(before[v as int] is Done) {
+                    assert(reaches(graph@, roots@[i as int], v));
+                }
+            }
+        }
+        i += 1;
+    }
+    proof {
+        reveal(walking);
+        assert forall|node: usize| #[trigger] order@.contains(node) <==> reached(graph@, roots@, node) by {
+            if order@.contains(node) {
+                let p = choose|p: int| 0 <= p < order@.len() && order@[p] == node;
+                assert(marks@[order@[p] as int] is Done);
+            }
+            if reached(graph@, roots@, node) {
+                let k = choose|k: int| 0 <= k < roots@.len() && #[trigger] reaches(graph@, roots@[k], node);
+                lemma_done_reaches(graph@, marks@, path@, order@, roots@[k], node);
+            }
+        }
+        assert forall|p: int, q: int|
+            0 <= p < order@.len() && 0 <= q < order@.len() && is_edge(
+                graph@,
+                #[trigger] order@[p],
+                #[trigger] order@[q],
+            ) implies q < p by {}
+    }
+    Ok(order)
 }
 
 /// Sort the nodes of `graph` so that each follows its successors, or
@@ -502,28 +786,10 @@ pub fn topological_order(graph: &[Vec<usize>]) -> (result: Result<Vec<usize>, Ve
             Err(cycle) => is_cycle(graph@, cycle@) && distinct(cycle@),
         },
 {
-    let mut marks = Vec::new();
-    while marks.len() < graph.len()
-        invariant
-            marks.len() <= graph.len(),
-            forall|v: int| 0 <= v < marks@.len() ==> #[trigger] marks@[v] is New,
-            new_count(marks@) == marks@.len(),
-        decreases graph.len() - marks.len(),
-    {
-        proof {
-            assert(marks@.push(Mark::New).drop_last() =~= marks@);
-        }
-        marks.push(Mark::New);
-    }
+    let mut marks = new_walk(graph);
     let mut path = Vec::new();
     let mut order = Vec::new();
     let mut node = 0;
-    proof {
-        assert(walking(graph@, marks@, path@, order@)) by {
-            reveal(walking);
-            reveal(distinct);
-        }
-    }
     while node < graph.len()
         invariant
             in_bounds(graph@),
@@ -551,7 +817,7 @@ pub fn topological_order(graph: &[Vec<usize>]) -> (result: Result<Vec<usize>, Ve
 
 #[cfg(test)]
 mod tests {
-    use super::topological_order;
+    use super::{postorder_from, topological_order};
 
     /// Verus proves the answer is valid; which valid answer comes
     /// back is plain code, and build plans follow it.
@@ -560,6 +826,14 @@ mod tests {
         // 0 -> {2, 1}, 1 -> 3, 2 -> 3, and 4 alone.
         let graph = [vec![2, 1], vec![3], vec![3], vec![], vec![]];
         assert_eq!(topological_order(&graph), Ok(vec![3, 2, 1, 0, 4]));
+    }
+
+    #[test]
+    fn finishes_only_the_nodes_the_roots_reach() {
+        // 0 -> {2, 1}, 1 -> 3, 2 -> 3, and 4 -> 3 unreachable from the roots.
+        let graph = [vec![2, 1], vec![3], vec![3], vec![], vec![3]];
+        assert_eq!(postorder_from(&graph, &[0]), Ok(vec![3, 2, 1, 0]));
+        assert_eq!(postorder_from(&graph, &[1, 0]), Ok(vec![3, 1, 2, 0]));
     }
 
     #[test]

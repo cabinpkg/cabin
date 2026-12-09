@@ -3,7 +3,7 @@ use crate::{LibraryExport, PlannedStandardError, StandardViolation};
 use cabin_core::{SourceLanguage, Target, TargetKind, macro_name};
 use cabin_driver::Dialect;
 use cabin_workspace::PackageGraph;
-use cabin_workspace::topo::topological_order;
+use cabin_workspace::topo::{postorder_from, topological_order};
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -358,34 +358,43 @@ fn macro_value(define: &str) -> &str {
 }
 
 /// Every node reachable from `roots`, each before the nodes it
-/// reaches (the reverse postorder of a depth-first walk) as long as
-/// the walked graph is acyclic.
+/// reaches (the reverse postorder of a depth-first walk).
+///
+/// The walked graph is acyclic: its edges are target edges, which
+/// `topo_sort_targets` has already ordered, or the package edges those
+/// lie along, which the workspace loader has.
+///
+/// A node's successors are walked in the order `successors` lists
+/// them, which the order of a link line's libraries follows.
 fn reverse_postorder<T: Copy + Eq + std::hash::Hash>(
     roots: impl IntoIterator<Item = T>,
     successors: &dyn Fn(T) -> Vec<T>,
 ) -> Vec<T> {
-    fn visit<T: Copy + Eq + std::hash::Hash>(
-        node: T,
-        successors: &dyn Fn(T) -> Vec<T>,
-        seen: &mut HashSet<T>,
-        post: &mut Vec<T>,
-    ) {
-        if !seen.insert(node) {
-            return;
-        }
-        for next in successors(node) {
-            visit(next, successors, seen, post);
-        }
-        post.push(node);
+    let mut nodes = Vec::new();
+    let mut index = HashMap::new();
+    let mut intern = |node: T, nodes: &mut Vec<T>| {
+        *index.entry(node).or_insert_with(|| {
+            nodes.push(node);
+            nodes.len() - 1
+        })
+    };
+    let roots: Vec<usize> = roots
+        .into_iter()
+        .map(|root| intern(root, &mut nodes))
+        .collect();
+    let mut graph = Vec::new();
+    while graph.len() < nodes.len() {
+        let next = successors(nodes[graph.len()]);
+        graph.push(
+            next.into_iter()
+                .map(|node| intern(node, &mut nodes))
+                .collect(),
+        );
     }
-
-    let mut seen = HashSet::new();
-    let mut post = Vec::new();
-    for root in roots {
-        visit(root, successors, &mut seen, &mut post);
-    }
-    post.reverse();
-    post
+    let mut order = postorder_from(&graph, &roots)
+        .expect("the target and package graphs a link walks are acyclic");
+    order.reverse();
+    order.into_iter().map(|node| nodes[node]).collect()
 }
 
 /// Every target `start` depends on, through any edge but one to a
