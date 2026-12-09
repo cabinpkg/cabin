@@ -478,4 +478,56 @@ version = "0.1.0"
 
     assert!(read(&dir.path().join("outer/src/main.cc")).contains(MARKER));
     assert!(!read(&dir.path().join("outer/nested/src/main.cc")).contains(MARKER));
+
+    // The directory of `outer` holds the selected root and must not
+    // be excluded with it.
+    dir.child("outer/src/main.cc")
+        .write_str("int outer() {}\n")
+        .unwrap();
+    cabin_with_fake_formatter()
+        .current_dir(dir.path())
+        .args(["fmt", "-p", "nested"])
+        .assert()
+        .success();
+    assert!(read(&dir.path().join("outer/nested/src/main.cc")).contains(MARKER));
+    assert!(!read(&dir.path().join("outer/src/main.cc")).contains(MARKER));
+}
+
+#[test]
+fn unselected_package_between_two_selected_ones_is_not_walked() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[workspace]
+members = ["outer", "outer/middle", "outer/middle/nested"]
+"#,
+        )
+        .unwrap();
+    for (path, name) in [
+        ("outer", "outer"),
+        ("outer/middle", "middle"),
+        ("outer/middle/nested", "nested"),
+    ] {
+        dir.child(format!("{path}/cabin.toml"))
+            .write_str(&format!(
+                r#"[package]
+name = "{name}"
+version = "0.1.0"
+"#
+            ))
+            .unwrap();
+        dir.child(format!("{path}/src/main.c"))
+            .write_str("int f(void) {}\n")
+            .unwrap();
+    }
+
+    cabin_with_fake_formatter()
+        .current_dir(dir.path())
+        .args(["fmt", "-p", "outer", "-p", "nested"])
+        .assert()
+        .success();
+
+    assert!(read(&dir.path().join("outer/src/main.c")).contains(MARKER));
+    assert!(!read(&dir.path().join("outer/middle/src/main.c")).contains(MARKER));
+    assert!(read(&dir.path().join("outer/middle/nested/src/main.c")).contains(MARKER));
 }

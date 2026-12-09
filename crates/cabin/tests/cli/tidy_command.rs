@@ -1013,6 +1013,19 @@ sources = ["src/main.cc"]
         !body.contains("outer/nested/src/main.cc"),
         "nested member's sources leaked into outer's tidy: {body}"
     );
+
+    // The directory of `outer` holds the selected root and must not
+    // be excluded with it.
+    let record = dir.path().join("argv-nested.log");
+    cabin_with_fake_tidy()
+        .current_dir(dir.path())
+        .env("CABIN_FAKE_TIDY_RECORD", &record)
+        .args(["tidy", "-p", "nested"])
+        .assert()
+        .success();
+    let body = normalize(&std::fs::read_to_string(&record).unwrap());
+    assert!(body.contains("outer/nested/src/main.cc"), "{body}");
+    assert!(!body.contains("outer/src/main.cc"), "{body}");
 }
 
 #[test]
