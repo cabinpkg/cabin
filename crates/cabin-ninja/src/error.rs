@@ -16,12 +16,12 @@ pub enum NinjaError {
     #[error("failed to serialize compile_commands.json: {0}")]
     Json(#[from] serde_json::Error),
 
-    /// A path token carried a literal `\n` or `\r`.  Ninja has no
-    /// escape for either in token positions: a newline ends the
-    /// build statement, and a lone carriage return trips Ninja's
-    /// lexer with a "lexing error".
+    /// A path token carried a literal `\n`, `\r`, or NUL.  Ninja has
+    /// no escape for any of them in token positions: a newline ends the
+    /// build statement, a carriage return that does not precede one is
+    /// a "lexing error", and a NUL is read as the end of the file.
     #[error(
-        "path {} contains a newline or carriage return; cannot be encoded in Ninja syntax",
+        "path {} contains a newline, carriage return, or NUL; cannot be encoded in Ninja syntax",
         .0.display()
     )]
     PathHasNewline(PathBuf),
@@ -35,12 +35,13 @@ pub enum NinjaError {
     DyndepPathHasPipe(PathBuf),
 
     /// A Ninja variable value (e.g. `command` or `description`)
-    /// carried a literal `\n` or `\r`.  Such a value would terminate
-    /// the variable assignment line and let the next-line content be
-    /// re-parsed as a fresh Ninja statement, so we refuse it before
+    /// carried a literal `\n`, `\r`, or NUL.  A newline would end the
+    /// assignment and let what follows be read as a fresh Ninja
+    /// statement; a carriage return that does not precede one, or a
+    /// NUL, makes Ninja reject the file.  We refuse all three before
     /// the file is written.  Carries the offending value verbatim so
     /// the diagnostic points at the manifest-derived input.
-    #[error("Ninja variable value contains a newline or carriage return: {0:?}")]
+    #[error("Ninja variable value contains a newline, carriage return, or NUL: {0:?}")]
     ValueHasNewline(String),
 
     /// A command argument could not be safely encoded as a POSIX

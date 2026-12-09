@@ -10,6 +10,7 @@ use cabin_driver::{
 use cabin_fs::write_atomic;
 
 use crate::error::NinjaError;
+use crate::escape::{escape_dyndep_path, escape_path, escape_value};
 
 /// The file beside `build.ninja` that records the detected toolchain.
 /// Every edge depends on it, so a compiler replaced at the same path
@@ -153,8 +154,8 @@ fn holds(path: &Path, body: &[u8]) -> bool {
 ///
 /// # Errors
 /// Returns [`NinjaError::PathHasNewline`] when a path token contains a
-/// newline or carriage return, [`NinjaError::ValueHasNewline`] when a command or
-/// description value contains a newline or carriage return, and
+/// newline, carriage return, or NUL, [`NinjaError::ValueHasNewline`] when a
+/// command or description value contains one, and
 /// [`NinjaError::UnquotableArgument`] when a command argument cannot be
 /// shell-quoted.
 #[tracing::instrument(level = "debug", skip_all)]
@@ -466,10 +467,11 @@ fn write_edge(
     if let Some(dyndep) = &action.dyndep {
         out.push_str(" || ");
         out.push_str(&escape_path(dyndep.as_str())?);
-        out.push_str("\n  dyndep = ");
-        out.push_str(&escape_path(dyndep.as_str())?);
     }
     out.push('\n');
+    if let Some(dyndep) = &action.dyndep {
+        write_var(out, "dyndep", dyndep.as_str())?;
+    }
 
     let runner = runner.to_string_lossy().into_owned();
     let through = |verb: &str, file: &camino::Utf8PathBuf, argv: Vec<String>| -> Vec<String> {
@@ -614,53 +616,6 @@ fn response_file_bindings(
 fn write_var(out: &mut String, key: &str, value: &str) -> Result<(), NinjaError> {
     let _ = writeln!(out, "  {key} = {}", escape_value(value)?);
     Ok(())
-}
-
-/// Escape a path for use as a token inside a Ninja `build` edge.
-///
-/// In token positions, Ninja recognizes `$$` for a literal `$`, `$ ` for a
-/// literal space, and `$:` for a literal colon.  A `|` would separate
-/// implicit inputs and `$|` is no escape, so it is spelled `${pipe}`, a
-/// reference to the file-level `pipe = |` [`render_build_ninja`] writes.
-/// A literal newline cannot be represented and is rejected; a lone
-/// carriage return has no escape either and trips Ninja's lexer ("lexing
-/// error"), so it is rejected the same way.
-pub(crate) fn escape_path(s: &str) -> Result<String, NinjaError> {
-    if s.contains('\n') || s.contains('\r') {
-        return Err(NinjaError::PathHasNewline(s.into()));
-    }
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            ' ' => out.push_str("$ "),
-            ':' => out.push_str("$:"),
-            '$' => out.push_str("$$"),
-            '|' => out.push_str("${pipe}"),
-            other => out.push(other),
-        }
-    }
-    Ok(out)
-}
-
-/// [`escape_path`] for a dyndep file, which has no `pipe` variable.
-pub(crate) fn escape_dyndep_path(s: &str) -> Result<String, NinjaError> {
-    if s.contains('|') {
-        return Err(NinjaError::DyndepPathHasPipe(s.into()));
-    }
-    escape_path(s)
-}
-
-/// Escape a value for the right-hand side of a Ninja variable assignment.
-///
-/// In value positions `$` is special (used for variable references and
-/// line continuation).  Spaces are preserved verbatim.  A literal `\n` or
-/// `\r` would terminate the variable line and is rejected so a
-/// manifest-derived value cannot inject sibling Ninja declarations.
-pub(crate) fn escape_value(s: &str) -> Result<String, NinjaError> {
-    if s.contains('\n') || s.contains('\r') {
-        return Err(NinjaError::ValueHasNewline(s.to_owned()));
-    }
-    Ok(s.replace('$', "$$"))
 }
 
 /// Join an argv into the single command string Ninja will hand to the
@@ -1143,16 +1098,23 @@ mod tests {
         assert_eq!(escape_path("pi|pe").unwrap(), "pi${pipe}pe");
         assert!(escape_path("with\nnewline").is_err());
         assert!(escape_path("with\rcarriage-return").is_err());
+        assert!(escape_path("with\0nul").is_err());
     }
 
     #[test]
-    fn escape_value_only_doubles_dollars() {
+    fn escape_value_doubles_dollars_and_keeps_a_leading_space() {
         assert_eq!(escape_value("hello world").unwrap(), "hello world");
         assert_eq!(escape_value("$VAR").unwrap(), "$$VAR");
+        // Ninja skips the spaces after `=`, so only a leading one needs `$ `.
+        assert_eq!(escape_value(" x  y").unwrap(), "$ x  y");
     }
 
     #[test]
-    fn escape_value_rejects_newlines_and_carriage_returns() {
+    fn escape_value_rejects_newlines_carriage_returns_and_nul() {
+        assert_matches!(
+            escape_value("foo\0bar"),
+            Err(NinjaError::ValueHasNewline(_))
+        );
         assert_matches!(
             escape_value("foo\nbar"),
             Err(NinjaError::ValueHasNewline(_))

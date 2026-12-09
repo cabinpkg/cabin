@@ -20,6 +20,7 @@ serde_json = { workspace = true }
 shlex = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+vstd = { workspace = true }
 
 [dev-dependencies]
 assert_fs = { workspace = true }
@@ -39,3 +40,6 @@ required-features = ["test-fake-ninja"]
 
 [lints]
 workspace = true
+
+[package.metadata.verus]
+verify = true
