@@ -609,8 +609,8 @@ re-invoke the incremental build) but does not pick up Cabin-level changes.
 Ninja reads paths in two syntaxes: its own manifest, and the Makefile depfiles GCC and Clang write.
 
 - In `build.ninja`, `$`, space, and `:` have `$` escapes.  `|` has none and is spelled `${pipe}`,
-  a reference to a file-level variable holding `|`.  A newline or carriage return cannot appear in
-  a Ninja path, so a path containing one is rejected.  The file that orders the compiles of
+  a reference to a file-level variable holding `|`.  A newline, carriage return, or NUL cannot
+  appear in a Ninja path, so a path containing one is rejected.  The file that orders the compiles of
   [C++ modules](targets.md#c-modules) has no variables, so a build of C++ modules is refused
   when its build directory or the path of one of its sources below the package contains `|`.
   GCC takes what follows a `?` in the path of the module map it is given for something else, so

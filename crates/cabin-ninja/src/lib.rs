@@ -14,7 +14,13 @@
 mod collate;
 pub mod compile_commands;
 pub mod depfile;
+#[cfg_attr(verus_only, verus::trusted)]
 pub mod error;
+mod escape;
+#[cfg(verus_only)]
+mod lexer_model;
+#[cfg_attr(verus_only, verus::trusted)]
+mod trusted;
 pub mod writer;
 
 pub use collate::{CollateError, collate_modules};

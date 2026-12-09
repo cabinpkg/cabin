@@ -573,6 +573,7 @@ dependencies = [
  "shlex 2.0.1",
  "thiserror",
  "tracing",
+ "vstd",
 ]
 
 [[package]]

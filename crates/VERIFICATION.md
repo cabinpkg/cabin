@@ -2,7 +2,9 @@
 
 [Verus](https://github.com/verus-lang/verus) proves, for every input, contracts of some of the
 functions Cabin runs.  The proofs are annotations on those functions: there is no second
-implementation, model, or generated file.
+implementation or model of Cabin's code, and no generated file.  The one hand-written model is
+of a program Cabin does not own, the part of Ninja's lexer that `cabin-ninja`'s escaping is
+proved against.
 
 ```sh
 cargo verify
@@ -12,6 +14,7 @@ cargo verify
 |---|---|---|
 | `cabin-core` | what a language-standard requirement accepts, and what joining two means | `cabin-core/VERIFICATION.md` |
 | `cabin-driver` | what each Ninja edge declares for its action, which files a build writes, and that a checked build's files do not collide | `cabin-driver/VERIFICATION.md` |
+| `cabin-ninja` | that the spellings of a path and of a variable's value in Ninja syntax are read back by Ninja's lexer as the text they came from | `cabin-ninja/VERIFICATION.md` |
 | `cabin-workspace` | the order dependencies are visited in, that a reported dependency cycle is one, and which levels a requirement composed over public dependencies accepts | `cabin-workspace/VERIFICATION.md` |
 
 Each document states its crate's contracts, what it leaves unproved, and what it assumes.

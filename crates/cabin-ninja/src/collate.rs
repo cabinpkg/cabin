@@ -27,7 +27,8 @@ use serde::{Deserialize, Serialize};
 use cabin_driver::{CollateAction, ModuleFormat};
 
 use crate::NinjaError;
-use crate::writer::{escape_dyndep_path, write_if_changed};
+use crate::escape::escape_dyndep_path;
+use crate::writer::write_if_changed;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CollateError {
