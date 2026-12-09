@@ -459,13 +459,11 @@ sources = ["src/child.c"]
 /// C++20, the least its interface admits.  The
 /// archive also carries the program `src/tool.c` and `src/broken.c`,
 /// which does not compile.  Returns the port's manifest.
-pub(crate) fn write_answer_port(dir: &Path) -> String {
-    let port = dir.join("port");
-    let _ = fs::remove_dir_all(&port);
-    let files = [
-        (
-            "include/answer.h",
-            r#"#ifdef __cplusplus
+/// The upstream archive [`write_answer_port`] pins.
+pub(crate) const ANSWER_UPSTREAM: [(&str, &str); 4] = [
+    (
+        "include/answer.h",
+        r#"#ifdef __cplusplus
 extern "C" {
 #endif
 int answer(void);
@@ -473,12 +471,16 @@ int answer(void);
 }
 #endif
 "#,
-        ),
-        ("src/answer.c", "int answer(void) { return 1; }\n"),
-        ("src/tool.c", "int main(void) { return 0; }\n"),
-        ("src/broken.c", "#error the program does not compile\n"),
-    ]
-    .map(|(path, body)| (path.to_owned(), body.to_owned()));
+    ),
+    ("src/answer.c", "int answer(void) { return 1; }\n"),
+    ("src/tool.c", "int main(void) { return 0; }\n"),
+    ("src/broken.c", "#error the program does not compile\n"),
+];
+
+pub(crate) fn write_answer_port(dir: &Path) -> String {
+    let port = dir.join("port");
+    let _ = fs::remove_dir_all(&port);
+    let files = ANSWER_UPSTREAM.map(|(path, body)| (path.to_owned(), body.to_owned()));
     let upstream = dir.join("answer-1.0.tar.gz");
     let pin = write_upstream_archive(&upstream, "answer-1.0", &files);
     let cached = dir.join(format!("cache/upstream/sha256/{pin}.tar.gz"));

@@ -42,7 +42,7 @@ pub use consumer::{GENERATED_CONSUMER, GeneratedConsumer, generated_consumer};
 pub use dry_run::{DryRunReport, DryRunRequest, dry_run, write_dry_run};
 pub use error::PublishError;
 pub use lints::{LintFinding, LintSeverity, manifest_findings, patch_release_findings};
-pub use record::{CiRun, VerificationRecord, VerifiedPackage, record_key, tree_digest};
+pub use record::{Built, CiRun, VerificationRecord, VerifiedPackage, record_key, tree_digest};
 pub use registry::{
     RegistryPublishReport, RegistryPublishWorkflow, dry_run_against_file_registry,
     publish_staged_to_file_registry, publish_to_file_registry, require_license,

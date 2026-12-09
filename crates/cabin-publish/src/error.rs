@@ -119,6 +119,14 @@ using identifiers exactly as listed at https://spdx.org/licenses/ (local-only bu
         column: usize,
     },
 
+    /// `cabin publish --verified` given a record another version of
+    /// Cabin wrote.
+    #[error(
+        "the record is not of this Cabin, {}; uploaded nothing",
+        env!("CARGO_PKG_VERSION")
+    )]
+    RecordOfAnotherCabin,
+
     /// `cabin publish --verified` given the record of another run.
     #[error("the record is not of this {current}; uploaded nothing")]
     RecordOfAnotherRun { current: String },

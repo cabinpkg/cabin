@@ -2599,6 +2599,19 @@ format = "tar.gz"
     assert!(!dir.path().join("registry").exists());
 }
 
+/// `package`'s recorded `built`, less the one toolchain that built it.
+fn built_by_one_toolchain(package: &serde_json::Value) -> serde_json::Value {
+    let mut built = package["built"].clone();
+    let toolchains = built.as_object_mut().unwrap().remove("toolchains").unwrap();
+    assert_eq!(toolchains.as_array().unwrap().len(), 1, "{package}");
+    for tool in ["cc", "cxx", "ar"] {
+        let tool = toolchains[0][tool].as_object().unwrap();
+        assert!(tool.contains_key("kind"), "{package}");
+        assert!(!tool.contains_key("raw_version_line"), "{package}");
+    }
+    built
+}
+
 /// A port verified by `--dry-run --record`, where no credential is, is
 /// uploaded by `--verified` without building, testing or fetching
 /// anything, but only while the record lists exactly what the upload
@@ -2608,8 +2621,40 @@ fn a_recorded_verification_lets_another_job_upload_a_port() {
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     let port = dir.path().join("port");
-    crate::publish_verify::write_answer_port(dir.path());
+    let manifest = crate::publish_verify::write_answer_port(dir.path());
     crate::publish_verify::write_consumer_package(&port, "probe", "[dependencies]", true);
+    // A consumer that also builds the port for the build machine, with
+    // a feature only that build enables.
+    fs::write(
+        port.join("cabin.toml"),
+        format!("{manifest}\n[features]\nextra = []\n"),
+    )
+    .unwrap();
+    for (path, body) in [
+        (
+            "cabin.toml",
+            r#"[package]
+name = "tool"
+version = "0.1.0"
+c-standard = "c11"
+
+[dependencies]
+"cabin-ports/answer" = "=1.0.0"
+
+[build-dependencies]
+"cabin-ports/answer" = { version = "=1.0.0", features = ["extra"] }
+
+[target.tool]
+type = "test"
+sources = ["tool.c"]
+"#,
+        ),
+        ("tool.c", "int main(void) { return 0; }\n"),
+    ] {
+        assert_fs::fixture::ChildPath::new(port.join("tests/tool").join(path))
+            .write_str(body)
+            .unwrap();
+    }
     let api = RemoteRegistryServer::start(true, false, &[201]);
     let record = dir.path().join("record.json");
     let publish = |index: &str, run: &str| {
@@ -2634,6 +2679,40 @@ fn a_recorded_verification_lets_another_job_upload_a_port() {
         .success();
     let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).to_string();
     assert!(stdout.contains("test probe:probe ... ok"), "{stdout}");
+    // The record says what was built: with which compilers, from which
+    // upstream archive, and the tree a consumer rebuilds from the
+    // recipe - the upstream files, patched, under the recipe's own.
+    let recorded: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
+    let package = &recorded["packages"]["cabin-ports/answer 1.0.0"];
+    assert!(
+        manifest.contains(package["upstream"].as_str().unwrap()),
+        "{recorded}"
+    );
+    let tree = dir.path().join("tree");
+    for (path, body) in crate::publish_verify::ANSWER_UPSTREAM {
+        assert_fs::fixture::ChildPath::new(tree.join(path))
+            .write_str(body)
+            .unwrap();
+    }
+    fs::write(
+        tree.join("src/answer.c"),
+        "int answer(void) { return 42; }\n",
+    )
+    .unwrap();
+    for recipe in ["cabin.toml", "patches/answer.patch"] {
+        assert_fs::fixture::ChildPath::new(tree.join(recipe))
+            .write_binary(&fs::read(port.join(recipe)).unwrap())
+            .unwrap();
+    }
+    assert_eq!(
+        built_by_one_toolchain(package),
+        serde_json::json!({
+            "features": ["default", "extra"],
+            "dependencies": {},
+            "tree": cabin_publish::tree_digest(&tree).unwrap(),
+        })
+    );
 
     // No compiler, and no upstream archive: the upload's cache is empty
     // and the archive's URL does not resolve.
@@ -2735,7 +2814,7 @@ fn publish_builds_against_the_remote_registry_before_any_upload() {
         config.replace("\"kind\"", &format!("\"api\": \"{}\", \"kind\"", api.url)),
     )
     .unwrap();
-    let index = crate::sparse_http::TestServer::serve(registry);
+    let index = crate::sparse_http::TestServer::serve(registry.clone());
 
     let app = dir.path().join("app");
     let write_app = |dependency: &str| {
@@ -2749,6 +2828,10 @@ c-standard = "c11"
 
 [dependencies]
 "{dependency}" = "0.1.0"
+
+[features]
+default = ["fast"]
+fast = []
 
 [target.app]
 type = "executable"
@@ -2791,6 +2874,39 @@ deps = ["{dependency}"]
         assert_eq!(puts.len(), 1);
         assert_eq!(puts[0].path, "/api/v1/packages/acme/app/0.1.0");
     }
+
+    // A dry-run's record names the features it built and each registry
+    // archive it read; no upstream, tests or tree for a package that is
+    // no port.
+    let record = dir.path().join("record.json");
+    publish()
+        .args(["--dry-run", "--output-dir"])
+        .arg(dir.path().join("staging"))
+        .arg("--record")
+        .arg(&record)
+        .assert()
+        .success();
+    let recorded: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap();
+    let archives: Vec<_> = fs::read_dir(registry.join("archives/acme/demo"))
+        .unwrap()
+        .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(archives.len(), 1);
+    let app = recorded["packages"]["acme/app 0.1.0"].as_object().unwrap();
+    assert_eq!(
+        app.keys().collect::<Vec<_>>(),
+        ["archive", "metadata", "index", "built"]
+    );
+    assert_eq!(
+        built_by_one_toolchain(&recorded["packages"]["acme/app 0.1.0"]),
+        serde_json::json!({
+            "features": ["default", "fast"],
+            "dependencies": {
+                "acme/demo 0.1.0": cabin_core::Checksum::of_bytes(&archives[0]),
+            },
+        })
+    );
 
     // Offline, a dry-run cannot read that dependency over HTTP.
     let assertion = publish()

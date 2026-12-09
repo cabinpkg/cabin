@@ -25,7 +25,7 @@ use anyhow::{Context, Result, bail};
 use cabin_build::ManifestTargetSelector;
 use cabin_core::TargetKind;
 use cabin_package::StagedPackage;
-use cabin_publish::GENERATED_CONSUMER;
+use cabin_publish::{Built, GENERATED_CONSUMER};
 use camino::Utf8Path;
 
 use super::build_prep::{
@@ -47,19 +47,65 @@ pub(super) fn file_registry(dir: &Path) -> Result<ResolvedIndexSource> {
     })
 }
 
-/// Verify every package of `batch`.  Each comes with the manifest it
-/// was staged from and the registry its dependencies are read from,
-/// `None` when there is none to read and the batch is its own only
-/// source.  `token` is the credential for those registries when it is
-/// not a stored one; `test_timeout` limits each consumer test of a
-/// port.
+/// Add `prepared`, a build of `package`, to `built`.  The source tree
+/// of a `port` is digested before anything is built in it.
+fn note(built: &mut Built, prepared: &PreparedWorkspace, package: &str, port: bool) -> Result<()> {
+    let mut toolchain = prepared.detection_report.build_identity();
+    for tool in ["cc", "cxx", "ar"] {
+        // A banner can name where its tool is installed.
+        if let Some(tool) = toolchain[tool].as_object_mut() {
+            tool.remove("raw_version_line");
+        }
+    }
+    if !built.toolchains.contains(&toolchain) {
+        built.toolchains.push(toolchain);
+    }
+    if let Some(index) = prepared.graph.index_of(package) {
+        // A build dependency is built for the build machine, with
+        // features resolved apart.
+        let contexts = [
+            Some(&prepared.enabled_features),
+            prepared
+                .build_context
+                .as_ref()
+                .map(|context| &context.enabled_features),
+        ];
+        for features in contexts.into_iter().flatten() {
+            built
+                .features
+                .extend(features.get(&index).into_iter().flatten().cloned());
+        }
+        if port && built.tree.is_none() {
+            let tree = &prepared.graph.packages[index].manifest_dir;
+            built.tree = Some(
+                cabin_publish::tree_digest(tree)
+                    .with_context(|| format!("failed to read {}", tree.display()))?,
+            );
+        }
+    }
+    built.dependencies.extend(
+        prepared
+            .checksums
+            .iter()
+            .filter(|((name, _), _)| name != package)
+            .map(|((name, version), checksum)| (format!("{name} {version}"), checksum.clone())),
+    );
+    Ok(())
+}
+
+/// Verify every package of `batch`, in its order.  Each comes with the
+/// manifest it was staged from and the registry its dependencies are
+/// read from, `None` when there is none to read and the batch is its
+/// own only source.  `token` is the credential for those registries
+/// when it is not a stored one; `test_timeout` limits each consumer
+/// test of a port.
 pub(super) fn verify(
     batch: &[(&StagedPackage, &Path, Option<ResolvedIndexSource>)],
     token: Option<&cabin_credentials::Token>,
     test_timeout: Option<Duration>,
     reporter: Reporter,
     color: cabin_core::ColorChoice,
-) -> Result<()> {
+) -> Result<Vec<Built>> {
     // Dropped, and so deleted, after everything that holds a file in it.
     let scratch = tempfile::Builder::new()
         .prefix("cabin-publish-")
@@ -72,6 +118,7 @@ pub(super) fn verify(
         names.insert(staged.name.clone());
     }
     let candidates_alone = file_registry(&registry)?;
+    let mut all = Vec::new();
     for (number, (staged, manifest_path, target)) in batch.iter().enumerate() {
         let target = target.as_ref().unwrap_or(&candidates_alone);
         reporter.status(
@@ -104,15 +151,15 @@ pub(super) fn verify(
                 "building its packaged archive",
             )
         };
-        verified.with_context(|| {
+        all.push(verified.with_context(|| {
             format!(
                 "failed to verify `{} {}` by {how}",
                 staged.name.as_str(),
                 staged.version
             )
-        })?;
+        })?);
     }
-    Ok(())
+    Ok(all)
 }
 
 fn build(
@@ -121,7 +168,7 @@ fn build(
     candidates: &Candidates<'_>,
     reporter: Reporter,
     color: cabin_core::ColorChoice,
-) -> Result<()> {
+) -> Result<Built> {
     let archive = work.join("archive.zip");
     let package = work.join("package");
     fs::create_dir_all(work).with_context(|| format!("failed to create {}", work.display()))?;
@@ -142,9 +189,11 @@ fn build(
         candidates,
         reporter,
     )?;
+    let mut built = Built::default();
+    note(&mut built, &prepared, staged.name.as_str(), false)?;
     let jobs = super::config::resolve_build_jobs(None, &prepared.effective_config)?;
     build_prepared(&prepared, None, false, color, jobs, reporter)?;
-    Ok(())
+    Ok(built)
 }
 
 /// Test the port `staged` through its consumers in `tests`: the
@@ -160,8 +209,9 @@ fn test_port(
     timeout: Option<Duration>,
     reporter: Reporter,
     color: cabin_core::ColorChoice,
-) -> Result<()> {
+) -> Result<Built> {
     let port = staged.name.as_str();
+    let mut built = Built::default();
     let generated =
         cabin_publish::generated_consumer(&staged.package, |file| tests.join(file).is_file())?;
     let consumer = work.join("consumer");
@@ -196,6 +246,7 @@ fn test_port(
             candidates,
             reporter,
         )?;
+        note(&mut built, &prepared, port, true)?;
         ran += build_and_run(&prepared, selectors, timeout, reporter, color)?;
     }
 
@@ -335,6 +386,7 @@ fn test_port(
                 path.display()
             );
         }
+        note(&mut built, &prepared, port, true)?;
         ran += build_and_run(&prepared, selectors, timeout, reporter, color)?;
     }
     if ran == 0 {
@@ -344,7 +396,7 @@ fn test_port(
             tests.display()
         );
     }
-    Ok(())
+    Ok(built)
 }
 
 /// Prepare the workspace of `manifest` for a verifying build in

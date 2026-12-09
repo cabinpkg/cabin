@@ -436,13 +436,23 @@ building, testing or downloading anything.  The upload stages every package agai
 sources and uploads only when the record lists each one with what it stages:
 
 - the checksum of its archive and of its canonical metadata;
-- for a port, a digest of its `tests/` directory;
+- for a port, the checksum of the upstream archive it pins and a digest of its `tests/` directory;
 - the registry its dependencies were read from, which must be the registry the upload targets.
 
-The record must also come from the same GitHub Actions run: the repository, commit and run id
-the runner sets (`GITHUB_REPOSITORY`, `GITHUB_SHA`, `GITHUB_RUN_ID`) must match, while a re-run's
-attempt number may differ.  Outside GitHub Actions, neither side may name a run.  Otherwise
-nothing is uploaded.  The record never changes the bytes uploaded, but the code verification runs
-could have written it, so it shows that verification passed only as far as the job that ran it is
-trusted.  Keep it outside the packages it lists, or in `dist/`, since a file added to a
-package changes its archive.
+The record must also come from the same version of Cabin and the same GitHub Actions run: the
+repository, commit and run id the runner sets (`GITHUB_REPOSITORY`, `GITHUB_SHA`, `GITHUB_RUN_ID`)
+must match, while a re-run's attempt number may differ.  Outside GitHub Actions, neither side may
+name a run.  Otherwise nothing is uploaded.  The record never changes the bytes uploaded, but the
+code verification runs could have written it, so it shows that verification passed only as far as
+the job that ran it is trusted.  Keep it outside the packages it lists, or in `dist/`, since a
+file added to a package changes its archive.
+
+The record also says what the verifying builds were, which an upload, building nothing, does not
+check: `host`, the operating system and architecture; and under each package's `built`, its
+`toolchains`, the kind, version and target of each distinct set of C compiler, C++ compiler and
+archiver among them, the `features` of the package that were enabled, the checksum of each other
+archive they read as `dependencies`, from the registry or from the packages verified with it, and
+for a port the `tree` digest of the source tree they built, which is rebuilt from its recipe unless
+the cache already holds it.  That digest and the one of `tests/` are the SHA-256 of one line per
+file, in byte order of the file's `/`-separated path: the path, a NUL byte, the file's
+`sha256:<hex>` checksum and a newline.
