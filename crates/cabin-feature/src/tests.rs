@@ -1105,3 +1105,218 @@ fn dep_colon_accepts_an_optional_declaration_only_another_platform_keeps() {
     assert_eq!(on(&linux).included, BTreeSet::from([0]));
     assert_eq!(on(&windows).included, BTreeSet::from([0, 1]));
 }
+
+/// A package of a generated graph: its dependencies, its default
+/// features, and its feature table.
+type Generated = (Vec<Dependency>, Vec<String>, Vec<(String, Vec<String>)>);
+
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        // Knuth's MMIX multiplier and increment.
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005);
+        self.0 = self.0.wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(self.0 >> 33).unwrap() % sides
+    }
+
+    fn coin(&mut self) -> bool {
+        self.roll(2) == 1
+    }
+
+    fn shuffle<T>(&mut self, items: &mut [T]) {
+        for last in (1..items.len()).rev() {
+            items.swap(last, self.roll(last + 1));
+        }
+    }
+}
+
+/// Packages `p0`, `p1`, ..., each depending on some of the later
+/// ones, with features `f0`, `f1`, ... whose entries imply a later
+/// feature, enable an optional dependency, or request a feature of a
+/// dependency.
+fn generate(dice: &mut Dice) -> Vec<Generated> {
+    let count = 2 + dice.roll(3);
+    let declared: Vec<Vec<String>> = (0..count)
+        .map(|_| (0..dice.roll(4)).map(|f| format!("f{f}")).collect())
+        .collect();
+    let mut packages = Vec::new();
+    for package in 0..count {
+        let mut deps = Vec::new();
+        for (target, theirs) in declared.iter().enumerate().skip(package + 1) {
+            if dice.coin() {
+                let requested = theirs.iter().filter(|_| dice.coin());
+                let requested: Vec<&str> = requested.map(String::as_str).collect();
+                let (optional, defaults) = (dice.coin(), dice.coin());
+                let name = format!("p{target}");
+                deps.push(dep_normal_with(&name, optional, &requested, defaults));
+            }
+        }
+        let default = declared[package].iter().filter(|_| dice.coin());
+        let default = default.cloned().collect();
+        let mut table = Vec::new();
+        for (feature, name) in declared[package].iter().enumerate() {
+            let mut entries = Vec::new();
+            for _ in 0..dice.roll(4) {
+                let later = &declared[package][feature + 1..];
+                let optional: Vec<_> = deps.iter().filter(|dep| dep.optional).collect();
+                let dep = (!deps.is_empty()).then(|| &deps[dice.roll(deps.len())]);
+                let theirs = dep.map(|dep| (dep, &declared[target_of(dep)]));
+                match (dice.roll(3), theirs) {
+                    (0, _) if !later.is_empty() => {
+                        entries.push(later[dice.roll(later.len())].clone());
+                    }
+                    (1, _) if !optional.is_empty() => {
+                        let dep = optional[dice.roll(optional.len())];
+                        entries.push(format!("dep:{}", dep.name));
+                    }
+                    (2, Some((dep, theirs))) if !theirs.is_empty() => {
+                        let feature = &theirs[dice.roll(theirs.len())];
+                        entries.push(format!("{}/{feature}", dep.name));
+                    }
+                    _ => {}
+                }
+            }
+            table.push((name.clone(), entries));
+        }
+        packages.push((deps, default, table));
+    }
+    packages
+}
+
+/// The index of the package `dep` names.
+fn target_of(dep: &Dependency) -> usize {
+    dep.name.as_str()[1..].parse().unwrap()
+}
+
+fn graph_of(packages: &[Generated]) -> PackageGraph {
+    let package = |(index, (deps, default, table)): (usize, &Generated)| {
+        let features = Features {
+            default: default.clone(),
+            features: table.iter().cloned().collect(),
+        };
+        let edges = deps.iter().map(|dep| (target_of(dep), dep.kind)).collect();
+        let package = make_project(&format!("p{index}"), deps.clone(), features);
+        (package, edges)
+    };
+    make_graph(packages.iter().enumerate().map(package).collect())
+}
+
+/// What a request on `p0` enables, by applying every rule of feature
+/// resolution until none adds anything.
+fn closure(packages: &[Generated], request: &RootFeatureRequest) -> FeatureResolution {
+    let mut resolution = FeatureResolution {
+        per_package: (0..packages.len())
+            .map(|index| (index, Default::default()))
+            .collect(),
+        included: BTreeSet::from([0]),
+        versioned_requests: BTreeMap::new(),
+    };
+    let default = || DEFAULT_FEATURE_KEY.to_owned();
+    let root = resolution.per_package.get_mut(&0).unwrap();
+    root.enabled_features
+        .extend(request.include_defaults.then(default));
+    root.enabled_features
+        .extend(request.explicit_features.iter().cloned());
+    loop {
+        let before = resolution.clone();
+        let mut enable = |package: usize, feature: String| {
+            let package = resolution.per_package.get_mut(&package).unwrap();
+            package.enabled_features.insert(feature);
+        };
+        let mut include = BTreeSet::new();
+        let mut enable_dep = BTreeSet::new();
+        for (index, (deps, defaults, table)) in packages.iter().enumerate() {
+            let package = &before.per_package[&index];
+            // An edge is active when its package is included and it
+            // is not optional, or when a feature enabled it.
+            for dep in deps {
+                let enabled = package.enabled_optional_deps.contains(dep.name.as_str());
+                if if dep.optional {
+                    enabled
+                } else {
+                    before.included.contains(&index)
+                } {
+                    include.insert(target_of(dep));
+                    if dep.default_features {
+                        enable(target_of(dep), default());
+                    }
+                    for feature in &dep.features {
+                        enable(target_of(dep), feature.clone());
+                    }
+                }
+            }
+            if package.enabled_features.contains(DEFAULT_FEATURE_KEY) {
+                for feature in defaults {
+                    enable(index, feature.clone());
+                }
+            }
+            for (name, entries) in table {
+                if !package.enabled_features.contains(name) {
+                    continue;
+                }
+                for entry in entries {
+                    let (dep, feature) = match FeatureEntry::parse(entry).unwrap() {
+                        FeatureEntry::Local(feature) => {
+                            enable(index, feature);
+                            continue;
+                        }
+                        FeatureEntry::OptionalDep(dep) => (dep, None),
+                        FeatureEntry::DepFeature { dep, feature } => (dep, Some(feature)),
+                    };
+                    let declared = deps.iter().find(|declared| declared.name.as_str() == dep);
+                    let declared = declared.unwrap();
+                    if let Some(feature) = feature {
+                        enable(target_of(declared), feature);
+                    }
+                    if declared.optional {
+                        enable_dep.insert((index, dep));
+                    }
+                }
+            }
+        }
+        resolution.included.extend(include);
+        for (index, dep) in enable_dep {
+            let package = resolution.per_package.get_mut(&index).unwrap();
+            package.enabled_optional_deps.insert(dep);
+        }
+        if resolution == before {
+            return resolution;
+        }
+    }
+}
+
+/// The worklist enables exactly what the rules imply, in whatever
+/// order a manifest declares its dependencies and feature entries.
+#[test]
+fn resolution_is_the_closure_of_its_rules_whatever_the_declaration_order() {
+    let mut dice = Dice(1);
+    let mut deep = 0;
+    for _ in 0..20_000 {
+        let mut packages = generate(&mut dice);
+        let asked = packages[0].2.iter().filter(|_| dice.coin());
+        let request = RootFeatureRequest {
+            explicit_features: asked.map(|(name, _)| name.clone()).collect(),
+            include_defaults: dice.coin(),
+            all_features: false,
+        };
+        let expected = closure(&packages, &request);
+        let direct = |index: &usize| packages[0].0.iter().any(|dep| target_of(dep) == *index);
+        let mut included = expected.included.iter();
+        deep += usize::from(included.any(|index| *index != 0 && !direct(index)));
+        let resolve = |packages: &[Generated]| {
+            resolve_features(&graph_of(packages), &[0], &request, None, &no_dev()).unwrap()
+        };
+        assert_eq!(resolve(&packages), expected, "{packages:#?} {request:?}");
+        for (deps, default, table) in &mut packages {
+            dice.shuffle(deps);
+            dice.shuffle(default);
+            for (_, entries) in table {
+                dice.shuffle(entries);
+            }
+        }
+        assert_eq!(resolve(&packages), expected, "{packages:#?} {request:?}");
+    }
+    // Many of the graphs include a package the root does not name.
+    assert!(deep > 1_000, "{deep}");
+}
