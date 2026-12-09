@@ -22,6 +22,7 @@ input.
 | `escape_path` | It returns `Err` exactly when `has_bad(s)`.  Otherwise it returns `esc_path(s)` (`$ `, `$:`, `$$` for space, `:`, `$`; `${pipe}` for `\|`), and `path_reads_back`: in path mode, followed by any delimiter (space, newline, `:`, `\|`) and anything after it, Ninja's reading of the path ends exactly where the output does (the spaces it then skips come after), it skips none of the output as whitespace before reading, and its units evaluate to `s` in every environment that binds `pipe` to `\|`. | its `ensures`, `lemma_path_theorem` |
 | `escape_dyndep_path` | It returns `Err` exactly when `has_bad(s) \|\| has_pipe(s)`.  Otherwise it is `esc_path(s)` with `dyndep_reads_back`: the same (Ninja skips none of it as whitespace before reading), and the units hold no variable reference, so the text is read the same with no `pipe` binding. | its `ensures`, `lemma_dyndep_theorem` |
 | `escape_value` | It returns `Err` exactly when `has_bad(s)`.  Otherwise it returns `esc_value(s)` (`$` doubled, a leading space spelled `$ `), and `value_reads_back`: the space-skipping that follows `=` stops at the output, and in front of any text value mode reads the output as exactly `s`, with no variable reference, followed by what that text reads as.  In front of a newline that is the whole value (`lemma_value_line`). | its `ensures`, `lemma_value_theorem` |
+| `windows_join` (`src/join.rs`) | It returns `Err` exactly when an argument holds a NUL.  Otherwise it returns `cabin-driver`'s `join_args(true, ..)` line (`rsp_line`): `windows_quote_arg`'s spelling of each argument, one space between them and nothing after the last, and that line splits back into exactly the arguments under the C runtime reader of `argv_model` (`splits_to`). | its `ensures`, `join_args`'s `ensures` |
 
 The `Err` sets are tight, not only sufficient: `lemma_path_unrepresentable`,
 `lemma_value_unrepresentable`, and `lemma_dyndep_pipe` (built on `lemma_read_avoids` and
@@ -40,8 +41,9 @@ and that its loops terminate.
   NUL, an error.
 - **Ninja versions.**  Master's lexer adds `$^`, which needs `ninja_required_version` 1.14 or
   later.  The writer emits 1.10 or 1.11, so it is read as a bad escape, and the model omits it.
-- **Everything else in Ninja's parser.**  Command quoting, rule and variable
-  names, the order of a rule's variables, and `build` statement structure are not proved.
+- **Everything else in Ninja's parser.**  A command's quoting for a POSIX shell, rule and
+  variable names, the order of a rule's variables, and `build` statement structure are not
+  proved.
   Two rule command lines, `<cabin> stamp $out -- $checkcmd` and
   `<cabin> recreate $out -- $archivecmd`, put fixed text after the spelled path of `cabin`:
   `value_reads_back` says that the path reads as its text followed by what the fixed text
@@ -58,6 +60,16 @@ and that its loops terminate.
   against its source and by hand against `ninja` 1.13.2, not extracted from it and not
   re-checked by any test.  A difference in Ninja's re2c output from the model is not
   detected.
+- **The argument reader.**  `windows_join` is proved against `argv_model`, a hand transcription
+  of the C runtime's argument parsing after `CreateProcess`, checked against Microsoft's
+  documentation.  The program name, the first token, is read by other rules; the statement
+  applies the argument rules to it too.  `CommandLineToArgvW`, `cmd.exe`, and programs with
+  their own parser are outside it, except as far as they follow the same rules.
+- **Response files.**  A GNU-form response file is spelled by `cabin-driver`'s `join_args`
+  (`cabin-driver/VERIFICATION.md`).  An argument with a newline never reaches one, because
+  `escape_value` refuses it and every response-file binding is written through it.  An empty
+  argument does, spelled `''`, which LLVM's reader before LLVM 23 reads as no argument; that
+  reader has no spelling of one, so this is not fixed.
 - **Encodings.**  The model reads characters; Ninja reads bytes.  Every escaped character is
   ASCII and a UTF-8 continuation byte is never ASCII, so each non-ASCII character is a run of
   text bytes.  This is an argument, not a proof.
@@ -66,7 +78,7 @@ and that its loops terminate.
 
 `src/trusted.rs` is the crate's `trusted` module, and it may not refer to the rest of the
 crate.  It assumes that `NinjaError` is a type the proofs learn nothing about, and that the
-three functions that build its values return a `NinjaError`.  The theorems say only that a
+four functions that build its values return a `NinjaError`.  The theorems say only that a
 function returned `Err`, not which one.
 
 The `std` calls in verified code (`String`, `str`, `char`) use `vstd`'s contracts.

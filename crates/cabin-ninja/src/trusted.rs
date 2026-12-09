@@ -32,6 +32,12 @@ pub fn dyndep_path_has_pipe(path: &str) -> NinjaError {
     NinjaError::DyndepPathHasPipe(PathBuf::from(path))
 }
 
+/// [`NinjaError::UnquotableArgument`] for `arg`.
+#[verifier::external_body]
+pub fn unquotable_argument(arg: &str) -> NinjaError {
+    NinjaError::UnquotableArgument(arg.to_owned())
+}
+
 /// [`NinjaError::ValueHasNewline`] for `value`.
 #[verifier::external_body]
 pub fn value_unrepresentable(value: &str) -> NinjaError {

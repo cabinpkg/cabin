@@ -2,8 +2,13 @@
 
 #[cfg(verus_only)]
 use crate::argv_model::{
-    body, lemma_quoted_reads_back, lemma_rep_add, lemma_rep_push, plain, quoted, reads_back, rep,
-    special,
+    body, is_blank, lemma_quoted_reads_back, lemma_rep_add, lemma_rep_push, plain, quoted, read,
+    reads_back, rep, scan, special, splits_to,
+};
+#[cfg(verus_only)]
+use crate::gnu_model::{
+    esc, escaped, gnu_line, lemma_line_splits, lemma_spelled_reads_back, separators, spelled,
+    spelled_chars, spelling_reads_back, split,
 };
 use cabin_core::{AssemblySyntax, CompilerKind, TargetPlatform};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -219,26 +224,7 @@ impl Dialect {
         args: &[String],
     ) -> String {
         let windows = self == Dialect::Msvc || self.llvm_ar_windows_quoting(action, windows_host);
-        let mut out = String::new();
-        for (i, arg) in args.iter().enumerate() {
-            if i > 0 {
-                out.push(' ');
-            }
-            if windows {
-                windows_quote_arg(arg, &mut out);
-                continue;
-            }
-            if arg.is_empty() {
-                out.push_str("''");
-            }
-            for c in arg.chars() {
-                if c.is_ascii_whitespace() || matches!(c, '\x0b' | '\'' | '"' | '\\') {
-                    out.push('\\');
-                }
-                out.push(c);
-            }
-        }
-        out
+        join_args(windows, args)
     }
 
     /// The option that goes before `@file` when `action`'s tool reads
@@ -395,6 +381,279 @@ fn push_backslashes(out: &mut String, n: usize)
         }
         out.push('\\');
     }
+}
+
+/// Append one argument to `out`, spelled for a GNU-style response file:
+/// each whitespace, quote, and backslash character is backslash-escaped,
+/// and an empty argument is `''`.
+///
+/// Verus proves it appends exactly `spelled(arg)`, and that the readers
+/// of `gnu_model` give `arg` back when a separator or the end of the
+/// input follows it, unless `arg` holds a newline and the reader drops
+/// one after a backslash.
+fn gnu_quote_arg(arg: &str, out: &mut String)
+    ensures
+        final(out)@ == old(out)@ + spelled(arg@),
+        spelling_reads_back(arg@),
+{
+    proof {
+        lemma_spelled_reads_back(arg@);
+    }
+    if arg.is_empty() {
+        out.push_str("''");
+        proof {
+            reveal_strlit("''");
+            assert(arg@ =~= Seq::<char>::empty());
+        }
+        return;
+    }
+    proof {
+        assert(arg@.skip(0) == arg@);
+    }
+    for c in iter: arg.chars()
+        invariant
+            iter.seq() == arg@,
+            out@ + spelled_chars(arg@.skip(iter.index() as int)) == old(out)@ + spelled_chars(
+                arg@,
+            ),
+    {
+        proof {
+            let i = iter.index() as int;
+            assert(arg@[i] == c);
+            assert(arg@.skip(i + 1) == arg@.skip(i).skip(1));
+            assert(spelled_chars(arg@.skip(i)) == esc(c) + spelled_chars(arg@.skip(i + 1)));
+        }
+        if is_escaped(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    proof {
+        assert(arg@.skip(arg@.len() as int) == Seq::<char>::empty());
+    };
+}
+
+/// Whether the GNU form puts a backslash before `c`.
+fn is_escaped(c: char) -> (escape: bool)
+    ensures
+        escape == escaped(c),
+{
+    c == ' ' || c == '\t' || c == '\n' || c == '\x0b' || c == '\x0c' || c == '\r' || c == '\''
+        || c == '"' || c == '\\'
+}
+
+/// The arguments' texts.
+pub open spec fn arg_texts(args: Seq<String>) -> Seq<Seq<char>> {
+    args.map_values(|a: String| a@)
+}
+
+/// How a response file spells `a`: the Windows form for `windows`, the
+/// GNU form otherwise.
+pub open spec fn rsp_part(windows: bool, a: Seq<char>) -> Seq<char> {
+    if windows {
+        quoted(a)
+    } else {
+        spelled(a)
+    }
+}
+
+/// A response file's contents: the arguments spelled, one space between
+/// them and nothing after the last.
+pub open spec fn rsp_line(windows: bool, args: Seq<Seq<char>>) -> Seq<char>
+    decreases args.len(),
+{
+    if args.len() == 0 {
+        seq![]
+    } else if args.len() == 1 {
+        rsp_part(windows, args[0])
+    } else {
+        rsp_part(windows, args[0]) + seq![' '] + rsp_line(windows, args.skip(1))
+    }
+}
+
+/// What one more argument adds to a response file.
+proof fn lemma_rsp_line_push(windows: bool, args: Seq<Seq<char>>, x: Seq<char>)
+    ensures
+        rsp_line(windows, args.push(x)) == rsp_line(windows, args) + (if args.len() > 0 {
+            seq![' ']
+        } else {
+            seq![]
+        }) + rsp_part(windows, x),
+    decreases args.len(),
+{
+    let t = args.push(x);
+    if args.len() == 0 {
+        assert(t =~= seq![x]);
+        assert(t.len() == 1 && t[0] == x);
+        assert(rsp_line(windows, t) == rsp_part(windows, x));
+        assert(rsp_line(windows, args) == Seq::<char>::empty());
+        assert(Seq::<char>::empty() + seq![] + rsp_part(windows, x) =~= rsp_part(windows, x));
+    } else if args.len() == 1 {
+        assert(t.skip(1) =~= seq![x]);
+        assert(t[0] == args[0]);
+        assert(rsp_line(windows, t.skip(1)) == rsp_part(windows, x));
+        assert(rsp_line(windows, args) == rsp_part(windows, args[0]));
+    } else {
+        assert(t.skip(1) =~= args.skip(1).push(x));
+        lemma_rsp_line_push(windows, args.skip(1), x);
+        assert(t[0] == args[0]);
+        assert(rsp_part(windows, args[0]) + seq![' '] + (rsp_line(windows, args.skip(1)) + seq![
+            ' ',
+        ] + rsp_part(windows, x)) =~= (rsp_part(windows, args[0]) + seq![' '] + rsp_line(
+            windows,
+            args.skip(1),
+        )) + seq![' '] + rsp_part(windows, x));
+    }
+}
+
+/// `args` spelled for a response file or a Windows command line, in
+/// the Windows form or the GNU form, separated by spaces.
+///
+/// Verus proves it returns `rsp_line`.  The Windows form splits back
+/// into `args` under the C runtime's rules (`splits_to`).  The GNU form
+/// splits back into `args` under the readers of `gnu_model`, for every
+/// set of separators, when the arguments hold no newline if the reader
+/// drops a newline after a backslash, and none is empty if the reader
+/// drops empty tokens.
+pub fn join_args(windows: bool, args: &[String]) -> (out: String)
+    ensures
+        out@ == rsp_line(windows, arg_texts(args@)),
+        windows ==> splits_to(out@, arg_texts(args@)),
+        !windows ==> forall|sep: Set<char>, drop_nl: bool, drop_empty: bool|
+            separators(sep) && (drop_nl ==> forall|i: int|
+                0 <= i < args@.len() ==> !(#[trigger] args@[i]@).contains('\n')) && (drop_empty
+                ==> forall|i: int| 0 <= i < args@.len() ==> (#[trigger] args@[i]@).len() > 0)
+                ==> split(sep, drop_nl, drop_empty, out@) == arg_texts(args@),
+{
+    let mut out = String::new();
+    let mut i = 0;
+    while i < args.len()
+        invariant
+            i <= args.len(),
+            out@ == rsp_line(windows, arg_texts(args@).take(i as int)),
+        decreases args.len() - i,
+    {
+        let arg = &args[i];
+        proof {
+            let all = arg_texts(args@);
+            assert(all.take(i as int + 1) =~= all.take(i as int).push(args@[i as int]@));
+            lemma_rsp_line_push(windows, all.take(i as int), args@[i as int]@);
+            assert(all[i as int] == args@[i as int]@);
+        }
+        if i > 0 {
+            out.push(' ');
+        }
+        if windows {
+            windows_quote_arg(arg, &mut out);
+        } else {
+            gnu_quote_arg(arg, &mut out);
+        }
+        i += 1;
+    }
+    proof {
+        let all = arg_texts(args@);
+        assert(all.take(args.len() as int) =~= all);
+        if windows {
+            lemma_joined_splits(all);
+        } else {
+            assert(rsp_line(false, all) == gnu_line(all)) by {
+                lemma_rsp_line_is_gnu(all);
+            }
+            assert forall|sep: Set<char>, drop_nl: bool, drop_empty: bool|
+                separators(sep) && (drop_nl ==> forall|i: int|
+                    0 <= i < args@.len() ==> !(#[trigger] args@[i]@).contains('\n')) && (
+                drop_empty ==> forall|i: int|
+                    0 <= i < args@.len() ==> (#[trigger] args@[i]@).len() > 0) implies split(
+                sep,
+                drop_nl,
+                drop_empty,
+                out@,
+            ) == all by {
+                assert forall|j: int| 0 <= j < all.len() implies (!drop_nl || !(
+                #[trigger] all[j]).contains('\n')) && (!drop_empty || all[j].len() > 0) by {
+                    assert(all[j] == args@[j]@);
+                }
+                lemma_line_splits(sep, drop_nl, drop_empty, all);
+            }
+        }
+    }
+    out
+}
+
+/// The command line `windows_quote_arg` builds from `args`, joined by
+/// single spaces, splits back into exactly `args`.
+proof fn lemma_joined_splits(args: Seq<Seq<char>>)
+    ensures
+        splits_to(rsp_line(true, args), args),
+    decreases args.len(),
+{
+    if args.len() > 0 {
+        let q = quoted(args[0]);
+        lemma_quoted_reads_back(args[0]);
+        if args.len() == 1 {
+            assert(rsp_line(true, args) == q);
+            assert(q + Seq::<char>::empty() =~= q);
+            assert(read(q + Seq::<char>::empty()) == (args[0], q.len()));
+        } else {
+            let rest = seq![' '] + rsp_line(true, args.skip(1));
+            assert(rsp_line(true, args) =~= q + rest);
+            assert(is_blank(rest[0]));
+            assert(read(q + rest) == (args[0], q.len()));
+            assert((q + rest).skip((q.len() + 1) as int) =~= rsp_line(true, args.skip(1)));
+            lemma_joined_splits(args.skip(1));
+        }
+    }
+}
+
+proof fn lemma_rsp_line_is_gnu(args: Seq<Seq<char>>)
+    ensures
+        rsp_line(false, args) == gnu_line(args),
+    decreases args.len(),
+{
+    if args.len() > 1 {
+        lemma_rsp_line_is_gnu(args.skip(1));
+    }
+}
+
+// Concrete command lines, so that a wrong `rsp_line` or `splits_to`
+// cannot hide behind the general statement.
+
+proof fn lemma_rsp_examples()
+    ensures
+        rsp_line(true, seq![]) == Seq::<char>::empty(),
+        rsp_line(true, seq![seq!['a'], seq!['b', ' ', 'c']]) == seq![
+            'a', ' ', '"', 'b', ' ', 'c', '"',
+        ],
+        rsp_line(true, seq![seq![], seq![]]) == seq!['"', '"', ' ', '"', '"'],
+        rsp_line(false, seq![seq!['a'], seq![], seq!['b', ' ']]) == seq![
+            'a', ' ', '\'', '\'', ' ', 'b', '\\', ' ',
+        ],
+{
+    reveal_with_fuel(rsp_line, 4);
+    reveal_with_fuel(body, 8);
+    reveal_with_fuel(rep, 4);
+    reveal_with_fuel(spelled_chars, 4);
+    let a = seq!['a'];
+    assert(plain(a)) by {
+        assert forall|i: int| 0 <= i < 1 implies !special(#[trigger] a[i]) by {}
+    }
+}
+
+proof fn lemma_split_example()
+    ensures
+        splits_to(seq!['a', ' ', '"', 'b', ' ', 'c', '"'], seq![seq!['a'], seq!['b', ' ', 'c']]),
+{
+    lemma_rsp_examples();
+    lemma_joined_splits(seq![seq!['a'], seq!['b', ' ', 'c']]);
+}
+
+proof fn lemma_non_splits()
+    ensures
+        !splits_to(seq!['a', ' ', ' ', 'b'], seq![seq!['a'], seq!['b']]),
+        !splits_to(seq!['a', ' '], seq![seq!['a']]),
+{
+    reveal_with_fuel(splits_to, 4);
+    reveal_with_fuel(scan, 12);
 }
 
 } // verus!

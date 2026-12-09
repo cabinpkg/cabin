@@ -35,9 +35,11 @@
 
 pub mod action;
 #[cfg(verus_only)]
-mod argv_model;
+pub mod argv_model;
 pub mod conflict;
 pub mod dialect;
+#[cfg(verus_only)]
+pub mod gnu_model;
 pub mod lower;
 pub mod products;
 #[cfg_attr(verus_only, verus::trusted)]
@@ -49,5 +51,5 @@ pub use action::{
     ModuleSupport, PchFormat, PchUse, PrecompiledHeader, SharedLibraryFormat,
 };
 pub use conflict::{OutputConflict, output_conflict};
-pub use dialect::{Dialect, NinjaDeps, windows_quote_arg};
+pub use dialect::{Dialect, NinjaDeps, join_args, windows_quote_arg};
 pub use lower::{LoweredAction, LoweredActionKind, compile_argv, lower};

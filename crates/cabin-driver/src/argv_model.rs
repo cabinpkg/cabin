@@ -73,6 +73,32 @@ pub open spec fn read(s: Seq<char>) -> (Seq<char>, nat) {
     scan(s, 0, false)
 }
 
+/// `s` splits into `args` under the model of the C runtime's rules for
+/// arguments: reading starts at a character that is not a space or tab,
+/// gives the first argument, and ends at a space that begins the rest,
+/// or at the end of `s` after the last argument.  The first token of a
+/// real command line, the program name, is read by other rules; this
+/// applies the rules for arguments to it.
+pub open spec fn splits_to(s: Seq<char>, args: Seq<Seq<char>>) -> bool
+    decreases args.len(),
+{
+    if args.len() == 0 {
+        s.len() == 0
+    } else {
+        let (arg, used) = read(s);
+        &&& s.len() > 0 && !is_blank(s[0])
+        &&& arg == args[0]
+        &&& if args.len() == 1 {
+            used == s.len()
+        } else {
+            used < s.len() && s[used as int] == ' ' && splits_to(
+                s.skip((used + 1) as int),
+                args.skip(1),
+            )
+        }
+    }
+}
+
 // What `windows_quote_arg` appends.
 
 /// Whether `c` makes an argument need quotes.

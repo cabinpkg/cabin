@@ -5,12 +5,13 @@ use std::path::Path;
 use cabin_build::BuildGraph;
 use cabin_driver::{
     BuildAction, CompileAction, CompileMode, Dialect, LoweredAction, LoweredActionKind, NinjaDeps,
-    PchUse, lower, windows_quote_arg,
+    PchUse, lower,
 };
 use cabin_fs::write_atomic;
 
 use crate::error::NinjaError;
 use crate::escape::{escape_dyndep_path, escape_path, escape_value};
+use crate::join::windows_join;
 
 /// The file beside `build.ninja` that records the detected toolchain.
 /// Every edge depends on it, so a compiler replaced at the same path
@@ -625,9 +626,10 @@ fn write_var(out: &mut String, key: &str, value: &str) -> Result<(), NinjaError>
 /// which is platform- (not dialect-) specific: on POSIX it runs each
 /// command through `/bin/sh`, so arguments are POSIX-shell-quoted; on
 /// Windows it calls `CreateProcess` with no shell, so arguments follow
-/// the `CommandLineToArgvW` convention `CreateProcess` uses to split
-/// them back apart.  A MinGW (GCC-dialect) build on Windows still goes
-/// through the same `CreateProcess`, so the axis is the host OS.
+/// the C runtime's argument rules, which a program started by
+/// `CreateProcess` uses to split its command line back apart.  A MinGW
+/// (GCC-dialect) build on Windows still goes through the same
+/// `CreateProcess`, so the axis is the host OS.
 fn command_line(args: &[String]) -> Result<String, NinjaError> {
     if cfg!(windows) {
         windows_join(args)
@@ -652,28 +654,6 @@ fn shell_join(args: &[String]) -> Result<String, NinjaError> {
             .unwrap_or_default();
         NinjaError::UnquotableArgument(bad)
     })
-}
-
-/// Join an argv into a single Windows command line, following the
-/// `CommandLineToArgvW` convention `CreateProcess` uses to split it
-/// back into arguments.  This is the quoting Ninja needs on Windows,
-/// where it launches commands with no shell.
-///
-/// Returns [`NinjaError::UnquotableArgument`] for an argument
-/// containing a NUL byte (which cannot appear in a Windows command
-/// line), matching [`shell_join`]'s contract.
-fn windows_join(args: &[String]) -> Result<String, NinjaError> {
-    let mut out = String::new();
-    for (i, arg) in args.iter().enumerate() {
-        if arg.contains('\0') {
-            return Err(NinjaError::UnquotableArgument(arg.clone()));
-        }
-        if i > 0 {
-            out.push(' ');
-        }
-        windows_quote_arg(arg, &mut out);
-    }
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -1208,7 +1188,7 @@ mod tests {
         );
     }
 
-    // ---- Windows command-line quoting (CommandLineToArgvW). ----
+    // ---- Windows command-line quoting (C runtime argument rules). ----
     // These exercise the pure joiner directly so the Windows quoting is
     // validated on every host, including non-Windows runners.
 
