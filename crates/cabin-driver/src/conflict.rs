@@ -16,7 +16,9 @@ use crate::action::BuildAction;
 #[cfg(verus_only)]
 use crate::action::CompileAction;
 #[cfg(verus_only)]
-use crate::lower::{LoweredAction, lowers};
+use crate::dialect::Dialect;
+#[cfg(verus_only)]
+use crate::lower::{LoweredAction, lemma_edge_writes_products, lowers};
 #[cfg(verus_only)]
 use crate::products::{optional, paths, products};
 use crate::trusted::{cmp_bytes, is_separator_byte, spelling_bytes};
@@ -567,11 +569,15 @@ pub open spec fn edge_files(edge: LoweredAction) -> Seq<Utf8PathBuf> {
     edge.outputs@ + optional(edge.depfile)
 }
 
-/// When [`output_conflict`] finds nothing in `actions`, no file an edge
-/// lowered from them writes is, or lies beneath, a file another edge
-/// writes, or another file of its own.
+/// When [`output_conflict`] finds nothing in the `planned` actions, no
+/// file an edge writes is, or lies beneath, a file another edge writes,
+/// or another file of its own.  The edges may be lowered from other
+/// actions than the planned ones, as long as each has the products of
+/// the planned action in its place.
 pub proof fn lemma_edges_write_apart(
-    actions: Seq<BuildAction>,
+    dialect: Dialect,
+    planned: Seq<BuildAction>,
+    lowered_from: Seq<BuildAction>,
     edges: Seq<LoweredAction>,
     fold_case: bool,
     m: int,
@@ -580,44 +586,51 @@ pub proof fn lemma_edges_write_apart(
     j: int,
 )
     requires
-        forall|i: int, j: int| !conflict(all_products(actions), fold_case, i, j),
-        edges.len() == actions.len(),
-        forall|n: int| 0 <= n < actions.len() ==> lowers(actions[n], #[trigger] edges[n]),
+        forall|i: int, j: int| !conflict(all_products(planned), fold_case, i, j),
+        lowered_from.len() == planned.len(),
+        edges.len() == planned.len(),
+        forall|n: int|
+            0 <= n < planned.len() ==> products(#[trigger] lowered_from[n]) == products(planned[n]),
+        forall|n: int|
+            0 <= n < planned.len() ==> lowers(dialect, lowered_from[n], #[trigger] edges[n]),
         0 <= m < edges.len() && 0 <= i < edge_files(edges[m]).len(),
         0 <= n < edges.len() && 0 <= j < edge_files(edges[n]).len(),
         m != n || i != j,
     ensures
         !covers(key(edge_files(edges[m])[i], fold_case), key(edge_files(edges[n])[j], fold_case)),
 {
-    assert(lowers(actions[m], edges[m]) && lowers(actions[n], edges[n]));
-    lemma_product_place(actions, m, i);
-    lemma_product_place(actions, n, j);
+    assert(lowers(dialect, lowered_from[m], edges[m]) && lowers(dialect, lowered_from[n], edges[n]));
+    assert(products(lowered_from[m]) == products(planned[m]));
+    assert(products(lowered_from[n]) == products(planned[n]));
+    lemma_edge_writes_products(dialect, lowered_from[m]);
+    lemma_edge_writes_products(dialect, lowered_from[n]);
+    lemma_product_place(planned, m, i);
+    lemma_product_place(planned, n, j);
     if m < n {
-        lemma_places_apart(actions, m, n);
+        lemma_places_apart(planned, m, n);
     } else if n < m {
-        lemma_places_apart(actions, n, m);
+        lemma_places_apart(planned, n, m);
     }
     assert(!conflict(
-        all_products(actions),
+        all_products(planned),
         fold_case,
-        offset(actions, m) + i,
-        offset(actions, n) + j,
+        offset(planned, m) + i,
+        offset(planned, n) + j,
     ));
 }
 
 /// The Ninja writer lowers some compiles with
-/// [`CompileAction::clang_depfile`] cleared.  The edge it gets is still
-/// one of the compile as planned.
-pub proof fn lemma_lowers_whatever_clang_depfile(
+/// [`CompileAction::clang_depfile`] cleared.  Such a compile has the
+/// products of the planned one, which is what
+/// [`lemma_edges_write_apart`] asks of it.
+pub proof fn lemma_products_whatever_clang_depfile(
     planned: CompileAction,
     lowered_from: CompileAction,
-    edge: LoweredAction,
 )
     requires
         lowered_from == (CompileAction { clang_depfile: lowered_from.clang_depfile, ..planned }),
-        lowers(BuildAction::Compile(lowered_from), edge),
     ensures
-        lowers(BuildAction::Compile(planned), edge),
+        products(BuildAction::Compile(lowered_from)) == products(BuildAction::Compile(planned)),
 {
 }
 

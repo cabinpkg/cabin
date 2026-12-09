@@ -11,7 +11,7 @@ cargo verify
 | Crate | Proved about | Document |
 |---|---|---|
 | `cabin-core` | what a language-standard requirement accepts, and what joining two means | `cabin-core/VERIFICATION.md` |
-| `cabin-driver` | which files a build writes, and that a checked build's files do not collide | `cabin-driver/VERIFICATION.md` |
+| `cabin-driver` | what each Ninja edge declares for its action, which files a build writes, and that a checked build's files do not collide | `cabin-driver/VERIFICATION.md` |
 | `cabin-workspace` | the order dependencies are visited in, that a reported dependency cycle is one, and which levels a requirement composed over public dependencies accepts | `cabin-workspace/VERIFICATION.md` |
 
 Each document states its crate's contracts, what it leaves unproved, and what it assumes.

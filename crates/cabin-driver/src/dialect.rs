@@ -141,7 +141,7 @@ impl Dialect {
     /// How Ninja should discover what an assembly source includes, or
     /// `None` when the assembler cannot report it (`ml64`).
     #[must_use]
-    #[verus_spec]
+    #[verus_spec(deps => ensures deps.is_some() == (self == Dialect::GnuLike))]
     pub fn assemble_deps(self) -> Option<NinjaDeps> {
         match self {
             Dialect::GnuLike => Some(NinjaDeps::Gcc),
