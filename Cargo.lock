@@ -567,6 +567,7 @@ dependencies = [
  "cabinpkg-core",
  "cabinpkg-driver",
  "cabinpkg-fs",
+ "cabinpkg-workspace",
  "camino",
  "serde",
  "serde_json",

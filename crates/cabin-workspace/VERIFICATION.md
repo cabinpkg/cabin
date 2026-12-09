@@ -38,6 +38,7 @@ not check that they meet this; a successor out of range panics on Rust's bounds 
 | `loader::topo::topo_sort` | packages and their dependency edges |
 | `standards::effective_requirements` | targets and their public dependency edges, with `Unconstrained` as the own requirement of a target without an interface |
 | `cabin_build`'s `topo_sort_targets` | reachable targets and their resolved dependency edges |
+| `cabin_ninja`'s `Collation::reads` | the sources of one target, each with an edge to the source that declares each module of the target it imports |
 | `cabin_build`'s `reverse_postorder` | the targets (or, for the package order, packages) reachable from the roots a link walks, interned as indices, with the edges the walk lists for each, in the order it lists them |
 
 `reverse_postorder` reverses `postorder_from`'s answer with `Vec::reverse` and maps the indices
@@ -53,8 +54,8 @@ that holds them, over all their dependency edges, the public ones among them.
 Each builds the index graph from its own types and maps the answer back.  That the graph it
 builds has the edges of its data is not proved, and that holds for `reverse_postorder`'s
 interning of the targets or packages a link reaches into indices as much as for the others: the
-contract orders indices, not targets.  The loader's and the planner's tests check
-that a dependency cycle is reported as one, and the tests in `standards.rs` check composed
+contract orders indices, not targets.  The loader's, the planner's and the collation's tests check
+that a cycle is reported as one, and the tests in `standards.rs` check composed
 requirements on concrete target graphs.
 
 ## What is not proved

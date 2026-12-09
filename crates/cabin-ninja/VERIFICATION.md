@@ -46,6 +46,14 @@ and that its loops terminate.
   `<cabin> recreate $out -- $archivecmd`, put fixed text after the spelled path of `cabin`:
   `value_reads_back` says that the path reads as its text followed by what the fixed text
   reads as, and what the fixed text reads as is not proved.
+- **Module collation.**  `collate.rs` orders the sources of a target with
+  `cabin_workspace::topo::topological_order`, whose contract (`cabin-workspace/VERIFICATION.md`)
+  returns either a cycle of the graph it is given, which the collation reports, or an order
+  with every source after the sources it imports a module from, which is the order the
+  collation adds up what each compile reads in.  Nothing else in it is verified code: reading
+  the scan reports, building that graph, the checks that a module is declared once, visible,
+  and compiled as the same standard, the union itself, and the module maps, the table and the
+  dyndep file it writes.  Its tests cover those.
 - **The model.**  `lexer_model.rs` is a hand transcription of the lexer's states, checked
   against its source and by hand against `ninja` 1.13.2, not extracted from it and not
   re-checked by any test.  A difference in Ninja's re2c output from the model is not
