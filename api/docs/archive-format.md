@@ -74,8 +74,8 @@ component:
 - ends in a `.` or a space, or begins with a space (Windows silently strips
   trailing dots and spaces);
 - is a reserved Windows device stem - `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`,
-  `LPT1`-`LPT9`, and the superscript `COM¹` / `LPT²` forms - with or without an
-  extension.
+  `LPT1`-`LPT9`, the superscript `COM¹` / `LPT²` forms, and the console names
+  `CONIN$` / `CONOUT$` - with or without an extension.
 
 `\` is already covered above; it is listed there because it is the one
 portability rule that also changes traversal semantics.

@@ -55,9 +55,14 @@ pub fn is_safe_single_component(value: &str) -> bool {
 /// Microsoft's "Naming Files, Paths, and Namespaces" dropped the two
 /// from its reserved list in 2025 for that reason.  `OneDrive` refuses
 /// them as a sync-service rule, not a filesystem one.
+///
+/// `CONIN$` and `CONOUT$` are absent from that page, but `CreateFile`
+/// documents both as names that open the console, and Windows resolves
+/// them in any directory just as it does `CON`.
 const DOS_DEVICE_NAMES: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "CONIN$",
+    "CONOUT$",
 ];
 
 /// Superscript digit stems Windows also reserves for `COM`/`LPT`.
@@ -360,6 +365,9 @@ mod tests {
             "aux.h",
             "nul .txt",
             "COM1  .h",
+            "CONIN$",
+            "conout$",
+            "ConOut$.log",
         ] {
             assert_eq!(
                 component_portability(name),
@@ -377,18 +385,28 @@ mod tests {
             "console",
             "nul_check",
             "con-x",
+            "CONIN",
+            "CONIN$x",
         ] {
             assert_eq!(component_portability(name), None, "{name}");
         }
     }
 
     /// The device rule above matches what Windows does: the names it
-    /// accepts are ordinary files and directories, while `NUL` is not.
+    /// accepts are ordinary files and directories, while `NUL` and the
+    /// two console names are not.
     #[cfg(windows)]
     #[test]
     fn windows_creates_the_device_like_names_the_rule_accepts() {
         let dir = assert_fs::TempDir::new().unwrap();
-        let accepted = ["COM0", "lpt0.txt", "Com0.h", "nul_check", "COM10"];
+        let accepted = [
+            "COM0",
+            "lpt0.txt",
+            "Com0.h",
+            "nul_check",
+            "COM10",
+            "CONIN$x",
+        ];
         for name in accepted {
             assert_eq!(component_portability(name), None, "{name}");
             std::fs::write(dir.path().join(name), name).unwrap();
@@ -397,6 +415,11 @@ mod tests {
         std::fs::write(dir.path().join("LPT0").join("inner"), "inner").unwrap();
         // Written to the null device: no entry appears.
         std::fs::write(dir.path().join("NUL"), "device").unwrap();
+        // The console names open the console, or fail where the process
+        // has none; either way no entry appears.
+        for name in ["CONIN$", "CONOUT$"] {
+            let _ = std::fs::write(dir.path().join(name), "");
+        }
 
         let mut listed: Vec<String> = std::fs::read_dir(dir.path())
             .unwrap()
