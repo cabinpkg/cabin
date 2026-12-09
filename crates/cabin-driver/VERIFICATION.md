@@ -1,7 +1,8 @@
 # Verified lowering and output ownership
 
 Verus proves, for every input, three facts about the code in this crate that decides what a
-build's Ninja edges declare and which files a build writes.  `cargo verify` checks them;
+build's Ninja edges declare and which files a build writes, and a fourth about how it quotes
+an argument for a Windows command line.  `cargo verify` checks them;
 `../VERIFICATION.md` says how it runs, what CI gates on it, and what the proofs rest on beyond
 this document.
 
@@ -60,6 +61,31 @@ preconditions.  Both answers of `output_conflict` are characterized, so a checke
 refused or always accepted would not verify.  Verus also proves that the verified code indexes
 in bounds, does not overflow, and that its loops terminate.
 
+### Quoting a Windows argument
+
+`windows_quote_arg(arg, out)` appends `quoted(arg)` to `out` and leaves the rest of `out` as it
+was.  `quoted` is in `argv_model.rs`, a spec-only module that `cargo build` erases.  It is `arg`
+itself when `arg` is not empty and has no space, tab, or double quote; otherwise it is `arg`
+in double quotes, where each run of backslashes before the closing quote is doubled, and each
+run before a double quote inside it is doubled and then followed by one more backslash that
+escapes the quote.
+
+The same module models how the Microsoft C runtime splits a command line after the program
+name: `scan` and `read` follow Microsoft's "Parsing C command-line arguments" and the Universal
+CRT's `parse_command_line`.  A run of `n` backslashes before a double quote stands for `n / 2`
+backslashes; an even `n` makes the quote a delimiter that toggles quoting, except that inside
+quotes a quote followed by a quote is one literal quote; an odd `n` makes it a literal quote;
+other backslashes are literal; an argument ends at a space or tab outside quotes, or at the end
+of the line.
+
+| Production code | Proved | Stated as |
+|---|---|---|
+| `windows_quote_arg` | It appends exactly `quoted(arg)`, for every `arg` and `out`, with no precondition.  Whatever follows it, as long as that is nothing or starts with a space or a tab, `read` takes `arg` as one argument, the empty string included, and consumes exactly the characters `quoted(arg)` has; `quoted(arg)` is never empty and never starts with a space or a tab, so an argument does start there. | its `ensures`, `reads_back` |
+
+`lemma_examples` shows the spellings of `a b`, `a"b`, `C:\d e\`, and the empty
+string, and the reading of a quoted argument that more text follows, so that a wrong `quoted`
+or `read` could not satisfy the general statement unnoticed.
+
 ## What is not proved
 
 - **The Ninja writer.**  `cabin-ninja` copies an edge's fields into `build.ninja`, adds what
@@ -73,9 +99,10 @@ in bounds, does not overflow, and that its loops terminate.
   writes its own.  Of the verified commands, nothing is proved
   about what a tool does with its arguments, so that it reads the inputs, writes the outputs
   and the depfile, or prints the report the edge says it does, is the tool's.  The proof stops
-  at `LoweredAction::command`.  `cabin-ninja` then quotes the words, moves a long archive's or
-  link's into a response file, and runs some commands through `cabin` itself (to capture a
-  report, rewrite a depfile, stamp or recreate an archive); none of that is proved here.
+  at `LoweredAction::command`.  `cabin-ninja` then joins the words into one command line,
+  quoting each for the host, moves a long archive's or link's into a response file, and runs
+  some commands through `cabin` itself (to capture a report, rewrite a depfile, stamp or
+  recreate an archive); of that, only the quoting of one argument for Windows is proved (above).
 - **What a command reads.**  The tables are what an edge declares, not everything its command
   reads.  Headers, a precompiled header's among them, are left to the depfile or
   `/showIncludes`, and nothing here shows that every file a command reads which another edge
@@ -84,6 +111,19 @@ in bounds, does not overflow, and that its loops terminate.
   flags add (an MSVC `.pdb`), and the `.exp` beside an import library are not products.
 - **The planner.**  The proofs take the actions as given.  They do not show that a plan has
   every action or dependency a build needs.
+- **The model against Windows.**  `argv_model.rs` is a hand transcription of the runtime's
+  documented rules: the proof shows the function agrees with the rules as written, not that a
+  Windows program reads a command line that way.  One test compares with a real reader:
+  `a_define_with_spaces_quotes_and_backslashes_reaches_c_and_cxx_compiles_intact`
+  (`crates/cabin/tests/cli/c_language.rs`) builds and runs a C and a C++ program whose
+  `defines` hold a space, quotes, and backslashes before a quote, which on Windows runners go
+  through `windows_quote_arg` to `cl` or `clang-cl`.  A NUL is an ordinary character in the
+  model; `cabin-ninja` refuses an argument with one before quoting it.
+- **Who reads the line.**  The program name, the first token, is parsed by other rules and is
+  outside the statement.  So are `CommandLineToArgvW` and programs with their own parser
+  (`cmd.exe`, tools reading a response file), except as far as they follow the same rules.
+  Joining the arguments with spaces is `cabin-ninja`'s `windows_join`, which is not verified
+  code.
 - **What a path names.**  Paths are compared as written.  The planner builds every product
   from one spelling of the build directory and normalized components, and under that
   obligation `covers` is "same file or an ancestor".  A symlink, `.`, `..`, a doubled
@@ -111,6 +151,9 @@ crate.  It assumes that:
   whole spelling when a path has none) by `leaf_string`'s body.  Neither is tied to the path's bytes, to `==`, or to the other by a
   proof; the unit tests of `lower.rs` pin the spellings;
 - `<[u8] as Ord>::cmp` is lexicographic, as `std` documents.
+
+`windows_quote_arg` also uses `vstd`'s contracts for `str::chars`, `String::push`, and
+`String::push_str`.
 
 The `std` calls in verified code (`Vec`, slices, `Option`) use `vstd`'s contracts, among them
 `slice::sort_by` (a permutation, sorted by the comparator) and `slice::starts_with`.
