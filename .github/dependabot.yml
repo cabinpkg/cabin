@@ -16,7 +16,7 @@ updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: monthly
+      interval: daily
     cooldown:
       default-days: 7
     groups:
@@ -30,7 +30,7 @@ updates:
   - package-ecosystem: "rust-toolchain"
     directory: "/"
     schedule:
-      interval: monthly
+      interval: daily
     cooldown:
       default-days: 7
     commit-message:
@@ -40,7 +40,7 @@ updates:
   - package-ecosystem: "rust-toolchain"
     directory: "/fuzz/"
     schedule:
-      interval: monthly
+      interval: weekly
     cooldown:
       default-days: 7
     commit-message:
@@ -50,7 +50,7 @@ updates:
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
-      interval: monthly
+      interval: daily
     cooldown:
       default-days: 7
     groups:
@@ -65,7 +65,7 @@ updates:
   - package-ecosystem: "cargo"
     directory: "/api/"
     schedule:
-      interval: monthly
+      interval: daily
     cooldown:
       default-days: 7
     groups:
@@ -80,7 +80,7 @@ updates:
   - package-ecosystem: "cargo"
     directory: "/fuzz/"
     schedule:
-      interval: monthly
+      interval: weekly
     cooldown:
       default-days: 7
     groups:
@@ -110,7 +110,7 @@ updates:
   - package-ecosystem: "npm"
     directory: "/api/"
     schedule:
-      interval: monthly
+      interval: daily
     cooldown:
       default-days: 7
     commit-message:
@@ -120,7 +120,7 @@ updates:
   - package-ecosystem: "npm"
     directory: "/website/"
     schedule:
-      interval: monthly
+      interval: weekly
     cooldown:
       default-days: 7
     open-pull-requests-limit: 50
