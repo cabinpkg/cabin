@@ -194,6 +194,7 @@ fn covering_pair(keys: &[Vec<u8>]) -> (found: Option<(usize, usize)>)
         next += 1;
     }
     proof {
+        lemma_neighbors_suffice(sorted);
         assert forall|i: int, j: int|
             0 <= i < keys.len() && 0 <= j < keys.len() && i != j implies !covers(
             #[trigger] keys[i]@,
