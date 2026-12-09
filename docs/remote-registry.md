@@ -500,8 +500,9 @@ Server-side behavior is part of the contract:
   A version must be a plain upstream version: a `<version>` segment carrying SemVer build metadata
   is a `400` (`package version must not carry build metadata; packaging corrections are published
   as revisions of the same version`).
-  A name and version whose archive path under `archives/`, which spells the scope and the name
-  twice, exceeds 1,024 bytes is a `400` (`package name and version are too long`).
+  A publish whose archive file name, `<scope>-<name>-<version>-<revision>.zip`, exceeds 247 bytes
+  is a `400` (`package name and version are too long`): a path component holds 255 bytes on the
+  common filesystems, and `cabin vendor` stages a copy under that name with eight bytes added.
 - **Upload allowances.**  A publish that would store a new archive is admitted only while the
   publisher's daily upload allowance, the registry's shared daily capacity, and the number of the
   publisher's uploads awaiting verification all have room; otherwise it is a `429` coded

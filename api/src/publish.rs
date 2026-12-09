@@ -468,11 +468,15 @@ pub fn validate_metadata(
         Ok(parsed) if !parsed.build.is_empty() => return Err(VERSION_BUILD_METADATA),
         Ok(_) => {}
     }
-    // Neither grammar bounds a length, and a verified revision whose
-    // archive key R2 refuses is never placed: it would stay listed for
+    // Neither grammar bounds a length, and no client could store a
+    // vendored copy of an archive whose file name is longer. The
+    // archive key adds `archives/`, the scope and the name again, and
+    // two separators, so a file name that fits keeps it under 505
+    // bytes, inside the 1,024 R2 stores a key in: a verified revision
+    // R2 refused would never be placed, and would stay listed for
     // placement ahead of every later one.
-    let key = crate::publication::archive_key(url_scope, url_name, url_version, revision);
-    if key.len() > crate::publication::MAX_KEY_BYTES {
+    let file = crate::publication::archive_file_name(url_scope, url_name, url_version, revision);
+    if file.len() > crate::publication::MAX_FILE_NAME_BYTES {
         return Err(IDENTITY_TOO_LONG);
     }
     // Registry dependency maps key on canonical scoped names: a bare
@@ -1459,21 +1463,20 @@ mod tests {
     }
 
     #[test]
-    fn validate_metadata_refuses_an_identity_whose_archive_key_r2_cannot_hold() {
+    fn validate_metadata_refuses_an_identity_whose_archive_no_client_stores() {
         let check = |name: &str, version: &str| {
             let body = metadata_json("fmtlib", name, version);
             validate_metadata("fmtlib", name, version, REV, body.as_bytes()).map(|_| ())
         };
-        // The key spells the name twice.
-        let fits = "a".repeat(486);
+        let fits = "a".repeat(212);
         assert_eq!(
-            crate::publication::archive_key("fmtlib", &fits, "1.0.10", REV).len(),
-            crate::publication::MAX_KEY_BYTES
+            crate::publication::archive_file_name("fmtlib", &fits, "1.0.10", REV).len(),
+            crate::publication::MAX_FILE_NAME_BYTES
         );
         assert_eq!(check(&fits, "1.0.10"), Ok(()));
-        assert_eq!(check(&"a".repeat(487), "1.0.10"), Err(IDENTITY_TOO_LONG));
+        assert_eq!(check(&"a".repeat(213), "1.0.10"), Err(IDENTITY_TOO_LONG));
         assert_eq!(
-            check("fmt", &format!("1.0.0-{}", "a".repeat(1000))),
+            check("fmt", &format!("1.0.0-{}", "a".repeat(250))),
             Err(IDENTITY_TOO_LONG)
         );
     }
