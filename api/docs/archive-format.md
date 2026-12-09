@@ -48,10 +48,9 @@ The file is exactly three regions, in order and adjacent:
 
 Entry names are the archive's only path surface. A name is UTF-8 bytes with
 `/` separators, stored verbatim (raw bytes) in the local and central headers.
-Names are compared as **code points**: Unicode normalization (NFC/NFD)
-aliasing is deliberately **not** checked - two names that differ only by
-normalization form (a legacy HFS+ hazard) are treated as distinct, out of
-profile scope.
+Names are compared as **code points**, except by the `case_conflict` rule under
+[Collisions](#collisions), which ignores letter case and Unicode normalization
+form.
 
 A name is rejected when it:
 
@@ -83,10 +82,12 @@ portability rule that also changes traversal semantics.
 ### Collisions
 
 - Two entries with byte-identical names - `duplicate_path`.
-- Two names that fold to the same string under **Unicode default lowercasing**
-  (the locale-independent full lowercasing the Unicode Character Database
-  defines via `toLowercase`; not any single language's casing) collide on a
-  case-insensitive filesystem - `case_conflict`.
+- Two names that are equal after **Unicode default lowercasing** (the
+  locale-independent full lowercasing the Unicode Character Database defines
+  via `toLowercase`; not any single language's casing) and then NFC
+  normalization - `case_conflict`. The rule is lexical: it refuses the names a
+  case-insensitive or normalization-insensitive filesystem commonly gives one
+  file, and is not a model of any one filesystem's aliasing.
 - A regular file used as another entry's parent directory (`src` alongside
   `src/main.cc`): no extractor can materialize both. Exact-name form -
   `path_conflict`; case-folded form (`a` vs `A/b`) - `case_conflict`.
@@ -248,7 +249,7 @@ The container profile defines these codes:
 | `path_traversal` | a `..` component |
 | `invalid_path` | a name that is empty, non-UTF-8, `\`-bearing, has an empty or `.` component, is a directory marker, or violates the portability set |
 | `duplicate_path` | the same name (raw bytes) twice |
-| `case_conflict` | two names that fold to the same string under Unicode default lowercasing, including the file-as-parent-directory form |
+| `case_conflict` | two names equal after Unicode default lowercasing and NFC normalization, including the file-as-parent-directory form |
 | `path_conflict` | a regular file used as another entry's parent directory (exact-name form) |
 | `manifest_missing` | no `cabin.toml` at the archive root |
 

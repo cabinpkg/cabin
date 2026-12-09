@@ -264,7 +264,7 @@ fn parse(bytes: &[u8], cap: u64, limits: &Limits) -> Result<(Vec<u8>, Contents),
         if !files.insert(name.to_owned()) {
             return Err(Reason::DuplicatePath);
         }
-        if !folded.insert(name.to_lowercase()) {
+        if !folded.insert(cabin_core::upstream::collision_fold(name)) {
             return Err(Reason::CaseConflict);
         }
         records.push(Central {
@@ -294,7 +294,7 @@ fn parse(bytes: &[u8], cap: u64, limits: &Limits) -> Result<(Vec<u8>, Contents),
             if files.contains(prefix) {
                 return Err(Reason::PathConflict);
             }
-            if folded.contains(&prefix.to_lowercase()) {
+            if folded.contains(&cabin_core::upstream::collision_fold(prefix)) {
                 return Err(Reason::CaseConflict);
             }
             boundary += 1;

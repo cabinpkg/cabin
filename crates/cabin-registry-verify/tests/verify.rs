@@ -689,6 +689,17 @@ fn case_folded_duplicate_names_are_rejected() {
 }
 
 #[test]
+fn normalization_aliased_names_are_rejected() {
+    let dir = TempDir::new().unwrap();
+    let bytes = assemble(&[
+        Entry::deflated("\u{c5}.h", b"a"),
+        Entry::deflated("A\u{30a}.h", b"b"),
+    ]);
+    let (archive, pending) = hostile_pending(&dir, &bytes);
+    assert_rejected(&archive, &pending, Reason::CaseConflict);
+}
+
+#[test]
 fn file_used_as_directory_is_rejected() {
     // A regular file `src` alongside `src/main.cc` cannot be extracted;
     // both orderings reject the same way.

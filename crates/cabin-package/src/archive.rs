@@ -81,7 +81,7 @@ pub struct PackageFile {
 /// is neither a regular file nor a directory,
 /// [`PackageError::NonPortablePath`] for a non-portable component, and
 /// [`PackageError::CaseConflictingPaths`] for two paths that collide
-/// under case folding.
+/// under case or Unicode normalization folding.
 #[tracing::instrument(level = "debug", skip_all)]
 pub fn collect_package_files(
     root: &Path,
@@ -124,9 +124,10 @@ fn collect(
 /// verifier's `case_conflict` rule so a source tree that packages on a
 /// case-sensitive host does not earn an asynchronous registry
 /// rejection. Two forms collide: two entries whose paths fold to the
-/// same string under Unicode default lowercasing (`README` and
-/// `readme`), and a file whose name folds to a directory component of
-/// another entry (`A` alongside `a/b`). The exact-match forms the
+/// same string under [`cabin_core::upstream::collision_fold`] (Unicode
+/// lowercasing, then NFC: `README` and `readme`, or a composed and a
+/// decomposed `\u{e9}`), and a file whose name folds to a directory
+/// component of another entry (`A` alongside `a/b`). The exact-match forms the
 /// verifier also handles (`duplicate_path`, `path_conflict`) cannot
 /// arise from a real directory tree, so only the case-folded forms are
 /// checked here.
@@ -134,7 +135,10 @@ fn reject_case_conflicts(files: &[PackageFile]) -> Result<(), PackageError> {
     let mut folded: std::collections::HashMap<String, String> =
         std::collections::HashMap::with_capacity(files.len());
     for file in files {
-        if let Some(existing) = folded.insert(file.rel_path.to_lowercase(), file.rel_path.clone()) {
+        if let Some(existing) = folded.insert(
+            cabin_core::upstream::collision_fold(&file.rel_path),
+            file.rel_path.clone(),
+        ) {
             return Err(PackageError::CaseConflictingPaths {
                 first: existing,
                 second: file.rel_path.clone(),
@@ -146,7 +150,9 @@ fn reject_case_conflicts(files: &[PackageFile]) -> Result<(), PackageError> {
         let mut boundary = 0;
         while let Some(slash) = path[boundary..].find('/') {
             boundary += slash;
-            if let Some(existing) = folded.get(&path[..boundary].to_lowercase()) {
+            if let Some(existing) =
+                folded.get(&cabin_core::upstream::collision_fold(&path[..boundary]))
+            {
                 return Err(PackageError::CaseConflictingPaths {
                     first: existing.clone(),
                     second: path.clone(),
@@ -681,6 +687,24 @@ mod tests {
             PackageFile {
                 rel_path: "readme".to_owned(),
                 abs_path: PathBuf::from("/x/readme"),
+            },
+        ];
+        let err = reject_case_conflicts(&files).unwrap_err();
+        assert_matches!(err, PackageError::CaseConflictingPaths { .. });
+    }
+
+    #[test]
+    fn rejects_normalization_aliased_name_collision() {
+        // macOS filesystems resolve composed and decomposed spellings
+        // to one file.
+        let files = [
+            PackageFile {
+                rel_path: "\u{c5}.h".to_owned(),
+                abs_path: PathBuf::from("/x/composed.h"),
+            },
+            PackageFile {
+                rel_path: "A\u{30a}.h".to_owned(),
+                abs_path: PathBuf::from("/x/decomposed.h"),
             },
         ];
         let err = reject_case_conflicts(&files).unwrap_err();

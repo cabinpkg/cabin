@@ -138,9 +138,9 @@ pub enum Reason {
     InvalidPath(Option<&'static str>),
     /// The same name (raw bytes) appears twice.
     DuplicatePath,
-    /// Two names collide under Unicode default lowercasing on a
-    /// case-insensitive filesystem, including a file used as a
-    /// case-folded parent directory (`a` vs `A/b`).
+    /// Two names differ only by letter case or Unicode normalization
+    /// form (equal after lowercasing and NFC), including a file used
+    /// as a folded parent directory (`a` vs `A/b`).
     CaseConflict,
     /// A banned zip feature.  The detail names it: `method`,
     /// `gp flag`, `data descriptor`, `extra field`, `comment`, or
