@@ -1,0 +1,149 @@
+//! `cargo verify`: checks the proofs Verus keeps about `cabin-driver`
+//! (crates/cabin-driver/VERIFICATION.md) with the pinned Verus release.
+//!
+//! The release for this host is fetched once into `target/verus/` and
+//! checked against its digest.  Arguments go on to Verus, as in
+//! `cargo verify --expand-errors`.
+
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, bail, ensure};
+use sha2::Digest as _;
+
+/// The Verus release.  The workspace's `vstd` requirement is the one
+/// this release names, which `--check-toolchain` checks.
+const VERUS: &str = "0.2026.12.06.d8ac11a";
+/// The Rust toolchain that release is built on.
+const TOOLCHAIN: &str = "1.100.1";
+/// The package whose proofs are checked.
+const PACKAGE: &str = "cabinpkg-driver";
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<ExitCode> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    ensure!(
+        opts_in(&root)?,
+        "{PACKAGE} does not set `package.metadata.verus.verify`, so Verus would check nothing"
+    );
+    let target = root.join("target");
+    let verus = installed(&target.join("verus"))?;
+    let cargo_verus = verus.join(format!("cargo-verus{}", std::env::consts::EXE_SUFFIX));
+    // Verus's own toolchain builds the proof, whichever one the
+    // workspace pins.
+    let status = Command::new("rustup")
+        .args(["run", "--install", TOOLCHAIN])
+        .arg(cargo_verus)
+        .args(["verify", "--locked", "--package", PACKAGE])
+        .args(["--check-toolchain", "--fwd-verus-args-to", "roots"])
+        // Outside the trusted module, an assumption is an error.
+        .args(["--", "--no-cheating"])
+        .args(std::env::args_os().skip(1))
+        // The workspace toolchain's cargo, set by the `cargo run` above this.
+        .env_remove("CARGO")
+        .env("CARGO_TARGET_DIR", target.join("verify"))
+        .current_dir(&root)
+        .status()
+        .context("run cargo-verus through rustup")?;
+    Ok(if status.success() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+/// Whether [`PACKAGE`] asks Verus to verify it.  `cargo verus` builds a
+/// package that does not without checking it, and exits zero.
+fn opts_in(root: &Path) -> Result<bool> {
+    let out = Command::new("cargo")
+        .args(["metadata", "--no-deps", "--format-version", "1", "--locked"])
+        .current_dir(root)
+        .output()
+        .context("run cargo metadata")?;
+    ensure!(out.status.success(), "cargo metadata failed");
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&out.stdout).context("parse cargo metadata")?;
+    Ok(metadata["packages"].as_array().is_some_and(|packages| {
+        packages.iter().any(|package| {
+            package["name"] == PACKAGE && package["metadata"]["verus"]["verify"] == true
+        })
+    }))
+}
+
+/// This host's release asset and its SHA-256, as the release lists them.
+fn release() -> Result<(&'static str, &'static str)> {
+    use std::env::consts::{ARCH, OS};
+    Ok(match (OS, ARCH) {
+        ("linux", "x86_64") => (
+            "x86-linux",
+            "48b15010f46aa5a8f9bf3452dd8729643db2b99bd536dc74367310e15a156d0e",
+        ),
+        ("linux", "aarch64") => (
+            "arm64-linux",
+            "c3efc923d46dbfa1020ef208474613302580981d8f8f289b71172382f68b7828",
+        ),
+        ("macos", "x86_64") => (
+            "x86-macos",
+            "4a7b6f9f6428c072466367640352410ce67fc0571121e5d7da860d2aebca7943",
+        ),
+        ("macos", "aarch64") => (
+            "arm64-macos",
+            "b2badb8e5bed98e2b476ee1d1541c0d45a864e5f592b7eba3afa38a9b6421195",
+        ),
+        ("windows", "x86_64") => (
+            "x86-win",
+            "3cef84f9ea7873a2cd98182dc47ef19894dbf90a6beb0ea83d64f51da7550c1e",
+        ),
+        ("windows", "aarch64") => (
+            "arm64-win",
+            "8510b603941d88b6df2211a0efc6c64550af5081a1809cff8417e1fe5c879138",
+        ),
+        _ => bail!("Verus {VERUS} has no release for {OS} on {ARCH}"),
+    })
+}
+
+/// The pinned release's directory under `cache`, fetched if absent.
+fn installed(cache: &Path) -> Result<PathBuf> {
+    let (platform, sha256) = release()?;
+    let home = cache.join(VERUS);
+    let verus = home.join(format!("verus-{platform}"));
+    if home.is_dir() {
+        return Ok(verus);
+    }
+    let url = format!(
+        "https://github.com/verus-lang/verus/releases/download/release/{VERUS}/verus-{VERUS}-{platform}.zip"
+    );
+    let mut archive = Vec::new();
+    ureq::AgentBuilder::new()
+        .timeout(Duration::from_mins(10))
+        .build()
+        .get(&url)
+        .call()
+        .with_context(|| format!("fetch {url}"))?
+        .into_reader()
+        .read_to_end(&mut archive)
+        .with_context(|| format!("read {url}"))?;
+    let found = cabin_core::hash::hex_digest(&sha2::Sha256::digest(&archive));
+    ensure!(found == sha256, "{url} has SHA-256 {found}, not {sha256}");
+    // Unpacked beside its place and renamed there, so `home` is never
+    // a release cut short.
+    std::fs::create_dir_all(cache).with_context(|| format!("create {}", cache.display()))?;
+    let unpacked = tempfile::tempdir_in(cache).context("create a directory to unpack into")?;
+    zip::ZipArchive::new(std::io::Cursor::new(archive))
+        .and_then(|mut archive| archive.extract(unpacked.path()))
+        .with_context(|| format!("unpack {url}"))?;
+    std::fs::rename(unpacked.keep(), &home)
+        .with_context(|| format!("move to {}", home.display()))?;
+    Ok(verus)
+}

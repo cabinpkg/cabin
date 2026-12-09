@@ -48,7 +48,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use cabin_driver::{BuildAction, CompileMode};
+use cabin_driver::BuildAction;
 
 use crate::clean::CleanError;
 use crate::graph::BuildGraph;
@@ -259,58 +259,15 @@ pub fn today() -> u64 {
         .map_or(0, |since| since.as_secs() / 86_400)
 }
 
-/// Every file `graph`'s actions write with Cabin's own flags: each
-/// action's products and depfile, and a Windows shared library's import
-/// library.  This is the complete ownership
-/// evidence collection accepts, so an action kind that writes another
-/// file must list it here.  Files user flags add, such as the `.pdb`
-/// and `.ilk` an MSVC link writes for `/DEBUG`, are never collected.
-// shortcut: the `.exp` file `link.exe` writes beside an import library
-// is left behind; list it here once collection should take it too.
+/// Every file `graph`'s actions write with Cabin's own flags
+/// ([`BuildAction::products`]).  This is the complete ownership
+/// evidence collection accepts.
 pub fn plan_products(graph: &BuildGraph) -> impl Iterator<Item = &Utf8Path> {
-    graph.actions.iter().flat_map(|action| {
-        let mut products: Vec<&camino::Utf8PathBuf> = Vec::new();
-        match action {
-            BuildAction::Compile(compile) => {
-                products.push(match &compile.mode {
-                    CompileMode::Object | CompileMode::Precompile(_) => &compile.object,
-                    CompileMode::SyntaxOnly { stamp } => stamp,
-                    CompileMode::Scan { report, .. } => report,
-                });
-                products.extend(&compile.depfile);
-                // The stub and GCC's source are the writer's, not the
-                // command's, and MSVC writes the artifact beside the
-                // object.
-                if let CompileMode::Precompile(pch) = &compile.mode {
-                    products.extend(&pch.stub);
-                    if pch.format.source().is_some() {
-                        products.push(&compile.source);
-                    }
-                    if pch.artifact != compile.object {
-                        products.push(&pch.artifact);
-                    }
-                }
-                if compile.mode == CompileMode::Object {
-                    let modules = compile.modules.as_ref();
-                    products.extend(modules.and_then(|modules| modules.interface.as_ref()));
-                }
-            }
-            BuildAction::Assemble(assemble) => {
-                products.push(&assemble.object);
-                products.extend(&assemble.depfile);
-            }
-            BuildAction::Archive(archive) => products.push(&archive.output),
-            BuildAction::Link(link) => {
-                products.push(&link.output);
-                products.extend(link.import_library());
-            }
-            BuildAction::Collate(collate) => {
-                products.extend([&collate.dyndep, &collate.table]);
-                products.extend(collate.units.iter().map(|unit| &unit.map));
-            }
-        }
-        products.into_iter().map(camino::Utf8PathBuf::as_path)
-    })
+    graph
+        .actions
+        .iter()
+        .flat_map(BuildAction::products)
+        .map(camino::Utf8PathBuf::as_path)
 }
 
 /// Record that the products under `build_dir` were used today: count

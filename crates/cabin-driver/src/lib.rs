@@ -27,15 +27,25 @@
 //!
 //! Everything here is pure, deterministic, and free of I/O, so both
 //! dialects are unit-testable on any host.
+//!
+//! The crate also owns which files a build writes: [`BuildAction::products`]
+//! lists them, and [`output_conflict`] finds two that cannot both exist.
+//! Verus proves both, and that [`lower()`] puts only an action's own
+//! products on its Ninja edge (`VERIFICATION.md`; `cargo verify`).
 
 pub mod action;
+pub mod conflict;
 pub mod dialect;
 pub mod lower;
+pub mod products;
+#[cfg_attr(verus_only, verus::trusted)]
+mod trusted;
 
 pub use action::{
     ArchiveAction, AssembleAction, BuildAction, CollateAction, CollateUnit, CompileAction,
     CompileArguments, CompileMode, LinkAction, LinkOutput, ModuleCompile, ModuleFormat,
     ModuleSupport, PchFormat, PchUse, PrecompiledHeader, SharedLibraryFormat,
 };
+pub use conflict::{OutputConflict, output_conflict};
 pub use dialect::{Dialect, NinjaDeps, windows_quote_arg};
 pub use lower::{LoweredAction, LoweredActionKind, compile_argv, lower};

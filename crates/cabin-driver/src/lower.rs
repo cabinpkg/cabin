@@ -10,6 +10,7 @@
 #[cfg(test)]
 use camino::Utf8Path;
 use camino::Utf8PathBuf;
+use vstd::prelude::*;
 
 #[cfg(test)]
 use cabin_core::{CStandard, CxxStandard};
@@ -20,10 +21,14 @@ use crate::action::{
     LinkAction, LinkOutput, ModuleFormat, PchFormat, PchUse, SharedLibraryFormat,
 };
 use crate::dialect::Dialect;
+use crate::products::owned;
+#[cfg(verus_only)]
+use crate::products::{depfile, edge_outputs};
 
 /// A fully-lowered action: the backend artifact the Ninja writer
 /// renders.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct LoweredAction {
     /// Categorization the backend switches on to pick a rule.
     pub kind: LoweredActionKind,
@@ -55,6 +60,7 @@ pub struct LoweredAction {
 
 /// Categorization of a lowered action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verus_verify]
 pub enum LoweredActionKind {
     /// Compile a single C translation unit (`.c`) to an object file.
     CompileC,
@@ -94,12 +100,46 @@ pub enum LoweredActionKind {
 #[must_use]
 #[tracing::instrument(level = "trace", skip_all)]
 pub fn lower(dialect: Dialect, action: &BuildAction) -> LoweredAction {
+    let command = match (action, dialect) {
+        (BuildAction::Compile(compile), _) => compile_command(dialect, compile),
+        (BuildAction::Assemble(assemble), Dialect::GnuLike) => lower_assemble_gnu(assemble),
+        (BuildAction::Assemble(assemble), Dialect::Msvc) => lower_assemble_msvc(assemble),
+        (BuildAction::Archive(archive), Dialect::GnuLike) => lower_archive_gnu(archive),
+        (BuildAction::Archive(archive), Dialect::Msvc) => lower_archive_msvc(archive),
+        (BuildAction::Link(link), Dialect::GnuLike) => lower_link_gnu(link),
+        (BuildAction::Link(link), Dialect::Msvc) => lower_link_msvc(link),
+        // The backend runs a collation itself.
+        (BuildAction::Collate(_), _) => Vec::new(),
+    };
+    edge(dialect, action, command)
+}
+
+verus! {
+
+/// What Verus proves of the edge [`lower()`] returns for `action`,
+/// whatever the dialect and the command: its outputs are the ones
+/// [`BuildAction::products`] starts with, its depfile is the action's,
+/// and the file its standard output is captured to is one of its
+/// outputs.
+pub open spec fn lowers(action: BuildAction, edge: LoweredAction) -> bool {
+    &&& edge.outputs@ == edge_outputs(action)
+    &&& edge.depfile is Some ==> edge.depfile == depfile(action)
+    &&& edge.stdout matches Some(file) ==> edge.outputs@.contains(file)
+}
+
+} // verus!
+
+/// The edge that runs `command` for `action`: all of [`lower()`] but
+/// the command line, which no proof reads.
+#[verus_spec(edge => ensures lowers(*action, edge))]
+fn edge(dialect: Dialect, action: &BuildAction, command: Vec<String>) -> LoweredAction {
+    let outputs = owned(action.outputs().as_slice());
     match action {
-        BuildAction::Compile(compile) => lower_compile(dialect, compile),
-        BuildAction::Assemble(assemble) => lower_assemble(dialect, assemble),
-        BuildAction::Archive(archive) => lower_archive(dialect, archive),
-        BuildAction::Link(link) => lower_link(dialect, link),
-        BuildAction::Collate(collate) => lower_collate(collate),
+        BuildAction::Compile(compile) => lower_compile(dialect, compile, outputs, command),
+        BuildAction::Assemble(assemble) => lower_assemble(dialect, assemble, outputs, command),
+        BuildAction::Archive(archive) => lower_archive(archive, outputs, command),
+        BuildAction::Link(link) => lower_link(link, outputs, command),
+        BuildAction::Collate(collate) => lower_collate(collate, outputs, command),
     }
 }
 
@@ -115,7 +155,9 @@ pub fn compile_argv(dialect: Dialect, compile: &CompileAction) -> Vec<String> {
     }
 }
 
-fn lower_compile(dialect: Dialect, compile: &CompileAction) -> LoweredAction {
+/// The command a compile runs: its argv, handed to its scanner or
+/// behind its compiler wrapper.
+fn compile_command(dialect: Dialect, compile: &CompileAction) -> Vec<String> {
     let mut command = compile_argv(dialect, compile);
     match (&compile.mode, &compile.compiler_wrapper) {
         // The scanner takes the compile's command line.
@@ -128,83 +170,102 @@ fn lower_compile(dialect: Dialect, compile: &CompileAction) -> LoweredAction {
         (_, Some(wrapper)) => command.insert(0, wrapper.to_string()),
         (_, None) => {}
     }
-    let (kind, outputs) = match &compile.mode {
-        CompileMode::Object | CompileMode::Precompile(_) => {
-            let kind = match compile.standard.language() {
-                SourceLanguage::C => LoweredActionKind::CompileC,
-                SourceLanguage::Cxx => LoweredActionKind::CompileCpp,
-            };
-            let mut outputs = vec![compile.object.clone()];
-            // MSVC writes the object and the precompiled header.
-            if let CompileMode::Precompile(pch) = &compile.mode
-                && pch.artifact != compile.object
-            {
-                outputs.push(pch.artifact.clone());
-            }
-            (kind, outputs)
+    command
+}
+
+#[verus_spec(edge =>
+    requires outputs@ == edge_outputs(BuildAction::Compile(*compile)),
+    ensures lowers(BuildAction::Compile(*compile), edge),
+)]
+fn lower_compile(
+    dialect: Dialect,
+    compile: &CompileAction,
+    outputs: Vec<Utf8PathBuf>,
+    command: Vec<String>,
+) -> LoweredAction {
+    let language = compile.standard.language();
+    let kind = match (&compile.mode, language) {
+        (CompileMode::Object | CompileMode::Precompile(_), SourceLanguage::C) => {
+            LoweredActionKind::CompileC
         }
-        CompileMode::SyntaxOnly { stamp } => {
-            let kind = match compile.standard.language() {
-                SourceLanguage::C => LoweredActionKind::SyntaxCheckC,
-                SourceLanguage::Cxx => LoweredActionKind::SyntaxCheckCpp,
-            };
-            (kind, vec![stamp.clone()])
+        (CompileMode::Object | CompileMode::Precompile(_), SourceLanguage::Cxx) => {
+            LoweredActionKind::CompileCpp
         }
-        CompileMode::Scan { report, .. } => (LoweredActionKind::ScanCpp, vec![report.clone()]),
+        (CompileMode::SyntaxOnly { .. }, SourceLanguage::C) => LoweredActionKind::SyntaxCheckC,
+        (CompileMode::SyntaxOnly { .. }, SourceLanguage::Cxx) => LoweredActionKind::SyntaxCheckCpp,
+        (CompileMode::Scan { .. }, _) => LoweredActionKind::ScanCpp,
     };
     let depfile = match dialect {
-        Dialect::GnuLike => compile.depfile.clone(),
-        Dialect::Msvc => compile.depfile.clone().filter(|_| compile.clang_depfile),
+        // `cl` reports what it includes through `/showIncludes`.
+        Dialect::Msvc if !compile.clang_depfile => None,
+        Dialect::GnuLike | Dialect::Msvc => compile.depfile.clone(),
     };
-    // A scan reads no module file: it is what finds them.
-    let (scan, modules) = match &compile.mode {
-        CompileMode::Scan { report, scanner } => (Some((report, scanner)), None),
-        _ => (None, compile.modules.as_ref()),
-    };
-    let pch = match &compile.pch {
-        Some(PchUse::Binary(pch)) => Some(pch.artifact.clone()),
-        _ => None,
-    };
+    let mut implicit_inputs = Vec::new();
+    let mut stdout = None;
+    let mut dyndep = None;
+    match &compile.mode {
+        // A scan reads no module file: it is what finds them.
+        CompileMode::Scan { report, scanner } => {
+            // `clang-scan-deps` prints its report.
+            if scanner.is_some() {
+                proof! { assert(outputs@[0] == *report); }
+                stdout = Some(report.clone());
+            }
+        }
+        _ => {
+            if let Some(modules) = &compile.modules {
+                implicit_inputs.push(modules.map.clone());
+                dyndep = Some(modules.dyndep.clone());
+            }
+        }
+    }
+    if let Some(PchUse::Binary(pch)) = &compile.pch {
+        implicit_inputs.push(pch.artifact.clone());
+    }
     LoweredAction {
         kind,
         inputs: vec![compile.source.clone()],
-        implicit_inputs: modules
-            .map(|m| m.map.clone())
-            .into_iter()
-            .chain(pch)
-            .collect(),
+        implicit_inputs,
         outputs,
-        // `clang-scan-deps` prints its report.
-        stdout: scan.and_then(|(report, scanner)| scanner.as_ref().map(|_| report.clone())),
-        dyndep: modules.map(|m| m.dyndep.clone()),
+        stdout,
+        dyndep,
         depfile,
         command,
         description: compile.description.clone(),
     }
 }
 
-fn lower_collate(collate: &CollateAction) -> LoweredAction {
-    let units = collate.units.iter();
+verus! {
+
+fn lower_collate(collate: &CollateAction, outputs: Vec<Utf8PathBuf>, command: Vec<String>) -> (edge:
+    LoweredAction)
+    requires
+        outputs@ == edge_outputs(BuildAction::Collate(*collate)),
+    ensures
+        lowers(BuildAction::Collate(*collate), edge),
+{
+    let mut inputs = Vec::new();
+    for unit in &collate.units {
+        inputs.push(unit.scan.clone());
+    }
+    let mut implicit_inputs = Vec::new();
+    for dependency in &collate.dependencies {
+        implicit_inputs.push(dependency.0.clone());
+    }
     LoweredAction {
         kind: LoweredActionKind::CollateModules,
-        inputs: units.clone().map(|unit| unit.scan.clone()).collect(),
-        implicit_inputs: collate
-            .dependencies
-            .iter()
-            .map(|(table, _)| table.clone())
-            .collect(),
-        outputs: [&collate.dyndep, &collate.table]
-            .into_iter()
-            .chain(units.map(|unit| &unit.map))
-            .cloned()
-            .collect(),
+        inputs,
+        implicit_inputs,
+        outputs,
         stdout: None,
         dyndep: None,
         depfile: None,
-        command: Vec::new(),
+        command,
         description: collate.description.clone(),
     }
 }
+
+} // verus!
 
 // ---------------------------------------------------------------
 // GNU / Clang dialect.
@@ -740,23 +801,29 @@ fn lower_assemble_msvc(assemble: &AssembleAction) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------
-// Assemble / archive / link dispatch.
+// Assemble / archive / link edges.
 // ---------------------------------------------------------------
 
-fn lower_assemble(dialect: Dialect, assemble: &AssembleAction) -> LoweredAction {
-    let command = match dialect {
-        Dialect::GnuLike => lower_assemble_gnu(assemble),
-        Dialect::Msvc => lower_assemble_msvc(assemble),
-    };
+#[verus_spec(edge =>
+    requires outputs@ == edge_outputs(BuildAction::Assemble(*assemble)),
+    ensures lowers(BuildAction::Assemble(*assemble), edge),
+)]
+fn lower_assemble(
+    dialect: Dialect,
+    assemble: &AssembleAction,
+    outputs: Vec<Utf8PathBuf>,
+    command: Vec<String>,
+) -> LoweredAction {
     // `ml64` reports no included files; docs/targets.md notes that an
     // edited MASM `INCLUDE` file does not re-assemble.
-    let depfile = dialect
-        .assemble_deps()
-        .and_then(|_| assemble.depfile.clone());
+    let depfile = match dialect.assemble_deps() {
+        Some(_) => assemble.depfile.clone(),
+        None => None,
+    };
     LoweredAction {
         kind: LoweredActionKind::Assemble,
         inputs: vec![assemble.source.clone()],
-        outputs: vec![assemble.object.clone()],
+        outputs,
         implicit_inputs: Vec::new(),
         stdout: None,
         dyndep: None,
@@ -766,15 +833,19 @@ fn lower_assemble(dialect: Dialect, assemble: &AssembleAction) -> LoweredAction 
     }
 }
 
-fn lower_archive(dialect: Dialect, archive: &ArchiveAction) -> LoweredAction {
-    let command = match dialect {
-        Dialect::GnuLike => lower_archive_gnu(archive),
-        Dialect::Msvc => lower_archive_msvc(archive),
-    };
+#[verus_spec(edge =>
+    requires outputs@ == edge_outputs(BuildAction::Archive(*archive)),
+    ensures lowers(BuildAction::Archive(*archive), edge),
+)]
+fn lower_archive(
+    archive: &ArchiveAction,
+    outputs: Vec<Utf8PathBuf>,
+    command: Vec<String>,
+) -> LoweredAction {
     LoweredAction {
         kind: LoweredActionKind::ArchiveStaticLibrary,
         inputs: archive.inputs.clone(),
-        outputs: vec![archive.output.clone()],
+        outputs,
         implicit_inputs: Vec::new(),
         stdout: None,
         dyndep: None,
@@ -784,18 +855,15 @@ fn lower_archive(dialect: Dialect, archive: &ArchiveAction) -> LoweredAction {
     }
 }
 
-fn lower_link(dialect: Dialect, link: &LinkAction) -> LoweredAction {
-    let command = match dialect {
-        Dialect::GnuLike => lower_link_gnu(link),
-        Dialect::Msvc => lower_link_msvc(link),
-    };
+#[verus_spec(edge =>
+    requires outputs@ == edge_outputs(BuildAction::Link(*link)),
+    ensures lowers(BuildAction::Link(*link), edge),
+)]
+fn lower_link(link: &LinkAction, outputs: Vec<Utf8PathBuf>, command: Vec<String>) -> LoweredAction {
     LoweredAction {
         kind: LoweredActionKind::LinkExecutable,
         inputs: link.inputs.clone(),
-        outputs: std::iter::once(&link.output)
-            .chain(link.import_library())
-            .cloned()
-            .collect(),
+        outputs,
         implicit_inputs: Vec::new(),
         stdout: None,
         dyndep: None,

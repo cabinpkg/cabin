@@ -734,8 +734,8 @@ fn a_product_that_cannot_be_removed_is_reported_and_stays_tracked() {
 #[test]
 fn plan_products_lists_every_product_and_depfile() {
     use cabin_driver::{
-        ArchiveAction, CollateAction, CollateUnit, CompileAction, CompileArguments, Dialect,
-        LinkAction, ModuleCompile, ModuleFormat, PchFormat, PrecompiledHeader,
+        ArchiveAction, CollateAction, CollateUnit, CompileAction, CompileArguments, CompileMode,
+        Dialect, LinkAction, ModuleCompile, ModuleFormat, PchFormat, PrecompiledHeader,
     };
     let compile = |object: &str, mode: CompileMode| {
         // A scan stands for a module source.
@@ -893,9 +893,9 @@ fn plan_products_lists_every_product_and_depfile() {
             "/b/g/pch.h",
             "/b/g/pch-source.h",
             "/b/v/pch.obj",
+            "/b/v/pch.pch",
             "/b/v/pch.obj.d",
             "/b/v/pch.cpp",
-            "/b/v/pch.pch",
             "/b/m.o",
             "/b/m.o.d",
             "/b/m.o.pcm",

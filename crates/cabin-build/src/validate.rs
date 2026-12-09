@@ -19,8 +19,6 @@ use cabin_core::{
 };
 use cabin_workspace::PackageGraph;
 
-use camino::Utf8Path;
-
 use crate::error::BuildError;
 
 /// The set of language standards a build's compiles request, per
@@ -289,55 +287,24 @@ pub fn validate_output_paths(
 /// [`validate_output_paths`], comparing paths ignoring letter case when
 /// `fold_case`.  Outputs one letter case apart come only from sources
 /// one letter case apart (`foo.c` and the C++ `foo.C`), which a
-/// case-sensitive filesystem keeps apart.  Folding uses Unicode's
-/// default lowercase mapping, exact for ASCII; a filesystem's own
-/// folding or normalization (APFS takes NFC and NFD spellings for one
-/// name) can alias non-ASCII names this does not.
+/// case-sensitive filesystem keeps apart.
 pub(crate) fn validate_output_paths_folding(
     graph: &crate::BuildGraph,
     fold_case: bool,
 ) -> Result<(), BuildError> {
-    let mut outputs: Vec<(Vec<u8>, &Utf8Path)> = crate::gc::plan_products(graph)
-        .map(|path| {
-            let mut key = if fold_case {
-                path.as_str().to_lowercase()
-            } else {
-                path.as_str().to_owned()
-            }
-            .into_bytes();
-            // A separator sorting below every other byte makes a path's
-            // descendants sort right after it.  Every product is the
-            // graph's one build-directory spelling followed by
-            // normalized components (no `.`, empty, or NUL ones), so
-            // these bytes compare as the components would, without
-            // parsing them on every comparison.
-            for byte in &mut key {
-                if std::path::is_separator(char::from(*byte)) {
-                    *byte = 0;
-                }
-            }
-            (key, path)
-        })
-        .collect();
-    outputs.sort_by(|a, b| a.0.cmp(&b.0));
-    let Some([(first_key, first), (second_key, second)]) = outputs.windows(2).find(|pair| {
-        pair[1]
-            .0
-            .strip_prefix(pair[0].0.as_slice())
-            .is_some_and(|rest| matches!(rest.first(), None | Some(0)))
-    }) else {
+    let Some(conflict) = cabin_driver::output_conflict(&graph.actions, fold_case) else {
         return Ok(());
     };
-    let reason = if first_key != second_key {
+    let reason = if conflict.nested {
         "the second needs a directory where the first is a file"
-    } else if first == second {
+    } else if conflict.first == conflict.second {
         "they are the same file"
     } else {
         "they differ only in letter case, which this filesystem ignores"
     };
     Err(BuildError::OutputPathConflict {
-        first: (*first).to_owned(),
-        second: (*second).to_owned(),
+        first: conflict.first.clone(),
+        second: conflict.second.clone(),
         reason,
     })
 }

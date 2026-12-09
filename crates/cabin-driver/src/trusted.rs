@@ -1,0 +1,138 @@
+//! What this crate's proofs assume of the code they do not check: the
+//! types and functions of `std`, `camino`, and `cabin-core` that the
+//! verified code uses.  Verus runs with `--no-cheating`, so an
+//! assumption anywhere else in the crate fails verification, and
+//! nothing here may refer to the rest of the crate.
+//!
+//! Every assumption has the same shape: the function returns one value
+//! for one input.  Only [`cmp_bytes`] says which value.
+
+use std::cmp::Ordering;
+
+#[cfg(verus_only)]
+use cabin_core::{InstructionSet, LanguageStandard, OptLevel, SourceLanguage, Sysroot};
+#[cfg(verus_only)]
+use camino::Utf8Path;
+use camino::Utf8PathBuf;
+use vstd::prelude::*;
+
+verus! {
+
+// Types defined elsewhere.  A path is opaque: the proofs learn of it
+// only what the functions below return.
+
+#[cfg(verus_only)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExUtf8PathBuf(Utf8PathBuf);
+
+// `Utf8PathBuf`'s `Deref` target, which Verus must know to accept the
+// `DerefMut` beside it.
+#[cfg(verus_only)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExUtf8Path(Utf8Path);
+
+#[cfg(verus_only)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExLanguageStandard(LanguageStandard);
+
+#[cfg(verus_only)]
+#[verifier::external_type_specification]
+pub struct ExSourceLanguage(SourceLanguage);
+
+#[cfg(verus_only)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExSysroot(Sysroot);
+
+#[cfg(verus_only)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExOptLevel(OptLevel);
+
+#[cfg(verus_only)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExInstructionSet(InstructionSet);
+
+pub assume_specification[ LanguageStandard::language ](standard: LanguageStandard) -> SourceLanguage;
+
+/// A clone is the path it was made from.
+pub assume_specification[ <Utf8PathBuf as Clone>::clone ](path: &Utf8PathBuf) -> (copy: Utf8PathBuf)
+    ensures
+        copy == *path,
+;
+
+/// What `==` answers for two paths.  It compares components, so two
+/// spellings of one path are the same path.
+pub uninterp spec fn same_path(a: Utf8PathBuf, b: Utf8PathBuf) -> bool;
+
+pub assume_specification[ <Utf8PathBuf as PartialEq>::eq ](a: &Utf8PathBuf, b: &Utf8PathBuf) -> (same: bool)
+    ensures
+        same == same_path(*a, *b),
+;
+
+/// The bytes [`spelling_bytes`] returns.
+pub uninterp spec fn spelling(path: Utf8PathBuf, fold_case: bool) -> Seq<u8>;
+
+/// The bytes `path` is written with, in Unicode's default lowercase
+/// mapping when `fold_case`.
+#[verifier::external_body]
+pub fn spelling_bytes(path: &Utf8PathBuf, fold_case: bool) -> (bytes: Vec<u8>)
+    ensures
+        bytes@ == spelling(*path, fold_case),
+{
+    if fold_case {
+        path.as_str().to_lowercase()
+    } else {
+        path.as_str().to_owned()
+    }.into_bytes()
+}
+
+/// What [`is_separator_byte`] answers.
+pub uninterp spec fn is_separator(byte: u8) -> bool;
+
+/// Whether `byte` separates the components of a path on this host.
+#[verifier::external_body]
+pub fn is_separator_byte(byte: u8) -> (separates: bool)
+    ensures
+        separates == is_separator(byte),
+{
+    std::path::is_separator(char::from(byte))
+}
+
+/// Lexicographic order: the first byte that differs decides, and a
+/// prefix sorts before what it is a prefix of.
+pub open spec fn lex_cmp(a: Seq<u8>, b: Seq<u8>) -> Ordering
+    decreases a.len(),
+{
+    if a.len() == 0 {
+        if b.len() == 0 {
+            Ordering::Equal
+        } else {
+            Ordering::Less
+        }
+    } else if b.len() == 0 {
+        Ordering::Greater
+    } else if a[0] < b[0] {
+        Ordering::Less
+    } else if a[0] > b[0] {
+        Ordering::Greater
+    } else {
+        lex_cmp(a.drop_first(), b.drop_first())
+    }
+}
+
+/// `<[u8] as Ord>::cmp`, which the standard library documents as
+/// lexicographic.
+#[verifier::external_body]
+pub fn cmp_bytes(a: &[u8], b: &[u8]) -> (order: Ordering)
+    ensures
+        order == lex_cmp(a@, b@),
+{
+    a.cmp(b)
+}
+
+} // verus!

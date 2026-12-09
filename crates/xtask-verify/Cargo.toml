@@ -1,0 +1,26 @@
+[package]
+name = "xtask-verify"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Repository tool: checks the Verus proofs with the pinned Verus release"
+# Repository-owned maintainer tooling (AGENTS.md, "Repository
+# automation").
+publish = false
+
+[dependencies]
+anyhow = { workspace = true }
+cabin-core = { workspace = true }
+# Unused in code: selects flate2's backend, which zip's `deflate-flate2`
+# leaves unset.
+flate2 = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+ureq = { workspace = true }
+zip = { workspace = true }
+
+[lints]
+workspace = true
