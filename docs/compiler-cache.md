@@ -9,7 +9,9 @@ compiler:
 ```
 
 Link and archive commands are never wrapped, and neither are the C++ compiles
-Cabin scans for [C++ modules](targets.md#c-modules).
+Cabin scans for [C++ modules](targets.md#c-modules). With GCC, only `ccache`
+wraps the compile that writes a
+[precompiled header](targets.md#precompiled-headers) and the sources that read it.
 `compile_commands.json` also keeps the underlying compiler first so clangd and
 other IDE tooling can recognize the command.
 

@@ -7242,6 +7242,39 @@ fn pch_artifact(compile: &CompileAction) -> Option<&Utf8Path> {
     }
 }
 
+/// What GCC preprocesses names a precompiled header's file and holds
+/// none of it, and only ccache reads that file for its key: another
+/// wrapper stays off the compiles that write or read one.
+#[test]
+fn only_ccache_wraps_the_compiles_of_a_gcc_precompiled_header() {
+    let graph = pch_graph();
+    let tc = toolchain_with_cc();
+    // What runs through the wrapper `name`: a source that reads a
+    // header, how many of the three precompiles, the excluded source.
+    let wrapped = |name: &str, format| {
+        let chosen = ResolvedCompilerWrapper {
+            kind: cabin_core::CompilerWrapperKind::from_spec(&cabin_core::ToolSpec::parse(name)),
+            path: Utf8PathBuf::from(format!("/usr/local/bin/{name}")),
+            spec: name.into(),
+            source: cabin_core::CompilerWrapperSource::Cli,
+            identity: None,
+        };
+        let mut req = plan_request(&graph, &tc, "/abs/proj/build");
+        req.compiler_wrapper = Some(&chosen);
+        req.pch = Some(pch_formats(format));
+        let bg = plan(&req).unwrap();
+        let through = |c: &CompileAction| c.compiler_wrapper.is_some();
+        (
+            through(compile_for(&bg, "/a.cc")),
+            precompiles(&bg).into_iter().filter(|c| through(c)).count(),
+            through(compile_for(&bg, "/ex.cc")),
+        )
+    };
+    assert_eq!(wrapped("sccache", PchFormat::Gcc), (false, 0, true));
+    assert_eq!(wrapped("ccache", PchFormat::Gcc), (true, 3, true));
+    assert_eq!(wrapped("sccache", PchFormat::Clang), (true, 3, true));
+}
+
 /// Sources that compile alike share one precompiled header per
 /// language; a source with its own instruction set gets its own, an
 /// excluded one none, and the database spells the header itself.
