@@ -268,8 +268,9 @@ fn checks(
                 .args(["doc", "--workspace", "--all-features", "--no-deps"])
                 .args(["--locked", "--verbose", "--jobs", &jobs.doc.to_string()]),
         )?;
+        gate.launch("cargo verify", Command::new("cargo").arg("verify"))?;
     } else {
-        gate.say("skipping clippy/check/test/doc: no Rust changes since main")?;
+        gate.say("skipping clippy/check/test/doc/verify: no Rust changes since main")?;
     }
     // Unscoped: a filter-file or registry-manifest edit alone can break it.
     gate.launch(

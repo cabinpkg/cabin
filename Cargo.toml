@@ -47,6 +47,7 @@ members = [
   "crates/xtask-registry-fixtures",
   "crates/xtask-registry-guard",
   "crates/xtask-registry-smoke",
+  "crates/xtask-verify",
   "crates/xtask-workflow-guard",
 ]
 default-members = ["crates/cabin"]
@@ -128,6 +129,8 @@ etcetera = "0.11"
 find-msvc-tools = "0.1"
 ureq = { version = "2", default-features = false, features = ["tls"] }
 url = "2"
+# The Verus release `cargo verify` pins (crates/xtask-verify).
+vstd = "=0.0.0-2026-12-06-0432"
 windows-sys = "0.101"
 zip = { version = "9.1", default-features = false, features = [
   "deflate-flate2",
@@ -165,6 +168,10 @@ cabin-tidy = { package = "cabinpkg-tidy", path = "crates/cabin-tidy", version = 
 cabin-toolchain = { package = "cabinpkg-toolchain", path = "crates/cabin-toolchain", version = "0.18.0" }
 cabin-vendor = { package = "cabinpkg-vendor", path = "crates/cabin-vendor", version = "0.18.0" }
 cabin-workspace = { package = "cabinpkg-workspace", path = "crates/cabin-workspace", version = "0.18.0" }
+
+[workspace.lints.rust]
+# Set by Verus while it verifies a crate.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }
 
 [workspace.lints.clippy]
 pedantic = { level = "deny", priority = -1 }

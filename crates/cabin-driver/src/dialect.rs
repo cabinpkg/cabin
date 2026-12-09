@@ -2,6 +2,7 @@
 
 use cabin_core::{AssemblySyntax, CompilerKind, TargetPlatform};
 use camino::{Utf8Path, Utf8PathBuf};
+use vstd::prelude::{verus_spec, verus_verify};
 
 use crate::BuildAction;
 
@@ -9,6 +10,7 @@ use crate::BuildAction;
 /// compiler and threaded through planning and Ninja generation so
 /// every artifact name and command line speaks one dialect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[verus_verify]
 pub enum Dialect {
     /// GCC / Clang.  Object files end in `.o`, static libraries are
     /// `lib<name>.a`, executables have no extension, and header
@@ -139,6 +141,7 @@ impl Dialect {
     /// How Ninja should discover what an assembly source includes, or
     /// `None` when the assembler cannot report it (`ml64`).
     #[must_use]
+    #[verus_spec]
     pub fn assemble_deps(self) -> Option<NinjaDeps> {
         match self {
             Dialect::GnuLike => Some(NinjaDeps::Gcc),
@@ -259,6 +262,7 @@ impl Dialect {
 /// Ninja's header-dependency discovery mode for a dialect's compile
 /// and assemble rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verus_verify]
 pub enum NinjaDeps {
     /// `deps = gcc`, paired with a Makefile `depfile`.
     Gcc,

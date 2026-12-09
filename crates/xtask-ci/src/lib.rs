@@ -9,8 +9,8 @@
 //! (the registry smoke test's dev servers and mocks).
 //!
 //! The cargo phases and the website block are independent and share no
-//! build artifacts (clippy compiles under its own driver; check, test
-//! and doc differ in `RUSTFLAGS`, feature set, or compiler), so they
+//! build artifacts (clippy and Verus compile under their own drivers;
+//! check, test and doc differ in `RUSTFLAGS`, feature set, or compiler), so they
 //! run concurrently, each cargo phase in its own target directory -
 //! cargo's target-dir lock is exclusive, so a shared directory would
 //! serialize them right back.  The first run in a checkout pays a cold

@@ -9,6 +9,7 @@
 //! [`crate::lower()`] without this IR changing.
 
 use camino::{Utf8Path, Utf8PathBuf};
+use vstd::prelude::{verus_spec, verus_verify};
 
 use cabin_core::{InstructionSet, LanguageStandard, OptLevel, Sysroot};
 
@@ -17,6 +18,7 @@ use cabin_core::{InstructionSet, LanguageStandard, OptLevel, Sysroot};
 /// Backend- and toolchain-independent: the concrete command argv is
 /// produced later by [`crate::lower()`], not stored here.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub enum BuildAction {
     /// Compile (or syntax-check) one C/C++ translation unit.
     Compile(CompileAction),
@@ -34,6 +36,7 @@ pub enum BuildAction {
 
 /// What a compile action should produce.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub enum CompileMode {
     /// Normal compile: emit the object file at [`CompileAction::object`].
     Object,
@@ -65,6 +68,7 @@ pub enum CompileMode {
 /// A header precompiled once for those of a target's compiles that
 /// share every flag.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct PrecompiledHeader {
     pub format: PchFormat,
     /// The header, as the target declares it, made absolute.
@@ -80,6 +84,7 @@ pub struct PrecompiledHeader {
 
 /// How a compiler family precompiles a header.  None reads another's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verus_verify]
 pub enum PchFormat {
     Gcc,
     Clang,
@@ -87,6 +92,7 @@ pub enum PchFormat {
 }
 
 /// A source that a precompile forces its header into.
+#[verus_verify]
 const FORCED: &str = "/* Cabin precompiles the header forced into this file. */\n";
 
 impl PchFormat {
@@ -107,6 +113,7 @@ impl PchFormat {
     /// The content of the source a precompile compiles, where Cabin
     /// writes it apart from the stub: GCC's.
     #[must_use]
+    #[verus_spec(text => ensures text.is_some() == (self == Self::Gcc))]
     pub const fn source(self) -> Option<&'static str> {
         match self {
             Self::Gcc => Some(FORCED),
@@ -117,6 +124,7 @@ impl PchFormat {
 
 /// How a compile reads its target's precompiled header.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub enum PchUse {
     /// The precompiled form.
     Binary(Box<PrecompiledHeader>),
@@ -127,6 +135,7 @@ pub enum PchUse {
 
 /// Compile one translation unit.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct CompileAction {
     /// Effective language standard for this translation unit.  Also
     /// determines the source language (`standard.language()`), which
@@ -187,6 +196,7 @@ pub struct CompileAction {
 
 /// How a compile takes part in a build of C++ modules.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct ModuleCompile {
     /// The compiler family, which decides the flags.
     pub format: ModuleFormat,
@@ -220,6 +230,7 @@ pub struct ModuleSupport {
 /// The compiler family whose compiled module interfaces a build reads
 /// and writes.  No two families read each other's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verus_verify]
 pub enum ModuleFormat {
     Clang,
     Gcc,
@@ -292,6 +303,7 @@ impl ModuleFormat {
 /// Collate the scans of one target's C++ sources
 /// ([`CompileMode::Scan`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct CollateAction {
     /// The target, as diagnostics name it (`package:target`).
     pub target: String,
@@ -317,6 +329,7 @@ pub struct CollateAction {
 
 /// One scanned source of a [`CollateAction`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct CollateUnit {
     /// The source, as diagnostics name it.
     pub source: Utf8PathBuf,
@@ -340,6 +353,7 @@ pub struct CollateUnit {
 // Independent switches, each one flag in the lowered command.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct CompileArguments {
     /// Optimization level the active profile selected (`-O0` / `/Od`,
     /// …).
@@ -392,6 +406,7 @@ pub struct CompileArguments {
 /// dirs apply; the standard, optimization, and escape-hatch flags are
 /// C/C++ compiler arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct AssembleAction {
     /// Assembler executable: the lead (C++, else C) compiler driver on the GNU/Clang
     /// dialect, `ml64.exe` on MSVC.
@@ -424,6 +439,7 @@ pub struct AssembleAction {
 
 /// Archive object files into a static library.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct ArchiveAction {
     /// Archiver executable (`ar` / `lib`).
     pub archiver: Utf8PathBuf,
@@ -441,6 +457,7 @@ pub struct ArchiveAction {
 
 /// What a link produces.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub enum LinkOutput {
     /// A program.
     Executable,
@@ -451,6 +468,7 @@ pub enum LinkOutput {
 /// The object-file format a shared library is written in, which
 /// decides how its link is spelled and what its dependents link.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub enum SharedLibraryFormat {
     /// Linux and the other ELF platforms.
     Elf,
@@ -466,6 +484,7 @@ pub enum SharedLibraryFormat {
 
 /// Link objects and libraries into an executable or a shared library.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct LinkAction {
     /// Link-driver executable (the C or C++ compiler, chosen per
     /// target by the planner).

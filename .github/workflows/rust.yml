@@ -182,11 +182,35 @@ jobs:
       - name: Check the fuzz targets
         run: cargo fuzz-check
 
+  # Checks the Verus proofs about cabin-driver
+  # (crates/cabin-driver/VERIFICATION.md) with the Verus release
+  # `cargo verify` pins and fetches.
+  # `build-and-test-required` gates on it too.
+  verify:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
+        with:
+          cache-shared-key: debug-ubuntu-24.04
+          cache-bin: false
+          cache-save-if: false
+          rustflags: ""
+
+      - name: Check the proofs
+        run: cargo verify
+
   # Branch protection pins this aggregate: a skipped matrix job never
   # posts per-leg names. `always()`, never `!cancelled()`: a cancelled
   # run must fail this check, not skip it to a green required check.
   build-and-test-required:
-    needs: [changes, build-and-test, fuzz, windows-msvc-autodiscovery, windows-mingw, compiler-detection]
+    needs: [changes, build-and-test, fuzz, verify, windows-msvc-autodiscovery, windows-mingw, compiler-detection]
     if: always()
     runs-on: ubuntu-slim
     steps:
@@ -208,6 +232,12 @@ jobs:
           result: ${{ needs.fuzz.result }}
           gate-result: ${{ needs.changes.result }}
           filter-values: ${{ needs.changes.outputs.rust }},${{ needs.changes.outputs.fuzz }}
+      - name: Fail unless the proof check succeeded or the filter skipped it
+        uses: ./.github/actions/required-gate
+        with:
+          result: ${{ needs.verify.result }}
+          gate-result: ${{ needs.changes.result }}
+          filter-values: ${{ needs.changes.outputs.rust }}
       - name: Fail unless windows-msvc-autodiscovery succeeded or the filter skipped it
         uses: ./.github/actions/required-gate
         with:
