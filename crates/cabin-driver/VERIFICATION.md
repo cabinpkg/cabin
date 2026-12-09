@@ -1,12 +1,8 @@
 # Verified output ownership
 
-[Verus](https://github.com/verus-lang/verus) proves, for every input, three facts about the
-code in this crate that decides which files a build writes.  The proofs are annotations on the
-functions Cabin runs: there is no second implementation, model, or generated file.
-
-```sh
-cargo verify
-```
+Verus proves, for every input, three facts about the code in this crate that decides which
+files a build writes.  `cargo verify` checks them; `../VERIFICATION.md` says how it runs, what
+CI gates on it, and what the proofs rest on beyond this document.
 
 ## What is proved
 
@@ -63,9 +59,8 @@ in bounds, does not overflow, and that its loops terminate.
 
 ## What is assumed
 
-Verus runs with `--no-cheating`: outside `src/trusted.rs`, an assumed specification, an
-unchecked body, or an `assume` fails verification, and `trusted.rs` may not refer to the rest
-of the crate.  It assumes that:
+`src/trusted.rs` is the crate's `trusted` module, and it may not refer to the rest of the
+crate.  It assumes that:
 
 - the foreign types in action fields (camino's paths and four `cabin-core` types) are values
   the proofs learn nothing about except through the functions below, and
@@ -77,41 +72,4 @@ of the crate.  It assumes that:
 - `<[u8] as Ord>::cmp` is lexicographic, as `std` documents.
 
 The `std` calls in verified code (`Vec`, slices, `Option`) use `vstd`'s contracts, among them
-`slice::sort_by` (a permutation, sorted by the comparator) and `slice::starts_with`.  Beyond
-that the proofs rest on Verus, Z3, and `rustc` compiling the code as Verus read it.
-
-## How the proofs stay attached
-
-`cargo verify` runs Verus on this crate's sources, the same ones `cargo build` compiles; Verus
-erases the `spec` and `proof` code and leaves the rest unchanged.  A change to a verified
-function that breaks its contract fails `cargo verify`, with no file to regenerate.  The
-command fetches the Verus release pinned in `crates/xtask-verify` (digest-checked, into
-`target/verus/`), runs it on that release's own Rust toolchain, and fails if the download,
-the `vstd` version, the toolchain, or any obligation does, or if this crate stops opting in
-(`[package.metadata.verus]`).  `cargo ci` runs it on Rust changes, and so does the `verify` job
-of `rust.yml`, which the required `build-and-test-required` check gates on.
-
-What review must still catch: weakening an `ensures`, taking one of the functions in the table
-out of verification (out of `verus!`, or marked external), calling a function that has a
-`requires` from unverified code, and additions to `trusted.rs` all verify.  Treat them as
-changes to the theorem.
-
-Arguments after `cargo verify` go to Verus (`cargo verify --expand-errors`), so only a run
-without arguments, which is what `cargo ci` and the `verify` job do, is the whole check.  To
-move to a new Verus release, change `VERUS`, `TOOLCHAIN`, and the digests in
-`crates/xtask-verify`, and the `vstd` requirement in the workspace manifest to the version that
-release names.
-
-## Why Verus
-
-Verus and Aeneas were both tried on this crate's lowering and on the conflict check.
-
-- **Verus** verifies the source `cargo` builds, on the Rust toolchain Cabin already pins, and
-  ships a contract for `sort_by`.  One 30-40 MB download includes the solver.  Its cost is
-  `vstd` as a dependency of this crate: the `verus!` macro has to expand in ordinary builds.
-- **Aeneas with Lean** extracts a Lean model from compiled Rust.  Extraction stopped on
-  `tracing::instrument` and on iterator closures in this crate, there is no model of `sort_by`,
-  so the central step would have been a hand-written axiom, and CI would have to regenerate
-  the model on a nightly toolchain to keep it from going stale.
-- **Creusot** was ruled out before a trial: it needs `creusot-std` linked into the product,
-  which is LGPL-2.1-or-later, and it has no prebuilt release.
+`slice::sort_by` (a permutation, sorted by the comparator) and `slice::starts_with`.

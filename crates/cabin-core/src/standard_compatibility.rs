@@ -13,6 +13,9 @@
 //! code here or downstream may assume two requirements are
 //! comparable, or that one source alone determines a composed
 //! value (a range's bounds may come from different targets).
+//! Verus proves that [`Requirement::join`] intersects and that
+//! [`Requirement::satisfied_by`] is membership (`VERIFICATION.md`;
+//! `cargo verify`).
 //!
 //! The effective-requirement recursion `R_L` (D10/T1 -
 //! transitive composition over the dependency graph) is deliberately
@@ -37,6 +40,120 @@ use crate::language_standard::{
     ResolvedLanguageStandards, effective_c, effective_cxx,
 };
 use crate::{SourceLanguage, Target, classify_source};
+#[cfg(verus_only)]
+use vstd::laws_cmp::{
+    obeys_cmp, obeys_cmp_ord, obeys_cmp_partial_ord, obeys_partial_cmp_spec_properties,
+};
+#[cfg(verus_only)]
+use vstd::laws_eq::obeys_eq_spec_properties;
+use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::std_specs::cmp::{OrdSpec, PartialEqSpec, PartialOrdSpec};
+
+verus! {
+
+/// `a` is not above `b` in the level chain.
+pub open spec fn at_most<S: Ord>(a: S, b: S) -> bool {
+    a.cmp_spec(&b) != core::cmp::Ordering::Greater
+}
+
+impl<S> BoundedRange<S> {
+    /// The inclusive lower endpoint.
+    pub closed spec fn low(self) -> S {
+        self.min
+    }
+
+    /// The inclusive upper endpoint.
+    pub closed spec fn high(self) -> S {
+        self.max
+    }
+}
+
+impl<S: Ord> Requirement<S> {
+    /// Whether a consumer compiling at `level` satisfies this requirement.
+    pub open spec fn accepts(self, level: S) -> bool {
+        match self {
+            Requirement::Unconstrained => true,
+            Requirement::Min(min) => at_most(min, level),
+            Requirement::Bounded(range) => at_most(range.low(), level) && at_most(level, range.high()),
+            Requirement::Forbidden => false,
+        }
+    }
+}
+
+/// What a lawful `Ord` gives the proofs below: `at_most` is a total
+/// preorder that `<=`, `>=`, `max` and `min` decide.
+pub proof fn lemma_chain<S: Ord>()
+    requires
+        obeys_cmp::<S>(),
+    ensures
+        S::obeys_cmp_spec(),
+        S::obeys_partial_cmp_spec(),
+        forall|a: S, b: S| #[trigger] a.partial_cmp_spec(&b) == Some(a.cmp_spec(&b)),
+        forall|a: S, b: S| #[trigger] at_most(a, b) || at_most(b, a),
+        forall|a: S, b: S|
+            (#[trigger] a.cmp_spec(&b) is Greater) == !at_most(a, b),
+        forall|a: S, b: S|
+            (#[trigger] a.cmp_spec(&b) is Less) == !at_most(b, a),
+        forall|a: S, b: S, c: S| #[trigger] at_most(a, b) && #[trigger] at_most(b, c) ==> at_most(a, c),
+{
+    reveal(obeys_cmp_ord);
+    reveal(obeys_cmp_partial_ord);
+    reveal(obeys_partial_cmp_spec_properties);
+    reveal(obeys_eq_spec_properties);
+    assert forall|a: S, b: S, c: S| #[trigger] at_most(a, b) && #[trigger] at_most(b, c) implies at_most(a, c) by {
+        if a.cmp_spec(&c) is Greater {
+            // c < a.  With a <= b: either a < b, so c < b; or a == b.
+            assert(c.partial_cmp_spec(&a) == Some(core::cmp::Ordering::Less));
+            if a.cmp_spec(&b) is Less {
+                assert(c.partial_cmp_spec(&b) == Some(core::cmp::Ordering::Less));
+            } else {
+                assert(a.eq_spec(&b));
+                if b.cmp_spec(&c) is Less {
+                    assert(a.partial_cmp_spec(&b) == Some(core::cmp::Ordering::Equal));
+                    assert(b.partial_cmp_spec(&a) == Some(core::cmp::Ordering::Equal));
+                    assert(b.partial_cmp_spec(&c) == Some(core::cmp::Ordering::Less));
+                    assert(c.partial_cmp_spec(&b) == Some(core::cmp::Ordering::Greater));
+                    assert(a.partial_cmp_spec(&c) == Some(core::cmp::Ordering::Greater));
+                    assert(a.partial_cmp_spec(&b) == Some(core::cmp::Ordering::Greater));
+                } else {
+                    assert(b.eq_spec(&c));
+                    assert(a.eq_spec(&c));
+                }
+            }
+        }
+    }
+}
+
+/// L6: the accepted levels are convex, so a level between two accepted
+/// ones is accepted.  They are not upward closed: a bounded range
+/// refuses the levels above its maximum.
+pub proof fn lemma_accepts_is_convex<S: Ord>(requirement: Requirement<S>, low: S, level: S, high: S)
+    requires
+        obeys_cmp::<S>(),
+        requirement.accepts(low),
+        requirement.accepts(high),
+        at_most(low, level),
+        at_most(level, high),
+    ensures
+        requirement.accepts(level),
+{
+    lemma_chain::<S>();
+}
+
+/// The contracts are not vacuous: `u8` is a lawful chain, on which a
+/// requirement accepts some levels and refuses others.
+proof fn lemma_a_lawful_chain_exists()
+    ensures
+        obeys_cmp::<u8>(),
+        Requirement::Min(2u8).accepts(3u8),
+        !Requirement::Min(2u8).accepts(1u8),
+{
+    broadcast use vstd::laws_cmp::group_laws_cmp;
+
+}
+
+} // verus!
 
 /// D3: the per-language requirement domain `Req_L` - the
 /// interval domain over the level chain.  Each value denotes the
@@ -51,6 +168,7 @@ use crate::{SourceLanguage, Target, classify_source};
 /// accepting levels a future Cabin adds above today's chain, and
 /// diagnostics report exactly the declared bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[verus_verify]
 pub enum Requirement<S> {
     /// D3: imposes nothing on consumers.
     Unconstrained,
@@ -72,26 +190,44 @@ pub enum Requirement<S> {
 /// construction (the fields are private), so every
 /// [`Requirement::Bounded`] denotes a non-empty interval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[verus_verify]
 pub struct BoundedRange<S> {
     min: S,
     max: S,
 }
 
+#[verus_verify]
 impl<S: Copy + Ord> BoundedRange<S> {
     /// `None` when the range would be empty (`max < min`).
     #[must_use]
+    #[verus_spec(range =>
+        ensures
+            vstd::laws_cmp::obeys_cmp::<S>() ==> range.is_some() == at_most(min, max),
+            range matches Some(range) ==> range.low() == min && range.high() == max,
+    )]
     pub fn new(min: S, max: S) -> Option<Self> {
-        (min <= max).then_some(Self { min, max })
+        proof! {
+            if obeys_cmp::<S>() {
+                lemma_chain::<S>();
+            }
+        }
+        if min <= max {
+            Some(Self { min, max })
+        } else {
+            None
+        }
     }
 
     /// The inclusive lower endpoint.
     #[must_use]
+    #[verus_spec(low => ensures low == self.low())]
     pub fn min(self) -> S {
         self.min
     }
 
     /// The inclusive upper endpoint.
     #[must_use]
+    #[verus_spec(high => ensures high == self.high())]
     pub fn max(self) -> S {
         self.max
     }
@@ -145,6 +281,11 @@ impl<S: Copy + Ord> Requirement<S> {
     /// composing two requirements no consumer level satisfies
     /// simultaneously forbids the edge outright.
     #[must_use]
+    #[verus_spec(joined =>
+        ensures
+            vstd::laws_cmp::obeys_cmp::<S>() ==> forall|level: S|
+                #[trigger] joined.accepts(level) == (self.accepts(level) && other.accepts(level)),
+    )]
     pub fn join(self, other: Self) -> Self {
         let (min1, max1) = match self {
             Self::Forbidden => return Self::Forbidden,
@@ -166,6 +307,11 @@ impl<S: Copy + Ord> Requirement<S> {
             (None, bound) | (bound, None) => bound,
             (Some(a), Some(b)) => Some(a.min(b)),
         };
+        proof! {
+            if obeys_cmp::<S>() {
+                lemma_chain::<S>();
+            }
+        }
         match (min, max) {
             (None, None) => Self::Unconstrained,
             (Some(min), None) => Self::Min(min),
@@ -192,7 +338,15 @@ impl<S: Copy + Ord> Requirement<S> {
     /// compile level in `L` is `level` - membership in the denoted
     /// set.
     #[must_use]
+    #[verus_spec(satisfied =>
+        ensures vstd::laws_cmp::obeys_cmp::<S>() ==> satisfied == self.accepts(level),
+    )]
     pub fn satisfied_by(self, level: S) -> bool {
+        proof! {
+            if obeys_cmp::<S>() {
+                lemma_chain::<S>();
+            }
+        }
         match self {
             Self::Unconstrained => true,
             Self::Min(min) => level >= min,
@@ -723,30 +877,6 @@ mod tests {
         }
     }
 
-    /// The join is the least upper bound in the strictness order
-    /// (up to `Sat`-equality): an upper bound of both operands, and
-    /// below every other upper bound.
-    #[test]
-    fn join_is_the_least_upper_bound() {
-        let levels = &CStandard::ALL;
-        let requirements = all_requirements(levels);
-        for &r1 in &requirements {
-            for &r2 in &requirements {
-                let join = r1.join(r2);
-                assert!(spec_le(r1, join, levels), "upper bound at {r1:?}, {r2:?}");
-                assert!(spec_le(r2, join, levels), "upper bound at {r1:?}, {r2:?}");
-                for &upper in &requirements {
-                    if spec_le(r1, upper, levels) && spec_le(r2, upper, levels) {
-                        assert!(
-                            spec_le(join, upper, levels),
-                            "leastness at {r1:?}, {r2:?}, {upper:?}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
     /// L1: the strictness order is not total - disjoint and partially
     /// overlapping ranges are incomparable, so no code may pick "the
     /// stricter" of two requirements.
@@ -768,29 +898,6 @@ mod tests {
             overlapping.join(shifted),
             Requirement::bounded(CxxStandard::Cxx17, CxxStandard::Cxx20).unwrap()
         );
-    }
-
-    /// L5 (antitonicity, restated on `Sat`): if `Sat(r2) ⊆ Sat(r1)`
-    /// then satisfying `r2` satisfies `r1` - exhaustive.
-    #[test]
-    fn satisfying_a_stricter_requirement_satisfies_a_laxer_one() {
-        fn check<S: Copy + Ord + std::fmt::Debug>(levels: &[S]) {
-            let requirements = all_requirements(levels);
-            for &r1 in &requirements {
-                for &r2 in &requirements {
-                    if !spec_le(r1, r2, levels) {
-                        continue;
-                    }
-                    for &level in levels {
-                        if r2.satisfied_by(level) {
-                            assert!(r1.satisfied_by(level), "L5 at {r1:?} ⊑ {r2:?}, {level:?}");
-                        }
-                    }
-                }
-            }
-        }
-        check(&CStandard::ALL);
-        check(&CxxStandard::ALL);
     }
 
     /// Satisfaction sets are convex, and upward closure fails
