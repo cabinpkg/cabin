@@ -93,6 +93,19 @@ pub enum PackageError {
     )]
     CaseConflictingPaths { first: String, second: String },
 
+    #[error(
+        "the package has {count} files; a package archive holds at most {}",
+        crate::archive::MAX_ENTRIES
+    )]
+    TooManyFiles { count: usize },
+
+    #[error(
+        "refusing to package `{path}`: its path is {} bytes long; a package archive path holds at most {}",
+        path.len(),
+        crate::archive::MAX_PATH_BYTES
+    )]
+    PathTooLong { path: String },
+
     #[error("path `{}` is not valid UTF-8 and cannot appear in a package archive", path.display())]
     NonUtf8Path { path: PathBuf },
 

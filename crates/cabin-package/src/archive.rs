@@ -17,6 +17,19 @@ pub const BUILD_SCRIPT_NAMES: [&str; 2] = ["build.c", "build.cpp"];
 
 const CREDENTIALS_FILE_NAME: &str = "credentials.toml";
 
+/// The most entries a package archive holds.  [`build_zip`] refuses to
+/// write more, and the extractor (`cabin-artifact`) and the registry
+/// verifier's default (`cabin-registry-verify`) read this same value,
+/// so an archive Cabin writes is never one they refuse for its count.
+/// Headers alone are cheap to ship and expensive to materialize as
+/// filesystem inodes, so the count is capped apart from any byte cap.
+pub const MAX_ENTRIES: usize = 10_000;
+
+/// The most bytes one entry's path holds, shared as [`MAX_ENTRIES`]
+/// is.  It also bounds directory nesting: every level costs at least
+/// two bytes of path.
+pub const MAX_PATH_BYTES: usize = 256;
+
 /// Directory names excluded from package archives.  Matched at any
 /// depth, so nested submodules / build trees do not leak in.
 pub const EXCLUDED_DIR_NAMES: &[&str] = &[
@@ -267,14 +280,24 @@ pub fn ensure_include_matched(
 /// deliberate regeneration.
 ///
 /// # Errors
-/// Returns [`PackageError::Io`] when a file's bytes cannot be read,
-/// and [`PackageError::ArchiveWrite`] when writing an entry or
+/// Returns [`PackageError::TooManyFiles`] for more than [`MAX_ENTRIES`]
+/// files, [`PackageError::PathTooLong`] for a path over
+/// [`MAX_PATH_BYTES`], [`PackageError::Io`] when a file's bytes cannot
+/// be read, and [`PackageError::ArchiveWrite`] when writing an entry or
 /// finishing the zip stream fails.
 #[tracing::instrument(level = "debug", skip_all)]
 pub fn build_zip(
     files: &[PackageFile],
     manifest_substitute: Option<&[u8]>,
 ) -> Result<Vec<u8>, PackageError> {
+    if files.len() > MAX_ENTRIES {
+        return Err(PackageError::TooManyFiles { count: files.len() });
+    }
+    if let Some(file) = files.iter().find(|f| f.rel_path.len() > MAX_PATH_BYTES) {
+        return Err(PackageError::PathTooLong {
+            path: file.rel_path.clone(),
+        });
+    }
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
@@ -763,6 +786,30 @@ mod tests {
         let bytes_a = build_zip(&files, None).unwrap();
         let bytes_b = build_zip(&files, None).unwrap();
         assert_eq!(bytes_a, bytes_b, "archives must be byte-identical");
+    }
+
+    #[test]
+    fn build_zip_refuses_one_file_or_one_path_byte_past_the_limits() {
+        let dir = TempDir::new().unwrap();
+        dir.child("f").write_str("x").unwrap();
+        let file = |rel_path: String| PackageFile {
+            rel_path,
+            abs_path: dir.path().join("f"),
+        };
+        let longest = "p".repeat(MAX_PATH_BYTES);
+        let mut files: Vec<PackageFile> = (1..MAX_ENTRIES).map(|i| file(i.to_string())).collect();
+        files.push(file(longest.clone()));
+        build_zip(&files, None).unwrap();
+
+        files.push(file("one-more".to_owned()));
+        assert_matches!(
+            build_zip(&files, None),
+            Err(PackageError::TooManyFiles { count }) if count == MAX_ENTRIES + 1
+        );
+        assert_matches!(
+            build_zip(&[file(longest + "p")], None),
+            Err(PackageError::PathTooLong { path }) if path.len() == MAX_PATH_BYTES + 1
+        );
     }
 
     #[test]

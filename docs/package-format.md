@@ -29,7 +29,10 @@ to the extractor contract:
   other non-file entries are rejected with a clear error;
 - all entry paths are relative; a path containing `..`, an absolute path, one that would escape the
   package root, or a non-portable component (`\`, `:`, a control character, `< > " | ? *`, a
-  trailing dot or space, or a reserved Windows device name) is rejected.
+  trailing dot or space, or a reserved Windows device name) is rejected;
+- an archive holds at most 10 000 files, each at a path of at most 256 bytes, the limits every
+  [extraction](#extraction-safety-contract) applies: `cabin package` and `cabin publish` refuse a
+  package past either.
 
 The default `<output-dir>/<stem>-<version>.zip` filename is conventional - the stem flattens a
 scoped name (`fmtlib/fmt` -> `fmtlib-fmt`) so the file stays self-identifying; the in-archive path
@@ -79,9 +82,10 @@ to NFC) is skipped, so the first spelling is the one extracted
 ([`foundation-ports.md`](foundation-ports.md#materialization-pipeline)).
 
 The caps are enforced against the bytes actually decompressed, never the sizes an archive's headers
-claim.  They are a *consumer* contract: `cabin package` does not itself enforce them, so a
-pathological hand-built source tree (a 300-byte path, or more than 10 000 files) can produce an
-archive that this extractor — and the registry verifier — rejects.  What is guaranteed is that
+claim.  The byte caps are a *consumer* contract: `cabin package` enforces the entry count and
+the path length and none of the others, so a pathological hand-built source tree (a 300 MiB file,
+or sources that compress a thousand times over) can produce an archive that this extractor — and
+the registry verifier — rejects.  What is guaranteed is that
 every archive produced from a *conventional* source tree passes with wide margin: a real C/C++
 package sits orders of magnitude below every limit, and a test packages every example under
 `examples/`, asserts the margin against each cap directly, and round-trips it through the extractor

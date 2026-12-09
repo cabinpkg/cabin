@@ -13,14 +13,14 @@ use std::path::{Path, PathBuf};
 
 use assert_fs::TempDir;
 use cabin_artifact::{SafeExtractOptions, safe_extract_zip};
-use cabin_package::archive::{PackageFile, build_zip, collect_package_files};
+use cabin_package::archive::{
+    MAX_ENTRIES, MAX_PATH_BYTES, PackageFile, build_zip, collect_package_files,
+};
 
-/// The production caps `cabin-artifact` enforces, restated here so
-/// the margin assertions read against the real contract.  A change to
+/// The byte caps `cabin-artifact` enforces, restated here so the
+/// margin assertions read against the real contract.  A change to
 /// either side has to be a deliberate edit to both.
 const MAX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_ENTRIES: usize = 10_000;
-const MAX_PATH_BYTES: usize = 256;
 const RATIO_FLOOR_BYTES: u64 = 64 * 1024 * 1024;
 
 fn examples_dir() -> PathBuf {
