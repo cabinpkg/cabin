@@ -205,7 +205,7 @@ pub(crate) fn fmt(args: &FmtArgs, reporter: Reporter) -> Result<ExitCode> {
             reporter.status(
                 "Failed",
                 format_args!(
-                    "`cabin fmt --check`: {} file{} would be reformatted (re-run without --check to apply)",
+                    "`cabin fmt --check`: at least one of {} file{} would be reformatted (re-run without --check to apply)",
                     files_inspected,
                     plural(files_inspected),
                 ),

@@ -36,7 +36,7 @@ if any file would be reformatted, and never modifies files on disk:
 
 ```text
 src/main.cc:5:1: error: code should be clang-formatted [-Wclang-format-violations]
-   Failed `cabin fmt --check`: 2 files would be reformatted (re-run without --check to apply)
+   Failed `cabin fmt --check`: at least one of 17 files would be reformatted (re-run without --check to apply)
 ```
 
 `clang-format`'s per-file errors are forwarded on stderr (the same shape `cargo fmt --check` uses
