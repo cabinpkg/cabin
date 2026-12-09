@@ -792,7 +792,7 @@ checks, in order:
    directories are implied), with safe relative paths - no absolute paths, no `..`, no duplicates,
    no `\`, no empty or `.` component, and none of the Windows-hostile shapes the shared path
    predicate forbids (`:`, a control character, `< > " | ? *`, a leading or trailing space, a
-   trailing dot, or a reserved device name) - no name equal to another after Unicode lowercasing
+   trailing dot, or a reserved device name) - no name equal to another after case folding
    and NFC normalization, no regular file used as another entry's parent directory, and
    `cabin.toml` at the archive root.
 3. **Consistency**: the embedded manifest is parsed with Cabin's real manifest parser, must
@@ -852,7 +852,7 @@ A rejection records machine-readable reason codes in the revision's `verificatio
 | `path_traversal` | `..` path component |
 | `invalid_path` | empty, non-UTF-8, `\`-bearing, or an empty/`.` component; a trailing-slash directory marker; or a Windows-hostile shape (`:`, a control character, `< > " | ? *`, a leading or trailing space, a trailing dot, or a reserved device name) |
 | `duplicate_path` | the same path (byte for byte) twice |
-| `case_conflict` | two paths equal after Unicode default lowercasing and NFC normalization, including a file used as a folded parent directory |
+| `case_conflict` | two paths equal after canonical decomposition (NFD), case folding (Unicode default lowercasing, uppercasing and lowercasing again, so `ß` equals `ss`) and NFC normalization, including a file used as a folded parent directory |
 | `path_conflict` | a regular file used as another entry's parent directory |
 | `missing_source` | the manifest declares a target source absent from the archive, or, for a recipe, from the tree rebuilt from it |
 | `manifest_missing` | no `cabin.toml` at the archive root |

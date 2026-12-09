@@ -82,10 +82,13 @@ portability rule that also changes traversal semantics.
 ### Collisions
 
 - Two entries with byte-identical names - `duplicate_path`.
-- Two names that are equal after **Unicode default lowercasing** (the
-  locale-independent full lowercasing the Unicode Character Database defines
-  via `toLowercase`; not any single language's casing) and then NFC
-  normalization - `case_conflict`. The rule is lexical: it refuses the names a
+- Two names that are equal after canonical decomposition (NFD), **case folding** -
+  Unicode default lowercasing, uppercasing and lowercasing again (the
+  locale-independent full mappings the Unicode Character Database defines via
+  `toLowercase` and `toUppercase`; not any single language's casing, and not
+  `toCasefold`), which also equates `ſ` with `s`, `ß` with `ss`, `ς` with `σ`
+  and dotless `ı` with `i` - and NFC normalization - `case_conflict`.
+  The rule is lexical: it refuses the names a
   case-insensitive or normalization-insensitive filesystem commonly gives one
   file, and is not a model of any one filesystem's aliasing.
 - A regular file used as another entry's parent directory (`src` alongside
@@ -249,7 +252,7 @@ The container profile defines these codes:
 | `path_traversal` | a `..` component |
 | `invalid_path` | a name that is empty, non-UTF-8, `\`-bearing, has an empty or `.` component, is a directory marker, or violates the portability set |
 | `duplicate_path` | the same name (raw bytes) twice |
-| `case_conflict` | two names equal after Unicode default lowercasing and NFC normalization, including the file-as-parent-directory form |
+| `case_conflict` | two names equal after canonical decomposition, case folding and NFC normalization, including the file-as-parent-directory form |
 | `path_conflict` | a regular file used as another entry's parent directory (exact-name form) |
 | `manifest_missing` | no `cabin.toml` at the archive root |
 

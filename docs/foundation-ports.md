@@ -132,8 +132,8 @@ verifies:
    [extraction safety contract](package-format.md#extraction-safety-contract) - decompression-bomb
    caps, path-traversal protection, duplicate and conflicting entries - applied identically to
    both formats.  An entry whose path, or a directory above it, differs from an earlier entry's
-   only by case or Unicode normalization (the paths are equal once lowercased and normalized to
-   NFC) is skipped: the first spelling is the one extracted, whether or not the host's filesystem
+   only by case or Unicode normalization (the paths are equal once case-folded, which also
+   equates `ß` with `ss`, and normalized to NFC) is skipped: the first spelling is the one extracted, whether or not the host's filesystem
    tells the two apart.
 4. Apply the declared `[[package.upstream.copy]]` steps, placing prebuilt files under their
    build-time names inside the extracted tree.  Paths are matched by their exact spelling on

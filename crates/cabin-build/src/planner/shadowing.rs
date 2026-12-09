@@ -177,11 +177,11 @@ const STANDARD_HEADERS: &[&str] = &[
 
 /// The standard header an include dir entry named `name` would stand
 /// in for on a case-insensitive file system, judged the same on every
-/// host: `VERSION` for `<version>`.  Lowercasing, uppercasing, then
-/// lowercasing again also maps the non-ASCII spellings APFS folds
-/// onto ASCII (`ſtdio.h`, `ﬆdio.h`, `caßert`).
+/// host: `VERSION` for `<version>`.  The collision fold also maps the
+/// non-ASCII spellings APFS folds onto ASCII (`ſtdio.h`, `ﬆdio.h`,
+/// `caßert`).
 fn standard_header_for(name: &str) -> Option<&'static str> {
-    let folded = name.to_lowercase().to_uppercase().to_lowercase();
+    let folded = cabin_core::upstream::collision_fold(name);
     STANDARD_HEADERS
         .iter()
         .copied()

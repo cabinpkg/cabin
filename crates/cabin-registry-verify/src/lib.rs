@@ -139,7 +139,7 @@ pub enum Reason {
     /// The same name (raw bytes) appears twice.
     DuplicatePath,
     /// Two names differ only by letter case or Unicode normalization
-    /// form (equal after lowercasing and NFC), including a file used
+    /// form (equal under `collision_fold`), including a file used
     /// as a folded parent directory (`a` vs `A/b`).
     CaseConflict,
     /// A banned zip feature.  The detail names it: `method`,
