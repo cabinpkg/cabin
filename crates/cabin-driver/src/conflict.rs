@@ -172,7 +172,7 @@ fn covering_pair(keys: &[Vec<u8>]) -> (found: Option<(usize, usize)>)
     // it, so only neighbors need comparing.
     let order = sorted_places(keys);
     let ghost sorted = in_order(order@, keys@);
-    let mut next = 2;
+    let mut next = 1;
     while next < order.len()
         invariant
             1 <= next,
@@ -194,7 +194,6 @@ fn covering_pair(keys: &[Vec<u8>]) -> (found: Option<(usize, usize)>)
         next += 1;
     }
     proof {
-        lemma_neighbors_suffice(sorted);
         assert forall|i: int, j: int|
             0 <= i < keys.len() && 0 <= j < keys.len() && i != j implies !covers(
             #[trigger] keys[i]@,
