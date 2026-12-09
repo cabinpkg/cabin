@@ -125,20 +125,18 @@ pub fn upsert_dependency(
     dep: &NewDependency,
 ) -> Result<(), EditError> {
     let header = table.header();
-    let created = doc.get(header).is_none();
-    let item = doc
-        .entry(header)
-        .or_insert_with(|| Item::Table(Table::new()));
-    let Some(tbl) = item.as_table_mut() else {
-        return Err(EditError::NotATable { table: header });
-    };
-    if created {
+    if doc.get(header).is_none() {
         // A freshly created table renders its header flush against the
         // preceding line; a blank-line prefix matches the spacing cabin
         // scaffolds and cargo emits between tables.
-        tbl.set_implicit(false);
-        tbl.decor_mut().set_prefix("\n");
+        let mut created = Table::new();
+        created.decor_mut().set_prefix("\n");
+        doc.insert(header, Item::Table(created));
     }
+    let item = &mut doc[header];
+    let Some(tbl) = item.as_table_like_mut() else {
+        return Err(EditError::NotATable { table: header });
+    };
 
     if let Some(entry) = tbl.get_mut(&dep.name) {
         update_dependency(entry, dep);
@@ -148,6 +146,13 @@ pub fn upsert_dependency(
     tbl.insert(&dep.name, Item::Value(dependency_value(dep)));
     if was_sorted {
         tbl.sort_values();
+    }
+    // `dependencies = { ... }` on one line: even the spacing around
+    // the key that arrived.
+    if let Some(inline) = item.as_inline_table_mut()
+        && !inline.to_string().contains('\n')
+    {
+        inline.fmt();
     }
     Ok(())
 }
@@ -159,7 +164,7 @@ pub fn upsert_dependency(
 /// removed too (matching `cargo remove`).
 pub fn remove_dependency(doc: &mut DocumentMut, table: DepTable, name: &str) -> bool {
     let header = table.header();
-    let Some(tbl) = doc.get_mut(header).and_then(Item::as_table_mut) else {
+    let Some(tbl) = doc.get_mut(header).and_then(Item::as_table_like_mut) else {
         return false;
     };
     let removed = tbl.remove(name).is_some();
@@ -768,6 +773,40 @@ zlib = "^1"
         assert!(
             !doc.to_string().contains("[dependencies]"),
             "empty table should be removed, got:\n{doc}"
+        );
+    }
+
+    #[test]
+    fn an_inline_dependencies_table_is_edited_like_a_headed_one() {
+        let mut doc = parse_document(
+            r#"dependencies = { fmt = "^10" }
+
+[package]
+name = "demo"
+version = "0.1.0"
+"#,
+        )
+        .unwrap();
+        upsert_dependency(&mut doc, DepTable::Normal, &registry_dep("asio", "^1")).unwrap();
+        upsert_dependency(&mut doc, DepTable::Normal, &registry_dep("fmt", "^11")).unwrap();
+        assert_eq!(
+            doc.to_string(),
+            r#"dependencies = { asio = "^1", fmt = "^11" }
+
+[package]
+name = "demo"
+version = "0.1.0"
+"#
+        );
+        assert!(remove_dependency(&mut doc, DepTable::Normal, "fmt"));
+        assert!(remove_dependency(&mut doc, DepTable::Normal, "asio"));
+        assert_eq!(
+            doc.to_string(),
+            r#"
+[package]
+name = "demo"
+version = "0.1.0"
+"#
         );
     }
 
