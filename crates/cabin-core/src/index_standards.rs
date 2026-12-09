@@ -68,8 +68,20 @@ impl StandardsMetadata {
     #[must_use]
     pub fn version_wide_join(&self) -> EffectiveRequirements {
         EffectiveRequirements {
-            c: Requirement::join_all(self.targets.values().map(|row| row.interface_c)),
-            cxx: Requirement::join_all(self.targets.values().map(|row| row.interface_cxx)),
+            c: Requirement::join_all(
+                &self
+                    .targets
+                    .values()
+                    .map(|row| row.interface_c)
+                    .collect::<Vec<_>>(),
+            ),
+            cxx: Requirement::join_all(
+                &self
+                    .targets
+                    .values()
+                    .map(|row| row.interface_cxx)
+                    .collect::<Vec<_>>(),
+            ),
         }
     }
 
