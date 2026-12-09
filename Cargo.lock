@@ -339,6 +339,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tracing",
+ "vstd",
 ]
 
 [[package]]
