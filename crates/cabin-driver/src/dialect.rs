@@ -1,8 +1,13 @@
 //! Compiler command-line dialects and their artifact conventions.
 
+#[cfg(verus_only)]
+use crate::argv_model::{
+    body, lemma_quoted_reads_back, lemma_rep_add, lemma_rep_push, plain, quoted, reads_back, rep,
+    special,
+};
 use cabin_core::{AssemblySyntax, CompilerKind, TargetPlatform};
 use camino::{Utf8Path, Utf8PathBuf};
-use vstd::prelude::{verus_spec, verus_verify};
+use vstd::prelude::*;
 
 use crate::BuildAction;
 
@@ -273,7 +278,9 @@ pub enum NinjaDeps {
     },
 }
 
-/// Append one argument to `out` using `CommandLineToArgvW` quoting.
+verus! {
+
+/// Append one argument to `out`, quoted for a Windows command line.
 ///
 /// An argument is emitted verbatim unless it is empty or contains a
 /// space, tab, or double-quote - so backslash-laden Windows paths like
@@ -283,40 +290,114 @@ pub enum NinjaDeps {
 /// precedes the closing quote, and becomes 2N+1 followed by the quote
 /// when it precedes an embedded double-quote; elsewhere backslashes are
 /// literal.
-pub fn windows_quote_arg(arg: &str, out: &mut String) {
-    if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+///
+/// Verus proves it appends exactly `quoted(arg)`, and that the C
+/// runtime's argument rules (`argv_model`) read that back as `arg`
+/// when a space, tab, or the end of the command line follows it.
+pub fn windows_quote_arg(arg: &str, out: &mut String)
+    ensures
+        final(out)@ == old(out)@ + quoted(arg@),
+        reads_back(quoted(arg@), arg@),
+{
+    proof {
+        lemma_quoted_reads_back(arg@);
+    }
+    if is_verbatim(arg) {
         out.push_str(arg);
         return;
     }
     out.push('"');
+    proof {
+        assert(arg@.skip(0) == arg@);
+    }
     let mut backslashes = 0usize;
-    for c in arg.chars() {
+    for c in iter: arg.chars()
+        invariant
+            iter.seq() == arg@,
+            backslashes <= iter.index(),
+            out@ + body(arg@.skip(iter.index() as int), backslashes as nat) == old(out)@ + seq![
+                '"',
+            ] + body(arg@, 0),
+    {
+        proof {
+            let i = iter.index() as int;
+            assert(arg@[i] == c);
+            assert(arg@.skip(i + 1) == arg@.skip(i).skip(1));
+        }
         match c {
             '\\' => backslashes += 1,
             '"' => {
                 // These backslashes precede a quote: escape each, then
                 // the quote itself.
-                for _ in 0..=backslashes * 2 {
-                    out.push('\\');
+                push_backslashes(out, backslashes);
+                push_backslashes(out, backslashes);
+                proof {
+                    lemma_rep_add('\\', backslashes as nat, backslashes as nat);
+                    lemma_rep_push('\\', 2 * (backslashes as nat));
                 }
+                out.push('\\');
                 out.push('"');
                 backslashes = 0;
             }
             other => {
-                for _ in 0..backslashes {
-                    out.push('\\');
-                }
+                push_backslashes(out, backslashes);
                 backslashes = 0;
                 out.push(other);
             }
         }
     }
     // Trailing backslashes precede the closing quote, so double them.
-    for _ in 0..backslashes * 2 {
-        out.push('\\');
+    push_backslashes(out, backslashes);
+    push_backslashes(out, backslashes);
+    proof {
+        lemma_rep_add('\\', backslashes as nat, backslashes as nat);
+        assert(arg@.skip(arg@.len() as int) == Seq::<char>::empty());
+        assert(body(Seq::<char>::empty(), backslashes as nat) == rep(
+            '\\',
+            2 * (backslashes as nat),
+        ) + seq!['"']);
     }
     out.push('"');
+    assert(old(out)@ + (seq!['"'] + body(arg@, 0)) =~= old(out)@ + seq!['"'] + body(arg@, 0));
 }
+
+/// Whether `arg` is emitted as it is: not empty, and no space, tab, or
+/// double-quote.
+fn is_verbatim(arg: &str) -> (verbatim: bool)
+    ensures
+        verbatim == (arg@.len() > 0 && plain(arg@)),
+{
+    for c in iter: arg.chars()
+        invariant
+            iter.seq() == arg@,
+            forall|i: int| 0 <= i < iter.index() ==> !special(#[trigger] arg@[i]),
+    {
+        if c == ' ' || c == '\t' || c == '"' {
+            assert(special(arg@[iter.index() as int]));
+            return false;
+        }
+    }
+    !arg.is_empty()
+}
+
+/// Append `n` backslashes.
+fn push_backslashes(out: &mut String, n: usize)
+    ensures
+        final(out)@ == old(out)@ + rep('\\', n as nat),
+{
+    let ghost before = out@;
+    for _ in it: 0..n
+        invariant
+            out@ == before + rep('\\', it.index() as nat),
+    {
+        proof {
+            lemma_rep_push('\\', it.index() as nat);
+        }
+        out.push('\\');
+    }
+}
+
+} // verus!
 
 #[cfg(test)]
 mod tests {

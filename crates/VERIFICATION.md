@@ -2,9 +2,10 @@
 
 [Verus](https://github.com/verus-lang/verus) proves, for every input, contracts of some of the
 functions Cabin runs.  The proofs are annotations on those functions: there is no second
-implementation or model of Cabin's code, and no generated file.  The one hand-written model is
-of a program Cabin does not own, the part of Ninja's lexer that `cabin-ninja`'s escaping is
-proved against.
+implementation or model of Cabin's code, and no generated file.  The two hand-written models are
+of programs Cabin does not own: the part of Ninja's lexer that `cabin-ninja`'s escaping is
+proved against, and the Microsoft C runtime's rules for splitting a command line, which
+`cabin-driver`'s quoting of a Windows argument is proved against.
 
 ```sh
 cargo verify
@@ -13,7 +14,7 @@ cargo verify
 | Crate | Proved about | Document |
 |---|---|---|
 | `cabin-core` | what a language-standard requirement accepts, and what joining two means | `cabin-core/VERIFICATION.md` |
-| `cabin-driver` | what each Ninja edge declares for its action, which files a build writes, and that a checked build's files do not collide | `cabin-driver/VERIFICATION.md` |
+| `cabin-driver` | what each Ninja edge declares for its action, which files a build writes, that a checked build's files do not collide, and that an argument quoted for a Windows command line is read back as that argument | `cabin-driver/VERIFICATION.md` |
 | `cabin-ninja` | that the spellings of a path and of a variable's value in Ninja syntax are read back by Ninja's lexer as the text they came from | `cabin-ninja/VERIFICATION.md` |
 | `cabin-workspace` | the order dependencies are visited in, that a reported dependency cycle is one, and which levels a requirement composed over public dependencies accepts | `cabin-workspace/VERIFICATION.md` |
 

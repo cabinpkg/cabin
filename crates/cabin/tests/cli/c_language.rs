@@ -196,6 +196,55 @@ fn c_only_project_builds_and_runs_without_a_cxx_compiler() {
         .success();
 }
 
+/// A define whose value has a space, embedded quotes, and backslashes
+/// reaches a C and a C++ compile intact: through POSIX shell quoting
+/// on other hosts, and through `windows_quote_arg` into the compiler a
+/// Windows host selects, where two backslashes precede a quote inside
+/// the argument (the 2N+1 case).
+#[test]
+fn a_define_with_spaces_quotes_and_backslashes_reaches_c_and_cxx_compiles_intact() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "quoting"
+version = "0.1.0"
+c-standard = "c11"
+cxx-standard = "c++17"
+
+[target.c_app]
+type = "executable"
+sources = ["src/main.c"]
+defines = ['SPACED="a b"', 'TRAILING="a b\\"', 'MIDDLE="c:\\x y"']
+
+[target.cxx_app]
+type = "executable"
+sources = ["src/main.cc"]
+defines = ['SPACED="a b"', 'TRAILING="a b\\"', 'MIDDLE="c:\\x y"']
+"#,
+        )
+        .unwrap();
+    let main = r#"#include <stdio.h>
+int main(void) {
+    printf("%s|%s|%s\n", SPACED, TRAILING, MIDDLE);
+    return 0;
+}
+"#;
+    dir.child("src/main.c").write_str(main).unwrap();
+    dir.child("src/main.cc").write_str(main).unwrap();
+    for bin in ["c_app", "cxx_app"] {
+        cabin()
+            .args(["run", "--bin", bin, "--manifest-path"])
+            .arg(dir.path().join("cabin.toml"))
+            .arg("--build-dir")
+            .arg(dir.path().join("build"))
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("a b|a b\\|c:\\x y"));
+    }
+}
+
 #[test]
 fn build_mixed_project_uses_cxx_link_driver_when_any_object_is_cxx() {
     require_c_and_cxx_build_tools();

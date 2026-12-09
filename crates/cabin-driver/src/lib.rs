@@ -34,6 +34,8 @@
 //! products on its Ninja edge (`VERIFICATION.md`; `cargo verify`).
 
 pub mod action;
+#[cfg(verus_only)]
+mod argv_model;
 pub mod conflict;
 pub mod dialect;
 pub mod lower;
