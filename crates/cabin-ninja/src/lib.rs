@@ -17,6 +17,7 @@ pub mod depfile;
 #[cfg_attr(verus_only, verus::trusted)]
 pub mod error;
 mod escape;
+mod join;
 #[cfg(verus_only)]
 mod lexer_model;
 #[cfg_attr(verus_only, verus::trusted)]

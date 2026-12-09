@@ -99,6 +99,34 @@ of the line.
 string, and the reading of a quoted argument that more text follows, so that a wrong `quoted`
 or `read` could not satisfy the general statement unnoticed.
 
+### The GNU response-file spelling
+
+`src/gnu_model.rs` is a `spec`-only model of how libiberty's `buildargv` (`argv.c`, read by GCC
+and binutils) and LLVM's `TokenizeGNUCommandLine` (`CommandLine.cpp`, read by Clang, `lld`, and
+`llvm-ar`) split a response file: outside quotes a separator ends an argument, a backslash makes
+the next character literal, `'` and `"` open a quote that the same character closes; a
+backslash at the end stands for itself.  The separator set is a parameter, and two flags
+select the differences the spelling can reach:
+
+- `drop_nl`: libiberty since GCC 15 drops a newline that follows a backslash (seen with GCC
+  16.2.0); older libiberty and LLVM keep it (seen with clang 23.1.5).
+- `drop_empty`: LLVM before 23 (llvm/llvm-project#187566) yields no argument for an empty token
+  like `''`; libiberty and LLVM 23 or later keep it as an empty argument (GCC 16.2.0 reports
+  the empty file name it then gets).
+
+| Production code | Proved | Stated as |
+|---|---|---|
+| `gnu_quote_arg` | It appends exactly `spelled(arg)`: `''` for the empty string, otherwise each character of the argument, with a backslash before a space, tab, newline, `\x0b`, `\x0c`, `\r`, `'`, `"`, and `\`.  Followed by nothing or by a separator, `read` takes the argument whole and consumes exactly the spelling, for every separator set that holds a space, only characters the spelling escapes, and none of `'`, `"`, `\`; and for a libiberty-style reader when the argument holds no newline. | its `ensures`, `spelling_reads_back` |
+| `join_args` (the body of `response_file_args`, and of `cabin-ninja`'s `windows_join`) | Under the Windows rules it is `windows_quote_arg`'s spelling of each argument; under the GNU rules, `gnu_quote_arg`'s, with one space between and nothing after the last (`rsp_line`).  The Windows line splits back into exactly the arguments under the C runtime reader (`splits_to`).  The GNU line splits back into exactly the arguments, for every such separator set, when no argument holds a newline if the reader drops a newline after a backslash, and no argument is empty if the reader drops empty tokens. | its `ensures`, `lemma_joined_splits`, `lemma_line_splits` |
+
+`lemma_examples` and `lemma_rsp_examples` show the spellings of the empty string, `a b`, quotes,
+a backslash, a newline and a vertical tab, and concrete lines; `lemma_split_example` and
+`lemma_non_splits` show lines that do and do not split.  `lemma_libiberty_drops_newline` shows
+that a reader with `drop_nl` drops the newline of `\` followed by a newline, so an argument with
+a newline would not read back as itself under it, while it does under one that keeps it.
+`lemma_llvm_drops_empty` shows that a reader that drops empty tokens yields no argument for
+`''`, where one that keeps them yields the empty argument.
+
 ## What is not proved
 
 - **What the callers of `lower()` and `compile_argv` owe.**  `compile_lowerable`: a GCC
@@ -128,7 +156,8 @@ or `read` could not satisfy the general statement unnoticed.
   `LoweredAction::command`.  `cabin-ninja` then joins the words into one command line, quoting
   each for the host, moves a long archive's or link's into a response file, and runs some
   commands through `cabin` itself (to capture a report, rewrite a depfile, stamp or recreate an
-  archive); of that, only the quoting of one argument for Windows is proved (above).
+  archive); of that, the Windows command line and the spelling of a response file's arguments
+  are proved (above, and `cabin-ninja/VERIFICATION.md`).
 - **What a command reads.**  The source, the module map and the binary precompiled header a
   command names are inputs of its edge, which `lemma_compile_source` and `lemma_compile_inputs`
   prove.  A textual precompiled header (`-include <header>`) is not: like any header it
@@ -156,8 +185,36 @@ or `read` could not satisfy the general statement unnoticed.
 - **Who reads the line.**  The program name, the first token, is parsed by other rules and is
   outside the statement.  So are `CommandLineToArgvW` and programs with their own parser
   (`cmd.exe`, tools reading a response file), except as far as they follow the same rules.
-  Joining the arguments with spaces is `cabin-ninja`'s `windows_join`, which is not verified
-  code.
+  `cabin-ninja`'s `windows_join` refuses a NUL and calls `join_args`, so it carries the same
+  statement (`cabin-ninja/VERIFICATION.md`).
+- **The GNU models.**  `gnu_model.rs` is a hand transcription of `buildargv` and
+  `TokenizeGNUCommandLine`, checked against the text of `argv.c` and `CommandLine.cpp`, not
+  extracted from them and not re-checked by any test.  It models no double-quoted span with a
+  backslash inside (the two tools differ there); the spelling never opens one, since it quotes
+  only as `''`.  A backslash that ends the input is a literal character in LLVM and dropped in
+  libiberty; the model has LLVM's rule, and the spelling never ends in a lone backslash.  A
+  separator that is a quote or a backslash is excluded, because neither tool lets one separate.
+- **What the tools do.**  The theorem says a reader following the model splits the line into the
+  arguments.  That GCC, Clang, `lld`, `ar`, or the Windows tools pass the response file to that
+  reader, and what they then do with the arguments, is not proved.  Both GNU readers go on to
+  read an argument that begins with `@` as another response file, as they do on a command line;
+  the spelling leaves `@` as it is.
+- **Newlines.**  An argument with a newline is spelled `\` plus a newline, which libiberty
+  since GCC 15 drops, so the proved statement for that reader excludes newlines.  Such an
+  argument never reaches a response file: the Ninja writer refuses a value with a newline
+  (`escape_value` in `cabin-ninja`'s `escape.rs`, which also refuses `\r` and NUL), and every
+  response-file binding (`rspfile_content`, `rsp_head`, `rsp_tail`) is written through it by
+  `write_var`.  The one other `rspfile_content`, the module collation request, is JSON and does
+  not use this spelling.
+- **Empty arguments.**  An empty argument is spelled `''`, which a tool built on LLVM before 23
+  reads as no argument, so it does not receive it.  That reader has no spelling of an empty
+  argument, so this is not fixed, and the proved statement for such a reader excludes empty
+  arguments.  Clang ignores an empty argument wherever it comes from (clang 23.1.5 accepts
+  `clang -fsyntax-only x.c ''`).
+- **The choice of rules.**  `response_file_args` itself is not verified code: the decision
+  between the Windows and the GNU form (`llvm_ar_windows_quoting`) is a boolean the proof takes
+  as given, and `response_file_bindings`, which splits the head, the inputs and the tail of a
+  command, is not verified.  POSIX shell quoting stays `shlex`'s and is not proved.
 - **What a path names.**  Paths are compared as written.  The planner builds every product
   from one spelling of the build directory and normalized components, and under that
   obligation `covers` is "same file or an ancestor".  A symlink, `.`, `..`, a doubled
