@@ -45,16 +45,35 @@ pub const INVALID_RANGE: RangeRefusal = RangeRefusal {
 pub const RANGE_UNSATISFIABLE: &str = "the range does not overlap the archive";
 
 /// A parsed, policy-cleared `Range` header, not yet checked against the
-/// archive size.
+/// archive size. The fields are private so that only [`parse_range`]
+/// builds one: `len` is between 1 and [`MAX_RANGE_BYTES`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RangeRequest {
+pub struct RangeRequest {
+    /// The first byte of `bytes=<start>-<end>`, or `None` for
+    /// `bytes=-<len>`, the last `len` bytes. The suffix form is accepted
+    /// because the viewer's first request must read the
+    /// end-of-central-directory tail before it knows the archive size;
+    /// the length keeps it as bounded as any other range.
+    start: Option<u64>,
+    len: u64,
+}
+
+impl RangeRequest {
     /// `bytes=<start>-<end>`, inclusive on both ends.
-    Bounded { start: u64, end: u64 },
-    /// `bytes=-<len>`: the last `len` bytes. Accepted because the
-    /// viewer's first request must read the end-of-central-directory
-    /// tail before it knows the archive size; the length keeps it as
-    /// bounded as any other range.
-    Suffix { len: u64 },
+    fn bounded(start: u64, end: u64) -> Option<Self> {
+        let len = end.checked_sub(start)?.checked_add(1)?;
+        (len <= MAX_RANGE_BYTES).then_some(Self {
+            start: Some(start),
+            len,
+        })
+    }
+
+    /// `bytes=-<len>`.
+    fn suffix(len: u64) -> Option<Self> {
+        (1..=MAX_RANGE_BYTES)
+            .contains(&len)
+            .then_some(Self { start: None, len })
+    }
 }
 
 /// A range resolved against the archive size: the exact R2 read.
@@ -87,23 +106,13 @@ pub fn parse_range(header: Option<&str>) -> Result<RangeRequest, RangeRefusal> {
         .strip_prefix("bytes=")
         .ok_or(INVALID_RANGE)?;
     let (start, end) = spec.split_once('-').ok_or(INVALID_RANGE)?;
-    if start.is_empty() {
-        let len = parse_u64(end).ok_or(INVALID_RANGE)?;
-        if len == 0 || len > MAX_RANGE_BYTES {
-            return Err(INVALID_RANGE);
-        }
-        return Ok(RangeRequest::Suffix { len });
-    }
-    let start = parse_u64(start).ok_or(INVALID_RANGE)?;
     let end = parse_u64(end).ok_or(INVALID_RANGE)?;
-    let length = end
-        .checked_sub(start)
-        .and_then(|span| span.checked_add(1))
-        .ok_or(INVALID_RANGE)?;
-    if length > MAX_RANGE_BYTES {
-        return Err(INVALID_RANGE);
-    }
-    Ok(RangeRequest::Bounded { start, end })
+    let request = if start.is_empty() {
+        RangeRequest::suffix(end)
+    } else {
+        RangeRequest::bounded(parse_u64(start).ok_or(INVALID_RANGE)?, end)
+    };
+    request.ok_or(INVALID_RANGE)
 }
 
 /// Resolves a parsed range against the archive size, HTTP-style: an end
@@ -113,28 +122,13 @@ pub fn parse_range(header: Option<&str>) -> Result<RangeRequest, RangeRefusal> {
 /// 22-byte end record - so a zero-size row only arises from a corrupt
 /// column and refuses fail-safe).
 pub fn resolve_range(request: RangeRequest, size: u64) -> Option<ResolvedRange> {
-    match request {
-        RangeRequest::Bounded { start, end } => {
-            if start >= size {
-                return None;
-            }
-            let end = end.min(size - 1);
-            Some(ResolvedRange {
-                offset: start,
-                length: end - start + 1,
-            })
-        }
-        RangeRequest::Suffix { len } => {
-            if size == 0 {
-                return None;
-            }
-            let length = len.min(size);
-            Some(ResolvedRange {
-                offset: size - length,
-                length,
-            })
-        }
-    }
+    let offset = request
+        .start
+        .unwrap_or_else(|| size.saturating_sub(request.len));
+    (offset < size).then(|| ResolvedRange {
+        offset,
+        length: request.len.min(size - offset),
+    })
 }
 
 /// The `206` response's `Content-Range: bytes <first>-<last>/<size>`.
@@ -158,34 +152,24 @@ mod tests {
 
     #[test]
     fn bounded_and_suffix_ranges_parse() {
-        assert_eq!(
-            parse_range(Some("bytes=0-21")),
-            Ok(RangeRequest::Bounded { start: 0, end: 21 })
-        );
-        assert_eq!(
-            parse_range(Some("bytes=100-100")),
-            Ok(RangeRequest::Bounded {
-                start: 100,
-                end: 100
+        let bounded = |start, len| {
+            Ok(RangeRequest {
+                start: Some(start),
+                len,
             })
-        );
-        assert_eq!(
-            parse_range(Some("bytes=-65536")),
-            Ok(RangeRequest::Suffix { len: 65_536 })
-        );
+        };
+        let suffix = |len| Ok(RangeRequest { start: None, len });
+        assert_eq!(parse_range(Some("bytes=0-21")), bounded(0, 22));
+        assert_eq!(parse_range(Some("bytes=100-100")), bounded(100, 1));
+        assert_eq!(parse_range(Some("bytes=-65536")), suffix(65_536));
         // Exactly the cap is allowed, from either end.
         assert_eq!(
             parse_range(Some(&format!("bytes=0-{}", MAX_RANGE_BYTES - 1))),
-            Ok(RangeRequest::Bounded {
-                start: 0,
-                end: MAX_RANGE_BYTES - 1
-            })
+            bounded(0, MAX_RANGE_BYTES)
         );
         assert_eq!(
             parse_range(Some(&format!("bytes=-{MAX_RANGE_BYTES}"))),
-            Ok(RangeRequest::Suffix {
-                len: MAX_RANGE_BYTES
-            })
+            suffix(MAX_RANGE_BYTES)
         );
     }
 
@@ -222,65 +206,6 @@ mod tests {
     }
 
     #[test]
-    fn resolution_clamps_ends_and_suffixes() {
-        let range = |start, end| RangeRequest::Bounded { start, end };
-        assert_eq!(
-            resolve_range(range(0, 21), 100),
-            Some(ResolvedRange {
-                offset: 0,
-                length: 22
-            })
-        );
-        // An end past the last byte is clamped, HTTP-style.
-        assert_eq!(
-            resolve_range(range(90, 199), 100),
-            Some(ResolvedRange {
-                offset: 90,
-                length: 10
-            })
-        );
-        assert_eq!(
-            resolve_range(RangeRequest::Suffix { len: 22 }, 100),
-            Some(ResolvedRange {
-                offset: 78,
-                length: 22
-            })
-        );
-        // A suffix longer than the archive is the whole archive.
-        assert_eq!(
-            resolve_range(RangeRequest::Suffix { len: 65_536 }, 100),
-            Some(ResolvedRange {
-                offset: 0,
-                length: 100
-            })
-        );
-    }
-
-    #[test]
-    fn starts_past_the_end_are_unsatisfiable() {
-        for start in [100, 101, u64::MAX - 1] {
-            assert_eq!(
-                resolve_range(
-                    RangeRequest::Bounded {
-                        start,
-                        end: u64::MAX - 1
-                    },
-                    100
-                ),
-                None,
-                "start: {start}"
-            );
-        }
-        // A zero-size row (a corrupt column; profile archives are never
-        // empty) refuses everything.
-        assert_eq!(
-            resolve_range(RangeRequest::Bounded { start: 0, end: 0 }, 0),
-            None
-        );
-        assert_eq!(resolve_range(RangeRequest::Suffix { len: 22 }, 0), None);
-    }
-
-    #[test]
     fn content_range_headers_match_the_http_shape() {
         assert_eq!(
             content_range(
@@ -293,5 +218,62 @@ mod tests {
             "bytes 78-99/100"
         );
         assert_eq!(unsatisfiable_content_range(100), "bytes */100");
+    }
+}
+
+/// `cargo kani` proofs that every policy-cleared range resolves, for
+/// every archive size, to the read HTTP defines for it.
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// A read is never empty, never over the cap, and never past the end
+    /// of the archive.
+    fn stays_inside(read: ResolvedRange, size: u64) {
+        assert!(1 <= read.length && read.length <= MAX_RANGE_BYTES);
+        assert!(u128::from(read.offset) + u128::from(read.length) <= u128::from(size));
+    }
+
+    /// `bytes=<start>-<end>` reads from `start` through `end` or the last
+    /// byte, whichever comes first, and nothing when `start` is past the
+    /// end.
+    #[kani::proof]
+    fn a_bounded_range_reads_from_its_start_to_its_end_or_the_last_byte() {
+        let (start, end, size): (u64, u64, u64) = kani::any();
+        let Some(request) = RangeRequest::bounded(start, end) else {
+            return;
+        };
+        match resolve_range(request, size) {
+            Some(read) => {
+                stays_inside(read, size);
+                assert!(read.offset == start);
+                assert!(read.offset + read.length - 1 == end.min(size - 1));
+            }
+            None => assert!(start >= size),
+        }
+        kani::cover!(start < size && end >= size);
+        kani::cover!(start < size && end < size);
+        kani::cover!(start >= size);
+    }
+
+    /// `bytes=-<len>` reads the last `len` bytes, or the whole archive
+    /// when it is shorter, and nothing from an empty one.
+    #[kani::proof]
+    fn a_suffix_range_reads_the_tail() {
+        let (len, size): (u64, u64) = kani::any();
+        let Some(request) = RangeRequest::suffix(len) else {
+            return;
+        };
+        match resolve_range(request, size) {
+            Some(read) => {
+                stays_inside(read, size);
+                assert!(read.offset + read.length == size);
+                assert!(read.length == len.min(size));
+            }
+            None => assert!(size == 0),
+        }
+        kani::cover!(0 < size && size < len);
+        kani::cover!(len <= size);
+        kani::cover!(size == 0);
     }
 }
