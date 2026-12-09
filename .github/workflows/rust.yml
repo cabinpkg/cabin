@@ -182,9 +182,8 @@ jobs:
       - name: Check the fuzz targets
         run: cargo fuzz-check
 
-  # Checks the Verus proofs about cabin-driver
-  # (crates/cabin-driver/VERIFICATION.md) with the Verus release
-  # `cargo verify` pins and fetches.
+  # Checks the Verus proofs (crates/VERIFICATION.md) with the Verus
+  # release `cargo verify` pins and fetches.
   # `build-and-test-required` gates on it too.
   verify:
     needs: changes

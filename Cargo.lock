@@ -389,6 +389,7 @@ dependencies = [
  "spdx",
  "thiserror",
  "url",
+ "vstd",
 ]
 
 [[package]]

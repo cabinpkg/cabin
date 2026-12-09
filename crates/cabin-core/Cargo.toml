@@ -22,6 +22,10 @@ sha2 = { workspace = true }
 spdx = { workspace = true }
 thiserror = { workspace = true }
 url = { workspace = true }
+vstd = { workspace = true }
 
 [lints]
 workspace = true
+
+[package.metadata.verus]
+verify = true

@@ -1,5 +1,5 @@
-//! `cargo verify`: checks the proofs Verus keeps about `cabin-driver`
-//! (crates/cabin-driver/VERIFICATION.md) with the pinned Verus release.
+//! `cargo verify`: checks the Verus proofs (crates/VERIFICATION.md) of
+//! every package that opts in, with the pinned Verus release.
 //!
 //! The release for this host is fetched once into `target/verus/` and
 //! checked against its digest.  Arguments go on to Verus, as in
@@ -18,8 +18,6 @@ use sha2::Digest as _;
 const VERUS: &str = "0.2026.12.06.d8ac11a";
 /// The Rust toolchain that release is built on.
 const TOOLCHAIN: &str = "1.100.1";
-/// The package whose proofs are checked.
-const PACKAGE: &str = "cabinpkg-driver";
 
 fn main() -> ExitCode {
     match run() {
@@ -33,9 +31,10 @@ fn main() -> ExitCode {
 
 fn run() -> Result<ExitCode> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let packages = opted_in(&root)?;
     ensure!(
-        opts_in(&root)?,
-        "{PACKAGE} does not set `package.metadata.verus.verify`, so Verus would check nothing"
+        !packages.is_empty(),
+        "no package sets `package.metadata.verus.verify`, so Verus would check nothing"
     );
     let target = root.join("target");
     let verus = installed(&target.join("verus"))?;
@@ -45,7 +44,8 @@ fn run() -> Result<ExitCode> {
     let status = Command::new("rustup")
         .args(["run", "--install", TOOLCHAIN])
         .arg(cargo_verus)
-        .args(["verify", "--locked", "--package", PACKAGE])
+        .args(["verify", "--locked"])
+        .args(packages.iter().flat_map(|package| ["--package", package]))
         .args(["--check-toolchain", "--fwd-verus-args-to", "roots"])
         // Outside the trusted module, an assumption is an error.
         .args(["--", "--no-cheating"])
@@ -63,9 +63,9 @@ fn run() -> Result<ExitCode> {
     })
 }
 
-/// Whether [`PACKAGE`] asks Verus to verify it.  `cargo verus` builds a
-/// package that does not without checking it, and exits zero.
-fn opts_in(root: &Path) -> Result<bool> {
+/// The packages that ask Verus to verify them.  `cargo verus` builds
+/// any other package without checking it.
+fn opted_in(root: &Path) -> Result<Vec<String>> {
     let out = Command::new("cargo")
         .args(["metadata", "--no-deps", "--format-version", "1", "--locked"])
         .current_dir(root)
@@ -74,11 +74,13 @@ fn opts_in(root: &Path) -> Result<bool> {
     ensure!(out.status.success(), "cargo metadata failed");
     let metadata: serde_json::Value =
         serde_json::from_slice(&out.stdout).context("parse cargo metadata")?;
-    Ok(metadata["packages"].as_array().is_some_and(|packages| {
-        packages.iter().any(|package| {
-            package["name"] == PACKAGE && package["metadata"]["verus"]["verify"] == true
-        })
-    }))
+    Ok(metadata["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|package| package["metadata"]["verus"]["verify"] == true)
+        .filter_map(|package| package["name"].as_str().map(str::to_owned))
+        .collect())
 }
 
 /// This host's release asset and its SHA-256, as the release lists them.
