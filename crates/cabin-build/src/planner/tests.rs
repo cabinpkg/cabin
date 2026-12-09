@@ -7459,6 +7459,77 @@ fn modules_and_unknown_compilers_leave_a_precompiled_header_unread() {
     );
 }
 
+/// The files under `build_dir` that an edge of `graph` reads and none
+/// of its actions writes, as an output of its edge or as a file the
+/// Ninja writer puts there before Ninja runs.
+fn unbuilt_inputs(graph: &BuildGraph, build_dir: &str) -> Vec<Utf8PathBuf> {
+    let built: std::collections::HashSet<&Utf8PathBuf> = graph
+        .actions
+        .iter()
+        .flat_map(BuildAction::products)
+        .collect();
+    graph
+        .actions
+        .iter()
+        .map(|action| lower(graph.dialect, action))
+        .flat_map(|edge| {
+            let read = edge.inputs.into_iter().chain(edge.implicit_inputs);
+            read.chain(edge.dyndep)
+        })
+        .filter(|path| path.starts_with(build_dir) && !built.contains(path))
+        .collect()
+}
+
+/// A plan writes every file of the build directory that one of its
+/// actions reads, and so does the check made from it, whichever
+/// packages it checks: Ninja takes a file no edge writes for a source,
+/// and would hand a check what an earlier build left there.
+#[test]
+fn a_build_and_a_check_write_every_file_they_read() {
+    use cabin_driver::{ModuleFormat, ModuleSupport, PchFormat};
+    let build_dir = "/abs/proj/build";
+    let assert_closed = |req: &PlanRequest<'_>| {
+        let bg = plan(req).unwrap();
+        assert_eq!(unbuilt_inputs(&bg, build_dir), [] as [&str; 0]);
+        let package = PathBuf::from(build_dir).join("dev/packages");
+        for selected in [vec![], vec![package]] {
+            let checked = crate::into_check_graph(bg.clone(), &selected);
+            assert_eq!(
+                unbuilt_inputs(&checked, build_dir),
+                [] as [&str; 0],
+                "checking {selected:?}"
+            );
+        }
+    };
+
+    // Scans, a collation, a module interface, and a modular compile
+    // that reads a precompiled header.
+    let mut modules = module_graph(cabin_core::CxxStandard::Cxx20);
+    modules.packages[0].package.targets[0].pch.cxx = Some(Utf8PathBuf::from("src/pch.h"));
+    let tc = toolchain();
+    let mut req = plan_request(&modules, &tc, build_dir);
+    req.modules = Ok(ModuleSupport {
+        format: ModuleFormat::Clang,
+        scanner: Some(Utf8PathBuf::from("/usr/bin/clang-scan-deps")),
+        scan_compiler: None,
+    });
+    req.pch = Some(vec![(SourceLanguage::Cxx, PchFormat::Clang)]);
+    assert_closed(&req);
+
+    let headers = pch_graph();
+    let tc = toolchain_with_cc();
+    for (dialect, format) in [
+        (Dialect::GnuLike, PchFormat::Gcc),
+        (Dialect::GnuLike, PchFormat::Clang),
+        (Dialect::Msvc, PchFormat::Msvc),
+    ] {
+        let mut req = plan_request(&headers, &tc, build_dir);
+        req.dialect = dialect;
+        req.pch = Some(pch_formats(format));
+        assert_closed(&req);
+    }
+}
+
 /// A header declared for a language that no source of the target
 /// compiles in, or whose sources are all excluded, is reported.
 #[test]
