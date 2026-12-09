@@ -66,6 +66,9 @@ fn check_mode_passes_when_already_formatted() {
 fn check_mode_fails_when_files_would_be_reformatted() {
     let dir = TempDir::new().unwrap();
     write_minimal_project(dir.path());
+    dir.child("src/clean.cc")
+        .write_str(&format!("int clean();\n{MARKER}\n"))
+        .unwrap();
 
     // At default verbosity a failing `--check` reports both the
     // formatter's per-file diagnostic on stderr and a Cabin-owned
@@ -85,6 +88,9 @@ fn check_mode_fails_when_files_would_be_reformatted() {
         stdout.contains("Failed") && stdout.contains("cabin fmt --check"),
         "expected Cabin-owned failure banner on stdout, got: {stdout}"
     );
+    // One of the two checked files is clean: the count is of files
+    // checked, not of files to reformat.
+    assert!(stdout.contains("at least one of 2 files"), "{stdout}");
 
     let body = read(&dir.path().join("src/main.cc"));
     assert!(!body.contains(MARKER), "check mode mutated file: {body}");
