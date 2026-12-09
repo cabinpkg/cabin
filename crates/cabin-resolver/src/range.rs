@@ -583,93 +583,51 @@ mod tests {
     }
 
     /// The translated range agrees with `semver::VersionReq::matches`
-    /// on release versions, for every operator in normal and
-    /// `u64`-ceiling forms, sampled at series boundaries.
+    /// on every release version of a grid, with and without build
+    /// metadata, for every operator and every partial form.  Each
+    /// component ranges over the values around zero and around the
+    /// `u64` ceiling, so every carry and every series boundary occurs.
     #[test]
-    fn ranges_agree_with_semver_matches_including_u64_ceiling() {
+    fn ranges_agree_with_semver_matches_on_a_grid_of_releases() {
         let max = u64::MAX;
-        let reqs: Vec<String> = vec![
-            // Normal forms: no component at the ceiling, so the carry
-            // path never fires.
-            "=1.2.3".into(),
-            "=1.2".into(),
-            "=1".into(),
-            "1.2.*".into(),
-            "1.*".into(),
-            "*".into(),
-            ">1.2.3".into(),
-            ">1.2".into(),
-            ">1".into(),
-            ">=1.2.3".into(),
-            ">=1.2".into(),
-            "<1.2.3".into(),
-            "<1.2".into(),
-            "<=1.2.3".into(),
-            "<=1.2".into(),
-            "<=1".into(),
-            "~1.2.3".into(),
-            "~1.2".into(),
-            "~1".into(),
-            "^1.2.3".into(),
-            "^0.2.3".into(),
-            "^0.0.3".into(),
-            "^1.2".into(),
-            "^0.0".into(),
-            "^1".into(),
-            // `u64`-ceiling forms across every operator that computes a
-            // next-series bound.
-            format!("=1.{max}"),
-            format!("={max}.{max}"),
-            format!("={max}"),
-            format!("{max}.*"),
-            format!("1.{max}.*"),
-            format!(">1.{max}"),
-            format!(">{max}.{max}"),
-            format!(">{max}"),
-            format!("<=1.{max}"),
-            format!("<={max}.{max}"),
-            format!("<={max}"),
-            format!("~1.{max}.3"),
-            format!("~{max}.{max}.5"),
-            format!("^0.{max}.5"),
-            format!("^0.0.{max}"),
-            format!("^{max}.5.7"),
-            format!("^{max}"),
-            format!("^{max}.0.0"),
-        ];
-        let samples: Vec<String> = vec![
-            "0.0.0".into(),
-            "0.0.1".into(),
-            "0.1.0".into(),
-            "0.2.0".into(),
-            "1.0.0".into(),
-            "1.2.2".into(),
-            "1.2.3".into(),
-            "1.2.4".into(),
-            "1.3.0".into(),
-            "1.9.9".into(),
-            "2.0.0".into(),
-            "3.0.0".into(),
-            format!("0.{max}.0"),
-            format!("0.{max}.{max}"),
-            format!("1.{max}.0"),
-            format!("1.{max}.{max}"),
-            format!("{max}.0.0"),
-            format!("{max}.5.6"),
-            format!("{max}.5.7"),
-            format!("{max}.{max}.0"),
-            format!("{max}.{max}.{max}"),
-        ];
+        let parts = [0, 1, 2, max - 1, max];
+        let mut reqs = vec!["*".to_owned()];
+        for major in parts {
+            reqs.push(format!("{major}.*"));
+            for minor in parts {
+                reqs.push(format!("{major}.{minor}.*"));
+            }
+        }
+        for op in ["=", ">", ">=", "<", "<=", "~", "^", ""] {
+            for major in parts {
+                reqs.push(format!("{op}{major}"));
+                for minor in parts {
+                    reqs.push(format!("{op}{major}.{minor}"));
+                    for patch in parts {
+                        reqs.push(format!("{op}{major}.{minor}.{patch}"));
+                    }
+                }
+            }
+        }
+        // One past the largest small component, so that a version just
+        // above each requirement's upper bound is on the grid.
+        let parts = [0, 1, 2, 3, max - 1, max];
         for req_str in &reqs {
             let parsed = req(req_str);
             let range = req_to_range(&parsed).expect("supported requirement converts");
-            for s in &samples {
-                let v = ver(s);
-                assert_eq!(
-                    range.contains(&v),
-                    parsed.matches(&v),
-                    "range/semver disagree for `{req_str}` at `{s}`: range={range}",
-                );
+            for major in parts {
+                for minor in parts {
+                    for patch in parts {
+                        for build in ["", "+build"] {
+                            let v = ver(&format!("{major}.{minor}.{patch}{build}"));
+                            assert_eq!(
+                                range.contains(&v),
+                                parsed.matches(&v),
+                                "range/semver disagree for `{req_str}` at `{v}`: range={range}",
+                            );
+                        }
+                    }
+                }
             }
         }
     }
