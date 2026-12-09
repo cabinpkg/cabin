@@ -17,6 +17,7 @@ pub mod loader;
 pub mod patch;
 pub mod selection;
 pub mod standards;
+pub mod topo;
 
 pub use discovery::{DiscoveredManifest, discover_workspace_root};
 pub use error::WorkspaceError;

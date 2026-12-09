@@ -11,6 +11,7 @@ description = "Workspace and package-graph loader for Cabin"
 name = "cabin_workspace"
 
 [dependencies]
+vstd = { workspace = true }
 cabin-core = { workspace = true }
 cabin-fs = { workspace = true }
 cabin-manifest = { workspace = true }
@@ -32,3 +33,6 @@ assert_fs = { workspace = true }
 
 [lints]
 workspace = true
+
+[package.metadata.verus]
+verify = true
