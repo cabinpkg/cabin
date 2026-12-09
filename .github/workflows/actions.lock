@@ -44,9 +44,6 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'
         - 'ilammy/msvc-dev-cmd@v1.13.0'
-    '.github/workflows/proofs.yml':
-        - 'actions/checkout@v7.0.1'
-        - 'leanprover/lean-action@v1.7.1'
     '.github/workflows/registry-cache.yml':
         - 'actions-rust-lang/setup-rust-toolchain@v2.0.1'
         - 'actions/checkout@v7.0.1'
@@ -98,11 +95,6 @@ dependencies:
     'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9':
         ref: 'v6.1.0'
         commit: 'sha1-55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
-        owner_id: 44036562
-        repo_id: 215566462
-    'actions/cache@caa296126883cff596d87d8935842f9db880ef25':
-        ref: 'v5.1.0'
-        commit: 'sha1-caa296126883cff596d87d8935842f9db880ef25'
         owner_id: 44036562
         repo_id: 215566462
     'actions/cache@v6.1.0':
@@ -185,13 +177,6 @@ dependencies:
         commit: 'sha1-0b201ec74fa43914dc39ae48a89fd1d8cb592756'
         owner_id: 1256587
         repo_id: 212181767
-    'leanprover/lean-action@v1.7.1':
-        ref: 'v1.7.1'
-        commit: 'sha1-ba3fdfe5c4476c925da13bf11a005ddb47e47aee'
-        owner_id: 7233018
-        repo_id: 795738301
-        uses:
-            - 'actions/cache@caa296126883cff596d87d8935842f9db880ef25'
     'softprops/action-gh-release@v3.0.5':
         ref: 'v3.0.5'
         commit: 'sha1-88b783939ccdbabad21b9a37510aed7fad5f2e60'
