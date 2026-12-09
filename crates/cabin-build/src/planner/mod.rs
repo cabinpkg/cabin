@@ -1110,6 +1110,17 @@ fn emit_actions(
                             flag: flag.clone(),
                         });
                     }
+                    // What GCC preprocesses names the `.gch` and holds
+                    // none of it, so a cache that keys a compile on that
+                    // text would reuse an object compiled against a
+                    // header that has since changed.  ccache reads the
+                    // file named there.
+                    let ccache = req
+                        .compiler_wrapper
+                        .is_some_and(|wrapper| wrapper.kind.as_key() == "ccache");
+                    if format == PchFormat::Gcc && !ccache {
+                        compile.compiler_wrapper = None;
+                    }
                     let key = CompileAction {
                         source: Utf8PathBuf::new(),
                         object: Utf8PathBuf::new(),

@@ -528,10 +528,14 @@ no compile reads at all is a warning, and nothing is precompiled for it.
 of a source that imports a module is the exception: it compiles with the precompiled form, as the
 build does.  Under `--no-pch` neither has a prefix.
 
-A [compiler wrapper](compiler-cache.md) still runs every compile.  ccache does not cache a
-compile that reads a precompiled header unless it is configured for them
-(`sloppiness = pch_defines,time_macros`, and for Clang `-Xclang -fno-pch-timestamp`), which Cabin
-leaves to you.
+A [compiler wrapper](compiler-cache.md) still runs these compiles, with one exception: with GCC,
+a wrapper other than `ccache` (one whose file name, less `.exe`, is not `ccache`) is left off the
+compile that writes a precompiled header and off the sources that read it, in `cabin check` too.
+What GCC preprocesses for such a source names the precompiled file and holds none of it, and
+ccache alone reads that file, so another cache would reuse an object from before the header
+changed.  ccache does not cache a compile that reads a precompiled header unless it is configured
+for them (`sloppiness = pch_defines,time_macros`, and for Clang `-Xclang -fno-pch-timestamp`),
+which Cabin leaves to you.
 
 `cabin package` archives the header, and the registry verifier requires it, like a source.
 
