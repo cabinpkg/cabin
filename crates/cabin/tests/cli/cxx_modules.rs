@@ -223,6 +223,126 @@ fn a_module_of_a_private_dependency_is_not_importable() {
     }
 }
 
+/// A program imports a module of a library it gets from a registry
+/// and one whose interface its build script writes, and a second
+/// build finds nothing to do.
+#[test]
+fn modules_of_a_registry_package_and_a_build_script_are_imported() {
+    require_c_and_cxx_build_tools();
+    for [cc, cxx] in module_compilers() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        write(
+            dir,
+            "greet/cabin.toml",
+            r#"[package]
+name = "acme/greet"
+version = "0.1.0"
+license = "MIT"
+cxx-standard = "c++20"
+
+[target.greet]
+type = "library"
+sources = ["src/greet.cppm", "src/part.cppm", "src/impl.cc"]
+"#,
+        );
+        write(
+            dir,
+            "greet/src/greet.cppm",
+            "export module greet;\nexport import :part;\nexport int answer();\n",
+        );
+        write(
+            dir,
+            "greet/src/part.cppm",
+            "export module greet:part;\nexport inline int part() { return 2; }\n",
+        );
+        write(
+            dir,
+            "greet/src/impl.cc",
+            "module greet;\nint answer() { return 40; }\n",
+        );
+        let registry = dir.join("registry");
+        cabin()
+            .args(["publish", "--no-verify", "--registry-dir"])
+            .arg(&registry)
+            .current_dir(dir.join("greet"))
+            .assert()
+            .success();
+
+        write(
+            dir,
+            "app/cabin.toml",
+            r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++20"
+
+[dependencies]
+"acme/greet" = "0.1.0"
+
+[target.app]
+type = "executable"
+sources = ["src/main.cc"]
+deps = ["acme/greet"]
+"#,
+        );
+        write(
+            dir,
+            "app/src/main.cc",
+            r#"#include <cstdio>
+import greet;
+import gen;
+int main() { std::printf("%d\n", answer() + part() + gen()); }
+"#,
+        );
+        write(
+            dir,
+            "app/build.c",
+            r#"#include <stdio.h>
+#include <stdlib.h>
+
+static int put(const char *path, const char *text) {
+    FILE *file = fopen(path, "w");
+    return file && fputs(text, file) >= 0 && fclose(file) == 0;
+}
+
+int main(void) {
+    char interface[4096], lines[8192];
+    snprintf(interface, sizeof interface, "%s/gen.cppm", getenv("CABIN_OUT_DIR"));
+    snprintf(lines, sizeof lines, "source app %s\n", interface);
+    return !(put(interface, "export module gen;\nexport int gen() { return 1; }\n")
+        && put(getenv("CABIN_RESULT_FILE"), lines));
+}
+"#,
+        );
+        let cabin_app = |args: &[&str]| {
+            cabin()
+                .args(args)
+                .arg("--index-path")
+                .arg(&registry)
+                .arg("--cache-dir")
+                .arg(dir.join("cache"))
+                .env("CC", cc)
+                .env("CXX", cxx)
+                .current_dir(dir.join("app"))
+                .assert()
+                .success()
+        };
+        cabin_app(&["run"]).stdout(predicate::str::ends_with("\n43\n"));
+        // The build script's program is a run of Ninja of its own, and
+        // the script runs outside of both.
+        let unchanged = cabin_app(&["-v", "build"]);
+        let unchanged = String::from_utf8_lossy(&unchanged.get_output().stdout);
+        let runs = unchanged.matches("ninja: Entering directory").count();
+        assert!(
+            runs > 0
+                && unchanged.matches("ninja: no work to do.").count() == runs
+                && !unchanged.contains("Running build script"),
+            "{cc}: {unchanged}"
+        );
+    }
+}
+
 /// A precompiled header serves a source that imports a module with
 /// Clang, and none with GCC, which reads none in a compile that uses
 /// modules and which Cabin reports; neither falls back to the header
