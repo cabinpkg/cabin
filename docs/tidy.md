@@ -159,8 +159,11 @@ The walk skips the same directories `cabin fmt` skips:
 
 - VCS-ignored files (unless `--no-ignore-vcs` is in effect);
 - Cabin's resolved build directory;
-- `target`, `dist`, `out`, `.cabin`, `node_modules`, `.venv`, `__pycache__`;
-- VCS metadata (`.git`, `.hg`, `.svn`, `.jj`, `.pijul`);
+- directories named `build`, `target`, `dist`, `out`, `.cabin`, `node_modules`, `.venv`, or
+  `__pycache__`, and VCS metadata (`.git`, `.hg`, `.svn`, `.jj`, `.pijul`), at any depth inside
+  the package;
+- other hidden files and directories inside the package, unless an ignore file brings one back
+  with a `!` pattern and `--no-ignore-vcs` is not in effect;
 - the manifest directories of *unselected* workspace members.
 
 ## Verbosity

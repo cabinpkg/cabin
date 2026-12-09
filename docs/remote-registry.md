@@ -1008,7 +1008,10 @@ deployment-pinned verifier identity (the same pins the verdict route of the [ver
 lifecycle](#verification-lifecycle) enforces) mint a `verify`-scoped token for the verification
 pipeline itself.  Every other claim set is matched against the registered configs: the workflow
 filename extracted from `workflow_ref` must equal the config's, and where the config pins a git
-ref or an environment the corresponding claim must equal it.  The JWT's `jti` is accepted
+ref or an environment the corresponding claim must equal it.  A ref or an environment the config
+leaves unpinned matches any value; a pinned one is compared byte for byte, so `Release` does not
+match `release`, and a config that pins an environment refuses a token that carries none.  Claims
+that match more than one config are refused.  The JWT's `jti` is accepted
 exactly once, whichever arm it takes; replaying a token whose exchange already succeeded
 answers `401` however valid it still is.
 

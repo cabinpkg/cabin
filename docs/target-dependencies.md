@@ -30,6 +30,10 @@ gen = { path = "tools/gen" }
 Each dependency entry inside a conditional table accepts the same fields as the top-level kind table
 (per-edge `features`, `optional`, `default-features`).
 
+A package declares a dependency name once per kind (`dependencies`, `dev-dependencies`,
+`build-dependencies`), counting the unconditional table and every conditional one.  A second
+declaration is rejected as a duplicate, even when the two predicates can never hold together.
+
 The same `[target.'cfg(...)']` machinery also applies to the `[toolchain]` and `[profile]` tables
 introduced for explicit toolchain selection and conditional build flags:
 

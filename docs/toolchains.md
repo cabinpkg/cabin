@@ -783,7 +783,7 @@ explicitly selected toolset is honored.
   executables are named `<name>.exe`, and `cabin tidy` spells its compile database in the
   *resolved* compiler's dialect, not the host default.  Tools chosen explicitly from two dialects
   are still rejected by the [single-dialect validation](#validation-against-the-c-backend).
-  Without `--target`, `cfg(target_env)` evaluates `msvc` on Windows whatever the compiler; with it,
+  Without `--target`, `cfg(env = ...)` evaluates `msvc` on Windows whatever the compiler; with it,
   conditions evaluate for MinGW, and build dependencies then need `HOST_CC`, `HOST_CXX`, and
   `HOST_AR`, since the build machine's default is `cl`.  Clang targeting MinGW, MSYS2's other
   environments, and build dependencies and `pkg-config` lines under MinGW are untested.

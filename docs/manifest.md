@@ -37,8 +37,8 @@ Workspace policy tables such as `[workspace]`, `[profile.<name>]`, `[toolchain]`
 `[standard-header-shadowing]` may appear on a workspace root without `[package]`.
 
 Naming convention: manifest field names and value strings are kebab-case (`include-dirs`,
-`header-only`, `opt-level`, `dev-dependencies`).  The single exception is `cfg(...)` predicate keys
-(`target_os`, `cc_version`, `cxx_version`), which follow the cfg grammar's snake_case convention.
+`header-only`, `opt-level`, `dev-dependencies`).  The single exception is the `cfg(...)` predicate
+keys `cc_version` and `cxx_version`, which follow the cfg grammar's snake_case convention.
 
 ```toml
 [package]
@@ -515,7 +515,8 @@ The parser and downstream tools reject manifests when:
 - a `links` key appears on a non-`library` target
 - two targets of one package claim the same `links` value
 - `[package].license` is not a valid SPDX license expression (see [`license`](#license))
-- the same dependency key appears twice
+- the same dependency key appears twice in one dependency kind, counting that kind's
+  `[target.'cfg(...)']` tables
 - a dependency entry has neither `path`, `version`, nor `workspace`
 - a dependency entry combines mutually exclusive source forms
 - a dependency entry sets `system`, which Cabin

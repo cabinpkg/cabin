@@ -67,8 +67,8 @@ cabin fmt --no-ignore-vcs
 `--no-ignore-vcs` disables *only* the VCS ignore layer.  The walker still skips:
 
 - Cabin's built-in build / cache / vendor / VCS-state directories (see "What gets formatted" below);
-- top-level hidden directories that are not on the built-in exclude list (`.cache`, `.tools`, etc. -
-  anything starting with a dot is treated as tool state, not developer-edited source).
+- hidden files and directories inside the package (`.cache`, `.tools`, etc. - anything starting
+  with a dot is treated as tool state, not developer-edited source).
 
 This shape matches how `clang-format` users typically want the flag to behave: it brings back files
 a project's `.gitignore` chose to hide, not files whose location signals that they aren't
@@ -100,10 +100,14 @@ The walk skips:
 
 - VCS-ignored files (unless `--no-ignore-vcs` is in effect);
 - Cabin's build directory (the path resolved by `--build-dir` / `CABIN_BUILD_DIR` / `[paths]
-  build-dir`, or the built-in default `build`);
-- Conventional output / cache / dependency directories (`target`, `dist`, `out`, `.cabin`,
-  `node_modules`, `.venv`, `__pycache__`);
-- VCS metadata directories (`.git`, `.hg`, `.svn`, `.jj`, `.pijul`);
+  build-dir`);
+- Directories named `build`, `target`, `dist`, `out`, `.cabin`, `node_modules`, `.venv`, or
+  `__pycache__`, and the VCS metadata directories (`.git`, `.hg`, `.svn`, `.jj`, `.pijul`), at any
+  depth inside the package.  The name alone decides, so sources kept in a directory with one of
+  these names are not formatted;
+- Other hidden files and directories inside the package (a name starting with a dot, or on Windows
+  the hidden attribute), unless an ignore file brings one back with a `!` pattern and
+  `--no-ignore-vcs` is not in effect;
 - The manifest directories of *unselected* workspace members, so walking one package never spills
   into another.
 
