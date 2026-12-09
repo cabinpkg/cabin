@@ -112,7 +112,9 @@ pub fn check_compiler_targets(
             .ok_or_else(|| CompilerTargetError::Unknown {
                 compiler: name.clone(),
             })?;
-        if !actual.same_machine(platform) {
+        if !actual.same_machine(platform)
+            || big_endian(&actual.target) != big_endian(&platform.target)
+        {
             return Err(CompilerTargetError::Mismatch {
                 compiler: name,
                 actual: actual.target,
@@ -121,6 +123,24 @@ pub fn check_compiler_targets(
         }
     }
     Ok(CompilerTargets::default())
+}
+
+/// Whether a triple spells the big-endian half of an architecture
+/// whose two byte orders share one `arch`, which `same_machine`
+/// therefore cannot tell apart: `powerpc64` is `ppc64` and `ppc64le`,
+/// `mips` is `mips` and `mipsel`, `mips64` is `mips64` and `mips64el`,
+/// `arm` is `armv7` and `armv7eb` or `armv7b`, `riscv64` is `riscv64`
+/// and `riscv64be`.
+fn big_endian(triple: &str) -> bool {
+    let arch = triple.split('-').next().unwrap_or_default();
+    // shortcut: a trailing `b` counts as big-endian for every compiler and
+    // OS, as GCC for Linux and FreeBSD reads `armv7b`; LLVM and GCC for
+    // NetBSD read only `eb` so.  Split the rule by compiler and OS if a
+    // toolchain reports a bare `b` there.
+    matches!(arch, "powerpc64" | "ppc64" | "mips" | "mips64")
+        || ((arch.starts_with("armv") || arch.starts_with("thumbv")) && arch.ends_with('b'))
+        || arch.starts_with("riscv32be")
+        || arch.starts_with("riscv64be")
 }
 
 /// A toolchain that cannot build `[build-dependencies]` for the build
@@ -354,6 +374,76 @@ mod tests {
         );
         let x64 = TargetPlatform::from_triple("x86_64-pc-windows-msvc").unwrap();
         check_compiler_targets(&msvc, &x64, true, &FakeRunner::new()).unwrap();
+    }
+
+    #[test]
+    fn gcc_must_report_the_requested_byte_order() {
+        for (reported, requested, builds) in [
+            ("powerpc64le-linux-gnu", "ppc64le-unknown-linux-gnu", true),
+            (
+                "powerpc64le-linux-gnu",
+                "powerpc64-unknown-linux-gnu",
+                false,
+            ),
+            ("powerpc64-linux-gnu", "ppc64-unknown-linux-gnu", true),
+            (
+                "powerpc64-linux-gnu",
+                "powerpc64le-unknown-linux-gnu",
+                false,
+            ),
+            ("mips-linux-gnu", "mips-unknown-linux-gnu", true),
+            ("mipsel-linux-gnu", "mips-unknown-linux-gnu", false),
+            (
+                "mips64el-linux-gnuabi64",
+                "mips64el-unknown-linux-gnuabi64",
+                true,
+            ),
+            (
+                "mips64el-linux-gnuabi64",
+                "mips64-unknown-linux-gnuabi64",
+                false,
+            ),
+            ("arm-linux-gnueabi", "armv7-unknown-linux-gnueabi", true),
+            ("arm-linux-gnueabi", "armv7eb-unknown-linux-gnueabi", false),
+            (
+                "arm-linux-gnueabi",
+                "thumbv7eb-unknown-linux-gnueabi",
+                false,
+            ),
+            (
+                "armv7eb-unknown-linux-gnueabi",
+                "armv7b-unknown-linux-gnueabi",
+                true,
+            ),
+            (
+                "armv7b-unknown-linux-gnueabi",
+                "armv7-unknown-linux-gnueabi",
+                false,
+            ),
+            ("riscv64-linux-gnu", "riscv64gc-unknown-linux-gnu", true),
+            ("riscv64-linux-gnu", "riscv64be-unknown-linux-gnu", false),
+            ("riscv32be-unknown-elf", "riscv32-unknown-elf", false),
+        ] {
+            let gcc = report(compiler(CompilerKind::Gcc, "/x/g++", None), None);
+            let runner = FakeRunner::new().with(
+                "/x/g++",
+                &["-dumpmachine"],
+                &format!("{reported}\n"),
+                "",
+                0,
+            );
+            let platform = TargetPlatform::from_triple(requested).unwrap();
+            let checked = check_compiler_targets(&gcc, &platform, true, &runner);
+            if builds {
+                checked.unwrap();
+            } else {
+                assert_matches!(
+                    checked,
+                    Err(CompilerTargetError::Mismatch { .. }),
+                    "{reported} for {requested}"
+                );
+            }
+        }
     }
 
     #[test]

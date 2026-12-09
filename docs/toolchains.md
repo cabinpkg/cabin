@@ -189,8 +189,9 @@ cabin build --target aarch64-unknown-linux-gnu \
   usage error.  `--target` never selects a manifest target.
 - **Compilers.**  Clang and Apple Clang build any triple: every compile, assemble, and link command
   passes `--target=<triple>` right after the driver.  GCC, MSVC, and clang-cl build one fixed
-  target, which must name the triple's machine (same `arch` and `os`, and the same `env` when both
-  name one): GCC's `-dumpmachine`, the MSVC banner's architecture.  Select the cross compiler with
+  target, which must name the triple's machine (same `arch`, byte order, and `os`, and the same
+  `env` when both name one): GCC's `-dumpmachine`, the MSVC banner's architecture.  Select the
+  cross compiler with
   `--cc` / `--cxx` (or `CC` / `CXX`); the C and C++ compilers must both be Clang-family or both
   not.  A compiler Cabin cannot classify fails the build rather than guessing.  A Windows GNU
   triple (`x86_64-w64-mingw32`) builds with MinGW-w64 GCC (see
