@@ -111,10 +111,10 @@ impl ResolvedSelection {
 /// [`WorkspaceError::ExcludeWithoutWorkspaceSelection`] for
 /// `--exclude` outside a workspace selection,
 /// [`WorkspaceError::DefaultMembersWithoutWorkspace`] or
-/// [`WorkspaceError::DefaultMemberNotInMembers`] for default-member
+/// [`WorkspaceError::NoDefaultMembers`] for default-member
 /// modes that don't apply, [`WorkspaceError::PackageNotInWorkspace`]
 /// for an unknown or non-primary named/excluded package, and
-/// [`WorkspaceError::AmbiguousPackageSelection`] when the selection
+/// [`WorkspaceError::EmptyPackageSelection`] when the selection
 /// resolves to no packages.
 #[tracing::instrument(level = "debug", skip_all)]
 pub fn resolve_package_selection(
@@ -140,9 +140,7 @@ pub fn resolve_package_selection(
                 return Err(WorkspaceError::DefaultMembersWithoutWorkspace);
             }
             if graph.default_members.is_empty() {
-                return Err(WorkspaceError::DefaultMemberNotInMembers {
-                    member: "<no default-members declared>".to_owned(),
-                });
+                return Err(WorkspaceError::NoDefaultMembers);
             }
             Cow::Borrowed(graph.default_members.as_slice())
         }
@@ -194,7 +192,7 @@ pub fn resolve_package_selection(
             .cmp(graph.packages[*b].package.name.as_str())
     });
     if packages.is_empty() {
-        return Err(WorkspaceError::AmbiguousPackageSelection);
+        return Err(WorkspaceError::EmptyPackageSelection);
     }
     Ok(ResolvedSelection { packages })
 }
@@ -552,16 +550,37 @@ version = "0.1.0"
     #[test]
     fn default_members_mode_errors_when_none_declared() {
         let dir = workspace_with_two_members(None);
+        for root in [
+            "[workspace]\nmembers = [\"packages/*\"]\n",
+            "[workspace]\nmembers = [\"packages/*\"]\ndefault-members = []\n",
+        ] {
+            dir.child("cabin.toml").write_str(root).unwrap();
+            let graph = load_workspace(dir.path().join("cabin.toml")).unwrap();
+            let err = resolve_package_selection(
+                &graph,
+                &PackageSelection {
+                    mode: SelectionMode::DefaultMembers,
+                    exclude: Vec::new(),
+                },
+            )
+            .unwrap_err();
+            assert_matches!(err, WorkspaceError::NoDefaultMembers, "{root}");
+        }
+    }
+
+    #[test]
+    fn excluding_every_member_errors() {
+        let dir = workspace_with_two_members(None);
         let graph = load_workspace(dir.path().join("cabin.toml")).unwrap();
         let err = resolve_package_selection(
             &graph,
             &PackageSelection {
-                mode: SelectionMode::DefaultMembers,
-                exclude: Vec::new(),
+                mode: SelectionMode::WholeWorkspace,
+                exclude: vec!["a".into(), "b".into()],
             },
         )
         .unwrap_err();
-        assert_matches!(err, WorkspaceError::DefaultMemberNotInMembers { .. });
+        assert_matches!(err, WorkspaceError::EmptyPackageSelection);
     }
 
     #[test]

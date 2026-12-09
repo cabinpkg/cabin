@@ -196,8 +196,11 @@ pub enum WorkspaceError {
     #[error("--default-members requires a workspace root")]
     DefaultMembersWithoutWorkspace,
 
-    #[error("package selection is ambiguous in this workspace; pass --package <name>")]
-    AmbiguousPackageSelection,
+    #[error("--default-members requires a non-empty `[workspace.default-members]`")]
+    NoDefaultMembers,
+
+    #[error("the package selection is empty")]
+    EmptyPackageSelection,
 
     #[error("cannot combine the requirements on `{name}` into one ({requirements}): {source}")]
     UncombinableRequirements {
