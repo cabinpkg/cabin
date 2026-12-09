@@ -52,6 +52,14 @@ use vstd::std_specs::cmp::{OrdSpec, PartialEqSpec, PartialOrdSpec};
 
 verus! {
 
+#[cfg(verus_only)]
+#[verifier::external_type_specification]
+pub struct ExCStandard(CStandard);
+
+#[cfg(verus_only)]
+#[verifier::external_type_specification]
+pub struct ExCxxStandard(CxxStandard);
+
 /// `a` is not above `b` in the level chain.
 pub open spec fn at_most<S: Ord>(a: S, b: S) -> bool {
     a.cmp_spec(&b) != core::cmp::Ordering::Greater
@@ -79,6 +87,29 @@ impl<S: Ord> Requirement<S> {
             Requirement::Forbidden => false,
         }
     }
+}
+
+/// D13: whether every language the consumer compiles accepts the
+/// dependency's effective requirement for it.
+pub open spec fn edge_accepts(consumer: ConsumerStandards, dependency: EffectiveRequirements) -> bool {
+    &&& consumer.c matches Some(level) ==> dependency.c.accepts(level)
+    &&& consumer.cxx matches Some(level) ==> dependency.cxx.accepts(level)
+}
+
+/// C3: a consumer compatible with a stricter dependency requirement is
+/// compatible with every weaker one.
+pub proof fn lemma_edge_accepts_is_antitone(
+    consumer: ConsumerStandards,
+    stricter: EffectiveRequirements,
+    weaker: EffectiveRequirements,
+)
+    requires
+        forall|level: CStandard| stricter.c.accepts(level) ==> weaker.c.accepts(level),
+        forall|level: CxxStandard| stricter.cxx.accepts(level) ==> weaker.cxx.accepts(level),
+        edge_accepts(consumer, stricter),
+    ensures
+        edge_accepts(consumer, weaker),
+{
 }
 
 /// What a lawful `Ord` gives the proofs below: `at_most` is a total
@@ -285,6 +316,9 @@ impl<S: Copy + Ord> Requirement<S> {
         ensures
             vstd::laws_cmp::obeys_cmp::<S>() ==> forall|level: S|
                 #[trigger] joined.accepts(level) == (self.accepts(level) && other.accepts(level)),
+            // `Unconstrained` is excluded because an empty level type makes the `forall` vacuous.
+            vstd::laws_cmp::obeys_cmp::<S>() ==> (joined is Forbidden <==> !(joined is Unconstrained)
+                && forall|level: S| !(self.accepts(level) && other.accepts(level))),
     )]
     pub fn join(self, other: Self) -> Self {
         let (min1, max1) = match self {
@@ -312,7 +346,7 @@ impl<S: Copy + Ord> Requirement<S> {
                 lemma_chain::<S>();
             }
         }
-        match (min, max) {
+        let joined = match (min, max) {
             (None, None) => Self::Unconstrained,
             (Some(min), None) => Self::Min(min),
             (Some(min), Some(max)) if min <= max => Self::Bounded(BoundedRange { min, max }),
@@ -322,7 +356,20 @@ impl<S: Copy + Ord> Requirement<S> {
             (None, Some(_)) => {
                 unreachable!("an upper bound only exists on Bounded, which carries a lower bound")
             }
+        };
+        proof! {
+            if obeys_cmp::<S>() {
+                lemma_chain::<S>();
+                assert(forall|level: S| #[trigger] joined.accepts(level)
+                    == (self.accepts(level) && other.accepts(level)));
+                match joined {
+                    Self::Min(min) => assert(joined.accepts(min)),
+                    Self::Bounded(range) => assert(joined.accepts(range.low())),
+                    _ => {}
+                }
+            }
         }
+        joined
     }
 
     /// D4: the set join `⨆ S` over a finite (multi)set, with
@@ -600,6 +647,7 @@ pub fn dependency_attributes(
 /// construction.  A header-only consumer compiles no language: both
 /// fields `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verus_verify]
 pub struct ConsumerStandards {
     /// D7: `lvl(c, C)` when `C ∈ langs(c)`.
     pub c: Option<CStandard>,
@@ -688,6 +736,7 @@ impl std::error::Error for UnknownIncompatibleStandards {}
 /// for each language, already composed by the caller (the `R_L`
 /// recursion itself is outside this module; see the module docs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verus_verify]
 pub struct EffectiveRequirements {
     /// D10: `R_C(d)`.
     pub c: Requirement<CStandard>,
@@ -702,13 +751,26 @@ pub struct EffectiveRequirements {
 /// the edge's own public/private classification does not appear in
 /// the condition.
 #[must_use]
+#[verus_spec(compatible =>
+    ensures
+        obeys_cmp::<CStandard>() && obeys_cmp::<CxxStandard>()
+            ==> compatible == edge_accepts(consumer, dependency),
+)]
 pub fn edge_compatible(consumer: ConsumerStandards, dependency: EffectiveRequirements) -> bool {
-    consumer
-        .c
-        .is_none_or(|level| dependency.c.satisfied_by(level))
-        && consumer
-            .cxx
-            .is_none_or(|level| dependency.cxx.satisfied_by(level))
+    language_compatible(consumer.c, dependency.c)
+        && language_compatible(consumer.cxx, dependency.cxx)
+}
+
+/// One language of D13: a consumer that does not compile it imposes nothing.
+#[verus_spec(ok =>
+    ensures
+        obeys_cmp::<S>() ==> ok == (consumer matches Some(level) ==> dependency.accepts(level)),
+)]
+fn language_compatible<S: Copy + Ord>(consumer: Option<S>, dependency: Requirement<S>) -> bool {
+    match consumer {
+        Some(level) => dependency.satisfied_by(level),
+        None => true,
+    }
 }
 
 /// D14: package-version viability - the conjunction of edge
