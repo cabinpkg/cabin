@@ -77,6 +77,7 @@ pub const RESERVED_NAME: &str = "package name is reserved";
 pub const NAME_TWIN_CONFLICT: &str =
     "package name conflicts with an existing package in this scope (differs only in '-' vs '_')";
 pub const INVALID_VERSION: &str = "package version is not valid SemVer";
+pub const IDENTITY_TOO_LONG: &str = "package name and version are too long";
 pub const VERSION_BUILD_METADATA: &str = "package version must not carry build metadata; packaging corrections are published as \
      revisions of the same version";
 pub const INVALID_DEPENDENCY_NAME: &str = "dependency keys in dependencies, dev-dependencies, and build-dependencies must be canonical \
@@ -466,6 +467,13 @@ pub fn validate_metadata(
         // (including the retired `+cabin.N` shape) is rejected.
         Ok(parsed) if !parsed.build.is_empty() => return Err(VERSION_BUILD_METADATA),
         Ok(_) => {}
+    }
+    // Neither grammar bounds a length, and a verified revision whose
+    // archive key R2 refuses is never placed: it would stay listed for
+    // placement ahead of every later one.
+    let key = crate::publication::archive_key(url_scope, url_name, url_version, revision);
+    if key.len() > crate::publication::MAX_KEY_BYTES {
+        return Err(IDENTITY_TOO_LONG);
     }
     // Registry dependency maps key on canonical scoped names: a bare
     // key could never resolve against this registry (the read plane
@@ -1447,6 +1455,26 @@ mod tests {
         assert_eq!(
             validate_metadata("fmtlib", "fmt", "1.0.0", REV, yanked.as_bytes()).unwrap_err(),
             YANKED_AT_PUBLISH,
+        );
+    }
+
+    #[test]
+    fn validate_metadata_refuses_an_identity_whose_archive_key_r2_cannot_hold() {
+        let check = |name: &str, version: &str| {
+            let body = metadata_json("fmtlib", name, version);
+            validate_metadata("fmtlib", name, version, REV, body.as_bytes()).map(|_| ())
+        };
+        // The key spells the name twice.
+        let fits = "a".repeat(486);
+        assert_eq!(
+            crate::publication::archive_key("fmtlib", &fits, "1.0.10", REV).len(),
+            crate::publication::MAX_KEY_BYTES
+        );
+        assert_eq!(check(&fits, "1.0.10"), Ok(()));
+        assert_eq!(check(&"a".repeat(487), "1.0.10"), Err(IDENTITY_TOO_LONG));
+        assert_eq!(
+            check("fmt", &format!("1.0.0-{}", "a".repeat(1000))),
+            Err(IDENTITY_TOO_LONG)
         );
     }
 

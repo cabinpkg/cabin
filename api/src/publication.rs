@@ -27,6 +27,9 @@ pub const CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 /// The revision was never served and may be published again.
 pub const SOURCE_LOST: &str = "publication_source_lost";
 
+/// The longest key R2 stores an object under, in bytes.
+pub const MAX_KEY_BYTES: usize = 1024;
+
 /// The ARCHIVES key of a revision, which is also its path under the
 /// registry's `archives` area.
 #[must_use]
