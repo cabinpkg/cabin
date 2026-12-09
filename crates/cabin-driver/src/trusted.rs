@@ -57,7 +57,14 @@ pub struct ExOptLevel(OptLevel);
 #[verifier::external_body]
 pub struct ExInstructionSet(InstructionSet);
 
-pub assume_specification[ LanguageStandard::language ](standard: LanguageStandard) -> SourceLanguage;
+/// What [`LanguageStandard::language`] answers.
+pub uninterp spec fn language_of(standard: LanguageStandard) -> SourceLanguage;
+
+pub assume_specification[ LanguageStandard::language ](standard: LanguageStandard) -> (language:
+    SourceLanguage)
+    ensures
+        language == language_of(standard),
+;
 
 /// A clone is the path it was made from.
 pub assume_specification[ <Utf8PathBuf as Clone>::clone ](path: &Utf8PathBuf) -> (copy: Utf8PathBuf)

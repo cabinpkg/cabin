@@ -23,7 +23,7 @@ use crate::action::{
 use crate::dialect::Dialect;
 use crate::products::owned;
 #[cfg(verus_only)]
-use crate::products::{depfile, edge_outputs};
+use crate::{action::CollateUnit, products::edge_outputs, trusted::language_of};
 
 /// A fully-lowered action: the backend artifact the Ninja writer
 /// renders.
@@ -116,22 +116,144 @@ pub fn lower(dialect: Dialect, action: &BuildAction) -> LoweredAction {
 
 verus! {
 
-/// What Verus proves of the edge [`lower()`] returns for `action`,
-/// whatever the dialect and the command: its outputs are the ones
-/// [`BuildAction::products`] starts with, its depfile is the action's,
-/// and the file its standard output is captured to is one of its
-/// outputs.
-pub open spec fn lowers(action: BuildAction, edge: LoweredAction) -> bool {
+/// The rule `action`'s edge runs under.
+pub open spec fn edge_kind(action: BuildAction) -> LoweredActionKind {
+    match action {
+        BuildAction::Compile(compile) => match (compile.mode, language_of(compile.standard)) {
+            (CompileMode::Scan { .. }, _) => LoweredActionKind::ScanCpp,
+            (CompileMode::SyntaxOnly { .. }, SourceLanguage::C) => LoweredActionKind::SyntaxCheckC,
+            (CompileMode::SyntaxOnly { .. }, SourceLanguage::Cxx) => LoweredActionKind::SyntaxCheckCpp,
+            (_, SourceLanguage::C) => LoweredActionKind::CompileC,
+            (_, SourceLanguage::Cxx) => LoweredActionKind::CompileCpp,
+        },
+        BuildAction::Assemble(_) => LoweredActionKind::Assemble,
+        BuildAction::Archive(_) => LoweredActionKind::ArchiveStaticLibrary,
+        BuildAction::Link(_) => LoweredActionKind::LinkExecutable,
+        BuildAction::Collate(_) => LoweredActionKind::CollateModules,
+    }
+}
+
+/// The scan of each of `units`.
+pub open spec fn unit_scans(units: Seq<CollateUnit>) -> Seq<Utf8PathBuf> {
+    units.map_values(|unit: CollateUnit| unit.scan)
+}
+
+/// The module table of each of a collation's `dependencies`.
+pub open spec fn tables(dependencies: Seq<(Utf8PathBuf, bool)>) -> Seq<Utf8PathBuf> {
+    dependencies.map_values(|dependency: (Utf8PathBuf, bool)| dependency.0)
+}
+
+/// The inputs of `action`'s edge, in the command's order: a source,
+/// the objects and libraries of an archive or a link, the scans of a
+/// collation.
+pub open spec fn edge_inputs(action: BuildAction) -> Seq<Utf8PathBuf> {
+    match action {
+        BuildAction::Compile(compile) => seq![compile.source],
+        BuildAction::Assemble(assemble) => seq![assemble.source],
+        BuildAction::Archive(archive) => archive.inputs@,
+        BuildAction::Link(link) => link.inputs@,
+        BuildAction::Collate(collate) => unit_scans(collate.units@),
+    }
+}
+
+/// The implicit inputs of `action`'s edge: the module map of a compile
+/// that is no scan, the precompiled header a compile reads in its
+/// binary form, and the module tables of a collation's dependencies.
+/// No header is among them, not even a precompiled header's: the
+/// headers a command reads are left to the depfile or `/showIncludes`.
+pub open spec fn edge_implicit_inputs(action: BuildAction) -> Seq<Utf8PathBuf> {
+    match action {
+        BuildAction::Compile(compile) => {
+            let map = match (compile.mode, compile.modules) {
+                (CompileMode::Scan { .. }, _) | (_, None) => seq![],
+                (_, Some(modules)) => seq![modules.map],
+            };
+            let header = match compile.pch {
+                Some(PchUse::Binary(pch)) => seq![pch.artifact],
+                _ => seq![],
+            };
+            map + header
+        },
+        BuildAction::Collate(collate) => tables(collate.dependencies@),
+        _ => seq![],
+    }
+}
+
+/// The output that holds what `action`'s command prints: the report of
+/// a scan a scanner makes.
+pub open spec fn edge_stdout(action: BuildAction) -> Option<Utf8PathBuf> {
+    match action {
+        BuildAction::Compile(compile) => match compile.mode {
+            CompileMode::Scan { report, scanner: Some(_) } => Some(report),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The dyndep file that tells Ninja which module files `action` reads
+/// and writes: that of a compile, other than a scan, in a build of
+/// C++ modules.
+pub open spec fn edge_dyndep(action: BuildAction) -> Option<Utf8PathBuf> {
+    match action {
+        BuildAction::Compile(compile) => match (compile.mode, compile.modules) {
+            (CompileMode::Scan { .. }, _) | (_, None) => None,
+            (_, Some(modules)) => Some(modules.dyndep),
+        },
+        _ => None,
+    }
+}
+
+/// The depfile Ninja reads for `action`: the one the action asks for,
+/// unless the tool reports what it reads another way (`cl` through
+/// `/showIncludes`) or not at all (`ml64`).
+pub open spec fn edge_depfile(dialect: Dialect, action: BuildAction) -> Option<Utf8PathBuf> {
+    match action {
+        BuildAction::Compile(compile) => if dialect == Dialect::Msvc && !compile.clang_depfile {
+            None
+        } else {
+            compile.depfile
+        },
+        BuildAction::Assemble(assemble) => if dialect == Dialect::GnuLike {
+            assemble.depfile
+        } else {
+            None
+        },
+        _ => None,
+    }
+}
+
+/// What Verus proves of the edge [`lower()`] returns for `action` in
+/// `dialect`, whatever the command: every other field the Ninja writer
+/// reads is the one the tables above give.
+pub open spec fn lowers(dialect: Dialect, action: BuildAction, edge: LoweredAction) -> bool {
+    &&& edge.kind == edge_kind(action)
+    &&& edge.inputs@ == edge_inputs(action)
+    &&& edge.implicit_inputs@ == edge_implicit_inputs(action)
     &&& edge.outputs@ == edge_outputs(action)
-    &&& edge.depfile is Some ==> edge.depfile == depfile(action)
-    &&& edge.stdout matches Some(file) ==> edge.outputs@.contains(file)
+    &&& edge.stdout == edge_stdout(action)
+    &&& edge.dyndep == edge_dyndep(action)
+    &&& edge.depfile == edge_depfile(dialect, action)
+}
+
+/// The file an edge's standard output is captured to is one of its
+/// outputs, and a depfile on an edge is among its action's products.
+pub proof fn lemma_edge_writes_products(dialect: Dialect, action: BuildAction)
+    ensures
+        edge_stdout(action) matches Some(file) ==> edge_outputs(action).contains(file),
+        edge_depfile(dialect, action) is Some ==> edge_depfile(dialect, action)
+            == crate::products::depfile(action),
+{
+    if let Some(file) = edge_stdout(action) {
+        assert(edge_outputs(action)[0] == file);
+    }
 }
 
 } // verus!
 
 /// The edge that runs `command` for `action`: all of [`lower()`] but
 /// the command line, which no proof reads.
-#[verus_spec(edge => ensures lowers(*action, edge))]
+#[verus_spec(edge => ensures lowers(dialect, *action, edge))]
 fn edge(dialect: Dialect, action: &BuildAction, command: Vec<String>) -> LoweredAction {
     let outputs = owned(action.outputs().as_slice());
     match action {
@@ -175,7 +297,7 @@ fn compile_command(dialect: Dialect, compile: &CompileAction) -> Vec<String> {
 
 #[verus_spec(edge =>
     requires outputs@ == edge_outputs(BuildAction::Compile(*compile)),
-    ensures lowers(BuildAction::Compile(*compile), edge),
+    ensures lowers(dialect, BuildAction::Compile(*compile), edge),
 )]
 fn lower_compile(
     dialect: Dialect,
@@ -208,7 +330,6 @@ fn lower_compile(
         CompileMode::Scan { report, scanner } => {
             // `clang-scan-deps` prints its report.
             if scanner.is_some() {
-                proof! { assert(outputs@[0] == *report); }
                 stdout = Some(report.clone());
             }
         }
@@ -222,9 +343,14 @@ fn lower_compile(
     if let Some(PchUse::Binary(pch)) = &compile.pch {
         implicit_inputs.push(pch.artifact.clone());
     }
+    proof! {
+        assert(implicit_inputs@ =~= edge_implicit_inputs(BuildAction::Compile(*compile)));
+    }
+    let inputs = vec![compile.source.clone()];
+    proof! { assert(inputs@ =~= seq![compile.source]); }
     LoweredAction {
         kind,
-        inputs: vec![compile.source.clone()],
+        inputs,
         implicit_inputs,
         outputs,
         stdout,
@@ -242,16 +368,27 @@ fn lower_collate(collate: &CollateAction, outputs: Vec<Utf8PathBuf>, command: Ve
     requires
         outputs@ == edge_outputs(BuildAction::Collate(*collate)),
     ensures
-        lowers(BuildAction::Collate(*collate), edge),
+        forall|dialect: Dialect| lowers(dialect, BuildAction::Collate(*collate), edge),
 {
     let mut inputs = Vec::new();
-    for unit in &collate.units {
+    for unit in iter: &collate.units
+        invariant
+            inputs@.len() == iter.index(),
+            forall|i: int| 0 <= i < iter.index() ==> #[trigger] inputs@[i] == collate.units@[i].scan,
+    {
         inputs.push(unit.scan.clone());
     }
+    assert(inputs@ =~= unit_scans(collate.units@));
     let mut implicit_inputs = Vec::new();
-    for dependency in &collate.dependencies {
+    for dependency in iter: &collate.dependencies
+        invariant
+            implicit_inputs@.len() == iter.index(),
+            forall|i: int| 0 <= i < iter.index() ==> #[trigger] implicit_inputs@[i]
+                == collate.dependencies@[i].0,
+    {
         implicit_inputs.push(dependency.0.clone());
     }
+    assert(implicit_inputs@ =~= tables(collate.dependencies@));
     LoweredAction {
         kind: LoweredActionKind::CollateModules,
         inputs,
@@ -806,7 +943,7 @@ fn lower_assemble_msvc(assemble: &AssembleAction) -> Vec<String> {
 
 #[verus_spec(edge =>
     requires outputs@ == edge_outputs(BuildAction::Assemble(*assemble)),
-    ensures lowers(BuildAction::Assemble(*assemble), edge),
+    ensures lowers(dialect, BuildAction::Assemble(*assemble), edge),
 )]
 fn lower_assemble(
     dialect: Dialect,
@@ -820,9 +957,11 @@ fn lower_assemble(
         Some(_) => assemble.depfile.clone(),
         None => None,
     };
+    let inputs = vec![assemble.source.clone()];
+    proof! { assert(inputs@ =~= seq![assemble.source]); }
     LoweredAction {
         kind: LoweredActionKind::Assemble,
-        inputs: vec![assemble.source.clone()],
+        inputs,
         outputs,
         implicit_inputs: Vec::new(),
         stdout: None,
@@ -835,7 +974,7 @@ fn lower_assemble(
 
 #[verus_spec(edge =>
     requires outputs@ == edge_outputs(BuildAction::Archive(*archive)),
-    ensures lowers(BuildAction::Archive(*archive), edge),
+    ensures forall|dialect: Dialect| lowers(dialect, BuildAction::Archive(*archive), edge),
 )]
 fn lower_archive(
     archive: &ArchiveAction,
@@ -857,7 +996,7 @@ fn lower_archive(
 
 #[verus_spec(edge =>
     requires outputs@ == edge_outputs(BuildAction::Link(*link)),
-    ensures lowers(BuildAction::Link(*link), edge),
+    ensures forall|dialect: Dialect| lowers(dialect, BuildAction::Link(*link), edge),
 )]
 fn lower_link(link: &LinkAction, outputs: Vec<Utf8PathBuf>, command: Vec<String>) -> LoweredAction {
     LoweredAction {
