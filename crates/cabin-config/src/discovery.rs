@@ -19,7 +19,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8PathBuf;
 use etcetera::{BaseStrategy, choose_base_strategy};
 
 use crate::error::ConfigError;
@@ -137,8 +137,7 @@ pub fn discover_config_files(
     if let Some(value) = (inputs.env)(cabin_env::CABIN_CONFIG)
         && !value.is_empty()
     {
-        let path = PathBuf::from(value);
-        let file = read_explicit(&path)?;
+        let file = read_explicit(Path::new(&value))?;
         return Ok(ConfigDiscovery {
             loaded_files: vec![file],
             disabled_by_env: false,
@@ -180,14 +179,18 @@ pub fn discover_config_files(
 }
 
 /// Promote a discovered config-file path into Cabin's UTF-8 model
-/// path.  A non-UTF-8 path is a [`ConfigError::NonUtf8Path`], never a
-/// lossy conversion or a panic.
+/// path, made absolute: the file's relative settings resolve against
+/// its directory, which a file found through a relative path (a
+/// relative `CABIN_CONFIG`, `CABIN_CONFIG_HOME` or `HOME`) would
+/// otherwise leave relative too.  A working directory that cannot be
+/// read is a [`ConfigError::ConfigRead`], and a non-UTF-8 path a
+/// [`ConfigError::NonUtf8Path`], never a lossy conversion or a panic.
 fn utf8_config_path(path: &Path) -> Result<Utf8PathBuf, ConfigError> {
-    Utf8Path::from_path(path)
-        .map(Utf8Path::to_path_buf)
-        .ok_or_else(|| ConfigError::NonUtf8Path {
-            path: path.to_path_buf(),
-        })
+    let path = std::path::absolute(path).map_err(|source| ConfigError::ConfigRead {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Utf8PathBuf::from_path_buf(path).map_err(|path| ConfigError::NonUtf8Path { path })
 }
 
 fn read_explicit(path: &Path) -> Result<LoadedConfigFile, ConfigError> {

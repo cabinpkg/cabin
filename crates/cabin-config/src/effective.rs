@@ -233,10 +233,7 @@ pub struct EffectiveCompilerWrapper {
 pub struct EffectivePatch {
     pub spec: PatchSource,
     pub source: ConfigSource,
-    /// Path of the config file that declared this patch, as
-    /// discovered: relative when `CABIN_CONFIG` or
-    /// `CABIN_CONFIG_HOME` is, which still names the file because
-    /// Cabin never changes its working directory.  Relative
+    /// Path of the config file that declared this patch.  Relative
     /// `path = "..."` values resolve against its directory.
     pub declared_in: Utf8PathBuf,
 }

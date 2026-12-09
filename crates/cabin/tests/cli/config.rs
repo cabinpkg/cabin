@@ -61,6 +61,40 @@ fn metadata_without_config_emits_empty_loaded_files_block() {
 }
 
 #[test]
+fn a_config_file_named_by_a_relative_path_reports_absolute_settings() {
+    let dir = project_dir(MINIMAL_PROJECT);
+    write_user_config(
+        &dir.path().join("cfg"),
+        r#"[paths]
+build-dir = "out"
+"#,
+    );
+    for (variable, value) in [
+        ("CABIN_CONFIG", "cfg/config.toml"),
+        ("CABIN_CONFIG_HOME", "cfg"),
+    ] {
+        let assertion = cabin_with_config()
+            .args(["metadata", "--manifest-path", "cabin.toml"])
+            .current_dir(dir.path())
+            .env(variable, value)
+            .assert()
+            .success();
+        let value: serde_json::Value =
+            serde_json::from_slice(&assertion.get_output().stdout).unwrap();
+        let build_dir = Path::new(
+            value["config"]["paths"]["build_dir"]["absolute"]
+                .as_str()
+                .unwrap(),
+        );
+        assert!(
+            build_dir.is_absolute() && build_dir.ends_with("cfg/out"),
+            "{variable}: {}",
+            build_dir.display()
+        );
+    }
+}
+
+#[test]
 fn metadata_reports_loaded_workspace_config_file() {
     let dir = project_dir(MINIMAL_PROJECT);
     write_workspace_config(
