@@ -10,6 +10,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use cabin_source_discovery::{SourceDiscoveryRequest, discover_sources};
 use cabin_workspace::{PackageGraph, PackageSelection, SelectionMode};
 
 /// Translate the standard `--workspace` / `--package` /
@@ -38,30 +39,49 @@ pub(crate) fn package_selection_from_flags(
     }
 }
 
-/// Manifest dirs that the source walker should skip when
-/// invoked from a selected package's root.  The walker emits one
-/// entry per root; when a root is package A and a sibling
-/// package B's manifest dir lives under it (or the workspace
-/// root contains every member), walking would otherwise visit
-/// B's sources too.  Excluding every non-selected manifest dir
-/// prevents that; selected packages remain reachable because
-/// their own root is the start point of an independent walk.
+/// The C/C++ files of the selected packages.  Each package is
+/// walked from its own manifest directory, and the walk stops at
+/// an unselected package below it, so selecting A never reaches
+/// into B.  The unselected packages are pruned per root: one that
+/// holds a selected package must not hide it, yet must stay out
+/// of a walk that starts above both.
 ///
 /// Only local packages have meaningful manifest dirs on the
 /// host filesystem.  Extracted-registry entries live in the
 /// artifact cache and the walker never reaches them anyway.
-pub(crate) fn nested_package_excludes(
+pub(crate) fn discover_selected_sources(
     graph: &PackageGraph,
     selected: &BTreeSet<usize>,
-) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = Vec::new();
-    for (idx, pkg) in graph.packages.iter().enumerate() {
-        if selected.contains(&idx) {
-            continue;
-        }
-        out.push(pkg.manifest_dir.clone());
+    build_dir: &Path,
+    excluded_paths: &[PathBuf],
+    respect_vcs_ignore: bool,
+) -> anyhow::Result<Vec<PathBuf>> {
+    // Compared as the walker compares them, by canonical spelling.
+    let dirs: Vec<PathBuf> = graph
+        .packages
+        .iter()
+        .map(|pkg| cabin_fs::canonicalize_or_input(&pkg.manifest_dir))
+        .collect();
+    let mut files = BTreeSet::new();
+    for &root in selected {
+        let mut excluded_directories: Vec<PathBuf> = dirs
+            .iter()
+            .enumerate()
+            .filter(|&(idx, dir)| !selected.contains(&idx) && dir.starts_with(&dirs[root]))
+            .map(|(_, dir)| dir.clone())
+            .collect();
+        excluded_directories.push(build_dir.to_path_buf());
+        let request = SourceDiscoveryRequest {
+            roots: vec![graph.packages[root].manifest_dir.clone()],
+            excluded_paths: excluded_paths.to_vec(),
+            excluded_directories,
+            respect_vcs_ignore,
+        };
+        let discovered = discover_sources(&request)
+            .map_err(|err| anyhow::anyhow!("source discovery failed: {err}"))?;
+        files.extend(discovered.into_iter().map(|file| file.absolute_path));
     }
-    out
+    Ok(files.into_iter().collect())
 }
 
 /// Render a list of package names for reporter status / verbose

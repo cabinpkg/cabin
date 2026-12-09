@@ -25,7 +25,6 @@ use clap::Args;
 
 use cabin_build::{ManifestTargetSelector, PlanRequest, plan, select_targets_of_kind};
 use cabin_core::{DependencySource, SelectionRequest, TargetKind, TargetPlatform, Verbosity};
-use cabin_source_discovery::{SourceDiscoveryRequest, discover_sources};
 use cabin_tidy::{
     ExitStatusKind, TidyMode, TidyReport, TidyRequest, TidyVerbosity, resolve_tidy_executable,
     run_tidy,
@@ -33,7 +32,7 @@ use cabin_tidy::{
 use cabin_workspace::PackageGraph;
 
 use crate::cli::source_tooling::{
-    absolutize, describe_packages, display_workspace_relative, nested_package_excludes,
+    absolutize, describe_packages, discover_selected_sources, display_workspace_relative,
     package_selection_from_flags,
 };
 use crate::cli::term_verbosity::Reporter;
@@ -360,21 +359,13 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
     // analyze a file without a compile command, and `run-clang-tidy`
     // selects entries by that spelling, which canonicalization can
     // change (Windows' `\\?\` prefix, a `./` in a manifest source).
-    let mut excluded_directories = nested_package_excludes(&graph, &selected_indices);
-    excluded_directories.push(build_dir);
-    let roots: Vec<PathBuf> = resolved_selection
-        .packages
-        .iter()
-        .map(|&idx| graph.packages[idx].manifest_dir.clone())
-        .collect();
-    let request = SourceDiscoveryRequest {
-        roots,
-        excluded_paths: absolute_excludes,
-        excluded_directories,
-        respect_vcs_ignore: !args.no_ignore_vcs,
-    };
-    let discovered = discover_sources(&request)
-        .map_err(|err| anyhow::anyhow!("source discovery failed: {err}"))?;
+    let discovered = discover_selected_sources(
+        &graph,
+        &selected_indices,
+        &build_dir,
+        &absolute_excludes,
+        !args.no_ignore_vcs,
+    )?;
     let compile_db_files: BTreeMap<PathBuf, &Path> = plan_graph
         .compile_commands
         .iter()
@@ -387,7 +378,7 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
         .collect();
     let files: Vec<PathBuf> = discovered
         .into_iter()
-        .filter_map(|f| compile_db_files.get(&canonicalize_or_self(&f.absolute_path)))
+        .filter_map(|file| compile_db_files.get(&canonicalize_or_self(&file)))
         .map(|file| file.to_path_buf())
         .collect();
 

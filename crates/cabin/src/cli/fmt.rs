@@ -14,10 +14,9 @@ use clap::Args;
 use cabin_fmt::{
     FormatMode, FormatReport, FormatRequest, resolve_formatter_executable, run_formatter,
 };
-use cabin_source_discovery::{SourceDiscoveryRequest, discover_sources};
 
 use crate::cli::source_tooling::{
-    absolutize, describe_packages, display_workspace_relative, nested_package_excludes,
+    absolutize, describe_packages, discover_selected_sources, display_workspace_relative,
     package_selection_from_flags,
 };
 use crate::cli::term_verbosity::Reporter;
@@ -100,25 +99,13 @@ pub(crate) fn fmt(args: &FmtArgs, reporter: Reporter) -> Result<ExitCode> {
         args.exclude.iter().map(|p| absolutize(&cwd, p)).collect();
 
     let selected_indices: BTreeSet<usize> = resolved_selection.packages.iter().copied().collect();
-    let roots: Vec<PathBuf> = resolved_selection
-        .packages
-        .iter()
-        .map(|&idx| graph.packages[idx].manifest_dir.clone())
-        .collect();
-    let nested_excludes = nested_package_excludes(&graph, &selected_indices);
-
-    let mut excluded_directories: Vec<PathBuf> = nested_excludes;
-    excluded_directories.push(build_dir);
-
-    let request = SourceDiscoveryRequest {
-        roots,
-        excluded_paths: absolute_excludes,
-        excluded_directories,
-        respect_vcs_ignore: !args.no_ignore_vcs,
-    };
-    let discovered = discover_sources(&request)
-        .map_err(|err| anyhow::anyhow!("source discovery failed: {err}"))?;
-    let files: Vec<PathBuf> = discovered.into_iter().map(|f| f.absolute_path).collect();
+    let files = discover_selected_sources(
+        &graph,
+        &selected_indices,
+        &build_dir,
+        &absolute_excludes,
+        !args.no_ignore_vcs,
+    )?;
 
     let executable = resolve_formatter_executable(|key| std::env::var_os(key));
     let mode = if args.check {
