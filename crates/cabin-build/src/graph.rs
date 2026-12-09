@@ -12,8 +12,10 @@ use crate::standard_compat::StandardCompatViolation;
 /// equivalent build-system-specific representation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildGraph {
-    /// All actions to execute, in topological order.  Earlier actions in the
-    /// vector never depend on later actions.  These are *semantic*
+    /// All actions to execute.  Their order says nothing about
+    /// dependencies: an action may read a file a later one writes, as a
+    /// module's compile reads the dyndep file of the collation after it,
+    /// and Ninja schedules by those files.  These are *semantic*
     /// actions: compile / archive / link intent, not pre-lowered argv.
     pub actions: Vec<BuildAction>,
     /// Command-line dialect every action in this graph is lowered for.
@@ -134,8 +136,7 @@ pub struct LibraryExport {
 impl BuildGraph {
     /// Fold the build context's plan into the target context's, so
     /// one Ninja file builds both.  The two plans' outputs live under
-    /// different directories, and no target action consumes a build
-    /// context output yet, so concatenation keeps topological order.
+    /// different directories, so neither writes a file of the other's.
     /// `target_outputs` keeps the target context's only, so a lookup
     /// by name never answers with a build-machine artifact.
     pub fn append(&mut self, other: BuildGraph) {
