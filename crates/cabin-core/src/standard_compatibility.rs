@@ -1,11 +1,11 @@
 //! Resolver-level standard-compatibility core.
 //!
 //! D/L/T/C identifiers in comments here and in the crates built on
-//! this module name the definitions, lemmas, and theorems listed
-//! under "Identifiers" in this crate's `VERIFICATION.md`; public
-//! items cite the definition (D2, D3, ...) or lemma (L1, ...) they
-//! implement, and the tests cite the lemma they verify.  Pure data
-//! and logic only: no I/O, no logging, no globals.
+//! this module name the definitions and laws of the compatibility
+//! rules.  Each is stated where it lives: public items cite the
+//! definition (D2, D3, ...) they implement, and proofs and tests the
+//! law (L1, T1, ...) they establish.  Pure data and logic only: no
+//! I/O, no logging, no globals.
 //!
 //! The requirement domain is the interval domain of D3/D4:
 //! joins intersect accepted ranges, an empty intersection is
@@ -14,8 +14,7 @@
 //! comparable, or that one source alone determines a composed
 //! value (a range's bounds may come from different targets).
 //! Verus proves that [`Requirement::join`] intersects and that
-//! [`Requirement::satisfied_by`] is membership (`VERIFICATION.md`;
-//! `cargo verify`).
+//! [`Requirement::satisfied_by`] is membership (`cargo verify`).
 //!
 //! The effective-requirement recursion `R_L` (D10/T1 -
 //! transitive composition over the dependency graph) is deliberately
@@ -52,6 +51,10 @@ use vstd::std_specs::cmp::{OrdSpec, PartialEqSpec, PartialOrdSpec};
 
 verus! {
 
+// Verus does not read a derived `Ord`, so the contracts below that
+// depend on the order keep `obeys_cmp` as a hypothesis: nothing proves
+// it for `CStandard` or `CxxStandard`.  Their derives order the variants
+// by declaration, and the exhaustive tests check `join` on both chains.
 #[cfg(verus_only)]
 #[verifier::external_type_specification]
 pub struct ExCStandard(CStandard);
@@ -511,6 +514,10 @@ pub struct DependencyAttributes {
 /// the requirement so a diagnostic can say *why* a target imposes
 /// what it imposes; the rows are the routing of D9, so this enum is
 /// derived here and nowhere else.
+///
+/// Rows 3 and 6 impose a requirement that no declaration states, so
+/// declaring an interface standard there replaces it and can admit
+/// levels: the laws that requirements only grow do not cover that edit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReqOfSource {
     /// Row 1: the explicit interface declaration `"none"`.
@@ -1552,8 +1559,8 @@ mod tests {
             cxx: req_of_cxx(&h_declared),
         };
         assert!(edge_compatible(x, declared_requirements));
-        // The relaxation widened the accepted set (the first
-        // deliberate exception in the remark after C3).
+        // The declaration replaced row 3's inferred minimum, which
+        // widened the accepted set.
         assert!(spec_le(
             req_of_cxx(&h_declared),
             req_of_cxx(&h),

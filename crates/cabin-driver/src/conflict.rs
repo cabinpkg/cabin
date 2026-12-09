@@ -3,7 +3,7 @@
 //!
 //! Verus proves [`output_conflict`] finds such a pair exactly when one
 //! exists, and that the Ninja edges of a build it finds none in write
-//! files no two of which are such a pair (`VERIFICATION.md`).
+//! files no two of which are such a pair.
 
 use std::cmp::Ordering;
 

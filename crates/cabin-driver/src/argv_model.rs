@@ -1,7 +1,7 @@
 //! A model of how the Microsoft C runtime splits a command line into
 //! arguments after the program name, and the spelling
 //! [`crate::windows_quote_arg`] gives an argument, for the proof that the
-//! one reads back as the other (`VERIFICATION.md`).  It is spec-only:
+//! one reads back as the other.  It is spec-only:
 //! nothing here runs, and `cargo build` erases it.
 //!
 //! The model follows the rules of Microsoft's "Parsing C command-line
@@ -13,7 +13,8 @@
 //! odd `n` makes it a literal quote; any other backslash is literal; the
 //! argument ends at a space or tab outside quotes, or at the end of the
 //! input.  The program name, the first token, follows other rules and is
-//! not modeled.
+//! not modeled.  The model is transcribed by hand: the proof shows
+//! agreement with these rules as written, not with a Windows program.
 
 use vstd::prelude::*;
 

@@ -167,6 +167,8 @@ pub open spec fn edge_inputs(action: BuildAction) -> Seq<Utf8PathBuf> {
 /// binary form, and the module tables of a collation's dependencies.
 /// No header is among them, not even a precompiled header's: the
 /// headers a command reads are left to the depfile or `/showIncludes`.
+/// So is a file a user's flag names, which the compiler need not report
+/// (Clang leaves a response file out of its depfile).
 pub open spec fn edge_implicit_inputs(action: BuildAction) -> Seq<Utf8PathBuf> {
     match action {
         BuildAction::Compile(compile) => {

@@ -2,7 +2,7 @@
 //! check.
 //!
 //! Each violation class of D9 (identifiers:
-//! `cabin-core/VERIFICATION.md`) gets a fixture:
+//! `cabin_core::standard_compatibility`) gets a fixture:
 //! a plain interface-minimum violation (row 2), forbidden via
 //! `interface-cxx-standard = "none"` (row 1), transitive provenance
 //! through a public edge (D10), header-only inference (row 3), and

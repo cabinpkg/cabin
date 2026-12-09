@@ -1,8 +1,7 @@
 //! The spellings of a path and of a variable's value in Ninja syntax,
 //! with Verus proofs that Ninja's lexer (modeled in
 //! `crate::lexer_model`) reads each spelling back as the text it was
-//! made from.  `VERIFICATION.md` states the theorems and what they
-//! leave out.
+//! made from.
 
 use vstd::prelude::*;
 
@@ -124,7 +123,8 @@ pub open spec fn all_lit(units: Seq<Unit>) -> bool {
 /// path in front of any character that ends one, it consumes `out` and
 /// no more (the whitespace skip before a path stops at its start), and
 /// its pieces stand for `s` in every environment that binds `pipe` to
-/// `|`.
+/// `|`.  This is the lexer alone: Ninja's parser takes an empty path as
+/// the end of a list.
 pub open spec fn path_reads_back(out: Seq<char>, s: Seq<char>) -> bool {
     &&& forall|rest: Seq<char>|
         #![trigger eat_whitespace(out + rest)]
