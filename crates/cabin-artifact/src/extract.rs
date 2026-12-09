@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use cabin_core::PackageName;
 use cabin_fs::path::is_safe_relative_path;
+use cabin_package::archive::{MAX_ENTRIES, MAX_PATH_BYTES};
 
 use crate::error::ArtifactError;
 
@@ -29,20 +30,6 @@ const S_IFDIR: u32 = 0o040_000; // directory
 /// attacker could ship thousands of max-size entries to fill the
 /// user's disk; the aggregate cap bounds total damage to ~1 GiB.
 const MAX_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
-
-/// Maximum number of entries Cabin will process from one
-/// archive.  Headers alone (no body) can be cheap to ship and
-/// expensive to materialize as filesystem inodes, so the count
-/// is capped independently of the byte caps.
-const MAX_ENTRIES: usize = 10_000;
-
-/// Maximum bytes in one entry's path.  Real package and upstream
-/// source trees sit far below this, and the hosted-registry verifier
-/// (`cabin-registry-verify`) enforces the same default, so a
-/// verified archive can never trip it.  The cap also bounds
-/// directory nesting depth implicitly: every level costs at least
-/// two bytes of path.
-const MAX_PATH_BYTES: usize = 256;
 
 /// Maximum decompressed bytes the whole gzip stream may produce per
 /// compressed byte (see [`ExtractLimits::stream_cap`]).  Source
@@ -81,8 +68,10 @@ const RATIO_FLOOR_BYTES: u64 = 64 * 1024 * 1024;
 /// pins this.
 const FRAMING_BYTES_PER_ENTRY: u64 = 4096;
 
-/// The extraction caps.  `Default` is the production values above;
-/// tests inject smaller ones to exercise each cap cheaply.
+/// The extraction caps.  `Default` is the production values above,
+/// with the package format's own entry-count and path-length limits
+/// ([`cabin_package::archive`]); tests inject smaller ones to exercise
+/// each cap cheaply.
 #[derive(Debug, Clone, Copy)]
 struct ExtractLimits {
     max_entry_bytes: u64,

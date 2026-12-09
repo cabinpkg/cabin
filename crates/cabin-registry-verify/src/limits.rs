@@ -36,8 +36,8 @@ impl Default for Limits {
         Limits {
             ratio_cap: 10,
             abs_cap_bytes: 256 * 1024 * 1024,
-            max_entries: 10_000,
-            max_path_len: 256,
+            max_entries: cabin_package::archive::MAX_ENTRIES,
+            max_path_len: cabin_package::archive::MAX_PATH_BYTES,
         }
     }
 }
