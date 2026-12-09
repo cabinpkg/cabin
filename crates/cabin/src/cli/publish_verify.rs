@@ -86,17 +86,10 @@ pub(super) fn verify(
         };
         let work = scratch.path().join(number.to_string());
         let (verified, how) = if staged.metadata.upstream.is_some() {
-            // Beside the manifest staging packaged, which a symlink to it
-            // does not move.
-            let tests = cabin_fs::canonicalize(manifest_path)
-                .with_context(|| format!("failed to resolve {}", manifest_path.display()))?
-                .parent()
-                .expect("a manifest path names a file")
-                .join("tests");
             (
                 test_port(
                     staged,
-                    &tests,
+                    &consumer_tests(manifest_path)?,
                     &work,
                     &candidates,
                     test_timeout,
@@ -443,6 +436,16 @@ fn build_and_run(
         );
     }
     Ok(summary.total())
+}
+
+/// The consumer tests of the port `manifest_path` declares: beside the
+/// manifest staging packaged, which a symlink to it does not move.
+pub(super) fn consumer_tests(manifest_path: &Path) -> Result<std::path::PathBuf> {
+    Ok(cabin_fs::canonicalize(manifest_path)
+        .with_context(|| format!("failed to resolve {}", manifest_path.display()))?
+        .parent()
+        .expect("a manifest path names a file")
+        .join("tests"))
 }
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {

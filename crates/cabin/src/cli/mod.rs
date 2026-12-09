@@ -1083,6 +1083,27 @@ pub(crate) struct PublishArgs {
     #[arg(long, value_name = "SECONDS")]
     pub test_timeout: Option<std::num::NonZeroU64>,
 
+    /// With `--dry-run`, write what was verified to this file, for an
+    /// upload with `--verified` to check.
+    #[arg(
+        long,
+        value_name = "PATH",
+        requires = "dry_run",
+        conflicts_with = "no_verify"
+    )]
+    pub record: Option<PathBuf>,
+
+    /// Upload without verifying, after checking that this record,
+    /// written by `--dry-run --record` in the same GitHub Actions run,
+    /// lists every package exactly as this invocation stages it.  A
+    /// port is uploaded to a remote registry only this way.
+    #[arg(
+        long,
+        value_name = "PATH",
+        conflicts_with_all = ["dry_run", "registry_dir", "output_dir", "no_verify", "record"]
+    )]
+    pub verified: Option<PathBuf>,
+
     /// Wait out registry rate limits (`429`) instead of failing fast:
     /// retry after the advertised delay, a few attempts, capped.
     /// Multi-package batches always pace (a serial batch charges the

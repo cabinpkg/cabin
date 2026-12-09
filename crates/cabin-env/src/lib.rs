@@ -161,6 +161,22 @@ pub const CABIN_GITHUB_OAUTH_URL: &str = "CABIN_GITHUB_OAUTH_URL";
 /// for the secrets that exchange handles.
 pub const GITHUB_ACTIONS: &str = "GITHUB_ACTIONS";
 
+/// The `<owner>/<repo>` of a GitHub Actions run, which a publish
+/// verification record names (with [`GITHUB_SHA`], [`GITHUB_RUN_ID`]
+/// and [`GITHUB_RUN_ATTEMPT`]).  Set by the runner, read by Cabin.
+pub const GITHUB_REPOSITORY: &str = "GITHUB_REPOSITORY";
+
+/// The commit a GitHub Actions run checked out.  Set by the runner.
+pub const GITHUB_SHA: &str = "GITHUB_SHA";
+
+/// The id of a GitHub Actions workflow run, shared by its jobs and its
+/// re-runs.  Set by the runner.
+pub const GITHUB_RUN_ID: &str = "GITHUB_RUN_ID";
+
+/// The attempt number of a GitHub Actions workflow run, `1` before any
+/// re-run.  Set by the runner.
+pub const GITHUB_RUN_ATTEMPT: &str = "GITHUB_RUN_ATTEMPT";
+
 /// The GitHub Actions runner's OIDC token endpoint, present only when
 /// the workflow grants `permissions: id-token: write`.  Set by the
 /// runner, read (never set) by Cabin's trusted-publishing

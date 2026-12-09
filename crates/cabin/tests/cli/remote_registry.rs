@@ -2599,6 +2599,115 @@ format = "tar.gz"
     assert!(!dir.path().join("registry").exists());
 }
 
+/// A port verified by `--dry-run --record`, where no credential is, is
+/// uploaded by `--verified` without building, testing or fetching
+/// anything, but only while the record lists exactly what the upload
+/// stages, read from the same index, in the same GitHub Actions run.
+#[test]
+fn a_recorded_verification_lets_another_job_upload_a_port() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let port = dir.path().join("port");
+    crate::publish_verify::write_answer_port(dir.path());
+    crate::publish_verify::write_consumer_package(&port, "probe", "[dependencies]", true);
+    let api = RemoteRegistryServer::start(true, false, &[201]);
+    let record = dir.path().join("record.json");
+    let publish = |index: &str, run: &str| {
+        let mut cmd = cabin();
+        cmd.args(["-Z", "remote-registry", "publish", "--index-url", index])
+            .arg("--manifest-path")
+            .arg(port.join("cabin.toml"))
+            .env("GITHUB_ACTIONS", "true")
+            .env("GITHUB_REPOSITORY", "acme/ports")
+            .env("GITHUB_SHA", "0123abcd")
+            .env("GITHUB_RUN_ID", run)
+            .env("GITHUB_RUN_ATTEMPT", "1");
+        cmd
+    };
+    let assertion = publish(&api.url, "7")
+        .env("CABIN_CACHE_DIR", dir.path().join("cache"))
+        .args(["--dry-run", "--output-dir"])
+        .arg(dir.path().join("staging"))
+        .arg("--record")
+        .arg(&record)
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).to_string();
+    assert!(stdout.contains("test probe:probe ... ok"), "{stdout}");
+
+    // No compiler, and no upstream archive: the upload's cache is empty
+    // and the archive's URL does not resolve.
+    let upload = |index: &str, run: &str| {
+        let mut cmd = publish(index, run);
+        cmd.env("CABIN_CACHE_DIR", dir.path().join("upload-cache"))
+            .env("CC", dir.path().join("no-cc"))
+            .env("CXX", dir.path().join("no-cxx"))
+            .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
+            .arg("--verified")
+            .arg(&record);
+        cmd
+    };
+    let refused = |mut cmd: Command, expected: &str| {
+        let assertion = cmd.assert().failure();
+        let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
+        assert!(flat_contains(&stderr, expected), "{stderr}");
+        assert!(api.puts.lock().unwrap().is_empty());
+    };
+    refused(
+        upload(&api.url, "8"),
+        "the record is not of this GitHub Actions run 8 of acme/ports at 0123abcd",
+    );
+    let other = RemoteRegistryServer::start(true, false, &[201]);
+    refused(
+        upload(&other.url, "7"),
+        &format!(
+            "has dependency index {} here, not the one the record verified",
+            other.url
+        ),
+    );
+    assert!(other.puts.lock().unwrap().is_empty());
+    for changed in ["tests/main.c", "cabin.toml"] {
+        let path = port.join(changed);
+        let original = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("{original}\n")).unwrap();
+        refused(
+            upload(&api.url, "7"),
+            if changed == "cabin.toml" {
+                "has archive"
+            } else {
+                "has consumer tests"
+            },
+        );
+        fs::write(&path, original).unwrap();
+    }
+
+    let mut unconfigured = cabin();
+    unconfigured
+        .args(["-Z", "remote-registry", "publish", "--manifest-path"])
+        .arg(port.join("cabin.toml"))
+        .arg("--verified")
+        .arg(&record);
+    refused(
+        unconfigured,
+        "`--verified` uploads to a remote registry, but none is configured",
+    );
+
+    let mut rerecorded = upload(&api.url, "7");
+    rerecorded.arg("--record").arg(&record);
+    refused(rerecorded, "cannot be used with");
+
+    // A re-run of the upload job is a later attempt of the same run.
+    let assertion = upload(&api.url, "7")
+        .env("GITHUB_RUN_ATTEMPT", "2")
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).to_string();
+    assert!(!stdout.contains("Verifying"), "{stdout}");
+    let puts = api.puts.lock().unwrap();
+    assert_eq!(puts.len(), 1);
+    assert_eq!(puts[0].path, "/api/v1/packages/cabin-ports/answer/1.0.0");
+}
+
 /// A remote publish builds the package before the first upload, its
 /// registry dependencies read from the registry it targets: one the
 /// registry does not serve fails the publish with nothing uploaded,

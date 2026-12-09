@@ -606,6 +606,8 @@ dependencies = [
  "camino",
  "predicates",
  "semver",
+ "serde",
+ "serde_json",
  "thiserror",
 ]
 
