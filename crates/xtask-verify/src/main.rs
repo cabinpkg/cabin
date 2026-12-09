@@ -63,8 +63,7 @@ fn run() -> Result<ExitCode> {
     })
 }
 
-/// The packages that ask Verus to verify them.  `cargo verus` builds
-/// any other package without checking it.
+/// The packages that ask Verus to verify them.
 fn opted_in(root: &Path) -> Result<Vec<String>> {
     let out = Command::new("cargo")
         .args(["metadata", "--no-deps", "--format-version", "1", "--locked"])
@@ -72,15 +71,29 @@ fn opted_in(root: &Path) -> Result<Vec<String>> {
         .output()
         .context("run cargo metadata")?;
     ensure!(out.status.success(), "cargo metadata failed");
-    let metadata: serde_json::Value =
-        serde_json::from_slice(&out.stdout).context("parse cargo metadata")?;
-    Ok(metadata["packages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|package| package["metadata"]["verus"]["verify"] == true)
-        .filter_map(|package| package["name"].as_str().map(str::to_owned))
-        .collect())
+    verified(&serde_json::from_slice(&out.stdout).context("parse cargo metadata")?)
+}
+
+/// The packages of `cargo metadata`'s answer that set
+/// `package.metadata.verus.verify`.  `cargo verus` builds any other
+/// package without checking it, so one that depends on `vstd`, which
+/// this workspace takes `verus!` from, is refused: its proofs would
+/// pass unread.
+fn verified(metadata: &serde_json::Value) -> Result<Vec<String>> {
+    let mut packages = Vec::new();
+    for package in metadata["packages"].as_array().into_iter().flatten() {
+        let name = package["name"].as_str().context("a package has no name")?;
+        if package["metadata"]["verus"]["verify"] == true {
+            packages.push(name.to_owned());
+        } else {
+            let mut dependencies = package["dependencies"].as_array().into_iter().flatten();
+            ensure!(
+                dependencies.all(|dependency| dependency["name"] != "vstd"),
+                "`{name}` depends on `vstd` without `package.metadata.verus.verify = true`, so Verus would not check it"
+            );
+        }
+    }
+    Ok(packages)
 }
 
 /// This host's release asset and its SHA-256, as the release lists them.
@@ -148,4 +161,29 @@ fn installed(cache: &Path) -> Result<PathBuf> {
     std::fs::rename(unpacked.keep(), &home)
         .with_context(|| format!("move to {}", home.display()))?;
     Ok(verus)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_package_with_proofs_that_does_not_opt_in_is_refused() {
+        let package = |name: &str, dependency: &str, verify: bool| {
+            serde_json::json!({
+                "name": name,
+                "dependencies": [{ "name": dependency }],
+                "metadata": { "verus": { "verify": verify } },
+            })
+        };
+        let plain = serde_json::json!({ "name": "plain", "dependencies": [], "metadata": null });
+        let checked = package("checked", "vstd", true);
+        let metadata = serde_json::json!({ "packages": [plain, checked] });
+        assert_eq!(verified(&metadata).unwrap(), ["checked"]);
+
+        let unread = package("unread", "vstd", false);
+        let metadata = serde_json::json!({ "packages": [plain, checked, unread] });
+        let refusal = verified(&metadata).unwrap_err().to_string();
+        assert!(refusal.contains("`unread`"), "{refusal}");
+    }
 }
