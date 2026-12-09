@@ -327,6 +327,40 @@ mod tests {
         assert_eq!(flags.cflags, vec!["-DPAYLOAD=a\rb"]);
     }
 
+    /// `split_flag_text` is `shlex::split` with `#` an ordinary
+    /// character and an unquoted carriage return a blank.  The pre-pass
+    /// tracks quoting by itself, so a quote state that drifts from
+    /// `shlex`'s shows up here: every text of up to six characters over
+    /// both quotes, a backslash, a space, `#` and a carriage return
+    /// splits as `shlex` splits it with a letter for the `#` and a tab
+    /// for the carriage return.
+    #[test]
+    fn split_flag_text_is_shlex_with_hash_ordinary_and_carriage_return_blank() {
+        let alphabet = ['a', ' ', '"', '\'', '\\', '#', '\r'];
+        let mut texts = vec![String::new()];
+        let mut from = 0;
+        for _ in 0..6 {
+            let end = texts.len();
+            for shorter in from..end {
+                for c in alphabet {
+                    let mut text = texts[shorter].clone();
+                    text.push(c);
+                    texts.push(text);
+                }
+            }
+            from = end;
+        }
+        for text in &texts {
+            let expected = shlex::split(&text.replace('#', "X").replace('\r', "\t")).map(|words| {
+                words
+                    .iter()
+                    .map(|word| word.replace('X', "#").replace('\t', "\r"))
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(split_flag_text(text), expected, "{text:?}");
+        }
+    }
+
     #[test]
     fn parse_env_build_flags_empty_is_default() {
         let env = |_: &str| None;
