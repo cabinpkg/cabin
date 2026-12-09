@@ -493,10 +493,13 @@ Server-side behavior is part of the contract:
   SPDX-validated field), and verifies the archive
   bytes against the metadata's `sha256:<hex>` checksum.  Failures are `400`.
   Two name-level rules join the same `400` family: a reserved package name
-  (`package name is reserved` - the DOS device stems plus a short project vocabulary), and, for a
+  (`package name is reserved` - the DOS device stems plus a short project vocabulary, matched
+  exactly), and, for a
   publish that would create a new package, a name that collides with an existing same-scope
   package under `-`/`_` folding (`package name conflicts with an existing package in this scope
   (differs only in '-' vs '_')`).
+  A name that only resembles a project name, such as `c0re`, is accepted: a package is always
+  named under its scope.
   A version must be a plain upstream version: a `<version>` segment carrying SemVer build metadata
   is a `400` (`package version must not carry build metadata; packaging corrections are published
   as revisions of the same version`).
@@ -566,7 +569,7 @@ waiting for the login to be approved on github.com ...
        Login session for `https://registry.cabinpkg.com` saved (expires <RFC 3339>)
 $ cabin -Z remote-registry publish --manifest-path fmt/cabin.toml \
     --index-url https://registry.cabinpkg.com
-Published fmt 10.2.1 to https://registry.cabinpkg.com
+Published fmtlib/fmt 10.2.1 to https://registry.cabinpkg.com
   checksum: sha256:...
   revision: 9a93b2b7dfdac77c
 $ cabin resolve --manifest-path app/cabin.toml
