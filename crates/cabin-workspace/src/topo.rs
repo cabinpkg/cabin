@@ -16,19 +16,12 @@ pub open spec fn is_edge(graph: Seq<Vec<usize>>, from: usize, to: usize) -> bool
     from < graph.len() && graph[from as int]@.contains(to)
 }
 
-/// No node occurs twice in `nodes`.  Opaque so that only the proofs
-/// about a repeated node compare every pair.
-#[verifier::opaque]
-pub open spec fn distinct(nodes: Seq<usize>) -> bool {
-    forall|a: int, b: int| 0 <= a < b < nodes.len() ==> nodes[a] != nodes[b]
-}
-
 /// `order` lists every node once, each one after all its successors.
 pub open spec fn topological(graph: Seq<Vec<usize>>, order: Seq<usize>) -> bool {
     &&& order.len() == graph.len()
     &&& forall|p: int| 0 <= p < order.len() ==> #[trigger] order[p] < graph.len()
     &&& forall|node: usize| node < graph.len() ==> #[trigger] order.contains(node)
-    &&& distinct(order)
+    &&& order.no_duplicates()
     &&& forall|p: int, q: int|
         0 <= p < order.len() && 0 <= q < order.len() && is_edge(graph, order[p], order[q]) ==> q
             < p
@@ -167,6 +160,69 @@ pub proof fn lemma_ordered_is_acyclic(graph: Seq<Vec<usize>>, order: Seq<usize>,
     assert(is_edge(graph, order[p], order[q]));
 }
 
+/// `nodes` holds distinct nodes below `n`: at most `n` of them, and
+/// exactly `n` if it lists every such node.
+proof fn lemma_distinct_bounded(nodes: Seq<usize>, n: usize)
+    requires
+        nodes.no_duplicates(),
+        forall|k: int| 0 <= k < nodes.len() ==> nodes[k] < n,
+    ensures
+        nodes.len() <= n,
+        (forall|v: usize| v < n ==> nodes.contains(v)) ==> nodes.len() == n,
+{
+    let f = |v: usize| v as int;
+    let ids = nodes.map_values(f);
+    let range = vstd::set_lib::set_int_range(0, n as int);
+    nodes.lemma_no_duplicates_injective(f);
+    ids.unique_seq_to_set();
+    ids.to_set_ensures();
+    vstd::set_lib::lemma_int_range(0, n as int);
+    vstd::set_lib::lemma_len_subset(ids.to_set(), range);
+    if forall|v: usize| v < n ==> nodes.contains(v) {
+        assert forall|i: int| #[trigger] range.contains(i) implies ids.contains(i) by {
+            let v = i as usize;
+            assert(nodes.contains(v));
+            let k = choose|k: int| 0 <= k < nodes.len() && nodes[k] == v;
+            assert(ids[k] == i);
+        }
+        vstd::set_lib::lemma_len_subset(range, ids.to_set());
+    }
+}
+
+proof fn lemma_distinct_push(nodes: Seq<usize>, node: usize)
+    requires
+        nodes.no_duplicates(),
+        !nodes.contains(node),
+    ensures
+        nodes.push(node).no_duplicates(),
+{
+    let longer = nodes.push(node);
+    assert forall|i: int, j: int| 0 <= i < longer.len() && 0 <= j < longer.len() && i != j implies longer[i]
+        != longer[j] by {
+        if i < nodes.len() {
+            assert(longer[i] == nodes[i]);
+        }
+        if j < nodes.len() {
+            assert(longer[j] == nodes[j]);
+        }
+    }
+}
+
+proof fn lemma_distinct_subrange(nodes: Seq<usize>, from: int, to: int)
+    requires
+        nodes.no_duplicates(),
+        0 <= from <= to <= nodes.len(),
+    ensures
+        nodes.subrange(from, to).no_duplicates(),
+{
+    let part = nodes.subrange(from, to);
+    assert forall|i: int, j: int| 0 <= i < part.len() && 0 <= j < part.len() && i != j implies part[i]
+        != part[j] by {
+        assert(part[i] == nodes[from + i]);
+        assert(part[j] == nodes[from + j]);
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Mark {
     New,
@@ -174,132 +230,23 @@ enum Mark {
     Done,
 }
 
-spec fn new_count(marks: Seq<Mark>) -> nat
-    decreases marks.len(),
-{
-    if marks.len() == 0 {
-        0
-    } else {
-        new_count(marks.drop_last()) + if marks.last() is New {
-            1nat
-        } else {
-            0nat
-        }
-    }
-}
-
-proof fn lemma_marked(marks: Seq<Mark>, at: int, mark: Mark)
-    requires
-        0 <= at < marks.len(),
-        marks[at] is New,
-        !(mark is New),
-    ensures
-        new_count(marks.update(at, mark)) + 1 == new_count(marks),
-    decreases marks.len(),
-{
-    let after = marks.update(at, mark);
-    if at == marks.len() - 1 {
-        assert(after.drop_last() =~= marks.drop_last());
-    } else {
-        assert(after.drop_last() =~= marks.drop_last().update(at, mark));
-        lemma_marked(marks.drop_last(), at, mark);
-    }
-}
-
-proof fn lemma_remarked(marks: Seq<Mark>, at: int, mark: Mark)
-    requires
-        0 <= at < marks.len(),
-        !(marks[at] is New),
-        !(mark is New),
-    ensures
-        new_count(marks.update(at, mark)) == new_count(marks),
-    decreases marks.len(),
-{
-    let after = marks.update(at, mark);
-    if at == marks.len() - 1 {
-        assert(after.drop_last() =~= marks.drop_last());
-    } else {
-        assert(after.drop_last() =~= marks.drop_last().update(at, mark));
-        lemma_remarked(marks.drop_last(), at, mark);
-    }
-}
-
-proof fn lemma_none_new(marks: Seq<Mark>)
-    requires
-        forall|v: int| 0 <= v < marks.len() ==> !(#[trigger] marks[v] is New),
-    ensures
-        new_count(marks) == 0,
-    decreases marks.len(),
-{
-    if marks.len() > 0 {
-        lemma_none_new(marks.drop_last());
-    }
-}
-
 /// The state of the walk: `path` is the open nodes, a chain of edges,
 /// and `order` is the done nodes, each after its successors.
 #[verifier::opaque]
 spec fn walking(graph: Seq<Vec<usize>>, marks: Seq<Mark>, path: Seq<usize>, order: Seq<usize>) -> bool {
     &&& marks.len() == graph.len()
-    &&& path.len() + order.len() + new_count(marks) == graph.len()
     &&& forall|k: int|
         0 <= k < path.len() ==> #[trigger] path[k] < graph.len() && marks[path[k] as int] is Open
     &&& forall|v: usize| v < marks.len() && #[trigger] marks[v as int] is Open ==> path.contains(v)
     &&& forall|k: int| 0 <= k < path.len() - 1 ==> is_edge(graph, #[trigger] path[k], path[k + 1])
-    &&& distinct(path)
+    &&& path.no_duplicates()
     &&& forall|p: int|
         0 <= p < order.len() ==> #[trigger] order[p] < graph.len() && marks[order[p] as int] is Done
     &&& forall|v: usize| v < marks.len() && #[trigger] marks[v as int] is Done ==> order.contains(v)
-    &&& distinct(order)
-    &&& forall|p: int, q: int|
-        0 <= p < order.len() && 0 <= q < order.len() && is_edge(graph, order[p], order[q]) ==> q
-            < p
+    &&& order.no_duplicates()
     &&& forall|p: int, to: usize|
-        0 <= p < order.len() && #[trigger] is_edge(graph, order[p], to) ==> order.contains(to)
-}
-
-proof fn lemma_distinct_push(nodes: Seq<usize>, node: usize)
-    requires
-        distinct(nodes),
-        !nodes.contains(node),
-    ensures
-        distinct(nodes.push(node)),
-{
-    reveal(distinct);
-    let longer = nodes.push(node);
-    assert forall|a: int, b: int| 0 <= a < b < longer.len() implies longer[a] != longer[b] by {
-        assert(longer[a] == nodes[a]);
-    }
-}
-
-proof fn lemma_distinct_subrange(nodes: Seq<usize>, from: int, to: int)
-    requires
-        distinct(nodes),
-        0 <= from <= to <= nodes.len(),
-    ensures
-        distinct(nodes.subrange(from, to)),
-{
-    reveal(distinct);
-    let part = nodes.subrange(from, to);
-    assert forall|a: int, b: int| 0 <= a < b < part.len() implies part[a] != part[b] by {
-        assert(part[a] == nodes[from + a]);
-        assert(part[b] == nodes[from + b]);
-    }
-}
-
-proof fn lemma_distinct_drop_last(nodes: Seq<usize>)
-    requires
-        distinct(nodes),
-        nodes.len() > 0,
-    ensures
-        distinct(nodes.drop_last()),
-        !nodes.drop_last().contains(nodes.last()),
-{
-    reveal(distinct);
-    let shorter = nodes.drop_last();
-    assert forall|a: int| 0 <= a < shorter.len() implies shorter[a] != nodes.last() by {
-        assert(shorter[a] == nodes[a]);
-    }
+        0 <= p < order.len() && #[trigger] is_edge(graph, order[p], to) ==> exists|q: int|
+            0 <= q < p && #[trigger] order[q] == to
 }
 
 /// Opening `node` keeps the walk's state.
@@ -317,12 +264,10 @@ proof fn lemma_open(
         path.len() > 0 ==> is_edge(graph, path.last(), node),
     ensures
         walking(graph, marks.update(node as int, Mark::Open), path.push(node), order),
-        new_count(marks.update(node as int, Mark::Open)) + 1 == new_count(marks),
 {
     reveal(walking);
     let opened = marks.update(node as int, Mark::Open);
     let longer = path.push(node);
-    lemma_marked(marks, node as int, Mark::Open);
     assert forall|a: int| 0 <= a < path.len() implies path[a] != node by {
         assert(marks[path[a] as int] is Open);
     }
@@ -331,13 +276,9 @@ proof fn lemma_open(
         if v == node {
             assert(longer[longer.len() - 1] == node);
         } else {
-            assert(marks[v as int] is Open);
             let k = choose|k: int| 0 <= k < path.len() && path[k] == v;
             assert(longer[k] == v);
         }
-    }
-    assert forall|v: usize| v < opened.len() && #[trigger] opened[v as int] is Done implies order.contains(v) by {
-        assert(marks[v as int] is Done);
     }
 }
 
@@ -359,27 +300,23 @@ proof fn lemma_close(
             0 <= j < graph[node as int]@.len() ==> marks[#[trigger] graph[node as int]@[j] as int] is Done,
     ensures
         walking(graph, marks.update(node as int, Mark::Done), path.drop_last(), order.push(node)),
-        new_count(marks.update(node as int, Mark::Done)) == new_count(marks),
 {
     reveal(walking);
     let closed = marks.update(node as int, Mark::Done);
     let shorter = path.drop_last();
     let longer = order.push(node);
     assert(path[path.len() - 1] == node);
-    assert(marks[node as int] is Open);
-    lemma_remarked(marks, node as int, Mark::Done);
     assert forall|p: int| 0 <= p < order.len() implies order[p] != node by {
         assert(marks[order[p] as int] is Done);
     }
     lemma_distinct_push(order, node);
-    lemma_distinct_drop_last(path);
+    lemma_distinct_subrange(path, 0, path.len() - 1);
+    assert(shorter == path.subrange(0, path.len() - 1));
     assert forall|k: int| 0 <= k < shorter.len() implies #[trigger] shorter[k] < graph.len()
         && closed[shorter[k] as int] is Open by {
         assert(path[k] == shorter[k]);
-        assert(shorter.contains(shorter[k]));
     }
     assert forall|v: usize| v < closed.len() && #[trigger] closed[v as int] is Open implies shorter.contains(v) by {
-        assert(marks[v as int] is Open);
         let k = choose|k: int| 0 <= k < path.len() && path[k] == v;
         assert(shorter[k] == v);
     }
@@ -387,40 +324,20 @@ proof fn lemma_close(
         if v == node {
             assert(longer[longer.len() - 1] == node);
         } else {
-            assert(marks[v as int] is Done);
             let p = choose|p: int| 0 <= p < order.len() && order[p] == v;
             assert(longer[p] == v);
         }
     }
-    assert forall|p: int, to: usize| 0 <= p < longer.len() && #[trigger] is_edge(graph, longer[p], to) implies longer.contains(
-        to,
-    ) by {
-        if p == longer.len() - 1 {
+    assert forall|p: int, to: usize| 0 <= p < longer.len() && #[trigger] is_edge(graph, longer[p], to) implies exists|q: int|
+        0 <= q < p && #[trigger] longer[q] == to by {
+        let q = if p == longer.len() - 1 {
             let j = choose|j: int| 0 <= j < graph[node as int]@.len() && graph[node as int]@[j] == to;
             assert(graph[node as int]@[j] < graph.len());
-            assert(marks[to as int] is Done);
-            assert(order.contains(to));
+            choose|q: int| 0 <= q < order.len() && order[q] == to
         } else {
-            assert(longer[p] == order[p]);
-            assert(is_edge(graph, order[p], to));
-        }
-        let q = choose|q: int| 0 <= q < order.len() && order[q] == to;
+            choose|q: int| 0 <= q < p && order[q] == to
+        };
         assert(longer[q] == to);
-    }
-    assert forall|p: int, q: int|
-        0 <= p < longer.len() && 0 <= q < longer.len() && is_edge(graph, longer[p], longer[q]) implies q
-        < p by {
-        if p < longer.len() - 1 && q < longer.len() - 1 {
-            assert(is_edge(graph, order[p], order[q]));
-        } else if p < longer.len() - 1 {
-            // An edge into the node being closed would make it done already.
-            assert(is_edge(graph, order[p], node));
-            assert(order.contains(node));
-        } else if q == p {
-            // The node being closed is not its own successor: those are done.
-            let j = choose|j: int| 0 <= j < graph[node as int]@.len() && graph[node as int]@[j] == node;
-            assert(marks[graph[node as int]@[j] as int] is Done);
-        }
     }
 }
 
@@ -444,13 +361,13 @@ proof fn lemma_back_edge(
             0 <= start < path.len() && path[start] == node ==> is_cycle(
                 graph,
                 #[trigger] path.subrange(start, path.len() as int),
-            ) && distinct(path.subrange(start, path.len() as int)),
+            ) && path.subrange(start, path.len() as int).no_duplicates(),
 {
     reveal(walking);
     assert forall|start: int| 0 <= start < path.len() && path[start] == node implies is_cycle(
         graph,
         #[trigger] path.subrange(start, path.len() as int),
-    ) && distinct(path.subrange(start, path.len() as int)) by {
+    ) && path.subrange(start, path.len() as int).no_duplicates() by {
         let cycle = path.subrange(start, path.len() as int);
         lemma_distinct_subrange(path, start, path.len() as int);
         assert(cycle.last() == path.last());
@@ -459,33 +376,6 @@ proof fn lemma_back_edge(
             assert(cycle[k + 1] == path[start + k + 1]);
         }
     }
-}
-
-/// A done node's successors are done.
-proof fn lemma_done_step(
-    graph: Seq<Vec<usize>>,
-    marks: Seq<Mark>,
-    path: Seq<usize>,
-    order: Seq<usize>,
-    from: usize,
-    to: usize,
-)
-    requires
-        walking(graph, marks, path, order),
-        from < marks.len(),
-        marks[from as int] is Done,
-        is_edge(graph, from, to),
-    ensures
-        to < marks.len(),
-        marks[to as int] is Done,
-{
-    reveal(walking);
-    assert(order.contains(from));
-    let p = choose|p: int| 0 <= p < order.len() && order[p] == from;
-    assert(is_edge(graph, order[p], to));
-    assert(order.contains(to));
-    let q = choose|q: int| 0 <= q < order.len() && order[q] == to;
-    assert(order[q] < graph.len() && marks[order[q] as int] is Done);
 }
 
 /// Everything a done node reaches is done.
@@ -529,10 +419,12 @@ proof fn lemma_done_along(
         marks[walk[k] as int] is Done,
     decreases k,
 {
+    reveal(walking);
     if k > 0 {
         lemma_done_along(graph, marks, path, order, walk, k - 1);
         assert(is_edge(graph, walk[k - 1], walk[k]));
-        lemma_done_step(graph, marks, path, order, walk[k - 1], walk[k]);
+        let p = choose|p: int| 0 <= p < order.len() && order[p] == walk[k - 1];
+        let q = choose|q: int| 0 <= q < p && order[q] == walk[k];
     }
 }
 
@@ -549,6 +441,7 @@ fn visit(
         old(marks)@.len() == graph@.len(),
         walking(graph@, old(marks)@, old(path)@, old(order)@),
         old(path)@.len() > 0 ==> is_edge(graph@, old(path)@.last(), node),
+        old(path)@.len() <= graph@.len(),
     ensures
         match result {
             Ok(()) => {
@@ -556,7 +449,6 @@ fn visit(
                 &&& final(path)@ == old(path)@
                 &&& final(marks)@.len() == graph@.len()
                 &&& final(marks)@[node as int] is Done
-                &&& new_count(final(marks)@) <= new_count(old(marks)@)
                 &&& forall|v: int|
                     0 <= v < old(marks)@.len() && old(marks)@[v] is Done ==> #[trigger] final(marks)@[v] is Done
                 &&& forall|v: usize|
@@ -564,9 +456,9 @@ fn visit(
                         marks,
                     )@[v as int] is Done || reaches(graph@, node, v)
             },
-            Err(cycle) => is_cycle(graph@, cycle@) && distinct(cycle@),
+            Err(cycle) => is_cycle(graph@, cycle@) && cycle@.no_duplicates(),
         },
-    decreases new_count(old(marks)@),
+    decreases graph@.len() - old(path)@.len(),
 {
     match marks[node] {
         Mark::Done => return Ok(()),
@@ -601,6 +493,8 @@ fn visit(
     }
     proof {
         lemma_open(graph@, marks@, path@, order@, node);
+        reveal(walking);
+        lemma_distinct_bounded(path@.push(node), graph.len());
     }
     marks.set(node, Mark::Open);
     path.push(node);
@@ -611,10 +505,10 @@ fn visit(
             node < graph.len(),
             walking(graph@, marks@, path@, order@),
             path@ == old(path)@.push(node),
+            path@.len() <= graph@.len(),
             marks@.len() == graph@.len(),
             k <= graph@[node as int]@.len(),
             forall|j: int| 0 <= j < k ==> marks@[#[trigger] graph@[node as int]@[j] as int] is Done,
-            new_count(marks@) < new_count(old(marks)@),
             forall|v: int|
                 0 <= v < marks@.len() && old(marks)@[v] is Done ==> #[trigger] marks@[v] is Done,
             forall|v: usize|
@@ -661,33 +555,6 @@ fn visit(
     Ok(())
 }
 
-/// The marks of a walk that has not begun: every node new.
-fn new_walk(graph: &[Vec<usize>]) -> (marks: Vec<Mark>)
-    ensures
-        marks@.len() == graph@.len(),
-        forall|v: int| 0 <= v < marks@.len() ==> #[trigger] marks@[v] is New,
-        walking(graph@, marks@, Seq::empty(), Seq::empty()),
-{
-    let mut marks = Vec::new();
-    while marks.len() < graph.len()
-        invariant
-            marks.len() <= graph.len(),
-            forall|v: int| 0 <= v < marks@.len() ==> #[trigger] marks@[v] is New,
-            new_count(marks@) == marks@.len(),
-        decreases graph.len() - marks.len(),
-    {
-        proof {
-            assert(marks@.push(Mark::New).drop_last() =~= marks@);
-        }
-        marks.push(Mark::New);
-    }
-    proof {
-        reveal(walking);
-        reveal(distinct);
-    }
-    marks
-}
-
 /// The nodes `roots` reach, each after all its successors, or a cycle.
 ///
 /// The order is the one a depth-first walk from each root in turn
@@ -703,7 +570,8 @@ pub fn postorder_from(graph: &[Vec<usize>], roots: &[usize]) -> (result: Result<
     ensures
         match result {
             Ok(order) => {
-                &&& distinct(order@)
+                &&& order@.no_duplicates()
+                &&& forall|p: int| 0 <= p < order@.len() ==> #[trigger] order@[p] < graph@.len()
                 &&& forall|node: usize| #[trigger] order@.contains(node) <==> reached(graph@, roots@, node)
                 &&& forall|p: int, q: int|
                     0 <= p < order@.len() && 0 <= q < order@.len() && is_edge(
@@ -712,10 +580,21 @@ pub fn postorder_from(graph: &[Vec<usize>], roots: &[usize]) -> (result: Result<
                         #[trigger] order@[q],
                     ) ==> q < p
             },
-            Err(cycle) => is_cycle(graph@, cycle@) && distinct(cycle@),
+            Err(cycle) => is_cycle(graph@, cycle@) && cycle@.no_duplicates(),
         },
 {
-    let mut marks = new_walk(graph);
+    let mut marks = Vec::new();
+    while marks.len() < graph.len()
+        invariant
+            marks.len() <= graph.len(),
+            forall|v: int| 0 <= v < marks@.len() ==> #[trigger] marks@[v] is New,
+        decreases graph.len() - marks.len(),
+    {
+        marks.push(Mark::New);
+    }
+    proof {
+        reveal(walking);
+    }
     let mut path = Vec::new();
     let mut order = Vec::new();
     let mut i = 0;
@@ -763,7 +642,9 @@ pub fn postorder_from(graph: &[Vec<usize>], roots: &[usize]) -> (result: Result<
                 graph@,
                 #[trigger] order@[p],
                 #[trigger] order@[q],
-            ) implies q < p by {}
+            ) implies q < p by {
+            let earlier = choose|e: int| 0 <= e < p && order@[e] == order@[q];
+        }
     }
     Ok(order)
 }
@@ -783,32 +664,25 @@ pub fn topological_order(graph: &[Vec<usize>]) -> (result: Result<Vec<usize>, Ve
     ensures
         match result {
             Ok(order) => topological(graph@, order@),
-            Err(cycle) => is_cycle(graph@, cycle@) && distinct(cycle@),
+            Err(cycle) => is_cycle(graph@, cycle@) && cycle@.no_duplicates(),
         },
 {
-    let mut marks = new_walk(graph);
-    let mut path = Vec::new();
-    let mut order = Vec::new();
-    let mut node = 0;
-    while node < graph.len()
+    let mut roots = Vec::new();
+    while roots.len() < graph.len()
         invariant
-            in_bounds(graph@),
-            node <= graph.len(),
-            marks@.len() == graph@.len(),
-            walking(graph@, marks@, path@, order@),
-            path@.len() == 0,
-            forall|v: int| 0 <= v < node ==> #[trigger] marks@[v] is Done,
-        decreases graph.len() - node,
+            forall|k: int| 0 <= k < roots@.len() ==> #[trigger] roots@[k] == k,
+            roots.len() <= graph.len(),
+        decreases graph.len() - roots.len(),
     {
-        visit(graph, node, &mut marks, &mut path, &mut order)?;
-        node += 1;
+        roots.push(roots.len());
     }
+    let order = postorder_from(graph, &roots)?;
     proof {
-        reveal(walking);
-        lemma_none_new(marks@);
-        assert forall|v: usize| v < graph@.len() implies #[trigger] order@.contains(v) by {
-            assert(marks@[v as int] is Done);
+        assert forall|node: usize| node < graph@.len() implies #[trigger] order@.contains(node) by {
+            lemma_reaches_self(graph@, node);
+            assert(reaches(graph@, roots@[node as int], node));
         }
+        lemma_distinct_bounded(order@, graph.len());
     }
     Ok(order)
 }
