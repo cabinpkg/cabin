@@ -137,9 +137,9 @@ fn collect(
 /// verifier's `case_conflict` rule so a source tree that packages on a
 /// case-sensitive host does not earn an asynchronous registry
 /// rejection. Two forms collide: two entries whose paths fold to the
-/// same string under [`cabin_core::upstream::collision_fold`] (Unicode
-/// lowercasing, then NFC: `README` and `readme`, or a composed and a
-/// decomposed `\u{e9}`), and a file whose name folds to a directory
+/// same string under [`cabin_core::upstream::collision_fold`] (`README`
+/// and `readme`, `\u{df}` and `ss`, or a composed and a decomposed
+/// `\u{e9}`), and a file whose name folds to a directory
 /// component of another entry (`A` alongside `a/b`). The exact-match forms the
 /// verifier also handles (`duplicate_path`, `path_conflict`) cannot
 /// arise from a real directory tree, so only the case-folded forms are

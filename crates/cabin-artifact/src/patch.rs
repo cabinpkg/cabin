@@ -1168,8 +1168,7 @@ fn case_fold(name: &std::ffi::OsStr) -> Option<String> {
     name.to_str().map(fold_for_collision)
 }
 
-/// The collision key: full Unicode `to_lowercase` (the package
-/// archive's case-conflict rule) plus NFC normalization.  The
+/// The collision key: the package archive's case-conflict fold.  Its
 /// normalization step matters on macOS, whose filesystems resolve
 /// lookups normalization-insensitively: an upstream entry stored in
 /// decomposed form (`e\u{301}toile.c`) and a creation target spelled
@@ -1189,10 +1188,9 @@ fn fold_for_collision(name: &str) -> String {
 /// directory (`src/` for a declared `Src/`), diverging from the
 /// case-sensitive Linux verifier that would materialize a distinct
 /// path and then reject the resulting case conflict.  Collisions
-/// compare under the collision fold: full Unicode `to_lowercase`
-/// (matching the package archive's case-conflict rule, so `Ä/` vs
-/// `ä/` is caught too) plus NFC normalization (so a decomposed and a
-/// composed spelling of the same name collide, matching macOS's
+/// compare under the collision fold (the package archive's
+/// case-conflict rule, so `Ä/` vs `ä/` is caught too, and a decomposed
+/// and a composed spelling of the same name collide, matching macOS's
 /// normalization-insensitive lookups).
 ///
 /// # Errors

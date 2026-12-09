@@ -279,8 +279,8 @@ fn validate_upstream(upstream: &UpstreamMetadata) -> Result<(), &'static str> {
                 return Err(INVALID_UPSTREAM_COPY_PATH);
             }
         }
-        // The collision fold (lowercase + NFC) matches the client
-        // and the archive's conflict rule.
+        // The collision fold matches the client and the archive's
+        // conflict rule.
         if collision_fold(&step.from) == collision_fold(&step.to) {
             return Err(INVALID_UPSTREAM_COPY_PATH);
         }
@@ -316,14 +316,20 @@ fn validate_upstream(upstream: &UpstreamMetadata) -> Result<(), &'static str> {
 }
 
 /// The collision fold shared with the client (`cabin-core`'s
-/// `collision_fold`): full Unicode lowercase plus NFC normalization,
-/// so declarations whose spellings alias on a case- or
+/// `collision_fold`, which says why each step is there): canonical
+/// decomposition, Unicode lowercasing, uppercasing and lowercasing
+/// again (which together map `ß` onto `ss` and `ς` onto `σ`), then
+/// NFC, so declarations whose spellings alias on a case- or
 /// normalization-insensitive filesystem are rejected at publish just
 /// as the client and verifier reject them.
 fn collision_fold(value: &str) -> String {
-    let lowered = value.to_lowercase();
-    match icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(&lowered) {
-        std::borrow::Cow::Borrowed(_) => lowered,
+    let folded = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd()
+        .normalize(value)
+        .to_lowercase()
+        .to_uppercase()
+        .to_lowercase();
+    match icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(&folded) {
+        std::borrow::Cow::Borrowed(_) => folded,
         std::borrow::Cow::Owned(normalized) => normalized,
     }
 }
@@ -1281,6 +1287,31 @@ mod tests {
                 validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
                 INVALID_UPSTREAM_PATCH_PATH,
                 "{patch:?}"
+            );
+        }
+    }
+
+    /// A name the two copies fold differently can be refused by one
+    /// of the client and the registry and accepted by the other.
+    #[test]
+    fn collision_fold_mirrors_the_client() {
+        for name in [
+            "README",
+            "stra\u{df}e",
+            "\u{1e9e}",
+            "\u{386}\u{301}\u{345}",
+            "\u{17f}",
+            "\u{3c2}",
+            "\u{fb01}",
+            "e\u{301}",
+            "\u{130}",
+            "a\u{345}\u{301}",
+            "\u{df}\u{301}",
+        ] {
+            assert_eq!(
+                collision_fold(name),
+                cabin_core::upstream::collision_fold(name),
+                "{name:?}"
             );
         }
     }

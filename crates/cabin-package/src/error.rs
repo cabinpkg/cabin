@@ -84,10 +84,10 @@ pub enum PackageError {
     NonPortablePath { path: String, detail: &'static str },
 
     /// Two archive paths that collide under case or Unicode
-    /// normalization folding: equal when lowercased and NFC-normalized,
+    /// normalization folding: equal under `collision_fold`,
     /// or a file whose name folds to another entry's directory
     /// component.  A filesystem that ignores either (macOS, and for
-    /// case Windows) would materialize one over the other.
+    /// case Windows) can materialize one over the other.
     #[error(
         "refusing to package `{first}` and `{second}`: paths collide when case and Unicode normalization form are ignored"
     )]

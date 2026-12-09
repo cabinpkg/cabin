@@ -259,9 +259,8 @@ pub struct SafeExtractOptions<'a> {
     /// Used for upstream archives, whose tree a registry verifies on
     /// one host and users rebuild on others.
     ///
-    /// Paths are compared under [`cabin_core::upstream::collision_fold`]
-    /// (Unicode lowercase, then NFC).  A filesystem that equates more
-    /// than that fold does - `ſ` with `s`, `ς` with `σ` - still
+    /// Paths are compared under [`cabin_core::upstream::collision_fold`].
+    /// A filesystem that equates more than that fold does still
     /// overwrites where another keeps both.
     pub skip_case_collisions: bool,
 }

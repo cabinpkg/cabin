@@ -182,9 +182,7 @@ impl UpstreamCopy {
         // truncates the file; a case-folded pair materializes a case
         // conflict the packaging walk rejects.  Either way the
         // declaration could never verify, so it is a parse error.
-        // `collision_fold` (lowercase + NFC) is the patch engine's
-        // fold; it adds NFC to the package archive's lowercase-only
-        // conflict rule.
+        // `collision_fold` is the archive's conflict rule.
         if collision_fold(from.as_str()) == collision_fold(to.as_str()) {
             return Err(UpstreamError::SelfReferentialCopy {
                 from: from.into_string(),
@@ -227,20 +225,37 @@ fn safe_copy_path(field: &'static str, value: String) -> Result<Utf8PathBuf, Ups
     Ok(Utf8PathBuf::from(value))
 }
 
-/// Fold a declared path for collision comparison: full Unicode
-/// `to_lowercase` plus NFC normalization.  The same fold the patch
-/// engine applies to directory entries (`cabin-artifact` delegates
-/// here), so declaration-time collisions and apply-time collisions
-/// can never disagree.  Normalization matters because default macOS
-/// filesystems resolve lookups normalization-insensitively: a
-/// composed and a decomposed spelling of one name are two entries on
-/// Linux but alias a single file there, so a declaration mixing them
-/// could never extract to the same tree on both hosts.
+/// Fold a path for collision comparison: canonical decomposition
+/// (NFD), Unicode lowercasing, uppercasing and lowercasing again,
+/// then NFC.  The one fold every collision check of archive, patch
+/// and copy paths compares names by.  It equates the spellings a
+/// default macOS file system gives one file while Linux keeps two,
+/// which a tree could never extract the same on both:
+///
+/// - `README` and `readme`: lowercasing.
+/// - `\u{17f}` (long s) and `s`, `\u{df}` and `ss`, `\u{3c2}` (final
+///   sigma) and `\u{3c3}`, `\u{fb01}` and `fi`: uppercasing gives each
+///   pair one spelling, which the last lowercasing spells in lowercase.
+///   The first lowercasing is for `\u{1e9e}` (capital sharp s), which
+///   uppercases to `SS` only once it is `\u{df}`.
+/// - a composed and a decomposed `\u{e9}`: normalization.  Decomposed
+///   first, so that the spellings of one name enter the case mappings
+///   as one string of letters and marks (uppercasing turns the
+///   combining `\u{345}` into a letter where it then stands, and a
+///   composed letter holds it ahead of a following accent); composed
+///   last, so that the key is normalized whatever the mappings leave.
+///
+/// The rule is lexical, not a model of that file system: it also
+/// equates dotless `\u{131}` with `i`, which macOS keeps apart.
 #[must_use]
 pub fn collision_fold(value: &str) -> String {
-    let lowered = value.to_lowercase();
-    match icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(&lowered) {
-        std::borrow::Cow::Borrowed(_) => lowered,
+    let folded = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd()
+        .normalize(value)
+        .to_lowercase()
+        .to_uppercase()
+        .to_lowercase();
+    match icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(&folded) {
+        std::borrow::Cow::Borrowed(_) => folded,
         std::borrow::Cow::Owned(normalized) => normalized,
     }
 }
@@ -590,6 +605,29 @@ impl<'de> Deserialize<'de> for UpstreamProvenance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collision_fold_equates_the_spellings_a_case_insensitive_file_system_does() {
+        // Each pair is one file on a default macOS (APFS) volume.
+        for (one, other) in [
+            ("README", "readme"),
+            ("\u{17f}.c", "s.c"),
+            ("stra\u{df}e.c", "STRASSE.c"),
+            ("\u{1e9e}.c", "ss.c"),
+            ("\u{3c2}.c", "\u{3c3}.c"),
+            ("\u{fb01}le.c", "file.c"),
+            ("\u{e9}.c", "e\u{301}.c"),
+            // One name: the marks in either order.
+            ("a\u{345}\u{301}.c", "a\u{301}\u{345}.c"),
+            // One name in two cases, which only compose differently.
+            ("\u{386}\u{301}\u{345}.c", "\u{3ac}\u{301}\u{345}.c"),
+            ("\u{df}\u{301}.c", "s\u{15b}.c"),
+        ] {
+            assert_eq!(collision_fold(one), collision_fold(other), "{one} {other}");
+        }
+        assert_ne!(collision_fold("e.c"), collision_fold("\u{e9}.c"));
+        assert_eq!(collision_fold("Src/Main.CC"), "src/main.cc");
+    }
     use std::assert_matches;
 
     const SHA: &str = "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23";
@@ -997,6 +1035,7 @@ mod tests {
                 &["patches/\u{e9}toile.patch", "patches/e\u{301}toile.patch"],
                 &[],
             ),
+            (&["patches/stra\u{df}e.patch", "patches/strasse.patch"], &[]),
             (&["patches", "patches/a.patch"], &[]),
             (&["config.h"], &["copy"]),
             (&["Config.H"], &["copy"]),
