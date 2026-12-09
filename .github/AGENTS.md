@@ -24,7 +24,7 @@ their cargo aliases or established external tools directly.
   require a default-branch push analysis (currently CodeQL, whose
   merge-group run reports its required contexts without analyzing), and
   path-filtered final-state checks in advisory workflows with no
-  `merge_group` run (proofs, zizmor).
+  `merge_group` run (zizmor).
 - Keep each job-level component dependency list only in
   `.github/path-filters.yml`. Keep it coarse, except the crate-scoped
   lists `cargo workflow-filter-coverage` checks, and end it with the consuming

@@ -1,10 +1,10 @@
 //! Resolver-level standard-compatibility core.
 //!
 //! D/L/T/C identifiers in comments here and in the crates built on
-//! this module name the definitions, lemmas, and theorems of the
-//! Lean model in `proofs/standard-compatibility`; public items cite
-//! the definition (D2, D3, ...) or lemma (L1, ...) they implement,
-//! and the tests cite the lemma they verify.  Pure data
+//! this module name the definitions, lemmas, and theorems listed
+//! under "Identifiers" in this crate's `VERIFICATION.md`; public
+//! items cite the definition (D2, D3, ...) or lemma (L1, ...) they
+//! implement, and the tests cite the lemma they verify.  Pure data
 //! and logic only: no I/O, no logging, no globals.
 //!
 //! The requirement domain is the interval domain of D3/D4:
@@ -865,16 +865,7 @@ mod tests {
             }
         }
         check(&CStandard::ALL);
-        // Pairwise laws also hold on the longer C++ chain; the
-        // associativity triple is O(n^6) there, so the C chain
-        // carries the exhaustive triple.
-        let requirements = all_requirements(&CxxStandard::ALL);
-        for &r in &requirements {
-            assert_eq!(r.join(r), r);
-            for &q in &requirements {
-                assert_eq!(r.join(q), q.join(r));
-            }
-        }
+        check(&CxxStandard::ALL);
     }
 
     /// L1: the strictness order is not total - disjoint and partially

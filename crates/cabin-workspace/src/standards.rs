@@ -1,8 +1,8 @@
 //! Effective-requirement composition over the target dependency
 //! graph.
 //!
-//! Implements the recursion `R_L` of D10 (the Lean model in
-//! `proofs/standard-compatibility`) on top of the per-target `ReqOf`
+//! Implements the recursion `R_L` of D10 (identifiers:
+//! `cabin-core/VERIFICATION.md`) on top of the per-target `ReqOf`
 //! values of `cabin_core::standard_compatibility`: for each language,
 //! `R_L(t) = own(t, L) ⊔ ⨆ { R_L(d) : (t, d) ∈ E_pub }`, computed
 //! for every target in one topological pass - `O(|V| + |E|)` per

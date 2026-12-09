@@ -35,6 +35,10 @@ not check that they meet this; a successor out of range panics on Rust's bounds 
 | `standards::effective_requirements` | targets and their public dependency edges, with `Unconstrained` as the own requirement of a target without an interface |
 | `cabin_build`'s `topo_sort_targets` | reachable targets and their resolved dependency edges |
 
+`effective_requirements` panics when `compose` reports a cycle.  Its one caller, `cabin_build`'s
+compatibility check, runs after `topo_sort_targets` has returned an order for a set of targets
+that holds them, over all their dependency edges, the public ones among them.
+
 Each builds the index graph from its own types and maps the answer back.  That the graph it
 builds has the edges of its data is not proved; the loader's and the planner's tests check
 that a dependency cycle is reported as one, and the tests in `standards.rs` check composed

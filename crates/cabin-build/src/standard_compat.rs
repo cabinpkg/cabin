@@ -1,7 +1,7 @@
 //! Post-resolution language-standard compatibility checking.
 //!
-//! Evaluates the edge-compatibility model (the Lean model in
-//! `proofs/standard-compatibility`) over the planner's resolved
+//! Evaluates the edge-compatibility model (identifiers:
+//! `cabin-core/VERIFICATION.md`) over the planner's resolved
 //! target graph: per-target `ReqOf` attributes are mapped
 //! per the D6 population contract, `cabin_workspace::standards`
 //! composes the effective requirement `R_L` along public edges (D10),

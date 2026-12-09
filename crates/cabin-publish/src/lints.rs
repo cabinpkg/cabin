@@ -6,8 +6,8 @@
 //! already-published versions read from the registry index.  No I/O,
 //! no registry access: the caller loads the inputs and feeds them in,
 //! so the file-registry and remote publish paths run the identical
-//! checks.  D/L identifiers name the Lean model in
-//! `proofs/standard-compatibility`.
+//! checks.  D/L identifiers are listed in
+//! `cabin-core/VERIFICATION.md`.
 //!
 //! Three lints:
 //! - **PL1** (error): a target's declared implementation standard
