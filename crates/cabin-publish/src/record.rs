@@ -12,7 +12,7 @@
 //! a byte of an upload, and shows that verification passed only as far
 //! as that job is trusted.  None of its text reaches the upload's log.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -58,12 +58,37 @@ pub struct VerifiedPackage {
     pub archive: Checksum,
     /// The checksum of its canonical metadata document.
     pub metadata: Checksum,
+    /// For a port, the checksum of the upstream archive its recipe pins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<Checksum>,
     /// For a port, the [`tree_digest`] of its consumer tests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests: Option<Checksum>,
     /// The registry index its dependencies were read from, a URL or a
     /// local path; none when only the packages of the invocation were.
     pub index: Option<String>,
+    /// What the build that verified it was.  An upload builds nothing,
+    /// so it has none and checks none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built: Option<Built>,
+}
+
+/// What the builds that verified one package were.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Built {
+    /// Each distinct toolchain among them: the kind, version and target
+    /// of its compilers and archiver.
+    pub toolchains: Vec<serde_json::Value>,
+    /// The features of the package they enabled.
+    pub features: BTreeSet<String>,
+    /// The checksum of each other archive they read, from the registry
+    /// or from the batch, keyed `<name> <version>`.
+    pub dependencies: BTreeMap<String, String>,
+    /// For a port, the [`tree_digest`] of the source tree they built:
+    /// rebuilt from its recipe, or the cache's copy of that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree: Option<Checksum>,
 }
 
 impl VerifiedPackage {
@@ -81,8 +106,14 @@ impl VerifiedPackage {
         Ok(Self {
             archive: staged.checksum.clone(),
             metadata: Checksum::of_bytes(metadata.as_bytes()),
+            upstream: staged
+                .metadata
+                .upstream
+                .as_ref()
+                .map(|upstream| upstream.checksum().clone()),
             tests,
             index,
+            built: None,
         })
     }
 }
@@ -134,10 +165,11 @@ impl VerificationRecord {
         })
     }
 
-    /// Refuse unless this record is of the run `ci` and lists `key` as
-    /// exactly `package`.
+    /// Refuse unless this record is of this Cabin and of the run `ci`,
+    /// and lists `key` as exactly `package`, whatever built it.
     ///
     /// # Errors
+    /// [`PublishError::RecordOfAnotherCabin`],
     /// [`PublishError::RecordOfAnotherRun`],
     /// [`PublishError::RecordLacks`] and
     /// [`PublishError::RecordDiffers`].
@@ -147,6 +179,9 @@ impl VerificationRecord {
         key: &str,
         package: &VerifiedPackage,
     ) -> Result<(), PublishError> {
+        if self.cabin != env!("CARGO_PKG_VERSION") {
+            return Err(PublishError::RecordOfAnotherCabin);
+        }
         if identity(self.ci.as_ref()) != identity(ci) {
             return Err(PublishError::RecordOfAnotherRun {
                 current: describe(ci),
@@ -168,6 +203,11 @@ impl VerificationRecord {
                 "metadata",
                 checksum(Some(&recorded.metadata)),
                 checksum(Some(&package.metadata)),
+            ),
+            (
+                "upstream archive",
+                checksum(recorded.upstream.as_ref()),
+                checksum(package.upstream.as_ref()),
             ),
             (
                 "consumer tests",
@@ -272,17 +312,35 @@ mod tests {
         let package = VerifiedPackage {
             archive: Checksum::of_bytes(b"archive"),
             metadata: Checksum::of_bytes(b"metadata"),
+            upstream: None,
             tests: None,
             index: Some("https://registry.invalid".to_owned()),
+            built: None,
+        };
+        // What built it is recorded, and nothing an upload can check.
+        let recorded = VerifiedPackage {
+            built: Some(Built {
+                features: BTreeSet::from(["fast".to_owned()]),
+                ..Built::default()
+            }),
+            ..package.clone()
         };
         let record = VerificationRecord::new(
             Some(run("7", "1")),
-            BTreeMap::from([("acme/a 1.0.0".to_owned(), package.clone())]),
+            BTreeMap::from([("acme/a 1.0.0".to_owned(), recorded)]),
         );
         let vouch = |ci: Option<&CiRun>, key: &str, package: &VerifiedPackage| {
             record.vouch_for(ci, key, package)
         };
         vouch(Some(&run("7", "2")), "acme/a 1.0.0", &package).unwrap();
+        let older = VerificationRecord {
+            cabin: "0.0.1".to_owned(),
+            ..record.clone()
+        };
+        assert!(matches!(
+            older.vouch_for(Some(&run("7", "1")), "acme/a 1.0.0", &package),
+            Err(PublishError::RecordOfAnotherCabin)
+        ));
         for ci in [None, Some(&run("8", "1"))] {
             assert!(matches!(
                 vouch(ci, "acme/a 1.0.0", &package),
@@ -306,6 +364,13 @@ mod tests {
                 "metadata",
                 VerifiedPackage {
                     metadata: other.clone(),
+                    ..package.clone()
+                },
+            ),
+            (
+                "upstream archive",
+                VerifiedPackage {
+                    upstream: Some(other.clone()),
                     ..package.clone()
                 },
             ),
@@ -344,8 +409,10 @@ mod tests {
         let package = VerifiedPackage {
             archive: Checksum::of_bytes(b"archive"),
             metadata: Checksum::of_bytes(b"metadata"),
+            upstream: None,
             tests: None,
             index: Some(command.to_owned()),
+            built: None,
         };
         let ci = CiRun {
             repository: command.to_owned(),
@@ -363,6 +430,8 @@ mod tests {
         };
         refusals.push(record.vouch_for(None, "acme/a 1.0.0", &here).unwrap_err());
         record.ci = None;
+        refusals.push(record.vouch_for(None, "acme/a 1.0.0", &here).unwrap_err());
+        record.cabin = command.to_owned();
         refusals.push(record.vouch_for(None, "acme/a 1.0.0", &here).unwrap_err());
         for refusal in refusals {
             let mut text = refusal.to_string();
@@ -387,7 +456,13 @@ mod tests {
         fs::write(dir.path().join("a/x"), "1").unwrap();
         fs::write(dir.path().join("a-b"), "2").unwrap();
         let first = digest();
-        assert_ne!(first, empty);
+        let line =
+            |path: &str, bytes: &str| format!("{path}\0{}\n", Checksum::of_bytes(bytes.as_bytes()));
+        assert_eq!(
+            first,
+            Checksum::of_bytes((line("a-b", "2") + &line("a/x", "1")).as_bytes()),
+            "one line per file, in byte order of the paths"
+        );
 
         fs::write(dir.path().join("a/x"), "3").unwrap();
         let changed = digest();

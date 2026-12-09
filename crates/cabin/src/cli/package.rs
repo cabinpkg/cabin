@@ -301,7 +301,7 @@ pub(super) fn publish(
             ResolveFormat::Human => reporter,
             ResolveFormat::Json => reporter.on_stderr(),
         };
-        super::publish_verify::verify(
+        let verified = super::publish_verify::verify(
             &candidates,
             reads
                 .as_ref()
@@ -311,6 +311,11 @@ pub(super) fn publish(
             reporter,
             color,
         )?;
+        for ((staged, _), verified) in batch.iter().zip(verified) {
+            if let Some(package) = record.get_mut(&cabin_publish::record_key(staged)) {
+                package.built = Some(verified);
+            }
+        }
     }
 
     match target {
