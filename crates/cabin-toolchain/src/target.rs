@@ -129,15 +129,16 @@ pub fn check_compiler_targets(
 /// whose two byte orders share one `arch`, which `same_machine`
 /// therefore cannot tell apart: `powerpc64` is `ppc64` and `ppc64le`,
 /// `mips` is `mips` and `mipsel`, `mips64` is `mips64` and `mips64el`,
-/// `arm` is `armv7` and `armv7eb`, `riscv64` is `riscv64` and
-/// `riscv64be`.
+/// `arm` is `armv7` and `armv7eb` or `armv7b`, `riscv64` is `riscv64`
+/// and `riscv64be`.
 fn big_endian(triple: &str) -> bool {
     let arch = triple.split('-').next().unwrap_or_default();
-    // shortcut: GCC for Linux and FreeBSD also reads a bare trailing `b`
-    // (`armv7b`) as big-endian, which this reads as little-endian; add it
-    // when a cross toolchain reports that name.
+    // shortcut: a trailing `b` counts as big-endian for every compiler and
+    // OS, as GCC for Linux and FreeBSD reads `armv7b`; LLVM and GCC for
+    // NetBSD read only `eb` so.  Split the rule by compiler and OS if a
+    // toolchain reports a bare `b` there.
     matches!(arch, "powerpc64" | "ppc64" | "mips" | "mips64")
-        || ((arch.starts_with("armv") || arch.starts_with("thumbv")) && arch.ends_with("eb"))
+        || ((arch.starts_with("armv") || arch.starts_with("thumbv")) && arch.ends_with('b'))
         || arch.starts_with("riscv32be")
         || arch.starts_with("riscv64be")
 }
@@ -407,6 +408,16 @@ mod tests {
             (
                 "arm-linux-gnueabi",
                 "thumbv7eb-unknown-linux-gnueabi",
+                false,
+            ),
+            (
+                "armv7eb-unknown-linux-gnueabi",
+                "armv7b-unknown-linux-gnueabi",
+                true,
+            ),
+            (
+                "armv7b-unknown-linux-gnueabi",
+                "armv7-unknown-linux-gnueabi",
                 false,
             ),
             ("riscv64-linux-gnu", "riscv64gc-unknown-linux-gnu", true),
