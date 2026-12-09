@@ -594,53 +594,84 @@ fn compute_fingerprint(
     language: &LanguageStandardsSummary,
     targets: &[crate::Target],
 ) -> String {
+    // Each struct is taken apart with no `..`, so a field added to one
+    // does not compile until it is hashed below or left out on purpose.
+    let ResolvedProfile {
+        name,
+        debug,
+        opt_level,
+        assertions,
+        source: _,
+        inherits_chain: _,
+    } = profile;
+    let ToolchainSummary {
+        tools,
+        sources: _,
+        compiler_wrapper,
+        target,
+        sysroot,
+    } = toolchain;
+    let ResolvedProfileFlags {
+        defines,
+        include_dirs,
+        extra_compile_args,
+        cflags,
+        cxxflags,
+        ldflags,
+        link_libs,
+        frameworks,
+    } = build_flags;
+
     let mut hasher = Sha256::new();
     hash_section(&mut hasher, "features", features);
     hash_section(
         &mut hasher,
         "profile",
         [
-            profile.name.as_str().as_bytes(),
-            bool_bytes(profile.debug),
-            profile.opt_level.as_str().as_bytes(),
-            bool_bytes(profile.assertions),
+            name.as_str().as_bytes(),
+            bool_bytes(*debug),
+            opt_level.as_str().as_bytes(),
+            bool_bytes(*assertions),
         ],
     );
     hash_section(
         &mut hasher,
         "toolchain",
-        toolchain
-            .tools
-            .iter()
-            .map(|(kind, spec)| format!("{kind}={spec}")),
+        tools.iter().map(|(kind, spec)| format!("{kind}={spec}")),
     );
     hash_section(
         &mut hasher,
         "compiler-wrapper",
-        toolchain.compiler_wrapper.iter().flat_map(|wrapper| {
-            [wrapper.kind.as_key(), wrapper.spec.as_str()]
+        compiler_wrapper.iter().flat_map(|wrapper| {
+            let CompilerWrapperSummary {
+                kind,
+                spec,
+                source: _,
+                version,
+            } = wrapper;
+            [kind.as_key(), spec.as_str()]
                 .into_iter()
-                .chain(wrapper.version.as_deref())
+                .chain(version.as_deref())
         }),
     );
-    hash_section(&mut hasher, "target", toolchain.target.as_deref());
-    hash_section(&mut hasher, "sysroot", toolchain.sysroot.as_deref());
-    hash_section(&mut hasher, "defines", &build_flags.defines);
+    hash_section(&mut hasher, "target", target.as_deref());
+    hash_section(&mut hasher, "sysroot", sysroot.as_deref());
+    hash_section(&mut hasher, "defines", defines);
     hash_section(
         &mut hasher,
         "include-dirs",
-        build_flags.include_dirs.iter().map(|dir| dir.as_str()),
+        include_dirs.iter().map(|dir| dir.as_str()),
     );
     hash_section(
         &mut hasher,
         "language-neutral-compile-args",
-        &build_flags.extra_compile_args,
+        extra_compile_args,
     );
-    hash_section(&mut hasher, "cflags", &build_flags.cflags);
-    hash_section(&mut hasher, "cxxflags", &build_flags.cxxflags);
-    hash_section(&mut hasher, "ldflags", &build_flags.ldflags);
-    hash_section(&mut hasher, "link-libs", &build_flags.link_libs);
-    hash_section(&mut hasher, "frameworks", &build_flags.frameworks);
+    hash_section(&mut hasher, "cflags", cflags);
+    hash_section(&mut hasher, "cxxflags", cxxflags);
+    hash_section(&mut hasher, "ldflags", ldflags);
+    hash_section(&mut hasher, "link-libs", link_libs);
+    hash_section(&mut hasher, "frameworks", frameworks);
     // Effective language standards, values only: provenance labels
     // are reporting-only and must not move the fingerprint.
     hash_section(
@@ -648,8 +679,15 @@ fn compute_fingerprint(
         "language-standards",
         language.fingerprint_lines(),
     );
+    hash_target_sections(&mut hasher, targets);
+    crate::hash::hex_digest(&hasher.finalize())
+}
+
+/// The sections that come from the targets: their per-source instruction
+/// sets and their precompiled headers.
+fn hash_target_sections(hasher: &mut Sha256, targets: &[crate::Target]) {
     hash_section(
-        &mut hasher,
+        hasher,
         "instruction-sets",
         targets.iter().flat_map(|target| {
             target.instruction_sets.iter().map(|(source, sets)| {
@@ -659,7 +697,7 @@ fn compute_fingerprint(
         }),
     );
     hash_section(
-        &mut hasher,
+        hasher,
         "pch",
         targets.iter().flat_map(|target| {
             let name = target.name.as_str();
@@ -677,7 +715,6 @@ fn compute_fingerprint(
                 )
         }),
     );
-    crate::hash::hex_digest(&hasher.finalize())
 }
 
 /// Hash one fingerprint section as its label, its value count, and its
