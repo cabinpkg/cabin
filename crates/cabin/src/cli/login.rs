@@ -177,20 +177,13 @@ pub(crate) fn run_login_flow(index_url: &str, origin: &str, reporter: Reporter) 
     // login-bootstrap rule (`docs/remote-registry.md`, "Registry
     // configuration").
     let index = cabin_index_http::HttpIndex::open(index_url, cabin_index_http::HttpClient::new())?;
-    let Some(api_url) = index.api() else {
+    let Some(api_url) = index.api()? else {
         bail!(
             "registry `{origin}` does not declare an `api` URL in its config.json; logging in \
              needs one to locate the registry API origin"
         );
     };
     let api_url = api_url.to_owned();
-    if !login_api_allowed(origin, &api_url) {
-        bail!(
-            "refusing to log in: loopback registry `{origin}` declares the non-loopback API \
-             origin `{api_url}`, which must not receive the login's GitHub token - a loopback \
-             index may only name a loopback API"
-        );
-    }
 
     let github_url = github_oauth_url();
     let granted = cabin_registry_api::request_device_authorization(&github_url, OAUTH_CLIENT_ID)?;
@@ -320,19 +313,6 @@ pub(crate) fn offer_interactive_login(
     }
     let session = run_login_flow(index_url, origin, reporter)?;
     Ok(Some(session.token))
-}
-
-/// Whether the discovered `api` origin may receive the login's
-/// GitHub token.  Mirrors
-/// [`crate::cli::trustpub::exchange_api_allowed`]'s rule - the grant
-/// is itself a credential, and a loopback index must not fan it out
-/// to a non-loopback `api` its config.json happens to declare - but
-/// guards a different credential, so loosening one must never
-/// silently loosen the other.  A non-loopback origin only reaches
-/// this check as the default hosted registry, whose declared `api`
-/// is taken at its word.
-fn login_api_allowed(origin: &str, api_url: &str) -> bool {
-    !cabin_credentials::url_is_loopback(origin) || cabin_credentials::url_is_loopback(api_url)
 }
 
 /// Whether this invocation can converse with the user: both stdin
@@ -623,25 +603,6 @@ fn effective_config_for_cwd() -> Result<cabin_config::EffectiveConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The api-side confinement: a loopback index may only fan the
-    /// GitHub grant out to a loopback `api`; the default hosted
-    /// registry's declared `api` is taken at its word.
-    #[test]
-    fn login_api_gate_confines_a_loopback_index_to_a_loopback_api() {
-        assert!(login_api_allowed(
-            "http://127.0.0.1:8080",
-            "http://127.0.0.1:9090"
-        ));
-        assert!(!login_api_allowed(
-            "http://127.0.0.1:8080",
-            "https://evil.example"
-        ));
-        assert!(login_api_allowed(
-            "https://registry.cabinpkg.com",
-            "https://cabinpkg.com"
-        ));
-    }
 
     /// Prompt reads only count when Enter terminated them: EOF is an
     /// attempted cancellation, not an answer - at the login offer it

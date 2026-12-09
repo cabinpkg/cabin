@@ -223,19 +223,11 @@ impl Drop for ExchangedToken {
 /// them; neither is ever written to disk.
 ///
 /// # Errors
-/// Refuses a loopback index whose config.json declares a non-loopback
-/// `api` (see [`exchange_api_allowed`]) before any secret is fetched;
-/// otherwise propagates the JWT fetch and exchange failures - the
-/// exchange `401` is the registry's deliberately uniform refusal.
-pub(crate) fn exchange(index_origin: &str, api_url: &str) -> Result<ExchangedToken> {
-    if !exchange_api_allowed(index_origin, api_url) {
-        bail!(
-            "refusing the trusted-publishing exchange: loopback registry `{index_origin}` \
-             declares the non-loopback API origin `{api_url}`, which must not receive the run's \
-             OIDC token - a loopback index (which project config or `[source-replacement]` can \
-             select) may only name a loopback API"
-        );
-    }
+/// Propagates the JWT fetch and exchange failures - the exchange
+/// `401` is the registry's deliberately uniform refusal.  The caller
+/// takes `api_url` from [`cabin_index_http::HttpIndex::api`], which
+/// already refuses a loopback index naming a non-loopback `api`.
+pub(crate) fn exchange(api_url: &str) -> Result<ExchangedToken> {
     let (Some(request_url), Some(request_token)) = (
         env_value(cabin_env::ACTIONS_ID_TOKEN_REQUEST_URL),
         env_value(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN),
@@ -252,19 +244,6 @@ pub(crate) fn exchange(index_origin: &str, api_url: &str) -> Result<ExchangedTok
         token,
         api_url: api_url.to_owned(),
     })
-}
-
-/// Whether the discovered `api` origin may receive the run's OIDC
-/// JWT.  The JWT is itself a credential - delivered unconsumed, it
-/// can be exchanged against the real registry for a publish-capable
-/// token - so even a user-selected loopback index (the only loopback
-/// kind that reaches the exchange, see [`exchange_origin_eligible`])
-/// must not fan the JWT out to a non-loopback `api` its config.json
-/// happens to declare.  The default hosted registry's config.json
-/// arrives over HTTPS from the registry itself, so its declared `api`
-/// is taken at its word.
-fn exchange_api_allowed(index_origin: &str, api_url: &str) -> bool {
-    !cabin_credentials::url_is_loopback(index_origin) || cabin_credentials::url_is_loopback(api_url)
 }
 
 /// `::add-mask::` hides the value from the workflow log the moment it
@@ -369,32 +348,6 @@ mod tests {
                 "origin: {origin}, from_cli: {from_cli}"
             );
         }
-    }
-
-    /// The JWT-delivery policy: a loopback index only ever hands the
-    /// run's OIDC token to a loopback `api`; the default hosted
-    /// registry's authentically-served config.json is taken at its
-    /// word.
-    #[test]
-    fn exchange_api_policy_confines_loopback_indexes() {
-        // Loopback index: loopback api only.
-        assert!(exchange_api_allowed(
-            "http://127.0.0.1:4000",
-            "http://127.0.0.1:4001"
-        ));
-        assert!(!exchange_api_allowed(
-            "http://127.0.0.1:4000",
-            "https://evil.example"
-        ));
-        assert!(!exchange_api_allowed(
-            "http://localhost:4000",
-            "https://cabinpkg.com"
-        ));
-        // Hosted index: its HTTPS config.json names the api.
-        assert!(exchange_api_allowed(
-            "https://registry.cabinpkg.com",
-            "https://cabinpkg.com"
-        ));
     }
 
     /// Anything else - including a half-present pair outside Actions -

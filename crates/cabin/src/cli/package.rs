@@ -584,10 +584,10 @@ fn no_api(origin: &str) -> String {
 fn exchange_token(index_url: &str, origin: &str) -> Result<crate::cli::trustpub::ExchangedToken> {
     let discovery =
         cabin_index_http::HttpIndex::open(index_url, cabin_index_http::HttpClient::new())?;
-    let Some(api) = discovery.api() else {
+    let Some(api) = discovery.api()? else {
         bail!(no_api(origin));
     };
-    crate::cli::trustpub::exchange(origin, api)
+    crate::cli::trustpub::exchange(api)
 }
 
 /// The token a trusted-publishing run reads `registry` with while it
@@ -720,7 +720,7 @@ fn publish_batch_to_remote_registry(
     // origin.
     let api = match &exchanged {
         Some(exchanged) => exchanged.api_url(),
-        None => match index.api() {
+        None => match index.api()? {
             Some(api) => api,
             None => bail!(no_api(&origin)),
         },
