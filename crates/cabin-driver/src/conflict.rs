@@ -11,6 +11,9 @@ use camino::Utf8PathBuf;
 use vstd::prelude::*;
 #[cfg(verus_only)]
 use vstd::std_specs::slice::{cmp_fn_total_on, compare_le};
+use vstd::string::StrSliceExecFns;
+#[cfg(verus_only)]
+use vstd::utf8::encode_utf8;
 
 use crate::action::BuildAction;
 #[cfg(verus_only)]
@@ -21,11 +24,23 @@ use crate::dialect::Dialect;
 use crate::lower::{LoweredAction, lemma_edge_writes_products, lowers};
 #[cfg(verus_only)]
 use crate::products::{optional, paths, products};
-use crate::trusted::{cmp_bytes, is_separator_byte, spelling_bytes};
+use crate::trusted::{cmp_bytes, is_separator_byte, lowercase_bytes, path_str};
 #[cfg(verus_only)]
-use crate::trusted::{is_separator, lex_cmp, spelling};
+use crate::trusted::{is_separator, lex_cmp, lowercase, path_text};
 
 verus! {
+
+/// The bytes of the text a path is written with, the text in lowercase
+/// when `fold_case`.
+pub open spec fn spelling(path: Utf8PathBuf, fold_case: bool) -> Seq<u8> {
+    encode_utf8(
+        if fold_case {
+            lowercase(path_text(path))
+        } else {
+            path_text(path)
+        },
+    )
+}
 
 /// The bytes two paths are compared by: the path's spelling, lowercase
 /// when `fold_case`, with every separator a NUL.  A NUL sorts below
@@ -325,7 +340,12 @@ fn path_key(path: &Utf8PathBuf, fold_case: bool) -> (bytes: Vec<u8>)
     ensures
         bytes@ == key(*path, fold_case),
 {
-    let mut bytes = spelling_bytes(path, fold_case);
+    let text = path_str(path);
+    let mut bytes = if fold_case {
+        lowercase_bytes(text)
+    } else {
+        text.as_bytes_vec()
+    };
     let ghost spelled = bytes@;
     let mut at = 0;
     while at < bytes.len()

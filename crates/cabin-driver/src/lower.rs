@@ -26,7 +26,7 @@ use crate::dialect::Dialect;
 use crate::products::owned;
 use crate::trusted::{
     gnu_std_string, isa_flag_string, leaf_string, msvc_std_string, null_device_string,
-    opt_flag_string, path_string, sysroot_is_apple, sysroot_string,
+    opt_flag_string, path_str, sysroot_is_apple, sysroot_string,
 };
 #[cfg(verus_only)]
 use crate::{
@@ -1943,6 +1943,14 @@ pub proof fn lemma_msvc_compile_tail(compile: CompileAction)
 }
 
 // Words.
+
+/// The text `path` is written with, as a command-line word.
+fn path_string(path: &Utf8PathBuf) -> (text: String)
+    ensures
+        text@ == path_text(*path),
+{
+    path_str(path).to_owned()
+}
 
 fn push_word(command: &mut Vec<String>, word: String)
     ensures

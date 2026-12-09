@@ -5,7 +5,8 @@
 //! nothing here may refer to the rest of the crate.
 //!
 //! Every assumption has the same shape: the function returns one value
-//! for one input.  Only [`cmp_bytes`] says which value.
+//! for one input.  Only [`cmp_bytes`] and a path's `clone` say which
+//! value, and [`lowercase_bytes`] that its bytes are a text's UTF-8.
 
 use std::cmp::Ordering;
 
@@ -16,6 +17,8 @@ use cabin_core::{InstructionSet, LanguageStandard, OptLevel, Sysroot};
 use camino::Utf8Path;
 use camino::Utf8PathBuf;
 use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::utf8::encode_utf8;
 
 verus! {
 
@@ -154,16 +157,16 @@ pub assume_specification[ <Utf8PathBuf as Clone>::clone ](path: &Utf8PathBuf) ->
         copy == *path,
 ;
 
-/// The text [`path_string`] returns.
+/// The text [`path_str`] returns.
 pub uninterp spec fn path_text(path: Utf8PathBuf) -> Seq<char>;
 
-/// The text `path` is written with, as a command-line word.
+/// The text `path` is written with.
 #[verifier::external_body]
-pub fn path_string(path: &Utf8PathBuf) -> (text: String)
+pub fn path_str(path: &Utf8PathBuf) -> (text: &str)
     ensures
         text@ == path_text(*path),
 {
-    path.to_string()
+    path.as_str()
 }
 
 /// The text [`leaf_string`] returns.
@@ -211,21 +214,17 @@ pub assume_specification[ <Utf8PathBuf as PartialEq>::eq ](a: &Utf8PathBuf, b: &
         same == same_path(*a, *b),
 ;
 
-/// The bytes [`spelling_bytes`] returns.
-pub uninterp spec fn spelling(path: Utf8PathBuf, fold_case: bool) -> Seq<u8>;
+/// The text [`lowercase_bytes`] encodes: `text` in Unicode's default
+/// lowercase mapping.
+pub uninterp spec fn lowercase(text: Seq<char>) -> Seq<char>;
 
-/// The bytes `path` is written with, in Unicode's default lowercase
-/// mapping when `fold_case`.
+/// The UTF-8 bytes of `text` in lowercase.
 #[verifier::external_body]
-pub fn spelling_bytes(path: &Utf8PathBuf, fold_case: bool) -> (bytes: Vec<u8>)
+pub fn lowercase_bytes(text: &str) -> (bytes: Vec<u8>)
     ensures
-        bytes@ == spelling(*path, fold_case),
+        bytes@ == encode_utf8(lowercase(text@)),
 {
-    if fold_case {
-        path.as_str().to_lowercase()
-    } else {
-        path.as_str().to_owned()
-    }.into_bytes()
+    text.to_lowercase().into_bytes()
 }
 
 /// What [`is_separator_byte`] answers.
