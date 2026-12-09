@@ -9,8 +9,9 @@
 
 use std::cmp::Ordering;
 
+use cabin_core::Sysroot;
 #[cfg(verus_only)]
-use cabin_core::{InstructionSet, LanguageStandard, OptLevel, SourceLanguage, Sysroot};
+use cabin_core::{InstructionSet, LanguageStandard, OptLevel, SourceLanguage};
 #[cfg(verus_only)]
 use camino::Utf8Path;
 use camino::Utf8PathBuf;
@@ -71,6 +72,54 @@ pub assume_specification[ <Utf8PathBuf as Clone>::clone ](path: &Utf8PathBuf) ->
     ensures
         copy == *path,
 ;
+
+/// The text [`path_string`] returns.
+pub uninterp spec fn path_text(path: Utf8PathBuf) -> Seq<char>;
+
+/// The text `path` is written with, as a command-line word.
+#[verifier::external_body]
+pub fn path_string(path: &Utf8PathBuf) -> (text: String)
+    ensures
+        text@ == path_text(*path),
+{
+    path.to_string()
+}
+
+/// The text [`leaf_string`] returns.
+pub uninterp spec fn leaf_text(path: Utf8PathBuf) -> Seq<char>;
+
+/// The last component of `path`, or all of it when it has none.
+#[verifier::external_body]
+pub fn leaf_string(path: &Utf8PathBuf) -> (text: String)
+    ensures
+        text@ == leaf_text(*path),
+{
+    path.file_name().unwrap_or(path.as_str()).to_owned()
+}
+
+/// Whether a sysroot is an Apple SDK.
+pub uninterp spec fn sysroot_apple(sysroot: Sysroot) -> bool;
+
+/// The text of the directory a sysroot names.
+pub uninterp spec fn sysroot_text(sysroot: Sysroot) -> Seq<char>;
+
+/// Whether `sysroot` is an Apple SDK.
+#[verifier::external_body]
+pub fn sysroot_is_apple(sysroot: &Sysroot) -> (apple: bool)
+    ensures
+        apple == sysroot_apple(*sysroot),
+{
+    sysroot.apple
+}
+
+/// The directory `sysroot` names, as a command-line word.
+#[verifier::external_body]
+pub fn sysroot_string(sysroot: &Sysroot) -> (text: String)
+    ensures
+        text@ == sysroot_text(*sysroot),
+{
+    sysroot.path.to_string()
+}
 
 /// What `==` answers for two paths.  It compares components, so two
 /// spellings of one path are the same path.

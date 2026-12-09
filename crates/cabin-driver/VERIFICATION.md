@@ -21,7 +21,13 @@ order, duplicates kept), `edge_implicit_inputs` (a module map, a precompiled hea
 binary form, the module tables of a collation's dependencies), `edge_stdout` (the report a
 scanner prints), `edge_dyndep`, and, of the action and the dialect, `edge_depfile`.
 `lowers(dialect, action, edge)` holds when each of those fields of `edge`, and its outputs,
-equals its table.
+equals its table, and, for an archive, a link or an assemble, when `edge.command` as words is
+`command_spec(dialect, action)`.  That is one spec per builder (`gnu_archive_words`,
+`msvc_archive_words`, `gnu_link_words`, `msvc_link_words`, `gnu_assemble_words`,
+`msvc_assemble_words`), each a list of named segments in command-line order; the six
+`lower_*` builders in `lower.rs` ensure `words(command@)` is theirs.  `words`, `texts` and
+`wrapped` map a `Vec<String>`, a path list and a prefixed list to words; `grouped` puts the same
+words before each item of a list, and `xlinker` is the words that pass one to the linker.
 
 Two paths are compared by `key`: the path's bytes, lowercase when the filesystem ignores letter
 case, with every separator replaced by NUL.  `covers(a, b)` holds when key `a` is key `b`, or
@@ -32,8 +38,14 @@ the key of `files[i]` covers the key of `files[j]`.
 | Production code | Proved | Stated as |
 |---|---|---|
 | `BuildAction::products` | It returns exactly `products(action)`, in order. | its `ensures` |
-| `lower()`, through `edge` | Every field of the edge but its command and description is the one its table gives: nothing is missing, added, or reordered.  So the edge has the action's depfile, except an MSVC compile without Clang's depfile flags (`cl` reports through `/showIncludes`) and an MSVC assemble (`ml64` reports nothing), which have none; and it has a dyndep file exactly when a compile other than a scan belongs to a build of C++ modules. | `lowers` |
+| `lower()`, through `edge` | Every field of the edge but its description, and but the command of a compile or a collation, is the one its table or `command_spec` gives: nothing is missing, added, or reordered.  So the edge has the action's depfile, except an MSVC compile without Clang's depfile flags (`cl` reports through `/showIncludes`) and an MSVC assemble (`ml64` reports nothing), which have none; and it has a dyndep file exactly when a compile other than a scan belongs to a build of C++ modules. | `lowers` |
 | `output_conflict` | It returns a pair exactly when one exists.  `None` means no `i`, `j` satisfy `conflict(all_products(actions), fold_case, i, j)`.  `Some` means its two paths are `files[i]` and `files[j]` for such a pair, and `nested` says whether their keys differ. | its `ensures`, `reports` |
+| the six archive, link and assemble builders | The command is the spec, word for word, for every input. | their `ensures` |
+| `command_spec` | The first word is the tool. | `lemma_command_tool` |
+| | The inputs of an archive and of a link are one run of words, in order, duplicates kept, nothing between; the source of an assemble is a word. | `lemma_command_inputs`, `lemma_assemble_source` |
+| | The output is `edge_outputs(action)[0]`, named as the dialect names it: `-o <out>` ends a GNU link and a GNU assemble, the third word of `ar` is the archive (GNU `ar` takes no `-o`), and MSVC has `/OUT:<out>` as an archive's third word, `/Fe<out>` right after a link's inputs and libraries, and `/Fo <out>` before the source that ends an assemble.  Nothing says no other word names an output: a user's link argument can. | `lemma_command_output` |
+| | When the edge of an assemble names a depfile, which only a GNU one does, it is the one its command asks the assembler for: `-MD -MF <depfile>` is a run of its words. | `lemma_assemble_depfile` |
+| | In a GNU link the `-l` words, in `link_libs` order, follow every input and every user link argument. | `lemma_gnu_link_libs` |
 | the three together | When `output_conflict` returns `None` for the planned actions, no output or depfile of any edge lowered from actions with the same products is, or lies beneath, another output or depfile of the same or another edge. | `lemma_edges_write_apart` |
 
 `cabin_build::validate_output_paths` refuses a build `output_conflict` finds a pair in, before
@@ -56,11 +68,14 @@ in bounds, does not overflow, and that its loops terminate.
   that.  It lowers some compiles with `clang_depfile` cleared, which
   `lemma_products_whatever_clang_depfile` shows leaves their products the planned ones, as
   `lemma_edges_write_apart` asks.
-- **Commands.**  `lower()` picks the argument vector with unverified code and hands it to the
-  verified `edge`, which only stores it.  Nothing is proved about flags, their order, quoting,
-  or what a compiler does with them, so nothing ties an edge's fields to its command: that the
-  command reads the inputs, writes the outputs and the depfile, or prints the report the edge
-  says it does.
+- **Commands.**  A compile's command is built by unverified code (`compile_argv_*`,
+  `compile_command`) and `edge` only stores it; a collation's is empty, and `cabin-ninja`
+  writes its own.  Of the verified commands, nothing is proved
+  about what a tool does with its arguments, so that it reads the inputs, writes the outputs
+  and the depfile, or prints the report the edge says it does, is the tool's.  The proof stops
+  at `LoweredAction::command`.  `cabin-ninja` then quotes the words, moves a long archive's or
+  link's into a response file, and runs some commands through `cabin` itself (to capture a
+  report, rewrite a depfile, stamp or recreate an archive); none of that is proved here.
 - **What a command reads.**  The tables are what an edge declares, not everything its command
   reads.  Headers, a precompiled header's among them, are left to the depfile or
   `/showIncludes`, and nothing here shows that every file a command reads which another edge
@@ -87,6 +102,14 @@ crate.  It assumes that:
 - `Utf8PathBuf`'s `==`, a path's bytes (lowercased or not), `std::path::is_separator`, and
   `LanguageStandard::language` are functions: one answer for one input.  The proofs never learn
   which answer, and nothing ties `==` to the bytes;
+- a path's text, a file name's text, a sysroot's text and whether a sysroot is Apple's
+  (`trusted.rs`: `path_text`, `leaf_text`, `sysroot_text`, `sysroot_apple`) are functions of the
+  value, and the `String` an `external_body` function returns has that text: one answer for one
+  input.  The proofs never learn which text.  So a command names a path as `path_text` spells
+  it, which is `Utf8PathBuf::to_string` by `path_string`'s body, the same text the Ninja writer
+  escapes for the edge's inputs and outputs; and `leaf_text` is the file name (the
+  whole spelling when a path has none) by `leaf_string`'s body.  Neither is tied to the path's bytes, to `==`, or to the other by a
+  proof; the unit tests of `lower.rs` pin the spellings;
 - `<[u8] as Ord>::cmp` is lexicographic, as `std` documents.
 
 The `std` calls in verified code (`Vec`, slices, `Option`) use `vstd`'s contracts, among them

@@ -22,8 +22,13 @@ use crate::action::{
 };
 use crate::dialect::Dialect;
 use crate::products::owned;
+use crate::trusted::{leaf_string, path_string, sysroot_is_apple, sysroot_string};
 #[cfg(verus_only)]
-use crate::{action::CollateUnit, products::edge_outputs, trusted::language_of};
+use crate::{
+    action::CollateUnit,
+    products::edge_outputs,
+    trusted::{language_of, leaf_text, path_text, sysroot_apple, sysroot_text},
+};
 
 /// A fully-lowered action: the backend artifact the Ninja writer
 /// renders.
@@ -100,16 +105,10 @@ pub enum LoweredActionKind {
 #[must_use]
 #[tracing::instrument(level = "trace", skip_all)]
 pub fn lower(dialect: Dialect, action: &BuildAction) -> LoweredAction {
-    let command = match (action, dialect) {
-        (BuildAction::Compile(compile), _) => compile_command(dialect, compile),
-        (BuildAction::Assemble(assemble), Dialect::GnuLike) => lower_assemble_gnu(assemble),
-        (BuildAction::Assemble(assemble), Dialect::Msvc) => lower_assemble_msvc(assemble),
-        (BuildAction::Archive(archive), Dialect::GnuLike) => lower_archive_gnu(archive),
-        (BuildAction::Archive(archive), Dialect::Msvc) => lower_archive_msvc(archive),
-        (BuildAction::Link(link), Dialect::GnuLike) => lower_link_gnu(link),
-        (BuildAction::Link(link), Dialect::Msvc) => lower_link_msvc(link),
+    let command = match action {
+        BuildAction::Compile(compile) => compile_command(dialect, compile),
         // The backend runs a collation itself.
-        (BuildAction::Collate(_), _) => Vec::new(),
+        _ => Vec::new(),
     };
     edge(dialect, action, command)
 }
@@ -224,8 +223,10 @@ pub open spec fn edge_depfile(dialect: Dialect, action: BuildAction) -> Option<U
 }
 
 /// What Verus proves of the edge [`lower()`] returns for `action` in
-/// `dialect`, whatever the command: every other field the Ninja writer
-/// reads is the one the tables above give.
+/// `dialect`: every field the Ninja writer reads is the one the tables
+/// above give, and the command of an archive, a link and an assemble
+/// is the one `command_spec` gives.  A compile's command and a
+/// collation's are unconstrained.
 pub open spec fn lowers(dialect: Dialect, action: BuildAction, edge: LoweredAction) -> bool {
     &&& edge.kind == edge_kind(action)
     &&& edge.inputs@ == edge_inputs(action)
@@ -234,6 +235,7 @@ pub open spec fn lowers(dialect: Dialect, action: BuildAction, edge: LoweredActi
     &&& edge.stdout == edge_stdout(action)
     &&& edge.dyndep == edge_dyndep(action)
     &&& edge.depfile == edge_depfile(dialect, action)
+    &&& command_spec(dialect, action) matches Some(spec) ==> words(edge.command@) == spec
 }
 
 /// The file an edge's standard output is captured to is one of its
@@ -251,16 +253,16 @@ pub proof fn lemma_edge_writes_products(dialect: Dialect, action: BuildAction)
 
 } // verus!
 
-/// The edge that runs `command` for `action`: all of [`lower()`] but
-/// the command line, which no proof reads.
+/// The edge that runs `action`: `command` is the command of a compile
+/// or a collation; the other actions build theirs.
 #[verus_spec(edge => ensures lowers(dialect, *action, edge))]
 fn edge(dialect: Dialect, action: &BuildAction, command: Vec<String>) -> LoweredAction {
     let outputs = owned(action.outputs().as_slice());
     match action {
         BuildAction::Compile(compile) => lower_compile(dialect, compile, outputs, command),
-        BuildAction::Assemble(assemble) => lower_assemble(dialect, assemble, outputs, command),
-        BuildAction::Archive(archive) => lower_archive(archive, outputs, command),
-        BuildAction::Link(link) => lower_link(link, outputs, command),
+        BuildAction::Assemble(assemble) => lower_assemble(dialect, assemble, outputs),
+        BuildAction::Archive(archive) => lower_archive(dialect, archive, outputs),
+        BuildAction::Link(link) => lower_link(dialect, link, outputs),
         BuildAction::Collate(collate) => lower_collate(collate, outputs, command),
     }
 }
@@ -432,10 +434,7 @@ fn compile_argv_gnu(compile: &CompileAction) -> Vec<String> {
     let args = &compile.arguments;
     let mut out: Vec<String> = Vec::new();
     out.push(compile.compiler.to_string());
-    out.extend(gnu_target_args(
-        compile.target.as_deref(),
-        compile.sysroot.as_ref(),
-    ));
+    out.extend(gnu_target_args(&compile.target, &compile.sysroot));
     out.extend(args.provider_flags.iter().cloned());
     out.push(gnu_std_flag(compile.standard, compile.gnu_extensions));
     out.push(args.opt_level.as_flag().to_owned());
@@ -598,133 +597,6 @@ fn pch_flags(dialect: Dialect, pch: &PchUse) -> Vec<String> {
     }
 }
 
-/// `--target=<triple>` and the sysroot, right after the driver.
-fn gnu_target_args(target: Option<&str>, sysroot: Option<&Sysroot>) -> Vec<String> {
-    let mut args: Vec<String> = target
-        .map(|t| format!("--target={t}"))
-        .into_iter()
-        .collect();
-    match sysroot {
-        Some(sysroot) if sysroot.apple => {
-            args.extend(["-isysroot".to_owned(), sysroot.path.to_string()]);
-        }
-        Some(sysroot) => args.push(format!("--sysroot={}", sysroot.path)),
-        None => {}
-    }
-    args
-}
-
-fn lower_assemble_gnu(assemble: &AssembleAction) -> Vec<String> {
-    // The driver preprocesses a `.S` input by its extension before
-    // assembling it, so defines and include dirs apply as for C.
-    let mut command = vec![assemble.assembler.to_string()];
-    command.extend(gnu_target_args(
-        assemble.target.as_deref(),
-        assemble.sysroot.as_ref(),
-    ));
-    if let Some(depfile) = &assemble.depfile {
-        command.push("-MD".to_owned());
-        command.push("-MF".to_owned());
-        command.push(depfile.to_string());
-    }
-    for define in &assemble.defines {
-        command.push(format!("-D{define}"));
-    }
-    for include in &assemble.include_dirs {
-        command.push("-I".to_owned());
-        command.push(include.to_string());
-    }
-    if assemble.pic {
-        command.push("-fPIC".to_owned());
-    }
-    command.push("-c".to_owned());
-    command.push(assemble.source.to_string());
-    command.push("-o".to_owned());
-    command.push(assemble.object.to_string());
-    command
-}
-
-fn lower_archive_gnu(archive: &ArchiveAction) -> Vec<String> {
-    // GNU `ar` archives with the `crs` mode flags (create, replace,
-    // write index): `ar crs <lib> <obj>...`.
-    let mut command = vec![
-        archive.archiver.to_string(),
-        "crs".to_owned(),
-        archive.output.to_string(),
-    ];
-    for input in &archive.inputs {
-        command.push(input.to_string());
-    }
-    command
-}
-
-fn lower_link_gnu(link: &LinkAction) -> Vec<String> {
-    // `<driver> [-shared] <inputs...> <ldflags...> -l<lib>... -framework <name>... -o <output>`.
-    // System libraries follow the archives so a static library's
-    // dependencies resolve left-to-right under GNU `ld`.
-    let mut command = vec![link.linker.to_string()];
-    command.extend(gnu_target_args(
-        link.target.as_deref(),
-        link.sysroot.as_ref(),
-    ));
-    if let LinkOutput::SharedLibrary(format) = &link.produces {
-        let flags: &[&str] = match format {
-            SharedLibraryFormat::MachO => &["-dynamiclib"],
-            // What a plugin leaves undefined the program that loads it
-            // defines, which `-shared` takes for granted.
-            SharedLibraryFormat::MachOBundle => &["-bundle", "-undefined", "dynamic_lookup"],
-            SharedLibraryFormat::Elf | SharedLibraryFormat::Coff { .. } => &["-shared"],
-        };
-        command.extend(flags.iter().map(|&flag| flag.to_owned()));
-    }
-    for input in &link.inputs {
-        command.push(input.to_string());
-    }
-    command.extend(link.arguments.iter().cloned());
-    for lib in &link.link_libs {
-        command.push(format!("-l{lib}"));
-    }
-    for framework in &link.frameworks {
-        command.push("-framework".to_owned());
-        command.push(framework.clone());
-    }
-    // `-Xlinker` hands a path to the linker whole; `-Wl,` would split
-    // it at a comma.
-    if let LinkOutput::SharedLibrary(format) = &link.produces {
-        // The name a dependent records for the library and loads it
-        // by: the bare file name, found through the dependent's run
-        // path, never the build-tree path the link was given.
-        let name = link.output.file_name().unwrap_or(link.output.as_str());
-        match format {
-            SharedLibraryFormat::Elf => command.extend(xlinker(["-soname", name])),
-            SharedLibraryFormat::MachO => {
-                command.push("-install_name".to_owned());
-                command.push(format!("@rpath/{name}"));
-            }
-            SharedLibraryFormat::MachOBundle => {}
-            SharedLibraryFormat::Coff { import_library } => {
-                command.extend(xlinker(["--out-implib", import_library.as_str()]));
-            }
-        }
-    }
-    for dir in &link.rpath {
-        command.extend(xlinker(["-rpath", dir.as_str()]));
-    }
-    for dir in &link.rpath_link {
-        command.extend(xlinker(["-rpath-link", dir.as_str()]));
-    }
-    command.push("-o".to_owned());
-    command.push(link.output.to_string());
-    command
-}
-
-/// `args` handed to the linker through the GCC/Clang driver, one
-/// `-Xlinker` each.
-fn xlinker<const N: usize>(args: [&str; N]) -> impl Iterator<Item = String> {
-    args.into_iter()
-        .flat_map(|arg| ["-Xlinker".to_owned(), arg.to_owned()])
-}
-
 // ---------------------------------------------------------------
 // MSVC (`cl.exe` / `lib.exe`) dialect.
 // ---------------------------------------------------------------
@@ -873,20 +745,795 @@ fn compile_argv_msvc(compile: &CompileAction) -> Vec<String> {
     out
 }
 
-fn lower_archive_msvc(archive: &ArchiveAction) -> Vec<String> {
-    let mut command = vec![
-        archive.archiver.to_string(),
-        "/nologo".to_owned(),
-        format!("/OUT:{}", archive.output),
-    ];
-    for input in &archive.inputs {
-        command.push(input.to_string());
+// ---------------------------------------------------------------
+// The argv of an archive, a link and an assemble.
+// ---------------------------------------------------------------
+
+verus! {
+
+/// The text of each of `command`'s words.
+pub open spec fn words(command: Seq<String>) -> Seq<Seq<char>> {
+    command.map_values(|word: String| word@)
+}
+
+/// The text of each of `paths`.
+pub open spec fn texts(paths: Seq<Utf8PathBuf>) -> Seq<Seq<char>> {
+    paths.map_values(|path: Utf8PathBuf| path_text(path))
+}
+
+/// Each of `items`, with `prefix` before it and `suffix` after it.
+pub open spec fn wrapped(prefix: Seq<char>, items: Seq<Seq<char>>, suffix: Seq<char>) -> Seq<
+    Seq<char>,
+> {
+    items.map_values(|item: Seq<char>| prefix + item + suffix)
+}
+
+/// Each of `items`, with the words of `head` before it.
+pub open spec fn grouped(head: Seq<Seq<char>>, items: Seq<Seq<char>>) -> Seq<Seq<char>>
+    decreases items.len(),
+{
+    if items.len() == 0 {
+        seq![]
+    } else {
+        grouped(head, items.drop_last()) + head + seq![items.last()]
+    }
+}
+
+/// The words that hand `name` to the linker through the GCC/Clang
+/// driver, one `-Xlinker` each, before the value.
+pub open spec fn xlinker(name: Seq<char>) -> Seq<Seq<char>> {
+    seq!["-Xlinker"@, name, "-Xlinker"@]
+}
+
+/// `--target=<triple>` and the sysroot, right after the driver.
+pub open spec fn target_words(target: Option<String>, sysroot: Option<Sysroot>) -> Seq<Seq<char>> {
+    let triple = match target {
+        Some(triple) => seq!["--target="@ + triple@],
+        None => seq![],
+    };
+    let root = match sysroot {
+        Some(sysroot) => if sysroot_apple(sysroot) {
+            seq!["-isysroot"@, sysroot_text(sysroot)]
+        } else {
+            seq!["--sysroot="@ + sysroot_text(sysroot)]
+        },
+        None => seq![],
+    };
+    triple + root
+}
+
+/// GNU `ar crs <lib> <obj>...`.
+pub open spec fn gnu_archive_words(archive: ArchiveAction) -> Seq<Seq<char>> {
+    seq![path_text(archive.archiver), "crs"@, path_text(archive.output)] + texts(archive.inputs@)
+}
+
+/// `lib /nologo /OUT:<lib> <obj>...`.
+pub open spec fn msvc_archive_words(archive: ArchiveAction) -> Seq<Seq<char>> {
+    seq![path_text(archive.archiver), "/nologo"@, "/OUT:"@ + path_text(archive.output)] + texts(
+        archive.inputs@,
+    )
+}
+
+/// What `-shared` or its equivalent adds to a GNU link.
+pub open spec fn gnu_shared_words(produces: LinkOutput) -> Seq<Seq<char>> {
+    match produces {
+        LinkOutput::Executable => seq![],
+        LinkOutput::SharedLibrary(format) => match format {
+            SharedLibraryFormat::MachO => seq!["-dynamiclib"@],
+            SharedLibraryFormat::MachOBundle => seq!["-bundle"@, "-undefined"@, "dynamic_lookup"@],
+            SharedLibraryFormat::Elf | SharedLibraryFormat::Coff { .. } => seq!["-shared"@],
+        },
+    }
+}
+
+/// What a link says to name a shared library: for ELF and Mach-O the
+/// name the library records for itself, `leaf_text` of the output,
+/// and for COFF the import library to write.  That `leaf_text` is
+/// the file name and not the build-tree path (or the whole spelling
+/// of a path with no file name) is `leaf_string`'s body, which Verus
+/// does not read.
+pub open spec fn gnu_name_words(link: LinkAction) -> Seq<Seq<char>> {
+    match link.produces {
+        LinkOutput::Executable => seq![],
+        LinkOutput::SharedLibrary(format) => match format {
+            SharedLibraryFormat::Elf => xlinker("-soname"@) + seq![leaf_text(link.output)],
+            SharedLibraryFormat::MachO => seq!["-install_name"@, "@rpath/"@ + leaf_text(link.output)],
+            SharedLibraryFormat::MachOBundle => seq![],
+            SharedLibraryFormat::Coff { import_library } => xlinker("--out-implib"@) + seq![
+                path_text(import_library),
+            ],
+        },
+    }
+}
+
+/// What a GNU link says before its inputs: the driver, its target,
+/// and the kind of output.
+pub open spec fn gnu_link_head_words(link: LinkAction) -> Seq<Seq<char>> {
+    seq![path_text(link.linker)] + target_words(link.target, link.sysroot) + gnu_shared_words(
+        link.produces,
+    )
+}
+
+/// The input, argument and library words of a GNU link, in the
+/// order of the command line.
+pub open spec fn gnu_link_middle(link: LinkAction) -> Seq<Seq<char>> {
+    texts(link.inputs@) + words(link.arguments@) + wrapped("-l"@, words(link.link_libs@), ""@)
+}
+
+/// What a GNU link says after its libraries: frameworks, the name a
+/// shared library records, run paths, and the output.
+pub open spec fn gnu_link_tail_words(link: LinkAction) -> Seq<Seq<char>> {
+    grouped(seq!["-framework"@], words(link.frameworks@)) + gnu_name_words(link) + grouped(
+        xlinker("-rpath"@),
+        texts(link.rpath@),
+    ) + grouped(xlinker("-rpath-link"@), texts(link.rpath_link@)) + seq![
+        "-o"@,
+        path_text(link.output),
+    ]
+}
+
+/// `<driver> [-shared] <inputs...> <ldflags...> -l<lib>... -framework <name>... -o <output>`.
+pub open spec fn gnu_link_words(link: LinkAction) -> Seq<Seq<char>> {
+    gnu_link_head_words(link) + gnu_link_middle(link) + gnu_link_tail_words(link)
+}
+
+/// What a MSVC link says of the kind of output, after `/link`.
+pub open spec fn msvc_kind_words(produces: LinkOutput) -> Seq<Seq<char>> {
+    match produces {
+        LinkOutput::Executable => seq!["/SUBSYSTEM:CONSOLE"@],
+        LinkOutput::SharedLibrary(format) => match format {
+            SharedLibraryFormat::Coff { import_library } => seq![
+                "/DLL"@,
+                "/IMPLIB:"@ + path_text(import_library),
+            ],
+            _ => seq!["/DLL"@],
+        },
+    }
+}
+
+/// `<driver> /nologo <inputs...> <lib>.lib... /Fe<exe> /link <kind> <ldflags...>`.
+pub open spec fn msvc_link_words(link: LinkAction) -> Seq<Seq<char>> {
+    seq![path_text(link.linker), "/nologo"@] + texts(link.inputs@) + wrapped(
+        ""@,
+        words(link.link_libs@),
+        ".lib"@,
+    ) + seq!["/Fe"@ + path_text(link.output), "/link"@] + msvc_kind_words(link.produces) + words(
+        link.arguments@,
+    )
+}
+
+/// The `-MD -MF <depfile>` of a GNU assemble.
+pub open spec fn gnu_depfile_words(depfile: Option<Utf8PathBuf>) -> Seq<Seq<char>> {
+    match depfile {
+        Some(depfile) => seq!["-MD"@, "-MF"@, path_text(depfile)],
+        None => seq![],
+    }
+}
+
+/// What a GNU assemble says after its depfile: defines, include
+/// directories, `-fPIC`, and the source and object.
+pub open spec fn gnu_assemble_rest(assemble: AssembleAction) -> Seq<Seq<char>> {
+    wrapped("-D"@, words(assemble.defines@), ""@) + grouped(
+        seq!["-I"@],
+        texts(assemble.include_dirs@),
+    ) + (if assemble.pic {
+        seq!["-fPIC"@]
+    } else {
+        seq![]
+    }) + seq!["-c"@, path_text(assemble.source), "-o"@, path_text(assemble.object)]
+}
+
+/// `<assembler> <target> -MD -MF <depfile> -D<define>... -I <dir>... -fPIC -c <src> -o <obj>`.
+pub open spec fn gnu_assemble_words(assemble: AssembleAction) -> Seq<Seq<char>> {
+    seq![path_text(assemble.assembler)] + target_words(
+        assemble.target,
+        assemble.sysroot,
+    ) + gnu_depfile_words(assemble.depfile) + gnu_assemble_rest(assemble)
+}
+
+/// `<assembler> /nologo /c /D<define>... /I <dir>... /Fo <obj> <src>`.
+pub open spec fn msvc_assemble_words(assemble: AssembleAction) -> Seq<Seq<char>> {
+    seq![path_text(assemble.assembler), "/nologo"@, "/c"@] + wrapped(
+        "/D"@,
+        words(assemble.defines@),
+        ""@,
+    ) + grouped(seq!["/I"@], texts(assemble.include_dirs@)) + seq![
+        "/Fo"@,
+        path_text(assemble.object),
+        path_text(assemble.source),
+    ]
+}
+
+/// The tool `action`'s command runs, when `lower()` builds the
+/// command: the archiver, the linker or the assembler.
+pub open spec fn command_tool(action: BuildAction) -> Option<Utf8PathBuf> {
+    match action {
+        BuildAction::Archive(archive) => Some(archive.archiver),
+        BuildAction::Link(link) => Some(link.linker),
+        BuildAction::Assemble(assemble) => Some(assemble.assembler),
+        _ => None,
+    }
+}
+
+/// The words of the command of `action` in `dialect`, when `lower()`
+/// builds it: an archive, a link and an assemble.  A compile's
+/// command is left to `compile_command`, which nothing here proves,
+/// and a collation has none: `cabin-ninja` writes its own.
+pub open spec fn command_spec(dialect: Dialect, action: BuildAction) -> Option<Seq<Seq<char>>> {
+    match action {
+        BuildAction::Archive(archive) => Some(
+            match dialect {
+                Dialect::GnuLike => gnu_archive_words(archive),
+                Dialect::Msvc => msvc_archive_words(archive),
+            },
+        ),
+        BuildAction::Link(link) => Some(
+            match dialect {
+                Dialect::GnuLike => gnu_link_words(link),
+                Dialect::Msvc => msvc_link_words(link),
+            },
+        ),
+        BuildAction::Assemble(assemble) => Some(
+            match dialect {
+                Dialect::GnuLike => gnu_assemble_words(assemble),
+                Dialect::Msvc => msvc_assemble_words(assemble),
+            },
+        ),
+        _ => None,
+    }
+}
+
+// What the specs say.
+
+/// A run in the middle of a sequence is found where its prefix ends.
+proof fn lemma_run(pre: Seq<Seq<char>>, run: Seq<Seq<char>>, post: Seq<Seq<char>>)
+    ensures
+        (pre + run + post).subrange(pre.len() as int, (pre.len() + run.len()) as int) =~= run,
+{
+}
+
+/// `run` occurs in `w` as consecutive words.
+pub open spec fn has_run(w: Seq<Seq<char>>, run: Seq<Seq<char>>) -> bool {
+    exists|k: int| 0 <= k && k + run.len() <= w.len() && #[trigger] w.subrange(k, k + run.len() as int) == run
+}
+
+/// The first word of an archive's, a link's and an assemble's command
+/// is the archiver, the linker and the assembler.
+pub proof fn lemma_command_tool(dialect: Dialect, action: BuildAction)
+    requires
+        command_spec(dialect, action) is Some,
+    ensures
+        command_spec(dialect, action).unwrap().len() > 0,
+        command_spec(dialect, action).unwrap()[0] == path_text(command_tool(action).unwrap()),
+{
+}
+
+proof fn lemma_gnu_link_inputs(link: LinkAction)
+    ensures
+        has_run(gnu_link_words(link), texts(link.inputs@)),
+{
+    let pre = gnu_link_head_words(link);
+    let post = words(link.arguments@) + wrapped("-l"@, words(link.link_libs@), ""@)
+        + gnu_link_tail_words(link);
+    lemma_run(pre, texts(link.inputs@), post);
+    assert(gnu_link_words(link) =~= pre + texts(link.inputs@) + post);
+}
+
+proof fn lemma_msvc_link_inputs(link: LinkAction)
+    ensures
+        has_run(msvc_link_words(link), texts(link.inputs@)),
+{
+    let pre = seq![path_text(link.linker), "/nologo"@];
+    let post = wrapped(""@, words(link.link_libs@), ".lib"@) + seq![
+        "/Fe"@ + path_text(link.output),
+        "/link"@,
+    ] + msvc_kind_words(link.produces) + words(link.arguments@);
+    lemma_run(pre, texts(link.inputs@), post);
+    assert(msvc_link_words(link) =~= pre + texts(link.inputs@) + post);
+}
+
+/// The inputs of an archive and of a link are one run of the command's
+/// words, in order, duplicates kept, with nothing between them.
+pub proof fn lemma_command_inputs(dialect: Dialect, action: BuildAction)
+    requires
+        command_spec(dialect, action) is Some,
+        action is Archive || action is Link,
+    ensures
+        has_run(
+            command_spec(dialect, action).unwrap(),
+            texts(edge_inputs(action)),
+        ),
+{
+    match action {
+        BuildAction::Archive(archive) => {
+            let pre = match dialect {
+                Dialect::GnuLike => seq![path_text(archive.archiver), "crs"@, path_text(archive.output)],
+                Dialect::Msvc => seq![
+                    path_text(archive.archiver),
+                    "/nologo"@,
+                    "/OUT:"@ + path_text(archive.output),
+                ],
+            };
+            lemma_run(pre, texts(archive.inputs@), seq![]);
+            assert(pre + texts(archive.inputs@) =~= pre + texts(archive.inputs@) + seq![]);
+        },
+        BuildAction::Link(link) => match dialect {
+            Dialect::GnuLike => lemma_gnu_link_inputs(link),
+            Dialect::Msvc => lemma_msvc_link_inputs(link),
+        },
+        _ => {},
+    }
+}
+
+/// The source of an assemble is a word of its command.
+pub proof fn lemma_assemble_source(dialect: Dialect, assemble: AssembleAction)
+    ensures
+        command_spec(dialect, BuildAction::Assemble(assemble)).unwrap().contains(
+            path_text(assemble.source),
+        ),
+{
+    let w = command_spec(dialect, BuildAction::Assemble(assemble)).unwrap();
+    match dialect {
+        Dialect::GnuLike => assert(w[w.len() - 3] == path_text(assemble.source)),
+        Dialect::Msvc => assert(w[w.len() - 1] == path_text(assemble.source)),
+    }
+}
+
+/// What `lemma_command_output` says of the command's words.
+pub open spec fn output_named(dialect: Dialect, action: BuildAction) -> bool {
+    let w = command_spec(dialect, action).unwrap();
+    let output = path_text(edge_outputs(action)[0]);
+    match (dialect, action) {
+        (Dialect::GnuLike, BuildAction::Archive(_)) => w.len() > 2 && w[2] == output,
+        (Dialect::GnuLike, _) => w.len() >= 2 && w[w.len() - 2] == "-o"@ && w[w.len() - 1]
+            == output,
+        (Dialect::Msvc, BuildAction::Archive(_)) => w.len() > 2 && w[2] == "/OUT:"@ + output,
+        (Dialect::Msvc, BuildAction::Link(link)) => {
+            let at = 2 + link.inputs@.len() + link.link_libs@.len();
+            w.len() > at && w[at as int] == "/Fe"@ + output
+        },
+        (Dialect::Msvc, _) => w.len() >= 3 && w[w.len() - 3] == "/Fo"@ && w[w.len() - 2]
+            == output,
+    }
+}
+
+/// The output is named as the dialect names it, and it is the first
+/// output of the action's edge.  GNU `ar` takes the archive as its
+/// third word; the GNU link and assemble end in `-o <output>`; MSVC
+/// names the archive `/OUT:<output>`, the link `/Fe<output>` right
+/// after its inputs and libraries, and the assemble `/Fo <output>`
+/// before its source, the last word.
+pub proof fn lemma_command_output(dialect: Dialect, action: BuildAction)
+    requires
+        command_spec(dialect, action) is Some,
+    ensures
+        output_named(dialect, action),
+{
+    if let BuildAction::Link(link) = action {
+        match link.produces {
+            LinkOutput::SharedLibrary(SharedLibraryFormat::Coff { import_library }) => {},
+            _ => {},
+        }
+        assert(edge_outputs(action)[0] == link.output);
+    }
+    match (dialect, action) {
+        (Dialect::Msvc, BuildAction::Link(link)) => {
+            let pre = seq![path_text(link.linker), "/nologo"@] + texts(link.inputs@) + wrapped(
+                ""@,
+                words(link.link_libs@),
+                ".lib"@,
+            );
+            let w = msvc_link_words(link);
+            assert(w =~= pre + seq!["/Fe"@ + path_text(link.output), "/link"@]
+                + msvc_kind_words(link.produces) + words(link.arguments@));
+            assert(w[pre.len() as int] == "/Fe"@ + path_text(link.output));
+            assert(output_named(dialect, action));
+        },
+        (Dialect::Msvc, BuildAction::Assemble(assemble)) => {
+            let tail = seq!["/Fo"@, path_text(assemble.object), path_text(assemble.source)];
+            let w = msvc_assemble_words(assemble);
+            assert(w =~= w.take(w.len() - 3) + tail);
+            assert(output_named(dialect, action));
+        },
+        (Dialect::GnuLike, BuildAction::Archive(archive)) => {
+            let head = seq![path_text(archive.archiver), "crs"@, path_text(archive.output)];
+            assert(gnu_archive_words(archive) =~= head + texts(archive.inputs@));
+            assert(output_named(dialect, action));
+        },
+        (Dialect::Msvc, BuildAction::Archive(archive)) => {
+            let head = seq![
+                path_text(archive.archiver),
+                "/nologo"@,
+                "/OUT:"@ + path_text(archive.output),
+            ];
+            assert(msvc_archive_words(archive) =~= head + texts(archive.inputs@));
+            assert(output_named(dialect, action));
+        },
+        (Dialect::GnuLike, BuildAction::Link(link)) => {
+            let tail = seq!["-o"@, path_text(link.output)];
+            let w = gnu_link_words(link);
+            assert(w =~= w.take(w.len() - 2) + tail);
+            assert(output_named(dialect, action));
+        },
+        (Dialect::GnuLike, BuildAction::Assemble(assemble)) => {
+            let tail = seq!["-o"@, path_text(assemble.object)];
+            let w = gnu_assemble_words(assemble);
+            assert(w =~= w.take(w.len() - 2) + tail);
+            assert(output_named(dialect, action));
+        },
+        (_, BuildAction::Compile(_)) => {},
+        (_, BuildAction::Collate(_)) => {},
+    }
+}
+
+/// The depfile Ninja reads for an assemble is the one its command
+/// asks the assembler to write, `-MD -MF <depfile>`.  (For an
+/// assemble whose edge has none the command has no such part:
+/// `gnu_depfile_words` of `None` is empty, and the MSVC words do not
+/// read the field.  A flag of the action may still spell `-MF`.)
+pub proof fn lemma_assemble_depfile(dialect: Dialect, assemble: AssembleAction)
+    ensures
+        edge_depfile(dialect, BuildAction::Assemble(assemble)) matches Some(depfile) ==> has_run(
+            command_spec(dialect, BuildAction::Assemble(assemble)).unwrap(),
+            seq!["-MD"@, "-MF"@, path_text(depfile)],
+        ),
+{
+    if dialect == Dialect::GnuLike && assemble.depfile is Some {
+        let pre = seq![path_text(assemble.assembler)] + target_words(
+            assemble.target,
+            assemble.sysroot,
+        );
+        lemma_run(pre, gnu_depfile_words(assemble.depfile), gnu_assemble_rest(assemble));
+    }
+}
+
+/// In a GNU link, the libraries follow every input and every user
+/// link argument, in `link_libs` order, as `-l<lib>` words.
+pub proof fn lemma_gnu_link_libs(link: LinkAction)
+    ensures
+        has_run(
+            gnu_link_words(link),
+            texts(link.inputs@) + words(link.arguments@) + wrapped("-l"@, words(link.link_libs@), ""@),
+        ),
+{
+    lemma_run(gnu_link_head_words(link), gnu_link_middle(link), gnu_link_tail_words(link));
+}
+
+// Words.
+
+fn push_word(command: &mut Vec<String>, word: String)
+    ensures
+        words(final(command)@) =~= words(old(command)@).push(word@),
+{
+    command.push(word);
+}
+
+fn push_all(command: &mut Vec<String>, items: Vec<String>)
+    ensures
+        words(final(command)@) =~= words(old(command)@) + words(items@),
+{
+    let mut items = items;
+    command.append(&mut items);
+}
+
+/// `prefix`, `text` and `suffix` as one word.
+fn joined(prefix: &str, text: &str, suffix: &str) -> (word: String)
+    ensures
+        word@ == prefix@ + text@ + suffix@,
+{
+    let mut word = prefix.to_owned();
+    word.push_str(text);
+    word.push_str(suffix);
+    word
+}
+
+/// `prefix` and `text` as one word.
+fn prefixed(prefix: &str, text: &str) -> (word: String)
+    ensures
+        word@ == prefix@ + text@,
+{
+    let mut word = prefix.to_owned();
+    word.push_str(text);
+    word
+}
+
+/// The text of each of `paths`.
+fn path_words(paths: &[Utf8PathBuf]) -> (items: Vec<String>)
+    ensures
+        words(items@) == texts(paths@),
+{
+    let mut items = Vec::new();
+    let mut done = 0;
+    while done < paths.len()
+        invariant
+            done <= paths.len(),
+            words(items@) == texts(paths@.take(done as int)),
+        decreases paths.len() - done,
+    {
+        let ghost before = items@;
+        items.push(path_string(&paths[done]));
+        done += 1;
+        assert(paths@.take(done as int) =~= paths@.take(done - 1).push(paths@[done - 1]));
+        assert(words(items@) =~= words(before).push(items@.last()@));
+        assert(texts(paths@.take(done as int)) =~= texts(paths@.take(done - 1)).push(
+            path_text(paths@[done - 1]),
+        ));
+    }
+    assert(paths@.take(done as int) =~= paths@);
+    items
+}
+
+/// Each of `items`, between `prefix` and `suffix`.
+fn wrap_each(items: &[String], prefix: &str, suffix: &str) -> (wrapped_items: Vec<String>)
+    ensures
+        words(wrapped_items@) == wrapped(prefix@, words(items@), suffix@),
+{
+    let mut out = Vec::new();
+    let mut done = 0;
+    while done < items.len()
+        invariant
+            done <= items.len(),
+            words(out@) == wrapped(prefix@, words(items@.take(done as int)), suffix@),
+        decreases items.len() - done,
+    {
+        let ghost before = out@;
+        out.push(joined(prefix, items[done].as_str(), suffix));
+        done += 1;
+        assert(items@.take(done as int) =~= items@.take(done - 1).push(items@[done - 1]));
+        assert(words(out@) =~= words(before).push(out@.last()@));
+        assert(words(items@.take(done as int)) =~= words(items@.take(done - 1)).push(
+            items@[done - 1]@,
+        ));
+        assert(wrapped(prefix@, words(items@.take(done as int)), suffix@) =~= wrapped(
+            prefix@,
+            words(items@.take(done - 1)),
+            suffix@,
+        ).push(prefix@ + items@[done - 1]@ + suffix@));
+    }
+    assert(items@.take(done as int) =~= items@);
+    out
+}
+
+/// Appends each of `items` after `head`.
+fn push_grouped(command: &mut Vec<String>, head: &str, items: &[String])
+    ensures
+        words(final(command)@) == words(old(command)@) + grouped(seq![head@], words(items@)),
+{
+    let mut done = 0;
+    while done < items.len()
+        invariant
+            done <= items.len(),
+            words(command@) == words(old(command)@) + grouped(
+                seq![head@],
+                words(items@.take(done as int)),
+            ),
+        decreases items.len() - done,
+    {
+        push_word(command, head.to_owned());
+        push_word(command, items[done].clone());
+        done += 1;
+        assert(items@.take(done as int) =~= items@.take(done - 1).push(items@[done - 1]));
+        assert(words(items@.take(done as int)).drop_last() =~= words(items@.take(done - 1)));
+        assert(words(command@) =~= words(old(command)@) + grouped(
+            seq![head@],
+            words(items@.take(done as int)),
+        ));
+    }
+    assert(items@.take(done as int) =~= items@);
+}
+
+/// Appends `-Xlinker <name> -Xlinker <value>`.  `-Xlinker` hands a
+/// word to the linker whole; `-Wl,` would split it at a comma.
+fn push_xlinker(command: &mut Vec<String>, name: &str, value: String)
+    ensures
+        words(final(command)@) =~= words(old(command)@) + xlinker(name@) + seq![value@],
+{
+    push_word(command, "-Xlinker".to_owned());
+    push_word(command, name.to_owned());
+    push_word(command, "-Xlinker".to_owned());
+    push_word(command, value);
+}
+
+/// Appends each of `items` after `-Xlinker <name> -Xlinker`.
+fn push_xlinker_each(command: &mut Vec<String>, name: &str, items: &[String])
+    ensures
+        words(final(command)@) == words(old(command)@) + grouped(xlinker(name@), words(items@)),
+{
+    let mut done = 0;
+    while done < items.len()
+        invariant
+            done <= items.len(),
+            words(command@) == words(old(command)@) + grouped(
+                xlinker(name@),
+                words(items@.take(done as int)),
+            ),
+        decreases items.len() - done,
+    {
+        push_xlinker(command, name, items[done].clone());
+        done += 1;
+        assert(items@.take(done as int) =~= items@.take(done - 1).push(items@[done - 1]));
+        assert(words(items@.take(done as int)).drop_last() =~= words(items@.take(done - 1)));
+        assert(words(command@) =~= words(old(command)@) + grouped(
+            xlinker(name@),
+            words(items@.take(done as int)),
+        ));
+    }
+    assert(items@.take(done as int) =~= items@);
+}
+
+// The GNU builders.
+
+/// `--target=<triple>` and the sysroot, right after the driver.
+#[allow(clippy::ref_option)] // the contract is about the action's own fields
+fn gnu_target_args(target: &Option<String>, sysroot: &Option<Sysroot>) -> (args: Vec<String>)
+    ensures
+        words(args@) =~= target_words(*target, *sysroot),
+{
+    let mut args = Vec::new();
+    if let Some(triple) = target {
+        push_word(&mut args, prefixed("--target=", triple.as_str()));
+    }
+    match sysroot {
+        Some(sysroot) if sysroot_is_apple(sysroot) => {
+            push_word(&mut args, "-isysroot".to_owned());
+            push_word(&mut args, sysroot_string(sysroot));
+        }
+        Some(sysroot) => {
+            push_word(&mut args, prefixed("--sysroot=", sysroot_string(sysroot).as_str()));
+        }
+        None => {}
+    }
+    args
+}
+
+fn lower_assemble_gnu(assemble: &AssembleAction) -> (command: Vec<String>)
+    ensures
+        words(command@) =~= gnu_assemble_words(*assemble),
+{
+    // The driver preprocesses a `.S` input by its extension before
+    // assembling it, so defines and include dirs apply as for C.
+    let mut command = Vec::new();
+    push_word(&mut command, path_string(&assemble.assembler));
+    push_all(&mut command, gnu_target_args(&assemble.target, &assemble.sysroot));
+    if let Some(depfile) = &assemble.depfile {
+        push_word(&mut command, "-MD".to_owned());
+        push_word(&mut command, "-MF".to_owned());
+        push_word(&mut command, path_string(depfile));
+    }
+    push_all(&mut command, wrap_each(&assemble.defines, "-D", ""));
+    push_grouped(&mut command, "-I", &path_words(&assemble.include_dirs));
+    if assemble.pic {
+        push_word(&mut command, "-fPIC".to_owned());
+    }
+    push_word(&mut command, "-c".to_owned());
+    push_word(&mut command, path_string(&assemble.source));
+    push_word(&mut command, "-o".to_owned());
+    push_word(&mut command, path_string(&assemble.object));
+    command
+}
+
+fn lower_archive_gnu(archive: &ArchiveAction) -> (command: Vec<String>)
+    ensures
+        words(command@) =~= gnu_archive_words(*archive),
+{
+    // GNU `ar` archives with the `crs` mode flags (create, replace,
+    // write index): `ar crs <lib> <obj>...`.
+    let mut command = Vec::new();
+    push_word(&mut command, path_string(&archive.archiver));
+    push_word(&mut command, "crs".to_owned());
+    push_word(&mut command, path_string(&archive.output));
+    push_all(&mut command, path_words(&archive.inputs));
+    command
+}
+
+/// What a link adds to the driver's command line before its inputs.
+fn gnu_link_head(link: &LinkAction) -> (command: Vec<String>)
+    ensures
+        words(command@) =~= gnu_link_head_words(*link),
+{
+    let mut command = Vec::new();
+    push_word(&mut command, path_string(&link.linker));
+    push_all(&mut command, gnu_target_args(&link.target, &link.sysroot));
+    if let LinkOutput::SharedLibrary(format) = &link.produces {
+        match format {
+            SharedLibraryFormat::MachO => push_word(&mut command, "-dynamiclib".to_owned()),
+            // What a plugin leaves undefined the program that loads it
+            // defines, which `-shared` takes for granted.
+            SharedLibraryFormat::MachOBundle => {
+                push_word(&mut command, "-bundle".to_owned());
+                push_word(&mut command, "-undefined".to_owned());
+                push_word(&mut command, "dynamic_lookup".to_owned());
+            }
+            SharedLibraryFormat::Elf | SharedLibraryFormat::Coff { .. } => {
+                push_word(&mut command, "-shared".to_owned());
+            }
+        }
     }
     command
 }
 
-fn lower_link_msvc(link: &LinkAction) -> Vec<String> {
-    // `<driver> /nologo <inputs...> <lib>.lib... /Fe<exe> /link /SUBSYSTEM:CONSOLE <ldflags...>`.
+/// The name a shared library records for itself.
+fn gnu_link_name(link: &LinkAction) -> (command: Vec<String>)
+    ensures
+        words(command@) =~= gnu_name_words(*link),
+{
+    let mut command = Vec::new();
+    if let LinkOutput::SharedLibrary(format) = &link.produces {
+        // The name a dependent records for the library and loads it
+        // by: the bare file name, found through the dependent's run
+        // path, never the build-tree path the link was given.
+        match format {
+            SharedLibraryFormat::Elf => {
+                push_xlinker(&mut command, "-soname", leaf_string(&link.output));
+            }
+            SharedLibraryFormat::MachO => {
+                push_word(&mut command, "-install_name".to_owned());
+                push_word(&mut command, prefixed("@rpath/", leaf_string(&link.output).as_str()));
+            }
+            SharedLibraryFormat::MachOBundle => {}
+            SharedLibraryFormat::Coff { import_library } => {
+                push_xlinker(&mut command, "--out-implib", path_string(import_library));
+            }
+        }
+    }
+    command
+}
+
+fn lower_link_gnu(link: &LinkAction) -> (command: Vec<String>)
+    ensures
+        words(command@) =~= gnu_link_words(*link),
+{
+    // System libraries follow the archives so a static library's
+    // dependencies resolve left-to-right under GNU `ld`.
+    let mut command = gnu_link_head(link);
+    push_all(&mut command, path_words(&link.inputs));
+    push_all(&mut command, link.arguments.clone());
+    push_all(&mut command, wrap_each(&link.link_libs, "-l", ""));
+    push_grouped(&mut command, "-framework", &link.frameworks);
+    push_all(&mut command, gnu_link_name(link));
+    push_xlinker_each(&mut command, "-rpath", &path_words(&link.rpath));
+    push_xlinker_each(&mut command, "-rpath-link", &path_words(&link.rpath_link));
+    push_word(&mut command, "-o".to_owned());
+    push_word(&mut command, path_string(&link.output));
+    command
+}
+
+// The MSVC builders.
+
+fn lower_archive_msvc(archive: &ArchiveAction) -> (command: Vec<String>)
+    ensures
+        words(command@) =~= msvc_archive_words(*archive),
+{
+    let mut command = Vec::new();
+    push_word(&mut command, path_string(&archive.archiver));
+    push_word(&mut command, "/nologo".to_owned());
+    push_word(&mut command, prefixed("/OUT:", path_string(&archive.output).as_str()));
+    push_all(&mut command, path_words(&archive.inputs));
+    command
+}
+
+/// What follows `/link` in a MSVC link, before the user's arguments.
+fn msvc_link_kind(produces: &LinkOutput) -> (command: Vec<String>)
+    ensures
+        words(command@) =~= msvc_kind_words(*produces),
+{
+    let mut command = Vec::new();
+    match produces {
+        LinkOutput::Executable => push_word(&mut command, "/SUBSYSTEM:CONSOLE".to_owned()),
+        LinkOutput::SharedLibrary(format) => {
+            push_word(&mut command, "/DLL".to_owned());
+            if let SharedLibraryFormat::Coff { import_library } = format {
+                push_word(&mut command, prefixed("/IMPLIB:", path_string(import_library).as_str()));
+            }
+        }
+    }
+    command
+}
+
+fn lower_link_msvc(link: &LinkAction) -> (command: Vec<String>)
+    ensures
+        words(command@) =~= msvc_link_words(*link),
+{
     // cl.exe consumes object and `.lib` inputs positionally and
     // forwards `/link` options to the linker, so system libraries are
     // spelled `<name>.lib` and passed as positional inputs after the
@@ -896,46 +1543,35 @@ fn lower_link_msvc(link: &LinkAction) -> Vec<String> {
     // fails with LNK1561 unless the subsystem is named.  CMake and Meson
     // name it for every console executable too; a later `/SUBSYSTEM` in
     // ldflags still wins.
-    let mut command = vec![link.linker.to_string(), "/nologo".to_owned()];
-    for input in &link.inputs {
-        command.push(input.to_string());
-    }
-    for lib in &link.link_libs {
-        command.push(format!("{lib}.lib"));
-    }
-    command.push(format!("/Fe{}", link.output));
-    command.push("/link".to_owned());
-    match &link.produces {
-        LinkOutput::Executable => command.push("/SUBSYSTEM:CONSOLE".to_owned()),
-        LinkOutput::SharedLibrary(format) => {
-            command.push("/DLL".to_owned());
-            if let SharedLibraryFormat::Coff { import_library } = format {
-                command.push(format!("/IMPLIB:{import_library}"));
-            }
-        }
-    }
-    command.extend(link.arguments.iter().cloned());
+    let mut command = Vec::new();
+    push_word(&mut command, path_string(&link.linker));
+    push_word(&mut command, "/nologo".to_owned());
+    push_all(&mut command, path_words(&link.inputs));
+    push_all(&mut command, wrap_each(&link.link_libs, "", ".lib"));
+    push_word(&mut command, prefixed("/Fe", path_string(&link.output).as_str()));
+    push_word(&mut command, "/link".to_owned());
+    push_all(&mut command, msvc_link_kind(&link.produces));
+    push_all(&mut command, link.arguments.clone());
     command
 }
 
-fn lower_assemble_msvc(assemble: &AssembleAction) -> Vec<String> {
-    let mut command = vec![
-        assemble.assembler.to_string(),
-        "/nologo".to_owned(),
-        "/c".to_owned(),
-    ];
-    for define in &assemble.defines {
-        command.push(format!("/D{define}"));
-    }
-    for include in &assemble.include_dirs {
-        command.push("/I".to_owned());
-        command.push(include.to_string());
-    }
-    command.push("/Fo".to_owned());
-    command.push(assemble.object.to_string());
-    command.push(assemble.source.to_string());
+fn lower_assemble_msvc(assemble: &AssembleAction) -> (command: Vec<String>)
+    ensures
+        words(command@) =~= msvc_assemble_words(*assemble),
+{
+    let mut command = Vec::new();
+    push_word(&mut command, path_string(&assemble.assembler));
+    push_word(&mut command, "/nologo".to_owned());
+    push_word(&mut command, "/c".to_owned());
+    push_all(&mut command, wrap_each(&assemble.defines, "/D", ""));
+    push_grouped(&mut command, "/I", &path_words(&assemble.include_dirs));
+    push_word(&mut command, "/Fo".to_owned());
+    push_word(&mut command, path_string(&assemble.object));
+    push_word(&mut command, path_string(&assemble.source));
     command
 }
+
+} // verus!
 
 // ---------------------------------------------------------------
 // Assemble / archive / link edges.
@@ -949,8 +1585,11 @@ fn lower_assemble(
     dialect: Dialect,
     assemble: &AssembleAction,
     outputs: Vec<Utf8PathBuf>,
-    command: Vec<String>,
 ) -> LoweredAction {
+    let command = match dialect {
+        Dialect::GnuLike => lower_assemble_gnu(assemble),
+        Dialect::Msvc => lower_assemble_msvc(assemble),
+    };
     // `ml64` reports no included files; docs/targets.md notes that an
     // edited MASM `INCLUDE` file does not re-assemble.
     let depfile = match dialect.assemble_deps() {
@@ -974,13 +1613,17 @@ fn lower_assemble(
 
 #[verus_spec(edge =>
     requires outputs@ == edge_outputs(BuildAction::Archive(*archive)),
-    ensures forall|dialect: Dialect| lowers(dialect, BuildAction::Archive(*archive), edge),
+    ensures lowers(dialect, BuildAction::Archive(*archive), edge),
 )]
 fn lower_archive(
+    dialect: Dialect,
     archive: &ArchiveAction,
     outputs: Vec<Utf8PathBuf>,
-    command: Vec<String>,
 ) -> LoweredAction {
+    let command = match dialect {
+        Dialect::GnuLike => lower_archive_gnu(archive),
+        Dialect::Msvc => lower_archive_msvc(archive),
+    };
     LoweredAction {
         kind: LoweredActionKind::ArchiveStaticLibrary,
         inputs: archive.inputs.clone(),
@@ -996,9 +1639,13 @@ fn lower_archive(
 
 #[verus_spec(edge =>
     requires outputs@ == edge_outputs(BuildAction::Link(*link)),
-    ensures forall|dialect: Dialect| lowers(dialect, BuildAction::Link(*link), edge),
+    ensures lowers(dialect, BuildAction::Link(*link), edge),
 )]
-fn lower_link(link: &LinkAction, outputs: Vec<Utf8PathBuf>, command: Vec<String>) -> LoweredAction {
+fn lower_link(dialect: Dialect, link: &LinkAction, outputs: Vec<Utf8PathBuf>) -> LoweredAction {
+    let command = match dialect {
+        Dialect::GnuLike => lower_link_gnu(link),
+        Dialect::Msvc => lower_link_msvc(link),
+    };
     LoweredAction {
         kind: LoweredActionKind::LinkExecutable,
         inputs: link.inputs.clone(),
