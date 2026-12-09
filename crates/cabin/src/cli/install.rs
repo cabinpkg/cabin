@@ -453,7 +453,7 @@ version = "0.0.0"
             version: Some(requirement.unwrap_or("*").to_owned()),
             path: None,
             features: crate::cli::add::split_features(&args.features),
-            no_default_features: args.no_default_features,
+            default_features: args.no_default_features.then_some(false),
         },
     )?;
     crate::cli::manifest_edit::write_document(&dir.join("cabin.toml"), &doc)?;

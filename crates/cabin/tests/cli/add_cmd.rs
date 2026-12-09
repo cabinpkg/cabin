@@ -356,3 +356,57 @@ fn add_preserves_existing_comments() {
     assert!(body.contains("xxhash"), "existing dep lost:\n{body}");
     assert!(body.contains("zlib"), "new dep missing:\n{body}");
 }
+
+#[test]
+fn add_default_features_removes_default_features_false() {
+    let dir = TempDir::new().expect("tempdir");
+    let manifest = dir.path().join("cabin.toml");
+    dir.child("cabin.toml")
+        .write_str(&format!(
+            r#"{PACKAGE_MANIFEST}
+[dependencies]
+# keep this note
+"cabin-ports/zlib" = {{ version = "=1.3.0", features = ["a"], default-features = false }} # trailing
+"#
+        ))
+        .unwrap();
+
+    cabin()
+        .args([
+            "add",
+            "cabin-ports/zlib@=1.3.1",
+            "--default-features",
+            "--manifest-path",
+        ])
+        .arg(&manifest)
+        .assert()
+        .success();
+
+    assert_eq!(
+        fs::read_to_string(&manifest).unwrap(),
+        format!(
+            r#"{PACKAGE_MANIFEST}
+[dependencies]
+# keep this note
+"cabin-ports/zlib" = {{ version = "=1.3.1", features = ["a"] }} # trailing
+"#
+        )
+    );
+}
+
+#[test]
+fn add_default_features_conflicts_with_no_default_features() {
+    let dir = package_dir();
+    cabin()
+        .args([
+            "add",
+            "cabin-ports/zlib@=1.3.1",
+            "--default-features",
+            "--no-default-features",
+            "--manifest-path",
+        ])
+        .arg(dir.path().join("cabin.toml"))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("cannot be used with"));
+}

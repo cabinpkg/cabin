@@ -93,8 +93,10 @@ pub struct NewDependency {
     pub path: Option<String>,
     /// Features to enable on the dependency (`features = [...]`).
     pub features: Vec<String>,
-    /// Emit `default-features = false` when `true`.
-    pub no_default_features: bool,
+    /// `Some(false)` writes `default-features = false`; `Some(true)`
+    /// removes the key, since enabled is the default; `None` leaves an
+    /// existing entry's key as it is.
+    pub default_features: Option<bool>,
 }
 
 /// Parse manifest text into an editable document.
@@ -403,7 +405,8 @@ fn substitute_dependency_markers_in(
 
 /// Build the rendered value (bare string or inline table) for `dep`.
 fn dependency_value(dep: &NewDependency) -> Value {
-    let needs_table = dep.path.is_some() || !dep.features.is_empty() || dep.no_default_features;
+    let needs_table =
+        dep.path.is_some() || !dep.features.is_empty() || dep.default_features == Some(false);
     if !needs_table && let Some(version) = &dep.version {
         return Value::from(version.as_str());
     }
@@ -446,8 +449,12 @@ fn set_fields(fields: &mut dyn toml_edit::TableLike, dep: &NewDependency) {
         let features: Array = dep.features.iter().map(String::as_str).collect();
         set(fields, "features", Value::Array(features));
     }
-    if dep.no_default_features {
-        set(fields, "default-features", Value::from(false));
+    match dep.default_features {
+        Some(false) => set(fields, "default-features", Value::from(false)),
+        Some(true) => {
+            fields.remove("default-features");
+        }
+        None => {}
     }
 }
 
@@ -507,7 +514,7 @@ version = "0.1.0"
             name: "fmt".to_owned(),
             version: Some("^10".to_owned()),
             features: vec!["a".to_owned(), "b".to_owned()],
-            no_default_features: true,
+            default_features: Some(false),
             ..NewDependency::default()
         };
         upsert_dependency(&mut doc, DepTable::Normal, &dep).unwrap();
@@ -675,7 +682,7 @@ ignore-interface-standard = true
         };
         upsert_dependency(&mut doc, DepTable::Normal, &fmt).unwrap();
         let zlib = NewDependency {
-            no_default_features: true,
+            default_features: Some(false),
             ..registry_dep("zlib", "^2")
         };
         upsert_dependency(&mut doc, DepTable::Normal, &zlib).unwrap();
