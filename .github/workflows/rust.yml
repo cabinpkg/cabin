@@ -418,26 +418,3 @@ jobs:
           ../target/debug/cabin metadata > metadata.json
           jq -e '.toolchain.detected.cxx.identity.kind == "clang"' metadata.json
           jq -e '.toolchain.detected.cxx.identity.version | startswith("18.")' metadata.json
-
-  # Temporary probe: removed before merge.
-  probe-console-names:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2022, windows-2025-vs2026]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 5
-    steps:
-      - shell: cmd
-        run: |
-          ver
-          mkdir t
-          type nul > "%CD%\t\NUL"
-          type nul > "%CD%\t\nul.txt"
-          type nul > "%CD%\t\CONIN$"
-          type nul > "%CD%\t\CONOUT$"
-          type nul > "%CD%\t\conout$.txt"
-          type nul > "%CD%\t\CONIN$x"
-          echo listing:
-          dir /b t
-          exit /b 0
