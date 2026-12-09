@@ -25,6 +25,7 @@ use camino::Utf8Path;
 use serde::{Deserialize, Serialize};
 
 use cabin_driver::{CollateAction, ModuleFormat};
+use cabin_workspace::topo::topological_order;
 
 use crate::NinjaError;
 use crate::escape::escape_dyndep_path;
@@ -300,12 +301,7 @@ pub fn collate_modules(request: &Path) -> Result<(), CollateError> {
         own: &own,
         theirs: &theirs,
     };
-    let mut reads: Vec<Option<BTreeMap<String, String>>> = vec![None; scanned.len()];
-    for index in 0..scanned.len() {
-        collation.reads(index, &mut reads, &mut Vec::new())?;
-    }
-    let reads = reads.into_iter().map(Option::unwrap_or_default).collect();
-    Ok(write(&request, &scanned, reads)?)
+    Ok(write(&request, &scanned, collation.reads()?)?)
 }
 
 /// Write what a collation found: `reads` holds, for each of `scanned`,
@@ -372,76 +368,77 @@ struct Collation<'a> {
 }
 
 impl Collation<'_> {
-    /// The compiled interface of every module the compile of source
-    /// `index` reads, by module name: those it imports and those they
-    /// import.  `reads` holds the answers so far, and `importing` the
-    /// sources whose answer is being worked out, which a source that
-    /// imports one of them closes a cycle with.
-    fn reads(
-        &self,
-        index: usize,
-        reads: &mut Vec<Option<BTreeMap<String, String>>>,
-        importing: &mut Vec<usize>,
-    ) -> Result<BTreeMap<String, String>, CollateError> {
-        if let Some(known) = &reads[index] {
-            return Ok(known.clone());
-        }
-        let source = &self.scanned[index];
+    /// For each source, the compiled interface of every module its
+    /// compile reads, by module name: those it imports and those they
+    /// import.
+    fn reads(&self) -> Result<Vec<BTreeMap<String, String>>, CollateError> {
         let target = &self.request.target;
-        let source_file = || source.unit.source.clone();
-        importing.push(index);
-        let mut all = BTreeMap::new();
-        for module in &source.imports {
-            let own = self.own.get(module).and_then(|&declarer| {
-                let (_, interface) = self.scanned[declarer].declares.as_ref()?;
-                Some((declarer, *interface))
-            });
-            if let Some((declarer, interface)) = own {
-                if let Some(start) = importing.iter().position(|&on| on == declarer) {
-                    let declared = |index: &usize| self.scanned[*index].declares.as_ref();
-                    let cycle: Vec<&str> = importing[start..]
-                        .iter()
-                        .filter_map(declared)
-                        .map(|(name, _)| name.as_str())
-                        .collect();
-                    return Err(CollateError::Cycle {
-                        target: target.clone(),
-                        cycle: format!("{} -> {module}", cycle.join(" -> ")),
-                    });
-                }
-                all.extend(self.reads(declarer, reads, importing)?);
-                all.insert(module.clone(), interface.to_owned());
-            } else if let Some((table, declared, may_import)) = self.theirs.get(module.as_str()) {
-                if !may_import {
-                    return Err(CollateError::NotVisible {
-                        source_file: source_file(),
-                        module: module.clone(),
-                        provider: table.target.clone(),
-                        target: target.clone(),
-                    });
-                }
-                if table.standard != self.request.standard {
-                    return Err(CollateError::StandardMismatch {
-                        source_file: source_file(),
-                        ours: self.request.standard.clone(),
-                        module: module.clone(),
-                        provider: table.target.clone(),
-                        theirs: table.standard.clone(),
-                    });
-                }
-                all.extend(declared.imports.clone());
-                all.insert(module.clone(), declared.interface.clone());
-            } else {
-                return Err(CollateError::NotDeclared {
-                    source_file: source_file(),
-                    module: module.clone(),
-                    target: target.clone(),
-                });
+        // The source of this target declaring `module`, and the
+        // compiled interface.
+        let own = |module: &String| {
+            let &source = self.own.get(module)?;
+            let (_, interface) = self.scanned[source].declares.as_ref()?;
+            Some((source, *interface))
+        };
+        // Per source, the sources it imports a module from.
+        let declarers = |source: &Scanned| {
+            let imports = source.imports.iter();
+            imports.filter_map(|module| Some(own(module)?.0)).collect()
+        };
+        let edges: Vec<Vec<usize>> = self.scanned.iter().map(declarers).collect();
+        let order = topological_order(&edges).map_err(|cycle| {
+            let around = cycle.iter().chain(cycle.first());
+            let declared = around.filter_map(|&source| self.scanned[source].declares.as_ref());
+            let names: Vec<&str> = declared.map(|(name, _)| name.as_str()).collect();
+            CollateError::Cycle {
+                target: target.clone(),
+                cycle: names.join(" -> "),
             }
+        })?;
+
+        let mut reads = vec![BTreeMap::new(); self.scanned.len()];
+        // A source comes after those it imports from, whose answers
+        // `reads` therefore holds.
+        for index in order {
+            let source = &self.scanned[index];
+            let source_file = || source.unit.source.clone();
+            let mut all = BTreeMap::new();
+            for module in &source.imports {
+                if let Some((declarer, interface)) = own(module) {
+                    all.extend(reads[declarer].clone());
+                    all.insert(module.clone(), interface.to_owned());
+                } else if let Some((table, declared, may_import)) = self.theirs.get(module.as_str())
+                {
+                    if !may_import {
+                        return Err(CollateError::NotVisible {
+                            source_file: source_file(),
+                            module: module.clone(),
+                            provider: table.target.clone(),
+                            target: target.clone(),
+                        });
+                    }
+                    if table.standard != self.request.standard {
+                        return Err(CollateError::StandardMismatch {
+                            source_file: source_file(),
+                            ours: self.request.standard.clone(),
+                            module: module.clone(),
+                            provider: table.target.clone(),
+                            theirs: table.standard.clone(),
+                        });
+                    }
+                    all.extend(declared.imports.clone());
+                    all.insert(module.clone(), declared.interface.clone());
+                } else {
+                    return Err(CollateError::NotDeclared {
+                        source_file: source_file(),
+                        module: module.clone(),
+                        target: target.clone(),
+                    });
+                }
+            }
+            reads[index] = all;
         }
-        importing.pop();
-        reads[index] = Some(all.clone());
-        Ok(all)
+        Ok(reads)
     }
 }
 
