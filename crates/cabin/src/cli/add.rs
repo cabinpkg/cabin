@@ -44,6 +44,11 @@ pub(crate) struct AddArgs {
     #[arg(long)]
     pub no_default_features: bool,
 
+    /// Enable the dependency's default features again by removing an
+    /// existing `default-features = false`.
+    #[arg(long, conflicts_with = "no_default_features")]
+    pub default_features: bool,
+
     /// Path to the cabin.toml manifest.  Defaults to the manifest
     /// discovered from the current directory.
     #[arg(long, value_name = "PATH")]
@@ -93,7 +98,7 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
                  at that path (Cabin does not support renamed dependencies)"
             );
         }
-        build_path_dependency(path, &manifest_path, features, args.no_default_features)?
+        build_path_dependency(path, &manifest_path, features, args)?
     } else {
         build_registry_dependency(args, features)?
     };
@@ -161,7 +166,7 @@ fn build_registry_dependency(
         version: Some(req_str.to_owned()),
         path: None,
         features,
-        no_default_features: args.no_default_features,
+        default_features: default_features(args),
     };
     Ok((dep, AddStatus::Requirement(req_str.to_owned())))
 }
@@ -176,7 +181,7 @@ fn build_path_dependency(
     path: &Path,
     manifest_path: &Path,
     features: Vec<String>,
-    no_default_features: bool,
+    args: &AddArgs,
 ) -> Result<(NewDependency, AddStatus)> {
     // The written value must be UTF-8 TOML; reject non-UTF-8 paths
     // rather than lossily mangling them into the manifest.
@@ -201,7 +206,7 @@ fn build_path_dependency(
         version: None,
         path: Some(path_str),
         features,
-        no_default_features,
+        default_features: default_features(args),
     };
     Ok((dep, AddStatus::Local))
 }
@@ -220,6 +225,16 @@ pub(super) fn split_dep_spec(spec: &str) -> (&str, Option<&str>) {
 pub(super) fn parse_req(name: &str, raw: &str) -> Result<VersionReq> {
     cabin_core::version_req::parse_lenient(raw)
         .map_err(|err| anyhow::anyhow!("invalid version requirement `{raw}` for `{name}`: {err}"))
+}
+
+/// What `--no-default-features` / `--default-features` ask of the
+/// entry's `default-features` key; `None` leaves it alone.
+fn default_features(args: &AddArgs) -> Option<bool> {
+    if args.no_default_features {
+        Some(false)
+    } else {
+        args.default_features.then_some(true)
+    }
 }
 
 /// Flatten repeated and comma/space-separated `--features` values into a
