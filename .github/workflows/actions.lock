@@ -36,7 +36,7 @@ workflows:
         - 'actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3'
         - 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1'
         - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
-        - 'github/gh-aw-actions@b907753c079ddd7d6829a0d8c24e02e818b4b45f'
+        - 'github/gh-aw-actions@a83eaf07e756a15e65f669eb32d00787cf5a2569'
     '.github/workflows/oss-fuzz.yml':
         - 'actions/checkout@v7.0.1'
     '.github/workflows/perf.yml':
@@ -175,9 +175,9 @@ dependencies:
         commit: 'sha1-915412ff23e8b7659517e607487dbeae018f2934'
         owner_id: 9919
         repo_id: 259445878
-    'github/gh-aw-actions@b907753c079ddd7d6829a0d8c24e02e818b4b45f':
-        ref: 'v1.4.0'
-        commit: 'sha1-b907753c079ddd7d6829a0d8c24e02e818b4b45f'
+    'github/gh-aw-actions@a83eaf07e756a15e65f669eb32d00787cf5a2569':
+        ref: 'v1.4.5'
+        commit: 'sha1-a83eaf07e756a15e65f669eb32d00787cf5a2569'
         owner_id: 9919
         repo_id: 1156386970
     'ilammy/msvc-dev-cmd@v1.13.0':
