@@ -40,6 +40,8 @@ use cabin_core::standard_compatibility::{
 };
 use cabin_core::{CStandard, CxxStandard};
 
+use crate::topo::topological_order;
+
 /// One target node of the compatibility graph.  [`TargetEdge::to`]
 /// indices refer to positions in the slice handed to
 /// [`effective_requirements`].
@@ -510,46 +512,22 @@ fn origin(
 }
 
 /// Topological order of the public-edge subgraph `(T, E_pub)`,
-/// dependencies before dependents.  Mirrors the loader's package
-/// topo sort; cycles panic per [`effective_requirements`]'s
-/// contract.
+/// dependencies before dependents; cycles panic per
+/// [`effective_requirements`]'s contract.
 fn topo_order(targets: &[TargetNode]) -> Vec<usize> {
-    #[derive(Clone, Copy)]
-    enum Color {
-        Visiting,
-        Done,
-    }
-
-    fn visit(
-        node: usize,
-        targets: &[TargetNode],
-        state: &mut [Option<Color>],
-        order: &mut Vec<usize>,
-    ) {
-        match state[node] {
-            Some(Color::Done) => return,
-            Some(Color::Visiting) => panic!(
-                "public dependency cycle through `{}`: the target graph must be a DAG (D5)",
-                targets[node].name
-            ),
-            None => {}
-        }
-        state[node] = Some(Color::Visiting);
-        for edge in &targets[node].deps {
-            if edge.public {
-                visit(edge.to, targets, state, order);
-            }
-        }
-        state[node] = Some(Color::Done);
-        order.push(node);
-    }
-
-    let mut state = vec![None; targets.len()];
-    let mut order = Vec::with_capacity(targets.len());
-    for index in 0..targets.len() {
-        visit(index, targets, &mut state, &mut order);
-    }
-    order
+    let graph: Vec<Vec<usize>> = targets
+        .iter()
+        .map(|target| {
+            let public = target.deps.iter().filter(|edge| edge.public);
+            public.map(|edge| edge.to).collect()
+        })
+        .collect();
+    topological_order(&graph).unwrap_or_else(|cycle| {
+        panic!(
+            "public dependency cycle through `{}`: the target graph must be a DAG (D5)",
+            targets[cycle[0]].name
+        )
+    })
 }
 
 #[cfg(test)]

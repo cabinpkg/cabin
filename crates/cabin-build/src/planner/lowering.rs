@@ -3,6 +3,7 @@ use crate::{LibraryExport, PlannedStandardError, StandardViolation};
 use cabin_core::{SourceLanguage, Target, TargetKind, macro_name};
 use cabin_driver::Dialect;
 use cabin_workspace::PackageGraph;
+use cabin_workspace::topo::topological_order;
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -152,56 +153,26 @@ pub(super) fn topo_sort_targets(
     resolved: &HashMap<TargetId, Vec<TargetDepEdge>>,
     graph: &PackageGraph,
 ) -> Result<Vec<TargetId>, BuildError> {
-    #[derive(Clone, Copy)]
-    enum Color {
-        Visiting,
-        Done,
-    }
-
-    fn visit(
-        node: &TargetId,
-        resolved: &HashMap<TargetId, Vec<TargetDepEdge>>,
-        graph: &PackageGraph,
-        state: &mut HashMap<TargetId, Color>,
-        path: &mut Vec<TargetId>,
-        order: &mut Vec<TargetId>,
-    ) -> Result<(), BuildError> {
-        match state.get(node) {
-            Some(Color::Done) => return Ok(()),
-            Some(Color::Visiting) => {
-                let start = path.iter().position(|n| n == node).unwrap_or(0);
-                let mut cycle: Vec<String> = path[start..]
-                    .iter()
-                    .map(|t| format_target_id(t, graph))
-                    .collect();
-                cycle.push(format_target_id(node, graph));
-                return Err(BuildError::DependencyCycle(cycle));
-            }
-            None => {}
+    let mut targets: Vec<&TargetId> = reachable.iter().collect();
+    targets.sort();
+    // `reachable` holds every target an edge in `resolved` names.
+    let index = |target: &TargetId| targets.binary_search(&target).expect("a reachable target");
+    let edges: Vec<Vec<usize>> = targets
+        .iter()
+        .map(|target| {
+            let deps = resolved.get(*target).into_iter().flatten();
+            deps.map(|dep| index(&dep.to)).collect()
+        })
+        .collect();
+    match topological_order(&edges) {
+        Ok(order) => Ok(order.into_iter().map(|at| targets[at].clone()).collect()),
+        Err(cycle) => {
+            let name = |at: &usize| format_target_id(targets[*at], graph);
+            // The cycle closes on the target it starts from.
+            let names = cycle.iter().chain(&cycle[..1]).map(name).collect();
+            Err(BuildError::DependencyCycle(names))
         }
-        state.insert(node.clone(), Color::Visiting);
-        path.push(node.clone());
-        if let Some(deps) = resolved.get(node) {
-            for d in deps {
-                visit(&d.to, resolved, graph, state, path, order)?;
-            }
-        }
-        path.pop();
-        state.insert(node.clone(), Color::Done);
-        order.push(node.clone());
-        Ok(())
     }
-
-    let mut state: HashMap<TargetId, Color> = HashMap::new();
-    let mut order = Vec::new();
-    let mut path = Vec::new();
-
-    let mut sorted: Vec<TargetId> = reachable.iter().cloned().collect();
-    sorted.sort();
-    for tid in sorted {
-        visit(&tid, resolved, graph, &mut state, &mut path, &mut order)?;
-    }
-    Ok(order)
 }
 
 // ---------------------------------------------------------------------------

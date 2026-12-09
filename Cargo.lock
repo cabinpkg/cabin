@@ -782,6 +782,7 @@ dependencies = [
  "semver",
  "thiserror",
  "tracing",
+ "vstd",
  "windows-sys 0.101.0",
 ]
 
