@@ -9,9 +9,9 @@
 
 use std::cmp::Ordering;
 
-use cabin_core::Sysroot;
 #[cfg(verus_only)]
-use cabin_core::{InstructionSet, LanguageStandard, OptLevel, SourceLanguage};
+use cabin_core::SourceLanguage;
+use cabin_core::{InstructionSet, LanguageStandard, OptLevel, Sysroot};
 #[cfg(verus_only)]
 use camino::Utf8Path;
 use camino::Utf8PathBuf;
@@ -50,7 +50,6 @@ pub struct ExSysroot(Sysroot);
 
 #[cfg(verus_only)]
 #[verifier::external_type_specification]
-#[verifier::external_body]
 pub struct ExOptLevel(OptLevel);
 
 #[cfg(verus_only)]
@@ -66,6 +65,88 @@ pub assume_specification[ LanguageStandard::language ](standard: LanguageStandar
     ensures
         language == language_of(standard),
 ;
+
+/// The text [`gnu_std_string`] returns.
+pub uninterp spec fn gnu_std_text(standard: LanguageStandard, gnu_extensions: bool) -> Seq<char>;
+
+/// The `-std=` word of a standard.
+#[verifier::external_body]
+pub fn gnu_std_string(standard: LanguageStandard, gnu_extensions: bool) -> (text: String)
+    ensures
+        text@ == gnu_std_text(standard, gnu_extensions),
+{
+    if gnu_extensions {
+        // The GNU spelling of every ISO level swaps the leading `c`
+        // for `gnu`: `c++20` → `gnu++20`, `c17` → `gnu17`.  The data
+        // model carries ISO levels only; this spelling exists at
+        // lowering time alone.
+        format!("-std=gnu{}", &standard.as_str()[1..])
+    } else {
+        format!("-std={standard}")
+    }
+}
+
+/// Whether `cl` has a stable `/std:` flag for a standard: it stands
+/// for `LanguageStandard::msvc_spelling` returning one, which no
+/// verified code decides.  [`msvc_std_string`] panics when it is false.
+pub uninterp spec fn msvc_has_std(standard: LanguageStandard) -> bool;
+
+/// The text [`msvc_std_string`] returns.
+pub uninterp spec fn msvc_std_text(standard: LanguageStandard) -> Seq<char>;
+
+/// The `/std:` word of a standard.
+#[verifier::external_body]
+pub fn msvc_std_string(standard: LanguageStandard) -> (text: String)
+    requires
+        msvc_has_std(standard),
+    ensures
+        text@ == msvc_std_text(standard),
+{
+    standard
+        .msvc_spelling()
+        .unwrap_or_else(|| {
+            unreachable!(
+                "the planner validates MSVC-dialect standards before lowering; `{standard}` has no stable /std: flag"
+            )
+        })
+        .to_owned()
+}
+
+/// The text [`opt_flag_string`] returns.
+pub uninterp spec fn opt_flag_text(opt: OptLevel) -> Seq<char>;
+
+/// The GCC / Clang `-O` flag of an optimization level.
+#[verifier::external_body]
+pub fn opt_flag_string(opt: OptLevel) -> (text: String)
+    ensures
+        text@ == opt_flag_text(opt),
+{
+    opt.as_flag().to_owned()
+}
+
+/// The text [`isa_flag_string`] returns.
+pub uninterp spec fn isa_flag_text(isa: InstructionSet) -> Seq<char>;
+
+/// The `-m<name>` flag of an instruction set.
+#[verifier::external_body]
+pub fn isa_flag_string(isa: InstructionSet) -> (text: String)
+    ensures
+        text@ == isa_flag_text(isa),
+{
+    format!("-m{}", isa.as_str())
+}
+
+/// The text [`null_device_string`] returns.
+pub uninterp spec fn null_device_text() -> Seq<char>;
+
+/// The path of the host's null device.
+#[verifier::external_body]
+pub fn null_device_string() -> (text: String)
+    ensures
+        text@ == null_device_text(),
+{
+    (if cfg!(windows) { "NUL" } else { "/dev/null" }).to_owned()
+}
 
 /// A clone is the path it was made from.
 pub assume_specification[ <Utf8PathBuf as Clone>::clone ](path: &Utf8PathBuf) -> (copy: Utf8PathBuf)

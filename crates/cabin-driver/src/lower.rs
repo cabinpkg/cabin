@@ -13,8 +13,10 @@ use camino::Utf8PathBuf;
 use vstd::prelude::*;
 
 #[cfg(test)]
+use cabin_core::LanguageStandard;
+#[cfg(test)]
 use cabin_core::{CStandard, CxxStandard};
-use cabin_core::{LanguageStandard, OptLevel, SourceLanguage, Sysroot};
+use cabin_core::{InstructionSet, OptLevel, SourceLanguage, Sysroot};
 
 use crate::action::{
     ArchiveAction, AssembleAction, BuildAction, CollateAction, CompileAction, CompileMode,
@@ -22,13 +24,23 @@ use crate::action::{
 };
 use crate::dialect::Dialect;
 use crate::products::owned;
-use crate::trusted::{leaf_string, path_string, sysroot_is_apple, sysroot_string};
+use crate::trusted::{
+    gnu_std_string, isa_flag_string, leaf_string, msvc_std_string, null_device_string,
+    opt_flag_string, path_string, sysroot_is_apple, sysroot_string,
+};
 #[cfg(verus_only)]
 use crate::{
     action::CollateUnit,
     products::edge_outputs,
-    trusted::{language_of, leaf_text, path_text, sysroot_apple, sysroot_text},
+    trusted::{
+        gnu_std_text, isa_flag_text, language_of, leaf_text, msvc_has_std, msvc_std_text,
+        null_device_text, opt_flag_text, path_text, same_path, sysroot_apple, sysroot_text,
+    },
 };
+#[cfg(verus_only)]
+use cabin_core::LanguageStandard;
+#[cfg(test)]
+const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 
 /// A fully-lowered action: the backend artifact the Ninja writer
 /// renders.
@@ -100,17 +112,12 @@ pub enum LoweredActionKind {
 /// On [`Dialect::Msvc`], panics if a compile's standard has no stable
 /// `/std:` spelling.  The planner keeps such compiles in the graph;
 /// callers must reject them first with
-/// `cabin_build::validate_planned_standards`.  Debug builds also panic
+/// `cabin_build::validate_planned_standards` (see `compile_lowerable`).  Debug builds also panic
 /// on an MSVC compile with `gnu_extensions` set.
 #[must_use]
 #[tracing::instrument(level = "trace", skip_all)]
 pub fn lower(dialect: Dialect, action: &BuildAction) -> LoweredAction {
-    let command = match action {
-        BuildAction::Compile(compile) => compile_command(dialect, compile),
-        // The backend runs a collation itself.
-        _ => Vec::new(),
-    };
-    edge(dialect, action, command)
+    edge(dialect, action)
 }
 
 verus! {
@@ -224,9 +231,7 @@ pub open spec fn edge_depfile(dialect: Dialect, action: BuildAction) -> Option<U
 
 /// What Verus proves of the edge [`lower()`] returns for `action` in
 /// `dialect`: every field the Ninja writer reads is the one the tables
-/// above give, and the command of an archive, a link and an assemble
-/// is the one `command_spec` gives.  A compile's command and a
-/// collation's are unconstrained.
+/// above give, and its command is the one `command_spec` gives.
 pub open spec fn lowers(dialect: Dialect, action: BuildAction, edge: LoweredAction) -> bool {
     &&& edge.kind == edge_kind(action)
     &&& edge.inputs@ == edge_inputs(action)
@@ -235,7 +240,7 @@ pub open spec fn lowers(dialect: Dialect, action: BuildAction, edge: LoweredActi
     &&& edge.stdout == edge_stdout(action)
     &&& edge.dyndep == edge_dyndep(action)
     &&& edge.depfile == edge_depfile(dialect, action)
-    &&& command_spec(dialect, action) matches Some(spec) ==> words(edge.command@) == spec
+    &&& words(edge.command@) == command_spec(dialect, action)
 }
 
 /// The file an edge's standard output is captured to is one of its
@@ -253,60 +258,34 @@ pub proof fn lemma_edge_writes_products(dialect: Dialect, action: BuildAction)
 
 } // verus!
 
-/// The edge that runs `action`: `command` is the command of a compile
-/// or a collation; the other actions build theirs.
-#[verus_spec(edge => ensures lowers(dialect, *action, edge))]
-fn edge(dialect: Dialect, action: &BuildAction, command: Vec<String>) -> LoweredAction {
+/// The edge that runs `action`.
+#[verus_spec(edge =>
+    requires lowerable(dialect, *action),
+    ensures lowers(dialect, *action, edge),
+)]
+fn edge(dialect: Dialect, action: &BuildAction) -> LoweredAction {
     let outputs = owned(action.outputs().as_slice());
     match action {
-        BuildAction::Compile(compile) => lower_compile(dialect, compile, outputs, command),
+        BuildAction::Compile(compile) => lower_compile(dialect, compile, outputs),
         BuildAction::Assemble(assemble) => lower_assemble(dialect, assemble, outputs),
         BuildAction::Archive(archive) => lower_archive(dialect, archive, outputs),
         BuildAction::Link(link) => lower_link(dialect, link, outputs),
-        BuildAction::Collate(collate) => lower_collate(collate, outputs, command),
+        BuildAction::Collate(collate) => lower_collate(collate, outputs),
     }
-}
-
-/// Build the unwrapped compiler argv for a compile action in
-/// `dialect` - the form recorded in `compile_commands.json` (no
-/// compiler wrapper). [`lower()`] prepends the wrapper on top of
-/// this for the run command.
-#[must_use]
-pub fn compile_argv(dialect: Dialect, compile: &CompileAction) -> Vec<String> {
-    match dialect {
-        Dialect::GnuLike => compile_argv_gnu(compile),
-        Dialect::Msvc => compile_argv_msvc(compile),
-    }
-}
-
-/// The command a compile runs: its argv, handed to its scanner or
-/// behind its compiler wrapper.
-fn compile_command(dialect: Dialect, compile: &CompileAction) -> Vec<String> {
-    let mut command = compile_argv(dialect, compile);
-    match (&compile.mode, &compile.compiler_wrapper) {
-        // The scanner takes the compile's command line.
-        (CompileMode::Scan { scanner, .. }, _) => {
-            if let Some(scanner) = scanner {
-                let scan = [scanner.as_str(), "-format=p1689", "--"].map(str::to_owned);
-                command.splice(0..0, scan);
-            }
-        }
-        (_, Some(wrapper)) => command.insert(0, wrapper.to_string()),
-        (_, None) => {}
-    }
-    command
 }
 
 #[verus_spec(edge =>
-    requires outputs@ == edge_outputs(BuildAction::Compile(*compile)),
+    requires
+        outputs@ == edge_outputs(BuildAction::Compile(*compile)),
+        compile_lowerable(dialect, *compile),
     ensures lowers(dialect, BuildAction::Compile(*compile), edge),
 )]
 fn lower_compile(
     dialect: Dialect,
     compile: &CompileAction,
     outputs: Vec<Utf8PathBuf>,
-    command: Vec<String>,
 ) -> LoweredAction {
+    let command = compile_command(dialect, compile);
     let language = compile.standard.language();
     let kind = match (&compile.mode, language) {
         (CompileMode::Object | CompileMode::Precompile(_), SourceLanguage::C) => {
@@ -365,8 +344,7 @@ fn lower_compile(
 
 verus! {
 
-fn lower_collate(collate: &CollateAction, outputs: Vec<Utf8PathBuf>, command: Vec<String>) -> (edge:
-    LoweredAction)
+fn lower_collate(collate: &CollateAction, outputs: Vec<Utf8PathBuf>) -> (edge: LoweredAction)
     requires
         outputs@ == edge_outputs(BuildAction::Collate(*collate)),
     ensures
@@ -391,6 +369,8 @@ fn lower_collate(collate: &CollateAction, outputs: Vec<Utf8PathBuf>, command: Ve
         implicit_inputs.push(dependency.0.clone());
     }
     assert(implicit_inputs@ =~= tables(collate.dependencies@));
+    let command = Vec::new();
+    assert(words(command@) =~= seq![]);
     LoweredAction {
         kind: LoweredActionKind::CollateModules,
         inputs,
@@ -399,351 +379,13 @@ fn lower_collate(collate: &CollateAction, outputs: Vec<Utf8PathBuf>, command: Ve
         stdout: None,
         dyndep: None,
         depfile: None,
+        // The backend runs a collation itself.
         command,
         description: collate.description.clone(),
     }
 }
 
 } // verus!
-
-// ---------------------------------------------------------------
-// GNU / Clang dialect.
-// ---------------------------------------------------------------
-
-fn gnu_std_flag(standard: LanguageStandard, gnu_extensions: bool) -> String {
-    if gnu_extensions {
-        // The GNU spelling of every ISO level swaps the leading `c`
-        // for `gnu`: `c++20` → `gnu++20`, `c17` → `gnu17`.  The data
-        // model carries ISO levels only; this spelling exists at
-        // lowering time alone.
-        format!("-std=gnu{}", &standard.as_str()[1..])
-    } else {
-        format!("-std={standard}")
-    }
-}
-
-/// GNU/Clang compile argv: driver, target and sysroot, provider flags,
-/// standard, profile (`-O<n>` / `-g` / `-DNDEBUG`), the `-MD -MF <depfile>`
-/// (plus `-MT <stamp>` in syntax-only mode) dependency block, defines,
-/// includes, system includes, instruction sets, escape-hatch flags,
-/// and the mode-specific tail.
-const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
-
-#[allow(clippy::too_many_lines)] // the command line, in order
-fn compile_argv_gnu(compile: &CompileAction) -> Vec<String> {
-    let args = &compile.arguments;
-    let mut out: Vec<String> = Vec::new();
-    out.push(compile.compiler.to_string());
-    out.extend(gnu_target_args(&compile.target, &compile.sysroot));
-    out.extend(args.provider_flags.iter().cloned());
-    out.push(gnu_std_flag(compile.standard, compile.gnu_extensions));
-    out.push(args.opt_level.as_flag().to_owned());
-    if args.debug_info {
-        out.push("-g".to_owned());
-    }
-    if args.pic {
-        out.push("-fPIC".to_owned());
-    }
-    if args.define_ndebug {
-        out.push("-DNDEBUG".to_owned());
-    }
-    if let Some(depfile) = &compile.depfile {
-        // `-MD`, not `-MMD`: `-MMD` omits headers found through
-        // system include dirs, so an edit under an `-isystem` path
-        // (an extracted registry package, a pkg-config dir) would
-        // stop invalidating rebuilds.
-        out.push("-MD".to_owned());
-        out.push("-MF".to_owned());
-        out.push(depfile.to_string());
-        // In syntax-only mode `-MT` names the stamp, the edge's
-        // output, as the depfile's target; the driver's default target
-        // is `<source stem>.o`, which this edge does not produce.  A
-        // scan's is its report.
-        if let CompileMode::SyntaxOnly { stamp: output }
-        | CompileMode::Scan { report: output, .. } = &compile.mode
-        {
-            out.push("-MT".to_owned());
-            out.push(output.to_string());
-        }
-        if let CompileMode::Precompile(_) = &compile.mode {
-            out.push("-MT".to_owned());
-            out.push(compile.object.to_string());
-        }
-    }
-    for define in &args.defines {
-        out.push(format!("-D{define}"));
-    }
-    for include in &args.include_dirs {
-        out.push("-I".to_owned());
-        out.push(include.to_string());
-    }
-    // System include dirs come after the user dirs: `-isystem`
-    // paths are searched after every `-I` path, so spelling them
-    // last keeps argv order aligned with the actual search order.
-    for include in &args.system_include_dirs {
-        out.push("-isystem".to_owned());
-        out.push(include.to_string());
-    }
-    out.extend(
-        args.instruction_sets
-            .iter()
-            .map(|isa| format!("-m{}", isa.as_str())),
-    );
-    out.extend(
-        compile
-            .pch
-            .iter()
-            .flat_map(|pch| pch_flags(Dialect::GnuLike, pch)),
-    );
-    out.extend(args.extra_flags.iter().cloned());
-    let scan = matches!(compile.mode, CompileMode::Scan { .. });
-    let format = compile.modules.as_ref().map(|modules| modules.format);
-    // Before the source, whose language `-x` sets.
-    match &compile.modules {
-        Some(modules) if modules.format == ModuleFormat::Clang => {
-            if modules.interface.is_some() {
-                out.extend(["-x", "c++-module"].map(str::to_owned));
-            }
-            if !scan {
-                out.push(format!("@{}", modules.map));
-            }
-        }
-        Some(modules) => {
-            // GCC takes a module extension for a file to link.
-            out.extend(["-fmodules-ts", "-x", "c++"].map(str::to_owned));
-            if !scan {
-                out.push(format!("-fmodule-mapper={}", modules.map));
-                // Without it the depfile gains module rules, which
-                // Ninja cannot read.  It needs `-MD`, and writes a
-                // report of its own, which nothing reads.  GCC 14
-                // derives a missing `-fdeps-target` from `-o` split at
-                // its spaces.
-                if compile.depfile.is_some() {
-                    out.push("-fdeps-format=p1689r5".to_owned());
-                    out.push(format!("-fdeps-file={NULL_DEVICE}"));
-                    out.push(format!("-fdeps-target={}", compile.object));
-                }
-            }
-        }
-        None => {}
-    }
-    match &compile.mode {
-        // GCC reports while it preprocesses, and what it preprocessed
-        // is of no use.
-        CompileMode::Scan { report, .. } if format == Some(ModuleFormat::Gcc) => {
-            out.push("-E".to_owned());
-            out.push(compile.source.to_string());
-            out.push(format!("-fdeps-file={report}"));
-            out.push(format!("-fdeps-target={}", compile.object));
-            out.push("-fdeps-format=p1689r5".to_owned());
-            out.push("-o".to_owned());
-            out.push(NULL_DEVICE.to_owned());
-        }
-        // `clang-scan-deps` reads the compile it reports on.
-        CompileMode::Object | CompileMode::Scan { .. } => {
-            out.push("-c".to_owned());
-            out.push(compile.source.to_string());
-            out.push("-o".to_owned());
-            out.push(compile.object.to_string());
-        }
-        CompileMode::SyntaxOnly { .. } => {
-            out.push(compile.source.to_string());
-            out.push("-fsyntax-only".to_owned());
-        }
-        CompileMode::Precompile(pch) => {
-            if compile.source != pch.header {
-                out.push("-include".to_owned());
-                out.push(pch.header.to_string());
-            }
-            let kind = match compile.standard.language() {
-                SourceLanguage::C => "c-header",
-                SourceLanguage::Cxx => "c++-header",
-            };
-            out.extend(["-x", kind].map(str::to_owned));
-            out.push(compile.source.to_string());
-            out.push("-o".to_owned());
-            out.push(compile.object.to_string());
-        }
-    }
-    out
-}
-
-/// What makes a compile read `pch`, ahead of the flags a user adds,
-/// one of which could be a forced include of its own: GCC uses a
-/// `.gch` only for the first.
-fn pch_flags(dialect: Dialect, pch: &PchUse) -> Vec<String> {
-    match (pch, dialect) {
-        (PchUse::Text(header), Dialect::GnuLike) => vec!["-include".to_owned(), header.to_string()],
-        (PchUse::Text(header), Dialect::Msvc) => vec![format!("/FI{header}")],
-        (PchUse::Binary(pch), _) => match (pch.format, &pch.stub) {
-            (PchFormat::Gcc, Some(stub)) => {
-                vec![
-                    "-Winvalid-pch".to_owned(),
-                    // So a compiler cache that preprocesses first reads
-                    // the `.gch` there too, not the stub.
-                    "-fpch-preprocess".to_owned(),
-                    "-include".to_owned(),
-                    stub.to_string(),
-                ]
-            }
-            (PchFormat::Clang, _) => vec!["-include-pch".to_owned(), pch.artifact.to_string()],
-            (PchFormat::Msvc, _) => vec![
-                format!("/Yu{}", pch.header),
-                format!("/FI{}", pch.header),
-                format!("/Fp{}", pch.artifact),
-            ],
-            (PchFormat::Gcc, None) => unreachable!("the planner gives GCC's header a stub"),
-        },
-    }
-}
-
-// ---------------------------------------------------------------
-// MSVC (`cl.exe` / `lib.exe`) dialect.
-// ---------------------------------------------------------------
-
-fn msvc_std_flag(standard: LanguageStandard) -> &'static str {
-    standard.msvc_spelling().unwrap_or_else(|| {
-        unreachable!(
-            "the planner validates MSVC-dialect standards before lowering; `{standard}` has no stable /std: flag"
-        )
-    })
-}
-
-/// The `cl.exe` flag that forces the source's language, prepended to the
-/// file name (`/Tp<file>` for C++, `/Tc<file>` for C).
-///
-/// `cl` infers language from extension and only defaults `.cpp` / `.cxx`
-/// to C++; Cabin also classifies `.cc`, `.c++`, and `.C` as C++ (and
-/// `.c` as C).  Forcing the language makes every supported extension
-/// compile as the language Cabin classified it.
-fn msvc_source_flag(language: SourceLanguage) -> &'static str {
-    match language {
-        SourceLanguage::C => "/Tc",
-        SourceLanguage::Cxx => "/Tp",
-    }
-}
-
-fn msvc_opt_flag(opt: OptLevel) -> &'static str {
-    match opt {
-        OptLevel::O0 => "/Od",
-        OptLevel::O1 | OptLevel::S | OptLevel::Z => "/O1",
-        // cl.exe has no `/O3`; `/O2` is its maximum speed setting.
-        OptLevel::O2 | OptLevel::O3 => "/O2",
-    }
-}
-
-/// MSVC `cl.exe` compile argv: the GNU layout with `cl` spellings,
-/// plus `/nologo`, `/utf-8`, `/bigobj`, and `/EHsc` (C++ only).  `/Z7` embeds
-/// debug info in each object, so parallel compiles never contend on a
-/// shared PDB.  The mode-specific tail is `/c /Tp<src> /Fo<obj>` or
-/// `/Tp<src> /Zs`, with `/Tc` for C.
-fn compile_argv_msvc(compile: &CompileAction) -> Vec<String> {
-    debug_assert!(
-        !compile.gnu_extensions,
-        "the planner rejects `gnu-extensions` on the MSVC dialect before lowering"
-    );
-    let args = &compile.arguments;
-    let mut out: Vec<String> = vec![compile.compiler.to_string(), "/nologo".to_owned()];
-    // GCC and Clang interpret source files as UTF-8 by default, while
-    // `cl` falls back to the machine's active code page unless told
-    // otherwise.  Pinning `/utf-8` makes the dialects agree on what a
-    // source file means, and lets UTF-8-requiring headers (e.g.
-    // {fmt}'s `static_assert` on the literal encoding) compile out of
-    // the box.  Every `cl` new enough to pass Cabin's `/std:`
-    // validation (19.10+) understands the flag, as does `clang-cl`.
-    out.push("/utf-8".to_owned());
-    // Without `/bigobj`, `cl` fails a translation unit that needs
-    // more than 65,279 sections (C1128), which template-heavy headers
-    // reach.  `clang-cl` accepts the flag and ignores it: LLVM picks
-    // the object format from the section count.
-    out.push("/bigobj".to_owned());
-    out.extend(args.provider_flags.iter().cloned());
-    out.push(msvc_std_flag(compile.standard).to_owned());
-    if compile.standard.language() == SourceLanguage::Cxx {
-        out.push("/EHsc".to_owned());
-    }
-    out.push(msvc_opt_flag(args.opt_level).to_owned());
-    if args.debug_info {
-        out.push("/Z7".to_owned());
-    }
-    if args.define_ndebug {
-        out.push("/DNDEBUG".to_owned());
-    }
-    if args.dynamic_runtime {
-        out.push("/MD".to_owned());
-    }
-    // `/showIncludes` drives Ninja's `deps = msvc`.  Emitted whenever
-    // the planner asked for dependency tracking, matching the GNU
-    // dialect's `-MD -MF` condition, unless `clang-cl` writes the
-    // depfile itself, with the GNU dialect's `-MT` for a check.
-    if let Some(depfile) = &compile.depfile {
-        if compile.clang_depfile {
-            out.push("/clang:-MD".to_owned());
-            out.push(format!("/clang:-MF{depfile}"));
-            if let CompileMode::SyntaxOnly { stamp } = &compile.mode {
-                out.push(format!("/clang:-MT{stamp}"));
-            }
-        } else {
-            out.push("/showIncludes".to_owned());
-        }
-    }
-    for define in &args.defines {
-        out.push(format!("/D{define}"));
-    }
-    for include in &args.include_dirs {
-        out.push("/I".to_owned());
-        out.push(include.to_string());
-    }
-    // `/external:I` marks the directory as external; `/external:W0`
-    // (emitted once, ahead of the block) silences warnings inside
-    // those headers, matching the GNU dialect's `-isystem`
-    // semantics.  The planner only populates the system bucket when
-    // the detected `cl` / `clang-cl` understands `/external:`.
-    if !args.system_include_dirs.is_empty() {
-        out.push("/external:W0".to_owned());
-    }
-    for include in &args.system_include_dirs {
-        out.push("/external:I".to_owned());
-        out.push(include.to_string());
-    }
-    out.extend(
-        args.instruction_sets
-            .iter()
-            .map(|isa| format!("-m{}", isa.as_str())),
-    );
-    out.extend(
-        compile
-            .pch
-            .iter()
-            .flat_map(|pch| pch_flags(Dialect::Msvc, pch)),
-    );
-    if let CompileMode::Precompile(pch) = &compile.mode {
-        out.push(format!("/Yc{}", pch.header));
-        out.push(format!("/FI{}", pch.header));
-        out.push(format!("/Fp{}", pch.artifact));
-    }
-    out.extend(args.extra_flags.iter().cloned());
-    let source = format!(
-        "{}{}",
-        msvc_source_flag(compile.standard.language()),
-        compile.source.as_str()
-    );
-    match &compile.mode {
-        CompileMode::Object | CompileMode::Precompile(_) => {
-            out.push("/c".to_owned());
-            out.push(source);
-            out.push(format!("/Fo{}", compile.object));
-        }
-        CompileMode::SyntaxOnly { .. } => {
-            out.push(source);
-            out.push("/Zs".to_owned());
-        }
-        CompileMode::Scan { .. } => {
-            unreachable!("the planner scans for C++ modules only with GCC and Clang")
-        }
-    }
-    out
-}
 
 // ---------------------------------------------------------------
 // The argv of an archive, a link and an assemble.
@@ -944,8 +586,315 @@ pub open spec fn msvc_assemble_words(assemble: AssembleAction) -> Seq<Seq<char>>
     ]
 }
 
-/// The tool `action`'s command runs, when `lower()` builds the
-/// command: the archiver, the linker or the assembler.
+/// `flag`, when `on`.
+pub open spec fn flag_if(on: bool, flag: Seq<char>) -> Seq<Seq<char>> {
+    if on {
+        seq![flag]
+    } else {
+        seq![]
+    }
+}
+
+/// The `-m<name>` word of each of `sets`.
+pub open spec fn isa_words(sets: Seq<InstructionSet>) -> Seq<Seq<char>> {
+    sets.map_values(|isa: InstructionSet| isa_flag_text(isa))
+}
+
+/// Whether `pch` is one the planner lowers: GCC's has a stub.
+pub open spec fn pch_lowerable(pch: PchUse) -> bool {
+    match pch {
+        PchUse::Binary(binary) => !(binary.format is Gcc && binary.stub is None),
+        PchUse::Text(_) => true,
+    }
+}
+
+/// What `lower()` leaves to its callers: the compile's precompiled
+/// header is one the planner lowers, and on the MSVC dialect it is
+/// not a scan (GCC and Clang scan) and its standard has a `/std:`
+/// flag, which `cabin_build::validate_planned_standards` checks.
+pub open spec fn compile_lowerable(dialect: Dialect, compile: CompileAction) -> bool {
+    &&& compile.pch matches Some(pch) ==> pch_lowerable(pch)
+    &&& dialect is Msvc ==> !(compile.mode is Scan) && msvc_has_std(compile.standard)
+        && !compile.gnu_extensions
+}
+
+/// What a compile reads of `pch`, ahead of the flags a user adds.
+pub open spec fn pch_words(dialect: Dialect, pch: PchUse) -> Seq<Seq<char>> {
+    match pch {
+        PchUse::Text(header) => match dialect {
+            Dialect::GnuLike => seq!["-include"@, path_text(header)],
+            Dialect::Msvc => seq!["/FI"@ + path_text(header)],
+        },
+        PchUse::Binary(binary) => match binary.format {
+            PchFormat::Gcc => match binary.stub {
+                Some(stub) => seq![
+                    "-Winvalid-pch"@,
+                    "-fpch-preprocess"@,
+                    "-include"@,
+                    path_text(stub),
+                ],
+                None => seq![],
+            },
+            PchFormat::Clang => seq!["-include-pch"@, path_text(binary.artifact)],
+            PchFormat::Msvc => seq![
+                "/Yu"@ + path_text(binary.header),
+                "/FI"@ + path_text(binary.header),
+                "/Fp"@ + path_text(binary.artifact),
+            ],
+        },
+    }
+}
+
+/// What a compile reads of its precompiled header, if it has one.
+pub open spec fn pch_option_words(dialect: Dialect, pch: Option<PchUse>) -> Seq<Seq<char>> {
+    match pch {
+        Some(pch) => pch_words(dialect, pch),
+        None => seq![],
+    }
+}
+
+/// A GNU compile's driver, target and sysroot, provider flags,
+/// standard, optimization level and profile flags.
+pub open spec fn gnu_compile_head_words(compile: CompileAction) -> Seq<Seq<char>> {
+    let args = compile.arguments;
+    seq![path_text(compile.compiler)] + target_words(compile.target, compile.sysroot) + words(
+        args.provider_flags@,
+    ) + seq![gnu_std_text(compile.standard, compile.gnu_extensions), opt_flag_text(args.opt_level)]
+        + flag_if(args.debug_info, "-g"@) + flag_if(args.pic, "-fPIC"@) + flag_if(
+        args.define_ndebug,
+        "-DNDEBUG"@,
+    )
+}
+
+/// A GNU compile's `-MD -MF <depfile>` and the `-MT` its mode needs:
+/// the stamp of a syntax check, the report of a scan, the object of a
+/// precompile.
+pub open spec fn gnu_compile_dep_words(compile: CompileAction) -> Seq<Seq<char>> {
+    match compile.depfile {
+        None => seq![],
+        Some(depfile) => gnu_depfile_words(compile.depfile) + match compile.mode {
+            CompileMode::SyntaxOnly { stamp } => seq!["-MT"@, path_text(stamp)],
+            CompileMode::Scan { report, .. } => seq!["-MT"@, path_text(report)],
+            CompileMode::Precompile(_) => seq!["-MT"@, path_text(compile.object)],
+            CompileMode::Object => seq![],
+        },
+    }
+}
+
+/// A GNU compile's defines, include directories, system include
+/// directories and instruction sets.
+pub open spec fn gnu_compile_include_words(compile: CompileAction) -> Seq<Seq<char>> {
+    let args = compile.arguments;
+    wrapped("-D"@, words(args.defines@), ""@) + grouped(seq!["-I"@], texts(args.include_dirs@))
+        + grouped(seq!["-isystem"@], texts(args.system_include_dirs@)) + isa_words(
+        args.instruction_sets@,
+    )
+}
+
+/// What a GNU compile says of its modules, ahead of the source.
+pub open spec fn gnu_compile_module_words(compile: CompileAction) -> Seq<Seq<char>> {
+    let scan = compile.mode is Scan;
+    match compile.modules {
+        None => seq![],
+        Some(modules) => match modules.format {
+            ModuleFormat::Clang => (if modules.interface is Some {
+                seq!["-x"@, "c++-module"@]
+            } else {
+                seq![]
+            }) + (if scan {
+                seq![]
+            } else {
+                seq!["@"@ + path_text(modules.map)]
+            }),
+            ModuleFormat::Gcc => seq!["-fmodules-ts"@, "-x"@, "c++"@] + (if scan {
+                seq![]
+            } else {
+                seq!["-fmodule-mapper="@ + path_text(modules.map)] + (if compile.depfile is Some {
+                    seq![
+                        "-fdeps-format=p1689r5"@,
+                        "-fdeps-file="@ + null_device_text(),
+                        "-fdeps-target="@ + path_text(compile.object),
+                    ]
+                } else {
+                    seq![]
+                })
+            }),
+        },
+    }
+}
+
+/// The source and what the mode does with it, at the end of a GNU
+/// compile.
+pub open spec fn gnu_compile_mode_words(compile: CompileAction) -> Seq<Seq<char>> {
+    let compiled = seq!["-c"@, path_text(compile.source), "-o"@, path_text(compile.object)];
+    match compile.mode {
+        CompileMode::Scan { report, .. } => if compile.modules matches Some(modules)
+            && modules.format is Gcc {
+            seq![
+                "-E"@,
+                path_text(compile.source),
+                "-fdeps-file="@ + path_text(report),
+                "-fdeps-target="@ + path_text(compile.object),
+                "-fdeps-format=p1689r5"@,
+                "-o"@,
+                null_device_text(),
+            ]
+        } else {
+            compiled
+        },
+        CompileMode::Object => compiled,
+        CompileMode::SyntaxOnly { .. } => seq![path_text(compile.source), "-fsyntax-only"@],
+        CompileMode::Precompile(pch) => (if same_path(compile.source, pch.header) {
+            seq![]
+        } else {
+            seq!["-include"@, path_text(pch.header)]
+        }) + seq![
+            "-x"@,
+            match language_of(compile.standard) {
+                SourceLanguage::C => "c-header"@,
+                SourceLanguage::Cxx => "c++-header"@,
+            },
+            path_text(compile.source),
+            "-o"@,
+            path_text(compile.object),
+        ],
+    }
+}
+
+/// The words of a GNU/Clang compile.
+pub open spec fn gnu_compile_words(compile: CompileAction) -> Seq<Seq<char>> {
+    gnu_compile_head_words(compile) + gnu_compile_dep_words(compile) + gnu_compile_include_words(
+        compile,
+    ) + pch_option_words(Dialect::GnuLike, compile.pch) + words(compile.arguments.extra_flags@)
+        + gnu_compile_module_words(compile) + gnu_compile_mode_words(compile)
+}
+
+/// The `cl` word that forces the language of the source.
+pub open spec fn msvc_source_text(language: SourceLanguage) -> Seq<char> {
+    match language {
+        SourceLanguage::C => "/Tc"@,
+        SourceLanguage::Cxx => "/Tp"@,
+    }
+}
+
+/// The `cl` flag of an optimization level.
+pub open spec fn msvc_opt_text(opt: OptLevel) -> Seq<char> {
+    match opt {
+        OptLevel::O0 => "/Od"@,
+        OptLevel::O1 | OptLevel::S | OptLevel::Z => "/O1"@,
+        OptLevel::O2 | OptLevel::O3 => "/O2"@,
+    }
+}
+
+/// An MSVC compile's driver, `/nologo`, `/utf-8`, `/bigobj`, provider
+/// flags, standard, optimization level and profile flags.
+pub open spec fn msvc_compile_head_words(compile: CompileAction) -> Seq<Seq<char>> {
+    let args = compile.arguments;
+    seq![path_text(compile.compiler), "/nologo"@, "/utf-8"@, "/bigobj"@] + words(
+        args.provider_flags@,
+    ) + seq![msvc_std_text(compile.standard)] + flag_if(
+        language_of(compile.standard) is Cxx,
+        "/EHsc"@,
+    ) + seq![msvc_opt_text(args.opt_level)] + flag_if(args.debug_info, "/Z7"@) + flag_if(
+        args.define_ndebug,
+        "/DNDEBUG"@,
+    ) + flag_if(args.dynamic_runtime, "/MD"@)
+}
+
+/// How an MSVC compile has its includes reported: `clang-cl` writes
+/// the depfile, `cl` prints `/showIncludes`.
+pub open spec fn msvc_compile_dep_words(compile: CompileAction) -> Seq<Seq<char>> {
+    match compile.depfile {
+        None => seq![],
+        Some(depfile) => if compile.clang_depfile {
+            seq!["/clang:-MD"@, "/clang:-MF"@ + path_text(depfile)] + match compile.mode {
+                CompileMode::SyntaxOnly { stamp } => seq!["/clang:-MT"@ + path_text(stamp)],
+                _ => seq![],
+            }
+        } else {
+            seq!["/showIncludes"@]
+        },
+    }
+}
+
+/// An MSVC compile's defines, include directories, system include
+/// directories and instruction sets.
+pub open spec fn msvc_compile_include_words(compile: CompileAction) -> Seq<Seq<char>> {
+    let args = compile.arguments;
+    wrapped("/D"@, words(args.defines@), ""@) + grouped(seq!["/I"@], texts(args.include_dirs@))
+        + flag_if(args.system_include_dirs@.len() > 0, "/external:W0"@) + grouped(
+        seq!["/external:I"@],
+        texts(args.system_include_dirs@),
+    ) + isa_words(args.instruction_sets@)
+}
+
+/// What an MSVC precompile says of the header it writes.
+pub open spec fn msvc_precompile_words(compile: CompileAction) -> Seq<Seq<char>> {
+    match compile.mode {
+        CompileMode::Precompile(pch) => seq![
+            "/Yc"@ + path_text(pch.header),
+            "/FI"@ + path_text(pch.header),
+            "/Fp"@ + path_text(pch.artifact),
+        ],
+        _ => seq![],
+    }
+}
+
+/// The source and what the mode does with it, at the end of an MSVC
+/// compile.
+pub open spec fn msvc_compile_mode_words(compile: CompileAction) -> Seq<Seq<char>> {
+    let source = msvc_source_text(language_of(compile.standard)) + path_text(compile.source);
+    match compile.mode {
+        CompileMode::Object | CompileMode::Precompile(_) => seq![
+            "/c"@,
+            source,
+            "/Fo"@ + path_text(compile.object),
+        ],
+        CompileMode::SyntaxOnly { .. } => seq![source, "/Zs"@],
+        CompileMode::Scan { .. } => seq![],
+    }
+}
+
+/// The words of an MSVC compile.
+pub open spec fn msvc_compile_words(compile: CompileAction) -> Seq<Seq<char>> {
+    msvc_compile_head_words(compile) + msvc_compile_dep_words(compile) + msvc_compile_include_words(
+        compile,
+    ) + pch_option_words(Dialect::Msvc, compile.pch) + msvc_precompile_words(compile) + words(
+        compile.arguments.extra_flags@,
+    ) + msvc_compile_mode_words(compile)
+}
+
+/// The words of a compile's compiler command line, without a scanner
+/// or a compiler wrapper in front.
+pub open spec fn compile_argv_words(dialect: Dialect, compile: CompileAction) -> Seq<Seq<char>> {
+    match dialect {
+        Dialect::GnuLike => gnu_compile_words(compile),
+        Dialect::Msvc => msvc_compile_words(compile),
+    }
+}
+
+/// What goes in front of a compile's argv: its scanner, or its
+/// compiler wrapper.  A scan takes no wrapper.
+pub open spec fn compile_front_words(compile: CompileAction) -> Seq<Seq<char>> {
+    match compile.mode {
+        CompileMode::Scan { scanner, .. } => match scanner {
+            Some(scanner) => seq![path_text(scanner), "-format=p1689"@, "--"@],
+            None => seq![],
+        },
+        _ => match compile.compiler_wrapper {
+            Some(wrapper) => seq![path_text(wrapper)],
+            None => seq![],
+        },
+    }
+}
+
+/// The words of a compile's command.
+pub open spec fn compile_command_words(dialect: Dialect, compile: CompileAction) -> Seq<Seq<char>> {
+    compile_front_words(compile) + compile_argv_words(dialect, compile)
+}
+
+/// The tool `action`'s command runs, when it is one tool: the
+/// archiver, the linker or the assembler.
 pub open spec fn command_tool(action: BuildAction) -> Option<Utf8PathBuf> {
     match action {
         BuildAction::Archive(archive) => Some(archive.archiver),
@@ -955,32 +904,30 @@ pub open spec fn command_tool(action: BuildAction) -> Option<Utf8PathBuf> {
     }
 }
 
-/// The words of the command of `action` in `dialect`, when `lower()`
-/// builds it: an archive, a link and an assemble.  A compile's
-/// command is left to `compile_command`, which nothing here proves,
-/// and a collation has none: `cabin-ninja` writes its own.
-pub open spec fn command_spec(dialect: Dialect, action: BuildAction) -> Option<Seq<Seq<char>>> {
+/// The words of the command of `action` in `dialect`.  A collation
+/// has none: `cabin-ninja` writes its own.
+pub open spec fn command_spec(dialect: Dialect, action: BuildAction) -> Seq<Seq<char>> {
     match action {
-        BuildAction::Archive(archive) => Some(
-            match dialect {
-                Dialect::GnuLike => gnu_archive_words(archive),
-                Dialect::Msvc => msvc_archive_words(archive),
-            },
-        ),
-        BuildAction::Link(link) => Some(
-            match dialect {
-                Dialect::GnuLike => gnu_link_words(link),
-                Dialect::Msvc => msvc_link_words(link),
-            },
-        ),
-        BuildAction::Assemble(assemble) => Some(
-            match dialect {
-                Dialect::GnuLike => gnu_assemble_words(assemble),
-                Dialect::Msvc => msvc_assemble_words(assemble),
-            },
-        ),
-        _ => None,
+        BuildAction::Archive(archive) => match dialect {
+            Dialect::GnuLike => gnu_archive_words(archive),
+            Dialect::Msvc => msvc_archive_words(archive),
+        },
+        BuildAction::Link(link) => match dialect {
+            Dialect::GnuLike => gnu_link_words(link),
+            Dialect::Msvc => msvc_link_words(link),
+        },
+        BuildAction::Assemble(assemble) => match dialect {
+            Dialect::GnuLike => gnu_assemble_words(assemble),
+            Dialect::Msvc => msvc_assemble_words(assemble),
+        },
+        BuildAction::Compile(compile) => compile_command_words(dialect, compile),
+        BuildAction::Collate(_) => seq![],
     }
+}
+
+/// What `action` owes `lower()`: only a compile owes anything.
+pub open spec fn lowerable(dialect: Dialect, action: BuildAction) -> bool {
+    action matches BuildAction::Compile(compile) ==> compile_lowerable(dialect, compile)
 }
 
 // What the specs say.
@@ -1001,10 +948,10 @@ pub open spec fn has_run(w: Seq<Seq<char>>, run: Seq<Seq<char>>) -> bool {
 /// is the archiver, the linker and the assembler.
 pub proof fn lemma_command_tool(dialect: Dialect, action: BuildAction)
     requires
-        command_spec(dialect, action) is Some,
+        command_tool(action) is Some,
     ensures
-        command_spec(dialect, action).unwrap().len() > 0,
-        command_spec(dialect, action).unwrap()[0] == path_text(command_tool(action).unwrap()),
+        command_spec(dialect, action).len() > 0,
+        command_spec(dialect, action)[0] == path_text(command_tool(action).unwrap()),
 {
 }
 
@@ -1036,13 +983,9 @@ proof fn lemma_msvc_link_inputs(link: LinkAction)
 /// words, in order, duplicates kept, with nothing between them.
 pub proof fn lemma_command_inputs(dialect: Dialect, action: BuildAction)
     requires
-        command_spec(dialect, action) is Some,
         action is Archive || action is Link,
     ensures
-        has_run(
-            command_spec(dialect, action).unwrap(),
-            texts(edge_inputs(action)),
-        ),
+        has_run(command_spec(dialect, action), texts(edge_inputs(action))),
 {
     match action {
         BuildAction::Archive(archive) => {
@@ -1068,11 +1011,11 @@ pub proof fn lemma_command_inputs(dialect: Dialect, action: BuildAction)
 /// The source of an assemble is a word of its command.
 pub proof fn lemma_assemble_source(dialect: Dialect, assemble: AssembleAction)
     ensures
-        command_spec(dialect, BuildAction::Assemble(assemble)).unwrap().contains(
+        command_spec(dialect, BuildAction::Assemble(assemble)).contains(
             path_text(assemble.source),
         ),
 {
-    let w = command_spec(dialect, BuildAction::Assemble(assemble)).unwrap();
+    let w = command_spec(dialect, BuildAction::Assemble(assemble));
     match dialect {
         Dialect::GnuLike => assert(w[w.len() - 3] == path_text(assemble.source)),
         Dialect::Msvc => assert(w[w.len() - 1] == path_text(assemble.source)),
@@ -1081,7 +1024,7 @@ pub proof fn lemma_assemble_source(dialect: Dialect, assemble: AssembleAction)
 
 /// What `lemma_command_output` says of the command's words.
 pub open spec fn output_named(dialect: Dialect, action: BuildAction) -> bool {
-    let w = command_spec(dialect, action).unwrap();
+    let w = command_spec(dialect, action);
     let output = path_text(edge_outputs(action)[0]);
     match (dialect, action) {
         (Dialect::GnuLike, BuildAction::Archive(_)) => w.len() > 2 && w[2] == output,
@@ -1105,7 +1048,7 @@ pub open spec fn output_named(dialect: Dialect, action: BuildAction) -> bool {
 /// before its source, the last word.
 pub proof fn lemma_command_output(dialect: Dialect, action: BuildAction)
     requires
-        command_spec(dialect, action) is Some,
+        command_tool(action) is Some,
     ensures
         output_named(dialect, action),
 {
@@ -1174,7 +1117,7 @@ pub proof fn lemma_command_output(dialect: Dialect, action: BuildAction)
 pub proof fn lemma_assemble_depfile(dialect: Dialect, assemble: AssembleAction)
     ensures
         edge_depfile(dialect, BuildAction::Assemble(assemble)) matches Some(depfile) ==> has_run(
-            command_spec(dialect, BuildAction::Assemble(assemble)).unwrap(),
+            command_spec(dialect, BuildAction::Assemble(assemble)),
             seq!["-MD"@, "-MF"@, path_text(depfile)],
         ),
 {
@@ -1197,6 +1140,806 @@ pub proof fn lemma_gnu_link_libs(link: LinkAction)
         ),
 {
     lemma_run(gnu_link_head_words(link), gnu_link_middle(link), gnu_link_tail_words(link));
+}
+
+pub open spec fn scan_report(mode: CompileMode) -> Utf8PathBuf {
+    match mode {
+        CompileMode::Scan { report, .. } => report,
+        _ => arbitrary(),
+    }
+}
+
+pub open spec fn syntax_stamp(mode: CompileMode) -> Utf8PathBuf {
+    match mode {
+        CompileMode::SyntaxOnly { stamp } => stamp,
+        _ => arbitrary(),
+    }
+}
+
+pub open spec fn gcc_modules(compile: CompileAction) -> bool {
+    compile.modules matches Some(modules) && modules.format is Gcc
+}
+
+/// A run of the words of a compile's argv is a run of the words of
+/// its command, whatever the scanner or the wrapper puts in front.
+proof fn lemma_command_has_run(dialect: Dialect, compile: CompileAction, run: Seq<Seq<char>>)
+    requires
+        has_run(compile_argv_words(dialect, compile), run),
+    ensures
+        has_run(compile_command_words(dialect, compile), run),
+{
+    let argv = compile_argv_words(dialect, compile);
+    let k = choose|k: int|
+        0 <= k && k + run.len() <= argv.len() && #[trigger] argv.subrange(k, k + run.len() as int)
+            == run;
+    let front = compile_front_words(compile);
+    let w = compile_command_words(dialect, compile);
+    assert(w =~= front + argv);
+    assert(w.subrange(front.len() + k, front.len() + k + run.len() as int) =~= run);
+}
+
+/// A run of the words of a compile's argv is a run of the words of
+/// its command, whatever the scanner or the wrapper puts in front.
+proof fn lemma_command_run(
+    dialect: Dialect,
+    compile: CompileAction,
+    pre: Seq<Seq<char>>,
+    run: Seq<Seq<char>>,
+    post: Seq<Seq<char>>,
+)
+    requires
+        compile_argv_words(dialect, compile) =~= pre + run + post,
+    ensures
+        has_run(compile_command_words(dialect, compile), run),
+{
+    let front = compile_front_words(compile);
+    let w = compile_command_words(dialect, compile);
+    assert(w =~= front + (pre + run + post));
+    lemma_run(front + pre, run, post);
+    assert(w =~= (front + pre) + run + post);
+    let k = (front + pre).len() as int;
+    assert(w.subrange(k, k + run.len()) == run);
+}
+
+/// The depfile of a GNU/Clang compile is the one the edge reads, and
+/// the command asks the compiler to write it: `-MD -MF <depfile>`.
+/// The converse is false of the whole command: a provider flag or an
+/// `extra_flags` entry may spell `-MD`.  Of the part that Cabin
+/// builds it holds: with no depfile `gnu_compile_dep_words` is empty.
+#[verifier::spinoff_prover]
+pub proof fn lemma_gnu_compile_depfile(compile: CompileAction)
+    ensures
+        edge_depfile(Dialect::GnuLike, BuildAction::Compile(compile)) == compile.depfile,
+        compile.depfile matches Some(depfile) ==> has_run(
+            compile_command_words(Dialect::GnuLike, compile),
+            seq!["-MD"@, "-MF"@, path_text(depfile)],
+        ),
+        compile.depfile is None ==> gnu_compile_dep_words(compile) =~= seq![],
+{
+    hide(gnu_compile_head_words);
+    hide(gnu_compile_include_words);
+    hide(pch_option_words);
+    hide(gnu_compile_module_words);
+    hide(gnu_compile_mode_words);
+    if let Some(depfile) = compile.depfile {
+        let run = seq!["-MD"@, "-MF"@, path_text(depfile)];
+        let pre = gnu_compile_head_words(compile);
+        let post = (gnu_compile_dep_words(compile).skip(3)) + gnu_compile_include_words(compile)
+            + pch_option_words(Dialect::GnuLike, compile.pch)
+            + words(compile.arguments.extra_flags@) + gnu_compile_module_words(compile)
+            + gnu_compile_mode_words(compile);
+        assert(gnu_compile_dep_words(compile).take(3) =~= run);
+        assert(compile_argv_words(Dialect::GnuLike, compile) =~= pre + run + post);
+        lemma_command_run(Dialect::GnuLike, compile, pre, run, post);
+    }
+}
+
+/// On the MSVC dialect `clang-cl` writes the depfile the edge reads:
+/// `/clang:-MF<depfile>`.  `cl` has none, and prints `/showIncludes`
+/// instead, so the edge has no depfile.
+pub proof fn lemma_msvc_compile_depfile(compile: CompileAction)
+    ensures
+        compile.clang_depfile ==> edge_depfile(Dialect::Msvc, BuildAction::Compile(compile))
+            == compile.depfile,
+        !compile.clang_depfile ==> edge_depfile(Dialect::Msvc, BuildAction::Compile(compile))
+            is None,
+        compile.clang_depfile ==> (compile.depfile matches Some(depfile) ==> has_run(
+            compile_command_words(Dialect::Msvc, compile),
+            seq!["/clang:-MD"@, "/clang:-MF"@ + path_text(depfile)],
+        )),
+        !compile.clang_depfile && compile.depfile is Some ==> has_run(
+            compile_command_words(Dialect::Msvc, compile),
+            seq!["/showIncludes"@],
+        ),
+{
+    hide(msvc_compile_head_words);
+    hide(msvc_compile_include_words);
+    hide(pch_option_words);
+    hide(msvc_precompile_words);
+    hide(msvc_compile_mode_words);
+    if let Some(depfile) = compile.depfile {
+        let pre = msvc_compile_head_words(compile);
+        let rest = msvc_compile_include_words(compile) + pch_option_words(
+            Dialect::Msvc,
+            compile.pch,
+        ) + msvc_precompile_words(compile) + words(compile.arguments.extra_flags@)
+            + msvc_compile_mode_words(compile);
+        let run = if compile.clang_depfile {
+            seq!["/clang:-MD"@, "/clang:-MF"@ + path_text(depfile)]
+        } else {
+            seq!["/showIncludes"@]
+        };
+        let mt = msvc_compile_dep_words(compile).skip(run.len() as int);
+        assert(msvc_compile_dep_words(compile) =~= run + mt);
+        assert(compile_argv_words(Dialect::Msvc, compile) =~= pre + run + (mt + rest));
+        lemma_command_run(Dialect::Msvc, compile, pre, run, mt + rest);
+    }
+}
+
+/// An object or a precompiled header is the first output of the
+/// edge and its name ends the command: `-o <object>` on GNU/Clang,
+/// the one word `/Fo<object>` on MSVC.  GCC's scan names its report,
+/// the first output of its edge, as `-fdeps-file=<report>`.
+pub proof fn lemma_compile_output(dialect: Dialect, compile: CompileAction)
+    requires
+        compile_lowerable(dialect, compile),
+    ensures
+        (compile.mode is Object || compile.mode is Precompile) ==> {
+            &&& edge_outputs(BuildAction::Compile(compile))[0] == compile.object
+            &&& match dialect {
+                Dialect::GnuLike => has_suffix(
+                    compile_command_words(dialect, compile),
+                    seq!["-o"@, path_text(compile.object)],
+                ),
+                Dialect::Msvc => has_suffix(
+                    compile_command_words(dialect, compile),
+                    seq!["/Fo"@ + path_text(compile.object)],
+                ),
+            }
+        },
+        (dialect is GnuLike && compile.mode is Scan && gcc_modules(compile)) ==> {
+            &&& edge_outputs(BuildAction::Compile(compile))[0] == scan_report(compile.mode)
+            &&& has_run(
+                compile_command_words(dialect, compile),
+                seq!["-fdeps-file="@ + path_text(scan_report(compile.mode))],
+            )
+        },
+{
+    hide(gnu_compile_head_words);
+    hide(gnu_compile_dep_words);
+    hide(gnu_compile_include_words);
+    hide(pch_option_words);
+    hide(gnu_compile_module_words);
+    hide(msvc_compile_head_words);
+    hide(msvc_compile_dep_words);
+    hide(msvc_compile_include_words);
+    hide(msvc_precompile_words);
+    let before = match dialect {
+        Dialect::GnuLike => gnu_compile_head_words(compile) + gnu_compile_dep_words(compile)
+            + gnu_compile_include_words(compile) + pch_option_words(dialect, compile.pch)
+            + words(compile.arguments.extra_flags@) + gnu_compile_module_words(compile),
+        Dialect::Msvc => msvc_compile_head_words(compile) + msvc_compile_dep_words(compile)
+            + msvc_compile_include_words(compile) + pch_option_words(dialect, compile.pch)
+            + msvc_precompile_words(compile) + words(compile.arguments.extra_flags@),
+    };
+    let mode = match dialect {
+        Dialect::GnuLike => gnu_compile_mode_words(compile),
+        Dialect::Msvc => msvc_compile_mode_words(compile),
+    };
+    assert(compile_argv_words(dialect, compile) =~= before + mode);
+    match compile.mode {
+        CompileMode::Object | CompileMode::Precompile(_) => match dialect {
+            Dialect::GnuLike => {
+                let n = mode.len();
+                let run = seq!["-o"@, path_text(compile.object)];
+                assert(mode =~= mode.take(n - 2) + run);
+                assert(compile_argv_words(dialect, compile) =~= (before + mode.take(n - 2)) + run);
+                lemma_command_suffix(dialect, compile, before + mode.take(n - 2), run);
+            },
+            Dialect::Msvc => {
+                let run = seq!["/Fo"@ + path_text(compile.object)];
+                assert(mode =~= seq!["/c"@, mode[1]] + run);
+                assert(compile_argv_words(dialect, compile) =~= (before + seq!["/c"@, mode[1]])
+                    + run);
+                lemma_command_suffix(dialect, compile, before + seq!["/c"@, mode[1]], run);
+            },
+        },
+        CompileMode::Scan { report, .. } => if dialect is GnuLike && gcc_modules(compile) {
+            let run = seq!["-fdeps-file="@ + path_text(report)];
+            assert(mode =~= mode.take(2) + run + mode.skip(3));
+            assert(compile_argv_words(dialect, compile) =~= (before + mode.take(2)) + run
+                + mode.skip(3));
+            lemma_command_run(dialect, compile, before + mode.take(2), run, mode.skip(3));
+        },
+        CompileMode::SyntaxOnly { .. } => {},
+    }
+}
+
+/// `tail` ends `w`.
+pub open spec fn has_suffix(w: Seq<Seq<char>>, tail: Seq<Seq<char>>) -> bool {
+    w.len() >= tail.len() && w.skip(w.len() - tail.len()) == tail
+}
+
+/// What ends a compile's argv ends its command.
+proof fn lemma_command_suffix(
+    dialect: Dialect,
+    compile: CompileAction,
+    pre: Seq<Seq<char>>,
+    tail: Seq<Seq<char>>,
+)
+    requires
+        compile_argv_words(dialect, compile) =~= pre + tail,
+    ensures
+        has_suffix(compile_command_words(dialect, compile), tail),
+{
+    let front = compile_front_words(compile);
+    let w = compile_command_words(dialect, compile);
+    assert(w =~= (front + pre) + tail);
+    assert(w.skip((front + pre).len() as int) =~= tail);
+}
+
+/// A word of a run of `w` is a word of `w`.
+proof fn lemma_run_contains(w: Seq<Seq<char>>, run: Seq<Seq<char>>, word: Seq<char>)
+    requires
+        has_run(w, run),
+        run.contains(word),
+    ensures
+        w.contains(word),
+{
+    let k = choose|k: int|
+        0 <= k && k + run.len() <= w.len() && #[trigger] w.subrange(k, k + run.len() as int) == run;
+    let i = choose|i: int| 0 <= i < run.len() && #[trigger] run[i] == word;
+    assert(w.subrange(k, k + run.len() as int)[i] == w[k + i]);
+}
+
+/// A syntax check's command ends in `<source> -fsyntax-only` on
+/// GNU/Clang and in `<source> /Zs` on MSVC, and the stamp is the
+/// edge's only output.
+pub proof fn lemma_syntax_only_output(dialect: Dialect, compile: CompileAction)
+    requires
+        compile_lowerable(dialect, compile),
+        compile.mode is SyntaxOnly,
+    ensures
+        edge_outputs(BuildAction::Compile(compile)) == seq![syntax_stamp(compile.mode)],
+        dialect is GnuLike ==> has_suffix(
+            compile_command_words(dialect, compile),
+            seq![path_text(compile.source), "-fsyntax-only"@],
+        ),
+        dialect is Msvc ==> has_suffix(
+            compile_command_words(dialect, compile),
+            seq![
+                msvc_source_text(language_of(compile.standard)) + path_text(compile.source),
+                "/Zs"@,
+            ],
+        ),
+{
+    hide(gnu_compile_head_words);
+    hide(gnu_compile_dep_words);
+    hide(gnu_compile_include_words);
+    hide(pch_option_words);
+    hide(gnu_compile_module_words);
+    hide(msvc_compile_head_words);
+    hide(msvc_compile_dep_words);
+    hide(msvc_compile_include_words);
+    hide(msvc_precompile_words);
+    match dialect {
+        Dialect::GnuLike => {
+            let tail = gnu_compile_mode_words(compile);
+            let pre = gnu_compile_words(compile).take(gnu_compile_words(compile).len() - 2);
+            assert(gnu_compile_words(compile) =~= pre + tail);
+            lemma_command_suffix(dialect, compile, pre, tail);
+        },
+        Dialect::Msvc => {
+            let tail = msvc_compile_mode_words(compile);
+            let pre = msvc_compile_words(compile).take(msvc_compile_words(compile).len() - 2);
+            assert(msvc_compile_words(compile) =~= pre + tail);
+            lemma_command_suffix(dialect, compile, pre, tail);
+        },
+    }
+}
+
+/// The depfile target of a syntax check is its stamp: `-MT <stamp>`
+/// on GNU/Clang.
+pub proof fn lemma_gnu_syntax_only_stamp(compile: CompileAction)
+    requires
+        compile.mode is SyntaxOnly,
+        compile.depfile is Some,
+    ensures
+        has_run(
+            compile_command_words(Dialect::GnuLike, compile),
+            seq!["-MT"@, path_text(syntax_stamp(compile.mode))],
+        ),
+{
+    hide(gnu_compile_head_words);
+    hide(gnu_compile_include_words);
+    hide(pch_option_words);
+    hide(gnu_compile_module_words);
+    hide(gnu_compile_mode_words);
+    let dep = gnu_compile_dep_words(compile);
+    let run = seq!["-MT"@, path_text(syntax_stamp(compile.mode))];
+    let pre = gnu_compile_head_words(compile) + gnu_depfile_words(compile.depfile);
+    let post = gnu_compile_include_words(compile) + pch_option_words(
+        Dialect::GnuLike,
+        compile.pch,
+    ) + words(compile.arguments.extra_flags@) + gnu_compile_module_words(compile)
+        + gnu_compile_mode_words(compile);
+    assert(dep =~= gnu_depfile_words(compile.depfile) + run);
+    assert(gnu_compile_words(compile) =~= pre + run + post);
+    lemma_command_run(Dialect::GnuLike, compile, pre, run, post);
+}
+
+/// The same for `clang-cl`: `/clang:-MT<stamp>`.
+pub proof fn lemma_msvc_syntax_only_stamp(compile: CompileAction)
+    requires
+        compile.mode is SyntaxOnly,
+        compile.depfile is Some,
+        compile.clang_depfile,
+    ensures
+        has_run(
+            compile_command_words(Dialect::Msvc, compile),
+            seq!["/clang:-MT"@ + path_text(syntax_stamp(compile.mode))],
+        ),
+{
+    hide(msvc_compile_head_words);
+    hide(msvc_compile_include_words);
+    hide(pch_option_words);
+    hide(msvc_precompile_words);
+    hide(msvc_compile_mode_words);
+    let dep = msvc_compile_dep_words(compile);
+    let run = seq!["/clang:-MT"@ + path_text(syntax_stamp(compile.mode))];
+    let first = seq!["/clang:-MD"@, "/clang:-MF"@ + path_text(compile.depfile.unwrap())];
+    let pre = msvc_compile_head_words(compile) + first;
+    let post = msvc_compile_include_words(compile) + pch_option_words(Dialect::Msvc, compile.pch)
+        + msvc_precompile_words(compile) + words(compile.arguments.extra_flags@)
+        + msvc_compile_mode_words(compile);
+    assert(dep =~= first + run);
+    assert(msvc_compile_words(compile) =~= pre + run + post);
+    lemma_command_run(Dialect::Msvc, compile, pre, run, post);
+}
+
+/// The source is a word of the command, or the `/Tp<source>` or
+/// `/Tc<source>` word on the MSVC dialect, where a scan has none.
+pub proof fn lemma_compile_source(dialect: Dialect, compile: CompileAction)
+    requires
+        compile_lowerable(dialect, compile),
+    ensures
+        edge_inputs(BuildAction::Compile(compile)) == seq![compile.source],
+        match dialect {
+            Dialect::GnuLike => compile_command_words(dialect, compile).contains(
+                path_text(compile.source),
+            ),
+            Dialect::Msvc => compile_command_words(dialect, compile).contains(
+                msvc_source_text(language_of(compile.standard)) + path_text(compile.source),
+            ),
+        },
+{
+    hide(gnu_compile_head_words);
+    hide(gnu_compile_dep_words);
+    hide(gnu_compile_include_words);
+    hide(pch_option_words);
+    hide(gnu_compile_module_words);
+    hide(msvc_compile_head_words);
+    hide(msvc_compile_dep_words);
+    hide(msvc_compile_include_words);
+    hide(msvc_precompile_words);
+    match dialect {
+        Dialect::GnuLike => {
+            let mode = gnu_compile_mode_words(compile);
+            let argv = gnu_compile_words(compile);
+            let pre = argv.take(argv.len() - mode.len());
+            assert(gnu_compile_words(compile) =~= pre + mode + seq![]);
+            lemma_command_run(dialect, compile, pre, mode, seq![]);
+            let i: int = match compile.mode {
+                CompileMode::SyntaxOnly { .. } => 0,
+                CompileMode::Precompile(pch) => if same_path(compile.source, pch.header) {
+                    2
+                } else {
+                    4
+                },
+                _ => 1,
+            };
+            assert(mode[i] == path_text(compile.source));
+            lemma_run_contains(
+                compile_command_words(dialect, compile),
+                mode,
+                path_text(compile.source),
+            );
+        },
+        Dialect::Msvc => {
+            let mode = msvc_compile_mode_words(compile);
+            let argv = msvc_compile_words(compile);
+            let pre = argv.take(argv.len() - mode.len());
+            assert(msvc_compile_words(compile) =~= pre + mode + seq![]);
+            lemma_command_run(dialect, compile, pre, mode, seq![]);
+            let word = msvc_source_text(language_of(compile.standard)) + path_text(compile.source);
+            let i: int = if compile.mode is SyntaxOnly { 0 } else { 1 };
+            assert(mode[i] == word);
+            lemma_run_contains(compile_command_words(dialect, compile), mode, word);
+        },
+    }
+}
+
+/// The module map and the binary precompiled header the command
+/// names are the implicit inputs of its edge: Clang's `@<map>`,
+/// GCC's `-fmodule-mapper=<map>`, Clang's `-include-pch <artifact>`
+/// and MSVC's `/Fp<artifact>`.  GCC's command names the stub,
+/// `-include <stub>`, and the edge lists the artifact; that the
+/// artifact is the `.gch` beside the stub is the planner's.
+pub proof fn lemma_compile_inputs(dialect: Dialect, compile: CompileAction)
+    requires
+        compile_lowerable(dialect, compile),
+    ensures
+        (dialect is GnuLike && !(compile.mode is Scan)) ==> (compile.modules matches Some(modules)
+            ==> {
+            &&& edge_implicit_inputs(BuildAction::Compile(compile)).contains(modules.map)
+            &&& has_run(
+                compile_command_words(dialect, compile),
+                match modules.format {
+                    ModuleFormat::Clang => seq!["@"@ + path_text(modules.map)],
+                    ModuleFormat::Gcc => seq!["-fmodule-mapper="@ + path_text(modules.map)],
+                },
+            )
+        }),
+        compile.pch matches Some(PchUse::Binary(binary)) ==> {
+            &&& edge_implicit_inputs(BuildAction::Compile(compile)).contains(binary.artifact)
+            &&& match (dialect, binary.format) {
+                (Dialect::GnuLike, PchFormat::Clang) => has_run(
+                    compile_command_words(dialect, compile),
+                    seq!["-include-pch"@, path_text(binary.artifact)],
+                ),
+                (Dialect::Msvc, PchFormat::Msvc) => has_run(
+                    compile_command_words(dialect, compile),
+                    seq!["/Fp"@ + path_text(binary.artifact)],
+                ),
+                (Dialect::GnuLike, PchFormat::Gcc) => binary.stub matches Some(stub) ==> has_run(
+                    compile_command_words(dialect, compile),
+                    seq!["-include"@, path_text(stub)],
+                ),
+                _ => true,
+            }
+        },
+{
+    hide(gnu_compile_head_words);
+    hide(gnu_compile_dep_words);
+    hide(gnu_compile_include_words);
+    hide(pch_option_words);
+    hide(gnu_compile_module_words);
+    hide(gnu_compile_mode_words);
+    hide(msvc_compile_head_words);
+    hide(msvc_compile_dep_words);
+    hide(msvc_compile_include_words);
+    hide(msvc_precompile_words);
+    hide(msvc_compile_mode_words);
+    let imp = edge_implicit_inputs(BuildAction::Compile(compile));
+    let pch = pch_option_words(dialect, compile.pch);
+    let extra = words(compile.arguments.extra_flags@);
+    let module = gnu_compile_module_words(compile);
+    if let Some(modules) = compile.modules {
+        if dialect is GnuLike && !(compile.mode is Scan) {
+            let run = match modules.format {
+                ModuleFormat::Clang => seq!["@"@ + path_text(modules.map)],
+                ModuleFormat::Gcc => seq!["-fmodule-mapper="@ + path_text(modules.map)],
+            };
+            assert(has_run(module, run)) by {
+                reveal(gnu_compile_module_words);
+                let at = match modules.format {
+                    ModuleFormat::Clang => (if modules.interface is Some { 2int } else { 0 }),
+                    ModuleFormat::Gcc => 3int,
+                };
+                lemma_run_at(module, at, run);
+            }
+            lemma_part_run(
+                gnu_compile_head_words(compile),
+                gnu_compile_dep_words(compile),
+                gnu_compile_include_words(compile),
+                pch,
+                extra,
+                module,
+                gnu_compile_mode_words(compile),
+                run,
+            );
+            lemma_command_has_run(dialect, compile, run);
+            assert(imp[0] == modules.map);
+        }
+    }
+    if let Some(PchUse::Binary(binary)) = compile.pch {
+        let n: int = if compile.mode is Scan || compile.modules is None { 0 } else { 1 };
+        assert(imp[n] == binary.artifact);
+        match (dialect, binary.format) {
+            (Dialect::GnuLike, PchFormat::Clang) => {
+                let run = seq!["-include-pch"@, path_text(binary.artifact)];
+                assert(has_run(pch, run)) by {
+                    reveal(pch_option_words);
+                    lemma_run_at(pch, 0, run);
+                }
+                lemma_part_run(
+                    gnu_compile_head_words(compile),
+                    gnu_compile_dep_words(compile),
+                    gnu_compile_include_words(compile),
+                    pch,
+                    extra,
+                    module,
+                    gnu_compile_mode_words(compile),
+                    run,
+                );
+                lemma_command_has_run(dialect, compile, run);
+            },
+            (Dialect::GnuLike, PchFormat::Gcc) => {
+                if let Some(stub) = binary.stub {
+                    let run = seq!["-include"@, path_text(stub)];
+                    assert(has_run(pch, run)) by {
+                        reveal(pch_option_words);
+                        lemma_run_at(pch, 2, run);
+                    }
+                    lemma_part_run(
+                        gnu_compile_head_words(compile),
+                        gnu_compile_dep_words(compile),
+                        gnu_compile_include_words(compile),
+                        pch,
+                        extra,
+                        module,
+                        gnu_compile_mode_words(compile),
+                        run,
+                    );
+                    lemma_command_has_run(dialect, compile, run);
+                }
+            },
+            (Dialect::Msvc, PchFormat::Msvc) => {
+                let run = seq!["/Fp"@ + path_text(binary.artifact)];
+                assert(has_run(pch, run)) by {
+                    reveal(pch_option_words);
+                    lemma_run_at(pch, 2, run);
+                }
+                lemma_part_run(
+                    msvc_compile_head_words(compile),
+                    msvc_compile_dep_words(compile),
+                    msvc_compile_include_words(compile),
+                    pch,
+                    msvc_precompile_words(compile),
+                    extra,
+                    msvc_compile_mode_words(compile),
+                    run,
+                );
+                lemma_command_has_run(dialect, compile, run);
+            },
+            _ => {},
+        }
+    }
+}
+
+/// The defines, the `-I` dirs and the `-isystem` dirs of a GNU/Clang
+/// compile are one run of the command's words, in the action's order,
+/// duplicates kept: every define, then every `-I`, then every
+/// `-isystem`, so every `-I` comes before every `-isystem`.  The
+/// provider flags come right before the standard flag, and the
+/// `extra_flags` right after the precompiled header's flags, ahead of
+/// the modules and the source.
+#[verifier::spinoff_prover]
+pub proof fn lemma_gnu_compile_order(compile: CompileAction)
+    ensures
+        has_run(
+            compile_command_words(Dialect::GnuLike, compile),
+            wrapped("-D"@, words(compile.arguments.defines@), ""@) + grouped(
+                seq!["-I"@],
+                texts(compile.arguments.include_dirs@),
+            ) + grouped(seq!["-isystem"@], texts(compile.arguments.system_include_dirs@)),
+        ),
+        has_run(
+            compile_command_words(Dialect::GnuLike, compile),
+            words(compile.arguments.provider_flags@) + seq![
+                gnu_std_text(compile.standard, compile.gnu_extensions),
+            ],
+        ),
+        has_run(
+            compile_command_words(Dialect::GnuLike, compile),
+            pch_option_words(Dialect::GnuLike, compile.pch) + words(compile.arguments.extra_flags@)
+                + gnu_compile_module_words(compile) + gnu_compile_mode_words(compile),
+        ),
+{
+    hide(gnu_compile_head_words);
+    hide(gnu_compile_dep_words);
+    hide(gnu_compile_include_words);
+    hide(pch_option_words);
+    hide(gnu_compile_module_words);
+    hide(gnu_compile_mode_words);
+    let args = compile.arguments;
+    let head = gnu_compile_head_words(compile);
+    let dep = gnu_compile_dep_words(compile);
+    let include = gnu_compile_include_words(compile);
+    let pch = pch_option_words(Dialect::GnuLike, compile.pch);
+    let extra = words(args.extra_flags@);
+    let module = gnu_compile_module_words(compile);
+    let mode = gnu_compile_mode_words(compile);
+    // The defines and the directories begin the include words.
+    let dirs = wrapped("-D"@, words(args.defines@), ""@) + grouped(
+        seq!["-I"@],
+        texts(args.include_dirs@),
+    ) + grouped(seq!["-isystem"@], texts(args.system_include_dirs@));
+    assert(has_run(include, dirs)) by {
+        reveal(gnu_compile_include_words);
+        lemma_run_at(include, 0, dirs);
+    }
+    lemma_part_run(head, dep, include, pch, extra, module, mode, dirs);
+    lemma_command_has_run(Dialect::GnuLike, compile, dirs);
+    // The provider flags and the standard are in the head.
+    let run = words(args.provider_flags@) + seq![
+        gnu_std_text(compile.standard, compile.gnu_extensions),
+    ];
+    assert(has_run(head, run)) by {
+        reveal(gnu_compile_head_words);
+        let pre = seq![path_text(compile.compiler)] + target_words(
+            compile.target,
+            compile.sysroot,
+        );
+        lemma_run_at(head, pre.len() as int, run);
+    }
+    lemma_part_run(head, dep, include, pch, extra, module, mode, run);
+    lemma_command_has_run(Dialect::GnuLike, compile, run);
+    // The rest ends the argv.
+    let tail = pch + extra + module + mode;
+    assert(gnu_compile_words(compile) =~= (head + dep + include) + tail + seq![]);
+    lemma_command_run(Dialect::GnuLike, compile, head + dep + include, tail, seq![]);
+}
+
+/// The same on the MSVC dialect: defines, `/I` dirs, `/external:I`
+/// dirs in the action's order, every `/I` before every
+/// `/external:I`.
+pub proof fn lemma_msvc_compile_order(compile: CompileAction)
+    ensures
+        has_run(
+            compile_command_words(Dialect::Msvc, compile),
+            wrapped("/D"@, words(compile.arguments.defines@), ""@) + grouped(
+                seq!["/I"@],
+                texts(compile.arguments.include_dirs@),
+            ) + flag_if(compile.arguments.system_include_dirs@.len() > 0, "/external:W0"@)
+                + grouped(seq!["/external:I"@], texts(compile.arguments.system_include_dirs@)),
+        ),
+{
+    hide(msvc_compile_head_words);
+    hide(msvc_compile_dep_words);
+    hide(pch_option_words);
+    hide(msvc_precompile_words);
+    hide(msvc_compile_mode_words);
+    let args = compile.arguments;
+    let dirs = wrapped("/D"@, words(args.defines@), ""@) + grouped(
+        seq!["/I"@],
+        texts(args.include_dirs@),
+    ) + flag_if(args.system_include_dirs@.len() > 0, "/external:W0"@) + grouped(
+        seq!["/external:I"@],
+        texts(args.system_include_dirs@),
+    );
+    let pre = msvc_compile_head_words(compile) + msvc_compile_dep_words(compile);
+    let post = isa_words(args.instruction_sets@) + pch_option_words(Dialect::Msvc, compile.pch)
+        + msvc_precompile_words(compile) + words(args.extra_flags@)
+        + msvc_compile_mode_words(compile);
+    assert(msvc_compile_words(compile) =~= pre + dirs + post);
+    lemma_command_run(Dialect::Msvc, compile, pre, dirs, post);
+}
+
+/// `run` is found in `w` at `k`.
+proof fn lemma_run_at(w: Seq<Seq<char>>, k: int, run: Seq<Seq<char>>)
+    requires
+        0 <= k,
+        k + run.len() <= w.len(),
+        w.subrange(k, k + run.len() as int) =~= run,
+    ensures
+        has_run(w, run),
+{
+}
+
+/// A run of either of two rows is a run of one after the other.
+proof fn lemma_run_join(x: Seq<Seq<char>>, y: Seq<Seq<char>>, run: Seq<Seq<char>>)
+    ensures
+        has_run(x, run) || has_run(y, run) ==> has_run(x + y, run),
+{
+    if has_run(x, run) {
+        lemma_run_right(x, y, run);
+    } else if has_run(y, run) {
+        let k = choose|k: int|
+            0 <= k && k + run.len() <= y.len() && #[trigger] y.subrange(k, k + run.len() as int)
+                == run;
+        assert((x + y).subrange(x.len() + k, x.len() + k + run.len() as int) =~= y.subrange(
+            k,
+            k + run.len() as int,
+        ));
+    }
+}
+
+/// A run of one of seven rows is a run of the seven in a row, the
+/// parts a compile's argv has.
+proof fn lemma_part_run(
+    a: Seq<Seq<char>>,
+    b: Seq<Seq<char>>,
+    c: Seq<Seq<char>>,
+    d: Seq<Seq<char>>,
+    e: Seq<Seq<char>>,
+    f: Seq<Seq<char>>,
+    g: Seq<Seq<char>>,
+    run: Seq<Seq<char>>,
+)
+    requires
+        has_run(a, run) || has_run(b, run) || has_run(c, run) || has_run(d, run) || has_run(e, run)
+            || has_run(f, run) || has_run(g, run),
+    ensures
+        has_run(a + b + c + d + e + f + g, run),
+{
+    lemma_run_join(a, b, run);
+    lemma_run_join(a + b, c, run);
+    lemma_run_join(a + b + c, d, run);
+    lemma_run_join(a + b + c + d, e, run);
+    lemma_run_join(a + b + c + d + e, f, run);
+    lemma_run_join(a + b + c + d + e + f, g, run);
+}
+
+/// A run of `w` is a run of `w` followed by more words.
+proof fn lemma_run_right(w: Seq<Seq<char>>, x: Seq<Seq<char>>, run: Seq<Seq<char>>)
+    requires
+        has_run(w, run),
+    ensures
+        has_run(w + x, run),
+{
+    let k = choose|k: int|
+        0 <= k && k + run.len() <= w.len() && #[trigger] w.subrange(k, k + run.len() as int) == run;
+    assert((w + x).subrange(k, k + run.len() as int) =~= w.subrange(k, k + run.len() as int));
+}
+
+/// The provider flags come right before `/std:`.
+pub proof fn lemma_msvc_compile_standard(compile: CompileAction)
+    ensures
+        has_run(
+            compile_command_words(Dialect::Msvc, compile),
+            words(compile.arguments.provider_flags@) + seq![msvc_std_text(compile.standard)],
+        ),
+{
+    let args = compile.arguments;
+    let provider = words(args.provider_flags@);
+    let std = seq![msvc_std_text(compile.standard)];
+    let run = provider + std;
+    let a = seq![path_text(compile.compiler), "/nologo"@, "/utf-8"@, "/bigobj"@];
+    let p = a + provider + std;
+    assert(p.subrange(4, 4 + run.len() as int) =~= run);
+    let h1 = p + flag_if(language_of(compile.standard) is Cxx, "/EHsc"@);
+    lemma_run_right(p, flag_if(language_of(compile.standard) is Cxx, "/EHsc"@), run);
+    let h2 = h1 + seq![msvc_opt_text(args.opt_level)];
+    lemma_run_right(h1, seq![msvc_opt_text(args.opt_level)], run);
+    let h3 = h2 + flag_if(args.debug_info, "/Z7"@);
+    lemma_run_right(h2, flag_if(args.debug_info, "/Z7"@), run);
+    let h4 = h3 + flag_if(args.define_ndebug, "/DNDEBUG"@);
+    lemma_run_right(h3, flag_if(args.define_ndebug, "/DNDEBUG"@), run);
+    let head = h4 + flag_if(args.dynamic_runtime, "/MD"@);
+    lemma_run_right(h4, flag_if(args.dynamic_runtime, "/MD"@), run);
+    assert(head =~= msvc_compile_head_words(compile));
+    let r1 = head + msvc_compile_dep_words(compile);
+    lemma_run_right(head, msvc_compile_dep_words(compile), run);
+    let r2 = r1 + msvc_compile_include_words(compile);
+    lemma_run_right(r1, msvc_compile_include_words(compile), run);
+    let r3 = r2 + pch_option_words(Dialect::Msvc, compile.pch);
+    lemma_run_right(r2, pch_option_words(Dialect::Msvc, compile.pch), run);
+    let r4 = r3 + msvc_precompile_words(compile);
+    lemma_run_right(r3, msvc_precompile_words(compile), run);
+    let r5 = r4 + words(args.extra_flags@);
+    lemma_run_right(r4, words(args.extra_flags@), run);
+    lemma_run_right(r5, msvc_compile_mode_words(compile), run);
+    lemma_command_has_run(Dialect::Msvc, compile, run);
+}
+
+/// The precompiled header's flags, then the `-Yc` of a precompile,
+/// then `extra_flags`, then the source.
+pub proof fn lemma_msvc_compile_tail(compile: CompileAction)
+    ensures
+        has_run(
+            compile_command_words(Dialect::Msvc, compile),
+            pch_option_words(Dialect::Msvc, compile.pch) + msvc_precompile_words(compile) + words(
+                compile.arguments.extra_flags@,
+            ) + msvc_compile_mode_words(compile),
+        ),
+{
+    let tail = pch_option_words(Dialect::Msvc, compile.pch) + msvc_precompile_words(compile)
+        + words(compile.arguments.extra_flags@) + msvc_compile_mode_words(compile);
+    let pre = msvc_compile_head_words(compile) + msvc_compile_dep_words(compile)
+        + msvc_compile_include_words(compile);
+    assert(msvc_compile_words(compile) =~= pre + tail);
+    lemma_command_run(Dialect::Msvc, compile, pre, tail, seq![]);
 }
 
 // Words.
@@ -1568,6 +2311,519 @@ fn lower_assemble_msvc(assemble: &AssembleAction) -> (command: Vec<String>)
     push_word(&mut command, "/Fo".to_owned());
     push_word(&mut command, path_string(&assemble.object));
     push_word(&mut command, path_string(&assemble.source));
+    command
+}
+
+// The compile builders.
+
+/// The `-m<name>` flag of each of `sets`.
+fn isa_flags(sets: &[InstructionSet]) -> (items: Vec<String>)
+    ensures
+        words(items@) == isa_words(sets@),
+{
+    let mut items = Vec::new();
+    let mut done = 0;
+    while done < sets.len()
+        invariant
+            done <= sets.len(),
+            words(items@) == isa_words(sets@.take(done as int)),
+        decreases sets.len() - done,
+    {
+        let ghost before = items@;
+        items.push(isa_flag_string(sets[done]));
+        done += 1;
+        assert(sets@.take(done as int) =~= sets@.take(done - 1).push(sets@[done - 1]));
+        assert(words(items@) =~= words(before).push(items@.last()@));
+        assert(isa_words(sets@.take(done as int)) =~= isa_words(sets@.take(done - 1)).push(
+            isa_flag_text(sets@[done - 1]),
+        ));
+    }
+    assert(sets@.take(done as int) =~= sets@);
+    items
+}
+
+/// What makes a compile read `pch`, ahead of the flags a user adds,
+/// one of which could be a forced include of its own: GCC uses a
+/// `.gch` only for the first.
+fn pch_flags(dialect: Dialect, pch: &PchUse) -> (flags: Vec<String>)
+    requires
+        pch_lowerable(*pch),
+    ensures
+        words(flags@) =~= pch_words(dialect, *pch),
+{
+    let mut flags = Vec::new();
+    match pch {
+        PchUse::Text(header) => match dialect {
+            Dialect::GnuLike => {
+                push_word(&mut flags, "-include".to_owned());
+                push_word(&mut flags, path_string(header));
+            }
+            Dialect::Msvc => push_word(&mut flags, prefixed("/FI", path_string(header).as_str())),
+        },
+        PchUse::Binary(pch) => match pch.format {
+            PchFormat::Gcc => match &pch.stub {
+                Some(stub) => {
+                    push_word(&mut flags, "-Winvalid-pch".to_owned());
+                    // So a compiler cache that preprocesses first reads
+                    // the `.gch` there too, not the stub.
+                    push_word(&mut flags, "-fpch-preprocess".to_owned());
+                    push_word(&mut flags, "-include".to_owned());
+                    push_word(&mut flags, path_string(stub));
+                }
+                None => unreachable!("the planner gives GCC's header a stub"),
+            },
+            PchFormat::Clang => {
+                push_word(&mut flags, "-include-pch".to_owned());
+                push_word(&mut flags, path_string(&pch.artifact));
+            }
+            PchFormat::Msvc => {
+                push_word(&mut flags, prefixed("/Yu", path_string(&pch.header).as_str()));
+                push_word(&mut flags, prefixed("/FI", path_string(&pch.header).as_str()));
+                push_word(&mut flags, prefixed("/Fp", path_string(&pch.artifact).as_str()));
+            }
+        },
+    }
+    flags
+}
+
+/// What a compile reads of its precompiled header, if it has one.
+fn pch_option_flags(dialect: Dialect, compile: &CompileAction) -> (flags: Vec<String>)
+    requires
+        compile.pch matches Some(pch) ==> pch_lowerable(pch),
+    ensures
+        words(flags@) =~= pch_option_words(dialect, compile.pch),
+{
+    match &compile.pch {
+        Some(pch) => pch_flags(dialect, pch),
+        None => Vec::new(),
+    }
+}
+
+/// GNU/Clang compile argv: driver, target and sysroot, provider flags,
+/// standard, profile (`-O<n>` / `-g` / `-DNDEBUG`).
+fn gnu_compile_head(compile: &CompileAction) -> (command: Vec<String>)
+    ensures
+        words(command@) =~= gnu_compile_head_words(*compile),
+{
+    let args = &compile.arguments;
+    let mut command = Vec::new();
+    push_word(&mut command, path_string(&compile.compiler));
+    push_all(&mut command, gnu_target_args(&compile.target, &compile.sysroot));
+    push_all(&mut command, args.provider_flags.clone());
+    push_word(&mut command, gnu_std_string(compile.standard, compile.gnu_extensions));
+    push_word(&mut command, opt_flag_string(args.opt_level));
+    if args.debug_info {
+        push_word(&mut command, "-g".to_owned());
+    }
+    if args.pic {
+        push_word(&mut command, "-fPIC".to_owned());
+    }
+    if args.define_ndebug {
+        push_word(&mut command, "-DNDEBUG".to_owned());
+    }
+    command
+}
+
+/// The `-MD -MF <depfile>` (plus `-MT`) dependency block of a GNU compile.
+fn gnu_compile_deps(compile: &CompileAction) -> (command: Vec<String>)
+    ensures
+        words(command@) =~= gnu_compile_dep_words(*compile),
+{
+    let mut command = Vec::new();
+    if let Some(depfile) = &compile.depfile {
+        // `-MD`, not `-MMD`: `-MMD` omits headers found through
+        // system include dirs, so an edit under an `-isystem` path
+        // (an extracted registry package, a pkg-config dir) would
+        // stop invalidating rebuilds.
+        push_word(&mut command, "-MD".to_owned());
+        push_word(&mut command, "-MF".to_owned());
+        push_word(&mut command, path_string(depfile));
+        match &compile.mode {
+            // In syntax-only mode `-MT` names the stamp, the edge's
+            // output, as the depfile's target; the driver's default target
+            // is `<source stem>.o`, which this edge does not produce.  A
+            // scan's is its report.
+            CompileMode::SyntaxOnly { stamp: output }
+            | CompileMode::Scan { report: output, .. } => {
+                push_word(&mut command, "-MT".to_owned());
+                push_word(&mut command, path_string(output));
+            }
+            CompileMode::Precompile(_) => {
+                push_word(&mut command, "-MT".to_owned());
+                push_word(&mut command, path_string(&compile.object));
+            }
+            CompileMode::Object => {}
+        }
+    }
+    command
+}
+
+/// Defines, includes, system includes and instruction sets of a GNU compile.
+fn gnu_compile_includes(compile: &CompileAction) -> (command: Vec<String>)
+    ensures
+        words(command@) =~= gnu_compile_include_words(*compile),
+{
+    let args = &compile.arguments;
+    let mut command = Vec::new();
+    push_all(&mut command, wrap_each(&args.defines, "-D", ""));
+    push_grouped(&mut command, "-I", &path_words(&args.include_dirs));
+    // System include dirs come after the user dirs: `-isystem`
+    // paths are searched after every `-I` path, so spelling them
+    // last keeps argv order aligned with the actual search order.
+    push_grouped(&mut command, "-isystem", &path_words(&args.system_include_dirs));
+    push_all(&mut command, isa_flags(&args.instruction_sets));
+    command
+}
+
+/// What a GNU compile says of its modules, before the source, whose
+/// language `-x` sets.
+fn gnu_compile_modules(compile: &CompileAction) -> (command: Vec<String>)
+    ensures
+        words(command@) =~= gnu_compile_module_words(*compile),
+{
+    let scan = matches!(&compile.mode, CompileMode::Scan { .. });
+    let mut command = Vec::new();
+    if let Some(modules) = &compile.modules {
+        match modules.format {
+            ModuleFormat::Clang => {
+                if modules.interface.is_some() {
+                    push_word(&mut command, "-x".to_owned());
+                    push_word(&mut command, "c++-module".to_owned());
+                }
+                if !scan {
+                    push_word(&mut command, prefixed("@", path_string(&modules.map).as_str()));
+                }
+            }
+            ModuleFormat::Gcc => {
+                // GCC takes a module extension for a file to link.
+                push_word(&mut command, "-fmodules-ts".to_owned());
+                push_word(&mut command, "-x".to_owned());
+                push_word(&mut command, "c++".to_owned());
+                if !scan {
+                    push_word(
+                        &mut command,
+                        prefixed("-fmodule-mapper=", path_string(&modules.map).as_str()),
+                    );
+                    // Without it the depfile gains module rules, which
+                    // Ninja cannot read.  It needs `-MD`, and writes a
+                    // report of its own, which nothing reads.  GCC 14
+                    // derives a missing `-fdeps-target` from `-o` split at
+                    // its spaces.
+                    if compile.depfile.is_some() {
+                        push_word(&mut command, "-fdeps-format=p1689r5".to_owned());
+                        push_word(
+                            &mut command,
+                            prefixed("-fdeps-file=", null_device_string().as_str()),
+                        );
+                        push_word(
+                            &mut command,
+                            prefixed("-fdeps-target=", path_string(&compile.object).as_str()),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    command
+}
+
+/// The source and what the mode does with it, at the end of a GNU compile.
+fn gnu_compile_mode(compile: &CompileAction) -> (command: Vec<String>)
+    ensures
+        words(command@) =~= gnu_compile_mode_words(*compile),
+{
+    let gcc_modules = match &compile.modules {
+        Some(modules) => match modules.format {
+            ModuleFormat::Gcc => true,
+            ModuleFormat::Clang => false,
+        },
+        None => false,
+    };
+    let mut command = Vec::new();
+    match &compile.mode {
+        // GCC reports while it preprocesses, and what it preprocessed
+        // is of no use.
+        CompileMode::Scan { report, .. } if gcc_modules => {
+            push_word(&mut command, "-E".to_owned());
+            push_word(&mut command, path_string(&compile.source));
+            push_word(&mut command, prefixed("-fdeps-file=", path_string(report).as_str()));
+            push_word(
+                &mut command,
+                prefixed("-fdeps-target=", path_string(&compile.object).as_str()),
+            );
+            push_word(&mut command, "-fdeps-format=p1689r5".to_owned());
+            push_word(&mut command, "-o".to_owned());
+            push_word(&mut command, null_device_string());
+        }
+        // `clang-scan-deps` reads the compile it reports on.
+        CompileMode::Object | CompileMode::Scan { .. } => {
+            push_word(&mut command, "-c".to_owned());
+            push_word(&mut command, path_string(&compile.source));
+            push_word(&mut command, "-o".to_owned());
+            push_word(&mut command, path_string(&compile.object));
+        }
+        CompileMode::SyntaxOnly { .. } => {
+            push_word(&mut command, path_string(&compile.source));
+            push_word(&mut command, "-fsyntax-only".to_owned());
+        }
+        CompileMode::Precompile(pch) => {
+            if compile.source != pch.header {
+                push_word(&mut command, "-include".to_owned());
+                push_word(&mut command, path_string(&pch.header));
+            }
+            let kind = match compile.standard.language() {
+                SourceLanguage::C => "c-header",
+                SourceLanguage::Cxx => "c++-header",
+            };
+            push_word(&mut command, "-x".to_owned());
+            push_word(&mut command, kind.to_owned());
+            push_word(&mut command, path_string(&compile.source));
+            push_word(&mut command, "-o".to_owned());
+            push_word(&mut command, path_string(&compile.object));
+        }
+    }
+    command
+}
+
+/// GNU/Clang compile argv: driver, target and sysroot, provider flags,
+/// standard, profile, the dependency block, defines, includes, system
+/// includes, instruction sets, precompiled header, escape-hatch flags,
+/// modules, and the mode-specific tail.
+fn compile_argv_gnu(compile: &CompileAction) -> (command: Vec<String>)
+    requires
+        compile_lowerable(Dialect::GnuLike, *compile),
+    ensures
+        words(command@) =~= gnu_compile_words(*compile),
+{
+    let mut command = gnu_compile_head(compile);
+    push_all(&mut command, gnu_compile_deps(compile));
+    push_all(&mut command, gnu_compile_includes(compile));
+    push_all(&mut command, pch_option_flags(Dialect::GnuLike, compile));
+    push_all(&mut command, compile.arguments.extra_flags.clone());
+    push_all(&mut command, gnu_compile_modules(compile));
+    push_all(&mut command, gnu_compile_mode(compile));
+    command
+}
+
+/// The `cl.exe` flag that forces the source's language, prepended to the
+/// file name (`/Tp<file>` for C++, `/Tc<file>` for C).
+///
+/// `cl` infers language from extension and only defaults `.cpp` / `.cxx`
+/// to C++; Cabin also classifies `.cc`, `.c++`, and `.C` as C++ (and
+/// `.c` as C).  Forcing the language makes every supported extension
+/// compile as the language Cabin classified it.
+fn msvc_source_flag(language: SourceLanguage) -> (flag: String)
+    ensures
+        flag@ == msvc_source_text(language),
+{
+    match language {
+        SourceLanguage::C => "/Tc".to_owned(),
+        SourceLanguage::Cxx => "/Tp".to_owned(),
+    }
+}
+
+fn msvc_opt_flag(opt: OptLevel) -> (flag: String)
+    ensures
+        flag@ == msvc_opt_text(opt),
+{
+    match opt {
+        OptLevel::O0 => "/Od".to_owned(),
+        OptLevel::O1 | OptLevel::S | OptLevel::Z => "/O1".to_owned(),
+        // cl.exe has no `/O3`; `/O2` is its maximum speed setting.
+        OptLevel::O2 | OptLevel::O3 => "/O2".to_owned(),
+    }
+}
+
+/// What an MSVC compile says before its dependency block: the driver,
+/// `/nologo`, `/utf-8`, `/bigobj`, provider flags, standard, and profile.
+fn msvc_compile_head(compile: &CompileAction) -> (command: Vec<String>)
+    requires
+        msvc_has_std(compile.standard),
+    ensures
+        words(command@) =~= msvc_compile_head_words(*compile),
+{
+    let args = &compile.arguments;
+    let mut command = Vec::new();
+    push_word(&mut command, path_string(&compile.compiler));
+    push_word(&mut command, "/nologo".to_owned());
+    // GCC and Clang interpret source files as UTF-8 by default, while
+    // `cl` falls back to the machine's active code page unless told
+    // otherwise.  Pinning `/utf-8` makes the dialects agree on what a
+    // source file means, and lets UTF-8-requiring headers (e.g.
+    // {fmt}'s `static_assert` on the literal encoding) compile out of
+    // the box.  Every `cl` new enough to pass Cabin's `/std:`
+    // validation (19.10+) understands the flag, as does `clang-cl`.
+    push_word(&mut command, "/utf-8".to_owned());
+    // Without `/bigobj`, `cl` fails a translation unit that needs
+    // more than 65,279 sections (C1128), which template-heavy headers
+    // reach.  `clang-cl` accepts the flag and ignores it: LLVM picks
+    // the object format from the section count.
+    push_word(&mut command, "/bigobj".to_owned());
+    push_all(&mut command, args.provider_flags.clone());
+    push_word(&mut command, msvc_std_string(compile.standard));
+    match compile.standard.language() {
+        SourceLanguage::Cxx => push_word(&mut command, "/EHsc".to_owned()),
+        SourceLanguage::C => {}
+    }
+    push_word(&mut command, msvc_opt_flag(args.opt_level));
+    if args.debug_info {
+        push_word(&mut command, "/Z7".to_owned());
+    }
+    if args.define_ndebug {
+        push_word(&mut command, "/DNDEBUG".to_owned());
+    }
+    if args.dynamic_runtime {
+        push_word(&mut command, "/MD".to_owned());
+    }
+    command
+}
+
+/// How an MSVC compile has its includes reported.
+fn msvc_compile_deps(compile: &CompileAction) -> (command: Vec<String>)
+    ensures
+        words(command@) =~= msvc_compile_dep_words(*compile),
+{
+    // `/showIncludes` drives Ninja's `deps = msvc`.  Emitted whenever
+    // the planner asked for dependency tracking, matching the GNU
+    // dialect's `-MD -MF` condition, unless `clang-cl` writes the
+    // depfile itself, with the GNU dialect's `-MT` for a check.
+    let mut command = Vec::new();
+    if let Some(depfile) = &compile.depfile {
+        if compile.clang_depfile {
+            push_word(&mut command, "/clang:-MD".to_owned());
+            push_word(&mut command, prefixed("/clang:-MF", path_string(depfile).as_str()));
+            if let CompileMode::SyntaxOnly { stamp } = &compile.mode {
+                push_word(&mut command, prefixed("/clang:-MT", path_string(stamp).as_str()));
+            }
+        } else {
+            push_word(&mut command, "/showIncludes".to_owned());
+        }
+    }
+    command
+}
+
+/// Defines, includes, system includes and instruction sets of an MSVC compile.
+fn msvc_compile_includes(compile: &CompileAction) -> (command: Vec<String>)
+    ensures
+        words(command@) =~= msvc_compile_include_words(*compile),
+{
+    let args = &compile.arguments;
+    let mut command = Vec::new();
+    push_all(&mut command, wrap_each(&args.defines, "/D", ""));
+    push_grouped(&mut command, "/I", &path_words(&args.include_dirs));
+    // `/external:I` marks the directory as external; `/external:W0`
+    // (emitted once, ahead of the block) silences warnings inside
+    // those headers, matching the GNU dialect's `-isystem`
+    // semantics.  The planner only populates the system bucket when
+    // the detected `cl` / `clang-cl` understands `/external:`.
+    if !args.system_include_dirs.is_empty() {
+        push_word(&mut command, "/external:W0".to_owned());
+    }
+    push_grouped(&mut command, "/external:I", &path_words(&args.system_include_dirs));
+    push_all(&mut command, isa_flags(&args.instruction_sets));
+    command
+}
+
+/// The source and what the mode does with it, at the end of an MSVC compile.
+fn msvc_compile_mode(compile: &CompileAction) -> (command: Vec<String>)
+    requires
+        !(compile.mode is Scan),
+    ensures
+        words(command@) =~= msvc_compile_mode_words(*compile),
+{
+    let source = prefixed(
+        msvc_source_flag(compile.standard.language()).as_str(),
+        path_string(&compile.source).as_str(),
+    );
+    let mut command = Vec::new();
+    match &compile.mode {
+        CompileMode::Object | CompileMode::Precompile(_) => {
+            push_word(&mut command, "/c".to_owned());
+            push_word(&mut command, source);
+            push_word(&mut command, prefixed("/Fo", path_string(&compile.object).as_str()));
+        }
+        CompileMode::SyntaxOnly { .. } => {
+            push_word(&mut command, source);
+            push_word(&mut command, "/Zs".to_owned());
+        }
+        CompileMode::Scan { .. } => {
+            unreachable!("the planner scans for C++ modules only with GCC and Clang")
+        }
+    }
+    command
+}
+
+/// MSVC `cl.exe` compile argv: the GNU layout with `cl` spellings,
+/// plus `/nologo`, `/utf-8`, `/bigobj`, and `/EHsc` (C++ only).  `/Z7` embeds
+/// debug info in each object, so parallel compiles never contend on a
+/// shared PDB.  The mode-specific tail is `/c /Tp<src> /Fo<obj>` or
+/// `/Tp<src> /Zs`, with `/Tc` for C.
+fn compile_argv_msvc(compile: &CompileAction) -> (command: Vec<String>)
+    requires
+        compile_lowerable(Dialect::Msvc, *compile),
+    ensures
+        words(command@) =~= msvc_compile_words(*compile),
+{
+    debug_assert!(
+        !compile.gnu_extensions,
+        "the planner rejects `gnu-extensions` on the MSVC dialect before lowering"
+    );
+    let mut command = msvc_compile_head(compile);
+    push_all(&mut command, msvc_compile_deps(compile));
+    push_all(&mut command, msvc_compile_includes(compile));
+    push_all(&mut command, pch_option_flags(Dialect::Msvc, compile));
+    if let CompileMode::Precompile(pch) = &compile.mode {
+        push_word(&mut command, prefixed("/Yc", path_string(&pch.header).as_str()));
+        push_word(&mut command, prefixed("/FI", path_string(&pch.header).as_str()));
+        push_word(&mut command, prefixed("/Fp", path_string(&pch.artifact).as_str()));
+    }
+    push_all(&mut command, compile.arguments.extra_flags.clone());
+    push_all(&mut command, msvc_compile_mode(compile));
+    command
+}
+
+/// Build the unwrapped compiler argv for a compile action in
+/// `dialect` - the form recorded in `compile_commands.json` (no
+/// compiler wrapper). [`lower()`] prepends the wrapper on top of
+/// this for the run command.
+#[must_use]
+pub fn compile_argv(dialect: Dialect, compile: &CompileAction) -> (argv: Vec<String>)
+    requires
+        compile_lowerable(dialect, *compile),
+    ensures
+        words(argv@) =~= compile_argv_words(dialect, *compile),
+{
+    match dialect {
+        Dialect::GnuLike => compile_argv_gnu(compile),
+        Dialect::Msvc => compile_argv_msvc(compile),
+    }
+}
+
+/// The command a compile runs: its argv, handed to its scanner or
+/// behind its compiler wrapper.
+fn compile_command(dialect: Dialect, compile: &CompileAction) -> (command: Vec<String>)
+    requires
+        compile_lowerable(dialect, *compile),
+    ensures
+        words(command@) =~= compile_command_words(dialect, *compile),
+{
+    let mut command = Vec::new();
+    match &compile.mode {
+        // The scanner takes the compile's command line.
+        CompileMode::Scan { scanner, .. } => {
+            if let Some(scanner) = scanner {
+                push_word(&mut command, path_string(scanner));
+                push_word(&mut command, "-format=p1689".to_owned());
+                push_word(&mut command, "--".to_owned());
+            }
+        }
+        _ => {
+            if let Some(wrapper) = &compile.compiler_wrapper {
+                push_word(&mut command, path_string(wrapper));
+            }
+        }
+    }
+    push_all(&mut command, compile_argv(dialect, compile));
     command
 }
 
@@ -2227,6 +3483,54 @@ mod tests {
             compile.gnu_extensions = true;
             let lowered = lower(Dialect::GnuLike, &BuildAction::Compile(compile));
             assert_eq!(lowered.command[1], flag);
+        }
+    }
+
+    #[test]
+    fn the_flag_words_the_proofs_do_not_read_are_the_ones_the_compilers_take() {
+        use cabin_core::InstructionSet as Isa;
+        let c = LanguageStandard::C;
+        let cxx = LanguageStandard::Cxx;
+        for (standard, iso, gnu, msvc) in [
+            (c(CStandard::C89), "c89", "gnu89", None),
+            (c(CStandard::C99), "c99", "gnu99", None),
+            (c(CStandard::C11), "c11", "gnu11", Some("c11")),
+            (c(CStandard::C17), "c17", "gnu17", Some("c17")),
+            (c(CStandard::C23), "c23", "gnu23", None),
+            (cxx(CxxStandard::Cxx98), "c++98", "gnu++98", None),
+            (cxx(CxxStandard::Cxx11), "c++11", "gnu++11", None),
+            (cxx(CxxStandard::Cxx14), "c++14", "gnu++14", Some("c++14")),
+            (cxx(CxxStandard::Cxx17), "c++17", "gnu++17", Some("c++17")),
+            (cxx(CxxStandard::Cxx20), "c++20", "gnu++20", Some("c++20")),
+            (cxx(CxxStandard::Cxx23), "c++23", "gnu++23", None),
+            (cxx(CxxStandard::Cxx26), "c++26", "gnu++26", None),
+        ] {
+            assert_eq!(gnu_std_string(standard, false), format!("-std={iso}"));
+            assert_eq!(gnu_std_string(standard, true), format!("-std={gnu}"));
+            if let Some(msvc) = msvc {
+                assert_eq!(msvc_std_string(standard), format!("/std:{msvc}"));
+            }
+        }
+        for (opt, flag) in [
+            (OptLevel::O0, "-O0"),
+            (OptLevel::O1, "-O1"),
+            (OptLevel::O2, "-O2"),
+            (OptLevel::O3, "-O3"),
+            (OptLevel::S, "-Os"),
+            (OptLevel::Z, "-Oz"),
+        ] {
+            assert_eq!(opt_flag_string(opt), flag);
+        }
+        for (isa, flag) in [
+            (Isa::Sse2, "-msse2"),
+            (Isa::Sse3, "-msse3"),
+            (Isa::Ssse3, "-mssse3"),
+            (Isa::Sse41, "-msse4.1"),
+            (Isa::Sse42, "-msse4.2"),
+            (Isa::Avx, "-mavx"),
+            (Isa::Avx2, "-mavx2"),
+        ] {
+            assert_eq!(isa_flag_string(isa), flag);
         }
     }
 
