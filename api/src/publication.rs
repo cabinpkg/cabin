@@ -27,14 +27,24 @@ pub const CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 /// The revision was never served and may be published again.
 pub const SOURCE_LOST: &str = "publication_source_lost";
 
-/// The longest key R2 stores an object under, in bytes.
-pub const MAX_KEY_BYTES: usize = 1024;
+/// The longest archive file name, in bytes, a client can store: ext4,
+/// APFS and NTFS hold 255 in one path component, and a client stages
+/// the file under its name with eight bytes added.
+pub const MAX_FILE_NAME_BYTES: usize = 255 - 8;
+
+/// The file name of a revision's archive: the last part of its key,
+/// and the name a vendored or file-registry copy is stored under.
+#[must_use]
+pub fn archive_file_name(scope: &str, name: &str, version: &str, revision: &str) -> String {
+    format!("{scope}-{name}-{version}-{revision}.zip")
+}
 
 /// The ARCHIVES key of a revision, which is also its path under the
 /// registry's `archives` area.
 #[must_use]
 pub fn archive_key(scope: &str, name: &str, version: &str, revision: &str) -> String {
-    format!("archives/{scope}/{name}/{scope}-{name}-{version}-{revision}.zip")
+    let file = archive_file_name(scope, name, version, revision);
+    format!("archives/{scope}/{name}/{file}")
 }
 
 /// The 32 bytes a canonical checksum names, for R2's integrity check
