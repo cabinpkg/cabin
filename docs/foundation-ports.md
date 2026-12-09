@@ -78,8 +78,8 @@ amalgamation, for example); prefer `.tar.gz` when the upstream publishes one.
 
 `zlib`'s manifest declares a single `library` target with the 15 canonical zlib C sources and the
 archive root on the include path.  The target key is the artifact stem, so it is `z` (producing
-`libz.a` / `z.lib`), not `zlib`.  A port is a published package, so it declares the
-[`license`](manifest.md#license) of the upstream sources it ships:
+`libz.a` / `z.lib`), not `zlib`.  A port is a published package, so it declares a
+[`license`](manifest.md#license), the terms upstream states for the files the package includes:
 
 ```toml
 [package.upstream]
@@ -181,6 +181,10 @@ pin before use, so a stale or corrupt entry is a miss, never a substitution.
 - Not a submission queue.  New foundation ports require a curated review; this directory is
   intentionally small.
 - Not a vehicle for binary distribution.  Only source archives are supported.
+- Not a license clearance.  A port's `license` is a best effort that no review certifies
+  ([`manifest.md`](manifest.md#license)).  The ports' maintainers publish the recipe and answer
+  for it; whoever uses or redistributes the package's sources or a build of them meets their
+  licenses.
 - Not a place for a build script where a manifest can describe the library.  Most ports describe
   a library whose source layout already fits Cabin's target model (a fixed list of sources plus
   include directories), optionally placing a prebuilt file with a static
