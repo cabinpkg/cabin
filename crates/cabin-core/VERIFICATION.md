@@ -19,8 +19,9 @@ maximum, and `Forbidden` none.
 | `BoundedRange::new`, `min`, `max` | A range exists exactly when its minimum is at or below its maximum, and it keeps the endpoints it was given. | their `ensures` |
 | `accepts` itself | A level between two accepted levels is accepted. | `lemma_accepts_is_convex` |
 
-The contracts hold for every level type whose `Ord` is a total order, which is the hypothesis
-`vstd::laws_cmp::obeys_cmp`; `lemma_a_lawful_chain_exists` shows the hypothesis has a model on
+The contracts hold for every level type that meets the hypothesis `vstd::laws_cmp::obeys_cmp`:
+its `==`, `<` and `cmp` return what their Verus specifications say, and those specifications
+describe one total order.  `lemma_a_lawful_chain_exists` shows the hypothesis has a model on
 which a requirement accepts some levels and refuses others.
 
 That the join is an intersection is what callers build on: on the accepted levels it is
@@ -37,11 +38,14 @@ set reasoning and are not separate theorems.
 - `Requirement::join_all` and `Requirement::sat`, which fold and filter with iterators.
 - The decision table `req_of` (which requirement a target's declarations impose) and
   `edge_compatible`: they are definitions, and their tests state each row.
-- Composition over the target graph, which is `cabin-workspace`'s.
+- Composition over the target graph: `cabin-workspace` proves it
+  (`../cabin-workspace/VERIFICATION.md`).
 
 ## What is assumed
 
-`CStandard` and `CxxStandard` derive `Ord`, and Verus does not look inside a derived `Ord`.
-That the derived order is a total order is `rustc`'s guarantee, not a checked one, so the
-contracts are stated under the hypothesis.  The module's exhaustive tests check `join` against
-the intersection on the two concrete chains.  This crate has no `trusted` module.
+`CStandard` and `CxxStandard` derive `PartialEq`, `Eq`, `PartialOrd` and `Ord`.  Verus gives
+derived comparisons no specification, so it can neither state nor check that these two types
+meet the hypothesis: the contracts are proved for every type that does.  What `rustc`
+guarantees is the behavior of the derived operators themselves: they agree with one another
+and order the variants as declared.  The module's exhaustive tests check `join` against the
+intersection on the two concrete chains.  This crate has no `trusted` module.
