@@ -71,13 +71,15 @@ pub fn account_id(body: &[u8]) -> Option<i64> {
 
 /// Whether the requested scope must be refused on name-fidelity
 /// grounds: the reserved vocabulary is absolute, and skeleton equality
-/// with any already-claimed scope refuses - the homoglyph-style squat -
-/// unless the operator listed this exact scope in the exemption
-/// override (`CLAIM_SKELETON_EXEMPT_SCOPES`, for the rare legitimate
-/// collision). Skeleton equality only, deliberately no edit distance:
-/// a claim refusal is hard and unexplained, and distance-1 collides
-/// with real login patterns (`jsmith` / `jsmith1`). Exact re-claims
-/// are refused by the permanence pre-check either way.
+/// with a reserved project name or any already-claimed scope refuses -
+/// the homoglyph-style squat - unless the operator listed this exact
+/// scope in the exemption override (`CLAIM_SKELETON_EXEMPT_SCOPES`, for
+/// the rare legitimate collision). The device stems are reserved for
+/// what Windows does with them, not for how they look, so a look-alike
+/// of one is claimable. Skeleton equality only, deliberately no edit
+/// distance: a claim refusal is hard and unexplained, and distance-1
+/// collides with real login patterns (`jsmith` / `jsmith1`). Exact
+/// re-claims are refused by the permanence pre-check either way.
 pub fn scope_refusal(scope: &str, claimed: &[String], exempt: &[String]) -> bool {
     if crate::names::is_reserved(scope) {
         return true;
@@ -86,8 +88,10 @@ pub fn scope_refusal(scope: &str, claimed: &[String], exempt: &[String]) -> bool
         return false;
     }
     let target = crate::names::skeleton(scope);
-    claimed
+    crate::names::PROJECT_RESERVED
         .iter()
+        .copied()
+        .chain(claimed.iter().map(String::as_str))
         .any(|name| crate::names::skeleton(name) == target)
 }
 
@@ -147,6 +151,21 @@ mod tests {
                 scope_refusal(scope, &none, &[scope.to_owned()]),
                 "scope: {scope:?}"
             );
+        }
+
+        // A look-alike of a reserved project name refuses with nothing
+        // claimed, unless the operator exempts it.
+        for scope in ["cab1n", "cabin-pkg", "c0re", "s-td"] {
+            assert!(scope_refusal(scope, &none, &none), "scope: {scope:?}");
+            assert!(
+                !scope_refusal(scope, &none, &[scope.to_owned()]),
+                "scope: {scope:?}"
+            );
+        }
+        // A word that merely contains one, and a look-alike of a device
+        // stem, stay claimable.
+        for scope in ["cabinet", "score", "stdlib", "nu1", "c0n"] {
+            assert!(!scope_refusal(scope, &none, &none), "scope: {scope:?}");
         }
 
         // Skeleton equality with a claimed scope refuses: the

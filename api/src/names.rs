@@ -22,7 +22,7 @@ const DOS_DEVICE_STEMS: &[&str] = &[
 /// spellings can never be squatted or shadowed. Operator-maintained:
 /// extend when the project starts speaking a new name, never shrink
 /// (a released name would instantly be claimable).
-const PROJECT_RESERVED: &[&str] = &["cabin", "cabinpkg", "std", "core"];
+pub const PROJECT_RESERVED: &[&str] = &["cabin", "cabinpkg", "std", "core"];
 
 /// Whether `stem` is a reserved DOS device stem, in any letter case.
 /// The client refuses a package-name part, or a target name's part

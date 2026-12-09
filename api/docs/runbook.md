@@ -1274,8 +1274,9 @@ copying the revision from the refusal message or the pending listing.
 **Name fidelity knobs.** The reserved-name list is an in-code,
 operator-maintained const (`api/src/names.rs`); extend it when
 the project starts speaking a new name, never shrink it. The claim
-flow's skeleton confusability refusal has one override:
-`CLAIM_SKELETON_EXEMPT_SCOPES` (`wrangler.jsonc` `vars`,
+flow's skeleton confusability refusal, which compares a scope with
+every claimed scope and with the project names on that list, has one
+override: `CLAIM_SKELETON_EXEMPT_SCOPES` (`wrangler.jsonc` `vars`,
 comma-separated **exact** scope names) admits a listed scope past the
 confusability check only - reserved names and claim permanence always
 hold. Set it just before the legitimate claimant walks the claim
