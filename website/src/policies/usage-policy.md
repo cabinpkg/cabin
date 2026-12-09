@@ -113,6 +113,28 @@ coordinated abuse, this may happen without prior notification to the author,
 but in most cases the maintainers will first give the author the chance to
 justify the purpose of the package.
 
+## License Information
+
+A package must declare a license to be published. The declaration is made by
+the package's publisher on a best-effort basis, and the registry checks that
+it is a valid SPDX license expression, not that it is accurate. It is not
+legal advice, and it is not a guarantee that the declaration is complete, that
+a package's terms suit your project, or that a package may be redistributed.
+You are responsible for assessing your own use and redistribution of the
+packages you depend on.
+
+Publishers are responsible for what they publish and for having the rights
+needed to publish it. Packages in the `cabin-ports` scope are curated
+[foundation ports](/docs/foundation-ports/) that the Cabin maintainers publish
+themselves. Each is a recipe (a manifest, with any patches and build script)
+for an upstream archive it pins by URL and checksum, and its license
+declaration states the terms upstream gives for the files the package
+includes. The maintainers are responsible for those recipes, and rely on
+upstream's declarations rather than on an audit of the upstream sources.
+
+To report a license declaration you believe is wrong, see the "Reporting"
+section below.
+
 ## Trusted Publishing
 
 The registry supports trusted publishing for GitHub Actions: a registered

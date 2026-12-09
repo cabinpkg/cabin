@@ -124,6 +124,10 @@ The field is a declaration, and Cabin treats it as metadata only:
 - The expression describes the licensing of what the package ships.  Cabin checks its syntax and
   identifiers, not its accuracy.  It never accepts, rejects, or prefers a package because of its
   license, and it does not evaluate license compatibility across a dependency graph.
+- The declaration is its publisher's best effort, and nobody certifies it.  It does not guarantee
+  that the expression is complete, that the package's terms suit a downstream product, or that the
+  package may be redistributed; whoever uses or redistributes a package assesses its terms for
+  themselves.
 - Declaring a license does not satisfy the license's conditions.  License texts, copyright notices,
   and attribution files must still be distributed as their licenses require; the field does not
   replace them.
