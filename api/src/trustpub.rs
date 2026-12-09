@@ -166,13 +166,17 @@ impl std::fmt::Display for SelectError {
 
 /// The workflow filename inside a `workflow_ref` claim
 /// (`owner/repo/.github/workflows/<file>@<ref>`): what follows the
-/// workflows directory, up to the last `@` (a ref always follows, and
-/// GitHub does not forbid `@` inside the filename itself). A nested
+/// workflows directory, up to the `@` the ref follows. GitHub allows
+/// `@` in the filename and in a ref (a tag `v1@rc`), but a filename
+/// holds no `/`, so the first `@refs/` is where a qualified ref
+/// begins; any other ref begins after the last `@`. A nested
 /// path after the directory cannot name a workflow file and yields
 /// nothing.
 fn workflow_filename(workflow_ref: &str) -> Option<&str> {
     let rest = workflow_ref.split_once("/.github/workflows/")?.1;
-    let (file, _ref) = rest.rsplit_once('@')?;
+    let (file, _ref) = rest
+        .split_once("@refs/")
+        .or_else(|| rest.rsplit_once('@'))?;
     (!file.is_empty() && !file.contains('/')).then_some(file)
 }
 
@@ -1187,12 +1191,21 @@ mod tests {
                 "cabinpkg/cabin/.github/workflows/ports-publish.yml@refs/heads/main",
                 Some("ports-publish.yml"),
             ),
-            // The split is at the last `@`, so a filename containing `@`
-            // survives.
+            // A filename and a ref may each contain `@`.
             (
                 "o/r/.github/workflows/a@b.yml@refs/tags/v1.0",
                 Some("a@b.yml"),
             ),
+            (
+                "o/r/.github/workflows/release.yml@refs/tags/zlib@1.3",
+                Some("release.yml"),
+            ),
+            (
+                "o/r/.github/workflows/a@b.yml@refs/heads/x@y",
+                Some("a@b.yml"),
+            ),
+            // A ref that is a commit id.
+            ("o/r/.github/workflows/a@b.yml@0123abc", Some("a@b.yml")),
             // No `@<ref>` suffix, no filename, or a nested path after
             // the workflows directory: nothing to extract.
             ("o/r/.github/workflows/ports-publish.yml", None),
