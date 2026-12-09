@@ -58,7 +58,7 @@ jobs:
             artifacts/*.zip
 
       - name: Release
-        uses: softprops/action-gh-release@v3.0.4
+        uses: softprops/action-gh-release@v3.0.5
         with: # zizmor: ignore[superfluous-actions] -- AGENTS.md defers release-behavior changes; a gh-cli migration is separate release work
           draft: false
           generate_release_notes: true
