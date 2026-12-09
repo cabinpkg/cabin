@@ -106,7 +106,8 @@ pub fn parse_document(text: &str) -> Result<DocumentMut, EditError> {
 }
 
 /// Insert `dep` into the chosen table, or update it in place if a key
-/// of the same name already exists.
+/// of the same name already exists: the entry takes `dep`'s source and
+/// the fields `dep` names, and keeps its other keys and their comments.
 ///
 /// When the table's existing keys are already sorted, the table is kept
 /// sorted after the insert (matching `cargo add`); an
@@ -137,6 +138,10 @@ pub fn upsert_dependency(
         tbl.decor_mut().set_prefix("\n");
     }
 
+    if let Some(entry) = tbl.get_mut(&dep.name) {
+        update_dependency(entry, dep);
+        return Ok(());
+    }
     let was_sorted = tbl.iter().is_sorted_by_key(|(key, _)| key);
     tbl.insert(&dep.name, Item::Value(dependency_value(dep)));
     if was_sorted {
@@ -404,23 +409,61 @@ fn dependency_value(dep: &NewDependency) -> Value {
     }
 
     let mut table = toml_edit::InlineTable::new();
-    if let Some(path) = &dep.path {
-        table.insert("path", Value::from(path.as_str()));
+    set_fields(&mut table, dep);
+    Value::InlineTable(table)
+}
+
+/// Update an existing entry.  `cabin add` cannot spell `optional` or
+/// `ignore-interface-standard`, so an entry rebuilt from `dep` alone
+/// would silently lose them.
+fn update_dependency(entry: &mut Item, dep: &NewDependency) {
+    if let Some(fields) = entry.as_table_like_mut() {
+        set_fields(fields, dep);
+        // A one-line inline table holds no comments, so this only
+        // evens the spacing around a key that arrived or left.  One
+        // that spans lines can hold them, and keeps its layout.
+        if let Some(inline) = entry.as_inline_table_mut()
+            && !inline.to_string().contains('\n')
+        {
+            inline.fmt();
+        }
+    } else {
+        // A bare requirement has no other keys.
+        replace(entry, dependency_value(dep));
     }
-    if let Some(version) = &dep.version {
-        table.insert("version", Value::from(version.as_str()));
+}
+
+/// Give `fields` the one source `dep` names and the fields it sets.
+fn set_fields(fields: &mut dyn toml_edit::TableLike, dep: &NewDependency) {
+    fields.remove("workspace");
+    for (key, source) in [("path", &dep.path), ("version", &dep.version)] {
+        match source {
+            Some(source) => set(fields, key, Value::from(source.as_str())),
+            None => drop(fields.remove(key)),
+        }
     }
     if !dep.features.is_empty() {
-        let mut features = Array::new();
-        for feature in &dep.features {
-            features.push(feature.as_str());
-        }
-        table.insert("features", Value::Array(features));
+        let features: Array = dep.features.iter().map(String::as_str).collect();
+        set(fields, "features", Value::Array(features));
     }
     if dep.no_default_features {
-        table.insert("default-features", Value::from(false));
+        set(fields, "default-features", Value::from(false));
     }
-    Value::InlineTable(table)
+}
+
+fn set(fields: &mut dyn toml_edit::TableLike, key: &str, value: Value) {
+    match fields.get_mut(key) {
+        Some(item) => replace(item, value),
+        None => drop(fields.insert(key, Item::Value(value))),
+    }
+}
+
+/// Replace `item`'s value, keeping the comments around it.
+fn replace(item: &mut Item, mut value: Value) {
+    if let Some(old) = item.as_value() {
+        *value.decor_mut() = old.decor().clone();
+    }
+    *item = Item::Value(value);
 }
 
 #[cfg(test)]
@@ -572,6 +615,84 @@ zlib = "^1.0"
             out.matches("zlib").count(),
             1,
             "exactly one zlib entry, got:\n{out}"
+        );
+    }
+
+    #[test]
+    fn updating_an_entry_keeps_its_other_keys_and_comments() {
+        let src = format!(
+            r#"{PACKAGE_ONLY}
+[dependencies]
+# pinned until the upstream fix
+fmt = {{ version = "^10", features = ["compiled"], optional = true }} # stays optional
+png = {{
+  version = "^1",
+  optional = true, # only the viewer needs it
+}}
+zlib = "^1" # the system copy is too old
+"#
+        );
+        let mut doc = parse_document(&src).unwrap();
+        for (name, version) in [("fmt", "^11"), ("png", "^2"), ("zlib", "^2")] {
+            upsert_dependency(&mut doc, DepTable::Normal, &registry_dep(name, version)).unwrap();
+        }
+        assert_eq!(
+            doc.to_string(),
+            format!(
+                r#"{PACKAGE_ONLY}
+[dependencies]
+# pinned until the upstream fix
+fmt = {{ version = "^11", features = ["compiled"], optional = true }} # stays optional
+png = {{
+  version = "^2",
+  optional = true, # only the viewer needs it
+}}
+zlib = "^2" # the system copy is too old
+"#
+            )
+        );
+    }
+
+    #[test]
+    fn updating_an_entry_replaces_its_source_and_the_named_fields() {
+        let src = format!(
+            r#"{PACKAGE_ONLY}
+[dependencies]
+fmt = {{ workspace = true, features = ["compiled"], optional = true }}
+
+[dependencies.zlib]
+# the system copy is too old
+version = "^1" # raise with care
+ignore-interface-standard = true
+"#
+        );
+        let mut doc = parse_document(&src).unwrap();
+        let fmt = NewDependency {
+            name: "fmt".to_owned(),
+            path: Some("../fmt".to_owned()),
+            features: vec!["header-only".to_owned()],
+            ..NewDependency::default()
+        };
+        upsert_dependency(&mut doc, DepTable::Normal, &fmt).unwrap();
+        let zlib = NewDependency {
+            no_default_features: true,
+            ..registry_dep("zlib", "^2")
+        };
+        upsert_dependency(&mut doc, DepTable::Normal, &zlib).unwrap();
+        assert_eq!(
+            doc.to_string(),
+            format!(
+                r#"{PACKAGE_ONLY}
+[dependencies]
+fmt = {{ features = ["header-only"], optional = true, path = "../fmt" }}
+
+[dependencies.zlib]
+# the system copy is too old
+version = "^2" # raise with care
+ignore-interface-standard = true
+default-features = false
+"#
+            )
         );
     }
 
