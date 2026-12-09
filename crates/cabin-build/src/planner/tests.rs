@@ -3052,6 +3052,50 @@ fn link_libs_follow_link_order() {
     assert_eq!(link.link_libs, ["x", "y", "z", "x"]);
 }
 
+/// A link's archive order is observable (the first archive defining a
+/// symbol wins), so it is pinned: `app` -> [`a`, `b`], `a` -> [`c`, `d`],
+/// `b` -> `c`. Siblings come in the reverse of their declared order
+/// because the link order is a reverse postorder.
+#[test]
+fn link_archives_order_siblings_in_reverse_declared_order() {
+    let app = Package::new(
+        pkg_name("app"),
+        version(),
+        vec![target(
+            "app",
+            TargetKind::Executable,
+            &["src/main.c"],
+            &["a", "b"],
+        )],
+        vec![dep("a", "../a"), dep("b", "../b")],
+    )
+    .unwrap();
+    let graph = graph_with(
+        vec![
+            make_pkg("c", "/abs/c", edged_library("c", &[]), vec![]),
+            make_pkg("d", "/abs/d", edged_library("d", &[]), vec![]),
+            make_pkg(
+                "a",
+                "/abs/a",
+                edged_library("a", &[("c", false), ("d", false)]),
+                vec![0, 1],
+            ),
+            make_pkg("b", "/abs/b", edged_library("b", &[("c", false)]), vec![0]),
+            make_pkg("app", "/abs/app", app, vec![2, 3]),
+        ],
+        vec![4],
+        Some(4),
+    );
+    let tc = toolchain_with_cc();
+    let bg = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap();
+    let link = link_action(&bg);
+    let archives: Vec<_> = link.inputs.iter().filter_map(|p| p.file_name()).collect();
+    assert_eq!(
+        archives,
+        ["main.c.o", "libb.a", "liba.a", "libd.a", "libc.a"]
+    );
+}
+
 /// Apple's linker resolves archives in any order and warns on a
 /// repeated `-l`, so its links name each library once.
 #[test]
