@@ -35,8 +35,9 @@ segments in command-line order, and the empty command of a collation.  A compile
 and a prefixed list to words; `grouped` puts the same words before each item of a list, and
 `xlinker` is the words that pass one to the linker.
 
-Two paths are compared by `key`: the path's bytes, lowercase when the filesystem ignores letter
-case, with every separator replaced by NUL.  `covers(a, b)` holds when key `a` is key `b`, or
+Two paths are compared by `key`: the UTF-8 bytes of `path_text`, the text every command names
+the path with (that text in lowercase when the filesystem ignores letter case), with every
+separator replaced by NUL.  `covers(a, b)` holds when key `a` is key `b`, or
 `b` continues `a` after a separator: a file at `a` leaves no room for one at `b`.
 `conflict(files, fold_case, i, j)` holds when `i` and `j` are different places in `files` and
 the key of `files[i]` covers the key of `files[j]`.
@@ -230,9 +231,10 @@ crate.  It assumes that:
   the proofs learn nothing about except through the functions below, and
   `cabin_core::SourceLanguage` and `cabin_core::OptLevel` are the enums their sources declare;
 - `Utf8PathBuf::clone` returns the path it was given;
-- `Utf8PathBuf`'s `==`, a path's bytes (lowercased or not), `std::path::is_separator`, and
+- `Utf8PathBuf`'s `==`, `str::to_lowercase`, `std::path::is_separator`, and
   `LanguageStandard::language` are functions: one answer for one input.  The proofs never learn
-  which answer, and nothing ties `==` to the bytes;
+  which answer, and nothing ties `==` to a path's text.  `lowercase_bytes` returns the UTF-8
+  bytes of the lowercase text;
 - the flag texts a compile spells (`gnu_std_text`, `msvc_std_text`, `opt_flag_text`,
   `isa_flag_text`, `null_device_text`) are functions of their arguments (the null device's is
   fixed by the target Cabin is built for), each `external_body` function returning the text of
@@ -241,16 +243,18 @@ crate.  It assumes that:
   one; no verified code decides it;
 - a path's text, a file name's text, a sysroot's text and whether a sysroot is Apple's
   (`trusted.rs`: `path_text`, `leaf_text`, `sysroot_text`, `sysroot_apple`) are functions of the
-  value, and the `String` an `external_body` function returns has that text: one answer for one
-  input.  The proofs never learn which text.  So a command names a path as `path_text` spells
-  it, which is `Utf8PathBuf::to_string` by `path_string`'s body, the same text the Ninja writer
-  escapes for the edge's inputs and outputs; and `leaf_text` is the file name (the whole
-  spelling when a path has none) by `leaf_string`'s body.  Neither is tied to the path's bytes,
-  to `==`, or to the other by a proof; the unit tests of `lower.rs` pin the spellings;
+  value, and what an `external_body` function returns has that text: one answer for one input.
+  The proofs never learn which text.  So a command names a path as `path_text` spells it, which
+  is `Utf8PathBuf::as_str` by `path_str`'s body, the same text the Ninja writer escapes for the
+  edge's inputs and outputs, and the text whose bytes `key` compares; and `leaf_text` is the
+  file name (the whole spelling when a path has none) by `leaf_string`'s body.  `leaf_text` is
+  not tied to `path_text`, and neither is tied to `==`, by a proof; the unit tests of `lower.rs`
+  pin the spellings;
 - `<[u8] as Ord>::cmp` is lexicographic, as `std` documents.
 
 `windows_quote_arg` also uses `vstd`'s contracts for `str::chars`, `String::push`, and
 `String::push_str`.
 
-The `std` calls in verified code (`Vec`, slices, `Option`) use `vstd`'s contracts, among them
-`slice::sort_by` (a permutation, sorted by the comparator) and `slice::starts_with`.
+The `std` calls in verified code (`Vec`, slices, `Option`, `str`) use `vstd`'s contracts, among
+them `slice::sort_by` (a permutation, sorted by the comparator), `slice::starts_with`, and
+`str::as_bytes` (the text's UTF-8 encoding, `vstd`'s `encode_utf8`).
