@@ -27,8 +27,9 @@ Each document states its crate's contracts, what it leaves unproved, and what it
 contract fails `cargo verify`, with no file to regenerate.  The command fetches the Verus
 release pinned in `crates/xtask-verify` (digest-checked, into `target/verus/`), runs it on that
 release's own Rust toolchain, and fails if the download, the `vstd` version, the toolchain, or
-any obligation does, or if no crate opts in.  `cargo ci` runs it on Rust changes, and so does
-the `verify` job of `rust.yml`, which the required `build-and-test-required` check gates on.
+any obligation does, if no crate opts in, or if a crate depends on `vstd` without opting in.
+`cargo ci` runs it on Rust changes, and so does the `verify` job of `rust.yml`, which the
+required `build-and-test-required` check gates on.
 
 Verus runs with `--no-cheating`: outside a crate's `trusted` module, an assumed specification,
 an unchecked body, or an `assume` fails verification.  Beyond what each document lists, the
@@ -36,9 +37,10 @@ proofs rest on `vstd`'s contracts for the `std` calls in verified code, on Verus
 `rustc` compiling the code as Verus read it.
 
 What review must still catch: weakening an `ensures`, taking a function out of verification
-(out of `verus!`, without its `#[verus_spec]`, marked external, or in a crate that no longer
-opts in), calling a function that has a `requires` from unverified code, and additions to a
-`trusted` module all verify.  Treat them as changes to the theorem.
+(out of `verus!`, without its `#[verus_spec]`, marked external, or in a crate that does not opt
+in and takes `verus!` from a crate other than `vstd`), calling a function that has a `requires`
+from unverified code, and additions to a `trusted` module all verify.  Treat them as changes to
+the theorem.
 
 Arguments after `cargo verify` go to Verus (`cargo verify --expand-errors`), so only a run
 without arguments, which is what `cargo ci` and the `verify` job do, is the whole check.  To
