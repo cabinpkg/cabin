@@ -183,6 +183,8 @@ The same flag bundle applies to `cabin build`, `cabin metadata`, `cabin resolve`
   silently doing the wrong thing.
 - Unknown package names (whether selected or excluded) produce `package 'foo' is not a member of
   this workspace; available members: alpha, beta, gamma`.
+- `--default-members` requires a non-empty `[workspace.default-members]`, and a selection that
+  `--exclude` leaves empty is an error.
 
 ### Per-command notes
 
