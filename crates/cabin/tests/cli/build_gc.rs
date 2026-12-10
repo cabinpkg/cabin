@@ -109,6 +109,11 @@ fn build_collects_outputs_unused_for_over_max_age() {
     assert!(object(dir, "app.cc").exists() && object(dir, "util.c").exists());
     assert!(dir.join("build/notes.txt").exists(), "untracked files stay");
 
+    // A build with nothing to do still uses its outputs.
+    pass_active_days(dir, 31);
+    cabin_in(dir, &["build"]).success();
+    assert!(object(dir, "app.cc").exists() && object(dir, "util.c").exists());
+
     cabin_in(dir, &["-v", "build"])
         .success()
         .stdout(predicate::str::contains("ninja: no work to do."));
