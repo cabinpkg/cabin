@@ -1446,7 +1446,9 @@ version = "{version}"
 
     /// The upstream archive is downloaded when neither the cache nor
     /// the registry holds it.  Bytes that miss the recipe's pin fail
-    /// the fetch and leave nothing in the cache.
+    /// the fetch and leave nothing in the cache, and a cached archive
+    /// that no longer hashes to the pin is downloaded again, never
+    /// built from.
     #[test]
     fn a_recipe_downloads_the_upstream_archive_and_holds_it_to_the_pin() {
         use std::sync::Mutex;
@@ -1477,10 +1479,23 @@ version = "{version}"
         let cached = dir.path().join("cache/upstream/sha256");
         assert_eq!(fs::read_dir(&cached).unwrap().count(), 0);
 
-        *served.lock().unwrap() = bytes;
+        *served.lock().unwrap() = bytes.clone();
         fetch(&plan, &cache, FetchOptions::default()).unwrap();
         fetch(&plan, &cache, FetchOptions::default()).unwrap();
         assert_eq!(downloads.load(Ordering::Relaxed), 2);
+        assert_eq!(fs::read_dir(&cached).unwrap().count(), 1);
+        let entry = fs::read_dir(&cached)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+
+        fs::write(&entry, b"not the archive").unwrap();
+        fs::remove_dir_all(dir.path().join("cache/recipes")).unwrap();
+        fetch(&plan, &cache, FetchOptions::default()).unwrap();
+        assert_eq!(downloads.load(Ordering::Relaxed), 3);
+        assert_eq!(fs::read(&entry).unwrap(), bytes);
         assert_eq!(fs::read_dir(&cached).unwrap().count(), 1);
     }
 
