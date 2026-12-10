@@ -8,13 +8,22 @@
 //!
 //! `ureq` follows the redirects, holding every hop to `https`
 //! (`https_only`) and reading a relative `Location` against the URL
-//! that answered with it.  The deadline is the request's: `ureq`
-//! carries it across the hops and into every read of the response, and
-//! the body copy checks it again, so a slow-dripping body cannot
-//! outlive it.  `ureq` leaves DNS resolution outside it, applies it to
-//! each read of a TLS handshake rather than to the handshake as a
-//! whole, and holds a connect to the connect timeout alone, so a
-//! redirect's connect may end that much after it.
+//! that answered with it.
+//!
+//! Two clocks bound a request.  Every read and write gets
+//! `STALL_TIMEOUT`: a transfer that stops moving fails that long
+//! after its last byte, so a stall costs one retry rather than the
+//! whole deadline, while a slow transfer that keeps moving is let run.
+//! `ureq` cannot also hold the request to the deadline, as its deadline
+//! replaces the read timeout with the time left, so the deadline is
+//! kept here: the exchange up to the response headers, DNS included,
+//! and then the reads of the body each run on a thread the deadline
+//! abandons.  A read of the body needs its own: it may take many socket
+//! reads, of chunk framing or of TLS records that carry no body, each
+//! inside the stall timeout.  The deadline ends the wait, not the
+//! thread: one abandoned keeps its connection, never `dest`, until the
+//! host stops sending or the process exits, as `ureq` offers no way to
+//! cancel it.
 //!
 //! A failure that may pass ([`UpstreamFetchError::is_transient`]) is
 //! retried, [`ATTEMPTS`] requests in all.  The pause before a retry
@@ -57,7 +66,15 @@ const BACKOFF: Duration = Duration::from_secs(2);
 /// The longest `Retry-After` a retry waits out.
 const MAX_RETRY_AFTER: Duration = Duration::from_mins(1);
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// `ureq` gives each address a host resolves to half of what is left of
+/// it, so a host whose first address does not answer still gets several
+/// seconds on the next.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How long a transfer may go without a byte arriving.  A loaded
+/// upstream host can take half a minute to start its answer
+/// (download.osgeo.org took 27 s on 2026-12-10), so a minute.
+const STALL_TIMEOUT: Duration = Duration::from_mins(1);
 
 const MAX_REDIRECTS: u32 = 10;
 
@@ -144,23 +161,24 @@ pub fn fetch(
     deadline: Instant,
     on_retry: &mut dyn FnMut(fmt::Arguments<'_>),
 ) -> Result<(), UpstreamFetchError> {
-    fetch_with(url, dest, deadline, true, BACKOFF, on_retry)
+    fetch_with(url, dest, deadline, true, BACKOFF, STALL_TIMEOUT, on_retry)
 }
 
-/// [`fetch`] with the scheme rule and the backoff switchable, so tests
-/// can reach a loopback `http` server through the same code without
-/// waiting.
+/// [`fetch`] with the scheme rule, the backoff and the stall timeout
+/// switchable, so tests can reach a loopback `http` server through the
+/// same code without waiting.
 fn fetch_with(
     url: &str,
     dest: &Path,
     deadline: Instant,
     https_only: bool,
     backoff: Duration,
+    stall: Duration,
     on_retry: &mut dyn FnMut(fmt::Arguments<'_>),
 ) -> Result<(), UpstreamFetchError> {
     let mut attempt = 1;
     loop {
-        let Err((error, retry_after)) = request(url, dest, deadline, https_only) else {
+        let Err((error, retry_after)) = request(url, dest, deadline, https_only, stall) else {
             return Ok(());
         };
         let Some(pause) = (attempt < ATTEMPTS && error.is_transient())
@@ -200,26 +218,40 @@ fn request(
     dest: &Path,
     deadline: Instant,
     https_only: bool,
+    stall: Duration,
 ) -> Result<(), (UpstreamFetchError, Option<Duration>)> {
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    if remaining.is_zero() {
-        return Err((
+    let timed_out = || {
+        (
             UpstreamFetchError::TimedOut {
                 url: url.to_owned(),
             },
             None,
-        ));
+        )
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(timed_out());
     }
     let agent = ureq::AgentBuilder::new()
         .user_agent(cabin_core::registry::USER_AGENT)
         .https_only(https_only)
         // `ureq` refuses the redirect its limit names.
         .redirects(MAX_REDIRECTS + 1)
-        // The first connect may not spend more than what is left of
-        // the transfer.
         .timeout_connect(CONNECT_TIMEOUT.min(remaining))
+        .timeout_read(stall.min(remaining))
+        .timeout_write(stall.min(remaining))
         .build();
-    let response = match agent.get(url).timeout(remaining).call() {
+    // The abandoned exchange never touches `dest`; its response, if one
+    // comes, is dropped with the channel.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let pending = agent.get(url);
+    std::thread::spawn(move || {
+        let _ = sender.send(pending.call());
+    });
+    let answer = receiver
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|_| timed_out())?;
+    let response = match answer {
         Ok(response) => response,
         Err(ureq::Error::Status(status, response)) => {
             let retry_after = response
@@ -260,7 +292,7 @@ fn request(
         .and_then(|value| value.parse::<u64>().ok());
     let url = response.get_url().to_owned();
     copy_capped(
-        response.into_reader(),
+        pumped(response.into_reader(), deadline),
         declared,
         &url,
         dest,
@@ -268,6 +300,54 @@ fn request(
         MAX_BYTES,
     )
     .map_err(|error| (error, None))
+}
+
+/// `reader` read on a thread of its own, a chunk at a time, so a read
+/// still waiting at `deadline` is abandoned with a `TimedOut` error.
+fn pumped(mut reader: impl Read + Send + 'static, deadline: Instant) -> impl Read {
+    let (sender, chunks) = std::sync::mpsc::sync_channel(4);
+    std::thread::spawn(move || {
+        loop {
+            let mut chunk = vec![0_u8; 64 * 1024];
+            let read = reader.read(&mut chunk).map(|read| {
+                chunk.truncate(read);
+                chunk
+            });
+            let last = !matches!(&read, Ok(chunk) if !chunk.is_empty());
+            if sender.send(read).is_err() || last {
+                break;
+            }
+        }
+    });
+    Pumped {
+        chunks,
+        chunk: std::io::Cursor::new(Vec::new()),
+        deadline,
+    }
+}
+
+struct Pumped {
+    chunks: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    chunk: std::io::Cursor<Vec<u8>>,
+    deadline: Instant,
+}
+
+impl Read for Pumped {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.chunk.position() == self.chunk.get_ref().len() as u64 {
+            let wait = self.deadline.saturating_duration_since(Instant::now());
+            self.chunk = std::io::Cursor::new(match self.chunks.recv_timeout(wait) {
+                Ok(chunk) => chunk?,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(std::io::ErrorKind::TimedOut.into());
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(std::io::Error::other("the transfer ended without its end"));
+                }
+            });
+        }
+        self.chunk.read(buffer)
+    }
 }
 
 /// The response body to `dest`, refusing the size cap on the declared
@@ -297,11 +377,17 @@ fn copy_capped(
     let mut buffer = vec![0_u8; 64 * 1024];
     let mut total = 0_u64;
     loop {
-        let read = reader
-            .read(&mut buffer)
-            .map_err(|err| UpstreamFetchError::Transport {
-                message: format!("{url}: {err}"),
-            })?;
+        let read = reader.read(&mut buffer).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::TimedOut && Instant::now() >= deadline {
+                UpstreamFetchError::TimedOut {
+                    url: url.to_owned(),
+                }
+            } else {
+                UpstreamFetchError::Transport {
+                    message: format!("{url}: {err}"),
+                }
+            }
+        })?;
         if read == 0 {
             return Ok(());
         }
@@ -386,11 +472,142 @@ mod tests {
     /// [`fetch_with`] `url` into `dest` without pausing between
     /// attempts, with the notice of each retry.
     fn fetch_noting(url: &str, dest: &Path) -> (Result<(), UpstreamFetchError>, Vec<String>) {
+        fetch_stalling_after(url, dest, soon(), STALL_TIMEOUT)
+    }
+
+    /// [`fetch_noting`] with the deadline and the stall timeout given.
+    fn fetch_stalling_after(
+        url: &str,
+        dest: &Path,
+        deadline: Instant,
+        stall: Duration,
+    ) -> (Result<(), UpstreamFetchError>, Vec<String>) {
         let mut notices = Vec::new();
-        let result = fetch_with(url, dest, soon(), false, Duration::ZERO, &mut |notice| {
-            notices.push(notice.to_string());
-        });
+        let result = fetch_with(
+            url,
+            dest,
+            deadline,
+            false,
+            Duration::ZERO,
+            stall,
+            &mut |notice| {
+                notices.push(notice.to_string());
+            },
+        );
         (result, notices)
+    }
+
+    /// A loopback server that answers each connection through
+    /// `answer`, which may stall or drip, without reading the request;
+    /// the connection stays open until the test ends.
+    fn serve_raw(answer: fn(&mut std::net::TcpStream)) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind on loopback");
+        let base = format!("http://{}", listener.local_addr().expect("an address"));
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                std::thread::spawn(move || {
+                    answer(&mut stream);
+                    loop {
+                        std::thread::park();
+                    }
+                });
+            }
+        });
+        base
+    }
+
+    /// A transfer that stops moving fails once nothing has arrived for
+    /// the stall timeout, long before the deadline, so the retries still
+    /// run; under the deadline alone the first request would have taken
+    /// all of it.
+    #[test]
+    fn a_stalled_transfer_fails_at_the_stall_timeout_and_is_retried() {
+        let base = serve_raw(|stream| {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial");
+        });
+        let dir = assert_fs::TempDir::new().expect("a scratch directory");
+        let (result, notices) = fetch_stalling_after(
+            &format!("{base}/archive"),
+            &dir.path().join("archive"),
+            soon(),
+            Duration::from_millis(300),
+        );
+        assert_matches!(result, Err(UpstreamFetchError::Transport { .. }));
+        assert_eq!(notices.len(), 2, "{notices:?}");
+    }
+
+    /// A transfer that keeps moving outlives the stall timeout.
+    #[test]
+    fn a_slow_transfer_that_keeps_moving_completes() {
+        let base = serve_raw(|stream| {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n");
+            for _ in 0..15 {
+                std::thread::sleep(Duration::from_millis(100));
+                let _ = stream.write_all(b"a");
+            }
+        });
+        let dir = assert_fs::TempDir::new().expect("a scratch directory");
+        let dest = dir.path().join("archive");
+        let (result, notices) = fetch_stalling_after(
+            &format!("{base}/archive"),
+            &dest,
+            soon(),
+            Duration::from_secs(1),
+        );
+        result.expect("the slow archive");
+        assert!(notices.is_empty(), "{notices:?}");
+        assert_eq!(std::fs::read(&dest).expect("the stored file"), [b'a'; 15]);
+    }
+
+    /// A host that drips its headers, a byte at a time inside the stall
+    /// timeout, is held to the deadline.
+    #[test]
+    fn a_dripping_answer_is_held_to_the_deadline() {
+        let base = serve_raw(|stream| {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nX-Drip: ");
+            // Long past the deadline, then a stall, which the stall
+            // timeout alone would report as a failed transfer.
+            for _ in 0..100 {
+                std::thread::sleep(Duration::from_millis(100));
+                let _ = stream.write_all(b"a");
+            }
+        });
+        let dir = assert_fs::TempDir::new().expect("a scratch directory");
+        let (result, notices) = fetch_stalling_after(
+            &format!("{base}/archive"),
+            &dir.path().join("archive"),
+            Instant::now() + Duration::from_secs(2),
+            Duration::from_secs(1),
+        );
+        assert_matches!(result, Err(UpstreamFetchError::TimedOut { .. }));
+        assert!(notices.is_empty(), "{notices:?}");
+    }
+
+    /// A read of the body that does not return, a chunk extension
+    /// dripping a byte at a time inside the stall timeout, is held to the
+    /// deadline.
+    #[test]
+    fn a_body_read_that_does_not_return_is_held_to_the_deadline() {
+        let base = serve_raw(|stream| {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1;");
+            // Past the deadline, then a malformed end, which a read
+            // left to itself would report as a failed transfer.
+            for _ in 0..30 {
+                std::thread::sleep(Duration::from_millis(100));
+                let _ = stream.write_all(b"a");
+            }
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        });
+        let dir = assert_fs::TempDir::new().expect("a scratch directory");
+        let (result, notices) = fetch_stalling_after(
+            &format!("{base}/archive"),
+            &dir.path().join("archive"),
+            Instant::now() + Duration::from_secs(2),
+            Duration::from_secs(1),
+        );
+        assert_matches!(result, Err(UpstreamFetchError::TimedOut { .. }));
+        assert!(notices.is_empty(), "{notices:?}");
     }
 
     #[test]
@@ -530,6 +747,7 @@ mod tests {
             soon(),
             false,
             Duration::from_mins(10),
+            STALL_TIMEOUT,
             &mut |notice| panic!("retried: {notice}"),
         );
         assert_matches!(

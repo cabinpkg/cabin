@@ -129,7 +129,9 @@ verifies:
    the transfer fails, or the host answers `408`, `429`, `500`, `502`, `503`, or `504` - is
    retried with a warning, three requests in all.  The pauses are about two and then four
    seconds, drawn at random around those, or the host's `Retry-After` in seconds when that is
-   longer; a host asking for more than a minute fails the download at once.  A missing archive
+   longer; a host asking for more than a minute fails the download at once.  A transfer that
+   receives nothing for a minute has failed, so a stalled host costs one retry rather than the
+   whole download, while a slow transfer that keeps moving runs on.  A missing archive
    (`404` or `410`), any other answer, and bytes that do not hash to the pin fail at once too.
    The download, retries included, gets ten minutes.  A cached archive already hashing to the
    pin short-circuits the download, so repeat invocations stay network-free.  A run that cannot
