@@ -74,3 +74,6 @@ needs.
 - One commit in Conventional Commits form, such as
   `fix(<crate or area>): <what changed>`, with a header of at most 100
   characters.
+- Keep the commit body empty when the subject is sufficient.
+  Otherwise, briefly explain why the change is necessary.
+  Keep detailed findings and validation results in the accompanying report.
