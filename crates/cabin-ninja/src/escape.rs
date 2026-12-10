@@ -1,7 +1,8 @@
 //! The spellings of a path and of a variable's value in Ninja syntax,
 //! with Verus proofs that Ninja's lexer (modeled in
 //! `crate::lexer_model`) reads each spelling back as the text it was
-//! made from.
+//! made from, and that no spelling exists for the characters rejected
+//! unless a variable's value supplies them.
 
 use vstd::prelude::*;
 
@@ -12,7 +13,8 @@ use crate::trusted::{dyndep_path_has_pipe, path_unrepresentable, value_unreprese
 
 verus! {
 
-// Specifications.
+// Specifications.  `path` selects a path token (`escape_path`,
+// `escape_dyndep_path`) or a variable's value (`escape_value`).
 
 /// The characters no spelling can stand for: a newline ends the
 /// statement, a carriage return that does not precede a newline is a
@@ -29,133 +31,50 @@ pub open spec fn has_pipe(s: Seq<char>) -> bool {
     exists|i: int| 0 <= i < s.len() && (#[trigger] s[i]) == '|'
 }
 
-/// The characters after which a path ends: what the writer puts after
-/// one.
-pub open spec fn delimiter(c: char) -> bool {
-    c == ' ' || c == '\n' || c == ':' || c == '|'
-}
-
 /// The name of the variable `build.ninja` binds to `|`.
 pub open spec fn pipe_name() -> Seq<char> {
     seq!['p', 'i', 'p', 'e']
 }
 
-pub open spec fn esc_path_char(c: char) -> Seq<char> {
-    if c == ' ' {
-        seq!['$', ' ']
-    } else if c == ':' {
-        seq!['$', ':']
-    } else if c == '$' {
-        seq!['$', '$']
-    } else if c == '|' {
+/// The spelling of `c`; `first` is whether it starts the text, where a
+/// value's space is the one a reader skips.
+pub open spec fn esc_char(c: char, path: bool, first: bool) -> Seq<char> {
+    if c == '$' || (path && (c == ' ' || c == ':')) || (!path && c == ' ' && first) {
+        seq!['$', c]
+    } else if path && c == '|' {
         seq!['$', '{', 'p', 'i', 'p', 'e', '}']
     } else {
         seq![c]
     }
 }
 
-pub open spec fn esc_path(s: Seq<char>) -> Seq<char>
+pub open spec fn esc(s: Seq<char>, path: bool) -> Seq<char>
     decreases s.len(),
 {
     if s.len() == 0 {
         seq![]
     } else {
-        esc_path_char(s[0]) + esc_path(s.skip(1))
+        esc(s.drop_last(), path) + esc_char(s.last(), path, s.len() == 1)
     }
 }
 
-/// A value's leading space is the one a reader skips, so it is spelled
-/// `$ `; a space anywhere else is text.
-pub open spec fn esc_value_char(c: char, first: bool) -> Seq<char> {
-    if c == '$' {
-        seq!['$', '$']
-    } else if c == ' ' && first {
-        seq!['$', ' ']
+/// A character is text, but in a path `|` is a reference to `pipe`.
+pub open spec fn unit_of(c: char, path: bool) -> Unit {
+    if path && c == '|' {
+        Unit::Var(pipe_name())
     } else {
-        seq![c]
+        Unit::Lit(c)
     }
 }
 
-pub open spec fn esc_value_from(s: Seq<char>, first: bool) -> Seq<char>
+pub open spec fn units(s: Seq<char>, path: bool) -> Seq<Unit>
     decreases s.len(),
 {
     if s.len() == 0 {
         seq![]
     } else {
-        esc_value_char(s[0], first) + esc_value_from(s.skip(1), false)
+        units(s.drop_last(), path).push(unit_of(s.last(), path))
     }
-}
-
-pub open spec fn esc_value(s: Seq<char>) -> Seq<char> {
-    esc_value_from(s, true)
-}
-
-/// The pieces of `s` as a path: each character is text but `|`, which
-/// is a reference to `pipe`.
-pub open spec fn path_units(s: Seq<char>) -> Seq<Unit>
-    decreases s.len(),
-{
-    if s.len() == 0 {
-        seq![]
-    } else {
-        seq![if s[0] == '|' { Unit::Var(pipe_name()) } else { Unit::Lit(s[0]) }] + path_units(
-            s.skip(1),
-        )
-    }
-}
-
-/// The pieces of `s` as text only.
-pub open spec fn lit_units(s: Seq<char>) -> Seq<Unit>
-    decreases s.len(),
-{
-    if s.len() == 0 {
-        seq![]
-    } else {
-        seq![Unit::Lit(s[0])] + lit_units(s.skip(1))
-    }
-}
-
-pub open spec fn all_lit(units: Seq<Unit>) -> bool {
-    forall|i: int| 0 <= i < units.len() ==> units[i] is Lit
-}
-
-/// What the path theorem says of `out`, the spelling of `s`: read as a
-/// path in front of any character that ends one, it consumes `out` and
-/// no more (the whitespace skip before a path stops at its start), and
-/// its pieces stand for `s` in every environment that binds `pipe` to
-/// `|`.  This is the lexer alone: Ninja's parser takes an empty path as
-/// the end of a list.
-pub open spec fn path_reads_back(out: Seq<char>, s: Seq<char>) -> bool {
-    &&& forall|rest: Seq<char>|
-        #![trigger eat_whitespace(out + rest)]
-        s.len() > 0 ==> eat_whitespace(out + rest) == 0
-    &&& forall|rest: Seq<char>|
-        #![trigger read(out + rest, true)]
-        rest.len() > 0 && delimiter(rest[0]) ==> read(out + rest, true) == Read::Done {
-            units: path_units(s),
-            consumed: out.len(),
-        }
-    &&& forall|env: spec_fn(Seq<char>) -> Seq<char>|
-        #![trigger eval(path_units(s), env)]
-        env(pipe_name()) == seq!['|'] ==> eval(path_units(s), env) == s
-}
-
-/// What the dyndep theorem says of `out`: the same, with no reference to
-/// a variable at all.
-pub open spec fn dyndep_reads_back(out: Seq<char>, s: Seq<char>) -> bool {
-    &&& forall|rest: Seq<char>|
-        #![trigger eat_whitespace(out + rest)]
-        s.len() > 0 ==> eat_whitespace(out + rest) == 0
-    &&& forall|rest: Seq<char>|
-        #![trigger read(out + rest, true)]
-        rest.len() > 0 && delimiter(rest[0]) ==> read(out + rest, true) == Read::Done {
-            units: lit_units(s),
-            consumed: out.len(),
-        }
-    &&& all_lit(lit_units(s))
-    &&& forall|env: spec_fn(Seq<char>) -> Seq<char>|
-        #![trigger eval(lit_units(s), env)]
-        eval(lit_units(s), env) == s
 }
 
 /// What reading gives once `n` characters that stand for `units` are
@@ -170,12 +89,15 @@ pub open spec fn after(units: Seq<Unit>, n: nat, rest: Read) -> Read {
     }
 }
 
-/// What the value theorem says of `out`, the spelling of `s`: in front
-/// of any text, the whitespace skip before a value stops at the start of
-/// a spelling that is not empty, and `out` reads as the text `s`, with
-/// no reference to a variable, followed by what that text reads as.  A
-/// newline alone ends the value ([`lemma_value_line`]).
-pub open spec fn value_reads_back(out: Seq<char>, s: Seq<char>) -> bool {
+/// What the theorems say of `out`, the spelling of `s`: in front of any
+/// text, the whitespace skip before it stops at the start of a spelling
+/// that is not empty, and `out` reads as the pieces of `s` followed by
+/// what that text reads as; so a path read in front of a character that
+/// ends it consumes `out` and no more.  The pieces stand for `s` in
+/// every environment, or, for a path with a `|`, in every environment
+/// that binds `pipe` to `|`.  This is the lexer alone: Ninja's parser
+/// takes an empty path as the end of a list.
+pub open spec fn reads_back(out: Seq<char>, s: Seq<char>, path: bool) -> bool {
     &&& forall|rest: Seq<char>|
         #![trigger eat_whitespace(out + rest)]
         eat_whitespace(out + rest) == if s.len() > 0 {
@@ -184,101 +106,64 @@ pub open spec fn value_reads_back(out: Seq<char>, s: Seq<char>) -> bool {
             eat_whitespace(rest)
         }
     &&& forall|rest: Seq<char>|
-        #![trigger read(out + rest, false)]
-        read(out + rest, false) == after(lit_units(s), out.len(), read(rest, false))
-    &&& all_lit(lit_units(s))
+        #![trigger read(out + rest, path)]
+        read(out + rest, path) == after(units(s, path), out.len(), read(rest, path))
     &&& forall|env: spec_fn(Seq<char>) -> Seq<char>|
-        #![trigger eval(lit_units(s), env)]
-        eval(lit_units(s), env) == s
+        #![trigger eval(units(s, path), env)]
+        (path && has_pipe(s) ==> env(pipe_name()) == seq!['|']) ==> eval(units(s, path), env) == s
 }
 
 // Lemmas.
 
-proof fn lemma_esc_path_push(s: Seq<char>, c: char)
+proof fn lemma_after_add(a: Seq<Unit>, n: nat, b: Seq<Unit>, k: nat, r: Read)
     ensures
-        esc_path(s.push(c)) == esc_path(s) + esc_path_char(c),
-    decreases s.len(),
+        after(a, n, after(b, k, r)) == after(a + b, n + k, r),
 {
-    let t = s.push(c);
-    if s.len() == 0 {
-        assert(s =~= Seq::<char>::empty());
-        assert(t =~= seq![c]);
-        assert(t.skip(1) =~= Seq::<char>::empty());
-        assert(esc_path(s) == Seq::<char>::empty());
-        assert(esc_path(t) == esc_path_char(c) + esc_path(t.skip(1)));
-        assert(esc_path_char(c) + seq![] =~= esc_path_char(c));
-    } else {
-        lemma_esc_path_push(s.skip(1), c);
-        assert(t[0] == s[0]);
-        assert(esc_path(t) == esc_path_char(t[0]) + esc_path(t.skip(1)));
-        assert(esc_path(s) == esc_path_char(s[0]) + esc_path(s.skip(1)));
-        assert(t.skip(1) =~= s.skip(1).push(c));
-        assert(esc_path_char(s[0]) + (esc_path(s.skip(1)) + esc_path_char(c)) =~= (esc_path_char(
-            s[0],
-        ) + esc_path(s.skip(1))) + esc_path_char(c));
+    if let Read::Done { units, consumed } = r {
+        assert(a + (b + units) =~= (a + b) + units);
     }
 }
 
-proof fn lemma_esc_value_push(s: Seq<char>, first: bool, c: char)
-    ensures
-        esc_value_from(s.push(c), first) == esc_value_from(s, first) + esc_value_char(
-            c,
-            first && s.len() == 0,
-        ),
-    decreases s.len(),
-{
-    let t = s.push(c);
-    if s.len() == 0 {
-        assert(s =~= Seq::<char>::empty());
-        assert(t =~= seq![c]);
-        assert(t.skip(1) =~= Seq::<char>::empty());
-        assert(esc_value_from(s, first) == Seq::<char>::empty());
-        assert(esc_value_from(t, first) == esc_value_char(c, first) + esc_value_from(t.skip(1), false));
-        assert(esc_value_char(c, first) + seq![] =~= esc_value_char(c, first));
-    } else {
-        lemma_esc_value_push(s.skip(1), false, c);
-        assert(t[0] == s[0]);
-        assert(esc_value_from(t, first) == esc_value_char(t[0], first) + esc_value_from(t.skip(1), false));
-        assert(esc_value_from(s, first) == esc_value_char(s[0], first) + esc_value_from(s.skip(1), false));
-        assert(t.skip(1) =~= s.skip(1).push(c));
-        assert(esc_value_char(s[0], first) + (esc_value_from(s.skip(1), false) + esc_value_char(
-            c,
-            false,
-        )) =~= (esc_value_char(s[0], first) + esc_value_from(s.skip(1), false)) + esc_value_char(
-            c,
-            false,
-        ));
+/// The text one piece stands for.
+pub open spec fn text_of(unit: Unit, env: spec_fn(Seq<char>) -> Seq<char>) -> Seq<char> {
+    match unit {
+        Unit::Lit(c) => seq![c],
+        Unit::Var(name) => env(name),
     }
 }
 
-/// A text character is read as itself, wherever it stands.
-proof fn lemma_text_step(input: Seq<char>, path: bool)
-    requires
-        input.len() > 0,
-        is_text(input[0]),
+proof fn lemma_eval_one(unit: Unit, env: spec_fn(Seq<char>) -> Seq<char>)
     ensures
-        step(input, path) == Step::Emit(Unit::Lit(input[0]), 1),
+        eval(seq![unit], env) == text_of(unit, env),
 {
+    reveal_with_fuel(eval, 2);
+    assert(seq![unit].skip(1) =~= Seq::<Unit>::empty());
+    assert(eval(seq![unit], env) == text_of(unit, env) + eval(Seq::<Unit>::empty(), env));
+    assert(text_of(unit, env) + Seq::<char>::empty() =~= text_of(unit, env));
 }
 
-/// A `$` and the character it escapes are read as that character.
-proof fn lemma_escape_step(c: char, tail: Seq<char>)
-    requires
-        c == ' ' || c == ':' || c == '$',
+proof fn lemma_eval_add(a: Seq<Unit>, b: Seq<Unit>, env: spec_fn(Seq<char>) -> Seq<char>)
     ensures
-        step(esc_path_char(c) + tail, true) == Step::Emit(Unit::Lit(c), 2),
+        eval(a + b, env) == eval(a, env) + eval(b, env),
+    decreases a.len(),
 {
-    let input = esc_path_char(c) + tail;
-    assert(at(input, 0) == '$');
-    assert(at(input, 1) == c);
+    if a.len() == 0 {
+        assert(a + b =~= b);
+    } else {
+        lemma_eval_add(a.skip(1), b, env);
+        assert((a + b).skip(1) =~= a.skip(1) + b);
+        let head = text_of(a[0], env);
+        assert(head + (eval(a.skip(1), env) + eval(b, env)) =~= (head + eval(a.skip(1), env))
+            + eval(b, env));
+    }
 }
 
 /// `${pipe}` is read as a reference to `pipe`.
 proof fn lemma_pipe_step(tail: Seq<char>)
     ensures
-        step(esc_path_char('|') + tail, true) == Step::Emit(Unit::Var(pipe_name()), 7),
+        step(esc_char('|', true, false) + tail, true) == Step::Emit(Unit::Var(pipe_name()), 7),
 {
-    let input = esc_path_char('|') + tail;
+    let input = esc_char('|', true, false) + tail;
     reveal_with_fuel(run, 6);
     assert(input[0] == '$' && input[1] == '{');
     assert(input[2] == 'p' && input[3] == 'i' && input[4] == 'p' && input[5] == 'e');
@@ -288,428 +173,247 @@ proof fn lemma_pipe_step(tail: Seq<char>)
     assert(input.subrange(2, 6) =~= pipe_name());
 }
 
-proof fn lemma_path_read(s: Seq<char>, rest: Seq<char>)
+/// An escaped character `$c` is read as the text `c`.
+#[verifier::spinoff_prover]
+proof fn lemma_chunk_dollar(c: char, path: bool, tail: Seq<char>)
     requires
-        !has_bad(s),
-        rest.len() > 0,
-        delimiter(rest[0]),
+        c == '$' || c == ' ' || c == ':',
     ensures
-        read(esc_path(s) + rest, true) == (Read::Done {
-            units: path_units(s),
-            consumed: esc_path(s).len(),
-        }),
-    decreases s.len(),
+        read(seq!['$', c] + tail, path) == after(seq![Unit::Lit(c)], 2, read(tail, path)),
+        eat_whitespace(seq!['$', c] + tail) == 0,
 {
-    let input = esc_path(s) + rest;
+    let input = seq!['$', c] + tail;
     reveal_with_fuel(read, 2);
-    if s.len() == 0 {
-        assert(esc_path(s) =~= Seq::<char>::empty());
-        assert(input =~= rest);
-        assert(at(input, 0) == rest[0]);
-    } else {
-        let c = s[0];
-        let t = s.skip(1);
-        assert forall|i: int| 0 <= i < t.len() implies !bad(#[trigger] t[i]) by {
-            assert(t[i] == s[i + 1]);
-        }
-        lemma_path_read(t, rest);
-        let tail = esc_path(t) + rest;
-        assert(!bad(c));
-        assert(esc_path(s) == esc_path_char(c) + esc_path(t));
-        assert(input =~= esc_path_char(c) + tail);
-        assert(path_units(s) =~= seq![if c == '|' { Unit::Var(pipe_name()) } else { Unit::Lit(c) }]
-            + path_units(t));
-        if c == ' ' || c == ':' || c == '$' {
-            lemma_escape_step(c, tail);
-            assert(input.skip(2) =~= tail);
-        } else if c == '|' {
-            lemma_pipe_step(tail);
-            assert(input.skip(7) =~= tail);
-        } else {
-            assert(esc_path_char(c) =~= seq![c]);
-            assert(input =~= seq![c] + tail);
-            assert(at(input, 0) == c);
-            assert(input.skip(1) =~= tail);
-        }
-    }
-}
-
-proof fn lemma_eval_path_units(s: Seq<char>, env: spec_fn(Seq<char>) -> Seq<char>)
-    requires
-        env(pipe_name()) == seq!['|'],
-    ensures
-        eval(path_units(s), env) == s,
-    decreases s.len(),
-{
-    if s.len() > 0 {
-        lemma_eval_path_units(s.skip(1), env);
-        let units = path_units(s);
-        assert(units.skip(1) =~= path_units(s.skip(1)));
-        assert(s =~= seq![s[0]] + s.skip(1));
-    }
-}
-
-proof fn lemma_eval_lit_units(s: Seq<char>, env: spec_fn(Seq<char>) -> Seq<char>)
-    ensures
-        eval(lit_units(s), env) == s,
-    decreases s.len(),
-{
-    if s.len() > 0 {
-        lemma_eval_lit_units(s.skip(1), env);
-        let units = lit_units(s);
-        assert(units.skip(1) =~= lit_units(s.skip(1)));
-        assert(s =~= seq![s[0]] + s.skip(1));
-    }
-}
-
-proof fn lemma_lit_units_all_lit(s: Seq<char>)
-    ensures
-        all_lit(lit_units(s)),
-    decreases s.len(),
-{
-    if s.len() > 0 {
-        lemma_lit_units_all_lit(s.skip(1));
-        let units = lit_units(s);
-        assert forall|i: int| 0 <= i < units.len() implies units[i] is Lit by {
-            if i > 0 {
-                assert(units[i] == lit_units(s.skip(1))[i - 1]);
-            }
-        }
-    }
-}
-
-/// The pieces of a path with no `|` are all text.
-proof fn lemma_path_units_without_pipe(s: Seq<char>)
-    requires
-        !has_pipe(s),
-    ensures
-        path_units(s) == lit_units(s),
-    decreases s.len(),
-{
-    if s.len() > 0 {
-        let t = s.skip(1);
-        assert forall|i: int| 0 <= i < t.len() implies t[i] != '|' by {
-            assert(t[i] == s[i + 1]);
-        }
-        lemma_path_units_without_pipe(t);
-        assert(s[0] != '|');
-    }
-}
-
-/// The lexer skips nothing in front of a spelled non-empty path: its
-/// first character is neither a space nor a `$` that continues a line.
-proof fn lemma_path_starts_at_text(s: Seq<char>, rest: Seq<char>)
-    requires
-        !has_bad(s),
-        s.len() > 0,
-    ensures
-        eat_whitespace(esc_path(s) + rest) == 0,
-{
-    let c = s[0];
-    assert(esc_path(s) =~= esc_path_char(c) + esc_path(s.skip(1)));
-    let input = esc_path(s) + rest;
-    assert(input =~= esc_path_char(c) + (esc_path(s.skip(1)) + rest));
     reveal_with_fuel(eat_whitespace, 1);
-    assert(at(input, 0) != ' ');
-    if c == ' ' || c == ':' || c == '$' || c == '|' {
-        assert(at(input, 0) == '$');
-        assert(at(input, 1) != '\n' && at(input, 1) != '\r');
-    } else {
-        assert(at(input, 0) == c);
-    }
+    assert(at(input, 0) == '$' && at(input, 1) == c);
+    assert(input.skip(2) =~= tail);
 }
 
-/// Theorem (path): the spelling of a path that has no unrepresentable
-/// character reads back as the path.
-proof fn lemma_path_theorem(s: Seq<char>)
+#[verifier::spinoff_prover]
+proof fn lemma_chunk_plain(c: char, path: bool, tail: Seq<char>)
     requires
-        !has_bad(s),
+        !bad(c),
+        c != '$' && !(path && (c == ' ' || c == ':' || c == '|')),
     ensures
-        path_reads_back(esc_path(s), s),
+        read(seq![c] + tail, path) == after(seq![Unit::Lit(c)], 1, read(tail, path)),
+        c != ' ' ==> eat_whitespace(seq![c] + tail) == 0,
 {
-    assert forall|rest: Seq<char>|
-        rest.len() > 0 && delimiter(rest[0]) implies #[trigger] read(esc_path(s) + rest, true)
-        == (Read::Done { units: path_units(s), consumed: esc_path(s).len() }) by {
-        lemma_path_read(s, rest);
-    }
-    assert forall|rest: Seq<char>| s.len() > 0 implies #[trigger] eat_whitespace(esc_path(s) + rest)
-        == 0 by {
-        lemma_path_starts_at_text(s, rest);
-    }
-    assert forall|env: spec_fn(Seq<char>) -> Seq<char>|
-        env(pipe_name()) == seq!['|'] implies #[trigger] eval(path_units(s), env) == s by {
-        lemma_eval_path_units(s, env);
-    }
-}
-
-/// Theorem (dyndep): the spelling of a path that has no unrepresentable
-/// character and no `|` reads back as the path, with no reference to a
-/// variable.
-proof fn lemma_dyndep_theorem(s: Seq<char>)
-    requires
-        !has_bad(s),
-        !has_pipe(s),
-    ensures
-        dyndep_reads_back(esc_path(s), s),
-{
-    lemma_path_units_without_pipe(s);
-    lemma_lit_units_all_lit(s);
-    assert forall|rest: Seq<char>|
-        rest.len() > 0 && delimiter(rest[0]) implies #[trigger] read(esc_path(s) + rest, true)
-        == (Read::Done { units: lit_units(s), consumed: esc_path(s).len() }) by {
-        lemma_path_read(s, rest);
-    }
-    assert forall|rest: Seq<char>| s.len() > 0 implies #[trigger] eat_whitespace(esc_path(s) + rest)
-        == 0 by {
-        lemma_path_starts_at_text(s, rest);
-    }
-    assert forall|env: spec_fn(Seq<char>) -> Seq<char>| #[trigger]
-        eval(lit_units(s), env) == s by {
-        lemma_eval_lit_units(s, env);
-    }
-}
-
-proof fn lemma_value_read(s: Seq<char>, first: bool, rest: Seq<char>)
-    requires
-        !has_bad(s),
-    ensures
-        read(esc_value_from(s, first) + rest, false) == after(
-            lit_units(s),
-            esc_value_from(s, first).len(),
-            read(rest, false),
-        ),
-    decreases s.len(),
-{
-    let out = esc_value_from(s, first);
-    let line = out + rest;
+    let input = seq![c] + tail;
     reveal_with_fuel(read, 2);
-    if s.len() == 0 {
-        assert(out =~= Seq::<char>::empty());
-        assert(line =~= rest);
-        if let Read::Done { units, consumed } = read(rest, false) {
-            assert(lit_units(s) + units =~= units);
-        }
+    reveal_with_fuel(eat_whitespace, 1);
+    assert(at(input, 0) == c);
+    assert(input.skip(1) =~= tail);
+}
+
+/// One spelled character is read as its piece, and skips nothing when
+/// it starts the text.
+proof fn lemma_chunk(c: char, path: bool, first: bool, tail: Seq<char>)
+    requires
+        !bad(c),
+    ensures
+        read(esc_char(c, path, first) + tail, path) == after(
+            seq![unit_of(c, path)],
+            esc_char(c, path, first).len(),
+            read(tail, path),
+        ),
+        first ==> eat_whitespace(esc_char(c, path, first) + tail) == 0,
+{
+    if c == '|' && path {
+        lemma_pipe_step(tail);
+        reveal_with_fuel(read, 2);
+        reveal_with_fuel(eat_whitespace, 1);
+        let input = esc_char(c, path, first) + tail;
+        assert(input.skip(7) =~= tail);
+    } else if c == '$' || (path && (c == ' ' || c == ':')) || (!path && c == ' ' && first) {
+        lemma_chunk_dollar(c, path, tail);
     } else {
-        let c = s[0];
-        let t = s.skip(1);
-        assert forall|i: int| 0 <= i < t.len() implies !bad(#[trigger] t[i]) by {
-            assert(t[i] == s[i + 1]);
-        }
-        lemma_value_read(t, false, rest);
-        let tail = esc_value_from(t, false) + rest;
-        assert(!bad(c));
-        assert(out == esc_value_char(c, first) + esc_value_from(t, false));
-        assert(line =~= esc_value_char(c, first) + tail);
-        assert(lit_units(s) =~= seq![Unit::Lit(c)] + lit_units(t));
-        if c == '$' || (c == ' ' && first) {
-            assert(at(line, 0) == '$');
-            assert(at(line, 1) == c);
-            assert(line.skip(2) =~= tail);
-        } else {
-            assert(esc_value_char(c, first) =~= seq![c]);
-            assert(at(line, 0) == c);
-            assert(line.skip(1) =~= tail);
-        }
-        if let Read::Done { units, consumed } = read(rest, false) {
-            assert(seq![Unit::Lit(c)] + (lit_units(t) + units) =~= lit_units(s) + units);
-        }
+        lemma_chunk_plain(c, path, tail);
     }
 }
 
-/// The lexer skips nothing of a spelled value: it does not start with
-/// a space, and its `$` is not a line continuation.
-proof fn lemma_value_starts_at_text(s: Seq<char>, rest: Seq<char>)
-    requires
-        !has_bad(s),
-        s.len() > 0,
-    ensures
-        eat_whitespace(esc_value(s) + rest) == 0,
-{
-    let c = s[0];
-    let input = esc_value(s) + rest;
-    assert(!bad(c));
-    assert(esc_value(s) =~= esc_value_char(c, true) + esc_value_from(s.skip(1), false));
-    assert(input =~= esc_value_char(c, true) + (esc_value_from(s.skip(1), false) + rest));
-    if c == '$' || c == ' ' {
-        assert(at(input, 0) == '$');
-        assert(at(input, 1) == c);
-    } else {
-        assert(at(input, 0) == c);
-    }
-}
-
-/// Theorem (value): the spelling of a value that has no unrepresentable
-/// character reads back as the value, whatever follows it.
-proof fn lemma_value_theorem(s: Seq<char>)
+/// The spelling of a text with no unrepresentable character reads as
+/// the text's pieces, whatever follows it.
+proof fn lemma_esc_read(s: Seq<char>, path: bool, rest: Seq<char>)
     requires
         !has_bad(s),
     ensures
-        value_reads_back(esc_value(s), s),
-{
-    assert forall|rest: Seq<char>| #[trigger]
-        eat_whitespace(esc_value(s) + rest) == if s.len() > 0 {
+        read(esc(s, path) + rest, path) == after(
+            units(s, path),
+            esc(s, path).len(),
+            read(rest, path),
+        ),
+        eat_whitespace(esc(s, path) + rest) == if s.len() > 0 {
             0
         } else {
             eat_whitespace(rest)
-        } by {
-        if s.len() > 0 {
-            lemma_value_starts_at_text(s, rest);
-        } else {
-            assert(esc_value(s) + rest =~= rest);
+        },
+    decreases s.len(),
+{
+    if s.len() == 0 {
+        assert(esc(s, path) + rest =~= rest);
+        if let Read::Done { units, consumed } = read(rest, path) {
+            assert(Seq::<Unit>::empty() + units =~= units);
         }
-    }
-    assert forall|rest: Seq<char>| #[trigger]
-        read(esc_value(s) + rest, false) == after(
-            lit_units(s),
-            esc_value(s).len(),
-            read(rest, false),
-        ) by {
-        lemma_value_read(s, true, rest);
-    }
-    lemma_lit_units_all_lit(s);
-    assert forall|env: spec_fn(Seq<char>) -> Seq<char>| #[trigger]
-        eval(lit_units(s), env) == s by {
-        lemma_eval_lit_units(s, env);
+    } else {
+        let init = s.drop_last();
+        let c = s.last();
+        assert(!bad(c));
+        assert(!has_bad(init));
+        let chunk = esc_char(c, path, s.len() == 1);
+        lemma_esc_read(init, path, chunk + rest);
+        lemma_chunk(c, path, s.len() == 1, rest);
+        lemma_after_add(units(init, path), esc(init, path).len(), seq![unit_of(c, path)], chunk.len(), read(rest, path));
+        assert(esc(s, path) + rest =~= esc(init, path) + (chunk + rest));
+        assert(units(s, path) =~= units(init, path) + seq![unit_of(c, path)]);
     }
 }
 
-/// The line `key = value` ends at its newline: after the one space the
-/// writer puts behind `=`, the lexer skips nothing more, and the
-/// spelling and its newline read as the text `s`.
-proof fn lemma_value_line(out: Seq<char>, s: Seq<char>)
+proof fn lemma_eval_units(s: Seq<char>, path: bool, env: spec_fn(Seq<char>) -> Seq<char>)
     requires
-        value_reads_back(out, s),
+        path && has_pipe(s) ==> env(pipe_name()) == seq!['|'],
     ensures
-        eat_whitespace(seq![' '] + (out + seq!['\n'])) == 1,
-        read(out + seq!['\n'], false) == (Read::Done {
-            units: lit_units(s),
-            consumed: out.len() + 1,
-        }),
+        eval(units(s, path), env) == s,
+    decreases s.len(),
 {
-    let end = seq!['\n'];
-    let line = out + end;
-    assert(read(end, false) == Read::Done { units: seq![], consumed: 1 });
-    assert(lit_units(s) + Seq::<Unit>::empty() =~= lit_units(s));
-    assert(read(line, false) == after(lit_units(s), out.len(), read(end, false)));
-    assert((seq![' '] + line).skip(1) =~= line);
-    assert(eat_whitespace(end) == 0);
-    assert(eat_whitespace(line) == 0);
+    if s.len() > 0 {
+        let init = s.drop_last();
+        let c = s.last();
+        assert(has_pipe(init) ==> has_pipe(s));
+        assert(c == '|' ==> has_pipe(s)) by {
+            if c == '|' {
+                assert(s[s.len() - 1] == '|');
+            }
+        }
+        lemma_eval_units(init, path, env);
+        lemma_eval_add(units(init, path), seq![unit_of(c, path)], env);
+        assert(units(s, path) =~= units(init, path) + seq![unit_of(c, path)]);
+        lemma_eval_one(unit_of(c, path), env);
+        assert(s =~= init + seq![c]);
+    }
+}
+
+/// Theorem: the spelling of a text that has no unrepresentable
+/// character reads back as the text.
+proof fn lemma_reads_back(s: Seq<char>, path: bool)
+    requires
+        !has_bad(s),
+    ensures
+        reads_back(esc(s, path), s, path),
+{
+    assert forall|rest: Seq<char>| #[trigger] eat_whitespace(esc(s, path) + rest) == if s.len() > 0 {
+        0
+    } else {
+        eat_whitespace(rest)
+    } by {
+        lemma_esc_read(s, path, rest);
+    }
+    assert forall|rest: Seq<char>| #[trigger]
+        read(esc(s, path) + rest, path) == after(
+            units(s, path),
+            esc(s, path).len(),
+            read(rest, path),
+        ) by {
+        lemma_esc_read(s, path, rest);
+    }
+    assert forall|env: spec_fn(Seq<char>) -> Seq<char>|
+        (path && has_pipe(s) ==> env(pipe_name()) == seq!['|']) implies #[trigger] eval(
+        units(s, path),
+        env,
+    ) == s by {
+        lemma_eval_units(s, path, env);
+    }
+}
+
+/// Corollary: where the writer puts a spelling, the read ends with it.
+/// A path in front of a character that ends one reads as its pieces and
+/// consumes the spelling alone; a value reads up to its newline, after
+/// the one space the writer puts behind `=`.
+proof fn lemma_read_ends(out: Seq<char>, s: Seq<char>, path: bool, rest: Seq<char>)
+    requires
+        reads_back(out, s, path),
+        rest.len() > 0,
+        if path {
+            rest[0] == ' ' || rest[0] == ':' || rest[0] == '|' || rest[0] == '\n'
+        } else {
+            rest[0] == '\n'
+        },
+    ensures
+        read(out + rest, path) == (Read::Done {
+            units: units(s, path),
+            consumed: out.len() + if path { 0nat } else { 1nat },
+        }),
+        !path ==> eat_whitespace(seq![' '] + (out + rest)) == 1,
+{
+    assert(read(rest, path) == Read::Done { units: seq![], consumed: if path { 0nat } else { 1nat } });
+    assert(units(s, path) + Seq::<Unit>::empty() =~= units(s, path));
+    assert(read(out + rest, path) == after(units(s, path), out.len(), read(rest, path)));
+    if !path {
+        assert((seq![' '] + (out + rest)).skip(1) =~= out + rest);
+        assert(eat_whitespace(rest) == 0);
+        assert(eat_whitespace(out + rest) == 0);
+    }
 }
 
 // The converse: nothing else can be spelled.
 
-/// A piece that is text is not a character `avoid` names.
-pub open spec fn avoids(unit: Unit, avoid: spec_fn(char) -> bool) -> bool {
-    match unit {
-        Unit::Lit(c) => !avoid(c),
-        Unit::Var(_) => true,
-    }
-}
-
-pub open spec fn all_avoid(units: Seq<Unit>, avoid: spec_fn(char) -> bool) -> bool {
-    forall|i: int| 0 <= i < units.len() ==> #[trigger] avoids(units[i], avoid)
-}
-
 /// Whatever the lexer reads, a text piece is none of the unrepresentable
-/// characters, and in a path is not `|` either: `avoid` names only such
-/// characters.
-proof fn lemma_read_avoids(input: Seq<char>, path: bool, avoid: spec_fn(char) -> bool)
+/// characters, and in a path is not `|` either, so the text it stands
+/// for has no character `avoid` names when `avoid` names only such
+/// characters and no variable's value has one.
+proof fn lemma_read_avoids(
+    input: Seq<char>,
+    path: bool,
+    avoid: spec_fn(char) -> bool,
+    env: spec_fn(Seq<char>) -> Seq<char>,
+)
     requires
         forall|c: char| #[trigger] avoid(c) ==> bad(c) || (path && c == '|'),
+        forall|name: Seq<char>, j: int| 0 <= j < env(name).len() ==> !avoid(#[trigger] env(name)[j]),
     ensures
-        read(input, path) is Done ==> all_avoid(read(input, path)->Done_units, avoid),
+        read(input, path) is Done ==> forall|j: int|
+            0 <= j < eval(read(input, path)->Done_units, env).len() ==> !avoid(
+                #[trigger] eval(read(input, path)->Done_units, env)[j],
+            ),
     decreases input.len(),
 {
     reveal_with_fuel(read, 2);
     match step(input, path) {
         Step::Emit(unit, k) => {
             if 0 < k <= input.len() {
-                lemma_read_avoids(input.skip(k as int), path, avoid);
+                lemma_read_avoids(input.skip(k as int), path, avoid, env);
                 if read(input.skip(k as int), path) is Done {
                     let units = read(input.skip(k as int), path)->Done_units;
-                    assert(avoids(unit, avoid));
-                    assert forall|i: int| 0 <= i < (seq![unit] + units).len() implies #[trigger] avoids(
-                        (seq![unit] + units)[i],
-                        avoid,
-                    ) by {
-                        if i > 0 {
-                            assert((seq![unit] + units)[i] == units[i - 1]);
-                        }
-                    }
+                    lemma_eval_add(seq![unit], units, env);
+                    lemma_eval_one(unit, env);
                 }
             }
         },
         Step::Skip(k) => {
             if 0 < k <= input.len() {
-                lemma_read_avoids(input.skip(k as int), path, avoid);
+                lemma_read_avoids(input.skip(k as int), path, avoid, env);
             }
         },
         _ => {},
     }
 }
 
-/// The text a read produces has none of the characters `avoid` names when
-/// every variable's value has none either.
-proof fn lemma_eval_avoids(
-    units: Seq<Unit>,
-    env: spec_fn(Seq<char>) -> Seq<char>,
-    avoid: spec_fn(char) -> bool,
-)
-    requires
-        all_avoid(units, avoid),
-        forall|name: Seq<char>, j: int| 0 <= j < env(name).len() ==> !avoid(#[trigger] env(name)[j]),
-    ensures
-        forall|j: int| 0 <= j < eval(units, env).len() ==> !avoid(eval(units, env)[j]),
-    decreases units.len(),
-{
-    if units.len() > 0 {
-        let rest = units.skip(1);
-        assert forall|i: int| 0 <= i < rest.len() implies #[trigger] avoids(rest[i], avoid) by {
-            assert(rest[i] == units[i + 1]);
-        }
-        lemma_eval_avoids(rest, env, avoid);
-        let head = match units[0] {
-            Unit::Lit(c) => seq![c],
-            Unit::Var(name) => env(name),
-        };
-        assert(avoids(units[0], avoid));
-        assert(eval(units, env) == head + eval(rest, env));
-    }
-}
-
-/// Theorem (necessity, path): a text with an unrepresentable character is
-/// not what any path reads as, in any environment whose values have none.
-proof fn lemma_path_unrepresentable(
+/// Theorem (necessity): a text with an unrepresentable character is not
+/// what any read of a path or of a value gives, in any environment whose
+/// values have none.
+proof fn lemma_unrepresentable(
     input: Seq<char>,
+    path: bool,
     s: Seq<char>,
     env: spec_fn(Seq<char>) -> Seq<char>,
 )
     requires
         has_bad(s),
-        read(input, true) is Done,
+        read(input, path) is Done,
         forall|name: Seq<char>, j: int| 0 <= j < env(name).len() ==> !bad(#[trigger] env(name)[j]),
     ensures
-        eval(read(input, true)->Done_units, env) != s,
+        eval(read(input, path)->Done_units, env) != s,
 {
-    lemma_read_avoids(input, true, |c: char| bad(c));
-    lemma_eval_avoids(read(input, true)->Done_units, env, |c: char| bad(c));
-}
-
-/// Theorem (necessity, value): the same for the reading of a value.
-proof fn lemma_value_unrepresentable(
-    input: Seq<char>,
-    s: Seq<char>,
-    env: spec_fn(Seq<char>) -> Seq<char>,
-)
-    requires
-        has_bad(s),
-        read(input, false) is Done,
-        forall|name: Seq<char>, j: int| 0 <= j < env(name).len() ==> !bad(#[trigger] env(name)[j]),
-    ensures
-        eval(read(input, false)->Done_units, env) != s,
-{
-    lemma_read_avoids(input, false, |c: char| bad(c));
-    lemma_eval_avoids(read(input, false)->Done_units, env, |c: char| bad(c));
+    lemma_read_avoids(input, path, |c: char| bad(c), env);
 }
 
 /// Theorem (necessity, dyndep): a text with a `|` is not what a dyndep
@@ -721,12 +425,7 @@ proof fn lemma_dyndep_pipe(input: Seq<char>, s: Seq<char>)
     ensures
         eval(read(input, true)->Done_units, |name: Seq<char>| seq![]) != s,
 {
-    lemma_read_avoids(input, true, |c: char| c == '|');
-    lemma_eval_avoids(
-        read(input, true)->Done_units,
-        |name: Seq<char>| seq![],
-        |c: char| c == '|',
-    );
+    lemma_read_avoids(input, true, |c: char| c == '|', |name: Seq<char>| seq![]);
 }
 
 // Code.
@@ -752,7 +451,7 @@ fn is_bad(c: char) -> (r: bool)
 pub fn escape_path(s: &str) -> (r: Result<String, NinjaError>)
     ensures
         match r {
-            Ok(out) => !has_bad(s@) && out@ == esc_path(s@) && path_reads_back(out@, s@),
+            Ok(out) => !has_bad(s@) && out@ == esc(s@, true) && reads_back(out@, s@, true),
             Err(_) => has_bad(s@),
         },
 {
@@ -761,11 +460,10 @@ pub fn escape_path(s: &str) -> (r: Result<String, NinjaError>)
         invariant
             iter.seq() == s@,
             !has_bad(s@.take(iter.index())),
-            out@ == esc_path(s@.take(iter.index())),
+            out@ == esc(s@.take(iter.index()), true),
     {
         proof {
-            lemma_esc_path_push(s@.take(iter.index()), c);
-            assert(s@.take(iter.index() + 1) == s@.take(iter.index()).push(c));
+            assert(s@.take(iter.index() + 1).drop_last() =~= s@.take(iter.index()));
         }
         if is_bad(c) {
             proof {
@@ -794,7 +492,7 @@ pub fn escape_path(s: &str) -> (r: Result<String, NinjaError>)
     }
     proof {
         assert(s@.take(s@.len() as int) == s@);
-        lemma_path_theorem(s@);
+        lemma_reads_back(s@, true);
     }
     Ok(out)
 }
@@ -803,9 +501,10 @@ pub fn escape_path(s: &str) -> (r: Result<String, NinjaError>)
 pub fn escape_dyndep_path(s: &str) -> (r: Result<String, NinjaError>)
     ensures
         match r {
-            Ok(out) => !has_bad(s@) && !has_pipe(s@) && out@ == esc_path(s@) && dyndep_reads_back(
+            Ok(out) => !has_bad(s@) && !has_pipe(s@) && out@ == esc(s@, true) && reads_back(
                 out@,
                 s@,
+                true,
             ),
             Err(_) => has_bad(s@) || has_pipe(s@),
         },
@@ -833,15 +532,7 @@ pub fn escape_dyndep_path(s: &str) -> (r: Result<String, NinjaError>)
     proof {
         assert(s@.take(s@.len() as int) == s@);
     }
-    match escape_path(s) {
-        Ok(out) => {
-            proof {
-                lemma_dyndep_theorem(s@);
-            }
-            Ok(out)
-        },
-        Err(e) => Err(e),
-    }
+    escape_path(s)
 }
 
 /// Escape a value for the right-hand side of a Ninja variable assignment.
@@ -855,7 +546,7 @@ pub fn escape_dyndep_path(s: &str) -> (r: Result<String, NinjaError>)
 pub fn escape_value(s: &str) -> (r: Result<String, NinjaError>)
     ensures
         match r {
-            Ok(out) => !has_bad(s@) && out@ == esc_value(s@) && value_reads_back(out@, s@),
+            Ok(out) => !has_bad(s@) && out@ == esc(s@, false) && reads_back(out@, s@, false),
             Err(_) => has_bad(s@),
         },
 {
@@ -866,11 +557,10 @@ pub fn escape_value(s: &str) -> (r: Result<String, NinjaError>)
             iter.seq() == s@,
             first == (iter.index() == 0),
             !has_bad(s@.take(iter.index())),
-            out@ == esc_value(s@.take(iter.index())),
+            out@ == esc(s@.take(iter.index()), false),
     {
         proof {
-            lemma_esc_value_push(s@.take(iter.index()), true, c);
-            assert(s@.take(iter.index() + 1) == s@.take(iter.index()).push(c));
+            assert(s@.take(iter.index() + 1).drop_last() =~= s@.take(iter.index()));
         }
         if is_bad(c) {
             proof {
@@ -898,9 +588,87 @@ pub fn escape_value(s: &str) -> (r: Result<String, NinjaError>)
     }
     proof {
         assert(s@.take(s@.len() as int) == s@);
-        lemma_value_theorem(s@);
+        lemma_reads_back(s@, false);
     }
     Ok(out)
 }
 
 } // verus!
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write as _;
+
+    use assert_cmd::Command;
+    use assert_fs::TempDir;
+    use assert_fs::prelude::*;
+
+    use super::*;
+
+    /// `lexer_model` is a model of Ninja's lexer; this checks it against
+    /// the real `ninja` on the characters that matter to it, each at the
+    /// start and at the end of a text.
+    #[test]
+    fn real_ninja_reads_back_what_the_escapes_wrote() {
+        let mut texts: Vec<String> = ["#", "é", "$$", "${x}", "a$ b", "  "]
+            .map(String::from)
+            .into();
+        for c in ["$", " ", ":", "|", "#", "é"] {
+            texts.extend([format!("{c}a"), format!("a{c}")]);
+        }
+
+        let ninja = |manifest: String, tool: &str| {
+            let dir = TempDir::new().unwrap();
+            dir.child("build.ninja").write_str(&manifest).unwrap();
+            let ran = Command::new("ninja")
+                .current_dir(dir.path())
+                .args(["-t", tool, "all"])
+                .assert()
+                .success();
+            let mut lines: Vec<String> = String::from_utf8(ran.get_output().stdout.clone())
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            lines.sort_unstable();
+            lines
+        };
+        let expected = |suffix: &str, texts: &[String]| {
+            let mut lines: Vec<String> = texts.iter().map(|t| format!("{t}{suffix}")).collect();
+            lines.sort_unstable();
+            lines
+        };
+
+        let mut manifest = String::from("pipe = |\n");
+        for t in &texts {
+            writeln!(manifest, "build {}: phony", escape_path(t).unwrap()).unwrap();
+        }
+        assert_eq!(ninja(manifest, "targets"), expected(": phony", &texts));
+
+        // A dyndep path has no `pipe` to refer to, and reads as any path.
+        let no_pipe: Vec<String> = texts.iter().filter(|t| !t.contains('|')).cloned().collect();
+        let mut manifest = String::new();
+        for t in &no_pipe {
+            writeln!(manifest, "build {}: phony", escape_dyndep_path(t).unwrap()).unwrap();
+        }
+        assert_eq!(ninja(manifest, "targets"), expected(": phony", &no_pipe));
+
+        let mut manifest = String::new();
+        for (i, t) in texts.iter().enumerate() {
+            writeln!(
+                manifest,
+                "rule r{i}
+  command = {}
+build o{i}: r{i}",
+                escape_value(t).unwrap()
+            )
+            .unwrap();
+        }
+        manifest += "build all: phony";
+        for i in 0..texts.len() {
+            write!(manifest, " o{i}").unwrap();
+        }
+        manifest += "\n";
+        assert_eq!(ninja(manifest, "commands"), expected("", &texts));
+    }
+}

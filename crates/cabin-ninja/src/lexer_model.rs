@@ -5,9 +5,10 @@
 //! It follows `Lexer::ReadEvalString` and `Lexer::EatWhitespace` of
 //! Ninja's `src/lexer.in.cc`, as read at `v1.11.1` and `v1.13.0`.  It
 //! is transcribed by hand: the proofs show agreement with this model,
-//! and nothing checks the model against Ninja.  The model reads
-//! characters where Ninja reads bytes; every character it treats
-//! specially is ASCII, which no byte of a longer UTF-8 sequence is.
+//! and a test in `crate::escape` runs a sample through Ninja itself.
+//! The model reads characters where Ninja reads bytes; every character
+//! it treats specially is ASCII, which no byte of a longer UTF-8
+//! sequence is.
 
 use vstd::prelude::*;
 
@@ -62,10 +63,6 @@ pub open spec fn is_name_char(c: char, dots: bool) -> bool {
         && c == '.')
 }
 
-pub open spec fn is_space(c: char) -> bool {
-    c == ' '
-}
-
 /// How many characters from `i` on satisfy `member`.
 pub open spec fn run(input: Seq<char>, i: nat, member: spec_fn(char) -> bool) -> nat
     decreases input.len() - i,
@@ -77,17 +74,17 @@ pub open spec fn run(input: Seq<char>, i: nat, member: spec_fn(char) -> bool) ->
     }
 }
 
-/// The rules for a `$` at the start of the input, `$^` included: the
-/// writer's files require a Ninja older than 1.14, which reads `$^` as
-/// a bad escape.
+/// The rules for a `$` at the start of the input.  `$^` is a bad
+/// escape here: Ninja takes it only in a file that declares
+/// `ninja_required_version` 1.14 or later, and the writer declares less.
 pub open spec fn dollar(input: Seq<char>) -> Step {
     let next = at(input, 1);
     if next == '$' || next == ' ' || next == ':' {
         Step::Emit(Unit::Lit(next), 2)
     } else if next == '\n' {
-        Step::Skip(2 + run(input, 2, |c| is_space(c)))
+        Step::Skip(2 + run(input, 2, |c| c == ' '))
     } else if next == '\r' && at(input, 2) == '\n' {
-        Step::Skip(3 + run(input, 3, |c| is_space(c)))
+        Step::Skip(3 + run(input, 3, |c| c == ' '))
     } else if next == '{' {
         let n = run(input, 2, |c| is_name_char(c, true)) as int;
         if n > 0 && at(input, 2 + n) == '}' {
@@ -104,9 +101,8 @@ pub open spec fn dollar(input: Seq<char>) -> Step {
 }
 
 /// The rule the lexer applies at the start of the input; `path` is
-/// `ReadEvalString`'s argument of that name.  A path ends before
-/// whitespace, `:`, `|`, or a newline, and a value ends after its
-/// newline.
+/// `ReadEvalString`'s argument of that name.  A path ends before a
+/// space, `:`, `|`, or a newline, and a value ends after its newline.
 pub open spec fn step(input: Seq<char>, path: bool) -> Step {
     let c = at(input, 0);
     if is_text(c) {

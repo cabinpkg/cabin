@@ -24,6 +24,7 @@ tracing = { workspace = true }
 vstd = { workspace = true }
 
 [dev-dependencies]
+assert_cmd = { workspace = true }
 assert_fs = { workspace = true }
 cabin-core = { workspace = true }
 
