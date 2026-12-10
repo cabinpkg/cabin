@@ -87,6 +87,20 @@ pub(crate) fn downcast_diagnostic<'a>(
             code: config_error_code(e),
         });
     }
+    if let Some(e) = err.downcast_ref::<cabin_artifact::ArtifactError>() {
+        let code = match e {
+            cabin_artifact::ArtifactError::UpstreamChecksumMismatch { .. } => {
+                code::ARTIFACT_UPSTREAM_CHECKSUM_MISMATCH
+            }
+            _ => code::ARTIFACT_ERROR,
+        };
+        return Some(DiagnosticCandidate::Coded { code });
+    }
+    // The download error under an artifact error; any other kind of it
+    // leaves that artifact error's code.
+    if let Some(e) = err.downcast_ref::<cabin_index_http::upstream::UpstreamFetchError>() {
+        return upstream_fetch_code(e).map(|code| DiagnosticCandidate::Coded { code });
+    }
 
     // Everything below only needs an area-level code.
     // `PlannedStandardError::StandardFlagConflict` boxes the typed conflict
@@ -97,10 +111,6 @@ pub(crate) fn downcast_diagnostic<'a>(
         (
             |e| e.is::<cabin_lockfile::LockfileError>(),
             code::LOCKFILE_ERROR,
-        ),
-        (
-            |e| e.is::<cabin_artifact::ArtifactError>(),
-            code::ARTIFACT_ERROR,
         ),
         (|e| e.is::<cabin_build::BuildError>(), code::BUILD_ERROR),
         (
@@ -166,6 +176,23 @@ pub(crate) fn downcast_diagnostic<'a>(
         .iter()
         .find(|(is_match, _)| is_match(err))
         .map(|&(_, code)| DiagnosticCandidate::Coded { code })
+}
+
+/// The code of a failed upstream download that may pass or that the
+/// host has no such archive for; `None` keeps the artifact error's.
+fn upstream_fetch_code(
+    error: &cabin_index_http::upstream::UpstreamFetchError,
+) -> Option<&'static str> {
+    use cabin_diagnostics::code;
+    use cabin_index_http::upstream::UpstreamFetchError;
+
+    if error.is_transient() {
+        Some(code::ARTIFACT_UPSTREAM_UNREACHABLE)
+    } else if matches!(error, UpstreamFetchError::NotFound { .. }) {
+        Some(code::ARTIFACT_UPSTREAM_NOT_FOUND)
+    } else {
+        None
+    }
 }
 
 fn config_error_code(error: &cabin_config::ConfigError) -> &'static str {

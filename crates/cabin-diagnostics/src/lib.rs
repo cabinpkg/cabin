@@ -58,6 +58,17 @@ pub mod code {
     pub const RESOLVER_ERROR: &str = "cabin::resolver::error";
     /// Artifact fetch, verification, or extraction failed.
     pub const ARTIFACT_ERROR: &str = "cabin::artifact::error";
+    /// A recipe's upstream archive could not be downloaded for a
+    /// reason that may pass, the network or the host, after any
+    /// retries.
+    pub const ARTIFACT_UPSTREAM_UNREACHABLE: &str = "cabin::artifact::upstream_unreachable";
+    /// The host of a recipe's upstream archive answered that it has no
+    /// such file (`404` or `410`).
+    pub const ARTIFACT_UPSTREAM_NOT_FOUND: &str = "cabin::artifact::upstream_not_found";
+    /// A recipe's upstream archive does not hash to the checksum its
+    /// recipe pins.
+    pub const ARTIFACT_UPSTREAM_CHECKSUM_MISMATCH: &str =
+        "cabin::artifact::upstream_checksum_mismatch";
     /// Build graph planning or validation failed.
     pub const BUILD_ERROR: &str = "cabin::build::error";
     /// A package's build script could not be found, confined, or

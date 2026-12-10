@@ -850,6 +850,42 @@ fn build_rebuilds_a_recipe_from_the_upstream_archive_it_pins() {
         .stderr(predicate::str::contains("holds a recipe and nothing else"));
 }
 
+/// An upstream archive that does not hash to the recipe's pin fails the
+/// fetch under its own code, which tooling can tell from a broken port
+/// without reading the message, and nothing is cached under the pin.
+#[test]
+fn an_upstream_archive_that_misses_its_pin_fails_under_its_own_code() {
+    let dir = TempDir::new().unwrap();
+    let AnswerRecipe {
+        index,
+        app,
+        carried,
+        pin,
+        ..
+    } = answer_recipe(&dir);
+    fs::write(&carried, b"not the pinned archive").unwrap();
+
+    let cache = dir.path().join("cache");
+    let output = cabin()
+        .args(["fetch", "--manifest-path"])
+        .arg(app.path().join("cabin.toml"))
+        .arg("--index-path")
+        .arg(&index)
+        .arg("--cache-dir")
+        .arg(&cache)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line == "cabin::artifact::upstream_checksum_mismatch"),
+        "{stderr}"
+    );
+    assert!(!cache.join(format!("upstream/sha256/{pin}.tar.gz")).exists());
+}
+
 /// `cabin vendor` copies a recipe together with the upstream archive
 /// it pins, so a build that reads the vendor directory as its index
 /// rebuilds the package with an empty cache and no network.

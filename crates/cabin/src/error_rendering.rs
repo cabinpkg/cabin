@@ -19,26 +19,21 @@ use crate::diagnostic_registry::{DiagnosticCandidate, downcast_diagnostic};
 /// Render a top-level error to stderr, honoring the
 /// caller-resolved [`ColorChoice`].
 pub(crate) fn render_error(error: &anyhow::Error, color: ColorChoice) {
-    // Walk the entire `Error::source` chain and remember the
-    // deepest typed `Diagnostic` we can recover.  The deepest
-    // one is the most specific (e.g.  `ManifestError::TomlAt`
-    // with source-annotated labels rather than the wrapping
-    // `WorkspaceError::Manifest`), so the user sees the
-    // diagnostic that carries help text and span info.
-    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error.as_ref());
-    let mut deepest: Option<DiagnosticCandidate<'_>> = None;
-    while let Some(err) = current {
-        if let Some(diag) = downcast_diagnostic(err) {
-            deepest = Some(diag);
-        }
-        current = err.source();
-    }
     let mut stderr = crate::term_setup::stderr_stream(color);
-    if let Some(candidate) = deepest {
+    if let Some(candidate) = deepest_diagnostic(error) {
         let _ = candidate.render(error, &mut stderr);
         return;
     }
     let _ = write_plain_error(&mut stderr, &format!("{error:#}"));
+}
+
+/// The deepest typed diagnostic in `error`'s source chain.  The
+/// deepest is the most specific (e.g. `ManifestError::TomlAt` with
+/// source-annotated labels rather than the wrapping
+/// `WorkspaceError::Manifest`), so the user sees the diagnostic that
+/// carries help text and span info.
+fn deepest_diagnostic(error: &anyhow::Error) -> Option<DiagnosticCandidate<'_>> {
+    error.chain().filter_map(downcast_diagnostic).last()
 }
 
 /// Emit a plain `error: <message>` line, painting only the
@@ -64,7 +59,61 @@ pub(crate) fn write_plain_error(
 
 #[cfg(test)]
 mod tests {
-    use super::write_plain_error;
+    use cabin_diagnostics::code;
+    use cabin_index_http::upstream::UpstreamFetchError;
+
+    use super::{DiagnosticCandidate, deepest_diagnostic, write_plain_error};
+
+    /// The code of a recipe's failed upstream download, through the
+    /// chain the artifact fetch wraps the download error in.
+    fn code_of(download: UpstreamFetchError) -> &'static str {
+        let error = anyhow::Error::new(cabin_artifact::ArtifactError::UpstreamDownload {
+            name: "pkg".to_owned(),
+            version: "1.0.0".to_owned(),
+            source: Box::new(download),
+        })
+        .context("failed to fetch the dependencies");
+        match deepest_diagnostic(&error) {
+            Some(DiagnosticCandidate::Coded { code }) => code,
+            _ => panic!("no code for {error:#}"),
+        }
+    }
+
+    /// Whether a failed download may pass, or the host has no such
+    /// archive, shows in its code; other failures keep the artifact's.
+    #[test]
+    fn an_upstream_download_failure_is_coded_by_its_kind() {
+        let url = || "https://upstream.invalid/pkg-1.0.0.tar.gz".to_owned();
+        for (download, expected) in [
+            (
+                UpstreamFetchError::Unavailable {
+                    url: url(),
+                    status: 503,
+                },
+                code::ARTIFACT_UPSTREAM_UNREACHABLE,
+            ),
+            (
+                UpstreamFetchError::TimedOut { url: url() },
+                code::ARTIFACT_UPSTREAM_UNREACHABLE,
+            ),
+            (
+                UpstreamFetchError::NotFound {
+                    url: url(),
+                    status: 410,
+                },
+                code::ARTIFACT_UPSTREAM_NOT_FOUND,
+            ),
+            (
+                UpstreamFetchError::Status {
+                    url: url(),
+                    status: 403,
+                },
+                code::ARTIFACT_ERROR,
+            ),
+        ] {
+            assert_eq!(code_of(download), expected);
+        }
+    }
 
     #[test]
     fn plain_error_escapes_control_characters() {
