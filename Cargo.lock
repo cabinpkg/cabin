@@ -504,6 +504,7 @@ dependencies = [
  "cabinpkg-core",
  "cabinpkg-credentials",
  "cabinpkg-index",
+ "rand",
  "serde",
  "serde_json",
  "thiserror",

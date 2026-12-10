@@ -125,8 +125,14 @@ verifies:
    `https://` URL: upstream release archives commonly hop from a forge (e.g. GitHub) to a CDN, and
    the declared SHA-256 is verified against the final response bytes.  An archive larger
    than 256 MiB is refused, the cap the registry's verifier downloads under
-   ([`manifest.md`](manifest.md#packageupstream)).  A cached archive already hashing to the pin
-   short-circuits the download, so repeat invocations stay network-free.
+   ([`manifest.md`](manifest.md#packageupstream)).  A failure that may pass - the connection or
+   the transfer fails, or the host answers `408`, `429`, `500`, `502`, `503`, or `504` - is
+   retried with a warning, three requests in all.  The pauses are about two and then four
+   seconds, drawn at random around those, or the host's `Retry-After` in seconds when that is
+   longer; a host asking for more than a minute fails the download at once.  A missing archive
+   (`404` or `410`), any other answer, and bytes that do not hash to the pin fail at once too.
+   The download, retries included, gets ten minutes.  A cached archive already hashing to the
+   pin short-circuits the download, so repeat invocations stay network-free.
 2. Verify the archive's SHA-256 against the declaration.
 3. Safely extract the archive with the declared `strip-prefix`, under the full
    [extraction safety contract](package-format.md#extraction-safety-contract) - decompression-bomb

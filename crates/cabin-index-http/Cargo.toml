@@ -14,6 +14,7 @@ name = "cabin_index_http"
 cabin-core = { workspace = true }
 cabin-credentials = { workspace = true }
 cabin-index = { workspace = true }
+rand = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

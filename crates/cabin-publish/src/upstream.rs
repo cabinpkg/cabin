@@ -142,6 +142,7 @@ fn download_pinned(
         url,
         staging,
         Instant::now() + cabin_index_http::upstream::TRANSFER_CAP,
+        &mut |notice| eprintln!("warning: {notice}"),
     )?;
     let actual = fs::File::open(staging)
         .and_then(cabin_core::hash::hash_reader)

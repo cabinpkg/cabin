@@ -788,7 +788,12 @@ impl Pass {
         let began = self.seconds();
         let path = workdir.join("upstream-archive");
         let deadline = Instant::now() + Duration::from_secs(u64::try_from(cap).unwrap_or(0));
-        let downloaded = cabin_index_http::upstream::fetch(&url, &path, deadline).is_ok();
+        // Like the failure below, a retry names no URL: a redirect's
+        // may be a signed one, and this log is public.
+        let downloaded = cabin_index_http::upstream::fetch(&url, &path, deadline, &mut |_| {
+            eprintln!("{name}@{version}: upstream archive download failed; retrying");
+        })
+        .is_ok();
         if !downloaded {
             eprintln!("{name}@{version}: upstream archive download failed; verifying without it");
         }
