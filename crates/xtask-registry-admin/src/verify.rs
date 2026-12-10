@@ -83,10 +83,8 @@
 //!   cap can thread the needle - and it aborts the run fail-safe
 //!   (everything stays pending, the run goes red);
 //! - the token plane's connect ceiling covers the TCP connect alone,
-//!   never DNS or TLS, and the upstream deadline cannot reach into DNS
-//!   resolution either - `ureq` draws those lines, a stalled resolver
-//!   still lands on the budget as elapsed charge, and the workflow's
-//!   15-minute job timeout backstops both;
+//!   never DNS or TLS - `ureq` draws that line - and the workflow's
+//!   15-minute job timeout backstops it;
 //! - a run that returns through `main` - a clean finish or an abort a
 //!   tool diagnosed - drops the work directory and the corpus file,
 //!   while one that ends in `abort` exits through
