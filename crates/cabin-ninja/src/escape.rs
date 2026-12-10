@@ -598,8 +598,8 @@ pub fn escape_value(s: &str) -> (r: Result<String, NinjaError>)
 #[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
-    use std::process::Command;
 
+    use assert_cmd::Command;
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
 
@@ -620,14 +620,12 @@ mod tests {
         let ninja = |manifest: String, tool: &str| {
             let dir = TempDir::new().unwrap();
             dir.child("build.ninja").write_str(&manifest).unwrap();
-            let output = Command::new("ninja")
+            let ran = Command::new("ninja")
                 .current_dir(dir.path())
-                .args(["-t", tool])
-                .arg("all")
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
-            let mut lines: Vec<String> = String::from_utf8(output.stdout)
+                .args(["-t", tool, "all"])
+                .assert()
+                .success();
+            let mut lines: Vec<String> = String::from_utf8(ran.get_output().stdout.clone())
                 .unwrap()
                 .lines()
                 .map(str::to_owned)

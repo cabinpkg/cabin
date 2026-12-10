@@ -562,6 +562,7 @@ dependencies = [
 name = "cabinpkg-ninja"
 version = "0.18.0"
 dependencies = [
+ "assert_cmd",
  "assert_fs",
  "cabinpkg-build",
  "cabinpkg-core",
