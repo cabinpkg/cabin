@@ -12,7 +12,8 @@
 //! the recursion (T1) for the pass itself: a level satisfies a
 //! target's composed requirement exactly when it satisfies `own` of
 //! every target reachable over public edges, whichever topological
-//! order the pass takes (`cargo verify`).
+//! order the pass takes, for any level type whose order is lawful
+//! (`cargo verify`).
 //!
 //! Alongside each value the pass records *provenance* per bound:
 //! which declaration (or header-only inference, or cross-language
