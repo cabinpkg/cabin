@@ -413,9 +413,12 @@ patches and `include` applied.
   program, unless every one declares `interface-cxx-standard = "none"`, and `tests/main.c` as a C
   test program when one declares an `interface-c-standard` other than `"none"` or no C++ interface.
   Each program links the libraries with an interface in its language and is compiled at C11 /
-  C++17, moved into the range their declared interfaces admit; a library whose public dependency
-  requires more declares that requirement, or the build refuses the consumer.  A file the port's
-  libraries need that is missing, or one they do not need, fails the publish.
+  C++17, moved into the range their declared interfaces admit, and again at the least level that
+  range admits when that is lower, since the port claims every level from its declared minimum.
+  `cl.exe` has no `/std:` flag below C11 / C++14, so with an MSVC-dialect compiler that second
+  compile is at least C11 / C++14.  A library whose public dependency requires more declares that
+  requirement, or the build refuses the consumer.  A file the port's libraries need that is
+  missing, or one they do not need, fails the publish.
 - Each directory of `tests/` that holds a `cabin.toml`, other than a dotfile, is a consumer
   package: its root package must depend on the port and have a `test` target, and those `test`
   targets are built and run as `cabin test --package <root>` runs them, with no `cabin.lock` of
