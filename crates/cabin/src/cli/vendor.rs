@@ -212,6 +212,10 @@ pub(crate) fn vendor(
         policy: inputs.policy,
         offline,
         upstream_archives: true,
+        upstream_mirrors: effective_config
+            .upstream_mirrors
+            .as_ref()
+            .map_or(&[], |mirrors| mirrors.value.as_slice()),
         cache_dir: &inputs.cache_dir,
         reporter,
         seed: &seed,

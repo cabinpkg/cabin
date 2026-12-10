@@ -38,6 +38,9 @@ pub struct EffectiveConfig {
     /// `[trust] projects` from every loaded file; discovery admits
     /// the table only in the user config file and `CABIN_CONFIG`.
     pub trusted_projects: Vec<Utf8PathBuf>,
+    /// `[upstream] mirrors` from the highest-priority file that sets
+    /// it, which replaces a lower file's list.
+    pub upstream_mirrors: Option<SourcedValue<Vec<String>>>,
     /// Active config-derived patches keyed by package name.
     /// Higher-priority files override lower files on overlap.
     pub patches: BTreeMap<PackageName, EffectivePatch>,
@@ -343,6 +346,9 @@ fn apply_parsed(
     effective
         .trusted_projects
         .extend(parsed.trusted_projects.iter().flatten().cloned());
+    if let Some(mirrors) = &parsed.upstream_mirrors {
+        effective.upstream_mirrors = Some(SourcedValue::new(mirrors.clone(), source));
+    }
     if let Some(term) = &parsed.term {
         if let Some(choice) = term.color {
             effective.term.color = Some(EffectiveColor { choice, source });

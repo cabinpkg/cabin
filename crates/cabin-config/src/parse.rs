@@ -19,7 +19,7 @@ use cabin_core::{
 use crate::error::ConfigParseError;
 use crate::raw::{
     RawBuild, RawConfig, RawConfigPatch, RawConfigSourceReplacement, RawGc, RawPaths, RawRegistry,
-    RawResolver, RawTerm, RawToolchain, RawTrust,
+    RawResolver, RawTerm, RawToolchain, RawTrust, RawUpstream,
 };
 
 /// Validated, typed contents of one config file.  The raw
@@ -39,6 +39,10 @@ pub struct ParsedConfig {
     /// choose executables by path.  `None` when the file has no
     /// `[trust]` table.
     pub trusted_projects: Option<Vec<Utf8PathBuf>>,
+    /// `[upstream] mirrors`: URL templates of checksum-addressed
+    /// mirrors of upstream archives, in the order they are asked.
+    /// `None` when the file has no `[upstream]` table.
+    pub upstream_mirrors: Option<Vec<String>>,
     pub patches: BTreeMap<PackageName, PatchSource>,
     /// Keyed by the original locator; each value is its replacement.
     pub source_replacements: BTreeMap<SourceLocator, SourceLocator>,
@@ -168,6 +172,7 @@ fn parsed_from_raw(raw: RawConfig) -> Result<ParsedConfig, ConfigParseError> {
     };
     let term = raw.term.map(parsed_term_from_raw).transpose()?;
     let trusted_projects = raw.trust.map(parsed_trust_from_raw).transpose()?;
+    let upstream_mirrors = raw.upstream.map(parsed_upstream_from_raw).transpose()?;
     let patches = match raw.patch {
         Some(rows) => parsed_patches_from_raw(rows)?,
         None => BTreeMap::new(),
@@ -203,6 +208,7 @@ fn parsed_from_raw(raw: RawConfig) -> Result<ParsedConfig, ConfigParseError> {
         toolchain,
         term,
         trusted_projects,
+        upstream_mirrors,
         patches,
         source_replacements,
         runners,
@@ -360,6 +366,37 @@ fn parsed_trust_from_raw(raw: RawTrust) -> Result<Vec<Utf8PathBuf>, ConfigParseE
         return Err(ConfigParseError::RelativeTrustedProject { path: path.clone() });
     }
     Ok(raw.projects)
+}
+
+/// Each mirror must be an `https` URL once its `{sha256}` is filled in,
+/// with no other braces, and nothing beyond a host and a path: a
+/// credential or a query would reach the warnings that name a failing
+/// mirror.  The error names an entry by its position alone.
+fn parsed_upstream_from_raw(raw: RawUpstream) -> Result<Vec<String>, ConfigParseError> {
+    for (position, template) in (1..).zip(&raw.mirrors) {
+        let filled = template.replace("{sha256}", &"0".repeat(64));
+        let reason = if filled == *template {
+            Some("it must contain `{sha256}`")
+        } else if filled.contains(['{', '}']) {
+            Some("`{sha256}` is its only placeholder")
+        } else {
+            match url::Url::parse(&filled) {
+                Err(_) => Some("it is not a URL"),
+                Ok(url) if url.scheme() != "https" => Some("it must be an `https` URL"),
+                Ok(url) if !url.username().is_empty() || url.password().is_some() => {
+                    Some("it must not contain credentials")
+                }
+                Ok(url) if url.query().is_some() || url.fragment().is_some() => {
+                    Some("it must not have a query or a fragment")
+                }
+                Ok(_) => None,
+            }
+        };
+        if let Some(reason) = reason {
+            return Err(ConfigParseError::InvalidUpstreamMirror { position, reason });
+        }
+    }
+    Ok(raw.mirrors)
 }
 
 fn parsed_term_from_raw(raw: RawTerm) -> Result<ParsedTerm, ConfigParseError> {
@@ -549,6 +586,63 @@ mod tests {
     fn empty_config_parses_to_default() {
         let parsed = parse_config_str("").unwrap();
         assert_eq!(parsed, ParsedConfig::default());
+    }
+
+    /// Mirrors are kept in their order; one that is not an `https` URL
+    /// template with `{sha256}` as its only placeholder and no
+    /// credential, query or fragment is refused by its position, its
+    /// text left out.
+    #[test]
+    fn upstream_mirrors_are_https_templates_of_the_sha256() {
+        let parsed = parse_config_str(
+            r#"
+            [upstream]
+            mirrors = ["https://b.example/sha256/{sha256}", "https://a.example/{sha256}.tar"]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.upstream_mirrors.unwrap(),
+            [
+                "https://b.example/sha256/{sha256}",
+                "https://a.example/{sha256}.tar"
+            ]
+        );
+        for (mirror, expected) in [
+            (
+                "https://a.example/archive.tar",
+                "it must contain `{sha256}`",
+            ),
+            (
+                "https://a.example/{sha}/{sha256}",
+                "`{sha256}` is its only placeholder",
+            ),
+            ("{sha256}", "it is not a URL"),
+            ("http://a.example/{sha256}", "it must be an `https` URL"),
+            (
+                "https://user:secret@a.example/{sha256}",
+                "it must not contain credentials",
+            ),
+            (
+                "https://a.example/{sha256}?sig=secret",
+                "it must not have a query or a fragment",
+            ),
+            (
+                "https://a.example/{sha256}#x",
+                "it must not have a query or a fragment",
+            ),
+        ] {
+            let err = parse_config_str(&format!(
+                "[upstream]\nmirrors = [\"https://ok.example/{{sha256}}\", {mirror:?}]\n"
+            ))
+            .unwrap_err();
+            assert_matches!(
+                &err,
+                ConfigParseError::InvalidUpstreamMirror { position: 2, reason } if *reason == expected,
+                "{mirror}: {err}"
+            );
+            assert!(!err.to_string().contains("secret"), "{err}");
+        }
     }
 
     #[test]

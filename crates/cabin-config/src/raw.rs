@@ -68,6 +68,8 @@ pub(crate) struct RawConfig {
     #[serde(default)]
     pub(crate) trust: Option<RawTrust>,
     #[serde(default)]
+    pub(crate) upstream: Option<RawUpstream>,
+    #[serde(default)]
     pub(crate) target: Option<BTreeMap<String, toml::Value>>,
     #[serde(default)]
     pub(crate) patch: Option<BTreeMap<String, RawConfigPatch>>,
@@ -162,6 +164,13 @@ pub(crate) struct RawToolchain {
 pub(crate) struct RawTrust {
     #[serde(default)]
     pub(crate) projects: Vec<Utf8PathBuf>,
+}
+
+/// Shape of `[upstream]` in a config file.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawUpstream {
+    pub(crate) mirrors: Vec<String>,
 }
 
 /// Shape of `[term]` in a config file.

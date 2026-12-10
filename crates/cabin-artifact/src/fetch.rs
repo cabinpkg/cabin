@@ -38,9 +38,11 @@ pub struct FetchEntry {
     pub upstream: Option<UpstreamFetch>,
 }
 
-/// Downloads the upstream archive at a URL into a file.
-pub type DownloadUpstream =
-    dyn Fn(&str, &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> + Send + Sync;
+/// Downloads the upstream archive a recipe pins into a file.  The
+/// caller checks the file against the pin afterwards.
+pub type DownloadUpstream = dyn Fn(&UpstreamProvenance, &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+    + Send
+    + Sync;
 
 /// Where a recipe's upstream archive comes from when the cache lacks
 /// it.  The recipe's manifest names the archive and its SHA-256, which
@@ -525,7 +527,7 @@ fn stage_upstream(
             url: upstream.url().as_str().to_owned(),
         });
     };
-    download(upstream.url().as_str(), staging).map_err(|source| ArtifactError::UpstreamDownload {
+    download(upstream, staging).map_err(|source| ArtifactError::UpstreamDownload {
         name: entry.name.as_str().to_owned(),
         version: entry.version.to_string(),
         source,
@@ -1459,8 +1461,11 @@ version = "{version}"
         let served = Arc::new(Mutex::new(b"not the archive".to_vec()));
         let download: Arc<DownloadUpstream> = {
             let (downloads, served) = (Arc::clone(&downloads), Arc::clone(&served));
-            Arc::new(move |url: &str, dest: &Path| {
-                assert_eq!(url, "https://example.com/lib-1.0.tar.gz");
+            Arc::new(move |upstream: &UpstreamProvenance, dest: &Path| {
+                assert_eq!(
+                    upstream.url().as_str(),
+                    "https://example.com/lib-1.0.tar.gz"
+                );
                 downloads.fetch_add(1, Ordering::Relaxed);
                 Ok(fs::write(dest, &*served.lock().unwrap())?)
             })
