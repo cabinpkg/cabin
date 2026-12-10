@@ -769,6 +769,16 @@ pub(crate) fn config_view_json(
         None => serde_json::Value::Null,
     };
 
+    let upstream = config
+        .upstream_mirrors
+        .as_ref()
+        .map_or(serde_json::Value::Null, |mirrors| {
+            serde_json::json!({
+                "mirrors": mirrors.value,
+                "value_source": config_value_source(mirrors.source).as_key(),
+            })
+        });
+
     let runners: serde_json::Map<String, serde_json::Value> = config
         .runners
         .iter()
@@ -797,6 +807,7 @@ pub(crate) fn config_view_json(
         "term": terminal.as_json(),
         "toolchain": toolchain,
         "compiler_wrapper": compiler_wrapper,
+        "upstream": upstream,
         "runners": runners,
         "sysroots": sysroots,
     })

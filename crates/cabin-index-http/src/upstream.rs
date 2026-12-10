@@ -33,6 +33,18 @@
 //! minute, and a longer one ends the download at once.  The deadline is
 //! the whole download's: no pause or retry runs past it.
 //!
+//! Mirrors the user configured are asked first ([`fetch_mirrored`]),
+//! each once, in order, by the archive's SHA-256, under the same rules.
+//! They share half the time left, each getting an equal part of what
+//! remains of that half when its turn comes, so a slow mirror leaves the
+//! later ones their time and upstream the other half.  Their bytes are
+//! believed only when they hash to the pin.
+//!
+//! A diagnostic names a URL a redirect led to without its credentials,
+//! query or fragment, where a signed URL keeps its signature, and a
+//! malformed one not at all.  (A transport failure names only the URL requested:
+//! `ureq` gives it that one.)
+//!
 //! Destination addresses are not filtered.  A host on an internal
 //! network is reached only over `https` with a certificate the
 //! compiled-in roots accept, by a `GET` that carries nothing of the
@@ -164,6 +176,86 @@ pub fn fetch(
     fetch_with(url, dest, deadline, true, BACKOFF, STALL_TIMEOUT, on_retry)
 }
 
+/// [`fetch`], after asking each of `mirrors`, `https` URL templates
+/// whose `{sha256}` stands for `sha256`, the archive's lowercase hex
+/// SHA-256, for the archive, in order and once each.  A mirror's answer
+/// is kept only when it hashes to `sha256`; a mirror that does not hold
+/// the archive (`404` or `410`) is passed over, and one that fails or
+/// serves other bytes with a warning through `warn`, which also hears of
+/// each retry of `url`.
+///
+/// # Errors
+/// [`fetch`]'s, or a failure to write or read `dest`.
+pub fn fetch_mirrored(
+    mirrors: &[String],
+    sha256: &str,
+    url: &str,
+    dest: &Path,
+    deadline: Instant,
+    warn: &mut dyn FnMut(fmt::Arguments<'_>),
+) -> Result<(), UpstreamFetchError> {
+    if from_mirrors(mirrors, sha256, dest, deadline, true, STALL_TIMEOUT, warn)? {
+        return Ok(());
+    }
+    fetch(url, dest, deadline, warn)
+}
+
+/// The mirror half of [`fetch_mirrored`], with the scheme rule and the
+/// stall timeout switchable for tests: whether a mirror served the
+/// archive.
+fn from_mirrors(
+    mirrors: &[String],
+    sha256: &str,
+    dest: &Path,
+    deadline: Instant,
+    https_only: bool,
+    stall: Duration,
+    warn: &mut dyn FnMut(fmt::Arguments<'_>),
+) -> Result<bool, UpstreamFetchError> {
+    let now = Instant::now();
+    let share = now + deadline.saturating_duration_since(now) / 2;
+    for (asked, template) in (0_u32..).zip(mirrors) {
+        let mirror = template.replace("{sha256}", sha256);
+        let now = Instant::now();
+        let unasked = u32::try_from(mirrors.len()).unwrap_or(u32::MAX) - asked;
+        let cutoff = now + share.saturating_duration_since(now) / unasked;
+        // Each reason leaves out the URL that failed: a redirect's may be
+        // a signed one.
+        let why = match request(&mirror, dest, cutoff, https_only, stall) {
+            Ok(()) => {
+                let actual = File::open(dest)
+                    .and_then(cabin_core::hash::hash_reader)
+                    .map_err(|source| UpstreamFetchError::Io {
+                        path: dest.to_path_buf(),
+                        source,
+                    })?;
+                if actual == sha256 {
+                    return Ok(true);
+                }
+                format!("served bytes that do not hash to the pin but to sha256:{actual}")
+            }
+            Err((UpstreamFetchError::NotFound { .. }, _)) => continue,
+            Err((error @ UpstreamFetchError::Io { .. }, _)) => return Err(error),
+            Err((
+                UpstreamFetchError::Unavailable { status, .. }
+                | UpstreamFetchError::Status { status, .. },
+                _,
+            )) => format!("answered HTTP {status}"),
+            Err((UpstreamFetchError::TimedOut { .. }, _)) => "did not answer in time".to_owned(),
+            Err((UpstreamFetchError::TooLarge { .. }, _)) => {
+                format!("served more than {MAX_BYTES} bytes")
+            }
+            Err((UpstreamFetchError::Transport { .. }, _)) => "could not be reached".to_owned(),
+            Err(_) => "failed".to_owned(),
+        };
+        warn(format_args!(
+            "upstream mirror {} {why}; trying the next source",
+            escape_control_chars(&mirror)
+        ));
+    }
+    Ok(false)
+}
+
 /// [`fetch`] with the scheme rule, the backoff and the stall timeout
 /// switchable, so tests can reach a loopback `http` server through the
 /// same code without waiting.
@@ -208,6 +300,23 @@ fn pause(retry: u32, backoff: Duration, retry_after: Option<Duration>) -> Option
     }
     let jittered = (backoff * 2_u32.pow(retry - 1)).mul_f64(rand::random_range(0.5..1.5));
     Some(retry_after.map_or(jittered, |wait| wait.max(jittered)))
+}
+
+/// `hop`, a URL that a request for `requested` reached, as a diagnostic
+/// names it: whole when it is `requested`, and otherwise without its
+/// credentials, query or fragment.
+fn shown(requested: &str, hop: &str) -> String {
+    if hop == requested {
+        return hop.to_owned();
+    }
+    let Ok(mut hop) = url::Url::parse(hop) else {
+        return String::from("a URL it was redirected to");
+    };
+    let _ = hop.set_username("");
+    let _ = hop.set_password(None);
+    hop.set_query(None);
+    hop.set_fragment(None);
+    hop.into()
 }
 
 /// One request, with its body copied to `dest`.  A failed request
@@ -258,7 +367,7 @@ fn request(
                 .header("Retry-After")
                 .and_then(|value| value.trim().parse::<u64>().ok())
                 .map(Duration::from_secs);
-            let url = response.get_url().to_owned();
+            let url = shown(url, response.get_url());
             let error = match status {
                 404 | 410 => UpstreamFetchError::NotFound { url, status },
                 408 | 429 | 500 | 502 | 503 | 504 => {
@@ -277,8 +386,9 @@ fn request(
                     UpstreamFetchError::NotHttps { url }
                 }
                 ureq::ErrorKind::TooManyRedirects => UpstreamFetchError::TooManyRedirects { url },
+                // `ureq`'s message quotes a malformed `Location` whole.
                 ureq::ErrorKind::InvalidUrl => UpstreamFetchError::BadUrl {
-                    message: transport.to_string(),
+                    message: format!("{url}: {}", transport.kind()),
                 },
                 _ => UpstreamFetchError::Transport {
                     message: transport.to_string(),
@@ -290,7 +400,7 @@ fn request(
     let declared = response
         .header("Content-Length")
         .and_then(|value| value.parse::<u64>().ok());
-    let url = response.get_url().to_owned();
+    let url = shown(url, response.get_url());
     copy_capped(
         pumped(response.into_reader(), deadline),
         declared,
@@ -408,7 +518,7 @@ fn copy_capped(
 mod tests {
     use super::*;
     use std::assert_matches;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     fn soon() -> Instant {
         Instant::now() + Duration::from_mins(1)
@@ -495,6 +605,224 @@ mod tests {
             },
         );
         (result, notices)
+    }
+
+    /// [`fetch_mirrored`] over loopback `http`, with a stall timeout of a
+    /// second, without pausing between attempts, with each warning.
+    fn fetch_mirrored_noting(
+        mirrors: &[String],
+        sha256: &str,
+        url: &str,
+        dest: &Path,
+        deadline: Instant,
+    ) -> (Result<(), UpstreamFetchError>, Vec<String>) {
+        let mut notices = Vec::new();
+        let mut warn = |notice: fmt::Arguments<'_>| notices.push(notice.to_string());
+        let stall = Duration::from_secs(1);
+        let result = from_mirrors(mirrors, sha256, dest, deadline, false, stall, &mut warn)
+            .and_then(|served| {
+                if served {
+                    return Ok(());
+                }
+                fetch_with(url, dest, deadline, false, Duration::ZERO, stall, &mut warn)
+            });
+        (result, notices)
+    }
+
+    /// The SHA-256 a pin names `bytes` by.
+    fn pin(bytes: &[u8]) -> String {
+        cabin_core::hash::hash_reader(bytes).expect("hashing bytes")
+    }
+
+    /// The mirrors are asked in order and the first that holds the
+    /// archive serves it, so upstream is never asked; one that does not
+    /// hold it is passed over without a warning.
+    #[test]
+    fn a_mirror_that_holds_the_archive_spares_upstream() {
+        let sha256 = pin(b"the archive");
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (server, base) = serve({
+            let (log, held) = (Arc::clone(&log), format!("/two/{sha256}"));
+            move |_, path, _| {
+                log.lock().expect("the log").push(path.to_owned());
+                if path == held {
+                    (200, None, "the archive")
+                } else {
+                    (404, None, "")
+                }
+            }
+        });
+        let dir = assert_fs::TempDir::new().expect("a scratch directory");
+        let dest = dir.path().join("archive");
+        let mirrors = [
+            format!("{base}/one/{{sha256}}"),
+            format!("{base}/two/{{sha256}}"),
+        ];
+        let (result, notices) =
+            fetch_mirrored_noting(&mirrors, &sha256, &format!("{base}/archive"), &dest, soon());
+        result.expect("the archive");
+        assert!(notices.is_empty(), "{notices:?}");
+        assert_eq!(
+            std::fs::read(&dest).expect("the stored file"),
+            b"the archive"
+        );
+        assert_eq!(
+            *log.lock().expect("the log"),
+            [format!("/one/{sha256}"), format!("/two/{sha256}")]
+        );
+        server.unblock();
+    }
+
+    /// A mirror that fails is asked once, and one that serves other
+    /// bytes is not believed; each is named in a warning, and upstream,
+    /// with its retries, serves the archive.
+    #[test]
+    fn a_mirror_that_fails_or_serves_other_bytes_is_passed_over() {
+        let sha256 = pin(b"the archive");
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (server, base) = serve({
+            let log = Arc::clone(&log);
+            move |_, path, _| {
+                let mut log = log.lock().expect("the log");
+                log.push(path.to_owned());
+                if path.starts_with("/down/") {
+                    (302, Some(("Location", "/signed?sig=secret".to_owned())), "")
+                } else if path.starts_with("/signed") {
+                    (503, None, "")
+                } else if path.starts_with("/wrong/") {
+                    (200, None, "other bytes")
+                } else if log.iter().filter(|asked| *asked == "/archive").count() == 1 {
+                    (503, None, "")
+                } else {
+                    (200, None, "the archive")
+                }
+            }
+        });
+        let dir = assert_fs::TempDir::new().expect("a scratch directory");
+        let dest = dir.path().join("archive");
+        let mirrors = [
+            format!("{base}/down/{{sha256}}"),
+            format!("{base}/wrong/{{sha256}}"),
+        ];
+        let (result, notices) =
+            fetch_mirrored_noting(&mirrors, &sha256, &format!("{base}/archive"), &dest, soon());
+        result.expect("the archive");
+        assert_eq!(
+            std::fs::read(&dest).expect("the stored file"),
+            b"the archive"
+        );
+        assert_eq!(
+            *log.lock().expect("the log"),
+            [
+                format!("/down/{sha256}"),
+                "/signed?sig=secret".to_owned(),
+                format!("/wrong/{sha256}"),
+                "/archive".to_owned(),
+                "/archive".to_owned(),
+            ]
+        );
+        assert_eq!(notices.len(), 3, "{notices:?}");
+        assert!(notices[0].contains("/down/") && notices[0].contains("answered HTTP 503"));
+        assert!(!notices[0].contains("secret"), "{notices:?}");
+        assert!(notices[1].contains("/wrong/") && notices[1].contains("do not hash to the pin"));
+        assert!(notices[2].contains("retrying"), "{notices:?}");
+        server.unblock();
+    }
+
+    /// A mirror that never finishes answering is given up on once its
+    /// part of the mirrors' half of the time is spent, which leaves a
+    /// later mirror its part and upstream the other half.
+    #[test]
+    fn a_hanging_mirror_leaves_the_later_sources_their_time() {
+        let hanging = serve_raw(|stream| {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nX-Drip: ");
+            for _ in 0..100 {
+                std::thread::sleep(Duration::from_millis(100));
+                let _ = stream.write_all(b"a");
+            }
+        });
+        let sha256 = pin(b"the archive");
+        let (server, base) = serve({
+            let held = format!("/{sha256}");
+            move |origin, path, count| {
+                if path == held {
+                    (200, None, "the archive")
+                } else {
+                    routes(origin, path, count)
+                }
+            }
+        });
+        let dir = assert_fs::TempDir::new().expect("a scratch directory");
+        let dest = dir.path().join("archive");
+        for (mirrors, upstream) in [
+            (vec![format!("{hanging}/{{sha256}}")], "archive"),
+            (
+                vec![
+                    format!("{hanging}/{{sha256}}"),
+                    format!("{base}/{{sha256}}"),
+                ],
+                "missing",
+            ),
+        ] {
+            let (result, notices) = fetch_mirrored_noting(
+                &mirrors,
+                &sha256,
+                &format!("{base}/{upstream}"),
+                &dest,
+                Instant::now() + Duration::from_secs(4),
+            );
+            result.expect("the archive");
+            assert_eq!(
+                std::fs::read(&dest).expect("the stored file"),
+                b"the archive"
+            );
+            assert_eq!(notices.len(), 1, "{notices:?}");
+            assert!(notices[0].contains("did not answer in time"), "{notices:?}");
+        }
+        server.unblock();
+    }
+
+    /// An error names a URL a redirect led to without its credentials or
+    /// its query, which may carry a signature: one that answers with a
+    /// failure, one whose body breaks off, and one that does not parse.
+    #[test]
+    fn a_redirect_target_is_named_without_its_query() {
+        let cut = serve_raw(|stream| {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nab");
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        });
+        let (server, base) = serve(move |origin, path, count| {
+            let location = |to: String| Some(("Location", to));
+            match path {
+                "/to-gone" => {
+                    let signed = origin.replacen("://", "://user:secret@", 1);
+                    (302, location(format!("{signed}/gone?sig=secret")), "")
+                }
+                "/to-cut" => (302, location(format!("{cut}/cut?sig=secret")), ""),
+                "/to-malformed" => (302, location("https://a:99999/x?sig=secret".to_owned()), ""),
+                _ => routes(origin, path, count),
+            }
+        });
+        let dir = assert_fs::TempDir::new().expect("a scratch directory");
+        let dest = dir.path().join("archive");
+        let (result, _) = fetch_noting(&format!("{base}/to-gone"), &dest);
+        let error = result.expect_err("a missing archive");
+        assert_matches!(error, UpstreamFetchError::NotFound { .. });
+        assert!(error.to_string().contains("/gone was not found"), "{error}");
+        assert!(!error.to_string().contains("secret"), "{error}");
+        let (result, notices) = fetch_noting(&format!("{base}/to-cut"), &dest);
+        let error = result.expect_err("a body that breaks off");
+        assert_matches!(error, UpstreamFetchError::Transport { .. });
+        assert!(error.to_string().contains("/cut:"), "{error}");
+        assert_eq!(notices.len(), 2, "{notices:?}");
+        for diagnostic in notices.iter().chain([&error.to_string()]) {
+            assert!(!diagnostic.contains("secret"), "{diagnostic}");
+        }
+        let (result, _) = fetch_noting(&format!("{base}/to-malformed"), &dest);
+        let error = result.expect_err("a malformed redirect");
+        assert_matches!(error, UpstreamFetchError::BadUrl { .. });
+        assert!(!error.to_string().contains("secret"), "{error}");
+        server.unblock();
     }
 
     /// A loopback server that answers each connection through

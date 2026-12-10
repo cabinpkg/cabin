@@ -161,6 +161,49 @@ riscv64gc-unknown-linux-gnu = ["qemu-riscv64"]
     );
 }
 
+/// A higher-priority file's `[upstream] mirrors` replaces a lower one's
+/// list rather than adding to it.
+#[test]
+fn metadata_reports_the_upstream_mirrors_of_the_winning_file() {
+    let dir = project_dir(MINIMAL_PROJECT);
+    let user_home = TempDir::new().unwrap();
+    write_user_config(
+        user_home.path(),
+        "[upstream]\nmirrors = [\"https://user.example/{sha256}\"]\n",
+    );
+    let metadata = || {
+        let assertion = cabin_with_config()
+            .args(["metadata", "--manifest-path"])
+            .arg(dir.path().join("cabin.toml"))
+            .env("CABIN_CONFIG_HOME", user_home.path())
+            .assert()
+            .success();
+        let value: serde_json::Value =
+            serde_json::from_slice(&assertion.get_output().stdout).unwrap();
+        value["config"]["upstream"].clone()
+    };
+    assert_eq!(
+        metadata(),
+        serde_json::json!({
+            "mirrors": ["https://user.example/{sha256}"],
+            "value_source": "user-config",
+        })
+    );
+    write_workspace_config(
+        dir.path(),
+        r#"[upstream]
+mirrors = ["https://b.example/sha256/{sha256}", "https://a.example/{sha256}"]
+"#,
+    );
+    assert_eq!(
+        metadata(),
+        serde_json::json!({
+            "mirrors": ["https://b.example/sha256/{sha256}", "https://a.example/{sha256}"],
+            "value_source": "package-config",
+        })
+    );
+}
+
 #[test]
 fn metadata_reports_gc_policy_with_its_sources() {
     let dir = project_dir(MINIMAL_PROJECT);

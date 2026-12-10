@@ -105,6 +105,9 @@ quiet = false
 [trust]
 projects = ["/home/me/src/app"]
 
+[upstream]
+mirrors = ["https://mirror.example.com/sha256/{sha256}"]
+
 [patch]
 fmt = { path = "../forks/fmt" }
 
@@ -316,6 +319,45 @@ code (`-fplugin`, `-B`), so building an untrusted project is no safer than runni
 Only the user config, or the `CABIN_CONFIG` file when that is set, can hold `[trust]`, since a
 project cannot trust itself; a workspace or package `.cabin/config.toml` with the table fails every
 command that reads it.  Entries and the workspace root are compared after resolving symlinks.
+
+### `[upstream]`
+
+Checksum-addressed mirrors of the upstream archives that recipes pin
+([`foundation-ports.md`](foundation-ports.md#materialization-pipeline)).  None is configured by
+default.
+
+| Key       | Type             | Notes                                                       |
+| --------- | ---------------- | ----------------------------------------------------------- |
+| `mirrors` | array of strings | URL templates, asked in order.  `{sha256}`, the only placeholder, stands for the archive's lowercase hex SHA-256.  Each must be an `https` URL with no credentials, query, or fragment; an error names an entry that is not by its position. |
+
+```toml
+[upstream]
+mirrors = [
+  "https://mirror.example.com/sha256/{sha256}",
+  "https://archive.example.org/sources/{sha256}",
+]
+```
+
+When neither the cache nor the file registry holds an archive a recipe pins, Cabin asks each
+mirror once, in order, and then the recipe's own URL.  A mirror is held to upstream's rules:
+`https` for every redirect, the 256 MiB cap, and the stall timeout.  The mirrors share half of
+the download's ten minutes, each getting an equal part of what is left of that half when its turn
+comes, so a slow mirror leaves the later ones their time and upstream the other half and its
+retries; a mirror is not retried.  A mirror that answers `404` or `410` is passed over silently.  One that fails
+otherwise, or serves bytes that do not hash to the pin, is named in a warning - with the SHA-256 of
+what it served - and its bytes are discarded before the next source is asked.  When no source
+delivers, the error and its code are upstream's.  `--offline` asks no mirror.  A higher-priority
+config file's list replaces a lower one's, and `cabin metadata` reports the list in effect under
+`config.upstream`.
+
+A mirror is not trusted with the build.  Its bytes are kept only when they hash to the pin, which
+comes from the recipe the registry served, so a mirror can withhold an archive or spend half of a
+download's time, but cannot change what builds; it does learn which archives a run fetches.
+Warnings name a failing mirror's URL, so keep secrets out of the template.  The registry's verifier
+asks no mirror: what a published version attests is that its own URL served the archive.  Cabin
+neither runs nor fills a mirror: one is a read-only `https` store that someone else operates, serving
+each archive under its SHA-256, and whether its operator may redistribute those sources is theirs
+to settle.
 
 ### `[toolchain]`
 

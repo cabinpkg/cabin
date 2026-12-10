@@ -138,6 +138,15 @@ pub enum ConfigParseError {
         source: cabin_core::TargetTripleError,
     },
 
+    /// An `[upstream] mirrors` entry is not an `https` URL template
+    /// whose path holds `{sha256}`.  The entry is named by its position,
+    /// counted from 1: its text may hold a secret.
+    #[error("invalid `upstream.mirrors` entry {position}: {reason}")]
+    InvalidUpstreamMirror {
+        position: usize,
+        reason: &'static str,
+    },
+
     /// A `[runner]` entry names no program.
     #[error("config key `runner.{triple}` must start with a non-empty program")]
     EmptyRunner { triple: String },
@@ -212,7 +221,7 @@ pub enum ConfigParseError {
     /// A top-level table the parser did not recognize.  Lists the
     /// supported tables so users can see the full surface.
     #[error(
-        "unknown top-level config table `{table}`; supported tables are: registry, paths, build, resolver, gc, toolchain, term, trust, patch, source-replacement, runner, sysroot"
+        "unknown top-level config table `{table}`; supported tables are: registry, paths, build, resolver, gc, toolchain, term, trust, upstream, patch, source-replacement, runner, sysroot"
     )]
     UnknownTopLevelTable { table: String },
 

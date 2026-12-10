@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use cabin_artifact::{ArtifactCache, FetchEntry, FetchOptions, FetchPlan, FetchedPackage};
-use cabin_core::PackageName;
+use cabin_core::{PackageName, UpstreamProvenance};
 use cabin_index::PackageIndex;
 use cabin_lockfile::{LockedPackage, Lockfile};
 use cabin_resolver::{
@@ -419,6 +419,10 @@ pub(super) fn fetch(args: &FetchArgs, reporter: Reporter) -> Result<()> {
         policy: inputs.policy,
         offline,
         upstream_archives: false,
+        upstream_mirrors: effective_config
+            .upstream_mirrors
+            .as_ref()
+            .map_or(&[], |mirrors| mirrors.value.as_slice()),
         cache_dir: &inputs.cache_dir,
         reporter,
         seed: &seed,
@@ -905,6 +909,9 @@ pub(crate) struct ArtifactPipelineRequest<'a> {
     /// Whether the fetch also keeps and reports the upstream archive of
     /// every recipe, which `cabin vendor` copies.
     pub(crate) upstream_archives: bool,
+    /// `[upstream] mirrors` from config, asked for an upstream archive
+    /// before its URL.
+    pub(crate) upstream_mirrors: &'a [String],
     pub(crate) cache_dir: &'a Path,
     pub(crate) reporter: Reporter,
     /// The pre-resolution seed computed over `initial_graph` with
@@ -1115,15 +1122,7 @@ pub(crate) fn run_artifact_pipeline(
         }
     }
 
-    let plan = build_fetch_plan(
-        &output,
-        &index,
-        &access,
-        &new_lockfile,
-        request.offline,
-        request.candidates,
-        request.reporter,
-    )?;
+    let plan = build_fetch_plan(&output, &index, &access, &new_lockfile, request)?;
     let cache = ArtifactCache::new(request.cache_dir);
     let result = cabin_artifact::fetch(
         &plan,
@@ -1268,23 +1267,25 @@ fn open_http_index(
 /// their download here (so `cabin-artifact` stays HTTP-free) or
 /// whether the source path is handed straight through as a local file.
 /// A recipe also gets the download of the upstream archive it pins,
-/// unless the run is `offline`, which warns through `reporter` of each
-/// retry.
+/// from the request's mirrors first, unless the run is offline; the
+/// download warns of each retry and each mirror that failed.
 #[tracing::instrument(level = "info", skip_all)]
 fn build_fetch_plan(
     output: &ResolveOutput,
     index: &PackageIndex,
     access: &IndexAccess,
     lockfile: &Lockfile,
-    offline: bool,
-    candidates: Option<&Candidates<'_>>,
-    reporter: Reporter,
+    request: &ArtifactPipelineRequest<'_>,
 ) -> Result<FetchPlan> {
-    let download_upstream = (!offline).then(|| {
-        std::sync::Arc::new(move |url: &str, dest: &Path| {
+    let reporter = request.reporter;
+    let download_upstream = (!request.offline).then(|| {
+        let mirrors = request.upstream_mirrors.to_vec();
+        std::sync::Arc::new(move |upstream: &UpstreamProvenance, dest: &Path| {
             let deadline = std::time::Instant::now() + cabin_index_http::upstream::TRANSFER_CAP;
-            Ok(cabin_index_http::upstream::fetch(
-                url,
+            Ok(cabin_index_http::upstream::fetch_mirrored(
+                &mirrors,
+                upstream.checksum().hex(),
+                upstream.url().as_str(),
                 dest,
                 deadline,
                 &mut |notice| reporter.warning(notice),
@@ -1346,7 +1347,7 @@ fn build_fetch_plan(
             (&revision.source, revision.checksum.clone(), revision.kind)
         };
         // A candidate's archive lies in the registry it was read from.
-        let root = match candidates {
+        let root = match request.candidates {
             Some(candidates) if candidates.names.contains(&resolved.name) => candidates.registry,
             _ => index.root.as_path(),
         };

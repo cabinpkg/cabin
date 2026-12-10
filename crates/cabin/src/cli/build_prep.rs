@@ -584,6 +584,10 @@ pub(crate) fn prepare_workspace_with(
                 },
                 offline,
                 upstream_archives: false,
+                upstream_mirrors: effective_config
+                    .upstream_mirrors
+                    .as_ref()
+                    .map_or(&[], |mirrors| mirrors.value.as_slice()),
                 cache_dir: &inputs.cache_dir,
                 reporter,
                 seed: &seed,
