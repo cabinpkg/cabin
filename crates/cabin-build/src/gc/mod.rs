@@ -54,6 +54,7 @@ use crate::clean::CleanError;
 use crate::graph::BuildGraph;
 
 mod lock;
+mod select;
 #[cfg(test)]
 mod tests;
 
@@ -67,9 +68,6 @@ const CATALOG_FILE: &str = "catalog.json";
 /// the oldest.
 const RECORDED_PLANS: usize = 16;
 const FORMAT_VERSION: u32 = 2;
-/// Products used this many active days ago or more recently are never
-/// collected.
-const PROTECTED_AGE: u64 = 1;
 
 /// Default [`Policy::max_age`], in active days.
 pub const DEFAULT_MAX_AGE: NonZeroU32 = NonZeroU32::new(30).unwrap();
@@ -167,10 +165,6 @@ impl State {
         }
         self.day = today;
         true
-    }
-
-    fn age(&self, index: u64) -> u64 {
-        self.index.saturating_sub(index)
     }
 }
 
@@ -501,62 +495,35 @@ pub fn collect(req: &CollectRequest<'_>) -> Result<CollectReport, GcError> {
     // Spellings that differ only in case can name one file (the macOS
     // and Windows defaults), so a path counts as used when any spelling
     // of it was: after `Util.cc` becomes `util.cc`, removing the old
-    // spelling's object would remove the new one.
-    let mut by_folded: BTreeMap<String, u64> = BTreeMap::new();
-    let mut newest: BTreeMap<String, u64> = BTreeMap::new();
-    for (path, &index) in &tracked.entries {
-        let used = by_folded.entry(path.to_lowercase()).or_insert(index);
-        *used = (*used).max(index);
-        newest.insert(path.clone(), 0);
-    }
-    for (path, index) in &mut newest {
-        *index = by_folded[&path.to_lowercase()];
-    }
-
-    let max_age = u64::from(req.policy.max_age.get());
-    let mut unused: Vec<(&str, u64)> = newest
+    // spelling's object would remove the new one.  `select` decides.
+    let names: Vec<String> = tracked.entries.keys().cloned().collect();
+    let entries: Vec<(&str, u64)> = names
         .iter()
-        .filter(|&(_, &index)| state.age(index) > max_age)
-        .map(|(path, &index)| (path.as_str(), index))
+        .map(String::as_str)
+        .zip(tracked.entries.values().copied())
         .collect();
-    unused.sort_by_key(|&(path, index)| (index, path));
+    let max_age = u64::from(req.policy.max_age.get());
+    let (ages, unused) = select::unused(&entries, state.index, max_age);
     let mut evict: Vec<(&str, Reason)> = unused
         .iter()
-        .map(|&(path, index)| {
-            (
-                path,
-                Reason::Unused {
-                    days: state.age(index),
-                },
-            )
-        })
+        .map(|&i| (entries[i].0, Reason::Unused { days: ages[i] }))
         .collect();
     if let Some(budget) = req.policy.max_size {
-        let mut sized: BTreeSet<String> = BTreeSet::new();
-        let mut kept: Vec<(u64, &str, u64)> = newest
+        let sizes: Vec<Option<u64>> = entries
             .iter()
-            .filter(|&(_, &index)| state.age(index) <= max_age)
-            .filter_map(|(path, &index)| {
+            .zip(&ages)
+            .map(|(&(path, _), &age)| {
+                if age > max_age {
+                    return None;
+                }
                 // Sizing only: removal checks the path again.
                 let meta = fs::symlink_metadata(req.build_dir.join(path)).ok()?;
-                // Size a file once, whatever spellings name it.
-                (meta.is_file() && sized.insert(path.to_lowercase())).then_some((
-                    index,
-                    path.as_str(),
-                    meta.len(),
-                ))
+                meta.is_file().then_some(meta.len())
             })
             .collect();
-        kept.sort_unstable();
-        let mut total: u64 = kept.iter().map(|&(_, _, bytes)| bytes).sum();
-        for (index, path, bytes) in kept {
-            if total <= budget || state.age(index) <= PROTECTED_AGE {
-                break;
-            }
-            evict.push((path, Reason::SizeBudget));
-            total -= bytes;
-        }
-        report.retained_bytes = Some(total);
+        let (over, retained) = select::size_budget(&entries, state.index, max_age, budget, &sizes);
+        evict.extend(over.iter().map(|&i| (entries[i].0, Reason::SizeBudget)));
+        report.retained_bytes = Some(u64::try_from(retained).unwrap_or(u64::MAX));
     }
 
     if req.dry_run {
@@ -635,7 +602,7 @@ pub fn collect(req: &CollectRequest<'_>) -> Result<CollectReport, GcError> {
     }
     report.collected.sort_by(|a, b| a.path.cmp(&b.path));
     let span = tracing::Span::current();
-    span.record("tracked", newest.len());
+    span.record("tracked", entries.len());
     span.record("collected", report.collected.len());
     span.record("bytes", report.collected_bytes());
     span.record("failed", report.failed.len());

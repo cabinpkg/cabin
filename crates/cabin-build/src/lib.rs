@@ -25,6 +25,8 @@ pub mod link_diagnostics;
 pub mod owner;
 pub mod planner;
 pub mod standard_compat;
+#[cfg_attr(verus_only, verus::trusted)]
+mod trusted;
 pub mod validate;
 
 // The toolchain-independent build IR and its dialect selector live in
