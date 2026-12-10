@@ -1,8 +1,7 @@
 //! The command line Ninja hands to `CreateProcess` on Windows, with a
 //! Verus proof that the C runtime's argument rules (modeled in
 //! `cabin_driver::argv_model`) split it back into the arguments it was
-//! made from.  `VERIFICATION.md` states the theorem and what it leaves
-//! out.
+//! made from.
 
 use vstd::prelude::*;
 

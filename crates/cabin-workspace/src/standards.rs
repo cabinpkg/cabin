@@ -2,7 +2,7 @@
 //! graph.
 //!
 //! Implements the recursion `R_L` of D10 (identifiers:
-//! `cabin-core/VERIFICATION.md`) on top of the per-target `ReqOf`
+//! `cabin_core::standard_compatibility`) on top of the per-target `ReqOf`
 //! values of `cabin_core::standard_compatibility`: for each language,
 //! `R_L(t) = own(t, L) ⊔ ⨆ { R_L(d) : (t, d) ∈ E_pub }`, computed
 //! for every target in one topological pass - `O(|V| + |E|)` per
@@ -12,7 +12,7 @@
 //! the recursion (T1) for the pass itself: a level satisfies a
 //! target's composed requirement exactly when it satisfies `own` of
 //! every target reachable over public edges, whichever topological
-//! order the pass takes (`VERIFICATION.md`; `cargo verify`).
+//! order the pass takes (`cargo verify`).
 //!
 //! Alongside each value the pass records *provenance* per bound:
 //! which declaration (or header-only inference, or cross-language

@@ -1,4 +1,9 @@
 //! The one topological sort of this crate's dependency graphs.
+//!
+//! The callers that build the graphs are not verified code, so
+//! `in_bounds` is theirs to keep: the walk panics on the bounds check
+//! when it meets a successor or a root that names no node.  It recurses
+//! as deep as the longest chain of edges.
 
 use vstd::prelude::*;
 

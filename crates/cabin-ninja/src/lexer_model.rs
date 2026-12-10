@@ -3,9 +3,11 @@
 //! spec-only: nothing here runs, and `cargo build` erases it.
 //!
 //! It follows `Lexer::ReadEvalString` and `Lexer::EatWhitespace` of
-//! Ninja's `src/lexer.in.cc`, as read at `v1.11.1`, `v1.13.0`, and the
-//! `master` revision that adds `$^` (`VERIFICATION.md` lists what it
-//! leaves out and assumes).
+//! Ninja's `src/lexer.in.cc`, as read at `v1.11.1` and `v1.13.0`.  It
+//! is transcribed by hand: the proofs show agreement with this model,
+//! and nothing checks the model against Ninja.  The model reads
+//! characters where Ninja reads bytes; every character it treats
+//! specially is ASCII, which no byte of a longer UTF-8 sequence is.
 
 use vstd::prelude::*;
 

@@ -31,7 +31,7 @@
 //! The crate also owns which files a build writes: [`BuildAction::products`]
 //! lists them, and [`output_conflict`] finds two that cannot both exist.
 //! Verus proves both, and that [`lower()`] puts only an action's own
-//! products on its Ninja edge (`VERIFICATION.md`; `cargo verify`).
+//! products on its Ninja edge (`cargo verify`).
 
 pub mod action;
 #[cfg(verus_only)]

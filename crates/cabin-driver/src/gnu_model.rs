@@ -1,8 +1,7 @@
 //! A model of how GNU-style tools split a response file into arguments,
 //! and the spelling [`crate::Dialect::response_file_args`] gives an
-//! argument in it, for the proof that the one reads back as the other
-//! (`VERIFICATION.md`).  It is spec-only: nothing here runs, and
-//! `cargo build` erases it.
+//! argument in it, for the proof that the one reads back as the other.
+//! It is spec-only: nothing here runs, and `cargo build` erases it.
 //!
 //! The model follows libiberty's `buildargv` (`argv.c`, read by GCC and
 //! binutils) and LLVM's `TokenizeGNUCommandLine` (`CommandLine.cpp`, read
@@ -23,6 +22,11 @@
 //! a lone backslash that ends the input (LLVM keeps it, libiberty drops
 //! it); the spelling produces neither, since it quotes only to spell the
 //! empty argument, as `''`, and it never ends in a lone backslash.
+//!
+//! The model is transcribed by hand: the proof shows agreement with it,
+//! and nothing checks it against either reader.  It stops at the split:
+//! both readers go on to read an argument that begins with `@` as
+//! another response file, and the spelling leaves `@` as it is.
 
 use vstd::prelude::*;
 

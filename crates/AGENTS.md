@@ -33,6 +33,23 @@ current when one moves. Cross-crate rules that are easy to violate:
   responsibility with a new dependency set. Run aliases from the repository
   root because `api/` is a separate workspace.
 
+## Formal verification (Verus)
+
+- `cargo verify` checks the Verus contracts of every crate that sets
+  `package.metadata.verus.verify`; `cargo ci` and the required `verify`
+  job run it. The proved functions are the ones `cargo build` compiles:
+  keep no model or generated copy of Cabin's own code.
+- The contracts (`requires`, `ensures`) are the record of what is proved.
+  Do not add documents that restate them; state an assumption or a caller
+  obligation in a comment at its declaration.
+- Assumed specifications live only in code marked `verus::trusted`, by
+  convention a crate's `trusted` module; `cargo verify` rejects them
+  elsewhere.
+- Verification can still pass on a weaker `ensures`, a function moved out
+  of verification, a new `verus::trusted` mark or item under one, and an
+  unverified call to a function with a `requires`. Treat each as a change
+  to the theorem and name it in the final reply.
+
 ## Test portability
 
 - No host-specific absolute paths (`/tmp/...`, `/usr/bin/...`) in

@@ -1,8 +1,8 @@
 //! The files each [`BuildAction`] writes.
 //!
 //! The `spec` functions here are the one table of who writes what.
-//! Verus proves the code that depends on it against it
-//! (`VERIFICATION.md`): [`BuildAction::products`] lists exactly the
+//! Verus proves the code that depends on it against it:
+//! [`BuildAction::products`] lists exactly the
 //! table's files, [`crate::lower()`] puts on a Ninja edge only files
 //! the table gives its action, and [`crate::output_conflict`] finds
 //! every two entries of the table that cannot both exist.

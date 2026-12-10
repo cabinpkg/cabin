@@ -1,5 +1,5 @@
-//! `cargo verify`: checks the Verus proofs (crates/VERIFICATION.md) of
-//! every package that opts in, with the pinned Verus release.
+//! `cargo verify`: checks the Verus proofs of every package that opts
+//! in, with the pinned Verus release.
 //!
 //! The release for this host is fetched once into `target/verus/` and
 //! checked against its digest.  Arguments go on to Verus, as in
