@@ -14,7 +14,9 @@
 //! argument ends at a space or tab outside quotes, or at the end of the
 //! input.  The program name, the first token, follows other rules and is
 //! not modeled.  The model is transcribed by hand: the proof shows
-//! agreement with these rules as written, not with a Windows program.
+//! agreement with these rules as written, and a CLI test passes defines
+//! with spaces, quotes, and backslashes to the compiler a Windows host
+//! selects.
 
 use vstd::prelude::*;
 

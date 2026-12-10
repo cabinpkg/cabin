@@ -350,8 +350,10 @@ fn long_archive_and_link_commands_use_response_files() {
     // `/bin/sh -c` argument may hold.  Windows keeps each path under
     // `MAX_PATH`, so 900 objects of ~200 bytes pass both `CreateProcess`'s
     // 32,767 characters and the 128 KiB line MSVC tools read from a
-    // response file.
-    let segment = "s".repeat(if cfg!(windows) { 100 } else { 200 });
+    // response file.  The quote in each path, like the space in the
+    // directory's name, is what a response file has to escape for the
+    // archiver and the linker.
+    let segment = format!("s p'{}", "s".repeat(if cfg!(windows) { 96 } else { 196 }));
     let nested = [segment.as_str(); if cfg!(windows) { 1 } else { 4 }].join("/");
     let count = if cfg!(windows) { 900 } else { 150 };
     let sources = |prefix: &str| {

@@ -24,9 +24,10 @@
 //! empty argument, as `''`, and it never ends in a lone backslash.
 //!
 //! The model is transcribed by hand: the proof shows agreement with it,
-//! and nothing checks it against either reader.  It stops at the split:
-//! both readers go on to read an argument that begins with `@` as
-//! another response file, and the spelling leaves `@` as it is.
+//! and on Linux a CLI test sends paths with a space and a quote through
+//! the response files of the real archiver and linker.  It stops at the
+//! split: both readers go on to read an argument that begins with `@`
+//! as another response file, and the spelling leaves `@` as it is.
 
 use vstd::prelude::*;
 
