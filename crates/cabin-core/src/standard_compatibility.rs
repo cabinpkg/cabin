@@ -14,7 +14,8 @@
 //! comparable, or that one source alone determines a composed
 //! value (a range's bounds may come from different targets).
 //! Verus proves that [`Requirement::join`] intersects and that
-//! [`Requirement::satisfied_by`] is membership (`cargo verify`).
+//! [`Requirement::satisfied_by`] is membership for any level type whose
+//! order is lawful (`cargo verify`).
 //!
 //! The effective-requirement recursion `R_L` (D10/T1 -
 //! transitive composition over the dependency graph) is deliberately
@@ -402,12 +403,16 @@ verus! {
 impl<S: Copy + Ord> Requirement<S> {
     /// D4: the join of every requirement in `requirements`, which
     /// accepts the levels all of them accept; `Unconstrained` for none.
+    /// A result other than `Unconstrained` that accepts no level is
+    /// `Forbidden`, as with [`Self::join`].
     #[must_use]
     pub fn join_all(requirements: &[Self]) -> (joined: Self)
         ensures
             obeys_cmp::<S>() ==> forall|level: S| #[trigger]
                 joined.accepts(level) == (forall|i: int|
                     0 <= i < requirements@.len() ==> (#[trigger] requirements@[i]).accepts(level)),
+            obeys_cmp::<S>() ==> (joined is Forbidden <==> !(joined is Unconstrained)
+                && forall|level: S| !joined.accepts(level)),
     {
         let mut joined = Self::Unconstrained;
         let mut i = 0;
@@ -417,9 +422,20 @@ impl<S: Copy + Ord> Requirement<S> {
                 obeys_cmp::<S>() ==> forall|level: S| #[trigger]
                     joined.accepts(level) == (forall|k: int|
                         0 <= k < i ==> (#[trigger] requirements@[k]).accepts(level)),
+                obeys_cmp::<S>() ==> (joined is Forbidden <==> !(joined is Unconstrained)
+                    && forall|level: S| !joined.accepts(level)),
             decreases requirements@.len() - i,
         {
+            let ghost before = joined;
             joined = joined.join(requirements[i]);
+            proof {
+                if obeys_cmp::<S>() && forall|level: S| !joined.accepts(level) {
+                    assert forall|level: S|
+                        !(before.accepts(level) && requirements@[i as int].accepts(level)) by {
+                        assert(!joined.accepts(level));
+                    }
+                }
+            }
             i += 1;
         }
         joined
