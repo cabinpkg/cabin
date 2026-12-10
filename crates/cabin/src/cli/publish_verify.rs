@@ -15,7 +15,7 @@
 //! nothing local stands in for what the registry serves.  Apart from a
 //! port's consumer tests, no test target is built or run.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use cabin_build::ManifestTargetSelector;
-use cabin_core::TargetKind;
+use cabin_core::{DependencyKind, TargetKind};
 use cabin_package::StagedPackage;
 use cabin_publish::{Built, GENERATED_CONSUMER};
 use camino::Utf8Path;
@@ -93,16 +93,23 @@ fn note(built: &mut Built, prepared: &PreparedWorkspace, package: &str, port: bo
     Ok(())
 }
 
-/// Verify every package of `batch`, in its order.  Each comes with the
-/// manifest it was staged from and the registry its dependencies are
-/// read from, `None` when there is none to read and the batch is its
-/// own only source.  `token` is the credential for those registries
-/// when it is not a stored one; `test_timeout` limits each consumer
-/// test of a port.
+/// Verify every package of `batch`, in its order, stopping at the first
+/// that fails.  Each comes with the manifest it was staged from and the
+/// registry its dependencies are read from, `None` when there is none
+/// to read and the batch is its own only source.  `token` is the
+/// credential for those registries when it is not a stored one;
+/// `test_timeout` limits each consumer test of a port.
+///
+/// With `keep_going`, a package that fails is reported and the others
+/// go on, in [`dependency_order`]; a package that depends on a name
+/// the batch failed to verify, any version of it, is skipped.  Any
+/// failure or skip fails the whole call, after a list of them all, so
+/// what the caller writes still needs every package verified.
 pub(super) fn verify(
     batch: &[(&StagedPackage, &Path, Option<ResolvedIndexSource>)],
     token: Option<&cabin_credentials::Token>,
     test_timeout: Option<Duration>,
+    keep_going: bool,
     reporter: Reporter,
     color: cabin_core::ColorChoice,
 ) -> Result<Vec<Built>> {
@@ -118,8 +125,8 @@ pub(super) fn verify(
         names.insert(staged.name.clone());
     }
     let candidates_alone = file_registry(&registry)?;
-    let mut all = Vec::new();
-    for (number, (staged, manifest_path, target)) in batch.iter().enumerate() {
+    let verify_one = |number: usize| -> Result<Built> {
+        let (staged, manifest_path, target) = &batch[number];
         let target = target.as_ref().unwrap_or(&candidates_alone);
         reporter.status(
             "Verifying",
@@ -151,15 +158,89 @@ pub(super) fn verify(
                 "building its packaged archive",
             )
         };
-        all.push(verified.with_context(|| {
+        verified.with_context(|| {
             format!(
                 "failed to verify `{} {}` by {how}",
                 staged.name.as_str(),
                 staged.version
             )
-        })?);
+        })
+    };
+    if !keep_going {
+        return (0..batch.len()).map(verify_one).collect();
     }
-    Ok(all)
+
+    let mut all: Vec<Option<Built>> = batch.iter().map(|_| None).collect();
+    let mut unverified = BTreeSet::new();
+    let mut problems = Vec::new();
+    for number in dependency_order(batch) {
+        let staged = batch[number].0;
+        let package = format!("`{} {}`", staged.name.as_str(), staged.version);
+        if let Some(dependency) = needs(staged).find(|name| unverified.contains(name)) {
+            let why = format!("it depends on `{dependency}`, which was not verified");
+            reporter.status("Skipping", format_args!("{package}: {why}"));
+            problems.push(format!("{package} skipped: {why}"));
+            unverified.insert(staged.name.as_str());
+            continue;
+        }
+        match verify_one(number) {
+            Ok(built) => all[number] = Some(built),
+            Err(error) => {
+                crate::error_rendering::render_error(&error, color);
+                let code = crate::error_rendering::error_code(&error);
+                problems.push(format!(
+                    "{package} failed: {}",
+                    code.as_deref().unwrap_or("no code")
+                ));
+                unverified.insert(staged.name.as_str());
+            }
+        }
+    }
+    if problems.is_empty() {
+        return Ok(all.into_iter().flatten().collect());
+    }
+    bail!(
+        "{} of the {} packages were not verified:\n  {}",
+        problems.len(),
+        batch.len(),
+        problems.join("\n  ")
+    )
+}
+
+/// The names `staged` depends on outside its tests, optional and
+/// platform-specific dependencies included.
+fn needs(staged: &StagedPackage) -> impl Iterator<Item = &str> {
+    staged
+        .package
+        .dependencies
+        .iter()
+        .filter(|dependency| dependency.kind != DependencyKind::Dev)
+        .map(|dependency| dependency.name.as_str())
+}
+
+/// The positions of `batch`, each package after every package of the
+/// batch whose name it [`needs`], so a skip is known before its build;
+/// otherwise, and where a cycle leaves no such order, the batch's own.
+fn dependency_order(batch: &[(&StagedPackage, &Path, Option<ResolvedIndexSource>)]) -> Vec<usize> {
+    let mut waiting = BTreeMap::<&str, usize>::new();
+    for (staged, _, _) in batch {
+        *waiting.entry(staged.name.as_str()).or_default() += 1;
+    }
+    let mut left: Vec<usize> = (0..batch.len()).collect();
+    let mut order = Vec::with_capacity(batch.len());
+    while !left.is_empty() {
+        let ready = left.iter().position(|&number| {
+            let own = batch[number].0.name.as_str();
+            needs(batch[number].0)
+                .all(|name| name == own || waiting.get(name).is_none_or(|count| *count == 0))
+        });
+        let number = left.remove(ready.unwrap_or(0));
+        if let Some(count) = waiting.get_mut(batch[number].0.name.as_str()) {
+            *count -= 1;
+        }
+        order.push(number);
+    }
+    order
 }
 
 fn build(

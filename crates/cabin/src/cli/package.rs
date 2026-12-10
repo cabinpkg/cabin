@@ -308,6 +308,7 @@ pub(super) fn publish(
                 .map(crate::cli::trustpub::ExchangedToken::token),
             args.test_timeout
                 .map(|seconds| std::time::Duration::from_secs(seconds.get())),
+            args.keep_going,
             reporter,
             color,
         )?;

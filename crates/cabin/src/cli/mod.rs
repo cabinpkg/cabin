@@ -1093,6 +1093,13 @@ pub(crate) struct PublishArgs {
     )]
     pub record: Option<PathBuf>,
 
+    /// With `--dry-run`, verify every package even after one fails,
+    /// skipping those that depend on a package that was not verified,
+    /// then list them all and fail.  Nothing is written, the
+    /// `--record` file included, unless every package verified.
+    #[arg(long, requires = "dry_run", conflicts_with_all = ["no_verify", "verified"])]
+    pub keep_going: bool,
+
     /// Upload without verifying, after checking that this record,
     /// written by `--dry-run --record` in the same GitHub Actions run,
     /// lists every package exactly as this invocation stages it.  A
