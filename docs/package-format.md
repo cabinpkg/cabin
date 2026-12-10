@@ -313,6 +313,7 @@ cabin publish --dry-run \
   [--manifest-path <path>] \
   [--output-dir <path>] \
   [--no-verify | --record <path>] \
+  [--keep-going] \
   [--format human|json]
 ```
 
@@ -376,6 +377,15 @@ consumers ([below](#port-consumer-tests)).  The archive is extracted into a
 temporary directory outside the checkout and built there with the default target selection of
 `cabin build`, so a file the archive lacks fails the publish however complete the checkout is.  A
 failed build publishes nothing, of any package of the invocation.
+
+A dry-run stops at the first package that fails, unless `--keep-going` is given; it then
+verifies the other packages, after the packages of the invocation they depend on.  A package is
+skipped when one of its dependencies names a package of the invocation that failed or was
+skipped, whatever version it would resolve to; optional and platform-specific dependencies count,
+dev-dependencies do not, and a published package in between is not looked through, so a package
+behind one is verified, and fails, instead.  It ends by listing each package that failed, with
+the code of its error (`no code` when there is none), and each that was skipped, and fails.
+Nothing is written, the `--record` file included, unless every package verified.
 
 - No test target of the package is built or run, and dev-dependencies are not resolved.
 - Registry dependencies are read from the registry the publish targets: the `--registry-dir`

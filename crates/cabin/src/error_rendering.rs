@@ -27,6 +27,14 @@ pub(crate) fn render_error(error: &anyhow::Error, color: ColorChoice) {
     let _ = write_plain_error(&mut stderr, &format!("{error:#}"));
 }
 
+/// The stable code [`render_error`] shows for `error`, if it shows one.
+pub(crate) fn error_code(error: &anyhow::Error) -> Option<String> {
+    match deepest_diagnostic(error)? {
+        DiagnosticCandidate::Rich(diagnostic) => diagnostic.code().map(|code| code.to_string()),
+        DiagnosticCandidate::Coded { code } => Some(code.to_owned()),
+    }
+}
+
 /// The deepest typed diagnostic in `error`'s source chain.  The
 /// deepest is the most specific (e.g. `ManifestError::TomlAt` with
 /// source-annotated labels rather than the wrapping

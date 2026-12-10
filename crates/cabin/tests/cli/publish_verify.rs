@@ -1217,3 +1217,145 @@ fn a_port_without_a_library_is_tested_by_a_consumer_package_that_runs_here() {
         .success()
         .stdout(predicate::str::contains("test here:here ... ok"));
 }
+
+/// `acme/<name> 1.0.0`: a C library compiled from `source`, which
+/// depends on each of `dependencies` at `*`, and on `acme/dep` as a
+/// dev-dependency.
+fn write_library(root: &Path, name: &str, dependencies: &[&str], source: &str) {
+    let dependencies = dependencies
+        .iter()
+        .map(|dependency| format!("\"acme/{dependency}\" = \"*\"\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let dev = if name == "dep" {
+        ""
+    } else {
+        "[dev-dependencies]\n\"acme/dep\" = \"*\"\n"
+    };
+    assert_fs::fixture::ChildPath::new(root.join("cabin.toml"))
+        .write_str(&format!(
+            r#"[package]
+name = "acme/{name}"
+version = "1.0.0"
+license = "MIT"
+c-standard = "c11"
+
+[dependencies]
+{dependencies}
+{dev}
+[target.{name}]
+type = "library"
+sources = ["src/{name}.c"]
+"#
+        ))
+        .unwrap();
+    assert_fs::fixture::ChildPath::new(root.join(format!("src/{name}.c")))
+        .write_str(source)
+        .unwrap();
+}
+
+/// `--keep-going` verifies what does not depend on a failure, skips
+/// what does, directly or not, though the batch names it first, and
+/// lists every failure, with its code when it has one, and every skip;
+/// it fails, and writes no record.  Without it, the batch stops at the
+/// first failure.  Once everything verifies, it writes the record as
+/// a run without it does.
+#[test]
+fn keep_going_verifies_what_a_failure_does_not_reach() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let broken = "#error broken\n";
+    let fine = "int value(void) { return 0; }\n";
+    // `top` needs `user`, which needs `dep`, which does not build;
+    // `other` builds, as a dev-dependency on `dep` does not hold it
+    // back, `worse` does not, and `lost` depends on a package that is
+    // nowhere.
+    let packages = [
+        ("top", &["user"][..], fine),
+        ("user", &["dep"], fine),
+        ("dep", &[], broken),
+        ("other", &[], fine),
+        ("worse", &[], broken),
+        ("lost", &["nowhere"], fine),
+    ];
+    for (name, dependencies, source) in packages {
+        write_library(&dir.path().join(name), name, dependencies, source);
+    }
+    let record = dir.path().join("record.json");
+    let dry_run = |names: &[&str]| {
+        let mut cmd = publish(&dir.path().join("cache"));
+        cmd.args(["--dry-run", "--registry-dir"])
+            .arg(dir.path().join("registry"))
+            .arg("--record")
+            .arg(&record);
+        for name in names {
+            cmd.arg("--manifest-path")
+                .arg(dir.path().join(name).join("cabin.toml"));
+        }
+        cmd
+    };
+    let all = packages.map(|(name, _, _)| name);
+
+    // An upload is never part of it, whatever the record says.
+    publish(&dir.path().join("cache"))
+        .args(["--keep-going", "--verified"])
+        .arg(&record)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("cannot be used with"));
+
+    let output = dry_run(&all).arg("--keep-going").output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stdout.contains("Verifying acme/other 1.0.0"), "{stdout}");
+    assert!(!stdout.contains("Verifying acme/top"), "{stdout}");
+    assert!(!stdout.contains("Verifying acme/user"), "{stdout}");
+    let summary = stderr
+        .split_once("error: 5 of the 6 packages were not verified:\n")
+        .unwrap_or_else(|| panic!("no summary in {stderr}"))
+        .1;
+    assert_eq!(
+        summary.lines().collect::<Vec<_>>(),
+        [
+            "  `acme/dep 1.0.0` failed: no code",
+            "  `acme/user 1.0.0` skipped: it depends on `acme/dep`, which was not verified",
+            "  `acme/top 1.0.0` skipped: it depends on `acme/user`, which was not verified",
+            "  `acme/worse 1.0.0` failed: no code",
+            "  `acme/lost 1.0.0` failed: cabin::resolver::error",
+        ],
+        "{stderr}"
+    );
+    assert!(!record.exists());
+
+    let output = dry_run(&all).output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!output.status.success());
+    assert!(stdout.contains("Verifying acme/top 1.0.0"), "{stdout}");
+    assert!(!stdout.contains("Verifying acme/other"), "{stdout}");
+    assert!(!record.exists());
+
+    write_library(&dir.path().join("dep"), "dep", &[], fine);
+    dry_run(&["top", "user", "dep"])
+        .arg("--keep-going")
+        .assert()
+        .success();
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(&record).unwrap()).expect("a JSON record");
+    let built_with = |name: &str| -> Vec<String> {
+        let (_, package) = record["packages"]
+            .as_object()
+            .expect("the packages")
+            .iter()
+            .find(|(key, _)| key.contains(&format!("acme/{name} ")))
+            .unwrap_or_else(|| panic!("no {name} in {record}"));
+        package["built"]["dependencies"]
+            .as_object()
+            .expect("what it was built with")
+            .keys()
+            .cloned()
+            .collect()
+    };
+    assert_eq!(built_with("top"), ["acme/dep 1.0.0", "acme/user 1.0.0"]);
+    assert!(built_with("dep").is_empty());
+}
