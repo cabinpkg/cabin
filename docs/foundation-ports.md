@@ -48,8 +48,8 @@ ports/<prefix>/<name>/<version>/
   patches/    - optional unified-diff files declared by
                    [package.upstream].patches
   build.c     - optional build script (or build.cpp)
-  tests/      - optional consumer test the preflight probe
-                   compiles and runs, and probe packages;
+  tests/      - consumer tests and consumer packages
+                   `cabin publish` runs before it publishes;
                    never published
 ```
 
@@ -58,10 +58,9 @@ ports/<prefix>/<name>/<version>/
 The manifest publishes **verbatim**, so its committed bytes are the published bytes - a comment
 edit changes the published archive.  Its identity must agree with the directory layout: `<name>/`
 fixes `[package].name` at exactly `cabin-ports/<name>`, so the directory is itself a valid package
-name, and `<version>/` fixes `[package].version`.  A port may declare only unconditional registry
-dependencies: no path or workspace sources, and no `cfg(...)` dependency table, because
-publication ordering reads the declared edges without evaluating conditions.  The publisher
-refuses each of these with a message naming it.
+name, and `<version>/` fixes `[package].version`; that repository's CI refuses a manifest that
+disagrees.  A port depends on registry packages only: packaging refuses a path dependency, as for
+any package ([Package validation](package-format.md#package-validation)).
 
 ### Provenance
 
@@ -167,19 +166,14 @@ archive carries documentation or test trees consumers never build lists the path
 
 ## Cache layout
 
-A build keeps the upstream archive a port pins in Cabin's artifact cache, under
-`<cache>/upstream/sha256/` ([`artifacts.md`](artifacts.md#cache-layout)).  The publisher's staging
-keeps its own downloads apart from it, under the same root:
-
-```
-<cache>/ports/
-  archives/sha256/<hex>.tar.gz   (or <hex>.zip for zip sources)
-```
+A build keeps the upstream archive a port pins in Cabin's artifact cache, as
+`<cache>/upstream/sha256/<hex>.tar.gz` (or `<hex>.zip` for zip sources), keyed by the declared
+SHA-256 ([`artifacts.md`](artifacts.md#cache-layout)).
 
 The cache root resolution follows the documented chain: `--cache-dir` - > `CABIN_CACHE_DIR` - >
 `CABIN_CACHE_HOME` - > `$XDG_CACHE_HOME/cabin` - > `$HOME/.cache/cabin`.  The default on a Unix-like
-system with no overrides is `$HOME/.cache/cabin/`, so the example layout above lives at
-`~/.cache/cabin/ports/archives/sha256/<hex>.tar.gz`.  The cache is shared across projects on the
+system with no overrides is `$HOME/.cache/cabin/`, so such an archive lives at
+`~/.cache/cabin/upstream/sha256/<hex>.tar.gz`.  The cache is shared across projects on the
 same machine - content is checksum-addressed, and every entry is re-hashed against the declared
 pin before use, so a stale or corrupt entry is a miss, never a substitution.
 
@@ -215,46 +209,19 @@ pin before use, so a stale or corrupt entry is a miss, never a substitution.
   declares (`cabin-ports/sqlite3` ships a `single-threaded` feature), but nothing in the port
   vocabulary selects a shared or static build.
 
-## Error catalog
-
-Every diagnostic below is refused by the publisher before anything is uploaded.  The first group
-is refused during planning, before any port is staged; the symlinked-patch and cache-miss
-diagnostics come from materialization, which may already have extracted a scratch tree (the
-publisher owns and clears that whole scratch root).
-
-| Diagnostic | Trigger |
-| --- | --- |
-| ``must publish under the `cabin-ports` scope`` | `[package].name` carries a different scope, or none. |
-| ``disagrees with its `<name>/` directory`` | `[package].name` is not `cabin-ports/<name>` for the port directory's name. |
-| ``disagrees with its `<version>/` directory`` | `[package].version` does not equal the version directory's name. |
-| ``package directory `<name>/` `` | The port directory's name is not a valid package name (`[a-z0-9][a-z0-9_-]*`); the message suggests the lowercase spelling when that alone fixes it. |
-| `declares no [package.upstream] provenance` | The manifest has no provenance table; every port is materialized from a pinned upstream archive. |
-| `depends on ... through a non-registry source` | A dependency uses a path or workspace source. |
-| ``may only depend on other `cabin-ports/*` packages`` | A registry dependency names a package outside the scope. |
-| `under a cfg-conditional table` | A dependency sits in a `[target.'cfg(...)'.dependencies]` table; ordering does not evaluate conditions. |
-| `which no committed port version satisfies` | A declared requirement matches no version published in the same run. |
-| `inter-port dependency cycle among` | The declared edges do not form a DAG. |
-| `is not a regular file` / `is a symlinked directory` | A manifest or port directory is a symlink; published bytes must be the committed files. |
-| `is (or crosses) a symlink` | A declared patch path resolves through a symlink. |
-| `no cached archive for ... and downloads are disabled` | A hermetic (cache-only) staging run found no archive matching the declared SHA-256. |
-
-Provenance-shape diagnostics - an unparsable or non-HTTPS URL, a malformed SHA-256, an unsafe
-`strip-prefix`, copy, or patch path, an inapplicable patch - come from the manifest parser and the
-shared materializer, and are catalogued with
-[`[package.upstream]`](manifest.md#packageupstream) itself.
-
 ## Publishing ports as registry packages
 
-The `port-publish` tool of [`cabin-ports/ports`](https://github.com/cabin-ports/ports), a
-repository-owned package that is not part of the shipped `cabin` binary, publishes every port
-committed there as an ordinary registry package under the **`cabin-ports`** scope, verbatim from
-the manifest committed in it.  The rules that manifest must meet:
+Every port committed to [`cabin-ports/ports`](https://github.com/cabin-ports/ports) is published
+as an ordinary registry package under the **`cabin-ports`** scope, as a
+[recipe](artifacts.md#recipes) made from the manifest committed in it, by `cabin publish` run from
+that repository's workflows ([Publish automation](#publish-automation)).  The rules that manifest
+must meet:
 
 - **Identity.**  `cabin-ports/<name>`, declared by the manifest itself, with `<name>` spelled
   exactly as the port directory (`cjson/` declares `cabin-ports/cjson`; the upstream `cJSON`
-  spelling stays in the upstream URL and sources).  The publisher refuses a directory that is not
-  a valid package name and a manifest that declares any other name.  The published version is the
-  upstream version, verbatim.
+  spelling stays in the upstream URL and sources).  That repository's CI refuses a manifest whose
+  name or version disagrees with its directories.  The published version is the upstream version,
+  verbatim.
 - **Target keys.**  A target key directly determines its artifact stem, so a port states the
   intended native artifact name directly: `cabin-ports/zlib` keys its sole library target `z`
   (producing `libz.a` / `z.lib`), `cabin-ports/googletest` keys its target `gtest`.  No target
@@ -271,133 +238,76 @@ the manifest committed in it.  The rules that manifest must meet:
   (`cabin-ports/libpng` depends on `"cabin-ports/zlib" = "^1.3"`), and target `deps` references use
   the bare-package shorthand when the dependency exposes exactly one library-like target, or an
   explicit `package:target` selector otherwise.
-- **Order.**  Publication order derives from those declared edges (zlib publishes before libpng),
-  and they enter the cycle and satisfiability checks like any other package's.  A port does not
-  yet take another port as a build dependency: `[build-dependencies]` does not order publication.
+- **Order.**  The workflows upload a version after what it depends on.
 
-Each version stands alone - published verbatim and probed on its own targets - so two versions of
-one port may expose different library targets.  The preflight probe links the library targets
-available with the package's *default* features: one gated behind a non-default
-`required-features` entry still publishes, but the probe does not compile it, because the probe
-enables no extra features.  A target declaring `interface-cxx-standard = "none"` is linked by a C
-consumer and the rest by a C++ one, so a package mixing the two is probed from both languages; one
-of the rest that declares an `interface-c-standard` other than `"none"` is linked by the C
-consumer as well.
-Each probe compiles at the lowest standard the linked targets' declared interfaces accept (`c11` /
-`c++17` when they declare no interface), except that an MSVC host raises a floor below C11 / C++14 to
-those: `cl.exe` has no `/std:` flag for C99 or C++11.
+Provenance-shape diagnostics - an unparsable or non-HTTPS URL, a malformed SHA-256, an unsafe
+`strip-prefix`, copy, or patch path, an inapplicable patch - come from the manifest parser and the
+shared materializer, and are catalogued with [`[package.upstream]`](manifest.md#packageupstream)
+itself.
 
-`--dry-run` and `--plan` run the local preflight: fetch or reuse every pinned upstream
-archive (SHA-256 verified, reusing the standard `<cache>/ports` archive cache), run the standard
-safe materialization pipeline (extraction, `strip-prefix`, copy steps, patches),
-package each port and publish it into a temporary file registry in publication order, and build
-every port against the generated packages.  `--publish` stages the same way and builds nothing:
-it uploads only what a `--plan` of the same commit, in the same workflow run, has built (that
-repository's `docs/publishing.md`, "Execution boundaries").  A dry-run given
-`--changed-since <rev>` or `--port <name>` narrows that to a selection after validating the whole
-catalog (that repository's `docs/maintaining.md`, "Selective dry-runs"); `--plan` and `--publish`
-never narrow it.  The probe
-builds run in parallel, one worker per CPU
-with two build jobs each, each probe starting as soon as its port is staged; a failure still
-reports the earliest failing port in publication order, and a successful run ends with each phase's
-time summed over the ports and the slowest ports.  Each port is built through a generated probe
-package that depends on the
-just-published version, so the build consumes the registry artifact itself - resolution, checksum,
-archived manifest, source materialization, and compilation of every compiled library target.
-The probe links libraries only, so a port whose default features build an `executable` target is
-also installed from the temporary registry with `cabin install`, which builds its programs and
-runs none.
-Exercising a port's *API* (including its headers, calling its symbols) needs per-library
-knowledge a generic converter does not have, so that knowledge is committed in the port: a probe
-consumer compiles the port's `tests/main.cc` (or `tests/main.c` for the C consumer) when it has
-one, and an empty `main` otherwise; any other entry of `tests/` except a dotfile or a probe
-package (a misspelled name, or `main.c` for a port with no C consumer) fails the preflight rather
-than being skipped.  `--dry-run` then runs every probe, and a non-zero exit fails the preflight,
-so a consumer test is an ordinary program that returns non-zero on failure.  A probe package is a
-directory of `tests/` that holds a `cabin.toml`: a whole package depending on the port, which only
-`--dry-run` builds, and runs the same way.  It is how a non-default feature, or the port as a
-[build dependency](dependency-kinds.md#build-dependencies), is checked.  `--plan` builds the
-probes but
-never runs them, and `--publish` builds nothing: a build runs a port's build script, and
-upstream code running in the job that holds the trusted-publishing OIDC token could take the
-token.  Running the probes is the pull-request dry-run's job.  Packaging
-copies only the manifest and its declared patches from the port directory, so `tests/` is never
-published: editing a test changes no archive bytes.
-
-`cabin publish` runs a port's consumer tests itself before it publishes the port
-([Port consumer tests](package-format.md#port-consumer-tests)), more strictly than the preflight:
-a library's `tests/main.cc` or `tests/main.c` is required rather than replaced by an empty `main`,
-and a probe package is tested through its `test` targets.
-
-```console
-$ cargo run --locked -- --dry-run --cabin <cabin>
-```
-
-Run it from a `cabin-ports/ports` checkout.  `<cabin>` is a `cabin` binary built from the Cabin
-commit the tool's own Cabin crates are pinned to; that repository's `CONTRIBUTING.md` ("Checks")
-has the commands that install it.  `--publish` runs only in that repository's publish workflow.
-
-`--dry-run` and `--plan` stop after the preflight.  `--publish` uploads
-every package through the registry API in publication order, in consecutive batches of 50 (sized
-for the operator quota class's publish rate): each batch is one `cabin publish` invocation, which
-under GitHub Actions exchanges for its own trusted-publishing token and revokes it, best-effort, on
-exit, so a large set never rides one token's 30 minutes.  A failed batch - including one slow
-enough to outlive its token - stops the run before the next one and fails it; the next
-`--publish` resumes by uploading every package again.  It never skips a version based on the
-public index - pending (not yet verified) revisions are hidden there - and instead relies on the
-registry's idempotency rule: re-publishing byte-identical bytes is a no-op.  Every upload
-passes `--new-revision`, because a change that has been merged to `main` *is* the deliberate
-respin (see [Packaging revisions](#packaging-revisions)) - which is why editing a port's
-manifest or patches changes the published bytes; an unchanged tree still produces byte-identical
-archives, so a rerun stays a no-op either way.
+Each version stands alone - published verbatim and verified on its own targets - so two versions of
+one port may expose different library targets.  Before it publishes a port, `cabin publish`
+rebuilds it from its recipe, as a consumer's build does, and runs its consumer tests
+([Port consumer tests](package-format.md#port-consumer-tests)): a generated consumer compiles and
+runs `tests/main.cc` and `tests/main.c`, as the languages of their interfaces call for, against
+the libraries the port builds by default, at C11 / C++17 moved into the range those interfaces
+admit and again at the declared minimum when that is lower (no lower than C11 / C++14 with MSVC),
+and each consumer package under `tests/` whose use of the port applies to the build machine is
+built and its `test` targets run.  A consumer package is how a non-default feature, or
+the port as a [build dependency](dependency-kinds.md#build-dependencies), is checked; a port
+without a library needs one.  Packaging copies only the manifest, its declared patches, and its
+build script, so `tests/` is never published: editing a test changes no archive bytes.  That
+repository's `CONTRIBUTING.md` ("Checks") has the commands that verify a port locally with the
+pinned `cabin`.
 
 ### Publish automation
 
-The `cabin-ports/ports` workflows automate the tool.  Every pull request and merge-queue run there
-runs the `--dry-run` preflight with no secrets, on Linux, macOS, and Windows (`ci.yml`), with the
-Cabin commit the tool is pinned to.  That pin moves only when a ports maintainer adopts a newer
-Cabin commit through such a pull request (that repository's `docs/maintaining.md`, "Cabin
-revision").  A change that only adds new package names, editing at most the files "Selective
-dry-runs" there names (documentation such as `README.md`) besides,
-preflights every version of those names and their dependency closure.  A change that only edits
-those files preflights nothing.  Any other change preflights the whole catalog: a new
-version of an existing port, any edit under an existing port, the Cabin pin, the tooling, or
-CI.  Every run still loads and validates the whole catalog first.  Cabin's own CI runs no
-full-catalog dry-run - its scheduled real-upstream example tests and benchmarks build only the ports
-they use - so a Cabin change is checked against every port only once that pin adopts it: a green
-Cabin CI run promises nothing about building every port.
+The `cabin-ports/ports` workflows run `cabin publish` with a `cabin` built from the Cabin commit
+that repository pins.  That pin moves only when a ports maintainer adopts a newer Cabin commit
+through a pull request there (that repository's `docs/maintaining.md`, "Cabin revision").  Every
+pull request and merge-queue run there runs `cabin publish --dry-run` with no secrets, on Linux,
+macOS, and Windows (`ci.yml`), over the ports the change selects: a change inside port version
+directories selects those versions, every port that depends on one of them, and what all of
+those depend on; a change to nothing but its `README.md`, `AGENTS.md`, `CONTRIBUTING.md`,
+`docs/maintaining.md`, and `docs/publishing.md` selects nothing; any other change, the Cabin pin,
+the workflows, and a removed version included, selects every port (its `docs/maintaining.md`,
+"Selective verification").  Cabin's own CI runs no full-catalog dry-run - its scheduled
+real-upstream example tests and benchmarks build only the ports they use - so a Cabin change is
+checked against every port only once that pin adopts it: a green Cabin CI run promises nothing
+about building every port.
+
 Only `main` publishes, through `publish.yml`, and only to `https://registry.cabinpkg.com` (a run
 on any other ref publishes nothing).  Nothing uploads unless that repository's
-`PORTS_PUBLISH_ENABLED` variable is exactly `true`: otherwise a dispatch that would upload fails
-and a schedule uploads nothing (its `docs/publishing.md`, "Enabling and disabling").  A dispatch in
-its default mode publishes the whole set, so a correction to an already-published port reaches
-the registry at the next such dispatch - and the
-same dispatch is the recovery path after a pre-launch registry wipe.  While that repository's
-`PORTS_AUTO_PUBLISH` variable is `true`, a schedule also uploads versions that have not been
-uploaded yet, never a packaging revision (that repository's `docs/publishing.md`, "Automatic
-publishing").  A run first waits for a registry deploy whose
-Cabin commit contains the one the tool is pinned to, so the client never sends metadata the
-running registry does not accept.  Dispatching with the `exchange-check` input
-instead exchanges and immediately revokes a trusted-publishing token, proving the registered
-binding end to end while publishing nothing.  Upload jobs are serialized and queued, never
-cancelled; a whole-set run superseded by a newer commit on `main` skips its upload instead
-of immutably publishing an intermediate state, and the whole set is not published again until the
-next dispatch.  The check runs before the publish command stages the ports again, which still
-takes minutes - a commit landing inside that residual window
-can make a stale run publish first, in which case the next dispatch's differing bytes land as a
-new packaging revision (see below) rather than overwriting anything, never silent divergence.
-Once that repository's receipts log exists, a run whose upload failed is not resumed by a rerun:
-it keeps the log's lock, and nothing uploads again until an operator reconciles it (its
-`docs/publishing.md`, "Reconciling the log").
-The publish job holds no long-lived credential: it grants `permissions: id-token: write`, and
-`cabin publish` exchanges the run's own OIDC token for a short-lived registry token confined
-to the `cabin-ports` scope, revoking it on the way out (see
+`PORTS_PUBLISH_ENABLED` variable is exactly `true` (its `docs/publishing.md`, "Enabling and
+disabling").  A dispatch in its default mode publishes every port with `--new-revision`, so a
+correction to an already-published port reaches the registry at the next such dispatch as a new
+packaging revision (below), and a rerun over an unchanged tree changes nothing.  While that
+repository's `PORTS_AUTO_PUBLISH` variable is also `true`, a schedule uploads the versions its
+receipts log records no upload of, holding back a version whose upload failed and what depends on
+it, and never a packaging revision (its `docs/publishing.md`, "Automatic
+publishing").  A run first waits for a registry deploy whose Cabin commit contains the pinned one,
+so the client never sends metadata the running registry does not accept.  Dispatching with the
+`exchange-check` input instead exchanges and immediately revokes a trusted-publishing token,
+proving the registered binding end to end while publishing nothing.  Upload jobs are serialized
+and queued, never cancelled.  When its upload starts, a default-mode dispatch whose commit is no
+longer `main`'s head skips it, and a scheduled run uploads nothing if `main` has changed what it
+would upload; a commit landing during the upload itself is not detected (its
+`docs/publishing.md`, "Ordering" and "Freshness").  Once that repository's receipts log exists, a
+run whose upload failed keeps the log's lock, and nothing uploads again until an operator
+reconciles the log (its `docs/publishing.md`, "Failures" and "Reconciling the log").
+
+Verification and upload run in separate jobs (its `docs/publishing.md`, "Execution boundaries").
+A job with no OIDC token and no permission to push rebuilds the versions a run would upload and
+runs their consumer tests with `cabin publish --dry-run --record`, which writes a
+[verification record](package-format.md#verification-records).  The upload job builds nothing and
+runs no port code: `cabin publish --verified` stages the same commit again and uploads a version
+only as that record lists it, in batches of 50.  Each batch is one invocation, which exchanges the
+run's OIDC token for its own short-lived registry token confined to the `cabin-ports` scope and
+revokes it, best-effort, on exit (see
 [Trusted publishing](remote-registry.md#trusted-publishing); which workflows may exchange is
-operator-registered registry data).  Upstream archives handed over by the job that built are never
-trusted: the tool re-hashes every one against the checksum its port's `[package.upstream]` pins,
-and re-downloads on a mismatch.  The `cabin-ports` GitHub organization owns that repository and
-is the registry scope's authority; registered trusted publishing admits only its `publish.yml`
-on `main`.
+operator-registered registry data), so no long-lived credential is involved.  The `cabin-ports`
+GitHub organization owns that repository and is the registry scope's authority; registered trusted
+publishing admits only its `publish.yml` on `main`.
 
 ### Packaging revisions
 
@@ -414,7 +324,7 @@ Consumers are unaffected until they ask to be.  A lockfile that already pins the
 resolving its graph and fetching exactly those bytes; a fresh resolution, or an explicit
 `cabin update`, picks up the corrected revision.
 
-Because a whole-set publish always passes `--new-revision`, the merged change *is* the intent
+Because a default-mode dispatch always passes `--new-revision`, the merged change *is* the intent
 signal - including an edit to the committed manifest itself, which publishes verbatim.  A correction landing on `main` is by construction a deliberate respin,
 and a rerun over an unchanged tree still produces byte-identical archives and stays a no-op.  A
 respin may also correct what resolution consumes - the published package's `dependencies`,
