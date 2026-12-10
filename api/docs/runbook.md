@@ -54,8 +54,9 @@ A dashboard-managed WAF custom rule (Security -> WAF -> Custom rules)
 challenges requests to `cabinpkg.com` that do not come from a verified
 bot, except the registry's zone route (`/api/*`, which carries the
 OAuth routes under `/api/auth/`), `/catalog-provenance.json`, which the
-registry's cron reads ("Website catalog refresh" below), and `/demo.gif`,
-which the repository README embeds. The rule matches
+registry's cron reads ("Website catalog refresh" below), `/demo.gif`,
+which the repository README embeds, and `/bimi.svg`, which mailbox
+providers fetch for the domain's BIMI record. The rule matches
 `http.host eq "cabinpkg.com"`, so `registry.cabinpkg.com` is outside it.
 A new zone route in `wrangler.jsonc`, or another website path a machine
 client fetches, needs a hand edit of the rule's exclusions; until then

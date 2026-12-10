@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" version="1.2" baseProfile="tiny-ps" viewBox="0 0 120 120">
+  <title>Cabin</title>
+  <rect width="120" height="120" fill="#10151b"/>
+  <path d="M 71 99 L 90 99 L 100 55 L 60 20 L 20 55 L 30 99 L 49 99" fill="none" stroke="#5f9fd4" stroke-width="10.5" stroke-linecap="round" stroke-linejoin="round" transform="translate(12 12) scale(0.8)"/>
+</svg>
