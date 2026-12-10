@@ -273,8 +273,12 @@ impl ModuleFormat {
     pub fn map(self, declares: Option<(&str, &Utf8Path)>, imports: &[(&str, &Utf8Path)]) -> String {
         let mut out = String::new();
         match self {
-            // A response file, which Clang's GNU driver reads with
-            // POSIX quoting on every host.
+            // A response file.  Clang's GNU driver reads it with POSIX
+            // quoting on every host, and Clang's tools that expand the
+            // compile database's response files read it with Windows
+            // quoting on a Windows host.  Both keep a double-quoted
+            // argument whole; the second would split one at a space
+            // that only a backslash guards.
             Self::Clang => {
                 let mut argument = |argument: String| {
                     out.push('"');
