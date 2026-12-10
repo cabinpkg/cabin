@@ -16,11 +16,20 @@
 //! whole, and holds a connect to the connect timeout alone, so a
 //! redirect's connect may end that much after it.
 //!
+//! A failure that may pass ([`UpstreamFetchError::is_transient`]) is
+//! retried, [`ATTEMPTS`] requests in all.  The pause before a retry
+//! starts at two seconds and doubles, each drawn at random from half to
+//! one and a half times that, so clients that failed together do not
+//! return together; a host's `Retry-After` lengthens it, up to a
+//! minute, and a longer one ends the download at once.  The deadline is
+//! the whole download's: no pause or retry runs past it.
+//!
 //! Destination addresses are not filtered.  A host on an internal
 //! network is reached only over `https` with a certificate the
 //! compiled-in roots accept, by a `GET` that carries nothing of the
 //! user's and whose body is discarded unless it hashes to the pin.
 
+use std::fmt;
 use std::fs::File;
 use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
@@ -34,9 +43,19 @@ use thiserror::Error;
 /// cannot be a published port's.
 pub const MAX_BYTES: u64 = 256 * 1024 * 1024;
 
-/// How long a client gives one archive.  The registry verifier passes
-/// what is left of its own budget instead.
+/// How long a client gives one archive, its retries included.  The
+/// registry verifier passes what is left of its own budget instead.
 pub const TRANSFER_CAP: Duration = Duration::from_mins(10);
+
+/// How many requests [`fetch`] makes for one archive, the first
+/// included.
+pub const ATTEMPTS: u32 = 3;
+
+/// The pause before the first retry, doubled before each later one.
+const BACKOFF: Duration = Duration::from_secs(2);
+
+/// The longest `Retry-After` a retry waits out.
+const MAX_RETRY_AFTER: Duration = Duration::from_mins(1);
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -75,9 +94,15 @@ pub enum UpstreamFetchError {
     #[error("{} answered HTTP {status}", escape_control_chars(url))]
     Status { url: String, status: u16 },
 
-    /// `message` starts with the URL.
+    /// The connection or the transfer failed.  `message` starts with
+    /// the URL.
     #[error("could not fetch {}", escape_control_chars(message))]
     Transport { message: String },
+
+    /// A URL no request can be made to, such as a malformed redirect.
+    /// `message` starts with the URL.
+    #[error("could not request {}", escape_control_chars(message))]
+    BadUrl { message: String },
 
     #[error("{} is larger than {MAX_BYTES} bytes", escape_control_chars(url))]
     TooLarge { url: String },
@@ -92,30 +117,98 @@ pub enum UpstreamFetchError {
     },
 }
 
-/// `GET` the archive at `url` into the file `dest`, which is created or
-/// truncated, finishing before `deadline`.  A failure may leave a
-/// partial `dest`, so callers download beside the place they keep the
-/// archive and move it there once its checksum holds.
-///
-/// # Errors
-/// See [`UpstreamFetchError`].
-pub fn fetch(url: &str, dest: &Path, deadline: Instant) -> Result<(), UpstreamFetchError> {
-    fetch_with(url, dest, deadline, true)
+impl UpstreamFetchError {
+    /// Whether the failure may pass: the network or the host failed,
+    /// not the request, so the same request may succeed later.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        matches!(
+            self,
+            Self::Unavailable { .. } | Self::Transport { .. } | Self::TimedOut { .. }
+        )
+    }
 }
 
-/// [`fetch`] with the scheme rule switchable, so tests can reach a
-/// loopback `http` server through the same code.
+/// `GET` the archive at `url` into the file `dest`, which is created or
+/// truncated, finishing before `deadline`.  A failure that may pass is
+/// retried as the module describes, and `on_retry` hears of each retry
+/// before its pause.  A failure may leave a partial `dest`, so callers
+/// download beside the place they keep the archive and move it there
+/// once its checksum holds.
+///
+/// # Errors
+/// The last request's [`UpstreamFetchError`].
+pub fn fetch(
+    url: &str,
+    dest: &Path,
+    deadline: Instant,
+    on_retry: &mut dyn FnMut(fmt::Arguments<'_>),
+) -> Result<(), UpstreamFetchError> {
+    fetch_with(url, dest, deadline, true, BACKOFF, on_retry)
+}
+
+/// [`fetch`] with the scheme rule and the backoff switchable, so tests
+/// can reach a loopback `http` server through the same code without
+/// waiting.
 fn fetch_with(
     url: &str,
     dest: &Path,
     deadline: Instant,
     https_only: bool,
+    backoff: Duration,
+    on_retry: &mut dyn FnMut(fmt::Arguments<'_>),
 ) -> Result<(), UpstreamFetchError> {
+    let mut attempt = 1;
+    loop {
+        let Err((error, retry_after)) = request(url, dest, deadline, https_only) else {
+            return Ok(());
+        };
+        let Some(pause) = (attempt < ATTEMPTS && error.is_transient())
+            .then(|| pause(attempt, backoff, retry_after))
+            .flatten()
+            .filter(|pause| Instant::now() + *pause < deadline)
+        else {
+            return Err(error);
+        };
+        attempt += 1;
+        on_retry(format_args!(
+            "{error}; retrying in {:.1}s (attempt {attempt} of {ATTEMPTS})",
+            pause.as_secs_f64()
+        ));
+        // `on_retry` may block, on a full stderr pipe say.
+        std::thread::sleep(pause.min(deadline.saturating_duration_since(Instant::now())));
+    }
+}
+
+/// The pause before retry `retry`, 1 for the first: `backoff` doubled
+/// for each earlier retry and scaled by a random factor in
+/// `[0.5, 1.5)`, or the host's `retry_after` when that is longer.
+/// `None` when the host asks for more than [`MAX_RETRY_AFTER`].
+fn pause(retry: u32, backoff: Duration, retry_after: Option<Duration>) -> Option<Duration> {
+    if retry_after.is_some_and(|wait| wait > MAX_RETRY_AFTER) {
+        return None;
+    }
+    let jittered = (backoff * 2_u32.pow(retry - 1)).mul_f64(rand::random_range(0.5..1.5));
+    Some(retry_after.map_or(jittered, |wait| wait.max(jittered)))
+}
+
+/// One request, with its body copied to `dest`.  A failed request
+/// carries the host's `Retry-After` when the host sent one in seconds;
+/// an HTTP date reads as none, as the registry client reads it.
+fn request(
+    url: &str,
+    dest: &Path,
+    deadline: Instant,
+    https_only: bool,
+) -> Result<(), (UpstreamFetchError, Option<Duration>)> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
-        return Err(UpstreamFetchError::TimedOut {
-            url: url.to_owned(),
-        });
+        return Err((
+            UpstreamFetchError::TimedOut {
+                url: url.to_owned(),
+            },
+            None,
+        ));
     }
     let agent = ureq::AgentBuilder::new()
         .user_agent(cabin_core::registry::USER_AGENT)
@@ -129,22 +222,37 @@ fn fetch_with(
     let response = match agent.get(url).timeout(remaining).call() {
         Ok(response) => response,
         Err(ureq::Error::Status(status, response)) => {
+            let retry_after = response
+                .header("Retry-After")
+                .and_then(|value| value.trim().parse::<u64>().ok())
+                .map(Duration::from_secs);
             let url = response.get_url().to_owned();
-            return Err(match status {
+            let error = match status {
                 404 | 410 => UpstreamFetchError::NotFound { url, status },
-                429 | 503 => UpstreamFetchError::Unavailable { url, status },
+                408 | 429 | 500 | 502 | 503 | 504 => {
+                    UpstreamFetchError::Unavailable { url, status }
+                }
                 _ => UpstreamFetchError::Status { url, status },
-            });
+            };
+            return Err((error, retry_after));
         }
         Err(ureq::Error::Transport(transport)) => {
             let url = url.to_owned();
-            return Err(match transport.kind() {
-                ureq::ErrorKind::InsecureRequestHttpsOnly => UpstreamFetchError::NotHttps { url },
+            let error = match transport.kind() {
+                // A redirect to another scheme fails as unknown before
+                // `https_only` sees it.
+                ureq::ErrorKind::InsecureRequestHttpsOnly | ureq::ErrorKind::UnknownScheme => {
+                    UpstreamFetchError::NotHttps { url }
+                }
                 ureq::ErrorKind::TooManyRedirects => UpstreamFetchError::TooManyRedirects { url },
+                ureq::ErrorKind::InvalidUrl => UpstreamFetchError::BadUrl {
+                    message: transport.to_string(),
+                },
                 _ => UpstreamFetchError::Transport {
                     message: transport.to_string(),
                 },
-            });
+            };
+            return Err((error, None));
         }
     };
     let declared = response
@@ -159,6 +267,7 @@ fn fetch_with(
         deadline,
         MAX_BYTES,
     )
+    .map_err(|error| (error, None))
 }
 
 /// The response body to `dest`, refusing the size cap on the declared
@@ -219,11 +328,15 @@ mod tests {
         Instant::now() + Duration::from_mins(1)
     }
 
-    /// A loopback server answering each path with `respond`'s status,
-    /// `Location` and body; the tests reach it through [`fetch_with`]
-    /// with the scheme rule off.
+    /// What a route answers: a status, at most one header, and a body.
+    type Answer = (u16, Option<(&'static str, String)>, &'static str);
+
+    /// A loopback server answering each request with `respond`'s
+    /// [`Answer`] for its path and for the count of requests before it;
+    /// the tests reach it through [`fetch_with`] with the scheme rule
+    /// off.
     fn serve(
-        respond: fn(&str, &str) -> (u16, Option<String>, &'static str),
+        respond: impl Fn(&str, &str, usize) -> Answer + Send + 'static,
     ) -> (Arc<tiny_http::Server>, String) {
         let server =
             Arc::new(tiny_http::Server::http("127.0.0.1:0").expect("bind tiny_http on loopback"));
@@ -233,12 +346,14 @@ mod tests {
         );
         let (listener, origin) = (Arc::clone(&server), base.clone());
         std::thread::spawn(move || {
+            let mut earlier = 0;
             while let Ok(request) = listener.recv() {
-                let (status, location, body) = respond(&origin, request.url());
+                let (status, header, body) = respond(&origin, request.url(), earlier);
+                earlier += 1;
                 let mut response = tiny_http::Response::from_string(body).with_status_code(status);
-                if let Some(location) = location {
+                if let Some((name, value)) = header {
                     response.add_header(
-                        tiny_http::Header::from_bytes(&b"Location"[..], location.as_bytes())
+                        tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes())
                             .expect("a header"),
                     );
                 }
@@ -248,20 +363,34 @@ mod tests {
         (server, base)
     }
 
-    fn routes(origin: &str, path: &str) -> (u16, Option<String>, &'static str) {
+    fn routes(origin: &str, path: &str, _: usize) -> Answer {
+        let location = |to: String| Some(("Location", to));
         match path {
-            "/moved" => (302, Some(format!("{origin}/archive")), ""),
+            "/moved" => (302, location(format!("{origin}/archive")), ""),
             "/archive" => (200, None, "the archive"),
-            "/relative" => (302, Some("archive".to_owned()), ""),
+            "/relative" => (302, location("archive".to_owned()), ""),
+            "/elsewhere" => (302, location("ftp://example.com/archive".to_owned()), ""),
             "/throttled" => (429, None, ""),
+            "/later" => (429, Some(("Retry-After", "3600".to_owned())), ""),
             "/broken" => (500, None, ""),
+            "/forbidden" => (403, None, ""),
             // `/hops/<n>` is `n` redirects away from the archive.
             _ => match path.strip_prefix("/hops/").map(str::parse::<usize>) {
                 Some(Ok(0)) => (200, None, "the archive"),
-                Some(Ok(left)) => (302, Some(format!("{origin}/hops/{}", left - 1)), ""),
+                Some(Ok(left)) => (302, location(format!("{origin}/hops/{}", left - 1)), ""),
                 _ => (404, None, ""),
             },
         }
+    }
+
+    /// [`fetch_with`] `url` into `dest` without pausing between
+    /// attempts, with the notice of each retry.
+    fn fetch_noting(url: &str, dest: &Path) -> (Result<(), UpstreamFetchError>, Vec<String>) {
+        let mut notices = Vec::new();
+        let result = fetch_with(url, dest, soon(), false, Duration::ZERO, &mut |notice| {
+            notices.push(notice.to_string());
+        });
+        (result, notices)
     }
 
     #[test]
@@ -270,7 +399,9 @@ mod tests {
         let dir = assert_fs::TempDir::new().expect("a scratch directory");
         for path in ["/moved", "/relative"] {
             let dest = dir.path().join("archive");
-            fetch_with(&format!("{base}{path}"), &dest, soon(), false).expect("the archive");
+            fetch_noting(&format!("{base}{path}"), &dest)
+                .0
+                .expect("the archive");
             assert_eq!(
                 std::fs::read(&dest).expect("the stored file"),
                 b"the archive"
@@ -281,15 +412,21 @@ mod tests {
     }
 
     /// The public entry point sends no request to a plain `http` URL,
-    /// which the same server would answer with the archive.
+    /// which the same server would answer with the archive, nor follows
+    /// a redirect to another scheme, and retries neither.
     #[test]
-    fn a_plain_http_url_is_refused() {
+    fn a_url_that_is_not_https_is_refused() {
         let (server, base) = serve(routes);
         let dir = assert_fs::TempDir::new().expect("a scratch directory");
         let dest = dir.path().join("archive");
-        let result = fetch(&format!("{base}/archive"), &dest, soon());
+        let result = fetch(&format!("{base}/archive"), &dest, soon(), &mut |notice| {
+            panic!("retried: {notice}")
+        });
         assert_matches!(result, Err(UpstreamFetchError::NotHttps { .. }));
         assert!(!dest.exists());
+        let (result, notices) = fetch_noting(&format!("{base}/elsewhere"), &dest);
+        assert_matches!(result, Err(UpstreamFetchError::NotHttps { .. }));
+        assert!(notices.is_empty());
         server.unblock();
     }
 
@@ -298,37 +435,129 @@ mod tests {
         let (server, base) = serve(routes);
         let dir = assert_fs::TempDir::new().expect("a scratch directory");
         let dest = dir.path().join("archive");
-        fetch_with(&format!("{base}/hops/10"), &dest, soon(), false).expect("ten redirects");
-        let result = fetch_with(&format!("{base}/hops/11"), &dest, soon(), false);
+        fetch_noting(&format!("{base}/hops/10"), &dest)
+            .0
+            .expect("ten redirects");
+        let (result, notices) = fetch_noting(&format!("{base}/hops/11"), &dest);
         assert_matches!(result, Err(UpstreamFetchError::TooManyRedirects { .. }));
+        assert!(notices.is_empty());
+        server.unblock();
+    }
+
+    /// A removed archive, a refused request and a host that asks for
+    /// more than a minute fail at once; a throttled or failing host is
+    /// asked [`ATTEMPTS`] times and its last answer is the error.
+    #[test]
+    fn only_a_failure_that_may_pass_is_retried() {
+        let (server, base) = serve(routes);
+        let dir = assert_fs::TempDir::new().expect("a scratch directory");
+        let fetched = |path: &str| fetch_noting(&format!("{base}{path}"), &dir.path().join("a"));
+        let (result, notices) = fetched("/gone");
+        assert_matches!(
+            result,
+            Err(UpstreamFetchError::NotFound { status: 404, .. })
+        );
+        assert!(notices.is_empty());
+        let (result, notices) = fetched("/forbidden");
+        assert_matches!(result, Err(UpstreamFetchError::Status { status: 403, .. }));
+        assert!(notices.is_empty());
+        let (result, notices) = fetched("/later");
+        assert_matches!(
+            result,
+            Err(UpstreamFetchError::Unavailable { status: 429, .. })
+        );
+        assert!(notices.is_empty());
+        for (path, status) in [("/throttled", 429), ("/broken", 500)] {
+            let (result, notices) = fetched(path);
+            assert_matches!(
+                result,
+                Err(UpstreamFetchError::Unavailable { status: got, .. }) if got == status
+            );
+            assert_eq!(notices.len(), 2, "{notices:?}");
+            assert!(notices[1].ends_with("(attempt 3 of 3)"), "{notices:?}");
+        }
         server.unblock();
     }
 
     #[test]
-    fn a_removed_archive_a_throttled_host_and_a_failing_one_read_differently() {
+    fn a_host_that_recovers_delivers_the_archive_on_a_retry() {
+        let (server, base) = serve(|_, _, earlier| match earlier {
+            0 => (502, None, ""),
+            1 => (503, Some(("Retry-After", "0".to_owned())), ""),
+            _ => (200, None, "the archive"),
+        });
+        let dir = assert_fs::TempDir::new().expect("a scratch directory");
+        let dest = dir.path().join("archive");
+        let (result, notices) = fetch_noting(&format!("{base}/archive"), &dest);
+        result.expect("the third answer");
+        assert_eq!(
+            std::fs::read(&dest).expect("the stored file"),
+            b"the archive"
+        );
+        assert_eq!(notices.len(), 2, "{notices:?}");
+        assert!(notices[0].contains("(HTTP 502)"), "{notices:?}");
+        server.unblock();
+    }
+
+    /// A host that closes the connection before it answers is the
+    /// network failing, retried like a failing host.
+    #[test]
+    fn a_dropped_connection_is_retried() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind on loopback");
+        let url = format!(
+            "http://{}/archive",
+            listener.local_addr().expect("an address")
+        );
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                drop(stream);
+            }
+        });
+        let dir = assert_fs::TempDir::new().expect("a scratch directory");
+        let (result, notices) = fetch_noting(&url, &dir.path().join("archive"));
+        assert_matches!(result, Err(UpstreamFetchError::Transport { .. }));
+        assert_eq!(notices.len(), 2, "{notices:?}");
+    }
+
+    /// A pause that would end past the deadline is not taken.
+    #[test]
+    fn no_retry_runs_past_the_deadline() {
         let (server, base) = serve(routes);
         let dir = assert_fs::TempDir::new().expect("a scratch directory");
-        let fetched = |path: &str| {
-            fetch_with(
-                &format!("{base}{path}"),
-                &dir.path().join("archive"),
-                soon(),
-                false,
-            )
-        };
-        assert_matches!(
-            fetched("/gone"),
-            Err(UpstreamFetchError::NotFound { status: 404, .. })
+        let result = fetch_with(
+            &format!("{base}/broken"),
+            &dir.path().join("archive"),
+            soon(),
+            false,
+            Duration::from_mins(10),
+            &mut |notice| panic!("retried: {notice}"),
         );
         assert_matches!(
-            fetched("/throttled"),
-            Err(UpstreamFetchError::Unavailable { status: 429, .. })
-        );
-        assert_matches!(
-            fetched("/broken"),
-            Err(UpstreamFetchError::Status { status: 500, .. })
+            result,
+            Err(UpstreamFetchError::Unavailable { status: 500, .. })
         );
         server.unblock();
+    }
+
+    #[test]
+    fn the_pause_doubles_around_the_backoff_and_yields_to_a_longer_retry_after() {
+        let backoff = Duration::from_secs(2);
+        for _ in 0..100 {
+            let first = pause(1, backoff, None).expect("a pause");
+            assert!((Duration::from_secs(1)..Duration::from_secs(3)).contains(&first));
+            let second = pause(2, backoff, None).expect("a pause");
+            assert!((Duration::from_secs(2)..Duration::from_secs(6)).contains(&second));
+            let short = pause(1, backoff, Some(Duration::ZERO)).expect("a pause");
+            assert!(short >= Duration::from_secs(1));
+        }
+        assert_eq!(
+            pause(1, backoff, Some(MAX_RETRY_AFTER)),
+            Some(MAX_RETRY_AFTER)
+        );
+        assert_eq!(
+            pause(1, backoff, Some(MAX_RETRY_AFTER + Duration::from_secs(1))),
+            None
+        );
     }
 
     /// The size cap fires on an overstated `Content-Length` before a

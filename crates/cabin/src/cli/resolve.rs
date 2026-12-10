@@ -1122,6 +1122,7 @@ pub(crate) fn run_artifact_pipeline(
         &new_lockfile,
         request.offline,
         request.candidates,
+        request.reporter,
     )?;
     let cache = ArtifactCache::new(request.cache_dir);
     let result = cabin_artifact::fetch(
@@ -1267,7 +1268,8 @@ fn open_http_index(
 /// their download here (so `cabin-artifact` stays HTTP-free) or
 /// whether the source path is handed straight through as a local file.
 /// A recipe also gets the download of the upstream archive it pins,
-/// unless the run is `offline`.
+/// unless the run is `offline`, which warns through `reporter` of each
+/// retry.
 #[tracing::instrument(level = "info", skip_all)]
 fn build_fetch_plan(
     output: &ResolveOutput,
@@ -1276,11 +1278,17 @@ fn build_fetch_plan(
     lockfile: &Lockfile,
     offline: bool,
     candidates: Option<&Candidates<'_>>,
+    reporter: Reporter,
 ) -> Result<FetchPlan> {
     let download_upstream = (!offline).then(|| {
-        std::sync::Arc::new(|url: &str, dest: &Path| {
+        std::sync::Arc::new(move |url: &str, dest: &Path| {
             let deadline = std::time::Instant::now() + cabin_index_http::upstream::TRANSFER_CAP;
-            Ok(cabin_index_http::upstream::fetch(url, dest, deadline)?)
+            Ok(cabin_index_http::upstream::fetch(
+                url,
+                dest,
+                deadline,
+                &mut |notice| reporter.warning(notice),
+            )?)
         }) as std::sync::Arc<cabin_artifact::DownloadUpstream>
     });
     let mut entries = Vec::new();

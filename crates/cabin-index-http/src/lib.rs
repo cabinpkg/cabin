@@ -18,7 +18,7 @@
 //!   and (when the CLI calls [`HttpClient::download_stream`]) artifact URLs;
 //! - it downloads a `[package.upstream]` archive from the URL a
 //!   manifest pins ([`upstream::fetch`]), on an agent of its own that
-//!   holds no credential;
+//!   holds no credential, retrying a failure that may pass;
 //! - it never POSTs, PUTs, or otherwise mutates a remote registry;
 //! - it attaches `Authorization: Bearer <token>` only when the caller
 //!   supplies a credential ([`HttpClient::with_auth`]), only to the
