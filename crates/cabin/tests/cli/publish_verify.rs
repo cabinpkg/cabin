@@ -810,6 +810,96 @@ fn publish_runs_the_consumer_tests_of_a_port() {
         .success();
 }
 
+/// A port's consumer tests compile at the least level its interfaces
+/// admit as well as at C11 / C++17; `cl.exe`, which has no flag for
+/// C99 or C++11, takes C11 / C++14 for the least.
+#[test]
+fn publish_tests_a_port_at_its_declared_minimum_standard() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let port = dir.path().join("port");
+    let manifest = write_answer_port(dir.path()).replace(
+        "interface-c-standard = \"c11\"\ninterface-cxx-standard = \"c++20\"\n",
+        "interface-c-standard = \"c99\"\ninterface-cxx-standard = \"c++11\"\n",
+    );
+    fs::write(port.join("cabin.toml"), manifest).unwrap();
+    fs::write(
+        port.join("tests/main.c"),
+        r#"#include <stdio.h>
+#include "answer.h"
+int main(void) {
+    printf("C %ld\n", (long)__STDC_VERSION__);
+    return answer() == 42 ? 0 : 1;
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        port.join("tests/main.cc"),
+        r#"#include <cstdio>
+#include "answer.h"
+int main() {
+#ifdef _MSVC_LANG
+    std::printf("C++ %ld\n", (long)_MSVC_LANG);
+#else
+    std::printf("C++ %ld\n", (long)__cplusplus);
+#endif
+    return answer() == 42 ? 0 : 1;
+}
+"#,
+    )
+    .unwrap();
+
+    let assertion = publish(&dir.path().join("cache"))
+        .env("CABIN_NET_OFFLINE", "1")
+        .args(["--dry-run", "--registry-dir"])
+        .arg(dir.path().join("registry"))
+        .arg("--manifest-path")
+        .arg(port.join("cabin.toml"))
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).replace("\r\n", "\n");
+    let (tested, untested): (&[&str], &[&str]) = if cfg!(windows) {
+        (
+            &[
+                "consumer:c ... ok",
+                "consumer:cxx ... ok",
+                "consumer:cxx-min ... ok",
+                "C 201112",
+                "C++ 201402",
+                "C++ 201703",
+            ],
+            &["consumer:c-min", "C 199901", "C++ 201103"],
+        )
+    } else {
+        (
+            &[
+                "consumer:c ... ok",
+                "consumer:c-min ... ok",
+                "consumer:cxx ... ok",
+                "consumer:cxx-min ... ok",
+                "C 199901",
+                "C 201112",
+                "C++ 201103",
+                "C++ 201703",
+            ],
+            &[],
+        )
+    };
+    for expected in tested {
+        assert!(
+            stdout.contains(expected),
+            "expected `{expected}` in: {stdout}"
+        );
+    }
+    for unexpected in untested {
+        assert!(
+            !stdout.contains(unexpected),
+            "unexpected `{unexpected}` in: {stdout}"
+        );
+    }
+}
+
 /// Whatever keeps a port's consumer tests from passing refuses its
 /// publish before anything is written: a missing or an unused consumer
 /// test, one that fails or outlives `--test-timeout`, an `include` that

@@ -31,12 +31,17 @@ pub struct GeneratedConsumer {
 }
 
 /// Plan the generated consumer of `port`.  `has_test(file)` says
-/// whether the port's `tests/<file>` exists.
+/// whether the port's `tests/<file>` exists, and `msvc` whether the
+/// compiler speaks the MSVC dialect.
 ///
 /// A library is tested from C++ unless it declares no C++ interface,
 /// and from C when it declares that or a C interface, as the ports
 /// have always been tested.  Each language compiles at C11 / C++17,
-/// moved into the range its libraries' interfaces admit.  That range is
+/// moved into the range its libraries' interfaces admit, and again at
+/// the least level that range admits when that is lower: the port
+/// claims every level from its declared minimum, so the minimum is
+/// tested too.  `cl.exe` has no `/std:` flag below C11 / C++14, so on
+/// the MSVC dialect that second level is at least those.  The range is
 /// what the libraries declare, before resolution: a stricter
 /// requirement a public dependency adds is not in it, and the build
 /// refuses a consumer below that one, so such a library declares it.
@@ -49,6 +54,7 @@ pub struct GeneratedConsumer {
 pub fn generated_consumer(
     port: &Package,
     has_test: impl Fn(&str) -> bool,
+    msvc: bool,
 ) -> Result<GeneratedConsumer, PublishError> {
     let name = port.name.as_str();
     let defaults = port
@@ -80,45 +86,65 @@ pub fn generated_consumer(
         }
     }
 
-    let mut manifest = format!(
-        "[package]\nname = \"{GENERATED_CONSUMER}\"\nversion = \"0.0.0\"\n{}{}\n[dependencies]\n\"{name}\" = \"={}\"\n",
-        standard_line(
-            "c-standard",
-            "main.c",
-            "C",
-            name,
-            &c,
-            CStandard::C11,
-            &has_test
-        )?,
-        standard_line(
-            "cxx-standard",
-            "main.cc",
-            "C++",
-            name,
-            &cxx,
-            CxxStandard::Cxx17,
-            &has_test
-        )?,
+    let c_levels = levels(
+        "main.c",
+        "C",
+        name,
+        &c,
+        CStandard::C11,
+        msvc.then_some(CStandard::C11),
+        &has_test,
+    )?
+    .map(|(level, lowest)| (level.level_str(), lowest.map(StandardLevel::level_str)));
+    let cxx_levels = levels(
+        "main.cc",
+        "C++",
+        name,
+        &cxx,
+        CxxStandard::Cxx17,
+        msvc.then_some(CxxStandard::Cxx14),
+        &has_test,
+    )?
+    .map(|(level, lowest)| (level.level_str(), lowest.map(StandardLevel::level_str)));
+
+    let mut manifest = format!("[package]\nname = \"{GENERATED_CONSUMER}\"\nversion = \"0.0.0\"\n");
+    for (target, levels) in [("c", c_levels), ("cxx", cxx_levels)] {
+        if let Some((level, _)) = levels {
+            let _ = writeln!(manifest, "{target}-standard = \"{level}\"");
+        }
+    }
+    let _ = write!(
+        manifest,
+        "\n[dependencies]\n\"{name}\" = \"={}\"\n",
         port.version
     );
     let mut tests = Vec::new();
     let c_links: Vec<&str> = c.iter().map(|(target, _)| *target).collect();
     let cxx_links: Vec<&str> = cxx.iter().map(|(target, _)| *target).collect();
-    for (target, source, links) in [("c", "main.c", c_links), ("cxx", "main.cc", cxx_links)] {
-        if links.is_empty() {
+    for (target, lowest_target, source, links, levels) in [
+        ("c", "c-min", "main.c", c_links, c_levels),
+        ("cxx", "cxx-min", "main.cc", cxx_links, cxx_levels),
+    ] {
+        let Some((_, lowest)) = levels else {
             continue;
-        }
+        };
         let deps: Vec<String> = links
             .iter()
             .map(|library| format!("\"{name}:{library}\""))
             .collect();
+        let deps = deps.join(", ");
         let _ = write!(
             manifest,
-            "\n[target.{target}]\ntype = \"test\"\nsources = [\"{source}\"]\ndeps = [{}]\n",
-            deps.join(", ")
+            "\n[target.{target}]\ntype = \"test\"\nsources = [\"{source}\"]\ndeps = [{deps}]\n"
         );
         tests.push((target, source));
+        if let Some(lowest) = lowest {
+            let _ = write!(
+                manifest,
+                "\n[target.{lowest_target}]\ntype = \"test\"\nsources = [\"{source}\"]\n{target}-standard = \"{lowest}\"\ndeps = [{deps}]\n"
+            );
+            tests.push((lowest_target, source));
+        }
     }
     Ok(GeneratedConsumer {
         manifest,
@@ -130,21 +156,22 @@ pub fn generated_consumer(
     })
 }
 
-/// The `<key> = "<level>"` line of the generated consumer for one
-/// language, empty when no library of `port` has an interface in it.
-/// `links` are those libraries with what each requires of a consumer;
-/// the level is `default`, moved into what they all admit.  The
-/// consumer test `tests/<file>` must exist exactly when `links` is not
-/// empty.
-fn standard_line<S: StandardLevel>(
-    key: &str,
+/// The levels the generated consumer compiles `tests/<file>` at for one
+/// language, `None` when no library of `port` has an interface in it.
+/// `links` are those libraries with what each requires of a consumer.
+/// The first level is `default`, moved into what they all admit; the
+/// second, when it is lower, the least level they admit that is at
+/// least `floor`.  The consumer test must exist exactly when `links` is
+/// not empty.
+fn levels<S: StandardLevel>(
     file: &'static str,
     language: &'static str,
     port: &str,
     links: &[(&str, Requirement<S>)],
     default: S,
+    floor: Option<S>,
     has_test: impl Fn(&str) -> bool,
-) -> Result<String, PublishError> {
+) -> Result<Option<(S, Option<S>)>, PublishError> {
     if links.is_empty() {
         if has_test(file) {
             return Err(PublishError::UnusedConsumerTest {
@@ -153,7 +180,7 @@ fn standard_line<S: StandardLevel>(
                 language,
             });
         }
-        return Ok(String::new());
+        return Ok(None);
     }
     if !has_test(file) {
         let names: Vec<&str> = links.iter().map(|(name, _)| *name).collect();
@@ -172,7 +199,12 @@ fn standard_line<S: StandardLevel>(
     );
     let level = joined.lower_bound().map_or(default, |min| default.max(min));
     let level = joined.upper_bound().map_or(level, |max| level.min(max));
-    Ok(format!("{key} = \"{}\"\n", level.level_str()))
+    // Below `level`, so below any maximum.
+    let lowest = joined
+        .lower_bound()
+        .map(|min| floor.map_or(min, |floor| min.max(floor)))
+        .filter(|lowest| *lowest < level);
+    Ok(Some((level, lowest)))
 }
 
 #[cfg(test)]
@@ -183,6 +215,14 @@ mod tests {
     use super::*;
 
     fn plan(interfaces: &str, present: &[&str]) -> Result<GeneratedConsumer, PublishError> {
+        plan_on(interfaces, present, false)
+    }
+
+    fn plan_on(
+        interfaces: &str,
+        present: &[&str],
+        msvc: bool,
+    ) -> Result<GeneratedConsumer, PublishError> {
         let manifest = format!(
             r#"[package]
 name = "cabin-ports/answer"
@@ -203,7 +243,81 @@ sources = ["src/tool.c"]
             .unwrap()
             .package
             .unwrap();
-        generated_consumer(&port, |file| present.contains(&file))
+        generated_consumer(&port, |file| present.contains(&file), msvc)
+    }
+
+    /// Each test of `consumer` with the level it compiles at.
+    fn compiled_at(consumer: &GeneratedConsumer) -> Vec<(&'static str, &'static str)> {
+        let generated = cabin_manifest::parse_manifest_str(&consumer.manifest)
+            .unwrap()
+            .package
+            .unwrap();
+        consumer
+            .tests
+            .iter()
+            .map(|&(name, source)| {
+                let target = generated
+                    .targets
+                    .iter()
+                    .find(|target| target.name.as_str() == name)
+                    .unwrap();
+                let level = if source == "main.c" {
+                    target
+                        .language
+                        .c_standard
+                        .or(generated.language.c_standard)
+                        .and_then(StandardDeclaration::value)
+                        .map(StandardLevel::level_str)
+                } else {
+                    target
+                        .language
+                        .cxx_standard
+                        .or(generated.language.cxx_standard)
+                        .and_then(StandardDeclaration::value)
+                        .map(StandardLevel::level_str)
+                };
+                (name, level.unwrap())
+            })
+            .collect()
+    }
+
+    /// A library claims every level from its declared minimum, so it is
+    /// tested there as well as at the default, and never above its
+    /// declared maximum.
+    #[test]
+    fn a_library_is_tested_at_its_declared_minimum_too() {
+        let both = &["main.c", "main.cc"];
+        let open = "interface-c-standard = \"c99\"\ninterface-cxx-standard = \"c++11\"";
+        assert_eq!(
+            compiled_at(&plan_on(open, both, false).unwrap()),
+            [
+                ("c", "c11"),
+                ("c-min", "c99"),
+                ("cxx", "c++17"),
+                ("cxx-min", "c++11")
+            ]
+        );
+        // `cl.exe` has no flag for C99 or C++11.
+        assert_eq!(
+            compiled_at(&plan_on(open, both, true).unwrap()),
+            [("c", "c11"), ("cxx", "c++17"), ("cxx-min", "c++14")]
+        );
+
+        let bounded = r#"interface-c-standard = { min = "c89", max = "c99" }
+interface-cxx-standard = { min = "c++11", max = "c++14" }"#;
+        assert_eq!(
+            compiled_at(&plan_on(bounded, both, false).unwrap()),
+            [
+                ("c", "c99"),
+                ("c-min", "c89"),
+                ("cxx", "c++14"),
+                ("cxx-min", "c++11")
+            ]
+        );
+        assert_eq!(
+            compiled_at(&plan_on(bounded, both, true).unwrap()),
+            [("c", "c99"), ("cxx", "c++14")]
+        );
     }
 
     #[test]

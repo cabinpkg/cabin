@@ -212,41 +212,63 @@ fn test_port(
 ) -> Result<Built> {
     let port = staged.name.as_str();
     let mut built = Built::default();
-    let generated =
-        cabin_publish::generated_consumer(&staged.package, |file| tests.join(file).is_file())?;
+    let has_test = |file: &str| tests.join(file).is_file();
+    let mut generated = cabin_publish::generated_consumer(&staged.package, has_test, false)?;
     let consumer = work.join("consumer");
     fs::create_dir_all(&consumer)
         .with_context(|| format!("failed to create {}", consumer.display()))?;
-    let mut selectors: Vec<ManifestTargetSelector> = generated
-        .port_targets
-        .iter()
-        .map(|name| ManifestTargetSelector {
-            package: Some(port.to_owned()),
-            name: name.clone(),
-        })
-        .collect();
-    for (target, source) in &generated.tests {
+    for (_, source) in &generated.tests {
         fs::copy(tests.join(source), consumer.join(source))
             .with_context(|| format!("failed to copy {}", tests.join(source).display()))?;
-        selectors.push(ManifestTargetSelector {
-            package: Some(GENERATED_CONSUMER.to_owned()),
-            name: (*target).to_owned(),
-        });
     }
     let mut ran = 0;
-    if !selectors.is_empty() {
-        fs::write(consumer.join("cabin.toml"), generated.manifest)
-            .with_context(|| format!("failed to write {}", consumer.display()))?;
-        let prepared = prepare(
-            &consumer.join("cabin.toml"),
-            &work.join("build"),
-            Some(GENERATED_CONSUMER),
-            // Its tests then count toward the standards resolution prefers.
-            DevActivation::SelectedPrimaries,
-            candidates,
-            reporter,
-        )?;
+    if !generated.port_targets.is_empty() || !generated.tests.is_empty() {
+        let manifest = consumer.join("cabin.toml");
+        let prepare_consumer =
+            |generated: &cabin_publish::GeneratedConsumer| -> Result<PreparedWorkspace> {
+                fs::write(&manifest, &generated.manifest)
+                    .with_context(|| format!("failed to write {}", manifest.display()))?;
+                prepare(
+                    &manifest,
+                    &work.join("build"),
+                    Some(GENERATED_CONSUMER),
+                    // Its tests then count toward the standards resolution prefers.
+                    DevActivation::SelectedPrimaries,
+                    candidates,
+                    reporter,
+                )
+            };
+        let mut prepared = prepare_consumer(&generated)?;
+        // The dialect is known once the compiler is detected.
+        if cabin_build::Dialect::from_compiler_kind(prepared.detection_report.lead().identity.kind)
+            == cabin_build::Dialect::Msvc
+        {
+            let floored = cabin_publish::generated_consumer(&staged.package, has_test, true)?;
+            if floored != generated {
+                // Resolved afresh: the first resolution preferred for the
+                // levels this plan no longer compiles at.
+                fs::remove_file(consumer.join("cabin.lock"))
+                    .with_context(|| format!("failed to remove {}", consumer.display()))?;
+                prepared = prepare_consumer(&floored)?;
+                generated = floored;
+            }
+        }
         note(&mut built, &prepared, port, true)?;
+        let selectors = generated
+            .port_targets
+            .iter()
+            .map(|name| (port, name.as_str()))
+            .chain(
+                generated
+                    .tests
+                    .iter()
+                    .map(|(target, _)| (GENERATED_CONSUMER, *target)),
+            )
+            .map(|(package, name)| ManifestTargetSelector {
+                package: Some(package.to_owned()),
+                name: name.to_owned(),
+            })
+            .collect();
         ran += build_and_run(&prepared, selectors, timeout, reporter, color)?;
     }
 
