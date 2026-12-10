@@ -132,7 +132,12 @@ verifies:
    longer; a host asking for more than a minute fails the download at once.  A missing archive
    (`404` or `410`), any other answer, and bytes that do not hash to the pin fail at once too.
    The download, retries included, gets ten minutes.  A cached archive already hashing to the
-   pin short-circuits the download, so repeat invocations stay network-free.
+   pin short-circuits the download, so repeat invocations stay network-free.  A run that cannot
+   get the archive ends with an error whose first line is its code alone:
+   `cabin::artifact::upstream_unreachable` for a failure that may pass, after any retries,
+   `cabin::artifact::upstream_not_found` for a `404` or `410`, and
+   `cabin::artifact::upstream_checksum_mismatch` for bytes that do not hash to the pin.  Any
+   other failure to get it is `cabin::artifact::error`.
 2. Verify the archive's SHA-256 against the declaration.
 3. Safely extract the archive with the declared `strip-prefix`, under the full
    [extraction safety contract](package-format.md#extraction-safety-contract) - decompression-bomb
