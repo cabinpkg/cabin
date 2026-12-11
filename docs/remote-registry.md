@@ -490,7 +490,7 @@ Server-side behavior is part of the contract:
   entries distinct from copy paths and the root manifest - the server never fetches the
   URL), requires a declared `links` map to pass a lexical mirror of the manifest's rules (valid
   target-name keys, identities of ASCII letters, digits, `.`, `_`, `+`, and `-`, each identity
-  claimed at most once), requires a `license` that is a JSON string (the
+  claimed at most once), requires a non-blank `license` that is a JSON string (the
   [verifier](#the-verifiers-checks)'s consistency check holds the value to the archived manifest's
   SPDX-validated field), and verifies the archive
   bytes against the metadata's `sha256:<hex>` checksum.  Failures are `400`.
