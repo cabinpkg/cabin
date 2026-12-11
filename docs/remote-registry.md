@@ -295,7 +295,9 @@ so an index or `api` origin steered by a checked-out project's config never sees
 there would trade a working yank credential for a token the route must refuse.
 
 The uploads of one command invocation share one exchange - the minted token is multi-use within
-its 30-minute lifetime, and GitHub's OIDC endpoint is rate-limited.  One more exchange precedes
+its 30-minute lifetime, and GitHub's OIDC endpoint is rate-limited.  When the registry refuses
+that token during a batch that has outlasted it, the client exchanges once more, revokes the old
+token, and retries the refused upload with the new one.  One more exchange precedes
 it only when a package of the invocation has dependencies, for the reads of the build that
 [verifies](package-format.md#publish-verification) it: that token is revoked when the build
 ends, so the length of the build spends none of the upload token's lifetime.  The publish flow
@@ -611,7 +613,8 @@ Client-side behavior:
   naming the failing package; the members before it are already live (the registry has no
   cross-package transaction), and their reports were already printed.  One credential serves the
   whole batch, which is what lets a [trusted-publishing](#publishing-from-github-actions) run
-  exchange exactly one OIDC token however many packages it publishes.  What makes that
+  exchange one OIDC token however many packages it publishes, and another only when the batch
+  outlasts that token.  What makes that
   consolidation safe: each member's registry resolves through its **own** effective config
   (including any `[source-replacement]` hop), and unless every member resolves the same remote
   index URL - byte-for-byte; spelling variants of one origin do not agree - the batch refuses
@@ -1022,8 +1025,7 @@ Success is `200`:
 ```
 
 The plaintext is rendered exactly once, in this response.  The minted token is a bearer token
-like any other, multi-use within its 30-minute lifetime (each `cabin publish` invocation of a
-ports run publishes its whole batch of up to 50 packages on one token).  The config arm's token is `publish`-scoped, confined to the config's
+like any other, multi-use within its 30-minute lifetime.  The config arm's token is `publish`-scoped, confined to the config's
 scope, and carries the config's quota class; the verifier arm's is `verify`-scoped with
 neither confinement nor a class of its own.  Every exchange failure - a malformed body, a bad
 signature, an unknown repository, a mismatched workflow, ref, or environment, a replayed
