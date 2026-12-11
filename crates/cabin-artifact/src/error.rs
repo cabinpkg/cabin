@@ -164,7 +164,7 @@ pub enum ArtifactError {
     },
 
     #[error(
-        "the index lists `{name} {version}` as a source archive, but its archive holds a recipe and nothing else"
+        "the index lists `{name} {version}` as a source archive, but its manifest declares `[package.upstream]`, which only a recipe does"
     )]
     RecipeAsArchive { name: String, version: String },
 

@@ -75,10 +75,10 @@ spelled exactly so: `Build.c` is not a build script on any host, and of two entr
 only by case or Unicode normalization the first is the one extracted, as for an
 [upstream archive](foundation-ports.md#materialization-pipeline).
 
-A recipe holds no other file, and that is what makes an archive one.  Cabin refuses a `recipe`
-whose archive holds anything else, and refuses an `archive` that holds a manifest declaring
-`[package.upstream]` and nothing but that manifest's recipe files.  The checksum a lockfile pins
-therefore pins which of the two the archive is, whatever an index calls it.
+A recipe holds no other file, and only a recipe declares `[package.upstream]`.  Cabin refuses a
+`recipe` whose archive holds anything else, and refuses an `archive` whose manifest declares
+`[package.upstream]`.  The checksum a lockfile pins therefore pins which of the two the archive is,
+whatever an index calls it.
 
 Cabin rebuilds the source tree on the machine that builds the package:
 
