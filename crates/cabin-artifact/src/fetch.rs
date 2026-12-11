@@ -12,7 +12,7 @@ use crate::cache::{
 };
 use crate::error::ArtifactError;
 use crate::extract::{self, SafeExtractOptions};
-use crate::recipe::{Recipe, RecipeError, holds_a_recipe_alone};
+use crate::recipe::{Recipe, RecipeError};
 
 /// What to materialize into the cache.
 #[derive(Debug, Clone)]
@@ -198,17 +198,10 @@ fn fetch_one(
                 extract::extract_zip(&archive_path, dest)
             })?;
             // A lockfile pins the archive's bytes and not what an index
-            // calls them, so the bytes decide: a tree that is a recipe
-            // and nothing else is never a source tree, cached or not,
-            // and `rebuild_recipe` refuses every other archive.
-            if let Some(upstream) = &package.upstream
-                && holds_a_recipe_alone(upstream, &source_dir, "").map_err(|source| {
-                    ArtifactError::Io {
-                        path: source_dir.clone(),
-                        source,
-                    }
-                })?
-            {
+            // calls them, so the bytes decide: only a recipe declares
+            // `upstream`, cached or not, and `rebuild_recipe` refuses an
+            // archive holding anything a recipe does not.
+            if package.upstream.is_some() {
                 return Err(ArtifactError::RecipeAsArchive {
                     name: entry.name.as_str().to_owned(),
                     version: entry.version.to_string(),
@@ -1400,9 +1393,9 @@ version = "{version}"
     }
 
     /// The checksum a lockfile pins also pins what the archive is,
-    /// whatever an index calls it: one that holds a recipe and nothing
-    /// else is never a source tree, and one that holds any other file
-    /// is never rebuilt as a recipe.
+    /// whatever an index calls it: one whose manifest declares
+    /// `upstream` is never a source tree, and one that holds any file a
+    /// recipe does not is never rebuilt as a recipe.
     #[test]
     fn an_archive_is_a_recipe_or_a_source_tree_whatever_the_index_calls_it() {
         use crate::recipe::tests::manifest;
@@ -1440,7 +1433,8 @@ version = "{version}"
         );
         plan.entries[0].checksum = cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap();
         plan.entries[0].source = local(&dir, &archive);
-        fetch(&plan, &cache, FetchOptions::default()).unwrap();
+        let err = fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
+        assert_matches!(err, ArtifactError::RecipeAsArchive { .. }, "{err}");
         plan.entries[0].upstream = Some(carried);
         let err = fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
         assert_matches!(

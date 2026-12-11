@@ -848,7 +848,7 @@ fn build_rebuilds_a_recipe_from_the_upstream_archive_it_pins() {
         .arg(&cache)
         .assert()
         .failure()
-        .stderr(predicate::str::contains("holds a recipe and nothing else"));
+        .stderr(predicate::str::contains("which only a recipe does"));
 }
 
 /// An upstream archive that does not hash to the recipe's pin fails the

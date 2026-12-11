@@ -184,10 +184,10 @@ canonical metadata and registry index entries
 ([`package-format.md`](package-format.md)), and the hosted registry's external verifier downloads
 the pinned archive and rebuilds the tree the same way
 ([`remote-registry.md`](remote-registry.md#the-verifiers-checks)).  The hosted registry admits
-the table only from the `cabin-ports` scope.  For a revision an earlier Cabin published with its
-whole source tree, the declaration is inert for consumers.  The pinned archive must be at
-most 256 MiB: the verification pipeline downloads it under that cap, and a larger archive cannot be
-verified - its versions stay pending until an operator intervenes.
+the table only from the `cabin-ports` scope, and fetching refuses a source archive whose manifest
+declares it, such as a revision an earlier Cabin published with its whole source tree.  The pinned
+archive must be at most 256 MiB: the verification pipeline downloads it under that cap, and a
+larger archive cannot be verified - its versions stay pending until an operator intervenes.
 
 ## `[target.<name>]`
 

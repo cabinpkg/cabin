@@ -238,29 +238,6 @@ fn is_own(upstream: &UpstreamProvenance, file: &str) -> bool {
         || upstream.patches().iter().any(|patch| patch == file)
 }
 
-/// Whether every file under `dir`, the source tree of a package whose
-/// manifest declares `upstream`, is one a recipe holds: `rel` is the
-/// path of `dir` in that tree.
-pub(crate) fn holds_a_recipe_alone(
-    upstream: &UpstreamProvenance,
-    dir: &Path,
-    rel: &str,
-) -> io::Result<bool> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = format!("{rel}{}", entry.file_name().to_string_lossy());
-        let own = if entry.file_type()?.is_dir() {
-            holds_a_recipe_alone(upstream, &entry.path(), &format!("{path}/"))?
-        } else {
-            is_own(upstream, &path)
-        };
-        if !own {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 fn io_error(path: &Path, source: io::Error) -> RecipeError {
     RecipeError::Io {
         path: path.to_path_buf(),
