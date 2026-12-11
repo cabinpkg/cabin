@@ -930,3 +930,309 @@ fn a_vendored_recipe_builds_offline() {
     let exe = build_dir.join("dev/packages/app").join(host_exe("app"));
     assert!(std::process::Command::new(&exe).status().unwrap().success());
 }
+
+/// Rewrite the `cabin-ports/answer` index entry so 1.0.0 has two
+/// revisions: the recipe `answer_recipe` wrote (`hex`) and a respin whose
+/// recipe pins another upstream that the index does not carry.  The
+/// respin is current, and the version-level `license` / `upstream`
+/// describe it.  Returns the respin's upstream pin.
+fn respin_answer_recipe(dir: &TempDir, index: &Path, hex: &str) -> String {
+    let files = [
+        ("include/answer.h", "int answer(void);\n"),
+        ("src/answer.c", "int answer(void) { return 7; }\n"),
+    ]
+    .map(|(path, body)| (path.to_owned(), body.to_owned()));
+    let pin2 = write_upstream_archive(&dir.path().join("answer-2.0.tar.gz"), "answer-2.0", &files);
+    let upstream = format!(
+        r#"[package.upstream]
+url = "https://ports2.invalid/answer-2.0.tar.gz"
+checksum = "sha256:{pin2}"
+format = "tar.gz"
+strip-prefix = "answer-2.0"
+"#
+    );
+    let manifest = format!(
+        r#"[package]
+name = "cabin-ports/answer"
+version = "1.0.0"
+license = "Apache-2.0"
+c-standard = "c11"
+
+{upstream}
+[target.answer]
+type = "library"
+sources = ["src/answer.c"]
+include-dirs = ["include"]
+"#
+    );
+    let hex2 = make_archive(
+        &index.join("archives/answer-r2.zip"),
+        &[("cabin.toml", &manifest)],
+    );
+    let (r1, r2) = (&hex[..16], &hex2[..16]);
+    let body = format!(
+        r#"{{
+  "schema": 1,
+  "name": "cabin-ports/answer",
+  "versions": {{
+    "1.0.0": {{
+      "license": "Apache-2.0",
+      "upstream": {{
+        "url": "https://ports2.invalid/answer-2.0.tar.gz",
+        "checksum": "sha256:{pin2}",
+        "format": "tar.gz",
+        "strip-prefix": "answer-2.0"
+      }},
+      "dependencies": {{}},
+      "yanked": false,
+      "revision": "{r2}",
+      "revisions": {{
+        "{r1}": {{
+          "checksum": "sha256:{hex}",
+          "published-at": "2026-01-01T00:00:00Z",
+          "source": {{ "type": "recipe", "path": "../archives/answer.zip", "format": "zip" }}
+        }},
+        "{r2}": {{
+          "checksum": "sha256:{hex2}",
+          "published-at": "2026-02-01T00:00:00Z",
+          "source": {{ "type": "recipe", "path": "../archives/answer-r2.zip", "format": "zip" }}
+        }}
+      }}
+    }}
+  }}
+}}"#
+    );
+    fs::write(index.join("cabin-ports/answer.json"), body).unwrap();
+    pin2
+}
+
+/// A lockfile pins a recipe revision, so a respin of the version that
+/// swaps the upstream archive and the license changes neither what the
+/// locked build compiles nor what `cabin vendor` records: the vendored
+/// entry names the pinned revision's own license and upstream archive,
+/// not the current revision's.
+#[test]
+fn a_locked_past_recipe_revision_keeps_its_own_recipe_and_license() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let AnswerRecipe {
+        index,
+        app,
+        hex,
+        pin,
+        ..
+    } = answer_recipe(&dir);
+    let manifest = app.path().join("cabin.toml");
+    cabin()
+        .args(["fetch", "--manifest-path"])
+        .arg(&manifest)
+        .arg("--index-path")
+        .arg(&index)
+        .arg("--cache-dir")
+        .arg(dir.path().join("cache"))
+        .assert()
+        .success();
+
+    let pin2 = respin_answer_recipe(&dir, &index, &hex);
+
+    // Fresh caches from here on, so every step reads the archive the
+    // pinned revision names instead of a tree the first fetch cached.
+    let build_dir = dir.path().join("build");
+    cabin()
+        .args(["build", "--locked", "--manifest-path"])
+        .arg(&manifest)
+        .arg("--index-path")
+        .arg(&index)
+        .arg("--cache-dir")
+        .arg(dir.path().join("build-cache"))
+        .arg("--build-dir")
+        .arg(&build_dir)
+        .assert()
+        .success();
+    let exe = build_dir.join("dev/packages/app").join(host_exe("app"));
+    assert!(std::process::Command::new(&exe).status().unwrap().success());
+    let lock = fs::read_to_string(app.path().join("cabin.lock")).unwrap();
+    assert!(
+        lock.contains(&format!("checksum = \"sha256:{hex}\"")),
+        "{lock}"
+    );
+
+    let vendor = dir.path().join("vendor");
+    cabin()
+        .args(["vendor", "--manifest-path"])
+        .arg(&manifest)
+        .arg("--index-path")
+        .arg(&index)
+        .arg("--cache-dir")
+        .arg(dir.path().join("vendor-cache"))
+        .arg("--vendor-dir")
+        .arg(&vendor)
+        .assert()
+        .success();
+    let entry: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(vendor.join("packages/cabin-ports/answer.json")).unwrap(),
+    )
+    .unwrap();
+    let version = &entry["versions"]["1.0.0"];
+    assert_eq!(version["license"], "MIT");
+    assert!(version.get("upstream").is_none(), "{version}");
+    assert!(
+        vendor
+            .join(format!("upstream/sha256/{pin}.tar.gz"))
+            .is_file()
+    );
+    assert!(
+        !vendor
+            .join(format!("upstream/sha256/{pin2}.tar.gz"))
+            .exists()
+    );
+}
+
+/// A vendored index that mixes a recipe with an ordinary archive builds
+/// from the lockfile with an empty cache and no network, and missing
+/// vendored input - the upstream archive or the recipe itself - fails
+/// without a download attempt.
+#[test]
+fn a_vendored_mix_of_archive_and_recipe_packages_builds_offline_from_the_lock() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let AnswerRecipe {
+        index,
+        app,
+        hex,
+        pin,
+        ..
+    } = answer_recipe(&dir);
+    let two = make_archive(
+        &index.join("archives/two.zip"),
+        &[
+            (
+                "cabin.toml",
+                r#"[package]
+name = "acme/two"
+version = "1.0.0"
+license = "MIT"
+c-standard = "c11"
+
+[target.two]
+type = "library"
+sources = ["src/two.c"]
+include-dirs = ["include"]
+"#,
+            ),
+            (
+                "include/two.h",
+                r#"#ifdef __cplusplus
+extern "C"
+#endif
+int two(void);
+"#,
+            ),
+            ("src/two.c", "int two(void) { return 2; }\n"),
+        ],
+    );
+    write_index_entry(
+        &index,
+        "acme/two",
+        "1.0.0",
+        "{}",
+        &two,
+        "../archives/two.zip",
+    );
+    app.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[dependencies]
+"cabin-ports/answer" = "=1.0.0"
+"acme/two" = "=1.0.0"
+
+[target.app]
+type = "executable"
+sources = ["src/main.cc"]
+deps = ["cabin-ports/answer", "acme/two"]
+"#,
+        )
+        .unwrap();
+    app.child("src/main.cc")
+        .write_str(
+            r#"#include "answer.h"
+#include "two.h"
+int main() { return answer() == 42 && two() == 2 ? 0 : 1; }
+"#,
+        )
+        .unwrap();
+    let manifest = app.path().join("cabin.toml");
+
+    let cache = dir.path().join("cache");
+    let vendor = dir.path().join("vendor");
+    cabin()
+        .args(["fetch", "--manifest-path"])
+        .arg(&manifest)
+        .arg("--index-path")
+        .arg(&index)
+        .arg("--cache-dir")
+        .arg(&cache)
+        .assert()
+        .success();
+    cabin()
+        .args(["vendor", "--manifest-path"])
+        .arg(&manifest)
+        .arg("--index-path")
+        .arg(&index)
+        .arg("--cache-dir")
+        .arg(&cache)
+        .arg("--vendor-dir")
+        .arg(&vendor)
+        .assert()
+        .success();
+
+    // An offline, locked build from the vendor directory alone, with
+    // nothing cached anywhere.
+    let offline = |name: &str| {
+        let root = dir.path().join(name);
+        let mut cmd = cabin();
+        cmd.args(["build", "--offline", "--locked", "--manifest-path"])
+            .arg(&manifest)
+            .arg("--index-path")
+            .arg(&vendor)
+            .arg("--cache-dir")
+            .arg(root.join("cache"))
+            .arg("--build-dir")
+            .arg(root.join("build"))
+            .env("CABIN_CACHE_HOME", root.join("home"));
+        cmd
+    };
+    offline("ok").assert().success();
+    let exe = dir
+        .path()
+        .join("ok/build/dev/packages/app")
+        .join(host_exe("app"));
+    assert!(std::process::Command::new(&exe).status().unwrap().success());
+
+    let upstream = vendor.join(format!("upstream/sha256/{pin}.tar.gz"));
+    let upstream_bytes = fs::read(&upstream).unwrap();
+    fs::remove_file(&upstream).unwrap();
+    offline("no-upstream")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "this run may not download https://ports.invalid/answer-1.0.tar.gz",
+        ));
+    fs::write(&upstream, upstream_bytes).unwrap();
+
+    let recipe = vendor.join(format!(
+        "archives/cabin-ports/answer/cabin-ports-answer-1.0.0-{}.zip",
+        &hex[..16]
+    ));
+    fs::remove_file(&recipe).unwrap();
+    offline("no-recipe")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "is not a file inside the registry root",
+        ));
+}
