@@ -1035,6 +1035,12 @@ pub(crate) struct PublishArgs {
     #[arg(long, value_name = "PATH")]
     pub manifest_path: Vec<PathBuf>,
 
+    /// Read the manifest paths from this file, one a line, as if each
+    /// were given with `--manifest-path` in that order: a batch no
+    /// command line has room for.  Empty lines are ignored.
+    #[arg(long, value_name = "PATH", conflicts_with = "manifest_path")]
+    pub manifest_path_file: Option<PathBuf>,
+
     /// Directory for the dry-run's archive and metadata when
     /// `--registry-dir` is not given.  Defaults to `dist/`.  Mutually
     /// exclusive with `--registry-dir`.

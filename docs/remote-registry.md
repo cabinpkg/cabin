@@ -604,7 +604,8 @@ Client-side behavior:
 - `cabin publish --new-revision` sends the `?new-revision=true` opt-in.  The same flag drives the
   local `--registry-dir` flow, so the rule is identical whichever registry is targeted: changed
   bytes for a published version are a deliberate act, never an accident of a forgotten version bump.
-- Repeating `--manifest-path` publishes a **batch** in one invocation: every package stages,
+- Repeating `--manifest-path`, or listing the paths in a `--manifest-path-file`, publishes a
+  **batch** in one invocation: every package stages,
   validates, and lint-checks before the first upload - a failure in any of that publishes
   nothing - and the uploads then run in exactly the order the flags were given, each package's
   report emitted as its receipt arrives.  An *upload* failure mid-batch stops the run there,

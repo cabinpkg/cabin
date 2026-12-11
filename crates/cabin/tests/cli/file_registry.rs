@@ -943,6 +943,44 @@ fn a_bad_manifest_fails_the_batch_before_any_publish() {
     );
 }
 
+/// `--manifest-path-file` names a batch as repeated `--manifest-path`
+/// does, one path a line with a byte order mark, CRLF endings and
+/// empty lines allowed and relative paths read from the current
+/// directory; a file that names
+/// none is refused rather than falling back to the current directory's
+/// manifest.
+#[test]
+fn a_manifest_path_file_names_a_batch() {
+    let dir = TempDir::new().unwrap();
+    write_simple_package(&dir.path().join("fmt"));
+    write_standards_package(&dir.path().join("demo"));
+    let list = dir.path().join("batch.txt");
+    fs::write(&list, "\u{feff}fmt/cabin.toml\r\n\r\ndemo/cabin.toml\r\n").unwrap();
+    let registry = dir.path().join("registry");
+
+    cabin()
+        .current_dir(dir.path())
+        .args(["publish", "--no-verify", "--manifest-path-file"])
+        .arg(&list)
+        .arg("--registry-dir")
+        .arg(&registry)
+        .assert()
+        .success();
+    assert!(registry.join("packages/fmtlib/fmt.json").is_file());
+    assert!(registry.join("packages/acme/demo.json").is_file());
+
+    fs::write(&list, "\n").unwrap();
+    cabin()
+        .current_dir(dir.path())
+        .args(["publish", "--no-verify", "--manifest-path-file"])
+        .arg(&list)
+        .arg("--registry-dir")
+        .arg(dir.path().join("other"))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("names no manifest path"));
+}
+
 /// Repeated `--manifest-path` names an explicit batch; combining it
 /// with workspace selection flags is contradictory and refused.
 #[test]
