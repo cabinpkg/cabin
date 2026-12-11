@@ -88,6 +88,9 @@ pub struct Request<'a> {
     pub now: &'a str,
     /// The `new-revision` opt-in.
     pub new_revision: bool,
+    /// The `skip-existing` mode: only a version without any revision is
+    /// published.
+    pub skip_existing: bool,
     /// Whether the upload id is bound to some other revision row.
     pub upload_id_bound_elsewhere: bool,
 }
@@ -117,6 +120,9 @@ pub enum Disposition<'a> {
     New,
     /// A `409` with this detail.
     Conflict(&'static str),
+    /// The `409` [`error::VERSION_EXISTS`] a `skip-existing` request
+    /// gets for a version that already has a revision.
+    Exists,
     /// A stored row the lifecycle cannot interpret.
     Corrupt,
 }
@@ -125,7 +131,29 @@ pub enum Disposition<'a> {
 /// write batches re-enforce every rule here inside D1; this only shapes
 /// the response, and a request that loses a race is decided again
 /// against the winner's rows.
+///
+/// Under `skip-existing` a version the registry holds is never written
+/// to: the request only lands on its own bytes (the no-op, or its
+/// operation converging or resuming), never revives, respins, or adds
+/// a revision beside a rejected one.  A released reservation, whose
+/// archive never arrived, is not held: a rerun may take it again.
 pub fn dispose<'a>(recorded: &[Recorded<'a>], request: &Request<'_>) -> Disposition<'a> {
+    let held = recorded
+        .iter()
+        .any(|row| row.stored || row.status != Some(Status::Rejected));
+    match decide(recorded, request) {
+        Disposition::New
+        | Disposition::Revive
+        | Disposition::Conflict(error::NEW_REVISION_REQUIRED)
+            if request.skip_existing && held =>
+        {
+            Disposition::Exists
+        }
+        disposition => disposition,
+    }
+}
+
+fn decide<'a>(recorded: &[Recorded<'a>], request: &Request<'_>) -> Disposition<'a> {
     // A live revision with different bytes makes any new or returning
     // revision a respin, which needs the opt-in.
     let respin_refused = !request.new_revision
@@ -236,6 +264,7 @@ mod tests {
             user_id: 7,
             now: "2026-11-02T00:00:00.000Z",
             new_revision: false,
+            skip_existing: false,
             upload_id_bound_elsewhere: false,
         }
     }
@@ -403,6 +432,64 @@ mod tests {
         }
         // A rejected sibling is not live.
         assert_eq!(dispose(&[rejected_sibling], &request()), Disposition::New);
+    }
+
+    #[test]
+    fn skip_existing_lands_only_on_its_own_bytes() {
+        let skip = Request {
+            skip_existing: true,
+            ..request()
+        };
+        let other_bytes = |status| Recorded {
+            revision: "bbbb",
+            checksum: "sha256:bbbb",
+            ..row(status)
+        };
+        assert_eq!(dispose(&[], &skip), Disposition::New);
+        // The no-op, and an operation converging or resuming, as usual.
+        assert_eq!(
+            dispose(&[row(Status::Verified)], &skip),
+            Disposition::NoOp(Status::Verified)
+        );
+        let unstored = |status| Recorded {
+            stored: false,
+            ..row(status)
+        };
+        assert!(matches!(
+            dispose(&[unstored(Status::Pending)], &skip),
+            Disposition::Converge { .. }
+        ));
+        assert_eq!(
+            dispose(&[unstored(Status::Rejected)], &skip),
+            Disposition::Resume
+        );
+        // Never a revival, a respin, or new bytes beside a rejected
+        // revision.
+        let revival = Request {
+            upload_id: OTHER_ID,
+            ..skip
+        };
+        assert_eq!(
+            dispose(&[row(Status::Rejected)], &revival),
+            Disposition::Exists
+        );
+        for status in [Status::Pending, Status::Verified, Status::Rejected] {
+            assert_eq!(dispose(&[other_bytes(status)], &skip), Disposition::Exists);
+        }
+        // A released reservation's archive never arrived: a rerun under
+        // a new upload id takes it again, or adds its own bytes beside
+        // it, unless a revision the registry holds is there too.
+        let released = unstored(Status::Rejected);
+        assert_eq!(dispose(&[released], &revival), Disposition::Revive);
+        let other_released = Recorded {
+            stored: false,
+            ..other_bytes(Status::Rejected)
+        };
+        assert_eq!(dispose(&[other_released], &skip), Disposition::New);
+        assert_eq!(
+            dispose(&[released, other_bytes(Status::Rejected)], &revival),
+            Disposition::Exists
+        );
     }
 
     #[test]

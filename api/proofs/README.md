@@ -300,6 +300,11 @@ their outcomes as given.
   model keeps the opt-in, the unused revision key and upload id, the
   publisher's stored bytes (`StorageLimit`), the user's daily upload
   count (`DailyLimit`), and the user's pending count (`PendingLimit`).
+  It keeps the `skip-existing` conjunct of the new and revive gates
+  (`?21` and `?22`: the version holds no revision but released
+  reservations) as an unrecorded choice: it only narrows those gates,
+  so it adds no behavior, and what it guarantees is the gates
+  themselves, each evaluated in one transaction.
   The daily byte allowance, the shared rows, the package quotas, and
   the package's daily revisions are further conjuncts of the same gate
   (`tests/sql_validation/admission.rs` checks each, and that a gate
@@ -419,9 +424,9 @@ after symmetry reduction.
 
 | Configuration | Constants | Distinct / generated states | Depth | Result | Local time (6 workers) |
 | --- | --- | --- | --- | --- | --- |
-| `RegistryLifecycle.cfg` (CI) | `Versions = {v1}`, `Checksums = {1, 2}`, `Users = {u1}`, `Uploads = {i1, i2}`, `Publishers = {p1, p2}`, `Verifiers = {w1}`, `Placers = {k1}`, `MaxStamps = 3`, `Malicious = {}`, `Stray = {}`, `PendingLimit = 1`, `DailyLimit = 2`, `StorageLimit = 3` | 1,868,426 / 12,197,509 | 32 | complete, no violation | 4 min 1 s |
-| `RegistryLifecycleShared.cfg` (CI) | `Versions = {v1, v2}`, `Checksums = {1}`, `Users = {u1, u2}`, `Uploads = {i1, i2}`, `Publishers = {p1, p2}`, `Verifiers = {w1}`, `Placers = {}`, `MaxStamps = 3`, `Malicious = {}`, `Stray = {}`, `PendingLimit = 1`, `DailyLimit = 2`, `StorageLimit = 2` | 2,714,787 / 17,960,678 | 26 | complete, no violation | 12 min 44 s |
-| `RegistryLifecycleScan.cfg` (CI) | `Versions = {v1}`, `Checksums = {1, 2}`, `Users = {u1}`, `Uploads = {i1, i2}`, `Publishers = {p1, p2}`, `Verifiers = {w1, w2}`, `Placers = {k1, k2}`, `MaxStamps = 2`, `Malicious = {2}`, `Stray = {1}`, `PendingLimit = 2`, `DailyLimit = 2`, `StorageLimit = 2` | 955,177 / 6,822,068 | 29 | complete, no violation | 4 min 15 s |
+| `RegistryLifecycle.cfg` (CI) | `Versions = {v1}`, `Checksums = {1, 2}`, `Users = {u1}`, `Uploads = {i1, i2}`, `Publishers = {p1, p2}`, `Verifiers = {w1}`, `Placers = {k1}`, `MaxStamps = 3`, `Malicious = {}`, `Stray = {}`, `PendingLimit = 1`, `DailyLimit = 2`, `StorageLimit = 3` | 1,868,426 / 12,198,661 | 32 | complete, no violation | 4 min 1 s |
+| `RegistryLifecycleShared.cfg` (CI) | `Versions = {v1, v2}`, `Checksums = {1}`, `Users = {u1, u2}`, `Uploads = {i1, i2}`, `Publishers = {p1, p2}`, `Verifiers = {w1}`, `Placers = {}`, `MaxStamps = 3`, `Malicious = {}`, `Stray = {}`, `PendingLimit = 1`, `DailyLimit = 2`, `StorageLimit = 2` | 2,714,787 / 18,029,976 | 26 | complete, no violation | 12 min 44 s |
+| `RegistryLifecycleScan.cfg` (CI) | `Versions = {v1}`, `Checksums = {1, 2}`, `Users = {u1}`, `Uploads = {i1, i2}`, `Publishers = {p1, p2}`, `Verifiers = {w1, w2}`, `Placers = {k1, k2}`, `MaxStamps = 2`, `Malicious = {2}`, `Stray = {1}`, `PendingLimit = 2`, `DailyLimit = 2`, `StorageLimit = 2` | 955,177 / 6,822,476 | 29 | complete, no violation | 4 min 15 s |
 
 The first configuration exercises respins (two contents of one version,
 both of which the inspector may verify, so the served revision switches

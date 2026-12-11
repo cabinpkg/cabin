@@ -80,6 +80,7 @@ impl Gate {
             metadata: "{}",
             size: 10.0,
             opt_in: true,
+            skip_existing: false,
             stamp: NOW,
             upload_id: "u-new",
         };
@@ -222,7 +223,7 @@ fn every_limit_is_exact_and_refuses_the_whole_batch() {
 #[allow(clippy::too_many_lines)] // one independent case per condition
 fn every_other_condition_refuses_the_whole_batch() {
     type Change = fn(&mut Op<'static>);
-    let cases: [(Gate, &str, Change, Option<Change>); 15] = [
+    let cases: [(Gate, &str, Change, Option<Change>); 17] = [
         (
             Gate::New,
             "the revision exists",
@@ -242,6 +243,16 @@ fn every_other_condition_refuses_the_whole_batch() {
             Some(|op| {
                 (op.name, op.version, op.revision, op.opt_in) = ("lib", "2.0.0", "x1", true);
             }),
+        ),
+        (
+            Gate::New,
+            "skip-existing beside a revision the registry holds",
+            // The opt-in would admit it; `?21` alone refuses.
+            |op| {
+                (op.name, op.version, op.revision) = ("lib", "2.0.0", "x1");
+                (op.opt_in, op.skip_existing) = (true, true);
+            },
+            Some(|op| op.skip_existing = true),
         ),
         (
             Gate::New,
@@ -272,6 +283,12 @@ fn every_other_condition_refuses_the_whole_batch() {
             "the stamp does not advance the row's",
             |op| op.stamp = "2026-10-26T06:00:00.000Z",
             Some(|op| op.stamp = "2026-10-26T06:00:00.001Z"),
+        ),
+        (
+            Gate::Revival,
+            "skip-existing beside a revision the registry holds",
+            |op| op.skip_existing = true,
+            None,
         ),
         (
             Gate::Revival,
@@ -323,6 +340,49 @@ fn every_other_condition_refuses_the_whole_batch() {
         }
         assert_admitted(gate, &conn, &op, &limits, case);
     }
+}
+
+/// Under `skip-existing` a released reservation, whose archive never
+/// arrived, is not a revision the registry holds: a version that has
+/// nothing else takes new bytes or the released ones again, while one
+/// beside a held revision (`rl` beside the verified `r1`) takes neither.
+#[test]
+fn skip_existing_takes_a_version_holding_only_released_reservations() {
+    let released = |conn: &Connection| {
+        conn.execute_batch(&format!(
+            r"INSERT INTO versions (scope, name, version) VALUES ('alpha', 'lib', '3.0.0');
+            INSERT INTO revisions (scope, name, version, revision, checksum, metadata_json,
+                                   published_at, archive_size, published_by, verification,
+                                   verification_reason, rejected_at, upload_id, charged_at,
+                                   charged_class)
+              VALUES ('alpha', 'lib', '3.0.0', 'r3', 'r3', '{{}}', '{DAY}T06:30:00.000Z', 10, 2,
+                      'rejected', 'upload_not_stored', '{DAY}T06:45:00.000Z', 'u-r3',
+                      '{DAY}T06:30:00.000Z', 'default');"
+        ))
+        .expect("seed a version holding only a released reservation");
+    };
+    let limits = Limits::of("default");
+    let first = |gate: Gate, version, revision| Op {
+        version,
+        revision,
+        skip_existing: true,
+        opt_in: false,
+        ..gate.admissible()
+    };
+    let conn = seeded();
+    released(&conn);
+    let other_bytes = Op {
+        name: "lib",
+        ..first(Gate::New, "3.0.0", "n3")
+    };
+    assert_admitted(Gate::New, &conn, &other_bytes, &limits, "new bytes");
+    let conn = seeded();
+    released(&conn);
+    let again = first(Gate::Revival, "3.0.0", "r3");
+    assert_admitted(Gate::Revival, &conn, &again, &limits, "the released bytes");
+    let conn = seeded();
+    let beside_held = first(Gate::Revival, "1.0.0", "rl");
+    assert_refused(Gate::Revival, &conn, &beside_held, &limits, "beside r1");
 }
 
 fn revision(conn: &Connection, revision: &str) -> String {
@@ -559,6 +619,7 @@ fn upload<'a>(user: f64, class: &'a str, revision: &'a str, size: f64, stamp: &'
         metadata: "{}",
         size,
         opt_in: false,
+        skip_existing: false,
         stamp,
         upload_id: revision,
     }

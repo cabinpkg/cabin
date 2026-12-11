@@ -2252,6 +2252,7 @@ impl RemoteRegistryServer {
                     let _ = req.as_reader().read_to_end(&mut body);
                     let mut puts = puts_for_thread.lock().unwrap();
                     let status = put_statuses[puts.len().min(put_statuses.len().saturating_sub(1))];
+                    let skip_existing = path.ends_with("?skip-existing=true");
                     puts.push(CapturedPut {
                         method: req.method().as_str().to_owned(),
                         path,
@@ -2266,6 +2267,9 @@ impl RemoteRegistryServer {
                     let body = put_body.unwrap_or(match status {
                         200 => r#"{"ok":true,"no_op":true}"#,
                         201 => r#"{"ok":true}"#,
+                        409 if skip_existing => {
+                            r#"{"errors":[{"detail":"the registry already holds this version","code":"version_exists"}]}"#
+                        }
                         409 => {
                             r#"{"errors":[{"detail":"the version is already published with different bytes; published revisions are immutable - pass `--new-revision` to publish the changed bytes as a new packaging revision of this version, or bump the version"}]}"#
                         }
@@ -4724,6 +4728,46 @@ sources = ["src/z.c"]
         .failure()
         .stdout(predicate::str::contains("Published acme/zlib 1.3.1"))
         .stderr(predicate::str::contains("publishing acme/demo 0.1.0"));
+}
+
+/// `--skip-existing` reports a version the registry already holds as
+/// skipped and goes on with the batch.
+#[test]
+fn a_skip_existing_batch_skips_what_the_registry_holds() {
+    let server = RemoteRegistryServer::start(true, false, &[409, 201]);
+    let dir = TempDir::new().unwrap();
+    let zlib = dir.path().join("zlib");
+    write_scoped_zlib_package(&zlib);
+    let demo = dir.path().join("demo");
+    write_scoped_publishable_package(&demo);
+
+    cabin()
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--skip-existing",
+            "--index-url",
+        ])
+        .arg(&server.url)
+        .arg("--manifest-path")
+        .arg(zlib.join("cabin.toml"))
+        .arg("--manifest-path")
+        .arg(demo.join("cabin.toml"))
+        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Skipped acme/zlib 1.3.1"))
+        .stdout(predicate::str::contains("Published acme/demo 0.1.0"));
+    let puts = server.puts.lock().unwrap();
+    assert_eq!(puts.len(), 2);
+    assert!(
+        puts.iter()
+            .all(|put| put.path.ends_with("?skip-existing=true")),
+        "{:?}",
+        puts.iter().map(|put| &put.path).collect::<Vec<_>>()
+    );
 }
 
 /// Like [`write_scoped_publishable_package`], under another name, so

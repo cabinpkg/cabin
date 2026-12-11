@@ -158,6 +158,7 @@ fn upload<'a>(
         metadata: "{}",
         size,
         opt_in,
+        skip_existing: false,
         stamp,
         upload_id,
     }

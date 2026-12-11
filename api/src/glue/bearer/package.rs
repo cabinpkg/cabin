@@ -12,8 +12,9 @@ use crate::error;
 use crate::glue::publication::{document_changed, result};
 use crate::glue::{
     CountRecord, MAX_MUTATION_BODY_BYTES, bounded_body, bucket_from_columns, changed_rows,
-    consume_one, error_body_response, error_response, governor_refusal_response, iso8601_from_ms,
-    js_int, json_response_with_status, non_negative, now_epoch_ms, now_iso8601, write_gate,
+    consume_one, error_body_response, error_response, error_response_with_code,
+    governor_refusal_response, iso8601_from_ms, js_int, json_response_with_status, non_negative,
+    now_epoch_ms, now_iso8601, write_gate,
 };
 use crate::governor::{OpPool, secs_to_next_utc_day};
 use crate::governor_client::{self, Gate};
@@ -103,22 +104,24 @@ pub(super) async fn publish_response(
         return error_response(403, error::SCOPE_MEMBERSHIP_REQUIRED);
     }
 
-    // The `new-revision` opt-in rides as a query parameter; any other
-    // value than the literal `true` is a malformed request, so a typo
-    // can never silently drop the opt-in.
-    let new_revision = {
-        let url = req.url()?;
-        let mut flag = false;
-        for (key, value) in url.query_pairs() {
-            if key == "new-revision" {
-                if value != "true" {
-                    return error_response(400, error::INVALID_NEW_REVISION_QUERY);
-                }
-                flag = true;
-            }
+    // The `new-revision` opt-in and the `skip-existing` mode ride as
+    // query parameters; any other value than the literal `true` is a
+    // malformed request, so a typo can never silently drop either.
+    let (mut new_revision, mut skip_existing) = (false, false);
+    for (key, value) in req.url()?.query_pairs() {
+        let (flag, invalid) = match &*key {
+            "new-revision" => (&mut new_revision, error::INVALID_NEW_REVISION_QUERY),
+            "skip-existing" => (&mut skip_existing, error::INVALID_SKIP_EXISTING_QUERY),
+            _ => continue,
+        };
+        if value != "true" {
+            return error_response(400, invalid);
         }
-        flag
-    };
+        *flag = true;
+    }
+    if new_revision && skip_existing {
+        return error_response(400, error::INVALID_SKIP_EXISTING_QUERY);
+    }
     let upload_id = req.headers().get(upload::HEADER)?;
     let Some(upload_id) = upload::parse_id(upload_id.as_deref()) else {
         return error_response(400, upload::INVALID_UPLOAD_ID);
@@ -189,6 +192,7 @@ pub(super) async fn publish_response(
         archive: frame.archive,
         upload_id,
         opt_in: new_revision,
+        skip_existing,
     };
     // A request whose guarded write changed nothing lost a race - a
     // twin or byte-identical publish, a verdict, a released
@@ -426,6 +430,8 @@ struct Submission<'a> {
     upload_id: &'a str,
     /// The `new-revision` opt-in, re-enforced inside the admission.
     opt_in: bool,
+    /// The `skip-existing` mode, re-enforced by [`sql::ADMIT_NEW_UPLOAD`].
+    skip_existing: bool,
 }
 
 impl Submission<'_> {
@@ -454,6 +460,7 @@ enum Admit {
 /// verifier. A crash after the admission leaves a reservation the cron
 /// settles from what UPLOADS holds; the daily allowances stay charged
 /// either way.
+#[allow(clippy::too_many_lines)] // one arm per disposition
 async fn attempt(
     env: &Env,
     db: &D1Database,
@@ -503,6 +510,7 @@ async fn attempt(
             user_id: preflight.user_id,
             now: preflight.now,
             new_revision: request.opt_in,
+            skip_existing: request.skip_existing,
             upload_id_bound_elsewhere: bound.iter().any(|row| {
                 (row.scope.as_str(), row.name.as_str(), row.version.as_str())
                     != (scope, name, version)
@@ -513,6 +521,10 @@ async fn attempt(
     match disposition {
         upload::Disposition::NoOp(status) => no_op(request.revision, status),
         upload::Disposition::Conflict(detail) => error_response(409, detail).map(Some),
+        upload::Disposition::Exists => {
+            error_response_with_code(409, error::VERSION_EXISTS, error::VERSION_EXISTS_CODE, None)
+                .map(Some)
+        }
         upload::Disposition::Corrupt => {
             console_error!(
                 "a stored revision of {scope}/{name}@{version} is outside the lifecycle"
@@ -789,8 +801,13 @@ fn gate_binds(
         js_limit(quotas.shared_uploads_per_day),
         js_limit(quotas.max_pending_uploads),
     ];
-    if admit == Admit::Revive {
-        gate.push(request.metadata_text.into());
+    match admit {
+        Admit::New => gate.push(js_int(i64::from(request.skip_existing))),
+        Admit::Revive => {
+            gate.push(request.metadata_text.into());
+            gate.push(js_int(i64::from(request.skip_existing)));
+        }
+        Admit::Resume => {}
     }
     gate
 }

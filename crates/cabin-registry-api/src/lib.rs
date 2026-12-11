@@ -75,6 +75,9 @@ const PRIVATE_ALPHA_CODE: &str = "registry_private_alpha";
 /// "Error envelope"): the day's uploads, or the versions awaiting
 /// verification.
 const UPLOAD_LIMIT_CODES: [&str; 2] = ["daily_upload_limit_exceeded", "pending_limit_exceeded"];
+/// The `409` code of a `skip-existing` publish of a version the
+/// registry already holds (`docs/remote-registry.md`, "Publish").
+const VERSION_EXISTS_CODE: &str = "version_exists";
 
 /// Client for one registry's API origin.  Construction validates the
 /// URL (http(s), no userinfo) and enforces the same cleartext rule as
@@ -87,6 +90,20 @@ pub struct RegistryApi {
     /// Normalized API origin, for error messages.
     origin: String,
     token: Option<Token>,
+}
+
+/// What a [`RegistryApi::publish`] asks of a version the registry
+/// already holds.  Bytes it already holds are the no-op in every mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublishMode {
+    /// Different bytes beside a live revision are refused.
+    Plain,
+    /// `?new-revision=true`: different bytes join as a new packaging
+    /// revision.
+    NewRevision,
+    /// `?skip-existing=true`: a version the registry holds any revision
+    /// of is refused as [`RegistryApiError::VersionExists`].
+    SkipExisting,
 }
 
 /// What a successful [`RegistryApi::publish`] meant on the server.
@@ -177,7 +194,9 @@ impl RegistryApi {
     /// [`RegistryApiError::FrameTooLarge`] when either payload
     /// exceeds the `u32` framing limit.  Response statuses map per
     /// `docs/remote-registry.md`: `409` becomes
-    /// [`RegistryApiError::VersionConflict`], `400` / `401` map like
+    /// [`RegistryApiError::VersionConflict`] (or
+    /// [`RegistryApiError::VersionExists`] under
+    /// [`PublishMode::SkipExisting`]), `400` / `401` map like
     /// the read path, a token-authenticated `403` surfaces the
     /// server's envelope detail as [`RegistryApiError::Forbidden`]
     /// (unless a `quota_*` code marks it as
@@ -198,15 +217,15 @@ impl RegistryApi {
         version: &semver::Version,
         metadata_json: &[u8],
         archive: &[u8],
-        new_revision: bool,
+        mode: PublishMode,
         upload_id: &UploadId,
     ) -> Result<PublishReceipt, RegistryApiError> {
-        // The `--new-revision` opt-in rides as a query parameter so
-        // the route itself stays the immutable-unit address.
-        let suffix = if new_revision {
-            "?new-revision=true"
-        } else {
-            ""
+        // The mode rides as a query parameter so the route itself stays
+        // the immutable-unit address.
+        let suffix = match mode {
+            PublishMode::Plain => "",
+            PublishMode::NewRevision => "?new-revision=true",
+            PublishMode::SkipExisting => "?skip-existing=true",
         };
         let url = self.package_route(name, version, suffix)?;
         let body = encode_publish_body(metadata_json, archive)?;
@@ -452,6 +471,12 @@ impl RegistryApi {
                 name: name.to_owned(),
                 version: version.to_string(),
             },
+            409 if refusal.code.as_deref() == Some(VERSION_EXISTS_CODE) => {
+                RegistryApiError::VersionExists {
+                    name: name.to_owned(),
+                    version: version.to_string(),
+                }
+            }
             409 => RegistryApiError::VersionConflict {
                 name: name.to_owned(),
                 version: version.to_string(),
@@ -1249,6 +1274,9 @@ pub enum RegistryApiError {
     #[error("`{name}@{version}` is not published on this registry")]
     NotFound { name: String, version: String },
 
+    #[error("the registry already holds `{name} {version}`")]
+    VersionExists { name: String, version: String },
+
     #[error("{}", version_conflict_message(name, version, .detail.as_ref()))]
     VersionConflict {
         name: String,
@@ -1414,7 +1442,7 @@ mod tests {
                     &version("1.0.0"),
                     b"{}",
                     b"",
-                    false,
+                    PublishMode::Plain,
                     &UploadId::random(),
                 )
                 .unwrap_err();
@@ -1444,7 +1472,7 @@ mod tests {
                 &versioned,
                 b"{}",
                 b"",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap_err();
@@ -1588,7 +1616,7 @@ mod tests {
                 &version("10.2.1"),
                 metadata,
                 archive,
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap();
@@ -1631,7 +1659,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                true,
+                PublishMode::NewRevision,
                 &UploadId::random(),
             )
             .unwrap();
@@ -1641,6 +1669,36 @@ mod tests {
         assert_eq!(
             captured.path,
             "/api/v1/packages/fmtlib/fmt/10.2.1?new-revision=true"
+        );
+    }
+
+    /// `skip-existing` rides as its own query parameter, and its coded
+    /// `409` is the typed skip, not a conflict.
+    #[test]
+    fn publish_skip_existing_maps_version_exists() {
+        let mock = MockApi::respond_with(
+            409,
+            r#"{"errors":[{"detail":"the registry already holds this version","code":"version_exists"}]}"#,
+        );
+        let err = mock
+            .client(Some(token()))
+            .publish(
+                "fmtlib/fmt",
+                &version("10.2.1"),
+                b"{}",
+                b"bytes",
+                PublishMode::SkipExisting,
+                &UploadId::random(),
+            )
+            .unwrap_err();
+        assert_matches!(
+            err,
+            RegistryApiError::VersionExists { ref name, ref version }
+                if name == "fmtlib/fmt" && version == "10.2.1"
+        );
+        assert_eq!(
+            mock.captured().path,
+            "/api/v1/packages/fmtlib/fmt/10.2.1?skip-existing=true"
         );
     }
 
@@ -1656,7 +1714,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap();
@@ -1675,7 +1733,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap();
@@ -1700,7 +1758,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap();
@@ -1716,7 +1774,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap();
@@ -1733,7 +1791,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap();
@@ -1758,7 +1816,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap_err();
@@ -1799,7 +1857,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap_err();
@@ -1822,7 +1880,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap_err();
@@ -1836,7 +1894,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap_err();
@@ -1869,7 +1927,7 @@ mod tests {
                     &version("10.2.1"),
                     b"{}",
                     b"bytes",
-                    false,
+                    PublishMode::Plain,
                     &UploadId::random(),
                 )
                 .unwrap_err();
@@ -1894,7 +1952,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap_err();
@@ -1922,7 +1980,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap_err();
@@ -1968,7 +2026,7 @@ mod tests {
                     &version("10.2.1"),
                     b"{}",
                     b"bytes",
-                    false,
+                    PublishMode::Plain,
                     &UploadId::random(),
                 )
                 .unwrap_err();
@@ -2011,7 +2069,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap_err();
@@ -2037,7 +2095,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap_err();
@@ -2065,7 +2123,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap_err();
@@ -2095,7 +2153,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap_err();
@@ -2117,7 +2175,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap_err();
@@ -2183,7 +2241,7 @@ mod tests {
                     &version("10.2.1"),
                     b"{}",
                     b"bytes",
-                    false,
+                    PublishMode::Plain,
                     &UploadId::random(),
                 )
                 .unwrap_err();
@@ -2236,7 +2294,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap_err();
@@ -2264,7 +2322,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap_err();
@@ -2292,7 +2350,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap_err();
@@ -2325,7 +2383,7 @@ mod tests {
                     &version("10.2.1"),
                     b"{}",
                     b"bytes",
-                    false,
+                    PublishMode::Plain,
                     &UploadId::random(),
                 )
                 .unwrap_err();
@@ -2355,7 +2413,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap_err();
@@ -2378,7 +2436,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap_err();
@@ -2402,7 +2460,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap_err();
@@ -2419,7 +2477,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap_err();
@@ -2440,7 +2498,7 @@ mod tests {
                 &version("10.2.1"),
                 b"{}",
                 b"bytes",
-                false,
+                PublishMode::Plain,
                 &UploadId::random(),
             )
             .unwrap_err();

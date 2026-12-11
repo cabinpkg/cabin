@@ -111,11 +111,14 @@ pub fn run(smoke: &mut Smoke, inputs: &BlobInputs<'_>) -> Result<()> {
 
 /// The second version publishes the exact archive the first did.  An
 /// archive is stored per upload, not per content, so it is charged
-/// again.  Returns the bytes charged before it and its upload id.
+/// again.  It goes up under `skip-existing`, which admits a version
+/// with no revision as a plain first publish.  Returns the bytes charged
+/// before it and its upload id.
 fn same_bytes_again(smoke: &mut Smoke, inputs: &BlobInputs<'_>) -> Result<(String, String)> {
     step("a second version with identical content is its own counted upload");
     let before_bytes = stored_bytes()?;
-    let upload_id = smoke.publish(inputs.publish2_path, inputs.publish2, &[201])?;
+    let first_only = format!("{}?skip-existing=true", inputs.publish2_path);
+    let upload_id = smoke.publish(&first_only, inputs.publish2, &[201])?;
     smoke.expect_body(r#""verification":"pending""#)?;
     if stored_bytes()? != sum(&before_bytes, inputs.archive.len())? {
         bail!(
