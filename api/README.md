@@ -182,15 +182,12 @@ Never edit the stamp by hand. The required `registry-build` check runs
 the same gate on every pull request, so while `main` is out of step only
 the pull request that repairs the stamp can merge. A pull request
 abandoned after its migration ran leaves production ahead of `main`:
-before launch, wipe again from `main`'s tree and follow what the wipe
-prints; after launch, land the migration file, since `registry-migrate`
-refuses an applied migration whose file is gone. `registry-migrate`
-also refuses an applied file edited in place: before launch that edit
-ships through a wipe run from its pull request's branch, with the stamp
-committed to that pull request; after launch it must be a new file. The stamp
-covers the files' content, comments included, so an applied file's prose
-records what was true when it was applied; some still cite the retired
-`docs/runbook.md`.
+land its migration file with the stamp that run wrote, since
+`registry-migrate` refuses an applied migration whose file is gone. It
+also refuses an applied file edited in place: write a new file instead
+("Data policy"). The stamp covers the files' content, comments
+included, so an applied file's prose records what was true when it was
+applied.
 
 Run wrangler by hand from this directory as `node_modules/.bin/wrangler`
 (see "Development"), with `CLOUDFLARE_API_TOKEN` in the environment:
@@ -247,15 +244,18 @@ can be repeated.
 The boundary between disposable and permanent data is in time, not in
 infrastructure: there is one registry, under its final names.
 
-- Before launch (`meta.launched` = `'false'`) the data is disposable. An
-  incompatible storage change (stored metadata, R2 keys, reshaped D1
-  columns) wipes the database and the four buckets instead of migrating
-  them, and the baseline migration is edited in place.
+- Before launch (`meta.launched` = `'false'`) the data is disposable: a
+  wipe can still empty the database and the four buckets.
 - From launch (`'true'`) published archives and index state are never
   wiped, changed or deleted, and every format change is a real
   migration. Destructive commands run the launch guard first
   (`cargo registry-launch-guard`), which refuses unless the flag is
   exactly `'false'`.
+
+The schema is the numbered files in `migrations/`, one responsibility
+per file. Once a file is applied to the deployed database its name and
+content stay fixed, and a schema change is a new numbered file. Only a
+wipe, which applies every file from zero, can carry an edit to one.
 
 ### Wipes
 

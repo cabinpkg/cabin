@@ -17,7 +17,7 @@ use crate::notification_email;
 /// A session's lifetime: half a day, so a leaked credential dies the
 /// same day while one login still covers a working session. The
 /// schema's session CHECK caps the window at one day
-/// (`migrations/0001_init.sql`), a ceiling like trustpub's - this
+/// (`migrations/0002_accounts.sql`), a ceiling like trustpub's - this
 /// constant is the policy.
 pub const TOKEN_TTL_SECS: i64 = 12 * 60 * 60;
 

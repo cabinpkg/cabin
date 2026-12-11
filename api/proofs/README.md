@@ -52,7 +52,7 @@ in (`api/src/glue/bearer/package.rs`, `api/src/glue/bearer/verifier.rs`,
 `api/src/verify.rs`, `api/src/sql/admission.rs`,
 `api/src/sql/packages.rs`, `api/src/sql/publication.rs`,
 `api/src/sql/quota.rs`, `api/src/sql/downloads.rs`,
-`api/migrations/0001_init.sql`) and the verifier
+`api/migrations/0004_packages.sql`) and the verifier
 (`crates/xtask-registry-admin/src/verify.rs`, `crates/cabin-registry-verify/src/lib.rs`,
 `.github/workflows/registry-verify.yml`).
 

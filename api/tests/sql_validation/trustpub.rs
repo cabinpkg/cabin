@@ -118,7 +118,7 @@ fn the_trustpub_seed_names_the_ports_publishing_workflow() {
         (
             "cabin-ports".to_owned(),
             // The cabin-ports organization and cabin-ports/ports, by
-            // their immutable numeric GitHub ids (migration 0002).
+            // their immutable numeric GitHub ids (`migrations/0003_scopes.sql`).
             308_231_483,
             1_446_491_029,
             "publish.yml".to_owned(),
