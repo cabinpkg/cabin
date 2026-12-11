@@ -83,9 +83,6 @@ statements! {
     USER_USAGE =
         "SELECT COALESCE(SUM(CASE WHEN verification != 'rejected' \
          THEN archive_size ELSE 0 END), 0) AS stored_bytes, \
-         COALESCE(SUM(CASE WHEN published_at >= ?2 \
-                           AND published_at < substr(?2, 1, 10) || 'U' \
-                      THEN 1 ELSE 0 END), 0) AS published_today, \
          COALESCE(SUM(verification = 'verified'), 0) AS verified_count, \
          COALESCE(SUM(verification = 'pending'), 0) AS pending_count, \
          COALESCE(SUM(verification = 'rejected'), 0) AS rejected_count, \

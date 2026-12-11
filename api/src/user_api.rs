@@ -39,7 +39,6 @@ pub struct UsageInfo {
     /// releasing a scope would not lower it.
     pub scope_claims: u64,
     pub stored_bytes: u64,
-    pub published_today: u64,
     /// What the user's daily upload allowance has been charged this UTC
     /// day: admitted uploads stay charged whatever becomes of them.
     pub upload_bytes_today: u64,
@@ -57,7 +56,6 @@ pub fn usage_json(usage: &UsageInfo) -> String {
         "package_count": usage.package_count,
         "scope_claims": usage.scope_claims,
         "stored_bytes": usage.stored_bytes,
-        "published_today": usage.published_today,
         "uploads_today": {
             "bytes": usage.upload_bytes_today,
             "count": usage.uploads_today,
@@ -503,7 +501,6 @@ mod tests {
             package_count: 2,
             scope_claims: 1,
             stored_bytes: 1_048_576,
-            published_today: 3,
             upload_bytes_today: 2_097_152,
             uploads_today: 5,
             verified_count: 4,
@@ -513,7 +510,7 @@ mod tests {
         };
         assert_eq!(
             usage_json(&usage),
-            r#"{"quota_class":"default","package_count":2,"scope_claims":1,"stored_bytes":1048576,"published_today":3,"uploads_today":{"bytes":2097152,"count":5},"versions":{"verified":4,"pending":1,"rejected":0},"quotas":{"max_archive_bytes":16777216,"max_total_bytes_per_user":134217728,"max_new_packages_per_day":5,"max_packages_total":20,"max_versions_per_package_per_day":30,"max_upload_bytes_per_day":268435456,"max_uploads_per_day":30,"max_pending_uploads":3,"max_scope_claims_total":3,"publish_burst":5.0,"publish_refill_per_minute":1.0}}"#
+            r#"{"quota_class":"default","package_count":2,"scope_claims":1,"stored_bytes":1048576,"uploads_today":{"bytes":2097152,"count":5},"versions":{"verified":4,"pending":1,"rejected":0},"quotas":{"max_archive_bytes":16777216,"max_total_bytes_per_user":134217728,"max_new_packages_per_day":5,"max_packages_total":20,"max_versions_per_package_per_day":30,"max_upload_bytes_per_day":268435456,"max_uploads_per_day":30,"max_pending_uploads":3,"max_scope_claims_total":3,"publish_burst":5.0,"publish_refill_per_minute":1.0}}"#
         );
     }
 
