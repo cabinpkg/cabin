@@ -169,7 +169,7 @@ pub struct VersionMetadata {
     pub upstream: Option<UpstreamMetadata>,
     /// `[package] license` SPDX expression, stored and served back
     /// verbatim.  Required: a published package always declares one.
-    /// Only its presence and JSON type are checked here: the
+    /// Only its presence, JSON type and non-blankness are checked here: the
     /// verifier's metadata-equality pass requires it to equal what the
     /// archived manifest's SPDX-validated field derives.
     pub license: String,
@@ -406,7 +406,7 @@ pub fn source_path(scope: &str, name: &str, version: &str, revision: &str) -> St
 /// `name` / `version` segments and the archive's computed
 /// `revision` (its digest's leading hex prefix - the caller hashes
 /// the archive first), in the documented order: parse (unknown
-/// fields rejected), schema, URL identity (the document's `name` is the
+/// fields rejected), schema, a non-blank `license`, URL identity (the document's `name` is the
 /// full `<scope>/<name>`, and the archive path its `source` block
 /// implies embeds the scope twice - directory and filename - plus the
 /// packaging revision), scope and
@@ -439,6 +439,11 @@ pub fn validate_metadata(
     // trip the stuck-verifier alert.
     if parsed.schema != 1 {
         return Err(UNSUPPORTED_SCHEMA);
+    }
+    // Canonical metadata carries an SPDX-validated expression, never a
+    // blank one; the server does not take that on the client's word.
+    if parsed.license.trim().is_empty() {
+        return Err(METADATA_NOT_CANONICAL);
     }
     let canonical_name = format!("{url_scope}/{url_name}");
     if parsed.name != canonical_name
@@ -816,12 +821,18 @@ mod tests {
     }
 
     /// A published package always declares a license: a document
-    /// without one, or with one that is not a JSON string, is not the
-    /// canonical shape.
+    /// without one, with a blank one, or with one that is not a JSON
+    /// string, is not the canonical shape.
     #[test]
     fn validate_metadata_requires_a_string_license() {
         let body = metadata_json("fmtlib", "fmt", "10.2.1");
-        for replacement in ["", r#""license": null,"#, r#""license": ["MIT"],"#] {
+        for replacement in [
+            "",
+            r#""license": null,"#,
+            r#""license": ["MIT"],"#,
+            r#""license": "","#,
+            r#""license": " \t","#,
+        ] {
             let altered = body.replace(r#""license": "MIT","#, replacement);
             assert_ne!(altered, body);
             assert_eq!(
