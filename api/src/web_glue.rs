@@ -775,7 +775,6 @@ async fn scope_owner(db: &D1Database, scope: &str, user_id: i64) -> worker::Resu
 #[derive(Deserialize)]
 struct UsageRecord {
     stored_bytes: i64,
-    published_today: i64,
     upload_bytes_today: i64,
     uploads_today: i64,
     verified_count: i64,
@@ -807,7 +806,6 @@ async fn usage(db: &D1Database, user: UserRecord) -> worker::Result<Response> {
         .await?;
     let usage_record = usage_record.unwrap_or(UsageRecord {
         stored_bytes: 0,
-        published_today: 0,
         upload_bytes_today: 0,
         uploads_today: 0,
         verified_count: 0,
@@ -830,7 +828,6 @@ async fn usage(db: &D1Database, user: UserRecord) -> worker::Result<Response> {
         package_count: non_negative(package_record.map_or(0, |record| record.n)),
         scope_claims: non_negative(claim_record.map_or(0, |record| record.n)),
         stored_bytes: non_negative(usage_record.stored_bytes),
-        published_today: non_negative(usage_record.published_today),
         upload_bytes_today: non_negative(usage_record.upload_bytes_today),
         uploads_today: non_negative(usage_record.uploads_today),
         verified_count: non_negative(usage_record.verified_count),
