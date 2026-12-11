@@ -58,11 +58,30 @@ pub(super) fn publish(
         ));
     }
 
+    let manifest_paths = match &args.manifest_path_file {
+        Some(file) => {
+            let list = std::fs::read_to_string(file)
+                .with_context(|| format!("failed to read {}", file.display()))?;
+            // Windows PowerShell 5.1 writes UTF-8 with a byte order mark.
+            let paths: Vec<PathBuf> = list
+                .strip_prefix('\u{feff}')
+                .unwrap_or(&list)
+                .lines()
+                .filter(|line| !line.is_empty())
+                .map(PathBuf::from)
+                .collect();
+            if paths.is_empty() {
+                bail!("{} names no manifest path", file.display());
+            }
+            paths
+        }
+        None => args.manifest_path.clone(),
+    };
     // Repeated `--manifest-path` names an explicit, ordered batch;
     // the workspace selection flags answer the different question
     // "which member of THIS workspace" and cannot combine with it.
     let selection = &args.workspace_selection;
-    if args.manifest_path.len() > 1
+    if manifest_paths.len() > 1
         && (selection.workspace
             || selection.default_members
             || !selection.package.is_empty()
@@ -78,7 +97,7 @@ pub(super) fn publish(
     // flagless invocation keeps its current-directory resolution), so
     // a bad manifest anywhere in the batch fails before any work.
     let mut selections = Vec::new();
-    if args.manifest_path.is_empty() {
+    if manifest_paths.is_empty() {
         let manifest_path = resolve_invocation_manifest(None)?;
         selections.push(select_single_package_manifest(
             &manifest_path,
@@ -86,7 +105,7 @@ pub(super) fn publish(
             "publish",
         )?);
     } else {
-        for path in &args.manifest_path {
+        for path in &manifest_paths {
             let manifest_path = resolve_invocation_manifest(Some(path))?;
             selections.push(select_single_package_manifest(
                 &manifest_path,

@@ -310,14 +310,16 @@ Default `--manifest-path` is `cabin.toml`, default `--output-dir` is `dist`, def
 
 ```sh
 cabin publish --dry-run \
-  [--manifest-path <path>] \
+  [--manifest-path <path>... | --manifest-path-file <path>] \
   [--output-dir <path>] \
   [--no-verify | --record <path>] \
   [--keep-going] \
   [--format human|json]
 ```
 
-Same defaults.  Unlike `cabin package`, every `cabin publish` first builds the staged archive
+Same defaults.  `--manifest-path-file` names the manifests of a batch, one path a line, in place
+of repeated `--manifest-path`, for a batch no command line has room for.  Unlike `cabin package`,
+every `cabin publish` first builds the staged archive
 ([Publish verification](#publish-verification)).  `cabin publish` without `--dry-run`, without `--registry-dir`, and without an
 effective HTTP index source exits with a clear error naming both options.  Behind
 `-Z remote-registry`, an HTTP index source (`--index-url` or the `[registry] index-url` config
@@ -392,7 +394,8 @@ Nothing is written, the `--record` file included, unless every package verified.
   registry, the remote registry, or - for `--dry-run` without `--registry-dir` - the index source a
   build of the package reads.  A `--registry-dir` the publish is about to create holds nothing, so
   a package published into it can depend only on packages of the same invocation.
-- The packages of one invocation (repeated `--manifest-path`, or a workspace selection), which
+- The packages of one invocation (repeated `--manifest-path`, the lines of a
+  `--manifest-path-file`, or a workspace selection), which
   may not name one version twice, are verified together: a dependency on another package of the invocation resolves to the archive the
   invocation staged, never to a version the registry already serves under that name.
 - The archive carries neither the project's `.cabin/config.toml` nor its `cabin.lock`, so of the
