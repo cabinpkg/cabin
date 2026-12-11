@@ -203,11 +203,12 @@ please open a private report at
 Policy](https://github.com/cabinpkg/cabin/blob/main/SECURITY.md) for the exact
 scope.
 
-Note that this policy only applies to Cabin itself, and not to individual
-packages hosted on the registry. The Cabin maintainers are not responsible for
-the disclosure of vulnerabilities in specific packages; if you find an issue
-in a package, you should seek guidance from the members of its scope and their
-specific policies instead.
+This policy covers Cabin itself, not the packages hosted on the registry: for
+an issue in a package, seek guidance from the members of its scope and their
+specific policies. The Cabin maintainers publish the packages of the
+`cabin-ports` scope: report a vulnerability in one of their recipes or patches
+through the private report link in this section's first paragraph, and one in
+the upstream code a package builds to that upstream project.
 
 Thank you for taking the time to responsibly disclose any issues you find.
 
