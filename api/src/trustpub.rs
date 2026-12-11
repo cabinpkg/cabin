@@ -52,10 +52,9 @@ pub const VERIFIER_AUDIENCE: &str = "cabinpkg.com/verifier";
 const LEEWAY_SECONDS: i64 = 60;
 
 /// How long a minted exchange token lives. Well inside the schema's
-/// one-day trustpub ceiling; long enough for one `cabin publish`
-/// invocation - a port-publish batch (`BATCH_SIZE` in `cabin-ports/ports`'
-/// `src/remote.rs`) - to publish on the one
-/// token (the token is multi-use within the TTL).
+/// one-day trustpub ceiling; the token is multi-use within the TTL, and
+/// a `cabin publish` batch that outlasts it renews it with a new
+/// exchange.
 pub const TOKEN_TTL_SECS: i64 = 30 * 60;
 
 /// How long a fetched JWKS stays served from the Cache API before the

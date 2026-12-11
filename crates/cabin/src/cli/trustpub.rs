@@ -215,9 +215,10 @@ impl Drop for ExchangedToken {
 /// Run the exchange against `api_url` (the registry's discovered
 /// `api` origin): fetch the run's OIDC JWT and exchange it for a
 /// short-lived registry token, returned as the owning
-/// [`ExchangedToken`] guard.  Called once per publish invocation (the
-/// minted token is multi-use within its lifetime, and GitHub's OIDC
-/// endpoint is rate-limited - a multi-package flow must hoist the
+/// [`ExchangedToken`] guard.  Called once per publish invocation, and
+/// again only when the registry refuses a token the batch outlasted
+/// (the minted token is multi-use within its lifetime, and GitHub's
+/// OIDC endpoint is rate-limited - a multi-package flow must hoist the
 /// guard above its loop, never exchange per package).  Both secrets
 /// are masked out of the runner's log before anything else can print
 /// them; neither is ever written to disk.

@@ -3612,6 +3612,10 @@ index-url = "https://upstream.example.com/index"
 /// `cabin_tp_<base64url>` shape.
 const MINTED_TOKEN: &str = "cabin_tp_bWludGVkLXRva2VuLWJ5dGVz0123456_-A";
 
+/// What [`TrustpubRegistryServer::start_expiring_first`] mints after
+/// its first token.
+const RENEWED_TOKEN: &str = "cabin_tp_cmVuZXdlZC10b2tlbi1ieXRlcw0123456_-B";
+
 /// A stand-in Actions OIDC JWT; the client treats it as an opaque
 /// string.
 const FAKE_JWT: &str = "eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJjYWJpbnBrZy5jb20ifQ.c2ln";
@@ -3654,20 +3658,28 @@ impl TrustpubRegistryServer {
     /// instead of this server itself - the hostile shape a
     /// project-steered loopback index can take.
     fn start_with_api(api_override: Option<&str>, mutation_statuses: &'static [u16]) -> Self {
-        Self::start_inner(api_override, None, mutation_statuses)
+        Self::start_inner(api_override, None, mutation_statuses, false)
+    }
+
+    /// Like [`Self::start`], but the first token it mints expires after
+    /// one upload, refused with the `401` any expired token gets, and
+    /// later exchanges mint [`RENEWED_TOKEN`].
+    fn start_expiring_first(mutation_statuses: &'static [u16]) -> Self {
+        Self::start_inner(None, None, mutation_statuses, true)
     }
 
     /// Like [`Self::start`], but an `auth-required` registry that
     /// serves the file registry at `root` to a request carrying
     /// [`MINTED_TOKEN`].
     fn start_serving(root: PathBuf, mutation_statuses: &'static [u16]) -> Self {
-        Self::start_inner(None, Some(root), mutation_statuses)
+        Self::start_inner(None, Some(root), mutation_statuses, false)
     }
 
     fn start_inner(
         api_override: Option<&str>,
         root: Option<PathBuf>,
         mutation_statuses: &'static [u16],
+        expiring_first: bool,
     ) -> Self {
         let server = std::sync::Arc::new(
             tiny_http::Server::http("127.0.0.1:0").expect("bind tiny_http on loopback"),
@@ -3691,6 +3703,8 @@ impl TrustpubRegistryServer {
         let server_for_thread = std::sync::Arc::clone(&server);
         let thread = std::thread::spawn(move || {
             let mut mutations = 0usize;
+            let mut mints = 0usize;
+            let first = format!("Bearer {MINTED_TOKEN}");
             while let Ok(mut req) = server_for_thread.recv() {
                 let path = req.url().to_owned();
                 let method = req.method().as_str().to_owned();
@@ -3719,13 +3733,22 @@ impl TrustpubRegistryServer {
                     let _ = req.respond(tiny_http::Response::from_string(config.clone()));
                 } else if path == "/api/v1/trusted_publishing/tokens" {
                     let response = match method.as_str() {
-                        "PUT" => tiny_http::Response::from_string(format!(
-                            r#"{{"token":"{MINTED_TOKEN}","expires_at":"2099-01-01T00:00:00.000Z"}}"#
-                        ))
-                        .with_status_code(200),
+                        "PUT" => {
+                            mints += 1;
+                            let token = if !expiring_first || mints == 1 {
+                                MINTED_TOKEN
+                            } else {
+                                RENEWED_TOKEN
+                            };
+                            tiny_http::Response::from_string(format!(
+                                r#"{{"token":"{token}","expires_at":"2099-01-01T00:00:00.000Z"}}"#
+                            ))
+                            .with_status_code(200)
+                        }
                         "DELETE"
-                            if authorization.as_deref()
-                                == Some(&format!("Bearer {MINTED_TOKEN}")) =>
+                            if authorization.as_deref() == Some(&first)
+                                || authorization.as_deref()
+                                    == Some(&format!("Bearer {RENEWED_TOKEN}")) =>
                         {
                             tiny_http::Response::from_string("").with_status_code(204)
                         }
@@ -3735,6 +3758,17 @@ impl TrustpubRegistryServer {
                         .with_status_code(401),
                     };
                     let _ = req.respond(response);
+                } else if path.starts_with("/api/v1/packages/")
+                    && expiring_first
+                    && mutations >= 1
+                    && authorization.as_deref() == Some(&first)
+                {
+                    let _ = req.respond(
+                        tiny_http::Response::from_string(
+                            r#"{"errors":[{"detail":"authentication required"}]}"#,
+                        )
+                        .with_status_code(401),
+                    );
                 } else if path.starts_with("/api/v1/packages/") {
                     let status =
                         mutation_statuses[mutations.min(mutation_statuses.len().saturating_sub(1))];
@@ -4353,6 +4387,65 @@ sources = ["src/z.c"]
             "every upload rides the one minted token"
         );
     }
+}
+
+/// A batch that outlasts its token exchanges once more when the
+/// registry refuses it, revokes the old token, and retries the refused
+/// upload under the same upload id with the new one.
+#[test]
+fn a_batch_publish_renews_a_token_the_registry_refuses() {
+    let registry = TrustpubRegistryServer::start_expiring_first(&[201]);
+    let oidc = OidcServer::start();
+    let dir = TempDir::new().unwrap();
+    let first = dir.path().join("first");
+    write_scoped_c_interface_package(&first, "1.0.0", "c11");
+    let second = dir.path().join("second");
+    write_scoped_c_interface_package(&second, "1.0.1", "c11");
+
+    cabin_under_actions(&oidc)
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--manifest-path",
+        ])
+        .arg(first.join("cabin.toml"))
+        .arg("--manifest-path")
+        .arg(second.join("cabin.toml"))
+        .args(["--index-url", &registry.url])
+        .assert()
+        .success();
+
+    assert_eq!(oidc.captured().len(), 2, "one OIDC fetch per exchange");
+    let captured = registry.captured();
+    let tokens = "/api/v1/trusted_publishing/tokens";
+    let second_upload = "/api/v1/packages/acme/demo/1.0.1";
+    let minted = format!("Bearer {MINTED_TOKEN}");
+    let renewed = format!("Bearer {RENEWED_TOKEN}");
+    assert_eq!(
+        captured
+            .iter()
+            .map(|c| (
+                c.method.as_str(),
+                c.path.as_str(),
+                c.authorization.as_deref()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("PUT", tokens, None),
+            ("PUT", "/api/v1/packages/acme/demo/1.0.0", Some(&*minted)),
+            ("PUT", second_upload, Some(&*minted)),
+            ("PUT", tokens, None),
+            ("DELETE", tokens, Some(&*minted)),
+            ("PUT", second_upload, Some(&*renewed)),
+            ("DELETE", tokens, Some(&*renewed)),
+        ],
+    );
+    assert_eq!(
+        captured[2].upload_id, captured[5].upload_id,
+        "the retried upload is the same operation"
+    );
 }
 
 /// The ordered batch simulates sequential publishes: a later

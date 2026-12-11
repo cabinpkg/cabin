@@ -648,9 +648,10 @@ fn verification_token(
 /// exchange.  An UPLOAD failure necessarily leaves the earlier
 /// members live (the registry has no cross-package transaction).
 /// One credential serves the whole batch: a trusted-publishing run
-/// exchanges exactly one OIDC token here however many packages it
-/// publishes (the build that precedes may have read the registry on
-/// one of its own, [`verification_token`]).
+/// exchanges one OIDC token here however many packages it publishes,
+/// and another only when the registry refuses one the batch outlasted
+/// ([`UploadClient`]; the build that precedes may have read the
+/// registry on one of its own, [`verification_token`]).
 ///
 /// The lint baselines ride the sparse-HTTP read path, authenticated
 /// when the registry declares `auth-required`; the uploads themselves go
@@ -797,10 +798,13 @@ fn publish_batch_to_remote_registry(
     // not swallow the checksums, revisions, and verification notices
     // of the packages already live on the registry.
     let pace = checked.len() > 1 || retry_rate_limits;
-    let api_client = cabin_registry_api::RegistryApi::new(api, token)?;
+    let mut uploads = UploadClient {
+        client: cabin_registry_api::RegistryApi::new(api, token)?,
+        exchanged,
+    };
     for (staged, metadata_json, warnings) in checked {
         let receipt = publish_with_rate_limit_pacing(
-            &api_client,
+            &mut uploads,
             &staged,
             metadata_json.as_bytes(),
             new_revision,
@@ -821,6 +825,30 @@ fn publish_batch_to_remote_registry(
         emit_remote_publish_output(&report, format, reporter)?;
     }
     Ok(())
+}
+
+/// The client uploads go through.  On the trusted-publishing leg it
+/// owns the exchanged token, which it can exchange again once the
+/// registry refuses it: a batch may outlast one token's lifetime.
+struct UploadClient {
+    client: cabin_registry_api::RegistryApi,
+    exchanged: Option<crate::cli::trustpub::ExchangedToken>,
+}
+
+impl UploadClient {
+    /// Replaces an exchanged token with a fresh one for the same API
+    /// origin, revoking the old one; false off the trusted-publishing
+    /// leg, which has nothing to renew.
+    fn renew(&mut self) -> Result<bool> {
+        let Some(exchanged) = &self.exchanged else {
+            return Ok(false);
+        };
+        let renewed = crate::cli::trustpub::exchange(exchanged.api_url())?;
+        self.client =
+            cabin_registry_api::RegistryApi::new(renewed.api_url(), Some(renewed.token().clone()))?;
+        self.exchanged = Some(renewed);
+        Ok(true)
+    }
 }
 
 /// Attempts per package.  The default publish bucket refills one
@@ -851,7 +879,7 @@ const MAX_RETRY_DELAY_SECS: u64 = 300;
 /// `--retry-rate-limits` (automation whose reruns hit the same
 /// drained bucket).  Every other error fails fast.
 fn publish_with_rate_limit_pacing(
-    api_client: &cabin_registry_api::RegistryApi,
+    uploads: &mut UploadClient,
     staged: &cabin_package::StagedPackage,
     metadata_json: &[u8],
     new_revision: bool,
@@ -862,9 +890,10 @@ fn publish_with_rate_limit_pacing(
     // once.
     let upload_id = cabin_registry_api::UploadId::random();
     let mut attempt = 0;
+    let mut renewed = false;
     loop {
         attempt += 1;
-        match api_client.publish(
+        match uploads.client.publish(
             staged.name.as_str(),
             &staged.version,
             metadata_json,
@@ -889,6 +918,14 @@ fn publish_with_rate_limit_pacing(
                     staged.version,
                 ));
                 std::thread::sleep(std::time::Duration::from_secs(delay_secs));
+            }
+            // An exchanged token the registry refuses has expired under
+            // a long batch; a token refused again right after its
+            // renewal is a real refusal.
+            Err(cabin_registry_api::RegistryApiError::TokenRejected { .. })
+                if !renewed && uploads.renew()? =>
+            {
+                renewed = true;
             }
             other => return Ok(other?),
         }
