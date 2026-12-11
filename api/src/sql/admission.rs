@@ -48,8 +48,10 @@ statements! {
     /// The gate of a **new** revision's admission: charges the user's
     /// daily allowance (`?3` the archive size) exactly when every
     /// condition holds - the revision key and the upload id (`?10`) are
-    /// unused; no live revision of the version holds different bytes
-    /// unless `?9` carries the `new-revision` opt-in; the publisher's
+    /// unused, and under `?21`, the `skip-existing` mode, the version has
+    /// no revision but released reservations; no live revision of the
+    /// version holds different bytes unless `?9` carries the
+    /// `new-revision` opt-in; the publisher's
     /// storage (`?12`) and the package's daily revisions (`?13`) have
     /// room; a package this publish would create has no `-`/`_` twin
     /// and fits the daily (`?14`) and total (`?15`) package quotas; the
@@ -62,7 +64,8 @@ statements! {
          SELECT substr(?1, 1, 10), ?2, ?3, 1 \
          WHERE NOT EXISTS \
              (SELECT 1 FROM revisions WHERE scope = ?4 AND name = ?5 AND version = ?6 \
-              AND revision = ?7) \
+              AND (revision = ?7 \
+                   OR (?21 AND (verification <> 'rejected' OR stored_at IS NOT NULL)))) \
          AND NOT EXISTS (SELECT 1 FROM revisions WHERE upload_id = ?10) \
          AND (?9 OR NOT EXISTS \
               (SELECT 1 FROM revisions WHERE scope = ?4 AND name = ?5 AND version = ?6 \
@@ -157,6 +160,8 @@ statements! {
     /// from the package's, plus the generation rule: the new stamp
     /// (`?1`) must exceed the row's, so `(checksum, published_at)`
     /// names one publish event however the sampling clocks relate.
+    /// Under `?22`, the `skip-existing` mode, every revision of the
+    /// version is a released reservation, this one included.
     REVIVE_REJECTED_UPLOAD =
         "UPDATE revisions SET metadata_json = ?21, published_at = ?1, published_by = ?2, \
          verification = 'pending', verification_reason = NULL, verified_at = NULL, \
@@ -182,7 +187,10 @@ statements! {
          AND COALESCE((SELECT uploads FROM shared_daily_upload_usage \
                        WHERE usage_date = substr(?1, 1, 10) AND quota_class = ?11), 0) < ?19 \
          AND (SELECT COUNT(*) FROM revisions \
-              WHERE published_by = ?2 AND verification = 'pending') < ?20";
+              WHERE published_by = ?2 AND verification = 'pending') < ?20 \
+         AND NOT (?22 AND EXISTS \
+              (SELECT 1 FROM revisions WHERE scope = ?4 AND name = ?5 AND version = ?6 \
+               AND (verification <> 'rejected' OR stored_at IS NOT NULL)))";
 
     /// The gate of a **resumed** operation: the same upload id (`?10`)
     /// and publisher (`?2`) returning to its own released reservation

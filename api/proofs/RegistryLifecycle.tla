@@ -134,17 +134,25 @@ GateCommon(u, v, c, optIn) ==
     /\ storedBytes[u] + Size(c) <= StorageLimit
     /\ PendingOf(u) < PendingLimit
 
-\* ADMIT_NEW_UPLOAD (one package: no package or version conditions)
-NewGate(u, v, c, optIn, i) ==
+\* A revision the registry holds: any but a released reservation, whose
+\* archive never arrived
+Held(v, d) == status[v][d] # "absent" /\ (status[v][d] # "rejected" \/ stored[v][d])
+
+\* ADMIT_NEW_UPLOAD (one package: no package or version conditions); under
+\* the `skip-existing` mode (`?21`) the version holds no revision
+NewGate(u, v, c, optIn, first, i) ==
     /\ status[v][c] = "absent"
+    /\ first => \A d \in Checksums : ~Held(v, d)
     /\ ~Bound(i)
     /\ dailyUploads[u] < DailyLimit
     /\ GateCommon(u, v, c, optIn)
 
 \* REVIVE_REJECTED_UPLOAD: `published_at < ?1` makes the revival a new
-\* generation by stamp alone
-ReviveGate(u, v, c, optIn, i, stamp) ==
+\* generation by stamp alone; under `skip-existing` (`?22`) the version
+\* holds no revision
+ReviveGate(u, v, c, optIn, first, i, stamp) ==
     /\ status[v][c] = "rejected"
+    /\ first => \A d \in Checksums : ~Held(v, d)
     /\ pubAt[v][c] < stamp
     /\ ~Bound(i)
     /\ dailyUploads[u] < DailyLimit
@@ -161,9 +169,9 @@ ResumeGate(u, v, c, optIn, i, stamp) ==
     /\ pubAt[v][c] < stamp
     /\ GateCommon(u, v, c, optIn)
 
-Gate(kind, u, v, c, optIn, i, stamp) ==
-    CASE kind = "new" -> NewGate(u, v, c, optIn, i)
-      [] kind = "revive" -> ReviveGate(u, v, c, optIn, i, stamp)
+Gate(kind, u, v, c, optIn, first, i, stamp) ==
+    CASE kind = "new" -> NewGate(u, v, c, optIn, first, i)
+      [] kind = "revive" -> ReviveGate(u, v, c, optIn, first, i, stamp)
       [] OTHER -> ResumeGate(u, v, c, optIn, i, stamp)
 
 -----------------------------------------------------------------------------
@@ -250,13 +258,17 @@ Sample ==
 \* sample fails the same guards), which the gates refuse.
 \*
 \* The opt-in is only read beside live different bytes, so it is only
-\* chosen there.
+\* chosen there.  The `skip-existing` mode (`first`) is read by the new
+\* and revive gates, which it narrows to a version that holds no revision
+\* but released reservations, so every step it allows is one a plain
+\* request has: it is not recorded.
 PubAdmit(p) ==
     /\ pub[p].phase = "idle"
     /\ \E u \in Users, v \in Versions, c \in Checksums, i \in Uploads, kind \in Admissions :
        \E optIn \in IF LiveOtherBytes(v, c) THEN BOOLEAN ELSE {FALSE} :
+       \E first \in IF kind = "resume" THEN {FALSE} ELSE BOOLEAN :
        \E s \in spare \cup (IF status[v][c] = "rejected" THEN {pubAt[v][c]} ELSE {}) :
-        /\ Gate(kind, u, v, c, optIn, i, s)
+        /\ Gate(kind, u, v, c, optIn, first, i, s)
         /\ status' = [status EXCEPT ![v][c] = "pending"]
         /\ pubAt' = [pubAt EXCEPT ![v][c] = s]
         /\ spare' = spare \ {s}

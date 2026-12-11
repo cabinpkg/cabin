@@ -625,6 +625,7 @@ fn a_recipe_a_workflow_publishes_owes_the_scopes_backing_owner_one_mail() {
         metadata: r#"{"upstream":{"url":"https://example.com/zlib-1.3.1.tar.gz"}}"#,
         size: 10.0,
         opt_in: false,
+        skip_existing: false,
         stamp: &published_at,
         upload_id: &upload_id,
     };

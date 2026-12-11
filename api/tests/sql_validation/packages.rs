@@ -29,6 +29,7 @@ fn upload<'a>(
         metadata: "{}",
         size: 10.0,
         opt_in,
+        skip_existing: false,
         stamp,
         upload_id: revision,
     }

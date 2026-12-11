@@ -368,7 +368,13 @@ pub(super) fn publish(
         PublishTarget::Remote(index) => publish_batch_to_remote_registry(
             &index,
             batch.into_iter().map(|(staged, _)| staged).collect(),
-            args.new_revision,
+            if args.skip_existing {
+                cabin_registry_api::PublishMode::SkipExisting
+            } else if args.new_revision {
+                cabin_registry_api::PublishMode::NewRevision
+            } else {
+                cabin_registry_api::PublishMode::Plain
+            },
             args.retry_rate_limits,
             args.format,
             reporter,
@@ -661,7 +667,7 @@ fn verification_token(
 fn publish_batch_to_remote_registry(
     registry: &crate::cli::login::EffectiveRegistryIndex,
     all_staged: Vec<cabin_package::StagedPackage>,
-    new_revision: bool,
+    mode: cabin_registry_api::PublishMode,
     retry_rate_limits: bool,
     format: ResolveFormat,
     reporter: Reporter,
@@ -803,15 +809,27 @@ fn publish_batch_to_remote_registry(
         exchanged,
     };
     for (staged, metadata_json, warnings) in checked {
-        let receipt = publish_with_rate_limit_pacing(
+        let receipt = match publish_with_rate_limit_pacing(
             &mut uploads,
             &staged,
             metadata_json.as_bytes(),
-            new_revision,
+            mode,
             pace,
             reporter,
-        )
-        .with_context(|| format!("publishing {} {}", staged.name.as_str(), staged.version))?;
+        ) {
+            Err(error)
+                if matches!(
+                    error.downcast_ref(),
+                    Some(cabin_registry_api::RegistryApiError::VersionExists { .. })
+                ) =>
+            {
+                emit_skipped_output(&staged, &origin, format)?;
+                continue;
+            }
+            receipt => receipt.with_context(|| {
+                format!("publishing {} {}", staged.name.as_str(), staged.version)
+            })?,
+        };
         let report = RemotePublishReport {
             name: staged.name,
             version: staged.version,
@@ -882,7 +900,7 @@ fn publish_with_rate_limit_pacing(
     uploads: &mut UploadClient,
     staged: &cabin_package::StagedPackage,
     metadata_json: &[u8],
-    new_revision: bool,
+    mode: cabin_registry_api::PublishMode,
     pace: bool,
     reporter: Reporter,
 ) -> Result<cabin_registry_api::PublishReceipt> {
@@ -898,7 +916,7 @@ fn publish_with_rate_limit_pacing(
             &staged.version,
             metadata_json,
             &staged.archive_bytes,
-            new_revision,
+            mode,
             &upload_id,
         ) {
             Err(cabin_registry_api::RegistryApiError::RateLimited { retry_after_secs })
@@ -929,6 +947,34 @@ fn publish_with_rate_limit_pacing(
             }
             other => return Ok(other?),
         }
+    }
+}
+
+/// A `--skip-existing` member the registry already holds.
+fn emit_skipped_output(
+    staged: &cabin_package::StagedPackage,
+    registry: &str,
+    format: ResolveFormat,
+) -> Result<()> {
+    match format {
+        ResolveFormat::Human => {
+            println!(
+                "Skipped {} {}: {registry} already holds it",
+                staged.name.as_str(),
+                staged.version
+            );
+            Ok(())
+        }
+        ResolveFormat::Json => crate::print_json_line(
+            &serde_json::json!({
+                "published": false,
+                "skipped": true,
+                "name": staged.name.as_str(),
+                "version": staged.version.to_string(),
+                "registry": registry,
+            }),
+            "failed to serialize publish output as JSON",
+        ),
     }
 }
 

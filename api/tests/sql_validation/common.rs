@@ -59,6 +59,8 @@ pub struct Op<'a> {
     pub metadata: &'a str,
     pub size: f64,
     pub opt_in: bool,
+    /// The `skip-existing` mode, `ADMIT_NEW_UPLOAD`'s `?21`.
+    pub skip_existing: bool,
     /// The request's clock sample.
     pub stamp: &'a str,
     pub upload_id: &'a str,
@@ -141,13 +143,12 @@ fn count_stored_bytes<'a>(op: &Op) -> (&'a str, Vec<Value>) {
 /// The admission batch of a new revision, in the glue's statement
 /// order. Its last statement's changed row is the admission.
 pub fn admit_new(conn: &Connection, op: &Op, limits: &Limits) -> Vec<(usize, i32)> {
+    let mut gate = gate(op, limits, limits.packages_daily.into());
+    gate.push(f64::from(u8::from(op.skip_existing)).into());
     batch(
         conn,
         vec![
-            (
-                sql::ADMIT_NEW_UPLOAD,
-                gate(op, limits, limits.packages_daily.into()),
-            ),
+            (sql::ADMIT_NEW_UPLOAD, gate),
             charge_shared(op),
             (
                 sql::COUNT_ADMITTED_UPLOAD,
@@ -196,6 +197,7 @@ pub fn admit_new(conn: &Connection, op: &Op, limits: &Limits) -> Vec<(usize, i32
 pub fn admit_revival(conn: &Connection, op: &Op, limits: &Limits) -> Vec<(usize, i32)> {
     let mut gate = gate(op, limits, limits.packages_daily.into());
     gate.push(text(op.metadata));
+    gate.push(f64::from(u8::from(op.skip_existing)).into());
     batch(
         conn,
         vec![

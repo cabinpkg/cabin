@@ -48,6 +48,14 @@ pub const REVISION_COLLISION: &str =
     "a packaging revision with this id already exists with different bytes";
 pub const INVALID_NEW_REVISION_QUERY: &str =
     "the new-revision query parameter accepts only the value \"true\"";
+pub const INVALID_SKIP_EXISTING_QUERY: &str = "the skip-existing query parameter accepts only the value \"true\", and not beside \
+     new-revision";
+/// A `skip-existing` publish of a version that already has a revision.
+/// It names no verification state: a pending or rejected revision is
+/// not the publisher's to learn of here.
+pub const VERSION_EXISTS: &str = "the registry already holds this version; `--skip-existing` publishes only versions it \
+     holds none of";
+pub const VERSION_EXISTS_CODE: &str = "version_exists";
 pub const VERSION_REJECTED_REVERDICT: &str =
     "the version was rejected; republishing it is the recovery path";
 pub const VERDICT_TARGET_CHANGED: &str =

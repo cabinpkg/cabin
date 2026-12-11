@@ -443,7 +443,7 @@ newer one with an older catalog is corrected the same way.
 ## Publish
 
 ```text
-PUT /api/v1/packages/<scope>/<name>/<version>[?new-revision=true]
+PUT /api/v1/packages/<scope>/<name>/<version>[?new-revision=true | ?skip-existing=true]
 ```
 
 Requires a token with the `publish` scope.  The route lives on the API origin - the
@@ -462,7 +462,8 @@ checksum and revision-qualified source path.
 
 A `new-revision` query parameter accepts only the value `true` (any other value is a `400`, so a
 typo can never silently drop the opt-in); other query parameters are ignored.  It is the opt-in
-described under **Revisions** below.
+described under **Revisions** below.  A `skip-existing` query parameter likewise accepts only
+`true`, and not beside `new-revision`; it is the mode described under **First publication only**.
 
 Cabin names each upload with a `Cabin-Upload-Id` request header: 32 lower-case hex digits,
 random for each package it publishes and the same on every attempt of that upload, so a registry
@@ -529,6 +530,14 @@ Server-side behavior is part of the contract:
   of this version, or bump the version.*  With it, a new revision is created in `pending`.  Two
   different archives whose digests share the same 16-hex prefix are a loud `409` (`a packaging
   revision with this id already exists with different bytes`), never a silent overwrite.
+- **First publication only.**  Under `?skip-existing=true` a version the registry holds - any
+  revision in any verification state, but a released reservation, whose archive never arrived -
+  gains nothing: its own bytes are the usual no-op, converge, or resume of the same upload, and
+  anything else - a revival, different bytes beside a live revision, or new bytes beside a
+  rejected one - is a `409` with code `version_exists`, whose detail names no verification state.
+  A version holding only released reservations is published as usual.  The admission re-checks it
+  in its one transaction, so of two first publications racing for a version only one is admitted.
+  Every other conflict keeps its own `409` without that code.
 - **Per-revision resolution metadata.**  A revision may change what resolution consumes:
   `dependencies`, `build-dependencies`, `build-script`, `features`, `standards`, and `links`.  Each revision keeps its own stored
   document, and the package document gives a superseded revision whose fields differ from the
@@ -602,6 +611,11 @@ Client-side behavior:
   "re-running with identical input succeeds" semantics as the local flows.  On `409` it explains
   that the version exists with different bytes, that published revisions are immutable, and that
   the remedies are `--new-revision` or a version bump.
+- `cabin publish --skip-existing` sends `?skip-existing=true`, reports each `version_exists`
+  member as skipped (under `--format json`, a line with `"published": false`, `"skipped": true`,
+  and the member's `name`, `version`, and `registry`), and goes on: rerunning a batch
+  after an interruption or a lost response uploads only what the registry does not hold, and never
+  revives a rejected version it holds or adds a packaging revision.  It is for remote registries only.
 - `cabin publish --new-revision` sends the `?new-revision=true` opt-in.  The same flag drives the
   local `--registry-dir` flow, so the rule is identical whichever registry is targeted: changed
   bytes for a published version are a deliberate act, never an accident of a forgotten version bump.
@@ -1167,11 +1181,11 @@ registry serves to others.
 | `200` | Success that created no registry content: an idempotent no-op (byte-identical re-publish, or a yank set to the state the version already has), a granted [trusted-publishing exchange](#trusted-publishing) (which consumes the JWT's `jti` and mints its token, but publishes nothing), or a granted [login-session mint](#login-sessions). |
 | `201` | Publish that created a packaging revision - a first publish of the version, an opted-in respin, or the revival of a rejected revision. |
 | `204` | A [trusted-publishing](#revoking-the-exchanged-token) or [session](#revoking-a-session-token) revocation that deleted the presented token. |
-| `400` | Malformed request: bad framing, an oversized body or metadata frame, invalid metadata, a version carrying build metadata, an invalid JSON body, a `new-revision` query value other than `true`, or a missing or malformed `Cabin-Upload-Id`. |
+| `400` | Malformed request: bad framing, an oversized body or metadata frame, invalid metadata, a version carrying build metadata, an invalid JSON body, a `new-revision` or `skip-existing` query value other than `true` (or both at once), or a missing or malformed `Cabin-Upload-Id`. |
 | `401` | An invalid token, or a missing token on a surface that requires one - the mutation routes, every non-read-plane path of the index host (never reveals whether anything exists there), and on the hosted registry every read but `config.json` - and every [trusted-publishing](#trusted-publishing) exchange, [login-session](#login-sessions) mint (unadmitted identities excepted), or revocation failure.  Carries the [login-URL challenge](#the-login-url-challenge); on the hosted registry's index host, also the `registry_private_alpha` code. |
 | `403` | Valid token, but the scope the route requires is missing; on publish and yank, the token's user is not a member of the route's `<scope>` (or the token is confined to a different scope), answered with one byte-identical refusal whether or not the scope exists and before the request body or the version is consulted; or a per-user quota refusal, distinguished by the envelope's [`code`](#error-envelope) field; or, on the hosted registry, a valid token or proven GitHub identity whose account the private alpha does not admit (code `registry_private_alpha`), on every route except the [trusted-publishing](#trusted-publishing) exchange, which keeps its uniform `401`. |
 | `404` | Request for an unknown package, version, or revision - including revisions that are not [served](#verification-lifecycle), which are indistinguishable from unknown ones: only a pending revision answers a token with the `verify` scope. |
-| `409` | Publish of different bytes for a version with a live revision and no `new-revision` opt-in; a revision-id collision between two different archives; a revival that lost a race or whose timestamp is not later than the rejected revision's; a new upload under a `Cabin-Upload-Id` that already names a different upload, or whose upload was rejected or has expired; an upload the registry released before its archive was stored (retry it under the same id); or a conflicting [verdict](#admin-api-scope-verify). |
+| `409` | Publish of different bytes for a version with a live revision and no `new-revision` opt-in; a `skip-existing` publish of a version the registry holds (code `version_exists`); a revision-id collision between two different archives; a revival that lost a race or whose timestamp is not later than the rejected revision's; a new upload under a `Cabin-Upload-Id` that already names a different upload, or whose upload was rejected or has expired; an upload the registry released before its archive was stored (retry it under the same id); or a conflicting [verdict](#admin-api-scope-verify). |
 | `413` | The uploaded archive exceeds the per-archive size limit (envelope code `archive_too_large`). |
 | `429` | A rate limit: the publish token bucket is empty, or the per-client admission budget of the [trusted-publishing](#trusted-publishing) exchange, the verdict route, and the [login-session](#login-sessions) mint is spent (both code `rate_limited`); or the caller's daily allowance of registry-side archive reads is spent (code `read_rate_limited`); or a scope's daily limit of un-yanks is reached (code `scope_rate_limited`).  Carries `Retry-After` (seconds) saying when the limit resets.  A publish is also refused while an upload allowance is spent: `daily_upload_limit_exceeded` carries `Retry-After` up to the next UTC midnight; `pending_limit_exceeded` carries none, because it clears as those uploads are verified or rejected. |
 | `503` | The registry is protecting its own infrastructure budget (the hosted service blocks itself before provider limits or real spend are reached): its service-wide breaker tripped, or its per-request cost governor refused - or could not be reached - for the specific resource the request needed.  Writes refuse first; archive downloads refuse when the registry's read allowance for fresh storage reads is exhausted (recently downloaded archives can keep serving from the registry's edge cache through that), or service-wide when the registry's operator has paused reads outright.  Carries `Retry-After` (seconds) and the envelope code `registry_over_budget`.  The refusal is operator-side and temporary, so it is a `503` rather than a `402`: nothing the caller can pay clears it, and `503` has explicit `Retry-After` semantics where `402` has none. |
@@ -1184,7 +1198,7 @@ Every non-2xx response carries the same JSON envelope:
 { "errors": [ { "detail": "authentication required" } ] }
 ```
 
-Quota, rate-limit, budget, and private-alpha refusals additionally carry a machine-readable `code` field:
+Quota, rate-limit, budget, private-alpha, and `skip-existing` refusals additionally carry a machine-readable `code` field:
 
 ```json
 { "errors": [ { "detail": "total package quota exhausted", "code": "quota_packages_total" } ] }
@@ -1201,6 +1215,7 @@ before.  The defined codes:
 | `daily_upload_limit_exceeded` | `429` | A daily upload allowance is spent: the caller's, or the registry's shared one.  The error also carries `limit_kind` (`user_bytes`, `user_count`, `shared_bytes`, or `shared_count`), `limit`, `used`, and `reset_at`, the next UTC midnight, which `Retry-After` counts down to. |
 | `pending_limit_exceeded` | `429` | Too many of the caller's uploads await verification.  The error also carries `limit` and `used`, and no `Retry-After`: the limit clears as those uploads are verified or rejected. |
 | `archive_too_large` | `413` | The archive exceeds the per-archive size limit. |
+| `version_exists` | `409` | A `skip-existing` publish of a version the registry holds; the request wrote nothing. |
 | `quota_storage` | `403` | The publish would exceed the total stored-bytes quota. |
 | `quota_packages_daily` | `403` | The daily new-package quota is exhausted. |
 | `quota_packages_total` | `403` | The total package quota is exhausted. |

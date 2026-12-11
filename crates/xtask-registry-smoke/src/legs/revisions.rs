@@ -100,6 +100,10 @@ fn respin(smoke: &mut Smoke, inputs: &RevisionInputs<'_>) -> Result<()> {
     let body = frame(&metadata, &tampered);
     smoke.publish(inputs.publish_path, &body, &[409])?;
     smoke.expect_body("new-revision")?;
+    step("skip-existing leaves a held version alone");
+    let first_only = format!("{}?skip-existing=true", inputs.publish_path);
+    smoke.publish(&first_only, &body, &[409])?;
+    smoke.expect_body(r#""code":"version_exists""#)?;
 
     step("the opt-in publishes the changed bytes as a pending respin");
     // The same refused pair, opted in: a new packaging revision of the

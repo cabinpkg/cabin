@@ -1078,6 +1078,14 @@ pub(crate) struct PublishArgs {
     #[arg(long)]
     pub new_revision: bool,
 
+    /// Publish only the versions the registry holds no revision of, and
+    /// skip the rest: a batch rerun after an interruption or a lost
+    /// response uploads what is missing and never revives a rejected
+    /// version the registry holds or adds a packaging revision.  Bytes
+    /// the registry already holds are the usual no-op.
+    #[arg(long, conflicts_with_all = ["new_revision", "registry_dir"])]
+    pub skip_existing: bool,
+
     /// Do not build the packaged archive before publishing it.  Every
     /// other publish requirement still applies.  A port, whose consumer
     /// tests are its verification, cannot skip it.
