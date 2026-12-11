@@ -54,7 +54,7 @@ fn the_shipped_config_passes() {
     // is valid at runtime and must stay accepted (unlike BUDGET_*).
     let padded = config.replace(
         r#""GITHUB_CLIENT_ID""#,
-        r#""GOVERNOR_STORAGE_PRIMARY_BYTES": " 4294967296 ", "GITHUB_CLIENT_ID""#,
+        r#""GOVERNOR_R2_CLASS_B_SOURCE_MONTH": " 4294967296 ", "GITHUB_CLIENT_ID""#,
     );
     assert_ne!(padded, config, "the padded mutation matched nothing");
     assert!(guard_accepts(&padded, Some(BUNDLE_WITH_GOVERNOR), true));
@@ -122,12 +122,12 @@ const BREAKAGES: &[(&str, &str, &str)] = &[
     (
         "misspelled_limit_var",
         r#""GITHUB_CLIENT_ID""#,
-        r#""GOVERNOR_STORAGE_PRIMARY_BYTE": "1", "GITHUB_CLIENT_ID""#,
+        r#""GOVERNOR_R2_CLASS_B_SOURCE_MONTH_": "1", "GITHUB_CLIENT_ID""#,
     ),
     (
         "unparsable_limit_var",
         r#""GITHUB_CLIENT_ID""#,
-        r#""GOVERNOR_STORAGE_PRIMARY_BYTES": "4 GiB", "GITHUB_CLIENT_ID""#,
+        r#""GOVERNOR_R2_CLASS_B_SOURCE_MONTH": "4 GiB", "GITHUB_CLIENT_ID""#,
     ),
     (
         "over_u64_limit_var",

@@ -380,7 +380,6 @@ async fn artifact_response(
             principal: Some(auth.user_id.to_string()),
             principal_cap: Some(quotas.artifact_reads_per_day),
         }],
-        ..Decision::default()
     };
     match governor_client::decide(env, &decision).await {
         Gate::Allowed => {}
@@ -507,7 +506,6 @@ async fn charged_blob_read(
             principal: Some(principal),
             principal_cap: Some(principal_cap),
         }],
-        ..Decision::default()
     };
     match governor_client::decide(env, &decision).await {
         Gate::Allowed => {}

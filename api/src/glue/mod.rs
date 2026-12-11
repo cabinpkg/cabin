@@ -417,7 +417,6 @@ pub(crate) fn consume_one(pool: OpPool) -> Decision {
             principal: None,
             principal_cap: None,
         }],
-        ..Decision::default()
     }
 }
 
