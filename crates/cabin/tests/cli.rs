@@ -297,6 +297,7 @@ fn write_index_entry_of(
   "name": "{package}",
   "versions": {{
     "{version}": {{
+      "license": "MIT",
       "dependencies": {deps_json},
       "yanked": false,
       "revision": "{revision}",
@@ -414,6 +415,7 @@ fn write_index_entry_no_source(
   "name": "{package}",
   "versions": {{
     "{version}": {{
+      "license": "MIT",
       "dependencies": {{}},
       "yanked": false,
       "revision": "{revision}",
@@ -1419,8 +1421,8 @@ const FMT_INDEX: &str = r#"{
   "schema": 1,
   "name": "fmt",
   "versions": {
-    "10.2.1": { "dependencies": {}, "yanked": false, "revision": "0123456789abcdef", "revisions": { "0123456789abcdef": { "checksum": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "published-at": "2026-01-01T00:00:00Z", "source": { "type": "archive", "path": "unfetched.zip", "format": "zip" } } } },
-    "10.1.0": { "dependencies": {}, "yanked": false, "revision": "fedcba9876543210", "revisions": { "fedcba9876543210": { "checksum": "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210", "published-at": "2026-01-01T00:00:00Z", "source": { "type": "archive", "path": "unfetched.zip", "format": "zip" } } } }
+    "10.2.1": { "license": "MIT", "dependencies": {}, "yanked": false, "revision": "0123456789abcdef", "revisions": { "0123456789abcdef": { "checksum": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "published-at": "2026-01-01T00:00:00Z", "source": { "type": "archive", "path": "unfetched.zip", "format": "zip" } } } },
+    "10.1.0": { "license": "MIT", "dependencies": {}, "yanked": false, "revision": "fedcba9876543210", "revisions": { "fedcba9876543210": { "checksum": "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210", "published-at": "2026-01-01T00:00:00Z", "source": { "type": "archive", "path": "unfetched.zip", "format": "zip" } } } }
   }
 }"#;
 
@@ -1429,6 +1431,7 @@ const SPDLOG_INDEX: &str = r#"{
   "name": "spdlog",
   "versions": {
     "1.13.0": {
+      "license": "MIT",
       "dependencies": { "fmt": ">=10.0.0 <11.0.0" },
       "yanked": false,
       "revision": "aaaaaaaaaaaaaaaa",
@@ -1521,8 +1524,8 @@ fn resolve_skips_yanked_versions() {
         "schema": 1,
         "name": "fmt",
         "versions": {
-            "10.2.1": { "dependencies": {}, "yanked": true },
-            "10.1.0": { "dependencies": {}, "yanked": false }
+            "10.2.1": { "license": "MIT", "dependencies": {}, "yanked": true },
+            "10.1.0": { "license": "MIT", "dependencies": {}, "yanked": false }
         }
     }"#;
     dir.child("index/fmt.json").write_str(yanked_index).unwrap();
@@ -1559,7 +1562,7 @@ spdlog = "*"
             r#"{
             "schema": 1,
             "name": "fmt",
-            "versions": { "10.2.1": { "dependencies": {} } }
+            "versions": { "10.2.1": { "license": "MIT", "dependencies": {} } }
         }"#,
         )
         .unwrap();
@@ -1569,7 +1572,7 @@ spdlog = "*"
             "schema": 1,
             "name": "spdlog",
             "versions": {
-                "1.0.0": { "dependencies": { "fmt": ">=11, <12" } }
+                "1.0.0": { "license": "MIT", "dependencies": { "fmt": ">=11, <12" } }
             }
         }"#,
         )
@@ -1618,7 +1621,7 @@ fn resolve_frozen_without_index_source_refuses_the_default_registry() {
     write_app_with_dep(dir.path(), r#"fmt = "^10""#);
     dir.child("index/fmt.json")
         .write_str(
-            r#"{ "schema": 1, "name": "fmt", "versions": { "10.2.1": { "dependencies": {} } } }"#,
+            r#"{ "schema": 1, "name": "fmt", "versions": { "10.2.1": { "license": "MIT", "dependencies": {} } } }"#,
         )
         .unwrap();
     cabin()
@@ -1772,8 +1775,8 @@ const FMT_INDEX_TWO_VERSIONS: &str = r#"{
   "schema": 1,
   "name": "fmt",
   "versions": {
-    "10.2.0": { "dependencies": {}, "yanked": false, "revision": "bbbbbbbbbbbbbbbb", "revisions": { "bbbbbbbbbbbbbbbb": { "checksum": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "published-at": "2026-01-01T00:00:00Z", "source": { "type": "archive", "path": "unfetched.zip", "format": "zip" } } } },
-    "10.1.0": { "dependencies": {}, "yanked": false, "revision": "cccccccccccccccc", "revisions": { "cccccccccccccccc": { "checksum": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "published-at": "2026-01-01T00:00:00Z", "source": { "type": "archive", "path": "unfetched.zip", "format": "zip" } } } }
+    "10.2.0": { "license": "MIT", "dependencies": {}, "yanked": false, "revision": "bbbbbbbbbbbbbbbb", "revisions": { "bbbbbbbbbbbbbbbb": { "checksum": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "published-at": "2026-01-01T00:00:00Z", "source": { "type": "archive", "path": "unfetched.zip", "format": "zip" } } } },
+    "10.1.0": { "license": "MIT", "dependencies": {}, "yanked": false, "revision": "cccccccccccccccc", "revisions": { "cccccccccccccccc": { "checksum": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "published-at": "2026-01-01T00:00:00Z", "source": { "type": "archive", "path": "unfetched.zip", "format": "zip" } } } }
   }
 }"#;
 
@@ -1781,7 +1784,7 @@ const FMT_INDEX_OLDER_ONLY: &str = r#"{
   "schema": 1,
   "name": "fmt",
   "versions": {
-    "10.1.0": { "dependencies": {}, "yanked": false, "revision": "cccccccccccccccc", "revisions": { "cccccccccccccccc": { "checksum": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "published-at": "2026-01-01T00:00:00Z", "source": { "type": "archive", "path": "unfetched.zip", "format": "zip" } } } }
+    "10.1.0": { "license": "MIT", "dependencies": {}, "yanked": false, "revision": "cccccccccccccccc", "revisions": { "cccccccccccccccc": { "checksum": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "published-at": "2026-01-01T00:00:00Z", "source": { "type": "archive", "path": "unfetched.zip", "format": "zip" } } } }
   }
 }"#;
 
@@ -2067,7 +2070,7 @@ b = "^1"
   "schema": 1,
   "name": "a",
   "versions": {
-    "1.0.0": { "dependencies": {}, "yanked": false }
+    "1.0.0": { "license": "MIT", "dependencies": {}, "yanked": false }
   }
 }"#,
         )
@@ -2078,7 +2081,7 @@ b = "^1"
   "schema": 1,
   "name": "b",
   "versions": {
-    "1.0.0": { "dependencies": { "a": "^2" }, "yanked": false }
+    "1.0.0": { "license": "MIT", "dependencies": { "a": "^2" }, "yanked": false }
   }
 }"#,
         )

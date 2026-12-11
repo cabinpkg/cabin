@@ -117,6 +117,7 @@ field.  Mismatches produce a clear error.
   "versions": {
     "10.2.1": {
       "dependencies": {},
+      "license": "MIT",
       "yanked": false,
       "revision": "9a93b2b7dfdac77c",
       "revisions": {
@@ -164,7 +165,7 @@ Each version's metadata:
 | `standards` | no | omitted | Declared per-target language-standard table (interface requirements plus `header-only` / `gnu-extensions` flags).  Absence, at any granularity, means unconstrained, so older entries that omit the field continue to load.  See [Standard metadata](#standard-metadata). |
 | `links` | no | omitted | Declared per-target [`links`](manifest.md#links) claims, keyed by target name.  Absence means the version claims nothing, so older entries that omit the field continue to load.  See [Links metadata](#links-metadata). |
 | `upstream` | no | omitted | Declared `[package.upstream]` provenance: `url`, the algorithm-prefixed upstream `checksum` (`sha256:<hex>`, distinct from a revision's archive `checksum`), `format`, optional `strip-prefix`, optional `patches` list, optional `copy` steps.  Loaded into the typed provenance model, whose validation rules match the manifest's ([`manifest.md`](manifest.md#packageupstream)).  Inert for resolution and fetching - a [recipe](artifacts.md#recipes) is rebuilt from the manifest it stores, not from this field; older entries that omit the field continue to load. |
-| `license` | no | omitted | Declared [`license`](manifest.md#license) SPDX expression of the current revision, as the publishing Cabin validated it.  Metadata only: resolution and fetching never read it, and the index reader does not validate it, so an identifier newer than the reading Cabin's SPDX lists still loads.  Every publish declares one.  An entry published before that was required still loads during the hosted registry's private alpha; readers require the field before the public launch. |
+| `license` | yes | - | Declared [`license`](manifest.md#license) SPDX expression of the current revision, as the publishing Cabin validated it.  Metadata only: resolution and fetching never read it, and the index reader does not validate it, so an identifier newer than the reading Cabin's SPDX lists still loads.  Every publish declares one, and a version entry without one fails to load.  A [vendored](vendoring-offline.md) entry records the vendored revision's own license, read from its archived manifest. |
 
 Unknown fields anywhere in the file are rejected.
 
@@ -326,6 +327,7 @@ claims without downloading the source archive:
   "versions": {
     "1.13.0": {
       "dependencies": { "fmt": ">=10.0.0 <11.0.0" },
+      "license": "MIT",
       "yanked": false,
       "revision": "9a93b2b7dfdac77c",
       "revisions": {
@@ -353,8 +355,8 @@ Yanking is version-level: it covers every revision of the version at once.
   "schema": 1,
   "name": "fmt",
   "versions": {
-    "10.2.1": { "dependencies": {}, "yanked": true },
-    "10.1.0": { "dependencies": {}, "yanked": false }
+    "10.2.1": { "dependencies": {}, "license": "MIT", "yanked": true },
+    "10.1.0": { "dependencies": {}, "license": "MIT", "yanked": false }
   }
 }
 ```
@@ -378,6 +380,7 @@ these rules:
 - `schema` is neither `1` nor `2`
 - the declared `name` doesn't equal the filename stem
 - a version key is not a valid SemVer string, or carries SemVer build metadata
+- a version entry has no `license`
 - a dependency requirement is not parseable
 - a revision id is not exactly 16 lowercase hex characters
 - a revision id is not the leading hex prefix of its own `checksum`

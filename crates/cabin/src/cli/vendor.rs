@@ -309,6 +309,14 @@ fn build_vendor_plan(
                     pkg.version
                 )
             })?;
+        // Publishing refuses a package without a license, so only a
+        // hand-made registry can hold such an archive.
+        let license = pkg.license.clone().ok_or_else(|| {
+            anyhow::anyhow!(
+                "cannot vendor `{name} {}`: its archived manifest declares no `[package] license`",
+                pkg.version
+            )
+        })?;
         entries.push(VendorEntry {
             name: pkg.name.clone(),
             version: pkg.version.clone(),
@@ -323,6 +331,7 @@ fn build_vendor_plan(
                     relative: upstream.relative.clone(),
                     hex: upstream.hex.clone(),
                 }),
+            license,
         });
     }
     VendorPlan::new(entries).map_err(|err| anyhow::anyhow!(err.to_string()))

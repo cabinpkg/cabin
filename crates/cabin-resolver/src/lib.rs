@@ -700,7 +700,7 @@ mod tests {
                     standards: cabin_index::StandardsMetadata::default(),
                     links: BTreeMap::new(),
                     upstream: None,
-                    license: None,
+                    license: "MIT".to_owned(),
                     build_script: None,
                 },
             );
@@ -1273,7 +1273,7 @@ mod tests {
                 standards: cabin_index::StandardsMetadata::default(),
                 links: BTreeMap::new(),
                 upstream: None,
-                license: None,
+                license: "MIT".to_owned(),
                 build_script: None,
             },
         );
@@ -1794,7 +1794,7 @@ mod tests {
                 standards: cabin_index::StandardsMetadata::default(),
                 links: BTreeMap::new(),
                 upstream: None,
-                license: None,
+                license: "MIT".to_owned(),
                 build_script: None,
             },
         );

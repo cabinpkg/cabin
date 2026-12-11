@@ -82,6 +82,7 @@ spdlog = "^1"
   "name": "fmt",
   "versions": {{
     "10.2.1": {{
+      "license": "MIT",
       "dependencies": {{}},
       "yanked": false,
       "revision": "{rev}",
@@ -379,7 +380,7 @@ version = "10.2.0"
     write_index_entry_no_source(&index, "fmt", "10.2.0", &"c".repeat(64));
     assert_fs::fixture::ChildPath::new(index.join("alpha.json"))
         .write_str(
-            r#"{"schema":1,"name":"alpha","versions":{"1.0.0":{"dependencies":{"fmt":">=10.0.0 <11.0.0"},"yanked":false,"revision":"bbbbbbbbbbbbbbbb","revisions":{"bbbbbbbbbbbbbbbb":{"checksum":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","published-at":"2026-01-01T00:00:00Z","source":{"type":"archive","path":"unfetched.zip","format":"zip"}}}}}}"#,
+            r#"{"schema":1,"name":"alpha","versions":{"1.0.0":{ "license": "MIT","dependencies":{"fmt":">=10.0.0 <11.0.0"},"yanked":false,"revision":"bbbbbbbbbbbbbbbb","revisions":{"bbbbbbbbbbbbbbbb":{"checksum":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","published-at":"2026-01-01T00:00:00Z","source":{"type":"archive","path":"unfetched.zip","format":"zip"}}}}}}"#,
         )
         .unwrap();
     let resolve = |args: &[&str]| {

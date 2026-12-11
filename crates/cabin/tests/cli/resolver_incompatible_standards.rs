@@ -22,11 +22,13 @@ fn write_dep_index(index_dir: &Path, newer_cxx: &str, older_cxx: &str) {
   "name": "dep",
   "versions": {{
     "2.0.0": {{
+      "license": "MIT",
       "dependencies": {{}},
       "yanked": false,
       "standards": {{ "targets": {{ "dep": {{ "interface": {{ "c++": {{ "min": "{newer_cxx}" }} }} }} }} }}
     }},
     "1.0.0": {{
+      "license": "MIT",
       "dependencies": {{}},
       "yanked": false,
       "standards": {{ "targets": {{ "dep": {{ "interface": {{ "c++": {{ "min": "{older_cxx}" }} }} }} }} }}

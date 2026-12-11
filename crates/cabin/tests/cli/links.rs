@@ -165,6 +165,7 @@ fn registry_collision_fires_from_index_metadata_alone() {
   "name": "{name}",
   "versions": {{
     "1.0.0": {{
+      "license": "MIT",
       "dependencies": {{}},
       "yanked": false,
       "standards": {{ "targets": {{ "{target}": {{}} }} }},
@@ -231,6 +232,7 @@ fn local_claim_collides_with_registry_claim() {
   "name": "zlib",
   "versions": {
     "1.0.0": {
+      "license": "MIT",
       "dependencies": {},
       "yanked": false,
       "standards": { "targets": { "z": {} } },
@@ -465,6 +467,7 @@ fn dormant_patch_registry_deps_do_not_claim() {
   "name": "{name}",
   "versions": {{
     "1.0.0": {{
+      "license": "MIT",
       "dependencies": {{}},
       "yanked": false,
       "standards": {{ "targets": {{ "{target}": {{}} }} }},
@@ -578,7 +581,7 @@ fn upstream_only_deps_of_patched_packages_do_not_claim() {
   "schema": 1,
   "name": "{name}",
   "versions": {{
-    "1.0.0": {{ "dependencies": {{ {deps} }}, "yanked": false{links} }}
+    "1.0.0": {{ "license": "MIT", "dependencies": {{ {deps} }}, "yanked": false{links} }}
   }}
 }}"#
             ))
@@ -661,6 +664,7 @@ fn disabled_optional_path_deps_registry_deps_do_not_claim() {
   "name": "{name}",
   "versions": {{
     "1.0.0": {{
+      "license": "MIT",
       "dependencies": {{}},
       "yanked": false,
       "standards": {{ "targets": {{ "{target}": {{}} }} }},
@@ -756,6 +760,7 @@ fn patched_away_upstream_index_claims_do_not_collide() {
   "name": "foo",
   "versions": {
     "1.0.0": {
+      "license": "MIT",
       "dependencies": {},
       "yanked": false,
       "standards": { "targets": { "foo": {} } },
@@ -772,6 +777,7 @@ fn patched_away_upstream_index_claims_do_not_collide() {
   "name": "bar",
   "versions": {
     "1.0.0": {
+      "license": "MIT",
       "dependencies": { "foo": ">=1" },
       "yanked": false,
       "standards": { "targets": { "bar": {} } },
@@ -877,6 +883,7 @@ fn transitively_reached_patch_activates_deps_and_claims() {
   "name": "{name}",
   "versions": {{
     "1.0.0": {{
+      "license": "MIT",
       "dependencies": {deps},
       "yanked": false{links_field}
     }}
@@ -1007,7 +1014,7 @@ fn chained_patch_fork_claims_participate() {
   "schema": 1,
   "name": "aaa",
   "versions": {
-    "1.0.0": { "dependencies": { "bbb": ">=1" }, "yanked": false }
+    "1.0.0": { "license": "MIT", "dependencies": { "bbb": ">=1" }, "yanked": false }
   }
 }"#,
         )
@@ -1018,7 +1025,7 @@ fn chained_patch_fork_claims_participate() {
   "schema": 1,
   "name": "bbb",
   "versions": {
-    "1.0.0": { "dependencies": {}, "yanked": false }
+    "1.0.0": { "license": "MIT", "dependencies": {}, "yanked": false }
   }
 }"#,
         )
@@ -1132,8 +1139,9 @@ fn ruled_out_transitive_patch_contributes_nothing() {
   "schema": 1,
   "name": "aaa",
   "versions": {
-    "1.0.0": { "dependencies": {}, "yanked": false },
+    "1.0.0": { "license": "MIT", "dependencies": {}, "yanked": false },
     "2.0.0": {
+      "license": "MIT",
       "dependencies": { "bbb": ">=1", "ccc": "=1.0.0" },
       "yanked": false
     }
@@ -1146,7 +1154,7 @@ fn ruled_out_transitive_patch_contributes_nothing() {
             r#"{
   "schema": 1,
   "name": "bbb",
-  "versions": { "1.0.0": { "dependencies": {}, "yanked": false } }
+  "versions": { "1.0.0": { "license": "MIT", "dependencies": {}, "yanked": false } }
 }"#,
         )
         .unwrap();
@@ -1156,8 +1164,8 @@ fn ruled_out_transitive_patch_contributes_nothing() {
   "schema": 1,
   "name": "ccc",
   "versions": {
-    "1.0.0": { "dependencies": {}, "yanked": false },
-    "2.0.0": { "dependencies": {}, "yanked": false }
+    "1.0.0": { "license": "MIT", "dependencies": {}, "yanked": false },
+    "2.0.0": { "license": "MIT", "dependencies": {}, "yanked": false }
   }
 }"#,
         )
@@ -1169,6 +1177,7 @@ fn ruled_out_transitive_patch_contributes_nothing() {
   "name": "zzz",
   "versions": {
     "1.0.0": {
+      "license": "MIT",
       "dependencies": {},
       "yanked": false,
       "standards": { "targets": { "zzz": {} } },
@@ -1289,6 +1298,7 @@ fn activated_fork_path_dep_claims_participate() {
   "name": "{name}",
   "versions": {{
     "1.0.0": {{
+      "license": "MIT",
       "dependencies": {deps},
       "yanked": false{links_field}
     }}
@@ -1386,6 +1396,7 @@ fn write_fork_optional_claim_fixture(root: &std::path::Path, default_enables: bo
   "name": "{name}",
   "versions": {{
     "1.0.0": {{
+      "license": "MIT",
       "dependencies": {deps},
       "yanked": false{links_field}
     }}

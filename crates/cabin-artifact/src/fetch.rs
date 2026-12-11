@@ -134,6 +134,10 @@ pub struct FetchedPackage {
     /// A recipe's upstream archive, when
     /// [`FetchOptions::upstream_archives`] asked for it.
     pub upstream_archive: Option<UpstreamArchive>,
+    /// The `[package] license` its own manifest declares.  An index
+    /// entry's `license` is its current revision's, so this is the
+    /// only record of a superseded revision's.
+    pub license: Option<cabin_core::LicenseExpression>,
 }
 
 /// A recipe's upstream archive in the cache.
@@ -187,7 +191,7 @@ fn fetch_one(
     let archive_path = cache.archive_path(hex);
     ensure_archive(entry, &archive_path, hex, options.frozen)?;
     let mut upstream_archive = None;
-    let source_dir = match &entry.upstream {
+    let (source_dir, license) = match &entry.upstream {
         None => {
             let source_dir = cache.source_dir(hex);
             let package = ensure_source(entry, &source_dir, options.frozen, |dest| {
@@ -210,7 +214,7 @@ fn fetch_one(
                     version: entry.version.to_string(),
                 });
             }
-            source_dir
+            (source_dir, package.license)
         }
         Some(upstream) => {
             let source_dir = cache.recipe_dir(hex);
@@ -226,7 +230,7 @@ fn fetch_one(
                     hex: pinned.checksum().hex().to_owned(),
                 });
             }
-            source_dir
+            (source_dir, package.license)
         }
     };
 
@@ -237,6 +241,7 @@ fn fetch_one(
         archive_path,
         source_dir,
         upstream_archive,
+        license,
     })
 }
 

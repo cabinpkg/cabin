@@ -113,9 +113,8 @@ Cabin keeps the expression exactly as written and never normalizes it.
 
 A package that is only built locally may omit the field.  A published package must declare it:
 `cabin publish`, including `--dry-run`, refuses a manifest without one before any registry work,
-and the hosted registry refuses an upload without one.  A version entry published before this
-requirement may lack a license; index readers still load such entries during the hosted registry's
-private alpha and require the field before the public launch.
+and the hosted registry refuses an upload without one.  Index readers refuse a version entry
+without one.
 
 The field is a declaration, and Cabin treats it as metadata only:
 
@@ -143,8 +142,7 @@ Tools can read the declaration without unpacking a source archive:
   is how to read the license of a registry dependency, on a file registry and on the hosted
   registry alike.
 
-`cabin metadata` and `cabin package` omit the key for a package that declares no license, and so
-does an index entry published before a license was required.
+`cabin metadata` and `cabin package` omit the key for a package that declares no license.
 
 ### `[package.upstream]`
 

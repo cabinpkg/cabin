@@ -437,6 +437,7 @@ fn two_projects_build_two_versions_of_one_build_tool() {
                         r#"[package]
 name = "gen"
 version = "{version}"
+license = "MIT"
 c-standard = "c11"
 
 [target.gen]
@@ -455,7 +456,7 @@ sources = ["src/main.c"]
         );
         let revision = &checksum[..16];
         versions.push(format!(
-            "\"{version}\": {{\"dependencies\": {{}}, \"yanked\": false, \"revision\": \"{revision}\", \"revisions\": {{\"{revision}\": {{\"checksum\": \"sha256:{checksum}\", \"published-at\": \"2026-01-01T00:00:00Z\", \"source\": {{\"type\": \"archive\", \"path\": \"../archives/gen/gen-{version}.zip\", \"format\": \"zip\"}}}}}}}}"
+            "\"{version}\": {{\"license\": \"MIT\", \"dependencies\": {{}}, \"yanked\": false, \"revision\": \"{revision}\", \"revisions\": {{\"{revision}\": {{\"checksum\": \"sha256:{checksum}\", \"published-at\": \"2026-01-01T00:00:00Z\", \"source\": {{\"type\": \"archive\", \"path\": \"../archives/gen/gen-{version}.zip\", \"format\": \"zip\"}}}}}}}}"
         ));
     }
     assert_fs::fixture::ChildPath::new(index.join("packages/gen.json"))
@@ -599,7 +600,7 @@ fn registry_build_dependencies_claim_links_in_their_own_context() {
   "schema": 1,
   "name": "{name}",
   "versions": {{
-    "1.0.0": {{ "dependencies": {{ {deps} }}, "yanked": false{links} }}
+    "1.0.0": {{ "license": "MIT", "dependencies": {{ {deps} }}, "yanked": false{links} }}
   }}
 }}"#
             ))
@@ -647,6 +648,7 @@ fn registry_build_dependencies_are_locked_vendored_and_built_offline() {
                 r#"[package]
 name = "gen"
 version = "1.0.0"
+license = "MIT"
 c-standard = "c11"
 
 [target.gen]
@@ -660,7 +662,7 @@ sources = ["src/main.c"]
     let revision = &checksum[..16];
     assert_fs::fixture::ChildPath::new(index.join("packages/gen.json"))
         .write_str(&format!(
-            "{{\"schema\": 1, \"name\": \"gen\", \"versions\": {{\"1.0.0\": {{\"dependencies\": {{}}, \"yanked\": false, \"revision\": \"{revision}\", \"revisions\": {{\"{revision}\": {{\"checksum\": \"sha256:{checksum}\", \"published-at\": \"2026-01-01T00:00:00Z\", \"source\": {{\"type\": \"archive\", \"path\": \"../archives/gen/gen-1.0.0.zip\", \"format\": \"zip\"}}}}}}}}}}}}\n"
+            "{{\"schema\": 1, \"name\": \"gen\", \"versions\": {{\"1.0.0\": {{\"license\": \"MIT\", \"dependencies\": {{}}, \"yanked\": false, \"revision\": \"{revision}\", \"revisions\": {{\"{revision}\": {{\"checksum\": \"sha256:{checksum}\", \"published-at\": \"2026-01-01T00:00:00Z\", \"source\": {{\"type\": \"archive\", \"path\": \"../archives/gen/gen-1.0.0.zip\", \"format\": \"zip\"}}}}}}}}}}}}\n"
         ))
         .unwrap();
     let proj = assert_fs::fixture::ChildPath::new(dir.path().join("proj"));

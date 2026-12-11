@@ -145,6 +145,7 @@ fn a_version_published_with_system_dependencies_is_refused() {
     let version = |system_dependencies: &str| {
         format!(
             r#"{{
+      "license": "MIT",
       "dependencies": {{}},{system_dependencies}
       "yanked": false,
       "revision": "0000000000000000",

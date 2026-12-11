@@ -787,15 +787,11 @@ struct RawVersion {
     /// supported format, safe paths).
     #[serde(default)]
     upstream: Option<cabin_core::UpstreamProvenance>,
-    /// Declared `[package] license`.  Carried as written and not
-    /// validated: the publishing Cabin validated it, and this
-    /// reader's SPDX lists may predate one of its identifiers.
-    ///
-    /// Private-alpha leniency: an entry published without a license
-    /// still loads.  The field becomes mandatory before the public
-    /// launch (`api/docs/runbook.md`, "Launch checklist").
-    #[serde(default)]
-    license: Option<String>,
+    /// Declared `[package] license`, required: publishing refuses a
+    /// package without one.  Carried as written and not validated:
+    /// the publishing Cabin validated it, and this reader's SPDX
+    /// lists may predate one of its identifiers.
+    license: String,
     /// Declared build script, `build.c` or `build.cpp`.  Optional;
     /// a version without one runs no build script.
     #[serde(default, rename = "build-script")]
@@ -949,6 +945,7 @@ mod tests {
                 "name": "fmt",
                 "versions": {{
                     "10.2.1": {{
+                        "license": "MIT",
                         "dependencies": {{ "acme/b": "^1" }},
                         "build-dependencies": {{ "acme/t": "^1" }},
                         "build-script": "build.cpp",
@@ -1026,6 +1023,7 @@ mod tests {
                 "name": "fmt",
                 "versions": {
                     "10.2.1": {
+                        "license": "MIT",
                         "dependencies": {},
                         "yanked": false,
                         "revision": "aaaaaaaaaaaaaaaa",
@@ -1081,6 +1079,7 @@ mod tests {
                 "name": "fmtlib/fmt",
                 "versions": {
                     "1.0.0": {
+                        "license": "MIT",
                         "dependencies": {},
                         "revision": "aaaaaaaaaaaaaaaa",
                         "revisions": {
@@ -1145,8 +1144,8 @@ mod tests {
                 "schema": 1,
                 "name": "fmt",
                 "versions": {
-                    "10.2.1": { "dependencies": {}, "yanked": true },
-                    "10.1.0": { "dependencies": {} }
+                    "10.2.1": { "license": "MIT", "dependencies": {}, "yanked": true },
+                    "10.1.0": { "license": "MIT", "dependencies": {} }
                 }
             }"#,
             )
@@ -1176,6 +1175,7 @@ mod tests {
                 "name": "spdlog",
                 "versions": {
                     "1.13.0": {
+                        "license": "MIT",
                         "dependencies": { "fmt": ">=10.0.0 <11.0.0" },
                         "yanked": false
                     }
@@ -1219,13 +1219,14 @@ mod tests {
                 "name": "demo",
                 "versions": {
                     "0.1.0": {
+                        "license": "MIT",
                         "dependencies": {},
                         "system-dependencies": {
                             "openssl": { "version": ">=3", "dependency_kind": "dev" },
                             "glib-2.0": { "version": ">=2", "target": "cc = \"unknown\"" }
                         }
                     },
-                    "0.2.0": { "dependencies": {} }
+                    "0.2.0": { "license": "MIT", "dependencies": {} }
                 }
             }"#,
             )
@@ -1253,6 +1254,7 @@ mod tests {
                 "name": "spdlog",
                 "versions": {
                     "1.0.0": {
+                        "license": "MIT",
                         "dependencies": {
                             "epoll": { "version": "^1", "target": "os = \"linux\"" },
                             "fmt": { "version": "^10", "target": "not(cxx = \"gcc\")" }
@@ -1315,7 +1317,7 @@ mod tests {
                 r#"{
                 "schema": 1,
                 "name": "fmt",
-                "versions": { "abc": { "dependencies": {} } }
+                "versions": { "abc": { "license": "MIT", "dependencies": {} } }
             }"#,
             )
             .unwrap();
@@ -1338,7 +1340,7 @@ mod tests {
                 "schema": 1,
                 "name": "spdlog",
                 "versions": {
-                    "1.0.0": { "dependencies": { "fmt": ">>>" } }
+                    "1.0.0": { "license": "MIT", "dependencies": { "fmt": ">>>" } }
                 }
             }"#,
             )
@@ -1399,6 +1401,7 @@ mod tests {
                 "name": "fmt",
                 "versions": {
                     "10.2.1": {
+                        "license": "MIT",
                         "dependencies": {},
                         "yanked": false,
                         "revision": "aaaaaaaaaaaaaaaa",
@@ -1452,6 +1455,7 @@ mod tests {
                 "name": "fmt",
                 "versions": {{
                     "10.2.1": {{
+                        "license": "MIT",
                         "dependencies": {{}},
                         "yanked": false,
                         "revision": "aaaaaaaaaaaaaaaa",
@@ -1492,6 +1496,7 @@ mod tests {
                 "name": "fmt",
                 "versions": {
                     "10.2.1": {
+                        "license": "MIT",
                         "revision": "bbbbbbbbbbbbbbbb",
                         "revisions": {
                             "aaaaaaaaaaaaaaaa": {
@@ -1527,6 +1532,7 @@ mod tests {
                 "name": "fmt",
                 "versions": {
                     "10.2.1": {
+                        "license": "MIT",
                         "revision": "aaaaaaaaaaaaaaaa",
                         "revisions": {
                             "aaaaaaaaaaaaaaaa": {
@@ -1565,6 +1571,7 @@ mod tests {
                 "name": "fmt",
                 "versions": {
                     "10.2.1": {
+                        "license": "MIT",
                         "revision": "aaaaaaaaaaaaaaaa",
                         "revisions": {
                             "aaaaaaaaaaaaaaaa": {
@@ -1595,6 +1602,7 @@ mod tests {
                 "name": "fmt",
                 "versions": {
                     "10.2.1": {
+                        "license": "MIT",
                         "revision": "aaaaaaaaaaaaaaaa",
                         "revisions": {
                             "aaaaaaaaaaaaaaaa": {
@@ -1641,7 +1649,7 @@ mod tests {
                 r#"{
                 "schema": 1,
                 "name": "fmt",
-                "versions": { "10.2.1+cabin.1": { "dependencies": {} } }
+                "versions": { "10.2.1+cabin.1": { "license": "MIT", "dependencies": {} } }
             }"#,
             )
             .unwrap();
@@ -1663,6 +1671,7 @@ mod tests {
     fn previous_release_version_entries_are_rejected() {
         let err = load_single_version_entry(
             r#"{
+                "license": "MIT",
                 "dependencies": {},
                 "checksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "source": { "type": "archive", "path": "a.zip", "format": "zip" }
@@ -1680,6 +1689,7 @@ mod tests {
     fn revisions_without_a_current_pointer_are_rejected() {
         let err = load_single_version_entry(
             r#"{
+                "license": "MIT",
                 "revisions": {
                     "aaaaaaaaaaaaaaaa": {
                         "checksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -1699,7 +1709,9 @@ mod tests {
 
     #[test]
     fn current_pointer_must_name_a_listed_revision() {
-        let err = load_single_version_entry(r#"{ "revision": "aaaaaaaaaaaaaaaa" }"#).unwrap_err();
+        let err =
+            load_single_version_entry(r#"{ "license": "MIT", "revision": "aaaaaaaaaaaaaaaa" }"#)
+                .unwrap_err();
         assert_matches!(
             &err,
             IndexError::InvalidRevision { message, .. } if message.contains("does not name an entry"),
@@ -1714,6 +1726,7 @@ mod tests {
     fn revision_id_must_prefix_its_checksum() {
         let err = load_single_version_entry(
             r#"{
+                "license": "MIT",
                 "revision": "bbbbbbbbbbbbbbbb",
                 "revisions": {
                     "bbbbbbbbbbbbbbbb": {
@@ -1737,6 +1750,7 @@ mod tests {
         // Uppercase / short ids fail the grammar.
         let err = load_single_version_entry(
             r#"{
+                "license": "MIT",
                 "revision": "AAAAAAAAAAAAAAAA",
                 "revisions": {
                     "AAAAAAAAAAAAAAAA": {
@@ -1756,6 +1770,7 @@ mod tests {
 
         let err = load_single_version_entry(
             r#"{
+                "license": "MIT",
                 "revision": "aaaaaaaaaaaaaaaa",
                 "revisions": {
                     "aaaaaaaaaaaaaaaa": {
@@ -1790,6 +1805,7 @@ mod tests {
         ] {
             let err = load_single_version_entry(&format!(
                 r#"{{
+                    "license": "MIT",
                     "revision": "aaaaaaaaaaaaaaaa",
                     "revisions": {{
                         "aaaaaaaaaaaaaaaa": {{
@@ -1817,6 +1833,7 @@ mod tests {
     fn superseded_revisions_load_beside_the_current_one() {
         let index = load_single_version_entry(
             r#"{
+                "license": "MIT",
                 "revision": "bbbbbbbbbbbbbbbb",
                 "revisions": {
                     "aaaaaaaaaaaaaaaa": {
@@ -1877,6 +1894,7 @@ mod tests {
                 "name": "fmt",
                 "versions": {
                     "10.2.1": {
+                        "license": "MIT",
                         "dependencies": {},
                         "yanked": false,
                         "revision": "aaaaaaaaaaaaaaaa",
@@ -2085,6 +2103,7 @@ mod tests {
                 "name": "fmt",
                 "versions": {
                     "10.2.1": {
+                        "license": "MIT",
                         "dependencies": {},
                         "yanked": false,
                         "revision": "aaaaaaaaaaaaaaaa",
@@ -2122,6 +2141,7 @@ mod tests {
                 "name": "fmt",
                 "versions": {
                     "10.2.1": {
+                        "license": "MIT",
                         "dependencies": {},
                         "yanked": false,
                         "features": { "default": ["simd"], "features": { "simd": [], "ssl": [] } }
@@ -2149,6 +2169,7 @@ mod tests {
                 "name": "fmt",
                 "versions": {
                     "10.2.1": {
+                        "license": "MIT",
                         "features": { "default": ["simd"], "features": {} }
                     }
                 }
@@ -2174,7 +2195,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         dir.child("fmt.json")
             .write_str(&format!(
-                r#"{{"schema": 1, "name": "fmt", "versions": {{"10.2.1": {{"features": {{"features": {{{}}}}}}}}}}}"#,
+                r#"{{"schema": 1, "name": "fmt", "versions": {{"10.2.1": {{"license": "MIT", "features": {{"features": {{{}}}}}}}}}}}"#,
                 chain.join(", ")
             ))
             .unwrap();
@@ -2196,6 +2217,7 @@ mod tests {
                 "name": "fmt",
                 "versions": {
                     "10.2.1": {
+                        "license": "MIT",
                         "dependencies": {},
                         "yanked": false,
                         "compiler_wrapper": {
@@ -2236,6 +2258,7 @@ mod tests {
                 "name": "mixed",
                 "versions": {
                     "1.0.0": {
+                        "license": "MIT",
                         "dependencies": {},
                         "standards": {
                             "targets": {
@@ -2291,11 +2314,13 @@ mod tests {
                 "name": "zlib",
                 "versions": {
                     "1.3.1": {
+                        "license": "MIT",
                         "dependencies": {},
                         "standards": { "targets": { "z": {}, "zng": {} } },
                         "links": { "z": "z", "zng": "z-ng" }
                     },
                     "1.3.0": {
+                        "license": "MIT",
                         "dependencies": {}
                     }
                 }
@@ -2357,6 +2382,7 @@ mod tests {
                     "name": "zlib",
                     "versions": {{
                         "1.3.1": {{
+                            "license": "MIT",
                             "dependencies": {{}},
                             "standards": {standards},
                             "links": {links}
@@ -2385,7 +2411,7 @@ mod tests {
                 r#"{
                 "schema": 1,
                 "name": "fmt",
-                "versions": { "10.2.1": { "dependencies": {} } }
+                "versions": { "10.2.1": { "license": "MIT", "dependencies": {} } }
             }"#,
             )
             .unwrap();
@@ -2407,6 +2433,7 @@ mod tests {
                 "schema": 1,
                 "name": "fmt",
                 "versions": {{ "10.2.1": {{
+                    "license": "MIT",
                     "dependencies": {{}},
                     "upstream": {{
                         "url": "https://example.com/fmt-10.2.1.tar.gz",
@@ -2442,7 +2469,7 @@ mod tests {
                 r#"{
                 "schema": 1,
                 "name": "fmt",
-                "versions": { "10.2.1": { "dependencies": {} } }
+                "versions": { "10.2.1": { "license": "MIT", "dependencies": {} } }
             }"#,
             )
             .unwrap();
@@ -2465,6 +2492,7 @@ mod tests {
                 "schema": 1,
                 "name": "fmt",
                 "versions": {{ "10.2.1": {{
+                    "license": "MIT",
                     "dependencies": {{}},
                     "upstream": {{
                         "url": "http://example.com/fmt.tar.gz",
@@ -2479,11 +2507,10 @@ mod tests {
         assert!(err.to_string().contains("https"), "unexpected error: {err}");
     }
 
-    /// A published `license` loads as written and, while the
-    /// private-alpha leniency lasts, an entry without one loads as
-    /// unspecified.  The reader does
-    /// not validate the value: an identifier newer than this build's
-    /// SPDX lists must not make the package unresolvable.
+    /// A published `license` loads as written, and an entry without
+    /// one is refused.  The reader does not validate the value: an
+    /// identifier newer than this build's SPDX lists must not make the
+    /// package unresolvable.
     #[test]
     fn loads_the_declared_license_without_validating_it() {
         let load_with = |version_fields: &str| {
@@ -2507,13 +2534,15 @@ mod tests {
             "Not-Yet-Listed-1.0",
         ] {
             assert_eq!(
-                load_with(&format!(r#", "license": "{license}""#))
-                    .unwrap()
-                    .as_deref(),
-                Some(license)
+                load_with(&format!(r#", "license": "{license}""#)).unwrap(),
+                license
             );
         }
-        assert_eq!(load_with("").unwrap(), None);
+        let err = load_with("").unwrap_err();
+        assert!(
+            err.to_string().contains("missing field `license`"),
+            "unexpected error: {err}"
+        );
     }
 
     /// A populated `max` loads as a bounded requirement; an empty
@@ -2528,6 +2557,7 @@ mod tests {
                 "name": "fmt",
                 "versions": {
                     "1.0.0": {
+                        "license": "MIT",
                         "dependencies": {},
                         "standards": {
                             "targets": {
@@ -2559,6 +2589,7 @@ mod tests {
                 "name": "fmt",
                 "versions": {
                     "1.0.0": {
+                        "license": "MIT",
                         "dependencies": {},
                         "standards": {
                             "targets": {
@@ -2595,6 +2626,7 @@ mod tests {
                 "name": "fmt",
                 "versions": {
                     "1.0.0": {
+                        "license": "MIT",
                         "dependencies": {},
                         "standards": { "targets": { "lib": { "interface": { "c++": "c++17" } } } }
                     }
@@ -2619,7 +2651,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join(", ");
         format!(
-            r#"{{ "schema": 1, "name": "{name}", "versions": {{ "1.0.0": {{ "dependencies": {{ {deps} }}, "yanked": {yanked} }} }} }}"#
+            r#"{{ "schema": 1, "name": "{name}", "versions": {{ "1.0.0": {{ "license": "MIT", "dependencies": {{ {deps} }}, "yanked": {yanked} }} }} }}"#
         )
     }
 

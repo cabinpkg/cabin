@@ -1425,6 +1425,7 @@ mod tests {
             "name": "mixed",
             "versions": {
                 "1.0.0": {
+                    "license": "MIT",
                     "dependencies": {},
                     "standards": {
                         "targets": {
@@ -1473,6 +1474,7 @@ mod tests {
             "name": "zlib",
             "versions": {
                 "1.3.1": {
+                    "license": "MIT",
                     "dependencies": {},
                     "standards": { "targets": { "z": {} } },
                     "links": { "z": "z" }
@@ -1574,8 +1576,8 @@ mod tests {
             "schema": 1,
             "name": "fmt",
             "versions": {
-                "1.0.0": { "dependencies": { "ghost": "^1" }, "yanked": true },
-                "1.1.0": { "dependencies": {} }
+                "1.0.0": { "license": "MIT", "dependencies": { "ghost": "^1" }, "yanked": true },
+                "1.1.0": { "license": "MIT", "dependencies": {} }
             }
         }"#;
         let server = StaticRegistry::start(CONFIG, "fmt", PACKAGE);
@@ -1609,7 +1611,7 @@ mod tests {
         const PACKAGE: &str = r#"{
             "schema": 1,
             "name": "fmt",
-            "versions": { "1.0.0": { "dependencies": { "ghost": "^1" } } }
+            "versions": { "1.0.0": { "license": "MIT", "dependencies": { "ghost": "^1" } } }
         }"#;
         let server = StaticRegistry::start(CONFIG, "fmt", PACKAGE);
         let index = HttpIndex::open(&server.url, HttpClient::new()).unwrap();
@@ -1824,6 +1826,7 @@ mod tests {
             "name": "fmtlib/fmt",
             "versions": {
                 "10.2.1": {
+                    "license": "MIT",
                     "dependencies": {},
                     "revision": "0000000000000000",
                     "revisions": {
