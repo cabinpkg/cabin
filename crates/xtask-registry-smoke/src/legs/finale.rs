@@ -1648,7 +1648,6 @@ mod tests {
     }
 
     const SNAPSHOT: &str = r#"{
-      "storage": [],
       "ops": [{"pool": "b_ordinary", "used": 7, "window": "2026-08"}]
     }"#;
 

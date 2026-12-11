@@ -62,11 +62,8 @@ const RATE_LIMITERS: [&str; 2] = ["OIDC_LIMITER", "JWKS_LIMITER"];
 
 /// The exact sets the Rust code reads. A misspelled name parses fine and
 /// is silently ignored while the operator believes the override is live.
-const LIMIT_VARS: [&str; 15] = [
-    // src/governor.rs storage_env_var / op_env_var
-    "GOVERNOR_STORAGE_PRIMARY_BYTES",
-    "GOVERNOR_STORAGE_BACKUP_BYTES",
-    "GOVERNOR_STORAGE_DUMP_BYTES",
+const LIMIT_VARS: [&str; 12] = [
+    // src/governor.rs op_env_var
     "GOVERNOR_R2_CLASS_A_PUBLISH_MONTH",
     "GOVERNOR_R2_CLASS_A_INFRA_MONTH",
     "GOVERNOR_R2_CLASS_B_ORDINARY_MONTH",

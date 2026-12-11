@@ -119,7 +119,6 @@ fn admission(reads: u32, writes: u32) -> Decision {
                 principal_cap: None,
             },
         ],
-        ..Decision::default()
     }
 }
 

@@ -21,8 +21,7 @@ use super::{
     post_json, read_meta, upsert_meta, web_origin,
 };
 
-/// One summary line of the governor's operation windows per pass, next
-/// to the analytics-based evaluation.
+/// One summary line of the governor's operation windows per pass.
 pub(super) async fn log_governor_usage(env: &Env) {
     let Some(snapshot) = governor_client::usage(env).await else {
         return;

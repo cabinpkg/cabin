@@ -13,14 +13,9 @@
 //!
 //! Invariants the engine maintains:
 //!
-//! - **Ledger is an upper bound of reality.** Committed plus reserved
-//!   usage never exceeds a pool's hard limit at admission time, and
-//!   every billable operation is recorded before (ops) or reserved
-//!   before / committed after (storage) the R2 call it pays for.
-//! - **Uncertainty is conservative.** A reservation is released only on
-//!   explicit proof (the guarded write was never initiated, or the
-//!   object was deleted); age alone never releases anything, and a
-//!   commit for bytes that exist in R2 is recorded even over the limit.
+//! - **Ledger is an upper bound of reality.** Consumption never exceeds
+//!   a pool's hard limit at admission time, and every billable
+//!   operation is recorded before the R2 call it pays for.
 //! - **Windows only roll forward.** A clock that regresses can never
 //!   reset an operation window and mint fresh allowance.
 
@@ -29,31 +24,6 @@ use serde::{Deserialize, Serialize};
 // ---------------------------------------------------------------------
 // Pools
 // ---------------------------------------------------------------------
-
-/// Storage pools: stocks of bytes, one ledger row per R2 object. No
-/// caller reserves storage: the publish admission bounds stored bytes
-/// in D1 (`crate::quota`), so the pools remain only as the engine's
-/// storage half.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StoragePool {
-    /// Archive objects.
-    Primary,
-    /// Copies of verified archives.
-    Backup,
-    /// Database dumps and their sidecars.
-    Dump,
-}
-
-impl StoragePool {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            StoragePool::Primary => "primary",
-            StoragePool::Backup => "backup",
-            StoragePool::Dump => "dump",
-        }
-    }
-}
 
 /// Billable-operation pools: monthly flows, consumed immediately before
 /// each billable R2 call. Split so abuse of one channel can exhaust
@@ -102,11 +72,6 @@ impl OpPool {
 /// Every limit is clamped here and `validate` bounds per-request amounts
 /// by it (or by `MAX_CONSUME_N`), so the guarded `used + n <= limit`
 /// cannot overflow `i64` and keeps `used` at most this value.
-/// `SUM(bytes)` has no such bound: commits never refuse, so it can pass
-/// a limit.  The storage admission `SUM(bytes) + n` stays in range while
-/// the ledger total, a sum of recorded object sizes, stays within the
-/// `i64::MAX - LIMIT_CLAMP` (about 6.9e18 bytes) of headroom the clamp
-/// leaves.
 const LIMIT_CLAMP: u64 = i64::MAX as u64 / 4;
 
 /// Hard per-pool ceilings. Env-overridable (`GOVERNOR_*`; see
@@ -120,9 +85,6 @@ const LIMIT_CLAMP: u64 = i64::MAX as u64 / 4;
 /// through yanks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    pub storage_primary_bytes: u64,
-    pub storage_backup_bytes: u64,
-    pub storage_dump_bytes: u64,
     pub a_publish_month: u64,
     pub a_infra_month: u64,
     pub b_ordinary_month: u64,
@@ -135,9 +97,6 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Limits {
-            storage_primary_bytes: 4 * 1024 * 1024 * 1024,
-            storage_backup_bytes: 4 * 1024 * 1024 * 1024,
-            storage_dump_bytes: 512 * 1024 * 1024,
             a_publish_month: 200_000,
             a_infra_month: 500_000,
             b_ordinary_month: 4_000_000,
@@ -150,14 +109,6 @@ impl Default for Limits {
 }
 
 /// One pool's env var name, for [`Limits::from_lookup`] and the docs.
-pub fn storage_env_var(pool: StoragePool) -> &'static str {
-    match pool {
-        StoragePool::Primary => "GOVERNOR_STORAGE_PRIMARY_BYTES",
-        StoragePool::Backup => "GOVERNOR_STORAGE_BACKUP_BYTES",
-        StoragePool::Dump => "GOVERNOR_STORAGE_DUMP_BYTES",
-    }
-}
-
 pub fn op_env_var(pool: OpPool) -> &'static str {
     match pool {
         OpPool::APublish => "GOVERNOR_R2_CLASS_A_PUBLISH_MONTH",
@@ -171,14 +122,6 @@ pub fn op_env_var(pool: OpPool) -> &'static str {
 }
 
 impl Limits {
-    fn storage_limit(&self, pool: StoragePool) -> u64 {
-        match pool {
-            StoragePool::Primary => self.storage_primary_bytes,
-            StoragePool::Backup => self.storage_backup_bytes,
-            StoragePool::Dump => self.storage_dump_bytes,
-        }
-    }
-
     fn op_limit(&self, pool: OpPool) -> u64 {
         match pool {
             OpPool::APublish => self.a_publish_month,
@@ -214,18 +157,6 @@ impl Limits {
             .min(LIMIT_CLAMP)
         };
         Limits {
-            storage_primary_bytes: read(
-                storage_env_var(StoragePool::Primary),
-                defaults.storage_primary_bytes,
-            ),
-            storage_backup_bytes: read(
-                storage_env_var(StoragePool::Backup),
-                defaults.storage_backup_bytes,
-            ),
-            storage_dump_bytes: read(
-                storage_env_var(StoragePool::Dump),
-                defaults.storage_dump_bytes,
-            ),
             a_publish_month: read(op_env_var(OpPool::APublish), defaults.a_publish_month),
             a_infra_month: read(op_env_var(OpPool::AInfra), defaults.a_infra_month),
             b_ordinary_month: read(op_env_var(OpPool::BOrdinary), defaults.b_ordinary_month),
@@ -259,54 +190,15 @@ pub struct Consume {
     pub principal_cap: Option<u64>,
 }
 
-/// One storage reservation: capacity taken before the R2 write, keyed
-/// by the object key so retries and concurrent identical writes share
-/// one row instead of double-counting.
+/// One atomic multi-pool decision: all-or-nothing, so on any refusal
+/// the engine compensates what it already applied and reports the
+/// refusal. A crash between steps can only leave extra consumption
+/// behind - conservative, never unaccounted spend.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Reserve {
-    pub pool: StoragePool,
-    pub key: String,
-    pub bytes: u64,
-}
-
-/// One storage commit: the write's outcome is known (the object exists
-/// and is referenced), so the reservation becomes durable usage. A
-/// commit never refuses - the bytes exist in R2, and refusing to record
-/// reality would create unaccounted spend - so it may exceed the limit;
-/// admission catches up at the next reservation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Commit {
-    pub pool: StoragePool,
-    pub key: String,
-    pub bytes: u64,
-}
-
-/// One storage release. Only ever sent with proof: the guarded write
-/// was never initiated, or the object was affirmatively deleted from
-/// R2. Idempotent; releasing an unknown key is a no-op.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Release {
-    pub pool: StoragePool,
-    pub key: String,
-}
-
-/// One atomic multi-resource decision. The refusable parts (`consume`
-/// and `reserve`) are all-or-nothing: on any refusal the engine
-/// compensates what it already applied and reports the refusal.
-/// `commit` and `release` always apply (they record reality). A crash
-/// between steps can only leave extra consumption or an extra
-/// reservation behind - conservative, never unaccounted spend.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Decision {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub consume: Vec<Consume>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub reserve: Vec<Reserve>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub commit: Vec<Commit>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub release: Vec<Release>,
 }
 
 /// Why a decision was refused. `PrincipalExhausted` maps to a per-user
@@ -321,12 +213,6 @@ pub enum Refusal {
     PrincipalExhausted {
         pool: String,
         retry_after_secs: u64,
-    },
-    /// The key is already reserved or committed with different bytes:
-    /// a caller bug or corruption, never silently merged.
-    KeyConflict {
-        pool: String,
-        key: String,
     },
     /// A structurally invalid request (bad amounts, missing cap).
     Invalid {
@@ -407,13 +293,6 @@ pub trait Store {
 /// Idempotent schema, applied on every Durable Object start so a fresh
 /// or reinitialized object recreates its tables before serving.
 pub const SCHEMA: &[&str] = &[
-    "CREATE TABLE IF NOT EXISTS objects (
-        pool TEXT NOT NULL,
-        key TEXT NOT NULL,
-        bytes INTEGER NOT NULL,
-        state TEXT NOT NULL CHECK (state IN ('reserved', 'committed')),
-        updated_at TEXT NOT NULL,
-        PRIMARY KEY (pool, key))",
     "CREATE TABLE IF NOT EXISTS op_windows (
         pool TEXT PRIMARY KEY,
         window TEXT NOT NULL,
@@ -425,25 +304,6 @@ pub const SCHEMA: &[&str] = &[
         used INTEGER NOT NULL,
         PRIMARY KEY (pool, principal))",
 ];
-
-const OBJECT_STATE: &str = "SELECT bytes, state FROM objects WHERE pool = ?1 AND key = ?2";
-
-/// Admission-guarded reservation: inserts only while the pool's total
-/// (reserved plus committed) stays within the hard limit.
-const RESERVE_OBJECT: &str = "INSERT INTO objects (pool, key, bytes, state, updated_at)
-     SELECT ?1, ?2, ?3, 'reserved', ?4
-     WHERE (SELECT COALESCE(SUM(bytes), 0) FROM objects WHERE pool = ?1) + ?3 <= ?5";
-
-/// The conservative commit upsert: records reality, never refuses.
-/// `MAX` keeps the larger byte count if the stored row disagrees.
-const COMMIT_OBJECT: &str = "INSERT INTO objects (pool, key, bytes, state, updated_at)
-     VALUES (?1, ?2, ?3, 'committed', ?4)
-     ON CONFLICT (pool, key) DO UPDATE SET
-     state = 'committed',
-     bytes = MAX(objects.bytes, excluded.bytes),
-     updated_at = excluded.updated_at";
-
-const RELEASE_OBJECT: &str = "DELETE FROM objects WHERE pool = ?1 AND key = ?2";
 
 /// Forward-only window rollover: a regressed clock can never reset a
 /// window and mint fresh allowance.
@@ -469,25 +329,7 @@ const CONSUME_PRINCIPAL: &str = "UPDATE principal_windows SET used = used + ?3
 const UNCONSUME_PRINCIPAL: &str = "UPDATE principal_windows SET used = MAX(used - ?3, 0)
      WHERE pool = ?1 AND principal = ?2";
 
-const STORAGE_USAGE: &str = "SELECT pool, state, COALESCE(SUM(bytes), 0) AS bytes,
-     COUNT(*) AS objects FROM objects GROUP BY pool, state ORDER BY pool, state";
-
 const OP_USAGE: &str = "SELECT pool, window, used FROM op_windows ORDER BY pool";
-
-const OBJECT_KEYS: &str = "SELECT key, bytes, state FROM objects WHERE pool = ?1 ORDER BY key";
-
-/// Stale fairness rows carry no meaning once their day passed.
-const PRUNE_PRINCIPAL_WINDOWS: &str = "DELETE FROM principal_windows WHERE window < ?1";
-
-// The pre-launch ledger wipe; `wipe` documents the guard and why
-// `op_windows` survive. Every storage row may go because the registry
-// wipe empties both buckets and the operator command proves them empty
-// before and after posting, so the ledger never understates an object
-// that still bills; reconciliation rebuilds whatever the fresh registry
-// accrues. Daily `principal_windows` are fairness-only (they never grant
-// pool allowance), so clearing them is harmless.
-const WIPE_OBJECTS: &str = "DELETE FROM objects";
-const WIPE_PRINCIPAL_WINDOWS: &str = "DELETE FROM principal_windows";
 
 // ---------------------------------------------------------------------
 // Windows
@@ -530,28 +372,7 @@ pub fn secs_to_next_utc_day(now_iso: &str) -> u64 {
 // Engine
 // ---------------------------------------------------------------------
 
-#[derive(Deserialize)]
-struct ObjectRow {
-    bytes: i64,
-}
-
-fn object_state(
-    store: &mut impl Store,
-    pool: &str,
-    key: &str,
-) -> Result<Option<ObjectRow>, String> {
-    let rows = store.rows(OBJECT_STATE, &[pool.into(), key.into()])?;
-    match rows.into_iter().next() {
-        None => Ok(None),
-        Some(row) => serde_json::from_value(row)
-            .map(Some)
-            .map_err(|err| format!("object row did not parse: {err}")),
-    }
-}
-
-/// What [`decide`] applied before a refusal, for compensation. Only
-/// fresh effects are undone: an idempotent reserve that matched an
-/// existing row must never delete it.
+/// What [`decide`] applied before a refusal, for compensation.
 enum Applied {
     Ops {
         pool: OpPool,
@@ -561,10 +382,6 @@ enum Applied {
         pool: OpPool,
         principal: String,
         n: i64,
-    },
-    Reserved {
-        pool: StoragePool,
-        key: String,
     },
 }
 
@@ -579,9 +396,6 @@ fn compensate(store: &mut impl Store, applied: &[Applied]) -> Result<(), String>
                     UNCONSUME_PRINCIPAL,
                     &[pool.as_str().into(), principal.as_str().into(), (*n).into()],
                 )?;
-            }
-            Applied::Reserved { pool, key } => {
-                store.exec(RELEASE_OBJECT, &[pool.as_str().into(), key.as_str().into()])?;
             }
         }
     }
@@ -603,61 +417,6 @@ fn validate(decision: &Decision) -> Result<(), Refusal> {
         }
         if consume.principal_cap.is_some_and(|cap| cap > LIMIT_CLAMP) {
             return Err(invalid("principal_cap out of range"));
-        }
-    }
-    for (key, bytes) in decision
-        .reserve
-        .iter()
-        .map(|r| (&r.key, r.bytes))
-        .chain(decision.commit.iter().map(|c| (&c.key, c.bytes)))
-    {
-        if key.is_empty() || key.len() > 512 {
-            return Err(invalid("object key length out of range"));
-        }
-        // Zero is never a real archive, dump, or sidecar: a profile zip
-        // is at least its 22-byte end record. Admitting a zero-byte
-        // object inserts a phantom row that later `KeyConflict`s a real
-        // reserve of the same content-addressed key. The upper bound
-        // keeps the admission arithmetic overflow-free (the same clamp
-        // the limits get); anything a configured pool could actually
-        // admit passes.
-        if bytes == 0 || bytes > LIMIT_CLAMP {
-            return Err(invalid("object bytes out of range"));
-        }
-    }
-    for release in &decision.release {
-        if release.key.is_empty() || release.key.len() > 512 {
-            return Err(invalid("object key length out of range"));
-        }
-    }
-    // Each (pool, key) takes part in at most one storage operation per
-    // decision. Reserve and commit add usage; release removes it. Mixed
-    // for one key they have no conservative direction: `decide` applies
-    // commits before releases, so a commit and a release of one key
-    // would delete the ledger row of an object that still exists in R2,
-    // an under-count that mints free capacity. Real callers send the
-    // reserve before the R2 write and the commit or release in a later
-    // decision, so a repeated key is a caller bug and is refused.
-    let mut seen: std::collections::HashSet<(&str, &str)> = std::collections::HashSet::new();
-    for entry in decision
-        .reserve
-        .iter()
-        .map(|r| (r.pool.as_str(), r.key.as_str()))
-        .chain(
-            decision
-                .commit
-                .iter()
-                .map(|c| (c.pool.as_str(), c.key.as_str())),
-        )
-        .chain(
-            decision
-                .release
-                .iter()
-                .map(|r| (r.pool.as_str(), r.key.as_str())),
-        )
-    {
-        if !seen.insert(entry) {
-            return Err(invalid("a storage key appears in more than one operation"));
         }
     }
     Ok(())
@@ -718,58 +477,8 @@ fn apply_consume(
     Ok(None)
 }
 
-/// One reserve item: idempotent against an existing row with the same
-/// bytes (retries and concurrent identical writes share the
-/// content-addressed key), a conflict on different bytes, and an
-/// admission-guarded insert otherwise.
-fn apply_reserve(
-    store: &mut impl Store,
-    limits: &Limits,
-    now_iso: &str,
-    reserve: &Reserve,
-    applied: &mut Vec<Applied>,
-) -> Result<Option<Refusal>, String> {
-    let pool = reserve.pool;
-    #[allow(clippy::cast_possible_wrap)] // validated <= LIMIT_CLAMP
-    let bytes = reserve.bytes as i64;
-    match object_state(store, pool.as_str(), &reserve.key)? {
-        Some(row) if row.bytes == bytes => return Ok(None),
-        Some(_) => {
-            return Ok(Some(Refusal::KeyConflict {
-                pool: pool.as_str().to_owned(),
-                key: reserve.key.clone(),
-            }));
-        }
-        None => {}
-    }
-    #[allow(clippy::cast_possible_wrap)] // clamped to LIMIT_CLAMP
-    let limit = limits.storage_limit(pool) as i64;
-    let changed = store.exec(
-        RESERVE_OBJECT,
-        &[
-            pool.as_str().into(),
-            reserve.key.as_str().into(),
-            bytes.into(),
-            now_iso.into(),
-            limit.into(),
-        ],
-    )?;
-    if changed == 0 {
-        return Ok(Some(Refusal::PoolExhausted {
-            pool: pool.as_str().to_owned(),
-        }));
-    }
-    applied.push(Applied::Reserved {
-        pool,
-        key: reserve.key.clone(),
-    });
-    Ok(None)
-}
-
-/// Applies one decision. Refusable parts (consumes, then reserves) are
-/// all-or-nothing: a refusal compensates every fresh effect this call
-/// applied and reports the first refusal. Commits and releases always
-/// apply, after the refusable parts succeeded.
+/// Applies one decision. It is all-or-nothing: a refusal compensates
+/// every effect this call applied and reports the first refusal.
 ///
 /// # Errors
 ///
@@ -801,47 +510,12 @@ pub fn decide(
             return Ok(Outcome::refused(refusal));
         }
     }
-    for reserve in &decision.reserve {
-        if let Some(refusal) = apply_reserve(store, limits, now_iso, reserve, &mut applied)? {
-            compensate(store, &applied)?;
-            return Ok(Outcome::refused(refusal));
-        }
-    }
-
-    for commit in &decision.commit {
-        #[allow(clippy::cast_possible_wrap)] // validated <= LIMIT_CLAMP
-        let bytes = commit.bytes as i64;
-        store.exec(
-            COMMIT_OBJECT,
-            &[
-                commit.pool.as_str().into(),
-                commit.key.as_str().into(),
-                bytes.into(),
-                now_iso.into(),
-            ],
-        )?;
-    }
-    for release in &decision.release {
-        store.exec(
-            RELEASE_OBJECT,
-            &[release.pool.as_str().into(), release.key.as_str().into()],
-        )?;
-    }
     Ok(Outcome::allowed())
 }
 
 // ---------------------------------------------------------------------
 // Usage and reconciliation
 // ---------------------------------------------------------------------
-
-/// One storage pool's usage split by state.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StorageUsage {
-    pub pool: String,
-    pub state: String,
-    pub bytes: u64,
-    pub objects: u64,
-}
 
 /// One op pool's window and consumption.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -855,16 +529,7 @@ pub struct OpUsage {
 /// operator see it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UsageSnapshot {
-    pub storage: Vec<StorageUsage>,
     pub ops: Vec<OpUsage>,
-}
-
-#[derive(Deserialize)]
-struct StorageUsageRow {
-    pool: String,
-    state: String,
-    bytes: i64,
-    objects: i64,
 }
 
 #[derive(Deserialize)]
@@ -881,20 +546,6 @@ struct OpUsageRow {
 /// Storage-level failure.
 pub fn usage(store: &mut impl Store) -> Result<UsageSnapshot, String> {
     let non_negative = |value: i64| u64::try_from(value).unwrap_or(0);
-    let storage = store
-        .rows(STORAGE_USAGE, &[])?
-        .into_iter()
-        .map(|row| {
-            serde_json::from_value::<StorageUsageRow>(row)
-                .map(|row| StorageUsage {
-                    pool: row.pool,
-                    state: row.state,
-                    bytes: non_negative(row.bytes),
-                    objects: non_negative(row.objects),
-                })
-                .map_err(|err| format!("storage usage row did not parse: {err}"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
     let ops = store
         .rows(OP_USAGE, &[])?
         .into_iter()
@@ -908,139 +559,7 @@ pub fn usage(store: &mut impl Store) -> Result<UsageSnapshot, String> {
                 .map_err(|err| format!("op usage row did not parse: {err}"))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(UsageSnapshot { storage, ops })
-}
-
-/// One live object per D1's authoritative view, for reconciliation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LiveObject {
-    pub key: String,
-    pub bytes: u64,
-}
-
-/// A reconciliation request: the authoritative live set for one pool.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReconcileRequest {
-    pub pool: StoragePool,
-    pub live: Vec<LiveObject>,
-}
-
-/// What reconciliation changed and what it can only report.
-/// **Increase-only by design**: every object the authoritative set
-/// proves live is committed through the conservative upsert (missing
-/// rows appear, reserved rows a lost acknowledgement stranded settle,
-/// byte counts only ever grow); ledger entries the set does not name
-/// are reported (candidate orphans or leaked reservations), never
-/// released - a decrease needs proof the object is gone, which is the
-/// operator's explicit release (`docs/runbook.md`, "The cost governor").
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReconcileReport {
-    /// Keys newly recorded as committed (ledger was missing them).
-    pub added: Vec<String>,
-    /// Ledger keys the authoritative set does not name.
-    pub unreferenced: Vec<String>,
-    /// Keys present in both but with differing byte counts (kept at
-    /// the larger of the two; reported for the operator).
-    pub mismatched: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct ObjectKeyRow {
-    key: String,
-    bytes: i64,
-}
-
-/// Applies one reconciliation pass for a pool.
-///
-/// # Errors
-///
-/// Storage-level failure.
-pub fn reconcile(
-    store: &mut impl Store,
-    now_iso: &str,
-    request: &ReconcileRequest,
-) -> Result<ReconcileReport, String> {
-    let pool = request.pool.as_str();
-    let ledger = store
-        .rows(OBJECT_KEYS, &[pool.into()])?
-        .into_iter()
-        .map(|row| {
-            serde_json::from_value::<ObjectKeyRow>(row)
-                .map_err(|err| format!("object row did not parse: {err}"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let ledger_bytes: std::collections::HashMap<&str, i64> = ledger
-        .iter()
-        .map(|row| (row.key.as_str(), row.bytes))
-        .collect();
-
-    let mut report = ReconcileReport {
-        added: Vec::new(),
-        unreferenced: Vec::new(),
-        mismatched: Vec::new(),
-    };
-    // A live object is a real R2 object, and a real archive or dump is
-    // never empty; a zero-byte entry is corrupt D1 data, so drop it
-    // rather than commit the phantom row `validate` forbids on the
-    // request path (a 0-byte committed row would later `KeyConflict` a
-    // real reserve of the same content-addressed key). A dropped key
-    // that carries a ledger row is reported `unreferenced` for the
-    // operator, exactly like any other entry the live set does not name.
-    let live: Vec<&LiveObject> = request.live.iter().filter(|obj| obj.bytes > 0).collect();
-    for obj in &live {
-        // Reality is never clamped downward: the request-path item cap
-        // does not apply here, because recording less than an object's
-        // true size would make the ledger understate R2.
-        let bytes = i64::try_from(obj.bytes).unwrap_or(i64::MAX);
-        match ledger_bytes.get(obj.key.as_str()) {
-            None => report.added.push(obj.key.clone()),
-            Some(&stored) if stored != bytes => report.mismatched.push(obj.key.clone()),
-            Some(_) => {}
-        }
-        // The settle path's commit upsert (see `ReconcileReport`).
-        store.exec(
-            COMMIT_OBJECT,
-            &[
-                pool.into(),
-                obj.key.as_str().into(),
-                bytes.into(),
-                now_iso.into(),
-            ],
-        )?;
-    }
-    let live_keys: std::collections::HashSet<&str> =
-        live.iter().map(|obj| obj.key.as_str()).collect();
-    for row in &ledger {
-        if !live_keys.contains(row.key.as_str()) {
-            report.unreferenced.push(row.key.clone());
-        }
-    }
-    // Fairness rows from past days are dead weight; prune them here so
-    // the table stays bounded by the active principal count.
-    if let Some(day) = utc_day(now_iso) {
-        store.exec(PRUNE_PRINCIPAL_WINDOWS, &[day.into()])?;
-    }
-    Ok(report)
-}
-
-/// Clears the storage ledger of every pool - `primary`, `backup` and
-/// `dump` - and the daily fairness windows. The caller owns the guard:
-/// this is the pre-launch registry wipe's companion, which empties both
-/// buckets, and must never run against a launched registry
-/// (`docs/runbook.md`, "Wipe procedure (pre-launch only)"). The monthly
-/// `op_windows` survive on purpose: they mirror R2 operations
-/// Cloudflare already metered this month and cannot be rebuilt (R2
-/// exposes no per-pool op counter), so zeroing them would mint fresh
-/// monthly allowance for spend that already happened.
-///
-/// # Errors
-///
-/// Storage-level failure.
-pub fn wipe(store: &mut impl Store) -> Result<(), String> {
-    store.exec(WIPE_OBJECTS, &[])?;
-    store.exec(WIPE_PRINCIPAL_WINDOWS, &[])?;
-    Ok(())
+    Ok(UsageSnapshot { ops })
 }
 
 #[cfg(test)]
@@ -1128,9 +647,6 @@ mod tests {
 
     fn small_limits() -> Limits {
         Limits {
-            storage_primary_bytes: 100,
-            storage_backup_bytes: 50,
-            storage_dump_bytes: 30,
             a_publish_month: 5,
             a_infra_month: 5,
             b_ordinary_month: 5,
@@ -1149,7 +665,6 @@ mod tests {
                 principal: None,
                 principal_cap: None,
             }],
-            ..Decision::default()
         }
     }
 
@@ -1161,50 +676,7 @@ mod tests {
                 principal: Some(principal.to_owned()),
                 principal_cap: Some(cap),
             }],
-            ..Decision::default()
         }
-    }
-
-    fn reserve(pool: StoragePool, key: &str, bytes: u64) -> Decision {
-        Decision {
-            reserve: vec![Reserve {
-                pool,
-                key: key.to_owned(),
-                bytes,
-            }],
-            ..Decision::default()
-        }
-    }
-
-    fn commit(pool: StoragePool, key: &str, bytes: u64) -> Decision {
-        Decision {
-            commit: vec![Commit {
-                pool,
-                key: key.to_owned(),
-                bytes,
-            }],
-            ..Decision::default()
-        }
-    }
-
-    fn release(pool: StoragePool, key: &str) -> Decision {
-        Decision {
-            release: vec![Release {
-                pool,
-                key: key.to_owned(),
-            }],
-            ..Decision::default()
-        }
-    }
-
-    fn pool_bytes(store: &mut Sqlite, pool: StoragePool) -> u64 {
-        usage(store)
-            .expect("usage reads")
-            .storage
-            .iter()
-            .filter(|row| row.pool == pool.as_str())
-            .map(|row| row.bytes)
-            .sum()
     }
 
     fn pool_used(store: &mut Sqlite, pool: OpPool) -> u64 {
@@ -1227,119 +699,6 @@ mod tests {
         let outcome = decide(store, limits, NOW, decision).expect("decide runs");
         assert!(!outcome.ok, "expected a refusal");
         outcome.refusal.expect("refusal is reported")
-    }
-
-    #[test]
-    fn storage_admission_is_exact_at_the_limit() {
-        let mut store = Sqlite::new();
-        let limits = small_limits();
-        // Landing exactly on the limit is allowed; one byte over is not.
-        allowed(&mut store, &limits, &reserve(StoragePool::Primary, "a", 60));
-        allowed(&mut store, &limits, &reserve(StoragePool::Primary, "b", 40));
-        let refusal = refused(&mut store, &limits, &reserve(StoragePool::Primary, "c", 1));
-        assert_eq!(
-            refusal,
-            Refusal::PoolExhausted {
-                pool: "primary".to_owned()
-            }
-        );
-        assert_eq!(pool_bytes(&mut store, StoragePool::Primary), 100);
-    }
-
-    #[test]
-    fn reserved_and_committed_bytes_both_count_against_admission() {
-        let mut store = Sqlite::new();
-        let limits = small_limits();
-        allowed(&mut store, &limits, &reserve(StoragePool::Primary, "a", 60));
-        allowed(&mut store, &limits, &commit(StoragePool::Primary, "a", 60));
-        // 60 committed + 41 requested > 100: the committed bytes still
-        // gate admission.
-        let refusal = refused(&mut store, &limits, &reserve(StoragePool::Primary, "b", 41));
-        assert!(matches!(refusal, Refusal::PoolExhausted { .. }));
-    }
-
-    #[test]
-    fn reservation_is_idempotent_under_the_same_key_and_bytes() {
-        let mut store = Sqlite::new();
-        let limits = small_limits();
-        // Two concurrent identical publishes: the content-addressed key
-        // makes the second reserve a no-op instead of a double count.
-        allowed(&mut store, &limits, &reserve(StoragePool::Primary, "a", 90));
-        allowed(&mut store, &limits, &reserve(StoragePool::Primary, "a", 90));
-        assert_eq!(pool_bytes(&mut store, StoragePool::Primary), 90);
-        // Both publishes commit; the second commit is a no-op too.
-        allowed(&mut store, &limits, &commit(StoragePool::Primary, "a", 90));
-        allowed(&mut store, &limits, &commit(StoragePool::Primary, "a", 90));
-        assert_eq!(pool_bytes(&mut store, StoragePool::Primary), 90);
-    }
-
-    #[test]
-    fn conflicting_bytes_under_one_key_are_refused() {
-        let mut store = Sqlite::new();
-        let limits = small_limits();
-        allowed(&mut store, &limits, &reserve(StoragePool::Primary, "a", 10));
-        let refusal = refused(&mut store, &limits, &reserve(StoragePool::Primary, "a", 20));
-        assert_eq!(
-            refusal,
-            Refusal::KeyConflict {
-                pool: "primary".to_owned(),
-                key: "a".to_owned()
-            }
-        );
-        assert_eq!(pool_bytes(&mut store, StoragePool::Primary), 10);
-    }
-
-    #[test]
-    fn a_crashed_publish_keeps_its_reservation_until_explicit_release() {
-        let mut store = Sqlite::new();
-        let limits = small_limits();
-        // Reserve + R2 put, then crash before D1: the reservation stays,
-        // reducing allowance but never creating unaccounted spend.
-        allowed(&mut store, &limits, &reserve(StoragePool::Primary, "a", 70));
-        assert_eq!(pool_bytes(&mut store, StoragePool::Primary), 70);
-        // A retry of the same content heals it into committed state.
-        allowed(&mut store, &limits, &reserve(StoragePool::Primary, "a", 70));
-        allowed(&mut store, &limits, &commit(StoragePool::Primary, "a", 70));
-        let snapshot = usage(&mut store).expect("usage reads");
-        assert_eq!(snapshot.storage.len(), 1);
-        assert_eq!(snapshot.storage[0].state, "committed");
-        assert_eq!(snapshot.storage[0].bytes, 70);
-    }
-
-    #[test]
-    fn release_frees_capacity_and_is_idempotent() {
-        let mut store = Sqlite::new();
-        let limits = small_limits();
-        allowed(
-            &mut store,
-            &limits,
-            &reserve(StoragePool::Primary, "a", 100),
-        );
-        refused(&mut store, &limits, &reserve(StoragePool::Primary, "b", 1));
-        allowed(&mut store, &limits, &release(StoragePool::Primary, "a"));
-        allowed(&mut store, &limits, &release(StoragePool::Primary, "a"));
-        allowed(
-            &mut store,
-            &limits,
-            &reserve(StoragePool::Primary, "b", 100),
-        );
-    }
-
-    #[test]
-    fn commit_records_reality_even_over_the_limit() {
-        let mut store = Sqlite::new();
-        let limits = small_limits();
-        allowed(
-            &mut store,
-            &limits,
-            &reserve(StoragePool::Primary, "a", 100),
-        );
-        // A commit for bytes that exist in R2 must never be refused:
-        // refusing to record reality would create unaccounted spend.
-        allowed(&mut store, &limits, &commit(StoragePool::Primary, "b", 80));
-        assert_eq!(pool_bytes(&mut store, StoragePool::Primary), 180);
-        // Admission now refuses everything until usage drops.
-        refused(&mut store, &limits, &reserve(StoragePool::Primary, "c", 1));
     }
 
     #[test]
@@ -1370,10 +729,6 @@ mod tests {
         allowed(&mut store, &limits, &consume(OpPool::BSource, 5));
         allowed(&mut store, &limits, &consume(OpPool::BInfra, 5));
         allowed(&mut store, &limits, &consume(OpPool::AInfra, 5));
-        // Storage pools are isolated the same way.
-        allowed(&mut store, &limits, &reserve(StoragePool::Backup, "k", 50));
-        refused(&mut store, &limits, &reserve(StoragePool::Backup, "l", 1));
-        allowed(&mut store, &limits, &reserve(StoragePool::Dump, "d", 30));
     }
 
     #[test]
@@ -1381,28 +736,9 @@ mod tests {
         let mut store = Sqlite::new();
         let limits = small_limits();
         allowed(&mut store, &limits, &consume(OpPool::APublish, 4));
-        // consume would fit, reserve would not: nothing may stick.
-        let decision = Decision {
-            consume: vec![Consume {
-                pool: OpPool::APublish,
-                n: 1,
-                principal: None,
-                principal_cap: None,
-            }],
-            reserve: vec![Reserve {
-                pool: StoragePool::Primary,
-                key: "big".to_owned(),
-                bytes: 101,
-            }],
-            ..Decision::default()
-        };
-        refused(&mut store, &limits, &decision);
-        assert_eq!(pool_used(&mut store, OpPool::APublish), 4);
-        assert_eq!(pool_bytes(&mut store, StoragePool::Primary), 0);
-
-        // The reverse order of failure: reserve applied, second consume
-        // refused - the fresh reservation is compensated away too.
         allowed(&mut store, &limits, &consume(OpPool::BPublish, 5));
+        // The first consume fits, the second does not: the fresh first
+        // consume is compensated away too.
         let decision = Decision {
             consume: vec![
                 Consume {
@@ -1418,54 +754,10 @@ mod tests {
                     principal_cap: None,
                 },
             ],
-            reserve: vec![Reserve {
-                pool: StoragePool::Primary,
-                key: "ok".to_owned(),
-                bytes: 10,
-            }],
-            ..Decision::default()
         };
         refused(&mut store, &limits, &decision);
         assert_eq!(pool_used(&mut store, OpPool::APublish), 4);
-        assert_eq!(pool_bytes(&mut store, StoragePool::Primary), 0);
-    }
-
-    #[test]
-    fn compensation_never_deletes_a_preexisting_reservation() {
-        let mut store = Sqlite::new();
-        let limits = small_limits();
-        allowed(&mut store, &limits, &reserve(StoragePool::Primary, "a", 10));
-        // An idempotent re-reserve of "a" rides a decision whose second
-        // reserve is refused: compensation must delete only the fresh
-        // "b" row, never the pre-existing "a".
-        let decision = Decision {
-            reserve: vec![
-                Reserve {
-                    pool: StoragePool::Primary,
-                    key: "a".to_owned(),
-                    bytes: 10,
-                },
-                Reserve {
-                    pool: StoragePool::Primary,
-                    key: "b".to_owned(),
-                    bytes: 50,
-                },
-                Reserve {
-                    pool: StoragePool::Primary,
-                    key: "c".to_owned(),
-                    bytes: 41,
-                },
-            ],
-            ..Decision::default()
-        };
-        refused(&mut store, &limits, &decision);
-        assert_eq!(pool_bytes(&mut store, StoragePool::Primary), 10);
-        let snapshot = usage(&mut store).expect("usage reads");
-        assert_eq!(
-            snapshot.storage.len(),
-            1,
-            "only the pre-existing row remains"
-        );
+        assert_eq!(pool_used(&mut store, OpPool::BPublish), 5);
     }
 
     #[test]
@@ -1582,229 +874,26 @@ mod tests {
     }
 
     #[test]
-    fn reconcile_adds_missing_objects_and_only_reports_the_rest() {
-        let mut store = Sqlite::new();
-        let limits = small_limits();
-        allowed(
-            &mut store,
-            &limits,
-            &reserve(StoragePool::Primary, "orphan", 10),
-        );
-        allowed(
-            &mut store,
-            &limits,
-            &commit(StoragePool::Primary, "drifted", 10),
-        );
-        let report = reconcile(
-            &mut store,
-            NOW,
-            &ReconcileRequest {
-                pool: StoragePool::Primary,
-                live: vec![
-                    LiveObject {
-                        key: "missing".to_owned(),
-                        bytes: 30,
-                    },
-                    LiveObject {
-                        key: "drifted".to_owned(),
-                        bytes: 20,
-                    },
-                ],
-            },
-        )
-        .expect("reconcile runs");
-        // The live object the ledger lacked is now committed usage, and
-        // the understated byte count grew to the authoritative value:
-        // 30 (missing) + 20 (drifted, grown from 10) + 10 (orphan).
-        assert_eq!(report.added, vec!["missing".to_owned()]);
-        assert_eq!(report.mismatched, vec!["drifted".to_owned()]);
-        assert_eq!(pool_bytes(&mut store, StoragePool::Primary), 60);
-        // The unreferenced reservation is reported but never released.
-        assert_eq!(report.unreferenced, vec!["orphan".to_owned()]);
-        let snapshot = usage(&mut store).expect("usage reads");
-        assert!(
-            snapshot
-                .storage
-                .iter()
-                .any(|row| row.state == "reserved" && row.bytes == 10)
-        );
-    }
-
-    #[test]
-    fn reconcile_settles_a_stranded_reservation_the_live_set_proves() {
-        let mut store = Sqlite::new();
-        let limits = small_limits();
-        // A publish whose D1 rows landed but whose governor commit was
-        // lost: the live set names the key, so reconcile settles it.
-        allowed(&mut store, &limits, &reserve(StoragePool::Primary, "a", 10));
-        let report = reconcile(
-            &mut store,
-            NOW,
-            &ReconcileRequest {
-                pool: StoragePool::Primary,
-                live: vec![LiveObject {
-                    key: "a".to_owned(),
-                    bytes: 10,
-                }],
-            },
-        )
-        .expect("reconcile runs");
-        assert!(report.added.is_empty());
-        assert!(report.unreferenced.is_empty());
-        let snapshot = usage(&mut store).expect("usage reads");
-        assert_eq!(snapshot.storage.len(), 1);
-        assert_eq!(snapshot.storage[0].state, "committed");
-        assert_eq!(snapshot.storage[0].bytes, 10);
-    }
-
-    #[test]
-    fn reconcile_records_reality_beyond_the_request_item_cap() {
-        let mut store = Sqlite::new();
-        let report = reconcile(
-            &mut store,
-            NOW,
-            &ReconcileRequest {
-                pool: StoragePool::Primary,
-                live: vec![LiveObject {
-                    key: "huge".to_owned(),
-                    bytes: LIMIT_CLAMP + 1,
-                }],
-            },
-        )
-        .expect("reconcile runs");
-        assert_eq!(report.added, vec!["huge".to_owned()]);
-        assert_eq!(
-            pool_bytes(&mut store, StoragePool::Primary),
-            LIMIT_CLAMP + 1
-        );
-    }
-
-    #[test]
-    fn reconcile_skips_a_zero_byte_live_object() {
-        let mut store = Sqlite::new();
-        // A 0-byte "live" object is corrupt D1 data, which `validate`
-        // also refuses on the request path; reconcile skips the entry and
-        // records the rest.
-        let report = reconcile(
-            &mut store,
-            NOW,
-            &ReconcileRequest {
-                pool: StoragePool::Primary,
-                live: vec![
-                    LiveObject {
-                        key: "real".to_owned(),
-                        bytes: 10,
-                    },
-                    LiveObject {
-                        key: "empty".to_owned(),
-                        bytes: 0,
-                    },
-                ],
-            },
-        )
-        .expect("reconcile runs");
-        assert_eq!(report.added, vec!["real".to_owned()]);
-        assert_eq!(pool_bytes(&mut store, StoragePool::Primary), 10);
-        // Exactly one row exists; the empty key recorded nothing.
-        let snapshot = usage(&mut store).expect("usage reads");
-        assert_eq!(
-            snapshot.storage.iter().map(|row| row.objects).sum::<u64>(),
-            1
-        );
-    }
-
-    #[test]
-    fn reconcile_prunes_stale_fairness_rows() {
-        let mut store = Sqlite::new();
-        let limits = small_limits();
-        allowed(
-            &mut store,
-            &limits,
-            &consume_as(OpPool::BOrdinary, 1, "1", 5),
-        );
-        reconcile(
-            &mut store,
-            "2026-07-23T00:00:00.000Z",
-            &ReconcileRequest {
-                pool: StoragePool::Primary,
-                live: vec![],
-            },
-        )
-        .expect("reconcile runs");
-        let rows = store
-            .rows("SELECT COUNT(*) AS n FROM principal_windows", &[])
-            .expect("count reads");
-        assert_eq!(rows[0]["n"], serde_json::json!(0));
-    }
-
-    #[test]
-    fn wipe_clears_every_storage_pool_and_the_fairness_windows_but_keeps_op_windows() {
-        let mut store = Sqlite::new();
-        let limits = small_limits();
-        // Every storage pool full, one op pool exhausted, and one
-        // principal at its daily fairness cap in another op pool.
-        allowed(
-            &mut store,
-            &limits,
-            &reserve(StoragePool::Primary, "a", 100),
-        );
-        allowed(&mut store, &limits, &commit(StoragePool::Backup, "k", 50));
-        allowed(&mut store, &limits, &commit(StoragePool::Dump, "d", 30));
-        allowed(&mut store, &limits, &consume(OpPool::BOrdinary, 5));
-        allowed(&mut store, &limits, &consume_as(OpPool::BSource, 2, "1", 2));
-        for pool in [StoragePool::Primary, StoragePool::Backup, StoragePool::Dump] {
-            refused(&mut store, &limits, &reserve(pool, "more", 1));
-        }
-        refused(&mut store, &limits, &consume_as(OpPool::BSource, 1, "1", 2));
-
-        wipe(&mut store).expect("wipe runs");
-
-        // Every storage row is gone - the registry wipe emptied both
-        // buckets - so each pool's full capacity is free again.
-        let snapshot = usage(&mut store).expect("usage reads");
-        assert!(snapshot.storage.is_empty(), "{:?}", snapshot.storage);
-        allowed(
-            &mut store,
-            &limits,
-            &reserve(StoragePool::Primary, "b", 100),
-        );
-        allowed(&mut store, &limits, &commit(StoragePool::Backup, "k2", 50));
-        allowed(&mut store, &limits, &commit(StoragePool::Dump, "d2", 30));
-        // The daily fairness window restarted, so the capped principal
-        // is admitted again...
-        allowed(&mut store, &limits, &consume_as(OpPool::BSource, 2, "1", 2));
-        // ...but the monthly op windows survive: those operations were
-        // real R2 spend Cloudflare already metered this month, and
-        // reconciliation cannot rebuild op counters, so the wipe must
-        // not re-mint their allowance. The source pool counts on from
-        // 2, and the ordinary pool stays exhausted until the month
-        // rolls forward.
-        assert_eq!(pool_used(&mut store, OpPool::BSource), 4);
-        assert_eq!(pool_used(&mut store, OpPool::BOrdinary), 5);
-        refused(&mut store, &limits, &consume(OpPool::BOrdinary, 1));
-    }
-
-    #[test]
     fn malformed_limit_vars_fail_closed_to_zero() {
         let mut seen = Vec::new();
         let limits = Limits::from_lookup(
             |name| match name {
-                "GOVERNOR_STORAGE_PRIMARY_BYTES" => Some("not-a-number".to_owned()),
+                "GOVERNOR_R2_CLASS_B_SOURCE_MONTH" => Some("not-a-number".to_owned()),
                 "GOVERNOR_R2_CLASS_B_ORDINARY_MONTH" => Some("123".to_owned()),
                 _ => None,
             },
             |name| seen.push(name.to_owned()),
         );
         // Set-but-garbage is a hard-cap typo: block the pool loudly.
-        assert_eq!(limits.storage_primary_bytes, 0);
-        assert_eq!(seen, vec!["GOVERNOR_STORAGE_PRIMARY_BYTES".to_owned()]);
+        assert_eq!(limits.b_source_month, 0);
+        assert_eq!(seen, vec!["GOVERNOR_R2_CLASS_B_SOURCE_MONTH".to_owned()]);
         // Set-and-valid overrides; unset keeps the default.
         assert_eq!(limits.b_ordinary_month, 123);
         assert_eq!(limits.a_publish_month, Limits::default().a_publish_month);
 
         // A zero limit refuses everything on that pool.
         let mut store = Sqlite::new();
-        refused(&mut store, &limits, &reserve(StoragePool::Primary, "a", 1));
+        refused(&mut store, &limits, &consume(OpPool::BSource, 1));
     }
 
     #[test]
@@ -1814,8 +903,7 @@ mod tests {
         for decision in [
             consume(OpPool::BOrdinary, 0),
             consume(OpPool::BOrdinary, MAX_CONSUME_N + 1),
-            reserve(StoragePool::Primary, "", 1),
-            reserve(StoragePool::Primary, "k", LIMIT_CLAMP + 1),
+            consume_as(OpPool::BOrdinary, 1, "1", LIMIT_CLAMP + 1),
             Decision {
                 consume: vec![Consume {
                     pool: OpPool::BOrdinary,
@@ -1823,7 +911,6 @@ mod tests {
                     principal: Some("1".to_owned()),
                     principal_cap: None,
                 }],
-                ..Decision::default()
             },
         ] {
             let refusal = refused(&mut store, &limits, &decision);
@@ -1852,18 +939,10 @@ mod tests {
                 principal: Some("7".to_owned()),
                 principal_cap: Some(100),
             }],
-            reserve: vec![Reserve {
-                pool: StoragePool::Primary,
-                key: "blobs/sha256/ab".to_owned(),
-                bytes: 42,
-            }],
-            commit: vec![],
-            release: vec![],
         };
         let json = serde_json::to_string(&decision).expect("serializes");
         let back: Decision = serde_json::from_str(&json).expect("deserializes");
         assert_eq!(back.consume[0].pool, OpPool::BOrdinary);
-        assert_eq!(back.reserve[0].key, "blobs/sha256/ab");
         // Unknown fields are refused: the protocol stays narrow.
         assert!(serde_json::from_str::<Decision>(r#"{"steal":true}"#).is_err());
         let outcome = Outcome::refused(Refusal::PrincipalExhausted {
@@ -1880,110 +959,6 @@ mod tests {
                 retry_after_secs: 60
             })
         );
-    }
-
-    #[test]
-    fn a_key_cannot_be_committed_and_released_in_one_decision() {
-        let mut store = Sqlite::new();
-        let limits = small_limits();
-        // Applied together, the release would delete the committed row
-        // of an object still in R2 (see `validate`).
-        let commit_then_release = Decision {
-            commit: vec![Commit {
-                pool: StoragePool::Primary,
-                key: "k".to_owned(),
-                bytes: 50,
-            }],
-            release: vec![Release {
-                pool: StoragePool::Primary,
-                key: "k".to_owned(),
-            }],
-            ..Decision::default()
-        };
-        assert!(matches!(
-            refused(&mut store, &limits, &commit_then_release),
-            Refusal::Invalid { .. }
-        ));
-        // Nothing was applied: no committed row, no deletion.
-        assert_eq!(pool_bytes(&mut store, StoragePool::Primary), 0);
-
-        // reserve+release of one key, and a key duplicated in one list,
-        // are refused the same way.
-        let reserve_then_release = Decision {
-            reserve: vec![Reserve {
-                pool: StoragePool::Primary,
-                key: "k".to_owned(),
-                bytes: 50,
-            }],
-            release: vec![Release {
-                pool: StoragePool::Primary,
-                key: "k".to_owned(),
-            }],
-            ..Decision::default()
-        };
-        assert!(matches!(
-            refused(&mut store, &limits, &reserve_then_release),
-            Refusal::Invalid { .. }
-        ));
-
-        // Distinct keys across commit and release stay allowed: a real
-        // settle that commits one blob and releases another in one pass.
-        allowed(
-            &mut store,
-            &limits,
-            &reserve(StoragePool::Primary, "old", 10),
-        );
-        let distinct = Decision {
-            commit: vec![Commit {
-                pool: StoragePool::Primary,
-                key: "new".to_owned(),
-                bytes: 20,
-            }],
-            release: vec![Release {
-                pool: StoragePool::Primary,
-                key: "old".to_owned(),
-            }],
-            ..Decision::default()
-        };
-        allowed(&mut store, &limits, &distinct);
-        assert_eq!(pool_bytes(&mut store, StoragePool::Primary), 20);
-        // The same key under DIFFERENT pools is two distinct objects, so
-        // it stays allowed WITHIN one decision (the validator keys on
-        // pool AND key, not key alone).
-        let cross_pool = Decision {
-            reserve: vec![
-                Reserve {
-                    pool: StoragePool::Primary,
-                    key: "shared".to_owned(),
-                    bytes: 5,
-                },
-                Reserve {
-                    pool: StoragePool::Backup,
-                    key: "shared".to_owned(),
-                    bytes: 5,
-                },
-            ],
-            ..Decision::default()
-        };
-        allowed(&mut store, &limits, &cross_pool);
-    }
-
-    #[test]
-    fn a_zero_byte_object_is_refused() {
-        let mut store = Sqlite::new();
-        let limits = small_limits();
-        // No real archive, dump, or sidecar is empty; a 0-byte reserve
-        // would insert a phantom row that later conflicts a real
-        // reserve of the same content-addressed key.
-        assert!(matches!(
-            refused(&mut store, &limits, &reserve(StoragePool::Primary, "z", 0)),
-            Refusal::Invalid { .. }
-        ));
-        assert!(matches!(
-            refused(&mut store, &limits, &commit(StoragePool::Primary, "z", 0)),
-            Refusal::Invalid { .. }
-        ));
-        assert_eq!(pool_bytes(&mut store, StoragePool::Primary), 0);
     }
 
     /// A [`Store`] that injects one storage failure on the Nth
@@ -2036,7 +1011,7 @@ mod tests {
             &mut store,
             &small_limits(),
             NOW,
-            &reserve(StoragePool::Primary, "a", 10),
+            &consume(OpPool::APublish, 1),
         )
         .expect_err("a storage failure must not resolve to an allow");
         assert!(err.contains("injected"));
@@ -2044,25 +1019,12 @@ mod tests {
 
     #[test]
     fn a_failure_at_any_step_never_resolves_to_an_allow() {
-        // A consume+reserve issues four statements (roll, consume,
-        // state lookup, admission insert). Breaking ANY of them - even
-        // after the consume already applied - must never yield an
-        // allow; the caller treats the resulting error exactly like an
-        // unreachable governor and refuses.
-        let decision = Decision {
-            consume: vec![Consume {
-                pool: OpPool::APublish,
-                n: 1,
-                principal: None,
-                principal_cap: None,
-            }],
-            reserve: vec![Reserve {
-                pool: StoragePool::Primary,
-                key: "a".to_owned(),
-                bytes: 10,
-            }],
-            ..Decision::default()
-        };
+        // A fairness-charged consume issues four statements (window
+        // roll, charge, pool roll, pool consume). Breaking ANY of them -
+        // even after the first charge already applied - must never yield
+        // an allow; the caller treats the resulting error exactly like
+        // an unreachable governor and refuses.
+        let decision = consume_as(OpPool::APublish, 1, "1", 10);
         for nth in 0..4 {
             let mut store = Flaky::failing_on(nth);
             let result = decide(&mut store, &small_limits(), NOW, &decision);
@@ -2074,218 +1036,13 @@ mod tests {
     }
 
     #[test]
-    fn usage_and_reconcile_surface_storage_failure() {
-        // During a storage incident usage()/reconcile() must return Err,
-        // not an empty snapshot or report: the object then answers 500,
-        // so the admin route reports the governor unavailable and the
-        // cron logs that it did not answer, instead of showing an empty
-        // ledger.
+    fn usage_surfaces_storage_failure() {
+        // During a storage incident usage() must return Err, not an
+        // empty snapshot: the object then answers 500, so the admin
+        // route reports the governor unavailable and the cron logs that
+        // it did not answer, instead of showing an empty ledger.
         let mut store = Flaky::failing_on(0);
         assert!(usage(&mut store).is_err());
-        let mut store = Flaky::failing_on(0);
-        assert!(
-            reconcile(
-                &mut store,
-                NOW,
-                &ReconcileRequest {
-                    pool: StoragePool::Primary,
-                    live: vec![],
-                },
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn releasing_a_committed_object_frees_capacity() {
-        let mut store = Sqlite::new();
-        let limits = small_limits(); // dump limit 30
-        // RELEASE_OBJECT is state-agnostic; the operator's evidence-
-        // backed release frees COMMITTED rows, not just reserved ones.
-        // A "safety" refactor to delete
-        // only reserved rows would silently leak the dump/backup pools.
-        allowed(&mut store, &limits, &commit(StoragePool::Dump, "d/x", 30));
-        refused(&mut store, &limits, &reserve(StoragePool::Dump, "d/y", 1));
-        allowed(&mut store, &limits, &release(StoragePool::Dump, "d/x"));
-        assert_eq!(pool_bytes(&mut store, StoragePool::Dump), 0);
-        allowed(&mut store, &limits, &reserve(StoragePool::Dump, "d/y", 30));
-    }
-
-    #[test]
-    fn reconcile_never_lowers_a_committed_byte_count() {
-        let mut store = Sqlite::new();
-        // Reconcile is increase-only: an authoritative set reporting a
-        // SMALLER size than the ledger keeps the larger value (the MAX
-        // upsert) and only reports the mismatch. Lowering it would
-        // under-count real R2 usage - the one thing reconcile must
-        // never do.
-        allowed(
-            &mut store,
-            &small_limits(),
-            &commit(StoragePool::Primary, "k", 40),
-        );
-        let report = reconcile(
-            &mut store,
-            NOW,
-            &ReconcileRequest {
-                pool: StoragePool::Primary,
-                live: vec![LiveObject {
-                    key: "k".to_owned(),
-                    bytes: 10,
-                }],
-            },
-        )
-        .expect("reconcile runs");
-        assert_eq!(report.mismatched, vec!["k".to_owned()]);
-        assert_eq!(pool_bytes(&mut store, StoragePool::Primary), 40);
-    }
-
-    #[test]
-    fn a_publish_lifecycle_settles_reserved_into_committed_once() {
-        let mut store = Sqlite::new();
-        let limits = small_limits();
-        // The publish path in order: an existence-head consume
-        // (BPublish), then a Class A consume plus a Primary reserve,
-        // then the commit that settles reserved -> committed WITHOUT
-        // inflating the pool.
-        allowed(&mut store, &limits, &consume(OpPool::BPublish, 1));
-        let admit = Decision {
-            consume: vec![Consume {
-                pool: OpPool::APublish,
-                n: 1,
-                principal: None,
-                principal_cap: None,
-            }],
-            reserve: vec![Reserve {
-                pool: StoragePool::Primary,
-                key: "blobs/sha256/ab".to_owned(),
-                bytes: 60,
-            }],
-            ..Decision::default()
-        };
-        allowed(&mut store, &limits, &admit);
-        let snapshot = usage(&mut store).expect("usage reads");
-        assert!(
-            snapshot
-                .storage
-                .iter()
-                .any(|row| row.state == "reserved" && row.bytes == 60)
-        );
-        allowed(
-            &mut store,
-            &limits,
-            &commit(StoragePool::Primary, "blobs/sha256/ab", 60),
-        );
-        let snapshot = usage(&mut store).expect("usage reads");
-        assert_eq!(snapshot.storage.len(), 1);
-        assert_eq!(snapshot.storage[0].state, "committed");
-        assert_eq!(pool_bytes(&mut store, StoragePool::Primary), 60);
-        assert_eq!(pool_used(&mut store, OpPool::APublish), 1);
-        assert_eq!(pool_used(&mut store, OpPool::BPublish), 1);
-    }
-
-    #[test]
-    fn a_replayed_admit_dedups_the_reserve_but_recharges_the_op() {
-        let mut store = Sqlite::new();
-        let limits = Limits {
-            a_publish_month: 1_000,
-            ..small_limits()
-        };
-        // A lost decide-response makes the caller retry the same admit.
-        // The content-addressed reserve is idempotent (one storage
-        // row), but the op consume has no idempotency key and recharges
-        // - accepted because over-counting ops is conservative, and the
-        // retry's R2 put targets the same object so storage stays
-        // counted once.
-        let admit = Decision {
-            consume: vec![Consume {
-                pool: OpPool::APublish,
-                n: 1,
-                principal: None,
-                principal_cap: None,
-            }],
-            reserve: vec![Reserve {
-                pool: StoragePool::Primary,
-                key: "blobs/sha256/ab".to_owned(),
-                bytes: 60,
-            }],
-            ..Decision::default()
-        };
-        allowed(&mut store, &limits, &admit);
-        allowed(&mut store, &limits, &admit);
-        assert_eq!(pool_bytes(&mut store, StoragePool::Primary), 60);
-        assert_eq!(pool_used(&mut store, OpPool::APublish), 2);
-    }
-
-    #[test]
-    fn committed_plus_reserved_never_exceeds_the_limit() {
-        let mut store = Sqlite::new();
-        let limits = small_limits(); // primary 100
-        // A deterministic pseudo-random sequence of reserves, settles,
-        // and releases over a small key space (so the dedup and
-        // conflict paths both fire and both ledger states coexist): the
-        // admission invariant SUM(reserved+committed) <= limit must hold
-        // after every step, whatever the interleaving.
-        let mut seed = 1_u64;
-        for step in 0..1_000 {
-            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-            let bytes = (seed >> 33) % 40 + 1;
-            let key = format!("k{}", (seed >> 20) % 12);
-            let reserved = decide(
-                &mut store,
-                &limits,
-                NOW,
-                &reserve(StoragePool::Primary, &key, bytes),
-            )
-            .expect("decide runs")
-            .ok;
-            // Settle some just-reserved keys into COMMITTED state at the
-            // same bytes: reserved -> committed never changes the pool
-            // sum, so both states mix into the ledger and the invariant
-            // (which spans committed + reserved) still has to hold.
-            if reserved && step % 3 == 0 {
-                decide(
-                    &mut store,
-                    &limits,
-                    NOW,
-                    &commit(StoragePool::Primary, &key, bytes),
-                )
-                .expect("decide runs");
-            }
-            if step % 7 == 0 {
-                decide(
-                    &mut store,
-                    &limits,
-                    NOW,
-                    &release(StoragePool::Primary, &key),
-                )
-                .expect("decide runs");
-            }
-            assert!(
-                pool_bytes(&mut store, StoragePool::Primary) <= 100,
-                "admission invariant broken at step {step}"
-            );
-        }
-    }
-
-    #[test]
-    fn admission_is_overflow_free_at_the_clamp_boundary() {
-        let mut store = Sqlite::new();
-        let limits = Limits {
-            storage_primary_bytes: LIMIT_CLAMP,
-            ..small_limits()
-        };
-        // Reserve exactly the clamp against a clamp-sized limit: the
-        // largest SUM(bytes)+bytes the admission arithmetic evaluates.
-        // It must land exactly, and one more byte must refuse - no i64
-        // wrap that would admit an over-limit reserve.
-        allowed(
-            &mut store,
-            &limits,
-            &reserve(StoragePool::Primary, "a", LIMIT_CLAMP),
-        );
-        refused(&mut store, &limits, &reserve(StoragePool::Primary, "b", 1));
-        assert_eq!(pool_bytes(&mut store, StoragePool::Primary), LIMIT_CLAMP);
     }
 
     #[test]

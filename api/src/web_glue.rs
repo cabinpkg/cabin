@@ -1079,7 +1079,6 @@ async fn package_source(
             principal: Some(user.user_id.to_string()),
             principal_cap: Some(quotas.source_reads_per_day),
         }],
-        ..governor::Decision::default()
     };
     match governor_client::decide(env, &decision).await {
         governor_client::Gate::Allowed => {}

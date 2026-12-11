@@ -693,9 +693,7 @@ A limit var only takes effect through `wrangler.jsonc` `vars` and a
 deploy; `cargo check-deploy` (also a CI step) refuses a var whose
 name it does not know or whose value does not parse as a
 u64, because a misspelled name is silently ignored and an unparsable
-value fails closed to a zero limit in production. It still accepts the
-three `GOVERNOR_STORAGE_*_BYTES` names the engine parses, which bound
-nothing: no path reserves storage in the governor.
+value fails closed to a zero limit in production.
 
 Two knob rules that differ from the breaker's, on purpose:
 
@@ -708,9 +706,11 @@ Two knob rules that differ from the breaker's, on purpose:
   forward - a regressed clock cannot mint allowance.
 
 **Inspecting the windows.** Every breaker cron pass logs one summary
-line (`governor usage: ops ...`) next to the analytics
-evaluation - `wrangler tail` shows both, the dashboard only what its
-sample kept (see "Logs"). On demand
+line (`governor usage: ops ...`); `wrangler tail` shows it, the
+dashboard only what its sample kept (see "Logs"). The analytics
+evaluation is persisted to `meta.service_mode` and
+`service_mode_reason` every pass but logged only when the mode
+changes. On demand
 (with a login-session token in `CABIN_REGISTRY_TOKEN`):
 
 ```sh
