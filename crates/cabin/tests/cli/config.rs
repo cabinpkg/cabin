@@ -884,7 +884,7 @@ fmt = ">=10.0.0 <11.0.0"
     for (index, version) in [("config-index", "10.2.1"), ("cli-index", "10.1.0")] {
         dir.child(format!("{index}/fmt.json"))
             .write_str(&format!(
-                r#"{{ "schema": 1, "name": "fmt", "versions": {{ "{version}": {{ "dependencies": {{}} }} }} }}"#
+                r#"{{ "schema": 1, "name": "fmt", "versions": {{ "{version}": {{ "license": "MIT", "dependencies": {{}} }} }} }}"#
             ))
             .unwrap();
     }
@@ -961,7 +961,7 @@ fmt = ">=10.0.0 <11.0.0"
     user_home
         .child("mirror/fmt.json")
         .write_str(
-            r#"{ "schema": 1, "name": "fmt", "versions": { "10.2.1": { "dependencies": {} } } }"#,
+            r#"{ "schema": 1, "name": "fmt", "versions": { "10.2.1": { "license": "MIT", "dependencies": {} } } }"#,
         )
         .unwrap();
     // Absolute path with forward slashes: TOML-safe on every
@@ -1006,7 +1006,7 @@ fmt = ">=10.0.0 <11.0.0"
         .unwrap();
     dir.child("mirror/fmt.json")
         .write_str(
-            r#"{ "schema": 1, "name": "fmt", "versions": { "10.2.1": { "dependencies": {} } } }"#,
+            r#"{ "schema": 1, "name": "fmt", "versions": { "10.2.1": { "license": "MIT", "dependencies": {} } } }"#,
         )
         .unwrap();
     write_workspace_config(
@@ -1184,7 +1184,7 @@ index-path = "registry"
     let index = dir.path().join(".cabin/registry");
     dir.child(".cabin/registry/fmt.json")
         .write_str(
-            r#"{ "schema": 1, "name": "fmt", "versions": { "10.2.1": { "dependencies": {} } } }"#,
+            r#"{ "schema": 1, "name": "fmt", "versions": { "10.2.1": { "license": "MIT", "dependencies": {} } } }"#,
         )
         .unwrap();
     let user_home = TempDir::new().unwrap();

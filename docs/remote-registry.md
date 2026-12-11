@@ -521,8 +521,7 @@ Server-side behavior is part of the contract:
 - **Idempotency.**  Re-publishing byte-identical metadata and archive succeeds with `200` and body
   `{"ok":true,"no_op":true,"revision":"<16 hex>","verification":"<status>"}`, reporting the recorded
   revision and its current [verification status](#verification-lifecycle).  The stored metadata is
-  preserved, not rewritten.  Validation comes first, so re-publishing a version that was stored
-  without a `license`, before publishes required one, is the `400` above and not a no-op.
+  preserved, not rewritten.
 - **Revisions.**  Different bytes for a version that already has a live (pending or verified)
   revision require the `?new-revision=true` opt-in.  Without it the request is a `409` explaining
   the mechanism: *the version is already published with different bytes; published revisions are

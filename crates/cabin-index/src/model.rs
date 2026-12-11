@@ -130,10 +130,8 @@ pub struct VersionMetadata {
     pub upstream: Option<cabin_core::UpstreamProvenance>,
     /// Declared `[package] license` SPDX expression of the current
     /// revision, as published and not validated by this reader.
-    /// Metadata only - resolution never reads it.  `None` only for an
-    /// entry published without one, which is accepted until the
-    /// public launch.
-    pub license: Option<String>,
+    /// Metadata only - resolution never reads it.
+    pub license: String,
     /// The build script the archive holds in its root.  A build runs
     /// a registry package's script only when its entry declares it.
     pub build_script: Option<BuildScript>,

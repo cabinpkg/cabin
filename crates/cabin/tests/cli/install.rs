@@ -739,6 +739,7 @@ fn locked_needs_a_lockfile_that_still_holds() {
             .map(|(version, hex)| {
                 format!(
                     r#""{version}": {{
+      "license": "MIT",
       "dependencies": {{}},
       "yanked": false,
       "revision": "{revision}",

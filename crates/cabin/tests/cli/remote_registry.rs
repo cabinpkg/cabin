@@ -37,7 +37,7 @@ fn write_registry(root: &Path, extra_config_fields: &str) {
             r#"{
     "schema": 1,
     "name": "fmt",
-    "versions": { "10.2.1": { "dependencies": {} } }
+    "versions": { "10.2.1": { "license": "MIT", "dependencies": {} } }
 }"#,
         )
         .unwrap();

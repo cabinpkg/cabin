@@ -205,6 +205,14 @@ fn plan_publish(
             ),
         }
     })?;
+    // Index readers refuse a version entry without a license, so the
+    // writer never emits one.
+    if metadata.license.is_none() {
+        return Err(RegistryError::PackageIndexInvalid {
+            path: package_index_path,
+            message: "metadata declares no `license`".to_owned(),
+        });
+    }
     let revision = crate::index::revision_of(metadata).to_owned();
     let artifact_path = registry.artifact_path(&staged.name, &version, &revision);
 
@@ -330,7 +338,7 @@ mod tests {
                 standards: Default::default(),
                 links: Default::default(),
                 upstream: None,
-                license: None,
+                license: Some(cabin_core::LicenseExpression::new("MIT").unwrap()),
                 build_script: None,
                 yanked: false,
                 checksum,
@@ -374,6 +382,35 @@ mod tests {
                 rev_of(&staged)
             )
         );
+    }
+
+    #[test]
+    fn publish_without_a_license_fails_and_writes_nothing() {
+        let dir = TempDir::new().unwrap();
+        let registry_dir = dir.child("registry");
+        let mut s = staged("fmtlib/fmt", "10.2.1", b"body");
+        s.metadata.license = None;
+        let request = RegistryPublishRequest {
+            registry_dir: registry_dir.path(),
+            staged: &s,
+            new_revision: false,
+        };
+        for err in [
+            validate_publish(&request).unwrap_err(),
+            publish_to_registry(&request).unwrap_err(),
+        ] {
+            assert_matches!(
+                err,
+                RegistryError::PackageIndexInvalid { ref message, .. } if message.contains("license")
+            );
+        }
+        assert!(
+            !registry_dir
+                .path()
+                .join("packages/fmtlib/fmt.json")
+                .exists()
+        );
+        assert!(!registry_dir.path().join("archives/fmtlib").exists());
     }
 
     #[test]

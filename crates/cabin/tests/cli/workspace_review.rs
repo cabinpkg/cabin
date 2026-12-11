@@ -202,6 +202,7 @@ version = "0.1.0"
                     "name": "{indexed}",
                     "versions": {{
                         "1.0.0": {{
+                            "license": "MIT",
                             "dependencies": {indexed_deps},
                             "yanked": false,
                             "revision": "0000000000000000",
@@ -262,6 +263,7 @@ fmt = ">=10.0.0 <11.0.0"
                 "name": "fmt",
                 "versions": {
                     "10.2.1": {
+                        "license": "MIT",
                         "dependencies": {},
                         "yanked": false,
                         "revision": "0000000000000000",
@@ -335,6 +337,7 @@ unknown = ">=1"
                 "name": "fmt",
                 "versions": {
                     "10.2.1": {
+                        "license": "MIT",
                         "dependencies": {},
                         "yanked": false,
                         "revision": "0000000000000000",

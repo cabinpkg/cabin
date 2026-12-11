@@ -449,7 +449,7 @@ fn fetch_fails_when_index_has_no_source() {
             r#"{
   "schema": 1,
   "name": "fmt",
-  "versions": { "10.2.1": { "dependencies": {}, "yanked": false } }
+  "versions": { "10.2.1": { "license": "MIT", "dependencies": {}, "yanked": false } }
 }"#,
         )
         .unwrap();
@@ -698,6 +698,7 @@ int answer(void);
         r#"[package]
 name = "cabin-ports/answer"
 version = "1.0.0"
+license = "MIT"
 c-standard = "c11"
 include = ["include", "src", "patches"]
 

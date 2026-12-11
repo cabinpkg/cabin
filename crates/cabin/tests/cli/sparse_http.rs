@@ -176,6 +176,7 @@ void say_hello() { std::cout << "hello from fmt\n"; }
         }),
     );
     let mut version_entry = serde_json::json!({
+        "license": "MIT",
         "dependencies": {},
         "yanked": false,
         "revision": revision,
@@ -741,6 +742,7 @@ fn index_url_extends_crawl_for_transitively_activated_patch_deps() {
   "name": "{name}",
   "versions": {{
     "1.0.0": {{
+      "license": "MIT",
       "dependencies": {deps},
       "yanked": false
     }}

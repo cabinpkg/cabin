@@ -710,7 +710,7 @@ const FMT_INDEX_WITH_HELPER: &str = r#"{
   "schema": 1,
   "name": "fmt",
   "versions": {
-    "10.2.0": { "dependencies": { "helper": "^1" }, "yanked": false, "revision": "bbbbbbbbbbbbbbbb", "revisions": { "bbbbbbbbbbbbbbbb": { "checksum": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "published-at": "2026-01-01T00:00:00Z", "source": { "type": "archive", "path": "unfetched.zip", "format": "zip" } } } }
+    "10.2.0": { "license": "MIT", "dependencies": { "helper": "^1" }, "yanked": false, "revision": "bbbbbbbbbbbbbbbb", "revisions": { "bbbbbbbbbbbbbbbb": { "checksum": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "published-at": "2026-01-01T00:00:00Z", "source": { "type": "archive", "path": "unfetched.zip", "format": "zip" } } } }
   }
 }"#;
 
@@ -1672,7 +1672,7 @@ fn transitive_activation_validates_fork_version() {
   "schema": 1,
   "name": "aaa",
   "versions": {
-    "1.0.0": { "dependencies": { "bbb": ">=2" }, "yanked": false }
+    "1.0.0": { "license": "MIT", "dependencies": { "bbb": ">=2" }, "yanked": false }
   }
 }"#,
         )
@@ -1682,7 +1682,7 @@ fn transitive_activation_validates_fork_version() {
             r#"{
   "schema": 1,
   "name": "bbb",
-  "versions": { "2.0.0": { "dependencies": {}, "yanked": false } }
+  "versions": { "2.0.0": { "license": "MIT", "dependencies": {}, "yanked": false } }
 }"#,
         )
         .unwrap();
@@ -1755,13 +1755,13 @@ fn registry_reached_fork_feature_naming_a_gated_off_path_dep_resolves() {
     dir.child("index/aaa.json")
         .write_str(
             r#"{"schema": 1, "name": "aaa",
-  "versions": {"1.0.0": {"dependencies": {"bbb": ">=1"}, "yanked": false}}}"#,
+  "versions": {"1.0.0": { "license": "MIT","dependencies": {"bbb": ">=1"}, "yanked": false}}}"#,
         )
         .unwrap();
     dir.child("index/bbb.json")
         .write_str(
             r#"{"schema": 1, "name": "bbb",
-  "versions": {"1.0.0": {"dependencies": {}, "yanked": false}}}"#,
+  "versions": {"1.0.0": { "license": "MIT","dependencies": {}, "yanked": false}}}"#,
         )
         .unwrap();
     dir.child("bbb-fork/cabin.toml")
@@ -1820,7 +1820,7 @@ fn registry_edge_onto_an_unpatched_local_package_is_refused() {
     dir.child("index/png.json")
         .write_str(
             r#"{"schema": 1, "name": "png",
-  "versions": {"1.0.0": {"dependencies": {"zlib": "^1"}, "yanked": false}}}"#,
+  "versions": {"1.0.0": { "license": "MIT","dependencies": {"zlib": "^1"}, "yanked": false}}}"#,
         )
         .unwrap();
     dir.child("zlib/cabin.toml")

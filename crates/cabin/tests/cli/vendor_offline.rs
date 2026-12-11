@@ -20,6 +20,7 @@ fn stage_fmt_index(root: &Path) -> PathBuf {
     let manifest = r#"[package]
 name = "fmt"
 version = "10.2.1"
+license = "MIT"
 cxx-standard = "c++17"
 
 [target.fmt]
@@ -44,6 +45,7 @@ include-dirs = ["include"]
   "name": "fmt",
   "versions": {{
     "10.2.1": {{
+      "license": "MIT",
       "dependencies": {{}},
       "yanked": false,
       "revision": "{revision}",

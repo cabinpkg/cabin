@@ -85,6 +85,9 @@ pub struct VendorEntry {
     pub index_entry: serde_json::Value,
     /// The upstream archive a recipe is rebuilt from.
     pub upstream: Option<VendorUpstream>,
+    /// The vendored revision's `[package] license`, from its own
+    /// archived manifest: the index entry's is the current revision's.
+    pub license: cabin_core::LicenseExpression,
 }
 
 /// A recipe's upstream archive to copy into the vendor directory.
@@ -320,6 +323,7 @@ pub fn materialize(
                 &mut version_value,
                 revision,
                 &artifact_relative,
+                entry.license.as_str(),
                 &entry.name,
                 &entry.version,
             )?;
@@ -636,7 +640,8 @@ fn file_sha256(path: &Path) -> Result<String, VendorError> {
 /// Reduce the vendored entry's revision axis to exactly the fetched
 /// revision - the vendor directory holds no other revision's archive -
 /// make that revision's own `resolution`, if it has one, the version's,
-/// and point its `source.path` at the vendor-relative artifact.  An
+/// record `license` (the revision's own) as the version's, and point
+/// its `source.path` at the vendor-relative artifact.  An
 /// entry that does not list the fetched revision, or a revision
 /// without a `source` object, is an error: copying it through
 /// verbatim would leave the vendored index pointing at bytes the
@@ -645,6 +650,7 @@ fn rewrite_vendored_revision(
     value: &mut serde_json::Value,
     revision: &str,
     relative: &str,
+    license: &str,
     name: &PackageName,
     version: &semver::Version,
 ) -> Result<(), VendorError> {
@@ -693,10 +699,15 @@ fn rewrite_vendored_revision(
         "path".to_owned(),
         serde_json::Value::String(relative.to_owned()),
     );
-    // The entry's `license` is the current revision's; a superseded
-    // revision's is recorded only in its own archive's manifest.
+    // The entry's `license` and `upstream` are the current revision's.
+    // A superseded recipe's upstream pin lives only in its own
+    // manifest, which is what rebuilding it reads.
+    obj.insert(
+        "license".to_owned(),
+        serde_json::Value::String(license.to_owned()),
+    );
     if obj.get("revision").and_then(serde_json::Value::as_str) != Some(revision) {
-        obj.shift_remove("license");
+        obj.shift_remove("upstream");
     }
     obj.insert(
         "revision".to_owned(),
@@ -769,6 +780,7 @@ mod tests {
             }),
             checksum,
             upstream: None,
+            license: cabin_core::LicenseExpression::new("MIT").unwrap(),
         }
     }
 
@@ -800,6 +812,7 @@ mod tests {
             &mut value,
             revision,
             "../archives/fmt/fmt-10.2.1-aaaaaaaaaaaaaaaa.zip",
+            "MIT",
             &pkg("fmt"),
             &ver("10.2.1"),
         )
@@ -813,26 +826,38 @@ mod tests {
         );
     }
 
-    /// The entry's `license` is the current revision's, so it survives
-    /// only when that is the revision vendored.
+    /// The entry's `license` and `upstream` are the current revision's:
+    /// a vendored revision records its own license, and a superseded
+    /// one keeps no upstream pin of the current revision's.
     #[test]
-    fn rewrite_keeps_the_license_only_for_the_current_revision() {
+    fn rewrite_records_the_vendored_revisions_own_license() {
         let (current, superseded) = ("bbbbbbbbbbbbbbbb", "aaaaaaaaaaaaaaaa");
-        for (vendored, expected) in [(current, Some("MIT")), (superseded, None)] {
+        for (vendored, own, keeps_upstream) in
+            [(current, "MIT", true), (superseded, "BSD-3-Clause", false)]
+        {
             let source = serde_json::json!({
-                "source": {"type": "archive", "path": "/leak.zip", "format": "zip"},
+                "source": {"type": "recipe", "path": "/leak.zip", "format": "zip"},
             });
             let mut value = serde_json::json!({
                 "dependencies": {},
                 "license": "MIT",
+                "upstream": {"url": "https://example.com/new.tar.gz"},
                 "revision": current,
                 "revisions": { current: source, superseded: source },
             });
-            rewrite_vendored_revision(&mut value, vendored, "a.zip", &pkg("fmt"), &ver("10.2.1"))
-                .unwrap();
+            rewrite_vendored_revision(
+                &mut value,
+                vendored,
+                "a.zip",
+                own,
+                &pkg("fmt"),
+                &ver("10.2.1"),
+            )
+            .unwrap();
+            assert_eq!(value["license"], own, "vendored {vendored}");
             assert_eq!(
-                value.get("license").and_then(serde_json::Value::as_str),
-                expected,
+                value.get("upstream").is_some(),
+                keeps_upstream,
                 "vendored {vendored}"
             );
         }
@@ -861,8 +886,15 @@ mod tests {
             "links": { "fmt": "fmt2" },
             "standards": { "fmt": {} },
         });
-        rewrite_vendored_revision(&mut value, revision, "a.zip", &pkg("fmt"), &ver("10.2.1"))
-            .unwrap();
+        rewrite_vendored_revision(
+            &mut value,
+            revision,
+            "a.zip",
+            "MIT",
+            &pkg("fmt"),
+            &ver("10.2.1"),
+        )
+        .unwrap();
         assert_eq!(value["dependencies"], serde_json::json!({}));
         assert_eq!(value["links"], serde_json::json!({ "fmt": "fmt" }));
         assert!(value.get("build-dependencies").is_none());
@@ -884,6 +916,7 @@ mod tests {
                 &mut value,
                 "aaaaaaaaaaaaaaaa",
                 "../a.zip",
+                "MIT",
                 &pkg("fmt"),
                 &ver("10.2.1"),
             )
