@@ -182,6 +182,9 @@ async fn list_files(
             .map(|record| (record.key, record.status))
             .collect();
         for object in &objects {
+            if download_log::is_destination_check(&object.key()) {
+                continue;
+            }
             let uploaded_ms = object.uploaded().as_millis();
             match rows.get(&object.key()).map(String::as_str) {
                 None => unsettled.push((uploaded_ms, object.key(), object.size())),
