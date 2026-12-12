@@ -187,7 +187,8 @@ the pinned archive and rebuilds the tree the same way
 the table only from the `cabin-ports` scope, and fetching refuses a source archive whose manifest
 declares it, such as a revision an earlier Cabin published with its whole source tree.  The pinned
 archive must be at most 256 MiB: the verification pipeline downloads it under that cap, and a
-larger archive cannot be verified - its versions stay pending until an operator intervenes.
+larger archive cannot be verified - its revisions stay pending until the fourteen-day limit of the
+[verification lifecycle](remote-registry.md#verification-lifecycle) rejects them.
 
 ## `[target.<name>]`
 

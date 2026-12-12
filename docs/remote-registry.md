@@ -4,9 +4,10 @@
 > included - is restricted to its maintainer and the repository automation that account backs;
 > no other account can sign in to it or read from it yet, and anonymous requests are refused.
 > Cabin itself, local builds, local file registries (`--index-path`), and other HTTP registries
-> are unaffected.  The read routes and `cabin login` / `cabin logout` below are the stable client
-> protocol any registry may serve, publicly or behind
-> [`auth-required`](#registry-configuration).  The mutation surfaces
+> are unaffected.  The read routes below are the stable client protocol any registry may serve,
+> publicly or behind [`auth-required`](#registry-configuration).  `cabin login` / `cabin logout`
+> are stable too, but `cabin login` signs in only to the hosted registry or a loopback one
+> ([Minting a session token](#minting-a-session-token)).  The mutation surfaces
 > (`cabin publish --index-url`, `cabin yank`, and the admin API) require a token, stay gated
 > behind `-Z remote-registry`, and carry no compatibility promise: those routes, framings, and
 > status codes may change or disappear between releases without a migration path.
@@ -30,11 +31,10 @@
 > scope does.  `cabin publish` rejects either mismatch before any connection, and the registry
 > rejects it in an upload.
 
-This is the authoritative contract for Cabin's remote registry protocol: exactly what the Cabin
-client (this repository) and a conforming registry server implement.  The registry *service*
-itself - accounts, token issuance, hosted storage - is not part of the Cabin crates; its hosted
-implementation lives under `api/` in this repository, outside the OSS core boundary
-described in [`registry-design.md`](registry-design.md).
+This is the authoritative contract for Cabin's remote registry protocol: what the `cabin` client
+sends and expects, and so what a compatible registry server must implement.  Accounts, token
+issuance, and storage are the server's own ([Registry Interface](registry-design.md)); a section
+that describes only the hosted registry at `registry.cabinpkg.com` says so.
 
 Client status today: the [`config.json` fields](#registry-configuration) below and client-side
 token handling - `cabin login` / `cabin logout` plus
@@ -426,20 +426,14 @@ packaging `revision` and, when its stored index entry has them, that entry's `de
 of its `upstream` block; nothing else of the entry.  The route is admitted like the package documents: during the private alpha an
 anonymous request gets the uniform private-alpha `401`.
 
-Each website deploy builds its package pages from one anonymous fetch of this route: a `200`
-renders every package it lists, the private-alpha `401` renders none, and any other response fails
-the build.  The build then fetches the route again and fails rather than deploy a catalog that
-changed while it ran.  `https://cabinpkg.com/catalog-provenance.json` records which catalog the
-deployed site rendered: its `state` (`available` or `unavailable`) and, when available, the SHA-256
-of the catalog bytes.
-
-With the website's deploy hook configured, the registry compares that record every 15 minutes with
-what the route answers anonymously at that moment and, when they differ, triggers a website rebuild
-through the hook: at most once per
-pass and three times per catalog, after which it only logs until the catalog changes or the site
-catches up.  While the triggered builds succeed, the site therefore lags the registry by at most one
-such interval plus a build, plus the route's 60-second edge cache, and a deploy that overwrites a
-newer one with an older catalog is corrected the same way.
+The website's package pages show this route as an anonymous reader sees it, so during the
+private alpha they list no packages, and they change only when the website is rebuilt.  The
+hosted registry can rebuild the website itself when the route's answer changes, checking every 15
+minutes.  While that is enabled and the rebuilds succeed, the pages trail the registry by about one
+such interval plus a website build plus the route's 60-second edge cache; this is an estimate, not
+a deadline.  `https://cabinpkg.com/catalog-provenance.json` records which catalog the deployed
+pages show: its `state` (`available` or `unavailable`) and, when available, the SHA-256 of the
+catalog bytes.
 
 ## Publish
 
@@ -711,20 +705,20 @@ Broken verification infrastructure can only keep content unexposed; it must neve
 unverified content.
 
 The verifier may also **abstain** - render no verdict at all, because an advisory name check
-wants an operator's eyes first (see [name advisories](#the-verifiers-checks)).  Abstain is
+wants an operator's review first (see [name advisories](#the-verifiers-checks)).  Abstain is
 not a wire state: the version simply stays `pending`, and clients see exactly what they would
 see while awaiting any verdict.
 
 ### Admin API (scope `verify`)
 
-The `verify` scope belongs to the operator: it may list pending revisions and download their
-artifacts (ordinary tokens cannot; rejected revisions are downloadable by no one), and it gates
-the two admin listings, which authenticate with the same `Authorization: Bearer` mechanism on
-the same API origin.  The verdict route is different: no registry token authenticates it.  Its
-credential is a GitHub Actions OIDC JWT - presented as the bearer - minted by the one workflow
-the registry deployment pins (repository owner and repository by their immutable numeric ids,
-workflow filename, and git ref), with the dedicated audience `cabinpkg.com/verifier`, so a token
-minted for the trusted-publishing exchange is dead here and vice versa.  Each JWT's `jti` is
+These routes serve the registry's verifier, not `cabin`.  A token with the `verify` scope may list
+pending revisions and download their artifacts (ordinary tokens cannot; rejected revisions are
+downloadable by no one), and it gates the two admin listings, which authenticate with the same
+`Authorization: Bearer` mechanism on the same API origin.  On the hosted registry the verdict
+route takes no registry token: its bearer is a GitHub Actions OIDC JWT from the one verifier
+workflow the deployment trusts, identified by its repository owner's and repository's immutable
+numeric ids, workflow file, and git ref, with the dedicated audience `cabinpkg.com/verifier`, so a token minted for the
+trusted-publishing exchange is dead here and vice versa.  Each JWT's `jti` is
 accepted once; replaying one - like any other authentication failure on this route - answers the
 registry's uniform `401`.
 
@@ -783,8 +777,7 @@ authenticated `404`.
 
 ### The verifier's checks
 
-The hosted registry's verifier is `cabin-registry-verify`, run by a GitHub
-Actions workflow.  It inspects each pending archive
+The hosted registry's verifier inspects each pending archive
 against the canonical metadata the listing reported - parsing the zip container by hand,
 metering every entry's decompressed output against one archive-global budget, extracting
 nothing to disk before these checks have accepted it (and then only a recipe, in check 4), and
@@ -818,9 +811,8 @@ can report first):
    publish).
 4. **Upstream**, when the manifest declares a `[package.upstream]` block
    ([`manifest.md`](manifest.md#packageupstream)), which makes the archive a
-   [recipe](artifacts.md#recipes).  The workflow downloads the pinned upstream
-   archive itself - the binary still performs no HTTP, and the privileged token is never sent to
-   the publisher-controlled URL - and passes it to the verifier, which requires the bytes to hash
+   [recipe](artifacts.md#recipes).  The verifier downloads the pinned upstream archive without
+   sending any registry credential to the publisher-controlled URL, requires the bytes to hash
    to the pinned SHA-256, requires the recipe to hold nothing but its manifest, the patches the
    manifest declares and a root build script, and then rebuilds the package's source tree in a
    scratch directory with the code a user's Cabin runs: the hardened extraction of the upstream
@@ -833,12 +825,11 @@ can report first):
    inputs: the pinned upstream archive and the recipe.  When the
    upstream download fails - including a pinned archive over
    the 256 MiB download cap, which is part of the provenance contract
-   ([`manifest.md`](manifest.md#packageupstream)), or when the run's bounded upstream-download time
-   budget is exhausted (versions are processed in a shuffled order, so slow upstream hosts cannot
-   pin the same versions to the front of every pass) - the verifier still runs the structure and
-   consistency passes (which can reject on their own); a version whose provenance could then not
-   be checked stays pending, because a transport failure must not terminally reject a package
-   (the stuck-pending alert summons an operator instead).  Deterministic disagreements - a digest
+   ([`manifest.md`](manifest.md#packageupstream)), or when a pass runs out of time for upstream
+   downloads - the verifier still runs the structure and consistency passes (which can reject on
+   their own); a revision whose provenance could then not be checked stays pending for a later
+   pass, because a transport failure must not terminally reject a package (the fourteen-day limit
+   of the [verification lifecycle](#verification-lifecycle) still applies).  Deterministic disagreements - a digest
    mismatch, an uninterpretable archive, an inapplicable copy step, a malformed or inapplicable
    patch, a file in the recipe that is not its own, a declared source the tree lacks - are
    rejections with the stable codes below.  A root `build.c` or `build.cpp` in the upstream tree,
@@ -877,13 +868,14 @@ What each size limit bounds is fixed; the values are the verifier's configuratio
 revisions pending - fail-safe: broken verification infrastructure keeps content unexposed, never
 exposes it.
 
-**Name advisories.**  Before downloading anything, the workflow checks each version that would
+**Name advisories.**  Before downloading anything, the verifier checks each version that would
 introduce a new package name against the [package corpus](#admin-api-scope-verify):
 confusability under a skeleton fold (`-`/`_` fold away, `1`/`i` to `l`, `0` to `o`) against
 every existing package and scope, edit distance 1 on the folded full name against other
 scopes' packages, and a short unambiguous-profanity list matched as folded substrings.  A
-finding never rejects - the workflow **abstains** (no verdict; the version stays `pending`)
-and an operator reviews it, so a false positive costs a delay, never a rejection.  Once any
+finding never rejects - the verifier **abstains** (no verdict; the version stays `pending`)
+and an operator reviews it, so an advisory never rejects by itself, though the fourteen-day limit
+of the [verification lifecycle](#verification-lifecycle) still applies to a revision left pending.  Once any
 version of a package is **verified**, later versions skip the advisories; a rejection never
 vets a name.
 

@@ -1,7 +1,6 @@
 # Registry Interface
 
-This repository contains the local registry interface used by Cabin's
-public OSS core:
+Cabin reads packages from registries and can publish to them.  It provides:
 
 - a deterministic local JSON package index;
 - a local file-registry write path for `cabin publish --registry-dir`;
@@ -9,14 +8,14 @@ public OSS core:
 - package archive metadata that preserves the manifest-declared fields
   the resolver and build pipeline need.
 
-It does **not** contain the registry service itself: account systems,
-ownership workflows, token issuance, hosted storage, signing policy, and
-other server-side control planes are outside the OSS core's boundary
-(the hosted service is developed under the repository's separate
-`api/` workspace, not in the Cabin crates).
-The *client* side of the remote registry protocol has stable reads and
-experimental (`-Z remote-registry`-gated) mutations; see
-[`remote-registry.md`](remote-registry.md).
+Cabin is a registry client, not a registry server: accounts, ownership,
+token issuance, hosted storage, and signing policy belong to the server.
+An HTTP registry that Cabin can use implements the
+[remote registry protocol](remote-registry.md): its reads are stable,
+and its mutations (publishing, yanking) are experimental, gated behind
+`-Z remote-registry`.  `cabin login` signs in only to the hosted
+registry or a loopback one
+([Minting a session token](remote-registry.md#minting-a-session-token)).
 
 ## Local File Registry
 
@@ -126,10 +125,10 @@ archives only to the accounts it admits.
 
 ## Out Of Scope
 
-The local OSS core deliberately excludes:
+Cabin does not provide:
 
-- registry account or ownership services (the server side of the
-  remote-registry protocol above);
+- a registry server: accounts, ownership, and the rest of the server
+  side of the remote registry protocol above;
 - artifact signing policy;
 - Git repository indexes;
 - persistent HTTP metadata caching;
