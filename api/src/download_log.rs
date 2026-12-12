@@ -187,18 +187,31 @@ pub const UNREAD_WARNING_MS: u64 = 2 * 3_600_000;
 /// is CRITICAL.
 pub const EXPIRY_CRITICAL_MS: u64 = 48 * 3_600_000;
 
+/// How long the bucket may go without a new file before it is a
+/// WARNING. The pass asks the archives host for something every run, so
+/// a working job writes a file within minutes of each.
+pub const SILENT_WARNING_MS: u64 = 3_600_000;
+
+/// How long before it is CRITICAL: half the day after which Cloudflare
+/// disables a job that cannot deliver.
+pub const SILENT_CRITICAL_MS: u64 = 12 * 3_600_000;
+
 /// The `download_logs` alert (`crate::alerts`) from a
 /// pass's listing: `unread`, the uploads of the files that have no
-/// row; `errors`, those of the files that cannot be counted; and `cut`,
-/// a listing that stopped before the bucket's end, past which files go
-/// unseen. A file is unresolved until it is counted, and CRITICAL once
-/// it is within [`EXPIRY_CRITICAL_MS`] of the end of its
-/// [`READ_WINDOW_MS`], or past it.
+/// row; `errors`, those of the files that cannot be counted; `newest`,
+/// the upload of the newest file listed; and `cut`, a listing that
+/// stopped before the bucket's end, past which files go unseen, the
+/// newest among them. A file is unresolved until it is counted, and
+/// CRITICAL once it is within [`EXPIRY_CRITICAL_MS`] of the end of its
+/// [`READ_WINDOW_MS`], or past it. A bucket with no new file for
+/// [`SILENT_WARNING_MS`] means the logs stopped coming; with none at
+/// all, they have not come for its whole lifetime.
 #[must_use]
 pub fn backlog_alert(
     now_ms: u64,
     unread: &[u64],
     errors: &[u64],
+    newest: Option<u64>,
     cut: bool,
 ) -> Option<(u8, String)> {
     let late = unread
@@ -211,7 +224,19 @@ pub fn backlog_alert(
         .chain(errors)
         .filter(|&&uploaded| uploaded <= expiring_by)
         .count();
+    let silent_ms = match (cut, newest) {
+        (true, _) => 0,
+        (false, None) => u64::MAX,
+        (false, Some(uploaded)) => now_ms.saturating_sub(uploaded),
+    };
     let mut parts = Vec::new();
+    if newest.is_none() && !cut {
+        parts.push("the bucket holds none".to_owned());
+    } else if silent_ms > SILENT_CRITICAL_MS {
+        parts.push("none new for over 12 hours".to_owned());
+    } else if silent_ms > SILENT_WARNING_MS {
+        parts.push("none new for over an hour".to_owned());
+    }
     if late > 0 {
         parts.push(format!("{late} unread for over 2 hours"));
     }
@@ -226,10 +251,13 @@ pub fn backlog_alert(
     if cut {
         parts.push("the listing stopped before the bucket's end".to_owned());
     }
-    let level = match (expiring, parts.is_empty()) {
-        (0, true) => return None,
-        (0, false) => WARNING,
-        _ => CRITICAL,
+    if parts.is_empty() {
+        return None;
+    }
+    let level = if expiring > 0 || silent_ms > SILENT_CRITICAL_MS {
+        CRITICAL
+    } else {
+        WARNING
     };
     Some((level, format!("download log files: {}", parts.join("; "))))
 }
@@ -751,45 +779,78 @@ mod tests {
     }
 
     #[test]
-    fn the_backlog_alert_rises_with_the_files_age_and_errors() {
+    fn the_backlog_alert_rises_with_the_files_age_errors_and_silence() {
         const HOUR: u64 = 3_600_000;
         let now = 1_799_150_400_000;
         let critical = |summary: &str| Some((CRITICAL, format!("download log files: {summary}")));
         let warning = |summary: &str| Some((WARNING, format!("download log files: {summary}")));
 
-        assert_eq!(backlog_alert(now, &[], &[], false), None);
-        assert_eq!(backlog_alert(now, &[now, now - 2 * HOUR], &[], false), None);
+        assert_eq!(backlog_alert(now, &[], &[], Some(now), false), None);
         assert_eq!(
-            backlog_alert(now, &[now, now - 2 * HOUR - 1], &[], false),
+            backlog_alert(now, &[now, now - 2 * HOUR], &[], Some(now), false),
+            None
+        );
+        assert_eq!(
+            backlog_alert(now, &[now, now - 2 * HOUR - 1], &[], Some(now), false),
             warning("1 unread for over 2 hours")
         );
         assert_eq!(
-            backlog_alert(now, &[], &[now, now], false),
+            backlog_alert(now, &[], &[now, now], Some(now), false),
             warning("2 that cannot be counted")
         );
         assert_eq!(
-            backlog_alert(now, &[], &[], true),
+            backlog_alert(now, &[], &[], Some(now), true),
             warning("the listing stopped before the bucket's end")
         );
 
         // 48 hours or less of the 14 days left, or none.
         let by = now - 12 * 24 * HOUR;
         assert_eq!(
-            backlog_alert(now, &[by + 1], &[by + 1], false),
+            backlog_alert(now, &[by + 1], &[by + 1], Some(now), false),
             warning("1 unread for over 2 hours; 1 that cannot be counted")
         );
         assert_eq!(
-            backlog_alert(now, &[by, now - 20 * 24 * HOUR], &[], false),
+            backlog_alert(now, &[by, now - 20 * 24 * HOUR], &[], Some(now), false),
             critical(
                 "2 unread for over 2 hours; 2 not counted with 48 hours or less of their 14 days left"
             )
         );
         assert_eq!(
-            backlog_alert(now, &[], &[by, now, now], true),
+            backlog_alert(now, &[], &[by, now, now], Some(now), true),
             critical(
                 "3 that cannot be counted; 1 not counted with 48 hours or less of their 14 days left; \
                  the listing stopped before the bucket's end"
             )
+        );
+
+        // No new file: the logs stopped coming, whatever the files say.
+        assert_eq!(backlog_alert(now, &[], &[], Some(now - HOUR), false), None);
+        assert_eq!(
+            backlog_alert(now, &[], &[], Some(now - HOUR - 1), false),
+            warning("none new for over an hour")
+        );
+        assert_eq!(
+            backlog_alert(now, &[], &[], Some(now - 12 * HOUR - 1), false),
+            critical("none new for over 12 hours")
+        );
+        assert_eq!(
+            backlog_alert(now, &[], &[], None, false),
+            critical("the bucket holds none")
+        );
+        assert_eq!(
+            backlog_alert(
+                now,
+                &[now - 2 * HOUR - 1],
+                &[],
+                Some(now - 2 * HOUR - 1),
+                false
+            ),
+            warning("none new for over an hour; 1 unread for over 2 hours")
+        );
+        // A cut listing may not have reached the newest file.
+        assert_eq!(
+            backlog_alert(now, &[], &[], None, true),
+            warning("the listing stopped before the bucket's end")
         );
     }
 

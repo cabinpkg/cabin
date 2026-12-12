@@ -466,11 +466,16 @@ statement with `failed_at IS NULL AND attempts > 0` in place of
 
 Counted from a Logpush job's request logs once `ARCHIVES_ORIGIN` is set;
 the job is `../infra/core/logpush.tf`, and what the count needs of it is
-in `src/download_log.rs`. A job that stops
-delivering looks like a registry nobody downloads from, so watch the
-job's own health. A file the pass cannot count gets an error row and is
-not read again; once the cause is fixed, and while the file is younger
-than 14 days, delete its row and a later pass counts it:
+in `src/download_log.rs`. Each pass also sends the archives host one
+request of its own, so a working job writes a new file within minutes
+of each pass. A `download_logs` alert of no new file means the job
+stopped delivering, the request cannot reach the host (the Worker's log
+names that failure), or the cron itself did not run for that long (the
+next pass clears it). Check the job's health in the dashboard:
+Cloudflare disables a job that cannot deliver for a day, and an apply
+of `infra/core` enables it again. A file the pass cannot count gets an
+error row and is not read again; once the cause is fixed, and while the
+file is younger than 14 days, delete its row and a later pass counts it:
 `DELETE FROM processed_log_files WHERE key = '<key>' AND status = 'error'`.
 
 #### Quota tallies
