@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::Path;
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -38,6 +38,7 @@ use super::build_prep::{
 };
 use super::config::{IndexSourceKind, ResolvedIndexSource};
 use super::resolve::Candidates;
+use super::term_verbosity::Captured;
 use super::{Reporter, ToolchainSelectionArgs, WorkspaceSelectionArgs};
 
 /// The file registry at `dir` as the source of a build's registry
@@ -247,19 +248,46 @@ pub(super) fn verify(
                                 super::term_verbosity::capture(|| verify_one(order[position]));
                             (verified, Some(captured))
                         };
-                        {
-                            let _printing = lock(printing);
-                            if let Some(captured) = captured {
-                                captured.replay();
-                            }
-                            if let (true, Err(error)) = (keep_going, &verified) {
-                                crate::error_rendering::render_error(error, color);
-                            }
+                        // Before anything is written, so no worker starts
+                        // another package meanwhile.
+                        if !keep_going && verified.is_err() {
+                            lock(queue).stop = true;
                         }
+                        let (verified, held) = match captured {
+                            // Written just before its error, which need not
+                            // name the package, once every worker is done.
+                            Some(captured) if !keep_going && verified.is_err() => {
+                                (verified, Some(captured))
+                            }
+                            captured => {
+                                let _printing = lock(printing);
+                                // Output that cannot be written fails the
+                                // verification, as a consumer test's does
+                                // when written as it runs.
+                                let written = captured.map_or(Ok(()), |captured| captured.replay());
+                                let verified = verified.and_then(|built| {
+                                    let staged = batch[order[position]].0;
+                                    written.with_context(|| {
+                                        format!(
+                                            "failed to write the output of verifying `{} {}`",
+                                            staged.name.as_str(),
+                                            staged.version
+                                        )
+                                    })?;
+                                    Ok(built)
+                                });
+                                if let (true, Err(error)) = (keep_going, &verified) {
+                                    crate::error_rendering::render_error(error, color);
+                                }
+                                (verified, None)
+                            }
+                        };
                         let mut queue = lock(queue);
                         queue.stop |= !keep_going && verified.is_err();
-                        queue.outcomes[position] =
-                            Some(verified.map_or_else(Outcome::Failed, Outcome::Verified));
+                        queue.outcomes[position] = Some(match verified {
+                            Ok(built) => Outcome::Verified(built),
+                            Err(error) => Outcome::Failed(error, held),
+                        });
                         changed.notify_all();
                     }
                 });
@@ -279,27 +307,31 @@ pub(super) fn verify(
         let package = format!("`{} {}`", staged.name.as_str(), staged.version);
         match outcome {
             Some(Outcome::Verified(built)) => all[number] = Some(built),
-            Some(Outcome::Failed(error)) => {
+            Some(Outcome::Failed(error, held)) => {
                 let code = crate::error_rendering::error_code(&error);
                 problems.push(format!(
                     "{package} failed: {}",
                     code.as_deref().unwrap_or("no code")
                 ));
-                failures.push(error);
+                failures.push((error, held));
             }
             Some(Outcome::Skipped(why)) => problems.push(format!("{package} skipped: {why}")),
             None => {}
         }
     }
     if !keep_going {
+        // It has failed already, whatever cannot be written.
+        let write = |held: Option<Arc<Captured>>| held.map(|held| held.replay());
         let mut failures = failures.into_iter();
-        let Some(first) = failures.next() else {
+        let Some((first, held)) = failures.next() else {
             return Ok(all.into_iter().flatten().collect());
         };
         // Those that were under way when the first failed.
-        for later in failures {
+        for (later, held) in failures {
+            let _ = write(held);
             crate::error_rendering::render_error(&later, color);
         }
+        let _ = write(held);
         return Err(first);
     }
     if problems.is_empty() {
@@ -316,7 +348,9 @@ pub(super) fn verify(
 /// What became of a package of the batch.
 enum Outcome {
     Verified(Built),
-    Failed(anyhow::Error),
+    /// With what the verification wrote, when it is held to be written
+    /// just before the error.
+    Failed(anyhow::Error, Option<Arc<Captured>>),
     Skipped(String),
 }
 

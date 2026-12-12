@@ -445,7 +445,7 @@ impl NinjaLog {
         };
         let mut timeline = self.timeline.lock().unwrap_or_else(PoisonError::into_inner);
         let spawned_us = duration_us(spawned.saturating_duration_since(timeline.origin));
-        timeline.ninja_actions = Some(actions.len());
+        *timeline.ninja_actions.get_or_insert(0) += actions.len();
         let build_root = lexically_normal(&self.build_root);
         for (start_ms, end_ms, output, _) in actions {
             // Ninja logs the absolute paths Cabin wrote; relative to
@@ -645,7 +645,7 @@ struct Timings<'a> {
     startup_us: u64,
     /// The actions Ninja ran in this invocation, from its `.ninja_log`;
     /// `null` when Cabin ran no Ninja or Ninja rewrote its log, so its
-    /// actions are unavailable.
+    /// actions are unavailable.  Ninja runs of one invocation add up.
     ninja_actions: Option<usize>,
     /// Every recorded span, aggregated per (target, name).
     phases: Vec<PhaseReport<'a>>,

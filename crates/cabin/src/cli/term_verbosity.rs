@@ -156,18 +156,18 @@ pub(crate) struct Captured(Mutex<Vec<(Stream, Vec<u8>)>>);
 
 impl Captured {
     /// Write what was collected to the streams it was bound for.
-    pub(crate) fn replay(&self) {
+    pub(crate) fn replay(&self) -> io::Result<()> {
         let chunks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (stdout, stderr) = (io::stdout(), io::stderr());
         let (mut stdout, mut stderr) = (stdout.lock(), stderr.lock());
-        // Like the reporter, never fail over a write to a stream.
         for (stream, bytes) in chunks.iter() {
-            let _ = match stream {
+            match stream {
                 // Flushed, so a terminal shows both streams in order.
-                Stream::Stdout => stdout.write_all(bytes).and_then(|()| stdout.flush()),
-                Stream::Stderr => stderr.write_all(bytes),
-            };
+                Stream::Stdout => stdout.write_all(bytes).and_then(|()| stdout.flush())?,
+                Stream::Stderr => stderr.write_all(bytes)?,
+            }
         }
+        Ok(())
     }
 }
 

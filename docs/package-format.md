@@ -99,7 +99,8 @@ guarantee that matters for the hostile-archive threat model, and it holds regard
 Builds of one cache entry take turns, by threads of one process or by processes sharing the cache:
 each holds a lock file beside the entry (`<entry>.lock`, left in place) while it builds, and one
 that waited takes the entry an earlier one completed instead of building it again.  On a file system
-without file locks they do not take turns: each builds its own scratch tree and one wins the rename;
+without file locks only the builds of one process take turns; those of processes sharing the cache
+do not: each builds its own scratch tree and one wins the rename;
 the loser's rename fails, it discards its scratch, and it surfaces the error so its caller retries
 (finding the winner's now-complete entry on the retry).  A torn interleaving there can still leave
 a completion marker beside a directory another build was rebuilding or removing, which deleting the

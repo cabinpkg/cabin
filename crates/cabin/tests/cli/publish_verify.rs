@@ -1408,7 +1408,11 @@ fn packages_verify_side_by_side_and_report_in_one_piece() {
         "{stdout}{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    // Each package's lines follow its own `Verifying` line.
+    // Each package's lines follow its own `Verifying` line, written once.
+    for name in std::iter::once("dep").chain(names) {
+        let verifying = format!("Verifying acme/{name} 1.0.0");
+        assert_eq!(stdout.matches(&verifying).count(), 1, "{stdout}");
+    }
     let mut verifying = None;
     for line in stdout.lines().map(str::trim_start) {
         if let Some(package) = line.strip_prefix("Verifying acme/") {
@@ -1421,4 +1425,61 @@ fn packages_verify_side_by_side_and_report_in_one_piece() {
             );
         }
     }
+}
+
+/// A consumer test that leaves `<RENDEZVOUS>/MINE` and passes once
+/// `<RENDEZVOUS>/THEIRS` appears, within a minute.
+const RENDEZVOUS: &str = r#"#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#include "answer.h"
+int main(void) {
+    const char *dir = getenv("RENDEZVOUS");
+    char mine[4096], theirs[4096];
+    time_t start = time(NULL);
+    FILE *file;
+    if (dir == NULL) return 1;
+    snprintf(mine, sizeof mine, "%s/MINE", dir);
+    snprintf(theirs, sizeof theirs, "%s/THEIRS", dir);
+    file = fopen(mine, "w");
+    if (file == NULL) return 1;
+    fclose(file);
+    while (time(NULL) - start < 60) {
+        file = fopen(theirs, "r");
+        if (file != NULL) {
+            fclose(file);
+            return answer() == 42 ? 0 : 1;
+        }
+    }
+    return 1;
+}
+"#;
+
+/// Two ports verify at once: the consumer tests of each wait for the
+/// other's to start, so one at a time neither would pass.
+#[test]
+fn ports_verify_at_once() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let meet = dir.path().join("meet");
+    fs::create_dir(&meet).unwrap();
+    let mut cmd = publish(&dir.path().join("cache"));
+    cmd.env("CABIN_NET_OFFLINE", "1")
+        .env("CABIN_BUILD_JOBS", "2")
+        .env("RENDEZVOUS", &meet)
+        .args(["--dry-run", "--registry-dir"])
+        .arg(dir.path().join("registry"));
+    for (mine, theirs) in [("one", "two"), ("two", "one")] {
+        let manifest = write_answer_port(dir.path())
+            .replace("cabin-ports/answer", &format!("cabin-ports/{mine}"));
+        let port = dir.path().join(mine);
+        fs::rename(dir.path().join("port"), &port).unwrap();
+        fs::write(port.join("cabin.toml"), manifest).unwrap();
+        let test = RENDEZVOUS.replace("MINE", mine).replace("THEIRS", theirs);
+        for source in ["tests/main.c", "tests/main.cc"] {
+            fs::write(port.join(source), &test).unwrap();
+        }
+        cmd.arg("--manifest-path").arg(port.join("cabin.toml"));
+    }
+    cmd.assert().success();
 }

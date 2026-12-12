@@ -94,7 +94,7 @@ names follow the code and can change between commits.
 | `trace_complete` | Whether the trace file was written completely |
 | `wall_time_us` | From the start of argument handling to the end of the command; excludes process creation |
 | `startup_us` | Argument parsing and terminal setup before the capture started, covered by no span |
-| `ninja_actions` | The actions the command's Ninja run performed, or `null` when it ran no Ninja or Ninja rewrote its log other than by compacting it |
+| `ninja_actions` | The actions the command's Ninja runs performed, or `null` when it ran no Ninja or Ninja rewrote its log other than by compacting it |
 | `phases[]` | Per span name: `target`, `name`, `count`, `total_us` (sum of inclusive lifetimes, which exceeds elapsed time when occurrences overlap), `max_us`, and `fields` (each integer field summed over occurrences) |
 | `process` | `getrusage` at exit, or `null` on Windows: `self_peak_rss_bytes`, `self_user_us`, `self_system_us` for Cabin alone (the peak from `/proc/self/status` `VmHWM` on Linux, where `getrusage` starts at the spawning process's peak); `children_user_us`, `children_system_us` summed over the child processes Cabin waited for; `children_largest_peak_rss_bytes`, the largest single child's peak, which on Linux is never below Cabin's own when that child started - child peaks are not simultaneous, so they are never added |
 

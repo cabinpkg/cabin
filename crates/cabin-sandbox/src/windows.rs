@@ -387,6 +387,9 @@ impl Launch<'_> {
     /// Start the program in a job, wait for it, and end the job.
     fn run(&self) -> io::Result<ExitStatus> {
         let stdin = File::open("NUL")?;
+        // Until the program starts, a program another thread starts
+        // inheriting every handle holds copies too: files, so nothing
+        // waits for those to close.
         let inherited = [
             inheritable(&stdin)?,
             inheritable(self.stdout)?,

@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use atomic_write_file::AtomicWriteFile;
 use cabin_core::{PackageName, UpstreamProvenance};
@@ -556,8 +556,13 @@ fn ensure_source(
         return Err(frozen_cache_miss(entry));
     }
     // Builds of one entry, by threads or processes sharing the cache,
-    // take turns, and a later one takes what an earlier one built.
-    let _turn = lock_beside(source_dir)?;
+    // take turns, and a later one takes what an earlier one built.  On a
+    // file system that cannot lock, this process's builds still do.
+    static UNLOCKED: Mutex<()> = Mutex::new(());
+    let turn = lock_beside(source_dir)?;
+    let _unlocked = turn
+        .is_none()
+        .then(|| UNLOCKED.lock().unwrap_or_else(PoisonError::into_inner));
     if let Some(package) = cached() {
         tracing::Span::current().record("hit", 1);
         return Ok(package);
