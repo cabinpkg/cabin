@@ -22,16 +22,12 @@ pre-rendered, `/packages.json` is generated for client-side search, and
 once per catalog state from `fixtures/catalog.json` into `dist-fixtures/` and
 verifies each. It never writes `dist/`.
 
-The output in `dist/` can be served by Cloudflare Pages, Cloudflare Workers
-Static Assets, or any static file host. No SSR adapter, API routes, or server
-functions are required.
-
 ### Development
 
-Install Node.js dependencies:
+Install the locked Node.js dependencies:
 
 ```bash
-npm install
+npm ci
 ```
 
 Start the local Astro dev server:
@@ -52,27 +48,32 @@ npm run build
 npm run preview
 ```
 
-`npm run build` runs Astro type checking, verifies that generated HTML has no
-inline scripts, and writes the static site to `dist/`. It needs network access
-to the registry.
+`npm run build` runs Astro type checking, writes the static site to `dist/`,
+and verifies the output, inline scripts and docs links included. It needs
+network access to the registry. A pull request's checks are the ones
+[`AGENTS.md`](AGENTS.md) ("Verification") lists.
 
 Biome is used for TypeScript, JavaScript, CSS, and config files. Astro component
 files are excluded from Biome because this setup relies on Astro's own parser and
 type checker for `.astro`; run `npm run typecheck` directly, or rely on `npm run build`,
 which runs `astro check` before building.
 
-### Cloudflare deployment
+### Deployment
 
-`wrangler.jsonc` is configured for Workers Static Assets with `./dist` as the
-asset directory. Build before deploying:
+The site is the `website` Worker serving `./dist` as static assets on
+`cabinpkg.com` (`wrangler.jsonc`); no SSR adapter, API route, or server
+function is involved. A merge to `main` that changes `website/` or `docs/`
+deploys it through Cloudflare Workers Builds, and the registry's cron can
+rebuild it through a deploy hook when its catalog changes
+([`../api/README.md`](../api/README.md), "Deploys and migrations" and
+"Secrets and provisioning"). To deploy by hand, for example while Workers
+Builds is unavailable, build first and deploy with a Cloudflare login that
+can edit the `website` Worker:
 
 ```bash
 npm run build
 npx wrangler deploy
 ```
-
-No deploy workflow is included because Cloudflare account and project secrets
-vary by environment.
 
 ### Demo GIF
 
@@ -102,8 +103,8 @@ are the registry account pages, styled after crates.io. They are static
 pages like everything else: their scripts talk to the registry's session
 user API, which the registry Worker mounts on this site's production
 origin under `/api/*` (the GitHub OAuth flow included, at
-`/api/auth/*`) - see `api/README.md` in the repository. The
-website itself holds no sessions and no secrets.
+`/api/auth/*`; `../api/wrangler.jsonc` declares the route). The website
+itself holds no sessions and no secrets.
 
 - The pages ship labeled as private alpha, and sign-in is restricted to
   an allowlist of maintainer accounts while the registry is in private
