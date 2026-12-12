@@ -125,6 +125,7 @@ pub(super) fn verify(
         names.insert(staged.name.clone());
     }
     let candidates_alone = file_registry(&registry)?;
+    let build_dir = scratch.path().join("build");
     let verify_one = |number: usize| -> Result<Built> {
         let (staged, manifest_path, target) = &batch[number];
         let target = target.as_ref().unwrap_or(&candidates_alone);
@@ -145,6 +146,7 @@ pub(super) fn verify(
                     staged,
                     &consumer_tests(manifest_path)?,
                     &work,
+                    &build_dir,
                     &candidates,
                     test_timeout,
                     reporter,
@@ -154,7 +156,7 @@ pub(super) fn verify(
             )
         } else {
             (
-                build(staged, &work, &candidates, reporter, color),
+                build(staged, &work, &build_dir, &candidates, reporter, color),
                 "building its packaged archive",
             )
         };
@@ -246,6 +248,7 @@ fn dependency_order(batch: &[(&StagedPackage, &Path, Option<ResolvedIndexSource>
 fn build(
     staged: &StagedPackage,
     work: &Path,
+    build_dir: &Path,
     candidates: &Candidates<'_>,
     reporter: Reporter,
     color: cabin_core::ColorChoice,
@@ -264,7 +267,7 @@ fn build(
     // default selection of its own.
     let prepared = prepare(
         &package.join("cabin.toml"),
-        &work.join("build"),
+        build_dir,
         Some(staged.name.as_str()),
         DevActivation::Disabled,
         candidates,
@@ -286,6 +289,7 @@ fn test_port(
     staged: &StagedPackage,
     tests: &Path,
     work: &Path,
+    build_dir: &Path,
     candidates: &Candidates<'_>,
     timeout: Option<Duration>,
     reporter: Reporter,
@@ -311,7 +315,7 @@ fn test_port(
                     .with_context(|| format!("failed to write {}", manifest.display()))?;
                 prepare(
                     &manifest,
-                    &work.join("build"),
+                    build_dir,
                     Some(GENERATED_CONSUMER),
                     // Its tests then count toward the standards resolution prefers.
                     DevActivation::SelectedPrimaries,
@@ -421,7 +425,7 @@ fn test_port(
         }
         let prepared = prepare(
             &copy.join("cabin.toml"),
-            &work.join(format!("build-{number}")),
+            build_dir,
             // Its workspace members, whose declarations are not read here,
             // are not built.
             Some(declared.name.as_str()),
@@ -503,7 +507,16 @@ fn test_port(
 }
 
 /// Prepare the workspace of `manifest` for a verifying build in
-/// `build_dir`, selecting `package` (else the default selection).
+/// `build_dir`, selecting `package` (else the default selection), and
+/// hand the build directory over to it.
+///
+/// Every workspace a run verifies builds into one directory, in turn,
+/// so a package an earlier one built is not built again unless its
+/// commands or inputs changed, as in any incremental build.  Each
+/// workspace lies in a directory of its own, and a command names the
+/// sources it builds by their absolute paths, so none of its own
+/// outputs is taken for another's; a registry package's sources lie in
+/// the cache at the path of their checksum.
 fn prepare(
     manifest: &Path,
     build_dir: &Path,
@@ -513,7 +526,7 @@ fn prepare(
     reporter: Reporter,
 ) -> Result<PreparedWorkspace> {
     // `no_patches`: the registry is read as it is.
-    prepare_workspace_with(
+    let prepared = prepare_workspace_with(
         &WorkspacePipelineArgs {
             manifest_path: Some(manifest),
             offline: false,
@@ -540,7 +553,10 @@ fn prepare(
         },
         Some(candidates),
         reporter,
-    )
+    )?;
+    let _handing_over = cabin_build::gc::BuildDirLock::exclusive(&prepared.build_root, || {})?;
+    cabin_build::owner::hand_over(&prepared.build_root, &prepared.graph.root_dir)?;
+    Ok(prepared)
 }
 
 /// Build `selectors` of `prepared` and run the `test` targets of its
