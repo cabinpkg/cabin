@@ -1,5 +1,5 @@
 //! The free-plan budget circuit breaker: pure evaluation of usage against
-//! budgets (`docs/runbook.md`, "Budget breaker and service mode").
+//! budgets (`README.md`, "Service mode").
 //!
 //! The wasm32 glue's cron handler gathers usage (the stored bytes
 //! publishers are charged, summed from `users.stored_bytes`; the rest

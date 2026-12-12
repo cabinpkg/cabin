@@ -1,4 +1,4 @@
-//! Account notifications (`docs/runbook.md`, "Notifications"): the
+//! Account notifications (`README.md`, "Notifications"): the
 //! mails the registry owes an account for what happened to it. The
 //! batch that makes an event true records the mail in the D1 table
 //! `notifications`; the cron sends each one to its recipient's

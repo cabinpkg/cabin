@@ -3,7 +3,7 @@ terraform {
 
   # Temporary while HCP Terraform is suspended: one state on the operator's
   # Mac, moved to the HCP workspace cabin-core-prod afterwards
-  # (api/docs/runbook.md, "Running infra/core").
+  # (api/README.md, "Infrastructure").
   backend "local" {}
 
   required_providers {
@@ -23,13 +23,13 @@ locals {
 }
 
 # The canonical state is this workspace's. A checkout initialized without the
-# runbook's -backend-config is on "default" and fails here instead of planning
+# state's -backend-config is on "default" and fails here instead of planning
 # against an empty state of its own.
 output "workspace" {
   value = terraform.workspace
 
   precondition {
     condition     = terraform.workspace == "cabin-core-prod"
-    error_message = "Select the cabin-core-prod workspace of the canonical state: api/docs/runbook.md, \"Running infra/core\"."
+    error_message = "Select the cabin-core-prod workspace of the canonical state: api/README.md, \"Infrastructure\"."
   }
 }

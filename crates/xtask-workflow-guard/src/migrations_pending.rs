@@ -41,7 +41,7 @@ const APPLY: &str = "An operator applies the changed migrations by hand from the
      carries them (pre-launch, an edited already-applied migration ships through \
      `cargo registry-wipe` instead)";
 const REPAIR: &str = "Repair what the error names through a pull request";
-const NEVER: &str = "Never edit the stamp by hand. api/docs/runbook.md, \"Deploy skew\"";
+const NEVER: &str = "Never edit the stamp by hand. api/README.md, \"Deploys and migrations\"";
 
 /// Pass when the committed D1 migrations still match the stamp the
 /// operator recorded in `api/migrations-applied`.

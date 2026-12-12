@@ -1,4 +1,4 @@
-//! Host-target tests for the launch guard (`api/docs/runbook.md`,
+//! Host-target tests for the launch guard (`api/README.md`,
 //! "Data policy"): the real command runs against a fake `node` shim on
 //! `PATH` that logs every invocation and answers with a canned wrangler
 //! response, so every refusal branch - and the single pass state - is

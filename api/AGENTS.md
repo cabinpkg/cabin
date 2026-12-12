@@ -10,11 +10,11 @@ restating their invariants.
 - `../docs/remote-registry.md` — the protocol: routes, authentication,
   status codes, the error envelope. Client-visible behavior is specified
   here.
-- `docs/runbook.md` — operations: provisioning, wipe, deploys, migrations
-  policy, incident procedure.
+- `README.md`, "Operations" — ownership, deploys and migrations,
+  provisioning, wipes and launch, incidents.
 
-Do not read `README.md` or these documents end to end by default; jump to
-the section the change needs.
+Do not read these documents end to end by default; jump to the section
+the change needs.
 
 ## Where behavior lives
 
@@ -43,8 +43,8 @@ The table routes the common areas; for anything else, the module doc
 comments in `src/` identify the owner.
 
 Unless the task is about them, do not read or touch the governor and
-breaker, `migrations/` (schema-change policy in
-`docs/runbook.md`), `wrangler.jsonc` (deployment), or the root-workspace
+breaker, `migrations/` (schema-change policy in `README.md`, "Deploys and
+migrations"), `wrangler.jsonc` (deployment), or the root-workspace
 `crates/xtask-*` registry tooling.
 
 ## Checks

@@ -354,7 +354,7 @@ fn iteration(shell: &mut dyn Shell, sha: &str, repository: &str, n: usize) -> Op
         "Registry run for this SHA succeeded but skipped its Deploy (superseded by a newer \
          registry-relevant commit) and no pending run can deliver a deploy containing it; not \
          publishing against a possibly-stale worker - rerun this workflow once the deploy lands \
-         (api/docs/runbook.md)"
+         (api/README.md, \"Deploys and migrations\")"
             .to_owned()
     } else {
         format!(

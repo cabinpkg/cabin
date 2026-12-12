@@ -1,10 +1,9 @@
-//! Safe diagnostics bundle (`api/docs/runbook.md`, "Logs"): the
+//! Safe diagnostics bundle (`api/README.md`, "Incidents"): the
 //! aggregate state an incident report or a bug thread needs, and
 //! nothing that must not leave the operator's terminal - no tokens or
 //! token hashes, no object keys or content checksums, no package names,
 //! no user data.  Counts, modes, timestamps and version identifiers
-//! only; every section names its source so a reader can go deeper with
-//! the runbook.
+//! only; every section names its source so a reader can go deeper.
 //!
 //! Read-only.  Requires wrangler auth; with `CABIN_REGISTRY_TOKEN` set
 //! it also includes the governor's usage snapshot (aggregates only).
@@ -57,7 +56,7 @@ const ALERTS: &str = "
   FROM alerts ORDER BY kind";
 
 // The mails owed to accounts, counted by kind and state
-// (api/docs/runbook.md, "Notifications"); no row is printed, so no
+// (api/README.md, "Notifications"); no row is printed, so no
 // account is named.
 const NOTIFICATIONS: &str = "
   SELECT kind, state, COUNT(*) AS mails, MIN(created_at) AS oldest FROM (
@@ -101,7 +100,7 @@ pub fn run() -> Result<()> {
     }
     migrations_stamp();
 
-    step("service state (meta; api/docs/runbook.md \"Budget breaker and service mode\")");
+    step("service state (meta; api/README.md \"Service mode\")");
     let state = output(&mut wrangler(&[
         "d1",
         "execute",
@@ -134,7 +133,7 @@ pub fn run() -> Result<()> {
         println!("    {key}: {}", display(value));
     }
 
-    step("alerts (D1; api/docs/runbook.md \"Alerts\")");
+    step("alerts (D1; api/README.md \"Alerts\")");
     let alerts = output(&mut wrangler(&[
         "d1",
         "execute",
@@ -152,7 +151,7 @@ pub fn run() -> Result<()> {
         println!("    {}", cells.join(" "));
     }
 
-    step("notifications (D1; api/docs/runbook.md \"Notifications\")");
+    step("notifications (D1; api/README.md \"Notifications\")");
     let notifications = output(&mut wrangler(&[
         "d1",
         "execute",

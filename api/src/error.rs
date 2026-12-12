@@ -72,8 +72,8 @@ pub const CSRF_REQUIRED: &str = "the request must declare Content-Type: applicat
 /// indistinguishable and leak nothing about package existence.
 ///
 /// The page it names is the registry docs on the origin holding the
-/// browser plane (`docs/runbook.md`, "Integrated topology and route
-/// management"), where the `cabin login` credential flow is described -
+/// browser plane (`../docs/remote-registry.md`, "One role per
+/// hostname"), where the `cabin login` credential flow is described -
 /// but `cabin login` never depends on the URL resolving, only on the
 /// grammar.
 pub fn www_authenticate(web_origin: &str) -> String {

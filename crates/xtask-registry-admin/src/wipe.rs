@@ -1,5 +1,5 @@
 //! Wipe and recreate the registry's data from zero
-//! (`api/docs/runbook.md`, "Wipe procedure (pre-launch only)"):
+//! (`api/README.md`, "Wipes"):
 //!
 //! ```text
 //!   cargo registry-wipe            the deployed registry (asks to confirm)
@@ -104,7 +104,7 @@ use crate::{
 const DATABASE: &str = "registry";
 
 /// Where the download statistics of the recreated database start: the
-/// cutoff its migration wrote (`api/docs/runbook.md`, "Download
+/// cutoff its migration wrote (`api/README.md`, "Download
 /// statistics").
 const CUTOFF: &str = "SELECT value FROM meta WHERE key = 'downloads_cutoff'";
 
@@ -138,7 +138,7 @@ pub fn run(mode: Mode) -> Result<()> {
         println!(
             "before wiping: gh workflow disable publish.yml -R cabin-ports/ports and gh \
              workflow disable registry-verify.yml, and cancel every queued or in-flight run of \
-             either (api/docs/runbook.md, \"Post-wipe re-provisioning\")"
+             either (api/README.md, \"Wipes\")"
         );
         or_fail(confirm());
     }
@@ -215,8 +215,7 @@ fn remote() -> Result<()> {
     }
 
     // The binding deploys whatever `database_id` names, which must be
-    // the recreated id before migrating and deploying
-    // (`api/docs/runbook.md`).
+    // the recreated id before migrating and deploying.
     let path = root.join("wrangler.jsonc");
     let config =
         std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
@@ -281,7 +280,7 @@ fn remote() -> Result<()> {
     print!(
         r#"wipe OK ({deleted} object(s) deleted; downloads count from {cutoff})
 
-Follow-ups, IN THIS ORDER (api/docs/runbook.md, "Post-wipe re-provisioning"):
+Follow-ups, IN THIS ORDER (api/README.md, "Wipes"):
   1. commit the wrangler.jsonc database-id change and the refreshed
      migrations-applied stamp to the pull request that changes the
      migrations (to one of their own when main already carries them)

@@ -399,7 +399,7 @@ pub(super) async fn evaluate_budgets(env: &Env) -> worker::Result<()> {
 }
 
 /// Records what this pass observed of every alert kind and mails what
-/// changed (`src/alerts.rs`; `docs/runbook.md`, "Alerts"). The
+/// changed (`src/alerts.rs`; `README.md`, "Alerts"). The
 /// pipeline's two kinds are here because they fail quietly: revisions
 /// pending for over an hour mean the verifier is stuck or absent, a
 /// verified archive that is not placed or a change that stays open
@@ -516,7 +516,7 @@ async fn report_alerts(
 }
 
 /// Sends the mails the accounts are owed (`src/notifications.rs`;
-/// `docs/runbook.md`, "Notifications"). Failures only log; a later
+/// `README.md`, "Notifications"). Failures only log; a later
 /// pass tries what this one left.
 pub(super) async fn deliver_notifications(env: &Env, db: &D1Database) {
     if let Err(err) = try_deliver_notifications(env, db).await {

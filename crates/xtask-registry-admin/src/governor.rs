@@ -1,5 +1,5 @@
 //! Operator surface for the cost governor
-//! (`api/docs/runbook.md`, "The cost governor"): the usage
+//! (`api/README.md`, "The cost governor"): the usage
 //! snapshot, read through the admin endpoint so it never starts from a
 //! hand-typed `curl`.
 //!
@@ -60,7 +60,7 @@ impl Api {
         if token.is_empty() {
             bail!(
                 "{} is required: mint a login-session token and export it \
-                 (api/docs/runbook.md)",
+                 (api/README.md, \"Incidents\")",
                 cabin_env::CABIN_REGISTRY_TOKEN
             );
         }

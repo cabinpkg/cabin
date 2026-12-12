@@ -1,5 +1,5 @@
 //! The check of the registry's cron that a verification pass makes from
-//! outside it (`api/docs/runbook.md`, "Alerts").  The cron reports
+//! outside it (`api/README.md`, "Alerts").  The cron reports
 //! trouble by mail, from the cron: one that has stopped, or whose mail
 //! is not going out, cannot report itself.  The admin plane answers
 //! what the cron last recorded (`GET /api/v1/admin/cron`) and this
@@ -44,7 +44,7 @@ pub(crate) fn check(answer: Result<String>) -> Result<()> {
         eprintln!("cron: {problem}");
     }
     if !problems.is_empty() {
-        bail!("the registry's cron needs the operator (api/docs/runbook.md, \"Alerts\")");
+        bail!("the registry's cron needs the operator (api/README.md, \"Alerts\")");
     }
     println!("cron: the alert pass is recent and no mail is stuck");
     Ok(())

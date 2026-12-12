@@ -1,6 +1,6 @@
 //! The verification pass
-//! (`.github/workflows/registry-verify.yml`, `api/docs/runbook.md`
-//! "Verification pipeline"): read the pending versions off the admin
+//! (`.github/workflows/registry-verify.yml`, `api/README.md`
+//! "Verification"): read the pending versions off the admin
 //! plane, hand each one's archive to `cabin-registry-verify`, and PATCH
 //! back the verdict it renders.  A rejection is the verifier working,
 //! not a failure; only operational trouble - a download that would not
@@ -16,8 +16,7 @@
 //! the verdicts and reason codes its own verifier run computes for
 //! them - and never a credential, the corpus, or archive bytes.
 //!
-//! Two credentials, two planes (`api/docs/runbook.md`,
-//! "Verification pipeline"): the listings and downloads ride a
+//! Two credentials, two planes: the listings and downloads ride a
 //! `verify`-scoped registry token the run mints for itself at start -
 //! one exchange-audience JWT through the trusted-publishing exchange's
 //! verifier arm (`api/src/trustpub.rs`), revoked best-effort at
@@ -808,7 +807,7 @@ impl Pass {
     /// listing entry per pass and never a re-download.  Abstain
     /// renders no verdict and is deliberately not a failure: the
     /// version stays pending until the stuck-pending alert summons an
-    /// operator (`api/docs/runbook.md`, "Verification pipeline").
+    /// operator (`api/README.md`, "Verification").
     /// `None` proceeds to the download; `Some(counted)` leaves the
     /// version pending, counted as an operational failure or not.
     fn name_advisories(
@@ -921,8 +920,8 @@ enum RunAdvisories {
     Waived,
 }
 
-/// One dispatched operator resolution (`api/docs/runbook.md`,
-/// "Verification pipeline"): the abstained version it names - plus
+/// One dispatched operator resolution (`api/README.md`,
+/// "Verification"): the abstained version it names - plus
 /// the revision selector when two pending revisions share it - and
 /// what to do about it.
 struct Resolution {

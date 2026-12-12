@@ -381,8 +381,8 @@ fn advisory_abstain(inputs: &PublishInputs<'_>, pending: &[u8]) -> Result<Map<St
     // `withdep` and `with-dep` fold to the same skeleton, and neither is
     // vetted yet, so the workflow's pre-download gate abstains on the
     // real corpus - exercised through the real binary.  The bound
-    // verdict below then plays the operator's manual resolution from the
-    // runbook.
+    // verdict below then plays the operator's manual resolution
+    // (api/README.md, "Verification").
     let entry_path = inputs.work.join("entry.json");
     let entry = listing_entry(pending, &scoped_name(inputs), inputs.version, &entry_path)?;
     let corpus = inputs.work.join("corpus.json");

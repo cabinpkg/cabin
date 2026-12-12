@@ -396,7 +396,7 @@ fn racing_publishes_cannot_overshoot_a_quota() {
     // Users 3 and 4 sit one package under the total and the daily
     // package quota, package `busy` one version under the daily version
     // quota (and holds a rejected revision to revive); the tallies are
-    // recomputed from the rows (the runbook's repair statement).
+    // recomputed from the rows (the repair statement in `README.md`).
     conn.execute_batch(&format!(
         "INSERT INTO users (id, created_at) VALUES (2, '{earlier}'), (3, '{earlier}'),
            (4, '{earlier}'), (5, '{earlier}'), (6, '{earlier}'), (7, '{earlier}');

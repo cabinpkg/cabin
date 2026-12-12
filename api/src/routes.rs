@@ -121,11 +121,11 @@ pub enum ApiRoute<'a> {
         version: &'a str,
     },
     /// `GET /api/v1/admin/governor`: the governor's usage snapshot for
-    /// the operator (`docs/runbook.md`, "The cost governor").
+    /// the operator (`README.md`, "The cost governor").
     AdminGovernor,
     /// `GET /api/v1/admin/cron`: what the cron's alert and delivery
     /// passes last recorded, for the check that runs outside it
-    /// (`docs/runbook.md`, "Alerts").
+    /// (`README.md`, "Alerts").
     AdminCron,
     /// [`TRUSTPUB_TOKENS_PATH`]: `PUT` exchanges a GitHub Actions OIDC
     /// JWT for a short-lived `trustpub` token (a Bearer-plane route

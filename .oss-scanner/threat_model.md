@@ -12,7 +12,7 @@ docs and `crates/AGENTS.md` (crate ownership and boundaries),
 `docs/package-format.md` ("Extraction safety contract"), `docs/artifacts.md`
 ("Recipes"), `docs/build-scripts.md` ("Confinement"), `docs/config.md`
 (`[trust]`), `docs/remote-registry.md` (the protocol, its routes,
-authentication, and caps), `api/docs/archive-format.md`, `api/docs/runbook.md`
+authentication, and caps), `api/docs/archive-format.md`, `api/README.md`
 ("Data policy", "Launch checklist", "The cost governor"), and the module table
 in `api/AGENTS.md`. Where this file, those documents, and the code disagree,
 judge the code against the documented contract; the disagreement itself may be
@@ -304,7 +304,7 @@ the verdict route accepts only the workflow identity the `VERIFIER_*` vars pin.
 data may be wiped. `cabin publish` against an HTTP index and `cabin yank` sit
 behind `-Z remote-registry`. Launch is the same service with public reads
 reopened (a code change), the write-access policy decided (a wider allowlist or
-open sign-up), and the steps in the runbook's "Launch checklist". The anonymous
+open sign-up), and the steps in `api/README.md`'s "Launch checklist". The anonymous
 archive host the website's source viewer names (`website/src/lib/constants.ts`)
 is not deployed.
 

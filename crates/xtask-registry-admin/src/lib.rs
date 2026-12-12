@@ -7,8 +7,8 @@
 //! guards in `xtask-registry-guard` - those read committed sources,
 //! take no credentials and mutate nothing.
 //!
-//! The disclosure rule the commands keep (`api/docs/runbook.md`,
-//! "Logs") is written for an operator reading their
+//! The disclosure rule the commands keep (`api/README.md`,
+//! "Incidents") is written for an operator reading their
 //! own terminal, and [`verify`] is the command whose audience is
 //! neither an operator nor a private one: it runs unattended and its
 //! output is a public CI log.  It prints
