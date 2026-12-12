@@ -1257,9 +1257,9 @@ sources = ["src/{name}.c"]
 /// `--keep-going` verifies what does not depend on a failure, skips
 /// what does, directly or not, though the batch names it first, and
 /// lists every failure, with its code when it has one, and every skip;
-/// it fails, and writes no record.  Without it, the batch stops at the
-/// first failure.  Once everything verifies, it writes the record as
-/// a run without it does.
+/// it fails, and writes no record.  Without it, the batch starts nothing
+/// after the first failure, and fails with the first in its order.  Once
+/// everything verifies, it writes the record as a run without it does.
 #[test]
 fn keep_going_verifies_what_a_failure_does_not_reach() {
     require_c_and_cxx_build_tools();
@@ -1328,11 +1328,23 @@ fn keep_going_verifies_what_a_failure_does_not_reach() {
     );
     assert!(!record.exists());
 
-    let output = dry_run(&all).output().unwrap();
+    // One at a time, nothing after `dep` starts.
+    let output = dry_run(&all).env("CABIN_BUILD_JOBS", "1").output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(!output.status.success());
     assert!(stdout.contains("Verifying acme/top 1.0.0"), "{stdout}");
     assert!(!stdout.contains("Verifying acme/other"), "{stdout}");
+    assert!(!record.exists());
+    // Side by side, the failures under way are reported too, the first
+    // in the batch's order last.
+    let output = dry_run(&all).env("CABIN_BUILD_JOBS", "6").output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    let last = stderr
+        .rsplit("failed to verify ")
+        .next()
+        .unwrap_or_default();
+    assert!(last.starts_with("`acme/dep 1.0.0`"), "{stderr}");
     assert!(!record.exists());
 
     write_library(&dir.path().join("dep"), "dep", &[], fine);
@@ -1358,4 +1370,55 @@ fn keep_going_verifies_what_a_failure_does_not_reach() {
     };
     assert_eq!(built_with("top"), ["acme/dep 1.0.0", "acme/user 1.0.0"]);
     assert!(built_with("dep").is_empty());
+}
+
+/// Packages verify side by side, each sharing what their dependencies
+/// need from the cache, and what each writes comes in one piece.
+#[test]
+fn packages_verify_side_by_side_and_report_in_one_piece() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let names = ["one", "two", "three", "four", "five", "six"];
+    write_library(
+        &dir.path().join("dep"),
+        "dep",
+        &[],
+        "int dep(void) { return 0; }\n",
+    );
+    for name in names {
+        write_library(
+            &dir.path().join(name),
+            name,
+            &["dep"],
+            &format!("int {name}(void) {{ return 0; }}\n"),
+        );
+    }
+    let mut cmd = publish(&dir.path().join("cache"));
+    cmd.env("CABIN_BUILD_JOBS", "4")
+        .args(["--dry-run", "--keep-going", "--registry-dir"])
+        .arg(dir.path().join("registry"));
+    for name in std::iter::once("dep").chain(names) {
+        cmd.arg("--manifest-path")
+            .arg(dir.path().join(name).join("cabin.toml"));
+    }
+    let output = cmd.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Each package's lines follow its own `Verifying` line.
+    let mut verifying = None;
+    for line in stdout.lines().map(str::trim_start) {
+        if let Some(package) = line.strip_prefix("Verifying acme/") {
+            verifying = package.split(' ').next();
+        } else if let Some(package) = line.strip_prefix("Compiling acme/") {
+            let package = package.split(' ').next();
+            assert!(
+                package == verifying || package == Some("dep"),
+                "{line} while verifying {verifying:?}:\n{stdout}"
+            );
+        }
+    }
 }

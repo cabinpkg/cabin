@@ -378,8 +378,11 @@ Before `cabin publish` writes a registry entry, the files of a dry-run, or an up
 every package of the invocation from the archive it staged, and tests every port through its
 consumers ([below](#port-consumer-tests)).  The archive is extracted into a
 temporary directory outside the checkout and built there with the default target selection of
-`cabin build`, so a file the archive lacks fails the publish however complete the checkout is.  A
-failed build publishes nothing, of any package of the invocation.
+`cabin build`, so a file the archive lacks fails the publish however complete the checkout is.  The
+packages of one invocation verify side by side, as many at once as a build runs
+[jobs](environment-variables.md#build-jobs-cabin_build_jobs-and---jobs) (one per CPU by default), each
+in build directories of its own, and what each verification prints comes in one piece once it is
+done.  A failed build publishes nothing, of any package of the invocation.
 
 A dry-run stops at the first package that fails, unless `--keep-going` is given; it then
 verifies the other packages, after the packages of the invocation they depend on.  A package is
