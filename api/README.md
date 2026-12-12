@@ -181,10 +181,10 @@ it (`registry.yml`'s `terraform` job). After the merge an operator plans
 `main` against the one canonical state, reads the plan, and applies
 exactly that saved plan. Nothing plans or applies production anywhere
 else: no second state, no separate `terraform import`, and no dashboard
-edit to make a plan match. While HCP Terraform is unavailable that state
-is local to the operator, in the workspace `cabin-core-prod`, which
-`versions.tf` requires; the commands that initialize, plan, apply and
-back it up are in the operators' private notes.
+edit to make a plan match. That state is local to the operator, in the
+workspace `cabin-core-prod`, which `versions.tf` requires; the commands
+that initialize, plan, apply and back it up are in the operators'
+private notes.
 
 - Stop at a plan that creates, deletes or replaces anything the change
   did not mean to, that undoes a dashboard edit, that changes an

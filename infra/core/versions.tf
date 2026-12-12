@@ -1,9 +1,7 @@
 terraform {
   required_version = "~> 1.17.0"
 
-  # Temporary while HCP Terraform is suspended: one state on the operator's
-  # Mac, moved to the HCP workspace cabin-core-prod afterwards
-  # (api/README.md, "Infrastructure").
+  # The one state is on the operator's Mac (api/README.md, "Infrastructure").
   backend "local" {}
 
   required_providers {
