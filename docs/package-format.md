@@ -20,8 +20,8 @@
 
 ## Source archive format
 
-Archives are zip files in the strict profile `api/docs/archive-format.md` defines, conforming
-to the extractor contract:
+Archives are zip files in the [strict zip archive profile](archive-format.md), conforming to the
+extractor contract:
 
 - the archive root contains a file named `cabin.toml`;
 - only regular files are emitted (directories are implied, never stored); symlinks, hard links, and
@@ -121,20 +121,10 @@ cap bounds real memory and disk regardless of any trailing bytes.
 
 ## Determinism
 
-The same logical input always produces byte-identical archives.  The archive is a zip in the strict
-profile `api/docs/archive-format.md` defines; the producer pins the bytes that make it
-reproducible:
-
-- the file enumeration is sorted lexicographically by relative path;
-- every entry's last-modified time is pinned to `1980-01-01 00:00:00` (the zip DOS-time epoch), so
-  the archive does not embed when it was built;
-- version-made-by is pinned to the Unix system code, so a build on Windows is byte-identical to one
-  on Unix;
-- files are deflated at a fixed compression level; only regular-file entries are emitted, with a
-  fixed `0o644` permission mode; directories are implied, never stored, and the extractor ignores
-  the stored mode;
-- no zip64, no data descriptors, no extra fields, and no comments, so the container embeds no
-  incidental bytes that depend on where the build ran.
+The same logical input always produces byte-identical archives, on any platform: entries are
+sorted by path, and the timestamps, permission bits, and other bytes the archive profile leaves
+open are fixed, so the archive embeds nothing about when or where it was built.  The profile's
+[Determinism](archive-format.md#determinism) section lists every pinned field.
 
 `cabin package` re-running with identical input succeeds silently because the on-disk artifact
 already matches what the current run would produce.  If the on-disk archive or metadata file has

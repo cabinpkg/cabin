@@ -788,31 +788,21 @@ Actions workflow.  It inspects each pending archive
 against the canonical metadata the listing reported - parsing the zip container by hand,
 metering every entry's decompressed output against one archive-global budget, extracting
 nothing to disk before these checks have accepted it (and then only a recipe, in check 4), and
-assuming the archive is hostile.  The archive must conform to the strict zip profile whose normative
-definition is `api/docs/archive-format.md`; this section is the user-facing summary.  The
-checks, in order:
+assuming the archive is hostile.  The archive must conform to the
+[strict zip archive profile](archive-format.md), which specifies each container rule and its
+reason code.  The checks, in order (checks 1 and 2 run as one pass over the container, so either
+can report first):
 
-1. **Size discipline**: the sum of the entries' declared uncompressed sizes is a cheap up-front
-   cap, and the running decompressed total is capped again as each entry is inflated, at
-   `min(max(ratio x compressed size, floor), absolute cap)` - the floor admits small archives
-   whose sources legitimately compress past the ratio, such as a repetitive generated table.
-   The entry count and per-entry path length are capped too, and crossing any cap aborts
-   the inspection: a decompression bomb is rejected, never inflated.
-2. **Structure**: the container must be a well-formed zip in the strict profile - the
-   end-of-central-directory record at the fixed `len - 22` offset (single disk, zero comment, no
-   zip64), the local records and the central directory tiling the file contiguously with no gaps,
-   overlaps, or bytes outside the tiled regions, each entry stored or deflated with no data
-   descriptors, extra fields, or comments and every general-purpose flag clear except the UTF-8
-   bit on non-ASCII names, and every local header agreeing with its central header.  Each deflated
-   entry must decompress to a clean stream end that consumes exactly its compressed span and
-   yields exactly its declared uncompressed size, and its declared CRC-32 must match the bytes
-   produced.  Entries are regular files only (directory entries or attributes are rejected;
-   directories are implied), with safe relative paths - no absolute paths, no `..`, no duplicates,
-   no `\`, no empty or `.` component, and none of the Windows-hostile shapes the shared path
-   predicate forbids (`:`, a control character, `< > " | ? *`, a leading or trailing space, a
-   trailing dot, or a reserved device name) - no name equal to another after case folding
-   and NFC normalization, no regular file used as another entry's parent directory, and
-   `cabin.toml` at the archive root.
+1. **Size discipline**: decompression is metered against the profile's
+   [size limits](archive-format.md#size-limits) - first the entries' declared sizes, then the
+   bytes actually inflated - along with the entry count and name length, and crossing any limit
+   aborts the inspection: a decompression bomb is rejected once its output crosses the budget.
+2. **Structure**: the container must satisfy every rule of the profile except the producer's
+   [Determinism](archive-format.md#determinism) pins: the fixed-offset
+   end-of-central-directory record and contiguous layout, no banned zip feature, local headers
+   that agree with the central directory, entries that decompress to exactly their declared sizes
+   and CRC-32s, regular files only, safe and portable entry names with no duplicates and no
+   case or normalization collisions, and `cabin.toml` at the archive root.
 3. **Consistency**: the embedded manifest is parsed with Cabin's real manifest parser, must
    pass the same publishability rules `cabin package` enforces (no `[patch]` table, no path
    dependencies, no escaping source paths, no standard contradictions), must have every
@@ -860,20 +850,8 @@ A rejection records machine-readable reason codes in the revision's `verificatio
 
 | Code | Check |
 | --- | --- |
-| `decompressed_too_large` | decompression cap crossed |
-| `too_many_entries` | entry-count cap crossed |
-| `path_too_long` | path-length cap crossed |
-| `unsupported_zip_feature` | a banned zip feature: a compression method other than store/deflate, a general-purpose flag outside the profile (any bit but the UTF-8 bit, which must be set exactly on non-ASCII names), a nonzero extra field, a comment, zip64, or a data descriptor |
-| `header_mismatch` | a local header disagrees with its central header, or a declared uncompressed size or CRC-32 disagrees with the decompressed bytes |
-| `forbidden_entry_type` | a non-regular entry: a symlink, a directory entry or attribute, or any other non-file type |
-| `absolute_path` | absolute entry path (POSIX or Windows-drive form) |
-| `path_traversal` | `..` path component |
-| `invalid_path` | empty, non-UTF-8, `\`-bearing, or an empty/`.` component; a trailing-slash directory marker; or a Windows-hostile shape (`:`, a control character, `< > " | ? *`, a leading or trailing space, a trailing dot, or a reserved device name) |
-| `duplicate_path` | the same path (byte for byte) twice |
-| `case_conflict` | two paths equal after canonical decomposition (NFD), case folding (Unicode default lowercasing, uppercasing and lowercasing again, so `ß` equals `ss`) and NFC normalization, including a file used as a folded parent directory |
-| `path_conflict` | a regular file used as another entry's parent directory |
+| `archive_invalid`, `unsupported_zip_feature`, `header_mismatch`, `decompressed_too_large`, `too_many_entries`, `path_too_long`, `forbidden_entry_type`, `absolute_path`, `path_traversal`, `invalid_path`, `duplicate_path`, `case_conflict`, `path_conflict`, `manifest_missing` | the archive breaks the [strict zip archive profile](archive-format.md#reason-codes), or Cabin's extractor refuses a recipe archive when the verifier unpacks it (`archive_invalid`); the profile's [reason codes](archive-format.md#reason-codes) define each code and its details |
 | `missing_source` | the manifest declares a target source absent from the archive, or, for a recipe, from the tree rebuilt from it |
-| `manifest_missing` | no `cabin.toml` at the archive root |
 | `manifest_invalid` | the manifest does not parse as a publishable package |
 | `name_mismatch` | manifest name disagrees with metadata or the listing |
 | `version_mismatch` | manifest version disagrees with metadata or the listing |
@@ -881,7 +859,6 @@ A rejection records machine-readable reason codes in the revision's `verificatio
 | `language_standard_mismatch` | manifest standard fields or the derived standards table disagree with metadata |
 | `checksum_mismatch` | archive bytes do not hash to the recorded checksum |
 | `metadata_mismatch` | any other canonical-metadata field disagrees with what the manifest derives, or `build-script` with the build script in the archive's root |
-| `archive_invalid` | not a well-formed zip container: a bad or misplaced EOCD, a non-contiguous layout, or bytes outside the tiled regions |
 | `upstream_mismatch` | the stored `upstream` block disagrees with the manifest's `[package.upstream]` declaration |
 | `upstream_checksum_mismatch` | the downloaded upstream archive does not hash to the pinned SHA-256 |
 | `upstream_archive_invalid` | the pinned upstream archive cannot be interpreted as declared: the hardened extractor refused it, its compressed stream would not decode (`stream`), an entry name cannot be materialized on the verifier's filesystem (`file name`), the declared strip prefix is absent (`strip prefix`), or the rebuilt tree's file set violates packaging rules (`file set`) |
@@ -895,10 +872,10 @@ narrows the cause - `unsupported_zip_feature (zip64)`, `header_mismatch (crc)`,
 `invalid_path (trailing dot)`.  The machine-readable code is always the first token; the detail is
 fixed text and never echoes archive bytes.
 
-The cap mechanism is public contract; the cap values are configuration (`VERIFY_RATIO_CAP`,
-`VERIFY_ABS_CAP_BYTES`, `VERIFY_MAX_ENTRIES`, `VERIFY_MAX_PATH_LEN`, defaulting to 10x,
-256 MiB, 10000 entries, and 256 bytes).  Verifier failures leave revisions pending - fail-safe:
-broken verification infrastructure keeps content unexposed, never exposes it.
+What each size limit bounds is fixed; the values are the verifier's configuration
+([Size limits](archive-format.md#size-limits) lists the defaults).  Verifier failures leave
+revisions pending - fail-safe: broken verification infrastructure keeps content unexposed, never
+exposes it.
 
 **Name advisories.**  Before downloading anything, the workflow checks each version that would
 introduce a new package name against the [package corpus](#admin-api-scope-verify):
@@ -918,23 +895,27 @@ deliberately independent.  **The client's rules are the ones that must hold**: `
 archives from third-party registries and local file registries too, and must stay safe against a
 hosted registry that has itself been compromised.  Nothing on the client trusts this verifier.
 
-The verifier is at least as strict as the client on every axis they share.  It inspects only
-archives `cabin package` produced, so it enforces the whole strict zip profile - rejecting the
-zip64, extra-field, data-descriptor, and non-contiguous-layout constructions the client's extractor
-merely tolerates.  It shares the client's lexical path-portability predicate through `cabin-fs`, so
-the two reject the same Windows-hostile shapes (`\`, `:`, control characters, `< > " | ? *`,
-leading or trailing spaces, trailing dots, reserved device names) by construction rather than by
-parallel maintenance.
+With its default limits, the verifier is at least as strict as the client on every axis they
+share.  It enforces every rule of the strict zip archive profile that changes what an extractor
+writes or how the container parses - rejecting the zip64, extra-field, data-descriptor, and
+non-contiguous-layout constructions the client's extractor tolerates in some form - and leaves unchecked
+only the producer's cosmetic byte pins ([Determinism](archive-format.md#determinism)).  It applies
+the client's own path-portability rules, one shared implementation, so the two reject the same
+Windows-hostile shapes (`:`, control characters, `< > " | ? *`, leading or trailing spaces,
+trailing dots, reserved device names).
 It additionally rejects names that differ only by case or Unicode normalization form, which the
 client deliberately tolerates (they would refuse archives legitimate on case-sensitive Linux).  Its
-default caps (10x ratio, 256 MiB, 10000 entries, 256-byte paths) sit at or below the client's (32x
-ratio, 1 GiB, 10000 entries, 256-byte paths).  A version that passes verification therefore clears
-the client's extraction rules.
+default limits (a 10x ratio above a floor of about 23.5 MiB, 256 MiB in all, 10000 entries,
+256-byte paths) sit at or below the client's (a 32x ratio above a 64 MiB floor, 256 MiB per entry
+and 1 GiB in all, 10000 entries, 256-byte paths).  The client also refuses an archive file over
+1 GiB, a bound the verifier's limits do not imply; a version whose archive fits it, as every upload
+to the hosted registry does, and that passes a verifier running the defaults also clears the
+client's extraction rules.
 
-That the verifier is stricter does not fold the two into one.  The caps above are *configurable*,
-so a registry operator cannot widen the client's limits by widening their own - only the client's
-constants do that.  "Verified" therefore means the archive is safe to extract by the client's own
-rules; it is never a promise the client may delegate its safety to a registry.
+That the verifier is stricter does not fold the two into one.  Its limits are configurable, and a
+registry that widens them does not widen the client's: only the client's own constants do that,
+and an archive past them is refused at extraction even if it was verified.  "Verified" is never a
+promise the client may delegate its safety to a registry.
 
 ## Yank
 

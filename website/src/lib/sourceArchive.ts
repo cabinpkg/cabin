@@ -1,5 +1,5 @@
 // Client-side parsing for the registry's strict zip profile
-// (api/docs/archive-format.md in the repository). The source viewer
+// (docs/archive-format.md in the repository). The source viewer
 // range-reads a verified version's archive through the session route and
 // parses the container in the browser, so the server stays a byte proxy.
 // Only what the viewer needs is parsed: the end-of-central-directory

@@ -96,6 +96,7 @@ export const DOCS_NAV: DocsNavSection[] = [
                 label: "Package archive and canonical metadata",
                 slug: "package-format",
             },
+            { label: "Strict zip archive profile", slug: "archive-format" },
             { label: "Local JSON package index", slug: "package-index" },
             { label: "Registry interface", slug: "registry-design" },
             {
