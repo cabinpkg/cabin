@@ -65,9 +65,8 @@ cabin check -j 8
 cabin check --jobs 8
 ```
 
-`-j` / `--jobs` caps how many checks run concurrently, with the same precedence chain as `cabin
-build`: the flag, then `CABIN_BUILD_JOBS`, then `[build] jobs` in a config file, then Ninja's own
-default (the host CPU count).
+`-j` / `--jobs` caps how many checks run concurrently, falling back to `CABIN_BUILD_JOBS` and
+`[build] jobs` as for [`cabin build`](environment-variables.md#build-jobs-cabin_build_jobs-and---jobs).
 
 ### Workspace selection
 

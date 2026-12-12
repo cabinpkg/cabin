@@ -57,16 +57,10 @@ cabin tidy -j 8
 cabin tidy --jobs 8
 ```
 
-`-j` / `--jobs` controls how many `clang-tidy` instances `run-clang-tidy` runs in parallel.  Same
-precedence chain as `cabin build`:
-
-1. **`-j` / `--jobs <N>`** on the command line.
-2. **`CABIN_BUILD_JOBS=<N>`** environment variable.
-3. **`[build] jobs = <N>`** in a config file.
-4. **Default** - `run-clang-tidy`'s own default (today the host CPU count).
-
-`<N>` must be a positive integer.  `0`, negatives, and non-numeric values are rejected at parse
-time, the same way `cabin build` rejects them.
+`-j` / `--jobs` controls how many `clang-tidy` instances `run-clang-tidy` runs in parallel.  It falls
+back to `CABIN_BUILD_JOBS` and `[build] jobs` as for
+[`cabin build`](environment-variables.md#build-jobs-cabin_build_jobs-and---jobs), including the
+validation; with none of them, `run-clang-tidy` picks its own default (today the host CPU count).
 
 ### Excluding paths
 
@@ -115,8 +109,7 @@ driver:
   header itself ahead of it (`-include`, `/FI`), which clang-tidy can read whatever compiler
   precompiled it; `cabin tidy --no-pch` analyzes each source without it.
 
-The build directory honors the same precedence chain as `cabin build`: `--build-dir` >
-`CABIN_BUILD_DIR` > `[paths] build-dir` config setting > built-in default `build`.
+The build directory is chosen as for `cabin build` ([`[paths] build-dir`](config.md#paths)).
 
 ## Choosing the tidy driver executable
 
