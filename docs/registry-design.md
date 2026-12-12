@@ -16,7 +16,7 @@ other server-side control planes are outside the OSS core's boundary
 `api/` workspace, not in the Cabin crates).
 The *client* side of the remote registry protocol has stable reads and
 experimental (`-Z remote-registry`-gated) mutations; see
-[Remote registry client](#remote-registry-client).
+[`remote-registry.md`](remote-registry.md).
 
 ## Local File Registry
 
@@ -86,16 +86,8 @@ The existing read path (`cabin resolve`, `cabin fetch`,
 `config.json` or the legacy flat-fixture layout described in
 [`package-index.md`](package-index.md), so a registry written by
 `cabin publish --registry-dir` can be consumed end to end without
-any conversion step:
-
-```sh
-cabin publish --manifest-path fmt/cabin.toml --registry-dir registry
-cabin resolve --manifest-path app/cabin.toml --index-path registry
-cabin fetch   --manifest-path app/cabin.toml --index-path registry --cache-dir cache
-cabin build \
-  --manifest-path app/cabin.toml --index-path registry --cache-dir cache \
-  --build-dir build
-```
+any conversion step
+([end-to-end example](package-index.md#end-to-end-example)).
 
 ## Sparse HTTP Read Path
 
@@ -125,37 +117,12 @@ the same path-traversal protections used for local archives.
 
 ## Remote Registry Client
 
-Cabin's client for authenticated remote registries has stable reads;
-its mutations (network-backed package publishing and a yank command)
-stay behind `-Z remote-registry` with no compatibility promise.  The
-protocol both sides implement is specified in
-[`remote-registry.md`](remote-registry.md).  Under this track:
-
-- the registry `config.json` fields `auth-required` and `api` are
-  recognized unconditionally; the read routes never consult `api`
-  (only the gated mutation commands do);
-- client-side credential handling uses `Authorization: Bearer` tokens
-  minted by the registry's login-session and trusted-publishing flows;
-  `cabin login` mints one by discovering the `api` origin from
-  `config.json` and running GitHub's OAuth device flow, while the
-  `WWW-Authenticate` `Cabin login_url` challenge the registry's
-  authenticated surfaces answer unauthenticated requests with points
-  humans at the documentation (the hosted registry's verified reads
-  themselves are public);
-- publishing uses `PUT /api/v1/packages/<scope>/<name>/<version>`
-  with a length-prefixed metadata + archive frame, and yanking uses
-  `PATCH /api/v1/packages/<scope>/<name>/<version>/yank`;
-- remote `cabin publish` (an HTTP index source without
-  `--registry-dir`) reuses the local staging pipeline byte-for-byte:
-  the same validation, the same publish lints, and the same
-  deterministic archive plus canonical per-version metadata document
-  as `cabin publish --registry-dir` - only the final write differs,
-  going through the typed `cabin-registry-api` client to the API
-  origin the registry's `config.json` declares.
-
-The registry *service* itself - accounts, token issuance, storage -
-remains outside the OSS core, in the repository's separate `api/`
-workspace.
+An HTTP registry may require a token for its reads as well as for
+publishing and yanking: [`remote-registry.md`](remote-registry.md)
+specifies that protocol, the `config.json` fields that declare it, and
+`cabin login`.  The hosted registry at `registry.cabinpkg.com` is such a
+registry during its private alpha: it serves package metadata and
+archives only to the accounts it admits.
 
 ## Out Of Scope
 

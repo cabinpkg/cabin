@@ -1,7 +1,8 @@
 # Local JSON Package Index
 
-Cabin resolves versioned dependencies against a tiny on-disk JSON index.  This is **not** a real
-registry - it has no network protocol, no append-only structure, and no signing.  The format carries
+Cabin resolves versioned dependencies against a JSON package index: a directory on disk, or the same
+layout served as static files over HTTP ([Sparse HTTP index](#sparse-http-index)).  The index has no
+append-only structure and no signing ([Not supported yet](#not-supported-yet)).  The format carries
 resolver metadata plus, per version, one archive record per [packaging
 revision](#packaging-revisions), so `cabin.lock` can pin exact bytes and `cabin fetch` / `cabin
 build` can materialize registry packages.
@@ -413,7 +414,6 @@ The index format deliberately leaves the following out:
 - append-only / immutable indexes;
 - artifact signing or trust configuration;
 - platform-specific dependency data beyond the current serialized dependency records;
-- mirror configuration;
 - a cabin-specific JSON schema document; the format is documented here and validated by code, but no
   formal `$schema` URL is published.
 
@@ -441,8 +441,9 @@ The `config.json` fetched in step 1 recognizes the same optional `auth-required`
 fields as the local loader (see [Registry-root layout](#registry-root-layout)); when a credential
 is stored for the index origin and the registry declares `auth-required`, steps 2 and 3 carry it
 on requests to that origin, so an artifact served from a `dl` on another origin is requested
-without it - and the hosted registry's reads work with no credential at all
-([`remote-registry.md`](remote-registry.md#client-side-token-handling)).
+without it.  A registry that does not declare `auth-required` serves its reads without a
+credential; the hosted registry declares it during its private alpha and refuses reads from
+accounts it does not admit ([`remote-registry.md`](remote-registry.md#read-routes)).
 
 Source-path resolution for each revision:
 

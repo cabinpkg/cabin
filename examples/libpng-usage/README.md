@@ -58,8 +58,8 @@ source set links on every architecture.
 
 ## Caching and offline
 
-Registry dependencies resolve through the hosted registry by default; verified packages download
-without an account or token - `cabin login` is only needed to publish (see
+Registry dependencies resolve through the hosted registry by default, which during its private alpha
+serves packages only to the accounts it admits, signed in with `cabin login` (see
 [`docs/remote-registry.md`](../../docs/remote-registry.md)).  The first `cabin build` downloads the
 libpng and zlib [recipes](../../docs/artifacts.md#recipes) and the upstream archive each pins,
 verifies their checksums, rebuilds the source trees under Cabin's cache, and builds.  Subsequent
