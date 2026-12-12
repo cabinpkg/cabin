@@ -28,6 +28,8 @@ on:
         value: ${{ jobs.changes.outputs.registry-build }}
       tlc:
         value: ${{ jobs.changes.outputs.tlc }}
+      infra:
+        value: ${{ jobs.changes.outputs.infra }}
       docker:
         value: ${{ jobs.changes.outputs.docker }}
       dist:
@@ -50,6 +52,7 @@ jobs:
       registry: ${{ steps.filter.outputs.registry }}
       registry-build: ${{ steps.filter.outputs.registry-build }}
       tlc: ${{ steps.filter.outputs.tlc }}
+      infra: ${{ steps.filter.outputs.infra }}
       docker: ${{ steps.filter.outputs.docker }}
       dist: ${{ steps.filter.outputs.dist }}
       filter-file: ${{ steps.filter-file.outputs.changed }}

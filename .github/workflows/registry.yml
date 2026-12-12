@@ -148,7 +148,7 @@ jobs:
   # Every validation job feeds it: a conformance or proof failure must
   # block the merge, and with it the deploy the merged push performs.
   registry-build:
-    needs: [changes, merge-readiness, registry-build-work, conformance, kani, tlc-respins, tlc-shared, tlc-scan]
+    needs: [changes, merge-readiness, registry-build-work, conformance, kani, tlc-respins, tlc-shared, tlc-scan, terraform]
     if: always() && github.event_name != 'push'
     runs-on: ubuntu-slim
     steps:
@@ -199,6 +199,12 @@ jobs:
           result: ${{ needs.tlc-scan.result }}
           gate-result: ${{ needs.changes.result }}
           filter-values: ${{ needs.changes.outputs.tlc }}
+      - name: Fail unless terraform succeeded or the filter skipped it
+        uses: ./.github/actions/required-gate
+        with:
+          result: ${{ needs.terraform.result }}
+          gate-result: ${{ needs.changes.result }}
+          filter-values: ${{ needs.changes.outputs.infra }}
 
   # Feeds archive + metadata pairs freshly produced by the in-tree cabin
   # binary through the server's full publish validation path, so the
@@ -366,6 +372,49 @@ jobs:
       - name: Check the witness traps
         run: cargo check-tlc-witnesses --jar api/proofs/tla2tools.jar api/proofs/RegistryLifecycle.tla api/proofs/RegistryLifecycle_witness.cfg api/proofs/RegistryLifecycleShared_witness.cfg
         working-directory: .
+
+  # Static checks of infra/: no state, credential, or plan, which run
+  # only on the operator's Mac (api/docs/runbook.md, "Running infra/core").
+  # Branch protection pins `registry-build`, never this job.
+  terraform:
+    needs: changes
+    if: github.event_name != 'push' && needs.changes.outputs.infra == 'true'
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+
+    defaults:
+      run:
+        working-directory: infra/core
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch the pinned Terraform
+        working-directory: ${{ runner.temp }}
+        run: curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --remote-name https://releases.hashicorp.com/terraform/1.17.3/terraform_1.17.3_linux_amd64.zip
+
+      - name: Verify the Terraform digest and unpack it
+        working-directory: ${{ runner.temp }}
+        run: |
+          sha256sum --check --strict "$GITHUB_WORKSPACE/infra/terraform.sha256"
+          unzip -q terraform_1.17.3_linux_amd64.zip terraform
+
+      - name: Check the formatting
+        working-directory: infra
+        run: '"$RUNNER_TEMP/terraform" fmt -check -recursive'
+
+      # Fails on a provider that matches none of the lock file's checksums.
+      - name: Install the locked provider
+        run: '"$RUNNER_TEMP/terraform" init -backend=false -lockfile=readonly -input=false'
+
+      # versions.tf fails every evaluation outside the production
+      # workspace; validate reads no state.
+      - name: Validate
+        env:
+          TF_WORKSPACE: cabin-core-prod
+        run: '"$RUNNER_TEMP/terraform" validate'
 
   # Builds the Worker for a registry-relevant main push. It holds no
   # deploy credential: build scripts and proc-macros run only here

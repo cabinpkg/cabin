@@ -137,6 +137,15 @@ tlc:
   - ".github/actions/required-gate/**"
   - ".github/path-filters.yml"
 
+# registry.yml's terraform job: the Cloudflare configuration in infra/
+# and the Terraform digest it verifies.
+infra:
+  - "infra/**"
+  - ".github/workflows/registry.yml"
+  - ".github/workflows/changes.yml"
+  - ".github/actions/required-gate/**"
+  - ".github/path-filters.yml"
+
 # docker.yml proves the packaging only; a docker-only breakage
 # surfaces on the next Dockerfile-touching change (accepted).
 docker:
