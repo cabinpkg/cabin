@@ -92,9 +92,9 @@ operators.
   rate-limiting rule included) and cache rules, the D1 database (not
   its schema or rows), the R2 buckets with their lifecycle rules, the
   archives' lock and CORS, the public hosts `index.cabinpkg.com` and
-  `static.cabinpkg.com`, Email Sending, and the billing alerts. An
-  apply puts all of it back to the HCL, so a dashboard edit that no
-  pull request carried is undone.
+  `static.cabinpkg.com`, Email Sending, and the billing and HTTP DDoS
+  alerts. An apply puts all of it back to the HCL, so a dashboard edit
+  that no pull request carried is undone.
 - The wrangler files (`wrangler.jsonc`, `../website/wrangler.jsonc`),
   through the deploys: everything about the two Workers, their routes,
   custom domains and Cron Triggers included. A deploy does not reliably
@@ -120,7 +120,7 @@ private notes.
 
 - Stop at a plan that creates, deletes or replaces anything the change
   did not mean to, that undoes a dashboard edit, that changes an
-  existing billing alert's recipient, or that warns that a ruleset's dry
+  existing alert's recipient, or that warns that a ruleset's dry
   run failed (the token may lack a permission, and the apply would stop
   halfway); in short, at any surprise.
 - After an apply, check what changed, and for a zone change run the
