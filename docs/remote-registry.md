@@ -7,10 +7,12 @@
 > are unaffected.  The read routes below are the stable client protocol any registry may serve,
 > publicly or behind [`auth-required`](#registry-configuration).  `cabin login` / `cabin logout`
 > are stable too, but `cabin login` signs in only to the hosted registry or a loopback one
-> ([Minting a session token](#minting-a-session-token)).  The mutation surfaces
-> (`cabin publish --index-url`, `cabin yank`, and the admin API) require a token, stay gated
-> behind `-Z remote-registry`, and carry no compatibility promise: those routes, framings, and
-> status codes may change or disappear between releases without a migration path.
+> ([Minting a session token](#minting-a-session-token)).  The experimental HTTP publish and yank
+> commands (`cabin publish` against an HTTP index source, `cabin yank`) require
+> `-Z remote-registry`, and the publish and yank routes require a token.  Those routes and the
+> [admin API](#admin-api-scope-verify), a verifier interface `cabin` does not call, carry no
+> compatibility promise: those routes, framings, and status codes may change or disappear between
+> releases without a migration path.
 
 > **Names are scoped.** Registry packages are always `<scope>/<name>` (e.g. `fmtlib/fmt`): every
 > package route carries the `<scope>/<name>` pair, the artifact filename embeds the scope and the
@@ -82,7 +84,8 @@ the archives:
 
 Both index parsers (the local `--index-path` loader and the sparse HTTP client) recognize the
 fields unconditionally: a vendored or mirrored copy of a hosted registry loads like any other
-file registry, and the read routes never consult `api` - only the gated mutation commands do.
+file registry, and the read routes never consult `api` - in `cabin`, only `cabin login` and the
+gated publish and yank commands use it to choose where to send a request.
 
 ## One role per hostname
 
@@ -101,7 +104,7 @@ surface is indistinguishable from any unknown path there.
 
 ## Authentication
 
-The authenticated surfaces - publish, yank, the admin API, and any registry declaring
+The authenticated surfaces - publish, yank, the admin API's listings, and any registry declaring
 [`auth-required`](#registry-configuration) - authenticate with a bearer token:
 
 ```text
@@ -124,9 +127,8 @@ Authorization: Bearer cabin_ses_<base64url>
   token (the human flow), and [trusted publishing](#trusted-publishing) mints
   `cabin_tp_<base64url>` tokens from a workflow's OIDC JWT; both ride the same
   `Authorization: Bearer` header.
-- Token scopes: `publish`, `yank`, and `verify` (the
-  [verification lifecycle](#verification-lifecycle)'s verifier scope).  Any valid token
-  additionally opens the read plane's `verify`-scope carve-outs (pending-artifact fetches).
+- Token scopes: `publish`, `yank`, and `verify`, the verifier's scope
+  ([Admin API](#admin-api-scope-verify)).
 - How to get a token is documented, not negotiated: [`cabin login`](#cabin-login-and-cabin-logout)
   discovers only the `api` origin (from `config.json`) before running GitHub's device flow, and
   the [login-URL challenge](#the-login-url-challenge) below points humans at this documentation.
@@ -676,10 +678,10 @@ publish (201) --> pending --verdict: verified--> verified --archive placed--> se
 ```
 
 - **pending** - accepted and stored, but not part of the registry yet: excluded from composed
-  `/packages/<scope>/<name>.json` documents and not downloadable with ordinary tokens.  An external
-  verifier inspects pending revisions and renders a verdict through the
-  [admin API](#admin-api-scope-verify).  One still pending fourteen days after its archive was
-  stored is rejected.
+  `/packages/<scope>/<name>.json` documents and not downloadable with ordinary tokens.  The
+  registry's verifier inspects pending revisions and renders a verdict, through the
+  [admin API](#admin-api-scope-verify) when it runs outside the server.  One still pending fourteen
+  days after its archive was stored is rejected.
 - **verified** - passed verification.  The registry then places the archive in its archive
   store - within the verdict's own request, or on a later scheduled pass when that did not
   finish - and from that moment the revision is **served**: part of the registry, composed,
@@ -711,12 +713,18 @@ see while awaiting any verdict.
 
 ### Admin API (scope `verify`)
 
-These routes serve the registry's verifier, not `cabin`.  A token with the `verify` scope may list
-pending revisions and download their artifacts (ordinary tokens cannot; rejected revisions are
-downloadable by no one), and it gates the two admin listings, which authenticate with the same
-`Authorization: Bearer` mechanism on the same API origin.  How the verdict route authenticates
-its verifier is the registry's own choice; the hosted registry accepts a verdict only from its own
-verification workflow, and any other credential gets its uniform `401`.
+These routes are an experimental interface for a verifier that runs as a separate client of the
+registry, as the hosted registry's does; `cabin` does not call them.  A registry that verifies
+revisions internally serves the CLI without them, and one with a separate verifier serves the
+operations that verifier calls.
+
+The two admin listings below and pending-artifact downloads take a token with the `verify` scope.
+The listings authenticate it like publish and yank, with `Authorization: Bearer` on the API
+origin, and the [artifact route](#read-routes) on the index origin serves a pending revision only
+to such a token (ordinary tokens cannot download one; rejected revisions are downloadable by no
+one).  The verdict route authenticates its verifier separately, by a means the registry chooses;
+the hosted registry accepts a verdict only from its own verification workflow, and any other
+credential gets its uniform `401`.
 
 ```text
 GET /api/v1/admin/versions?status=pending
