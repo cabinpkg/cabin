@@ -37,10 +37,10 @@ Who owns what:
 - `infra/core`: the WAF rules with `banned_ips` and the rate limiting
   rule, Bot Fight Mode (off), the managed transforms, the DNS records
   Cabin owns and DNSSEC, the zone settings Cabin sets explicitly,
-  tiered cache, the R2 buckets and the lifecycle rules of UPLOADS and
-  DOWNLOAD_LOGS (the other two keep Cloudflare's default rule), the D1
-  database (not its schema or rows), Email Sending, and the billing
-  budget alerts. Its state, token, and inputs: "Running infra/core".
+  tiered cache, the R2 buckets and their lifecycle rules (only UPLOADS
+  and DOWNLOAD_LOGS expire objects), the D1 database (not its schema or
+  rows), Email Sending, and the billing budget alerts. Its state, token,
+  and inputs: "Running infra/core".
 - The wrangler files, through the deploys: everything about the two
   Workers, their routes, custom domains, and Cron Triggers included,
   since those change with the code. A deploy attaches the routes and
@@ -61,7 +61,10 @@ Who owns what:
 HCP Terraform is suspended (HashiCorp's HCSEC-2026-64), so `infra/core`
 runs with the Terraform CLI (1.17, `versions.tf`) on the operator's Mac
 against one local state, until "Moving the state to HCP Terraform"
-below. Nobody runs it anywhere else.
+below. Nobody plans or applies it anywhere else; `registry.yml`'s
+`terraform` job only checks the formatting and validates, with no
+state, backend, or token (its `TF_WORKSPACE` only satisfies the
+`versions.tf` guard).
 
 - The state directory is `${XDG_STATE_HOME:-$HOME/.local/state}/cabin-infra`
   (`$S` below), mode 700, outside every checkout, worktree, build
@@ -154,6 +157,14 @@ Otherwise apply exactly that plan, with the path it printed:
   cp -p "$st" "$S/backups/$(date -u +%Y%m%dT%H%M%SZ)-after.tfstate"
 )
 ```
+
+An apply is done once you have checked what it changed (in the
+dashboard, and for a zone change on a deployed registry with the smoke
+checks under "First-time provisioning"), put the `after` copy into
+1Password (below), and run the plan block again: that plan must show no
+changes, or only ones you can explain. A change that comes back after
+every apply means the API stores a value other than the one the HCL
+sends: find out why before applying again.
 
 A change to the code or the inputs needs a new plan and a new reading,
 and Terraform refuses a saved plan once the state has changed since. A
