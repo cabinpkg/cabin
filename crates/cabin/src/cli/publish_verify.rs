@@ -14,11 +14,18 @@
 //! candidates.  No `[patch]` or `[source-replacement]` applies, so
 //! nothing local stands in for what the registry serves.  Apart from a
 //! port's consumer tests, no test target is built or run.
+//!
+//! The packages verify side by side, as many at once as the user's
+//! configuration sets build jobs, each in build directories of its own
+//! and with Ninja holding back jobs while the load is over the CPU
+//! count.  What a verification writes is held until it is done and then
+//! written in one piece.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -93,18 +100,21 @@ fn note(built: &mut Built, prepared: &PreparedWorkspace, package: &str, port: bo
     Ok(())
 }
 
-/// Verify every package of `batch`, in its order, stopping at the first
-/// that fails.  Each comes with the manifest it was staged from and the
-/// registry its dependencies are read from, `None` when there is none
-/// to read and the batch is its own only source.  `token` is the
-/// credential for those registries when it is not a stored one;
-/// `test_timeout` limits each consumer test of a port.
+/// Verify every package of `batch`, started in its order, starting none
+/// after the first that fails and failing with the first in that order.
+/// Each comes with the manifest it was staged from and the registry its
+/// dependencies are read from, `None` when there is none to read and
+/// the batch is its own only source.  `token` is the credential for
+/// those registries when it is not a stored one; `test_timeout` limits
+/// each consumer test of a port.
 ///
 /// With `keep_going`, a package that fails is reported and the others
-/// go on, in [`dependency_order`]; a package that depends on a name
-/// the batch failed to verify, any version of it, is skipped.  Any
-/// failure or skip fails the whole call, after a list of them all, so
-/// what the caller writes still needs every package verified.
+/// go on in [`dependency_order`], each waiting for the packages before
+/// it whose names it needs, and the first that waits for none still
+/// under way starting next; a package that depends on a name the batch
+/// failed to verify, any version of it, is skipped.
+/// Any failure or skip fails the whole call, after a list of them all,
+/// so what the caller writes still needs every package verified.
 pub(super) fn verify(
     batch: &[(&StagedPackage, &Path, Option<ResolvedIndexSource>)],
     token: Option<&cabin_credentials::Token>,
@@ -141,15 +151,17 @@ pub(super) fn verify(
         let work = scratch.path().join(number.to_string());
         let (verified, how) = if staged.metadata.upstream.is_some() {
             (
-                test_port(
-                    staged,
-                    &consumer_tests(manifest_path)?,
-                    &work,
-                    &candidates,
-                    test_timeout,
-                    reporter,
-                    color,
-                ),
+                consumer_tests(manifest_path).and_then(|tests| {
+                    test_port(
+                        staged,
+                        &tests,
+                        &work,
+                        &candidates,
+                        test_timeout,
+                        reporter,
+                        color,
+                    )
+                }),
                 "running its consumer tests",
             )
         } else {
@@ -166,35 +178,169 @@ pub(super) fn verify(
             )
         })
     };
-    if !keep_going {
-        return (0..batch.len()).map(verify_one).collect();
-    }
+    let workers = workers(batch.len())?;
+    let order = if keep_going {
+        dependency_order(batch)
+    } else {
+        (0..batch.len()).collect()
+    };
+    // The earlier positions of `order` each one waits for.
+    let waits: Vec<Vec<usize>> = order
+        .iter()
+        .enumerate()
+        .map(|(position, &number)| {
+            let needed: BTreeSet<&str> = needs(batch[number].0).collect();
+            (0..position)
+                .filter(|&earlier| {
+                    keep_going && needed.contains(batch[order[earlier]].0.name.as_str())
+                })
+                .collect()
+        })
+        .collect();
+    let queue = Mutex::new(Queue {
+        left: (0..order.len()).collect(),
+        outcomes: order.iter().map(|_| None).collect(),
+        stop: false,
+    });
+    let changed = Condvar::new();
+    let printing = Mutex::new(());
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    std::thread::scope(|scope| {
+        // No worker takes a package before all have started.
+        let mut starting = lock(&queue);
+        for _ in 0..workers {
+            let (verify_one, order, waits) = (&verify_one, &order, &waits);
+            let (queue, changed, printing, dispatch) = (&queue, &changed, &printing, &dispatch);
+            let spawned = std::thread::Builder::new().spawn_scoped(scope, move || {
+                tracing::dispatcher::with_default(dispatch, || {
+                    // A panic stops the others rather than leave them
+                    // waiting for what it was verifying.
+                    let _wake = Wake(queue, changed);
+                    loop {
+                        let (position, skipped) =
+                            take(queue, changed, waits, |position, outcomes| {
+                                let unverified: BTreeSet<&str> = waits[position]
+                                    .iter()
+                                    .filter(|&&earlier| {
+                                        !matches!(outcomes[earlier], Some(Outcome::Verified(_)))
+                                    })
+                                    .map(|&earlier| batch[order[earlier]].0.name.as_str())
+                                    .collect();
+                                needs(batch[order[position]].0)
+                                    .find(|name| unverified.contains(name))
+                                    .map(|dependency| {
+                                        format!(
+                                            "it depends on `{dependency}`, which was not verified"
+                                        )
+                                    })
+                            });
+                        for (position, why) in skipped {
+                            let staged = batch[order[position]].0;
+                            let _printing = lock(printing);
+                            reporter.status(
+                                "Skipping",
+                                format_args!(
+                                    "`{} {}`: {why}",
+                                    staged.name.as_str(),
+                                    staged.version
+                                ),
+                            );
+                        }
+                        let Some(position) = position else { break };
+                        let (verified, captured) = if workers == 1 {
+                            (verify_one(order[position]), None)
+                        } else {
+                            let (verified, captured) = super::term_verbosity::capture(|| {
+                                super::ninja::sharing_the_cpus(|| verify_one(order[position]))
+                            });
+                            (verified, Some(captured))
+                        };
+                        // Before anything is written, so no worker starts
+                        // another package meanwhile.
+                        if !keep_going && verified.is_err() {
+                            lock(queue).stop = true;
+                        }
+                        let verified = {
+                            let side_by_side = captured.is_some();
+                            let _printing = lock(printing);
+                            let written = captured.map_or(Ok(()), |captured| captured.replay());
+                            let verified = replayed(verified, written, || {
+                                let staged = batch[order[position]].0;
+                                format!(
+                                    "failed to write the output of verifying `{} {}`",
+                                    staged.name.as_str(),
+                                    staged.version
+                                )
+                            });
+                            if !keep_going && verified.is_err() {
+                                lock(queue).stop = true;
+                            }
+                            match (&verified, keep_going) {
+                                (Err(error), true) => {
+                                    render_failure(batch[order[position]].0, error, color);
+                                }
+                                // Its error comes once every worker is done,
+                                // after what the others wrote meanwhile.
+                                (Err(_), false) if side_by_side => {
+                                    name(batch[order[position]].0, color);
+                                }
+                                _ => {}
+                            }
+                            verified
+                        };
+                        let mut queue = lock(queue);
+                        queue.outcomes[position] = Some(match verified {
+                            Ok(built) => Outcome::Verified(built),
+                            Err(error) => Outcome::Failed(error),
+                        });
+                        changed.notify_all();
+                    }
+                });
+            });
+            if let Err(error) = spawned {
+                starting.stop = true;
+                return Err(error);
+            }
+        }
+        Ok(())
+    })
+    .context("failed to start a thread to verify packages on")?;
 
+    let outcomes = queue
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner)
+        .outcomes;
     let mut all: Vec<Option<Built>> = batch.iter().map(|_| None).collect();
-    let mut unverified = BTreeSet::new();
+    let mut failures = Vec::new();
     let mut problems = Vec::new();
-    for number in dependency_order(batch) {
+    for (&number, outcome) in order.iter().zip(outcomes) {
         let staged = batch[number].0;
         let package = format!("`{} {}`", staged.name.as_str(), staged.version);
-        if let Some(dependency) = needs(staged).find(|name| unverified.contains(name)) {
-            let why = format!("it depends on `{dependency}`, which was not verified");
-            reporter.status("Skipping", format_args!("{package}: {why}"));
-            problems.push(format!("{package} skipped: {why}"));
-            unverified.insert(staged.name.as_str());
-            continue;
-        }
-        match verify_one(number) {
-            Ok(built) => all[number] = Some(built),
-            Err(error) => {
-                crate::error_rendering::render_error(&error, color);
+        match outcome {
+            Some(Outcome::Verified(built)) => all[number] = Some(built),
+            Some(Outcome::Failed(error)) => {
                 let code = crate::error_rendering::error_code(&error);
                 problems.push(format!(
                     "{package} failed: {}",
                     code.as_deref().unwrap_or("no code")
                 ));
-                unverified.insert(staged.name.as_str());
+                failures.push((staged, error));
             }
+            Some(Outcome::Skipped(why)) => problems.push(format!("{package} skipped: {why}")),
+            None => {}
         }
+    }
+    if !keep_going {
+        let mut failures = failures.into_iter();
+        let Some((staged, first)) = failures.next() else {
+            return Ok(all.into_iter().flatten().collect());
+        };
+        // Those that were under way when the first failed.
+        for (staged, later) in failures {
+            render_failure(staged, &later, color);
+        }
+        name_failure(staged, &first, color);
+        return Err(first);
     }
     if problems.is_empty() {
         return Ok(all.into_iter().flatten().collect());
@@ -205,6 +351,135 @@ pub(super) fn verify(
         batch.len(),
         problems.join("\n  ")
     )
+}
+
+/// Render `error`, which verifying `staged` failed with.
+fn render_failure(staged: &StagedPackage, error: &anyhow::Error, color: cabin_core::ColorChoice) {
+    name_failure(staged, error, color);
+    crate::error_rendering::render_error(error, color);
+}
+
+/// What `verified` comes to once its held output is `written`: a
+/// checked write that was lost fails it first, as it would have stopped
+/// the verification when written as it was made, with `what` as its
+/// context.  A consumer test's write, from the only checked reporter,
+/// fails as their runner's does when it loses one; a diagnostic's as
+/// itself.
+fn replayed<T>(
+    verified: Result<T>,
+    written: Result<(), (super::term_verbosity::Checked, std::io::Error)>,
+    what: impl FnOnce() -> String,
+) -> Result<T> {
+    written
+        .map_err(|(by, error)| match by {
+            super::term_verbosity::Checked::Reporter => {
+                anyhow::Error::new(cabin_test::TestRunError::SinkIo(error))
+            }
+            _ => anyhow::Error::new(error),
+        })
+        .with_context(what)
+        .and(verified)
+}
+
+/// Name `staged` when the diagnostic `error` renders as would not:
+/// packages verify side by side, so the order of their failures does
+/// not tell.
+fn name_failure(staged: &StagedPackage, error: &anyhow::Error, color: cabin_core::ColorChoice) {
+    if crate::error_rendering::shows_only_a_diagnostic(error) {
+        name(staged, color);
+    }
+}
+
+/// Write on stderr that verifying `staged` failed.
+fn name(staged: &StagedPackage, color: cabin_core::ColorChoice) {
+    let _ = crate::error_rendering::write_plain_error(
+        &mut crate::term_setup::stderr_stream(color),
+        &format!(
+            "failed to verify `{} {}`",
+            staged.name.as_str(),
+            staged.version
+        ),
+    );
+}
+
+/// What became of a package of the batch.
+enum Outcome {
+    Verified(Built),
+    Failed(anyhow::Error),
+    Skipped(String),
+}
+
+/// The packages left to verify and what became of the others, by their
+/// positions in `order`: the batch's own, or with `keep_going` its
+/// [`dependency_order`].
+struct Queue {
+    left: Vec<usize>,
+    outcomes: Vec<Option<Outcome>>,
+    /// Start nothing more: a package failed without `keep_going`, or a
+    /// worker panicked.
+    stop: bool,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Stops the workers when the one holding it panics.
+struct Wake<'a>(&'a Mutex<Queue>, &'a Condvar);
+
+impl Drop for Wake<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            lock(self.0).stop = true;
+            self.1.notify_all();
+        }
+    }
+}
+
+/// Take the first position left whose `waits` are all done, waiting
+/// while none is, or `None` when nothing more is to start.  On the way,
+/// each position `skip` gives a reason for, from the outcomes so far, is
+/// done as skipped, and returned with it.
+fn take(
+    queue: &Mutex<Queue>,
+    changed: &Condvar,
+    waits: &[Vec<usize>],
+    skip: impl Fn(usize, &[Option<Outcome>]) -> Option<String>,
+) -> (Option<usize>, Vec<(usize, String)>) {
+    let mut skipped = Vec::new();
+    let mut queue = lock(queue);
+    loop {
+        if queue.stop || queue.left.is_empty() {
+            return (None, skipped);
+        }
+        let ready = queue.left.iter().position(|&position| {
+            waits[position]
+                .iter()
+                .all(|&earlier| queue.outcomes[earlier].is_some())
+        });
+        let Some(index) = ready else {
+            queue = changed.wait(queue).unwrap_or_else(PoisonError::into_inner);
+            continue;
+        };
+        let position = queue.left.remove(index);
+        let Some(why) = skip(position, &queue.outcomes) else {
+            return (Some(position), skipped);
+        };
+        queue.outcomes[position] = Some(Outcome::Skipped(why.clone()));
+        skipped.push((position, why));
+        changed.notify_all();
+    }
+}
+
+/// How many packages verify at once: as many as the user's
+/// configuration sets build jobs (`CABIN_BUILD_JOBS`, `[build] jobs`,
+/// else one per CPU), and no more than there are.
+fn workers(packages: usize) -> Result<usize> {
+    let jobs = match super::config::resolve_build_jobs(None, &super::config::load_user_config()?)? {
+        Some(jobs) => usize::try_from(jobs.get()).unwrap_or(usize::MAX),
+        None => std::thread::available_parallelism().map_or(1, NonZeroUsize::get),
+    };
+    Ok(jobs.min(packages).max(1))
 }
 
 /// The names `staged` depends on outside its tests, optional and
@@ -570,6 +845,7 @@ fn build_and_run(
         &prepared.build_root,
         &prepared.build_dir,
     )?;
+    let results = reporter.checked();
     let summary = cabin_test::run_tests(
         &plan,
         &cabin_test::TestRunOptions {
@@ -579,8 +855,8 @@ fn build_and_run(
             runner: prepared.runner.clone(),
         },
         &mut cabin_test::StreamingSink {
-            stdout: reporter.out(),
-            stderr: std::io::stderr(),
+            stdout: results.out(),
+            stderr: results.err(),
         },
     )?;
     if !summary.all_passed() {
@@ -615,4 +891,29 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::term_verbosity::Checked;
+
+    /// A held write that replaying lost fails the verification first,
+    /// with the code it has when written as it is made.
+    #[test]
+    fn a_lost_write_comes_first_with_its_code() {
+        for (by, code) in [
+            (Checked::Reporter, Some(cabin_diagnostics::code::TEST_ERROR)),
+            (Checked::Diagnostic, None),
+        ] {
+            for verified in [Ok(()), Err(anyhow::anyhow!("failed"))] {
+                let written = Err((by, std::io::Error::other("full")));
+                let error = replayed(verified, written, || "lost".to_owned()).unwrap_err();
+                assert_eq!(error.to_string(), "lost");
+                assert_eq!(crate::error_rendering::error_code(&error).as_deref(), code);
+            }
+        }
+        let failed = replayed::<()>(Err(anyhow::anyhow!("failed")), Ok(()), String::new);
+        assert_eq!(failed.unwrap_err().to_string(), "failed");
+    }
 }

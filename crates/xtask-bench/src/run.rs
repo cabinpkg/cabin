@@ -446,6 +446,12 @@ fn verify(expect: &Expect, dir: &Path, actions: impl Fn() -> Result<Vec<String>>
         Expect::Entries(path, expected) => {
             let found = fs::read_dir(dir.join(path))
                 .with_context(|| format!("reading `{path}`"))?
+                .filter(|entry| {
+                    !path.starts_with("cache/")
+                        || entry.as_ref().map_or(true, |entry| {
+                            !entry.file_name().to_string_lossy().ends_with(".lock")
+                        })
+                })
                 .count();
             ensure!(
                 found == *expected,

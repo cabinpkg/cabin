@@ -95,12 +95,14 @@ build and renamed into place only after it extracts and validates.  A rejected a
 no partial source tree, no completion marker, and no scratch directory behind.  This is the
 guarantee that matters for the hostile-archive threat model, and it holds regardless of concurrency.
 
-Builds of one cache entry take turns, by threads of one process or by processes sharing the cache:
-each holds a lock file beside the entry (`<entry>.lock`, left in place) while it builds, and one
-that waited takes the entry an earlier one completed instead of building it again.  On a file system
-without file locks they do not take turns: each builds its own scratch tree and one wins the rename;
-the loser's rename fails, it discards its scratch, and it surfaces the error so its caller retries
-(finding the winner's now-complete entry on the retry).  A torn interleaving there can still leave
+Builds of one cache entry take turns, by threads of one process or by processes sharing the cache,
+and so do downloads of one archive: each holds a lock file beside the entry (`<entry>.lock`, left in
+place) while it builds or downloads, and one that waited takes the entry an earlier one completed
+instead of building or downloading it again.  On a file system
+without file locks only the builds of one process take turns; those of processes sharing the cache
+do not: each builds its own scratch tree, and one that finds the entry completed meanwhile takes it.
+Otherwise one wins the rename; the loser's rename fails, it discards its scratch, and it surfaces
+the error so its caller retries (finding the winner's now-complete entry on the retry).  A torn interleaving there can still leave
 a completion marker beside a directory another build was rebuilding or removing, which deleting the
 entry recovers; no hostile archive escapes through it.
 
@@ -377,10 +379,18 @@ Before `cabin publish` writes a registry entry, the files of a dry-run, or an up
 every package of the invocation from the archive it staged, and tests every port through its
 consumers ([below](#port-consumer-tests)).  The archive is extracted into a
 temporary directory outside the checkout and built there with the default target selection of
-`cabin build`, so a file the archive lacks fails the publish however complete the checkout is.  A
-failed build publishes nothing, of any package of the invocation.
+`cabin build`, so a file the archive lacks fails the publish however complete the checkout is.  The
+packages of one invocation verify side by side, as many at once as the user's configuration sets
+[build jobs](environment-variables.md#build-jobs-cabin_build_jobs-and---jobs) (one per CPU when it
+sets none), each in build directories of its own; each of their builds runs as many jobs as it
+would alone, but while the system's load average is over its CPU count starts a job only when it
+runs none (Ninja's `-l`).  A port's consumer
+tests run one at a time.  With more than one at once, what each verification prints comes in one
+piece once it is done, and a failure whose diagnostic does not name its package is preceded by a
+line that does.  A failed build publishes nothing, of any package of the invocation.
 
-A dry-run stops at the first package that fails, unless `--keep-going` is given; it then
+A dry-run starts no package after the first that fails, lets those under way finish, and fails
+with the first of them in the invocation's order, unless `--keep-going` is given; it then
 verifies the other packages, after the packages of the invocation they depend on.  A package is
 skipped when one of its dependencies names a package of the invocation that failed or was
 skipped, whatever version it would resolve to; optional and platform-specific dependencies count,

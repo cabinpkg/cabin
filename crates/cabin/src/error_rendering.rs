@@ -27,6 +27,15 @@ pub(crate) fn render_error(error: &anyhow::Error, color: ColorChoice) {
     let _ = write_plain_error(&mut stderr, &format!("{error:#}"));
 }
 
+/// Whether [`render_error`] shows `error` by a typed diagnostic alone,
+/// without the context added around it.
+pub(crate) fn shows_only_a_diagnostic(error: &anyhow::Error) -> bool {
+    matches!(
+        deepest_diagnostic(error),
+        Some(DiagnosticCandidate::Rich(_))
+    )
+}
+
 /// The stable code [`render_error`] shows for `error`, if it shows one.
 pub(crate) fn error_code(error: &anyhow::Error) -> Option<String> {
     match deepest_diagnostic(error)? {

@@ -182,7 +182,7 @@ differs only in how archive bytes arrive:
    written to a staging file beside `<cache>/archives/sha256/<hex>.zip` while its SHA-256 is
    computed, so memory use does not grow with the archive, and the file is renamed into place
    only when the digest matches.  A download that is cut off, exceeds 64 MiB, or does not hash to
-   the indexed checksum is an error and leaves nothing in the cache.  Extraction into
+   the indexed checksum is an error and leaves nothing in the cache but the download's lock file.  Extraction into
    `<cache>/sources/sha256/<hex>/` then follows the local path.
 
 An archive whose SHA-256 is already present in the artifact cache is verified and reused; it is

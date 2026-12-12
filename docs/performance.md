@@ -74,8 +74,8 @@ separate rows:
   Ninja times actions from its own start, so the bars sit early by Ninja's startup time.  When
   Ninja compacts its log on load (it does once the log holds many stale entries), the run's
   entries are those after the compacted ones.  When Ninja rewrote its log any other way (it
-  upgrades or starts over on a log of another format), the lane is empty and the summary's
-  `ninja_actions` is `null`.
+  upgrades or starts over on a log of another format), the lane lacks that run's actions and the
+  summary's `ninja_actions` is `null`.
 - `tests`: one bar per test executable `cabin test` ran, named `<package>:<target>`, ending when
   the runner reported it.
 
@@ -87,14 +87,14 @@ names follow the code and can change between commits.
 
 | Field | Meaning |
 | --- | --- |
-| `format_version` | Schema version, currently `2`: before it, Linux's `self_peak_rss_bytes` could be the spawning process's peak |
+| `format_version` | Schema version, currently `3`: before it, `ninja_actions` counted the command's last Ninja run alone, and before `2`, Linux's `self_peak_rss_bytes` could be the spawning process's peak |
 | `cabin_version` | The binary's package version |
 | `command` | The subcommand, or `cabin` when none was given |
 | `outcome` | `success` when the command exited with status 0, else `failure` |
 | `trace_complete` | Whether the trace file was written completely |
 | `wall_time_us` | From the start of argument handling to the end of the command; excludes process creation |
 | `startup_us` | Argument parsing and terminal setup before the capture started, covered by no span |
-| `ninja_actions` | The actions the command's Ninja run performed, or `null` when it ran no Ninja or Ninja rewrote its log other than by compacting it |
+| `ninja_actions` | The actions the command's Ninja runs performed, or `null` when it ran no Ninja or Ninja rewrote its log other than by compacting it in any run |
 | `phases[]` | Per span name: `target`, `name`, `count`, `total_us` (sum of inclusive lifetimes, which exceeds elapsed time when occurrences overlap), `max_us`, and `fields` (each integer field summed over occurrences) |
 | `process` | `getrusage` at exit, or `null` on Windows: `self_peak_rss_bytes`, `self_user_us`, `self_system_us` for Cabin alone (the peak from `/proc/self/status` `VmHWM` on Linux, where `getrusage` starts at the spawning process's peak); `children_user_us`, `children_system_us` summed over the child processes Cabin waited for; `children_largest_peak_rss_bytes`, the largest single child's peak, which on Linux is never below Cabin's own when that child started - child peaks are not simultaneous, so they are never added |
 

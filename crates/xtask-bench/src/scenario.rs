@@ -151,7 +151,8 @@ pub enum Expect {
     Builds,
     /// Exit status 0 and `cabin.lock` lists exactly this many packages.
     Locks(usize),
-    /// Exit status 0 and this directory holds exactly this many entries.
+    /// Exit status 0 and this directory holds exactly this many entries,
+    /// the lock files of a cache (a directory under `cache/`) aside.
     Entries(String, usize),
     /// Exit status 0, Ninja ran no action, and the `JUnit` report at
     /// this path lists exactly this many test cases.

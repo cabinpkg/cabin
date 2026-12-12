@@ -192,6 +192,8 @@ pub fn cabin() -> Command {
         "ACTIONS_ID_TOKEN_REQUEST_URL",
         "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
         "CABIN_COMPILER_WRAPPER",
+        // Ninja's progress prefix, which Cabin's `Compiling` lines parse.
+        "NINJA_STATUS",
         "CABIN_CACHE_DIR",
         // `CABIN_CACHE_HOME` redirects the per-user cache home;
         // strip it so a developer's environment can't bleed into

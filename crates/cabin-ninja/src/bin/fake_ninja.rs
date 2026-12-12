@@ -28,7 +28,8 @@ fn main() -> ExitCode {
             .open(&path)
         {
             Ok(mut file) => {
-                if let Err(err) = writeln!(file, "{line}") {
+                // One write, so concurrent runs append whole lines.
+                if let Err(err) = file.write_all(format!("{line}\n").as_bytes()) {
                     eprintln!(
                         "cabin-ninja-fake-ninja: failed to write record to {}: {}",
                         path.display(),

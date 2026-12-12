@@ -95,7 +95,9 @@ Cabin lets the user cap the number of parallel jobs the build backend runs.  `-j
 (on `cabin build`, `cabin check`, `cabin run`, `cabin test`, and `cabin tidy`) overrides
 `CABIN_BUILD_JOBS`, which overrides [`[build] jobs`](config.md#build); with none of them, Ninja
 picks a count derived from the host's CPU count, and `cabin tidy` leaves it to
-`run-clang-tidy`.  `<N>` must be a positive integer.  Cabin rejects `0`, negatives, and non-numeric values with a clear
+`run-clang-tidy`.  `cabin publish` [verifies](package-format.md#publish-verification) as many
+packages at once as `CABIN_BUILD_JOBS` or `[build] jobs` sets, one per CPU when neither does.
+`<N>` must be a positive integer.  Cabin rejects `0`, negatives, and non-numeric values with a clear
 error before spawning anything:
 
 ```text
@@ -106,9 +108,11 @@ error: invalid CABIN_BUILD_JOBS value "many": invalid jobs value "many"; expecte
 ```
 
 Cabin passes the resolved value to Ninja as `-jN` and does not otherwise modify the parallelism
-story for compilers or linkers.  For `cabin test` it limits the build phase only; how many test
-executables run at once is `--test-jobs`, which no environment variable or config setting changes
-(see [testing](testing.md#concurrency-and-timeouts)).
+story for compilers or linkers, except that the builds `cabin publish` verifies side by side also
+pass Ninja `-l` with the CPU count ([package format](package-format.md#publish-verification)).
+For `cabin test` it limits the build phase only; how many test executables run at once is
+`--test-jobs`, which no environment variable or config setting changes (see
+[testing](testing.md#concurrency-and-timeouts)).
 
 `cabin tidy` forwards the resolved value to `run-clang-tidy` as `-j N`.
 

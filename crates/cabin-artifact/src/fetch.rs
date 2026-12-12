@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use atomic_write_file::AtomicWriteFile;
 use cabin_core::{PackageName, UpstreamProvenance};
@@ -272,17 +272,23 @@ fn ensure_archive(
     expected_hex: &str,
     frozen: bool,
 ) -> Result<(), ArtifactError> {
-    if archive_path.is_file() {
-        let actual = hash_file(archive_path)?;
-        if actual == expected_hex {
-            tracing::Span::current().record("hit", 1);
-            return Ok(());
-        }
-        if frozen {
-            return Err(frozen_cache_miss(entry));
-        }
-    } else if frozen {
+    let cached = || -> Result<bool, ArtifactError> {
+        Ok(archive_path.is_file() && hash_file(archive_path)? == expected_hex)
+    };
+    if cached()? {
+        tracing::Span::current().record("hit", 1);
+        return Ok(());
+    }
+    if frozen {
         return Err(frozen_cache_miss(entry));
+    }
+    // One downloads an archive that several miss at once, and the
+    // others take it.
+    static UNLOCKED: Mutex<()> = Mutex::new(());
+    let _turn = take_turn(archive_path, &UNLOCKED)?;
+    if cached()? {
+        tracing::Span::current().record("hit", 1);
+        return Ok(());
     }
 
     let src: Box<dyn Read + '_> = match &entry.source {
@@ -464,13 +470,22 @@ fn ensure_upstream(
     upstream: &UpstreamProvenance,
     frozen: bool,
 ) -> Result<PathBuf, ArtifactError> {
+    static UNLOCKED: Mutex<()> = Mutex::new(());
     let hex = upstream.checksum().hex();
     let cached = cache.upstream_path(upstream);
-    if cached.is_file() && hash_file(&cached)? == hex {
+    let hit =
+        || -> Result<bool, ArtifactError> { Ok(cached.is_file() && hash_file(&cached)? == hex) };
+    if hit()? {
         return Ok(cached);
     }
     if frozen {
         return Err(frozen_cache_miss(entry));
+    }
+    // One downloads an archive that several recipes miss at once, and
+    // the others take it.
+    let _turn = take_turn(&cached, &UNLOCKED)?;
+    if hit()? {
+        return Ok(cached);
     }
     let io_error = |source| ArtifactError::Io {
         path: cached.clone(),
@@ -555,35 +570,23 @@ fn ensure_source(
     if frozen {
         return Err(frozen_cache_miss(entry));
     }
-    // Builds of one entry, by threads or processes sharing the cache,
-    // take turns, and a later one takes what an earlier one built.
-    let _turn = lock_beside(source_dir)?;
+    // Builds of one entry take turns, and a later one takes what an
+    // earlier one built.
+    static UNLOCKED: Mutex<()> = Mutex::new(());
+    let _turn = take_turn(source_dir, &UNLOCKED)?;
     if let Some(package) = cached() {
         tracing::Span::current().record("hit", 1);
         return Ok(package);
     }
 
-    // Drop a stale marker first so a crash before the new one is
-    // written can never leave the previous run's "complete" flag
-    // pointing at a freshly re-extracted (or in-progress) tree.
-    if marker.exists() {
-        fs::remove_file(&marker).map_err(|source| ArtifactError::Io {
-            path: marker.clone(),
-            source,
-        })?;
-    }
-    if source_dir.exists() {
-        fs::remove_dir_all(source_dir).map_err(|source| ArtifactError::Io {
-            path: source_dir.to_path_buf(),
-            source,
-        })?;
-    }
     // Extract and validate in a sibling `<entry>.partial.*` directory
     // reserved for this call alone and removed when dropped, renamed
     // into place only on success: a hostile archive rejected
     // mid-extraction (or a crash) never leaves a partial tree at the
-    // final path, and builds that do not take turns never write into
-    // one tree.
+    // final path, builds that do not take turns never write into one
+    // tree, and one that fails leaves the tree there for whoever is
+    // using it.
+    let stale = source_dir.exists();
     let parent = source_dir.parent().unwrap_or(source_dir);
     let mut prefix = source_dir.file_name().unwrap_or_default().to_owned();
     prefix.push(".partial.");
@@ -596,6 +599,26 @@ fn ensure_source(
         })?;
     let package = build(scratch.path())
         .and_then(|()| extract::validate_extracted(scratch.path(), &entry.name, &entry.version))?;
+    // Without file locks, another process may have completed the entry
+    // meanwhile, and may be using it.
+    if let Some(package) = cached() {
+        return Ok(package);
+    }
+    if stale {
+        // Drop a stale marker first so a crash before the new one is
+        // written can never leave the previous run's "complete" flag
+        // pointing at a freshly re-extracted (or in-progress) tree.
+        if marker.exists() {
+            fs::remove_file(&marker).map_err(|source| ArtifactError::Io {
+                path: marker.clone(),
+                source,
+            })?;
+        }
+        fs::remove_dir_all(source_dir).map_err(|source| ArtifactError::Io {
+            path: source_dir.to_path_buf(),
+            source,
+        })?;
+    }
     // A failure - including a build on a file system without file locks
     // having populated `source_dir` first, which makes the rename onto
     // a non-empty directory fail - drops the scratch, and surfaces the
@@ -618,13 +641,30 @@ fn ensure_source(
     Ok(package)
 }
 
-/// Lock `<dir>.lock` exclusively until the returned file is dropped,
+/// Wait for the turn to fill the cache entry `path`, held until the
+/// returned guards drop, against the threads and processes sharing the
+/// cache; on a file system that cannot lock, against this process's
+/// threads alone, through `unlocked`: one for each kind of entry, since
+/// a source tree's turn is held while its recipe's upstream archive
+/// takes one.
+fn take_turn(
+    path: &Path,
+    unlocked: &'static Mutex<()>,
+) -> Result<(Option<File>, Option<MutexGuard<'static, ()>>), ArtifactError> {
+    let turn = lock_beside(path)?;
+    let unlocked = turn
+        .is_none()
+        .then(|| unlocked.lock().unwrap_or_else(PoisonError::into_inner));
+    Ok((turn, unlocked))
+}
+
+/// Lock `<entry>.lock` exclusively until the returned file is dropped,
 /// waiting for a thread or process that holds it.  The file is never
 /// removed: one removed while another waits on it would let a third
 /// lock a new file at the same path.  On a file system without file
 /// locks nothing is held.
-fn lock_beside(dir: &Path) -> Result<Option<File>, ArtifactError> {
-    let mut path: OsString = dir.as_os_str().to_owned();
+fn lock_beside(entry: &Path) -> Result<Option<File>, ArtifactError> {
+    let mut path: OsString = entry.as_os_str().to_owned();
     path.push(".lock");
     let path = PathBuf::from(path);
     let io_error = |source| ArtifactError::Io {
@@ -894,11 +934,40 @@ version = "{version}"
             other => panic!("expected Download, got {other:?}"),
         }
         let archives = cache.archive_path(&hex);
+        // The download's lock file stays (see `lock_beside`).
         let left: Vec<_> = fs::read_dir(archives.parent().unwrap())
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
+            .filter(|name| !name.to_string_lossy().ends_with(".lock"))
             .collect();
         assert!(left.is_empty(), "left in the cache: {left:?}");
+    }
+
+    /// An entry whose archive is cached under another name fails, and
+    /// leaves that name's tree for whoever is using it.
+    #[test]
+    fn a_tree_that_does_not_validate_leaves_the_cached_one() {
+        let dir = TempDir::new().unwrap();
+        let archive = dir.child("archives/fmt.tar.gz");
+        let hex = write_archive(&archive, &[("cabin.toml", &manifest("fmt", "10.2.1"))]);
+        let cache = cache_root(dir.path());
+        let plan = |name: &str| FetchPlan {
+            entries: vec![FetchEntry {
+                name: pkg(name),
+                version: ver("10.2.1"),
+                checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
+                source: local(&dir, &archive),
+                upstream: None,
+            }],
+        };
+        fetch(&plan("fmt"), &cache, FetchOptions::default()).unwrap();
+        let err = fetch(&plan("other"), &cache, FetchOptions::default()).unwrap_err();
+        assert_matches!(err, ArtifactError::ManifestMismatch { .. });
+        let frozen = FetchOptions {
+            frozen: true,
+            ..FetchOptions::default()
+        };
+        fetch(&plan("fmt"), &cache, frozen).unwrap();
     }
 
     #[test]
@@ -1286,6 +1355,127 @@ version = "{version}"
         assert!(cache.archive_path(&hex).is_file());
     }
 
+    /// A tree another process completes while this one builds it, as
+    /// one can without file locks, is taken rather than removed.
+    #[test]
+    fn a_tree_completed_meanwhile_is_taken() {
+        let dir = TempDir::new().unwrap();
+        let archive = dir.child("archives/fmt.zip");
+        let hex = write_archive(&archive, &[("cabin.toml", &manifest("fmt", "10.2.1"))]);
+        let entry = FetchEntry {
+            name: pkg("fmt"),
+            version: ver("10.2.1"),
+            checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
+            source: local(&dir, &archive),
+            upstream: None,
+        };
+        let source_dir = cache_root(dir.path()).source_dir(&hex);
+        ensure_source(&entry, &source_dir, false, |dest| {
+            fs::create_dir_all(&source_dir).unwrap();
+            extract::extract_zip(archive.path(), &source_dir)?;
+            fs::write(source_dir.join("theirs"), "").unwrap();
+            File::create(extraction_marker_path(&source_dir)).unwrap();
+            extract::extract_zip(archive.path(), dest)
+        })
+        .unwrap();
+        assert!(source_dir.join("theirs").is_file());
+    }
+
+    /// Threads that miss one archive at once take turns: one downloads
+    /// it and the others take it.
+    #[test]
+    fn concurrent_downloads_of_one_archive_take_turns() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = TempDir::new().unwrap();
+        let archive = dir.child("archives/fmt.zip");
+        let hex = write_archive(&archive, &[("cabin.toml", &manifest("fmt", "10.2.1"))]);
+        let (bytes, opened) = (
+            fs::read(archive.path()).unwrap(),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let entry = FetchEntry {
+            name: pkg("fmt"),
+            version: ver("10.2.1"),
+            checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
+            source: {
+                let opened = Arc::clone(&opened);
+                FetchSource::Remote(Arc::new(move || {
+                    opened.fetch_add(1, Ordering::Relaxed);
+                    // Long enough for the other threads to arrive.
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    Ok(Box::new(std::io::Cursor::new(bytes.clone())))
+                }))
+            },
+            upstream: None,
+        };
+        let archive_path = cache_root(dir.path()).archive_path(&hex);
+        let started = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    started.wait();
+                    ensure_archive(&entry, &archive_path, &hex, false)
+                        .expect("every thread gets the archive");
+                });
+            }
+        });
+        assert_eq!(opened.load(Ordering::Relaxed), 1);
+    }
+
+    /// Threads that miss one upstream archive at once, for recipes that
+    /// pin it, take turns: one downloads it and the others take it.
+    #[test]
+    fn concurrent_downloads_of_one_upstream_archive_take_turns() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = TempDir::new().unwrap();
+        let scratch = dir.path().join("lib-1.0.tar.gz");
+        let pin = crate::recipe::tests::upstream_archive(&scratch, &crate::recipe::tests::UPSTREAM);
+        let bytes = fs::read(&scratch).unwrap();
+        let upstream = UpstreamProvenance::new(
+            "https://example.com/lib-1.0.tar.gz",
+            &format!("sha256:{pin}"),
+            "tar.gz",
+            None,
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        let downloads = Arc::new(AtomicUsize::new(0));
+        let fetch = UpstreamFetch {
+            registry: None,
+            download: Some({
+                let downloads = Arc::clone(&downloads);
+                Arc::new(move |_: &UpstreamProvenance, dest: &Path| {
+                    downloads.fetch_add(1, Ordering::Relaxed);
+                    // Long enough for the other threads to arrive.
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    Ok(fs::write(dest, &bytes)?)
+                })
+            }),
+        };
+        let entry = FetchEntry {
+            name: pkg("cabin-ports/lib"),
+            version: ver("1.0.0"),
+            checksum: cabin_core::Checksum::parse(&format!("sha256:{pin}")).unwrap(),
+            source: local(&dir, &dir.child("unused.zip")),
+            upstream: None,
+        };
+        let cache = cache_root(dir.path());
+        let started = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    started.wait();
+                    ensure_upstream(&entry, &fetch, &cache, &upstream, false)
+                        .expect("every thread gets the archive");
+                });
+            }
+        });
+        assert_eq!(downloads.load(Ordering::Relaxed), 1);
+    }
+
     /// Threads that need one source tree at once take turns: one builds
     /// it and the others take it.
     #[test]
@@ -1550,26 +1740,29 @@ version = "{version}"
         let err = fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
         assert_matches!(err, ArtifactError::UpstreamChecksumMismatch { .. }, "{err}");
         let cached = dir.path().join("cache/upstream/sha256");
-        assert_eq!(fs::read_dir(&cached).unwrap().count(), 0);
+        // The archives in the cache, their lock files aside.
+        let archives = || {
+            fs::read_dir(&cached)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.extension().is_none_or(|extension| extension != "lock"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(archives().len(), 0);
 
         *served.lock().unwrap() = bytes.clone();
         fetch(&plan, &cache, FetchOptions::default()).unwrap();
         fetch(&plan, &cache, FetchOptions::default()).unwrap();
         assert_eq!(downloads.load(Ordering::Relaxed), 2);
-        assert_eq!(fs::read_dir(&cached).unwrap().count(), 1);
-        let entry = fs::read_dir(&cached)
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
+        assert_eq!(archives().len(), 1);
+        let entry = archives().remove(0);
 
         fs::write(&entry, b"not the archive").unwrap();
         fs::remove_dir_all(dir.path().join("cache/recipes")).unwrap();
         fetch(&plan, &cache, FetchOptions::default()).unwrap();
         assert_eq!(downloads.load(Ordering::Relaxed), 3);
         assert_eq!(fs::read(&entry).unwrap(), bytes);
-        assert_eq!(fs::read_dir(&cached).unwrap().count(), 1);
+        assert_eq!(archives().len(), 1);
     }
 
     #[test]
