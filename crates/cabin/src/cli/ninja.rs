@@ -797,6 +797,13 @@ fn write_and_run(
     // command it spawns can never read them.
     ninja_cmd.env_remove(cabin_env::CABIN_REGISTRY_TOKEN);
     ninja_cmd.env_remove(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN);
+    // Probe only (publish-perf): Ninja's load limit at the CPU count.
+    if std::env::var_os("CABIN_PROBE_NINJA_LOAD").is_some() {
+        ninja_cmd.arg(format!(
+            "-l{}",
+            std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+        ));
+    }
     if let Some(jobs) = req.jobs {
         ninja_cmd.arg(ninja_jobs_arg(jobs));
     }
