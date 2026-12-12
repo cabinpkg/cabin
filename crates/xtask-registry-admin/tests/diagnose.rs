@@ -3,7 +3,7 @@
 //! operator, which no test has.
 
 use assert_cmd::Command;
-use xtask_registry_admin::{key_value, results};
+use xtask_registry_admin::{diagnose::deployment_lines, key_value, results};
 
 /// The counts section prints one line per column, and the operator
 /// reads them against the SQL that produced them - so they must arrive
@@ -48,6 +48,32 @@ fn a_row_that_is_not_a_key_value_pair_is_an_error() {
         ("launched".to_owned(), "null".to_owned()),
         "a null value is an answer, not a missing pair"
     );
+}
+
+/// `wrangler deployments list` carries each deployment's author email
+/// and free-text messages, and the bundle is meant to be pasted into
+/// incident reports: only the time and the traffic split come through.
+#[test]
+fn the_deployment_listing_keeps_only_times_and_versions() {
+    let listing = r#"[
+  {
+    "id": "d1",
+    "source": "wrangler",
+    "strategy": "percentage",
+    "author_email": "operator@example.com",
+    "created_on": "2026-12-12T05:41:07.000000Z",
+    "annotations": {"workers/message": "rollback, ask oncall@example.com"},
+    "versions": [
+      {"version_id": "0f1e2d3c-0000-4000-8000-000000000000", "percentage": 100}
+    ]
+  }
+]"#;
+    let lines = deployment_lines(listing).unwrap();
+    assert_eq!(
+        lines,
+        ["2026-12-12T05:41:07.000000Z  100% 0f1e2d3c-0000-4000-8000-000000000000"]
+    );
+    assert!(deployment_lines("not json").is_err());
 }
 
 #[test]

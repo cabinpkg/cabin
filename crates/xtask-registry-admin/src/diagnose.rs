@@ -11,6 +11,7 @@
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result};
+use serde::Deserialize;
 // The stamp lives with the deploy gate it feeds (`xtask-workflow-guard`);
 // asking the gate's own question is what keeps this bundle's PENDING
 // verdict aligned with the gate's.
@@ -171,20 +172,56 @@ pub fn run() -> Result<()> {
 
     governor_usage()?;
 
-    step("worker deployments (wrangler deployments list)");
-    match output(wrangler(&["deployments", "list"]).stderr(Stdio::null())) {
-        Ok(listing) => {
-            for line in listing.lines().take(30) {
+    step("worker deployments (wrangler deployments list --json)");
+    match output(wrangler(&["deployments", "list", "--json"]).stderr(Stdio::null()))
+        .and_then(|listing| deployment_lines(&listing))
+    {
+        Ok(lines) => {
+            for line in lines {
                 println!("    {line}");
             }
         }
         // A diagnostics bundle that drops a section without saying so
         // is worse than one that says the token could not read it.
-        Err(_) => println!("    (deployments list unavailable with this token)"),
+        Err(_) => println!("    (deployments list unavailable)"),
     }
 
     println!("diagnose OK");
     Ok(())
+}
+
+/// One line per deployment in wrangler's JSON listing: when, and which
+/// versions take what share of traffic.  Only these fields are read:
+/// the listing also carries each author's email address and free-text
+/// messages.
+///
+/// # Errors
+///
+/// When `json` is not a deployment listing.
+pub fn deployment_lines(json: &str) -> Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct Deployment {
+        created_on: String,
+        versions: Vec<Version>,
+    }
+    #[derive(Deserialize)]
+    struct Version {
+        version_id: String,
+        percentage: f64,
+    }
+    let deployments: Vec<Deployment> =
+        serde_json::from_str(json).context("wrangler's answer is not a deployment listing")?;
+    Ok(deployments
+        .iter()
+        .map(|deployment| {
+            let versions: Vec<String> = deployment
+                .versions
+                .iter()
+                .map(|version| format!("{}% {}", version.percentage, version.version_id))
+                .collect();
+            format!("{}  {}", deployment.created_on, versions.join(", "))
+        })
+        .collect())
 }
 
 /// Whether the applied-migrations stamp still matches the migrations,
