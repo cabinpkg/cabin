@@ -23,3 +23,30 @@ resource "cloudflare_tiered_cache" "cabinpkg_com" {
   zone_id = local.zone_id
   value   = "on"
 }
+
+# The edge keeps the public hosts' responses for as long as each object's own
+# Cache-Control says (api/src/publication.rs); JSON is not cached without this
+# rule. A 404 is never kept, so a placed archive or document is served at once.
+resource "cloudflare_ruleset" "cache_rules" {
+  zone_id = local.zone_id
+  name    = "default"
+  kind    = "zone"
+  phase   = "http_request_cache_settings"
+
+  rules = [
+    {
+      ref         = "public-hosts-cache"
+      description = "public-hosts-cache"
+      action      = "set_cache_settings"
+      expression  = "http.host in {\"index.cabinpkg.com\" \"static.cabinpkg.com\"}"
+      action_parameters = {
+        cache = true
+        edge_ttl = {
+          mode            = "respect_origin"
+          status_code_ttl = [{ status_code = 404, value = -1 }]
+        }
+        browser_ttl = { mode = "respect_origin" }
+      }
+    },
+  ]
+}

@@ -1,0 +1,4 @@
+http.host in {"index.cabinpkg.com" "static.cabinpkg.com"} and not (
+  http.host eq "index.cabinpkg.com" and
+  http.request.uri.path eq "/config.json"
+)

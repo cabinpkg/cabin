@@ -88,11 +88,13 @@ operators.
 ### Who owns what
 
 - `../infra/core` (Terraform): the `cabinpkg.com` zone's DNS records,
-  DNSSEC, settings and WAF rules (the `banned_ips` block list and the
-  rate-limiting rule included), the D1 database (not its schema or
-  rows), the R2 buckets and their lifecycle rules, Email Sending, and
-  the billing alerts. An apply puts all of it back to the HCL, so a
-  dashboard edit that no pull request carried is undone.
+  DNSSEC, settings, WAF rules (the `banned_ips` block list and the
+  rate-limiting rule included) and cache rules, the D1 database (not
+  its schema or rows), the R2 buckets with their lifecycle rules, the
+  archives' lock and CORS, the public hosts `index.cabinpkg.com` and
+  `static.cabinpkg.com`, Email Sending, and the billing alerts. An
+  apply puts all of it back to the HCL, so a dashboard edit that no
+  pull request carried is undone.
 - The wrangler files (`wrangler.jsonc`, `../website/wrangler.jsonc`),
   through the deploys: everything about the two Workers, their routes,
   custom domains and Cron Triggers included. A deploy does not reliably
@@ -128,9 +130,9 @@ private notes.
   the HCL sends: find out why before applying again.
 - A failed or interrupted apply can change Cloudflare without recording
   it. Adopt what it created with an `import` block in a pull request,
-  never with a second create. R2 lifecycle rules have no import, and
-  their create puts the whole rule set again, so planning them again is
-  right.
+  never with a second create. R2 lifecycle rules, CORS and locks have no
+  import, and their create puts the whole rule set again, so planning
+  them again is right.
 - A Worker change whose bindings need a new resource merges only after
   the apply that creates it. A new zone route in `wrangler.jsonc`, or a
   website path that machine clients fetch, needs its exclusion from the
@@ -270,6 +272,10 @@ billed. Beyond what it prints:
   taking `cloudflare_d1_database.registry` to `<account id>/<new
   database id>`; once it has merged, the operator applies the import,
   and a later pull request removes the block.
+- The archives' lock refuses the sweep of `registry-archives` until an
+  applied pull request empties its `rules`; another restores them once
+  the wipe is done. The edge keeps cached copies of what the wipe
+  deleted: purge the zone's cache too.
 - A wipe that stops while emptying the buckets has not touched the
   database: fix the cause and run it again. One interrupted between the
   database's deletion and its migrations cannot pass the guard: create
@@ -348,12 +354,13 @@ read budget once set: CI installs start failing with `503`.
 
 #### The cost governor
 
-A Durable Object admits every billable R2 operation before it is made
-(`src/governor.rs`); when it cannot answer, those paths fail closed with
-`503 registry_over_budget`. `cargo registry-governor usage` shows the
-month's windows. Its limits change only through `wrangler.jsonc` vars
-and a deploy, which `cargo check-deploy` checks. The windows cannot be
-rebuilt, so:
+A Durable Object admits every billable R2 operation the Worker makes
+before it is made (`src/governor.rs`); when it cannot answer, those
+paths fail closed with `503 registry_over_budget`. Reads through the
+public hosts reach R2 without it. `cargo registry-governor usage`
+shows the month's windows. Its limits change only through
+`wrangler.jsonc` vars and a deploy, which `cargo check-deploy` checks.
+The windows cannot be rebuilt, so:
 
 - Never delete or recreate the `Governor` class; only rename or
   transfer it.
