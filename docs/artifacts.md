@@ -4,9 +4,8 @@ Cabin source-artifact fetching takes a resolved package set plus an index that p
 archives.  It verifies SHA-256 checksums, copies archives into a checksum-addressed cache, safely
 extracts them, validates the extracted manifests, and feeds the result into the build planner.
 
-`cabin-artifact` itself is transport-neutral: local indexes provide a filesystem path, and the
-sparse HTTP client streams the archive into the same verifier and extractor.  OCI / Git transports
-are deferred.
+Local indexes provide a filesystem path, and the sparse HTTP client streams the archive into the
+same verifier and extractor.
 
 ## Source archive format
 
@@ -178,16 +177,13 @@ unified build over local and registry packages.  See [`lockfile.md`](lockfile.md
 ## HTTP artifact downloads
 
 `cabin <fetch|build> --index-url <url>` reuses exactly the same artifact cache.  The HTTP path
-differs only in how archive bytes arrive at `cabin-artifact`:
+differs only in how archive bytes arrive:
 
 1. The HTTP index loader resolves each version's `source.path` into an absolute URL and rejects the
    result unless it stays on the same origin as the package metadata URL and contains no `userinfo`
    credentials.  A registry that declares `dl` then serves that path from its `dl` host
    ([`package-index.md`](package-index.md#sparse-http-index)).
-2. `cabin` hands `cabin-artifact` a [`FetchSource::Remote`] for each `(name, version, revision)`
-   triple that the resolved set requires: an opener around
-   `cabin_index_http::HttpClient::download_stream`.
-3. `cabin-artifact` calls the opener only when the cache lacks the archive.  The response is
+2. Cabin requests an archive only when the cache lacks it.  The response is
    written to a staging file beside `<cache>/archives/sha256/<hex>.zip` while its SHA-256 is
    computed, so memory use does not grow with the archive, and the file is renamed into place
    only when the digest matches.  A download that is cut off, exceeds 64 MiB, or does not hash to
@@ -199,7 +195,7 @@ neither read again from a local source path nor requested again over HTTP.
 
 ## Checksum verification
 
-`cabin-artifact` always hashes the bytes it reads:
+Cabin always hashes the archive bytes it reads:
 
 - on a cache hit, the cached archive is hashed and compared against the expected `sha256` digest
   before being reused;
@@ -292,15 +288,10 @@ frozen HTTP index URLs usable.
 
 ## Limitations
 
-`cabin-artifact` deliberately does **not** implement any of the following:
+Source-artifact fetching does **not** support:
 
-- HTTP downloads itself - the HTTP read path lives in `cabin-index-http` and reaches this crate
-  as a `FetchSource::Remote` opener;
 - Git / OCI / GHCR transports;
-- network publish or non-local registry write paths;
-- package publishing (`cabin package`, `cabin publish`);
 - a binary artifact cache or remote build cache;
-- artifact signing or trust configuration;
-- account, ownership, or hosted-service policy features.
+- artifact signing or trust configuration.
 
 See [`registry-design.md`](registry-design.md) for what is deferred and what is out of scope.

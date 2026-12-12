@@ -141,9 +141,9 @@ Vendored builds preserve every C/C++ contract documented in `docs/toolchains.md`
 - a [system library](system-dependencies.md) is not vendored: the build script of the package that
   supplies it still looks for the library on the machine when the build runs.
 
-Because vendoring re-uses the existing artifact pipeline, every fingerprint input documented in
-`docs/toolchains.md` continues to participate in `BuildConfiguration::fingerprint` for vendor
-builds.
+Because vendoring re-uses the existing artifact pipeline, every input of the
+[build-configuration fingerprint](toolchains.md#build-configuration-fingerprint) applies to vendor
+builds unchanged.
 
 ## Scope
 

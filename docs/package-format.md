@@ -9,8 +9,7 @@
    its root build script, and nothing else of the directory.
 3. Build a deterministic `.zip` archive whose root holds `cabin.toml`.
 4. Compute the archive's SHA-256 digest.
-5. Generate canonical per-version JSON metadata in the same shape a Cabin file registry serves to
-   consumers.
+5. Generate the canonical per-version JSON metadata that a registry derives its index entry from.
 6. Write both files into `--output-dir` (default `dist/`).
 
 `cabin publish --dry-run` adds a "no registry was modified" report.  The dry-run path writes to
@@ -179,26 +178,26 @@ implemented opportunistically.
 
 ## Package validation
 
-Before archive bytes are written, `cabin-package` validates:
+Before archive bytes are written, the packager validates:
 
-- the manifest parses (existing `cabin-manifest` rules);
+- the manifest parses;
 - the manifest contains a `[package]` table - workspace-only roots are rejected with `cannot package
   workspace root without a [package] section; pass --manifest-path for a package`;
-- the package name parses under the `PackageName` grammar (`cabin-manifest` enforces this at load
-  time): a bare `name` or a scoped `<scope>/<name>` with exactly one `/`.  Bare names stage locally
-  but cannot be published - `cabin publish` (including `--dry-run`) rejects them with a diagnostic
-  showing the `name = "..."` line to change;
+- the package name follows the [package name grammar](manifest.md#package): a bare `name` or a
+  scoped `<scope>/<name>` with exactly one `/`.  Bare names stage locally but cannot be published -
+  `cabin publish` (including `--dry-run`) rejects them with a diagnostic showing the `name = "..."`
+  line to change;
 - no declared dependency uses `path = "..."`.  Path dependencies are not publishable and produce
   `cannot package path dependency `foo`; path dependencies are not publishable`;
-- no declared dependency uses `{ workspace = true }` without workspace context.  The CLI passes a
-  workspace-resolved `Package` from `cabin-workspace::load_workspace` when packaging a workspace
-  member, so the inherited requirement is baked into the canonical metadata and the archived
-  `cabin.toml` is normalized: `{ workspace = true }` dependency entries are rewritten to the literal
-  requirement string from the matching `[workspace.<kind>-dependencies]` table, in the workspace
-  root's original spelling.  A marker-only entry collapses to the bare-string form (`fmt = ">=10
-  <11"`); sibling keys such as `features` are preserved.  A standalone `cabin package
-  --manifest-path <member>/cabin.toml` (no workspace context) errors with `dependency 'foo' uses
-  workspace = true, but package metadata was generated without workspace resolution`;
+- no declared dependency uses `{ workspace = true }` without workspace context.  A workspace member
+  is packaged as resolved within its workspace, so the inherited requirement is baked into the
+  canonical metadata and the archived `cabin.toml` is normalized: `{ workspace = true }` dependency
+  entries are rewritten to the literal requirement string from the matching
+  `[workspace.<kind>-dependencies]` table, in the workspace root's original spelling.  A marker-only
+  entry collapses to the bare-string form (`fmt = ">=10 <11"`); sibling keys such as `features` are
+  preserved.  A standalone `cabin package --manifest-path <member>/cabin.toml` (no workspace
+  context) errors with `dependency 'foo' uses workspace = true, but package metadata was generated
+  without workspace resolution`;
 - no `[package]`-level standard field uses `{ workspace = true }` without workspace context.  With
   workspace context, the inherited value is baked into the canonical metadata and the marker-bearing
   standard fields in the archived `cabin.toml` are rewritten to their resolved literals (see
@@ -345,10 +344,10 @@ file already exists with different bytes`; the user is expected to remove the fi
 ## File-Registry Publish
 
 File-registry publish runs on top of the same staging pipeline.  `cabin publish --registry-dir
-<path>` calls `cabin-package`'s `stage()` to produce the same archive bytes + canonical metadata,
-then hands them to `cabin-registry-file` to write into a local file registry.  The registry layout
-is described in [`registry-design.md`](registry-design.md); the on-disk shape of each per-package
-file is the same one this document defines.
+<path>` stages the same archive bytes and canonical metadata as `cabin package`, then writes the
+archive and an index entry derived from the metadata into a local file registry.  The registry layout is described in
+[`registry-design.md`](registry-design.md), and how a per-package index file differs from the
+canonical metadata in [`package-index.md`](package-index.md#relationship-to-cabin-package).
 
 Behavioral notes specific to registry publish:
 

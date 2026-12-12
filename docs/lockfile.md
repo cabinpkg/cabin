@@ -73,8 +73,8 @@ dependencies = ["fmt"]
 | `checksum` | package | no | `sha256:<hex>` digest of the source archive's bytes, and thereby the packaging-revision pin - the revision id is this digest's leading 16 hex characters.  Strictly validated: exactly `sha256:` followed by 64 lowercase hex characters; any other spelling fails lockfile validation (delete the lockfile and re-run `cabin resolve`).  In `--locked` mode the resolver fails on lockfile-vs-index disagreement; in `cabin fetch` / `cabin build` the same value selects the revision to fetch and verifies the archive's content as it is copied into the cache. |
 | `dependencies` | package | no (only emitted when non-empty) | The locked packages among the version's declared dependencies, sorted alphabetically. |
 
-Local path packages are deliberately **not** recorded in `cabin.lock`; they are resolved
-structurally on every load by `cabin-workspace`.
+Local path packages are deliberately **not** recorded in `cabin.lock`; they are resolved from the
+manifests on every load.
 
 The lockfile serves every platform: resolution includes each `[target.'cfg(...)'.<kind>]`
 declaration whatever its predicate, so the same manifests lock the same packages on every machine,

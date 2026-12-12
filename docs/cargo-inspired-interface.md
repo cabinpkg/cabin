@@ -140,10 +140,7 @@ Cargo exposes `CARGO_PKG_*` to Rust code as compile-time env vars through `env!(
 `env!()`: turning package metadata into compiler `-D` flags by default would (a) leak into public
 headers, (b) change ABI when the version bumps, and (c) churn every affected object file.  Cabin's
 default is therefore **no automatic `-DCABIN_PACKAGE_*` macros**.  `cabin run` and `cabin test`
-receive a scoped subset of the metadata as env vars; compile commands stay clean.  Explicit opt-in
-macros may be added in a future change behind a manifest flag, with the orchestration layer
-threading them through the build-configuration fingerprint so a future binary-artifact cache can key
-on the changed inputs.
+receive a scoped subset of the metadata as env vars; compile commands stay clean.
 
 ### `cabin explain`
 
@@ -175,6 +172,3 @@ These are Cargo / Rust concepts that do not (yet) translate to Cabin's C/C++ sco
 - `cargo bench` - Cabin has no benchmark target kind and no benchmark harness model.  Users who need
   to time a binary declare an `executable` and run it themselves.
 - Doctest / book / fix / miri analogues.
-
-If a later iteration wants to add one of these, it should land alongside an explicit motivation
-rather than as an opportunistic addition.

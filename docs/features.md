@@ -44,9 +44,6 @@ This keeps ordinary feature identifiers separate from the feature-entry syntax d
    `fmtlib/fmt` and the legacy `"fmt/json"` keeps its meaning.
 - An entry naming a build dependency reaches the copy built for the build machine; see
   [build dependencies](dependency-kinds.md#build-dependencies).
-- The on-disk shape stays a list of strings; the typed
-  [`FeatureEntry`](https://github.com/cabinpkg/cabin/blob/main/crates/cabin-core/src/config.rs) view
-  is produced lazily by the feature resolver.
 - Local feature references must point at another declared feature in the same package.  Unknown
   local references are rejected with a clear error.
 - Cycles between local features are rejected with a clear `feature definitions contain a cycle: a ->
@@ -81,9 +78,8 @@ full = ["ssl", "openssl/legacy"]
   does **not** globally disable the dependency's defaults - if any other edge requests defaults for
   the same dependency, the unified result still includes them.
 
-The cross-package feature resolver lives in the `cabin-feature` crate.  Given a typed
-`PackageGraph`, the selected root indices, and a `RootFeatureRequest` built from the CLI flags, it
-computes the *additive* closure of:
+Feature resolution starts from the selected packages and the CLI feature flags and computes the
+*additive* closure of:
 
 - enabled features per package;
 - enabled optional dependencies per package;
@@ -220,11 +216,10 @@ selection, such as an unselected workspace member, shows its declared defaults.
 
 `cabin package` writes feature declarations into the `<name>-<version>.json` document next to the
 archive.  `cabin publish --registry-dir <path>` carries them through the registry's per-package
-index file.  `cabin-index` (local file index) and `cabin-index-http` (sparse HTTP index) parse the
-optional `features` field on every version entry and preserve it on `VersionMetadata`.  Older
-registry entries that omit the field continue to load.
+index file.  The local and sparse HTTP index readers both read the optional `features` field of
+every version entry, and older registry entries that omit the field continue to load.
 
-The lockfile records resolved registry versions only; per-`BuildConfiguration` state lives in the
+The lockfile records resolved registry versions only; per-build-configuration state lives in the
 run-time fingerprint and is not persisted to `cabin.lock`.
 
 ## Registry packages

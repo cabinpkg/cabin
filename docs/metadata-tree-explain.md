@@ -3,8 +3,8 @@
 Cabin gives you three complementary observability commands for the loaded workspace state:
 
 - `cabin metadata` - full deterministic JSON document covering workspace, packages, lockfile,
-  patches, source replacements, profile, toolchain, config, and the resolved `BuildConfiguration`
-  per selected package.
+  patches, source replacements, profile, toolchain, config, and the resolved build configuration
+  of each selected package that declares features or language standards.
 - `cabin tree` - the loaded workspace / local-path dependency graph, rooted at the selected primary
   packages, as either a Unicode-drawing tree (`--format human`, the default) or a structured JSON
   document.
@@ -37,8 +37,8 @@ section only; they are not turned into tree nodes and their dependency edges are
 
 `cabin metadata` is the contract for tooling.  `cabin tree` and `cabin explain` are layered on top:
 their JSON output shares schema fragments with metadata where appropriate (for example, `cabin
-explain build-config <pkg>` emits exactly the same `BuildConfiguration` shape that appears under
-each package's `configuration` key in metadata).
+explain build-config <pkg>` emits exactly the same build-configuration shape that appears under
+a package's `configuration` key in metadata).
 
 ## `cabin tree`
 
@@ -134,12 +134,12 @@ The query splits on its *last* `/`, so a scoped package's feature is `fmtlib/fmt
 
 ### `cabin explain build-config <name>`
 
-Reports the resolved `BuildConfiguration` for the package: profile, toolchain (with the same
+Reports the resolved build configuration for the package: profile, toolchain (with the same
 per-tool source labels metadata uses, and an explicit sysroot as written), build flags (with profile / manifest / condition overlays),
 enabled features, and the SHA-256 fingerprint of the configuration.  A future cache layer would key
 on this value.
 
-The JSON shape wraps the existing `BuildConfiguration::as_json()` document under a top-level
+The JSON shape wraps the per-package `configuration` document under a top-level
 `{"kind": "build-config", "package", "configuration": ...}` envelope so the inner shape matches what
 `cabin metadata` already emits per package.
 
