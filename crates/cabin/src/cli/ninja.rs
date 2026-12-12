@@ -157,11 +157,11 @@ pub(crate) fn run_ninja(
         .spawn()?;
 
     let stderr_thread = child.stderr.take().map(|stderr| {
+        // Locked a line at a time: the other stream of the child may be
+        // bound for stderr too (`Reporter::on_stderr`).
+        let mut sink = reporter.err();
         std::thread::spawn(move || {
             let mut captured = String::new();
-            // Locked a line at a time: the other stream of the child
-            // may be bound for stderr too (`Reporter::on_stderr`).
-            let mut sink = std::io::stderr();
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                 let _ = writeln!(sink, "{line}");
                 captured.push_str(&line);
@@ -524,6 +524,33 @@ pub(crate) fn ninja_jobs_echo(jobs: Option<cabin_core::BuildJobs>) -> String {
     }
 }
 
+thread_local! {
+    static SHARING_THE_CPUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with each Ninja run it starts holding back new jobs while
+/// the system's load average is over its CPU count (Ninja's `-l`, which
+/// still starts one when none runs): for builds that run side by side,
+/// which would each run as many jobs as alone.
+pub(crate) fn sharing_the_cpus<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SHARING_THE_CPUS.set(self.0);
+        }
+    }
+    let _restore = Restore(SHARING_THE_CPUS.replace(true));
+    f()
+}
+
+/// Ninja's load limit for a run on this thread ([`sharing_the_cpus`]).
+fn ninja_load_arg() -> Option<String> {
+    SHARING_THE_CPUS.get().then(|| {
+        let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        format!("-l{cpus}")
+    })
+}
+
 fn ninja_verbose_echo(verbose: bool) -> &'static str {
     if verbose { "-v " } else { "" }
 }
@@ -781,10 +808,13 @@ fn write_and_run(
         named.push(' ');
         named.push_str(target.as_str());
     }
+    let load = ninja_load_arg();
     req.reporter.verbose(format_args!(
-        "cabin: invoking {} {}{}-C {}{named}",
+        "cabin: invoking {} {}{}{}-C {}{named}",
         req.ninja.display(),
         ninja_jobs_echo(req.jobs),
+        load.as_ref()
+            .map_or_else(String::new, |load| format!("{load} ")),
         ninja_verbose_echo(ninja_verbose),
         profile_build_root.display()
     ));
@@ -800,6 +830,7 @@ fn write_and_run(
     if let Some(jobs) = req.jobs {
         ninja_cmd.arg(ninja_jobs_arg(jobs));
     }
+    ninja_cmd.args(load);
     if ninja_verbose {
         ninja_cmd.arg("-v");
     }
@@ -831,6 +862,15 @@ fn write_and_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only runs sharing the CPUs get a load limit, at the CPU count.
+    #[test]
+    fn runs_sharing_the_cpus_hold_back_jobs_under_load() {
+        let cpus = std::thread::available_parallelism().unwrap();
+        assert_eq!(ninja_load_arg(), None);
+        assert_eq!(sharing_the_cpus(ninja_load_arg), Some(format!("-l{cpus}")));
+        assert_eq!(ninja_load_arg(), None);
+    }
     use cabin_core::{
         CompilerKind, ResolvedTool, ResolvedToolchain, ToolKind, ToolSource, ToolSpec,
     };

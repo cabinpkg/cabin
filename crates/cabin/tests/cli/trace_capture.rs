@@ -64,7 +64,7 @@ fn traced_metadata_keeps_stdout_byte_identical() {
             .any(|e| e["ph"] == "B" && e["name"] == "cabin" && e["args"]["command"] == "metadata"),
         "the root span names the command"
     );
-    assert_eq!(timings["format_version"], 2);
+    assert_eq!(timings["format_version"], 3);
     assert_eq!(timings["command"], "metadata");
     assert_eq!(timings["outcome"], "success");
     assert_eq!(timings["trace_complete"], true);

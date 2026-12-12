@@ -21,9 +21,16 @@
 //! the stdout-bound, banner-formatted spelling - JSON-emitting
 //! commands surface progress through `aux_verbose` instead so
 //! the default-verbosity stdout stays empty.
+//!
+//! Work that runs beside other work on threads of its own can have
+//! what its reporters write [`capture`]d and written in one piece once
+//! it is done, so one piece of work's lines never interleave with
+//! another's.
 
+use std::cell::RefCell;
 use std::fmt;
-use std::io::Write;
+use std::io::{self, Write};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use cabin_config::{
     ConfigDiscoveryInputs, EffectiveConfig, discover_config_files, merge_loaded_files,
@@ -138,6 +145,152 @@ enum Stream {
     Stderr,
 }
 
+thread_local! {
+    static CAPTURE: RefCell<Option<Arc<Captured>>> = const { RefCell::new(None) };
+}
+
+/// What [`capture`] collected: the writes in the order written.
+#[derive(Debug, Default)]
+pub(crate) struct Captured(Mutex<Vec<Chunk>>);
+
+/// Writes [`capture`] collected one after another, all bound for
+/// `stream` and all checked alike.
+#[derive(Debug)]
+struct Chunk {
+    stream: Stream,
+    checked: Checked,
+    bytes: Vec<u8>,
+}
+
+/// Whose a write is whose loss fails the replay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Checked {
+    /// None's: its loss does not.
+    No,
+    /// A [`Reporter::checked`]'s.
+    Reporter,
+    /// A [`diagnostic_stderr`]'s.
+    Diagnostic,
+}
+
+impl Captured {
+    /// Write what was collected to the streams it was bound for, and
+    /// fail if what a [`Reporter::checked`] or [`diagnostic_stderr`]
+    /// wrote was not written, with whose write was lost first.
+    pub(crate) fn replay(&self) -> Result<(), (Checked, io::Error)> {
+        let (stdout, stderr) = (io::stdout(), io::stderr());
+        self.replay_to(&mut stdout.lock(), &mut stderr.lock())
+    }
+
+    fn replay_to(
+        &self,
+        stdout: &mut impl Write,
+        stderr: &mut impl Write,
+    ) -> Result<(), (Checked, io::Error)> {
+        let chunks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut lost = None;
+        for chunk in chunks.iter() {
+            let written = match chunk.stream {
+                // Flushed, so a terminal shows both streams in order.
+                Stream::Stdout => stdout.write_all(&chunk.bytes).and_then(|()| stdout.flush()),
+                Stream::Stderr => stderr.write_all(&chunk.bytes),
+            };
+            if let (true, Err(error)) = (chunk.checked != Checked::No, written) {
+                lost.get_or_insert((chunk.checked, error));
+            }
+        }
+        lost.map_or(Ok(()), Err)
+    }
+}
+
+/// Run `f`, collecting what every [`Reporter`] on this thread writes,
+/// and the output of the builds and tests it reports, instead of
+/// writing it.
+pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, Arc<Captured>) {
+    struct Restore(Option<Arc<Captured>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CAPTURE.set(self.0.take());
+        }
+    }
+    let captured = Arc::new(Captured::default());
+    let _restore = Restore(CAPTURE.replace(Some(Arc::clone(&captured))));
+    (f(), captured)
+}
+
+/// Writes bound for `stream`, into what [`capture`] collects.
+struct CaptureWriter {
+    captured: Arc<Captured>,
+    stream: Stream,
+    checked: Checked,
+}
+
+impl Write for CaptureWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut chunks = self
+            .captured
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match chunks.last_mut() {
+            Some(last) if last.stream == self.stream && last.checked == self.checked => {
+                last.bytes.extend_from_slice(buf);
+            }
+            _ => chunks.push(Chunk {
+                stream: self.stream,
+                checked: self.checked,
+                bytes: buf.to_vec(),
+            }),
+        }
+        Ok(buf.len())
+    }
+
+    // Formatted whole first, so a line another thread writes meanwhile,
+    // to the other stream, does not split it.
+    fn write_fmt(&mut self, args: std::fmt::Arguments<'_>) -> io::Result<()> {
+        self.write_all(args.to_string().as_bytes())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A writer for `stream`: into what [`capture`] collects on this
+/// thread, when it runs, and otherwise the process's own.
+fn sink(stream: Stream, checked: Checked) -> Box<dyn Write + Send> {
+    match (CAPTURE.with_borrow(Clone::clone), stream) {
+        (Some(captured), stream) => Box::new(CaptureWriter {
+            captured,
+            stream,
+            checked,
+        }),
+        (None, Stream::Stdout) => Box::new(io::stdout()),
+        (None, Stream::Stderr) => Box::new(io::stderr()),
+    }
+}
+
+/// A stderr writer for a diagnostic that colors as `choice` says,
+/// into what [`capture`] collects on this thread when it runs.  Its
+/// callers fail on a failed write, so it writes as a
+/// [`Reporter::checked`] does.
+pub(crate) fn diagnostic_stderr(choice: cabin_core::ColorChoice) -> Box<dyn termcolor::WriteColor> {
+    let stream = crate::term_setup::stderr_stream(choice);
+    let Some(captured) = CAPTURE.with_borrow(Clone::clone) else {
+        return Box::new(stream);
+    };
+    let writer = CaptureWriter {
+        captured,
+        stream: Stream::Stderr,
+        checked: Checked::Diagnostic,
+    };
+    if emits_ansi(&stream) {
+        Box::new(termcolor::Ansi::new(writer))
+    } else {
+        Box::new(termcolor::NoColor::new(writer))
+    }
+}
+
 /// Whether raw ANSI escapes written to `stream` render as styling.
 /// A synchronous writer is a Windows console without virtual
 /// terminal processing, which colors through the console API and
@@ -168,6 +321,8 @@ pub(crate) struct Reporter {
     stderr_styled: bool,
     /// See [`Reporter::on_stderr`].
     on_stderr: bool,
+    /// See [`Reporter::checked`].
+    checked: Checked,
 }
 
 impl Reporter {
@@ -179,6 +334,17 @@ impl Reporter {
             stdout_styled: emits_ansi(&crate::term_setup::stdout_stream(color)),
             stderr_styled: emits_ansi(&crate::term_setup::stderr_stream(color)),
             on_stderr: false,
+            checked: Checked::No,
+        }
+    }
+
+    /// This reporter for a caller that fails on a failed write: where
+    /// [`capture`] holds its writes, writing them fails the replay, as
+    /// a failed write of no other line does.
+    pub(crate) fn checked(self) -> Self {
+        Self {
+            checked: Checked::Reporter,
+            ..self
         }
     }
 
@@ -197,12 +363,19 @@ impl Reporter {
     /// Where status lines and a build's output go: stdout, unless
     /// [`Reporter::on_stderr`] moved them.  Each write locks the
     /// stream for its own length.
-    pub(crate) fn out(self) -> Box<dyn Write> {
-        if self.on_stderr {
-            Box::new(std::io::stderr())
+    pub(crate) fn out(self) -> Box<dyn Write + Send> {
+        let stream = if self.on_stderr {
+            Stream::Stderr
         } else {
-            Box::new(std::io::stdout())
-        }
+            Stream::Stdout
+        };
+        sink(stream, self.checked)
+    }
+
+    /// Where warnings and the diagnostics of a build go: stderr.  Each
+    /// write locks the stream for its own length.
+    pub(crate) fn err(self) -> Box<dyn Write + Send> {
+        sink(Stream::Stderr, self.checked)
     }
 
     /// The resolved verbosity.
@@ -256,7 +429,7 @@ impl Reporter {
     /// verbosity-gated: they report a degraded or partial result
     /// rather than ordinary progress.
     pub(crate) fn warning(self, args: fmt::Arguments<'_>) {
-        write_warning(&mut std::io::stderr().lock(), args);
+        write_warning(&mut self.err(), args);
     }
 
     /// Forward captured subprocess stderr to the user's stderr
@@ -269,9 +442,7 @@ impl Reporter {
     /// non-zero exit code, so silencing it under `--quiet`
     /// would defeat the purpose.
     pub(crate) fn tool_stderr(self, body: &str) {
-        let stderr = std::io::stderr();
-        let mut handle = stderr.lock();
-        let _ = writeln!(handle, "{body}");
+        let _ = writeln!(self.err(), "{body}");
     }
 
     /// Emit a Rust-compiler-style `help:` block on stderr,
@@ -295,28 +466,28 @@ impl Reporter {
     /// linker-error diagnostic that points at a declared-but-
     /// unlinked `[dependencies]` entry).
     pub(crate) fn help(self, body: &str) {
-        let stderr = std::io::stderr();
-        let mut handle = stderr.lock();
-        let _ = writeln!(handle);
+        // Written in one piece, as the block it is.
+        let mut block = Vec::new();
+        let _ = writeln!(block);
         let body = cabin_core::escape_control_chars_keeping_lines(body);
         let mut lines = body.lines();
-        let Some(first) = lines.next() else {
-            return;
-        };
-        if self.stderr_styled {
-            // SGR 1 (bold) + 36 (cyan foreground), reset
-            // afterwards so the body stays plain.
-            let _ = writeln!(handle, "\x1b[1;36mhelp:\x1b[0m {first}");
-        } else {
-            let _ = writeln!(handle, "help: {first}");
+        if let Some(first) = lines.next() {
+            if self.stderr_styled {
+                // SGR 1 (bold) + 36 (cyan foreground), reset
+                // afterwards so the body stays plain.
+                let _ = writeln!(block, "\x1b[1;36mhelp:\x1b[0m {first}");
+            } else {
+                let _ = writeln!(block, "help: {first}");
+            }
         }
         for line in lines {
             if line.is_empty() {
-                let _ = writeln!(handle);
+                let _ = writeln!(block);
             } else {
-                let _ = writeln!(handle, "      {line}");
+                let _ = writeln!(block, "      {line}");
             }
         }
+        let _ = self.err().write_all(&block);
     }
 
     /// Verbose-only status line on stdout.  Suppressed below
@@ -362,9 +533,7 @@ impl Reporter {
                 let _ = writeln!(self.out(), "{args}");
             }
             Stream::Stderr => {
-                let stderr = std::io::stderr();
-                let mut handle = stderr.lock();
-                let _ = writeln!(handle, "{args}");
+                let _ = writeln!(self.err(), "{args}");
             }
         }
     }
@@ -384,6 +553,110 @@ fn escaped(args: fmt::Arguments<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stream that stops taking writes stops only its own replay.
+    #[test]
+    fn replay_writes_on_to_the_stream_that_still_takes_writes() {
+        /// Refuses the first `refusals` writes, each with its count, and
+        /// takes the rest.
+        struct Flaky {
+            refusals: usize,
+            refused: usize,
+            taken: Vec<u8>,
+        }
+        impl Write for Flaky {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if self.refused < self.refusals {
+                    self.refused += 1;
+                    return Err(io::Error::other(format!("refusal {}", self.refused)));
+                }
+                self.taken.write(buf)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        // Only a lost checked write fails the replay, with the first
+        // such error, and a lost write does not stop the stream.
+        for (refusals, checked, error, taken) in [
+            (
+                usize::MAX,
+                Checked::No,
+                Some((Checked::Diagnostic, "refusal 3")),
+                "",
+            ),
+            (
+                usize::MAX,
+                Checked::Reporter,
+                Some((Checked::Reporter, "refusal 2")),
+                "",
+            ),
+            (1, Checked::Reporter, None, "23"),
+        ] {
+            let captured = Captured(Mutex::new(
+                [
+                    (Stream::Stdout, "1", Checked::No),
+                    (Stream::Stderr, "a", Checked::No),
+                    (Stream::Stdout, "2", checked),
+                    (Stream::Stderr, "b", Checked::Reporter),
+                    (Stream::Stdout, "3", Checked::Diagnostic),
+                ]
+                .map(|(stream, text, checked)| Chunk {
+                    stream,
+                    checked,
+                    bytes: text.as_bytes().to_vec(),
+                })
+                .into(),
+            ));
+            let mut stdout = Flaky {
+                refusals,
+                refused: 0,
+                taken: Vec::new(),
+            };
+            let mut stderr = Vec::new();
+            let replayed = captured.replay_to(&mut stdout, &mut stderr);
+            let replayed = replayed.err().map(|(by, error)| (by, error.to_string()));
+            assert_eq!(
+                replayed.as_ref().map(|(by, error)| (*by, error.as_str())),
+                error,
+                "{refusals} {checked:?}"
+            );
+            assert_eq!(stdout.taken, taken.as_bytes());
+            assert_eq!(stderr, b"ab");
+        }
+    }
+
+    /// A checked reporter's writes and a diagnostic's fail the replay of
+    /// what they could not write, each as its own, as their callers fail
+    /// on their writes without capture.
+    #[test]
+    fn a_lost_checked_write_fails_the_replay_as_its_own() {
+        struct Full;
+        impl Write for Full {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::other("full"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let ((), captured) = capture(|| {
+            write!(diagnostic_stderr(cabin_core::ColorChoice::Never), "note").unwrap();
+            let reporter = Reporter::with_color(Verbosity::Normal, cabin_core::ColorChoice::Never);
+            // Unchecked, so it must not take in the checked write after it.
+            write!(reporter.out(), "status").unwrap();
+            write!(reporter.checked().out(), "result").unwrap();
+        });
+        assert!(captured.replay_to(&mut Vec::new(), &mut io::sink()).is_ok());
+        assert!(matches!(
+            captured.replay_to(&mut Vec::new(), &mut Full),
+            Err((Checked::Diagnostic, _))
+        ));
+        assert!(matches!(
+            captured.replay_to(&mut Full, &mut io::sink()),
+            Err((Checked::Reporter, _))
+        ));
+    }
 
     #[test]
     fn warning_escapes_control_characters_in_its_payload() {

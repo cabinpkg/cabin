@@ -1257,9 +1257,9 @@ sources = ["src/{name}.c"]
 /// `--keep-going` verifies what does not depend on a failure, skips
 /// what does, directly or not, though the batch names it first, and
 /// lists every failure, with its code when it has one, and every skip;
-/// it fails, and writes no record.  Without it, the batch stops at the
-/// first failure.  Once everything verifies, it writes the record as
-/// a run without it does.
+/// it fails, and writes no record.  Without it, the batch starts nothing
+/// after the first failure, and fails with the first in its order.  Once
+/// everything verifies, it writes the record as a run without it does.
 #[test]
 fn keep_going_verifies_what_a_failure_does_not_reach() {
     require_c_and_cxx_build_tools();
@@ -1328,11 +1328,23 @@ fn keep_going_verifies_what_a_failure_does_not_reach() {
     );
     assert!(!record.exists());
 
-    let output = dry_run(&all).output().unwrap();
+    // One at a time, nothing after `dep` starts.
+    let output = dry_run(&all).env("CABIN_BUILD_JOBS", "1").output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(!output.status.success());
     assert!(stdout.contains("Verifying acme/top 1.0.0"), "{stdout}");
     assert!(!stdout.contains("Verifying acme/other"), "{stdout}");
+    assert!(!record.exists());
+    // Side by side, the failures under way are reported too, the first
+    // in the batch's order last.
+    let output = dry_run(&all).env("CABIN_BUILD_JOBS", "6").output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    let last = stderr
+        .rsplit("failed to verify ")
+        .next()
+        .unwrap_or_default();
+    assert!(last.starts_with("`acme/dep 1.0.0`"), "{stderr}");
     assert!(!record.exists());
 
     write_library(&dir.path().join("dep"), "dep", &[], fine);
@@ -1358,4 +1370,271 @@ fn keep_going_verifies_what_a_failure_does_not_reach() {
     };
     assert_eq!(built_with("top"), ["acme/dep 1.0.0", "acme/user 1.0.0"]);
     assert!(built_with("dep").is_empty());
+}
+
+/// The source of `name`, whose compiler, GCC, Clang, or MSVC, writes
+/// `compiling-<name>` as it compiles it.
+fn compiles_as(name: &str) -> String {
+    format!("#pragma message(\"compiling-{name}\")\nint {name}(void) {{ return 0; }}\n")
+}
+
+/// Packages verify side by side, each sharing what their dependencies
+/// need from the cache, and what each writes comes in one piece.
+#[test]
+fn packages_verify_side_by_side_and_report_in_one_piece() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let names = ["one", "two", "three", "four", "five", "six"];
+    write_library(&dir.path().join("dep"), "dep", &[], &compiles_as("dep"));
+    for name in names {
+        write_library(&dir.path().join(name), name, &["dep"], &compiles_as(name));
+    }
+    let mut cmd = publish(&dir.path().join("cache"));
+    cmd.env("CABIN_BUILD_JOBS", "4")
+        .args(["--dry-run", "--keep-going", "--registry-dir"])
+        .arg(dir.path().join("registry"));
+    for name in std::iter::once("dep").chain(names) {
+        cmd.arg("--manifest-path")
+            .arg(dir.path().join(name).join("cabin.toml"));
+    }
+    let output = cmd.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Each package's lines follow its own `Verifying` line, written once.
+    for name in std::iter::once("dep").chain(names) {
+        let verifying = format!("Verifying acme/{name} 1.0.0");
+        assert_eq!(stdout.matches(&verifying).count(), 1, "{stdout}");
+    }
+    let mut verifying = None;
+    let mut compiled = Vec::new();
+    for line in stdout.lines() {
+        if let Some(package) = line.trim_start().strip_prefix("Verifying acme/") {
+            verifying = package.split(' ').next();
+        } else if let Some((_, package)) = line.split_once("compiling-") {
+            let package = package.split(|c: char| !c.is_ascii_alphanumeric()).next();
+            assert!(
+                package == verifying || package == Some("dep"),
+                "{line} while verifying {verifying:?}:\n{stdout}"
+            );
+            compiled.extend(package.filter(|&package| package == verifying.unwrap_or_default()));
+        }
+    }
+    compiled.sort_unstable();
+    compiled.dedup();
+    let mut expected = Vec::from_iter(std::iter::once("dep").chain(names));
+    expected.sort_unstable();
+    assert_eq!(compiled, expected, "{stdout}");
+}
+
+/// Builds that verify side by side hold back jobs while the load is
+/// over the CPU count; one at a time, they do not.
+#[test]
+fn side_by_side_builds_hold_back_jobs_under_load() {
+    let cpus = std::thread::available_parallelism().unwrap();
+    for (jobs, limited) in [(2, true), (1, false)] {
+        let dir = TempDir::new().unwrap();
+        let record = dir.path().join("ninja-argv");
+        let mut cmd = publish(&dir.path().join("cache"));
+        cmd.env("NINJA", workspace_test_bin("cabin-ninja-fake-ninja"))
+            .env("CABIN_FAKE_NINJA_RECORD", &record)
+            .env("CABIN_BUILD_JOBS", jobs.to_string())
+            .args(["--dry-run", "--keep-going", "--registry-dir"])
+            .arg(dir.path().join("registry"));
+        for name in ["a", "b"] {
+            let root = dir.path().join(name);
+            write_library(&root, name, &[], "int f(void) { return 0; }\n");
+            cmd.arg("--manifest-path").arg(root.join("cabin.toml"));
+        }
+        let output = cmd.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let record = fs::read_to_string(&record).unwrap_or_default();
+        let builds: Vec<Vec<&str>> = record
+            .lines()
+            .map(|line| line.split('\u{001f}').collect::<Vec<_>>())
+            .filter(|argv| argv.contains(&format!("-j{jobs}").as_str()))
+            .collect();
+        assert_eq!(builds.len(), 2, "{record}{output:?}");
+        let limit = format!("-l{cpus}");
+        for argv in builds {
+            let limits: Vec<_> = argv.iter().filter(|arg| arg.starts_with("-l")).collect();
+            let expected: &[&&str] = if limited { &[&limit.as_str()] } else { &[] };
+            assert_eq!(limits, expected, "{argv:?}");
+        }
+    }
+}
+
+/// A consumer test that leaves `<RENDEZVOUS>/MINE` and, once
+/// `<RENDEZVOUS>/THEIRS` appears within a minute, exits with `RESULT`.
+const RENDEZVOUS: &str = r#"#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#include "answer.h"
+int main(void) {
+    const char *dir = getenv("RENDEZVOUS");
+    char mine[4096], theirs[4096];
+    time_t start = time(NULL);
+    FILE *file;
+    if (dir == NULL) return 1;
+    snprintf(mine, sizeof mine, "%s/MINE", dir);
+    snprintf(theirs, sizeof theirs, "%s/THEIRS", dir);
+    file = fopen(mine, "w");
+    if (file == NULL) return 1;
+    fclose(file);
+    while (time(NULL) - start < 60) {
+        file = fopen(theirs, "r");
+        if (file != NULL) {
+            int result = RESULT;
+            fclose(file);
+            fprintf(stderr, "exits %d\n", result);
+            return result;
+        }
+    }
+    return 1;
+}
+"#;
+
+/// The port `cabin-ports/<mine>` in `<dir>/<mine>`, the answer port
+/// whose consumer tests meet `theirs`'s through `$RENDEZVOUS` and then
+/// pass or fail.  Returns its manifest path.
+fn write_meeting_port(dir: &Path, mine: &str, theirs: &str, result: &str) -> PathBuf {
+    let manifest =
+        write_answer_port(dir).replace("cabin-ports/answer", &format!("cabin-ports/{mine}"));
+    let port = dir.join(mine);
+    fs::rename(dir.join("port"), &port).unwrap();
+    fs::write(port.join("cabin.toml"), manifest).unwrap();
+    let test = RENDEZVOUS
+        .replace("MINE", mine)
+        .replace("THEIRS", theirs)
+        .replace("RESULT", result);
+    for source in ["tests/main.c", "tests/main.cc"] {
+        fs::write(port.join(source), &test).unwrap();
+    }
+    port.join("cabin.toml")
+}
+
+/// What a meeting port's consumer tests exit with to pass.
+const PASSES: &str = "answer() == 42 ? 0 : 1";
+
+/// `cabin publish --dry-run` of `ports`, two at a time, their consumer
+/// tests meeting in `<dir>/meet`.
+fn publish_two_at_a_time(dir: &Path, ports: &[PathBuf]) -> Command {
+    let meet = dir.join("meet");
+    fs::create_dir_all(&meet).unwrap();
+    let mut cmd = publish(&dir.join("cache"));
+    cmd.env("CABIN_NET_OFFLINE", "1")
+        .env("CABIN_BUILD_JOBS", "2")
+        .env("RENDEZVOUS", &meet)
+        .args(["--dry-run", "--registry-dir"])
+        .arg(dir.join("registry"));
+    for port in ports {
+        cmd.arg("--manifest-path").arg(port);
+    }
+    cmd
+}
+
+/// Two ports verify at once, with `--keep-going` too: the consumer tests
+/// of each wait for the other's to start, so one at a time neither would
+/// pass.  What each writes still comes in one piece.
+#[test]
+fn ports_verify_at_once() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let ports = [("one", "two"), ("two", "one")]
+        .map(|(mine, theirs)| write_meeting_port(dir.path(), mine, theirs, PASSES));
+    let output = publish_two_at_a_time(dir.path(), &ports)
+        .arg("--keep-going")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for result in ["c", "cxx"].map(|test| format!("test cabin-publish-consumer:{test} ... ok")) {
+        assert_eq!(stdout.matches(&result).count(), 2, "{stdout}");
+    }
+    // Both started before either tested, yet the first to finish wrote
+    // its tests' results before the other's `Verifying` line.
+    let second = stdout.match_indices("Verifying cabin-ports/").nth(1);
+    let tested = stdout.find("test cabin-publish-consumer:c ... ok");
+    assert!(
+        matches!((tested, second), (Some(tested), Some((second, _))) if tested < second),
+        "{stdout}"
+    );
+}
+
+/// Without `--keep-going`, ports that fail at once are each named just
+/// after what they wrote and reported, the first in the batch's order
+/// last, and nothing starts after them.
+#[test]
+fn ports_that_fail_at_once_are_each_reported() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let ports = [
+        write_meeting_port(dir.path(), "one", "two", "17"),
+        write_meeting_port(dir.path(), "two", "one", "42"),
+        write_meeting_port(dir.path(), "three", "one", PASSES),
+    ];
+    let output = publish_two_at_a_time(dir.path(), &ports).output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(!stdout.contains("Verifying cabin-ports/three"), "{stdout}");
+    for (name, code) in [("one", 17), ("two", 42)] {
+        let named = stderr.find(&format!("failed to verify `cabin-ports/{name} 1.0.0`"));
+        let before = &stderr[..named.unwrap_or_default()];
+        let exits = before.rfind("exits ").map(|at| &before[at..]);
+        assert!(
+            exits.is_some_and(|exits| exits.starts_with(&format!("exits {code}"))),
+            "{stderr}"
+        );
+    }
+    let flat: String = stderr.chars().filter(|c| !c.is_whitespace()).collect();
+    for name in ["one", "two"] {
+        let full = format!("failedtoverify`cabin-ports/{name}1.0.0`byrunningitsconsumertests");
+        assert_eq!(flat.matches(&full).count(), 1, "{stderr}");
+    }
+    let last = flat.rsplit("failedtoverify").next().unwrap_or_default();
+    assert!(last.starts_with("`cabin-ports/one1.0.0`"), "{stderr}");
+}
+
+/// Each failure names its package, though its diagnostic would not and
+/// `--quiet` writes no `Verifying` line before it.
+#[test]
+fn each_failure_names_its_package() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let mut cmd = publish(&dir.path().join("cache"));
+    cmd.env("CABIN_NET_OFFLINE", "1")
+        .env("CABIN_BUILD_JOBS", "2")
+        .args(["--quiet", "--dry-run", "--keep-going", "--registry-dir"])
+        .arg(dir.path().join("registry"));
+    for (name, missing) in [("a", "x"), ("b", "y")] {
+        let root = dir.path().join(name);
+        write_library(&root, name, &[missing], "int f(void) { return 0; }\n");
+        cmd.arg("--manifest-path").arg(root.join("cabin.toml"));
+    }
+    let output = cmd.output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    let flat: String = stderr.chars().filter(|c| !c.is_whitespace()).collect();
+    for (name, missing, other) in [("a", "x", "y"), ("b", "y", "x")] {
+        let named = format!("failedtoverify`acme/{name}1.0.0`");
+        assert_eq!(flat.matches(&named).count(), 1, "{stderr}");
+        let after = &flat[flat.find(&named).unwrap() + named.len()..];
+        let own = after.split("failedtoverify").next().unwrap_or_default();
+        let own = own
+            .split("packageswerenotverified")
+            .next()
+            .unwrap_or_default();
+        assert!(
+            own.contains(&format!("acme/{missing}")) && !own.contains(&format!("acme/{other}")),
+            "{stderr}"
+        );
+    }
 }

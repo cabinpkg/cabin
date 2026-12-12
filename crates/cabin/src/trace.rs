@@ -51,7 +51,7 @@ use crate::cli::term_verbosity::Reporter;
 
 /// The `*.timings.json` schema version.  Bump it when a field changes
 /// meaning or is removed; adding a field keeps the version.
-const TIMINGS_FORMAT_VERSION: u32 = 2;
+const TIMINGS_FORMAT_VERSION: u32 = 3;
 
 /// The span levels recorded when `CABIN_TRACE_FILTER` is unset: the
 /// command's phases, without per-package and per-request detail.
@@ -180,6 +180,7 @@ impl TraceSession {
         let timeline = Arc::new(Mutex::new(Timeline {
             origin: Instant::now(),
             ninja_actions: None,
+            ninja_actions_lost: false,
             intervals: Vec::new(),
         }));
         let phases = Phases::default();
@@ -271,7 +272,9 @@ impl TraceSession {
             trace_complete,
             wall_time_us: duration_us(wall),
             startup_us: duration_us(startup),
-            ninja_actions: timeline.ninja_actions,
+            ninja_actions: timeline
+                .ninja_actions
+                .filter(|_| !timeline.ninja_actions_lost),
             phases: phases
                 .into_iter()
                 .map(|((target, name), phase)| PhaseReport {
@@ -392,6 +395,8 @@ struct Timeline {
     /// The trace clock's zero.
     origin: Instant,
     ninja_actions: Option<usize>,
+    /// A Ninja run's actions were unavailable, so the count is too.
+    ninja_actions_lost: bool,
     intervals: Vec<Interval>,
 }
 
@@ -425,7 +430,13 @@ impl NinjaLog {
     /// Snapshot `<build_root>/.ninja_log` when a capture is running.
     pub(crate) fn snapshot(build_root: &Path) -> Option<Self> {
         let timeline = current_timeline()?;
-        let before = read_ninja_log(build_root)?;
+        let Some(before) = read_ninja_log(build_root) else {
+            timeline
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .ninja_actions_lost = true;
+            return None;
+        };
         Some(Self {
             timeline,
             build_root: build_root.to_owned(),
@@ -437,15 +448,17 @@ impl NinjaLog {
     /// ninja lane.  Ninja times them from its own start, which
     /// `spawned` (when Cabin started Ninja) places on the trace clock.
     pub(crate) fn record(self, spawned: Instant) {
-        let Some(after) = read_ninja_log(&self.build_root) else {
-            return;
-        };
-        let Some(actions) = appended_actions(&self.before, &after) else {
-            return;
-        };
         let mut timeline = self.timeline.lock().unwrap_or_else(PoisonError::into_inner);
+        let after = read_ninja_log(&self.build_root);
+        let Some(actions) = after
+            .as_deref()
+            .and_then(|after| appended_actions(&self.before, after))
+        else {
+            timeline.ninja_actions_lost = true;
+            return;
+        };
         let spawned_us = duration_us(spawned.saturating_duration_since(timeline.origin));
-        timeline.ninja_actions = Some(actions.len());
+        *timeline.ninja_actions.get_or_insert(0) += actions.len();
         let build_root = lexically_normal(&self.build_root);
         for (start_ms, end_ms, output, _) in actions {
             // Ninja logs the absolute paths Cabin wrote; relative to
@@ -643,9 +656,9 @@ struct Timings<'a> {
     /// From [`crate::run`] entry to the start of the capture (argument
     /// parsing and terminal setup), which no span covers.
     startup_us: u64,
-    /// The actions Ninja ran in this invocation, from its `.ninja_log`;
-    /// `null` when Cabin ran no Ninja or Ninja rewrote its log, so its
-    /// actions are unavailable.
+    /// The actions Ninja ran in this invocation, from its `.ninja_log`,
+    /// over all its Ninja runs; `null` when Cabin ran no Ninja or Ninja
+    /// rewrote its log in any of them, so their actions are unavailable.
     ninja_actions: Option<usize>,
     /// Every recorded span, aggregated per (target, name).
     phases: Vec<PhaseReport<'a>>,
@@ -929,6 +942,58 @@ mod tests {
             .unwrap();
         assert_eq!(phase["count"], 1);
         assert_eq!(phase["fields"]["items"], 3);
+    }
+
+    /// The Ninja runs of one command add up, and one whose actions are
+    /// unavailable leaves the count unknown, whichever run it was.
+    #[test]
+    fn ninja_runs_add_up_unless_one_lost_its_actions() {
+        #[derive(Debug, Clone, Copy)]
+        enum Run {
+            Counted,
+            /// Ninja started over on a log of another format.
+            Rewritten,
+            /// The log could not be read before the run.
+            Unreadable,
+        }
+        use Run::{Counted, Rewritten, Unreadable};
+        let line = |output: &str| format!("0\t5\t0\t{output}\tabc\n");
+        for (runs, expected) in [
+            (&[Counted, Counted][..], serde_json::json!(2)),
+            (&[Rewritten, Counted], serde_json::Value::Null),
+            (&[Counted, Rewritten], serde_json::Value::Null),
+            (&[Unreadable, Counted], serde_json::Value::Null),
+            (&[Counted, Unreadable], serde_json::Value::Null),
+        ] {
+            let dir = assert_fs::TempDir::new().unwrap();
+            let root = dir.path().join("build");
+            std::fs::create_dir_all(&root).unwrap();
+            let log = root.join(NINJA_LOG);
+            std::fs::write(&log, format!("# ninja log v7\n{}", line("x.o"))).unwrap();
+            // A log that is a directory cannot be read.
+            let unreadable = dir.path().join("unreadable");
+            std::fs::create_dir_all(unreadable.join(NINJA_LOG)).unwrap();
+            let session = TraceSession::start(dir.path(), None, "build", Instant::now()).unwrap();
+            let _ = session.run(quiet(), || {
+                for (number, run) in runs.iter().enumerate() {
+                    let output = line(&format!("{number}.o"));
+                    let text = match run {
+                        Counted => format!("{}{output}", std::fs::read_to_string(&log).unwrap()),
+                        Rewritten => format!("# ninja log v6\n{output}"),
+                        Unreadable => {
+                            assert!(NinjaLog::snapshot(&unreadable).is_none());
+                            continue;
+                        }
+                    };
+                    let before = NinjaLog::snapshot(&root).unwrap();
+                    std::fs::write(&log, text).unwrap();
+                    before.record(Instant::now());
+                }
+                ExitCode::SUCCESS
+            });
+            let summary = timings(&files(dir.path(), ".timings.json")[0]);
+            assert_eq!(summary["ninja_actions"], expected, "{runs:?}");
+        }
     }
 
     #[test]
