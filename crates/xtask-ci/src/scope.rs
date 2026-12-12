@@ -42,6 +42,8 @@ pub fn surfaces(changed: &[String]) -> Surfaces {
         rust: any(&[
             "crates/",
             "examples/",
+            // The WAF rules xtask-registry-guard's tests run.
+            "infra/core/rules/",
             "Cargo.",
             ".cargo/",
             "rust-toolchain",
@@ -63,6 +65,7 @@ mod tests {
         for path in [
             "crates/cabin/src/lib.rs",
             "examples/hello-c/cabin.toml",
+            "infra/core/rules/block-suspicious-paths.txt",
             "Cargo.toml",
             "Cargo.lock",
             ".cargo/config.toml",

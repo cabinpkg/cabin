@@ -14,12 +14,13 @@
 # re-runs exactly the workflows it affects.
 
 # rust.yml: the workspace and everything its tests stage (examples/
-# run under the CLI tests). Carries
+# run under the CLI tests, the WAF rules under xtask-registry-guard's). Carries
 # the .github entries for rust.yml's three lists: every rust.yml job
 # condition includes `rust`.
 rust:
   - "crates/**"
   - "examples/**"
+  - "infra/core/rules/**"
   - "Cargo.toml"
   - "Cargo.lock"
   - "rust-toolchain.toml"

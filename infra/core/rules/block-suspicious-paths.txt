@@ -1,0 +1,30 @@
+(
+  lower(http.request.uri.path) contains "/.env" or
+  lower(http.request.uri.path) contains "/.git/" or
+  ends_with(lower(http.request.uri.path), "/.git") or
+  lower(http.request.uri.path) contains "/.aws/" or
+  lower(http.request.uri.path) contains "/.next/" or
+  lower(http.request.uri.path) contains "/.output/" or
+  lower(http.request.uri.path) contains "/proc/self/environ" or
+  ends_with(lower(http.request.uri.path), "/server.key") or
+  lower(http.request.uri.path) in {
+    "/firebase-credentials.json"
+    "/sa.json"
+    "/keys/service-account.js"
+    "/keys/service-account.json"
+    "/service-account.json"
+    "/env.backup"
+  } or
+  (
+    (
+      lower(http.request.uri.path) contains "/wp-" or
+      ends_with(lower(http.request.uri.path), ".php") or
+      lower(http.request.uri.path) contains ".php/" or
+      ends_with(lower(http.request.uri.path), ".tfstate")
+    ) and not (
+      starts_with(http.request.uri.path, "/api/") or
+      starts_with(http.request.uri.path, "/packages/") or
+      starts_with(http.request.uri.path, "/archives/")
+    )
+  )
+)
