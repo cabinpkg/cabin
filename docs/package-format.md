@@ -378,8 +378,11 @@ Before `cabin publish` writes a registry entry, the files of a dry-run, or an up
 every package of the invocation from the archive it staged, and tests every port through its
 consumers ([below](#port-consumer-tests)).  The archive is extracted into a
 temporary directory outside the checkout and built there with the default target selection of
-`cabin build`, so a file the archive lacks fails the publish however complete the checkout is.  A
-failed build publishes nothing, of any package of the invocation.
+`cabin build`, so a file the archive lacks fails the publish however complete the checkout is.  The
+builds of one invocation take turns in one build directory: a dependency an earlier build built from
+the same sources in the same configuration, with its own dependencies built so too, is not built
+again, and every other package's outputs are removed before the build.  A failed build publishes
+nothing, of any package of the invocation.
 
 A dry-run stops at the first package that fails, unless `--keep-going` is given; it then
 verifies the other packages, after the packages of the invocation they depend on.  A package is
