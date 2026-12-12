@@ -19,7 +19,7 @@ resource "cloudflare_r2_bucket" "registry" {
   for_each = toset(["archives", "uploads", "download-logs", "index"])
 
   account_id = local.account_id
-  name       =   "registry-${each.key}"
+  name       = "registry-${each.key}"
 
   lifecycle {
     prevent_destroy = true
