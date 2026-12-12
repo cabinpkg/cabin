@@ -1359,3 +1359,101 @@ fn keep_going_verifies_what_a_failure_does_not_reach() {
     assert_eq!(built_with("top"), ["acme/dep 1.0.0", "acme/user 1.0.0"]);
     assert!(built_with("dep").is_empty());
 }
+
+/// The packages of a batch build into one directory in turn: a
+/// dependency an earlier verification built with the same inputs is not
+/// built again, and one built with other inputs is.
+#[test]
+fn verification_rebuilds_only_what_an_earlier_one_built_otherwise() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    // `acme/dep` defines `dep_loud` with its feature `loud`, and
+    // `dep_plain` without it.
+    assert_fs::fixture::ChildPath::new(dir.path().join("dep/cabin.toml"))
+        .write_str(
+            r#"[package]
+name = "acme/dep"
+version = "1.0.0"
+license = "MIT"
+c-standard = "c11"
+
+[features]
+loud = []
+
+[target.dep]
+type = "library"
+sources = ["src/dep.c"]
+
+[target.'cfg(feature = "loud")'.profile]
+defines = ["DEP_LOUD=1"]
+"#,
+        )
+        .unwrap();
+    assert_fs::fixture::ChildPath::new(dir.path().join("dep/src/dep.c"))
+        .write_str(
+            "#ifdef DEP_LOUD\nint dep_loud(void) { return 0; }\n#else\nint dep_plain(void) { return 0; }\n#endif\n",
+        )
+        .unwrap();
+    let batch = [("loud", "dep_loud"), ("plain", "dep_plain"), ("again", "dep_plain")];
+    for (name, function) in batch {
+        let features = if name == "loud" { r#", features = ["loud"]"# } else { "" };
+        assert_fs::fixture::ChildPath::new(dir.path().join(name).join("cabin.toml"))
+            .write_str(&format!(
+                r#"[package]
+name = "acme/{name}"
+version = "1.0.0"
+license = "MIT"
+c-standard = "c11"
+
+[dependencies]
+"acme/dep" = {{ version = "1.0.0"{features} }}
+
+[target.{name}]
+type = "executable"
+sources = ["src/main.c"]
+deps = ["acme/dep"]
+"#
+            ))
+            .unwrap();
+        assert_fs::fixture::ChildPath::new(dir.path().join(name).join("src/main.c"))
+            .write_str(&format!(
+                "int {function}(void);\nint main(void) {{ return {function}(); }}\n"
+            ))
+            .unwrap();
+    }
+    let mut cmd = publish(&dir.path().join("cache"));
+    cmd.args(["--dry-run", "--registry-dir"])
+        .arg(dir.path().join("registry"));
+    for name in ["dep", "loud", "plain", "again"] {
+        cmd.arg("--manifest-path")
+            .arg(dir.path().join(name).join("cabin.toml"));
+    }
+    let output = cmd.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Its own verification builds the package it extracted, `loud` the
+    // registry's with `loud`, `plain` the registry's without it, and
+    // `again` nothing of it.
+    let builds: Vec<&str> = stdout
+        .lines()
+        .map(|line| line.trim_start().split(" (").next().unwrap_or_default())
+        .filter(|line| line.starts_with("Verifying ") || line.starts_with("Compiling acme/dep "))
+        .collect();
+    assert_eq!(
+        builds,
+        [
+            "Verifying acme/dep 1.0.0",
+            "Compiling acme/dep v1.0.0",
+            "Verifying acme/loud 1.0.0",
+            "Compiling acme/dep v1.0.0",
+            "Verifying acme/plain 1.0.0",
+            "Compiling acme/dep v1.0.0",
+            "Verifying acme/again 1.0.0",
+        ],
+        "{stdout}"
+    );
+}
