@@ -543,15 +543,25 @@ fn ensure_source(
     build: impl FnOnce(&Path) -> Result<(), ArtifactError>,
 ) -> Result<cabin_core::Package, ArtifactError> {
     let marker = extraction_marker_path(source_dir);
-    if marker.is_file()
-        && let Ok(package) = extract::validate_extracted(source_dir, &entry.name, &entry.version)
-    {
+    let cached = || {
+        marker
+            .is_file()
+            .then(|| extract::validate_extracted(source_dir, &entry.name, &entry.version).ok())
+            .flatten()
+    };
+    if let Some(package) = cached() {
         tracing::Span::current().record("hit", 1);
         return Ok(package);
     }
     tracing::Span::current().record("hit", 0);
     if frozen {
         return Err(frozen_cache_miss(entry));
+    }
+    // Builds of one entry, by threads or processes sharing the cache,
+    // take turns, and a later one takes what an earlier one built.
+    let _turn = lock_beside(source_dir)?;
+    if let Some(package) = cached() {
+        return Ok(package);
     }
 
     // Drop a stale marker first so a crash before the new one is
@@ -594,12 +604,12 @@ fn ensure_source(
         }
     };
     // Rename the validated tree into place.  A failure - including a
-    // concurrent process having populated `source_dir` first, which
-    // makes the rename onto a non-empty directory fail - removes the
-    // scratch so no partial state leaks, and surfaces the error rather
-    // than adopting a tree this process did not build.  The cache is
-    // content-addressed, so a re-run finds the winner's now-valid
-    // entry on its cache-hit check.
+    // process on a file system without file locks having populated
+    // `source_dir` first, which makes the rename onto a non-empty
+    // directory fail - removes the scratch so no partial state leaks,
+    // and surfaces the error rather than adopting a tree this process
+    // did not build.  The cache is content-addressed, so a re-run finds
+    // the winner's now-valid entry on its cache-hit check.
     if let Err(source) = fs::rename(&tmp_dir, source_dir) {
         let _ = fs::remove_dir_all(&tmp_dir);
         return Err(ArtifactError::Io {
@@ -616,6 +626,35 @@ fn ensure_source(
         source,
     })?;
     Ok(package)
+}
+
+/// Lock `<dir>.lock` exclusively until the returned file is dropped,
+/// waiting for a thread or process that holds it.  The file is never
+/// removed: one removed while another waits on it would let a third
+/// lock a new file at the same path.  On a file system without file
+/// locks nothing is held.
+fn lock_beside(dir: &Path) -> Result<Option<File>, ArtifactError> {
+    let mut path: OsString = dir.as_os_str().to_owned();
+    path.push(".lock");
+    let path = PathBuf::from(path);
+    let io_error = |source| ArtifactError::Io {
+        path: path.clone(),
+        source,
+    };
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(io_error)?;
+    }
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(io_error)?;
+    match file.lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(err) if cabin_fs::locking_unsupported(&err) => Ok(None),
+        Err(source) => Err(io_error(source)),
+    }
 }
 
 fn hash_file(path: &Path) -> Result<String, ArtifactError> {
@@ -1251,6 +1290,42 @@ version = "{version}"
         // The verified archive itself is still cached: only the
         // extraction failed.
         assert!(cache.archive_path(&hex).is_file());
+    }
+
+    /// Threads that need one source tree at once take turns: one builds
+    /// it and the others take it.
+    #[test]
+    fn concurrent_builds_of_one_source_tree_take_turns() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = TempDir::new().unwrap();
+        let archive = dir.child("archives/fmt.zip");
+        let hex = write_archive(&archive, &[("cabin.toml", &manifest("fmt", "10.2.1"))]);
+        let entry = FetchEntry {
+            name: pkg("fmt"),
+            version: ver("10.2.1"),
+            checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
+            source: local(&dir, &archive),
+            upstream: None,
+        };
+        let source_dir = cache_root(dir.path()).source_dir(&hex);
+        let builds = AtomicUsize::new(0);
+        let started = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    started.wait();
+                    ensure_source(&entry, &source_dir, false, |dest| {
+                        builds.fetch_add(1, Ordering::Relaxed);
+                        // Long enough for the other threads to arrive.
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        extract::extract_zip(archive.path(), dest)
+                    })
+                    .expect("every thread gets the source tree");
+                });
+            }
+        });
+        assert_eq!(builds.into_inner(), 1);
     }
 
     #[test]

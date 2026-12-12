@@ -2,7 +2,6 @@
 //! outputs.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io;
 use std::path::{Path, PathBuf};
 
 use super::GcError;
@@ -86,7 +85,7 @@ impl BuildDirLock {
             }
             // Build on a file system without file locks (some network
             // and virtual-machine mounts) unlocked.
-            Err(TryLockError::Error(err)) if locking_unsupported(&err) => false,
+            Err(TryLockError::Error(err)) if cabin_fs::locking_unsupported(&err) => false,
             Err(TryLockError::Error(source)) => return Err(io_err(source)),
         };
         Ok(Self { file, path, locked })
@@ -125,16 +124,4 @@ impl BuildDirLock {
         self.file.lock_shared().map_err(io_err)?;
         Ok(out)
     }
-}
-
-/// Whether a lock error means the file system has no file locks.  std
-/// maps `ENOSYS` and `EOPNOTSUPP` to [`io::ErrorKind::Unsupported`], but
-/// not `ENOTSUP`, a distinct errno on macOS, whose `flock` returns it
-/// for a file system without advisory locks.
-pub(super) fn locking_unsupported(err: &io::Error) -> bool {
-    #[cfg(unix)]
-    let enotsup = err.raw_os_error() == Some(libc::ENOTSUP);
-    #[cfg(not(unix))]
-    let enotsup = false;
-    enotsup || err.kind() == io::ErrorKind::Unsupported
 }
