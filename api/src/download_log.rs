@@ -243,6 +243,14 @@ pub fn records(held: i64, firing: Option<&(u8, String)>, whole: bool) -> bool {
     whole || firing.map_or(0, |(level, _)| i64::from(*level)) >= held
 }
 
+/// Whether `key` is the file Logpush is reported, not documented, to
+/// leave in a new job's `{DATE}` folders when it checks that it can
+/// write there. It holds no log, and real log files end in `.log.gz`.
+#[must_use]
+pub fn is_destination_check(key: &str) -> bool {
+    key.rsplit('/').next() == Some("test.txt.gz")
+}
+
 /// Whether a file uploaded at `uploaded_ms` is read at `now_ms`.
 #[must_use]
 pub fn readable(uploaded_ms: u64, now_ms: u64) -> bool {
@@ -876,5 +884,15 @@ mod tests {
             tally(&exact, short).map(|tally| tally.excluded),
             Ok(BTreeMap::from([(Excluded::Oversized, 1)]))
         );
+    }
+
+    #[test]
+    fn only_the_destination_check_is_passed_over() {
+        assert!(is_destination_check("00010101/test.txt.gz"));
+        assert!(is_destination_check("20270105/test.txt.gz"));
+        assert!(!is_destination_check(
+            "20270105/20270105T000000Z_20270105T000500Z_0a1b2c3d.log.gz"
+        ));
+        assert!(!is_destination_check("20270105/latest.txt.gz"));
     }
 }

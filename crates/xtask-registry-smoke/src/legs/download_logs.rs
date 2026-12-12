@@ -25,7 +25,8 @@ const HOST: &str = "archives.smoke.invalid";
 const LIMIT: usize = 10_000_000;
 
 /// The pass counts one version's downloads from a file, records the
-/// files it cannot count as errors, and adds nothing from them: the
+/// files it cannot count as errors, passes over Logpush's destination
+/// check, and adds nothing from them: the
 /// truncated file holds the same downloads as the counted one, and
 /// warns of them. A rerun clears the rows of these keys, whose objects
 /// it puts again, and the alert.
@@ -169,11 +170,13 @@ fn put_files(work: &Path, scope: &str, name: &str, version: &str, start_ns: u128
     // Small, and stating 64 MiB: refused before it is decompressed.
     put(work, "smoke/big.log.gz", &gzip(&vec![b'x'; 64 << 20])?)?;
     put(work, "smoke/huge.log.gz", &vec![0; LIMIT + 1])?;
+    put(work, "smoke/test.txt.gz", &gzip(br#"{"content":"test"}"#)?)?;
     Ok(())
 }
 
 /// The counted file is `done` with its records, exclusions and unknown
-/// version, and each other file has an error row that says why.
+/// version, each other log file has an error row that says why, and the
+/// destination check has no row.
 fn check_rows() -> Result<()> {
     let rows = d1_rows(
         "SELECT key, status, records, excluded, unknown_version, error \
