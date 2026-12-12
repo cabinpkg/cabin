@@ -1,7 +1,10 @@
 //! The download-log pass (`crate::download_log`; `README.md`,
 //! "Download statistics"): each cron run lists `DOWNLOAD_LOGS`, reads
 //! the files that have no row, oldest upload first, and adds each
-//! file's downloads in one batch.
+//! file's downloads in one batch. Each run first asks the archives host
+//! for a path that is no archive, so the job always has a request to
+//! write and a bucket with no new file means the logs stopped coming,
+//! not the downloads.
 //!
 //! The pass records the `download_logs` alert from its listing, before
 //! it reads, so that no failure of a read keeps the alert from being
@@ -30,7 +33,10 @@ use serde_json::json;
 use worker::js_sys::{Array, Function, Reflect, Uint8Array};
 use worker::wasm_bindgen::{JsCast, JsValue};
 use worker::web_sys::ReadableStream;
-use worker::{Bucket, ByteStream, D1Database, Env, Object, console_error, console_log};
+use worker::{
+    Bucket, ByteStream, D1Database, Env, Fetch, Headers, Method, Object, Request, RequestInit,
+    console_error, console_log,
+};
 
 use crate::download_log::{self, File, LIMITS, PAYLOAD_BYTES, Rule, Tally};
 use crate::governor::OpPool;
@@ -62,9 +68,30 @@ pub(super) async fn count_downloads(env: &Env, db: &D1Database) {
     let Ok(origin) = env.var("ARCHIVES_ORIGIN") else {
         return;
     };
-    if let Err(err) = try_count_downloads(env, db, &origin.to_string()).await {
+    let origin = origin.to_string();
+    if let Err(err) = heartbeat(&origin).await {
+        console_error!("download-log pass: the heartbeat to {origin}: {err}");
+    }
+    if let Err(err) = try_count_downloads(env, db, &origin).await {
         console_error!("download-log pass: {err}; the next pass reads again");
     }
+}
+
+/// A request the job writes to the bucket like any other. Its user
+/// agent is not the client's, and it is the Worker's own request, so it
+/// is no download either way (`crate::download_log`).
+async fn heartbeat(origin: &str) -> worker::Result<()> {
+    let headers = Headers::new();
+    headers.set("user-agent", "cabin-registry-heartbeat")?;
+    let mut init = RequestInit::new();
+    init.with_method(Method::Head).with_headers(headers);
+    Fetch::Request(Request::new_with_init(
+        &format!("{origin}/heartbeat"),
+        &init,
+    )?)
+    .send()
+    .await?;
+    Ok(())
 }
 
 async fn try_count_downloads(env: &Env, db: &D1Database, origin: &str) -> worker::Result<()> {
@@ -94,8 +121,8 @@ async fn try_count_downloads(env: &Env, db: &D1Database, origin: &str) -> worker
 
     let bucket = env.bucket("DOWNLOAD_LOGS")?;
     let now_ms = worker::Date::now().as_millis();
-    let (mut unsettled, mut errors) = (Vec::new(), Vec::new());
-    let whole = list_files(env, db, &bucket, &mut unsettled, &mut errors)
+    let (mut unsettled, mut errors, mut newest) = (Vec::new(), Vec::new(), None);
+    let whole = list_files(env, db, &bucket, &mut unsettled, &mut errors, &mut newest)
         .await
         .unwrap_or_else(|err| {
             console_error!("download-log pass: listing DOWNLOAD_LOGS: {err}");
@@ -105,7 +132,7 @@ async fn try_count_downloads(env: &Env, db: &D1Database, origin: &str) -> worker
         .iter()
         .map(|(uploaded_ms, ..)| *uploaded_ms)
         .collect();
-    let firing = download_log::backlog_alert(now_ms, &unread, &errors, !whole);
+    let firing = download_log::backlog_alert(now_ms, &unread, &errors, newest, !whole);
     let held = if whole {
         0
     } else {
@@ -150,15 +177,17 @@ async fn try_count_downloads(env: &Env, db: &D1Database, origin: &str) -> worker
 }
 
 /// Lists the bucket: the files that have no row go into `unsettled`, as
-/// their upload, key and size, and the uploads of those that cannot be
-/// counted into `errors`. Whether the listing reached the bucket's end;
-/// what it did not see is not taken to be healthy.
+/// their upload, key and size, the uploads of those that cannot be
+/// counted into `errors`, and the newest upload into `newest`. Whether
+/// the listing reached the bucket's end; what it did not see is not
+/// taken to be healthy.
 async fn list_files(
     env: &Env,
     db: &D1Database,
     bucket: &Bucket,
     unsettled: &mut Vec<(u64, String, u64)>,
     errors: &mut Vec<u64>,
+    newest: &mut Option<u64>,
 ) -> worker::Result<bool> {
     let mut cursor = None;
     for _ in 0..LIST_PAGES {
@@ -186,6 +215,7 @@ async fn list_files(
                 continue;
             }
             let uploaded_ms = object.uploaded().as_millis();
+            *newest = (*newest).max(Some(uploaded_ms));
             match rows.get(&object.key()).map(String::as_str) {
                 None => unsettled.push((uploaded_ms, object.key(), object.size())),
                 Some("error") => errors.push(uploaded_ms),
