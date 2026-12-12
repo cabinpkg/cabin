@@ -5,6 +5,7 @@
     "workers_dev": false,
     "preview_urls": false,
     "previews": {},
+    "routes": [{ "pattern": "cabinpkg.com", "custom_domain": true }],
     "assets": {
         "directory": "./dist",
         "not_found_handling": "404-page"

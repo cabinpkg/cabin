@@ -156,7 +156,7 @@
     // on cache-bypass JWKS refetches (trustpub.rs `GithubJwks`).
     // `cargo check-deploy` requires both bindings; the worker fails
     // closed without them. Counters are per-colo, not global - the
-    // dashboard WAF rule stays as the outer layer (docs/runbook.md,
+    // zone's WAF rule stays as the outer layer (docs/runbook.md,
     // "Zone rate limiting (WAF)").
     "unsafe": {
         "bindings": [
