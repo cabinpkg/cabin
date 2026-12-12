@@ -16,7 +16,7 @@
 > packaging revision (`<scope>-<name>-<version>-<revision>.zip`, so a downloaded archive stays
 > self-identifying outside the
 > directory tree), and publish/yank additionally require the token's user to be a member of the
-> target scope (see `api/README.md`, "Getting a token").  Bare names exist only in
+> target scope ([Scopes](#scopes)).  Bare names exist only in
 > local-only manifests and local file registries; `cabin publish` rejects them before any
 > connection.
 
@@ -1139,6 +1139,33 @@ Authorized by the session token itself (`Authorization: Bearer cabin_ses_...`): 
 is deleted and the answer is `204`.  Anything else answers the uniform `401`, which also makes
 a repeated `DELETE` idempotent - the same contract as the
 [trusted-publishing revocation](#revoking-the-exchanged-token).
+
+## Scopes
+
+On the hosted registry, publishing and yanking a `<scope>/<name>` package require the token's
+account to be a member of `<scope>`; every member may publish and yank every package in it.  The
+[Usage Policy](https://cabinpkg.com/policies) sets who may claim a scope and how disputes and
+package takeovers are handled.
+
+An account claims a scope by opening `https://cabinpkg.com/api/auth/claim/<scope>`, which runs its
+own GitHub authorization and returns to the dashboard with `?claim=granted` or `?claim=denied`.  The
+claim succeeds only for an account the registry already knows (one that has signed in), and only
+when `<scope>` is that account's GitHub login, lowercased, or a GitHub organization the account is
+an active admin of.  The scope is then bound to that GitHub account's numeric id for good, and the
+claimant becomes its first owner.  A claim is refused for a scope already claimed, by anyone; for a
+reserved name; for a name confusable with a claimed scope or with Cabin's own reserved names, unless
+the operator has exempted it; and once the account has used its scope-claim allowance, which the
+dashboard shows.
+
+Owners manage members through the website's session API, signed in on `https://cabinpkg.com`:
+`GET /api/v1/user/scopes/<scope>/members` lists them, `POST /api/v1/user/scopes/<scope>/members`
+with `{"github_id": <number>, "role": "owner" | "member"}` adds one, and
+`POST /api/v1/user/scopes/<scope>/members/<github_id>/remove` removes one, except the last owner.
+Each `POST` must carry `Content-Type: application/json` and `X-CSRF-Protection: 1`.  A member is
+named by numeric GitHub id and must be an account the registry already knows, and a scope's
+additions stop at a daily limit (code `scope_rate_limited`).  Membership is registry data:
+authorization never asks GitHub again, so a later change on GitHub, such as losing an
+organization's admin role, changes no membership.
 
 ## Notification address
 
