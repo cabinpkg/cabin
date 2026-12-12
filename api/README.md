@@ -92,9 +92,12 @@ operators.
   rate-limiting rule included) and cache rules, the D1 database (not
   its schema or rows), the R2 buckets with their lifecycle rules, the
   archives' lock and CORS, the public hosts `index.cabinpkg.com` and
-  `static.cabinpkg.com`, Email Sending, and the billing and HTTP DDoS
-  alerts. An apply puts all of it back to the HCL, so a dashboard edit
-  that no pull request carried is undone.
+  `static.cabinpkg.com`, the Logpush job of the archives host's
+  requests, Email Sending, and the billing and HTTP DDoS alerts. An
+  apply puts all of it back to the HCL, so a dashboard edit that no
+  pull request carried is undone. The exception is the Logpush job's
+  destination: the provider does not read it back, so a dashboard
+  change to it alone does not make an apply correct it.
 - The wrangler files (`wrangler.jsonc`, `../website/wrangler.jsonc`),
   through the deploys: everything about the two Workers, their routes,
   custom domains and Cron Triggers included. A deploy does not reliably
@@ -457,7 +460,8 @@ statement with `failed_at IS NULL AND attempts > 0` in place of
 #### Download statistics
 
 Counted from a Logpush job's request logs once `ARCHIVES_ORIGIN` is set;
-the job's settings are in `src/download_log.rs`. A job that stops
+the job is `../infra/core/logpush.tf`, and what the count needs of it is
+in `src/download_log.rs`. A job that stops
 delivering looks like a registry nobody downloads from, so watch the
 job's own health. A file the pass cannot count gets an error row and is
 not read again; once the cause is fixed, and while the file is younger
