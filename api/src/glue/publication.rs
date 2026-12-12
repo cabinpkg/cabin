@@ -550,8 +550,10 @@ async fn put_document(env: &Env, key: &str, body: &str, generation: i64) -> work
 /// Purges the edge's copies of the INDEX objects under `documents` and
 /// the ARCHIVES objects under `archives`. Does nothing until
 /// `INDEX_ORIGIN` names the origin the edge serves INDEX under; from
-/// then on the other settings are required, and a purge that cannot be
-/// made is an error. Success is Cloudflare accepting the purge.
+/// then on `ARCHIVES_ORIGIN`, `CF_ZONE_ID` and the `CACHE_PURGE_TOKEN`
+/// secret are required too (both origins without a trailing slash), and
+/// a purge that cannot be made is an error. Success is Cloudflare
+/// accepting the purge.
 async fn purge(env: &Env, documents: &[String], archives: &[String]) -> worker::Result<()> {
     let Ok(index_origin) = env.var("INDEX_ORIGIN") else {
         return Ok(());

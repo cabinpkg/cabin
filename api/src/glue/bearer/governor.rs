@@ -1,5 +1,5 @@
 //! The operator's governor surface: the usage snapshot
-//! (`docs/runbook.md`, "The cost governor").
+//! (`README.md`, "The cost governor").
 
 use worker::{Env, Response};
 
@@ -9,8 +9,8 @@ use crate::glue::{error_response, has_verify_scope, json_response};
 use crate::governor_client;
 
 /// `GET /api/v1/admin/governor` (`verify` scope): the governor
-/// ledger's usage snapshot, for the operator (`docs/runbook.md`, "The
-/// cost governor"). Admin infrastructure like the verifier listings:
+/// ledger's usage snapshot, for the operator (`README.md`, "The cost
+/// governor"). Admin infrastructure like the verifier listings:
 /// no scope membership, not budget-gated - inspecting the ledger must
 /// work in every service mode.
 pub(super) async fn admin_governor_usage_response(

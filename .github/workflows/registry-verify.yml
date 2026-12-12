@@ -1,7 +1,7 @@
 name: Registry Verify
 
-# The registry's external verifier (api/docs/runbook.md,
-# "Verification pipeline"): a normal pass every 5 minutes, plus
+# The registry's external verifier (api/README.md,
+# "Verification"): a normal pass every 5 minutes, plus
 # operator dispatches. What a run verifies is whatever the registry
 # reports as pending, never this repository's files; the dispatch
 # inputs below only select among those pending versions, and a
@@ -10,8 +10,8 @@ on:
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
-    # Operator resolution of one abstained version (runbook,
-    # "Verification pipeline").
+    # Operator resolution of one abstained version (api/README.md,
+    # "Verification").
     inputs:
       resolve:
         description: "Abstained version to resolve, as <scope>/<name>@<version>[#<revision>]; empty runs a normal pass"

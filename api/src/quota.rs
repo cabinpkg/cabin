@@ -127,7 +127,7 @@ pub fn shared_class(class: &str) -> &'static str {
 }
 
 /// What the cron tells the operator of the shared daily allowance of
-/// `class` on the UTC day `day` (`docs/runbook.md`, "Alerts"), once
+/// `class` on the UTC day `day` (`crate::alerts`), once
 /// its bytes or its uploads have reached half of their limit: the
 /// alert level of the further of the two, [`WARNING`] at half,
 /// [`CRITICAL`] at four fifths and one above that at the limit, and
@@ -578,8 +578,8 @@ pub fn check_pending_uploads(
 /// so it is not caller-controlled).  They must be bounded by
 /// *something*: the deployed WAF rate limiter deliberately covers only
 /// the `/api/` write/auth surface, never
-/// `registry.cabinpkg.com` reads ([`runbook.md`](../docs/runbook.md),
-/// "Zone rate limiting (WAF)"), so without this one unauthenticated
+/// `registry.cabinpkg.com` reads (`api-rate-limit` in
+/// `infra/core/security.tf`), so without this one unauthenticated
 /// caller could drain the shared `b_ordinary` pool and 503 everyone
 /// else's uncached downloads.
 ///

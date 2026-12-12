@@ -125,7 +125,7 @@ jobs:
   # The deploy job's migrations gate, run before the merge over the
   # candidate's whole tree. Ungated: a main whose stamp no longer
   # matches blocks every merge, not only registry ones, until the
-  # stamp is repaired (api/docs/runbook.md, "Deploy skew").
+  # stamp is repaired (api/README.md, "Deploys and migrations").
   merge-readiness:
     if: github.event_name != 'push'
     runs-on: ubuntu-26.04
@@ -374,7 +374,7 @@ jobs:
         working-directory: .
 
   # Static checks of infra/: no state, credential, or plan, which run
-  # only on the operator's Mac (api/docs/runbook.md, "Running infra/core").
+  # only on the operator's Mac (api/README.md, "Infrastructure").
   # Branch protection pins `registry-build`, never this job.
   terraform:
     needs: changes
@@ -418,7 +418,7 @@ jobs:
 
   # Builds the Worker for a registry-relevant main push. It holds no
   # deploy credential: build scripts and proc-macros run only here
-  # (api/docs/runbook.md, "Deploy credential boundary").
+  # (api/README.md, "Deploys and migrations").
   build-registry-worker:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.registry == 'true'
     needs: changes
@@ -459,7 +459,7 @@ jobs:
         run: cargo workflow-superseded --relevant-to registry --emit-pathspecs
 
       # Changed D1 migrations must be applied by hand before the Worker
-      # ships (api/docs/runbook.md, "Deploy skew"): the deploy
+      # ships (api/README.md, "Deploys and migrations"): the deploy
       # token cannot apply them, and activating Worker code built for
       # the new schema first would break the live database.
       # api/migrations-applied is the operator's stamp of what the
@@ -641,4 +641,4 @@ jobs:
 
       - name: Report an unconfirmed deploy
         if: failure() && steps.reconfirm.outcome == 'failure'
-        run: echo "::error title=Registry deploy unconfirmed::The Deploy step exited 0, but Cloudflare does not show this run's version serving all traffic. Re-run all jobs, which rebuilds and redeploys under a fresh tag (or skips when superseded); if it fails again, read node_modules/.bin/wrangler deployments list from api/ and run the smoke checks (api/docs/runbook.md, \"Deploy skew\")."
+        run: echo "::error title=Registry deploy unconfirmed::The Deploy step exited 0, but Cloudflare does not show this run's version serving all traffic. Re-run all jobs, which rebuilds and redeploys under a fresh tag (or skips when superseded); if it fails again, read node_modules/.bin/wrangler deployments list from api/ and run the smoke checks (api/README.md, \"Deploys and migrations\")."

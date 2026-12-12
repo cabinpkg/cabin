@@ -128,7 +128,7 @@ struct DeliveryRecord {
 }
 
 /// `GET /api/v1/admin/cron` (`verify` scope): what the cron's alert
-/// and delivery passes last recorded (`docs/runbook.md`, "Alerts"),
+/// and delivery passes last recorded (`README.md`, "Alerts"),
 /// for the check that runs outside the cron and the mail it sends.
 /// It answers ages and counts as D1 holds them and judges none of
 /// them; it names no account and no address, and sends nothing. Not

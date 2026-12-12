@@ -1,4 +1,4 @@
-//! Operator alerts (`docs/runbook.md`, "Alerts"): the kinds the cron
+//! Operator alerts (`README.md`, "Alerts"): the kinds the cron
 //! observes on every pass, their levels, and the one mail a pass sends
 //! for the rows `sql::CLAIM_ALERTS` hands it. Which rows are owed a
 //! mail is decided by the statements in `src/sql/alerts.rs`, not here.
@@ -166,7 +166,7 @@ pub fn digest(claimed: &[Claimed]) -> Mail {
     text.push_str(
         "A kind is mailed when its level rises and once when it recovers; \
          a CRITICAL one is repeated every 24 hours.\n\
-         api/docs/runbook.md, \"Alerts\"\n",
+         api/README.md, \"Alerts\"\n",
     );
     Mail { subject, text }
 }
@@ -208,7 +208,7 @@ RECOVERED verification, at 2026-11-13T01:00:00.000Z
   it was: 3 revision(s) pending
 
 A kind is mailed when its level rises and once when it recovers; a CRITICAL one is repeated every 24 hours.
-api/docs/runbook.md, "Alerts"
+api/README.md, "Alerts"
 "#
         );
     }

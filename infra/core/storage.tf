@@ -1,5 +1,5 @@
 # The registry's storage. The Worker binds it in api/wrangler.jsonc; the D1
-# schema is applied by `cargo registry-migrate` (api/docs/runbook.md), never
+# schema is applied by `cargo registry-migrate` (api/README.md), never
 # from here.
 
 resource "cloudflare_d1_database" "registry" {

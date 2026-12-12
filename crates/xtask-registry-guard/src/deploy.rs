@@ -1,5 +1,5 @@
-//! The deploy-configuration guard (`api/docs/runbook.md`, "The cost
-//! governor", "Deploy notes").
+//! The deploy-configuration guard (`api/README.md`, "The cost
+//! governor").
 //!
 //! Proves `wrangler.jsonc` still declares the bindings, Durable Object
 //! lifecycle, crons, and parsable hard limits the Worker code depends

@@ -7,6 +7,18 @@
 //! another shape than the expected one, or a file past a bound, yields
 //! an error and no tally. A record too long to read is the exception:
 //! it is passed over unread, as no download.
+//!
+//! The job these files come from is one job, unsampled, on the zone's
+//! `http_requests` dataset, filtered to `ClientRequestHost` equal to
+//! the archives' host and writing to `registry-download-logs` as gzip
+//! NDJSON with `timestamp_format` `unixnano`,
+//! `max_upload_interval_seconds` 300, `max_upload_bytes` 5000000 and
+//! `max_upload_records` 10000. Its records need at least
+//! `ClientRequestHost`, `ClientRequestMethod`, `ClientRequestSource`,
+//! `ClientRequestURI`, `ClientRequestUserAgent`, `EdgeResponseStatus`
+//! and `EdgeStartTimestamp`; a record without one fails its file. A
+//! second job writing the same requests counts them twice. Each file
+//! needs a key of its own: a key that has a row is not read again.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -151,9 +163,8 @@ impl Rule<'_> {
     }
 }
 
-/// What a file of the job may hold (`api/docs/runbook.md`, "Download
-/// statistics"): twice what the job is set to write, so that no file
-/// it writes is refused.
+/// What a file of the job may hold: twice what the job is set to write
+/// (the module documentation), so that no file it writes is refused.
 pub const LIMITS: Limits = Limits {
     record_bytes: 65_536,
     bytes: 10_000_000,
@@ -176,7 +187,7 @@ pub const UNREAD_WARNING_MS: u64 = 2 * 3_600_000;
 /// is CRITICAL.
 pub const EXPIRY_CRITICAL_MS: u64 = 48 * 3_600_000;
 
-/// The `download_logs` alert (`docs/runbook.md`, "Alerts") from a
+/// The `download_logs` alert (`crate::alerts`) from a
 /// pass's listing: `unread`, the uploads of the files that have no
 /// row; `errors`, those of the files that cannot be counted; and `cut`,
 /// a listing that stopped before the bucket's end, past which files go

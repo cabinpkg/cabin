@@ -1,6 +1,5 @@
 //! Apply D1 migrations and keep the deploy gate's stamp honest
-//! (`api/docs/runbook.md`, "Integrated topology and route
-//! management"):
+//! (`api/README.md`, "Deploys and migrations"):
 //!
 //! ```text
 //!   cargo registry-migrate --local    apply to the local .wrangler/ state
@@ -179,7 +178,7 @@ fn remote() -> Result<()> {
     println!("Follow-ups:");
     println!("  - commit the migrations-applied change to the pull request that changes the");
     println!("    migrations, or to one of its own when main already carries them, and merge");
-    println!("    it now (api/docs/runbook.md, \"Integrated topology\")");
+    println!("    it now (api/README.md, \"Deploys and migrations\")");
     Ok(())
 }
 

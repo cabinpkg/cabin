@@ -1,6 +1,6 @@
 //! The cost governor's accounting engine: hard, request-time admission
 //! control for every billable R2 resource Cabin can initiate
-//! (`docs/runbook.md`, "The cost governor").
+//! (`README.md`, "The cost governor").
 //!
 //! The engine is pure Rust over a tiny [`Store`] abstraction so the same
 //! SQL and the same decision logic run against `rusqlite` in host tests
@@ -291,7 +291,9 @@ pub trait Store {
 // ---------------------------------------------------------------------
 
 /// Idempotent schema, applied on every Durable Object start so a fresh
-/// or reinitialized object recreates its tables before serving.
+/// or reinitialized object recreates its tables before serving. A
+/// column change needs its own `ALTER TABLE`: `IF NOT EXISTS` leaves an
+/// existing table as it was.
 pub const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS op_windows (
         pool TEXT PRIMARY KEY,
@@ -338,7 +340,7 @@ const OP_USAGE: &str = "SELECT pool, window, used FROM op_windows ORDER BY pool"
 /// The `YYYY-MM` UTC month of an ISO 8601 timestamp. The governor's
 /// operation windows are **explicit UTC calendar months**: Cloudflare's
 /// actual billing window cannot be inferred reliably, so the budgets
-/// are sized with headroom for the skew instead (`docs/runbook.md`).
+/// are sized with headroom for the skew instead.
 pub fn utc_month(now_iso: &str) -> Option<&str> {
     let month = now_iso.get(..7)?;
     let bytes = month.as_bytes();

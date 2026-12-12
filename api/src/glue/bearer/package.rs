@@ -1035,7 +1035,7 @@ impl Preflight<'_> {
     ///
     /// One D1 batch of point lookups and index ranges over one package
     /// or today's rows, never a scan of the account's or the scope's
-    /// history (`docs/runbook.md`, "Quota tallies").
+    /// history (`README.md`, "Quota tallies").
     async fn refusal(
         &self,
         env: &Env,

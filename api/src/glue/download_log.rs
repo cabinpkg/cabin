@@ -1,4 +1,4 @@
-//! The download-log pass (`crate::download_log`; `docs/runbook.md`,
+//! The download-log pass (`crate::download_log`; `README.md`,
 //! "Download statistics"): each cron run lists `DOWNLOAD_LOGS`, reads
 //! the files that have no row, oldest upload first, and adds each
 //! file's downloads in one batch.
@@ -42,7 +42,7 @@ use super::{changed_rows, consume_one, iso8601_from_ms, now_iso8601, read_meta};
 
 /// Pages of a thousand keys a pass lists: fourteen days of a file a
 /// minute, five times what the job writes when it sends a file each five
-/// minutes (`docs/runbook.md`, "Download statistics"). This and
+/// minutes (`crate::download_log`). This and
 /// [`FILES_PER_PASS`] are part of the infrastructure pools' sizing
 /// (`crate::governor::Limits`).
 const LIST_PAGES: usize = 20;
