@@ -77,7 +77,7 @@ pub fn stage_ports_registry(ports_dir: &Path, cache_dir: &Path, work_dir: &Path)
 }
 
 /// The pinned catalog's ports (`FOUNDATION_PORTS_DIR`, relative to the
-/// repository root; `docs/foundation-ports.md`, "The pinned catalog")
+/// repository root; see `examples/README.md`)
 /// staged into one immutable file registry shared by every test in the
 /// calling process.  Staging downloads the pinned real upstream
 /// archives, so callers must be `#[ignore = "requires external

@@ -228,60 +228,25 @@ a non-default feature, or the port as a
 [build dependency](dependency-kinds.md#build-dependencies), is checked
 ([Port consumer tests](package-format.md#port-consumer-tests)).  Packaging copies only the
 manifest, its declared patches, and its build script, so `tests/` is never published: editing a
-test changes no archive bytes.  The ports repository's
-[`CONTRIBUTING.md`](https://github.com/cabin-ports/ports/blob/main/CONTRIBUTING.md#checks) has the
-commands that verify a port locally with the pinned `cabin`, and its
-[`docs/maintaining.md`](https://github.com/cabin-ports/ports/blob/main/docs/maintaining.md) covers
-the pinned Cabin revision and CI.
+test changes no archive bytes.
 
 ### Publish automation
 
 The `cabin-ports/ports` workflows run `cabin publish` with a `cabin` built from the Cabin commit
-that repository pins.  That pin moves only when a ports maintainer adopts a newer Cabin commit
-through a pull request there (that repository's `docs/maintaining.md`, "Cabin revision").  Every
-pull request and merge-queue run there runs `cabin publish --dry-run` with no secrets, on Linux,
-macOS, and Windows (`ci.yml`), over the ports the change selects: a change inside port version
-directories selects those versions, every port that depends on one of them, and what all of
-those depend on; a change to nothing but its `README.md`, `AGENTS.md`, `CONTRIBUTING.md`,
-`docs/maintaining.md`, and `docs/publishing.md` selects nothing; any other change, the Cabin pin,
-the workflows, and a removed version included, selects every port (its `docs/maintaining.md`,
-"Selective verification").  Cabin's own CI runs no full-catalog dry-run - its scheduled
-real-upstream example tests and benchmarks build only the ports they use - so a Cabin change is
-checked against every port only once that pin adopts it: a green Cabin CI run promises nothing
-about building every port.
+that repository pins, so a Cabin change is checked against every port only once that pin adopts
+it.  Every pull request and merge-queue run there runs `cabin publish --dry-run` with no secrets,
+on Linux, macOS, and Windows, over the ports the change can affect.
 
-Only `main` publishes, through `publish.yml`, and only to `https://registry.cabinpkg.com` (a run
-on any other ref publishes nothing).  Nothing uploads unless that repository's
-`PORTS_PUBLISH_ENABLED` variable is exactly `true` (its `docs/publishing.md`, "Enabling and
-disabling").  A dispatch in its default mode publishes every port with `--new-revision`, so a
-correction to an already-published port reaches the registry at the next such dispatch as a new
-packaging revision (below), and a rerun over an unchanged tree changes nothing.  While that
-repository's `PORTS_AUTO_PUBLISH` variable is also `true`, a schedule uploads the versions its
-receipts log records no upload of, holding back a version whose upload failed and what depends on
-it, and never a packaging revision (its `docs/publishing.md`, "Automatic
-publishing").  A run first waits for a registry deploy whose Cabin commit contains the pinned one,
-so the client never sends metadata the running registry does not accept.  Dispatching with the
-`exchange-check` input instead exchanges and immediately revokes a trusted-publishing token,
-proving the registered binding end to end while publishing nothing.  Upload jobs are serialized
-and queued, never cancelled.  When its upload starts, a default-mode dispatch whose commit is no
-longer `main`'s head skips it, and a scheduled run uploads nothing if `main` has changed what it
-would upload; a commit landing during the upload itself is not detected (its
-`docs/publishing.md`, "Ordering" and "Freshness").  Once that repository's receipts log exists, a
-run whose upload failed keeps the log's lock, and nothing uploads again until an operator
-reconciles the log (its `docs/publishing.md`, "Failures" and "Reconciling the log").
-
-Verification and upload run in separate jobs (its `docs/publishing.md`, "Execution boundaries").
-A job with no OIDC token and no permission to push rebuilds the versions a run would upload and
-runs their consumer tests with `cabin publish --dry-run --record`, which writes a
+Only `main` publishes, and only to `https://registry.cabinpkg.com`.  Verification and upload run in
+separate jobs.  A job with no OIDC token and no permission to push rebuilds the versions a run would
+upload and runs their consumer tests with `cabin publish --dry-run --record`, which writes a
 [verification record](package-format.md#verification-records).  The upload job builds nothing and
 runs no port code: `cabin publish --verified` stages the same commit again and uploads a version
-only as that record lists it, in batches of 50.  Each batch is one invocation, which exchanges the
-run's OIDC token for its own short-lived registry token confined to the `cabin-ports` scope and
-revokes it, best-effort, on exit (see
-[Trusted publishing](remote-registry.md#trusted-publishing); which workflows may exchange is
-operator-registered registry data), so no long-lived credential is involved.  The `cabin-ports`
-GitHub organization owns that repository and is the registry scope's authority; registered trusted
-publishing admits only its `publish.yml` on `main`.
+only as that record lists it.  It exchanges the run's OIDC token for short-lived registry tokens
+confined to the `cabin-ports` scope ([Trusted publishing](remote-registry.md#trusted-publishing)),
+so no long-lived credential is involved.  The `cabin-ports` GitHub organization owns that
+repository and is the registry scope's authority; registered trusted publishing admits only its
+`publish.yml` on `main`.
 
 ### Packaging revisions
 
@@ -290,49 +255,21 @@ immutable.  A packaging-only correction - a manifest fix, a `[[package.upstream.
 new or revised patch under `[package.upstream].patches` - therefore reaches the
 registry as a new [packaging revision](package-index.md#packaging-revisions) of the same version:
 the archive's changed bytes give it a new revision id, and both revisions stay listed and
-fetchable.  There is no version-string marker and no sidecar file to maintain; edit the port's
-committed `cabin.toml` and merge it.  It publishes verbatim, so a comment is a byte change like
+fetchable.  A port's committed `cabin.toml` publishes verbatim, so a comment is a byte change like
 any other.
 
 Consumers are unaffected until they ask to be.  A lockfile that already pins the old revision keeps
 resolving its graph and fetching exactly those bytes; a fresh resolution, or an explicit
 `cabin update`, picks up the corrected revision.
 
-Because a default-mode dispatch always passes `--new-revision`, the merged change *is* the intent
-signal - including an edit to the committed manifest itself, which publishes verbatim.  A correction landing on `main` is by construction a deliberate respin,
-and a rerun over an unchanged tree still produces byte-identical archives and stays a no-op.  A
-respin may also correct what resolution consumes - the published package's `dependencies`,
+A respin may also correct what resolution consumes - the published package's `dependencies`,
 `build-dependencies`, `build-script`, `features`, `standards`, or `links`: each revision keeps its
-own, so the old revision's pins keep
-their graph.  The package's index document then becomes schema 2, which earlier clients refuse
-rather than misread.
-
-## The pinned catalog
-
-The repository-root `ports-revision` file pins one commit on the `main` branch of
-[`cabin-ports/ports`](https://github.com/cabin-ports/ports) as a test input: the real-upstream
-example tests, `cargo perf run --ports`, and `cargo fuzz-seeds` read the ports of that commit, and
-neither the `cabin` CLI nor the website reads it.  They take the `ports/` directory of a checkout of
-the pinned commit, which must be on `main`:
-
-```console
-$ git clone https://github.com/cabin-ports/ports ../cabin-ports
-$ git -C ../cabin-ports merge-base --is-ancestor "$(cat ports-revision)" origin/main
-$ git -C ../cabin-ports checkout --detach "$(cat ports-revision)"
-$ FOUNDATION_PORTS_DIR=../cabin-ports/ports cargo test --test cabin_examples -- --ignored
-$ cargo perf run --ports ../cabin-ports/ports
-$ cargo fuzz-seeds --ports ../cabin-ports/ports
-```
-
-The catalog those consumers see changes only through a pull request that moves the pin to a newer
-commit on that repository's `main`.
+own, so the old revision's pins keep their graph.  The package's index document then becomes
+schema 2, which earlier clients refuse rather than misread.
 
 ## Retiring a foundation port
 
 When an upstream project ships and maintains a native `cabin.toml`, the corresponding foundation
-port should be retired.  The retirement steps are:
-
-1. Switch downstream `[dependencies]` entries from `"cabin-ports/<name>"` to the appropriate
-   `path` / `version` / `workspace` form pointing at the new upstream-maintained package.
-2. Delete the `ports/<prefix>/<name>/<version>/` directory.
-3. Note the retirement in the relevant release notes.
+port should be retired.  Switch downstream `[dependencies]` entries from `"cabin-ports/<name>"` to
+the appropriate `path` / `version` / `workspace` form pointing at the new upstream-maintained
+package.

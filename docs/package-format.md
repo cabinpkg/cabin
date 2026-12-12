@@ -86,9 +86,7 @@ the path length and none of the others, so a pathological hand-built source tree
 or sources that compress a thousand times over) can produce an archive that this extractor — and
 the registry verifier — rejects.  What is guaranteed is that
 every archive produced from a *conventional* source tree passes with wide margin: a real C/C++
-package sits orders of magnitude below every limit, and a test packages every example under
-`examples/`, asserts the margin against each cap directly, and round-trips it through the extractor
-on every platform CI covers.
+package sits orders of magnitude below every limit.
 
 Extraction is atomic within a run.  The tree is built in a sibling scratch directory reserved for the
 build and renamed into place only after it extracts and validates.  A rejected archive therefore leaves
@@ -175,8 +173,7 @@ a declared source or patch, fail staging.  For a [recipe](artifacts.md#recipes) 
 tree rebuilt from it instead: staging refuses only a list that leaves out a declared patch, and an
 entry that matches no file or a declared source the tree lacks is refused where the tree is rebuilt.
 
-A `.cabinignore` file format is **not** part of the current local archive format and should not be
-implemented opportunistically.
+A `.cabinignore` file format is **not** part of the current local archive format.
 
 ## Package validation
 
