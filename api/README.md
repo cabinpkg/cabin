@@ -429,7 +429,12 @@ is best-effort, so the `verification` alert, not the workflow's history,
 is what notices a stalled verifier. A version whose name resembles
 another's is left pending for the operator: dispatch the workflow with
 its `resolve` input, and `resolution` `reject` with a `reason` to refuse
-the name. Only the workflow's own OIDC identity can deliver a verdict.
+the name. Only the workflow's own OIDC identity can deliver a verdict:
+the verdict route takes no registry token, only a GitHub Actions OIDC
+JWT with the audience `cabinpkg.com/verifier` (so a trusted-publishing
+token is dead there and vice versa), from the repository owner,
+repository, workflow file, and git ref the `VERIFIER_*` vars in
+`wrangler.jsonc` pin, each `jti` accepted once.
 To verify another deployment, set the repository variables
 `REGISTRY_VERIFY_ORIGIN` and `REGISTRY_VERIFY_API_ORIGIN` together:
 each defaults to production on its own. The repository variables

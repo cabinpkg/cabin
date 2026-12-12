@@ -232,21 +232,20 @@ test changes no archive bytes.
 
 ### Publish automation
 
-The `cabin-ports/ports` workflows run `cabin publish` with a `cabin` built from the Cabin commit
-that repository pins, so a Cabin change is checked against every port only once that pin adopts
-it.  Every pull request and merge-queue run there runs `cabin publish --dry-run` with no secrets,
-on Linux, macOS, and Windows, over the ports the change can affect.
+Official foundation ports are published only by the `cabin-ports/ports` repository's
+`publish.yml` workflow on `main`, the one publisher the `cabin-ports` scope's
+[trusted publishing](remote-registry.md#trusted-publishing) registration admits, and only to
+`https://registry.cabinpkg.com`.  The `cabin-ports` GitHub organization owns that repository and
+is the scope's authority.  No long-lived credential is involved: each run exchanges its GitHub
+OIDC token for short-lived registry tokens confined to the `cabin-ports` scope.
 
-Only `main` publishes, and only to `https://registry.cabinpkg.com`.  Verification and upload run in
-separate jobs.  A job with no OIDC token and no permission to push rebuilds the versions a run would
-upload and runs their consumer tests with `cabin publish --dry-run --record`, which writes a
-[verification record](package-format.md#verification-records).  The upload job builds nothing and
-runs no port code: `cabin publish --verified` stages the same commit again and uploads a version
-only as that record lists it.  It exchanges the run's OIDC token for short-lived registry tokens
-confined to the `cabin-ports` scope ([Trusted publishing](remote-registry.md#trusted-publishing)),
-so no long-lived credential is involved.  The `cabin-ports` GitHub organization owns that
-repository and is the registry scope's authority; registered trusted publishing admits only its
-`publish.yml` on `main`.
+Verification and upload run in separate jobs.  A job with no registry credential builds each
+version a run would upload, runs its consumer tests, and writes a
+[verification record](package-format.md#verification-records) through `cabin publish`'s
+`--dry-run --record <path>` options.  The upload job builds nothing and runs no port code: through
+the `--verified <path>` option, it uploads a version only as that record lists it.  An uploaded port then
+still passes the registry's own [verification](remote-registry.md#verification-lifecycle) before it
+becomes resolvable.
 
 ### Packaging revisions
 
