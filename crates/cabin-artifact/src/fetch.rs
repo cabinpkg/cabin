@@ -572,41 +572,41 @@ fn ensure_source(
             source,
         })?;
     }
-    // Built in a sibling `<entry>.partial.*` directory reserved for this
-    // call alone and removed when dropped, and renamed into place only once it validates: a
-    // hostile archive rejected mid-extraction (or a crash) never leaves
-    // a partial tree at the final path, and builds that do not take
-    // turns never write into one tree.
-    let io_error = |path: &Path| {
-        let path = path.to_path_buf();
-        move |source| ArtifactError::Io { path, source }
-    };
+    if source_dir.exists() {
+        fs::remove_dir_all(source_dir).map_err(|source| ArtifactError::Io {
+            path: source_dir.to_path_buf(),
+            source,
+        })?;
+    }
+    // Extract and validate in a sibling `<entry>.partial.*` directory
+    // reserved for this call alone and removed when dropped, renamed
+    // into place only on success: a hostile archive rejected
+    // mid-extraction (or a crash) never leaves a partial tree at the
+    // final path, and builds that do not take turns never write into
+    // one tree.
     let parent = source_dir.parent().unwrap_or(source_dir);
     let mut prefix = source_dir.file_name().unwrap_or_default().to_owned();
     prefix.push(".partial.");
     let scratch = tempfile::Builder::new()
         .prefix(&prefix)
         .tempdir_in(parent)
-        .map_err(io_error(parent))?;
-    // A stale tree leaves the final path whole before it is removed, so
-    // an interrupted removal never leaves part of it there.
-    if source_dir.exists() {
-        let stale = scratch.path().join("stale");
-        fs::rename(source_dir, &stale).map_err(io_error(source_dir))?;
-        fs::remove_dir_all(&stale).map_err(io_error(&stale))?;
-    }
-    // Made as any directory is: the reserved one is private to its owner.
-    let tree = scratch.path().join("tree");
-    fs::create_dir(&tree).map_err(io_error(&tree))?;
-    let package = build(&tree)
-        .and_then(|()| extract::validate_extracted(&tree, &entry.name, &entry.version))?;
+        .map_err(|source| ArtifactError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    let package = build(scratch.path())
+        .and_then(|()| extract::validate_extracted(scratch.path(), &entry.name, &entry.version))?;
     // A failure - including a build on a file system without file locks
     // having populated `source_dir` first, which makes the rename onto
     // a non-empty directory fail - drops the scratch, and surfaces the
     // error rather than adopting a tree this call did not build.  The
     // cache is content-addressed, so a re-run finds the winner's
     // now-valid entry on its cache-hit check.
-    fs::rename(&tree, source_dir).map_err(io_error(source_dir))?;
+    fs::rename(scratch.path(), source_dir).map_err(|source| ArtifactError::Io {
+        path: source_dir.to_path_buf(),
+        source,
+    })?;
+    let _ = scratch.keep();
     // Write the marker only after the validated tree is renamed
     // into place.  A crash before this write leaves the marker
     // absent, so the next run treats the directory as interrupted

@@ -101,10 +101,9 @@ each holds a lock file beside the entry (`<entry>.lock`, left in place) while it
 that waited takes the entry an earlier one completed instead of building it again.  On a file system
 without file locks they do not take turns: each builds its own scratch tree and one wins the rename;
 the loser's rename fails, it discards its scratch, and it surfaces the error so its caller retries
-(finding the winner's now-complete entry on the retry).  A torn interleaving there can still
-transiently leave a completion marker beside a directory another build is rebuilding; the next run
-detects the mismatch and re-extracts.  These are liveness edges, not safety holes — no hostile
-archive escapes through them.
+(finding the winner's now-complete entry on the retry).  A torn interleaving there can still leave
+a completion marker beside a directory another build was rebuilding or removing, which deleting the
+entry recovers; no hostile archive escapes through it.
 
 Zip archives - the registry package format, and some foundation-port upstreams - obey the same
 rules, including the header-size and duplicate checks and the whole-stream ratio cap above, which
