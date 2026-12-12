@@ -1,11 +1,13 @@
-//! The zone's `block-suspicious-paths` WAF rule
-//! (`infra/core/rules/block-suspicious-paths.txt`, the expression Terraform
-//! sends), run by Cloudflare's own Rules-language engine. Package names and
-//! versions can look like an exploit path (`wp-` names, `1.0.0-rc.php`
-//! versions), so the rule must let every registry path that carries one
-//! through and keep blocking the scanner paths. The functions are defined
-//! as Cloudflare's Rules language documents them; Cloudflare normalizes the
-//! path before the rule runs, which this does not model.
+//! The zone's WAF rules in `infra/core/rules/` (the expressions Terraform
+//! sends), run by Cloudflare's own Rules-language engine.
+//! `block-suspicious-paths`: package names and versions can look like an
+//! exploit path (`wp-` names, `1.0.0-rc.php` versions), so the rule must let
+//! every registry path that carries one through and keep blocking the
+//! scanner paths. `public-hosts`: the index and archives hosts answer only
+//! reads of what their buckets serve. `private-alpha`: until anonymous reads
+//! open, they serve only `config.json`. The functions are defined as
+//! Cloudflare's Rules language documents them; Cloudflare normalizes the
+//! path before the rules run, which this does not model.
 
 // The functions' signature is wirefilter's function pointer type.
 #![expect(clippy::unnecessary_wraps)]
@@ -15,7 +17,16 @@ use wirefilter::{
     SimpleFunctionDefinition, SimpleFunctionImpl, SimpleFunctionParam, Type,
 };
 
-const RULE: &str = include_str!("../../../infra/core/rules/block-suspicious-paths.txt");
+const SUSPICIOUS_PATHS: &str = include_str!("../../../infra/core/rules/block-suspicious-paths.txt");
+const PUBLIC_HOSTS: &str = include_str!("../../../infra/core/rules/public-hosts.txt");
+const PRIVATE_ALPHA: &str = include_str!("../../../infra/core/rules/private-alpha.txt");
+
+const FIELDS: [&str; 4] = [
+    "http.host",
+    "http.request.method",
+    "http.request.uri.path",
+    "http.request.uri.query",
+];
 
 fn param(arg_kind: SimpleFunctionArgKind) -> SimpleFunctionParam {
     SimpleFunctionParam {
@@ -63,9 +74,9 @@ fn ends_with<'a>(args: FunctionArgs<'_, 'a>) -> Option<LhsValue<'a>> {
 
 fn scheme() -> Scheme {
     let mut builder = SchemeBuilder::new();
-    builder
-        .add_field("http.request.uri.path", Type::Bytes)
-        .unwrap();
+    for field in FIELDS {
+        builder.add_field(field, Type::Bytes).unwrap();
+    }
     builder
         .add_function(
             "lower",
@@ -97,18 +108,29 @@ fn scheme() -> Scheme {
     builder.build()
 }
 
-fn blocked(paths: &[&str]) -> Vec<bool> {
+/// Whether `rule` blocks each request, given as `FIELDS` in order.
+fn blocked(rule: &str, requests: &[[&str; 4]]) -> Vec<bool> {
     let scheme = scheme();
-    let filter = scheme.parse(RULE).unwrap().compile();
-    let field = scheme.get_field("http.request.uri.path").unwrap();
-    paths
+    let filter = scheme.parse(rule).unwrap().compile();
+    requests
         .iter()
-        .map(|path| {
+        .map(|request| {
             let mut ctx = ExecutionContext::new(&scheme);
-            ctx.set_field_value(field, *path).unwrap();
+            for (field, value) in FIELDS.iter().zip(request) {
+                ctx.set_field_value(scheme.get_field(field).unwrap(), *value)
+                    .unwrap();
+            }
             filter.execute(&ctx).unwrap()
         })
         .collect()
+}
+
+fn blocked_paths(paths: &[&str]) -> Vec<bool> {
+    let requests: Vec<_> = paths
+        .iter()
+        .map(|path| ["cabinpkg.com", "GET", path, ""])
+        .collect();
+    blocked(SUSPICIOUS_PATHS, &requests)
 }
 
 #[test]
@@ -131,7 +153,7 @@ fn registry_paths_with_exploit_like_names_and_versions_pass() {
         "/api/v1/stats/packages/wp-org/wp-cli",
         "/api/auth/claim/wp-org",
     ];
-    assert_eq!(blocked(&paths), vec![false; paths.len()], "{paths:?}");
+    assert_eq!(blocked_paths(&paths), vec![false; paths.len()], "{paths:?}");
 }
 
 #[test]
@@ -155,5 +177,87 @@ fn scanner_paths_stay_blocked() {
         "/terraform.tfstate",
         "/API/wp-login.php",
     ];
-    assert_eq!(blocked(&paths), vec![true; paths.len()], "{paths:?}");
+    assert_eq!(blocked_paths(&paths), vec![true; paths.len()], "{paths:?}");
+}
+
+const INDEX: &str = "index.cabinpkg.com";
+const STATIC: &str = "static.cabinpkg.com";
+const ARCHIVE: &str = "/archives/acme/zlib/acme-zlib-1.0.0-0a1b2c3d4e5f6a7b.zip";
+
+#[test]
+fn public_hosts_serve_reads_of_their_objects() {
+    let requests = [
+        [INDEX, "GET", "/config.json", ""],
+        [INDEX, "HEAD", "/catalog.json", ""],
+        [INDEX, "GET", "/packages/acme/zlib.json", ""],
+        [INDEX, "OPTIONS", "/packages/wp-org/wp-cli.json", ""],
+        [STATIC, "GET", ARCHIVE, ""],
+        [STATIC, "HEAD", ARCHIVE, ""],
+        [STATIC, "OPTIONS", ARCHIVE, ""],
+        // The rule leaves the other hosts alone.
+        [
+            "cabinpkg.com",
+            "POST",
+            "/api/v1/packages/acme/zlib/1.0.0",
+            "x=1",
+        ],
+        [
+            "registry.cabinpkg.com",
+            "GET",
+            "/packages/acme/zlib.json",
+            "x=1",
+        ],
+    ];
+    assert_eq!(
+        blocked(PUBLIC_HOSTS, &requests),
+        vec![false; requests.len()],
+        "{requests:?}"
+    );
+}
+
+#[test]
+fn public_hosts_refuse_other_methods_paths_and_queries() {
+    let requests = [
+        [INDEX, "POST", "/config.json", ""],
+        [INDEX, "GET", "/config.json", "x=1"],
+        [INDEX, "GET", "/", ""],
+        [INDEX, "GET", "/packages/acme/zlib.zip", ""],
+        [INDEX, "GET", ARCHIVE, ""],
+        [STATIC, "PUT", ARCHIVE, ""],
+        [STATIC, "DELETE", ARCHIVE, ""],
+        [STATIC, "GET", ARCHIVE, "download"],
+        [STATIC, "GET", "/", ""],
+        [STATIC, "GET", "/config.json", ""],
+        [STATIC, "GET", "/packages/acme/zlib.json", ""],
+        [STATIC, "GET", "/archives/acme/zlib/notes.txt", ""],
+    ];
+    assert_eq!(
+        blocked(PUBLIC_HOSTS, &requests),
+        vec![true; requests.len()],
+        "{requests:?}"
+    );
+}
+
+#[test]
+fn private_alpha_leaves_only_config_json_public() {
+    let requests = [
+        [INDEX, "GET", "/config.json", ""],
+        [INDEX, "GET", "/catalog.json", ""],
+        [INDEX, "GET", "/packages/acme/zlib.json", ""],
+        [STATIC, "GET", ARCHIVE, ""],
+        [STATIC, "OPTIONS", ARCHIVE, ""],
+        [STATIC, "GET", "/config.json", ""],
+        [
+            "registry.cabinpkg.com",
+            "GET",
+            "/packages/acme/zlib.json",
+            "",
+        ],
+        ["cabinpkg.com", "GET", "/api/v1/user", ""],
+    ];
+    assert_eq!(
+        blocked(PRIVATE_ALPHA, &requests),
+        [false, true, true, true, true, true, false, false],
+        "{requests:?}"
+    );
 }

@@ -1,0 +1,20 @@
+(
+  http.host eq "index.cabinpkg.com" and not (
+    http.request.method in {"GET" "HEAD" "OPTIONS"} and
+    http.request.uri.query eq "" and
+    (
+      http.request.uri.path in {"/config.json" "/catalog.json"} or
+      (
+        starts_with(http.request.uri.path, "/packages/") and
+        ends_with(http.request.uri.path, ".json")
+      )
+    )
+  )
+) or (
+  http.host eq "static.cabinpkg.com" and not (
+    http.request.method in {"GET" "HEAD" "OPTIONS"} and
+    http.request.uri.query eq "" and
+    starts_with(http.request.uri.path, "/archives/") and
+    ends_with(http.request.uri.path, ".zip")
+  )
+)

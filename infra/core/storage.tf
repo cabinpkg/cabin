@@ -74,3 +74,62 @@ resource "cloudflare_r2_bucket_lifecycle" "permanent" {
     },
   ]
 }
+
+# The public hosts: index.cabinpkg.com serves the index and
+# static.cabinpkg.com/archives/ the archives, with no Worker in the way.
+# Whatever these buckets hold is public through them.
+resource "cloudflare_r2_custom_domain" "public" {
+  for_each = {
+    index    = "index.cabinpkg.com"
+    archives = "static.cabinpkg.com"
+  }
+
+  account_id  = local.account_id
+  zone_id     = local.zone_id
+  bucket_name = cloudflare_r2_bucket.registry[each.key].name
+  domain      = each.value
+  enabled     = true
+  min_tls     = "1.2"
+
+  # Never serve before the WAF rules that limit what the hosts answer.
+  depends_on = [cloudflare_ruleset.custom_rules]
+}
+
+# The website's source viewer range-reads archives from the browser, without
+# credentials (website/src/scripts/source.ts). The edge's cache key includes
+# the Origin header, so a copy cached for the CLI never answers the viewer.
+resource "cloudflare_r2_bucket_cors" "archives" {
+  account_id  = local.account_id
+  bucket_name = cloudflare_r2_bucket.registry["archives"].name
+
+  rules = [
+    {
+      id = "source-viewer"
+      allowed = {
+        origins = ["https://cabinpkg.com"]
+        methods = ["GET", "HEAD"]
+        headers = ["range"]
+      }
+      expose_headers  = ["Content-Range", "Accept-Ranges", "ETag"]
+      max_age_seconds = 86400
+    },
+  ]
+}
+
+# An archive's key never names other bytes: the lock refuses overwriting or
+# deleting any archive and leaves new keys writable. Deleting an archive (a
+# takedown or a wipe) first needs a plan that leaves `rules` empty: Terraform
+# cannot destroy the lock, so removing this block leaves the rule in force.
+resource "cloudflare_r2_bucket_lock" "archives" {
+  account_id  = local.account_id
+  bucket_name = cloudflare_r2_bucket.registry["archives"].name
+
+  rules = [
+    {
+      id        = "immutable-archives"
+      enabled   = true
+      prefix    = ""
+      condition = { type = "Indefinite" }
+    },
+  ]
+}

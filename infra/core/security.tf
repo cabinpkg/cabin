@@ -20,8 +20,8 @@ resource "cloudflare_list" "banned_ips" {
   ] : { ip = ip }]
 }
 
-# The zone's whole custom-rules phase, in evaluation order. The refs are the
-# rule ids the rules had before Terraform managed them.
+# The zone's whole custom-rules phase, in evaluation order. The hex refs are
+# the rule ids the rules had before Terraform managed them.
 resource "cloudflare_ruleset" "custom_rules" {
   zone_id = local.zone_id
   name    = "default"
@@ -43,6 +43,24 @@ resource "cloudflare_ruleset" "custom_rules" {
       description = "block-suspicious-paths"
       action      = "block"
       expression  = chomp(file("${path.module}/rules/block-suspicious-paths.txt"))
+    },
+    {
+      # The public hosts answer only reads of the paths their buckets serve,
+      # without a query. crates/xtask-registry-guard/tests/waf.rs runs it.
+      ref         = "public-hosts"
+      description = "public-hosts"
+      action      = "block"
+      expression  = chomp(file("${path.module}/rules/public-hosts.txt"))
+    },
+    {
+      # Until the registry opens anonymous reads, the public hosts serve only
+      # config.json, which is public already: the read gate
+      # (docs/remote-registry.md, "Read routes") covers what the buckets hold.
+      # crates/xtask-registry-guard/tests/waf.rs runs it.
+      ref         = "private-alpha"
+      description = "private-alpha"
+      action      = "block"
+      expression  = chomp(file("${path.module}/rules/private-alpha.txt"))
     },
     {
       # Machine clients must never meet a challenge: the registry routes under
