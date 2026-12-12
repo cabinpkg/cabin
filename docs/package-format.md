@@ -92,17 +92,19 @@ package sits orders of magnitude below every limit, and a test packages every ex
 on every platform CI covers.
 
 Extraction is atomic within a run.  The tree is built in a sibling scratch directory unique to the
-process and renamed into place only after it extracts and validates.  A rejected archive therefore leaves
+build and renamed into place only after it extracts and validates.  A rejected archive therefore leaves
 no partial source tree, no completion marker, and no scratch directory behind.  This is the
 guarantee that matters for the hostile-archive threat model, and it holds regardless of concurrency.
 
-Cross-process cache coordination is *not* lock-protected, and this change does not add it.  When two
-processes materialize the same entry at once, each builds its own scratch tree and one wins the
-rename; the loser's rename fails, it discards its scratch, and it surfaces the error so its caller
-retries (finding the winner's now-complete entry on the retry).  A torn interleaving can still
-transiently leave a completion marker beside a directory another process is rebuilding; the next run
-detects the mismatch and re-extracts.  These are liveness edges of a lockless content-addressed
-cache, not safety holes — no hostile archive escapes through them, and they predate this change.
+Builds of one cache entry take turns, by threads of one process or by processes sharing the cache:
+each holds a lock file beside the entry (`<entry>.lock`, left in place) while it builds, and one
+that waited takes the entry an earlier one completed instead of building it again.  On a file system
+without file locks they do not take turns: each builds its own scratch tree and one wins the rename;
+the loser's rename fails, it discards its scratch, and it surfaces the error so its caller retries
+(finding the winner's now-complete entry on the retry).  A torn interleaving there can still
+transiently leave a completion marker beside a directory another build is rebuilding; the next run
+detects the mismatch and re-extracts.  These are liveness edges, not safety holes — no hostile
+archive escapes through them.
 
 Zip archives - the registry package format, and some foundation-port upstreams - obey the same
 rules, including the header-size and duplicate checks and the whole-stream ratio cap above, which

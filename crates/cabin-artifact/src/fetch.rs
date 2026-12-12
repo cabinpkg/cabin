@@ -1284,10 +1284,14 @@ version = "{version}"
         let source_dir = cache.source_dir(&hex);
         assert!(!source_dir.exists(), "partial source tree left behind");
         assert!(!extraction_marker_path(&source_dir).exists());
-        assert!(
-            !partial_dir_sibling(&source_dir).exists(),
-            "scratch dir left"
-        );
+        let scratch = fs::read_dir(source_dir.parent().unwrap())
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                name.to_string_lossy().contains(".partial.")
+            })
+            .count();
+        assert_eq!(scratch, 0, "scratch dir left");
         // The verified archive itself is still cached: only the
         // extraction failed.
         assert!(cache.archive_path(&hex).is_file());
