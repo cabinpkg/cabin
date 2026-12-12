@@ -1,7 +1,14 @@
 //! Executed-semantics tests for `src/sql/alerts.rs`: which rows a cron
 //! pass claims for its mail, pass after pass.
 
-use cabin_api_worker::alerts::{ATTEMPTS, CRITICAL, Kind, PASS_META_KEY, RENOTIFY, WARNING};
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use cabin_api_worker::alerts::{
+    ATTEMPTS, CRITICAL, Kind, PASS_META_KEY, RENOTIFY, WARNING, analytics,
+};
+use cabin_api_worker::analytics::{Health, outage_alert};
+use cabin_api_worker::breaker::Usage;
 use cabin_api_worker::sql;
 use rusqlite::Connection;
 
@@ -231,6 +238,85 @@ fn a_kind_is_claimed_when_it_fires_and_once_when_it_recovers() {
         [format!("Text({:?})", at(90))],
         "since is when it returned to healthy"
     );
+}
+
+/// The analytics kinds as `glue::cron::observe_analytics` records them,
+/// each from its own count of failed passes: a metric read as zero
+/// never fires, one that fails is mailed at its third failed pass in a
+/// row and not again that day while it keeps failing, a count that
+/// starts over mails no recovery, and each is mailed its recovery once
+/// when it reads again.
+#[test]
+fn an_analytics_metric_is_claimed_at_its_third_failed_pass_and_once_when_it_reads_again() {
+    let conn = migrated_connection();
+    let stored: RefCell<HashMap<&str, String>> = RefCell::default();
+    let pass = |minutes, workers, class_a, d1, class_b| {
+        let usage = Usage {
+            stored_bytes: Some(0),
+            workers_requests_today: workers,
+            r2_class_a_month: class_a,
+            d1_rows_read_today: d1,
+            r2_class_b_month: class_b,
+        };
+        let observed: Vec<(Kind, u8)> = analytics(&usage, false)
+            .into_iter()
+            .filter_map(|(kind, used, level)| {
+                let last = stored.borrow().get(kind.as_str()).cloned();
+                let health = Health::next(last.as_deref(), used, &at(minutes));
+                stored.borrow_mut().insert(kind.as_str(), health.to_json());
+                health.records_alert().then(|| {
+                    (
+                        kind,
+                        outage_alert(&health, level).map_or(0, |(level, _)| level),
+                    )
+                })
+            })
+            .collect();
+        mailed(&conn, minutes, &observed)
+    };
+    let zero = Some(0);
+
+    assert_eq!(pass(0, zero, zero, zero, zero), NONE, "zero is usage");
+    assert_eq!(pass(15, None, zero, zero, zero), NONE);
+    assert_eq!(pass(30, None, zero, zero, zero), NONE);
+    assert_eq!(
+        pass(45, None, zero, zero, zero),
+        ["analytics_workers_requests 2 0"],
+        "the third failed pass in a row"
+    );
+    // Every query fails: the firing kind is not mailed again, and the
+    // others count from their own first failure.
+    assert_eq!(pass(60, None, None, None, None), NONE);
+    assert_eq!(pass(75, None, None, None, None), NONE);
+    assert_eq!(
+        pass(90, None, None, None, None),
+        [
+            "analytics_d1_rows_read 2 0",
+            "analytics_r2_class_a 2 0",
+            "analytics_r2_class_b 1 0",
+        ]
+    );
+    // A lost history counts from one again, and leaves the alert firing.
+    let lost = Kind::WorkersRequests.as_str();
+    stored.borrow_mut().remove(lost);
+    assert_eq!(pass(95, None, None, None, None), NONE);
+    assert_eq!(
+        rows(
+            &conn,
+            &format!("SELECT level FROM alerts WHERE kind = '{lost}'")
+        ),
+        ["Integer(2)"]
+    );
+    assert_eq!(
+        pass(105, zero, zero, zero, zero),
+        [
+            "analytics_d1_rows_read 0 2",
+            "analytics_r2_class_a 0 2",
+            "analytics_r2_class_b 0 1",
+            "analytics_workers_requests 0 2",
+        ]
+    );
+    assert_eq!(pass(120, zero, zero, zero, zero), NONE);
 }
 
 /// A rise is mailed, a fall is not, and the rise after a fall is.
