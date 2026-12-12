@@ -87,6 +87,9 @@
         // Account tag for the GraphQL Analytics queries. Not a
         // secret (it is in every dashboard URL).
         "CF_ACCOUNT_ID": "9c71e2a985a7a7e4746bae45cabc14b1",
+        // The archives host, without a trailing slash. Setting it starts
+        // the download-log pass (README.md, "Download statistics").
+        "ARCHIVES_ORIGIN": "https://static.cabinpkg.com",
         // The one workflow allowed to deliver verdicts and to mint the
         // verify-scoped exchange token: both take only a GitHub
         // Actions OIDC JWT whose claims match all four pins
