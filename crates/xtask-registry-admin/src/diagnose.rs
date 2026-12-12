@@ -20,11 +20,14 @@ use xtask_workflow_guard::migrations_pending;
 use crate::{display, key_value, output, registry_dir, repo_root, results, step, wrangler};
 
 // The stored total is what the breaker reads: the sum of what every
-// publisher is charged.
+// publisher is charged. Each analytics_* row is the breaker's last read
+// of one analytics metric and the passes since that could not read it.
 const SERVICE_STATE: &str = "
   SELECT key, value FROM meta WHERE key IN
     ('service_mode', 'service_mode_reason', 'launched', 'verifier_seen_at',
-     'alerts_checked_at', 'notifications_sent_at', 'downloads_cutoff')
+     'alerts_checked_at', 'notifications_sent_at', 'downloads_cutoff',
+     'analytics_workers_requests', 'analytics_r2_class_a',
+     'analytics_r2_class_b', 'analytics_d1_rows_read')
   UNION ALL
   SELECT 'total_stored_bytes', COALESCE(SUM(stored_bytes), 0) FROM users
   ORDER BY key";

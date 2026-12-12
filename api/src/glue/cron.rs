@@ -361,11 +361,12 @@ pub(super) async fn evaluate_budgets(env: &Env) -> worker::Result<()> {
         .await?
         .and_then(|value| breaker::Mode::parse(&value))
         .unwrap_or(breaker::Mode::WritesBlocked);
+    let class_b_armed = budgets.r2_class_b_ceiling == breaker::Mode::ReadsBlocked;
     let next = breaker::next_mode(
         current,
         candidate,
         usage.write_complete(),
-        usage.read_complete(budgets.r2_class_b_ceiling == breaker::Mode::ReadsBlocked),
+        usage.read_complete(class_b_armed),
     );
     let reason = if next == candidate {
         reason
@@ -392,7 +393,8 @@ pub(super) async fn evaluate_budgets(env: &Env) -> worker::Result<()> {
             next.as_str()
         );
     }
-    if let Err(err) = report_alerts(env, &db, &now, next, &reason).await {
+    let metrics = alerts::analytics(&usage, class_b_armed);
+    if let Err(err) = report_alerts(env, &db, &now, next, &reason, metrics).await {
         console_error!("alert pass failed: {err}");
     }
     Ok(())
@@ -408,8 +410,9 @@ pub(super) async fn evaluate_budgets(env: &Env) -> worker::Result<()> {
 /// keeps the level it had, while `verification` fires: an unreadable
 /// count must not pass as healthy. A kind of one UTC day
 /// (`alerts::DAILY`) starts over with its day before it is recorded,
-/// and is not recorded when the day's usage could not be read. The
-/// batch that records the kinds
+/// and is not recorded when the day's usage could not be read. Each
+/// analytics metric's kind is recorded with its count of failed passes
+/// ([`observe_analytics`]). The batch that records the kinds
 /// also records its own time (`alerts::PASS_META_KEY`), which is how a
 /// check from outside learns that the pass has stopped. The claim,
 /// last in that batch, counts the attempt
@@ -422,6 +425,7 @@ async fn report_alerts(
     now: &str,
     mode: breaker::Mode,
     reason: &str,
+    metrics: [(alerts::Kind, Option<u64>, u8); 4],
 ) -> worker::Result<()> {
     let health = read_health(db)
         .await
@@ -462,6 +466,7 @@ async fn report_alerts(
         )?);
     }
     statements.extend(observe_daily(db, now).await?);
+    statements.extend(observe_analytics(db, now, metrics).await?);
     statements.push(upsert_meta(db, alerts::PASS_META_KEY, now)?);
     statements.push(db.prepare(sql::CLAIM_ALERTS).bind(&[
         now.into(),
@@ -679,6 +684,43 @@ async fn observe_daily(db: &D1Database, now: &str) -> worker::Result<Vec<D1Prepa
                     )
                 });
             statements.push(observe(db, now, kind, firing)?);
+        }
+    }
+    Ok(statements)
+}
+
+/// The statements that record each analytics metric's kind
+/// (`alerts::analytics`) as this pass saw it, each with its `meta` row
+/// (`analytics::Health`): what the metric last read, and the passes in
+/// a row since that could not read it.
+async fn observe_analytics(
+    db: &D1Database,
+    now: &str,
+    metrics: [(alerts::Kind, Option<u64>, u8); 4],
+) -> worker::Result<Vec<D1PreparedStatement>> {
+    let mut statements = Vec::new();
+    for (kind, used, level) in metrics {
+        // A read needs no history; a failure whose history cannot be read
+        // goes uncounted, which can delay the alert by a pass.
+        let stored = match used {
+            Some(_) => None,
+            None => match read_meta(db, kind.as_str()).await {
+                Ok(stored) => stored,
+                Err(err) => {
+                    console_error!("{} health read: {err}", kind.as_str());
+                    continue;
+                }
+            },
+        };
+        let health = analytics::Health::next(stored.as_deref(), used, now);
+        statements.push(upsert_meta(db, kind.as_str(), &health.to_json())?);
+        if health.records_alert() {
+            statements.push(observe(
+                db,
+                now,
+                kind,
+                analytics::outage_alert(&health, level),
+            )?);
         }
     }
     Ok(statements)

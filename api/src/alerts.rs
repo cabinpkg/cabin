@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 
 use serde::Deserialize;
 
-use crate::breaker::Mode;
+use crate::breaker::{Mode, Usage};
 use crate::quota::DEFAULT_CLASS_NAME;
 
 /// The alert kinds: the `alerts.kind` values and the names a mail
@@ -24,6 +24,12 @@ pub enum Kind {
     OperatorUploads,
     /// The request logs' files (`download_log::backlog_alert`).
     DownloadLogs,
+    /// The breaker's analytics metrics, each firing on its own when its
+    /// query keeps failing ([`analytics()`]).
+    WorkersRequests,
+    R2ClassA,
+    R2ClassB,
+    D1RowsRead,
 }
 
 impl Kind {
@@ -35,6 +41,10 @@ impl Kind {
             Kind::SharedUploads => "shared_uploads",
             Kind::OperatorUploads => "operator_uploads",
             Kind::DownloadLogs => "download_logs",
+            Kind::WorkersRequests => "analytics_workers_requests",
+            Kind::R2ClassA => "analytics_r2_class_a",
+            Kind::R2ClassB => "analytics_r2_class_b",
+            Kind::D1RowsRead => "analytics_d1_rows_read",
         }
     }
 }
@@ -48,6 +58,27 @@ pub const DAILY: [(Kind, &str); 2] = [
     (Kind::SharedUploads, DEFAULT_CLASS_NAME),
     (Kind::OperatorUploads, "operator"),
 ];
+
+/// The kinds of a usage snapshot's analytics metrics, each with what
+/// the pass read of it and the level its outage fires at
+/// (`analytics::outage_alert`). A missing metric is spend the breaker
+/// cannot see, and holds its plane's mode (`breaker::next_mode`), so its
+/// outage is CRITICAL; Class B's is a WARNING while the read breaker is
+/// not armed, as Class B then only warns and holds nothing.
+#[must_use]
+pub fn analytics(usage: &Usage, class_b_armed: bool) -> [(Kind, Option<u64>, u8); 4] {
+    let class_b = if class_b_armed { CRITICAL } else { WARNING };
+    [
+        (
+            Kind::WorkersRequests,
+            usage.workers_requests_today,
+            CRITICAL,
+        ),
+        (Kind::R2ClassA, usage.r2_class_a_month, CRITICAL),
+        (Kind::D1RowsRead, usage.d1_rows_read_today, CRITICAL),
+        (Kind::R2ClassB, usage.r2_class_b_month, class_b),
+    ]
+}
 
 /// The levels above 0, which is healthy. A kind is mailed when its
 /// level rises and, if its firing was mailed, once when it returns to
@@ -260,5 +291,29 @@ api/README.md, "Alerts"
         ]
         .map(service_mode_level);
         assert_eq!(levels, [0, WARNING, CRITICAL, CRITICAL + 1]);
+    }
+
+    #[test]
+    fn each_analytics_metric_carries_its_own_read_and_class_b_warns_unarmed() {
+        let partial = Usage {
+            stored_bytes: Some(0),
+            workers_requests_today: None,
+            r2_class_a_month: Some(0),
+            d1_rows_read_today: Some(5),
+            r2_class_b_month: None,
+        };
+        assert_eq!(
+            analytics(&partial, false),
+            [
+                (Kind::WorkersRequests, None, CRITICAL),
+                (Kind::R2ClassA, Some(0), CRITICAL),
+                (Kind::D1RowsRead, Some(5), CRITICAL),
+                (Kind::R2ClassB, None, WARNING),
+            ]
+        );
+        assert_eq!(
+            analytics(&partial, true)[3],
+            (Kind::R2ClassB, None, CRITICAL)
+        );
     }
 }

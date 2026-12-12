@@ -321,8 +321,9 @@ under scratch names, made from this directory's `wrangler.jsonc` and
 ### Incidents
 
 `cargo registry-diagnose`, from the repository root, prints the
-aggregate state an incident report needs - the stamp, the service mode,
-the pipeline's oldest waits, the alert rows, the notification counts,
+aggregate state an incident report needs - the stamp, the service mode
+with each analytics metric's last read and failed passes since, the
+pipeline's oldest waits, the alert rows, the notification counts,
 the deployments, and with `CABIN_REGISTRY_TOKEN` the governor's usage.
 That token is the operator's own login-session token (`cabin login`),
 the one session that carries the `verify` scope.

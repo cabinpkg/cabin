@@ -1,5 +1,6 @@
 //! Cloudflare GraphQL Analytics API shapes for the budget breaker's cron
-//! pass: dataset names, query construction, and response parsing. Pure and
+//! pass: dataset names, query construction, and response parsing, and
+//! the pass's record of each metric's failed reads ([`Health`]). Pure and
 //! host-testable; the wasm32 glue performs the HTTP calls.
 //!
 //! Dataset and field names below are external contracts - verify them
@@ -8,6 +9,7 @@
 //! query starts coming back rejected. On the cron path a rejected
 //! dataset yields `None` for that metric.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const GRAPHQL_ENDPOINT: &str = "https://api.cloudflare.com/client/v4/graphql";
@@ -176,6 +178,79 @@ pub fn utc_date(now_iso: &str) -> Option<&str> {
     crate::quota::utc_day_prefix(now_iso).map(|prefix| &prefix[..10])
 }
 
+/// The passes in a row a metric's query must fail before its alert
+/// fires ([`outage_alert`]): fewer can be one transient API error.
+pub const OUTAGE_PASSES: u32 = 3;
+
+/// What the cron last saw of one metric's query, kept as JSON in `meta`
+/// under the metric's alert kind (`alerts::analytics`): a metric read
+/// as zero has `failed_passes` 0 and `last_read` 0, one that could not
+/// be read has `failed_passes` above 0.
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Health {
+    /// The passes in a row whose query gave no value.
+    pub failed_passes: u32,
+    /// The last value read, and when.
+    pub last_read: Option<u64>,
+    pub last_read_at: Option<String>,
+}
+
+impl Health {
+    /// The health after the pass at `now` read `used` (`None`: its
+    /// query failed), from the one `stored` before it. A stored value
+    /// that does not parse counts the failures from zero.
+    #[must_use]
+    pub fn next(stored: Option<&str>, used: Option<u64>, now: &str) -> Health {
+        if used.is_some() {
+            return Health {
+                failed_passes: 0,
+                last_read: used,
+                last_read_at: Some(now.to_owned()),
+            };
+        }
+        let last: Health = stored
+            .and_then(|value| serde_json::from_str(value).ok())
+            .unwrap_or_default();
+        Health {
+            failed_passes: last.failed_passes.saturating_add(1),
+            ..last
+        }
+    }
+
+    /// Whether the pass records the metric's alert: a read clears it and
+    /// a failure fires it from [`OUTAGE_PASSES`] on, while the failures
+    /// before that leave it as it is, so a count that started over (a
+    /// `meta` row lost or unreadable) never reads as a recovery.
+    #[must_use]
+    pub fn records_alert(&self) -> bool {
+        self.failed_passes == 0 || self.failed_passes >= OUTAGE_PASSES
+    }
+
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+}
+
+/// The alert of a metric whose query has failed [`OUTAGE_PASSES`]
+/// passes in a row, at `level`; none once it reads again.
+#[must_use]
+pub fn outage_alert(health: &Health, level: u8) -> Option<(u8, String)> {
+    (health.failed_passes >= OUTAGE_PASSES).then(|| {
+        let last = match (health.last_read, &health.last_read_at) {
+            (Some(used), Some(at)) => format!("last read {used} at {at}"),
+            _ => "no read recorded".to_owned(),
+        };
+        (
+            level,
+            format!(
+                "no analytics data for {} passes in a row; {last}",
+                health.failed_passes
+            ),
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,5 +342,79 @@ mod tests {
         let body = response(WORKERS_DATASET, r#"{"sum":{"errors":1}}"#);
         assert_eq!(parse_sum(&body, WORKERS_DATASET, "requests"), None);
         assert_eq!(parse_sum("<html>", WORKERS_DATASET, "requests"), None);
+    }
+
+    #[test]
+    fn health_counts_the_failed_passes_since_the_last_read() {
+        let at = |minutes: u32| format!("2026-07-09T12:{minutes:02}:00.000Z");
+        let pass = |stored: &Health, used, minutes| {
+            Health::next(Some(&stored.to_json()), used, &at(minutes))
+        };
+        // A zero read is usage, not missing data.
+        let zero = Health::next(None, Some(0), &at(0));
+        assert_eq!(
+            zero,
+            Health {
+                failed_passes: 0,
+                last_read: Some(0),
+                last_read_at: Some(at(0)),
+            }
+        );
+        // Failed passes count up and keep the last read.
+        let failed = pass(&pass(&zero, None, 15), None, 30);
+        assert_eq!(
+            failed,
+            Health {
+                failed_passes: 2,
+                ..zero
+            }
+        );
+        // A read resets the count.
+        assert_eq!(
+            pass(&failed, Some(7), 45),
+            Health {
+                failed_passes: 0,
+                last_read: Some(7),
+                last_read_at: Some(at(45)),
+            }
+        );
+        // No row, or one that does not parse, counts from zero.
+        for stored in [None, Some(""), Some(r#"{"failed_passes":"x"}"#)] {
+            assert_eq!(Health::next(stored, None, &at(0)).failed_passes, 1);
+        }
+    }
+
+    #[test]
+    fn the_outage_alert_fires_from_the_third_failed_pass() {
+        let failing = |failed_passes| Health {
+            failed_passes,
+            last_read: Some(0),
+            last_read_at: Some("2026-07-09T12:00:00.000Z".to_owned()),
+        };
+        assert_eq!(outage_alert(&failing(0), 2), None);
+        assert_eq!(outage_alert(&failing(OUTAGE_PASSES - 1), 2), None);
+        let recorded = [0, 1, OUTAGE_PASSES - 1, OUTAGE_PASSES, OUTAGE_PASSES + 1]
+            .map(|failed_passes| failing(failed_passes).records_alert());
+        assert_eq!(recorded, [true, false, false, true, true]);
+        assert_eq!(
+            outage_alert(&failing(OUTAGE_PASSES), 2),
+            Some((
+                2,
+                "no analytics data for 3 passes in a row; \
+                 last read 0 at 2026-07-09T12:00:00.000Z"
+                    .to_owned()
+            ))
+        );
+        let never = Health {
+            failed_passes: 5,
+            ..Health::default()
+        };
+        assert_eq!(
+            outage_alert(&never, 1),
+            Some((
+                1,
+                "no analytics data for 5 passes in a row; no read recorded".to_owned()
+            ))
+        );
     }
 }
