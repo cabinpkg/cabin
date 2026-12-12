@@ -14,6 +14,9 @@ name = "cabin_fs"
 atomic-write-file = { workspace = true }
 dunce = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [dev-dependencies]
 assert_fs = { workspace = true }
 
