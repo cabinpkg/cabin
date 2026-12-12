@@ -332,7 +332,6 @@ dependencies = [
  "cabinpkg-fs",
  "cabinpkg-workspace",
  "camino",
- "libc",
  "predicates",
  "semver",
  "serde",
@@ -482,6 +481,7 @@ dependencies = [
  "assert_fs",
  "atomic-write-file",
  "dunce",
+ "libc",
 ]
 
 [[package]]

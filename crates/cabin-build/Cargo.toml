@@ -22,9 +22,6 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 vstd = { workspace = true }
 
-[target.'cfg(unix)'.dependencies]
-libc = { workspace = true }
-
 [dev-dependencies]
 assert_fs = { workspace = true }
 predicates = "3"

@@ -927,13 +927,6 @@ fn only_one_process_holds_the_lock_exclusively() {
     assert!(!waited);
 }
 
-#[cfg(unix)]
-#[test]
-fn enotsup_means_a_file_system_without_file_locks() {
-    let err = io::Error::from_raw_os_error(libc::ENOTSUP);
-    assert!(lock::locking_unsupported(&err), "{err}");
-}
-
 fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut out = BTreeMap::new();
     let mut stack = vec![dir.to_path_buf()];
