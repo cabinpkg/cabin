@@ -54,7 +54,7 @@ Rules:
 - Roots are the selected primary packages.  `cabin tree --package <name>` narrows the roots,
   `--workspace` widens them.  Without a selection flag, a workspace root uses
   `[workspace.default-members]` when present and otherwise walks every primary workspace package.
-- Children sort by `(dependency_kind, name, version)`.  The canonical kind order is `normal -> dev`.
+- Children sort by `(dependency_kind, name, version)`.  Normal edges sort before build edges.
 - Repeated `(name, version)` nodes are pruned with a `(*)` marker on the first re-occurrence, so
   cyclic graphs render finitely.
 - Provenance labels are surfaced in parentheses: `workspace` for workspace members, `local path` for
