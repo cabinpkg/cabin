@@ -5,10 +5,7 @@ assertions - that Cabin applies to a build.  Profiles formalize the long-standin
 between "debug" and "release" builds and let projects declare their own presets without having to
 drop into a raw compiler-flag system.
 
-This document is the canonical specification.  The behavior described here is what the manifest
-parser (`cabin-manifest`), the typed model and resolver (`cabin-core::profile`), the build planner
-(`cabin-build`), the CLI (`cabin`), the canonical package metadata (`cabin-package`), and the local
-/ sparse-HTTP index loaders (`cabin-index`, `cabin-index-http`) all agree on.
+This document is the canonical specification.
 
 ## Built-in profiles
 
@@ -459,7 +456,7 @@ unreadable or newer-format usage record makes collection keep the outputs it lis
 
 ## Build configuration fingerprint
 
-`BuildConfiguration::fingerprint` is a SHA-256 over enabled features, the resolved profile (its
+The build-configuration fingerprint is a SHA-256 over enabled features, the resolved profile (its
 name, `debug`, `opt-level`, `assertions`), final resolved flags, and the other inputs
 [`toolchains.md`](toolchains.md#build-configuration-fingerprint) lists.  An applicable named overlay changes the fingerprint.  An overlay whose target does not
 match or whose name is outside the selected profile chain does not.

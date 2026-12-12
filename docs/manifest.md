@@ -4,7 +4,7 @@ This document describes the `cabin.toml` schema currently understood by the mani
 workspace loader, the build planner, the resolver, and the artifact layer.
 
 Registry packages declared with versioned dependencies must, after fetch and extraction, contain a
-valid `cabin.toml` at the archive root.  `cabin-artifact` rejects an extracted package whose
+valid `cabin.toml` at the archive root.  Cabin rejects an extracted package whose
 `[package].name` or `[package].version` disagrees with the resolved entry.  See
 [`artifacts.md`](artifacts.md) for the source-archive contract.
 

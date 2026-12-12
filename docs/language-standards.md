@@ -6,12 +6,7 @@ selected toolchain supports them before the build, enforces library interface re
 consumers, folds them into the build-configuration fingerprint, and reports them through `cabin
 metadata` / `cabin explain build-config`.
 
-This document is the canonical specification.  The behavior described here is what the manifest
-parser (`cabin-manifest`), the typed model and resolution (`cabin-core::language_standard`), the
-workspace loader (`cabin-workspace`), the build planner and pre-build validation (`cabin-build`),
-the dialect lowering (`cabin-driver`), the CLI (`cabin`), the canonical package metadata
-(`cabin-package`), and the local / sparse-HTTP index loaders (`cabin-index`, `cabin-index-http`) all
-agree on.
+This document is the canonical specification.
 
 ## Manifest fields
 
@@ -282,9 +277,10 @@ deliberately unvalidated injection point (see [Not supported](#not-supported)).
 ## Fingerprint
 
 The effective standards (package level plus every target, implementation and interface) are folded
-into `BuildConfiguration::fingerprint` under a labeled `language-standards` section - values only;
-provenance labels do not move the fingerprint.  A target's effective `gnu-extensions` contributes a
-line only when `true`, so the default moves nothing.
+into the [build-configuration fingerprint](toolchains.md#build-configuration-fingerprint) under a
+labeled `language-standards` section - values only; provenance labels do not move the fingerprint.
+A target's effective `gnu-extensions` contributes a line only when `true`, so the default moves
+nothing.
 
 ## Metadata
 

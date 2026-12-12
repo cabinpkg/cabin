@@ -6,10 +6,7 @@ replacement*).  Both features are deliberately narrow: they cover developer / CI
 worked with hand- edited paths, but they do **not** introduce new package semantics, new registry
 protocols, credentials, vendoring, or publication of override state.
 
-This document is the canonical specification.  The behavior described here is what
-`cabin-core::patch`, `cabin-core::source_replacement`, `cabin-manifest`, `cabin-config`,
-`cabin-workspace::patch`, the artifact pipeline in `cabin`, the lockfile, the metadata view, and the
-package archiver all agree on.
+This document is the canonical specification.
 
 ## Patch syntax
 
@@ -92,9 +89,9 @@ that requirement is not part of the default build closure.
 
 Once patches are validated, Cabin treats them as *synthesized local-path packages*:
 
-- The `cabin-workspace` loader stitches each patched manifest into the package graph as `kind =
-  Local`.  Existing workspace-loader behaviors (cycle detection, name uniqueness, dependency edges)
-  apply unchanged.
+- The workspace loader stitches each patched manifest into the package graph as a local package.
+  Existing workspace-loader behaviors (cycle detection, name uniqueness, dependency edges) apply
+  unchanged.
 - The artifact pipeline filters patched names from versioned- dep closure detection and from the
   registry-fetch pass; the patched working copy never enters the artifact cache.
 - Feature resolution, dependency-kind handling, and target-conditioned dependencies flow through the
@@ -241,7 +238,7 @@ already excludes from deterministic source archives via `EXCLUDED_DIR_NAMES`.
 These responsibilities live outside this layer and are intentionally not handled here:
 
 - **Vendor materialization.** `cabin vendor` may consume patch / source-replacement state during
-  resolution, but the on-disk write logic lives in `cabin-vendor`.
+  resolution, but writing the vendored tree is `cabin vendor`'s job, not the patch layer's.
 - **Offline-mode enforcement.** `--offline` / `CABIN_NET_OFFLINE` are enforced by the CLI / config
   network policy, not by the patch layer.
 - **Source replacement** swaps between the existing local-path and sparse-HTTP index source kinds;

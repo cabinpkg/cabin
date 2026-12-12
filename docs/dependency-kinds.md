@@ -159,7 +159,7 @@ dependency, Cabin reports an explicit error naming the section pair.
 
 | Command                              | Behavior                                                                                                |
 |--------------------------------------|----------------------------------------------------------------------------------------------------------|
-| `cabin add`                          | Adds an entry to `[dependencies]` (or `[dev-dependencies]` with `--dev`), preserving the manifest's formatting and comments. Writes registry deps (`<scope>/<name>@<req>` - the scoped name and an explicit requirement are both required, because `cabin add` never queries the registry for names or versions) and local path deps (`--path <dir>`). `--features` / `--no-default-features` set those fields; `--default-features` (which conflicts with `--no-default-features`) removes an existing `default-features` key.  An entry the table already has is updated in place: its source and the fields the command names are replaced (`--features` replaces the whole list; without the flag the list stays), and its other fields (`optional`, `ignore-interface-standard`) stay, as do the comments on them and around the entry.  Prints a note reminding you to add the dependency to a target's `deps` to link it (declaring it here only makes it *available* - see [Command behavior](#command-behavior) above). |
+| `cabin add`                          | Adds an entry to `[dependencies]` (or `[dev-dependencies]` with `--dev`), preserving the manifest's formatting and comments. Writes registry deps (`<scope>/<name>@<req>` - the scoped name and an explicit requirement are both required, because `cabin add` never queries the registry for names or versions) and local path deps (`--path <dir>`). `--features` / `--no-default-features` set those fields; `--default-features` (which conflicts with `--no-default-features`) removes an existing `default-features` key.  An entry the table already has is updated in place: its source and the fields the command names are replaced (`--features` replaces the whole list; without the flag the list stays), and its other fields (`optional`, `ignore-interface-standard`) stay, as do the comments on them and around the entry.  Prints a note reminding you to add the dependency to a target's `deps` to link it (declaring it here only makes it *available* - see [Target dependencies](manifest.md#target-dependencies)). |
 | `cabin remove`                       | Deletes a named entry from `[dependencies]` (or `[dev-dependencies]` with `--dev`); removes the table when it becomes empty.  Errors if the dependency is absent. |
 | `cabin metadata`                     | Reports each dependency with its `dependency_kind`.                                                      |
 | `cabin resolve` / `update` / `fetch` | Walks normal and build deps; excludes dev deps.                                                          |
@@ -194,10 +194,11 @@ The on-disk shape is:
 Empty kind tables are omitted, so manifests that only use `[dependencies]` produce the exact
 byte-for-byte metadata they always did.
 
-The local file index and the sparse HTTP index carry the same dependency tables.  They differ only
-in where the archive identity sits: an index version entry replaces the document's top-level
-`checksum` / `source` with the per-revision map described in
-[`package-index.md`](package-index.md#packaging-revisions).
+An index version entry carries the document's dependency tables, except that a file registry
+(`cabin publish --registry-dir`) records only `dependencies` and `build-dependencies`, the tables
+resolution follows; the hosted registry keeps `dev-dependencies` as well.  The archive identity also
+moves: an index version entry replaces the document's top-level `checksum` / `source` with the
+per-revision map described in [`package-index.md`](package-index.md#packaging-revisions).
 
 ## Optional dependencies
 

@@ -166,8 +166,8 @@ constraint.  Dependencies and toolchain selection remain profile-independent.
 
 ## Evaluation context
 
-Cabin evaluates predicates against the platform a command builds for: the build machine, derived
-via `cabin_core::TargetPlatform::current()`, or the platform `--target <triple>` names (see
+Cabin evaluates predicates against the platform a command builds for: the build machine, or the
+platform `--target <triple>` names (see
 [Building for another platform](toolchains.md#building-for-another-platform)).  The evaluation
 context is deterministic for a given machine and flags and is reported back to the user under
 `target_platform` in `cabin metadata` so dependency filtering is auditable.  The flag-table-only
@@ -197,23 +197,22 @@ everywhere), the resolver input, the resolver's walk over registry metadata, and
 artifact fetch path and `cabin vendor`.  A dependency whose predicate fails for the platform is left
 out of the build:
 
-- the build's feature resolution (`cabin_feature::resolve_features` skips it when computing `dep:`
-  entries and per-edge requests);
+- the build's feature resolution (it contributes no `dep:` entries or per-edge feature requests);
 - the build planner (a target dependency resolves only through a matching edge);
 - `cabin tree`, which follows only the edges active on the build machine, and `cabin explain`, which
   follows those active on the build machine or the `--target` platform;
 - the `cabin metadata` JSON view's "active" flag.
 
-The `condition` is preserved on `Dependency::condition` and `DependencyEdge::condition` so the JSON
-view can still surface it as `target` plus an `active: false` marker.
+The predicate is kept, so the JSON view still reports it as `target` plus an `active: false` marker.
 
 ## Round-trip through publishing
 
 `cabin package` and `cabin publish` carry the predicate through the canonical
 [`PackageMetadata`](package-format.md) document under a `target` field on each dependency table
-entry, and the local-file plus sparse-HTTP index loaders parse the same field back into
-`IndexPackageDependency::condition`.  Older metadata that omits `target` continues to load - the
-field is optional in every schema.
+entry.  An index carries the field on each dependency it records (see
+[Package and index metadata](dependency-kinds.md#package-and-index-metadata)), and the local-file
+plus sparse-HTTP index loaders read it back.  Older metadata that omits `target` continues to load -
+the field is optional in every schema.
 
 The on-disk encoding of a `Condition` is its canonical inner-expression form (`os = "linux"`,
 `all(os = "linux", arch = "x86_64")`, ...).  The wrapping `cfg(...)` is implicit because the field

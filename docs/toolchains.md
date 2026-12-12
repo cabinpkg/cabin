@@ -5,10 +5,7 @@ static-library archiver.  Cabin makes the choice of those tools, and the semanti
 during compile / link, *explicit, typed, and deterministic*.
 
 This document is the canonical specification for the toolchain selection model and the `[profile]`
-flag schema.  The behavior described here is what the manifest parser (`cabin-manifest`), the typed
-model (`cabin-core::toolchain` and `cabin-core::build_flags`), the resolver (`cabin-toolchain`), the
-build planner (`cabin-build`), the CLI (`cabin`), and the canonical package metadata
-(`cabin-package`) all agree on.
+flag schema.
 
 ## Tool kinds
 
@@ -480,8 +477,8 @@ Archiver detection records a smaller [`ArchiverCapabilities`] set:
 
 ### Validation against the C++ backend
 
-Before any Ninja file is written, `cabin build` runs the detection report through
-`cabin_build::validate_toolchain_for_backend`.  The validator surfaces clear errors when:
+Before it writes the build's Ninja file, `cabin build` validates the detected toolchain and fails
+with a clear error when:
 
 - the lead compiler is `unknown`; every recognized compiler fits the GCC/Clang or the MSVC dialect.
   The C compiler, when a C compile is planned, must likewise be recognized;
@@ -537,7 +534,7 @@ other command run no probe.
 
 ## Build configuration fingerprint
 
-`BuildConfiguration::fingerprint` is a SHA-256 over resolved build-configuration inputs.  The hash
+The build-configuration fingerprint is a SHA-256 over resolved build-configuration inputs.  The hash
 folds in:
 
 | Section                  | Inputs                                                                                  |
