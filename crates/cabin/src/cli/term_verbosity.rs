@@ -21,9 +21,16 @@
 //! the stdout-bound, banner-formatted spelling - JSON-emitting
 //! commands surface progress through `aux_verbose` instead so
 //! the default-verbosity stdout stays empty.
+//!
+//! Work that runs beside other work on threads of its own can have
+//! what its reporters write [`capture`]d and written in one piece once
+//! it is done, so one piece of work's lines never interleave with
+//! another's.
 
+use std::cell::RefCell;
 use std::fmt;
-use std::io::Write;
+use std::io::{self, Write};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use cabin_config::{
     ConfigDiscoveryInputs, EffectiveConfig, discover_config_files, merge_loaded_files,
@@ -138,6 +145,100 @@ enum Stream {
     Stderr,
 }
 
+thread_local! {
+    static CAPTURE: RefCell<Option<Arc<Captured>>> = const { RefCell::new(None) };
+}
+
+/// What [`capture`] collected: each write with the stream it was bound
+/// for, in the order written.
+#[derive(Debug, Default)]
+pub(crate) struct Captured(Mutex<Vec<(Stream, Vec<u8>)>>);
+
+impl Captured {
+    /// Write what was collected to the streams it was bound for.
+    pub(crate) fn replay(&self) {
+        let chunks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (stdout, stderr) = (io::stdout(), io::stderr());
+        let (mut stdout, mut stderr) = (stdout.lock(), stderr.lock());
+        // Like the reporter, never fail over a write to a stream.
+        for (stream, bytes) in chunks.iter() {
+            let _ = match stream {
+                // Flushed, so a terminal shows both streams in order.
+                Stream::Stdout => stdout.write_all(bytes).and_then(|()| stdout.flush()),
+                Stream::Stderr => stderr.write_all(bytes),
+            };
+        }
+    }
+}
+
+/// Run `f`, collecting what every [`Reporter`] on this thread writes,
+/// and the output of the builds and tests it reports, instead of
+/// writing it.
+pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, Arc<Captured>) {
+    struct Restore(Option<Arc<Captured>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CAPTURE.set(self.0.take());
+        }
+    }
+    let captured = Arc::new(Captured::default());
+    let _restore = Restore(CAPTURE.replace(Some(Arc::clone(&captured))));
+    (f(), captured)
+}
+
+/// Writes bound for `stream`, into what [`capture`] collects.
+struct CaptureWriter {
+    captured: Arc<Captured>,
+    stream: Stream,
+}
+
+impl Write for CaptureWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut chunks = self
+            .captured
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match chunks.last_mut() {
+            Some((stream, bytes)) if *stream == self.stream => bytes.extend_from_slice(buf),
+            _ => chunks.push((self.stream, buf.to_vec())),
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A writer for `stream`: into what [`capture`] collects on this
+/// thread, when it runs, and otherwise the process's own.
+fn sink(stream: Stream) -> Box<dyn Write + Send> {
+    match (CAPTURE.with_borrow(Clone::clone), stream) {
+        (Some(captured), stream) => Box::new(CaptureWriter { captured, stream }),
+        (None, Stream::Stdout) => Box::new(io::stdout()),
+        (None, Stream::Stderr) => Box::new(io::stderr()),
+    }
+}
+
+/// A stderr writer for a diagnostic that colors as `choice` says,
+/// into what [`capture`] collects on this thread when it runs.
+pub(crate) fn diagnostic_stderr(choice: cabin_core::ColorChoice) -> Box<dyn termcolor::WriteColor> {
+    let stream = crate::term_setup::stderr_stream(choice);
+    let Some(captured) = CAPTURE.with_borrow(Clone::clone) else {
+        return Box::new(stream);
+    };
+    let writer = CaptureWriter {
+        captured,
+        stream: Stream::Stderr,
+    };
+    if emits_ansi(&stream) {
+        Box::new(termcolor::Ansi::new(writer))
+    } else {
+        Box::new(termcolor::NoColor::new(writer))
+    }
+}
+
 /// Whether raw ANSI escapes written to `stream` render as styling.
 /// A synchronous writer is a Windows console without virtual
 /// terminal processing, which colors through the console API and
@@ -197,12 +298,18 @@ impl Reporter {
     /// Where status lines and a build's output go: stdout, unless
     /// [`Reporter::on_stderr`] moved them.  Each write locks the
     /// stream for its own length.
-    pub(crate) fn out(self) -> Box<dyn Write> {
-        if self.on_stderr {
-            Box::new(std::io::stderr())
+    pub(crate) fn out(self) -> Box<dyn Write + Send> {
+        sink(if self.on_stderr {
+            Stream::Stderr
         } else {
-            Box::new(std::io::stdout())
-        }
+            Stream::Stdout
+        })
+    }
+
+    /// Where warnings and the diagnostics of a build go: stderr.  Each
+    /// write locks the stream for its own length.
+    pub(crate) fn err(self) -> Box<dyn Write + Send> {
+        sink(Stream::Stderr)
     }
 
     /// The resolved verbosity.
@@ -256,7 +363,7 @@ impl Reporter {
     /// verbosity-gated: they report a degraded or partial result
     /// rather than ordinary progress.
     pub(crate) fn warning(self, args: fmt::Arguments<'_>) {
-        write_warning(&mut std::io::stderr().lock(), args);
+        write_warning(&mut self.err(), args);
     }
 
     /// Forward captured subprocess stderr to the user's stderr
@@ -269,9 +376,7 @@ impl Reporter {
     /// non-zero exit code, so silencing it under `--quiet`
     /// would defeat the purpose.
     pub(crate) fn tool_stderr(self, body: &str) {
-        let stderr = std::io::stderr();
-        let mut handle = stderr.lock();
-        let _ = writeln!(handle, "{body}");
+        let _ = writeln!(self.err(), "{body}");
     }
 
     /// Emit a Rust-compiler-style `help:` block on stderr,
@@ -295,28 +400,28 @@ impl Reporter {
     /// linker-error diagnostic that points at a declared-but-
     /// unlinked `[dependencies]` entry).
     pub(crate) fn help(self, body: &str) {
-        let stderr = std::io::stderr();
-        let mut handle = stderr.lock();
-        let _ = writeln!(handle);
+        // Written in one piece, as the block it is.
+        let mut block = Vec::new();
+        let _ = writeln!(block);
         let body = cabin_core::escape_control_chars_keeping_lines(body);
         let mut lines = body.lines();
-        let Some(first) = lines.next() else {
-            return;
-        };
-        if self.stderr_styled {
-            // SGR 1 (bold) + 36 (cyan foreground), reset
-            // afterwards so the body stays plain.
-            let _ = writeln!(handle, "\x1b[1;36mhelp:\x1b[0m {first}");
-        } else {
-            let _ = writeln!(handle, "help: {first}");
+        if let Some(first) = lines.next() {
+            if self.stderr_styled {
+                // SGR 1 (bold) + 36 (cyan foreground), reset
+                // afterwards so the body stays plain.
+                let _ = writeln!(block, "\x1b[1;36mhelp:\x1b[0m {first}");
+            } else {
+                let _ = writeln!(block, "help: {first}");
+            }
         }
         for line in lines {
             if line.is_empty() {
-                let _ = writeln!(handle);
+                let _ = writeln!(block);
             } else {
-                let _ = writeln!(handle, "      {line}");
+                let _ = writeln!(block, "      {line}");
             }
         }
+        let _ = self.err().write_all(&block);
     }
 
     /// Verbose-only status line on stdout.  Suppressed below
@@ -362,9 +467,7 @@ impl Reporter {
                 let _ = writeln!(self.out(), "{args}");
             }
             Stream::Stderr => {
-                let stderr = std::io::stderr();
-                let mut handle = stderr.lock();
-                let _ = writeln!(handle, "{args}");
+                let _ = writeln!(self.err(), "{args}");
             }
         }
     }
