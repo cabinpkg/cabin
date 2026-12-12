@@ -138,15 +138,10 @@ system; see the precedence chain below):
   is reused as-is.
 - A partial or corrupt source extraction is removed and re-extracted on the next non-`--frozen` run.
 
-The cache directory is selected by, in order:
-
-1. `--cache-dir <path>` (CLI flag);
-2. `CABIN_CACHE_DIR` environment variable;
-3. `CABIN_CACHE_HOME` environment variable (a Cabin-specific override, used verbatim with no `cabin`
-   application prefix appended);
-4. The user XDG cache home computed by the [`etcetera`](https://crates.io/crates/etcetera) crate with the
-   `cabin` application prefix - typically `$XDG_CACHE_HOME/cabin` or `$HOME/.cache/cabin` per the
-   XDG Base Directory specification.
+The cache directory is `--cache-dir <path>`, else `CABIN_CACHE_DIR`, else
+[`[paths] cache-dir`](config.md#paths), else the per-user cache home: `CABIN_CACHE_HOME` used
+verbatim, or the platform user cache directory with a `cabin` suffix
+([`environment-variables.md`](environment-variables.md#read-side-variables)).
 
 Cabin's cache home fallback is XDG-native: Cargo's `$CARGO_HOME` model is not used.  Standard XDG
 environment variables follow the XDG spec - empty or relative `XDG_CACHE_HOME` is treated as unset

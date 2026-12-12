@@ -6,8 +6,7 @@ resolution / fetch family.  Config is **not** package source spec: it never ente
 lockfile, the published package metadata, or the registry index.
 
 This document is the canonical specification for config discovery, parsing, merging, precedence, and
-validation.  The behavior described here is what `cabin-config`, `cabin-toolchain`, `cabin`, the
-metadata view, and the package archiver all agree on.
+validation.
 
 ## File locations
 
@@ -63,18 +62,22 @@ A `CABIN_CONFIG` file slots in at the same precedence as a workspace / project c
 the explicit file as the sole config layer.  The metadata view reports its provenance label as
 `explicit-config`.
 
+A setting skips the layers that cannot supply it; the tables below name the flags and environment
+variables that override their keys.
+
 `cabin metadata` reports every effective config value paired with its `value_source` (one of `cli`,
 `env`, `user-config`, `workspace-config`, `package-config`, `explicit-config`, `manifest`,
 `builtin-default`) so the precedence is auditable without re-deriving it.
 
 ## Schema
 
-Config files use TOML.  The supported tables are:
+Config files use TOML.  The supported tables are listed below; `[term]` and `[trust]` load only
+from the user config or `CABIN_CONFIG`; a project `.cabin/config.toml` that sets either fails (see
+[`[term]`](#term) and [`[trust]`](#trust)).
 
 ```toml
 [registry]
-index-path = "registry"
-index-url = "https://example.com/index"
+index-path = "registry"   # or index-url = "https://example.com/index", not both
 
 [paths]
 cache-dir = ".cabin/cache"
@@ -154,13 +157,12 @@ index.
 
 ### `[paths]`
 
-Defaults for local filesystem paths Cabin already accepts as CLI flags.  CLI flags win; otherwise
-the highest-priority config setting applies.  Relative paths resolve against the config file's
-directory.
+Defaults for local filesystem paths Cabin already accepts as CLI flags.  Relative paths resolve
+against the config file's directory.
 
 | Key         | Type | Notes                                                              |
 | ----------- | ---- | ------------------------------------------------------------------ |
-| `cache-dir` | path | Override `--cache-dir`.  Used by the artifact pipeline (`cabin fetch`, `cabin build` with versioned deps). |
+| `cache-dir` | path | Artifact cache for the artifact pipeline (`cabin fetch`, `cabin build` with versioned deps).  `--cache-dir` and `CABIN_CACHE_DIR` override it; the per-user cache home ([`CABIN_CACHE_HOME`](environment-variables.md)) applies when none is set. |
 | `build-dir` | path | Override the build-output directory for commands that plan, run, or remove build outputs (`build`, `check`, `clean`, `run`, `test`, `tidy`, `fmt`).  `--build-dir` and `CABIN_BUILD_DIR` override it; the default `build` applies when none is set. |
 
 Absolute paths pass through unchanged.  Cabin never serializes absolute local paths into package or
@@ -176,12 +178,10 @@ Persistent defaults for build-time selectors that Cabin already exposes as CLI f
 | `jobs`             | integer | Default number of parallel jobs for the build backend. Must be a positive integer; `0` and negative values are rejected at parse time. |
 | `compiler-wrapper` | string  | Executable name or path that prefixes C and C++ compile commands. Empty and whitespace-only values are rejected.  A path from a project's own config needs [`[trust]`](#trust). |
 
-`cabin build`'s profile precedence is `--profile` - > `--release` - > `build.profile` config - >
-built-in `dev`.
-
-`cabin build` / `cabin run` / `cabin test` jobs precedence is `-j` / `--jobs <N>` - >
-`CABIN_BUILD_JOBS` - > `build.jobs` config - > build backend default.  For `cabin test` it limits the
-build only; `--test-jobs` limits how many tests run at once.
+`--profile <name>` or `--release` (not both) overrides `profile`; the default is `dev`.  `-j` /
+`--jobs <N>` and `CABIN_BUILD_JOBS` override `jobs`; when nothing sets it, the build backend picks
+the count.
+For `cabin test` it limits the build only; `--test-jobs` limits how many tests run at once.
 
 `cabin metadata` reports the configured profile as `config.build.profile` (`{"name",
 "value_source"}`, from config files only; the profile the command itself resolved, including
@@ -192,10 +192,8 @@ source when `build.jobs` does, and `null` when neither does and the build backen
 and an invalid `CABIN_BUILD_JOBS` fails `cabin metadata` the way it fails a build.
 
 `compiler-wrapper` accepts any single executable name or path and is not
-shell-split. Precedence is `--compiler-wrapper` / `--no-compiler-wrapper` →
-`CABIN_COMPILER_WRAPPER` → config `[build] compiler-wrapper` → workspace-root
-manifest `[build] compiler-wrapper` → no wrapper. See
-[`compiler-cache.md`](compiler-cache.md).
+shell-split; [`compiler-cache.md`](compiler-cache.md#selection-precedence) lists
+the flags, variable, and manifest key that also select a wrapper.
 
 ### `[gc]`
 
@@ -228,8 +226,7 @@ identical to Cargo's `resolver.incompatible-rust-versions`**.
   post-resolution enforcement.  The strict / deterministic mode - lockfiles never move when a
   workspace standard changes.
 
-Precedence is `CABIN_RESOLVER_INCOMPATIBLE_STANDARDS` env var → `[resolver] incompatible-standards`
-config → built-in default (`fallback`).  See
+`CABIN_RESOLVER_INCOMPATIBLE_STANDARDS` overrides it; no flag does.  See
 [`language-standards.md`](language-standards.md#version-selection) for the full policy.
 
 ### `[patch]` and `[source-replacement]`
@@ -271,9 +268,8 @@ Persistent defaults for terminal color and Cabin's status output.
 | `verbose` | boolean | `true` selects verbose status output.                       |
 | `quiet`   | boolean | `true` silences status output.  Setting both `verbose` and `quiet` to `true` is rejected at parse time. |
 
-Color precedence: `--color <when>` - > `CABIN_TERM_COLOR=<when>` - > `[term].color` config - >
-default `auto`.  Verbosity precedence: `-q` / `-v` - > `CABIN_TERM_QUIET` / `CABIN_TERM_VERBOSE` - >
-`[term]` `quiet` / `verbose` config - > normal.  See
+`--color <when>` and `CABIN_TERM_COLOR` override `color` (default `auto`); `-q` / `-v` and
+a truthy `CABIN_TERM_QUIET` / `CABIN_TERM_VERBOSE` override `quiet` / `verbose`.  See
 [`environment-variables.md`](environment-variables.md) for the values and their behavior.
 
 Cabin settles these before it locates the workspace, so only the user config, or the `CABIN_CONFIG`
@@ -407,25 +403,6 @@ config file's entry for a triple replaces a lower one's.  Without `--target`, no
 `--sysroot <dir>` overrides the entry.  `cabin metadata` reports the entries under
 `config.sysroots`, and the sysroot in use under `toolchain.sysroot`.
 
-## Environment variables
-
-Cabin's config layer recognizes three environment variables.
-
-| Variable              | Purpose                                                             |
-| --------------------- | ------------------------------------------------------------------- |
-| `CABIN_NO_CONFIG=1`   | Disable config discovery entirely.                                  |
-| `CABIN_CONFIG=<path>` | Load exactly one config file from `<path>`.  Missing files are a hard error. |
-| `CABIN_CONFIG_HOME=<dir>` | Override the user config directory.  Useful for tests and controlled environments.  Cabin reads `<dir>/config.toml` directly. |
-
-`CABIN_CONFIG_HOME` is a Cabin-specific override and is **not** treated as an XDG variable: when set
-to a non-empty value, Cabin reads `<value>/config.toml` directly with no `cabin` application prefix
-appended.  When `CABIN_CONFIG_HOME` is unset, Cabin uses the platform user config home computed by
-the `etcetera` crate (which on Linux and macOS honors `XDG_CONFIG_HOME` and `HOME` per the XDG Base
-Directory specification) and looks for `cabin/config.toml` below it.
-
-The environment variables `CC`, `CXX`, `AR`, `CABIN_COMPILER_WRAPPER`, and `CABIN_CACHE_DIR`
-take precedence over the config layer per the precedence ladder above.
-
 ## What config does **not** do
 
 These items are explicitly out of scope for the config layer and will not be added here.
@@ -457,8 +434,7 @@ Config is local policy.  Cabin never:
 - writes the contents of `.cabin/config.toml` into the canonical per-version package metadata
   (`<name>-<version>.json`);
 - writes config-derived effective values into `cabin.lock` or any registry index file;
-- includes `.cabin/` in deterministic source archives (the directory is in `EXCLUDED_DIR_NAMES` for
-  `cabin package`).
+- includes `.cabin/` in deterministic source archives (`cabin package` excludes the directory).
 
 Manifest declarations remain the only source-spec surface for published packages.  `cabin
 metadata`'s `config` block is intended for human / tool consumption of *the local environment* and

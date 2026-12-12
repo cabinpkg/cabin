@@ -1,7 +1,7 @@
 # Environment variables
 
-This page lists every runtime `CABIN_*` environment variable Cabin reads, the small fixed set Cabin
-sets on a child process (`cabin run` / `cabin test`), and the precedence chain for each.
+This page lists every runtime `CABIN_*` environment variable Cabin reads and the small fixed set Cabin
+sets on a child process (`cabin run` / `cabin test`).
 
 The single source of truth for runtime and child-process names lives in the
 [`cabin-env`](https://github.com/cabinpkg/cabin/blob/main/crates/cabin-env/src/lib.rs) crate as `pub
@@ -39,18 +39,13 @@ const ... : &str = ...` constants.
 
 ### Precedence
 
-Read-side settings use a consistent shape when they have more than one source:
-
-1. **CLI flag** (e.g.  `--build-dir`, `--offline`)
-2. **Environment variable** (e.g.  `CABIN_BUILD_DIR= ...`)
-3. **Config file** (e.g.  `[paths] build-dir = ...`)
-4. **Built-in default** (e.g.  `build`)
-
-Not every environment variable has all four layers.  For example, `CPPFLAGS` / `CFLAGS` / `CXXFLAGS`
-/ `LDFLAGS` have no Cabin CLI or config equivalent, and tool executable overrides such as
-`CABIN_FMT` are environment-only.  Where a setting does have a config or CLI counterpart, precedence
-labels are surfaced through `cabin metadata` so users can audit which layer supplied each effective
-value.
+Where a variable has a config or manifest counterpart, it overrides that setting, and the matching
+CLI flag overrides the variable; [`config.md`](config.md#precedence) gives the full order.  The
+exceptions are
+[`CPPFLAGS` / `CFLAGS` / `CXXFLAGS` / `LDFLAGS`](#cppflags--cflags--cxxflags--ldflags), which
+append to the manifest's flags and have no flag or config key; the verbosity variables, which
+override only when [truthy](#terminal-verbosity-cabin_term_verbose-cabin_term_quiet--v-and--q); and
+tool executable overrides such as `CABIN_FMT`, which are environment-only.
 
 ### Truthy / falsy spellings
 
@@ -64,15 +59,9 @@ Anything else is an error.
 
 ### Terminal color (`CABIN_TERM_COLOR` and `--color`)
 
-Cabin emits ANSI color in human-readable diagnostic output.  The choice follows the same precedence
-chain as every other read-side variable:
-
-1. **`--color <when>`** on the command line.
-2. **`CABIN_TERM_COLOR=<when>`** environment variable.
-3. **`[term] color = "<when>"`** in the user config file (see [`config.md`](config.md#term)).
-4. **Default**: `auto`.
-
-`<when>` is one of:
+Cabin emits ANSI color in human-readable diagnostic output.  `--color <when>` overrides
+`CABIN_TERM_COLOR`, which overrides the user config's [`[term] color`](config.md#term); the default
+is `auto`.  `<when>` is one of:
 
 | Value | Meaning |
 |---|---|
@@ -92,32 +81,21 @@ emitted without color regardless of the selected mode, so piping into `jq` stays
 
 ### Terminal verbosity (`CABIN_TERM_VERBOSE`, `CABIN_TERM_QUIET`, `-v`, and `-q`)
 
-Cabin-owned status output follows this precedence chain:
-
-1. **`-q` / `--quiet`** or **`-v` / `--verbose`** on the command line.
-2. **`CABIN_TERM_QUIET=<bool>`** or **`CABIN_TERM_VERBOSE=<bool>`**.
-3. **`[term] quiet = <bool>`** or **`[term] verbose = <bool>`** in the user config file (see
-   [`config.md`](config.md#term)).
-4. **Default**: normal status output.
-
-The two environment variables use the truthy / falsy spellings listed above.  If both are truthy in
+`-q` / `--quiet` and `-v` / `--verbose` override `CABIN_TERM_QUIET` and `CABIN_TERM_VERBOSE`, which,
+when truthy, override the user config's [`[term] quiet` and `verbose`](config.md#term); the default
+is normal status output.  The two environment variables use the truthy / falsy spellings listed
+above.  If both are truthy in
 the same invocation, Cabin rejects the conflict instead of guessing which level the user intended.
 CLI flags still take precedence, so `cabin -q build` does not inspect a conflicting
 `CABIN_TERM_VERBOSE`.
 
 ### Build jobs (`CABIN_BUILD_JOBS` and `--jobs`)
 
-Cabin lets the user cap the number of parallel jobs the build backend runs.  The choice follows the
-standard precedence chain:
-
-1. **`-j` / `--jobs <N>`** on the command line (supported by `cabin build`, `cabin run`, `cabin
-   test`, and `cabin tidy`).
-2. **`CABIN_BUILD_JOBS=<N>`** environment variable.
-3. **`[build] jobs = <N>`** in a config file.
-4. **Default** - the build backend's own default (Ninja picks a value derived from the host's CPU
-   count).
-
-`<N>` must be a positive integer.  Cabin rejects `0`, negatives, and non-numeric values with a clear
+Cabin lets the user cap the number of parallel jobs the build backend runs.  `-j` / `--jobs <N>`
+(on `cabin build`, `cabin check`, `cabin run`, `cabin test`, and `cabin tidy`) overrides
+`CABIN_BUILD_JOBS`, which overrides [`[build] jobs`](config.md#build); with none of them, Ninja
+picks a count derived from the host's CPU count, and `cabin tidy` leaves it to
+`run-clang-tidy`.  `<N>` must be a positive integer.  Cabin rejects `0`, negatives, and non-numeric values with a clear
 error before spawning anything:
 
 ```text
@@ -132,17 +110,14 @@ story for compilers or linkers.  For `cabin test` it limits the build phase only
 executables run at once is `--test-jobs`, which no environment variable or config setting changes
 (see [testing](testing.md#concurrency-and-timeouts)).
 
-`cabin tidy` honors the same precedence chain and forwards the resolved value to `run-clang-tidy` as
-`-j N`.
+`cabin tidy` forwards the resolved value to `run-clang-tidy` as `-j N`.
 
 ### Standard-aware version preference (`CABIN_RESOLVER_INCOMPATIBLE_STANDARDS`)
 
 Controls whether the resolver orders candidate versions by language-standard compatibility.  The
-value vocabulary is **Cargo's `resolver.incompatible-rust-versions` verbatim**:
-
-1. **`CABIN_RESOLVER_INCOMPATIBLE_STANDARDS=<mode>`** environment variable.
-2. **`[resolver] incompatible-standards = "<mode>"`** in a config file.
-3. **Default** - `fallback`.
+value vocabulary is **Cargo's `resolver.incompatible-rust-versions` verbatim**.  The variable
+overrides [`[resolver] incompatible-standards`](config.md#resolver); no flag sets it, and the
+default is `fallback`.
 
 `<mode>` is `allow` or `fallback`; any other value is rejected before resolution:
 
