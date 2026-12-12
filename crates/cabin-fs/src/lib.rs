@@ -168,6 +168,19 @@ pub fn ignores_case(dir: &Path) -> Option<bool> {
     }
 }
 
+/// Whether a file-lock error means the file system has no file locks.
+/// std maps `ENOSYS` and `EOPNOTSUPP` to [`io::ErrorKind::Unsupported`],
+/// but not `ENOTSUP`, a distinct errno on macOS, whose `flock` returns
+/// it for a file system without advisory locks.
+#[must_use]
+pub fn locking_unsupported(err: &io::Error) -> bool {
+    #[cfg(unix)]
+    let enotsup = err.raw_os_error() == Some(libc::ENOTSUP);
+    #[cfg(not(unix))]
+    let enotsup = false;
+    enotsup || err.kind() == io::ErrorKind::Unsupported
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,5 +352,12 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let missing = dir.path().join("does-not-exist");
         assert_eq!(canonicalize_or_input(&missing), missing);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn enotsup_means_a_file_system_without_file_locks() {
+        let err = io::Error::from_raw_os_error(libc::ENOTSUP);
+        assert!(locking_unsupported(&err), "{err}");
     }
 }
