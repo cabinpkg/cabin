@@ -413,7 +413,7 @@ fn fetch_rejects_unsafe_archive() {
     let dir = TempDir::new().unwrap();
     write_app_using_fmt(dir.path(), Some(APP_MAIN));
     let archive = dir.path().join("index/archives/fmt-10.2.1.zip");
-    let hex = make_archive(&archive, &[("../escape.txt", "evil")]);
+    let hex = make_archive(&archive, &[("../../escape.txt", "evil")]);
     write_index_entry(
         &dir.path().join("index"),
         "fmt",
@@ -433,8 +433,8 @@ fn fetch_rejects_unsafe_archive() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("unsafe archive entry"));
-    // The extractor writes into `sources/sha256/<hex>.partial.<pid>`,
-    // so the `..` entry would land one level up.
+    // The extractor writes into `sources/sha256/<hex>.partial.*/tree`,
+    // so the entry would land beside the cache entries.
     assert!(!cache.join("sources/sha256/escape.txt").exists());
 }
 

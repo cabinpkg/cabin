@@ -91,7 +91,7 @@ package sits orders of magnitude below every limit, and a test packages every ex
 `examples/`, asserts the margin against each cap directly, and round-trips it through the extractor
 on every platform CI covers.
 
-Extraction is atomic within a run.  The tree is built in a sibling scratch directory unique to the
+Extraction is atomic within a run.  The tree is built in a sibling scratch directory reserved for the
 build and renamed into place only after it extracts and validates.  A rejected archive therefore leaves
 no partial source tree, no completion marker, and no scratch directory behind.  This is the
 guarantee that matters for the hostile-archive threat model, and it holds regardless of concurrency.

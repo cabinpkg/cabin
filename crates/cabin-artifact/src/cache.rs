@@ -1,6 +1,5 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Layout of an artifact cache rooted at a directory on disk.
 ///
@@ -71,27 +70,6 @@ pub fn upstream_archive_path(upstream: &cabin_core::UpstreamProvenance) -> PathB
         upstream.checksum().hex(),
         upstream.format().as_str()
     ))
-}
-
-/// Sibling `<dir>.partial.<pid>.<n>` scratch directory used while
-/// extracting a source tree before the atomic rename into place.
-///
-/// Unique to the call, so two builds of one cache entry that do not
-/// take turns - on a file system without file locks - never write
-/// into each other's half-built tree: each builds its own, and the
-/// rename decides the winner.  The loser surfaces the rename failure
-/// rather than silently adopting a tree it did not build.  A crashed
-/// process leaves its scratch directory behind; a later one that comes
-/// to the same name removes it before extracting.
-pub fn partial_dir_sibling(dir: &Path) -> PathBuf {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let mut s: OsString = dir.as_os_str().to_owned();
-    s.push(format!(
-        ".partial.{}.{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    PathBuf::from(s)
 }
 
 /// Sibling `<source_dir>.ok` extraction-complete marker.  Kept as a
