@@ -286,7 +286,7 @@ the documented residuals (the confinement gaps above; per-colo rate-limit
 counters; the `Sec-Fetch-Site: none` arm of claim initiation, through which a
 mailed link can spend one of a signed-in user's lifetime claim slots on a name
 that user owns; GitHub organization administration checked only at claim time;
-the dashboard-managed WAF rule; the upstream fetch's unfiltered destinations).
+the upstream fetch's unfiltered destinations).
 Documentation does not make a defect acceptable: report behavior worse than
 documented, and the concrete harm a documented residual allows, naming the
 residual.

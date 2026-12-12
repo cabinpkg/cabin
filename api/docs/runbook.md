@@ -8,8 +8,243 @@ after `package-lock.json` changes). Every `wrangler deploy` without
 `CABIN_WORKER_PREBUILT`, including the one `cargo registry-wipe` runs after
 recreating the database, builds the Worker with `worker-build` from `PATH`: install the version CI pins first
 (`api/README.md`, "Development"). Authentication: `CLOUDFLARE_API_TOKEN` in the
-environment (scopes: Workers Scripts Edit, D1 Edit, R2 Edit, and DNS Edit
-on the cabinpkg.com zone).
+environment (scopes: Workers Scripts Edit, D1 Edit, R2 Edit, and Zone
+Read, Workers Routes Edit and DNS Edit on the cabinpkg.com zone).
+
+## Day-to-day operations
+
+Every change takes one of three paths:
+
+- **Infrastructure, including the IP block list.** Edit `infra/core`
+  (Terraform) in a pull request; after the merge, plan it from `main`,
+  read the plan, and apply that saved plan ("Running infra/core"). To
+  block an address, add it to
+  `banned_ips` in `infra/core/security.tf`: an apply puts the list back
+  to the HCL, so an address added in the dashboard disappears.
+- **The Workers and the schema.** A merge to `main` that changes the
+  registry deploys `api` ("Deploy skew" under "Integrated topology and
+  route management"), and one that changes `website/` or `docs/` makes
+  Workers Builds deploy `website`. A migration is applied with `cargo
+  registry-migrate --remote` from the pull request's branch before it
+  merges. A change whose bindings need a resource that does not exist
+  yet waits for the `infra/core` change that creates it to be applied.
+- **Incidents.** A tripped breaker: "Budget breaker and service mode". An
+  alert mail: "Alerts". Lost data: "Disaster recovery". Request logs:
+  "Logs".
+
+Who owns what:
+
+- `infra/core`: the WAF rules with `banned_ips` and the rate limiting
+  rule, Bot Fight Mode (off), the managed transforms, the DNS records
+  Cabin owns and DNSSEC, the zone settings Cabin sets explicitly,
+  tiered cache, the R2 buckets and the lifecycle rules of UPLOADS and
+  DOWNLOAD_LOGS (the other two keep Cloudflare's default rule), the D1
+  database (not its schema or rows), Email Sending, and the billing
+  budget alerts. Its state, token, and inputs: "Running infra/core".
+- The wrangler files, through the deploys: everything about the two
+  Workers, their routes, custom domains, and Cron Triggers included,
+  since those change with the code. A deploy attaches the routes and
+  custom domains its file lists but does not reliably detach one the
+  file no longer lists: after removing one, detach it in the dashboard
+  if it is still attached. The `DB` binding's `database_id` is
+  `cloudflare_d1_database.registry`'s id.
+- `cargo registry-migrate`: the D1 schema. `wrangler secret put`: the
+  Worker secrets ("First-time provisioning").
+- The dashboard: the Workers Builds repository connection and deploy
+  hook ("Website catalog refresh"), Page Shield (Terraform has no
+  resource for it), and the Web Analytics site whose beacon
+  `website/public/_headers` admits (managing it takes Account Settings
+  Edit, which also grants account membership).
+
+## Running infra/core
+
+HCP Terraform is suspended (HashiCorp's HCSEC-2026-64), so `infra/core`
+runs with the Terraform CLI (1.17, `versions.tf`) on the operator's Mac
+against one local state, until "Moving the state to HCP Terraform"
+below. Nobody runs it anywhere else.
+
+- The state directory is `${XDG_STATE_HOME:-$HOME/.local/state}/cabin-infra`
+  (`$S` below), mode 700, outside every checkout, worktree, build
+  directory, and scratch directory, and no cleanup may touch it. It
+  holds the state, `workspaces/cabin-core-prod/terraform.tfstate` (the
+  only one; Terraform takes every directory in `workspaces/` for a
+  workspace), `backups/`, and `plans/`. The state, its copies, and
+  saved plans hold the alert recipient in plain text: they never leave
+  `$S` except into 1Password.
+- The CLI workspace is `cabin-core-prod`, which the plan block below
+  checks; `versions.tf` also fails a full plan in any other.
+- 1Password (vault Cabin) holds the Cloudflare token,
+  `cf-infra-core-prod` (Edit on Account Filter Lists, Workers R2
+  Storage, D1, and Notifications, and on cabinpkg.com's Zone WAF, DNS,
+  Zone Settings, Managed Headers, Bot Management, and Email Sending),
+  and the login keychain the budget alerts' recipient,
+  `cabin-infra-core-billing-alert-email`. They reach Terraform only
+  through the environment of the subshells below, never through
+  arguments, shell history, or a trace.
+
+Once per checkout or worktree, from its `infra/core` (`$S`,
+`$S/workspaces`, `$S/backups`, and `$S/plans` were made with `mkdir -m
+700`, and the workspace exists; a failing `select` means the checkout
+does not point at `$S/workspaces`):
+
+```sh
+terraform init -backend-config="workspace_dir=${XDG_STATE_HOME:-$HOME/.local/state}/cabin-infra/workspaces"
+terraform workspace select cabin-core-prod
+```
+
+Never run `terraform init -reconfigure` or `-migrate-state` without
+that `-backend-config`, `terraform workspace new`, or anything with
+`TF_WORKSPACE` set: each can leave the canonical state for an empty
+one.
+
+Terraform runs only reviewed code with the token: a checkout of a
+freshly fetched `origin/main`, or a pull request's branch whose whole
+diff you have read, since a plan runs the providers its lock file
+names. Plan from `infra/core`. The subshell stops at the first failing
+line: an exported `TF_*` or `CLOUDFLARE_*` variable (a log file, extra
+arguments, another workspace or API endpoint; unset it first), a
+checkout with changes or with files Git does not track (an override or
+variable file would change what runs), one not on the canonical state,
+or a missing input. It ends with the token:
+
+```sh
+(
+  set -eu +x
+  umask 077
+  test -z "$(env | sed -n '/^TF_/p; /^CLOUDFLARE_/p')"
+  S="${XDG_STATE_HOME:-$HOME/.local/state}/cabin-infra"
+  test -z "$(git status --porcelain)"
+  test "$(git ls-files --others --directory .)" = .terraform/
+  jq -e --arg d "$S/workspaces" '.backend.type == "local" and .backend.config.workspace_dir == $d' .terraform/terraform.tfstate
+  test -d "$S/workspaces/cabin-core-prod"
+  test "$(terraform workspace show)" = cabin-core-prod
+  CLOUDFLARE_API_TOKEN="$(op read op://Cabin/cf-infra-core-prod/credential)"
+  TF_VAR_billing_alert_email="$(security find-generic-password -s cabin-infra-core-billing-alert-email -a "$USER" -w)"
+  export CLOUDFLARE_API_TOKEN TF_VAR_billing_alert_email
+  plan="$S/plans/$(date -u +%Y%m%dT%H%M%SZ)-$(git rev-parse --short HEAD).tfplan"
+  terraform plan -out="$plan"
+  terraform show "$plan"
+  terraform show -json "$plan" | jq -e '[(.resource_changes // [])[] | select(.type == "cloudflare_notification_policy" and .change.before != null and .change.after != null) | .change.before.mechanisms == .change.after.mechanisms] | all'
+  echo "$plan"
+)
+```
+
+The `jq` line fails when an existing budget alert would change its
+recipient. Read the plan. Stop when the subshell did not reach its last
+line, when the plan warns that a ruleset dry run failed (the token may
+lack the WAF permission, and the apply could stop halfway), or when the
+plan creates, deletes, or replaces something you did not mean to,
+undoes a dashboard edit nobody carried into the HCL, or surprises you
+in any other way.
+Otherwise apply exactly that plan, with the path it printed:
+
+```sh
+(
+  set -eu +x
+  umask 077
+  test -z "$(env | sed -n '/^TF_/p; /^CLOUDFLARE_/p')"
+  S="${XDG_STATE_HOME:-$HOME/.local/state}/cabin-infra"
+  test -d "$S/workspaces/cabin-core-prod"
+  plan="$S/plans/<printed name>.tfplan"
+  st="$S/workspaces/cabin-core-prod/terraform.tfstate"
+  CLOUDFLARE_API_TOKEN="$(op read op://Cabin/cf-infra-core-prod/credential)"
+  export CLOUDFLARE_API_TOKEN
+  if [ -e "$st" ]; then cp -p "$st" "$S/backups/$(date -u +%Y%m%dT%H%M%SZ)-before.tfstate"; fi
+  terraform apply "$plan"
+  cp -p "$st" "$S/backups/$(date -u +%Y%m%dT%H%M%SZ)-after.tfstate"
+)
+```
+
+A change to the code or the inputs needs a new plan and a new reading,
+and Terraform refuses a saved plan once the state has changed since. A
+refresh-only change is planned with `-refresh-only` added to the plan
+line and goes the same way. Locking stays on (never `-lock=false`):
+while one run holds the state, another fails with "Error acquiring the
+state lock". The lock is the operating system's and ends with its
+process, so a `.terraform.tfstate.lock.info` a killed run left behind
+holds nothing.
+
+The copies in `$S/backups/` share the Mac's disk: they undo a bad
+write, not the loss of the Mac. For that, after every apply put the
+`after` copy into 1Password, which encrypts it off the Mac (`op
+document create <copy> --title "cabin-infra-core state <stamp>"`); this
+Mac has no Time Machine destination. On a new Mac the newest copy goes
+to `$S/workspaces/cabin-core-prod/terraform.tfstate` before the first
+`init`.
+
+**After a failed or interrupted apply**, once no Terraform runs any
+more (`pgrep -l terraform` lists nothing), keep the newest state: what
+Terraform recorded as done. First move a state file that is empty or
+broken (`jq -e .lineage` on it fails: the run was killed while writing
+it) to `$S/backups/`. If Terraform could not write the state, it left
+`errored.tfstate` in `infra/core` (or printed the state): move that into
+`$S/backups/` at once (removing the worktree would delete it) and
+`terraform state push` it: it is the newest state, so if `state push`
+calls it no newer than the file in place, add `-force`. Without one, a broken file is replaced by
+that run's `before` copy (a first apply has none: no state is right).
+Then copy the state to `$S/backups/`, plan again, and read that plan. A
+failed, killed, or crashed run can have changed Cloudflare without
+recording it: a create in that plan for something Cloudflare already
+has is answered with an `import` block in a pull request, never with a
+second create. The R2 lifecycle rules have no import, and their create
+puts the whole rule set again, so planning it again is right. Apart
+from a broken file, never restore an older copy to retry, delete the
+state, or create the workspace again.
+
+### Moving the state to HCP Terraform
+
+Once HashiCorp reports HCP Terraform restored, read the bulletin's
+guidance for returning customers, then:
+
+1. Stop running Terraform on the Mac (`pgrep -l terraform` lists
+   nothing). If an apply has run, copy the state to `$S/backups/` and
+   to 1Password, and save `terraform state list` beside it.
+2. In HCP (organization `cabinpkg`) create the workspace
+   `cabin-core-prod`: Terraform 1.17.3, remote execution, manual apply,
+   and no VCS connection yet. Give it the sensitive environment
+   variable `CLOUDFLARE_API_TOKEN` (a token with the scopes above) and
+   the sensitive Terraform variable `billing_alert_email` (the
+   keychain's value). It gets its state in step 3 and its first run in
+   step 4.
+3. In one checkout initialized as above, with `cabin-core-prod` still
+   selected, run `terraform login`; in `versions.tf` replace
+   `backend "local" {}` with
+
+   ```hcl
+   cloud {
+     organization = "cabinpkg"
+
+     workspaces {
+       name = "cabin-core-prod"
+     }
+   }
+   ```
+
+   and delete the `workspace` output; then run a plain `terraform init`
+   (it refuses `-migrate-state` and `-reconfigure` for HCP) and answer
+   its prompts to copy the state of `cabin-core-prod` to HCP's
+   `cabin-core-prod`. Before any apply there is no state, and nothing is
+   copied.
+4. If a state was copied, check that `terraform state list` prints the
+   list saved in step 1 (HCP gives the copy a new lineage and serial).
+   Then, in either case, delete `$S/plans` and rename `$S` to
+   `cabin-infra-retired` beside it, so no checkout plans against the
+   local state and no saved local plan, which names its own state
+   location, is applied; and run `terraform logout`. Merge the
+   `versions.tf` change in a pull request, then connect the workspace to
+   `cabinpkg/cabin` (Working Directory `infra/core`, runs on changes
+   under it, speculative plans on pull requests) and start its first run
+   by hand: a workspace that never ran starts no run from VCS. With a
+   copied state its plan changes nothing but the removed output; without
+   one it is the first adoption plan, read like the local one. A saved
+   local plan is never applied there. Speculative plans run a pull
+   request's HCL with the workspace's token, and HCP does not plan pull
+   requests from forks automatically, so whoever can push a branch here
+   can reach the token.
+5. Once HCP has applied a change, delete `cabin-infra-retired` (every
+   file in it holds the recipient) and the 1Password copies. Changes then take HCP's
+   speculative plan, the plan of `main`, and Confirm & Apply, and this
+   section goes.
 
 ## Data policy
 
@@ -38,47 +273,33 @@ infrastructure cutover.
 ## Zone security prerequisite
 
 The registry hosts serve machine clients (cabin, curl, CI), so they must not
-sit behind a Cloudflare visitor challenge. Zone-wide Bot Fight Mode
-stays off on cabinpkg.com (dashboard: Security -> Bots; disabled
-2026-07-09): with it on, every registry request answers `403` /
-`cf-mitigated: challenge`. If zone-wide bot protection is ever wanted,
-it needs a plan that exempts the registry hosts first - e.g. a WAF
-custom rule skipping the challenge products for
-`http.host eq "registry.cabinpkg.com"` and the `/api/*` paths on
-`cabinpkg.com` (note free-plan Bot Fight Mode ignores skip rules; it can
-only be toggled zone-wide). Managing zone security needs API-token scopes
-beyond the provisioning set (Zone WAF Edit, Zone Settings Edit) or the
-dashboard.
+sit behind a Cloudflare visitor challenge. Bot Fight Mode stays off on
+cabinpkg.com (`infra/core/security.tf`): with it on, the registry's
+machine clients got `403` / `cf-mitigated: challenge`, and the Free plan
+can only toggle it zone-wide, ignoring skip rules. Zone-wide bot protection
+needs a plan that exempts the registry hosts first.
 
-A dashboard-managed WAF custom rule (Security -> WAF -> Custom rules)
-challenges requests to `cabinpkg.com` that do not come from a verified
-bot, except the registry's zone route (`/api/*`, which carries the
-OAuth routes under `/api/auth/`), `/catalog-provenance.json`, which the
+The WAF custom rules (`infra/core/security.tf`) block `banned_ips`, then
+requests for well-known secret and exploit paths, then challenge
+requests to `cabinpkg.com` that do not come from a verified bot, except
+the registry's zone route (`/api/*`, which carries the OAuth routes
+under `/api/auth/`), `/catalog-provenance.json`, which the
 registry's cron reads ("Website catalog refresh" below), `/demo.gif`,
 which the repository README embeds, and `/bimi.svg`, which mailbox
-providers fetch for the domain's BIMI record. The rule matches
+providers fetch for the domain's BIMI record. The challenge matches
 `http.host eq "cabinpkg.com"`, so `registry.cabinpkg.com` is outside it.
 A new zone route in `wrangler.jsonc`, or another website path a machine
-client fetches, needs a hand edit of the rule's exclusions; until then
-that path answers `403` / `cf-mitigated: challenge`.
+client fetches, needs its exclusion applied first; until then that path
+answers `403` / `cf-mitigated: challenge`.
 
 ## Zone rate limiting (WAF)
 
-Zone-level defense for the Workers request budget: one rate limiting rule
-on the cabinpkg.com zone, created 2026-07-09 via the dashboard (Security ->
-WAF -> Rate limiting rules; the provisioning API token deliberately has no
-WAF scopes). The Free plan allows exactly one rate limiting rule, with the
-counting period and mitigation timeout fixed at 10 seconds and IP keying
-only, so the conservative 300 requests/minute target is expressed as 50
-requests per 10 seconds:
-
-- Name: `registry-api-rate-limit`
-- Expression:
-  `(starts_with(http.request.uri.path, "/api/"))`
-- Same characteristics: IP. Rate: 50 requests per 10 seconds. Action:
-  Block, mitigation timeout 10 seconds.
-- The rule is dashboard-managed: a change to the website origin's
-  registry routes needs a hand edit of the expression.
+Zone-level defense for the Workers request budget: the zone's one rate
+limiting rule, `api-rate-limit` (`infra/core/security.tf`). The Free
+plan allows exactly one, with the counting period and mitigation
+timeout fixed at 10 seconds and counting per IP and data center only,
+so the conservative 300 requests/minute target is 50 requests per 10
+seconds to a path starting with `/api/`, blocked for 10 seconds.
 
 The rule matches the `/api/` prefix because the hostname-role split put
 the whole write/auth surface under it on the website origin; it
@@ -103,7 +324,7 @@ A WAF `429` carries `retry-after: 10` but no error envelope; cabin's
 rate-limit mapping degrades to the same "try again" hint off the header
 alone.
 
-This dashboard-managed rule is the OUTER layer only. The two public
+This WAF rule is the OUTER layer only. The two public
 OIDC endpoints (the trusted-publishing exchange and the verdict PATCH)
 and the login-session mint additionally sit behind the Worker's own
 admission control: the `OIDC_LIMITER` ratelimit binding in
@@ -143,8 +364,8 @@ have activated the new version (`wrangler deploy` can fail after
 activation), so check `node_modules/.bin/wrangler deployments list` and run
 the smoke checks below; `node_modules/.bin/wrangler deploy` from this directory stays
 the manual fallback. The CI deploy token is scoped to Workers
-Scripts:Edit + Routes:Edit only, so D1 migrations and R2 provisioning
-remain manual steps in this runbook. For exactly that reason a
+Scripts:Edit + Routes:Edit only, so D1 migrations remain a manual step
+and storage is `infra/core`'s. For exactly that reason a
 `deploy-registry` run ends one of three ways. It **deploys**: its
 Deploy step ran and succeeded, and the next step then read
 Cloudflare's latest deployment routing all traffic to the
@@ -172,8 +393,9 @@ deploy ships a Worker built for the schema the database just left. A
 pull request abandoned after its apply leaves production ahead of
 main; pre-launch, wipe again from main's tree with the branch's
 `wrangler.jsonc` (the wipe refuses a binding that names a database it
-no longer finds) and land the resulting id and stamp through a pull
-request, and post-launch land the
+no longer finds), with the preparation and steps of "Post-wipe
+re-provisioning", landing the resulting id and stamp in its step 1, and
+post-launch land the
 migration file on main, since `registry-migrate` refuses an applied
 migration whose file is gone. `registry-migrate` refuses the
 state where
@@ -182,8 +404,10 @@ already-applied file was edited in place, which D1 (tracking applied
 migrations by filename) would never replay; pre-launch that edit ships
 through `cargo registry-wipe`, run from the change's branch in the
 same window (it reapplies from zero, refreshes the stamp and the
-database id, and redeploys that branch's Worker; commit both files to
-the pull request), and post-launch it must become a new migration file.
+database id, and redeploys that branch's Worker), with the preparation
+and steps of "Post-wipe re-provisioning", committing both files to the
+pull request in its step 1, and
+post-launch it must become a new migration file.
 Hand-refreshing the stamp bypasses those checks; don't.
 
 A Deploy step that exits 0 without its tagged version then serving
@@ -297,26 +521,24 @@ the wrangler secrets are the client secret, the session secret,
 `ANALYTICS_API_TOKEN` for the budget cron, and `ALERT_RECIPIENT_EMAIL` for
 the cron's alert mail (plus the optional
 `WEBSITE_DEPLOY_HOOK`; see "Budget breaker and service mode" and
-"Integrated topology and route management"). The alert mail also
-needs Email Sending enabled for the zone ("Alerts").
+"Integrated topology and route management").
 `CACHE_PURGE_TOKEN` joins them once the edge serves the buckets ("Upload
 lifecycle", the publish pass).
 
+Apply `infra/core` first ("Running infra/core"); once `imports.tf`,
+which names this account's existing resources, is gone, that creates
+the database, the buckets (UPLOADS and DOWNLOAD_LOGS expire their
+objects after 14 days: the Worker never deletes one, "Upload
+lifecycle"), Email Sending for the alert mail, and the zone
+configuration. Then:
+
 ```sh
-node_modules/.bin/wrangler d1 create registry
-# copy the printed database_id into d1_databases in wrangler.jsonc
-for bucket in archives uploads download-logs index; do
-  node_modules/.bin/wrangler r2 bucket create "registry-$bucket"
-done
-# UPLOADS and DOWNLOAD_LOGS expire their objects: the Worker never
-# deletes one ("Upload lifecycle").
-for bucket in uploads download-logs; do
-  node_modules/.bin/wrangler r2 bucket lifecycle add "registry-$bucket" \
-    expire-after-14-days --expire-days 14 -y
-done
+# copy cloudflare_d1_database.registry's id (`wrangler d1 list`) into
+# d1_databases in wrangler.jsonc
 node_modules/.bin/wrangler d1 migrations apply DB --remote
 node_modules/.bin/wrangler deploy
-# deploy creates the registry.cabinpkg.com custom domain and its DNS
+# deploy creates the Worker (Workers Admin under Cloudflare's Workers
+# roles), the registry.cabinpkg.com custom domain and its DNS
 # record on the cabinpkg.com zone; deploy first so the secret puts below
 # attach to a deployed Worker instead of prompting to create a draft.
 printf '%s' "$GITHUB_CLIENT_SECRET" | node_modules/.bin/wrangler secret put GITHUB_CLIENT_SECRET
@@ -325,10 +547,8 @@ printf '%s' "$ANALYTICS_API_TOKEN" | node_modules/.bin/wrangler secret put ANALY
 printf '%s' "$ALERT_RECIPIENT_EMAIL" | node_modules/.bin/wrangler secret put ALERT_RECIPIENT_EMAIL
 ```
 
-Idempotence: `d1 create` / `r2 bucket create` fail cleanly if the resource
-exists (`d1 list` / `r2 bucket list` to check); `r2 bucket lifecycle
-list <bucket>` shows a bucket's rules; `migrations apply` and
-`deploy` are safe to re-run; a re-run `secret put` overwrites the value.
+Idempotence: `migrations apply` and `deploy` are safe to re-run; a
+re-run `secret put` overwrites the value.
 
 Smoke checks after any deploy:
 
@@ -352,8 +572,10 @@ before diagnosing.
 
 ## Wipe procedure (pre-launch only)
 
-`cargo registry-wipe` (run from the repository root) is the whole
-procedure and the guarded destructive path: it refuses to run unless the
+The whole procedure is the preparation of "Post-wipe re-provisioning",
+`cargo registry-wipe` (run from the repository root), and that
+section's numbered steps. The xtask is the guarded destructive path: it
+refuses to run unless the
 live `meta.launched` row is exactly `'false'` (missing row or unreadable
 flag also refuse - fail-safe; the guard is `cargo registry-launch-guard`,
 called directly rather than spawned, and exercised end to end by the
@@ -406,6 +628,17 @@ smoke test). What it does, in order:
    the Worker's bindings. A colo's edge cache can keep serving a
    pre-wipe package document for up to its 60 s TTL.
 
+`infra/core` holds the database too. After a wipe its state still names
+the deleted database, which hides an `import` block for the same
+address, and its next plan would create another `registry`, which D1
+refuses. First plan with `-refresh-only` and apply that plan
+("Running infra/core"), from a clean checkout of `origin/main`, since
+the wipe's own checkout holds its uncommitted changes: it drops the
+deleted database from the state. Then add
+an `import` block taking `cloudflare_d1_database.registry` to
+`<account id>/<new database id>` to the pull request that commits the
+new id, and remove the block once that apply has run.
+
 The wipe leaves the governor Durable Object alone: its monthly operation
 windows mirror R2 operations Cloudflare already metered this month and
 cannot be rebuilt ("The cost governor").
@@ -420,8 +653,11 @@ cache start empty.
 A remote wipe that stops during the sweeps (step 2) has not touched the
 database: fix the cause and re-run it. If one is interrupted between the
 database delete and the migrations, the guard cannot read the
-half-provisioned database and refuses the re-run; finish by hand with
-the remaining steps ("First-time provisioning" has the same commands).
+half-provisioned database and refuses the re-run: create the database
+if the delete left none (`node_modules/.bin/wrangler d1 create
+registry`), make `wrangler.jsonc`'s `DB` name the id `wrangler d1 list`
+shows for `registry`, run `cargo registry-migrate --remote`, and re-run
+the wipe.
 Once the migrations have run, the guard reads the new database's
 `meta.launched` and a re-run wipes again from the start.
 
@@ -463,11 +699,14 @@ cancelled before the wipe. Step 3 looks at the bucket after both. The
 cron also puts `config.json` back there; that records no generation,
 and every pass replaces one that differs.
 
-1. Commit the `wrangler.jsonc` database-id change and the refreshed
-   `migrations-applied` stamp to the pull request that changes the
-   migrations (or to one of their own when main already carries them)
-   and merge it; its main push deploys the Worker bound to the new
-   database ("Deploy skew").
+1. Apply a refresh-only run of `infra/core` ("Wipe procedure"). Commit
+   the `wrangler.jsonc` database-id change, the refreshed
+   `migrations-applied` stamp and the `import` block for the new
+   database to the pull request that changes the migrations (or to one
+   of their own when main already carries them) and merge it; its main
+   push deploys the Worker bound to the new database ("Deploy skew").
+   Then plan `infra/core` from that merge and apply it, an import only
+   ("Running infra/core").
 2. Sign in and re-claim scopes (`/api/auth/claim/<scope>`). A sign-in that lands
    on `/login/denied` with no reason in the URL has its refusing check
    in the Worker's log (`sign-in refused: ...`; `node_modules/.bin/wrangler
@@ -507,13 +746,14 @@ and every pass replaces one that differs.
 
 ## Launch checklist
 
-Launch contains **no infrastructure work** - the Worker, domain, database,
-buckets, crons, secrets, WAF rule, and verifier are already the production
-ones. Launch is a data and policy event, in order:
+The Worker, domain, buckets, crons, secrets, WAF rule, and verifier are
+already the production ones; the final wipe recreates the database and
+takes `infra/core` along. Launch is a data and policy event, in order:
 
-1. Final wipe: `cargo registry-wipe` (the guard still passes -
-   `meta.launched` is `'false'`), so the registry starts empty of
-   pre-launch test data.
+1. Final wipe, so the registry starts empty of pre-launch test data:
+   the preparation of "Post-wipe re-provisioning", `cargo
+   registry-wipe` (the guard still passes - `meta.launched` is
+   `'false'`), then its numbered steps.
 2. Flip the launch flag - once, by hand:
 
    ```sh
@@ -1054,7 +1294,7 @@ and the object then lives 14 more - not by `BUDGET_R2_STORAGE_BYTES`.
 Do not delete UPLOADS objects by hand: a row may still name one.
 
 A served revision is read from ARCHIVES (`src/glue/read.rs`), which
-has no lifecycle rule: the Worker never deletes or replaces an object
+has no expiration rule: the Worker never deletes or replaces an object
 there. An archive stays there uncharged, for good, when its revision
 is rejected as `publication_source_lost` after one placement pass had
 copied it and before that pass recorded it - a second pass found the
@@ -1358,8 +1598,12 @@ The mail goes from `noreply@cabinpkg.com` to the address in the
 address is a secret so that it is not published with the source: it is
 one plain address (`alerts@example.com`, not a list and not
 `Name <address>`), and the Worker reads it nowhere but here. The
-binding needs Cloudflare Email Sending enabled for the zone, and not
-Email Routing. Enabling it adds Cloudflare's own
+binding needs Cloudflare Email Sending enabled for the zone
+(`infra/core`), and not Email Routing. On the Workers Free plan Email
+Sending delivers only to destination addresses verified in the account
+(Email Service > Email Routing > Destination Addresses, an account list
+that leaves the zone's Email Routing off), so there the recipient must
+be one of them. Enabling it adds Cloudflare's own
 records under `cf-bounce` (MX, SPF, DKIM). The records the domain
 already has for its incoming mail (MX, SPF, DKIM, DMARC) stay as they
 are, and Email Routing stays off.
@@ -1558,8 +1802,13 @@ The registry keeps no backup of its own, of the archives or of D1.
 **D1 metadata.** The database's recovery path is D1 Time Travel, the
 platform's point-in-time restore. Its retention and commands are
 Cloudflare's to document: read the current D1 documentation when a
-restore is needed. A deleted database, or damage older than that
-retention, has no recovery path; that loss is an accepted risk. A
+restore is needed. A deleted database can be undeleted through the D1
+undelete API within 7 days of its deletion; send the request at once,
+and apply no `infra/core` plan that creates a database meanwhile.
+Time Travel cannot take an undeleted database back to any point at or
+before the undelete.
+Later, or for damage older than the Time Travel retention, there is no
+recovery path; that loss is an accepted risk. A
 restore moves D1 alone, so afterwards check the restored rows against
 UPLOADS and ARCHIVES, and after restoring to a point that predates
 launch, immediately re-run the launch-checklist `UPDATE` that
@@ -1574,7 +1823,11 @@ reads INDEX yet.
 **Bucket data loss** (a bucket deleted or its objects destroyed): there
 is no second copy, and a byte-identical re-publish does not bring an
 archive back - for a revision already recorded as stored it is the
-`200` no-op and writes nothing. This is an accepted risk.
+`200` no-op and writes nothing. This is an accepted risk. The one
+exception is short-lived: for 14 days after its upload, an archive lost
+from ARCHIVES still has its uploaded copy in UPLOADS
+(`uploads/<upload_id>.zip`, the revision row's `upload_id`); copy it
+back only once its size and SHA-256 match the row.
 
 **Known limitation - account-level compromise.** Everything above lives
 in one Cloudflare account: a compromised operator account or a hostile

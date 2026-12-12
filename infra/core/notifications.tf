@@ -1,0 +1,25 @@
+variable "billing_alert_email" {
+  description = "Recipient of the billing budget alerts, set through TF_VAR_billing_alert_email and never in Git."
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = can(regex("^[^@\\s]+@[^@\\s]+$", var.billing_alert_email))
+    error_message = "billing_alert_email must be one email address; an empty keychain read gives an empty one."
+  }
+}
+
+resource "cloudflare_notification_policy" "budget_alert" {
+  for_each = {
+    "1"  = { name = "$1 Alert", description = null }
+    "5"  = { name = "$5 Alert", description = null }
+    "10" = { name = "Default budget alert (auto-created)", description = "Default budget alert policy automatically created by Cloudflare" }
+  }
+
+  account_id  = local.account_id
+  name        = each.value.name
+  description = each.value.description
+  alert_type  = "billing_budget_alert"
+  filters     = { total_spend_dollars = [each.key] }
+  mechanisms  = { email = [{ id = var.billing_alert_email }] }
+}

@@ -22,3 +22,14 @@ Thumbs.db
 
 # Agent-only workspaces; never committed.
 /docs/superpowers/
+
+# Terraform working directory, and local state, plan, variable, and crash log
+# files, which can hold sensitive values.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json
+/infra/**/*.log
+/infra/**/*.json
