@@ -389,11 +389,14 @@ fn browser_command(url: &str, github_url: &str) -> Option<std::process::Command>
 /// `index_url`: the `CABIN_REGISTRY_TOKEN` env override first (for
 /// eligible origins, see [`env_token_eligible`]), then the stored
 /// session for the URL's origin.  An expired stored session is
-/// surfaced as a warning and the client stays tokenless - reads on
-/// the hosted registry work anonymously, and an `auth-required`
-/// registry's 401 then carries the login advice.  Without any
-/// credential the read path is byte-identical to the
-/// unauthenticated flow.
+/// surfaced as a warning that names the `cabin login` fix, and the
+/// client stays tokenless.  Whether a tokenless read succeeds is the
+/// registry's authentication policy: a registry whose reads are
+/// public serves it, and one that requires a credential refuses it,
+/// with the advice its status and error code map to in
+/// `IndexHttpError` - a `registry_private_alpha` refusal advises no
+/// login.  Without any credential the read path is byte-identical to
+/// the unauthenticated flow.
 pub(crate) fn registry_auth_for_index_url(
     index_url: &str,
     user_chosen: bool,

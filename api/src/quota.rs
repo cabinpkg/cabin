@@ -572,12 +572,12 @@ pub fn check_pending_uploads(
 /// `(principal, cap)` pair for the governor's per-principal daily
 /// window.
 ///
-/// Tokened callers key on their registry user id.  Anonymous callers -
-/// the read plane is public - key on the client IP Cloudflare stamps on
-/// every edge request (`CF-Connecting-IP`, which the edge overwrites,
-/// so it is not caller-controlled).  They must be bounded by
-/// *something*: the deployed WAF rate limiter deliberately covers only
-/// the `/api/` write/auth surface, never
+/// Tokened callers key on their registry user id.  Anonymous callers,
+/// where the read plane admits them, key on the client IP Cloudflare
+/// stamps on every edge request (`CF-Connecting-IP`, which the edge
+/// overwrites, so it is not caller-controlled).  They must then be
+/// bounded by *something*: the deployed WAF rate limiter deliberately
+/// covers only the `/api/` write/auth surface, never
 /// `registry.cabinpkg.com` reads (`api-rate-limit` in
 /// `infra/core/security.tf`), so without this one unauthenticated
 /// caller could drain the shared `b_ordinary` pool and 503 everyone
