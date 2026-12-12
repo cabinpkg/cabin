@@ -72,22 +72,6 @@ pub fn upstream_archive_path(upstream: &cabin_core::UpstreamProvenance) -> PathB
     ))
 }
 
-/// Sibling `<dir>.partial.<pid>` scratch directory used while
-/// extracting a source tree before the atomic rename into place.
-///
-/// The process id keeps two concurrent Cabin processes populating the
-/// same cache entry from writing into each other's half-built tree:
-/// each builds its own, and the rename decides the winner.  The loser
-/// surfaces the rename failure rather than silently adopting a tree it
-/// did not build.  A crashed process leaves its scratch directory
-/// behind; the next run that picks up the same pid removes it before
-/// extracting.
-pub fn partial_dir_sibling(dir: &Path) -> PathBuf {
-    let mut s: OsString = dir.as_os_str().to_owned();
-    s.push(format!(".partial.{}", std::process::id()));
-    PathBuf::from(s)
-}
-
 /// Sibling `<source_dir>.ok` extraction-complete marker.  Kept as a
 /// sibling of the source tree (not a file inside it) so an extracted
 /// archive cannot forge the marker, and so `remove_dir_all` on the

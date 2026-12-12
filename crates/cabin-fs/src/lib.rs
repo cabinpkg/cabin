@@ -168,6 +168,23 @@ pub fn ignores_case(dir: &Path) -> Option<bool> {
     }
 }
 
+/// Whether a file-lock error means the file system has no file locks.
+/// std maps `ENOSYS` and `EOPNOTSUPP` to [`io::ErrorKind::Unsupported`],
+/// but not `ENOTSUP`, a distinct errno on macOS, whose `flock` returns
+/// it for a file system without advisory locks, nor Windows'
+/// `ERROR_INVALID_FUNCTION`, which a network share's `LockFileEx` can.
+#[must_use]
+pub fn locking_unsupported(err: &io::Error) -> bool {
+    #[cfg(unix)]
+    let unlockable = err.raw_os_error() == Some(libc::ENOTSUP);
+    // ERROR_INVALID_FUNCTION.
+    #[cfg(windows)]
+    let unlockable = err.raw_os_error() == Some(1);
+    #[cfg(not(any(unix, windows)))]
+    let unlockable = false;
+    unlockable || err.kind() == io::ErrorKind::Unsupported
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,5 +356,19 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let missing = dir.path().join("does-not-exist");
         assert_eq!(canonicalize_or_input(&missing), missing);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn enotsup_means_a_file_system_without_file_locks() {
+        let err = io::Error::from_raw_os_error(libc::ENOTSUP);
+        assert!(locking_unsupported(&err), "{err}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_invalid_function_means_a_file_system_without_file_locks() {
+        let err = io::Error::from_raw_os_error(1);
+        assert!(locking_unsupported(&err), "{err}");
     }
 }

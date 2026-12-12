@@ -124,6 +124,7 @@ version = "0.18.0"
 dependencies = [
  "atomic-write-file",
  "dunce",
+ "libc",
 ]
 
 [[package]]

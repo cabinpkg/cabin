@@ -249,10 +249,10 @@ pub fn stderr_with_wrapping_joined(assert: &assert_cmd::assert::Assert) -> Strin
 /// (`$CABIN_CACHE_HOME` ▶ `$XDG_CACHE_HOME/cabin` ▶
 /// `$HOME/.cache/cabin`) with nothing to resolve to in CI,
 /// where `XDG_CACHE_HOME` is unset.  Every test process shares this
-/// path, and two processes extracting the same archive at once race
-/// (the loser's rename fails; see `cabin_artifact`'s
-/// `ensure_source`), so a test that fetches passes its own
-/// `--cache-dir`, which takes precedence.
+/// path, and two processes extracting the same archive at once take
+/// turns only where the file system has file locks (see
+/// `cabin_artifact`'s `ensure_source`), so a test that fetches passes
+/// its own `--cache-dir`, which takes precedence.
 pub fn pin_test_cache_home(cmd: &mut Command) {
     cmd.env(
         "CABIN_CACHE_HOME",
