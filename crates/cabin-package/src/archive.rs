@@ -258,7 +258,7 @@ pub fn ensure_include_matched(
 }
 
 /// Build a deterministic `.zip` for `files`, following the strict
-/// registry archive profile (see `docs/remote-registry.md`).
+/// registry archive profile (`docs/archive-format.md`).
 ///
 /// `manifest_substitute`, when `Some`, replaces the `cabin.toml`
 /// entry's on-disk contents with the given bytes.  The staging layer

@@ -66,7 +66,7 @@ needs.
 ## Documentation
 
 - When the fix changes user-visible behavior or a documented contract, update
-  the document that states it (`docs/`, `api/docs/`, or a crate's `//!` docs)
+  the document that states it (`docs/` or a crate's `//!` docs)
   in the same patch.
 
 ## Commit message

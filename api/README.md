@@ -432,7 +432,11 @@ its `resolve` input, and `resolution` `reject` with a `reason` to refuse
 the name. Only the workflow's own OIDC identity can deliver a verdict.
 To verify another deployment, set the repository variables
 `REGISTRY_VERIFY_ORIGIN` and `REGISTRY_VERIFY_API_ORIGIN` together:
-each defaults to production on its own.
+each defaults to production on its own. The repository variables
+`VERIFY_RATIO_CAP`, `VERIFY_ABS_CAP_BYTES`, `VERIFY_MAX_ENTRIES`, and
+`VERIFY_MAX_PATH_LEN` set the archive size limits
+(`../docs/archive-format.md`, "Size limits"); an unset one keeps its
+default.
 `CLAIM_SKELETON_EXEMPT_SCOPES` lets one exact scope past the claim
 flow's confusability check: set it just before the legitimate claimant
 claims, and empty it afterwards.

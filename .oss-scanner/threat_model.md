@@ -12,7 +12,7 @@ docs and `crates/AGENTS.md` (crate ownership and boundaries),
 `docs/package-format.md` ("Extraction safety contract"), `docs/artifacts.md`
 ("Recipes"), `docs/build-scripts.md` ("Confinement"), `docs/config.md`
 (`[trust]`), `docs/remote-registry.md` (the protocol, its routes,
-authentication, and caps), `api/docs/archive-format.md`, `api/README.md`
+authentication, and caps), `docs/archive-format.md`, `api/README.md`
 ("Data policy", "Launch checklist", "The cost governor"), and the module table
 in `api/AGENTS.md`. Where this file, those documents, and the code disagree,
 judge the code against the documented contract; the disagreement itself may be
