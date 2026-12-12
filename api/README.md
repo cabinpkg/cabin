@@ -288,9 +288,7 @@ billed. Beyond what it prints:
   `cargo registry-migrate --remote`, and wipe again.
 - Republishing the ports afterwards needs Workers Paid: a publish pass
   over that many packages exceeds the free plan's 50 D1 queries an
-  invocation and never completes. A ports upload that failed can leave
-  the receipts lock held: reconcile the receipts log
-  (`cabin-ports/ports`, `docs/publishing.md`) before dispatching again.
+  invocation and never completes.
 - `cargo registry-wipe --local` resets the local `.wrangler/` state; a
   rerun of the smoke test wants it first.
 

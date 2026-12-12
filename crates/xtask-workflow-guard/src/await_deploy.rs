@@ -314,7 +314,7 @@ fn iteration(shell: &mut dyn Shell, sha: &str, repository: &str, n: usize) -> Op
     // ancestor gate: a queued or in-progress run whose head contains
     // this SHA (a rerun, or main already carrying the fix) delivers the
     // deploy on a later iteration, while failing here would strand this
-    // run - publishing is dispatch-only, so no push delivers another.
+    // run - a registry deploy landing later never restarts it.
     let (listed, pending) = shell.capture(
         &[
             "gh",
