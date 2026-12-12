@@ -117,6 +117,9 @@ standard precedence chain:
 4. **Default** - the build backend's own default (Ninja picks a value derived from the host's CPU
    count).
 
+`cabin publish` [verifies](package-format.md#publish-verification) as many packages at once as this
+allows, one per CPU by default.
+
 `<N>` must be a positive integer.  Cabin rejects `0`, negatives, and non-numeric values with a clear
 error before spawning anything:
 

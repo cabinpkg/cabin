@@ -157,11 +157,11 @@ pub(crate) fn run_ninja(
         .spawn()?;
 
     let stderr_thread = child.stderr.take().map(|stderr| {
+        // Locked a line at a time: the other stream of the child may be
+        // bound for stderr too (`Reporter::on_stderr`).
+        let mut sink = reporter.err();
         std::thread::spawn(move || {
             let mut captured = String::new();
-            // Locked a line at a time: the other stream of the child
-            // may be bound for stderr too (`Reporter::on_stderr`).
-            let mut sink = std::io::stderr();
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                 let _ = writeln!(sink, "{line}");
                 captured.push_str(&line);

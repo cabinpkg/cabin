@@ -379,9 +379,11 @@ every package of the invocation from the archive it staged, and tests every port
 consumers ([below](#port-consumer-tests)).  The archive is extracted into a
 temporary directory outside the checkout and built there with the default target selection of
 `cabin build`, so a file the archive lacks fails the publish however complete the checkout is.  The
-builds of one invocation take turns in one build directory: a dependency an earlier build built from
-the same sources in the same configuration, with its own dependencies built so too, is not built
-again, and every other package's outputs are removed before the build.  A failed build publishes
+packages of one invocation verify side by side, as many at once as a build runs
+[jobs](environment-variables.md#build-jobs-cabin_build_jobs-and---jobs) (one per CPU by default), and what each verification prints comes in one piece once it
+is done.  The builds of each such worker take turns in one build directory: a dependency an earlier
+build built from the same sources in the same configuration, with its own dependencies built so too,
+is not built again, and every other package's outputs are removed before the build.  A failed build publishes
 nothing, of any package of the invocation.
 
 A dry-run stops at the first package that fails, unless `--keep-going` is given; it then
