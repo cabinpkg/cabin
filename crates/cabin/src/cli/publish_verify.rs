@@ -15,10 +15,11 @@
 //! nothing local stands in for what the registry serves.  Apart from a
 //! port's consumer tests, no test target is built or run.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::num::NonZeroUsize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -29,7 +30,8 @@ use cabin_publish::{Built, GENERATED_CONSUMER};
 use camino::Utf8Path;
 
 use super::build_prep::{
-    DevActivation, PreparedWorkspace, WorkspacePipelineArgs, build_prepared, prepare_workspace_with,
+    DevActivation, PreparedWorkspace, WorkspacePipelineArgs, build_prepared,
+    prepare_workspace_with, resolve_build_configurations,
 };
 use super::config::{IndexSourceKind, ResolvedIndexSource};
 use super::resolve::Candidates;
@@ -125,7 +127,10 @@ pub(super) fn verify(
         names.insert(staged.name.clone());
     }
     let candidates_alone = file_registry(&registry)?;
-    let build_dir = scratch.path().join("build");
+    let build_dir = BuildDir {
+        path: scratch.path().join("build"),
+        built: RefCell::default(),
+    };
     let verify_one = |number: usize| -> Result<Built> {
         let (staged, manifest_path, target) = &batch[number];
         let target = target.as_ref().unwrap_or(&candidates_alone);
@@ -248,7 +253,7 @@ fn dependency_order(batch: &[(&StagedPackage, &Path, Option<ResolvedIndexSource>
 fn build(
     staged: &StagedPackage,
     work: &Path,
-    build_dir: &Path,
+    build_dir: &BuildDir,
     candidates: &Candidates<'_>,
     reporter: Reporter,
     color: cabin_core::ColorChoice,
@@ -285,11 +290,12 @@ fn build(
 /// and links its libraries from `tests/main.cc` and `tests/main.c`, and
 /// each consumer package, a directory of `tests` that holds a
 /// `cabin.toml`.  At least one consumer test must run on this platform.
+#[allow(clippy::too_many_arguments)]
 fn test_port(
     staged: &StagedPackage,
     tests: &Path,
     work: &Path,
-    build_dir: &Path,
+    build_dir: &BuildDir,
     candidates: &Candidates<'_>,
     timeout: Option<Duration>,
     reporter: Reporter,
@@ -506,20 +512,24 @@ fn test_port(
     Ok(built)
 }
 
+/// A build directory the verifications of a run take turns in.
+struct BuildDir {
+    path: PathBuf,
+    /// What each package output directory in it was built from.
+    built: RefCell<HashMap<PathBuf, String>>,
+}
+
 /// Prepare the workspace of `manifest` for a verifying build in
 /// `build_dir`, selecting `package` (else the default selection), and
 /// hand the build directory over to it.
 ///
 /// Every workspace a run verifies builds into one directory, in turn,
-/// so a package an earlier one built is not built again unless its
-/// commands or inputs changed, as in any incremental build.  Each
-/// workspace lies in a directory of its own, and a command names the
-/// sources it builds by their absolute paths, so none of its own
-/// outputs is taken for another's; a registry package's sources lie in
-/// the cache at the path of their checksum.
+/// so a package an earlier one built just as this one builds it is not
+/// built again.  Every other package's outputs are removed first
+/// ([`forget_other_builds`]).
 fn prepare(
     manifest: &Path,
-    build_dir: &Path,
+    build_dir: &BuildDir,
     package: Option<&str>,
     dev: DevActivation,
     candidates: &Candidates<'_>,
@@ -531,7 +541,7 @@ fn prepare(
             manifest_path: Some(manifest),
             offline: false,
             cache_dir: None,
-            build_dir: Some(build_dir),
+            build_dir: Some(&build_dir.path),
             locked: false,
             frozen: false,
             no_patches: true,
@@ -556,7 +566,101 @@ fn prepare(
     )?;
     let _handing_over = cabin_build::gc::BuildDirLock::exclusive(&prepared.build_root, || {})?;
     cabin_build::owner::hand_over(&prepared.build_root, &prepared.graph.root_dir)?;
+    forget_other_builds(&prepared, build_dir)?;
     Ok(prepared)
+}
+
+/// Remove each package output directory of `build_dir` that `prepared`
+/// would not build just as an earlier verification did: from the same
+/// sources, in the same configuration, with dependencies built so in
+/// turn.  An incremental build does not see every change: a header a
+/// build script writes only with some feature leaves the command that
+/// would find it as it was.  Nor does a package that `prepared` does
+/// not build keep its outputs where a path a command names could find
+/// them.
+fn forget_other_builds(prepared: &PreparedWorkspace, build_dir: &BuildDir) -> Result<()> {
+    let graph = &prepared.graph;
+    let configurations = |features, toolchain, build_flags| {
+        resolve_build_configurations(
+            graph,
+            features,
+            &prepared.profile,
+            toolchain,
+            build_flags,
+            prepared.no_pch,
+        )
+    };
+    let target = configurations(
+        &prepared.feature_resolution,
+        &prepared.prep.toolchain_summary,
+        &prepared.prep.build_flags,
+    )?;
+    let build_machine = match &prepared.build_context {
+        Some(context) => Some(configurations(
+            &context.features,
+            &cabin_core::ToolchainSummary::from_resolved_parts(
+                &context.toolchain,
+                prepared.prep.compiler_wrapper.as_ref(),
+            ),
+            &context.build_flags,
+        )?),
+        None => None,
+    };
+    // A registry package's sources lie at the path of their checksum,
+    // and every other package in a directory of its verification's own.
+    let source: Vec<String> = (graph.packages.iter().enumerate())
+        .map(|(index, package)| {
+            format!(
+                "{} {} {} {} {}",
+                package.package.name.as_str(),
+                package.package.version,
+                package.manifest_dir.display(),
+                target[&index].fingerprint,
+                build_machine
+                    .as_ref()
+                    .map_or("", |configurations| &configurations[&index].fingerprint),
+            )
+        })
+        .collect();
+    let profile_dir = cabin_build::layout::profile_dir(&prepared.build_dir, &prepared.profile.name);
+    let mut current = HashMap::new();
+    for (index, package) in graph.packages.iter().enumerate() {
+        let mut reached = BTreeSet::from([index]);
+        let mut next = vec![index];
+        while let Some(index) = next.pop() {
+            for edge in &graph.packages[index].deps {
+                if reached.insert(edge.index) {
+                    next.push(edge.index);
+                }
+            }
+        }
+        let mut built: Vec<&str> = reached
+            .iter()
+            .map(|&index| source[index].as_str())
+            .collect();
+        built.sort_unstable();
+        for build_context in [false, true] {
+            let dir = cabin_build::layout::package_dir(
+                &profile_dir,
+                build_context,
+                &package.package.name,
+            );
+            current.insert(dir, built.join("\n"));
+        }
+    }
+    let mut built = build_dir.built.borrow_mut();
+    for (dir, was) in built.iter() {
+        if current.get(dir) != Some(was) {
+            match fs::remove_dir_all(dir) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(err).context(format!("failed to remove {}", dir.display()));
+                }
+                _ => {}
+            }
+        }
+    }
+    *built = current;
+    Ok(())
 }
 
 /// Build `selectors` of `prepared` and run the `test` targets of its

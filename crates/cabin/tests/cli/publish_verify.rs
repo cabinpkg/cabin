@@ -1394,9 +1394,17 @@ defines = ["DEP_LOUD=1"]
             "#ifdef DEP_LOUD\nint dep_loud(void) { return 0; }\n#else\nint dep_plain(void) { return 0; }\n#endif\n",
         )
         .unwrap();
-    let batch = [("loud", "dep_loud"), ("plain", "dep_plain"), ("again", "dep_plain")];
+    let batch = [
+        ("loud", "dep_loud"),
+        ("plain", "dep_plain"),
+        ("again", "dep_plain"),
+    ];
     for (name, function) in batch {
-        let features = if name == "loud" { r#", features = ["loud"]"# } else { "" };
+        let features = if name == "loud" {
+            r#", features = ["loud"]"#
+        } else {
+            ""
+        };
         assert_fs::fixture::ChildPath::new(dir.path().join(name).join("cabin.toml"))
             .write_str(&format!(
                 r#"[package]
@@ -1455,5 +1463,110 @@ deps = ["acme/dep"]
             "Verifying acme/again 1.0.0",
         ],
         "{stdout}"
+    );
+}
+
+/// A package an earlier verification built otherwise is built afresh,
+/// though not one of its commands differs: here `acme/dep`'s build
+/// script writes the header its source looks for only with `strict`,
+/// which no depfile of the build without it named.
+#[test]
+fn a_package_built_otherwise_is_built_afresh() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let dep = assert_fs::fixture::ChildPath::new(dir.path().join("dep"));
+    dep.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "acme/dep"
+version = "1.0.0"
+license = "MIT"
+c-standard = "c11"
+
+[features]
+strict = []
+
+[target.dep]
+type = "library"
+sources = ["src/dep.c"]
+"#,
+        )
+        .unwrap();
+    dep.child("build.c")
+        .write_str(
+            r##"#define _CRT_SECURE_NO_WARNINGS
+#include <stdio.h>
+#include <stdlib.h>
+
+int main(void) {
+    const char *out = getenv("CABIN_OUT_DIR");
+    char path[4096];
+    FILE *file;
+    if (getenv("CABIN_FEATURE_STRICT")) {
+        snprintf(path, sizeof path, "%s/strict.h", out);
+        if (!(file = fopen(path, "w"))) return 1;
+        fputs("#error built with strict.h\n", file);
+        if (fclose(file) != 0) return 1;
+    }
+    if (!(file = fopen(getenv("CABIN_RESULT_FILE"), "w"))) return 1;
+    fprintf(file, "include-dir dep %s\n", out);
+    return fclose(file) != 0;
+}
+"##,
+        )
+        .unwrap();
+    dep.child("src/dep.c")
+        .write_str(
+            r#"#if __has_include(<strict.h>)
+#include <strict.h>
+#endif
+int dep(void) { return 0; }
+"#,
+        )
+        .unwrap();
+    for (name, features) in [("plain", ""), ("strict", r#", features = ["strict"]"#)] {
+        let consumer = assert_fs::fixture::ChildPath::new(dir.path().join(name));
+        consumer
+            .child("cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "acme/{name}"
+version = "1.0.0"
+license = "MIT"
+c-standard = "c11"
+
+[dependencies]
+"acme/dep" = {{ version = "1.0.0"{features} }}
+
+[target.{name}]
+type = "executable"
+sources = ["src/main.c"]
+deps = ["acme/dep"]
+"#
+            ))
+            .unwrap();
+        consumer
+            .child("src/main.c")
+            .write_str("int dep(void);\nint main(void) { return dep(); }\n")
+            .unwrap();
+    }
+    let mut cmd = publish(&dir.path().join("cache"));
+    cmd.args(["--dry-run", "--registry-dir"])
+        .arg(dir.path().join("registry"));
+    for name in ["dep", "plain", "strict"] {
+        cmd.arg("--manifest-path")
+            .arg(dir.path().join(name).join("cabin.toml"));
+    }
+    let output = cmd.output().unwrap();
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(!output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("Verifying acme/strict 1.0.0"), "{stdout}");
+    assert!(
+        stderr.contains("failed to verify `acme/strict 1.0.0`")
+            && format!("{stdout}{stderr}").contains("built with strict.h"),
+        "{stdout}{stderr}"
     );
 }
