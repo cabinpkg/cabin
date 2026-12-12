@@ -105,7 +105,8 @@ error: invalid CABIN_BUILD_JOBS value "many": invalid jobs value "many"; expecte
 
 Cabin passes the resolved value to Ninja as `-jN` and does not otherwise modify the parallelism
 story for compilers or linkers, except that the builds `cabin publish` verifies side by side also
-pass Ninja `-l` with the CPU count ([package format](package-format.md#publish-verification)).
+pass Ninja `-l` with the CPU count, on Windows just under one more
+([package format](package-format.md#publish-verification)).
 For `cabin test` it limits the build phase only; how many test executables run at once is
 `--test-jobs`, which no environment variable or config setting changes (see
 [testing](testing.md#concurrency-and-timeouts)).

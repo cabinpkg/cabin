@@ -528,10 +528,11 @@ thread_local! {
     static SHARING_THE_CPUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Run `f` with each Ninja run it starts holding back new jobs while
-/// the system's load average is over its CPU count (Ninja's `-l`, which
-/// still starts one when none runs): for builds that run side by side,
-/// which would each run as many jobs as alone.
+/// Run `f` with each Ninja run it starts under a load limit
+/// ([`ninja_load_arg`]; Ninja still starts a job when none runs): for
+/// builds that run side by side, which would each run as many jobs as
+/// alone.  Each run applies its own limit; Cabin sets no job limit
+/// shared by them all.
 pub(crate) fn sharing_the_cpus<T>(f: impl FnOnce() -> T) -> T {
     struct Restore(bool);
     impl Drop for Restore {
@@ -543,11 +544,23 @@ pub(crate) fn sharing_the_cpus<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// Ninja's load limit for a run on this thread ([`sharing_the_cpus`]).
+/// Ninja's load limit for a run on this thread ([`sharing_the_cpus`]):
+/// the CPU count.  Ninja 1.12 and later start jobs only while the limit
+/// is a whole one over the load.  On Windows the load is the CPUs busy,
+/// zero when a run first looks, and, where Ninja counts the CPUs Cabin
+/// does, never over their count; there the limit is just under one more,
+/// so a run holds back once nearly every CPU is busy rather than with one
+/// idle (on four CPUs the count itself held back above 75% busy and cost
+/// a tenth of the time), and Ninja 1.11 and earlier, which compare the
+/// load with the limit, never hold back.
 fn ninja_load_arg() -> Option<String> {
     SHARING_THE_CPUS.get().then(|| {
         let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-        format!("-l{cpus}")
+        if cfg!(windows) {
+            format!("-l{cpus}.9")
+        } else {
+            format!("-l{cpus}")
+        }
     })
 }
 
@@ -863,12 +876,18 @@ fn write_and_run(
 mod tests {
     use super::*;
 
-    /// Only runs sharing the CPUs get a load limit, at the CPU count.
+    /// Only runs sharing the CPUs get a load limit: the CPU count, on
+    /// Windows just under one more.
     #[test]
     fn runs_sharing_the_cpus_hold_back_jobs_under_load() {
         let cpus = std::thread::available_parallelism().unwrap();
+        let limit = if cfg!(windows) {
+            format!("-l{cpus}.9")
+        } else {
+            format!("-l{cpus}")
+        };
         assert_eq!(ninja_load_arg(), None);
-        assert_eq!(sharing_the_cpus(ninja_load_arg), Some(format!("-l{cpus}")));
+        assert_eq!(sharing_the_cpus(ninja_load_arg), Some(limit));
         assert_eq!(ninja_load_arg(), None);
     }
     use cabin_core::{

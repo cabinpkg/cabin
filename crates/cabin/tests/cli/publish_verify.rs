@@ -1430,8 +1430,9 @@ fn packages_verify_side_by_side_and_report_in_one_piece() {
     assert_eq!(compiled, expected, "{stdout}");
 }
 
-/// Builds that verify side by side hold back jobs while the load is
-/// over the CPU count; one at a time, they do not.
+/// Builds that verify side by side hold back jobs under load (Ninja's
+/// `-l` at the CPU count, on Windows just under one more); one at a time,
+/// they do not.
 #[test]
 fn side_by_side_builds_hold_back_jobs_under_load() {
     let cpus = std::thread::available_parallelism().unwrap();
@@ -1458,7 +1459,11 @@ fn side_by_side_builds_hold_back_jobs_under_load() {
             .filter(|argv| argv.contains(&format!("-j{jobs}").as_str()))
             .collect();
         assert_eq!(builds.len(), 2, "{record}{output:?}");
-        let limit = format!("-l{cpus}");
+        let limit = if cfg!(windows) {
+            format!("-l{cpus}.9")
+        } else {
+            format!("-l{cpus}")
+        };
         for argv in builds {
             let limits: Vec<_> = argv.iter().filter(|arg| arg.starts_with("-l")).collect();
             let expected: &[&&str] = if limited { &[&limit.as_str()] } else { &[] };

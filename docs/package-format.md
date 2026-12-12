@@ -370,8 +370,9 @@ temporary directory outside the checkout and built there with the default target
 packages of one invocation verify side by side, as many at once as the user's configuration sets
 [build jobs](environment-variables.md#build-jobs-cabin_build_jobs-and---jobs) (one per CPU when it
 sets none), each in build directories of its own; each of their builds runs as many jobs as it
-would alone, but while the system's load average is over its CPU count starts a job only when it
-runs none (Ninja's `-l`).  A port's consumer
+would alone, but under a load limit of the CPU count, on Windows just under one more (Ninja's `-l`,
+tuned for Ninja 1.12 or later; on Windows an older Ninja seldom holds back).  Each build applies its
+own limit; Cabin sets no job limit shared by them all.  A port's consumer
 tests run one at a time.  With more than one at once, what each verification prints comes in one
 piece once it is done, and a failure whose diagnostic does not name its package is preceded by a
 line that does.  A failed build publishes nothing, of any package of the invocation.
