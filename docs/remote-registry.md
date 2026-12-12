@@ -714,13 +714,9 @@ see while awaiting any verdict.
 These routes serve the registry's verifier, not `cabin`.  A token with the `verify` scope may list
 pending revisions and download their artifacts (ordinary tokens cannot; rejected revisions are
 downloadable by no one), and it gates the two admin listings, which authenticate with the same
-`Authorization: Bearer` mechanism on the same API origin.  On the hosted registry the verdict
-route takes no registry token: its bearer is a GitHub Actions OIDC JWT from the one verifier
-workflow the deployment trusts, identified by its repository owner's and repository's immutable
-numeric ids, workflow file, and git ref, with the dedicated audience `cabinpkg.com/verifier`, so a token minted for the
-trusted-publishing exchange is dead here and vice versa.  Each JWT's `jti` is
-accepted once; replaying one - like any other authentication failure on this route - answers the
-registry's uniform `401`.
+`Authorization: Bearer` mechanism on the same API origin.  How the verdict route authenticates
+its verifier is the registry's own choice; the hosted registry accepts a verdict only from its own
+verification workflow, and any other credential gets its uniform `401`.
 
 ```text
 GET /api/v1/admin/versions?status=pending
