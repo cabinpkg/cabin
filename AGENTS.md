@@ -158,8 +158,14 @@ evidence of current behavior, not proof that the behavior is correct.
   where they occur. Preserve accurate distinctions between implemented,
   published, and verified behavior.
 - Preserve user-facing compatibility boundaries, reproducible measurements,
-  release notes, and migration guidance. Avoid duplicated explanations and
-  do not relocate obsolete design history into new public archive pages.
+  release notes, and migration guidance. Do not relocate obsolete design
+  history into new public archive pages.
+- Write for the reader who acts on a passage, and keep each fact in the one
+  page that owns it: link there instead of restating it, though a short
+  warning may repeat where the reader acts. The owning page keeps the
+  contract, its rationale, and any recovery steps. Do not copy setting
+  inventories, workflow job summaries, test lists, or source code into
+  prose; a reader must not need the Rust or Terraform source to use Cabin.
 
 ## Git and pull requests
 
