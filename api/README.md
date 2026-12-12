@@ -24,65 +24,20 @@ routes and storage formats may change without migration paths. Use of the
 hosted service is governed by the
 [Usage Policy](https://cabinpkg.com/policies).
 
-## Deployment
+## Accounts and tokens
 
-One deployment, one top-level `wrangler.jsonc` configuration (no wrangler
-environments, no `--env`), running under its final production names while
-the registry remains closed to allowlisted maintainers:
+[`../docs/remote-registry.md`](../docs/remote-registry.md) specifies how
+clients get tokens - [`cabin login`](../docs/remote-registry.md#cabin-login-and-cabin-logout)
+and [login sessions](../docs/remote-registry.md#login-sessions) for people,
+[trusted publishing](../docs/remote-registry.md#trusted-publishing) for CI -
+and how [scopes](../docs/remote-registry.md#scopes) are claimed and who may
+publish under them; the [Usage Policy](https://cabinpkg.com/policies) sets
+the ownership rules. The registry stores only each token's SHA-256 hash.
 
-| | |
-| --- | --- |
-| Index domain | `registry.cabinpkg.com` |
-| Browser/API origin | `https://cabinpkg.com` (zone route `/api/*`) |
-| D1 database | `registry` |
-| R2 buckets | `registry-archives`, `registry-uploads`, `registry-download-logs`, `registry-index` |
-
-## Getting a token
-
-The registry's authentication mechanisms are specified in
-[`../docs/remote-registry.md`](../docs/remote-registry.md), the
-authoritative protocol document: trusted publishing for CI, and
-login-session tokens for interactive use. The mutation surface's uniform
-`401` carries a `WWW-Authenticate` challenge naming that document's login
-URL - the same URL `cabin login` prints. The registry stores only a
-token's SHA-256 hash; a minted plaintext is shown exactly once.
-
-Sign-in is restricted to the numeric GitHub user ids listed in
-`ALLOWED_GITHUB_IDS` (a plain var in `wrangler.jsonc`); adding a user later
-means adding their numeric id there and redeploying. The first sign-in
-creates a registry-native user - it additionally requires the GitHub
-account to be at least 90 days old (`src/signup.rs`; a younger account
-is told the date it becomes eligible) - bound to the GitHub account
-through the `identities` table - the numeric id (never the login, which can be renamed
-and reassigned) is the external identity, and everything package- or
-token-related keys on the registry's own user id.
-Sign-in and `cabin login` ask GitHub for the `user:email` scope only, and the registry keeps the
-account's verified primary address in `users.notification_email` as the
-address for notices about it (`src/notification_email.rs`;
-[`../docs/remote-registry.md`](../docs/remote-registry.md),
-"Notification address"). The batch that makes an event true - an
-account's creation, a revision's archive recorded, a change of a yank
-flag, a scope's claim, a member's addition or removal - records the
-mail it owes in `notifications`, and the cron sends what is owed
-(`src/notifications.rs`; "Notifications" below).
-Package names are scoped (`<scope>/<name>`), and publish/yank
-authorization is per scope: the token's user must be a member of the
-target scope. A scope is claimed from the website
-(`https://cabinpkg.com/api/auth/claim/<scope>`) by proving control of the
-same-named GitHub account through a dedicated OAuth roundtrip: the
-scope must be your own login (lowercased) or an organization you are an
-active admin of. The claim freezes the scope string to that account's
-**numeric** GitHub id forever - a later GitHub account reusing the
-login can never re-claim it, and disputes are handled manually by the
-operator. Scope owners manage members through the session API
-(members are added by GitHub numeric id and must have signed in once,
-and a scope's additions stop at a daily limit,
-`quota::SCOPE_GRANT_MAILS_PER_DAY`);
-authorization consults only registry-side membership, never a live
-GitHub call, and the proof automation is GitHub-only by policy even
-though the schema is provider-neutral. Per-package ownership within a
-scope is intentionally out of scope: every member can act on every
-package under the scope.
+During the private alpha the registry admits only the accounts whose
+numeric GitHub ids `ALLOWED_GITHUB_IDS` lists, a plain var in
+`wrangler.jsonc`: admitting an account means adding its id there and
+deploying.
 
 ## Development
 
@@ -95,25 +50,12 @@ cargo kani                                # proof harnesses (`cargo install kani
 (cd .. && CABIN_REGISTRY_SMOKE_TOKEN=cabin_smoke cargo registry-smoke)  # end-to-end, local
 ```
 
-`cargo registry-smoke` runs two `wrangler dev` instances - one per hostname
-role, the website role's only forwarding to the registry role's worker,
-which alone opens the local D1, R2 and governor state under `.wrangler/` -
-and checks
-`/healthz`, the mutation surface's uniform `401` with its byte-identical
-`WWW-Authenticate` challenge, the hostname dispatch (no read plane on the
-website origin, no API surface on the registry domain), the OAuth and
-session planes' refusals and cookie attributes, the read plane's
-private-alpha refusals (anonymous and unadmitted callers alike),
-claim -> publish -> fetch end to end - the scope-claim flow against a
-local GitHub mock (self-claim, org claim, refusals) and membership
-management through the session API, then the full publish / yank flow
-on the website origin under the just-claimed scope (first publish,
-idempotent re-publish, immutability conflict, yank transitions,
-artifact checksum) -
-and the verification lifecycle (pending -> verify -> resolvable with a
-verify-scoped token, plus the reject -> refund -> republish
-flow). Prerequisites: `rustup target add wasm32-unknown-unknown`
-and Node, then `npm ci --ignore-scripts` in this directory (again after
+`cargo registry-smoke` runs the Worker locally under two `wrangler dev`
+instances, one per hostname role, with the local D1, R2 and governor
+state under `.wrangler/`, and drives the protocol end to end against a
+local GitHub mock: the private-alpha refusals, sign-in, scope claims and
+membership, publish, yank and verification. Prerequisites:
+`rustup target add wasm32-unknown-unknown` and Node, then `npm ci --ignore-scripts` in this directory (again after
 `package-lock.json` changes) to install the wrangler `package.json` pins,
 and `cargo install worker-build@=0.8.5 --locked`, the version CI
 installs: every `wrangler dev` and `wrangler deploy` runs
@@ -132,21 +74,9 @@ with the alias when the canonical metadata format changes intentionally.
 
 This directory is a standalone Cargo workspace, excluded from the root
 workspace: `cargo build`/`cargo test` at the repository root never touch it.
-CI gates `.github/workflows/registry.yml`'s jobs on registry-relevant
-changes (the `registry` filter in `.github/path-filters.yml`; the build
-and Kani jobs on the narrower `registry-build` filter, the TLC jobs on
-the narrower `tlc` filter), except `merge-readiness`, which runs the
-deploy's migrations gate on every pull request and merge group, so a
-stale `migrations-applied` stamp blocks unrelated merges too; a run on
-`main` also deploys the Worker (its `deploy-registry` job, which ships
-the artifact the secret-free `build-registry-worker` job built), unless a
-newer registry-relevant commit superseded it (green, Deploy step
-skipped, the newer run deploys) or unapplied D1 migrations block it
-(red). A deploy that exits 0 still fails the job unless Cloudflare then
-shows the run's tagged version serving all traffic. That deploy never
-applies D1 migrations; those stay manual ("Deploys and migrations"
-below).
-
+A merge to `main` that changes the Worker deploys it, and a stale
+`migrations-applied` stamp on `main` blocks every other merge ("Deploys and
+migrations" below).
 
 ## Operations
 
