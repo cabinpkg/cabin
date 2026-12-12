@@ -1,5 +1,5 @@
 //! The upstream pass: rebuild the package a recipe describes from the
-//! pinned upstream archive the workflow downloaded
+//! pinned upstream archive `cargo registry-verify` downloaded
 //! (`docs/remote-registry.md`, "The verifier's checks").
 //!
 //! The consistency pass already proved the stored metadata is what
@@ -157,8 +157,9 @@ fn recipe_reason(err: RecipeError) -> Result<Reason, VerifyError> {
 }
 
 /// Scratch directory the upstream archive extracts into: a sibling
-/// of the downloaded file, so the workflow's per-version workdir
-/// cleanup removes it even if this process dies mid-pass.
+/// of the downloaded file, so the cleanup of `cargo registry-verify`'s
+/// per-version work directory removes it even if this process dies
+/// mid-pass.
 fn scratch_dir(upstream_archive: &Path) -> PathBuf {
     let mut name = upstream_archive
         .file_name()

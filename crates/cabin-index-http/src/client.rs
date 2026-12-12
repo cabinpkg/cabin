@@ -272,8 +272,9 @@ impl HttpClient {
             //   breaker: reads are refused service-wide until the
             //   budget window resets.
             // - `429` + `read_rate_limited` is the governor's per-caller
-            //   fairness refusal: with public reads every caller -
-            //   tokened or anonymous - has a daily cache-miss window.
+            //   fairness refusal: every caller - tokened, or anonymous on
+            //   a registry whose reads are public - has a daily
+            //   cache-miss window.
             //
             // `503` is a status Cloudflare's own edge and runtime also
             // emit, so the envelope `code`, not the status, is what
@@ -903,9 +904,10 @@ mod tests {
     }
 
     /// The governor's per-caller fairness refusal: a coded `429`
-    /// carries the daily window's reset in `Retry-After`, and with
-    /// public reads it reaches anonymous consumers who cannot fix it
-    /// by logging in - the rendering must say what resets and when.
+    /// carries the daily window's reset in `Retry-After`, and on a
+    /// registry whose reads are public it can reach anonymous consumers
+    /// who cannot fix it by logging in - the rendering must say what
+    /// resets and when.
     /// An uncoded 429 stays the generic server error.
     #[test]
     fn get_bytes_maps_a_coded_429_to_read_rate_limited() {
