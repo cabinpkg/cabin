@@ -5,8 +5,8 @@ Cabin ships two CLI subcommands that emit artifacts package managers usually wan
 - `cabin compgen` - shell completion scripts (bash, zsh, fish, powershell, elvish);
 - `cabin mangen` - man pages (`cabin(1)` plus one `cabin-<sub>(1)` per top-level subcommand).
 
-Both commands derive every byte of output from the canonical `clap::Command` tree returned by
-`Cli::command()`.  There are no hand-written completion scripts and no hand-written man pages.
+Both commands derive every byte of output from Cabin's own command-line definition.  There are no
+hand-written completion scripts and no hand-written man pages.
 
 `compgen` and `mangen` are aimed at downstream packagers, so they are hidden from `cabin --help` to
 keep the day-to-day listing short.  They are still listed by `cabin --list`, still parse normally,
@@ -15,7 +15,6 @@ help view omits them.
 
 The two commands bound themselves to completion and man-page generation: they do not write a
 Homebrew formula, publish to a registry, attach release binaries, or perform deployment integration.
-Release binary packaging is handled separately by the repository's tag-triggered workflow.
 
 ## Shell completions
 
@@ -103,6 +102,5 @@ cabin mangen --output-dir /usr/local/share/man/man1
 - Both commands are deterministic for the same `cabin` binary: running them twice in a row produces
   identical output.
 - Bundling the generated completion and man-page artifacts into a Homebrew formula, deb / rpm
-  package, or release tarball is a downstream concern.  The repository's tag-triggered release
-  workflow packages and attests the Cabin binary archives, but it does not run `cabin compgen` /
-  `cabin mangen` or attach those generated files.
+  package, or release tarball is a downstream concern: Cabin's release archives do not include the
+  generated completion scripts or man pages.

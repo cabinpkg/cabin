@@ -68,7 +68,7 @@ those archives' files under a `pkg/` top directory as zip and tar for
 the extraction targets, writes the patch seeds with `git diff` against
 a copy of the harness's tree, and collects every `cabin.toml` under
 `examples/` and `<dir>`, the pinned foundation ports
-([`docs/foundation-ports.md`](../docs/foundation-ports.md#the-pinned-catalog)).
+([`examples/README.md`](../examples/README.md#running-every-examples-tests-through-cargo)).
 `dicts/` holds the libFuzzer dictionaries.
 
 The fuzz crate has its own `Cargo.lock`; Dependabot updates it

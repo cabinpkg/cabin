@@ -237,10 +237,3 @@ for a `cabin build`, `cabin check`, or `cabin run` that names a test or an examp
   test case per executable.
 - It does not filter test cases inside an executable itself - `--test <NAME>` selects whole `test`
   targets; arguments after `--` let the test framework filter its own cases.
-
-## Contributing tests to Cabin
-
-The rules for writing Cabin's *own* test suite - environment isolation via the shared `cabin()`
-helper, tool-availability gating, host-path and driver-name conventions, and the CI portability
-boundary - are contributor guidance, not part of the `cabin test` user surface.  They live in
-[`crates/AGENTS.md`](https://github.com/cabinpkg/cabin/blob/main/crates/AGENTS.md).

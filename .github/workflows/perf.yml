@@ -1,6 +1,6 @@
 name: Performance
 
-# Not a required check; see docs/performance.md "In CI".
+# Not a required check.
 on:
   pull_request:
     paths:

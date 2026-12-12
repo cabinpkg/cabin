@@ -41,6 +41,8 @@ directory.
 
 - Render the repository-root `../docs/*.md` files; do not maintain a website
   copy. Add each new top-level docs page to `src/lib/docsNav.ts`.
+- Read `../docs/AGENTS.md` before changing `../docs/`. The docs loader
+  excludes it, so it never becomes a page.
 - Preserve the Markdown processor's relative `.md` link rewriting and linked
   heading IDs when changing docs rendering. `npm run verify:docs-links` checks
   the generated links.

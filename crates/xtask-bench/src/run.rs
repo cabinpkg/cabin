@@ -550,6 +550,9 @@ fn samples(runs: &[Measurement]) -> Samples {
     };
     Samples {
         wall_s: all(|m| Some(m.time_wall_clock.value)),
+        // Zero CPU time stays: Windows charges it in clock ticks, so a
+        // short run can read zero, and a failed Windows job query, which
+        // hyperfine also writes as zero, cannot be told apart from it.
         user_s: all(|m| Some(m.time_user.value)),
         system_s: all(|m| Some(m.time_system.value)),
         peak_rss_bytes: all(|m| m.memory_peak_resident.as_ref().map(|q| q.value)),

@@ -1,5 +1,31 @@
-//! `cargo perf`: Cabin's end-to-end benchmark harness.  See
-//! `docs/performance.md` for the workflows.
+//! `cargo perf`: Cabin's end-to-end benchmark harness.  It times
+//! commands with hyperfine 2 (`cargo install hyperfine --locked`) and
+//! needs Ninja and a C/C++ compiler.  From the repository root:
+//!
+//! ```text
+//! cargo perf list                     # [smoke] marks the quick subset
+//! cargo perf run --smoke              # check each quick scenario
+//! cargo perf run --base origin/main   # build both, time, compare
+//! cargo perf run --save-baseline before
+//! git switch my-change
+//! cargo perf run --out target/perf/after
+//! cargo perf compare before-candidate target/perf/after/candidate.json
+//! ```
+//!
+//! Compare binaries timed by one `run` (`--base`, or several `--cabin`):
+//! their runs interleave, so load reaches both alike, while a saved
+//! baseline was timed under another moment's load and can show a false
+//! difference.  On a noisy host close heavy applications, keep a laptop
+//! on power, and trust retired instructions before wall time; on macOS
+//! they count Cabin's own process only.
+//!
+//! To profile, build line tables with `cargo build --profile profiling
+//! -p cabinpkg` and wrap `cargo perf exec build/noop-cxx --cabin
+//! target/profiling/cabin --repeat 200` in samply or `perf record -g
+//! --call-graph dwarf`.  A one-process tool (Instruments, heaptrack)
+//! runs `<repo>/target/profiling/cabin build --no-compiler-wrapper`
+//! itself, from the directory `exec` prints and in your own
+//! environment.
 
 mod ports;
 mod report;
@@ -74,9 +100,9 @@ struct RunArgs {
     /// few for a comparison to show a difference.
     #[arg(long)]
     smoke: bool,
-    /// Include the foundation-port scenarios, staged from this ports
-    /// directory of the pinned catalog (docs/foundation-ports.md, "The
-    /// pinned catalog"); downloads upstream archives on first use.
+    /// Include the foundation-port scenarios, staged from this `ports/`
+    /// directory of a cabin-ports/ports checkout at the commit
+    /// `ports-revision` pins; downloads upstream archives on first use.
     #[arg(long, value_name = "DIR")]
     ports: Option<PathBuf>,
     /// A prebuilt binary to measure, as `LABEL=PATH`; repeatable.

@@ -185,7 +185,7 @@ assert_is_empty = "allow"
 lto = "thin"
 
 # The release build plus line tables, so profilers can symbolize it
-# (docs/performance.md, "Profiling").
+# (`cargo perf`'s crate docs, crates/xtask-bench).
 [profile.profiling]
 inherits = "release"
 debug = "line-tables-only"

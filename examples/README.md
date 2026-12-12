@@ -83,8 +83,19 @@ The tests copy each example into a temporary directory before building, so the s
 accumulates build output.  Tests that compile real sources fail with a clear message when Ninja or
 a C/C++ compiler is missing.  The tests
 for the examples consuming `cabin-ports/*` packages are `#[ignore]`d because they need outbound
-network; run them with `FOUNDATION_PORTS_DIR=<dir> cargo test --test cabin_examples -- --ignored`,
-where `<dir>` holds the pinned foundation ports
-([`docs/foundation-ports.md`](../docs/foundation-ports.md#the-pinned-catalog)).  They publish those
-ports into a local file registry as recipes, beside the pinned upstream archives they download,
-and build each example against that registry with `--index-path`.
+network.  They take the `ports/` directory of a checkout of the
+[`cabin-ports/ports`](https://github.com/cabin-ports/ports) commit that the repository-root
+`ports-revision` file pins, which must be on that repository's `main`:
+
+```sh
+git clone https://github.com/cabin-ports/ports ../cabin-ports
+git -C ../cabin-ports merge-base --is-ancestor "$(cat ports-revision)" origin/main
+git -C ../cabin-ports checkout --detach "$(cat ports-revision)"
+FOUNDATION_PORTS_DIR=../cabin-ports/ports cargo test --test cabin_examples -- --ignored
+```
+
+They publish those ports into a local file registry as recipes, beside the pinned upstream archives
+they download, and build each example against that registry with `--index-path`.
+`cargo perf run --ports` and `cargo fuzz-seeds --ports` take the same directory; neither the `cabin`
+CLI nor the website reads the pin, which moves only through a pull request to a newer commit on that
+`main`.
