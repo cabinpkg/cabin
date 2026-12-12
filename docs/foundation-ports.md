@@ -75,49 +75,20 @@ amalgamation, for example); prefer `.tar.gz` when the upstream publishes one.
 
 ### Manifest
 
-`zlib`'s manifest declares a single `library` target with the 15 canonical zlib C sources and the
-archive root on the include path.  The target key is the artifact stem, so it is `z` (producing
-`libz.a` / `z.lib`), not `zlib`.  A port is a published package, so it declares a
-[`license`](manifest.md#license), the terms upstream states for the files the package includes:
-
-```toml
-[package.upstream]
-url = "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz"
-checksum = "sha256:9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
-format = "tar.gz"
-strip-prefix = "zlib-1.3.1"
-
-[package]
-name = "cabin-ports/zlib"
-version = "1.3.1"
-license = "Zlib"
-
-[target.z]
-type = "library"
-sources = [
-    "adler32.c", "compress.c", "crc32.c", "deflate.c",
-    "gzclose.c", "gzlib.c", "gzread.c", "gzwrite.c",
-    "infback.c", "inffast.c", "inflate.c", "inftrees.c",
-    "trees.c", "uncompr.c", "zutil.c",
-]
-include-dirs = ["."]
-c-standard = "c11"
-links = "z"
-```
-
-Library ports claim the native identity they embody via [`links`](manifest.md#links) (`zlib`
-claims `"z"`, `libpng` claims `"png"`), judged against upstream conventions - the identity, not the
-target key, and only where a real native library exists.  Header-only ports claim nothing, and an
-alternative implementation with its own symbol namespace claims its own identity (`miniz` claims
-`"miniz"`, not `"z"`: its objects export only `mz_*` symbols).
+[`ports/zl/zlib/1.3.1/cabin.toml`](https://github.com/cabin-ports/ports/blob/main/ports/zl/zlib/1.3.1/cabin.toml)
+is a typical port manifest: the pinned upstream archive, the package identity and
+[`license`](manifest.md#license), an [`include`](manifest.md#package) list that keeps upstream's
+`contrib/` out of the package, one `library` target keyed `z` that compiles zlib's C sources with
+the archive root on the include path and claims the `"z"` [`links`](manifest.md#links) identity,
+and a Unix-only define its sources need.  [Publishing ports as registry
+packages](#publishing-ports-as-registry-packages) gives the rules a port manifest must meet.
 
 ## Materialization pipeline
 
 A port is published as a [recipe](artifacts.md#recipes), and its source tree is assembled from
-the upstream archive it pins by `cabin_artifact::materialize_upstream` - the one upstream
-materialization pipeline, which the Cabin that builds the port runs and the hosted registry's
-external verifier runs on the same recipe.  What builds is therefore assembled by exactly what
-verifies:
+the upstream archive it pins by Cabin's one upstream materialization pipeline, which the Cabin that
+builds the port runs and the hosted registry's external verifier runs on the same recipe.  What
+builds is therefore assembled by exactly what verifies:
 
 1. Fetch the pinned archive.  Published provenance pins a credential-free `https://` URL, and the
    download sends none of the user's.  It follows at most ten redirects, each of which must lead to an
@@ -173,9 +144,8 @@ A build keeps the upstream archive a port pins in Cabin's artifact cache, as
 `<cache>/upstream/sha256/<hex>.tar.gz` (or `<hex>.zip` for zip sources), keyed by the declared
 SHA-256 ([`artifacts.md`](artifacts.md#cache-layout)).
 
-The cache root resolution follows the documented chain: `--cache-dir` - > `CABIN_CACHE_DIR` - >
-`CABIN_CACHE_HOME` - > `$XDG_CACHE_HOME/cabin` - > `$HOME/.cache/cabin`.  The default on a Unix-like
-system with no overrides is `$HOME/.cache/cabin/`, so such an archive lives at
+By default on a Unix-like system ([cache location](artifacts.md#cache-layout)), such an archive
+lives at
 `~/.cache/cabin/upstream/sha256/<hex>.tar.gz`.  The cache is shared across projects on the
 same machine - content is checksum-addressed, and every entry is re-hashed against the declared
 pin before use, so a stale or corrupt entry is a miss, never a substitution.
@@ -188,8 +158,7 @@ pin before use, so a stale or corrupt entry is a miss, never a substitution.
   manifest reference ([`manifest.md`](manifest.md#packageupstream)), which the hosted registry's
   external verifier checks against the pinned upstream archive.  `cabin publish` and the hosted
   registry accept the table from the `cabin-ports` scope alone, and require it there.
-- Not a submission queue.  New foundation ports require a curated review; this directory is
-  intentionally small.
+- Not a submission queue.  New foundation ports require a curated review.
 - Not a vehicle for binary distribution.  Only source archives are supported.
 - Not a license clearance.  A port's `license` is a best effort that no review certifies
   ([`manifest.md`](manifest.md#license)).  The ports' maintainers publish the recipe and answer
@@ -220,19 +189,21 @@ as an ordinary registry package under the **`cabin-ports`** scope, as a
 that repository's workflows ([Publish automation](#publish-automation)).  The rules that manifest
 must meet:
 
-- **Identity.**  `cabin-ports/<name>`, declared by the manifest itself, with `<name>` spelled
-  exactly as the port directory (`cjson/` declares `cabin-ports/cjson`; the upstream `cJSON`
-  spelling stays in the upstream URL and sources).  That repository's CI refuses a manifest whose
-  name or version disagrees with its directories.  The published version is the upstream version,
-  verbatim.
+- **Identity.**  `cabin-ports/<name>` and the upstream version, verbatim, fixed by the port's
+  directories ([Anatomy](#anatomy-of-a-foundation-port)): `cjson/` declares `cabin-ports/cjson`,
+  and the upstream `cJSON` spelling stays in the upstream URL and sources.
 - **Target keys.**  A target key directly determines its artifact stem, so a port states the
   intended native artifact name directly: `cabin-ports/zlib` keys its sole library target `z`
   (producing `libz.a` / `z.lib`), `cabin-ports/googletest` keys its target `gtest`.  No target
   mangling and no output-name mechanism exist; the key *is* the stem.
-- **Links identities.**  A declared [`links`](manifest.md#links) claim is independent of the target
-  key.  The two often coincide (`z`, `png`) but need not - `cabin-ports/catch2` keys its target
-  `catch2` while claiming `"Catch2"`, upstream's case-sensitive library name.  The
-  post-resolution uniqueness check reads the published claims from the index.
+- **Links identities.**  A library port claims the native identity it embodies with
+  [`links`](manifest.md#links), judged against upstream conventions and only where a real native
+  library exists.  The claim is independent of the target key: the two often coincide (`z`,
+  `png`) but need not - `cabin-ports/catch2` keys its target `catch2` while claiming `"Catch2"`,
+  upstream's case-sensitive library name.  Header-only ports claim nothing, and an alternative
+  implementation with its own symbol namespace claims its own identity (`miniz` claims `"miniz"`,
+  not `"z"`: its objects export miniz's own symbols, not zlib's).  The post-resolution uniqueness check reads
+  the published claims from the index.
 - **Provenance.**  A port declares `[package.upstream]`, `[[package.upstream.copy]]`, and
   `[package.upstream].patches` itself and publishes them verbatim, so the hosted registry's
   verifier and each user's Cabin rebuild the same tree from the upstream archive.  The patch
@@ -250,18 +221,18 @@ itself.
 
 Each version stands alone - published verbatim and verified on its own targets - so two versions of
 one port may expose different library targets.  Before it publishes a port, `cabin publish`
-rebuilds it from its recipe, as a consumer's build does, and runs its consumer tests
-([Port consumer tests](package-format.md#port-consumer-tests)): a generated consumer compiles and
-runs `tests/main.cc` and `tests/main.c`, as the languages of their interfaces call for, against
-the libraries the port builds by default, at C11 / C++17 moved into the range those interfaces
-admit and again at the declared minimum when that is lower (no lower than C11 / C++14 with MSVC),
-and each consumer package under `tests/` whose use of the port applies to the build machine is
-built and its `test` targets run.  A consumer package is how a non-default feature, or
-the port as a [build dependency](dependency-kinds.md#build-dependencies), is checked; a port
-without a library needs one.  Packaging copies only the manifest, its declared patches, and its
-build script, so `tests/` is never published: editing a test changes no archive bytes.  That
-repository's `CONTRIBUTING.md` ("Checks") has the commands that verify a port locally with the
-pinned `cabin`.
+rebuilds it from its recipe, as a consumer's build does, and runs its consumer tests: a
+`tests/main.c` or `tests/main.cc` for each interface language of the libraries the port builds by
+default, and the consumer packages under `tests/` that apply to the build machine, which is how
+a non-default feature, or the port as a
+[build dependency](dependency-kinds.md#build-dependencies), is checked
+([Port consumer tests](package-format.md#port-consumer-tests)).  Packaging copies only the
+manifest, its declared patches, and its build script, so `tests/` is never published: editing a
+test changes no archive bytes.  The ports repository's
+[`CONTRIBUTING.md`](https://github.com/cabin-ports/ports/blob/main/CONTRIBUTING.md#checks) has the
+commands that verify a port locally with the pinned `cabin`, and its
+[`docs/maintaining.md`](https://github.com/cabin-ports/ports/blob/main/docs/maintaining.md) covers
+the pinned Cabin revision and CI.
 
 ### Publish automation
 
