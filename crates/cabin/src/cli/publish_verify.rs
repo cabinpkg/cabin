@@ -133,7 +133,7 @@ pub(super) fn verify(
         names.insert(staged.name.clone());
     }
     let candidates_alone = file_registry(&registry)?;
-    let verify_one = |number: usize, build_dir: &Path| -> Result<Built> {
+    let verify_one = |number: usize, _shared: &Path| -> Result<Built> {
         let (staged, manifest_path, target) = &batch[number];
         let target = target.as_ref().unwrap_or(&candidates_alone);
         reporter.status(
@@ -147,6 +147,9 @@ pub(super) fn verify(
             token,
         };
         let work = scratch.path().join(number.to_string());
+        // Probe only: a fresh build directory per verification.
+        let fresh = work.join("build");
+        let build_dir = fresh.as_path();
         let (verified, how) = if staged.metadata.upstream.is_some() {
             (
                 test_port(
