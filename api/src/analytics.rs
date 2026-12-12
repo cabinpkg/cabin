@@ -20,7 +20,8 @@ pub const R2_DATASET: &str = "r2OperationsAdaptiveGroups";
 /// D1 query analytics, summed as `sum.rowsRead`.
 pub const D1_DATASET: &str = "d1AnalyticsAdaptiveGroups";
 
-/// The R2 action types billed as Class A (write/list) operations.
+/// The R2 action types billed as Class A (write/list) operations, per the
+/// R2 pricing docs.
 pub const R2_CLASS_A_ACTIONS: &[&str] = &[
     "ListBuckets",
     "PutBucket",
@@ -33,6 +34,10 @@ pub const R2_CLASS_A_ACTIONS: &[&str] = &[
     "UploadPart",
     "UploadPartCopy",
     "LifecycleStorageTierTransition",
+    "ListParts",
+    "PutBucketEncryption",
+    "PutBucketCors",
+    "PutBucketLifecycleConfiguration",
 ];
 
 /// The R2 action types billed as Class B (read) operations, per the R2
