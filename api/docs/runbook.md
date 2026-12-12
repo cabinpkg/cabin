@@ -208,8 +208,8 @@ Once HashiCorp reports HCP Terraform restored, read the bulletin's
 guidance for returning customers, then:
 
 1. Stop running Terraform on the Mac (`pgrep -l terraform` lists
-   nothing). If an apply has run, copy the state to `$S/backups/` and
-   to 1Password, and save `terraform state list` beside it.
+   nothing). Copy the state to `$S/backups/` and to 1Password, and save
+   `terraform state list` beside it.
 2. In HCP (organization `cabinpkg`) create the workspace
    `cabin-core-prod`: Terraform 1.17.3, remote execution, manual apply,
    and no VCS connection yet. Give it the sensitive environment
@@ -234,20 +234,18 @@ guidance for returning customers, then:
    and delete the `workspace` output; then run a plain `terraform init`
    (it refuses `-migrate-state` and `-reconfigure` for HCP) and answer
    its prompts to copy the state of `cabin-core-prod` to HCP's
-   `cabin-core-prod`. Before any apply there is no state, and nothing is
-   copied.
-4. If a state was copied, check that `terraform state list` prints the
-   list saved in step 1 (HCP gives the copy a new lineage and serial).
-   Then, in either case, delete `$S/plans` and rename `$S` to
+   `cabin-core-prod`.
+4. Check that `terraform state list` prints the list saved in step 1
+   (HCP gives the copy a new lineage and serial); only then delete
+   `$S/plans` and rename `$S` to
    `cabin-infra-retired` beside it, so no checkout plans against the
    local state and no saved local plan, which names its own state
    location, is applied; and run `terraform logout`. Merge the
    `versions.tf` change in a pull request, then connect the workspace to
    `cabinpkg/cabin` (Working Directory `infra/core`, runs on changes
    under it, speculative plans on pull requests) and start its first run
-   by hand: a workspace that never ran starts no run from VCS. With a
-   copied state its plan changes nothing but the removed output; without
-   one it is the first adoption plan, read like the local one. A saved
+   by hand: a workspace that never ran starts no run from VCS. Its plan
+   changes nothing but the removed output. A saved
    local plan is never applied there. Speculative plans run a pull
    request's HCL with the workspace's token, and HCP does not plan pull
    requests from forks automatically, so whoever can push a branch here
@@ -536,12 +534,12 @@ the cron's alert mail (plus the optional
 `CACHE_PURGE_TOKEN` joins them once the edge serves the buckets ("Upload
 lifecycle", the publish pass).
 
-Apply `infra/core` first ("Running infra/core"); once `imports.tf`,
-which names this account's existing resources, is gone, that creates
-the database, the buckets (UPLOADS and DOWNLOAD_LOGS expire their
-objects after 14 days: the Worker never deletes one, "Upload
-lifecycle"), Email Sending for the alert mail, and the zone
-configuration. Then:
+Apply `infra/core` first ("Running infra/core"). On an account that
+has none of them yet, it creates the database, the buckets (UPLOADS and
+DOWNLOAD_LOGS expire their objects after 14 days: the Worker never
+deletes one, "Upload lifecycle"), Email Sending for the alert mail, and
+the zone configuration; one that exists already is imported first,
+with an `import` block in a pull request. Then:
 
 ```sh
 # copy cloudflare_d1_database.registry's id (`wrangler d1 list`) into
