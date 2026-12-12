@@ -36,34 +36,13 @@ resource "cloudflare_ruleset" "custom_rules" {
       expression  = format("ip.src in $%s", cloudflare_list.banned_ips.name)
     },
     {
+      # A package name or version can match the inner patterns (a `wp-` name,
+      # a 1.0.0-rc.php version), so they skip the paths that carry one.
+      # crates/xtask-registry-guard/tests/waf.rs runs it on both kinds of path.
       ref         = "4a73724ad44c4596bf811cba390e3ea5"
       description = "block-suspicious-paths"
       action      = "block"
-      expression = chomp(<<-EOT
-        (
-          lower(http.request.uri.path) contains "/.env" or
-          lower(http.request.uri.path) contains "/.git/" or
-          ends_with(lower(http.request.uri.path), "/.git") or
-          lower(http.request.uri.path) contains "/.aws/" or
-          lower(http.request.uri.path) contains "/.next/" or
-          lower(http.request.uri.path) contains "/.output/" or
-          lower(http.request.uri.path) contains "/wp-" or
-          ends_with(lower(http.request.uri.path), ".php") or
-          lower(http.request.uri.path) contains ".php/" or
-          lower(http.request.uri.path) contains "/proc/self/environ" or
-          ends_with(lower(http.request.uri.path), ".tfstate") or
-          ends_with(lower(http.request.uri.path), "/server.key") or
-          lower(http.request.uri.path) in {
-            "/firebase-credentials.json"
-            "/sa.json"
-            "/keys/service-account.js"
-            "/keys/service-account.json"
-            "/service-account.json"
-            "/env.backup"
-          }
-        )
-        EOT
-      )
+      expression  = chomp(file("${path.module}/rules/block-suspicious-paths.txt"))
     },
     {
       # Machine clients must never meet a challenge: the registry routes under
