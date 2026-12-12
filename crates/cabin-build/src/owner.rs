@@ -15,7 +15,9 @@
 //! one owner.  A record is written only under [`BuildDirLock`] held
 //! exclusively, into a directory holding no subdirectory, and is never
 //! removed by Cabin, not even by `cabin clean`: a build directory
-//! changes hands only when someone removes it.
+//! changes hands only when someone removes it, or when a command that
+//! builds workspaces of its own into one in turn hands it over
+//! ([`hand_over`]).
 //!
 //! The record names an owner, not the files: a directory may hold
 //! regular files of its own when it is claimed, which is why
@@ -152,27 +154,41 @@ pub fn owner(build_dir: &Path, workspace_root: &Path) -> Result<Owner, OwnerErro
 pub fn claim(build_dir: &Path, workspace_root: &Path) -> Result<(), OwnerError> {
     match owner(build_dir, workspace_root)? {
         Owner::This => Ok(()),
-        Owner::Nobody => {
-            let workspace = encode(&canonical(build_dir)?, &canonical(workspace_root)?);
-            let path = build_dir.join(OWNER_FILENAME);
-            workspace
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("workspace path {} is not UTF-8", workspace_root.display()),
-                    )
-                })
-                .and_then(|workspace| {
-                    let record = Record {
-                        version: FORMAT_VERSION,
-                        workspace,
-                    };
-                    Ok(serde_json::to_vec(&record)?)
-                })
-                .and_then(|bytes| cabin_fs::write_atomic(&path, bytes))
-                .map_err(|source| OwnerError::Io { path, source })
-        }
+        Owner::Nobody => record(build_dir, workspace_root),
     }
+}
+
+/// Record the workspace at `workspace_root` as `build_dir`'s owner in
+/// place of any recorded one: for a command that builds workspaces of
+/// its own into one build directory in turn, each workspace then
+/// finding outputs it may reuse.  The caller holds the build
+/// directory's [`crate::gc::BuildDirLock`] exclusively.
+///
+/// # Errors
+/// [`OwnerError::Io`] when the record cannot be written.
+pub fn hand_over(build_dir: &Path, workspace_root: &Path) -> Result<(), OwnerError> {
+    record(build_dir, workspace_root)
+}
+
+fn record(build_dir: &Path, workspace_root: &Path) -> Result<(), OwnerError> {
+    let workspace = encode(&canonical(build_dir)?, &canonical(workspace_root)?);
+    let path = build_dir.join(OWNER_FILENAME);
+    workspace
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("workspace path {} is not UTF-8", workspace_root.display()),
+            )
+        })
+        .and_then(|workspace| {
+            let record = Record {
+                version: FORMAT_VERSION,
+                workspace,
+            };
+            Ok(serde_json::to_vec(&record)?)
+        })
+        .and_then(|bytes| cabin_fs::write_atomic(&path, bytes))
+        .map_err(|source| OwnerError::Io { path, source })
 }
 
 /// Whether `build_dir` holds anything but regular files.  Cabin writes
@@ -264,6 +280,19 @@ mod tests {
         claim(&build, &ws).unwrap();
         assert_matches!(owner(&build, &other), Err(OwnerError::Foreign { .. }));
         assert_matches!(claim(&build, &other), Err(OwnerError::Foreign { .. }));
+    }
+
+    #[test]
+    fn a_build_dir_handed_over_serves_only_its_new_workspace() {
+        let tmp = TempDir::new().unwrap();
+        let first = mkdir(tmp.path().join("first"));
+        let second = mkdir(tmp.path().join("second"));
+        let build = mkdir(tmp.path().join("build"));
+        claim(&build, &first).unwrap();
+        mkdir(build.join("dev"));
+        hand_over(&build, &second).unwrap();
+        assert_eq!(owner(&build, &second).unwrap(), Owner::This);
+        assert_matches!(owner(&build, &first), Err(OwnerError::Foreign { .. }));
     }
 
     #[test]
