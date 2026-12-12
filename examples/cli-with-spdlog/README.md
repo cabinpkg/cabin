@@ -49,13 +49,12 @@ cabin run -- --name you --count 3
 ## Offline
 
 The first `cabin build` needs the registry.  Reads resolve through the hosted registry by default,
-and verified packages download
-without an account or token - `cabin login` is only needed to publish (see
-[`docs/remote-registry.md`](../../docs/remote-registry.md)).  Once the package is cached, later builds reuse the downloaded
-archive without re-fetching it.  Resolving still consults the
-registry index, so a fully offline build needs a local index; see
-[`docs/vendoring-offline.md`](../../docs/vendoring-offline.md) for
-the `cabin vendor` + `--offline --index-path` workflow.
+which during its private alpha serves packages only to the accounts it admits, signed in with
+`cabin login` (see [`docs/remote-registry.md`](../../docs/remote-registry.md)).  Once the package is
+cached, later builds reuse the downloaded archive without re-fetching it.  Resolving still consults
+the registry index, so a fully offline build needs a local index; see
+[`docs/vendoring-offline.md`](../../docs/vendoring-offline.md) for the `cabin vendor` +
+`--offline --index-path` workflow.
 
 The integration test for this example
 (`crates/cabin/tests/cabin_examples.rs::cli_with_spdlog_builds_and_runs`) is

@@ -310,9 +310,10 @@ neither is ever written to disk.  When the command finishes - success or failure
 best-effort revokes the minted token; a failed revocation is ignored, since the token expires
 server-side anyway.  A run under GitHub Actions *without* the OIDC endpoint (the workflow lacks
 `id-token: write`) fails with an error naming that permission instead of a later, unexplained
-`401`.  Reads never trigger the exchange: consuming verified packages needs
-[no token](#read-routes), and a `cabin build` inside an unrelated workflow that granted
-`id-token: write` for some other service must not mint publish-capable tokens as a side effect.
+`401`.  Reads outside `cabin publish` never trigger the exchange: they carry a credential only
+under the [usual rules](#when-the-token-is-sent), and a `cabin build` inside an unrelated workflow
+that granted `id-token: write` for some other service must not mint publish-capable tokens as a
+side effect.
 
 Verification runs the build scripts of a package and, for a port, its consumer tests: code that can
 read any credential of its job.  A workflow can verify with `cabin publish --dry-run --record
