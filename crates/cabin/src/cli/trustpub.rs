@@ -2,12 +2,16 @@
 //! OIDC-for-registry-token exchange serving remote publishing
 //! (`docs/remote-registry.md`, "Trusted publishing").
 //!
-//! Only `cabin publish` exchanges.  Reads never do: the hosted read
-//! plane needs no token, and a `cabin build` inside an unrelated
-//! workflow that granted `id-token: write` for some other service
-//! must not spend a network round-trip (or a minted publish-capable
-//! token) per invocation.  `cabin yank` never does either: the
-//! registry mints exchanged tokens with only the `publish` scope, so
+//! Only `cabin publish` exchanges.  No read starts an exchange: a
+//! `cabin build` inside an unrelated workflow that granted
+//! `id-token: write` for some other service must not spend a network
+//! round-trip, or mint a publish-capable token, per invocation.  A
+//! read that needs a credential uses one that already exists - the
+//! environment override, a stored session, or a token
+//! `cabin publish` already exchanged for the build that verifies its
+//! packages or for its uploads.  `cabin yank` never exchanges
+//! either: the registry mints exchanged tokens with only the
+//! `publish` scope, so
 //! an auto-exchange there would trade a working stored yank
 //! credential for a token the yank route must refuse.  The exchange
 //! is further origin-confined, more strictly than the environment
