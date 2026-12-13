@@ -94,6 +94,114 @@ build-dir = "out"
     }
 }
 
+/// `config.paths` names the directories a command without `--build-dir`
+/// or `--cache-dir` uses: a nonempty `CABIN_BUILD_DIR` or
+/// `CABIN_CACHE_DIR`, taken against the invocation directory, wins over
+/// the `[paths]` setting, taken against its file's directory.
+#[test]
+fn metadata_reports_the_build_and_cache_dirs_a_command_uses() {
+    let tmp = TempDir::new().unwrap();
+    // The command's working directory comes back canonical.
+    let base = cabin_fs::canonicalize(tmp.path()).unwrap();
+    let project = base.join("project");
+    let invocation = base.join("invocation");
+    let empty_home = base.join("empty-home");
+    let configured_home = base.join("configured-home");
+    for dir in [&invocation, &empty_home] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    assert_fs::fixture::ChildPath::new(project.join("cabin.toml"))
+        .write_str(MINIMAL_PROJECT)
+        .unwrap();
+    write_user_config(
+        &configured_home,
+        r#"[paths]
+build-dir = "cfg-build"
+cache-dir = "cfg-cache"
+"#,
+    );
+    let view = |dir: &Path, value: &str, source: &str| {
+        serde_json::json!({
+            "value": value,
+            "absolute": dir.join(value).to_str().unwrap(),
+            "value_source": source,
+        })
+    };
+    let config = |value| view(&configured_home, value, "user-config");
+    let env = |value| view(&invocation, value, "env");
+    let null = serde_json::Value::Null;
+    for (home, build, cache, expected_build, expected_cache) in [
+        (&empty_home, None, None, null.clone(), null.clone()),
+        (
+            &empty_home,
+            Some("env-build"),
+            Some("env-cache"),
+            env("env-build"),
+            env("env-cache"),
+        ),
+        (
+            &configured_home,
+            None,
+            None,
+            config("cfg-build"),
+            config("cfg-cache"),
+        ),
+        // An empty variable counts as unset.
+        (
+            &configured_home,
+            Some(""),
+            Some(""),
+            config("cfg-build"),
+            config("cfg-cache"),
+        ),
+        (
+            &configured_home,
+            Some("env-build"),
+            None,
+            env("env-build"),
+            config("cfg-cache"),
+        ),
+        (
+            &configured_home,
+            None,
+            Some("env-cache"),
+            config("cfg-build"),
+            env("env-cache"),
+        ),
+        (
+            &configured_home,
+            Some("env-build"),
+            Some("env-cache"),
+            env("env-build"),
+            env("env-cache"),
+        ),
+    ] {
+        let mut cmd = cabin_with_config();
+        cmd.current_dir(&invocation).env("CABIN_CONFIG_HOME", home);
+        for (variable, value) in [("CABIN_BUILD_DIR", build), ("CABIN_CACHE_DIR", cache)] {
+            if let Some(value) = value {
+                cmd.env(variable, value);
+            }
+        }
+        let paths = &metadata_config(&mut cmd, &project)["paths"];
+        let case = format!("{} {build:?} {cache:?}", home.display());
+        assert_eq!(paths["build_dir"], expected_build, "{case}");
+        assert_eq!(paths["cache_dir"], expected_cache, "{case}");
+    }
+    // A build resolves `..` after a directory that does not exist yet,
+    // as the OS will once it does; Windows keeps the path lexical.
+    if cfg!(unix) {
+        let mut cmd = cabin_with_config();
+        cmd.current_dir(&invocation)
+            .env("CABIN_CONFIG_HOME", &empty_home)
+            .env("CABIN_BUILD_DIR", "missing/../out");
+        assert_eq!(
+            metadata_config(&mut cmd, &project)["paths"]["build_dir"]["absolute"],
+            invocation.join("out").to_str().unwrap()
+        );
+    }
+}
+
 #[test]
 fn metadata_reports_loaded_workspace_config_file() {
     let dir = project_dir(MINIMAL_PROJECT);

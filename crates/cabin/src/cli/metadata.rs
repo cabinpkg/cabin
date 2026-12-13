@@ -263,6 +263,8 @@ pub(crate) struct MetadataInputs<'a> {
     /// Build-job count a build without `-j` would use, and its layer
     /// (env > config); `None` leaves the count to the build backend.
     pub(crate) build_jobs: Option<(cabin_core::BuildJobs, cabin_core::ConfigValueSource)>,
+    /// `config.paths`, from [`crate::cli::config::paths_view_json`].
+    pub(crate) paths: serde_json::Value,
     /// Color choice and verbosity a command run without terminal flags
     /// uses.
     pub(crate) terminal: crate::term_setup::TerminalSettings,
@@ -484,6 +486,7 @@ impl<'a> MetadataView<'a> {
             inputs.config,
             inputs.resolver_incompatible_standards,
             inputs.build_jobs,
+            &inputs.paths,
             inputs.terminal,
         );
         let patches_view = crate::cli::patch::patch_view_json(inputs.active_patches);
@@ -602,6 +605,7 @@ pub(crate) fn metadata(args: &ManifestArgs, reporter: Reporter) -> Result<()> {
         crate::cli::config::resolve_incompatible_standards_sourced(&effective_config)?;
     // `cabin metadata` has no `-j`; report what a build without one uses.
     let build_jobs = crate::cli::config::resolve_build_jobs_sourced(None, &effective_config)?;
+    let paths = crate::cli::config::paths_view_json(&effective_config)?;
     let terminal = crate::term_setup::configured_terminal_settings()?;
     let view = MetadataView::from_graph_and_lock(&MetadataInputs {
         graph: &graph,
@@ -622,6 +626,7 @@ pub(crate) fn metadata(args: &ManifestArgs, reporter: Reporter) -> Result<()> {
         no_patches: args.no_patches,
         resolver_incompatible_standards,
         build_jobs,
+        paths,
         terminal,
     });
     match args.format {

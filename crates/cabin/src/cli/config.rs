@@ -707,6 +707,7 @@ pub(crate) fn config_view_json(
     config: &EffectiveConfig,
     resolver_incompatible_standards: (cabin_core::IncompatibleStandards, ConfigValueSource),
     build_jobs: Option<(cabin_core::BuildJobs, ConfigValueSource)>,
+    paths: &serde_json::Value,
     terminal: crate::term_setup::TerminalSettings,
 ) -> serde_json::Value {
     let loaded_files: Vec<serde_json::Value> = config
@@ -733,11 +734,6 @@ pub(crate) fn config_view_json(
         }),
         None => serde_json::Value::Null,
     };
-
-    let paths = serde_json::json!({
-        "cache_dir": path_setting_view(config.paths.cache_dir.as_ref()),
-        "build_dir": path_setting_view(config.paths.build_dir.as_ref()),
-    });
 
     let build = serde_json::json!({
         "profile": match &config.build.profile {
@@ -794,7 +790,7 @@ pub(crate) fn config_view_json(
     let sysroots: serde_json::Map<String, serde_json::Value> = config
         .sysroots
         .iter()
-        .map(|(triple, setting)| (triple.clone(), path_setting_view(Some(setting))))
+        .map(|(triple, setting)| (triple.clone(), path_setting_view(setting)))
         .collect();
 
     serde_json::json!({
@@ -855,15 +851,56 @@ fn tool_view(value: Option<&EffectiveTool>) -> serde_json::Value {
     }
 }
 
-fn path_setting_view(setting: Option<&EffectivePathSetting>) -> serde_json::Value {
-    match setting {
-        Some(s) => serde_json::json!({
-            "value": s.value.as_str().to_owned(),
-            "absolute": s.absolute().as_str().to_owned(),
-            "value_source": config_value_source(s.source).as_key(),
-        }),
+/// `config.paths`: the build and cache directories a command without
+/// `--build-dir` or `--cache-dir` uses, or `null` where it uses its
+/// default.  A nonempty `CABIN_BUILD_DIR` or `CABIN_CACHE_DIR` wins over
+/// the `[paths]` setting there, and the command takes it against the
+/// current directory.
+pub(crate) fn paths_view_json(config: &EffectiveConfig) -> Result<serde_json::Value> {
+    let view = |path: &Path,
+                source: ConfigValueSource,
+                setting: Option<&EffectivePathSetting>,
+                absolute: &Path| {
+        // The value as given: the variable's, or the setting's as written.
+        let value = match setting {
+            Some(setting) if source != ConfigValueSource::Env => setting.value.to_string(),
+            _ => path.display().to_string(),
+        };
+        serde_json::json!({
+            "value": value,
+            "absolute": absolute.display().to_string(),
+            "value_source": source.as_key(),
+        })
+    };
+    let cache_dir = match resolve_cache_dir(None, config) {
+        Some((path, source)) => {
+            let absolute = super::absolutise(&path)
+                .with_context(|| format!("failed to resolve cache dir {}", path.display()))?;
+            view(&path, source, config.paths.cache_dir.as_ref(), &absolute)
+        }
         None => serde_json::Value::Null,
-    }
+    };
+    let build_dir = match resolve_build_dir_with_env(None, config) {
+        (_, ConfigValueSource::BuiltinDefault) => serde_json::Value::Null,
+        (path, source) => view(
+            &path,
+            source,
+            config.paths.build_dir.as_ref(),
+            &resolve_build_dir(None, config)?,
+        ),
+    };
+    Ok(serde_json::json!({
+        "cache_dir": cache_dir,
+        "build_dir": build_dir,
+    }))
+}
+
+fn path_setting_view(s: &EffectivePathSetting) -> serde_json::Value {
+    serde_json::json!({
+        "value": s.value.as_str().to_owned(),
+        "absolute": s.absolute().as_str().to_owned(),
+        "value_source": config_value_source(s.source).as_key(),
+    })
 }
 
 #[cfg(test)]

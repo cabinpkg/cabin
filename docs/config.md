@@ -168,6 +168,12 @@ against the config file's directory.
 Absolute paths pass through unchanged.  Cabin never serializes absolute local paths into package or
 index metadata.
 
+`cabin metadata` reports the directories a command without `--build-dir` or `--cache-dir` uses as
+`config.paths.build_dir` and `config.paths.cache_dir`: `{"value", "absolute", "value_source"}`, with
+`value_source: "env"` and `absolute` taken against the current directory when `CABIN_BUILD_DIR` or
+`CABIN_CACHE_DIR` sets it, a config source when `[paths]` does, and `null` when neither does and the
+default applies.
+
 ### `[build]`
 
 Persistent defaults for build-time selectors that Cabin already exposes as CLI flags.
