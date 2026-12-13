@@ -289,15 +289,15 @@ Follow-ups, IN THIS ORDER (api/README.md, "Wipes"):
      OAuth app grant survives the wipe, so re-claims grant immediately);
      the cabin-ports claim is what re-arms ports publishing - the
      trusted-publishing exchange refuses an unclaimed scope
-  3. start the ports receipts log over while publishing is still
-     disabled (its docs/publishing.md, "Registry wipe"), re-enable it (gh
-     workflow enable publish.yml -R cabin-ports/ports), prove the
-     binding with an exchange-check dispatch, then dispatch it plainly
-     from main to republish the set - no publish token or secret to
-     mint: each run's OIDC exchange is the credential; then, no sooner
-     than 15 minutes after this wipe, delete whatever the
-     registry-index bucket lists other than config.json and
-     re-enable the verifier (gh workflow enable registry-verify.yml)
+  3. re-enable ports publishing (gh workflow enable publish.yml -R
+     cabin-ports/ports), prove the binding with an exchange-check
+     dispatch, then dispatch `new` from main to republish the set
+     (cabin-ports/ports docs/publishing.md, "Registry wipe") - no
+     publish token or secret to mint: each run's OIDC exchange is
+     the credential; then, no sooner than 15 minutes after this
+     wipe, delete whatever the registry-index bucket lists other
+     than config.json and re-enable the verifier (gh workflow
+     enable registry-verify.yml)
   4. rerun whatever main CI went red against the old registry
      (gh run rerun <id> --failed)
 "#
