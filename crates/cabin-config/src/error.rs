@@ -1,4 +1,7 @@
 //! Errors produced while loading or interpreting Cabin config.
+//!
+//! A variant with a cause exposes it only as its `source()`, never in its
+//! own message, so a renderer that walks the chain shows each cause once.
 
 use std::io;
 use std::path::PathBuf;
@@ -12,7 +15,7 @@ pub enum ConfigError {
     /// user named the file, so a missing or unreadable one is an
     /// error, never a fallback to discovery.
     #[error(
-        "config file `{path}` was requested explicitly but could not be read: {source}",
+        "config file `{path}` was requested explicitly but could not be read",
         path = path.display(),
     )]
     ExplicitConfigRead {
@@ -25,7 +28,7 @@ pub enum ConfigError {
     /// to read with an I/O error.  Non-existent discovered files are
     /// not an error - only files Cabin found and then could not
     /// open surface this variant.
-    #[error("failed to read config file `{path}`: {source}", path = path.display())]
+    #[error("failed to read config file `{path}`", path = path.display())]
     ConfigRead {
         path: PathBuf,
         #[source]
@@ -33,7 +36,7 @@ pub enum ConfigError {
     },
 
     /// Parse / validation failure for a specific config file.
-    #[error("failed to parse config file `{path}`: {source}", path = path.display())]
+    #[error("failed to parse config file `{path}`", path = path.display())]
     Parse {
         path: PathBuf,
         #[source]
@@ -68,7 +71,7 @@ pub enum ConfigError {
     /// carried a value outside the documented truthy / falsy
     /// spellings.  Silently ignoring the value would load config
     /// files the user asked to disable.
-    #[error("invalid {variable} value {value:?}: {source}")]
+    #[error("invalid {variable} value {value:?}")]
     InvalidBoolEnv {
         variable: &'static str,
         value: String,
@@ -131,7 +134,7 @@ pub enum ConfigParseError {
     EmptyToolSpec { key: &'static str },
 
     /// A `[runner]` or `[sysroot]` key is not a target triple.
-    #[error("config table `[{table}]` key `{triple}` is not a target triple: {source}")]
+    #[error("config table `[{table}]` key `{triple}` is not a target triple")]
     InvalidTripleKey {
         table: &'static str,
         triple: String,
@@ -232,7 +235,7 @@ pub enum ConfigParseError {
 
     /// A `[patch]` row failed validation (missing source,
     /// unsupported source kind, …).
-    #[error("invalid `[patch]` entry for `{package}`: {source}")]
+    #[error("invalid `[patch]` entry for `{package}`")]
     InvalidPatch {
         package: String,
         #[source]
@@ -251,10 +254,19 @@ pub enum ConfigParseError {
     /// A `[source-replacement]` row failed validation
     /// (ambiguous, missing target, unsupported kind, credential
     /// in URL, …).
-    #[error("invalid `[source-replacement]` entry for `{original}`: {source}")]
+    #[error("invalid `[source-replacement]` entry for `{original}`")]
     InvalidSourceReplacement {
         original: String,
         #[source]
         source: cabin_core::SourceReplacementError,
     },
+}
+
+/// `err` and its causes, joined as the CLI renders them.
+#[cfg(test)]
+pub(crate) fn error_chain(err: &(dyn std::error::Error + 'static)) -> String {
+    std::iter::successors(Some(err), |e| e.source())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ")
 }

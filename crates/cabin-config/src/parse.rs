@@ -1127,7 +1127,7 @@ mod tests {
             "#,
         )
         .unwrap_err();
-        let message = err.to_string();
+        let message = crate::error::error_chain(&err);
         assert!(
             message.contains("must not contain credentials"),
             "expected credential rejection, got: {message}"
@@ -1147,7 +1147,7 @@ mod tests {
             "#,
         )
         .unwrap_err();
-        let message = err.to_string();
+        let message = crate::error::error_chain(&err);
         assert!(
             message.contains("must not contain credentials"),
             "expected credential rejection, got: {message}"

@@ -662,9 +662,9 @@ fn explicit_config_path_missing_yields_clear_error() {
         )
         .assert()
         .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+    let stderr = stderr_with_wrapping_joined(&assertion);
     assert!(
-        stderr.contains("requested explicitly"),
+        stderr.contains("requestedexplicitly"),
         "expected explicit-config rejection, got: {stderr}"
     );
 }
@@ -685,9 +685,9 @@ mode = "offline"
         .env("CABIN_CONFIG_HOME", user_home.path())
         .assert()
         .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+    let stderr = stderr_with_wrapping_joined(&assertion);
     assert!(
-        stderr.contains("unknown top-level config table"),
+        stderr.contains("unknowntop-levelconfigtable"),
         "expected unknown-table error, got: {stderr}"
     );
 }
@@ -708,9 +708,9 @@ token = "secret"
         .env("CABIN_CONFIG_HOME", user_home.path())
         .assert()
         .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+    let stderr = stderr_with_wrapping_joined(&assertion);
     assert!(
-        stderr.contains("does not handle credentials"),
+        stderr.contains("doesnothandlecredentials"),
         "expected auth rejection, got: {stderr}"
     );
 }
@@ -731,9 +731,9 @@ cxx = "clang++"
         .env("CABIN_CONFIG_HOME", user_home.path())
         .assert()
         .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+    let stderr = stderr_with_wrapping_joined(&assertion);
     assert!(
-        stderr.contains("target-conditioned config tables are not supported"),
+        stderr.contains("target-conditionedconfigtablesarenotsupported"),
         "expected target-conditioned rejection, got: {stderr}"
     );
 }
@@ -754,12 +754,54 @@ index-url = "https://example.com/index"
         .arg(dir.path().join("cabin.toml"))
         .env("CABIN_CONFIG_HOME", user_home.path())
         .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+        .failure()
+        .stdout("");
+    let stderr = stderr_with_wrapping_joined(&assertion);
+    assert!(stderr.contains("cabin::config::load_failed"), "{stderr}");
     assert!(
-        stderr.contains("conflicts with"),
-        "expected registry conflict error, got: {stderr}"
+        stderr.contains(&host_path(".cabin/config.toml")),
+        "{stderr}"
     );
+    let reason = "config key `registry.index-path` conflicts with `registry.index-url`; \
+                  choose only one at the same precedence level"
+        .replace(' ', "");
+    assert_eq!(stderr.matches(&reason).count(), 1, "{stderr}");
+}
+
+/// A config error shows each cause in its chain once, however deep the
+/// cause sits.
+#[test]
+fn config_errors_show_each_cause_once() {
+    let dir = project_dir(MINIMAL_PROJECT);
+    write_workspace_config(dir.path(), "[runner]\nnot-a-triple = [\"qemu\"]\n");
+    let user_home = TempDir::new().unwrap();
+    for (variable, value, cause) in [
+        (
+            "CABIN_CONFIG_HOME",
+            user_home.path().as_os_str(),
+            "names no operating system Cabin recognizes",
+        ),
+        (
+            "CABIN_CONFIG",
+            dir.path().join("missing.toml").as_os_str(),
+            "(os error",
+        ),
+        ("CABIN_NO_CONFIG", "maybe".as_ref(), "expected one of"),
+    ] {
+        let assertion = cabin_with_config()
+            .args(["metadata", "--manifest-path"])
+            .arg(dir.path().join("cabin.toml"))
+            .env(variable, value)
+            .assert()
+            .failure()
+            .stdout("");
+        let stderr = stderr_with_wrapping_joined(&assertion);
+        assert_eq!(
+            stderr.matches(&cause.replace(' ', "")).count(),
+            1,
+            "{variable}: {stderr}"
+        );
+    }
 }
 
 #[test]
@@ -778,9 +820,9 @@ compiler-wrapper = "   "
         .env("CABIN_CONFIG_HOME", user_home.path())
         .assert()
         .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+    let stderr = stderr_with_wrapping_joined(&assertion);
     assert!(
-        stderr.contains("compiler-wrapper") && stderr.contains("must not be empty"),
+        stderr.contains("compiler-wrapper") && stderr.contains("mustnotbeempty"),
         "expected wrapper-value error, got: {stderr}"
     );
 }

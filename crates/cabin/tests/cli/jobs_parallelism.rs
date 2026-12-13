@@ -304,7 +304,7 @@ fn config_zero_is_rejected_with_actionable_error() {
         .arg("build")
         .assert()
         .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
+    let stderr = stderr_with_wrapping_joined(&assertion);
     assert!(
         stderr.contains("cabin::config::invalid_build_jobs"),
         "config-layer failures should render with a stable diagnostic code:\n{stderr}"
@@ -314,7 +314,7 @@ fn config_zero_is_rejected_with_actionable_error() {
         "diagnostic should name the config key:\n{stderr}"
     );
     assert!(
-        stderr.contains("positive integer"),
+        stderr.contains("positiveinteger"),
         "diagnostic should mention 'positive integer':\n{stderr}"
     );
 }
