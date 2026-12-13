@@ -30,9 +30,10 @@ pub(crate) struct MetadataView<'a> {
     workspace: Option<WorkspaceView<'a>>,
     pub(crate) packages: Vec<PackageView<'a>>,
     lockfile: Option<LockfileView<'a>>,
-    /// The platform `[target.'cfg(...)'.<kind>]` predicates are
-    /// evaluated for: the `--target` triple, or the build machine.
-    /// Lets consumers see why a given dep is active or inactive.
+    /// The platform the command builds for: the `--target` triple, or
+    /// the build machine.  `[target.'cfg(...)'.<kind>]` predicates
+    /// evaluate for it, except a package's that only build dependencies
+    /// reach, which evaluate for the build machine.
     target_platform: TargetPlatformView,
     /// Build-profile context: the resolved `selected` profile
     /// plus every available profile name, plus the parsed
@@ -186,8 +187,10 @@ struct DependencyView<'a> {
     /// `[target.'cfg(...)']` table guarded this dependency.
     #[serde(skip_serializing_if = "Option::is_none")]
     target: Option<String>,
-    /// Whether the `target` predicate matches the platform in
-    /// `target_platform`.  `true` for unconditional dependencies.
+    /// Whether the `target` predicate matches the platform the
+    /// declaring package builds for: `target_platform`, or the build
+    /// machine for a package only build dependencies reach.  `true` for
+    /// unconditional dependencies.
     /// Always emitted so consumers can decide whether to surface
     /// the dependency without re-evaluating the predicate.
     active: bool,
@@ -238,8 +241,15 @@ pub(crate) struct MetadataInputs<'a> {
     pub(crate) manifest_profiles:
         &'a BTreeMap<cabin_core::ProfileName, cabin_core::ProfileDefinition>,
     pub(crate) toolchain: &'a cabin_core::ResolvedToolchain,
-    /// The platform `cfg(...)` conditions evaluate for.
+    /// The platform the command builds for, which `cfg(...)`
+    /// conditions evaluate for outside `build_machine_only`.
     pub(crate) platform: &'a cabin_core::TargetPlatform,
+    /// The build machine, which the packages in `build_machine_only`
+    /// build for.
+    pub(crate) build_machine: &'a cabin_core::TargetPlatform,
+    /// The packages a build reaches only through build dependencies.
+    /// A package both contexts build keeps `platform`'s view.
+    pub(crate) build_machine_only: &'a BTreeSet<usize>,
     pub(crate) build_flags: &'a HashMap<usize, cabin_core::ResolvedProfileFlags>,
     pub(crate) detection: Option<&'a cabin_core::ToolchainDetectionReport>,
     pub(crate) sysroot: Option<&'a crate::cli::build_prep::SysrootChoice>,
@@ -422,7 +432,14 @@ impl<'a> MetadataView<'a> {
             .packages
             .iter()
             .enumerate()
-            .map(|(idx, pkg)| build_package_view(graph, idx, pkg, configurations, platform))
+            .map(|(idx, pkg)| {
+                let platform = if inputs.build_machine_only.contains(&idx) {
+                    inputs.build_machine
+                } else {
+                    platform
+                };
+                build_package_view(graph, idx, pkg, configurations, platform)
+            })
             .collect();
 
         // Build the profile section once, deterministically: the
@@ -550,6 +567,18 @@ pub(crate) fn metadata(args: &ManifestArgs, reporter: Reporter) -> Result<()> {
         Some(&platform),
         &BTreeSet::new(),
     )?;
+    let build_machine = cabin_core::TargetPlatform::current();
+    let build_features = cabin_feature::resolve_build_context_features(
+        &graph,
+        &feature_resolution,
+        Some(&platform),
+        Some(&build_machine),
+    )?;
+    let build_machine_only: BTreeSet<usize> = build_features
+        .included
+        .difference(&feature_resolution.included)
+        .copied()
+        .collect();
     // The detection report reaches the JSON view as `null` when
     // subprocess detection fails.
     let InspectionPrep {
@@ -617,6 +646,8 @@ pub(crate) fn metadata(args: &ManifestArgs, reporter: Reporter) -> Result<()> {
         manifest_profiles: &manifest_profiles,
         toolchain: &toolchain,
         platform: &platform,
+        build_machine: &build_machine,
+        build_machine_only: &build_machine_only,
         build_flags: &build_flags,
         detection: detection_report.as_ref(),
         sysroot: sysroot.as_ref(),

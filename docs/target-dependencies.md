@@ -179,7 +179,15 @@ toolchain, which `cabin metadata` does not report.
 A package built as a [build dependency](dependency-kinds.md#build-dependencies) runs on the build
 machine, so its own predicates - dependencies, sources, and flag tables - evaluate for the build
 machine even under `--target`.  The `[target.'cfg(...)'.build-dependencies]` predicate itself
-belongs to the declaring package and evaluates for that package's platform.
+belongs to the declaring package and evaluates for that package's platform.  `cabin metadata`
+reports the `active` flag the same way, evaluating for the machine it runs on where a build would
+evaluate for the build machine.  It tells the two contexts apart by how the selected packages reach
+a package through the packages it loads, which leave out registry packages, so a path through a
+registry package, such as one to a local [patch](patch-overrides.md), does not count.  A package
+reached only through build dependencies gets the build machine's answer.  Every other package gets
+the answer for the platform the command builds for, including one reached in both contexts, such as
+a library that both a package and its build tool link: a declaration has a single `active` flag, and
+the build machine's answer for that package is not reported.
 
 The evaluation rules are:
 
@@ -236,10 +244,12 @@ An older lockfile can lack the dependencies gated to other platforms; see
 
 `cabin metadata` reports two new pieces of information:
 
-- a top-level `target_platform` block listing the values used to evaluate predicates (`os`, `arch`,
+- a top-level `target_platform` block listing the platform the command builds for (`os`, `arch`,
   `family`, `env`, `abi`, `target`);
 - per-dependency `target` (when present) and `active` flags so consumers can decide whether to
-  surface or filter inactive declarations without re-evaluating the predicate.
+  surface or filter inactive declarations without re-evaluating the predicate.  `active` is
+  evaluated for the platform the declaring package builds for (see
+  [Evaluation context](#evaluation-context)).
 
 `cabin resolve`, `cabin fetch`, `cabin vendor`, and `cabin update` resolve every platform's
 declarations; `cabin build`, `cabin run`, and `cabin test` build for the build machine, or for the
