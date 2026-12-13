@@ -88,6 +88,186 @@ spdlog = "^1"
     assert_eq!(active("spdlog"), false);
 }
 
+/// `app`, built for the platform a command builds for, and its build
+/// tool `tool`, built for the build machine, each declare dependencies
+/// under complementary `arch = "riscv64"` predicates; `shared` is built
+/// in both contexts.  No supported runner is riscv64, so a predicate
+/// evaluated for the wrong platform flips its answer.  The sources mix
+/// C and C++.
+pub(crate) fn write_two_context_project(root: &Path) {
+    const ON: &str = r#"cfg(arch = "riscv64")"#;
+    const OFF: &str = r#"cfg(not(arch = "riscv64"))"#;
+    let package = |name: &str, kind: &str, source: &str, deps: &str, rest: &str| {
+        let root = assert_fs::fixture::ChildPath::new(root.join(name));
+        root.child("cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "{name}"
+version = "0.1.0"
+c-standard = "c11"
+cxx-standard = "c++17"
+{rest}
+[target.{name}]
+type = "{kind}"
+sources = ["src/{source}"]
+deps = [{deps}]
+"#
+            ))
+            .unwrap();
+        let body = if kind == "executable" {
+            "int main(void) { return 0; }\n"
+        } else {
+            "int unused(void) { return 0; }\n"
+        };
+        root.child("src").child(source).write_str(body).unwrap();
+    };
+    package(
+        "app",
+        "executable",
+        "app.cc",
+        r#""shared", "on-target""#,
+        &format!(
+            r#"
+[dependencies]
+shared = {{ path = "../shared" }}
+
+[build-dependencies]
+tool = {{ path = "../tool" }}
+
+[target.'{ON}'.dependencies]
+on-target = {{ path = "../on-target" }}
+
+[target.'{OFF}'.dependencies]
+off-target = {{ path = "../off-target" }}
+
+[target.'{ON}'.build-dependencies]
+gen-on-target = {{ path = "../gen-on-target" }}
+
+[target.'{OFF}'.build-dependencies]
+gen-off-target = {{ path = "../gen-off-target" }}
+"#
+        ),
+    );
+    package(
+        "tool",
+        "executable",
+        "tool.cc",
+        r#""shared", "tool-host""#,
+        &format!(
+            r#"
+[dependencies]
+shared = {{ path = "../shared" }}
+
+[target.'{OFF}'.dependencies]
+tool-host = {{ path = "../tool-host" }}
+
+[target.'{ON}'.dependencies]
+tool-cross = {{ path = "../tool-cross" }}
+"#
+        ),
+    );
+    package(
+        "shared",
+        "library",
+        "shared.c",
+        "",
+        &format!(
+            r#"
+[target.'{ON}'.build-dependencies]
+shared-gen-on = {{ path = "../shared-gen-on" }}
+
+[target.'{OFF}'.build-dependencies]
+shared-gen-off = {{ path = "../shared-gen-off" }}
+"#
+        ),
+    );
+    for (name, kind, source) in [
+        ("on-target", "library", "on-target.c"),
+        ("off-target", "library", "off-target.cc"),
+        ("gen-on-target", "executable", "gen-on-target.c"),
+        ("gen-off-target", "executable", "gen-off-target.cc"),
+        ("tool-host", "library", "tool-host.c"),
+        ("tool-cross", "library", "tool-cross.cc"),
+        ("shared-gen-on", "executable", "shared-gen-on.cc"),
+        ("shared-gen-off", "executable", "shared-gen-off.c"),
+    ] {
+        package(name, kind, source, "", "");
+    }
+}
+
+/// Each package's predicates evaluate for the platform it builds for:
+/// `app`'s for `--target`, those of its build tool `tool` for the build
+/// machine.  `shared` builds in both contexts and keeps the `--target`
+/// answer.
+#[test]
+fn metadata_evaluates_each_packages_conditions_for_its_own_platform() {
+    let dir = TempDir::new().unwrap();
+    write_two_context_project(dir.path());
+    let metadata = |target: &[&str]| {
+        run_json(
+            cabin()
+                .arg("metadata")
+                .args(target)
+                .arg("--manifest-path")
+                .arg(dir.path().join("app/cabin.toml")),
+        )
+    };
+    let active = |value: &serde_json::Value, package: &str| -> serde_json::Value {
+        package_in(value, package)["dependencies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| (d["name"].as_str().unwrap().to_owned(), d["active"].clone()))
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    };
+
+    let cross = metadata(&["--target", "riscv64gc-unknown-linux-gnu"]);
+    assert_eq!(cross["target_platform"]["arch"], "riscv64");
+    assert_eq!(
+        active(&cross, "app"),
+        serde_json::json!({
+            "shared": true, "tool": true,
+            "on-target": true, "off-target": false,
+            "gen-on-target": true, "gen-off-target": false,
+        })
+    );
+    assert_eq!(
+        active(&cross, "tool"),
+        serde_json::json!({"shared": true, "tool-host": true, "tool-cross": false})
+    );
+    assert_eq!(
+        active(&cross, "shared"),
+        serde_json::json!({"shared-gen-on": true, "shared-gen-off": false})
+    );
+    let tool_cross = package_in(&cross, "tool")["dependencies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["name"] == "tool-cross")
+        .unwrap();
+    assert_eq!(tool_cross["target"], r#"arch = "riscv64""#);
+
+    let native = metadata(&[]);
+    assert_ne!(native["target_platform"]["arch"], "riscv64");
+    assert_eq!(
+        active(&native, "app"),
+        serde_json::json!({
+            "shared": true, "tool": true,
+            "on-target": false, "off-target": true,
+            "gen-on-target": false, "gen-off-target": true,
+        })
+    );
+    assert_eq!(
+        active(&native, "tool"),
+        serde_json::json!({"shared": true, "tool-host": true, "tool-cross": false})
+    );
+    assert_eq!(
+        active(&native, "shared"),
+        serde_json::json!({"shared-gen-on": false, "shared-gen-off": true})
+    );
+}
+
 #[test]
 fn metadata_sorts_dependencies_across_conditional_declarations() {
     // Conditional deps are appended after the unconditional ones

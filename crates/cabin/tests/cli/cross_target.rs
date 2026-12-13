@@ -77,16 +77,11 @@ fn a_mingw_build_takes_the_drivers_siblings_and_names_executables_exe() {
     );
 }
 
-/// A GCC builds only its own target, so build dependencies build with
-/// the build machine's compilers, chosen by `HOST_CC`, `HOST_CXX`, and
-/// `HOST_AR`.  A build-machine compiler of another dialect is refused.
-#[test]
-fn build_dependencies_under_a_cross_gcc_build_with_the_host_compilers() {
-    let dir = TempDir::new().unwrap();
-    crate::build_dependencies::write_generator_project(dir.path());
-    let bin = TempDir::new().unwrap();
+/// Fake GCCs in `bin` that compile nothing: one building for
+/// `riscv64-linux-gnu`, one for the build machine, and an `ar`.
+fn fake_riscv64_cross_toolchain(bin: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let fake_gcc = |name: &str, machine: &str| {
-        let path = bin.path().join(name);
+        let path = bin.join(name);
         write_executable(
             &path,
             &format!(
@@ -95,14 +90,27 @@ fn build_dependencies_under_a_cross_gcc_build_with_the_host_compilers() {
         );
         path
     };
-    let gcc = fake_gcc("fake-g++", "riscv64-linux-gnu");
-    let ar = fake_tool_with_output(bin.path(), "ar", "GNU ar (GNU Binutils) 2.40\n", "", 0);
     let os = if cfg!(target_os = "macos") {
         "apple-darwin"
     } else {
         "linux-gnu"
     };
-    let host = fake_gcc("host-g++", &format!("{}-{os}", std::env::consts::ARCH));
+    (
+        fake_gcc("fake-g++", "riscv64-linux-gnu"),
+        fake_gcc("host-g++", &format!("{}-{os}", std::env::consts::ARCH)),
+        fake_tool_with_output(bin, "ar", "GNU ar (GNU Binutils) 2.40\n", "", 0),
+    )
+}
+
+/// A GCC builds only its own target, so build dependencies build with
+/// the build machine's compilers, chosen by `HOST_CC`, `HOST_CXX`, and
+/// `HOST_AR`.  A build-machine compiler of another dialect is refused.
+#[test]
+fn build_dependencies_under_a_cross_gcc_build_with_the_host_compilers() {
+    let dir = TempDir::new().unwrap();
+    crate::build_dependencies::write_generator_project(dir.path());
+    let bin = TempDir::new().unwrap();
+    let (gcc, host, ar) = fake_riscv64_cross_toolchain(bin.path());
     let command = |subcommand: &str, host: &Path| {
         let mut command = cabin();
         command
@@ -208,6 +216,95 @@ fn build_dependencies_under_a_cross_gcc_build_with_the_host_compilers() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("the one `LIB` environment"));
+}
+
+/// A `--target` build plans what `cabin metadata` reports active:
+/// `app`'s dependencies for the target, its build tool's for the build
+/// machine.  `shared` builds in both contexts; metadata reports its
+/// target-context answer, and its build-machine unit takes the other.
+#[test]
+fn a_cross_build_plans_the_dependencies_metadata_reports_active() {
+    let dir = TempDir::new().unwrap();
+    crate::target_dependencies::write_two_context_project(dir.path());
+    let bin = TempDir::new().unwrap();
+    let (gcc, host, ar) = fake_riscv64_cross_toolchain(bin.path());
+    let app = dir.path().join("app");
+    // The fakes compile nothing, so only the plan is checked.
+    cabin()
+        .current_dir(&app)
+        .args(["build", "--target", "riscv64-unknown-linux-gnu", "--cc"])
+        .arg(&gcc)
+        .arg("--cxx")
+        .arg(&gcc)
+        .arg("--ar")
+        .arg(&ar)
+        .env("HOST_CC", &host)
+        .env("HOST_CXX", &host)
+        .env("HOST_AR", &ar)
+        .output()
+        .unwrap();
+    let database: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(
+            app.join("build/.targets/riscv64-unknown-linux-gnu/dev/compile_commands.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    // `(context, package)` for each compile; a package's one source is
+    // named after it.
+    let planned: std::collections::BTreeSet<(&str, String)> = database
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            let context = if entry["output"].as_str().unwrap().contains("build-machine") {
+                "build-machine"
+            } else {
+                "target"
+            };
+            let file = Path::new(entry["file"].as_str().unwrap());
+            (
+                context,
+                file.file_stem().unwrap().to_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+
+    let metadata = run_json(cabin().current_dir(&app).args([
+        "metadata",
+        "--target",
+        "riscv64-unknown-linux-gnu",
+    ]));
+    let dependencies = |package: &str| {
+        package_in(&metadata, package)["dependencies"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    for package in ["app", "tool"] {
+        for dependency in dependencies(package) {
+            let context = if package == "app" && dependency["dependency_kind"] == "normal" {
+                "target"
+            } else {
+                "build-machine"
+            };
+            let name = dependency["name"].as_str().unwrap().to_owned();
+            assert_eq!(
+                serde_json::Value::Bool(planned.contains(&(context, name))),
+                dependency["active"],
+                "{package} -> {dependency} in {planned:?}"
+            );
+        }
+    }
+    let shared = dependencies("shared");
+    for (name, active) in [("shared-gen-on", true), ("shared-gen-off", false)] {
+        let dependency = shared.iter().find(|d| d["name"] == name).unwrap();
+        assert_eq!(dependency["active"], active, "{dependency}");
+        assert!(
+            planned.contains(&("build-machine", name.to_owned())),
+            "{planned:?}"
+        );
+    }
 }
 
 /// The build machine's toolchain for a `--target` build is a project
