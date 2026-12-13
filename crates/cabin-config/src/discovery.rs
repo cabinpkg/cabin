@@ -616,7 +616,7 @@ mod tests {
             xdg_user_config_home: None,
         };
         let err = discover_config_files(&inputs).unwrap_err();
-        let message = err.to_string();
+        let message = crate::error::error_chain(&err);
         assert!(
             message.contains(".cabin")
                 && message.contains("config.toml")
@@ -664,7 +664,7 @@ mod tests {
             xdg_user_config_home: None,
         };
         let err = discover_config_files(&inputs).unwrap_err();
-        let message = err.to_string();
+        let message = crate::error::error_chain(&err);
         assert!(
             message.contains("target-conditioned config tables are not supported"),
             "expected target-conditioned rejection, got: {message}"
@@ -787,7 +787,7 @@ mod tests {
             xdg_user_config_home: None,
         };
         let err = discover_config_files(&inputs).unwrap_err();
-        let message = err.to_string();
+        let message = crate::error::error_chain(&err);
         assert!(
             message.contains("does not handle credentials"),
             "expected auth rejection, got: {message}"

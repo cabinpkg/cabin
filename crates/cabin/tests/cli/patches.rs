@@ -513,9 +513,9 @@ version = "0.1.0"
         .env("CABIN_CONFIG_HOME", user_home.path())
         .assert()
         .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+    let stderr = stderr_with_wrapping_joined(&assertion);
     assert!(
-        stderr.contains("must not contain credentials"),
+        stderr.contains("mustnotcontaincredentials"),
         "expected credential rejection, got: {stderr}"
     );
 }
