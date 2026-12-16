@@ -71,7 +71,7 @@ pub struct BuildGraph {
     /// planning, and a violation that does not survive into the
     /// final graph must not gate the command.  The CLI surfaces
     /// survivors through [`crate::validate_planned_standards`]
-    /// before anything is lowered or written.
+    /// before anything is written.
     pub standard_violations: Vec<StandardViolation>,
     /// Violated dependency edges from the post-resolution
     /// standard-compatibility pass ([`crate::standard_compat`]).

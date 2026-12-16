@@ -268,8 +268,8 @@ impl LanguageStandard {
 
     /// The `/std:` value `cl.exe` accepts for this standard, when a
     /// stable one exists.  `None` marks the MSVC-dialect gaps
-    /// (C89/C99/C23, C++98/11/23/26); the planner rejects those
-    /// before lowering on the MSVC dialect.
+    /// (C89/C99/C23, C++98/11/23/26); the MSVC lowering refuses
+    /// those, which the planner records as violations.
     pub const fn msvc_spelling(self) -> Option<&'static str> {
         match self {
             Self::C(CStandard::C11) => Some("/std:c11"),

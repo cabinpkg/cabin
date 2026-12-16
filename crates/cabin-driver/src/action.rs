@@ -146,8 +146,8 @@ pub struct CompileAction {
     /// extensions.  Strictly per-target: two compiles in one build
     /// may differ in both level and this flag.  The GNU/Clang
     /// lowering spells the standard `-std=gnu…` instead of
-    /// `-std=c…`; the planner rejects the flag on the MSVC dialect
-    /// before lowering (`cl.exe` has no GNU dialect mode).
+    /// `-std=c…`; the MSVC lowering refuses the flag (`cl.exe` has
+    /// no GNU dialect mode), which the planner records as a violation.
     pub gnu_extensions: bool,
     /// Absolute path of the translation unit to compile.
     pub source: Utf8PathBuf,

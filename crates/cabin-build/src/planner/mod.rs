@@ -968,7 +968,7 @@ fn emit_actions(
             // pruned compile must not gate the command.  The CLI
             // surfaces surviving violations through
             // `validate_planned_standards` before anything is
-            // lowered or written.
+            // written.
             let msvc_spelling_missing =
                 req.dialect == Dialect::Msvc && standard.msvc_spelling().is_none();
             if msvc_spelling_missing {
@@ -1215,19 +1215,20 @@ fn emit_actions(
                     ..compile.clone()
                 });
             }
-            if !msvc_spelling_missing && !msvc_gnu_extensions {
-                // A tool reads the header itself: it cannot read what
-                // another compiler, or another version, precompiled.
-                let arguments = match &compile.pch {
-                    Some(PchUse::Binary(pch)) => compile_argv(
-                        req.dialect,
-                        &CompileAction {
-                            pch: Some(PchUse::Text(pch.header.clone())),
-                            ..compile.clone()
-                        },
-                    ),
-                    _ => compile_argv(req.dialect, &compile),
-                };
+            // A tool reads the header itself: it cannot read what
+            // another compiler, or another version, precompiled.
+            let arguments = match &compile.pch {
+                Some(PchUse::Binary(pch)) => compile_argv(
+                    req.dialect,
+                    &CompileAction {
+                        pch: Some(PchUse::Text(pch.header.clone())),
+                        ..compile.clone()
+                    },
+                ),
+                _ => compile_argv(req.dialect, &compile),
+            };
+            // The MSVC-dialect violations recorded above have none.
+            if let Ok(arguments) = arguments {
                 compile_commands.push(CompileCommand {
                     directory: profile_dir.to_path_buf(),
                     file: ps.abs_source.clone(),

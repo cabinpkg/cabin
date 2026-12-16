@@ -299,7 +299,7 @@ mod tests {
         // Lowering drops `-c` and `-o <object>`, retargets the retained
         // depfile at the stamp with `-MT`, appends `-fsyntax-only`, and
         // emits the stamp as the sole output.
-        let lowered = lower(Dialect::GnuLike, &out.actions[0]);
+        let lowered = lower(Dialect::GnuLike, &out.actions[0]).unwrap();
         assert_eq!(lowered.kind, LoweredActionKind::SyntaxCheckCpp);
         assert!(lowered.command.contains(&"-fsyntax-only".to_string()));
         assert!(
@@ -347,7 +347,7 @@ mod tests {
         };
         let out = into_check_graph(graph, &[PathBuf::from("/b/dev/packages/app")]);
         assert_eq!(
-            lower(Dialect::GnuLike, &out.actions[0]).kind,
+            lower(Dialect::GnuLike, &out.actions[0]).unwrap().kind,
             LoweredActionKind::SyntaxCheckC
         );
     }
@@ -408,7 +408,7 @@ mod tests {
             build_context_packages: BTreeSet::default(),
         };
         let out = into_check_graph(graph, &[PathBuf::from("/b/dev/packages/app")]);
-        let lowered = lower(Dialect::GnuLike, &out.actions[0]);
+        let lowered = lower(Dialect::GnuLike, &out.actions[0]).unwrap();
         assert_eq!(lowered.command[0], "/usr/local/bin/ccache");
         assert_eq!(lowered.command[1], "/usr/bin/c++");
         assert!(lowered.command.contains(&"-fsyntax-only".to_string()));
@@ -556,7 +556,7 @@ mod tests {
                     let units = collate.units.iter().map(|unit| unit.output.as_str());
                     format!("collate {}", units.collect::<Vec<_>>().join(" "))
                 }
-                action => lower(Dialect::GnuLike, action).outputs[0].to_string(),
+                action => lower(Dialect::GnuLike, action).unwrap().outputs[0].to_string(),
             })
             .collect();
         assert_eq!(

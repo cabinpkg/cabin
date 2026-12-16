@@ -186,6 +186,8 @@ pub enum ProbeError {
     Run(#[from] RunError),
     #[error("{program} crashed or was killed by a signal")]
     Killed { program: String },
+    #[error("the probe has no command line: {0}")]
+    Unlowerable(#[from] cabin_driver::Unlowerable),
 }
 
 /// Runs a probe's commands; [`ProcessRunner`] spawns them.
@@ -224,8 +226,10 @@ impl ProbeRunner for ProcessRunner {
 /// under [`ProbeToolchain::dir`] that is removed afterwards.
 ///
 /// # Errors
-/// [`ProbeError`] when the directory cannot be prepared or a step's
-/// tool cannot be invoked; a step that runs and fails is an answer.
+/// [`ProbeError`] when the directory cannot be prepared, the
+/// toolchain's dialect has no command line for the request, or a
+/// step's tool cannot be invoked; a step that runs and fails is an
+/// answer.
 pub fn probe(
     toolchain: &ProbeToolchain<'_>,
     request: &ProbeRequest,
@@ -283,7 +287,7 @@ fn probe_in(
         pch: None,
         description: String::new(),
     };
-    let argv = cabin_driver::compile_argv(toolchain.dialect, &compile);
+    let argv = cabin_driver::compile_argv(toolchain.dialect, &compile)?;
     if let Some(no) = run_step(runner, toolchain, &argv, Step::Compile)? {
         return Ok(no);
     }
@@ -308,7 +312,7 @@ fn probe_in(
         frameworks: Vec::new(),
         description: String::new(),
     });
-    let argv = cabin_driver::lower(toolchain.dialect, &link).command;
+    let argv = cabin_driver::lower(toolchain.dialect, &link)?.command;
     if let Some(no) = run_step(runner, toolchain, &argv, Step::Link)? {
         return Ok(no);
     }
@@ -467,6 +471,34 @@ mod tests {
             execution,
         };
         (probe(&toolchain, request, runner), scratch)
+    }
+
+    #[test]
+    fn a_request_the_dialect_cannot_spell_runs_nothing() {
+        let scratch = assert_fs::TempDir::new().unwrap();
+        let toolchain = ProbeToolchain {
+            dialect: Dialect::Msvc,
+            compiler: Utf8Path::new("cl.exe"),
+            target: None,
+            sysroot: None,
+            env: &[],
+            dir: Utf8Path::from_path(scratch.path()).unwrap(),
+            execution: Execution::Native,
+        };
+        let runner = Scripted::new(&[]);
+        // The fixture asks for GNU extensions, which `cl` has no mode for.
+        let answer = probe(
+            &toolchain,
+            &request(c(), Check::Header("stdio.h".into())),
+            &runner,
+        );
+        assert_matches!(
+            answer,
+            Err(ProbeError::Unlowerable(
+                cabin_driver::Unlowerable::MsvcGnuExtensions
+            ))
+        );
+        assert_eq!(runner.argvs(), Vec::<Vec<String>>::new());
     }
 
     #[test]

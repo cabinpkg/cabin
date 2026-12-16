@@ -102,22 +102,64 @@ pub enum LoweredActionKind {
     CollateModules,
 }
 
+/// Why a compile has no command line in a dialect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verus_verify]
+pub enum Unlowerable {
+    /// GCC reads a precompiled header through a stub, and the compile
+    /// names none.
+    GccPchWithoutStub,
+    /// Cabin scans for C++ modules only with GCC and Clang.
+    MsvcScan,
+    /// The standard has no stable `/std:` flag.
+    MsvcStandard,
+    /// `cl` has no GNU dialect mode.
+    MsvcGnuExtensions,
+}
+
+impl std::fmt::Display for Unlowerable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::GccPchWithoutStub => {
+                "GCC reads a precompiled header through a stub, and the compile names none"
+            }
+            Self::MsvcScan => "Cabin scans for C++ modules only with GCC and Clang",
+            Self::MsvcStandard => "the standard has no stable `/std:` flag",
+            Self::MsvcGnuExtensions => "the MSVC dialect has no GNU extensions mode",
+        })
+    }
+}
+
+impl std::error::Error for Unlowerable {}
+
 /// Lower one semantic [`BuildAction`] for `dialect`.
 ///
-/// Returns no error: every path in the semantic IR is already
-/// [`camino::Utf8Path`], so embedding it in a command line cannot
-/// fail.
-///
-/// # Panics
-/// On [`Dialect::Msvc`], panics if a compile's standard has no stable
-/// `/std:` spelling.  The planner keeps such compiles in the graph;
-/// callers must reject them first with
-/// `cabin_build::validate_planned_standards` (see `compile_lowerable`).  Debug builds also panic
-/// on an MSVC compile with `gnu_extensions` set.
-#[must_use]
-#[tracing::instrument(level = "trace", skip_all)]
-pub fn lower(dialect: Dialect, action: &BuildAction) -> LoweredAction {
-    edge(dialect, action)
+/// # Errors
+/// [`Unlowerable`] when the action is a compile `dialect` has no
+/// command line for.  `cabin_build::validate_planned_standards`
+/// reports the two a manifest can ask for with their targets, so it
+/// runs first.
+// Verus proves the body as written; the span wraps it in a build.
+#[cfg_attr(not(verus_only), tracing::instrument(level = "trace", skip_all))]
+#[verus_spec(lowered =>
+    ensures
+        match lowered {
+            Ok(edge) => lowerable(dialect, *action) && lowers(dialect, *action, edge),
+            Err(reason) => {
+                &&& !lowerable(dialect, *action)
+                &&& *action matches BuildAction::Compile(compile) && refuses(reason, dialect, compile)
+            },
+        },
+)]
+pub fn lower(dialect: Dialect, action: &BuildAction) -> Result<LoweredAction, Unlowerable> {
+    let refusal = match action {
+        BuildAction::Compile(compile) => compile_refusal(dialect, compile),
+        _ => None,
+    };
+    match refusal {
+        Some(reason) => Err(reason),
+        None => Ok(edge(dialect, action)),
+    }
 }
 
 verus! {
@@ -610,14 +652,24 @@ pub open spec fn pch_lowerable(pch: PchUse) -> bool {
     }
 }
 
-/// What `lower()` leaves to its callers: the compile's precompiled
-/// header is one the planner lowers, and on the MSVC dialect it is
-/// not a scan (GCC and Clang scan) and its standard has a `/std:`
-/// flag, which `cabin_build::validate_planned_standards` checks.
+/// The compiles `dialect` has a command line for: the precompiled
+/// header is one the planner lowers, and on the MSVC dialect the
+/// compile is not a scan (GCC and Clang scan), its standard has a
+/// `/std:` flag, and it asks for no GNU extensions.
 pub open spec fn compile_lowerable(dialect: Dialect, compile: CompileAction) -> bool {
     &&& compile.pch matches Some(pch) ==> pch_lowerable(pch)
     &&& dialect is Msvc ==> !(compile.mode is Scan) && msvc_has_std(compile.standard)
         && !compile.gnu_extensions
+}
+
+/// Whether `reason` is true of `compile` in `dialect`.
+pub open spec fn refuses(reason: Unlowerable, dialect: Dialect, compile: CompileAction) -> bool {
+    match reason {
+        Unlowerable::GccPchWithoutStub => compile.pch matches Some(pch) && !pch_lowerable(pch),
+        Unlowerable::MsvcScan => dialect is Msvc && compile.mode is Scan,
+        Unlowerable::MsvcStandard => dialect is Msvc && !msvc_has_std(compile.standard),
+        Unlowerable::MsvcGnuExtensions => dialect is Msvc && compile.gnu_extensions,
+    }
 }
 
 /// What a compile reads of `pch`, ahead of the flags a user adds.
@@ -927,7 +979,8 @@ pub open spec fn command_spec(dialect: Dialect, action: BuildAction) -> Seq<Seq<
     }
 }
 
-/// What `action` owes `lower()`: only a compile owes anything.
+/// The actions `lower()` has an edge for: every one but a compile
+/// without a command line.
 pub open spec fn lowerable(dialect: Dialect, action: BuildAction) -> bool {
     action matches BuildAction::Compile(compile) ==> compile_lowerable(dialect, compile)
 }
@@ -2580,7 +2633,10 @@ fn msvc_compile_head(compile: &CompileAction) -> (command: Vec<String>)
     // the object format from the section count.
     push_word(&mut command, "/bigobj".to_owned());
     push_all(&mut command, args.provider_flags.clone());
-    push_word(&mut command, msvc_std_string(compile.standard));
+    match msvc_std_string(compile.standard) {
+        Some(standard) => push_word(&mut command, standard),
+        None => unreachable!("the standard has a `/std:` flag"),
+    }
     match compile.standard.language() {
         SourceLanguage::Cxx => push_word(&mut command, "/EHsc".to_owned()),
         SourceLanguage::C => {}
@@ -2684,10 +2740,6 @@ fn compile_argv_msvc(compile: &CompileAction) -> (command: Vec<String>)
     ensures
         words(command@) =~= msvc_compile_words(*compile),
 {
-    debug_assert!(
-        !compile.gnu_extensions,
-        "the planner rejects `gnu-extensions` on the MSVC dialect before lowering"
-    );
     let mut command = msvc_compile_head(compile);
     push_all(&mut command, msvc_compile_deps(compile));
     push_all(&mut command, msvc_compile_includes(compile));
@@ -2702,12 +2754,67 @@ fn compile_argv_msvc(compile: &CompileAction) -> (command: Vec<String>)
     command
 }
 
+/// Why `compile` has no command line in `dialect`, if it has none.
+fn compile_refusal(dialect: Dialect, compile: &CompileAction) -> (refusal: Option<Unlowerable>)
+    ensures
+        match refusal {
+            Some(reason) => refuses(reason, dialect, *compile),
+            None => compile_lowerable(dialect, *compile),
+        },
+{
+    if let Some(PchUse::Binary(pch)) = &compile.pch {
+        match pch.format {
+            PchFormat::Gcc => if pch.stub.is_none() {
+                return Some(Unlowerable::GccPchWithoutStub);
+            },
+            PchFormat::Clang | PchFormat::Msvc => {},
+        }
+    }
+    match dialect {
+        Dialect::GnuLike => None,
+        Dialect::Msvc => match &compile.mode {
+            CompileMode::Scan { .. } => Some(Unlowerable::MsvcScan),
+            _ => if msvc_std_string(compile.standard).is_none() {
+                Some(Unlowerable::MsvcStandard)
+            } else if compile.gnu_extensions {
+                Some(Unlowerable::MsvcGnuExtensions)
+            } else {
+                None
+            },
+        },
+    }
+}
+
 /// Build the unwrapped compiler argv for a compile action in
 /// `dialect` - the form recorded in `compile_commands.json` (no
 /// compiler wrapper). [`lower()`] prepends the wrapper on top of
 /// this for the run command.
-#[must_use]
-pub fn compile_argv(dialect: Dialect, compile: &CompileAction) -> (argv: Vec<String>)
+///
+/// # Errors
+/// [`Unlowerable`] when `dialect` has no command line for `compile`.
+pub fn compile_argv(dialect: Dialect, compile: &CompileAction) -> (argv: Result<
+    Vec<String>,
+    Unlowerable,
+>)
+    ensures
+        match argv {
+            Ok(argv) => compile_lowerable(dialect, *compile) && words(argv@)
+                =~= compile_argv_words(dialect, *compile),
+            Err(reason) => !compile_lowerable(dialect, *compile) && refuses(
+                reason,
+                dialect,
+                *compile,
+            ),
+        },
+{
+    match compile_refusal(dialect, compile) {
+        Some(reason) => Err(reason),
+        None => Ok(lowerable_compile_argv(dialect, compile)),
+    }
+}
+
+/// The argv of a compile that has one.
+fn lowerable_compile_argv(dialect: Dialect, compile: &CompileAction) -> (argv: Vec<String>)
     requires
         compile_lowerable(dialect, *compile),
     ensures
@@ -2743,7 +2850,7 @@ fn compile_command(dialect: Dialect, compile: &CompileAction) -> (command: Vec<S
             }
         }
     }
-    push_all(&mut command, compile_argv(dialect, compile));
+    push_all(&mut command, lowerable_compile_argv(dialect, compile));
     command
 }
 
@@ -2839,6 +2946,16 @@ fn lower_link(dialect: Dialect, link: &LinkAction, outputs: Vec<Utf8PathBuf>) ->
 mod tests {
     use super::*;
     use crate::action::{CompileArguments, PrecompiledHeader};
+
+    /// The edge of an action that has one.
+    fn lower(dialect: Dialect, action: &BuildAction) -> LoweredAction {
+        super::lower(dialect, action).unwrap()
+    }
+
+    /// The argv of a compile that has one.
+    fn compile_argv(dialect: Dialect, compile: &CompileAction) -> Vec<String> {
+        super::compile_argv(dialect, compile).unwrap()
+    }
 
     fn strs(v: &[&str]) -> Vec<String> {
         v.iter().map(|&s| s.to_string()).collect()
@@ -3427,9 +3544,10 @@ mod tests {
         ] {
             assert_eq!(gnu_std_string(standard, false), format!("-std={iso}"));
             assert_eq!(gnu_std_string(standard, true), format!("-std={gnu}"));
-            if let Some(msvc) = msvc {
-                assert_eq!(msvc_std_string(standard), format!("/std:{msvc}"));
-            }
+            assert_eq!(
+                msvc_std_string(standard),
+                msvc.map(|msvc| format!("/std:{msvc}"))
+            );
         }
         for (opt, flag) in [
             (OptLevel::O0, "-O0"),
@@ -4135,5 +4253,35 @@ mod tests {
                 "/SUBSYSTEM:CONSOLE",
             ])
         );
+    }
+
+    #[test]
+    fn a_compile_the_dialect_cannot_spell_is_refused_with_its_reason() {
+        let mut no_stub = cxx_compile(CompileMode::Object);
+        no_stub.pch = Some(PchUse::Binary(Box::new(precompiled(
+            PchFormat::Gcc,
+            None,
+            "/abs/build/pch.h.gch",
+        ))));
+        let scan = msvc_cxx_compile(CompileMode::Scan {
+            report: Utf8PathBuf::from("C:/build/main.obj.ddi"),
+            scanner: None,
+        });
+        let mut standard = msvc_cxx_compile(CompileMode::Object);
+        standard.standard = LanguageStandard::Cxx(CxxStandard::Cxx11);
+        let mut gnu = msvc_cxx_compile(CompileMode::Object);
+        gnu.gnu_extensions = true;
+        for (dialect, compile, reason) in [
+            (Dialect::GnuLike, no_stub, Unlowerable::GccPchWithoutStub),
+            (Dialect::Msvc, scan, Unlowerable::MsvcScan),
+            (Dialect::Msvc, standard, Unlowerable::MsvcStandard),
+            (Dialect::Msvc, gnu, Unlowerable::MsvcGnuExtensions),
+        ] {
+            assert_eq!(super::compile_argv(dialect, &compile), Err(reason));
+            assert_eq!(
+                super::lower(dialect, &BuildAction::Compile(compile)),
+                Err(reason)
+            );
+        }
     }
 }
