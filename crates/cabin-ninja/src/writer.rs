@@ -61,8 +61,9 @@ const MAX_INLINE_COMMAND: usize = if cfg!(windows) {
 ///
 /// # Errors
 /// Propagates rendering failures from [`render_build_ninja`]
-/// ([`NinjaError::PathHasNewline`], [`NinjaError::ValueHasNewline`], or
-/// [`NinjaError::UnquotableArgument`]), and returns [`NinjaError::Io`]
+/// ([`NinjaError::PathHasNewline`], [`NinjaError::ValueHasNewline`],
+/// [`NinjaError::UnquotableArgument`], or [`NinjaError::Unlowerable`]),
+/// and returns [`NinjaError::Io`]
 /// when the atomic write to `path` fails (for example, when the parent
 /// directory is missing).
 #[tracing::instrument(level = "info", skip_all)]
@@ -156,9 +157,10 @@ fn holds(path: &Path, body: &[u8]) -> bool {
 /// # Errors
 /// Returns [`NinjaError::PathHasNewline`] when a path token contains a
 /// newline, carriage return, or NUL, [`NinjaError::ValueHasNewline`] when a
-/// command or description value contains one, and
+/// command or description value contains one,
 /// [`NinjaError::UnquotableArgument`] when a command argument cannot be
-/// shell-quoted.
+/// shell-quoted, and [`NinjaError::Unlowerable`] when the graph's
+/// dialect has no command line for one of its compiles.
 #[tracing::instrument(level = "debug", skip_all)]
 pub fn render_build_ninja(
     graph: &BuildGraph,
@@ -276,7 +278,7 @@ fn render_with_inline_limit(
             }
             _ => action,
         };
-        let lowered = lower(graph.dialect, action);
+        let lowered = tracing::trace_span!("lower").in_scope(|| lower(graph.dialect, action))?;
         write_edge(
             &mut out,
             action,
@@ -1102,6 +1104,17 @@ mod tests {
         assert_matches!(
             escape_value("foo\rbar"),
             Err(NinjaError::ValueHasNewline(_))
+        );
+    }
+
+    #[test]
+    fn a_compile_without_a_command_line_aborts_render() {
+        let unspellable = compile_with(|compile| compile.gnu_extensions = true);
+        assert_matches!(
+            render(&msvc_graph_with(vec![unspellable, link_action()])),
+            Err(NinjaError::Unlowerable(
+                cabin_driver::Unlowerable::MsvcGnuExtensions
+            ))
         );
     }
 

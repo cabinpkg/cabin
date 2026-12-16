@@ -90,29 +90,21 @@ pub fn gnu_std_string(standard: LanguageStandard, gnu_extensions: bool) -> (text
 }
 
 /// Whether `cl` has a stable `/std:` flag for a standard: it stands
-/// for `LanguageStandard::msvc_spelling` returning one, which no
-/// verified code decides.  [`msvc_std_string`] panics when it is false.
+/// for `LanguageStandard::msvc_spelling` returning one, which
+/// [`msvc_std_string`] decides.
 pub uninterp spec fn msvc_has_std(standard: LanguageStandard) -> bool;
 
 /// The text [`msvc_std_string`] returns.
 pub uninterp spec fn msvc_std_text(standard: LanguageStandard) -> Seq<char>;
 
-/// The `/std:` word of a standard.
+/// The `/std:` word of a standard, when `cl` has a stable one.
 #[verifier::external_body]
-pub fn msvc_std_string(standard: LanguageStandard) -> (text: String)
-    requires
-        msvc_has_std(standard),
+pub fn msvc_std_string(standard: LanguageStandard) -> (text: Option<String>)
     ensures
-        text@ == msvc_std_text(standard),
+        text.is_some() == msvc_has_std(standard),
+        text matches Some(text) ==> text@ == msvc_std_text(standard),
 {
-    standard
-        .msvc_spelling()
-        .unwrap_or_else(|| {
-            unreachable!(
-                "the planner validates MSVC-dialect standards before lowering; `{standard}` has no stable /std: flag"
-            )
-        })
-        .to_owned()
+    standard.msvc_spelling().map(str::to_owned)
 }
 
 /// The text [`opt_flag_string`] returns.

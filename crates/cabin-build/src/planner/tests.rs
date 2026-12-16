@@ -24,11 +24,10 @@ fn interface_req<S>(min: S) -> cabin_core::InterfaceRequirement<S> {
 }
 
 /// Lower a semantic action to inspect the concrete argv / backend
-/// kind the Ninja writer will render.  Lowering is infallible because
-/// the semantic IR already carries UTF-8 paths.  These tests anchor
-/// on the GNU/Clang dialect.
+/// kind the Ninja writer will render.  These tests anchor on the
+/// GNU/Clang dialect.
 fn lowered(action: &BuildAction) -> LoweredAction {
-    lower(Dialect::GnuLike, action)
+    lower(Dialect::GnuLike, action).unwrap()
 }
 
 /// The lowered (backend) kind of each action, in graph order.
@@ -7471,7 +7470,7 @@ fn unbuilt_inputs(graph: &BuildGraph, build_dir: &str) -> Vec<Utf8PathBuf> {
     graph
         .actions
         .iter()
-        .map(|action| lower(graph.dialect, action))
+        .map(|action| lower(graph.dialect, action).unwrap())
         .flat_map(|edge| {
             let read = edge.inputs.into_iter().chain(edge.implicit_inputs);
             read.chain(edge.dyndep)

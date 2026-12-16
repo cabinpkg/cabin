@@ -245,7 +245,7 @@ pub fn validate_toolchain_standards(
 
 /// Surface the first [`crate::StandardViolation`] the planner recorded
 /// that survived into the final graph (after the `cabin check`
-/// rewrite, when applicable).  Must run before anything is lowered or
+/// rewrite, when applicable).  Must run before anything is
 /// written; commands that skip the toolchain-validation pass (`cabin
 /// tidy`'s fail-soft path) must still call this so a violating
 /// compile cannot be silently dropped from the compile database.

@@ -51,4 +51,9 @@ pub enum NinjaError {
     /// offending argument verbatim.
     #[error("command argument cannot be shell-quoted: {0:?}")]
     UnquotableArgument(String),
+
+    /// A compile the graph's dialect has no command line for;
+    /// [`cabin_driver::Unlowerable`] says why.
+    #[error("a compile has no command line: {0}")]
+    Unlowerable(#[from] cabin_driver::Unlowerable),
 }
