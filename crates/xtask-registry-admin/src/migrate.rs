@@ -17,7 +17,7 @@
 //! never replays it), and a recorded applied migration whose file was
 //! renamed or removed (its effects live on in the schema while the
 //! files pretend otherwise).  Both route through [`crate::wipe`]
-//! pre-launch (drop, recreate, apply from zero); post-launch, schema
+//! pre-launch (empty, apply from zero); post-launch, schema
 //! changes are only ever NEW files.
 //!
 //! Properties:

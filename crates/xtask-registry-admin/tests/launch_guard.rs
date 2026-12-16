@@ -178,7 +178,7 @@ fn passes_when_not_launched_and_queries_the_flag() {
 fn refuses_when_the_binding_and_the_account_disagree() {
     // A stale wrangler.jsonc binding must refuse before the flag is even
     // read: the guard would otherwise read one database while a wipe
-    // deletes another.
+    // sweeps the production buckets.
     let shim = Shim::new(FakeWrangler::Respond(&meta_response("false")));
     shim.set_account_database_id("11111111-2222-3333-4444-555555555555");
     let output = shim.run(&["--remote"]);

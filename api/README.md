@@ -182,14 +182,12 @@ Never edit the stamp by hand. The required `registry-build` check runs
 the same gate on every pull request, so while `main` is out of step only
 the pull request that repairs the stamp can merge. A pull request
 abandoned after its migration ran leaves production ahead of `main`:
-before launch, wipe again from `main`'s tree with that branch's
-`wrangler.jsonc` (the wipe refuses a binding to a database it no longer
-finds) and follow what the wipe prints; after launch, land the
-migration file, since `registry-migrate` refuses an applied migration
-whose file is gone. `registry-migrate` also refuses an applied file
-edited in place: before launch that edit ships through a wipe run from
-its pull request's branch, with the new database id and stamp committed
-to that pull request; after launch it must be a new file. The stamp
+before launch, wipe again from `main`'s tree and follow what the wipe
+prints; after launch, land the migration file, since `registry-migrate`
+refuses an applied migration whose file is gone. `registry-migrate`
+also refuses an applied file edited in place: before launch that edit
+ships through a wipe run from its pull request's branch, with the stamp
+committed to that pull request; after launch it must be a new file. The stamp
 covers the files' content, comments included, so an applied file's prose
 records what was true when it was applied; some still cite the retired
 `docs/runbook.md`.
@@ -262,30 +260,23 @@ infrastructure: there is one registry, under its final names.
 ### Wipes
 
 Before launch only, from the repository root: `cargo registry-wipe`
-prints what to stop before it starts and, once it has recreated and
-redeployed the registry, the follow-ups in order. A wipe also revokes
-every token and browser session, and leaves the governor's Durable
-Object alone: its windows count R2 operations Cloudflare has already
-billed. Beyond what it prints:
+prints what to stop before it starts and, once it has emptied the
+registry, the follow-ups in order. It empties the four buckets, then
+drops every table and view of the database, `d1_migrations` included,
+in one transaction and applies the migrations from zero. The database,
+its id and the deployed Worker stay, so `infra/core` sees no change. A
+wipe also revokes every token and browser session, and leaves the
+governor's Durable Object alone: its windows count R2 operations
+Cloudflare has already billed. Beyond what it prints:
 
-- `infra/core` holds the database, and its state still names the
-  deleted one. Before the pull request with the new database id merges,
-  an operator applies a refresh-only plan, which drops the deleted
-  database from the state. That pull request also adds an `import` block
-  taking `cloudflare_d1_database.registry` to `<account id>/<new
-  database id>`; once it has merged, the operator applies the import,
-  and a later pull request removes the block.
 - The archives' lock refuses the sweep of `registry-archives` until an
   applied pull request empties its `rules`; another restores them once
   the wipe is done. The edge keeps cached copies of what the wipe
   deleted: purge the zone's cache too.
-- A wipe that stops while emptying the buckets has not touched the
-  database: fix the cause and run it again. One interrupted between the
-  database's deletion and its migrations cannot pass the guard: create
-  the database if none is left
-  (`node_modules/.bin/wrangler d1 create registry`), make the `DB`
-  binding name the id `wrangler d1 list` shows, run
-  `cargo registry-migrate --remote`, and wipe again.
+- A wipe that stops partway runs again once the cause is fixed. Its
+  guard refuses only when the drop landed and no migration did, which
+  leaves no `meta` table: run `cargo registry-migrate --remote` first,
+  which applies every file to the emptied database.
 - Republishing the ports afterwards needs Workers Paid: a publish pass
   over that many packages exceeds the free plan's 50 D1 queries an
   invocation and never completes.
