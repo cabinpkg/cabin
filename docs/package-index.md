@@ -165,7 +165,7 @@ Each version's metadata:
 | `features` | no | omitted | Declared `[features]`, validated like a manifest's table.  Resolution selects a version for a feature request only when this table declares the feature; an entry that omits the field loads and declares only an empty `default`. |
 | `standards` | no | omitted | Declared per-target language-standard table (interface requirements plus `header-only` / `gnu-extensions` flags).  Absence, at any granularity, means unconstrained, so older entries that omit the field continue to load.  See [Standard metadata](#standard-metadata). |
 | `links` | no | omitted | Declared per-target [`links`](manifest.md#links) claims, keyed by target name.  Absence means the version claims nothing, so older entries that omit the field continue to load.  See [Links metadata](#links-metadata). |
-| `upstream` | no | omitted | Declared `[package.upstream]` provenance: `url`, the algorithm-prefixed upstream `checksum` (`sha256:<hex>`, distinct from a revision's archive `checksum`), `format`, optional `strip-prefix`, optional `patches` list, optional `copy` steps.  Loaded into the typed provenance model, whose validation rules match the manifest's ([`manifest.md`](manifest.md#packageupstream)).  Inert for resolution and fetching - a [recipe](artifacts.md#recipes) is rebuilt from the manifest it stores, not from this field; older entries that omit the field continue to load. |
+| `upstream` | no | omitted | Declared `[package.upstream]` provenance: `url`, the algorithm-prefixed upstream `checksum` (`sha256:<hex>`, distinct from a revision's archive `checksum`), `format`, optional `strip-prefix`, optional `patches` list, optional `empty-files` list, optional `copy` steps.  Loaded into the typed provenance model, whose validation rules match the manifest's ([`manifest.md`](manifest.md#packageupstream)).  Inert for resolution and fetching - a [recipe](artifacts.md#recipes) is rebuilt from the manifest it stores, not from this field; older entries that omit the field continue to load. |
 | `license` | yes | - | Declared [`license`](manifest.md#license) SPDX expression of the current revision, as the publishing Cabin validated it.  Metadata only: resolution and fetching never read it, and the index reader does not validate it, so an identifier newer than the reading Cabin's SPDX lists still loads.  Every publish declares one, and a version entry without one fails to load.  A [vendored](vendoring-offline.md) entry records the vendored revision's own license, read from its archived manifest. |
 
 Unknown fields anywhere in the file are rejected.
@@ -400,8 +400,9 @@ these rules:
 - an `upstream` block violates the provenance rules: a non-HTTPS or credential-bearing `url`, a
   `checksum` that is not `sha256:` followed by 64 lowercase hex characters, a `format` other than
   `"tar.gz"` / `"zip"`, a
-  multi-component `strip-prefix`, an unsafe copy path, or a `patches` entry that is unsafe or
-  conflicts with a copy path, another patch, or the root manifest
+  multi-component `strip-prefix`, an unsafe copy path, a `patches` entry that is unsafe or
+  conflicts with a copy path, another patch, or the root manifest, or an `empty-files` entry that
+  is unsafe or conflicts with a copy path, a patch, another entry, or the root manifest
 
 ## Not supported yet
 

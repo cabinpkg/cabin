@@ -273,6 +273,9 @@ pub(crate) struct RawUpstream {
     /// steps.
     #[serde(default)]
     pub(crate) patches: Vec<String>,
+    /// Files the tree gains with zero bytes after the copy steps.
+    #[serde(default, rename = "empty-files")]
+    pub(crate) empty_files: Vec<String>,
     /// `[[package.upstream.copy]]` file placements.
     #[serde(default)]
     pub(crate) copy: Vec<RawUpstreamCopy>,

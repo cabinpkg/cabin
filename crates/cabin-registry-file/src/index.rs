@@ -909,6 +909,8 @@ mod tests {
                 ],
                 Vec::new(),
             )
+            .unwrap()
+            .with_empty_files(vec!["fmt_export.h".into(), "cabin/config.h".into()])
             .unwrap(),
         );
 
@@ -922,6 +924,10 @@ mod tests {
         assert_eq!(upstream["strip-prefix"], "fmt-10.2.1");
         assert_eq!(upstream["copy"][0]["from"], "support/config.h.in");
         assert_eq!(upstream["copy"][0]["to"], "config.h");
+        assert_eq!(
+            upstream["empty-files"],
+            serde_json::json!(["fmt_export.h", "cabin/config.h"])
+        );
     }
 
     /// A package without provenance omits the field, so existing

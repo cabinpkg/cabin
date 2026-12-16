@@ -97,6 +97,9 @@ pub const TOO_MANY_UPSTREAM_COPIES: &str = "too many upstream copy steps";
 pub const INVALID_UPSTREAM_PATCH_PATH: &str = "upstream patch paths must be plain forward-slash relative paths distinct from copy paths, \
      other patches, and the root manifest";
 pub const TOO_MANY_UPSTREAM_PATCHES: &str = "too many upstream patch files";
+pub const INVALID_UPSTREAM_EMPTY_FILE_PATH: &str = "upstream empty-files paths must be plain forward-slash relative paths distinct from copy \
+     paths, patches, other empty files, and the root manifest";
+pub const TOO_MANY_UPSTREAM_EMPTY_FILES: &str = "too many upstream empty-files entries";
 pub const INVALID_LINKS: &str = "links entries must map valid target names to non-empty \
      native-library identities built from ASCII letters, digits, `.`, `_`, `+`, and `-`, \
      with each identity claimed at most once";
@@ -113,6 +116,9 @@ const MAX_UPSTREAM_COPY_STEPS: usize = 16;
 
 /// Mirror of the client-side `cabin_core::MAX_PATCH_FILES` cap.
 const MAX_UPSTREAM_PATCH_FILES: usize = 16;
+
+/// Mirror of the client-side `cabin_core::MAX_EMPTY_FILES` cap.
+const MAX_UPSTREAM_EMPTY_FILES: usize = 16;
 
 /// The canonical per-version metadata document `cabin package` emits
 /// (`cabin_package::metadata::PackageMetadata`), mirrored key for key.
@@ -217,6 +223,10 @@ pub struct UpstreamMetadata {
     /// gatekeeps the path shapes.
     #[serde(default)]
     pub patches: Vec<String>,
+    /// Files the rebuilt tree gains with zero bytes; gatekept like
+    /// `patches`.
+    #[serde(default, rename = "empty-files")]
+    pub empty_files: Vec<String>,
     #[serde(default)]
     pub copy: Vec<UpstreamCopyMetadata>,
 }
@@ -312,7 +322,20 @@ fn validate_upstream(upstream: &UpstreamMetadata) -> Result<(), &'static str> {
             }
         }
     }
-    validate_upstream_patches(&upstream.patches, &plan_paths)
+    validate_upstream_patches(&upstream.patches, &plan_paths)?;
+    // An empty file is likewise a new file of the rebuilt tree.
+    if upstream.empty_files.len() > MAX_UPSTREAM_EMPTY_FILES {
+        return Err(TOO_MANY_UPSTREAM_EMPTY_FILES);
+    }
+    let others: Vec<&str> = plan_paths
+        .iter()
+        .copied()
+        .chain(upstream.patches.iter().map(String::as_str))
+        .collect();
+    if placed_paths_conflict(&upstream.empty_files, &others) {
+        return Err(INVALID_UPSTREAM_EMPTY_FILE_PATH);
+    }
+    Ok(())
 }
 
 /// The collision fold shared with the client (`cabin-core`'s
@@ -364,23 +387,29 @@ fn validate_upstream_patches(patches: &[String], plan_paths: &[&str]) -> Result<
     if patches.len() > MAX_UPSTREAM_PATCH_FILES {
         return Err(TOO_MANY_UPSTREAM_PATCHES);
     }
-    for (index, patch) in patches.iter().enumerate() {
-        if unsafe_relative_path(patch) {
-            return Err(INVALID_UPSTREAM_PATCH_PATH);
-        }
-        let patch_folded = collision_fold(patch);
-        let others = patches[index + 1..]
-            .iter()
-            .map(String::as_str)
-            .chain(plan_paths.iter().copied())
-            .chain(std::iter::once("cabin.toml"));
-        for other in others {
-            if folded_paths_conflict(&patch_folded, &collision_fold(other)) {
-                return Err(INVALID_UPSTREAM_PATCH_PATH);
-            }
-        }
+    if placed_paths_conflict(patches, plan_paths) {
+        return Err(INVALID_UPSTREAM_PATCH_PATH);
     }
     Ok(())
+}
+
+/// Whether a path of `placed` - files put in the rebuilt tree at their
+/// own paths - is unsafe, or aliases or nests (byte-identical
+/// repeats included) with a later entry, a path of `others`, or the
+/// root manifest.
+fn placed_paths_conflict(placed: &[String], others: &[&str]) -> bool {
+    placed.iter().enumerate().any(|(index, path)| {
+        if unsafe_relative_path(path) {
+            return true;
+        }
+        let folded = collision_fold(path);
+        placed[index + 1..]
+            .iter()
+            .map(String::as_str)
+            .chain(others.iter().copied())
+            .chain(std::iter::once("cabin.toml"))
+            .any(|other| folded_paths_conflict(&folded, &collision_fold(other)))
+    })
 }
 
 /// Package names accepted at publish: both parts of the canonical
@@ -1368,6 +1397,72 @@ mod tests {
         assert_eq!(
             validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
             TOO_MANY_UPSTREAM_PATCHES
+        );
+    }
+
+    #[test]
+    fn validate_metadata_accepts_upstream_empty_files() {
+        let body = upstream_metadata_json(&format!(
+            r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "patches": ["patches/0001-fix.patch"], "empty-files": ["cabin/config.h"], "copy": [{{"from": "scripts/config.h.prebuilt", "to": "config.h"}}]}}"#
+        ));
+        let parsed =
+            validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap();
+        let upstream = parsed.upstream.expect("upstream block parsed");
+        assert_eq!(upstream.empty_files, ["cabin/config.h"]);
+    }
+
+    #[test]
+    fn validate_metadata_rejects_bad_upstream_empty_files() {
+        // Unsafe shapes and the client's guaranteed-dead-end conflicts:
+        // another entry, a copy path, a patch file, the root manifest.
+        let cases = [
+            r#""empty-files": ["../config.h"]"#,
+            r#""empty-files": ["cabin//config.h"]"#,
+            r#""empty-files": ["a.h", "A.H"]"#,
+            r#""empty-files": ["cabin", "cabin/config.h"]"#,
+            r#""empty-files": ["config.h"], "copy": [{"from": "scripts/config.h.prebuilt", "to": "config.h"}]"#,
+            r#""empty-files": ["scripts"], "copy": [{"from": "scripts/config.h.prebuilt", "to": "config.h"}]"#,
+            r#""patches": ["patches/a.patch"], "empty-files": ["Patches/A.patch"]"#,
+            r#""empty-files": ["cabin.toml"]"#,
+        ];
+        for case in cases {
+            let body = upstream_metadata_json(&format!(
+                r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", {case}}}"#
+            ));
+            assert_eq!(
+                validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                INVALID_UPSTREAM_EMPTY_FILE_PATH,
+                "{case}"
+            );
+        }
+
+        let body = |count: usize| {
+            let entries: Vec<String> = (0..count).map(|i| format!(r#""{i}.h""#)).collect();
+            upstream_metadata_json(&format!(
+                r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "empty-files": [{entries}]}}"#,
+                entries = entries.join(",")
+            ))
+        };
+        assert!(
+            validate_metadata(
+                "cabin-ports",
+                "fmt",
+                "1.0.0",
+                REV,
+                body(MAX_UPSTREAM_EMPTY_FILES).as_bytes()
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            validate_metadata(
+                "cabin-ports",
+                "fmt",
+                "1.0.0",
+                REV,
+                body(MAX_UPSTREAM_EMPTY_FILES + 1).as_bytes()
+            )
+            .unwrap_err(),
+            TOO_MANY_UPSTREAM_EMPTY_FILES
         );
     }
 

@@ -570,6 +570,7 @@ fn upstream_from_raw(
         copies,
         raw.patches,
     )
+    .and_then(|upstream| upstream.with_empty_files(raw.empty_files))
     .map(Some)
     .map_err(|source| ManifestError::Upstream { source })
 }

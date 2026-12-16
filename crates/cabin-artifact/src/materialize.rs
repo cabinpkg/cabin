@@ -1,8 +1,8 @@
 //! The one upstream-provenance materialization pipeline: verify the
 //! pinned archive's SHA-256, safely extract it (`strip-prefix`
-//! applied, symlinks skipped), apply the declared copy steps, then
-//! the declared patches - in exactly that order, which
-//! `docs/manifest.md` pins as normative.
+//! applied, symlinks skipped), apply the declared copy steps, create
+//! the declared empty files, then apply the declared patches - in
+//! exactly that order, which `docs/manifest.md` pins as normative.
 //!
 //! The registry verifier and the Cabin that builds a recipe both run
 //! every declaration through this module, so the tree a build
@@ -51,6 +51,11 @@ pub enum MaterializeDefect {
     /// `from` names no regular file, `"destination"` when `to` (or an
     /// ancestor of it) is occupied incompatibly.
     CopyInvalid(&'static str),
+    /// A declared empty file names a path the tree already holds after
+    /// the copy steps: a file or directory of that path under some
+    /// spelling, or a regular file or differently spelled directory
+    /// at one of its ancestors.
+    EmptyFileInvalid,
     /// A declared patch cannot apply; the detail is the stable
     /// vocabulary shared with the registry verifier's
     /// `UpstreamPatchInvalid` reason (`"missing file"`, `"too
@@ -84,6 +89,7 @@ impl std::fmt::Display for MaterializeError {
                     MaterializeDefect::ChecksumMismatch => ("checksum mismatch", None),
                     MaterializeDefect::ArchiveInvalid(detail) => ("invalid archive", *detail),
                     MaterializeDefect::CopyInvalid(detail) => ("invalid copy step", Some(*detail)),
+                    MaterializeDefect::EmptyFileInvalid => ("invalid empty file", None),
                     MaterializeDefect::PatchInvalid(detail) => ("invalid patch", Some(*detail)),
                 };
                 match detail {
@@ -111,9 +117,10 @@ pub enum PatchFetch {
 /// Materialize `provenance` from the archive at `archive` into the
 /// existing directory `dest`: verify the SHA-256 pin, extract with
 /// the hardened extractor (`strip-prefix` applied, symlinks
-/// skipped), apply the copy steps in declaration order, then the
-/// declared patches in declaration order with the bytes
-/// `fetch_patch` resolves.  After application, every declared patch
+/// skipped), apply the copy steps in declaration order, create the
+/// declared empty files, then apply the declared patches in
+/// declaration order with the bytes `fetch_patch` resolves.  After
+/// application, every declared patch
 /// path must still be placeable in the assembled tree - a patch path
 /// that names (case/normalization-folded) a produced file is the
 /// `"shadows tree"` defect, because the published archive could only
@@ -189,6 +196,29 @@ pub fn materialize_upstream(
             })?;
         }
         fs::copy(&from, &to).map_err(|source| MaterializeError::Io { path: to, source })?;
+    }
+
+    // An empty file is a new path, pre-flighted like a new copy
+    // destination: it never truncates or replaces a file the tree
+    // holds.
+    for path in provenance.empty_files() {
+        let file = dest.join(path.as_std_path());
+        if create_would_conflict(dest, path.as_str()).map_err(|source| MaterializeError::Io {
+            path: file.clone(),
+            source,
+        })? {
+            return Err(MaterializeError::Defect(
+                MaterializeDefect::EmptyFileInvalid,
+            ));
+        }
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent).map_err(|source| MaterializeError::Io {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        fs::File::create_new(&file)
+            .map_err(|source| MaterializeError::Io { path: file, source })?;
     }
 
     apply_declared_patches(provenance, dest, fetch_patch)?;
@@ -477,6 +507,110 @@ mod tests {
         let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Missing);
         materialize_upstream(&provenance(&digest, &[]), &archive, &dest, &mut fetch).unwrap();
         assert_eq!(fs::read(dest.join("src/lib.c")).unwrap(), b"first\n");
+    }
+
+    /// Each declared empty file is created with zero bytes, its
+    /// parents with it, after the copy steps and before the patches,
+    /// which may then edit it.
+    #[test]
+    fn empty_files_are_created_between_the_copies_and_the_patches() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let (archive, digest) = tar_gz(dir.path(), "lib-1.0", "config.h.in", "config\n");
+        let dest = dir.path().join("tree");
+        fs::create_dir_all(&dest).unwrap();
+        let declared = UpstreamProvenance::new(
+            "https://upstream.invalid/lib-1.0.tar.gz",
+            &format!("sha256:{digest}"),
+            "tar.gz",
+            Some("lib-1.0".to_owned()),
+            vec![
+                cabin_core::UpstreamCopy::new("config.h.in".to_owned(), "gen/config.h".to_owned())
+                    .unwrap(),
+            ],
+            vec!["patches/p.patch".to_owned()],
+        )
+        .unwrap()
+        .with_empty_files(vec![
+            "cabin/deep/config.h".to_owned(),
+            "gen/export.h".to_owned(),
+        ])
+        .unwrap();
+        let patch = br"--- a/gen/export.h
++++ b/gen/export.h
+@@ -0,0 +1,1 @@
++#define LIB_EXPORT
+"
+        .to_vec();
+        let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Found(patch.clone()));
+        materialize_upstream(&declared, &archive, &dest, &mut fetch).unwrap();
+        assert_eq!(fs::read(dest.join("cabin/deep/config.h")).unwrap(), b"");
+        assert_eq!(fs::read(dest.join("gen/config.h")).unwrap(), b"config\n");
+        assert_eq!(
+            fs::read(dest.join("gen/export.h")).unwrap(),
+            b"#define LIB_EXPORT\n"
+        );
+    }
+
+    /// An empty file names a path the tree holds under no spelling
+    /// once the copy steps ran, below no regular file: it never
+    /// truncates or replaces a file, and the tree does not depend on
+    /// whether the filesystem ignores case.
+    #[test]
+    fn an_empty_file_the_tree_already_holds_is_a_defect() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let (archive, digest) = tar_gz_files(
+            dir.path(),
+            "lib-1.0",
+            &[
+                ("config.h", b"upstream\n"),
+                ("inc/a.h", b"a\n"),
+                ("data.txt", b"data\n"),
+                ("src.in", b"src\n"),
+            ],
+        );
+        for (path, defect) in [
+            ("config.h", true),
+            ("CONFIG.H", true),
+            ("inc", true),
+            ("data.txt/x.h", true),
+            // `Gen/` is the copy step's.
+            ("gen/x.h", true),
+            ("inc/b.h", false),
+            ("Gen/x.h", false),
+        ] {
+            let dest = dir.path().join("tree");
+            let _ = fs::remove_dir_all(&dest);
+            fs::create_dir_all(&dest).unwrap();
+            let declared = UpstreamProvenance::new(
+                "https://upstream.invalid/lib-1.0.tar.gz",
+                &format!("sha256:{digest}"),
+                "tar.gz",
+                Some("lib-1.0".to_owned()),
+                vec![
+                    cabin_core::UpstreamCopy::new("src.in".to_owned(), "Gen/out.h".to_owned())
+                        .unwrap(),
+                ],
+                Vec::new(),
+            )
+            .unwrap()
+            .with_empty_files(vec![path.to_owned()])
+            .unwrap();
+            let mut fetch = |_: &Utf8Path| Ok(PatchFetch::Missing);
+            let result = materialize_upstream(&declared, &archive, &dest, &mut fetch);
+            if defect {
+                assert_matches!(
+                    &result,
+                    Err(MaterializeError::Defect(
+                        MaterializeDefect::EmptyFileInvalid
+                    )),
+                    "{path}: {result:?}"
+                );
+            } else {
+                result.unwrap();
+                assert_eq!(fs::read(dest.join(path)).unwrap(), b"", "{path}");
+            }
+            assert_eq!(fs::read(dest.join("config.h")).unwrap(), b"upstream\n");
+        }
     }
 
     /// Drive a real patch failure end to end and report its defect.

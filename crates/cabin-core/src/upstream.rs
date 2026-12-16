@@ -89,6 +89,22 @@ pub enum UpstreamError {
          parent directory of the other)"
     )]
     ConflictingPatchPath { patch: String, other: String },
+    #[error(
+        "upstream empty-files path {value:?} must be a plain forward-slash relative path with \
+         portable components (no `.` or `..` components, no `\\`)"
+    )]
+    UnsafeEmptyFilePath { value: String },
+    #[error(
+        "too many upstream empty-files entries ({count}): at most {MAX_EMPTY_FILES} are supported"
+    )]
+    TooManyEmptyFiles { count: usize },
+    #[error(
+        "upstream empty-files path {path:?} conflicts with {other:?}: an empty file is a new \
+         file of the rebuilt tree, so it must stay distinct from copy paths, patch files, other \
+         empty files, and the root `cabin.toml` (paths are compared case- and \
+         normalization-folded, and one path must not be a parent directory of the other)"
+    )]
+    ConflictingEmptyFilePath { path: String, other: String },
 }
 
 /// Byte cap on the upstream URL's normalized serialization: a
@@ -107,6 +123,12 @@ pub const MAX_COPY_STEPS: usize = 16;
 /// real corrections need one or two patch files, and every declared
 /// patch is a file the patch engine holds in memory.
 pub const MAX_PATCH_FILES: usize = 16;
+
+/// Cap on `empty-files` entries, matching [`MAX_COPY_STEPS`]: each is
+/// a file and its directories created in the tree on the verifier's
+/// runner, and real recipes need one or two (a generated `config.h`
+/// whose values the manifest defines instead).
+pub const MAX_EMPTY_FILES: usize = 16;
 
 /// Byte cap on one declared patch file's contents.  Enforced at
 /// packaging (against the on-disk file size) and during upstream
@@ -289,31 +311,43 @@ fn validate_patch_plan(patches: &[String], plan_paths: &[&str]) -> Result<(), Up
             });
         }
     }
-    for (index, patch) in patches.iter().enumerate() {
-        let patch_folded = collision_fold(patch);
-        let others = patches[index + 1..]
-            .iter()
-            .map(String::as_str)
-            .chain(plan_paths.iter().copied())
-            .chain(std::iter::once("cabin.toml"));
-        for other in others {
-            let other_folded = collision_fold(other);
-            if patch_folded == other_folded
-                || other_folded.starts_with(&format!("{patch_folded}/"))
-                || patch_folded.starts_with(&format!("{other_folded}/"))
-            {
-                return Err(UpstreamError::ConflictingPatchPath {
-                    patch: patch.clone(),
-                    other: other.to_owned(),
-                });
-            }
-        }
+    if let Some((patch, other)) = first_conflict(patches, plan_paths) {
+        return Err(UpstreamError::ConflictingPatchPath {
+            patch: patch.to_owned(),
+            other: other.to_owned(),
+        });
     }
     Ok(())
 }
 
-/// The shared shape rule for copy and patch paths: both are canonical
-/// forward-slash spellings of published-archive entries, so both are
+/// The first path of `placed` that aliases or nests, under
+/// [`collision_fold`], with a later entry of `placed`, a path of
+/// `others`, or the root manifest, paired with that path.  `placed`
+/// are files put in the rebuilt tree at their own paths, so a
+/// byte-identical repeat conflicts too.
+fn first_conflict<'a>(placed: &'a [String], others: &[&'a str]) -> Option<(&'a str, &'a str)> {
+    for (index, path) in placed.iter().enumerate() {
+        let folded = collision_fold(path);
+        let rest = placed[index + 1..]
+            .iter()
+            .map(String::as_str)
+            .chain(others.iter().copied())
+            .chain(std::iter::once("cabin.toml"));
+        for other in rest {
+            let other_folded = collision_fold(other);
+            if folded == other_folded
+                || other_folded.starts_with(&format!("{folded}/"))
+                || folded.starts_with(&format!("{other_folded}/"))
+            {
+                return Some((path, other));
+            }
+        }
+    }
+    None
+}
+
+/// The shared shape rule for copy, patch, and empty-file paths: all
+/// are canonical forward-slash spellings of tree entries, so all are
 /// bound by the same structural and portability limits.  Public so
 /// the unified-diff engine (`cabin-artifact`) holds the file paths
 /// inside patch hunks to the same rule the declaration obeys.
@@ -333,12 +367,13 @@ pub fn is_safe_archive_path(value: &str) -> bool {
 }
 
 /// Validated `[package.upstream]` declaration.  Constructed only
-/// through [`UpstreamProvenance::new`], so a value in hand always
+/// through [`UpstreamProvenance::new`] and
+/// [`UpstreamProvenance::with_empty_files`], so a value in hand always
 /// satisfies the invariants: a credential-free HTTPS URL, a
 /// `sha256:`-prefixed 64-character lowercase-hex checksum, a
 /// supported archive format, an optional single-component strip
-/// prefix, safe relative copy paths, and safe patch paths distinct
-/// from every copy path.
+/// prefix, safe relative copy paths, safe patch paths distinct
+/// from every copy path, and safe empty-file paths distinct from both.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpstreamProvenance {
     url: Url,
@@ -347,6 +382,7 @@ pub struct UpstreamProvenance {
     strip_prefix: Option<String>,
     copies: Vec<UpstreamCopy>,
     patches: Vec<Utf8PathBuf>,
+    empty_files: Vec<Utf8PathBuf>,
 }
 
 impl UpstreamProvenance {
@@ -480,7 +516,45 @@ impl UpstreamProvenance {
             strip_prefix,
             copies,
             patches: patches.into_iter().map(Utf8PathBuf::from).collect(),
+            empty_files: Vec::new(),
         })
+    }
+
+    /// Declare the files the tree gains with zero bytes after the
+    /// copy steps (`empty-files`), replacing any declared before.
+    ///
+    /// # Errors
+    /// More than [`MAX_EMPTY_FILES`] entries, an entry that is not a
+    /// safe portable path, or one that aliases or nests with another
+    /// entry, a copy path, a patch file, or the root manifest.
+    pub fn with_empty_files(mut self, empty_files: Vec<String>) -> Result<Self, UpstreamError> {
+        if empty_files.len() > MAX_EMPTY_FILES {
+            return Err(UpstreamError::TooManyEmptyFiles {
+                count: empty_files.len(),
+            });
+        }
+        if let Some(value) = empty_files
+            .iter()
+            .find(|value| !is_safe_archive_path(value))
+        {
+            return Err(UpstreamError::UnsafeEmptyFilePath {
+                value: value.clone(),
+            });
+        }
+        let others: Vec<&str> = self
+            .copies
+            .iter()
+            .flat_map(|step| [step.from().as_str(), step.to().as_str()])
+            .chain(self.patches.iter().map(|patch| patch.as_str()))
+            .collect();
+        if let Some((path, other)) = first_conflict(&empty_files, &others) {
+            return Err(UpstreamError::ConflictingEmptyFilePath {
+                path: path.to_owned(),
+                other: other.to_owned(),
+            });
+        }
+        self.empty_files = empty_files.into_iter().map(Utf8PathBuf::from).collect();
+        Ok(self)
     }
 
     #[must_use]
@@ -522,6 +596,14 @@ impl UpstreamProvenance {
     pub fn patches(&self) -> &[Utf8PathBuf] {
         &self.patches
     }
+
+    /// Declared empty files, in declaration order: each a path the
+    /// tree gains with zero bytes after the copy steps and before the
+    /// patches.
+    #[must_use]
+    pub fn empty_files(&self) -> &[Utf8PathBuf] {
+        &self.empty_files
+    }
 }
 
 /// Wire shape shared by the manifest-adjacent JSON surfaces (canonical
@@ -534,11 +616,16 @@ struct WireUpstream<'a> {
     format: &'a str,
     #[serde(rename = "strip-prefix", skip_serializing_if = "Option::is_none")]
     strip_prefix: Option<&'a str>,
-    // `patches` precedes `copy` because the TOML spelling forces the
-    // same layout: a plain `patches` key must appear before the
-    // `[[package.upstream.copy]]` array-of-tables sections.
+    // `patches` and `empty-files` precede `copy` because the TOML
+    // spelling forces the same layout: a plain key must appear before
+    // the `[[package.upstream.copy]]` array-of-tables sections.
     #[serde(skip_serializing_if = "<[Utf8PathBuf]>::is_empty")]
     patches: &'a [Utf8PathBuf],
+    #[serde(
+        rename = "empty-files",
+        skip_serializing_if = "<[Utf8PathBuf]>::is_empty"
+    )]
+    empty_files: &'a [Utf8PathBuf],
     #[serde(skip_serializing_if = "<[UpstreamCopy]>::is_empty")]
     copy: &'a [UpstreamCopy],
 }
@@ -551,6 +638,7 @@ impl Serialize for UpstreamProvenance {
             format: self.format.as_str(),
             strip_prefix: self.strip_prefix(),
             patches: &self.patches,
+            empty_files: &self.empty_files,
             copy: &self.copies,
         }
         .serialize(serializer)
@@ -570,6 +658,8 @@ struct RawUpstream {
     strip_prefix: Option<String>,
     #[serde(default)]
     patches: Vec<String>,
+    #[serde(default, rename = "empty-files")]
+    empty_files: Vec<String>,
     #[serde(default)]
     copy: Vec<RawCopy>,
 }
@@ -598,6 +688,7 @@ impl<'de> Deserialize<'de> for UpstreamProvenance {
             copies,
             raw.patches,
         )
+        .and_then(|upstream| upstream.with_empty_files(raw.empty_files))
         .map_err(D::Error::custom)
     }
 }
@@ -1075,6 +1166,135 @@ mod tests {
             vec!["patches/0001-fix.patch".into()],
         )
         .unwrap();
+    }
+
+    fn with_empty_files(
+        copies: Vec<UpstreamCopy>,
+        patches: &[&str],
+        empty_files: &[&str],
+    ) -> Result<UpstreamProvenance, UpstreamError> {
+        UpstreamProvenance::new(
+            URL,
+            CHECKSUM,
+            "tar.gz",
+            None,
+            copies,
+            patches.iter().map(|p| (*p).to_owned()).collect(),
+        )?
+        .with_empty_files(empty_files.iter().map(|p| (*p).to_owned()).collect())
+    }
+
+    #[test]
+    fn accepts_empty_files_in_declaration_order() {
+        let upstream =
+            with_empty_files(Vec::new(), &[], &["cabin/config.h", "foo_export.h"]).unwrap();
+        assert_eq!(
+            upstream.empty_files(),
+            [
+                Utf8PathBuf::from("cabin/config.h"),
+                Utf8PathBuf::from("foo_export.h"),
+            ]
+        );
+        assert!(valid().empty_files().is_empty());
+    }
+
+    #[test]
+    fn rejects_unsafe_empty_file_paths() {
+        for path in [
+            "",
+            "../escape.h",
+            "/abs.h",
+            "./config.h",
+            "cabin//config.h",
+            "cabin\\config.h",
+            "config.h.",
+            "con",
+            &"a".repeat(256),
+            &format!("{}/{}", "d".repeat(200), "f".repeat(60)),
+        ] {
+            let err = with_empty_files(Vec::new(), &[], &[path]).unwrap_err();
+            assert_matches!(
+                err,
+                UpstreamError::UnsafeEmptyFilePath { .. },
+                "{path:?}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_too_many_empty_files() {
+        let paths: Vec<String> = (0..=MAX_EMPTY_FILES).map(|i| format!("{i}.h")).collect();
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let err = with_empty_files(Vec::new(), &[], &paths).unwrap_err();
+        assert_matches!(err, UpstreamError::TooManyEmptyFiles { count } if count == MAX_EMPTY_FILES + 1);
+        with_empty_files(Vec::new(), &[], &paths[..MAX_EMPTY_FILES]).unwrap();
+    }
+
+    #[test]
+    fn rejects_conflicting_empty_file_paths() {
+        // Each empty file is a new path of the tree, so a duplicate, a
+        // fold collision or a nesting with another entry, a copy path
+        // (`from` and `to`), a patch file, or the root manifest can
+        // never materialize.
+        let copy = || {
+            vec![UpstreamCopy::new("scripts/config.h.prebuilt".into(), "config.h".into()).unwrap()]
+        };
+        let patches = &["patches/0001-fix.patch"][..];
+        let cases: &[&[&str]] = &[
+            &["cabin/config.h", "cabin/config.h"],
+            &["cabin/config.h", "Cabin/Config.H"],
+            &["cabin/\u{e9}.h", "cabin/e\u{301}.h"],
+            &["cabin", "cabin/config.h"],
+            &["config.h"],
+            &["CONFIG.h"],
+            &["config.h/x.h"],
+            &["scripts"],
+            &["scripts/config.h.prebuilt"],
+            &["patches/0001-fix.patch"],
+            &["Patches/0001-FIX.patch"],
+            &["patches"],
+            &["patches/0001-fix.patch/x.h"],
+            &["cabin.toml"],
+            &["Cabin.TOML"],
+            &["cabin.toml/x.h"],
+        ];
+        for empty_files in cases {
+            let err = with_empty_files(copy(), patches, empty_files).unwrap_err();
+            assert_matches!(
+                err,
+                UpstreamError::ConflictingEmptyFilePath { .. },
+                "{empty_files:?}: {err:?}"
+            );
+        }
+        // Distinct, non-aliasing paths coexist with copies and patches.
+        with_empty_files(copy(), patches, &["cabin/config.h", "include/foo_export.h"]).unwrap();
+    }
+
+    #[test]
+    fn empty_files_serialize_between_patches_and_copy_and_round_trip() {
+        let upstream = with_empty_files(
+            vec![UpstreamCopy::new("a".into(), "b".into()).unwrap()],
+            &["patches/0001-fix.patch"],
+            &["cabin/config.h"],
+        )
+        .unwrap();
+        // The only TOML layout the manifest accepts puts every plain
+        // key before the `[[copy]]` array-of-tables.
+        let json = serde_json::to_string(&upstream).unwrap();
+        assert_eq!(
+            json,
+            format!(
+                r#"{{"url":"{URL}","checksum":"{CHECKSUM}","format":"tar.gz","patches":["patches/0001-fix.patch"],"empty-files":["cabin/config.h"],"copy":[{{"from":"a","to":"b"}}]}}"#
+            )
+        );
+        let back: UpstreamProvenance = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, upstream);
+
+        // Validation runs on deserialization too.
+        let bad = json.replace("cabin/config.h", "../config.h");
+        assert!(serde_json::from_str::<UpstreamProvenance>(&bad).is_err());
+        let bad = json.replace("cabin/config.h", "b");
+        assert!(serde_json::from_str::<UpstreamProvenance>(&bad).is_err());
     }
 
     #[test]

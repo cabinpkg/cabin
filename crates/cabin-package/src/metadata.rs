@@ -576,6 +576,42 @@ mod tests {
         assert!(u_pos < body.find("\"yanked\"").unwrap());
     }
 
+    /// `empty-files` renders as declared between `patches` and
+    /// `copy`; the test above pins its omission when empty, which keeps
+    /// every earlier package's document byte-identical.
+    #[test]
+    fn metadata_carries_declared_empty_files_between_patches_and_copy() {
+        let upstream = cabin_core::UpstreamProvenance::new(
+            "https://example.com/fmt-10.2.1.tar.gz",
+            "sha256:9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
+            "tar.gz",
+            None,
+            vec![cabin_core::UpstreamCopy::new("a".into(), "b".into()).unwrap()],
+            vec!["patches/0001-fix.patch".into()],
+        )
+        .unwrap()
+        .with_empty_files(vec!["fmt_export.h".into(), "cabin/config.h".into()])
+        .unwrap();
+        let proj = package("fmt", "10.2.1", Vec::new()).with_upstream(Some(upstream));
+        let body =
+            render_canonical_json(&canonical_metadata(&proj, &test_checksum(), None)).unwrap();
+        assert!(
+            body.contains(
+                r#"
+    "patches": [
+      "patches/0001-fix.patch"
+    ],
+    "empty-files": [
+      "fmt_export.h",
+      "cabin/config.h"
+    ],
+    "copy": [
+"#
+            ),
+            "{body}"
+        );
+    }
+
     #[test]
     fn metadata_omits_absent_upstream() {
         let proj = package("fmt", "10.2.1", Vec::new());

@@ -211,6 +211,11 @@ pub enum Reason {
     /// the destination is a directory, or one of its ancestors is a
     /// regular file).
     UpstreamCopyInvalid(&'static str),
+    /// A declared `empty-files` entry names a path the tree already
+    /// holds after the copy steps (a file or directory under some
+    /// spelling), or a path below one of its regular files or below a
+    /// directory it spells differently.
+    UpstreamEmptyFileInvalid,
     /// A declared patch file cannot be applied to the assembled
     /// upstream tree.  The detail names the deterministic cause:
     /// `missing file` (the recipe lacks the declared patch
@@ -273,6 +278,7 @@ impl Reason {
             Reason::UpstreamChecksumMismatch => "upstream_checksum_mismatch",
             Reason::UpstreamArchiveInvalid(_) => "upstream_archive_invalid",
             Reason::UpstreamCopyInvalid(_) => "upstream_copy_invalid",
+            Reason::UpstreamEmptyFileInvalid => "upstream_empty_file_invalid",
             Reason::UpstreamPatchInvalid(_) => "upstream_patch_invalid",
             Reason::UpstreamTreeMismatch(_) => "upstream_tree_mismatch",
             Reason::UpstreamBuildScript => "upstream_build_script",
