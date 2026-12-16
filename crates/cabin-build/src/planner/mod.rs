@@ -941,11 +941,16 @@ fn emit_actions(
         let ldflags: &[String] = pkg_flags.map_or(&[], |f| f.ldflags.as_slice());
 
         // Strictly per-target: two targets in one build may differ in
-        // both level and `gnu-extensions`.
-        let gnu_extensions = cabin_core::effective_gnu_extensions(
+        // both level and `gnu-extensions`.  `true` stays requested on
+        // the MSVC dialect, where the check below refuses it.
+        let gnu_extensions = match cabin_core::effective_gnu_extensions(
             &req.graph.packages[tid.0].package.language,
             target,
-        );
+        ) {
+            cabin_core::GnuExtensions::Off => false,
+            cabin_core::GnuExtensions::On => true,
+            cabin_core::GnuExtensions::IfAvailable => req.dialect == Dialect::GnuLike,
+        };
         // A target's C++ sources are scanned for the modules they
         // import when it, or a target it depends on, declares one: a
         // build without module sources runs no scanner.
@@ -1826,7 +1831,7 @@ fn executable_of(script: &BuildScript) -> Target {
         required_features: Vec::new(),
         // Not the package's `gnu-extensions`.
         language: cabin_core::LanguageStandardSettings {
-            gnu_extensions: Some(false),
+            gnu_extensions: Some(cabin_core::GnuExtensions::Off),
             ..Default::default()
         },
         links: None,

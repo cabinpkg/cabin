@@ -753,7 +753,7 @@ pub(crate) fn language_settings_from_raw(
     cxx_standard: Option<&RawStandardField>,
     interface_c_standard: Option<&RawStandardField>,
     interface_cxx_standard: Option<&RawStandardField>,
-    gnu_extensions: Option<bool>,
+    gnu_extensions: Option<cabin_core::GnuExtensions>,
 ) -> Result<cabin_core::LanguageStandardSettings, ManifestError> {
     Ok(cabin_core::LanguageStandardSettings {
         c_standard: standard_field_from_raw(c_standard, "c-standard", parse_c_standard)?,

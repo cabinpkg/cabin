@@ -369,21 +369,71 @@ fn gnu_extensions_parses_at_package_and_target_level() {
             type = "library"
             sources = ["src/core.cc"]
             gnu-extensions = false
+
+            [target.portable]
+            type = "library"
+            sources = ["src/portable.cc"]
+            gnu-extensions = "if-available"
         "#;
     let package = parse_project(manifest);
-    assert_eq!(package.language.gnu_extensions, Some(true));
-    assert_eq!(package.targets[0].language.gnu_extensions, Some(false));
+    assert_eq!(
+        package.language.gnu_extensions,
+        Some(cabin_core::GnuExtensions::On)
+    );
+    assert_eq!(
+        package.targets[0].language.gnu_extensions,
+        Some(cabin_core::GnuExtensions::Off)
+    );
+    assert_eq!(
+        package.targets[1].language.gnu_extensions,
+        Some(cabin_core::GnuExtensions::IfAvailable)
+    );
 
-    // Non-boolean values are rejected by the manifest schema.
-    let err = parse_project_err(
-        r#"
+    let manifest = r#"
             [package]
             name = "foo"
             version = "0.1.0"
-            gnu-extensions = "true"
-        "#,
+            cxx-standard = "c++17"
+            gnu-extensions = "if-available"
+
+            [target.core]
+            type = "library"
+            sources = ["src/core.cc"]
+
+            [target.strict]
+            type = "library"
+            sources = ["src/strict.cc"]
+            gnu-extensions = false
+        "#;
+    let package = parse_project(manifest);
+    assert_eq!(
+        package.language.gnu_extensions,
+        Some(cabin_core::GnuExtensions::IfAvailable)
     );
-    assert_matches!(err, ManifestError::Toml(_), "got {err:?}");
+    let effective = |index: usize| {
+        cabin_core::effective_gnu_extensions(&package.language, &package.targets[index])
+    };
+    assert_eq!(effective(0), cabin_core::GnuExtensions::IfAvailable);
+    assert_eq!(effective(1), cabin_core::GnuExtensions::Off);
+
+    // Any other value is rejected by the manifest schema, naming the
+    // accepted ones.
+    for value in [r#""true""#, r#""yes""#, "1"] {
+        let err = parse_project_err(&format!(
+            r#"
+                [package]
+                name = "foo"
+                version = "0.1.0"
+                gnu-extensions = {value}
+            "#
+        ));
+        assert_matches!(err, ManifestError::Toml(_), "got {err:?}");
+        assert!(
+            err.to_string()
+                .contains(r#"`true`, `false`, or `"if-available"`"#),
+            "unexpected error for {value}: {err}"
+        );
+    }
 }
 
 #[test]

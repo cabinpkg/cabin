@@ -288,8 +288,11 @@ downloading the source archive:
   `{ "min": "<level>", "max": "<level>" }` a bounded inclusive range the consuming code must sit
   inside (`min <= max`, validated on read).  A missing `standards` block, or a missing target, is
   unconstrained everywhere - so every pre-`standards` entry stays valid unchanged.
-- `header-only` and `gnu-extensions` are per-target booleans, each omitted when `false`.
-  `gnu-extensions` never affects a requirement.
+- `header-only` is a per-target boolean, omitted when `false`.  `gnu-extensions` is the target's
+  effective [`gnu-extensions`](language-standards.md#manifest-fields) value - `true` or the string
+  `"if-available"`, omitted when `false` - and never affects a requirement.  A Cabin older than
+  `"if-available"` rejects a package document with the string in a `standards` row, and fails to
+  load the archived manifest of any package that declares it.
 
 The stored value is each target's **own** declared requirement, not a transitively composed one;
 `max` is written exactly when the requirement is bounded.  `cabin publish` derives each cell from

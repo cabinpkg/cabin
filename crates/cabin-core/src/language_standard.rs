@@ -1,7 +1,7 @@
 //! Typed C/C++ language standards.
 //!
 //! Owns the standard enums (ISO levels only; GNU extensions are the
-//! orthogonal per-target `gnu-extensions` boolean), the manifest
+//! orthogonal per-target `gnu-extensions` setting), the manifest
 //! declaration shape shared by `[package]` and `[target.<name>]`,
 //! effective-standard resolution (target ▶ package; there is no
 //! built-in default - a target that compiles a language without a
@@ -806,16 +806,82 @@ impl<'de, S: Deserialize<'de>> Deserialize<'de> for StandardDeclaration<S> {
     }
 }
 
+/// The `gnu-extensions` value: whether a target compiles with the GNU
+/// spelling of its standard (`-std=gnu17` for `c17`).  `On` (`true`)
+/// requires it, so the MSVC dialect, which has no GNU mode, refuses
+/// the target; `IfAvailable` (`"if-available"`) takes it on the GNU
+/// dialect and the plain standard on the MSVC one.  `false` and `true`
+/// keep their boolean wire form, so documents written before
+/// `"if-available"` existed serialize unchanged, and a reader that
+/// predates it fails on the string instead of reading it as `false`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GnuExtensions {
+    #[default]
+    Off,
+    On,
+    IfAvailable,
+}
+
+impl GnuExtensions {
+    /// For `skip_serializing_if`: `false` is the omitted default.
+    #[must_use]
+    pub fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+}
+
+impl Serialize for GnuExtensions {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Off => serializer.serialize_bool(false),
+            Self::On => serializer.serialize_bool(true),
+            Self::IfAvailable => serializer.serialize_str("if-available"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for GnuExtensions {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct GnuExtensionsVisitor;
+
+        impl Visitor<'_> for GnuExtensionsVisitor {
+            type Value = GnuExtensions;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(r#"`true`, `false`, or `"if-available"`"#)
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(if value {
+                    GnuExtensions::On
+                } else {
+                    GnuExtensions::Off
+                })
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                if value == "if-available" {
+                    Ok(GnuExtensions::IfAvailable)
+                } else {
+                    Err(E::invalid_value(serde::de::Unexpected::Str(value), &self))
+                }
+            }
+        }
+
+        deserializer.deserialize_any(GnuExtensionsVisitor)
+    }
+}
+
 /// The language fields shared by `[package]` and `[target.<name>]`:
 /// the four standard fields (`c-standard` / `cxx-standard` /
-/// `interface-c-standard` / `interface-cxx-standard`) plus the
-/// `gnu-extensions` boolean.  At `[package]` level each standard
+/// `interface-c-standard` / `interface-cxx-standard`) plus
+/// `gnu-extensions`.  At `[package]` level each standard
 /// field may also be the `{ workspace = true }` opt-in marker;
 /// target-level fields are always `Declared` (the parser rejects
-/// markers there).  `gnu-extensions` is a plain boolean (no marker
-/// form): target level overrides package level, defaulting to
-/// `false`.  It selects GNU-extension compiler flag spellings only
-/// and never participates in interface compatibility.
+/// markers there).  `gnu-extensions` has no marker form: target
+/// level overrides package level, defaulting to `false`.  It selects
+/// GNU-extension compiler flag spellings only and never participates
+/// in interface compatibility.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LanguageStandardSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -827,7 +893,7 @@ pub struct LanguageStandardSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface_cxx_standard: Option<StandardDeclaration<InterfaceRequirement<CxxStandard>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gnu_extensions: Option<bool>,
+    pub gnu_extensions: Option<GnuExtensions>,
 }
 
 impl LanguageStandardSettings {
@@ -892,12 +958,15 @@ impl LanguageStandardSettings {
 /// Effective `gnu-extensions` value for one target: target override
 /// ▶ package ▶ `false`.
 #[must_use]
-pub fn effective_gnu_extensions(package: &LanguageStandardSettings, target: &Target) -> bool {
+pub fn effective_gnu_extensions(
+    package: &LanguageStandardSettings,
+    target: &Target,
+) -> GnuExtensions {
     target
         .language
         .gnu_extensions
         .or(package.gnu_extensions)
-        .unwrap_or(false)
+        .unwrap_or_default()
 }
 
 /// Literal `[workspace]`-level standard default values that member
@@ -1449,8 +1518,8 @@ pub struct TargetStandardsSummary {
     pub interface_cxx: Option<InterfaceStandard<CxxStandard>>,
     /// Effective `gnu-extensions` value (target ▶ package ▶
     /// `false`).  Omitted from the serialized form when `false`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub gnu_extensions: bool,
+    #[serde(default, skip_serializing_if = "GnuExtensions::is_off")]
+    pub gnu_extensions: GnuExtensions,
 }
 
 impl LanguageStandardsSummary {
@@ -1487,7 +1556,9 @@ impl LanguageStandardsSummary {
     /// Stable line serialization for the build-configuration
     /// fingerprint.  Values only - provenance must not move the
     /// fingerprint, and absent standards (and the default
-    /// `gnu-extensions = false`) contribute no line.
+    /// `gnu-extensions = false`) contribute no line.  `"if-available"`
+    /// shares `true`'s line: the two lower identically on every
+    /// dialect where `true` builds.
     #[must_use]
     pub fn fingerprint_lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
@@ -1511,7 +1582,7 @@ impl LanguageStandardsSummary {
             if let Some(interface) = &target.interface_cxx {
                 lines.push(format!("interface-cxx={}", interface.requirement));
             }
-            if target.gnu_extensions {
+            if !target.gnu_extensions.is_off() {
                 lines.push("gnu-extensions=true".to_owned());
             }
         }
@@ -1839,33 +1910,108 @@ mod tests {
             LanguageStandardSettings::default(),
         );
         let none = LanguageStandardSettings::default();
-        assert!(!effective_gnu_extensions(&none, &plain));
+        assert_eq!(effective_gnu_extensions(&none, &plain), GnuExtensions::Off);
 
         let package_on = LanguageStandardSettings {
-            gnu_extensions: Some(true),
+            gnu_extensions: Some(GnuExtensions::On),
             ..Default::default()
         };
-        assert!(effective_gnu_extensions(&package_on, &plain));
+        assert_eq!(
+            effective_gnu_extensions(&package_on, &plain),
+            GnuExtensions::On
+        );
 
         let target_off = target(
             TargetKind::Executable,
             &["a.cc"],
             LanguageStandardSettings {
-                gnu_extensions: Some(false),
+                gnu_extensions: Some(GnuExtensions::Off),
                 ..Default::default()
             },
         );
-        assert!(!effective_gnu_extensions(&package_on, &target_off));
+        assert_eq!(
+            effective_gnu_extensions(&package_on, &target_off),
+            GnuExtensions::Off
+        );
 
         let target_on = target(
             TargetKind::Executable,
             &["a.cc"],
             LanguageStandardSettings {
-                gnu_extensions: Some(true),
+                gnu_extensions: Some(GnuExtensions::On),
                 ..Default::default()
             },
         );
-        assert!(effective_gnu_extensions(&none, &target_on));
+        assert_eq!(
+            effective_gnu_extensions(&none, &target_on),
+            GnuExtensions::On
+        );
+
+        let target_if_available = target(
+            TargetKind::Executable,
+            &["a.cc"],
+            LanguageStandardSettings {
+                gnu_extensions: Some(GnuExtensions::IfAvailable),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            effective_gnu_extensions(&package_on, &target_if_available),
+            GnuExtensions::IfAvailable
+        );
+        let package_if_available = LanguageStandardSettings {
+            gnu_extensions: Some(GnuExtensions::IfAvailable),
+            ..Default::default()
+        };
+        assert_eq!(
+            effective_gnu_extensions(&package_if_available, &plain),
+            GnuExtensions::IfAvailable
+        );
+        assert_eq!(
+            effective_gnu_extensions(&package_if_available, &target_off),
+            GnuExtensions::Off
+        );
+    }
+
+    /// `false` and `true` keep their boolean wire form, so documents
+    /// that predate `"if-available"` serialize byte-identically; any
+    /// other string is rejected naming the accepted values.
+    #[test]
+    fn gnu_extensions_serde_keeps_booleans_and_adds_if_available() {
+        for (value, json) in [
+            (GnuExtensions::Off, "false"),
+            (GnuExtensions::On, "true"),
+            (GnuExtensions::IfAvailable, r#""if-available""#),
+        ] {
+            assert_eq!(serde_json::to_string(&value).unwrap(), json);
+            assert_eq!(serde_json::from_str::<GnuExtensions>(json).unwrap(), value);
+        }
+        for bad in [r#""true""#, r#""yes""#, "1"] {
+            let err = serde_json::from_str::<GnuExtensions>(bad).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains(r#"`true`, `false`, or `"if-available"`"#),
+                "unexpected error for {bad}: {err}"
+            );
+        }
+        // The canonical package metadata serializes the package-level
+        // settings with this impl.
+        let settings = |value| LanguageStandardSettings {
+            gnu_extensions: Some(value),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&settings(GnuExtensions::On)).unwrap(),
+            r#"{"gnu_extensions":true}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&settings(GnuExtensions::Off)).unwrap(),
+            r#"{"gnu_extensions":false}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&settings(GnuExtensions::IfAvailable)).unwrap(),
+            r#"{"gnu_extensions":"if-available"}"#
+        );
     }
 
     #[test]
@@ -2383,7 +2529,7 @@ mod tests {
                         interface_cxx_standard: Some(StandardDeclaration::Declared(requirement(
                             CxxStandard::Cxx17,
                         ))),
-                        gnu_extensions: Some(true),
+                        gnu_extensions: Some(GnuExtensions::IfAvailable),
                         ..Default::default()
                     },
                     links: None,
@@ -2407,14 +2553,25 @@ mod tests {
         assert_eq!(summary.targets.len(), 2);
         let exe = &summary.targets["t"];
         assert!(exe.interface_c.is_none() && exe.interface_cxx.is_none());
-        assert!(!exe.gnu_extensions);
+        assert_eq!(exe.gnu_extensions, GnuExtensions::Off);
         let core = &summary.targets["core"];
         assert_eq!(core.cxx.unwrap().standard, CxxStandard::Cxx20);
         assert_eq!(
             core.interface_cxx.unwrap().requirement,
             requirement(CxxStandard::Cxx17)
         );
-        assert!(core.gnu_extensions);
+        assert_eq!(core.gnu_extensions, GnuExtensions::IfAvailable);
+        // `cabin metadata` reports the declared value, as written.
+        assert_eq!(
+            serde_json::to_value(core).unwrap()["gnu_extensions"],
+            "if-available"
+        );
+        assert!(
+            serde_json::to_value(exe)
+                .unwrap()
+                .get("gnu_extensions")
+                .is_none()
+        );
         // No C standard is declared anywhere, so the library gets
         // no C interface entry either.
         assert_eq!(core.interface_c, None);
@@ -2493,7 +2650,7 @@ mod tests {
                     requirement: requirement(CxxStandard::Cxx17),
                     source: InterfaceStandardSource::Target,
                 }),
-                gnu_extensions: true,
+                gnu_extensions: GnuExtensions::On,
             },
         );
         assert_eq!(

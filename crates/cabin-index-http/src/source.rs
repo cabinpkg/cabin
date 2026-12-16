@@ -1452,7 +1452,10 @@ mod tests {
             meta.standards.targets["hdr"].interface_cxx,
             Requirement::Min(CxxStandard::Cxx20)
         );
-        assert!(meta.standards.targets["clib"].gnu_extensions);
+        assert_eq!(
+            meta.standards.targets["clib"].gnu_extensions,
+            cabin_core::GnuExtensions::On
+        );
         assert_eq!(
             meta.standards.targets["clib"].interface_c,
             Requirement::Min(CStandard::C11)

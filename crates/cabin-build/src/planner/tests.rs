@@ -4183,7 +4183,7 @@ fn gnu_extensions_spell_the_gnu_std_flag_per_target() {
                 &[],
                 LanguageStandardSettings {
                     cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx20)),
-                    gnu_extensions: Some(true),
+                    gnu_extensions: Some(cabin_core::GnuExtensions::On),
                     ..Default::default()
                 },
             ),
@@ -4236,7 +4236,7 @@ fn msvc_dialect_rejects_gnu_extensions_at_planning_time() {
                 // c++20 has a stable /std: flag; only the
                 // gnu-extensions request is unsatisfiable.
                 cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx20)),
-                gnu_extensions: Some(true),
+                gnu_extensions: Some(cabin_core::GnuExtensions::On),
                 ..Default::default()
             },
         )],
@@ -4267,6 +4267,7 @@ fn msvc_dialect_rejects_gnu_extensions_at_planning_time() {
             assert!(
                 message.contains("no GNU dialect mode")
                     && message.contains("remove `gnu-extensions`")
+                    && message.contains(r#"`"if-available"`"#)
                     && message.contains("GCC/Clang"),
                 "unexpected message: {message}"
             );
@@ -4284,6 +4285,61 @@ fn msvc_dialect_rejects_gnu_extensions_at_planning_time() {
             .any(|a| a == "-std=gnu++20")
     );
     crate::validate_planned_standards(&bg).unwrap();
+}
+
+/// `"if-available"` takes the GNU spelling on the GNU dialect, like
+/// `true`, and the plain `/std:` flag on the MSVC dialect, where `true`
+/// is refused.
+#[test]
+fn gnu_extensions_if_available_spells_gnu_only_where_the_dialect_has_it() {
+    use cabin_core::{
+        CStandard, CxxStandard, GnuExtensions, LanguageStandardSettings, StandardDeclaration,
+    };
+    let package = Package::new(
+        pkg_name("demo"),
+        version(),
+        vec![target(
+            "app",
+            TargetKind::Executable,
+            &["src/main.cc", "src/util.c"],
+            &[],
+        )],
+        Vec::new(),
+    )
+    .unwrap()
+    .with_language(LanguageStandardSettings {
+        c_standard: Some(StandardDeclaration::Declared(CStandard::C11)),
+        cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx17)),
+        gnu_extensions: Some(GnuExtensions::IfAvailable),
+        ..Default::default()
+    });
+    let graph = single_package_graph(package, "/abs/proj");
+    let flags = |dialect| {
+        let bg = plan_with_standards(&graph, dialect).unwrap();
+        assert!(bg.standard_violations.is_empty());
+        crate::validate_planned_standards(&bg).unwrap();
+        let flag_for = |suffix: &str| {
+            let cc = bg
+                .compile_commands
+                .iter()
+                .find(|c| c.file.as_str().ends_with(suffix))
+                .unwrap();
+            cc.arguments
+                .iter()
+                .find(|a| a.starts_with("-std=") || a.starts_with("/std:"))
+                .unwrap()
+                .clone()
+        };
+        (flag_for("main.cc"), flag_for("util.c"))
+    };
+    assert_eq!(
+        flags(Dialect::GnuLike),
+        ("-std=gnu++17".to_owned(), "-std=gnu11".to_owned())
+    );
+    assert_eq!(
+        flags(Dialect::Msvc),
+        ("/std:c++17".to_owned(), "/std:c11".to_owned())
+    );
 }
 
 #[test]
@@ -6113,7 +6169,7 @@ fn script_graph(helper: CoreTarget) -> PackageGraph {
     )
     .unwrap()
     .with_language(cabin_core::LanguageStandardSettings {
-        gnu_extensions: Some(true),
+        gnu_extensions: Some(cabin_core::GnuExtensions::On),
         ..Default::default()
     });
     graph_with(

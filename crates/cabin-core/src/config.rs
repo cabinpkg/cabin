@@ -1232,6 +1232,26 @@ mod tests {
         );
     }
 
+    /// `"if-available"` lowers like `true` on every dialect where `true`
+    /// builds, so the two share a fingerprint; `false` differs.
+    #[test]
+    fn fingerprint_follows_the_gnu_extensions_spelling() {
+        use crate::language_standard::{GnuExtensions, TargetStandardsSummary};
+        let with = |gnu_extensions| {
+            let mut summary = LanguageStandardsSummary::default();
+            summary.targets.insert(
+                "core".to_owned(),
+                TargetStandardsSummary {
+                    gnu_extensions,
+                    ..Default::default()
+                },
+            );
+            resolve_with_language(summary).fingerprint
+        };
+        assert_ne!(with(GnuExtensions::Off), with(GnuExtensions::On));
+        assert_eq!(with(GnuExtensions::IfAvailable), with(GnuExtensions::On));
+    }
+
     #[test]
     fn fingerprint_is_stable_when_only_standard_provenance_differs() {
         use crate::language_standard::{CxxStandard, LanguageStandardSource, ResolvedStandard};

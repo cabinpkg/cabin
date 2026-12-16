@@ -827,14 +827,16 @@ mod tests {
     /// when set.
     #[test]
     fn render_projects_standards_table() {
-        use cabin_core::{CStandard, CxxStandard, Requirement, StandardsMetadata, TargetStandards};
+        use cabin_core::{
+            CStandard, CxxStandard, GnuExtensions, Requirement, StandardsMetadata, TargetStandards,
+        };
         let mut meta = metadata("fmt", "10.2.1");
         let mut targets = BTreeMap::new();
         targets.insert(
             "fmt".to_owned(),
             TargetStandards {
                 header_only: false,
-                gnu_extensions: false,
+                gnu_extensions: GnuExtensions::Off,
                 interface_c: Requirement::Forbidden,
                 interface_cxx: Requirement::Min(CxxStandard::Cxx17),
             },
@@ -843,9 +845,16 @@ mod tests {
             "clib".to_owned(),
             TargetStandards {
                 header_only: false,
-                gnu_extensions: true,
+                gnu_extensions: GnuExtensions::On,
                 interface_c: Requirement::Min(CStandard::C11),
                 interface_cxx: Requirement::Unconstrained,
+            },
+        );
+        targets.insert(
+            "portable".to_owned(),
+            TargetStandards {
+                gnu_extensions: GnuExtensions::IfAvailable,
+                ..Default::default()
             },
         );
         meta.standards = StandardsMetadata { targets };
@@ -861,6 +870,7 @@ mod tests {
         assert!(standards["fmt"].get("header-only").is_none());
 
         assert_eq!(standards["clib"]["gnu-extensions"], true);
+        assert_eq!(standards["portable"]["gnu-extensions"], "if-available");
         assert_eq!(standards["clib"]["interface"]["c"]["min"], "c11");
         assert!(standards["clib"]["interface"].get("c++").is_none());
     }

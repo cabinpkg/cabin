@@ -1181,7 +1181,7 @@ fn cabin_tidy_surfaces_standard_violations() {
 #[test]
 fn gnu_dialect_spellings_are_rejected_as_unknown_values() {
     // GNU dialects are not standard identifiers; the per-target
-    // `gnu-extensions` boolean is the only GNU knob.  The spellings
+    // `gnu-extensions` setting is the only GNU knob.  The spellings
     // fail at manifest load as ordinary unknown values, without any
     // special-cased hint.
     for (field, value) in [("c-standard", "gnu11"), ("cxx-standard", "gnu++17")] {

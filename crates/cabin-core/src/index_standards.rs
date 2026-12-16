@@ -25,7 +25,8 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::language_standard::{
-    CStandard, CxxStandard, StandardLevel, effective_gnu_extensions, resolve_language_standards,
+    CStandard, CxxStandard, GnuExtensions, StandardLevel, effective_gnu_extensions,
+    resolve_language_standards,
 };
 use crate::model::Package;
 use crate::standard_compatibility::{
@@ -127,10 +128,10 @@ pub struct TargetStandards {
     /// requirement); carried so index consumers know it without an
     /// archive download.
     pub header_only: bool,
-    /// The target's lowering-time GNU-dialect flag.  Never
+    /// The target's lowering-time GNU-dialect setting.  Never
     /// participates in compatibility; carried so toolchain-aware
     /// tooling can surface per-target buildability.
-    pub gnu_extensions: bool,
+    pub gnu_extensions: GnuExtensions,
     /// Declared C interface requirement `ReqOf(t, C)` (D9).
     /// `Unconstrained` is serialized as an omitted language key.
     pub interface_c: Requirement<CStandard>,
@@ -142,7 +143,7 @@ impl Default for TargetStandards {
     fn default() -> Self {
         Self {
             header_only: false,
-            gnu_extensions: false,
+            gnu_extensions: GnuExtensions::Off,
             interface_c: Requirement::Unconstrained,
             interface_cxx: Requirement::Unconstrained,
         }
@@ -201,9 +202,9 @@ struct RawTarget {
     #[serde(
         rename = "gnu-extensions",
         default,
-        skip_serializing_if = "std::ops::Not::not"
+        skip_serializing_if = "GnuExtensions::is_off"
     )]
-    gnu_extensions: bool,
+    gnu_extensions: GnuExtensions,
     #[serde(default, skip_serializing_if = "RawInterface::is_empty")]
     interface: RawInterface,
 }
@@ -381,7 +382,7 @@ mod tests {
     use super::*;
     use crate::language_standard::{InterfaceRequirement, StandardLevel, StandardRequirement};
     use crate::model::{Package, PackageName, Target, TargetKind, TargetName};
-    use crate::{LanguageStandardSettings, StandardDeclaration};
+    use crate::{GnuExtensions, LanguageStandardSettings, StandardDeclaration};
     use camino::Utf8PathBuf;
 
     fn interface_min<S>(min: S) -> InterfaceRequirement<S> {
@@ -475,7 +476,7 @@ mod tests {
         // Row 6: no C implementation, no C interface -> forbidden.
         assert_eq!(row.interface_c, Requirement::Forbidden);
         assert!(!row.header_only);
-        assert!(!row.gnu_extensions);
+        assert_eq!(row.gnu_extensions, GnuExtensions::Off);
 
         assert_eq!(
             to_json(&metadata),
@@ -536,7 +537,7 @@ mod tests {
                 interface_c_standard: Some(StandardDeclaration::Declared(interface_min(
                     CStandard::C11,
                 ))),
-                gnu_extensions: Some(true),
+                gnu_extensions: Some(GnuExtensions::On),
                 ..Default::default()
             },
         );
@@ -548,7 +549,7 @@ mod tests {
         assert_eq!(row.interface_c, Requirement::Min(CStandard::C11));
         // Permissive C-to-C++ default: unconstrained, so no `c++` key.
         assert_eq!(row.interface_cxx, Requirement::Unconstrained);
-        assert!(row.gnu_extensions);
+        assert_eq!(row.gnu_extensions, GnuExtensions::On);
         assert_eq!(
             to_json(&metadata),
             serde_json::json!({
@@ -559,6 +560,42 @@ mod tests {
                     }
                 }
             })
+        );
+    }
+
+    /// Each `gnu-extensions` value round-trips; `false` and `true`
+    /// keep their pre-`"if-available"` bytes, and a reader rejects any
+    /// other string instead of reading it as `false`.
+    #[test]
+    fn gnu_extensions_cells_round_trip() {
+        for (value, json) in [
+            (GnuExtensions::Off, r#"{"targets":{"lib":{}}}"#),
+            (
+                GnuExtensions::On,
+                r#"{"targets":{"lib":{"gnu-extensions":true}}}"#,
+            ),
+            (
+                GnuExtensions::IfAvailable,
+                r#"{"targets":{"lib":{"gnu-extensions":"if-available"}}}"#,
+            ),
+        ] {
+            let mut metadata = StandardsMetadata::default();
+            metadata.targets.insert(
+                "lib".to_owned(),
+                TargetStandards {
+                    gnu_extensions: value,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(serde_json::to_string(&metadata).unwrap(), json);
+            let parsed: StandardsMetadata = serde_json::from_str(json).unwrap();
+            assert_eq!(parsed, metadata);
+        }
+        assert!(
+            serde_json::from_str::<StandardsMetadata>(
+                r#"{"targets":{"lib":{"gnu-extensions":"always"}}}"#
+            )
+            .is_err()
         );
     }
 
@@ -638,7 +675,7 @@ mod tests {
             "lib".to_owned(),
             TargetStandards {
                 header_only: false,
-                gnu_extensions: false,
+                gnu_extensions: GnuExtensions::Off,
                 interface_c: Requirement::Forbidden,
                 interface_cxx: Requirement::Min(CxxStandard::Cxx20),
             },

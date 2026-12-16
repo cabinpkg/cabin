@@ -32,3 +32,4 @@
 "\"library\""
 "\"executable\""
 "\"header-only\""
+"\"if-available\""
