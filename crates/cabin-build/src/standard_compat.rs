@@ -296,26 +296,15 @@ pub(crate) fn edge_violations(
         // unselected (or invisible) edge suppresses nothing.
         let dev_edges_visible = consumer_target.kind.is_dev_only();
         let selected_pkg_edge = |dep_pkg: usize| -> Option<&cabin_workspace::DependencyEdge> {
-            let pkg_edges = || {
-                req.graph.packages[tid.0]
-                    .deps
-                    .iter()
-                    .filter(|pkg_edge| pkg_edge.matches_platform(&req.platform))
+            let edge_of = |kind| {
+                req.active_edges(tid.0, kind)
+                    .find(|pkg_edge| pkg_edge.index == dep_pkg)
             };
-            pkg_edges()
-                .find(|pkg_edge| {
-                    pkg_edge.kind == cabin_core::DependencyKind::Normal && pkg_edge.index == dep_pkg
-                })
-                .or_else(|| {
-                    dev_edges_visible
-                        .then(|| {
-                            pkg_edges().find(|pkg_edge| {
-                                pkg_edge.kind == cabin_core::DependencyKind::Dev
-                                    && pkg_edge.index == dep_pkg
-                            })
-                        })
-                        .flatten()
-                })
+            edge_of(cabin_core::DependencyKind::Normal).or_else(|| {
+                dev_edges_visible
+                    .then(|| edge_of(cabin_core::DependencyKind::Dev))
+                    .flatten()
+            })
         };
         for edge in edges {
             let dep_index = index_of[&edge.to];

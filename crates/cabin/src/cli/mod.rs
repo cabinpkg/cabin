@@ -1514,6 +1514,18 @@ pub(crate) fn enabled_features_by_package(
         .collect()
 }
 
+/// The per-package enabled optional dependencies of `resolution`, the
+/// planner's [`cabin_build::PlanRequest`] `enabled_optional_deps`.
+pub(crate) fn enabled_optional_deps_by_package(
+    resolution: &cabin_feature::FeatureResolution,
+) -> std::collections::HashMap<usize, BTreeSet<String>> {
+    resolution
+        .per_package
+        .iter()
+        .map(|(idx, resolved)| (*idx, resolved.enabled_optional_deps.clone()))
+        .collect()
+}
+
 /// Result of [`select_single_package_manifest`].  Carries both the
 /// manifest path and the pre-resolved `Package`, so member manifests
 /// with `dep = { workspace = true }` reach `cabin-package` after the

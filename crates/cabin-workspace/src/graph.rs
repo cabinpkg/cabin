@@ -83,20 +83,21 @@ impl PackageGraph {
             .position(|p| p.package.name.as_str() == name)
     }
 
-    /// The `[build-dependencies]` edges of `package` active on
-    /// `platform`, the platform of the context that builds `package`.
-    /// An `optional = true` entry is active only when
+    /// The `kind` dependency edges of `package` active on `platform`,
+    /// the platform of the context that builds `package`.  An
+    /// `optional = true` entry is active only when
     /// `enabled_optional_deps`, that context's for `package`, names it.
-    pub fn build_edges<'g>(
+    pub fn active_edges<'g>(
         &'g self,
         package: usize,
+        kind: DependencyKind,
         platform: &TargetPlatform,
         enabled_optional_deps: &BTreeSet<String>,
     ) -> impl Iterator<Item = &'g DependencyEdge> {
         let dependent = &self.packages[package];
         dependent.deps.iter().filter(move |edge| {
             let name = &self.packages[edge.index].package.name;
-            edge.kind == DependencyKind::Build
+            edge.kind == kind
                 && edge.matches_platform(platform)
                 && (enabled_optional_deps.contains(name.as_str())
                     || !dependent.package.dependencies.iter().any(|dep| {
@@ -226,24 +227,6 @@ pub struct WorkspacePackage {
     /// Whether this package was loaded from a local source tree
     /// or from an extracted registry archive.
     pub kind: PackageKind,
-}
-
-impl WorkspacePackage {
-    /// Iterate dependency edges of a single kind that are active on
-    /// `platform`.  Used by the build planner, which resolves
-    /// ordinary targets through `Normal`-kind edges only and
-    /// additionally lets dev-only targets (`test` / `example`) see
-    /// activated `Dev`-kind edges.
-    pub fn deps_of_kind<'a>(
-        &'a self,
-        kind: DependencyKind,
-        platform: &'a TargetPlatform,
-    ) -> impl Iterator<Item = usize> + 'a {
-        self.deps
-            .iter()
-            .filter(move |edge| edge.kind == kind && edge.matches_platform(platform))
-            .map(|edge| edge.index)
-    }
 }
 
 /// A single resolved package-dependency edge in the package graph.

@@ -215,7 +215,8 @@ Optional dependencies only enter ordinary resolution / fetch / build when a feat
 metadata but never in the resolver's selection or the lockfile.  Per-edge `features = [...]` and
 `default-features = false` are also supported and are applied additively across all dependency edges
 that include the same package - see [`features.md`](features.md) for the full feature-resolution
-behavior.
+behavior.  Naming an optional dependency in a target's `deps` does not enable it; see
+[Targets that use an optional dependency](features.md#targets-that-use-an-optional-dependency).
 
 An optional build dependency is built for the build machine, and offered to the package's
 [build script](build-scripts.md), only once enabled.  `optional = true` is **not** supported on
