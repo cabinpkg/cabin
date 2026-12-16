@@ -294,7 +294,7 @@ proof fn lemma_eval_units(s: Seq<char>, path: bool, env: spec_fn(Seq<char>) -> S
 
 /// Theorem: the spelling of a text that has no unrepresentable
 /// character reads back as the text.
-proof fn lemma_reads_back(s: Seq<char>, path: bool)
+pub(crate) proof fn lemma_reads_back(s: Seq<char>, path: bool)
     requires
         !has_bad(s),
     ensures
@@ -328,7 +328,7 @@ proof fn lemma_reads_back(s: Seq<char>, path: bool)
 /// A path in front of a character that ends one reads as its pieces and
 /// consumes the spelling alone; a value reads up to its newline, after
 /// the one space the writer puts behind `=`.
-proof fn lemma_read_ends(out: Seq<char>, s: Seq<char>, path: bool, rest: Seq<char>)
+pub(crate) proof fn lemma_read_ends(out: Seq<char>, s: Seq<char>, path: bool, rest: Seq<char>)
     requires
         reads_back(out, s, path),
         rest.len() > 0,

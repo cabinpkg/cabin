@@ -20,6 +20,9 @@ mod escape;
 mod join;
 #[cfg(verus_only)]
 mod lexer_model;
+#[cfg(verus_only)]
+mod manifest_model;
+mod statement;
 #[cfg_attr(verus_only, verus::trusted)]
 mod trusted;
 pub mod writer;

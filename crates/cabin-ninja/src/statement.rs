@@ -1,0 +1,1827 @@
+//! A `build` statement as the writer emits it: its first line and its
+//! bindings, with a Verus proof that Ninja's parser (modeled in
+//! `crate::manifest_model`) reads each path back in the list the edge
+//! has it in and each binding under the name it was written by.
+
+use camino::Utf8PathBuf;
+use vstd::prelude::*;
+
+#[cfg(verus_only)]
+use cabin_driver::lower::texts;
+#[cfg(verus_only)]
+use cabin_driver::path_text;
+use cabin_driver::{LoweredAction, LoweredActionKind, path_str};
+
+use crate::error::NinjaError;
+#[cfg(verus_only)]
+use crate::escape::{bad, esc, esc_char, has_bad, lemma_read_ends, lemma_reads_back, units};
+use crate::escape::{escape_path, escape_value};
+#[cfg(verus_only)]
+use crate::lexer_model::*;
+#[cfg(verus_only)]
+use crate::manifest_model::*;
+use crate::trusted::empty_path;
+
+verus! {
+
+/// The file beside `build.ninja` that records the detected toolchain.
+/// Every edge depends on it, so a compiler replaced at the same path
+/// rebuilds everything.
+pub const TOOLCHAIN_STAMP: &str = "cabin-toolchain.json";
+
+// Specifications.
+
+/// A text the parser can read back as one path: the spelling of an
+/// empty one is nothing, which ends the list it would be in.
+pub open spec fn spellable(s: Seq<char>) -> bool {
+    s.len() > 0 && !has_bad(s)
+}
+
+pub open spec fn all_spellable(paths: Seq<Seq<char>>) -> bool {
+    forall|i: int| 0 <= i < paths.len() ==> spellable(#[trigger] paths[i])
+}
+
+/// The pieces the parser reads each path as.
+pub open spec fn pieces(paths: Seq<Seq<char>>) -> Seq<Seq<Unit>> {
+    paths.map_values(|s: Seq<char>| units(s, true))
+}
+
+/// Each path's spelling behind a space.
+pub open spec fn spaced(paths: Seq<Seq<char>>) -> Seq<char>
+    decreases paths.len(),
+{
+    if paths.len() == 0 {
+        seq![]
+    } else {
+        spaced(paths.drop_last()) + seq![' '] + esc(paths.last(), true)
+    }
+}
+
+pub open spec fn rule_text(kind: LoweredActionKind) -> Seq<char> {
+    match kind {
+        LoweredActionKind::CompileC => "c_compile"@,
+        LoweredActionKind::CompileCpp => "cxx_compile"@,
+        LoweredActionKind::SyntaxCheckC => "c_check"@,
+        LoweredActionKind::SyntaxCheckCpp => "cxx_check"@,
+        LoweredActionKind::Assemble => "assemble"@,
+        LoweredActionKind::ArchiveStaticLibrary => "cxx_archive"@,
+        LoweredActionKind::LinkExecutable => "link_executable"@,
+        LoweredActionKind::ScanCpp => "cxx_scan"@,
+        LoweredActionKind::CollateModules => "cxx_collate"@,
+    }
+}
+
+pub open spec fn dyndep_texts(action: LoweredAction) -> Seq<Seq<char>> {
+    match action.dyndep {
+        Some(dyndep) => seq![path_text(dyndep)],
+        None => seq![],
+    }
+}
+
+/// Whether every path on the statement's first line can be spelled.
+pub open spec fn edge_spellable(action: LoweredAction) -> bool {
+    &&& all_spellable(texts(action.outputs@))
+    &&& all_spellable(texts(action.inputs@))
+    &&& all_spellable(texts(action.implicit_inputs@))
+    &&& all_spellable(dyndep_texts(action))
+}
+
+/// What the parser is to read the line as: the outputs, the rule, the
+/// inputs the command names, the toolchain stamp and the files the
+/// action reads beside its inputs as implicit inputs, and the dyndep
+/// file as an order-only input.
+pub open spec fn build_line_of(action: LoweredAction) -> BuildLine {
+    BuildLine {
+        outputs: pieces(texts(action.outputs@)),
+        rule: rule_text(action.kind),
+        explicit: pieces(texts(action.inputs@)),
+        implicit: seq![units(TOOLCHAIN_STAMP@, true)] + pieces(texts(action.implicit_inputs@)),
+        order_only: pieces(dyndep_texts(action)),
+    }
+}
+
+/// The order-only list: the dyndep file behind its separator.
+pub open spec fn order_only_text(action: LoweredAction) -> Seq<char> {
+    match action.dyndep {
+        Some(dyndep) => seq![' ', '|', '|', ' '] + esc(path_text(dyndep), true),
+        None => seq![],
+    }
+}
+
+/// The line as written.
+pub open spec fn build_text(action: LoweredAction) -> Seq<char> {
+    "build"@ + spaced(texts(action.outputs@)) + seq![':', ' '] + rule_text(action.kind) + spaced(
+        texts(action.inputs@),
+    ) + seq![' ', '|', ' '] + TOOLCHAIN_STAMP@ + spaced(texts(action.implicit_inputs@))
+        + order_only_text(action) + seq!['\n']
+}
+
+/// The parser reads `line`, in front of any text, as `expected` and
+/// no further.
+pub open spec fn reads_as(line: Seq<char>, expected: BuildLine) -> bool {
+    forall|rest: Seq<char>| #[trigger]
+        read_build_line(line + rest) == Some((expected, line.len()))
+}
+
+// Lemmas.
+
+/// A character that ends a list of paths and is no whitespace.
+pub open spec fn ends_list(c: char) -> bool {
+    c == ':' || c == '|' || c == '\n'
+}
+
+proof fn lemma_units_len(s: Seq<char>)
+    ensures
+        units(s, true).len() == s.len(),
+    decreases s.len(),
+{
+    if s.len() > 0 {
+        lemma_units_len(s.drop_last());
+    }
+}
+
+proof fn lemma_spaced_front(paths: Seq<Seq<char>>)
+    requires
+        paths.len() > 0,
+    ensures
+        spaced(paths) == seq![' '] + esc(paths[0], true) + spaced(paths.skip(1)),
+    decreases paths.len(),
+{
+    if paths.len() == 1 {
+        assert(paths.drop_last() =~= Seq::<Seq<char>>::empty());
+        assert(paths.skip(1) =~= Seq::<Seq<char>>::empty());
+        assert(spaced(paths) =~= seq![' '] + esc(paths[0], true) + spaced(paths.skip(1)));
+    } else {
+        lemma_spaced_front(paths.drop_last());
+        assert(paths.drop_last().skip(1) =~= paths.skip(1).drop_last());
+        assert(paths.skip(1).last() == paths.last());
+        assert(spaced(paths) =~= seq![' '] + esc(paths[0], true) + spaced(paths.skip(1)));
+    }
+}
+
+/// At a character that ends a list, the parser reads the empty path
+/// that ends it and consumes nothing.
+proof fn lemma_read_no_paths(rest: Seq<char>)
+    requires
+        rest.len() > 0,
+        ends_list(rest[0]),
+    ensures
+        read_paths(rest) == Some((Seq::<Seq<Unit>>::empty(), 0nat)),
+{
+    assert(rest.skip(0) =~= rest);
+}
+
+/// The parser reads the spelling of a path in front of a space or of
+/// a character that ends a list as that path, and skips the
+/// whitespace behind it.
+proof fn lemma_read_path(first: Seq<char>, behind: Seq<char>)
+    requires
+        spellable(first),
+        behind.len() > 0,
+        behind[0] == ' ' || ends_list(behind[0]),
+    ensures
+        read_path(esc(first, true) + behind) == Some(
+            (units(first, true), esc(first, true).len() + eat_whitespace(behind)),
+        ),
+        units(first, true).len() > 0,
+        esc(first, true).len() > 0,
+{
+    let out = esc(first, true);
+    assert(esc_char(first.last(), true, first.len() == 1).len() > 0);
+    lemma_reads_back(first, true);
+    lemma_units_len(first);
+    lemma_read_ends(out, first, true, behind);
+    assert((out + behind).skip(out.len() as int) =~= behind);
+}
+
+/// The spelling of a path is no whitespace.
+proof fn lemma_spelling_starts(s: Seq<char>, behind: Seq<char>)
+    requires
+        spellable(s),
+    ensures
+        eat_whitespace(esc(s, true) + behind) == 0,
+{
+    lemma_reads_back(s, true);
+}
+
+proof fn lemma_eat_space(behind: Seq<char>)
+    ensures
+        eat_whitespace(seq![' '] + behind) == 1 + eat_whitespace(behind),
+{
+    assert((seq![' '] + behind).skip(1) =~= behind);
+}
+
+proof fn lemma_eat_end(rest: Seq<char>)
+    requires
+        rest.len() > 0,
+        ends_list(rest[0]),
+    ensures
+        eat_whitespace(rest) == 0,
+{
+}
+
+/// One round of the loop that reads a list.
+proof fn lemma_read_paths_step(
+    input: Seq<char>,
+    path: Seq<Unit>,
+    n: nat,
+    more: Seq<Seq<Unit>>,
+    m: nat,
+)
+    requires
+        read_path(input) == Some((path, n)),
+        path.len() > 0,
+        0 < n <= input.len(),
+        read_paths(input.skip(n as int)) == Some((more, m)),
+    ensures
+        read_paths(input) == Some((seq![path] + more, n + m)),
+{
+}
+
+proof fn lemma_pieces_front(paths: Seq<Seq<char>>)
+    requires
+        paths.len() > 0,
+    ensures
+        pieces(paths) =~= seq![units(paths[0], true)] + pieces(paths.skip(1)),
+{
+}
+
+/// The parser reads a path, the spaced paths behind it, and at most
+/// one more space as those paths, up to a character that ends a list.
+proof fn lemma_read_paths(
+    first: Seq<char>,
+    more: Seq<Seq<char>>,
+    pad: Seq<char>,
+    rest: Seq<char>,
+)
+    requires
+        spellable(first),
+        all_spellable(more),
+        pad.len() == 0 || pad == seq![' '],
+        rest.len() > 0,
+        ends_list(rest[0]),
+    ensures
+        read_paths(esc(first, true) + spaced(more) + pad + rest) == Some(
+            (
+                seq![units(first, true)] + pieces(more),
+                esc(first, true).len() + spaced(more).len() + pad.len(),
+            ),
+        ),
+    decreases more.len(),
+{
+    hide(read_path);
+    hide(read_paths);
+    hide(eat_whitespace);
+    hide(esc);
+    hide(units);
+    hide(spellable);
+    let out = esc(first, true);
+    let input = out + spaced(more) + pad + rest;
+    if more.len() == 0 {
+        let behind = pad + rest;
+        assert(spaced(more) =~= Seq::<char>::empty()) by {
+            reveal_with_fuel(spaced, 1);
+        }
+        assert(input =~= out + behind);
+        lemma_read_path(first, behind);
+        lemma_eat_end(rest);
+        if pad.len() == 0 {
+            assert(behind =~= rest);
+        } else {
+            assert(behind =~= seq![' '] + rest);
+            lemma_eat_space(rest);
+        }
+        let n = (out.len() + pad.len()) as nat;
+        assert(input.skip(n as int) =~= rest);
+        lemma_read_no_paths(rest);
+        lemma_read_paths_step(input, units(first, true), n, Seq::<Seq<Unit>>::empty(), 0);
+        assert(seq![units(first, true)] + Seq::<Seq<Unit>>::empty() =~= seq![units(first, true)]
+            + pieces(more));
+    } else {
+        let next = more[0];
+        let tail = more.skip(1);
+        assert(spellable(next));
+        assert(all_spellable(tail)) by {
+            assert forall|i: int| 0 <= i < tail.len() implies spellable(#[trigger] tail[i]) by {
+                assert(tail[i] == more[i + 1]);
+            }
+        }
+        lemma_spaced_front(more);
+        let far = spaced(tail) + pad + rest;
+        let after = esc(next, true) + far;
+        let behind = seq![' '] + after;
+        assert(input =~= out + behind);
+        lemma_read_path(first, behind);
+        lemma_eat_space(after);
+        lemma_spelling_starts(next, far);
+        let n = (out.len() + 1) as nat;
+        assert(input.skip(n as int) =~= esc(next, true) + spaced(tail) + pad + rest);
+        lemma_read_paths(next, tail, pad, rest);
+        lemma_read_paths_step(
+            input,
+            units(first, true),
+            n,
+            seq![units(next, true)] + pieces(tail),
+            (esc(next, true).len() + spaced(tail).len() + pad.len()) as nat,
+        );
+        lemma_pieces_front(more);
+    }
+}
+
+/// A list of at least one path, behind the space the reader skipped.
+proof fn lemma_read_spaced(paths: Seq<Seq<char>>, pad: Seq<char>, rest: Seq<char>)
+    requires
+        paths.len() > 0,
+        all_spellable(paths),
+        pad.len() == 0 || pad == seq![' '],
+        rest.len() > 0,
+        ends_list(rest[0]),
+    ensures
+        spaced(paths).len() > 0,
+        spaced(paths)[0] == ' ',
+        read_paths(spaced(paths).skip(1) + pad + rest) == Some(
+            (pieces(paths), (spaced(paths).len() - 1 + pad.len()) as nat),
+        ),
+{
+    let tail = paths.skip(1);
+    lemma_spaced_front(paths);
+    assert(all_spellable(tail)) by {
+        assert forall|i: int| 0 <= i < tail.len() implies spellable(#[trigger] tail[i]) by {
+            assert(tail[i] == paths[i + 1]);
+        }
+    }
+    assert(spaced(paths).skip(1) =~= esc(paths[0], true) + spaced(tail));
+    lemma_read_paths(paths[0], tail, pad, rest);
+    lemma_pieces_front(paths);
+}
+
+/// A character that starts neither whitespace nor a line continuation.
+pub open spec fn solid(c: char) -> bool {
+    c != ' ' && c != '$'
+}
+
+proof fn lemma_eat_solid(text: Seq<char>)
+    requires
+        text.len() > 0,
+        solid(text[0]),
+    ensures
+        eat_whitespace(text) == 0,
+{
+}
+
+proof fn lemma_no_spaces(text: Seq<char>)
+    requires
+        text.len() > 0,
+        text[0] != ' ',
+    ensures
+        run(text, 0, |c: char| c == ' ') == 0,
+{
+}
+
+proof fn lemma_token_colon(tail: Seq<char>)
+    requires
+        eat_whitespace(tail) == 0,
+    ensures
+        token(seq![':', ' '] + tail) == Some((Token::Colon, 2nat)),
+{
+    let text = seq![':', ' '] + tail;
+    lemma_no_spaces(text);
+    assert(text.skip(1) =~= seq![' '] + tail);
+    lemma_eat_space(tail);
+}
+
+proof fn lemma_token_pipe(tail: Seq<char>)
+    requires
+        eat_whitespace(tail) == 0,
+    ensures
+        token(seq!['|', ' '] + tail) == Some((Token::Pipe, 2nat)),
+{
+    let text = seq!['|', ' '] + tail;
+    lemma_no_spaces(text);
+    assert(text.skip(1) =~= seq![' '] + tail);
+    lemma_eat_space(tail);
+}
+
+proof fn lemma_token_pipe2(tail: Seq<char>)
+    requires
+        eat_whitespace(tail) == 0,
+    ensures
+        token(seq!['|', '|', ' '] + tail) == Some((Token::Pipe2, 3nat)),
+{
+    let text = seq!['|', '|', ' '] + tail;
+    lemma_no_spaces(text);
+    assert(text.skip(2) =~= seq![' '] + tail);
+    lemma_eat_space(tail);
+}
+
+proof fn lemma_token_newline(rest: Seq<char>)
+    ensures
+        token(seq!['\n'] + rest) == Some((Token::Newline, 1nat)),
+{
+    lemma_no_spaces(seq!['\n'] + rest);
+}
+
+/// A rule's name: `varname` characters, at least one.
+pub open spec fn is_name(name: Seq<char>) -> bool {
+    &&& name.len() > 0
+    &&& forall|i: int| 0 <= i < name.len() ==> is_name_char(#[trigger] name[i], true)
+}
+
+proof fn lemma_run_name(name: Seq<char>, tail: Seq<char>, i: nat)
+    requires
+        forall|k: int| 0 <= k < name.len() ==> is_name_char(#[trigger] name[k], true),
+        i <= name.len(),
+        tail.len() > 0,
+        !is_name_char(tail[0], true),
+    ensures
+        run(name + tail, i, |c: char| is_name_char(c, true)) == name.len() - i,
+    decreases name.len() - i,
+{
+    let text = name + tail;
+    if i < name.len() {
+        assert(text[i as int] == name[i as int]);
+        lemma_run_name(name, tail, i + 1);
+    } else {
+        assert(text[i as int] == tail[0]);
+    }
+}
+
+proof fn lemma_read_ident(name: Seq<char>, tail: Seq<char>)
+    requires
+        is_name(name),
+        tail.len() > 0,
+        !is_name_char(tail[0], true),
+    ensures
+        read_ident(name + tail) == Some((name, name.len() + eat_whitespace(tail))),
+{
+    let text = name + tail;
+    lemma_run_name(name, tail, 0);
+    assert(text.subrange(0, name.len() as int) =~= name);
+    assert(text.skip(name.len() as int) =~= tail);
+}
+
+/// A character with no spelling of its own in a path.
+pub open spec fn plain(c: char) -> bool {
+    c != '$' && c != ' ' && c != ':' && c != '|'
+}
+
+proof fn lemma_esc_plain(s: Seq<char>)
+    requires
+        forall|i: int| 0 <= i < s.len() ==> plain(#[trigger] s[i]),
+    ensures
+        esc(s, true) == s,
+    decreases s.len(),
+{
+    if s.len() > 0 {
+        lemma_esc_plain(s.drop_last());
+        assert(s.drop_last() + seq![s.last()] =~= s);
+    }
+}
+
+proof fn lemma_stamp()
+    ensures
+        spellable(TOOLCHAIN_STAMP@),
+        esc(TOOLCHAIN_STAMP@, true) == TOOLCHAIN_STAMP@,
+{
+    reveal_strlit("cabin-toolchain.json");
+    let s = TOOLCHAIN_STAMP@;
+    assert forall|i: int| 0 <= i < s.len() implies plain(#[trigger] s[i]) && !bad(s[i]) by {}
+    lemma_esc_plain(s);
+}
+
+proof fn lemma_rule_is_name(kind: LoweredActionKind)
+    ensures
+        is_name(rule_text(kind)),
+{
+    reveal_strlit("c_compile");
+    reveal_strlit("cxx_compile");
+    reveal_strlit("c_check");
+    reveal_strlit("cxx_check");
+    reveal_strlit("assemble");
+    reveal_strlit("cxx_archive");
+    reveal_strlit("link_executable");
+    reveal_strlit("cxx_scan");
+    reveal_strlit("cxx_collate");
+    let name = rule_text(kind);
+    assert forall|i: int| 0 <= i < name.len() implies is_name_char(#[trigger] name[i], true) by {}
+}
+
+// The line from each point the parser reaches, in front of `rest`.
+
+spec fn from_newline(rest: Seq<char>) -> Seq<char> {
+    seq!['\n'] + rest
+}
+
+/// From the order-only separator, or the newline when there is none.
+spec fn from_order_only(action: LoweredAction, rest: Seq<char>) -> Seq<char> {
+    match action.dyndep {
+        Some(dyndep) => seq!['|', '|', ' '] + (esc(path_text(dyndep), true) + from_newline(rest)),
+        None => from_newline(rest),
+    }
+}
+
+/// The space in front of the order-only separator.
+spec fn order_only_pad(action: LoweredAction) -> Seq<char> {
+    match action.dyndep {
+        Some(_) => seq![' '],
+        None => seq![],
+    }
+}
+
+spec fn from_stamp(action: LoweredAction, rest: Seq<char>) -> Seq<char> {
+    TOOLCHAIN_STAMP@ + spaced(texts(action.implicit_inputs@)) + order_only_pad(action)
+        + from_order_only(action, rest)
+}
+
+spec fn from_pipe(action: LoweredAction, rest: Seq<char>) -> Seq<char> {
+    seq!['|', ' '] + from_stamp(action, rest)
+}
+
+/// From the first input, or the `|` when there is none.
+spec fn from_inputs(action: LoweredAction, rest: Seq<char>) -> Seq<char> {
+    let inputs = texts(action.inputs@);
+    if inputs.len() > 0 {
+        spaced(inputs).skip(1) + seq![' '] + from_pipe(action, rest)
+    } else {
+        from_pipe(action, rest)
+    }
+}
+
+spec fn from_rule(action: LoweredAction, rest: Seq<char>) -> Seq<char> {
+    rule_text(action.kind) + (seq![' '] + from_inputs(action, rest))
+}
+
+spec fn from_colon(action: LoweredAction, rest: Seq<char>) -> Seq<char> {
+    seq![':', ' '] + from_rule(action, rest)
+}
+
+proof fn lemma_spaced_empty(paths: Seq<Seq<char>>)
+    requires
+        paths.len() == 0,
+    ensures
+        spaced(paths) =~= Seq::<char>::empty(),
+        pieces(paths) =~= Seq::<Seq<Unit>>::empty(),
+{
+}
+
+/// The order-only list reads as the dyndep file, when there is one.
+proof fn lemma_read_order_only(action: LoweredAction, rest: Seq<char>)
+    requires
+        all_spellable(dyndep_texts(action)),
+    ensures
+        from_order_only(action, rest).len() >= from_newline(rest).len() > 0,
+        ends_list(from_order_only(action, rest)[0]),
+        read_list(from_order_only(action, rest), Token::Pipe2) == Some(
+            (
+                pieces(dyndep_texts(action)),
+                (from_order_only(action, rest).len() - from_newline(rest).len()) as nat,
+            ),
+        ),
+        from_order_only(action, rest).skip(
+            from_order_only(action, rest).len() - from_newline(rest).len(),
+        ) =~= from_newline(rest),
+{
+    hide(read);
+    hide(run);
+    hide(read_path);
+    hide(read_paths);
+    hide(token);
+    hide(eat_whitespace);
+    hide(esc);
+    hide(units);
+    hide(spellable);
+    hide(spaced);
+    let end = from_newline(rest);
+    lemma_token_newline(rest);
+    match action.dyndep {
+        Some(dyndep) => {
+            let text = path_text(dyndep);
+            assert(dyndep_texts(action)[0] == text);
+            assert(spellable(text));
+            let spelling = esc(text, true);
+            let tail = spelling + end;
+            lemma_spelling_starts(text, end);
+            lemma_token_pipe2(tail);
+            let none = Seq::<Seq<char>>::empty();
+            lemma_spaced_empty(none);
+            assert(spelling + spaced(none) + Seq::<char>::empty() + end =~= tail);
+            lemma_read_paths(text, none, Seq::<char>::empty(), end);
+            assert(from_order_only(action, rest).skip(3) =~= tail);
+            assert(seq![units(text, true)] + pieces(none) =~= pieces(dyndep_texts(action)));
+            assert(tail.skip(spelling.len() as int) =~= end);
+        },
+        None => {
+            lemma_spaced_empty(dyndep_texts(action));
+            assert(end.skip(0) =~= end);
+        },
+    }
+}
+
+/// The implicit list reads as the toolchain stamp and the implicit
+/// inputs.
+proof fn lemma_read_implicit(action: LoweredAction, rest: Seq<char>)
+    requires
+        all_spellable(texts(action.implicit_inputs@)),
+        all_spellable(dyndep_texts(action)),
+    ensures
+        from_pipe(action, rest).len() >= from_order_only(action, rest).len(),
+        read_list(from_pipe(action, rest), Token::Pipe) == Some(
+            (
+                seq![units(TOOLCHAIN_STAMP@, true)] + pieces(texts(action.implicit_inputs@)),
+                (from_pipe(action, rest).len() - from_order_only(action, rest).len()) as nat,
+            ),
+        ),
+        from_pipe(action, rest).skip(
+            from_pipe(action, rest).len() - from_order_only(action, rest).len(),
+        ) =~= from_order_only(action, rest),
+{
+    hide(read);
+    hide(run);
+    hide(read_path);
+    hide(read_paths);
+    hide(token);
+    hide(eat_whitespace);
+    hide(esc);
+    hide(units);
+    hide(spellable);
+    hide(spaced);
+    let stamp = TOOLCHAIN_STAMP@;
+    let implicit = texts(action.implicit_inputs@);
+    let pad = order_only_pad(action);
+    let end = from_order_only(action, rest);
+    let tail = from_stamp(action, rest);
+    lemma_stamp();
+    lemma_read_order_only(action, rest);
+    lemma_spelling_starts(stamp, spaced(implicit) + pad + end);
+    assert(tail =~= stamp + (spaced(implicit) + pad + end));
+    lemma_token_pipe(tail);
+    lemma_read_paths(stamp, implicit, pad, end);
+    assert(from_pipe(action, rest).skip(2) =~= tail);
+    assert(tail.skip(tail.len() - end.len()) =~= end);
+}
+
+/// The explicit list reads as the inputs.
+proof fn lemma_read_inputs(action: LoweredAction, rest: Seq<char>)
+    requires
+        all_spellable(texts(action.inputs@)),
+    ensures
+        from_inputs(action, rest).len() >= from_pipe(action, rest).len(),
+        eat_whitespace(from_inputs(action, rest)) == 0,
+        read_paths(from_inputs(action, rest)) == Some(
+            (
+                pieces(texts(action.inputs@)),
+                (from_inputs(action, rest).len() - from_pipe(action, rest).len()) as nat,
+            ),
+        ),
+        from_inputs(action, rest).skip(
+            from_inputs(action, rest).len() - from_pipe(action, rest).len(),
+        ) =~= from_pipe(action, rest),
+{
+    hide(read);
+    hide(run);
+    hide(read_path);
+    hide(read_paths);
+    hide(token);
+    hide(eat_whitespace);
+    hide(esc);
+    hide(units);
+    hide(spellable);
+    hide(spaced);
+    hide(from_pipe);
+    let inputs = texts(action.inputs@);
+    let end = from_pipe(action, rest);
+    assert(end.len() > 0 && end[0] == '|') by {
+        reveal(from_pipe);
+    }
+    if inputs.len() == 0 {
+        lemma_spaced_empty(inputs);
+        lemma_read_no_paths(end);
+        lemma_eat_end(end);
+        assert(end.skip(0) =~= end);
+    } else {
+        lemma_read_spaced(inputs, seq![' '], end);
+        lemma_spaced_front(inputs);
+        assert(spaced(inputs).skip(1) =~= esc(inputs[0], true) + spaced(inputs.skip(1)));
+        assert(from_inputs(action, rest) =~= esc(inputs[0], true) + (spaced(inputs.skip(1))
+            + seq![' '] + end));
+        lemma_spelling_starts(inputs[0], spaced(inputs.skip(1)) + seq![' '] + end);
+    }
+}
+
+/// Theorem: the parser reads the line the writer makes of an edge
+/// whose paths can be spelled as that edge's lists.
+pub proof fn lemma_build_text_reads(action: LoweredAction)
+    requires
+        edge_spellable(action),
+        action.outputs@.len() > 0,
+    ensures
+        build_text(action).len() >= 6,
+        build_text(action).take(6) =~= "build "@,
+        reads_as(build_text(action).skip(6), build_line_of(action)),
+{
+    reveal_strlit("build");
+    reveal_strlit("build ");
+    let outputs = texts(action.outputs@);
+    let line = build_text(action).skip(6);
+    lemma_spaced_front(outputs);
+    assert(build_text(action).take(6) =~= "build "@);
+    assert forall|rest: Seq<char>| #[trigger]
+        read_build_line(line + rest) == Some((build_line_of(action), line.len())) by {
+        lemma_line_reads(action, rest);
+    }
+}
+
+proof fn lemma_skip_on(input: Seq<char>, n: nat, from_n: Seq<char>, k: nat, from_k: Seq<char>)
+    requires
+        n <= input.len(),
+        input.skip(n as int) == from_n,
+        k <= from_n.len(),
+        from_n.skip(k as int) == from_k,
+    ensures
+        input.skip((n + k) as int) == from_k,
+{
+    assert(input.skip((n + k) as int) =~= from_n.skip(k as int));
+}
+
+/// The lists behind the rule read as the edge's inputs.
+proof fn lemma_inputs_read(action: LoweredAction, rest: Seq<char>)
+    requires
+        edge_spellable(action),
+    ensures
+        read_inputs(from_inputs(action, rest)) == Some(
+            (
+                build_line_of(action).explicit,
+                build_line_of(action).implicit,
+                build_line_of(action).order_only,
+                (from_inputs(action, rest).len() - rest.len()) as nat,
+            ),
+        ),
+        from_inputs(action, rest).len() >= rest.len(),
+        eat_whitespace(from_inputs(action, rest)) == 0,
+{
+    hide(read);
+    hide(run);
+    hide(read_path);
+    hide(read_paths);
+    hide(read_list);
+    hide(token);
+    hide(eat_whitespace);
+    hide(esc);
+    hide(units);
+    hide(spellable);
+    hide(spaced);
+    hide(from_inputs);
+    hide(from_pipe);
+    hide(from_order_only);
+    let s3 = from_inputs(action, rest);
+    let s4 = from_pipe(action, rest);
+    let s5 = from_order_only(action, rest);
+    let s6 = from_newline(rest);
+    lemma_read_inputs(action, rest);
+    let a = (s3.len() - s4.len()) as nat;
+    lemma_read_implicit(action, rest);
+    let b = (s4.len() - s5.len()) as nat;
+    lemma_skip_on(s3, a, s4, b, s5);
+    lemma_read_order_only(action, rest);
+    let c = (s5.len() - s6.len()) as nat;
+    lemma_skip_on(s3, a + b, s5, c, s6);
+    lemma_token_newline(rest);
+}
+
+proof fn lemma_line_reads(action: LoweredAction, rest: Seq<char>)
+    requires
+        edge_spellable(action),
+        action.outputs@.len() > 0,
+    ensures
+        read_build_line(build_text(action).skip(6) + rest) == Some(
+            (build_line_of(action), (build_text(action).len() - 6) as nat),
+        ),
+        build_text(action).len() >= 6,
+{
+    hide(read);
+    hide(run);
+    hide(read_path);
+    hide(read_paths);
+    hide(read_inputs);
+    hide(read_ident);
+    hide(token);
+    hide(eat_whitespace);
+    hide(esc);
+    hide(units);
+    hide(spellable);
+    hide(spaced);
+    hide(from_inputs);
+    let outputs = texts(action.outputs@);
+    let rule = rule_text(action.kind);
+    let input = build_text(action).skip(6) + rest;
+    let s1 = from_colon(action, rest);
+    let s2 = from_rule(action, rest);
+    let s3 = from_inputs(action, rest);
+    // The outputs.
+    lemma_line_split(action, rest);
+    lemma_read_spaced(outputs, Seq::<char>::empty(), s1);
+    let a = (spaced(outputs).len() - 1) as nat;
+    assert(input.skip(a as int) =~= s1);
+    // The colon and the rule.
+    lemma_rule_is_name(action.kind);
+    lemma_eat_solid(s2);
+    lemma_token_colon(s2);
+    assert(s1.skip(2) =~= s2);
+    lemma_skip_on(input, a, s1, 2, s2);
+    lemma_inputs_read(action, rest);
+    lemma_eat_space(s3);
+    lemma_read_ident(rule, seq![' '] + s3);
+    let c = (rule.len() + 1) as nat;
+    assert(s2.skip(c as int) =~= s3);
+    lemma_skip_on(input, a + 2, s2, c, s3);
+}
+
+proof fn lemma_assoc(a: Seq<char>, b: Seq<char>, c: Seq<char>)
+    ensures
+        a + b + c == a + (b + c),
+{
+    assert(a + b + c =~= a + (b + c));
+}
+
+/// Ten pieces and what follows them, grouped from the right.
+proof fn lemma_flat(
+    b: Seq<char>,
+    o: Seq<char>,
+    c: Seq<char>,
+    r: Seq<char>,
+    i: Seq<char>,
+    p: Seq<char>,
+    s: Seq<char>,
+    m: Seq<char>,
+    x: Seq<char>,
+    n: Seq<char>,
+    rest: Seq<char>,
+)
+    ensures
+        b + o + c + r + i + p + s + m + x + n + rest == b + (o + (c + (r + (i + (p + (s + (m + (x
+            + (n + rest))))))))),
+{
+    let t9 = n + rest;
+    lemma_assoc(b + o + c + r + i + p + s + m + x, n, rest);
+    let t8 = x + t9;
+    lemma_assoc(b + o + c + r + i + p + s + m, x, t9);
+    let t7 = m + t8;
+    lemma_assoc(b + o + c + r + i + p + s, m, t8);
+    let t6 = s + t7;
+    lemma_assoc(b + o + c + r + i + p, s, t7);
+    let t5 = p + t6;
+    lemma_assoc(b + o + c + r + i, p, t6);
+    let t4 = i + t5;
+    lemma_assoc(b + o + c + r, i, t5);
+    let t3 = r + t4;
+    lemma_assoc(b + o + c, r, t4);
+    let t2 = c + t3;
+    lemma_assoc(b + o, c, t3);
+    lemma_assoc(b, o, t2);
+}
+
+proof fn lemma_tail_order_only(action: LoweredAction, rest: Seq<char>)
+    ensures
+        order_only_text(action) + (seq!['\n'] + rest) == order_only_pad(action) + from_order_only(
+            action,
+            rest,
+        ),
+{
+    assert(order_only_text(action) + (seq!['\n'] + rest) =~= order_only_pad(action)
+        + from_order_only(action, rest));
+}
+
+proof fn lemma_tail_pipe(action: LoweredAction, rest: Seq<char>)
+    ensures
+        seq![' ', '|', ' '] + (TOOLCHAIN_STAMP@ + (spaced(texts(action.implicit_inputs@)) + (
+        order_only_pad(action) + from_order_only(action, rest)))) == seq![' '] + from_pipe(
+            action,
+            rest,
+        ),
+{
+    hide(spaced);
+    hide(from_order_only);
+    hide(order_only_pad);
+    assert(seq![' ', '|', ' '] + (TOOLCHAIN_STAMP@ + (spaced(texts(action.implicit_inputs@)) + (
+    order_only_pad(action) + from_order_only(action, rest)))) =~= seq![' '] + from_pipe(
+        action,
+        rest,
+    ));
+}
+
+proof fn lemma_tail_inputs(action: LoweredAction, rest: Seq<char>)
+    ensures
+        spaced(texts(action.inputs@)) + (seq![' '] + from_pipe(action, rest)) == seq![' ']
+            + from_inputs(action, rest),
+{
+    hide(spaced);
+    hide(esc);
+    hide(from_pipe);
+    let inputs = texts(action.inputs@);
+    if inputs.len() == 0 {
+        lemma_spaced_empty(inputs);
+    } else {
+        lemma_spaced_front(inputs);
+    }
+    assert(spaced(inputs) + (seq![' '] + from_pipe(action, rest)) =~= seq![' '] + from_inputs(
+        action,
+        rest,
+    ));
+}
+
+/// What is behind the `build` token and its space, when the pieces
+/// behind the token regroup as `outputs` and `behind`.
+proof fn lemma_skip_front(
+    build: Seq<char>,
+    outputs: Seq<char>,
+    behind: Seq<char>,
+    flat: Seq<char>,
+    rest: Seq<char>,
+)
+    requires
+        flat + rest == build + (outputs + behind),
+        build.len() == 5,
+        outputs.len() >= 1,
+        flat.len() >= 6,
+    ensures
+        flat.skip(6) + rest == outputs.skip(1) + Seq::<char>::empty() + behind,
+{
+    let whole = flat + rest;
+    assert forall|k: int| 0 <= k < whole.len() - 6 implies #[trigger] (flat.skip(6) + rest)[k] == (
+    outputs.skip(1) + Seq::<char>::empty() + behind)[k] by {
+        assert((flat.skip(6) + rest)[k] == whole[k + 6]);
+    }
+    assert(flat.skip(6) + rest =~= outputs.skip(1) + Seq::<char>::empty() + behind);
+}
+
+/// The line behind the `build` token is the outputs and what follows
+/// them.
+proof fn lemma_line_split(action: LoweredAction, rest: Seq<char>)
+    requires
+        action.outputs@.len() > 0,
+    ensures
+        build_text(action).len() >= 6,
+        build_text(action).skip(6) + rest == spaced(texts(action.outputs@)).skip(1)
+            + Seq::<char>::empty() + from_colon(action, rest),
+        build_text(action).len() - 6 + rest.len() == spaced(texts(action.outputs@)).len() - 1
+            + from_colon(action, rest).len(),
+{
+    hide(spaced);
+    hide(esc);
+    hide(from_pipe);
+    hide(from_inputs);
+    hide(from_order_only);
+    hide(order_only_text);
+    hide(order_only_pad);
+    reveal_strlit("build");
+    let build = "build"@;
+    let outputs = spaced(texts(action.outputs@));
+    let colon = seq![':', ' '];
+    let rule = rule_text(action.kind);
+    let inputs = spaced(texts(action.inputs@));
+    let pipe = seq![' ', '|', ' '];
+    let stamp = TOOLCHAIN_STAMP@;
+    let implicit = spaced(texts(action.implicit_inputs@));
+    let order_only = order_only_text(action);
+    let newline = seq!['\n'];
+    lemma_spaced_front(texts(action.outputs@));
+    lemma_flat(
+        build,
+        outputs,
+        colon,
+        rule,
+        inputs,
+        pipe,
+        stamp,
+        implicit,
+        order_only,
+        newline,
+        rest,
+    );
+    lemma_tail_order_only(action, rest);
+    lemma_tail_pipe(action, rest);
+    lemma_tail_inputs(action, rest);
+    let behind = from_colon(action, rest);
+    assert(build_text(action) + rest == build + (outputs + behind));
+    lemma_skip_front(build, outputs, behind, build_text(action), rest);
+}
+
+// The writer.
+
+fn rule_name(kind: LoweredActionKind) -> (name: &'static str)
+    ensures
+        name@ == rule_text(kind),
+{
+    match kind {
+        LoweredActionKind::CompileC => "c_compile",
+        LoweredActionKind::CompileCpp => "cxx_compile",
+        LoweredActionKind::SyntaxCheckC => "c_check",
+        LoweredActionKind::SyntaxCheckCpp => "cxx_check",
+        LoweredActionKind::Assemble => "assemble",
+        LoweredActionKind::ArchiveStaticLibrary => "cxx_archive",
+        LoweredActionKind::LinkExecutable => "link_executable",
+        LoweredActionKind::ScanCpp => "cxx_scan",
+        LoweredActionKind::CollateModules => "cxx_collate",
+    }
+}
+
+/// The spelling of a path in a `build` statement.
+///
+/// # Errors
+/// When the path is empty, or holds a character with no spelling.
+fn spell_path(path: &Utf8PathBuf) -> (r: Result<String, NinjaError>)
+    ensures
+        match r {
+            Ok(spelling) => spellable(path_text(*path)) && spelling@ == esc(path_text(*path), true),
+            Err(_) => !spellable(path_text(*path)),
+        },
+{
+    let text = path_str(path);
+    if text.is_empty() {
+        return Err(empty_path());
+    }
+    escape_path(text)
+}
+
+/// Writes each path behind a space.
+fn write_spaced(out: &mut String, paths: &[Utf8PathBuf]) -> (r: Result<(), NinjaError>)
+    ensures
+        match r {
+            Ok(()) => all_spellable(texts(paths@)) && final(out)@ == old(out)@ + spaced(
+                texts(paths@),
+            ),
+            Err(_) => !all_spellable(texts(paths@)),
+        },
+{
+    let mut i = 0;
+    while i < paths.len()
+        invariant
+            i <= paths.len(),
+            all_spellable(texts(paths@).take(i as int)),
+            out@ == old(out)@ + spaced(texts(paths@).take(i as int)),
+        decreases paths.len() - i,
+    {
+        let spelling = match spell_path(&paths[i]) {
+            Ok(spelling) => spelling,
+            Err(error) => {
+                proof {
+                    assert(texts(paths@)[i as int] == path_text(paths@[i as int]));
+                }
+                return Err(error);
+            },
+        };
+        out.push(' ');
+        out.push_str(spelling.as_str());
+        proof {
+            let done = texts(paths@).take(i + 1);
+            assert(done.drop_last() =~= texts(paths@).take(i as int));
+            assert(out@ =~= old(out)@ + spaced(done));
+        }
+        i += 1;
+    }
+    proof {
+        assert(texts(paths@).take(paths@.len() as int) =~= texts(paths@));
+    }
+    Ok(())
+}
+
+/// The line is its pieces in the order the writer appends them.
+proof fn lemma_line_parts(
+    start: Seq<char>,
+    outputs: Seq<char>,
+    rule: Seq<char>,
+    inputs: Seq<char>,
+    implicit: Seq<char>,
+    order_only: Seq<char>,
+    head: Seq<char>,
+    line: Seq<char>,
+)
+    requires
+        head == start + "build"@ + outputs + ": "@ + rule + inputs + " | "@ + TOOLCHAIN_STAMP@
+            + implicit,
+        line == (head + order_only).push('\n'),
+    ensures
+        line == start + ("build"@ + outputs + seq![':', ' '] + rule + inputs + seq![' ', '|', ' ']
+            + TOOLCHAIN_STAMP@ + implicit + order_only + seq!['\n']),
+{
+    reveal_strlit(": ");
+    reveal_strlit(" | ");
+    assert(": "@ =~= seq![':', ' ']);
+    assert(" | "@ =~= seq![' ', '|', ' ']);
+    assert(line =~= start + ("build"@ + outputs + seq![':', ' '] + rule + inputs + seq![
+        ' ',
+        '|',
+        ' ',
+    ] + TOOLCHAIN_STAMP@ + implicit + order_only + seq!['\n']));
+}
+
+/// Writes the first line of an edge's `build` statement.
+///
+/// # Errors
+/// When a path of the edge is empty, or holds a character with no
+/// spelling.
+pub fn write_build_line(out: &mut String, action: &LoweredAction) -> (r: Result<(), NinjaError>)
+    ensures
+        match r {
+            Ok(()) => {
+                &&& edge_spellable(*action)
+                &&& final(out)@ == old(out)@ + build_text(*action)
+                &&& action.outputs@.len() > 0 ==> build_text(*action).take(6) =~= "build "@
+                    && reads_as(build_text(*action).skip(6), build_line_of(*action))
+            },
+            Err(_) => !edge_spellable(*action),
+        },
+{
+    let ghost start = out@;
+    out.push_str("build");
+    write_spaced(out, &action.outputs)?;
+    out.push_str(": ");
+    out.push_str(rule_name(action.kind));
+    write_spaced(out, &action.inputs)?;
+    // Relative to the build root Ninja runs in (`-C`).
+    out.push_str(" | ");
+    out.push_str(TOOLCHAIN_STAMP);
+    write_spaced(out, &action.implicit_inputs)?;
+    let ghost head = out@;
+    // Ninja reads a dyndep file once the edge that writes it has run,
+    // which naming it as an input orders.
+    if let Some(dyndep) = &action.dyndep {
+        let spelling = match spell_path(dyndep) {
+            Ok(spelling) => spelling,
+            Err(error) => {
+                proof {
+                    assert(dyndep_texts(*action)[0] == path_text(*dyndep));
+                }
+                return Err(error);
+            },
+        };
+        out.push_str(" || ");
+        out.push_str(spelling.as_str());
+    }
+    proof {
+        reveal_strlit(" || ");
+        assert(out@ =~= head + order_only_text(*action));
+    }
+    out.push('\n');
+    proof {
+        lemma_line_parts(
+            start,
+            spaced(texts(action.outputs@)),
+            rule_text(action.kind),
+            spaced(texts(action.inputs@)),
+            spaced(texts(action.implicit_inputs@)),
+            order_only_text(*action),
+            head,
+            out@,
+        );
+        if action.outputs@.len() > 0 {
+            lemma_build_text_reads(*action);
+        }
+    }
+    Ok(())
+}
+
+// Bindings.
+
+/// One binding's line.
+pub open spec fn binding_text(name: Seq<char>, value: Seq<char>) -> Seq<char> {
+    seq![' ', ' '] + name + seq![' ', '=', ' '] + esc(value, false) + seq!['\n']
+}
+
+/// Each binding's line, in order.
+pub open spec fn bindings_text(bindings: Seq<(Seq<char>, Seq<char>)>) -> Seq<char>
+    decreases bindings.len(),
+{
+    if bindings.len() == 0 {
+        seq![]
+    } else {
+        bindings_text(bindings.drop_last()) + binding_text(bindings.last().0, bindings.last().1)
+    }
+}
+
+/// Whether each binding has a name the parser reads as one and a value
+/// that can be spelled.
+pub open spec fn bindable(bindings: Seq<(Seq<char>, Seq<char>)>) -> bool {
+    forall|i: int|
+        0 <= i < bindings.len() ==> is_name((#[trigger] bindings[i]).0) && !has_bad(bindings[i].1)
+}
+
+/// What the parser is to read the bindings as.
+pub open spec fn bound(bindings: Seq<(Seq<char>, Seq<char>)>) -> Seq<(Seq<char>, Seq<Unit>)> {
+    bindings.map_values(|binding: (Seq<char>, Seq<char>)| (binding.0, units(binding.1, false)))
+}
+
+proof fn lemma_bindings_front(bindings: Seq<(Seq<char>, Seq<char>)>)
+    requires
+        bindings.len() > 0,
+    ensures
+        bindings_text(bindings) == binding_text(bindings[0].0, bindings[0].1) + bindings_text(
+            bindings.skip(1),
+        ),
+    decreases bindings.len(),
+{
+    let first = binding_text(bindings[0].0, bindings[0].1);
+    if bindings.len() == 1 {
+        assert(bindings.drop_last() =~= Seq::<(Seq<char>, Seq<char>)>::empty());
+        assert(bindings.skip(1) =~= Seq::<(Seq<char>, Seq<char>)>::empty());
+        assert(bindings_text(bindings.drop_last()) =~= Seq::<char>::empty());
+        assert(bindings_text(bindings) =~= first + bindings_text(bindings.skip(1)));
+    } else {
+        lemma_bindings_front(bindings.drop_last());
+        assert(bindings.drop_last().skip(1) =~= bindings.skip(1).drop_last());
+        assert(bindings.skip(1).last() == bindings.last());
+        assert(bindings_text(bindings) =~= first + bindings_text(bindings.skip(1)));
+    }
+}
+
+/// The parser reads a binding's line behind its indent as the binding.
+proof fn lemma_read_let(name: Seq<char>, value: Seq<char>, rest: Seq<char>)
+    requires
+        is_name(name),
+        !has_bad(value),
+    ensures
+        read_let(name + seq![' ', '=', ' '] + esc(value, false) + seq!['\n'] + rest) == Some(
+            (name, units(value, false), name.len() + 3 + esc(value, false).len() + 1),
+        ),
+{
+    hide(esc);
+    hide(units);
+    hide(read);
+    hide(read_ident);
+    hide(eat_whitespace);
+    hide(is_name);
+    let spelling = esc(value, false);
+    let end = seq!['\n'] + rest;
+    let from_value = spelling + end;
+    let from_equals = seq!['=', ' '] + from_value;
+    let input = name + seq![' ', '=', ' '] + spelling + seq!['\n'] + rest;
+    assert(input =~= name + (seq![' '] + from_equals));
+    lemma_read_ident(name, seq![' '] + from_equals);
+    lemma_eat_space(from_equals);
+    lemma_eat_solid(from_equals);
+    let a = (name.len() + 1) as nat;
+    assert(input.skip(a as int) =~= from_equals);
+    lemma_reads_back(value, false);
+    lemma_read_ends(spelling, value, false, end);
+    lemma_no_spaces(from_equals);
+    assert(from_equals.skip(1) =~= seq![' '] + from_value);
+    assert(input.skip((a + 2) as int) =~= from_value);
+}
+
+/// A binding's line is an indent and what `ParseLet` reads.
+proof fn lemma_token_indent(name: Seq<char>, tail: Seq<char>)
+    requires
+        is_name(name),
+    ensures
+        token(seq![' ', ' '] + (name + tail)) == Some((Token::Indent, 2nat)),
+{
+    let behind = name + tail;
+    let text = seq![' ', ' '] + behind;
+    assert(text.skip(2) =~= behind);
+    lemma_eat_solid(behind);
+    reveal_with_fuel(run, 3);
+}
+
+/// The parser reads one binding's line as the binding.
+proof fn lemma_read_binding(name: Seq<char>, value: Seq<char>, behind: Seq<char>)
+    requires
+        is_name(name),
+        !has_bad(value),
+    ensures
+        binding_text(name, value).len() > 2,
+        token(binding_text(name, value) + behind) == Some((Token::Indent, 2nat)),
+        read_let((binding_text(name, value) + behind).skip(2)) == Some(
+            (name, units(value, false), (binding_text(name, value).len() - 2) as nat),
+        ),
+        (binding_text(name, value) + behind).skip(binding_text(name, value).len() as int)
+            == behind,
+{
+    hide(read_let);
+    hide(token);
+    hide(esc);
+    hide(units);
+    hide(is_name);
+    let spelling = esc(value, false);
+    let line = binding_text(name, value);
+    let tail = seq![' ', '=', ' '] + spelling + seq!['\n'] + behind;
+    assert(line + behind =~= seq![' ', ' '] + (name + tail));
+    lemma_token_indent(name, tail);
+    assert((line + behind).skip(2) =~= name + seq![' ', '=', ' '] + spelling + seq!['\n']
+        + behind);
+    lemma_read_let(name, value, behind);
+    assert((line + behind).skip(line.len() as int) =~= behind);
+}
+
+proof fn lemma_bound_front(bindings: Seq<(Seq<char>, Seq<char>)>)
+    requires
+        bindings.len() > 0,
+    ensures
+        bound(bindings) == seq![(bindings[0].0, units(bindings[0].1, false))] + bound(
+            bindings.skip(1),
+        ),
+{
+    assert(bound(bindings) =~= seq![(bindings[0].0, units(bindings[0].1, false))] + bound(
+        bindings.skip(1),
+    ));
+}
+
+/// At the newline of an empty line the bindings end.
+proof fn lemma_read_no_bindings(rest: Seq<char>)
+    requires
+        rest.len() > 0,
+        rest[0] == '\n',
+    ensures
+        read_bindings(rest) == Some((Seq::<(Seq<char>, Seq<Unit>)>::empty(), 0nat)),
+{
+    lemma_no_spaces(rest);
+}
+
+/// Theorem: the parser reads the lines the writer makes of bindings
+/// as those bindings, in order, up to the newline that ends the
+/// statement.
+proof fn lemma_read_bindings(bindings: Seq<(Seq<char>, Seq<char>)>, rest: Seq<char>)
+    requires
+        bindable(bindings),
+        rest.len() > 0,
+        rest[0] == '\n',
+    ensures
+        read_bindings(bindings_text(bindings) + rest) == Some(
+            (bound(bindings), bindings_text(bindings).len()),
+        ),
+    decreases bindings.len(),
+{
+    hide(read_let);
+    hide(token);
+    hide(esc);
+    hide(units);
+    hide(is_name);
+    hide(binding_text);
+    hide(bound);
+    let input = bindings_text(bindings) + rest;
+    if bindings.len() == 0 {
+        assert(input =~= rest);
+        lemma_read_no_bindings(rest);
+        assert(bound(bindings) =~= Seq::<(Seq<char>, Seq<Unit>)>::empty()) by {
+            reveal(bound);
+        }
+    } else {
+        let name = bindings[0].0;
+        let value = bindings[0].1;
+        let more = bindings.skip(1);
+        assert(is_name(name) && !has_bad(value));
+        assert(bindable(more)) by {
+            assert forall|i: int| 0 <= i < more.len() implies is_name((#[trigger] more[i]).0)
+                && !has_bad(more[i].1) by {
+                assert(more[i] == bindings[i + 1]);
+            }
+        }
+        let first = binding_text(name, value);
+        let behind = bindings_text(more) + rest;
+        lemma_bindings_front(bindings);
+        lemma_assoc(first, bindings_text(more), rest);
+        lemma_read_binding(name, value, behind);
+        lemma_read_bindings(more, rest);
+        lemma_bound_front(bindings);
+    }
+}
+
+/// A variable an edge binds.
+#[derive(Clone, Copy)]
+pub enum Variable {
+    /// The command line, under the name the edge's rule reads it by.
+    Command,
+    Dyndep,
+    Depfile,
+    Deps,
+    MsvcDepsPrefix,
+    Rspfile,
+    RspfileContent,
+    RspFile,
+    RspHead,
+    RspTail,
+    Description,
+}
+
+/// The name a variable is bound by.  A check edge's command line is
+/// `checkcmd` and an archive edge's `archivecmd`, which their rules
+/// wrap; bound as `command` it would run in place of the rule's.
+pub open spec fn variable_text(kind: LoweredActionKind, variable: Variable) -> Seq<char> {
+    match variable {
+        Variable::Command => match kind {
+            LoweredActionKind::SyntaxCheckC | LoweredActionKind::SyntaxCheckCpp => "checkcmd"@,
+            LoweredActionKind::ArchiveStaticLibrary => "archivecmd"@,
+            LoweredActionKind::CompileC
+            | LoweredActionKind::CompileCpp
+            | LoweredActionKind::Assemble
+            | LoweredActionKind::LinkExecutable
+            | LoweredActionKind::ScanCpp
+            | LoweredActionKind::CollateModules => "command"@,
+        },
+        Variable::Dyndep => "dyndep"@,
+        Variable::Depfile => "depfile"@,
+        Variable::Deps => "deps"@,
+        Variable::MsvcDepsPrefix => "msvc_deps_prefix"@,
+        Variable::Rspfile => "rspfile"@,
+        Variable::RspfileContent => "rspfile_content"@,
+        Variable::RspFile => "rsp_file"@,
+        Variable::RspHead => "rsp_head"@,
+        Variable::RspTail => "rsp_tail"@,
+        Variable::Description => "description"@,
+    }
+}
+
+fn variable_name(kind: LoweredActionKind, variable: Variable) -> (name: &'static str)
+    ensures
+        name@ == variable_text(kind, variable),
+{
+    match variable {
+        Variable::Command => match kind {
+            LoweredActionKind::SyntaxCheckC | LoweredActionKind::SyntaxCheckCpp => "checkcmd",
+            LoweredActionKind::ArchiveStaticLibrary => "archivecmd",
+            LoweredActionKind::CompileC
+            | LoweredActionKind::CompileCpp
+            | LoweredActionKind::Assemble
+            | LoweredActionKind::LinkExecutable
+            | LoweredActionKind::ScanCpp
+            | LoweredActionKind::CollateModules => "command",
+        },
+        Variable::Dyndep => "dyndep",
+        Variable::Depfile => "depfile",
+        Variable::Deps => "deps",
+        Variable::MsvcDepsPrefix => "msvc_deps_prefix",
+        Variable::Rspfile => "rspfile",
+        Variable::RspfileContent => "rspfile_content",
+        Variable::RspFile => "rsp_file",
+        Variable::RspHead => "rsp_head",
+        Variable::RspTail => "rsp_tail",
+        Variable::Description => "description",
+    }
+}
+
+proof fn lemma_variable_is_name(kind: LoweredActionKind, variable: Variable)
+    ensures
+        is_name(variable_text(kind, variable)),
+{
+    reveal_strlit("checkcmd");
+    reveal_strlit("archivecmd");
+    reveal_strlit("command");
+    reveal_strlit("dyndep");
+    reveal_strlit("depfile");
+    reveal_strlit("deps");
+    reveal_strlit("msvc_deps_prefix");
+    reveal_strlit("rspfile");
+    reveal_strlit("rspfile_content");
+    reveal_strlit("rsp_file");
+    reveal_strlit("rsp_head");
+    reveal_strlit("rsp_tail");
+    reveal_strlit("description");
+    let name = variable_text(kind, variable);
+    assert forall|i: int| 0 <= i < name.len() implies is_name_char(#[trigger] name[i], true) by {}
+}
+
+/// Each binding under the name it is written by.
+pub open spec fn named(kind: LoweredActionKind, bindings: Seq<(Variable, &str)>) -> Seq<
+    (Seq<char>, Seq<char>),
+> {
+    bindings.map_values(
+        |binding: (Variable, &str)| (variable_text(kind, binding.0), binding.1@),
+    )
+}
+
+/// Whether every value can be spelled.
+pub open spec fn values_spellable(bindings: Seq<(Variable, &str)>) -> bool {
+    forall|i: int| 0 <= i < bindings.len() ==> !has_bad((#[trigger] bindings[i]).1@)
+}
+
+/// Whether the rule of an edge of this kind takes the edge's command
+/// line under a name of its own (`checkcmd`, `archivecmd`), so that
+/// the rule can run it through a wrapper.
+pub open spec fn rule_wraps(kind: LoweredActionKind) -> bool {
+    kind is SyntaxCheckC || kind is SyntaxCheckCpp || kind is ArchiveStaticLibrary
+}
+
+/// Whether one of the bindings has this name.
+pub open spec fn binds(bindings: Seq<(Seq<char>, Seq<Unit>)>, name: Seq<char>) -> bool {
+    exists|i: int| 0 <= i < bindings.len() && (#[trigger] bindings[i]).0 == name
+}
+
+/// Theorem: an edge whose rule wraps its command line binds no
+/// `command`, which Ninja would run in place of the rule's.
+pub proof fn lemma_wrapped_command_stands(kind: LoweredActionKind, bindings: Seq<(Variable, &str)>)
+    requires
+        rule_wraps(kind),
+    ensures
+        !binds(bound(named(kind, bindings)), "command"@),
+{
+    reveal_strlit("checkcmd");
+    reveal_strlit("archivecmd");
+    reveal_strlit("command");
+    reveal_strlit("dyndep");
+    reveal_strlit("depfile");
+    reveal_strlit("deps");
+    reveal_strlit("msvc_deps_prefix");
+    reveal_strlit("rspfile");
+    reveal_strlit("rspfile_content");
+    reveal_strlit("rsp_file");
+    reveal_strlit("rsp_head");
+    reveal_strlit("rsp_tail");
+    reveal_strlit("description");
+    let pairs = bound(named(kind, bindings));
+    assert forall|i: int| 0 <= i < pairs.len() implies (#[trigger] pairs[i]).0 != "command"@ by {
+        let name = variable_text(kind, bindings[i].0);
+        assert(pairs[i].0 == name);
+        assert(name.len() != 7 || name[0] != 'c');
+    }
+}
+
+/// The statement as written: its first line, its bindings, and the
+/// empty line that ends it.
+pub open spec fn statement_text(action: LoweredAction, bindings: Seq<(Variable, &str)>) -> Seq<
+    char,
+> {
+    build_text(action) + bindings_text(named(action.kind, bindings)) + seq!['\n']
+}
+
+/// What the parser is to read the statement as.
+pub open spec fn statement_of(action: LoweredAction, bindings: Seq<(Variable, &str)>) -> Statement {
+    Statement { line: build_line_of(action), bindings: bound(named(action.kind, bindings)) }
+}
+
+/// The parser reads `text`, in front of any text, as `expected`, and
+/// stops in front of the empty line that ends it.
+pub open spec fn reads_as_statement(text: Seq<char>, expected: Statement) -> bool {
+    forall|rest: Seq<char>| #[trigger]
+        read_statement(text + rest) == Some((expected, (text.len() - 1) as nat))
+}
+
+proof fn lemma_skip_append(
+    first: Seq<char>,
+    second: Seq<char>,
+    third: Seq<char>,
+    rest: Seq<char>,
+    n: int,
+)
+    requires
+        0 <= n <= first.len(),
+    ensures
+        (first + second + third).skip(n) + rest == first.skip(n) + (second + (third + rest)),
+{
+    assert((first + second + third).skip(n) + rest =~= first.skip(n) + (second + (third + rest)));
+}
+
+proof fn lemma_skip_prefix(first: Seq<char>, behind: Seq<char>)
+    ensures
+        (first + behind).skip(first.len() as int) == behind,
+{
+    assert((first + behind).skip(first.len() as int) =~= behind);
+}
+
+proof fn lemma_names_bindable(kind: LoweredActionKind, bindings: Seq<(Variable, &str)>)
+    requires
+        values_spellable(bindings),
+    ensures
+        bindable(named(kind, bindings)),
+{
+    let pairs = named(kind, bindings);
+    assert forall|i: int| 0 <= i < pairs.len() implies is_name((#[trigger] pairs[i]).0)
+        && !has_bad(pairs[i].1) by {
+        lemma_variable_is_name(kind, bindings[i].0);
+    }
+}
+
+proof fn lemma_statement_reads_at(
+    action: LoweredAction,
+    bindings: Seq<(Variable, &str)>,
+    rest: Seq<char>,
+)
+    requires
+        edge_spellable(action),
+        values_spellable(bindings),
+        action.outputs@.len() > 0,
+    ensures
+        statement_text(action, bindings).len() > 6,
+        read_statement(statement_text(action, bindings).skip(6) + rest) == Some(
+            (
+                statement_of(action, bindings),
+                (statement_text(action, bindings).skip(6).len() - 1) as nat,
+            ),
+        ),
+{
+    hide(read_build_line);
+    hide(read_bindings);
+    hide(build_text);
+    hide(build_line_of);
+    hide(bindings_text);
+    hide(bound);
+    hide(named);
+    hide(edge_spellable);
+    hide(values_spellable);
+    let whole = build_text(action);
+    let line = whole.skip(6);
+    let pairs = named(action.kind, bindings);
+    let end = seq!['\n'] + rest;
+    let behind = bindings_text(pairs) + end;
+    lemma_build_text_reads(action);
+    lemma_names_bindable(action.kind, bindings);
+    lemma_skip_append(whole, bindings_text(pairs), seq!['\n'], rest, 6);
+    assert(read_build_line(line + behind) == Some((build_line_of(action), line.len())));
+    lemma_skip_prefix(line, behind);
+    lemma_read_bindings(pairs, end);
+}
+
+/// Theorem: the parser reads the statement the writer makes of an
+/// edge as that edge's lists and bindings.
+pub proof fn lemma_statement_reads(action: LoweredAction, bindings: Seq<(Variable, &str)>)
+    requires
+        edge_spellable(action),
+        values_spellable(bindings),
+        action.outputs@.len() > 0,
+    ensures
+        statement_text(action, bindings).len() > 6,
+        statement_text(action, bindings).take(6) =~= "build "@,
+        reads_as_statement(statement_text(action, bindings).skip(6), statement_of(action, bindings)),
+{
+    let text = statement_text(action, bindings);
+    lemma_build_text_reads(action);
+    assert(text.take(6) =~= build_text(action).take(6));
+    assert forall|rest: Seq<char>| #[trigger]
+        read_statement(text.skip(6) + rest) == Some(
+            (statement_of(action, bindings), (text.skip(6).len() - 1) as nat),
+        ) by {
+        lemma_statement_reads_at(action, bindings, rest);
+    }
+}
+
+// The writer of bindings.
+
+/// Writes one binding's line.
+fn write_binding(out: &mut String, name: &str, value: &str) -> (r: Result<(), NinjaError>)
+    ensures
+        match r {
+            Ok(()) => !has_bad(value@) && final(out)@ == old(out)@ + binding_text(name@, value@),
+            Err(_) => has_bad(value@),
+        },
+{
+    let spelling = escape_value(value)?;
+    out.push_str("  ");
+    out.push_str(name);
+    out.push_str(" = ");
+    out.push_str(spelling.as_str());
+    out.push('\n');
+    proof {
+        reveal_strlit("  ");
+        reveal_strlit(" = ");
+        assert(final(out)@ =~= old(out)@ + binding_text(name@, value@));
+    }
+    Ok(())
+}
+
+/// Writes an edge's `build` statement: its first line, its bindings
+/// in order, and the empty line that ends it.
+///
+/// # Errors
+/// When a path on the first line is empty, or one of those paths or a
+/// value holds a character with no spelling.
+pub fn write_statement(
+    out: &mut String,
+    action: &LoweredAction,
+    bindings: &[(Variable, &str)],
+) -> (r: Result<(), NinjaError>)
+    ensures
+        match r {
+            Ok(()) => {
+                &&& edge_spellable(*action)
+                &&& values_spellable(bindings@)
+                &&& final(out)@ == old(out)@ + statement_text(*action, bindings@)
+                &&& rule_wraps(action.kind) ==> !binds(
+                    statement_of(*action, bindings@).bindings,
+                    "command"@,
+                )
+                &&& action.outputs@.len() > 0 ==> statement_text(*action, bindings@).take(6)
+                    =~= "build "@ && reads_as_statement(
+                    statement_text(*action, bindings@).skip(6),
+                    statement_of(*action, bindings@),
+                )
+            },
+            Err(_) => !edge_spellable(*action) || !values_spellable(bindings@),
+        },
+{
+    write_build_line(out, action)?;
+    let ghost line = out@;
+    let mut i = 0;
+    while i < bindings.len()
+        invariant
+            i <= bindings.len(),
+            values_spellable(bindings@.take(i as int)),
+            out@ == line + bindings_text(named(action.kind, bindings@.take(i as int))),
+        decreases bindings.len() - i,
+    {
+        let binding = &bindings[i];
+        match write_binding(out, variable_name(action.kind, binding.0), binding.1) {
+            Ok(()) => {},
+            Err(error) => {
+                return Err(error);
+            },
+        }
+        proof {
+            let done = bindings@.take(i + 1);
+            assert(done.drop_last() =~= bindings@.take(i as int));
+            assert(named(action.kind, done).drop_last() =~= named(
+                action.kind,
+                bindings@.take(i as int),
+            ));
+            assert(out@ =~= line + bindings_text(named(action.kind, done)));
+        }
+        i += 1;
+    }
+    out.push('\n');
+    proof {
+        assert(bindings@.take(bindings@.len() as int) =~= bindings@);
+        assert(final(out)@ =~= old(out)@ + statement_text(*action, bindings@));
+        if action.outputs@.len() > 0 {
+            lemma_statement_reads(*action, bindings@);
+        }
+        if rule_wraps(action.kind) {
+            lemma_wrapped_command_stands(action.kind, bindings@);
+        }
+    }
+    Ok(())
+}
+
+} // verus!
+
+#[cfg(test)]
+mod tests {
+    use assert_cmd::Command;
+    use assert_fs::TempDir;
+    use assert_fs::prelude::*;
+
+    use super::*;
+
+    /// `manifest_model` is a model of Ninja's parser; this runs a
+    /// statement the writer made through the real `ninja`, which lists
+    /// each input in the list it read it in and prints the command it
+    /// read.
+    #[test]
+    fn real_ninja_reads_each_path_in_its_list_and_the_bound_command() {
+        let paths = |names: &[&str]| names.iter().map(Utf8PathBuf::from).collect::<Vec<_>>();
+        let action = LoweredAction {
+            kind: LoweredActionKind::LinkExecutable,
+            inputs: paths(&["a", "b c", "d$e", "f:g", "h|i", "#j"]),
+            implicit_inputs: paths(&["k l", "m"]),
+            outputs: paths(&["o 1", "o2"]),
+            stdout: None,
+            dyndep: Some("n p".into()),
+            depfile: None,
+            command: Vec::new(),
+            description: String::new(),
+        };
+        let mut manifest = String::from(
+            r"pipe = |
+rule link_executable
+  command = $command
+",
+        );
+        let bindings = [
+            (Variable::Command, " run $it | x"),
+            (Variable::Description, "LINK o"),
+        ];
+        write_statement(&mut manifest, &action, &bindings).unwrap();
+
+        let dir = TempDir::new().unwrap();
+        dir.child("build.ninja").write_str(&manifest).unwrap();
+        let ninja = |tool: &[&str]| {
+            let ran = Command::new("ninja")
+                .current_dir(dir.path())
+                .arg("-t")
+                .args(tool)
+                .assert()
+                .success();
+            let printed = String::from_utf8(ran.get_output().stdout.clone()).unwrap();
+            printed.lines().map(str::to_owned).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ninja(&["query", "o 1"]),
+            [
+                "o 1:",
+                "  input: link_executable",
+                "    a",
+                "    b c",
+                "    d$e",
+                "    f:g",
+                "    h|i",
+                "    #j",
+                "    | cabin-toolchain.json",
+                "    | k l",
+                "    | m",
+                "    || n p",
+                "  outputs:",
+            ]
+        );
+        assert_eq!(ninja(&["commands", "o 1"]), [" run $it | x"]);
+        assert_eq!(
+            ninja(&["targets", "all"]),
+            ["o 1: link_executable", "o2: link_executable"]
+        );
+    }
+}

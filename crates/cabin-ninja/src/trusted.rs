@@ -26,6 +26,12 @@ pub fn path_unrepresentable(path: &str) -> NinjaError {
     NinjaError::PathHasNewline(PathBuf::from(path))
 }
 
+/// [`NinjaError::EmptyPath`].
+#[verifier::external_body]
+pub fn empty_path() -> NinjaError {
+    NinjaError::EmptyPath
+}
+
 /// [`NinjaError::DyndepPathHasPipe`] for `path`.
 #[verifier::external_body]
 pub fn dyndep_path_has_pipe(path: &str) -> NinjaError {
