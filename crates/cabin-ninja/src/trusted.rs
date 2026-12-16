@@ -1,14 +1,15 @@
-//! What the proofs in [`crate::escape`] assume of the code they do not
-//! check: the error type and the functions that build its values.  Verus
-//! runs with `--no-cheating`, so an assumption anywhere else in the crate
-//! fails verification, and nothing here may refer to the rest of the
-//! crate.
+//! What the proofs in this crate assume of the code they do not
+//! check: the error type, the functions that build its values, and the
+//! derived `clone` of a compile.  Verus runs with `--no-cheating`, so an
+//! assumption anywhere else in the crate fails verification, and
+//! nothing here may refer to the rest of the crate.
 //!
 //! An error is opaque: the proofs learn of it only that the function
 //! returned `Err`, which is what the theorems say.
 
 use std::path::PathBuf;
 
+use cabin_driver::{CompileAction, Unlowerable};
 use vstd::prelude::*;
 
 use crate::error::NinjaError;
@@ -48,6 +49,23 @@ pub fn unquotable_argument(arg: &str) -> NinjaError {
 #[verifier::external_body]
 pub fn value_unrepresentable(value: &str) -> NinjaError {
     NinjaError::ValueHasNewline(value.to_owned())
+}
+
+/// [`NinjaError::Unlowerable`] for `reason`.
+#[verifier::external_body]
+pub fn unlowerable(reason: Unlowerable) -> NinjaError {
+    NinjaError::Unlowerable(reason)
+}
+
+/// `compile`, reporting what it includes through `/showIncludes`.
+/// Assumed of `CompileAction`'s derived `clone`: the copy has every
+/// field of the original.
+#[verifier::external_body]
+pub fn show_includes(compile: &CompileAction) -> (shown: CompileAction)
+    ensures
+        shown == (CompileAction { clang_depfile: false, ..*compile }),
+{
+    CompileAction { clang_depfile: false, ..compile.clone() }
 }
 
 } // verus!

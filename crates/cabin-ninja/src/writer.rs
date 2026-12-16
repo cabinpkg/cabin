@@ -4,8 +4,7 @@ use std::path::Path;
 
 use cabin_build::BuildGraph;
 use cabin_driver::{
-    BuildAction, CompileAction, CompileMode, Dialect, LoweredAction, LoweredActionKind, NinjaDeps,
-    PchUse, lower,
+    BuildAction, CompileMode, Dialect, LoweredAction, LoweredActionKind, NinjaDeps, PchUse,
 };
 use cabin_fs::write_atomic;
 
@@ -13,7 +12,7 @@ use crate::error::NinjaError;
 use crate::escape::{escape_dyndep_path, escape_path, escape_value};
 use crate::join::windows_join;
 pub use crate::statement::TOOLCHAIN_STAMP;
-use crate::statement::{Variable, write_statement};
+use crate::statement::{Variable, write_statements};
 
 /// The `msvc_deps_prefix` of a compile whose depfile `cabin depfile`
 /// reports: it prints each dependency as a line of this prefix and the
@@ -59,11 +58,11 @@ const MAX_INLINE_COMMAND: usize = if cfg!(windows) {
 /// # Errors
 /// Propagates rendering failures from [`render_build_ninja`]
 /// ([`NinjaError::PathHasNewline`], [`NinjaError::EmptyPath`],
-/// [`NinjaError::ValueHasNewline`], [`NinjaError::UnquotableArgument`],
-/// or [`NinjaError::Unlowerable`]),
-/// and returns [`NinjaError::Io`]
-/// when the atomic write to `path` fails (for example, when the parent
-/// directory is missing).
+/// [`NinjaError::DyndepPathHasPipe`], [`NinjaError::ValueHasNewline`],
+/// [`NinjaError::UnquotableArgument`], or [`NinjaError::Unlowerable`]),
+/// and returns [`NinjaError::Io`] when a write fails: of `path` (for
+/// example, when the parent directory is missing), of a directory or
+/// file written for a precompiled header, or of the toolchain stamp.
 #[tracing::instrument(level = "info", skip_all)]
 pub fn write_build_ninja(
     path: &Path,
@@ -155,13 +154,13 @@ fn holds(path: &Path, body: &[u8]) -> bool {
 /// # Errors
 /// Returns [`NinjaError::PathHasNewline`] when a path token contains a
 /// newline, carriage return, or NUL, [`NinjaError::EmptyPath`] when an
-/// edge names an empty path, [`NinjaError::ValueHasNewline`] when a
-/// command or description value contains one,
+/// edge names an empty path, [`NinjaError::DyndepPathHasPipe`] when a
+/// path that goes into a dyndep file contains `|`,
+/// [`NinjaError::ValueHasNewline`] when a binding's value contains a
+/// newline, carriage return, or NUL,
 /// [`NinjaError::UnquotableArgument`] when a command argument cannot be
 /// shell-quoted, and [`NinjaError::Unlowerable`] when the graph's
-/// dialect has no command line for one of its compiles.  Of an edge's
-/// defects, one in its command's arguments is reported before one in
-/// its paths.
+/// dialect has no command line for one of its compiles.
 #[tracing::instrument(level = "debug", skip_all)]
 pub fn render_build_ninja(
     graph: &BuildGraph,
@@ -263,32 +262,22 @@ fn render_with_inline_limit(
     out.push_str(input_lines);
     out.push_str("  description = $description\n\n");
 
-    for action in &graph.actions {
-        let translate = depfile_needs_translation(action);
-        // Through `cabin depfile`, a `clang-cl` compile that includes a
-        // Windows SDK header would rerun on every build; `/showIncludes`
-        // keeps it incremental, though blind to that header.
-        let show_includes;
-        let action = match action {
-            BuildAction::Compile(compile) if compile.clang_depfile && translate => {
-                show_includes = BuildAction::Compile(CompileAction {
-                    clang_depfile: false,
-                    ..compile.clone()
-                });
-                &show_includes
-            }
-            _ => action,
-        };
-        let lowered = tracing::trace_span!("lower").in_scope(|| lower(graph.dialect, action))?;
-        write_edge(
-            &mut out,
-            action,
-            &lowered,
-            graph.dialect,
-            (check_stamp_runner, translate),
-            inline_limit,
-        )?;
-    }
+    write_statements(
+        &mut out,
+        graph.dialect,
+        &graph.actions,
+        || tracing::trace_span!("lower").entered(),
+        depfile_needs_translation,
+        |build_action, action, translate| {
+            edge_bindings(
+                build_action,
+                action,
+                graph.dialect,
+                (check_stamp_runner, translate),
+                inline_limit,
+            )
+        },
+    )?;
 
     if !graph.default_outputs.is_empty() {
         out.push_str("default");
@@ -419,22 +408,22 @@ fn depfile_needs_translation(action: &BuildAction) -> bool {
     }
 }
 
-/// Write one edge.  `depfile_runner` is the `cabin` executable when the
-/// action's depfile must reach Ninja through `cabin depfile` (see
-/// [`depfile_needs_translation`]).  An archive or link command longer
-/// than `inline_limit` passes its arguments through a response file.
+/// The bindings of one edge.  `runner` is the `cabin` executable, which
+/// reads the edge's depfile for Ninja (`cabin depfile`) when the edge
+/// has one and `translate_depfile` (see [`depfile_needs_translation`]).
+/// An archive or link command longer than `inline_limit` passes its
+/// arguments through a response file.
 #[allow(clippy::too_many_lines)] // one step per part of an edge
-fn write_edge(
-    out: &mut String,
+fn edge_bindings(
     build_action: &BuildAction,
     action: &LoweredAction,
     dialect: Dialect,
     (runner, translate_depfile): (&Path, bool),
     inline_limit: usize,
-) -> Result<(), NinjaError> {
+) -> Result<Vec<(Variable, String)>, NinjaError> {
     let mut bindings = Vec::new();
     if let Some(dyndep) = &action.dyndep {
-        bindings.push((Variable::Dyndep, dyndep.as_str()));
+        bindings.push((Variable::Dyndep, dyndep.to_string()));
     }
 
     let runner = runner.to_string_lossy().into_owned();
@@ -500,24 +489,22 @@ fn write_edge(
         command_value = command_line(&argv)?;
         response_file = response_file_bindings(build_action, action, args, dialect, path);
     }
-    bindings.push((Variable::Command, command_value.as_str()));
+    bindings.push((Variable::Command, command_value));
     // Bound even when `cabin depfile` reads it: the rule's
     // `depfile = $depfile` would otherwise refer to itself.
     if let Some(depfile) = &action.depfile {
-        bindings.push((Variable::Depfile, depfile.as_str()));
+        bindings.push((Variable::Depfile, depfile.to_string()));
     }
     if through_depfile.is_some() {
-        bindings.push((Variable::Deps, "msvc"));
-        bindings.push((Variable::MsvcDepsPrefix, DEPFILE_DEPS_PREFIX));
+        bindings.push((Variable::Deps, "msvc".to_owned()));
+        bindings.push((Variable::MsvcDepsPrefix, DEPFILE_DEPS_PREFIX.to_owned()));
     } else if action.depfile.is_some() && dialect == Dialect::Msvc {
         // `clang-cl` writes a depfile under a rule reading `/showIncludes`.
-        bindings.push((Variable::Deps, "gcc"));
+        bindings.push((Variable::Deps, "gcc".to_owned()));
     }
-    for (variable, value) in &response_file {
-        bindings.push((*variable, value.as_str()));
-    }
-    bindings.push((Variable::Description, action.description.as_str()));
-    write_statement(out, action, &bindings)
+    bindings.extend(response_file);
+    bindings.push((Variable::Description, action.description.clone()));
+    Ok(bindings)
 }
 
 /// The edge bindings that hand `args` to the tool through the response
