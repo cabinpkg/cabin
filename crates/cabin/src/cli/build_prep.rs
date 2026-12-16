@@ -1864,17 +1864,14 @@ pub(crate) fn resolve_per_package_build_flags(
         // when this is false, so a malicious dependency cannot smuggle a
         // code-executing compiler flag (e.g. `-fplugin=`) onto its build line.
         let package_trusted = matches!(pkg.kind, cabin_workspace::PackageKind::Local);
-        // The package's resolved enabled features gate its
+        // The package's features gate its
         // `[target.'cfg(feature = "...")'.profile]` flag layers. cabin-core
         // stays feature-vocabulary-only (it must not depend on cabin-feature),
         // so the cli pulls the name set out of the resolution and hands core
         // a bare `&BTreeSet<String>`.
-        let package_features = feature_resolution.for_package(idx);
-        let ctx = cabin_core::ConditionContext::with_features(
-            platform,
-            &package_features.enabled_features,
-        )
-        .with_compilers(cc_identity, cxx_identity);
+        let package_features = package_features(pkg, feature_resolution, idx);
+        let ctx = cabin_core::ConditionContext::with_features(platform, &package_features)
+            .with_compilers(cc_identity, cxx_identity);
         let resolved = cabin_core::resolve_build_flags(
             &pkg.package.build,
             Some(profile),
@@ -1918,12 +1915,29 @@ pub(crate) fn augment_build_flags(
     )
 }
 
-/// Resolve a `BuildConfiguration` for every package in the graph.
-/// A package the selection includes carries the features `features`
-/// enabled on it - the CLI selection on selected packages plus every
-/// dependency edge's requests; one outside the selection, such as an
-/// unselected workspace sibling, shows its declared defaults.  Under
-/// `no_pch` (`--no-pch`) no target has a precompiled header.
+/// The features `pkg` (graph index `idx`) has: those `features` enabled
+/// on a package the selection includes - the CLI selection on selected
+/// packages plus every dependency edge's requests; the declared
+/// defaults of one outside it, such as an unselected workspace sibling.
+fn package_features(
+    pkg: &cabin_workspace::WorkspacePackage,
+    features: &cabin_feature::FeatureResolution,
+    idx: usize,
+) -> BTreeSet<String> {
+    if features.included.contains(&idx) {
+        features.for_package(idx).enabled_features.clone()
+    } else {
+        let declared = &pkg.package.features;
+        let mut defaults = declared.expand(&declared.default.iter().cloned().collect());
+        // The marker `features` records wherever defaults are requested.
+        defaults.insert(cabin_core::DEFAULT_FEATURE_KEY.to_owned());
+        defaults
+    }
+}
+
+/// Resolve a `BuildConfiguration` for every package in the graph, with
+/// its [`package_features`].  Under `no_pch` (`--no-pch`) no target has
+/// a precompiled header.
 fn resolve_build_configurations(
     graph: &PackageGraph,
     features: &cabin_feature::FeatureResolution,
@@ -1934,20 +1948,12 @@ fn resolve_build_configurations(
 ) -> Result<HashMap<usize, cabin_core::BuildConfiguration>> {
     let mut out: HashMap<usize, cabin_core::BuildConfiguration> = HashMap::new();
     for (idx, pkg) in graph.packages.iter().enumerate() {
-        let pkg_request = if features.included.contains(&idx) {
-            cabin_core::SelectionRequest {
-                features: features
-                    .for_package(idx)
-                    .enabled_features
-                    .iter()
-                    .filter(|name| name.as_str() != cabin_core::DEFAULT_FEATURE_KEY)
-                    .cloned()
-                    .collect(),
-                all_features: false,
-                no_default_features: true,
-            }
-        } else {
-            cabin_core::SelectionRequest::default()
+        let mut enabled = package_features(pkg, features, idx);
+        enabled.remove(cabin_core::DEFAULT_FEATURE_KEY);
+        let pkg_request = cabin_core::SelectionRequest {
+            features: enabled,
+            all_features: false,
+            no_default_features: true,
         };
         let pkg_flags = build_flags.get(&idx).cloned().unwrap_or_default();
         let without_pch: Vec<cabin_core::Target>;
