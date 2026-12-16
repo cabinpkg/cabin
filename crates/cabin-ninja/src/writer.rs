@@ -12,11 +12,8 @@ use cabin_fs::write_atomic;
 use crate::error::NinjaError;
 use crate::escape::{escape_dyndep_path, escape_path, escape_value};
 use crate::join::windows_join;
-
-/// The file beside `build.ninja` that records the detected toolchain.
-/// Every edge depends on it, so a compiler replaced at the same path
-/// rebuilds everything.
-pub const TOOLCHAIN_STAMP: &str = "cabin-toolchain.json";
+pub use crate::statement::TOOLCHAIN_STAMP;
+use crate::statement::{Variable, write_statement};
 
 /// The `msvc_deps_prefix` of a compile whose depfile `cabin depfile`
 /// reports: it prints each dependency as a line of this prefix and the
@@ -61,8 +58,9 @@ const MAX_INLINE_COMMAND: usize = if cfg!(windows) {
 ///
 /// # Errors
 /// Propagates rendering failures from [`render_build_ninja`]
-/// ([`NinjaError::PathHasNewline`], [`NinjaError::ValueHasNewline`],
-/// [`NinjaError::UnquotableArgument`], or [`NinjaError::Unlowerable`]),
+/// ([`NinjaError::PathHasNewline`], [`NinjaError::EmptyPath`],
+/// [`NinjaError::ValueHasNewline`], [`NinjaError::UnquotableArgument`],
+/// or [`NinjaError::Unlowerable`]),
 /// and returns [`NinjaError::Io`]
 /// when the atomic write to `path` fails (for example, when the parent
 /// directory is missing).
@@ -156,11 +154,14 @@ fn holds(path: &Path, body: &[u8]) -> bool {
 ///
 /// # Errors
 /// Returns [`NinjaError::PathHasNewline`] when a path token contains a
-/// newline, carriage return, or NUL, [`NinjaError::ValueHasNewline`] when a
+/// newline, carriage return, or NUL, [`NinjaError::EmptyPath`] when an
+/// edge names an empty path, [`NinjaError::ValueHasNewline`] when a
 /// command or description value contains one,
 /// [`NinjaError::UnquotableArgument`] when a command argument cannot be
 /// shell-quoted, and [`NinjaError::Unlowerable`] when the graph's
-/// dialect has no command line for one of its compiles.
+/// dialect has no command line for one of its compiles.  Of an edge's
+/// defects, one in its command's arguments is reported before one in
+/// its paths.
 #[tracing::instrument(level = "debug", skip_all)]
 pub fn render_build_ninja(
     graph: &BuildGraph,
@@ -431,49 +432,9 @@ fn write_edge(
     (runner, translate_depfile): (&Path, bool),
     inline_limit: usize,
 ) -> Result<(), NinjaError> {
-    let rule = match action.kind {
-        LoweredActionKind::CompileC => "c_compile",
-        LoweredActionKind::CompileCpp => "cxx_compile",
-        LoweredActionKind::SyntaxCheckC => "c_check",
-        LoweredActionKind::SyntaxCheckCpp => "cxx_check",
-        LoweredActionKind::Assemble => "assemble",
-        LoweredActionKind::ArchiveStaticLibrary => "cxx_archive",
-        LoweredActionKind::LinkExecutable => "link_executable",
-        LoweredActionKind::ScanCpp => "cxx_scan",
-        LoweredActionKind::CollateModules => "cxx_collate",
-    };
-
-    out.push_str("build ");
-    let mut first = true;
-    for output in &action.outputs {
-        if !first {
-            out.push(' ');
-        }
-        first = false;
-        out.push_str(&escape_path(output.as_str())?);
-    }
-    out.push_str(": ");
-    out.push_str(rule);
-    for input in &action.inputs {
-        out.push(' ');
-        out.push_str(&escape_path(input.as_str())?);
-    }
-    // Relative to the build root Ninja runs in (`-C`).
-    out.push_str(" | ");
-    out.push_str(TOOLCHAIN_STAMP);
-    for input in &action.implicit_inputs {
-        out.push(' ');
-        out.push_str(&escape_path(input.as_str())?);
-    }
-    // Ninja reads a dyndep file once the edge that writes it has run,
-    // which naming it as an input orders.
+    let mut bindings = Vec::new();
     if let Some(dyndep) = &action.dyndep {
-        out.push_str(" || ");
-        out.push_str(&escape_path(dyndep.as_str())?);
-    }
-    out.push('\n');
-    if let Some(dyndep) = &action.dyndep {
-        write_var(out, "dyndep", dyndep.as_str())?;
+        bindings.push((Variable::Dyndep, dyndep.as_str()));
     }
 
     let runner = runner.to_string_lossy().into_owned();
@@ -508,8 +469,8 @@ fn write_edge(
             request.to_string(),
         ];
         response_file = vec![
-            ("rspfile", request.into_string()),
-            ("rspfile_content", crate::collate::request(collate)),
+            (Variable::Rspfile, request.into_string()),
+            (Variable::RspfileContent, crate::collate::request(collate)),
         ];
     }
     let argv = &argv;
@@ -539,41 +500,24 @@ fn write_edge(
         command_value = command_line(&argv)?;
         response_file = response_file_bindings(build_action, action, args, dialect, path);
     }
-    // Check edges bind the argv to `$checkcmd` and archive edges to
-    // `$archivecmd`, which their rules wrap in `cabin stamp` and (for an
-    // in-place archiver) `cabin recreate`.  An edge-level `command`
-    // binding would shadow the rule's `command` and drop the wrapper.
-    // Every other edge binds the `command` its rule runs verbatim.
-    let command_var = match action.kind {
-        LoweredActionKind::SyntaxCheckC | LoweredActionKind::SyntaxCheckCpp => "checkcmd",
-        LoweredActionKind::ArchiveStaticLibrary => "archivecmd",
-        LoweredActionKind::CompileC
-        | LoweredActionKind::CompileCpp
-        | LoweredActionKind::Assemble
-        | LoweredActionKind::LinkExecutable
-        | LoweredActionKind::ScanCpp
-        | LoweredActionKind::CollateModules => "command",
-    };
-    write_var(out, command_var, &command_value)?;
+    bindings.push((Variable::Command, command_value.as_str()));
     // Bound even when `cabin depfile` reads it: the rule's
     // `depfile = $depfile` would otherwise refer to itself.
     if let Some(depfile) = &action.depfile {
-        write_var(out, "depfile", depfile.as_str())?;
+        bindings.push((Variable::Depfile, depfile.as_str()));
     }
     if through_depfile.is_some() {
-        write_var(out, "deps", "msvc")?;
-        write_var(out, "msvc_deps_prefix", DEPFILE_DEPS_PREFIX)?;
+        bindings.push((Variable::Deps, "msvc"));
+        bindings.push((Variable::MsvcDepsPrefix, DEPFILE_DEPS_PREFIX));
     } else if action.depfile.is_some() && dialect == Dialect::Msvc {
         // `clang-cl` writes a depfile under a rule reading `/showIncludes`.
-        write_var(out, "deps", "gcc")?;
+        bindings.push((Variable::Deps, "gcc"));
     }
-    for (key, value) in &response_file {
-        write_var(out, key, value)?;
+    for (variable, value) in &response_file {
+        bindings.push((*variable, value.as_str()));
     }
-    write_var(out, "description", &action.description)?;
-    out.push('\n');
-
-    Ok(())
+    bindings.push((Variable::Description, action.description.as_str()));
+    write_statement(out, action, &bindings)
 }
 
 /// The edge bindings that hand `args` to the tool through the response
@@ -584,7 +528,7 @@ fn response_file_bindings(
     args: &[String],
     dialect: Dialect,
     path: String,
-) -> Vec<(&'static str, String)> {
+) -> Vec<(Variable, String)> {
     let header = dialect.response_file_header();
     let spell = |args: &[String]| dialect.response_file_args(build_action, cfg!(windows), args);
     // The rule's `$in_newline` writes the edge's inputs one per line,
@@ -604,21 +548,16 @@ fn response_file_bindings(
         Some(start) => {
             let (before, rest) = args.split_at(start);
             vec![
-                ("rsp_file", path),
-                ("rsp_head", format!("{header}{}", spell(before))),
-                ("rsp_tail", spell(&rest[inputs..])),
+                (Variable::RspFile, path),
+                (Variable::RspHead, format!("{header}{}", spell(before))),
+                (Variable::RspTail, spell(&rest[inputs..])),
             ]
         }
         None => vec![
-            ("rspfile", path),
-            ("rspfile_content", format!("{header}{}", spell(args))),
+            (Variable::Rspfile, path),
+            (Variable::RspfileContent, format!("{header}{}", spell(args))),
         ],
     }
-}
-
-fn write_var(out: &mut String, key: &str, value: &str) -> Result<(), NinjaError> {
-    let _ = writeln!(out, "  {key} = {}", escape_value(value)?);
-    Ok(())
 }
 
 /// Join an argv into the single command string Ninja will hand to the
@@ -1115,6 +1054,20 @@ mod tests {
             Err(NinjaError::Unlowerable(
                 cabin_driver::Unlowerable::MsvcGnuExtensions
             ))
+        );
+    }
+
+    #[test]
+    fn an_empty_path_aborts_render() {
+        // Spelled as nothing, it would vanish from the edge unnoticed.
+        let mut archive = archive_action();
+        let BuildAction::Archive(inner) = &mut archive else {
+            unreachable!("archive_action builds an archive");
+        };
+        inner.inputs.push(Utf8PathBuf::new());
+        assert_matches!(
+            render(&graph_with(vec![archive], vec![])),
+            Err(NinjaError::EmptyPath)
         );
     }
 

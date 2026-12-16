@@ -53,3 +53,6 @@ pub use action::{
 pub use conflict::{OutputConflict, output_conflict};
 pub use dialect::{Dialect, NinjaDeps, join_args, windows_quote_arg};
 pub use lower::{LoweredAction, LoweredActionKind, Unlowerable, compile_argv, lower};
+pub use trusted::path_str;
+#[cfg(verus_only)]
+pub use trusted::path_text;

@@ -26,6 +26,12 @@ pub enum NinjaError {
     )]
     PathHasNewline(PathBuf),
 
+    /// A path of a `build` statement is empty.  Its spelling would be
+    /// nothing, which Ninja reads as the end of the list the path is
+    /// in: the edge can lose the path without an error.
+    #[error("a build edge names an empty path; cannot be encoded in Ninja syntax")]
+    EmptyPath,
+
     /// A dyndep file has no variable to spell a `|` with, as
     /// `build.ninja` has.
     #[error(
