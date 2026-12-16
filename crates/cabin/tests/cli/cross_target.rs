@@ -387,8 +387,12 @@ version = "0.1.0"
 c-standard = "c11"
 
 [features]
-default = ["std"]
+default = ["full"]
+full = ["std"]
 std = []
+
+[target.'cfg(all(feature = "default", feature = "std"))'.profile]
+defines = ["SIBLING_STD"]
 
 [target.sibling]
 type = "library"
@@ -576,11 +580,17 @@ fn inspection_reports_the_configuration_each_package_builds_with() {
         );
         assert!(!shared["toolchain"]["sysroot"].is_null(), "{shared}");
         // `sibling` is unselected: it is not built, and reports its
-        // default features.
+        // default features and the flags they select.
         assert!(entries.iter().all(|entry| package_of(entry) != "sibling"));
+        let sibling = configuration("sibling");
+        assert_eq!(sibling["features"], serde_json::json!(["full", "std"]));
         assert_eq!(
-            configuration("sibling")["features"],
-            serde_json::json!(["std"])
+            sibling["build_flags"]["defines"],
+            serde_json::json!(["SIBLING_STD"])
+        );
+        assert_eq!(
+            metadata["toolchain"]["build_flags_per_package"]["sibling"],
+            sibling["build_flags"]
         );
 
         if !cross {
