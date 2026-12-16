@@ -181,6 +181,20 @@ must_use_candidate = "allow"
 # `assert!(x.is_empty())` reads better than the `assert_eq!(x, [] as [T; 0])` it suggests.
 assert_is_empty = "allow"
 
+# Workspace crates keep line tables for backtraces; dependencies carry no
+# debug info. For variables in a debugger, build with `--profile debugging`;
+# add `--config 'profile.debugging.package."*".debug=true'` to include
+# dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.debugging]
+inherits = "dev"
+debug = true
+
 [profile.release]
 lto = "thin"
 
