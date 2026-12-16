@@ -2440,6 +2440,7 @@ mod tests {
                         "checksum": "sha256:{sha}",
                         "format": "tar.gz",
                         "strip-prefix": "fmt-10.2.1",
+                        "empty-files": ["fmt_export.h", "cabin/config.h"],
                         "copy": [{{"from": "support/a", "to": "a"}}]
                     }}
                 }} }}
@@ -2459,6 +2460,7 @@ mod tests {
         assert_eq!(upstream.format(), cabin_core::UpstreamFormat::TarGz);
         assert_eq!(upstream.strip_prefix(), Some("fmt-10.2.1"));
         assert_eq!(upstream.copies().len(), 1);
+        assert_eq!(upstream.empty_files(), ["fmt_export.h", "cabin/config.h"]);
     }
 
     #[test]

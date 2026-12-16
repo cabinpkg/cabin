@@ -64,7 +64,7 @@ script to be the one in the archive.  For a package with
 [`[package.upstream]`](manifest.md#packageupstream), which is archived as a
 [recipe](artifacts.md#recipes), the script is the recipe's root `build.c` or `build.cpp`: Cabin and
 the verifier refuse one in the upstream tree, whether the upstream archive ships it or a declared
-copy step or patch puts it there (`upstream_build_script`), and a patch deletes an upstream
+copy step, empty file, or patch puts it there (`upstream_build_script`), and a patch deletes an upstream
 `build.c`.
 
 ## Which commands run build scripts

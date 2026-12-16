@@ -3851,6 +3851,54 @@ fn package_upstream_rejects_patch_conflicting_with_copy_path() {
 }
 
 #[test]
+fn package_upstream_empty_files_are_parsed_in_order() {
+    let package = parse_project(&UPSTREAM.replace(
+        "strip-prefix = \"zlib-1.3.1\"",
+        "strip-prefix = \"zlib-1.3.1\"\n        empty-files = [\"cabin/config.h\", \"zlib_export.h\"]",
+    ));
+    let upstream = package.upstream.expect("upstream parsed");
+    assert_eq!(
+        upstream.empty_files(),
+        [
+            Utf8PathBuf::from("cabin/config.h"),
+            Utf8PathBuf::from("zlib_export.h"),
+        ]
+    );
+    assert!(
+        parse_project(UPSTREAM)
+            .upstream
+            .unwrap()
+            .empty_files()
+            .is_empty()
+    );
+}
+
+#[test]
+fn package_upstream_rejects_bad_empty_files() {
+    let err = |entry: &str| {
+        parse_project_err(&UPSTREAM.replace(
+            "format = \"tar.gz\"",
+            &format!("format = \"tar.gz\"\n        empty-files = [{entry}]"),
+        ))
+    };
+    assert_matches!(
+        err("\"../escape.h\""),
+        ManifestError::Upstream {
+            source: cabin_core::UpstreamError::UnsafeEmptyFilePath { .. }
+        }
+    );
+    for entry in ["\"zconf.h\"", "\"Scripts/zconf.h.prebuilt\""] {
+        assert_matches!(
+            err(entry),
+            ManifestError::Upstream {
+                source: cabin_core::UpstreamError::ConflictingEmptyFilePath { .. }
+            },
+            "{entry}"
+        );
+    }
+}
+
+#[test]
 fn package_upstream_zip_without_strip_prefix_or_copies() {
     let package = parse_project(
         r#"

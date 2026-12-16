@@ -66,8 +66,8 @@ any package ([Package validation](package-format.md#package-validation)).
 
 Every port declares [`[package.upstream]`](manifest.md#packageupstream): the pinned archive URL,
 its algorithm-prefixed checksum, the container format, an optional `strip-prefix`, declarative
-`[[package.upstream.copy]]` placements, and declared `patches`.  There is no port-specific
-provenance vocabulary - that published table is the whole of it, and
+`[[package.upstream.copy]]` placements, declared `empty-files`, and declared `patches`.  There is
+no port-specific provenance vocabulary - that published table is the whole of it, and
 [`manifest.md`](manifest.md#packageupstream) is its normative reference.
 
 Zip support exists for upstreams whose only official release artifact is a zip (miniz's
@@ -125,7 +125,9 @@ builds is therefore assembled by exactly what verifies:
    build-time names inside the extracted tree.  Paths are matched by their exact spelling on
    every host: `from` names a file of the tree, and `to` replaces a file of that spelling or is a
    path the tree holds under no spelling.
-5. Apply the declared `patches` as byte-exact unified diffs.
+5. Create the declared `empty-files` with zero bytes: each must be a path the tree holds under no
+   spelling, below no regular file, and below no directory the tree spells differently.
+6. Apply the declared `patches` as byte-exact unified diffs.
 
 The recipe's own files then go on top, as [Recipes](artifacts.md#recipes) describes: its patch
 files, its build script, and last its `cabin.toml`, so an upstream archive shipping its own root
@@ -215,7 +217,7 @@ must meet:
 - **Order.**  The workflows upload a version after what it depends on.
 
 Provenance-shape diagnostics - an unparsable or non-HTTPS URL, a malformed SHA-256, an unsafe
-`strip-prefix`, copy, or patch path, an inapplicable patch - come from the manifest parser and the
+`strip-prefix`, copy, empty-file, or patch path, an inapplicable patch - come from the manifest parser and the
 shared materializer, and are catalogued with [`[package.upstream]`](manifest.md#packageupstream)
 itself.
 

@@ -189,6 +189,7 @@ fn defect_reason(defect: MaterializeDefect) -> Reason {
         MaterializeDefect::ChecksumMismatch => Reason::UpstreamChecksumMismatch,
         MaterializeDefect::ArchiveInvalid(detail) => Reason::UpstreamArchiveInvalid(detail),
         MaterializeDefect::CopyInvalid(detail) => Reason::UpstreamCopyInvalid(detail),
+        MaterializeDefect::EmptyFileInvalid => Reason::UpstreamEmptyFileInvalid,
         MaterializeDefect::PatchInvalid(detail) => Reason::UpstreamPatchInvalid(detail),
     }
 }
@@ -248,6 +249,10 @@ mod tests {
         assert_eq!(
             defect_reason(MaterializeDefect::CopyInvalid("missing source")),
             Reason::UpstreamCopyInvalid("missing source")
+        );
+        assert_eq!(
+            defect_reason(MaterializeDefect::EmptyFileInvalid).to_string(),
+            "upstream_empty_file_invalid"
         );
         for detail in [
             "missing file",

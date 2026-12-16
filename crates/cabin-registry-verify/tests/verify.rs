@@ -1874,6 +1874,48 @@ fn upstream_copy_destination_conflict_is_rejected() {
     );
 }
 
+/// An `empty-files` entry is a path the rebuilt tree gains: it
+/// verifies where the upstream tree holds no file of that path, and
+/// is rejected under its own code where the archive already ships one.
+#[test]
+fn upstream_empty_files_verify_only_as_new_paths() {
+    let dir = TempDir::new().unwrap();
+    let (upstream, hex) = default_upstream(&dir);
+    provenance_staged(&dir, &hex);
+    let manifest = fs::read_to_string(dir.child("pkg/cabin.toml").path()).unwrap();
+    for (path, verdict) in [
+        ("cabin/config.h", Verdict::Verified),
+        (
+            "include/lib.h",
+            Verdict::Rejected(vec![Reason::UpstreamEmptyFileInvalid]),
+        ),
+    ] {
+        dir.child("pkg/cabin.toml")
+            .write_str(&manifest.replace(
+                "strip-prefix = \"lib-1.0\"",
+                &format!("strip-prefix = \"lib-1.0\"\nempty-files = [\"{path}\"]"),
+            ))
+            .unwrap();
+        let staged = cabin_package::stage_with_project(
+            dir.child("pkg/cabin.toml").path(),
+            None,
+            None,
+            &cabin_core::WorkspaceDepRequirements::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            staged.metadata.upstream.as_ref().unwrap().empty_files(),
+            [path]
+        );
+        let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
+        assert_eq!(
+            inspect(&archive, &pending, &Limits::default(), Some(&upstream)).unwrap(),
+            verdict,
+            "{path}"
+        );
+    }
+}
+
 /// A stored `upstream` block that disagrees with the archived
 /// manifest is caught by the consistency pass with its own code,
 /// before any upstream bytes are consulted.

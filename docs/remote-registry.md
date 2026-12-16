@@ -485,8 +485,9 @@ Server-side behavior is part of the contract:
   manifest's provenance rules (credential-free HTTPS URL, `sha256:`-prefixed 64-hex `checksum`,
   `"tar.gz"` / `"zip"` format, single-component `strip-prefix`, non-escaping copy paths,
   non-escaping `patches`
-  entries distinct from copy paths and the root manifest - the server never fetches the
-  URL), requires a declared `links` map to pass a lexical mirror of the manifest's rules (valid
+  entries distinct from copy paths and the root manifest, and at most 16 non-escaping
+  `empty-files` entries distinct from each other, copy paths, patches, and the root manifest - the server never
+  fetches the URL), requires a declared `links` map to pass a lexical mirror of the manifest's rules (valid
   target-name keys, identities of ASCII letters, digits, `.`, `_`, `+`, and `-`, each identity
   claimed at most once), requires a non-blank `license` that is a JSON string (the
   [verifier](#the-verifiers-checks)'s consistency check holds the value to the archived manifest's
@@ -824,9 +825,9 @@ can report first):
    manifest declares and a root build script, and then rebuilds the package's source tree in a
    scratch directory with the code a user's Cabin runs: the hardened extraction of the upstream
    archive (bomb caps, lexical path safety, `strip-prefix` matching, symlinks skipped), the
-   declared copy steps in order, the declared `patches` in order - byte-exact unified diffs, held
-   to a strict diff-only grammar (free text around the diff would let one file be both a valid
-   patch and valid source code) - then the recipe's own files, and last the cut to the files
+   declared copy steps in order, the declared `empty-files`, the declared `patches` in order -
+   byte-exact unified diffs, held to a strict diff-only grammar (free text around the diff would
+   let one file be both a valid patch and valid source code) - then the recipe's own files, and last the cut to the files
    `cabin package`'s include / exclude policy keeps (with the manifest's `[package] include`),
    among which every source a target declares has to be.  Verification so needs exactly two
    inputs: the pinned upstream archive and the recipe.  When the
@@ -837,10 +838,11 @@ can report first):
    their own); a revision whose provenance could then not be checked stays pending for a later
    pass, because a transport failure must not terminally reject a package (the fourteen-day limit
    of the [verification lifecycle](#verification-lifecycle) still applies).  Deterministic disagreements - a digest
-   mismatch, an uninterpretable archive, an inapplicable copy step, a malformed or inapplicable
-   patch, a file in the recipe that is not its own, a declared source the tree lacks - are
-   rejections with the stable codes below.  A root `build.c` or `build.cpp` in the upstream tree,
-   shipped by the archive or put there by a copy step or a patch, is one too: a
+   mismatch, an uninterpretable archive, an inapplicable copy step, an empty file the tree already
+   holds, a malformed or inapplicable patch, a file in the recipe that is not its own, a declared
+   source the tree lacks - are rejections with the stable codes below.  A root `build.c` or
+   `build.cpp` in the upstream tree, shipped by the archive or put there by a copy step, an
+   `empty-files` entry, or a patch, is one too: a
    [build script](build-scripts.md#publishing-a-package-with-a-build-script) is a file of the
    recipe.
 
@@ -861,9 +863,10 @@ A rejection records machine-readable reason codes in the revision's `verificatio
 | `upstream_checksum_mismatch` | the downloaded upstream archive does not hash to the pinned SHA-256 |
 | `upstream_archive_invalid` | the pinned upstream archive cannot be interpreted as declared: the hardened extractor refused it, its compressed stream would not decode (`stream`), an entry name cannot be materialized on the verifier's filesystem (`file name`), the declared strip prefix is absent (`strip prefix`), or the rebuilt tree's file set violates packaging rules (`file set`) |
 | `upstream_copy_invalid` | a declared copy step cannot be applied to the extracted upstream tree: its `from` file is absent (`missing source`), or its `to` cannot name a regular file there (`destination`) |
+| `upstream_empty_file_invalid` | a declared `empty-files` entry names a path the tree already holds after the copy steps - a file or directory under some spelling - or a path below one of its regular files or below a directory it spells differently |
 | `upstream_patch_invalid` | a declared patch file cannot be applied to the assembled upstream tree: the recipe lacks the declared entry (`missing file`), the patch exceeds the 1 MiB per-file cap (`too large`), the patch path also names a file the upstream transformation produces (`shadows tree`), it is not strictly a unified diff - free text around the diff or inside git's preamble lines is rejected along with structural corruption (`malformed`), it carries binary content (`binary`), a diff header path cannot address the tree (`unsafe path`), the patched file is absent (`missing target`), the patched or created path cannot name a regular file (`target conflict`), the patched file exceeds the 16 MiB per-target cap (`target too large`), the `patches` list carries more than 1024 file entries (`too many file entries`), applying the whole list would read or rewrite more than 128 MiB of the tree (`work budget exceeded`), or the tree's bytes do not match the patch context exactly (`context mismatch`) |
 | `upstream_tree_mismatch` | the recipe holds a file that is not its manifest, a patch the manifest declares or a root build script (`extra file`), or the rebuilt tree has no file at or below a `[package] include` entry (`missing file`) |
-| `upstream_build_script` | the upstream tree holds a root `build.c` or `build.cpp`, shipped by the archive or put there by a copy step or a patch; a [build script](build-scripts.md#publishing-a-package-with-a-build-script) is a file of the recipe |
+| `upstream_build_script` | the upstream tree holds a root `build.c` or `build.cpp`, shipped by the archive or put there by a copy step, an `empty-files` entry, or a patch; a [build script](build-scripts.md#publishing-a-package-with-a-build-script) is a file of the recipe |
 
 A recorded reason is the `code` above, optionally followed by one parenthesized detail that
 narrows the cause - `unsupported_zip_feature (zip64)`, `header_mismatch (crc)`,

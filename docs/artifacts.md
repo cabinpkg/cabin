@@ -85,10 +85,10 @@ Cabin rebuilds the source tree on the machine that builds the package:
    `upstream/sha256/<hex>.<format>` under the root of a local index, else by downloading the pinned
    URL as [`foundation-ports.md`](foundation-ports.md#materialization-pipeline) step 1 describes.
    Wherever the bytes come from, they enter the cache only once they hash to the pinned SHA-256.
-2. Extract the archive and apply the declared `strip-prefix`, `copy` steps, and patches, through
-   the same pipeline.
-3. Refuse a root `build.c` or `build.cpp` that the upstream archive or a patch supplied: a build
-   script is a file of the recipe.
+2. Extract the archive and apply the declared `strip-prefix`, `copy` steps, `empty-files`, and
+   patches, through the same pipeline.
+3. Refuse a root `build.c` or `build.cpp` that the upstream archive, a copy step, an empty file, or
+   a patch supplied: a build script is a file of the recipe.
 4. Place the recipe's patch files, its build script, and last its `cabin.toml` in the tree.  The
    manifest replaces a root `cabin.toml` the upstream archive ships; a directory of that name, or
    another spelling of it, is refused.

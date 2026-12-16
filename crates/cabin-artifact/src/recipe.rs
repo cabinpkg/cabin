@@ -395,7 +395,7 @@ include-dirs = ["include"]
     }
 
     /// A root build script that the upstream archive ships, or that a
-    /// patch creates, is not the recipe's.
+    /// patch or an `empty-files` entry creates, is not the recipe's.
     #[test]
     fn a_build_script_the_recipe_does_not_hold_is_refused() {
         let dir = TempDir::new().unwrap();
@@ -413,6 +413,17 @@ include-dirs = ["include"]
             .unwrap()
             .rebuild(&archive, &dir.path().join("tree"));
         assert_matches!(result, Err(RecipeError::UpstreamBuildScript("build.cpp")));
+
+        let checksum = upstream_archive(&archive, &UPSTREAM);
+        let manifest = manifest(&checksum, "").replace(
+            "strip-prefix = \"lib-1.0\"\n",
+            "strip-prefix = \"lib-1.0\"\nempty-files = [\"build.c\"]\n",
+        );
+        recipe.child("cabin.toml").write_str(&manifest).unwrap();
+        let result = Recipe::load(recipe.path())
+            .unwrap()
+            .rebuild(&archive, &dir.path().join("tree2"));
+        assert_matches!(result, Err(RecipeError::UpstreamBuildScript("build.c")));
     }
 
     /// The manifest replaces a root `cabin.toml` the upstream archive

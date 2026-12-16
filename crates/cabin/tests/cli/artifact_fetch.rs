@@ -851,6 +851,118 @@ fn build_rebuilds_a_recipe_from_the_upstream_archive_it_pins() {
         .stderr(predicate::str::contains("which only a recipe does"));
 }
 
+/// A recipe's `empty-files` entry stands in for the generated header
+/// its upstream source includes unconditionally: the C library builds
+/// with the header empty and its value from `defines`, and the C++
+/// program that links it sees that value.
+#[test]
+fn a_recipe_builds_a_source_that_includes_a_declared_empty_file() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let index = dir.path().join("index");
+    let files = [
+        (
+            "include/answer.h",
+            r#"#ifdef __cplusplus
+extern "C" {
+#endif
+int answer(void);
+#ifdef __cplusplus
+}
+#endif
+"#,
+        ),
+        (
+            "src/answer.c",
+            "#include <answer_config.h>\nint answer(void) { return ANSWER; }\n",
+        ),
+    ]
+    .map(|(path, body)| (path.to_owned(), body.to_owned()));
+    let pin = write_upstream_archive(
+        &index.join("upstream/sha256/archive.tar.gz"),
+        "answer-1.0",
+        &files,
+    );
+    fs::rename(
+        index.join("upstream/sha256/archive.tar.gz"),
+        index.join(format!("upstream/sha256/{pin}.tar.gz")),
+    )
+    .unwrap();
+    let recipe_manifest = format!(
+        r#"[package]
+name = "cabin-ports/answer"
+version = "1.0.0"
+license = "MIT"
+c-standard = "c11"
+
+[package.upstream]
+url = "https://ports.invalid/answer-1.0.tar.gz"
+checksum = "sha256:{pin}"
+format = "tar.gz"
+strip-prefix = "answer-1.0"
+empty-files = ["cabin/answer_config.h"]
+
+[target.answer]
+type = "library"
+sources = ["src/answer.c"]
+include-dirs = ["include", "cabin"]
+defines = ["ANSWER=42"]
+"#
+    );
+    let hex = make_archive(
+        &index.join("archives/answer.zip"),
+        &[("cabin.toml", &recipe_manifest)],
+    );
+    write_index_entry_of(
+        &index,
+        "cabin-ports/answer",
+        "1.0.0",
+        "{}",
+        &hex,
+        "recipe",
+        "../archives/answer.zip",
+    );
+    let app = dir.child("app");
+    app.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[dependencies]
+"cabin-ports/answer" = "=1.0.0"
+
+[target.app]
+type = "executable"
+sources = ["src/main.cc"]
+deps = ["cabin-ports/answer"]
+"#,
+        )
+        .unwrap();
+    app.child("src/main.cc")
+        .write_str("#include \"answer.h\"\nint main() { return answer() == 42 ? 0 : 1; }\n")
+        .unwrap();
+
+    let build_dir = dir.path().join("build");
+    let cache = dir.path().join("cache");
+    cabin()
+        .args(["build", "--manifest-path"])
+        .arg(app.path().join("cabin.toml"))
+        .arg("--index-path")
+        .arg(&index)
+        .arg("--cache-dir")
+        .arg(&cache)
+        .arg("--build-dir")
+        .arg(&build_dir)
+        .assert()
+        .success();
+    let exe = build_dir.join("dev/packages/app").join(host_exe("app"));
+    assert!(std::process::Command::new(&exe).status().unwrap().success());
+    let tree = cache.join("recipes/sha256").join(&hex);
+    assert_eq!(fs::read(tree.join("cabin/answer_config.h")).unwrap(), b"");
+}
+
 /// An upstream archive that does not hash to the recipe's pin fails the
 /// fetch under its own code, which tooling can tell from a broken port
 /// without reading the message, and nothing is cached under the pin.

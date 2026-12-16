@@ -158,6 +158,7 @@ checksum = "sha256:1f9d0a4b2c8e63b7f0d5a9c8e7b6a5d4c3b2a1f0e9d8c7b6a5f4e3d2c1b0a
 format = "tar.gz"
 strip-prefix = "library-1.2.3"
 patches = ["patches/0001-fix-msvc-build.patch"]
+empty-files = ["cabin/library_export.h"]
 
 [[package.upstream.copy]]
 from = "scripts/config.h.prebuilt"
@@ -165,8 +166,9 @@ to = "config.h"
 ```
 
 The assembly pipeline is fixed and normative: extract the archive, strip the declared prefix,
-apply the copy steps in declaration order, then apply the patches in declaration order.  Every
-step is a declarative, deterministic transformation - never a script or build hook.
+apply the copy steps in declaration order, create the declared empty files, then apply the
+patches in declaration order.  Every step is a declarative, deterministic transformation - never
+a script or build hook.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -175,6 +177,7 @@ step is a declarative, deterministic transformation - never a script or build ho
 | `format` | string | yes | Archive container format: `"tar.gz"` or `"zip"`. |
 | `strip-prefix` | string | no | Single directory component stripped from every archive entry as it is extracted; omit it when the archive root is the source root.  Must be a portable component the extractor could accept (no `/` or `\`, at most 254 bytes so a child entry fits the 256-byte path cap, none of the Windows-hostile shapes). |
 | `patches` | array of strings | no | Unified-diff patch files applied to the assembled tree after every copy step, in declaration order.  Each entry is a plain portable forward-slash relative path naming a file *inside this package* (the patch ships in the published archive; `cabin package` refuses to stage a declaration whose file is absent).  At most 16 entries and at most 1 MiB per file; an entry must not duplicate, case- or normalization-collide with, or nest with a copy path, another patch, or the root `cabin.toml`.  A patch names each file at most once, each patched file is capped at 16 MiB, and the whole list may carry at most 1024 file entries and read or rewrite at most 128 MiB of the tree in total.  Application is byte-exact - fixed `-p1` strip, no fuzz, no offset search, no newline normalization, text diffs only (binary hunks are rejected) - and paths inside diff headers must resolve safely within the assembled tree.  A patch file must contain nothing but the diff itself (git's per-file preamble lines are accepted in their exact shape; commit-message text or any other surrounding content is rejected - use `git diff` output, not `git format-patch`): a patch file is placed in the rebuilt tree as it is, so its bytes must never be able to double as compilable source.  Note the key must appear before any `[[package.upstream.copy]]` table. |
+| `empty-files` | array of strings | no | Files created with zero bytes in the assembled tree after every copy step, before the patches, with their parent directories: for a header the upstream sources include unconditionally, such as a build-system-generated `config.h` or export header, whose every value the manifest already supplies through `defines` or `interface-defines`.  Each entry is a plain portable forward-slash relative path; at most 16 entries; an entry must not duplicate, case- or normalization-collide with, or nest with another entry, a copy path, a patch, or the root `cabin.toml`.  Once the copy steps ran, each must be a path the tree holds under no spelling, below no regular file, and below no directory the tree spells differently (`gen/config.h` where the tree holds `Gen/`): an empty file never replaces or empties a file of the tree.  A patch may then edit it.  Note the key must appear before any `[[package.upstream.copy]]` table. |
 | `[[package.upstream.copy]]` | array of tables | no | Declarative file placements applied to the extracted upstream tree, in declaration order: copy `from` to `to`.  Both are plain forward-slash relative paths with portable components (no absolute paths, no `.` / `..` components, no `\`), `from` and `to` must differ (including under case folding), steps' paths must not case-collide or nest one under another, at most 16 steps are accepted, and `strip-prefix` plus `/` plus `from` must fit the 256-byte archive entry-path cap.  Paths are matched against the tree by their exact spelling on every host: `from` names a file of the extracted tree, and `to` replaces a file of that spelling or is a path the tree holds under no spelling.  Static file-to-file copies only - never a build script or codegen hook. |
 
 A package that declares the table is packaged as a [recipe](artifacts.md#recipes): its archive
@@ -533,6 +536,9 @@ The parser and downstream tools reject manifests when:
 - a `[package.upstream]` `patches` list has more than 16 entries, an entry that is not a plain
   portable forward-slash relative path, or an entry that duplicates, case-collides with, or nests
   with a copy path, another patch, or the root `cabin.toml`
+- a `[package.upstream]` `empty-files` list has more than 16 entries, an entry that is not a
+  plain portable forward-slash relative path, or an entry that duplicates, case-collides with, or
+  nests with another entry, a copy path, a patch, or the root `cabin.toml`
 
 ## Example - direct version dependency
 
