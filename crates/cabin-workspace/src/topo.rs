@@ -1,9 +1,9 @@
 //! The one topological sort of this crate's dependency graphs.
 //!
-//! The callers that build the graphs are not verified code, so
-//! `in_bounds` is theirs to keep: the walk panics on the bounds check
-//! when it meets a successor or a root that names no node.  It recurses
-//! as deep as the longest chain of edges.
+//! The callers that build the graphs are not verified code, so the two
+//! entry points ask nothing of a graph: each checks that every
+//! successor and root names a node, and answers `None` when one does
+//! not.  The walk recurses as deep as the longest chain of edges.
 
 use vstd::prelude::*;
 
@@ -56,6 +56,25 @@ pub open spec fn reaches(graph: Seq<Vec<usize>>, from: usize, to: usize) -> bool
 /// `node` is reached from some node of `roots`.
 pub open spec fn reached(graph: Seq<Vec<usize>>, roots: Seq<usize>, node: usize) -> bool {
     exists|k: int| 0 <= k < roots.len() && #[trigger] reaches(graph, roots[k], node)
+}
+
+/// Every root names a node.
+pub open spec fn roots_in_bounds(graph: Seq<Vec<usize>>, roots: Seq<usize>) -> bool {
+    forall|k: int| 0 <= k < roots.len() ==> #[trigger] roots[k] < graph.len()
+}
+
+/// `order` lists once each node `roots` reach and no other, each one
+/// after all its successors.
+pub open spec fn postorder(graph: Seq<Vec<usize>>, roots: Seq<usize>, order: Seq<usize>) -> bool {
+    &&& order.no_duplicates()
+    &&& forall|p: int| 0 <= p < order.len() ==> #[trigger] order[p] < graph.len()
+    &&& forall|node: usize| #[trigger] order.contains(node) <==> reached(graph, roots, node)
+    &&& forall|p: int, q: int|
+        0 <= p < order.len() && 0 <= q < order.len() && is_edge(
+            graph,
+            #[trigger] order[p],
+            #[trigger] order[q],
+        ) ==> q < p
 }
 
 /// Reversing an order whose nodes follow their successors puts each
@@ -142,7 +161,7 @@ proof fn lemma_walk_descends(graph: Seq<Vec<usize>>, order: Seq<usize>, walk: Se
 }
 
 /// A graph that has an order has no cycle, so [`topological_order`]
-/// returns an order for exactly the graphs without one.
+/// returns an order for exactly the graphs in bounds without one.
 pub proof fn lemma_ordered_is_acyclic(graph: Seq<Vec<usize>>, order: Seq<usize>, cycle: Seq<usize>)
     requires
         topological(graph, order),
@@ -560,31 +579,14 @@ fn visit(
     Ok(())
 }
 
-/// The nodes `roots` reach, each after all its successors, or a cycle.
-///
-/// The order is the one a depth-first walk from each root in turn
-/// finishes nodes in, following successors as listed.
-///
-/// # Errors
-/// A cycle of `graph` that passes no node twice, as for
-/// [`topological_order`].
-pub fn postorder_from(graph: &[Vec<usize>], roots: &[usize]) -> (result: Result<Vec<usize>, Vec<usize>>)
+/// The walk of [`postorder_from`], for a graph and roots in bounds.
+fn walk_from(graph: &[Vec<usize>], roots: &[usize]) -> (result: Result<Vec<usize>, Vec<usize>>)
     requires
         in_bounds(graph@),
-        forall|k: int| 0 <= k < roots@.len() ==> #[trigger] roots@[k] < graph@.len(),
+        roots_in_bounds(graph@, roots@),
     ensures
         match result {
-            Ok(order) => {
-                &&& order@.no_duplicates()
-                &&& forall|p: int| 0 <= p < order@.len() ==> #[trigger] order@[p] < graph@.len()
-                &&& forall|node: usize| #[trigger] order@.contains(node) <==> reached(graph@, roots@, node)
-                &&& forall|p: int, q: int|
-                    0 <= p < order@.len() && 0 <= q < order@.len() && is_edge(
-                        graph@,
-                        #[trigger] order@[p],
-                        #[trigger] order@[q],
-                    ) ==> q < p
-            },
+            Ok(order) => postorder(graph@, roots@, order@),
             Err(cycle) => is_cycle(graph@, cycle@) && cycle@.no_duplicates(),
         },
 {
@@ -606,7 +608,7 @@ pub fn postorder_from(graph: &[Vec<usize>], roots: &[usize]) -> (result: Result<
     while i < roots.len()
         invariant
             in_bounds(graph@),
-            forall|k: int| 0 <= k < roots@.len() ==> #[trigger] roots@[k] < graph@.len(),
+            roots_in_bounds(graph@, roots@),
             i <= roots.len(),
             marks@.len() == graph@.len(),
             walking(graph@, marks@, path@, order@),
@@ -654,16 +656,8 @@ pub fn postorder_from(graph: &[Vec<usize>], roots: &[usize]) -> (result: Result<
     Ok(order)
 }
 
-/// Sort the nodes of `graph` so that each follows its successors, or
-/// return a cycle.  `graph[node]` lists the successors of `node`.
-///
-/// The order is the one a depth-first walk from node 0 upwards
-/// finishes nodes in, following successors as listed.
-///
-/// # Errors
-/// A cycle of `graph` that passes no node twice: each node has an
-/// edge to the next, and the last to the first.
-pub fn topological_order(graph: &[Vec<usize>]) -> (result: Result<Vec<usize>, Vec<usize>>)
+/// The walk of [`topological_order`], for a graph in bounds.
+fn walk_all(graph: &[Vec<usize>]) -> (result: Result<Vec<usize>, Vec<usize>>)
     requires
         in_bounds(graph@),
     ensures
@@ -681,7 +675,7 @@ pub fn topological_order(graph: &[Vec<usize>]) -> (result: Result<Vec<usize>, Ve
     {
         roots.push(roots.len());
     }
-    let order = postorder_from(graph, &roots)?;
+    let order = walk_from(graph, &roots)?;
     proof {
         assert forall|node: usize| node < graph@.len() implies #[trigger] order@.contains(node) by {
             lemma_reaches_self(graph@, node);
@@ -690,6 +684,100 @@ pub fn topological_order(graph: &[Vec<usize>]) -> (result: Result<Vec<usize>, Ve
         lemma_distinct_bounded(order@, graph.len());
     }
     Ok(order)
+}
+
+/// Whether each of `indices` is below `bound`.
+fn all_below(indices: &[usize], bound: usize) -> (below: bool)
+    ensures
+        below == forall|k: int| 0 <= k < indices@.len() ==> #[trigger] indices@[k] < bound,
+{
+    let mut k = 0;
+    while k < indices.len()
+        invariant
+            k <= indices@.len(),
+            forall|j: int| 0 <= j < k ==> #[trigger] indices@[j] < bound,
+        decreases indices.len() - k,
+    {
+        if indices[k] >= bound {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+/// Whether every successor index names a node.
+fn bounded(graph: &[Vec<usize>]) -> (bounded: bool)
+    ensures
+        bounded == in_bounds(graph@),
+{
+    let mut from = 0;
+    while from < graph.len()
+        invariant
+            from <= graph@.len(),
+            forall|f: int, k: int|
+                0 <= f < from && 0 <= k < graph@[f]@.len() ==> #[trigger] graph@[f]@[k] < graph@.len(),
+        decreases graph.len() - from,
+    {
+        if !all_below(graph[from].as_slice(), graph.len()) {
+            return false;
+        }
+        from += 1;
+    }
+    true
+}
+
+/// The nodes `roots` reach, each after all its successors, or a cycle.
+/// `None` for a graph whose successors or roots do not all name a node.
+///
+/// The order is the one a depth-first walk from each root in turn
+/// finishes nodes in, following successors as listed.
+///
+/// # Errors
+/// A cycle of `graph` that passes no node twice, as for
+/// [`topological_order`].
+pub fn postorder_from(graph: &[Vec<usize>], roots: &[usize]) -> (result: Option<
+    Result<Vec<usize>, Vec<usize>>,
+>)
+    ensures
+        result is Some <==> in_bounds(graph@) && roots_in_bounds(graph@, roots@),
+        match result {
+            Some(Ok(order)) => postorder(graph@, roots@, order@),
+            Some(Err(cycle)) => is_cycle(graph@, cycle@) && cycle@.no_duplicates(),
+            None => true,
+        },
+{
+    if bounded(graph) && all_below(roots, graph.len()) {
+        Some(walk_from(graph, roots))
+    } else {
+        None
+    }
+}
+
+/// Sort the nodes of `graph` so that each follows its successors, or
+/// return a cycle.  `graph[node]` lists the successors of `node`.
+/// `None` for a graph with a successor that names no node.
+///
+/// The order is the one a depth-first walk from node 0 upwards
+/// finishes nodes in, following successors as listed.
+///
+/// # Errors
+/// A cycle of `graph` that passes no node twice: each node has an
+/// edge to the next, and the last to the first.
+pub fn topological_order(graph: &[Vec<usize>]) -> (result: Option<Result<Vec<usize>, Vec<usize>>>)
+    ensures
+        result is Some <==> in_bounds(graph@),
+        match result {
+            Some(Ok(order)) => topological(graph@, order@),
+            Some(Err(cycle)) => is_cycle(graph@, cycle@) && cycle@.no_duplicates(),
+            None => true,
+        },
+{
+    if bounded(graph) {
+        Some(walk_all(graph))
+    } else {
+        None
+    }
 }
 
 } // verus!
@@ -704,21 +792,30 @@ mod tests {
     fn finishes_nodes_depth_first_from_node_zero() {
         // 0 -> {2, 1}, 1 -> 3, 2 -> 3, and 4 alone.
         let graph = [vec![2, 1], vec![3], vec![3], vec![], vec![]];
-        assert_eq!(topological_order(&graph), Ok(vec![3, 2, 1, 0, 4]));
+        assert_eq!(topological_order(&graph), Some(Ok(vec![3, 2, 1, 0, 4])));
     }
 
     #[test]
     fn finishes_only_the_nodes_the_roots_reach() {
         // 0 -> {2, 1}, 1 -> 3, 2 -> 3, and 4 -> 3 unreachable from the roots.
         let graph = [vec![2, 1], vec![3], vec![3], vec![], vec![3]];
-        assert_eq!(postorder_from(&graph, &[0]), Ok(vec![3, 2, 1, 0]));
-        assert_eq!(postorder_from(&graph, &[1, 0]), Ok(vec![3, 1, 2, 0]));
+        assert_eq!(postorder_from(&graph, &[0]), Some(Ok(vec![3, 2, 1, 0])));
+        assert_eq!(postorder_from(&graph, &[1, 0]), Some(Ok(vec![3, 1, 2, 0])));
     }
 
     #[test]
     fn reports_the_first_cycle_from_the_node_it_closes_on() {
         // 0 -> 1 -> 2 -> 1.
         let graph = [vec![1], vec![2], vec![1]];
-        assert_eq!(topological_order(&graph), Err(vec![1, 2]));
+        assert_eq!(topological_order(&graph), Some(Err(vec![1, 2])));
+    }
+
+    #[test]
+    fn answers_none_for_a_successor_or_a_root_that_names_no_node() {
+        // 1 -> 2 names no node, and no root reaches it.
+        let graph = [vec![], vec![2]];
+        assert_eq!(topological_order(&graph), None);
+        assert_eq!(postorder_from(&graph, &[0]), None);
+        assert_eq!(postorder_from(&[vec![]], &[1]), None);
     }
 }

@@ -243,7 +243,8 @@ fn effective<S: Copy + Ord>(
             }
         })
         .collect();
-    let composed = compose(graph, &own).unwrap_or_else(|cycle| {
+    let composed = compose(graph, &own).expect("every public edge names a target");
+    let composed = composed.unwrap_or_else(|cycle| {
         panic!(
             "public dependency cycle through `{}`: the target graph must be a DAG (D5)",
             targets[cycle[0]].name
@@ -772,27 +773,35 @@ fn compose_node<S: Copy + Ord>(
 ///
 /// A level satisfies a node's composed requirement exactly when it
 /// satisfies the own requirement of every node that one reaches.
-/// Requirements come back only for a graph without a cycle.
-fn compose<S: Copy + Ord>(graph: &[Vec<usize>], own: &[Requirement<S>]) -> (result: Result<
-    Vec<Composed<S>>,
-    Vec<usize>,
+/// Requirements come back only for a graph without a cycle, and
+/// `None` when an edge names no node or `own` is not one requirement
+/// for each node.
+fn compose<S: Copy + Ord>(graph: &[Vec<usize>], own: &[Requirement<S>]) -> (result: Option<
+    Result<Vec<Composed<S>>, Vec<usize>>,
 >)
-    requires
-        in_bounds(graph@),
-        own@.len() == graph@.len(),
     ensures
+        result is Some <==> in_bounds(graph@) && own@.len() == graph@.len(),
         match result {
-            Ok(composed) => {
+            Some(Ok(composed)) => {
                 &&& forall|cycle: Seq<usize>| !#[trigger] is_cycle(graph@, cycle)
                 &&& composed@.len() == graph@.len()
                 &&& obeys_cmp::<S>() ==> forall|node: usize, level: S|
                     node < graph@.len() ==> (#[trigger] composed@[node as int].requirement.accepts(level)
                         <==> reached_accept(graph@, own@, node, level))
             },
-            Err(cycle) => is_cycle(graph@, cycle@),
+            Some(Err(cycle)) => is_cycle(graph@, cycle@),
+            None => true,
         },
 {
-    let order = topological_order(graph)?;
+    if own.len() != graph.len() {
+        return None;
+    }
+    let order = match topological_order(graph)? {
+        Ok(order) => order,
+        Err(cycle) => {
+            return Some(Err(cycle));
+        },
+    };
     let mut composed = Vec::new();
     while composed.len() < graph.len()
         invariant
@@ -851,7 +860,7 @@ fn compose<S: Copy + Ord>(graph: &[Vec<usize>], own: &[Requirement<S>]) -> (resu
             }
         }
     }
-    Ok(composed)
+    Some(Ok(composed))
 }
 
 } // verus!
