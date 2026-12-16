@@ -155,13 +155,14 @@ impl State {
 
     /// Count `today` as an active day.  A clock that went backwards
     /// only moves `day`, so neither a jump forward nor its correction
-    /// adds more than one active day.
+    /// adds more than one active day.  The count stops at its last
+    /// value and so never goes back.
     fn advance(&mut self, today: u64) -> bool {
         if today == self.day {
             return false;
         }
         if today > self.day {
-            self.index += 1;
+            self.index = self.index.saturating_add(1);
             self.plans.clear();
         }
         self.day = today;

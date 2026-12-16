@@ -159,6 +159,29 @@ fn idle_days_and_clock_jumps_age_nothing() {
 }
 
 #[test]
+fn the_count_of_active_days_stops_at_its_last_value() {
+    let fx = Fixture::new();
+    fx.build(DAY, &[OLD_OBJ]);
+    let state = fx.build_dir().join(CATALOG_DIR).join(STATE_FILE);
+    store(
+        &state,
+        &State {
+            version: FORMAT_VERSION,
+            day: DAY,
+            index: u64::MAX,
+            collected: u64::MAX,
+            plans: Vec::new(),
+        },
+    )
+    .unwrap();
+    fx.build(DAY + 1, &[OLD_OBJ]);
+    let Ok(Loaded::Ok(state)) = load::<State>(&state) else {
+        panic!("the state cannot be read");
+    };
+    assert_eq!(state.index, u64::MAX);
+}
+
+#[test]
 fn a_spelling_that_differs_only_in_case_counts_as_used() {
     let fx = Fixture::new();
     let old = "dev/packages/app/obj/app/src/Util.cc.o";
