@@ -33,7 +33,8 @@ pub use error::ArtifactError;
 pub use extract::{SafeExtractOptions, safe_extract_tar_gz, safe_extract_zip};
 pub use fetch::{
     DownloadUpstream, FetchEntry, FetchOptions, FetchPlan, FetchResult, FetchSource,
-    FetchedPackage, UpstreamArchive, UpstreamFetch, fetch,
+    FetchedPackage, PinnedUpstream, UpstreamArchive, UpstreamFetch, UpstreamOutcome, fetch,
+    fetch_upstreams,
 };
 pub use materialize::{MaterializeDefect, MaterializeError, PatchFetch, materialize_upstream};
 pub use patch::{

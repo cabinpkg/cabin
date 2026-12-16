@@ -20,6 +20,10 @@
 //! and with Ninja holding back jobs while the load is over the CPU
 //! count.  What a verification writes is held until it is done and then
 //! written in one piece.
+//!
+//! A port's upstream archive is downloaded when its recipe is first
+//! rebuilt, unless `--fetch-first` had every port's put in the cache
+//! before the first verification ([`fetch_upstreams`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -350,6 +354,97 @@ pub(super) fn verify(
         problems.len(),
         batch.len(),
         problems.join("\n  ")
+    )
+}
+
+/// Put the upstream archive of every port of `batch` in the cache its
+/// verification reads, before any package is verified:
+/// [`cabin_artifact::fetch_upstreams`], with the download a verifying
+/// build makes under the user's configuration, the only one such a
+/// build has.  Every archive that fails is reported, and the call then
+/// fails with a list of the ports that pin one, in the batch's order,
+/// each with the code of its error, in the form of [`verify`]'s
+/// closing list.
+pub(super) fn fetch_upstreams(
+    batch: &[&StagedPackage],
+    reporter: Reporter,
+    color: cabin_core::ColorChoice,
+) -> Result<()> {
+    let ports: Vec<_> = batch
+        .iter()
+        .filter_map(|staged| {
+            Some(cabin_artifact::PinnedUpstream {
+                name: &staged.name,
+                version: &staged.version,
+                upstream: staged.metadata.upstream.as_ref()?,
+            })
+        })
+        .collect();
+    if ports.is_empty() {
+        return Ok(());
+    }
+    let config = super::config::load_user_config()?;
+    let cache_dir = match super::config::resolve_cache_dir(None, &config) {
+        Some((path, _)) => path,
+        None => super::user_cache_dir()?,
+    };
+    let download = (!super::config::effective_offline(false)?).then(|| {
+        super::resolve::upstream_download(
+            config
+                .upstream_mirrors
+                .as_ref()
+                .map_or(&[], |mirrors| mirrors.value.as_slice()),
+            reporter,
+        )
+    });
+    reporter.status("Fetching", format_args!("the ports' upstream archives"));
+    let outcomes = cabin_artifact::fetch_upstreams(
+        &ports,
+        &cabin_artifact::ArtifactCache::new(cache_dir),
+        download.as_deref(),
+    );
+    let (mut downloaded, mut cached, mut bytes) = (0_usize, 0_usize, 0_u64);
+    let mut problems = BTreeMap::new();
+    for outcome in outcomes {
+        match outcome.result {
+            Ok(None) => cached += 1,
+            Ok(Some(size)) => {
+                downloaded += 1;
+                bytes += size;
+            }
+            Err(error) => {
+                let error = anyhow::Error::new(error);
+                crate::error_rendering::render_error(&error, color);
+                let code = crate::error_rendering::error_code(&error);
+                for port in outcome.packages {
+                    problems.insert(
+                        port,
+                        format!(
+                            "`{} {}` failed: {}",
+                            ports[port].name.as_str(),
+                            ports[port].version,
+                            code.as_deref().unwrap_or("no code")
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    if problems.is_empty() {
+        reporter.status(
+            "Fetched",
+            format_args!(
+                "upstream archives: {downloaded} downloaded ({}), {cached} already cached",
+                super::gc::human_bytes(bytes)
+            ),
+        );
+        return Ok(());
+    }
+    bail!(
+        "the upstream archives of {} of the {} packages were not fetched, so the packages were not verified:\n  {}",
+        problems.len(),
+        batch.len(),
+        problems.into_values().collect::<Vec<_>>().join("\n  ")
     )
 }
 

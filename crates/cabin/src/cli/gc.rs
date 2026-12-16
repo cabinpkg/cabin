@@ -349,7 +349,7 @@ fn describe(reason: Reason) -> String {
 }
 
 /// `1.5 MiB`-style rendering of a logical size.
-fn human_bytes(bytes: u64) -> String {
+pub(super) fn human_bytes(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
     if bytes < 1024 {
         return format!("{bytes} B");

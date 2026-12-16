@@ -320,6 +320,10 @@ pub(super) fn publish(
             ResolveFormat::Human => reporter,
             ResolveFormat::Json => reporter.on_stderr(),
         };
+        if args.fetch_first {
+            let staged: Vec<_> = batch.iter().map(|(staged, _)| staged).collect();
+            super::publish_verify::fetch_upstreams(&staged, reporter, color)?;
+        }
         let verified = super::publish_verify::verify(
             &candidates,
             reads

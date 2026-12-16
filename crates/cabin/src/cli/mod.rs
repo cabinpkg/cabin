@@ -1114,6 +1114,13 @@ pub(crate) struct PublishArgs {
     #[arg(long, requires = "dry_run", conflicts_with_all = ["no_verify", "verified"])]
     pub keep_going: bool,
 
+    /// With `--dry-run`, put the upstream archive of every port in the
+    /// cache before any package is verified, so that one that cannot
+    /// be had fails the run before the first build.  Every archive
+    /// that failed is listed.
+    #[arg(long, requires = "dry_run", conflicts_with_all = ["no_verify", "verified"])]
+    pub fetch_first: bool,
+
     /// Upload without verifying, after checking that this record,
     /// written by `--dry-run --record` in the same GitHub Actions run,
     /// lists every package exactly as this invocation stages it.  A
