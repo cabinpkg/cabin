@@ -102,7 +102,7 @@ pub enum SourceDiscoveryError {
     /// `ignore` returned an I/O error walking the tree.  The
     /// underlying error is preserved so callers can render it
     /// verbatim.
-    #[error("source discovery failed: {0}")]
+    #[error(transparent)]
     Walk(#[from] ignore::Error),
 }
 

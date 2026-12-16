@@ -339,6 +339,32 @@ fn vendor_and_cache_directories_are_not_formatted() {
     }
 }
 
+/// A directory the walk cannot read fails the command, and the error
+/// says once that source discovery failed.
+#[cfg(unix)]
+#[test]
+fn unreadable_directory_reports_source_discovery_once() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    write_minimal_project(dir.path());
+    let unreadable = dir.path().join("locked");
+    fs::create_dir(&unreadable).unwrap();
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads through 0o000, and then the walk does not fail.
+    let walk_fails = fs::read_dir(&unreadable).is_err();
+    let assertion = cabin_with_fake_formatter()
+        .current_dir(dir.path())
+        .args(["fmt", "--check"])
+        .assert();
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o755)).unwrap();
+    if walk_fails {
+        assertion
+            .failure()
+            .stderr(predicate::str::contains("source discovery failed").count(1));
+    }
+}
+
 #[test]
 fn missing_formatter_produces_actionable_error() {
     let dir = TempDir::new().unwrap();
