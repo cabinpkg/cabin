@@ -108,7 +108,7 @@ pub enum CompilerWrapperResolutionError {
     /// `CABIN_COMPILER_WRAPPER` carried an invalid value.  The
     /// inner error matches what
     /// [`CompilerWrapperRequest::parse`] returns.
-    #[error("environment variable {var} is set but: {source}", var = WRAPPER_ENV_VAR)]
+    #[error("environment variable {var} is set but invalid", var = WRAPPER_ENV_VAR)]
     EnvParse {
         #[source]
         source: cabin_core::CompilerWrapperParseError,
@@ -134,7 +134,7 @@ pub enum CompilerWrapperResolutionError {
     /// the build path so missing wrappers do not silently slip
     /// through; `cabin metadata` is fail-soft and reports `null`.
     #[error(
-        "failed to run wrapper `{kind}` at {path} for version detection: {source}",
+        "failed to run wrapper `{kind}` at {path} for version detection",
         path = path.display()
     )]
     SubprocessFailed {

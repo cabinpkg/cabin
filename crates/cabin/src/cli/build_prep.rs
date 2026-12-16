@@ -157,7 +157,10 @@ pub(crate) fn resolve_inspection_prep(
         match detect_toolchain(&toolchain, toolchain_args, effective_config, platform) {
             Ok((report, apple_sdk)) => (Some(report), apple_sdk),
             Err(err) => {
-                reporter.warning(format_args!("toolchain detection failed: {err}"));
+                reporter.warning(format_args!(
+                    "toolchain detection failed: {:#}",
+                    anyhow::Error::new(err)
+                ));
                 (None, None)
             }
         };
@@ -1637,8 +1640,7 @@ pub(crate) fn resolve_compiler_wrapper_layered(
     }
     // Locate the choice without running it, so a project's own wrapper
     // is refused before its `--version` probe could execute it.
-    let located = cabin_toolchain::resolve_compiler_wrapper(&wrapper_inputs, None)
-        .map_err(|err| anyhow::anyhow!(err.to_string()))?;
+    let located = cabin_toolchain::resolve_compiler_wrapper(&wrapper_inputs, None)?;
     let Some(located) = located else {
         return Ok(None);
     };
@@ -1666,7 +1668,7 @@ pub(crate) fn resolve_compiler_wrapper_layered(
         &wrapper_inputs,
         Some(&cabin_toolchain::ProcessRunner),
     )
-    .map_err(|err| anyhow::anyhow!(err.to_string()))
+    .map_err(Into::into)
 }
 
 /// Workspace-root manifest's compiler-wrapper settings.  Mirrors

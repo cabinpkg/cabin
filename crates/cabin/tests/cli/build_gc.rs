@@ -375,3 +375,16 @@ fn dir_files(dir: &Path) -> std::collections::BTreeSet<PathBuf> {
     }
     files
 }
+
+/// A failure to read the collection state shows its OS error once.
+#[test]
+fn an_unreadable_gc_state_shows_its_cause_once() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    write_minimal_project(dir);
+    claim_build_dir(&dir.join("build"), dir);
+    fs::create_dir_all(dir.join("build/.cabin-gc/state.json")).unwrap();
+    let assert = cabin_in(dir, &["clean", "--gc"]).failure().stdout("");
+    let stderr = stderr_with_wrapping_joined(&assert);
+    assert_eq!(stderr.matches("(oserror").count(), 1, "{stderr}");
+}

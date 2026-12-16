@@ -413,3 +413,28 @@ int main() { std::printf("%d %d\n", answer(), prefixed); }
         run(&["--no-pch"]).stdout(predicate::str::ends_with("42 0\n"));
     }
 }
+
+/// `cabin collate-modules` shows the cause of a bad request file once.
+#[test]
+fn collate_modules_shows_each_cause_once() {
+    let tmp = TempDir::new().unwrap();
+    let bad = tmp.path().join("bad.json");
+    fs::write(&bad, "{bad").unwrap();
+    let not_json = serde_json::from_str::<serde_json::Value>("{bad").unwrap_err();
+    for (request, cause) in [
+        (tmp.path().join("missing.json"), "(os error".to_owned()),
+        (bad, not_json.to_string()),
+    ] {
+        let assert = cabin()
+            .arg("collate-modules")
+            .arg(&request)
+            .assert()
+            .failure();
+        let stderr = stderr_with_wrapping_joined(&assert);
+        assert_eq!(
+            stderr.matches(&cause.replace(' ', "")).count(),
+            1,
+            "{stderr}"
+        );
+    }
+}

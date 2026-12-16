@@ -218,7 +218,8 @@ impl DueCollection {
                 "cabin: did not collect unused build outputs: {err}"
             )),
             Ok(Some(Err(err))) | Err(err) => reporter.warning(format_args!(
-                "could not collect unused build outputs: {err}"
+                "could not collect unused build outputs: {:#}",
+                anyhow::Error::new(err)
             )),
         }
     }

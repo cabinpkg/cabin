@@ -606,7 +606,7 @@ pub(crate) fn metadata(args: &ManifestArgs, reporter: Reporter) -> Result<()> {
     ) {
         Ok(w) => w,
         Err(err) => {
-            reporter.warning(format_args!("compiler-wrapper resolution failed: {err}"));
+            reporter.warning(format_args!("compiler-wrapper resolution failed: {err:#}"));
             None
         }
     };

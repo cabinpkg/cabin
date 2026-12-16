@@ -724,3 +724,73 @@ cxx = "./shim"
         ));
     assert!(!evil.path().join("shim.ran").exists());
 }
+
+/// A compiler that cannot start shows its OS error once: through the
+/// build's error chain and through `cabin metadata`'s fail-soft warning.
+#[cfg(unix)]
+#[test]
+fn compiler_spawn_failures_show_the_cause_once() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "demo"
+version = "0.1.0"
+"#,
+        )
+        .unwrap();
+    let bin = TempDir::new().unwrap();
+    let broken = bin.path().join("broken");
+    // The interpreter resolves against the working directory, which lacks it.
+    write_executable(&broken, "#!./missing-interpreter\n");
+    let run = |subcommand: &str| {
+        cabin()
+            .current_dir(dir.path())
+            .arg(subcommand)
+            .env("CC", &broken)
+            .env("CXX", &broken)
+            .assert()
+    };
+    let build = run("build").failure();
+    let stderr = stderr_with_wrapping_joined(&build);
+    for cause in ["failedtospawn", "(oserror2)"] {
+        assert_eq!(stderr.matches(cause).count(), 1, "{stderr}");
+    }
+
+    let metadata = run("metadata").success();
+    let stderr = stderr_with_wrapping_joined(&metadata);
+    for cause in ["failedtospawn", "(oserror2)"] {
+        assert_eq!(stderr.matches(cause).count(), 1, "{stderr}");
+    }
+    serde_json::from_slice::<serde_json::Value>(&metadata.get_output().stdout).unwrap();
+}
+
+/// A wrapper that cannot start shows its OS error once.
+#[cfg(unix)]
+#[test]
+fn wrapper_spawn_failures_show_the_cause_once() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "demo"
+version = "0.1.0"
+"#,
+        )
+        .unwrap();
+    let bin = TempDir::new().unwrap();
+    let broken = bin.path().join("broken");
+    // The interpreter resolves against the working directory, which lacks it.
+    write_executable(&broken, "#!./missing-interpreter\n");
+    let assert = cabin()
+        .current_dir(dir.path())
+        .arg("build")
+        .env("CABIN_COMPILER_WRAPPER", &broken)
+        .assert()
+        .failure();
+    let stderr = stderr_with_wrapping_joined(&assert);
+    assert!(stderr.contains("failedtorunwrapper"), "{stderr}");
+    for cause in ["failedtospawn", "(oserror2)"] {
+        assert_eq!(stderr.matches(cause).count(), 1, "{stderr}");
+    }
+}

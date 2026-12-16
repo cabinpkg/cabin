@@ -75,13 +75,13 @@ impl RunOutput {
 /// Errors produced by [`ToolRunner::run`].
 #[derive(Debug, Error)]
 pub enum RunError {
-    #[error("failed to spawn {path}: {source}", path = path.display())]
+    #[error("failed to spawn {path}", path = path.display())]
     Spawn {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
-    #[error("failed to read output from {path}: {source}", path = path.display())]
+    #[error("failed to read output from {path}", path = path.display())]
     Read {
         path: PathBuf,
         #[source]
@@ -219,7 +219,7 @@ fn collect_pipe(
 #[derive(Debug, Error)]
 pub enum DetectionError {
     #[error(
-        "failed to run {label} `{spec}` for version detection: {source}",
+        "failed to run {label} `{spec}` for version detection",
         label = kind_label(*kind),
     )]
     SubprocessFailed {

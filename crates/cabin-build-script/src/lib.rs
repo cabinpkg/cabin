@@ -144,7 +144,7 @@ pub enum Error {
     /// confined, and so was not run.
     #[error(transparent)]
     Sandbox(#[from] SandboxError),
-    #[error("failed to {action} {}: {source}", shown(path))]
+    #[error("failed to {action} {}", shown(path))]
     Io {
         action: &'static str,
         path: PathBuf,

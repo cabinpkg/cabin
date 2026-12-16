@@ -91,7 +91,7 @@ pub enum OwnerError {
     )]
     Unreadable { path: PathBuf, build_dir: PathBuf },
 
-    #[error("failed to access {}: {source}", path.display())]
+    #[error("failed to access {}", path.display())]
     Io {
         path: PathBuf,
         #[source]
