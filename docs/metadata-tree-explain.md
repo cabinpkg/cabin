@@ -12,8 +12,7 @@ Cabin gives you three complementary observability commands for the loaded worksp
   the build configuration for X look like?", available as five subcommands: `package`, `target`,
   `source`, `feature`, `build-config`.
 
-All three commands operate on the same workspace + lockfile + patch set + source-replacement state,
-so two commands run back-to-back never see different answers about the same project inputs.  They
+All three commands load the same workspace + lockfile + patch set + source-replacement state.  They
 load the current manifests on each invocation, but do not resolve registry versions or touch the
 network: you can interleave metadata / tree / explain queries against a project without altering the
 lockfile, the artifact cache, or the working copy.  None of these commands materialize
@@ -65,8 +64,8 @@ Rules:
 
 `--format json` emits the same forest as a structured document.  Each node carries `name`,
 `version`, `edge_kind` (omitted for roots), `source` (a tagged union matching the human label),
-`repeated`, and `children`.  Output is byte-stable across runs for the same workspace + lockfile +
-config inputs.
+`repeated` (omitted when false), and `children`.
+[Determinism guarantees](#determinism-guarantees) lists what the output depends on.
 
 `--kind {all|normal}` restricts the walk to one edge kind.  `all` (the default) walks every kind.
 Dev edges are declaration-only and never appear in the tree.  Only a command that builds tests or
@@ -157,16 +156,30 @@ The JSON shape wraps the per-package `configuration` document under a top-level
 
 ## Determinism guarantees
 
-Given the same workspace tree, the same lockfile, and the same merged effective config:
+With the same Cabin version, the same invocation, and unchanged inputs, each of these commands
+prints the same bytes, in the human and the JSON format.  Ordering never varies: tree children sort
+by `(dependency_kind, name, version)`, explanation paths sort by length and then by package names
+step by step, and JSON object keys are emitted in a fixed order.  Different output for unchanged
+inputs is a bug.
 
-- `cabin metadata --format json`,
-- `cabin tree --format json`,
-- every `cabin explain ... --format json` subcommand,
+The manifests, the lockfile, and the config files are not the only inputs, so matching them alone
+does not make two machines, or two checkouts, print the same output:
 
-produce byte-identical output across runs and machines (modulo non-machine-specific paths that
-originate in the user's input).  The human formats are also stable: tree children sort by
-`(dependency_kind, name, version)`, explanation paths sort by length and then by package names
-step by step, and JSON object keys are emitted in struct-declaration order through `serde`.
-
-If you observe non-determinism, please file a bug.  Every consumer of these commands assumes
-byte-stability.
+- **Platform.**  `cfg(...)` predicates test the build machine or the `--target` platform (see
+  [Evaluation context](target-dependencies.md#evaluation-context)), which changes the conditional
+  dependencies a command follows or reports active and the conditional build settings that apply.
+  `cabin metadata --format json` also reports the platform itself.  `cabin tree` takes no
+  `--target`.
+- **Environment.**  [Environment variables](environment-variables.md) override config and choose
+  [tools](toolchains.md#environment-variables) and flags.  `cabin metadata --format json` and
+  `cabin explain build-config --format json` report the tools and per-package flags they resolve,
+  and those values enter each package's configuration fingerprint.
+- **Detected tools.**  `cabin metadata` and `cabin explain build-config` probe the selected
+  compilers, the archiver, and any configured compiler wrapper.
+  [Compiler-conditioned flags](toolchains.md#compiler-conditioned-flags) follow what the probes
+  find, and `cabin metadata --format json` reports the results, along with any Apple SDK path it
+  detects.
+- **Paths.**  In JSON, `cabin metadata` prints absolute paths, and `cabin tree`,
+  `cabin explain package`, and `cabin explain source` include the directory of a patched package in
+  its provenance.  Relative build and cache directories resolve as [`[paths]`](config.md#paths)
+  describes.

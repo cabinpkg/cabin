@@ -506,8 +506,7 @@ metadata needs to report a build configuration on a machine without the default 
 
 Detection runs only `tool --version`, plus GCC's `-dumpmachine` under `--target`.  It never
 compiles probe sources, never reads sources outside the package being built, and never touches the
-network.  Output is captured deterministically; identical toolchains on identical machines yield
-identical `ToolchainDetectionReport`s.
+network.  The same resolved tool paths and probe output produce the same detection report.
 
 ### Probes
 
@@ -575,9 +574,7 @@ an input:
   they change.  They participate in exactly the same per-bucket fashion as the matching compile or
   link argument bucket.
 - The local absolute path to a config file (`.cabin/config.toml`, `~/.config/cabin/config.toml`) is
-  not part of the fingerprint - only the *resolved values* the file contributed.  Two contributors
-  who run Cabin from different working directories with identical config content see the same
-  fingerprint.
+  not part of the fingerprint - only the *resolved values* the file contributed.
 - The `CABIN_CACHE_DIR` and `--cache-dir` selection drive where artifacts land on disk but do not
   change the compile / link argv, so they are not in the fingerprint either.
 - A detected Apple SDK is reported (`toolchain.sysroot`) but not hashed: like a resolved tool path,
