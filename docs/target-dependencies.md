@@ -187,18 +187,18 @@ predicate itself belongs to the declaring package and evaluates for that package
 
 `cabin metadata` reports one answer for each package: each declaration's `active` flag and, where it
 prints them, the package's `configuration` and its entry under `toolchain.build_flags_per_package`.
-`cabin explain build-config` reports the same `configuration`.  Both evaluate for the machine they
-run on where a build would evaluate for the build machine.  A package reached only through build
-dependencies gets the answer of its build for the build machine: the features enabled in the build
-context, flag tables evaluated for the build machine and its compilers, and no sysroot.  Under
-`--target` that answer also has
+`cabin explain build-config` reports the same `configuration`, and `cabin explain feature` answers
+for the same build.  All three evaluate for the machine they run on where a build would evaluate
+for the build machine.  A package reached only through build dependencies gets the answer of its
+build for the build machine: the features enabled in the build context, flag tables evaluated for
+the build machine and its compilers, and no sysroot.  Under `--target` that answer also has
 [the build machine's tools](toolchains.md#building-for-another-platform), no target triple, and no
 environment flags.  Every other package gets the answer for the platform the command builds for,
 including one reached in both contexts, such as a library that both a package and its build tool
 link: its build for the build machine, whose features, flags, and tools can differ, is not
 reported.  The top-level `toolchain` describes the tools for the platform the command builds for.
 
-The two commands tell the contexts apart by how the selected packages reach a package through the
+These commands tell the contexts apart by how the selected packages reach a package through the
 packages Cabin loads, which leave out registry packages.  A path through a registry package, such
 as one to a local [patch](patch-overrides.md), does not count: a package reached only that way
 reports as one outside the selection, for the platform the command builds for.

@@ -329,6 +329,41 @@ fn metadata_evaluates_each_packages_conditions_for_its_own_platform() {
     }
 }
 
+/// `cabin explain` answers for the build a package has.  A path follows
+/// a build tool and what it links for the build machine, so `shared`
+/// builds a different generator in each of its two builds, and a feature
+/// only the build tool's edge requests is enabled.
+#[test]
+fn explain_follows_a_build_tool_for_the_build_machine() {
+    let dir = TempDir::new().unwrap();
+    write_two_context_project(dir.path());
+    let explain = |query: &[&str]| {
+        run_json(
+            cabin()
+                .args(["explain", "--format", "json"])
+                .args(["--target", "riscv64gc-unknown-linux-gnu"])
+                .arg("--manifest-path")
+                .arg(dir.path().join("app/cabin.toml"))
+                .args(query),
+        )
+    };
+    let paths = |package: &str| path_names(&explain(&["package", package]));
+    assert_eq!(
+        paths("tool-host"),
+        serde_json::json!([["app", "tool", "tool-host"]])
+    );
+    assert_eq!(paths("tool-cross"), serde_json::json!([]));
+    assert_eq!(
+        paths("shared-gen-on"),
+        serde_json::json!([["app", "shared", "shared-gen-on"]])
+    );
+    assert_eq!(
+        paths("shared-gen-off"),
+        serde_json::json!([["app", "tool", "shared", "shared-gen-off"]])
+    );
+    assert_eq!(explain(&["feature", "tool/fast"])["enabled"], true);
+}
+
 #[test]
 fn metadata_sorts_dependencies_across_conditional_declarations() {
     // Conditional deps are appended after the unconditional ones

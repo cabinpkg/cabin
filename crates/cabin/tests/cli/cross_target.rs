@@ -331,6 +331,38 @@ fn a_cross_build_plans_the_dependencies_metadata_reports_active() {
             "{planned:?}"
         );
     }
+
+    // Some target links every active normal dependency here, so
+    // `cabin explain package` finds a path to exactly what the build
+    // compiles.
+    for package in [
+        "app",
+        "tool",
+        "shared",
+        "on-target",
+        "off-target",
+        "gen-on-target",
+        "gen-off-target",
+        "tool-host",
+        "tool-cross",
+        "shared-gen-on",
+        "shared-gen-off",
+    ] {
+        let explained = run_json(cabin().current_dir(&app).args([
+            "explain",
+            "--format",
+            "json",
+            "--target",
+            "riscv64-unknown-linux-gnu",
+            "package",
+            package,
+        ]));
+        assert_eq!(
+            !explained["paths"].as_array().unwrap().is_empty(),
+            planned.iter().any(|(_, name)| name == package),
+            "{package}: {explained} in {planned:?}"
+        );
+    }
 }
 
 /// [`crate::target_dependencies::write_two_context_project`] as a workspace of `app`, its build
