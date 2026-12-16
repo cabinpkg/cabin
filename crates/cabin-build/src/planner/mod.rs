@@ -322,6 +322,7 @@ struct PreparedSource {
     object: Utf8PathBuf,
     language: SourceLanguage,
     instruction_sets: Vec<cabin_core::InstructionSet>,
+    cl_arch: Option<&'static str>,
     /// Named in `pch-exclude`.
     pch_excluded: bool,
 }
@@ -772,11 +773,24 @@ fn emit_actions(
                     Some(sets) if x86 && flags && !generated => sets.clone(),
                     _ => Vec::new(),
                 };
+                let cl_arch = match target.instruction_sets.get(source) {
+                    Some(sets) if x86 && !flags && !generated => {
+                        if sets.contains(&cabin_core::InstructionSet::Avx2) {
+                            Some("/arch:AVX2")
+                        } else if sets.contains(&cabin_core::InstructionSet::Avx) {
+                            Some("/arch:AVX")
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
                 prepared.push(PreparedSource {
                     abs_source,
                     object,
                     language,
                     instruction_sets,
+                    cl_arch,
                     pch_excluded: !generated && target.pch.exclude.contains(source),
                 });
             } else if let Some(syntax) = syntax {
@@ -938,6 +952,9 @@ fn emit_actions(
                 Vec::with_capacity(extra_compile_args.len() + extra_language_compile_args.len());
             extra_flags.extend(extra_compile_args.iter().cloned());
             extra_flags.extend(extra_language_compile_args.iter().cloned());
+            if let Some(arch) = ps.cl_arch {
+                extra_flags.push(arch.to_owned());
+            }
             let compiler_wrapper = req.compiler_wrapper.map(|wrapper| wrapper.path.clone());
             // Manifest loading rejects targets whose listed sources
             // compile a language without an effective standard, so a
