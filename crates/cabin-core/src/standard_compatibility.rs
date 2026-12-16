@@ -85,6 +85,11 @@ impl<S: Ord> Requirement<S> {
             Requirement::Forbidden => false,
         }
     }
+
+    /// Unbounded above: `Unconstrained`, or a minimum alone.
+    pub open spec fn open_above(self) -> bool {
+        self is Unconstrained || self is Min
+    }
 }
 
 /// D13: whether every language the consumer compiles accepts the
@@ -309,6 +314,9 @@ impl<S: Copy + Ord> Requirement<S> {
     /// (L2).  An empty intersection is [`Self::Forbidden`]:
     /// composing two requirements no consumer level satisfies
     /// simultaneously forbids the edge outright.
+    ///
+    /// The shape is fixed too: the join is `Unconstrained` exactly
+    /// when both inputs are, and unbounded above exactly when both are.
     #[must_use]
     #[verus_spec(joined =>
         ensures
@@ -317,6 +325,8 @@ impl<S: Copy + Ord> Requirement<S> {
             // `Unconstrained` is excluded because an empty level type makes the `forall` vacuous.
             vstd::laws_cmp::obeys_cmp::<S>() ==> (joined is Forbidden <==> !(joined is Unconstrained)
                 && forall|level: S| !(self.accepts(level) && other.accepts(level))),
+            joined is Unconstrained <==> self is Unconstrained && other is Unconstrained,
+            joined.open_above() <==> self.open_above() && other.open_above(),
     )]
     pub fn join(self, other: Self) -> Self {
         let (min1, max1) = match self {
@@ -398,7 +408,9 @@ impl<S: Copy + Ord> Requirement<S> {
     /// D4: the join of every requirement in `requirements`, which
     /// accepts the levels all of them accept; `Unconstrained` for none.
     /// A result other than `Unconstrained` that accepts no level is
-    /// `Forbidden`, as with [`Self::join`].
+    /// `Forbidden`, as with [`Self::join`]; it is `Unconstrained`
+    /// exactly when every member is, and unbounded above exactly when
+    /// every member is.
     #[must_use]
     pub fn join_all(requirements: &[Self]) -> (joined: Self)
         ensures
@@ -407,6 +419,10 @@ impl<S: Copy + Ord> Requirement<S> {
                     0 <= i < requirements@.len() ==> (#[trigger] requirements@[i]).accepts(level)),
             obeys_cmp::<S>() ==> (joined is Forbidden <==> !(joined is Unconstrained)
                 && forall|level: S| !joined.accepts(level)),
+            joined is Unconstrained <==> forall|i: int|
+                0 <= i < requirements@.len() ==> #[trigger] requirements@[i] is Unconstrained,
+            joined.open_above() <==> forall|i: int|
+                0 <= i < requirements@.len() ==> (#[trigger] requirements@[i]).open_above(),
     {
         let mut joined = Self::Unconstrained;
         let mut i = 0;
@@ -418,6 +434,10 @@ impl<S: Copy + Ord> Requirement<S> {
                         0 <= k < i ==> (#[trigger] requirements@[k]).accepts(level)),
                 obeys_cmp::<S>() ==> (joined is Forbidden <==> !(joined is Unconstrained)
                     && forall|level: S| !joined.accepts(level)),
+                joined is Unconstrained <==> forall|k: int|
+                    0 <= k < i ==> #[trigger] requirements@[k] is Unconstrained,
+                joined.open_above() <==> forall|k: int|
+                    0 <= k < i ==> (#[trigger] requirements@[k]).open_above(),
             decreases requirements@.len() - i,
         {
             let ghost before = joined;
