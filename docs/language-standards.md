@@ -52,7 +52,9 @@ gnu-extensions = true             # GNU-extension dialect for this target
   value is a manifest error.  A target-level value overrides the package-level one.  It affects
   only which compiler flag spelling the standard lowers to (`-std=gnu++20` instead of
   `-std=c++20` on GCC/Clang; see [Flag lowering](#flag-lowering)) and never participates in
-  interface compatibility.
+  interface compatibility.  The compiler's GNU mode is more than added syntax: system headers
+  declare more without `__STRICT_ANSI__`, and GCC's GNU C modes default to `-ffp-contract=fast`
+  and `-fexcess-precision=fast` where its ISO C modes default to `off` and `standard`.
   - `true` states that the sources need GNU extensions.  On the MSVC dialect a target that
     compiles sources with it is rejected at planning time - `cl.exe` has no GNU dialect mode -
     never silently ignored.
