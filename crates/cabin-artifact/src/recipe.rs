@@ -58,7 +58,7 @@ pub enum RecipeError {
     #[error(transparent)]
     Package(#[from] cabin_package::PackageError),
 
-    #[error("failed to access {}: {source}", path.display())]
+    #[error("failed to access {}", path.display())]
     Io {
         path: PathBuf,
         #[source]

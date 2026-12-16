@@ -7,7 +7,7 @@ use thiserror::Error;
 /// Errors produced while loading a local JSON package index.
 #[derive(Debug, Error)]
 pub enum IndexError {
-    #[error("failed to read index entry {path}: {source}", path = path.display())]
+    #[error("failed to read index entry {path}", path = path.display())]
     Io {
         path: PathBuf,
         #[source]
@@ -50,9 +50,7 @@ pub enum IndexError {
     #[error("index path {path} is not a directory", path = path.display())]
     NotADirectory { path: PathBuf },
 
-    #[error(
-        "invalid index entry for package {package:?}: version {value:?} is not valid SemVer ({source})"
-    )]
+    #[error("invalid index entry for package {package:?}: version {value:?} is not valid SemVer")]
     InvalidVersion {
         package: String,
         value: String,
@@ -83,7 +81,7 @@ pub enum IndexError {
     },
 
     #[error(
-        "invalid index entry for package {package:?} version {version}: dependency {dep:?} has invalid requirement {requirement:?} ({source})"
+        "invalid index entry for package {package:?} version {version}: dependency {dep:?} has invalid requirement {requirement:?}"
     )]
     InvalidRequirement {
         package: String,

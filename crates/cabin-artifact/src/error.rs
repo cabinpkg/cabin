@@ -176,7 +176,7 @@ pub enum ArtifactError {
         source: crate::recipe::RecipeError,
     },
 
-    #[error("failed to read {}: {source}", escape(&path.display().to_string()))]
+    #[error("failed to read {}", escape(&path.display().to_string()))]
     Io {
         path: PathBuf,
         #[source]

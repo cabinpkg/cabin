@@ -694,4 +694,23 @@ mod tests {
             )
         );
     }
+
+    #[test]
+    fn a_failed_rollback_shows_both_causes_once() {
+        let err = RegistryError::PublishRollback {
+            index_error: Box::new(RegistryError::Io {
+                path: "fmt.json".into(),
+                source: std::io::Error::other("index cause"),
+            }),
+            artifact_path: "fmt.zip".into(),
+            cleanup: std::io::Error::other("cleanup cause"),
+        };
+        let chain = std::iter::successors(Some(&err as &dyn std::error::Error), |err| err.source());
+        let rendered = chain
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(": ");
+        assert_eq!(rendered.matches("index cause").count(), 1, "{rendered}");
+        assert_eq!(rendered.matches("cleanup cause").count(), 1, "{rendered}");
+    }
 }

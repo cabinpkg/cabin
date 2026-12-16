@@ -175,7 +175,7 @@ pub(crate) fn vendor(
                 explicit_vendor_dir: args.vendor_dir.is_some(),
             },
         )
-        .map_err(|err| anyhow::anyhow!(err.to_string()))?;
+        .map_err(vendor_error)?;
         emit_vendor_summary(&report, reporter);
         return Ok(());
     }
@@ -249,7 +249,7 @@ pub(crate) fn vendor(
             explicit_vendor_dir: args.vendor_dir.is_some(),
         },
     )
-    .map_err(|err| anyhow::anyhow!(err.to_string()))?;
+    .map_err(vendor_error)?;
     emit_vendor_summary(&report, reporter);
     Ok(())
 }
@@ -264,6 +264,15 @@ fn resolve_vendor_dir(args: &VendorArgs, manifest_path: &std::path::Path) -> Res
     };
     absolutise(&candidate)
         .with_context(|| format!("failed to resolve vendor dir {}", candidate.display()))
+}
+
+/// Flatten to text so the code-bearing `VendorError` wrapper stays uncoded;
+/// a registry error keeps its chain so the cause is rendered once.
+fn vendor_error(err: cabin_vendor::VendorError) -> anyhow::Error {
+    match err {
+        cabin_vendor::VendorError::Registry(err) => anyhow::Error::new(err),
+        err => anyhow::anyhow!(err.to_string()),
+    }
 }
 
 /// Build a [`VendorPlan`] from the pipeline's fetched packages
