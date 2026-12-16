@@ -25,7 +25,7 @@ pub use toml_edit::DocumentMut;
 #[derive(Debug, Error)]
 pub enum EditError {
     /// The manifest text was not valid TOML.
-    #[error("failed to parse manifest: {0}")]
+    #[error("failed to parse manifest")]
     Parse(#[from] toml_edit::TomlError),
     /// A dependency table key was present but held a non-table value
     /// (e.g. `dependencies = 5`).

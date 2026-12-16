@@ -7,14 +7,14 @@ use thiserror::Error;
 /// package for publication.
 #[derive(Debug, Error)]
 pub enum PackageError {
-    #[error("failed to load manifest at {}: {source}", path.display())]
+    #[error("failed to load manifest at {}", path.display())]
     Manifest {
         path: PathBuf,
         #[source]
         source: Box<cabin_manifest::ManifestError>,
     },
 
-    #[error("failed to read {}: {source}", path.display())]
+    #[error("failed to access {}", path.display())]
     Io {
         path: PathBuf,
         #[source]
@@ -126,10 +126,10 @@ pub enum PackageError {
     )]
     OutputDirIsPackageRoot { path: PathBuf },
 
-    #[error("failed to write package archive: {0}")]
+    #[error("failed to write package archive")]
     ArchiveWrite(#[source] io::Error),
 
-    #[error("failed to render package metadata as JSON: {0}")]
+    #[error("failed to render package metadata as JSON")]
     Metadata(#[from] serde_json::Error),
 
     #[error(
@@ -148,7 +148,7 @@ pub enum PackageError {
     InterfaceStandardContradiction(#[from] cabin_core::InterfaceStandardContradiction),
 
     #[error(
-        "failed to normalize `{{ workspace = true }}` markers in the archived manifest at {}: {source}",
+        "failed to normalize `{{ workspace = true }}` markers in the archived manifest at {}",
         path.display()
     )]
     ManifestNormalization {
