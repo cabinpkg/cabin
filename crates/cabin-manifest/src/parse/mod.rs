@@ -573,7 +573,13 @@ fn upstream_from_raw(
     let copies = raw
         .copy
         .into_iter()
-        .map(|step| cabin_core::UpstreamCopy::new(step.from, step.to))
+        .map(|step| {
+            let copy = cabin_core::UpstreamCopy::new(step.from, step.to)?;
+            match step.fill {
+                Some(fill) => copy.with_fill(fill),
+                None => Ok(copy),
+            }
+        })
         .collect::<Result<Vec<_>, _>>()
         .map_err(|source| ManifestError::Upstream { source })?;
     cabin_core::UpstreamProvenance::new(

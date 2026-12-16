@@ -851,6 +851,127 @@ fn build_rebuilds_a_recipe_from_the_upstream_archive_it_pins() {
         .stderr(predicate::str::contains("which only a recipe does"));
 }
 
+/// A recipe's copy step fills a configuration header from its template,
+/// and the C library and the C++ program that links it both compile
+/// the values of its `fill` table.
+#[test]
+fn a_recipe_builds_with_the_header_its_copy_step_fills() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let index = dir.path().join("index");
+    let files = [
+        (
+            "include/answer_config.h.in",
+            "#cmakedefine01 ANSWER_ON\n#cmakedefine ANSWER_OFF\n\
+             #define ANSWER_VALUE @ANSWER_VALUE@\n#define ANSWER_VERSION \"${ANSWER_VERSION}\"\n",
+        ),
+        (
+            "include/answer.h",
+            "#include \"answer_config.h\"\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n\
+             int answer(void);\n#ifdef __cplusplus\n}\n#endif\n",
+        ),
+        (
+            "src/answer.c",
+            "#include \"answer.h\"\n#if ANSWER_ON && !defined(ANSWER_OFF)\n\
+             int answer(void) { return ANSWER_VALUE; }\n#endif\n",
+        ),
+    ]
+    .map(|(path, body)| (path.to_owned(), body.to_owned()));
+    let pin = write_upstream_archive(&dir.path().join("answer-1.0.tar.gz"), "answer-1.0", &files);
+    let carried = index.join(format!("upstream/sha256/{pin}.tar.gz"));
+    fs::create_dir_all(carried.parent().unwrap()).unwrap();
+    fs::rename(dir.path().join("answer-1.0.tar.gz"), &carried).unwrap();
+    let recipe_manifest = format!(
+        r#"[package]
+name = "cabin-ports/answer"
+version = "1.0.0"
+license = "MIT"
+c-standard = "c11"
+include = ["include", "src"]
+
+[package.upstream]
+url = "https://ports.invalid/answer-1.0.tar.gz"
+checksum = "sha256:{pin}"
+format = "tar.gz"
+strip-prefix = "answer-1.0"
+
+[[package.upstream.copy]]
+from = "include/answer_config.h.in"
+to = "include/answer_config.h"
+fill = {{ ANSWER_ON = true, ANSWER_OFF = false, ANSWER_VALUE = "42", ANSWER_VERSION = "1.0" }}
+
+[target.answer]
+type = "library"
+sources = ["src/answer.c"]
+include-dirs = ["include"]
+"#
+    );
+    let hex = make_archive(
+        &index.join("archives/answer.zip"),
+        &[("cabin.toml", &recipe_manifest)],
+    );
+    write_index_entry_of(
+        &index,
+        "cabin-ports/answer",
+        "1.0.0",
+        "{}",
+        &hex,
+        "recipe",
+        "../archives/answer.zip",
+    );
+    let app = assert_fs::fixture::ChildPath::new(dir.path().join("app"));
+    app.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[dependencies]
+"cabin-ports/answer" = "=1.0.0"
+
+[target.app]
+type = "executable"
+sources = ["src/main.cc"]
+deps = ["cabin-ports/answer"]
+"#,
+        )
+        .unwrap();
+    app.child("src/main.cc")
+        .write_str(
+            "#include <cstring>\n#include \"answer.h\"\nint main() {\n  \
+             return answer() == 42 && std::strcmp(ANSWER_VERSION, \"1.0\") == 0 ? 0 : 1;\n}\n",
+        )
+        .unwrap();
+
+    let build_dir = dir.path().join("build");
+    let cache = dir.path().join("cache");
+    cabin()
+        .args(["build", "--manifest-path"])
+        .arg(app.path().join("cabin.toml"))
+        .arg("--index-path")
+        .arg(&index)
+        .arg("--cache-dir")
+        .arg(&cache)
+        .arg("--build-dir")
+        .arg(&build_dir)
+        .assert()
+        .success();
+    let exe = build_dir.join("dev/packages/app").join(host_exe("app"));
+    assert!(std::process::Command::new(&exe).status().unwrap().success());
+    assert_eq!(
+        fs::read_to_string(
+            cache
+                .join("recipes/sha256")
+                .join(&hex)
+                .join("include/answer_config.h")
+        )
+        .unwrap(),
+        "#define ANSWER_ON 1\n/* #undef ANSWER_OFF */\n#define ANSWER_VALUE 42\n\
+         #define ANSWER_VERSION \"1.0\"\n"
+    );
+}
+
 /// A recipe's `empty-files` entry stands in for the generated header
 /// its upstream source includes unconditionally: the C library builds
 /// with the header empty and its value from `defines`, and the C++

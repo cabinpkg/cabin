@@ -66,9 +66,9 @@ any package ([Package validation](package-format.md#package-validation)).
 
 Every port declares [`[package.upstream]`](manifest.md#packageupstream): the pinned archive URL,
 its algorithm-prefixed checksum, the container format, an optional `strip-prefix`, declarative
-`[[package.upstream.copy]]` placements, declared `empty-files`, and declared `patches`.  There is
-no port-specific provenance vocabulary - that published table is the whole of it, and
-[`manifest.md`](manifest.md#packageupstream) is its normative reference.
+`[[package.upstream.copy]]` placements and template fills, declared `empty-files`, and declared
+`patches`.  There is no port-specific provenance vocabulary - that published table is the whole
+of it, and [`manifest.md`](manifest.md#packageupstream) is its normative reference.
 
 Zip support exists for upstreams whose only official release artifact is a zip (miniz's
 amalgamation, for example); prefer `.tar.gz` when the upstream publishes one.
@@ -122,9 +122,9 @@ builds is therefore assembled by exactly what verifies:
    equates `ß` with `ss`, and normalized to NFC) is skipped: the first spelling is the one extracted, whether or not the host's filesystem
    tells the two apart.
 4. Apply the declared `[[package.upstream.copy]]` steps, placing prebuilt files under their
-   build-time names inside the extracted tree.  Paths are matched by their exact spelling on
-   every host: `from` names a file of the tree, and `to` replaces a file of that spelling or is a
-   path the tree holds under no spelling.
+   build-time names inside the extracted tree, or a template filled from a step's `fill` table.
+   Paths are matched by their exact spelling on every host: `from` names a file of the tree, and
+   `to` replaces a file of that spelling or is a path the tree holds under no spelling.
 5. Create the declared `empty-files` with zero bytes: each must be a path the tree holds under no
    spelling, below no regular file, and below no directory the tree spells differently.
 6. Apply the declared `patches` as byte-exact unified diffs.
@@ -139,6 +139,33 @@ result is an ordinary Cabin package directory.  A port whose upstream
 archive carries documentation or test trees consumers never build lists the paths they need in
 [`[package] include`](manifest.md#package) (for example `include = ["include", "src"]`, plus
 `"patches"` when it declares patches), which keeps the rest out of the rebuilt tree.
+
+### Configured headers
+
+A header that upstream's CMake build configures from a template - a version string, a few
+`#cmakedefine` switches - is filled by a copy step rather than written out in a patch.
+uriparser 1.0.3's build configures `UriConfig.h` from these lines of `src/UriConfig.h.in`:
+
+```c
+#  define PACKAGE_VERSION "@PROJECT_VERSION@"
+#cmakedefine HAVE_WPRINTF
+#cmakedefine HAVE_REALLOCARRAY
+```
+
+A port fills them with one step:
+
+```toml
+[[package.upstream.copy]]
+from = "src/UriConfig.h.in"
+to = "src/UriConfig.h"
+fill = { PROJECT_VERSION = "1.0.3", HAVE_WPRINTF = true, HAVE_REALLOCARRAY = false }
+```
+
+The rebuilt tree's `src/UriConfig.h` then reads `#  define PACKAGE_VERSION "1.0.3"`,
+`#define HAVE_WPRINTF`, and `/* #undef HAVE_REALLOCARRAY */`.  When a later upstream template
+adds a placeholder the table does not fill, or no longer uses a key, the rebuild fails and names
+it, so an upgrade revisits the table.  [Filling a template](manifest.md#filling-a-template) is the
+reference.
 
 ## Cache layout
 
@@ -169,7 +196,8 @@ pin before use, so a stale or corrupt entry is a miss, never a substitution.
 - Not a place for a build script where a manifest can describe the library.  Most ports describe
   a library whose source layout already fits Cabin's target model (a fixed list of sources plus
   include directories), optionally placing a prebuilt file with a static
-  `[[package.upstream.copy]]` step or correcting one with a declared byte-exact patch.  A port
+  `[[package.upstream.copy]]` step, filling a [configured header](#configured-headers) with one,
+  or correcting one with a declared byte-exact patch.  A port
   carries a [build script](build-scripts.md), which runs for whoever depends on it, only when that
   model cannot build the library: its upstream build configures or generates what it compiles.
   The script is the port's own file, at the root of the port directory.  Such a port, where systems also

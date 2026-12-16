@@ -79,6 +79,7 @@ empty-files = ["cabin/config.h"]
 [[package.upstream.copy]]
 from = "scripts/config.h.prebuilt"
 to = "config.h"
+fill = { HAVE_UNISTD_H = true, VERSION = "0.3.0" }
 
 [target.withupstream]
 type = "library"

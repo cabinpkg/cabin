@@ -3903,6 +3903,87 @@ fn package_upstream_rejects_bad_empty_files() {
 }
 
 #[test]
+fn package_upstream_copy_fill_reads_both_toml_spellings() {
+    use cabin_core::upstream::FillValue;
+    let inline = parse_project(&UPSTREAM.replace(
+        "to = \"zconf.h\"",
+        "to = \"zconf.h\"\n        fill = { Z_VERSION = \"1.3.1\", Z_HAVE_UNISTD = true, Z_SOLO = false }",
+    ));
+    let table = parse_project(&UPSTREAM.replace(
+        "to = \"zconf.h\"",
+        "to = \"zconf.h\"\n\n        [package.upstream.copy.fill]\n        Z_SOLO = false\n        \
+         Z_VERSION = \"1.3.1\"\n        Z_HAVE_UNISTD = true",
+    ));
+    let fill = inline.upstream.as_ref().unwrap().copies()[0].fill().clone();
+    assert_eq!(
+        fill.into_iter().collect::<Vec<_>>(),
+        [
+            ("Z_HAVE_UNISTD".to_owned(), FillValue::Bool(true)),
+            ("Z_SOLO".to_owned(), FillValue::Bool(false)),
+            ("Z_VERSION".to_owned(), FillValue::String("1.3.1".into())),
+        ]
+    );
+    assert_eq!(inline.upstream, table.upstream);
+}
+
+/// `[package.upstream]` and each copy step are tables: an array would
+/// be read positionally, and an older Cabin, which knows other fields,
+/// would read it differently (ignoring `fill`, or taking `empty-files`
+/// for `copy`).
+#[test]
+fn package_upstream_and_its_copy_steps_must_be_tables() {
+    let copy = UPSTREAM.replace(
+        "\n        [[package.upstream.copy]]\n        from = \"scripts/zconf.h.prebuilt\"\n        \
+         to = \"zconf.h\"\n",
+        "        copy = [[\"zconf.h.in\", \"zconf.h\", { Z = \"1\" }]]\n",
+    );
+    let upstream = r#"
+        [package]
+        name = "zlib"
+        version = "1.3.1"
+        upstream = [
+            "https://example.com/zlib-1.3.1.zip",
+            "sha256:9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
+            "zip", "zlib-1.3.1", [], [], [{ from = "zconf.h.in", to = "zconf.h" }],
+        ]
+    "#;
+    for manifest in [copy.as_str(), upstream] {
+        let err = parse_project_err(manifest);
+        assert!(
+            err.to_string().contains("expected a table"),
+            "unexpected: {err}"
+        );
+    }
+}
+
+#[test]
+fn package_upstream_copy_fill_rejects_invalid_tables() {
+    let with_fill = |fill: &str| {
+        parse_project_err(&UPSTREAM.replace(
+            "to = \"zconf.h\"",
+            &format!("to = \"zconf.h\"\n        fill = {fill}"),
+        ))
+    };
+    let too_many = (0..65)
+        .map(|i| format!("K{i} = true"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    for (fill, expected) in [
+        ("{}", "empty `fill` table"),
+        ("{ \"Z-VERSION\" = \"1\" }", "must be a C identifier"),
+        (&format!("{{ {too_many} }}"), "too many `fill` keys (65)"),
+        (
+            &format!("{{ Z = \"{}\" }}", "v".repeat(129)),
+            "must be at most 128 bytes",
+        ),
+        ("{ Z = 1 }", "expected a string or a boolean"),
+    ] {
+        let err = with_fill(fill);
+        assert!(err.to_string().contains(expected), "{fill}: {err}");
+    }
+}
+
+#[test]
 fn package_upstream_zip_without_strip_prefix_or_copies() {
     let package = parse_project(
         r#"

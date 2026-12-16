@@ -94,6 +94,8 @@ pub const INVALID_UPSTREAM_STRIP_PREFIX: &str =
 pub const INVALID_UPSTREAM_COPY_PATH: &str =
     "upstream copy paths must be plain forward-slash relative paths naming two different files";
 pub const TOO_MANY_UPSTREAM_COPIES: &str = "too many upstream copy steps";
+pub const INVALID_UPSTREAM_FILL: &str = "upstream copy fill tables must map 1 to 64 C identifiers of \
+     at most 64 bytes, in ascending order, to booleans or strings of at most 128 bytes without NUL";
 pub const INVALID_UPSTREAM_PATCH_PATH: &str = "upstream patch paths must be plain forward-slash relative paths distinct from copy paths, \
      other patches, and the root manifest";
 pub const TOO_MANY_UPSTREAM_PATCHES: &str = "too many upstream patch files";
@@ -119,6 +121,11 @@ const MAX_UPSTREAM_PATCH_FILES: usize = 16;
 
 /// Mirror of the client-side `cabin_core::MAX_EMPTY_FILES` cap.
 const MAX_UPSTREAM_EMPTY_FILES: usize = 16;
+/// Mirrors of the client-side `cabin_core::upstream::MAX_FILL_KEYS`,
+/// `MAX_FILL_KEY_BYTES`, and `MAX_FILL_VALUE_BYTES` caps.
+const MAX_UPSTREAM_FILL_KEYS: usize = 64;
+const MAX_UPSTREAM_FILL_KEY_BYTES: usize = 64;
+const MAX_UPSTREAM_FILL_VALUE_BYTES: usize = 128;
 
 /// The canonical per-version metadata document `cabin package` emits
 /// (`cabin_package::metadata::PackageMetadata`), mirrored key for key.
@@ -237,6 +244,10 @@ pub struct UpstreamMetadata {
 pub struct UpstreamCopyMetadata {
     pub from: String,
     pub to: String,
+    /// Placeholder values for a filled template; absent for a plain
+    /// copy.  An explicit `null` is left to the verifier's
+    /// metadata-equality pass, as for `strip-prefix`.
+    pub fill: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// Lexical mirror of the client's upstream provenance rules
@@ -302,6 +313,11 @@ fn validate_upstream(upstream: &UpstreamMetadata) -> Result<(), &'static str> {
         {
             return Err(INVALID_UPSTREAM_COPY_PATH);
         }
+        if let Some(fill) = &step.fill
+            && !valid_fill(fill)
+        {
+            return Err(INVALID_UPSTREAM_FILL);
+        }
     }
     // Pairwise plan consistency, mirroring the client rule: two
     // plan paths that fold together without being byte-identical,
@@ -336,6 +352,31 @@ fn validate_upstream(upstream: &UpstreamMetadata) -> Result<(), &'static str> {
         return Err(INVALID_UPSTREAM_EMPTY_FILE_PATH);
     }
     Ok(())
+}
+
+/// Mirror of `cabin_core::UpstreamCopy::with_fill`'s table rules, plus
+/// the canonical key order, which the read plane serves verbatim (as
+/// for `links`).
+fn valid_fill(fill: &serde_json::Map<String, serde_json::Value>) -> bool {
+    (1..=MAX_UPSTREAM_FILL_KEYS).contains(&fill.len())
+        && fill.keys().is_sorted()
+        && fill.iter().all(|(key, value)| {
+            key.len() <= MAX_UPSTREAM_FILL_KEY_BYTES
+                && key
+                    .bytes()
+                    .next()
+                    .is_some_and(|byte| byte == b'_' || byte.is_ascii_alphabetic())
+                && key
+                    .bytes()
+                    .all(|byte| byte == b'_' || byte.is_ascii_alphanumeric())
+                && match value {
+                    serde_json::Value::Bool(_) => true,
+                    serde_json::Value::String(value) => {
+                        value.len() <= MAX_UPSTREAM_FILL_VALUE_BYTES && !value.contains('\0')
+                    }
+                    _ => false,
+                }
+        })
 }
 
 /// The collision fold shared with the client (`cabin-core`'s
@@ -1292,6 +1333,59 @@ mod tests {
             validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
             TOO_MANY_UPSTREAM_COPIES
         );
+    }
+
+    #[test]
+    fn validate_metadata_gates_upstream_copy_fill_tables() {
+        let admit = |fill: &str| {
+            let body = upstream_metadata_json(&format!(
+                r#"{{"url": "https://example.com/a.zip", "checksum": "sha256:{UPSTREAM_SHA}", "format": "zip", "copy": [{{"from": "v.h.in", "to": "v.h", "fill": {fill}}}]}}"#
+            ));
+            validate_metadata("cabin-ports", "fmt", "1.0.0", REV, body.as_bytes()).map(|_| ())
+        };
+        let at_caps = (0..MAX_UPSTREAM_FILL_KEYS)
+            .map(|i| {
+                format!(
+                    r#""_{i:0>63}": "{}""#,
+                    "v".repeat(MAX_UPSTREAM_FILL_VALUE_BYTES)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        for fill in [
+            r#"{"HAVE_X": true, "V_1": "1.0", "_off": false}"#,
+            &format!("{{{at_caps}}}"),
+        ] {
+            assert_eq!(admit(fill), Ok(()), "{fill}");
+        }
+        let too_many = (0..=MAX_UPSTREAM_FILL_KEYS)
+            .map(|i| format!(r#""K{i}": true"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        for fill in [
+            "{}".to_owned(),
+            format!("{{{too_many}}}"),
+            r#"{"1A": true}"#.to_owned(),
+            r#"{"A-B": true}"#.to_owned(),
+            r#"{"": true}"#.to_owned(),
+            format!(
+                r#"{{"{}": true}}"#,
+                "K".repeat(MAX_UPSTREAM_FILL_KEY_BYTES + 1)
+            ),
+            format!(
+                r#"{{"V": "{}"}}"#,
+                "v".repeat(MAX_UPSTREAM_FILL_VALUE_BYTES + 1)
+            ),
+            r#"{"V": "a\u0000b"}"#.to_owned(),
+            r#"{"V": 1}"#.to_owned(),
+            r#"{"V": null}"#.to_owned(),
+            r#"{"V": ["1"]}"#.to_owned(),
+            r#"{"Z": true, "A": "1"}"#.to_owned(),
+        ] {
+            assert_eq!(admit(&fill), Err(INVALID_UPSTREAM_FILL), "{fill}");
+        }
+        // Not a table at all: the generic non-canonical 400.
+        assert_eq!(admit(r#""V""#), Err(METADATA_NOT_CANONICAL));
     }
 
     #[test]

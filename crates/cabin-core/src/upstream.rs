@@ -15,6 +15,7 @@
 //! HTTPS and the archive format is declared explicitly instead of
 //! inferred from the URL.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use camino::Utf8PathBuf;
@@ -105,6 +106,23 @@ pub enum UpstreamError {
          normalization-folded, and one path must not be a parent directory of the other)"
     )]
     ConflictingEmptyFilePath { path: String, other: String },
+    #[error("upstream copy to {to:?} declares an empty `fill` table; omit `fill` for a plain copy")]
+    EmptyFill { to: String },
+    #[error(
+        "too many `fill` keys ({count}) in one upstream copy step: at most {MAX_FILL_KEYS} are \
+         supported"
+    )]
+    TooManyFillKeys { count: usize },
+    #[error(
+        "upstream copy `fill` key {key:?} must be a C identifier (`[A-Za-z_][A-Za-z0-9_]*`) of at \
+         most {MAX_FILL_KEY_BYTES} bytes"
+    )]
+    InvalidFillKey { key: String },
+    #[error(
+        "upstream copy `fill` value for {key:?} must be at most {MAX_FILL_VALUE_BYTES} bytes and \
+         contain no NUL"
+    )]
+    InvalidFillValue { key: String },
 }
 
 /// Byte cap on the upstream URL's normalized serialization: a
@@ -139,6 +157,17 @@ pub const MAX_EMPTY_FILES: usize = 16;
 /// lever on whoever rebuilds the tree, since every declared patch's
 /// bytes are held while it is applied.
 pub const MAX_PATCH_BYTES: usize = 1024 * 1024;
+
+/// Caps on one copy step's `fill` table: keys, key bytes, and string
+/// value bytes.  Sized so the tables of [`MAX_COPY_STEPS`] steps at the
+/// caps fit the registry's 1 MiB metadata frame with room to spare:
+/// JSON escapes a control byte in six, so one entry of the indented
+/// canonical document renders in about 850 bytes at most, and 16 * 64
+/// of them in 850 KiB.  The longest
+/// value a foundation port's configured header needs is about 30 bytes.
+pub const MAX_FILL_KEYS: usize = 64;
+pub const MAX_FILL_KEY_BYTES: usize = 64;
+pub const MAX_FILL_VALUE_BYTES: usize = 128;
 
 /// Declared container format of the pinned upstream archive.  The
 /// set matches what foundation-port recipes need today; anything
@@ -179,11 +208,45 @@ impl fmt::Display for UpstreamFormat {
 /// One declarative file placement applied to the extracted upstream
 /// tree: copy `from` to `to`, both validated non-empty safe relative
 /// paths so neither can escape the source root.  A static
-/// file-to-file copy, never a build script or codegen hook.
+/// file-to-file copy, never a build script or codegen hook; with a
+/// `fill` table, `from` is a template whose placeholders take the
+/// table's literal values (`cabin-artifact` does the substitution).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UpstreamCopy {
     from: Utf8PathBuf,
     to: Utf8PathBuf,
+    /// Empty for a plain copy; never empty once declared
+    /// ([`UpstreamCopy::with_fill`]), so absence round-trips.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    fill: BTreeMap<String, FillValue>,
+}
+
+/// One `fill` value: a string substituted verbatim, or a boolean that
+/// turns a `#cmakedefine` on or off and is a `#cmakedefine01`'s 1 or 0.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum FillValue {
+    String(String),
+    Bool(bool),
+}
+
+impl<'de> Deserialize<'de> for FillValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = FillValue;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a string or a boolean")
+            }
+            fn visit_bool<E>(self, value: bool) -> Result<FillValue, E> {
+                Ok(FillValue::Bool(value))
+            }
+            fn visit_str<E>(self, value: &str) -> Result<FillValue, E> {
+                Ok(FillValue::String(value.to_owned()))
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
 }
 
 impl UpstreamCopy {
@@ -211,7 +274,47 @@ impl UpstreamCopy {
                 to: to.into_string(),
             });
         }
-        Ok(Self { from, to })
+        Ok(Self {
+            from,
+            to,
+            fill: BTreeMap::new(),
+        })
+    }
+
+    /// Make the step fill `from`'s placeholders from `fill`.
+    ///
+    /// # Errors
+    /// [`UpstreamError::EmptyFill`], [`UpstreamError::TooManyFillKeys`],
+    /// [`UpstreamError::InvalidFillKey`] for a key that is not a C
+    /// identifier of at most [`MAX_FILL_KEY_BYTES`] bytes, or
+    /// [`UpstreamError::InvalidFillValue`] for a string value over
+    /// [`MAX_FILL_VALUE_BYTES`] bytes or holding a NUL.
+    pub fn with_fill(self, fill: BTreeMap<String, FillValue>) -> Result<Self, UpstreamError> {
+        if fill.is_empty() {
+            return Err(UpstreamError::EmptyFill {
+                to: self.to.into_string(),
+            });
+        }
+        if fill.len() > MAX_FILL_KEYS {
+            return Err(UpstreamError::TooManyFillKeys { count: fill.len() });
+        }
+        for (key, value) in &fill {
+            let identifier = key.len() <= MAX_FILL_KEY_BYTES
+                && key.bytes().enumerate().all(|(index, byte)| {
+                    byte == b'_'
+                        || byte.is_ascii_alphabetic()
+                        || (index > 0 && byte.is_ascii_digit())
+                });
+            if !identifier || key.is_empty() {
+                return Err(UpstreamError::InvalidFillKey { key: key.clone() });
+            }
+            if let FillValue::String(value) = value
+                && (value.len() > MAX_FILL_VALUE_BYTES || value.contains('\0'))
+            {
+                return Err(UpstreamError::InvalidFillValue { key: key.clone() });
+            }
+        }
+        Ok(Self { fill, ..self })
     }
 
     #[must_use]
@@ -222,6 +325,12 @@ impl UpstreamCopy {
     #[must_use]
     pub fn to(&self) -> &camino::Utf8Path {
         &self.to
+    }
+
+    /// The declared `fill` table, empty for a plain copy.
+    #[must_use]
+    pub fn fill(&self) -> &BTreeMap<String, FillValue> {
+        &self.fill
     }
 }
 
@@ -669,6 +778,8 @@ struct RawUpstream {
 struct RawCopy {
     from: String,
     to: String,
+    #[serde(default)]
+    fill: Option<BTreeMap<String, FillValue>>,
 }
 
 impl<'de> Deserialize<'de> for UpstreamProvenance {
@@ -677,7 +788,13 @@ impl<'de> Deserialize<'de> for UpstreamProvenance {
         let copies = raw
             .copy
             .into_iter()
-            .map(|step| UpstreamCopy::new(step.from, step.to))
+            .map(|step| {
+                let copy = UpstreamCopy::new(step.from, step.to)?;
+                match step.fill {
+                    Some(fill) => copy.with_fill(fill),
+                    None => Ok(copy),
+                }
+            })
             .collect::<Result<Vec<_>, _>>()
             .map_err(D::Error::custom)?;
         Self::new(
@@ -1396,6 +1513,82 @@ mod tests {
         assert!(serde_json::from_str::<UpstreamProvenance>(&bad_url).is_err());
         let bad_copy = json.replace("\"from\":\"a\"", "\"from\":\"../a\"");
         assert!(serde_json::from_str::<UpstreamProvenance>(&bad_copy).is_err());
+    }
+
+    fn fill_of(entries: &[(&str, FillValue)]) -> BTreeMap<String, FillValue> {
+        entries
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), value.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn fill_tables_are_validated() {
+        let copy = || UpstreamCopy::new("config.h.in".into(), "config.h".into()).unwrap();
+        let on = FillValue::Bool(true);
+        let long_key = "K".repeat(MAX_FILL_KEY_BYTES + 1);
+        for key in ["", "1A", "A-B", "A B", "A.B", "\u{e9}", long_key.as_str()] {
+            let err = copy().with_fill(fill_of(&[(key, on.clone())])).unwrap_err();
+            assert_matches!(err, UpstreamError::InvalidFillKey { .. }, "{key:?}");
+        }
+        for value in ["v".repeat(MAX_FILL_VALUE_BYTES + 1), "a\0b".to_owned()] {
+            let err = copy()
+                .with_fill(fill_of(&[("A", FillValue::String(value))]))
+                .unwrap_err();
+            assert_matches!(err, UpstreamError::InvalidFillValue { .. });
+        }
+        let err = copy().with_fill(BTreeMap::new()).unwrap_err();
+        assert_matches!(err, UpstreamError::EmptyFill { .. });
+        let too_many: BTreeMap<_, _> = (0..=MAX_FILL_KEYS)
+            .map(|i| (format!("K{i}"), on.clone()))
+            .collect();
+        let err = copy().with_fill(too_many).unwrap_err();
+        assert_matches!(err, UpstreamError::TooManyFillKeys { count: 65 });
+
+        // The caps themselves are accepted.
+        let at_caps: BTreeMap<_, _> = (0..MAX_FILL_KEYS)
+            .map(|i| {
+                let key = format!("_{i:0>63}");
+                (key, FillValue::String("v".repeat(MAX_FILL_VALUE_BYTES)))
+            })
+            .collect();
+        assert_eq!(copy().with_fill(at_caps).unwrap().fill().len(), 64);
+    }
+
+    #[test]
+    fn fill_serializes_sorted_and_round_trips() {
+        let copy = UpstreamCopy::new("v.h.in".into(), "v.h".into())
+            .unwrap()
+            .with_fill(fill_of(&[
+                ("ZED", FillValue::Bool(false)),
+                ("A_1", FillValue::String("0.31".into())),
+            ]))
+            .unwrap();
+        let declared =
+            UpstreamProvenance::new(URL, CHECKSUM, "zip", None, vec![copy], Vec::new()).unwrap();
+        let json = serde_json::to_string(&declared).unwrap();
+        assert!(
+            json.ends_with(
+                r#""copy":[{"from":"v.h.in","to":"v.h","fill":{"A_1":"0.31","ZED":false}}]}"#
+            ),
+            "{json}"
+        );
+        let back: UpstreamProvenance = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, declared);
+
+        // Stored documents are validated like manifests: an empty
+        // table, a value of another type, and a bad key never load.
+        for bad in [
+            r#""fill":{}"#,
+            r#""fill":{"A_1":1}"#,
+            r#""fill":{"1A":true}"#,
+        ] {
+            let json = json.replace(r#""fill":{"A_1":"0.31","ZED":false}"#, bad);
+            assert!(
+                serde_json::from_str::<UpstreamProvenance>(&json).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
