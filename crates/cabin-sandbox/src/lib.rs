@@ -160,7 +160,7 @@ pub enum SandboxError {
     /// The platform cannot confine the program, so it was not started.
     #[error("cannot confine the program on this system: {0}")]
     Unavailable(String),
-    #[error("failed to run {}: {source}", program.display())]
+    #[error("failed to run {}", program.display())]
     Run {
         program: PathBuf,
         #[source]

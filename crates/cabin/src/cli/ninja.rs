@@ -391,7 +391,10 @@ fn emit_sysroot_diagnostic(req: &NinjaInvocationRequest<'_>, profile_build_root:
                 ));
             }
             Ok(_) => {}
-            Err(error) => tracing::debug!(%error, "the sysroot probe could not run"),
+            Err(error) => {
+                let error = anyhow::Error::new(error);
+                tracing::debug!(error = %format_args!("{error:#}"), "the sysroot probe could not run");
+            }
         }
     }
 }

@@ -246,3 +246,16 @@ fn a_build_dir_without_an_owner_record_is_left_alone() {
     assert!(plain.join(".gitignore").is_file());
     assert!(!plain.join("dev").exists());
 }
+
+/// A failure to read the owner record shows its OS error once.
+#[test]
+fn an_unreadable_owner_record_shows_its_cause_once() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path().join("ws");
+    write_workspace(&ws, true);
+    let build = tmp.path().join("build");
+    fs::create_dir_all(build.join(".cabin-workspace")).unwrap();
+    let assert = cabin_in(&ws, &["clean"], &build).failure().stdout("");
+    let stderr = stderr_with_wrapping_joined(&assert);
+    assert_eq!(stderr.matches("(oserror").count(), 1, "{stderr}");
+}

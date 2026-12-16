@@ -6,14 +6,14 @@ use thiserror::Error;
 /// or as `compile_commands.json`.
 #[derive(Debug, Error)]
 pub enum NinjaError {
-    #[error("failed to write {path}: {source}", path = path.display())]
+    #[error("failed to write {path}", path = path.display())]
     Io {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
 
-    #[error("failed to serialize compile_commands.json: {0}")]
+    #[error("failed to serialize compile_commands.json")]
     Json(#[from] serde_json::Error),
 
     /// A path token carried a literal `\n`, `\r`, or NUL.  Ninja has

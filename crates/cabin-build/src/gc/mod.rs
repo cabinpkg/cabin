@@ -107,7 +107,7 @@ pub enum GcError {
     )]
     UnsupportedVersion { path: PathBuf, found: u32 },
 
-    #[error("failed to access {}: {source}", path.display())]
+    #[error("failed to access {}", path.display())]
     Io {
         path: PathBuf,
         #[source]

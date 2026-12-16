@@ -176,7 +176,7 @@ pub enum Step {
 /// A probe that could not ask its question.
 #[derive(Debug, Error)]
 pub enum ProbeError {
-    #[error("failed to prepare probe directory {path}: {source}")]
+    #[error("failed to prepare probe directory {path}")]
     Scratch {
         path: Utf8PathBuf,
         #[source]

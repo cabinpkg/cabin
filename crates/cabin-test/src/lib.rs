@@ -920,7 +920,7 @@ fn xml_text(output: &[u8]) -> String {
 #[derive(Debug, Error)]
 pub enum TestRunError {
     /// Waiting for a running test executable to exit failed.
-    #[error("failed to wait for test target `{package}:{target}` ({}): {source}", .executable.display())]
+    #[error("failed to wait for test target `{package}:{target}` ({})", .executable.display())]
     Wait {
         package: String,
         target: String,
@@ -929,7 +929,7 @@ pub enum TestRunError {
         source: io::Error,
     },
     /// Killing a test executable that ran past its timeout failed.
-    #[error("failed to kill timed-out test target `{package}:{target}` ({}): {source}", .executable.display())]
+    #[error("failed to kill timed-out test target `{package}:{target}` ({})", .executable.display())]
     Kill {
         package: String,
         target: String,
@@ -938,12 +938,12 @@ pub enum TestRunError {
         source: io::Error,
     },
     /// Reading stdout / stderr from the child process failed.
-    #[error("failed to read captured test output: {0}")]
+    #[error("failed to read captured test output")]
     OutputIo(#[source] io::Error),
     /// Writing captured stdout / stderr to the sink failed.  The
     /// runner stops at the first failure rather than continuing
     /// silently.
-    #[error("failed to write captured test output: {0}")]
+    #[error("failed to write captured test output")]
     SinkIo(#[source] io::Error),
 }
 

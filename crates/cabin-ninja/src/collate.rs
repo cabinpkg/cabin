@@ -33,14 +33,14 @@ use crate::writer::write_if_changed;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CollateError {
-    #[error("failed to read {path}: {source}", path = path.display())]
+    #[error("failed to read {path}", path = path.display())]
     Read {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
 
-    #[error("{path} is not what Cabin or the compiler's module scanner writes: {source}", path = path.display())]
+    #[error("{path} is not what Cabin or the compiler's module scanner writes", path = path.display())]
     Parse {
         path: PathBuf,
         #[source]

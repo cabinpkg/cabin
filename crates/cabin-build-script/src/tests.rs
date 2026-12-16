@@ -333,7 +333,7 @@ fn a_script_reports_through_its_result_file_from_inside_its_grants() {
     // standard output.
     let outputs = run(&script).unwrap_or_else(|error| {
         let printed = fs::read_to_string(fixture.dir.join("stdout"));
-        panic!("{error}\n{}", printed.unwrap_or_default())
+        panic!("{error:?}\n{}", printed.unwrap_or_default())
     });
 
     let out = fixture.out();
@@ -466,7 +466,7 @@ fn a_failed_run_leaves_no_result() {
             );
             assert_eq!(log, fixture.dir.join("stderr"));
         }
-        other => panic!("{other}"),
+        other => panic!("{other:?}"),
     }
     // The run before it answers no longer: its output is gone.
     assert!(load(&script).is_none());
@@ -561,7 +561,7 @@ fn what_a_script_links_into_its_directories_is_refused() {
         let link = fixture.dir.join(link);
         match run(&fixture.script()).unwrap_err() {
             Error::Link(path) => assert_eq!(path, link),
-            other => panic!("{other}"),
+            other => panic!("{other:?}"),
         }
         // Nor may a directory itself have become one.
         let refused = crate::scan(link.as_std_path()).unwrap_err();
