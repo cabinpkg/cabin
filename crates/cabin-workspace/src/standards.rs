@@ -454,38 +454,59 @@ pub open spec fn reached_accept<S: Ord>(
     forall|to: usize| to < own.len() && #[trigger] reaches(graph, node, to) ==> own[to as int].accepts(level)
 }
 
-/// The nodes `node` reaches are itself and what its successors reach.
-proof fn lemma_reached_accept_unfolds<S: Ord>(
+/// Every node `node` reaches that `own` has a requirement for has one
+/// that `holds`.
+pub open spec fn reached_all<S: Ord>(
     graph: Seq<Vec<usize>>,
     own: Seq<Requirement<S>>,
     node: usize,
-    level: S,
+    holds: spec_fn(Requirement<S>) -> bool,
+) -> bool {
+    forall|to: usize| to < own.len() && #[trigger] reaches(graph, node, to) ==> holds(own[to as int])
+}
+
+/// Imposing nothing.
+pub open spec fn unconstrained<S>() -> spec_fn(Requirement<S>) -> bool {
+    |requirement: Requirement<S>| requirement is Unconstrained
+}
+
+/// Unbounded above: nothing, or a minimum alone.
+pub open spec fn open_above<S>() -> spec_fn(Requirement<S>) -> bool {
+    |requirement: Requirement<S>| requirement is Unconstrained || requirement is Min
+}
+
+/// The nodes `node` reaches are itself and what its successors reach.
+proof fn lemma_reached_all_unfolds<S: Ord>(
+    graph: Seq<Vec<usize>>,
+    own: Seq<Requirement<S>>,
+    node: usize,
+    holds: spec_fn(Requirement<S>) -> bool,
 )
     requires
         in_bounds(graph),
         own.len() == graph.len(),
         node < graph.len(),
     ensures
-        reached_accept(graph, own, node, level) <==> own[node as int].accepts(level) && forall|k: int|
-            0 <= k < graph[node as int]@.len() ==> reached_accept(
+        reached_all(graph, own, node, holds) <==> holds(own[node as int]) && forall|k: int|
+            0 <= k < graph[node as int]@.len() ==> reached_all(
                 graph,
                 own,
                 #[trigger] graph[node as int]@[k],
-                level,
+                holds,
             ),
 {
     let successors = graph[node as int]@;
-    if reached_accept(graph, own, node, level) {
+    if reached_all(graph, own, node, holds) {
         assert(is_path(graph, seq![node]) && seq![node][0] == node && seq![node].last() == node);
         assert(reaches(graph, node, node));
-        assert forall|k: int| 0 <= k < successors.len() implies reached_accept(
+        assert forall|k: int| 0 <= k < successors.len() implies reached_all(
             graph,
             own,
             #[trigger] successors[k],
-            level,
+            holds,
         ) by {
-            assert forall|to: usize| to < own.len() && #[trigger] reaches(graph, successors[k], to) implies own[to as int].accepts(
-                level,
+            assert forall|to: usize| to < own.len() && #[trigger] reaches(graph, successors[k], to) implies holds(
+                own[to as int],
             ) by {
                 let path = choose|path: Seq<usize>|
                     #[trigger] is_path(graph, path) && path[0] == successors[k] && path.last() == to;
@@ -507,10 +528,10 @@ proof fn lemma_reached_accept_unfolds<S: Ord>(
             }
         }
     }
-    if own[node as int].accepts(level) && forall|k: int|
-        0 <= k < successors.len() ==> reached_accept(graph, own, #[trigger] successors[k], level) {
-        assert forall|to: usize| to < own.len() && #[trigger] reaches(graph, node, to) implies own[to as int].accepts(
-            level,
+    if holds(own[node as int]) && forall|k: int|
+        0 <= k < successors.len() ==> reached_all(graph, own, #[trigger] successors[k], holds) {
+        assert forall|to: usize| to < own.len() && #[trigger] reaches(graph, node, to) implies holds(
+            own[to as int],
         ) by {
             let path = choose|path: Seq<usize>|
                 #[trigger] is_path(graph, path) && path[0] == node && path.last() == to;
@@ -530,10 +551,33 @@ proof fn lemma_reached_accept_unfolds<S: Ord>(
                 }
                 assert(shorter[0] == successors[k] && shorter.last() == to);
                 assert(reaches(graph, successors[k], to));
-                assert(reached_accept(graph, own, successors[k], level));
+                assert(reached_all(graph, own, successors[k], holds));
             }
         }
     }
+}
+
+/// [`lemma_reached_all_unfolds`] for accepting `level`.
+proof fn lemma_reached_accept_unfolds<S: Ord>(
+    graph: Seq<Vec<usize>>,
+    own: Seq<Requirement<S>>,
+    node: usize,
+    level: S,
+)
+    requires
+        in_bounds(graph),
+        own.len() == graph.len(),
+        node < graph.len(),
+    ensures
+        reached_accept(graph, own, node, level) <==> own[node as int].accepts(level) && forall|k: int|
+            0 <= k < graph[node as int]@.len() ==> reached_accept(
+                graph,
+                own,
+                #[trigger] graph[node as int]@[k],
+                level,
+            ),
+{
+    lemma_reached_all_unfolds(graph, own, node, |requirement: Requirement<S>| requirement.accepts(level));
 }
 
 /// T2, C1, C2: requirements only grow.  With every edge kept and no
@@ -602,12 +646,24 @@ impl<S: Copy + Ord> Joining<S> {
         }
     }
 
+    /// Nothing folded so far imposes anything.
+    spec fn free(self) -> bool {
+        self.forbidden is None && self.bounds is None
+    }
+
+    /// Nothing folded so far forbids or bounds above.
+    spec fn open(self) -> bool {
+        self.forbidden is None && (self.bounds matches Some(bounds) ==> bounds.1 is None)
+    }
+
     /// Fold in one contribution.  A bound moves only for a strictly
     /// tighter one, so the earliest contributor to attain it is kept.
     fn join(self, requirement: Requirement<S>, from: Contributor) -> (joined: Self)
         ensures
             obeys_cmp::<S>() ==> forall|level: S|
                 #[trigger] joined.accepts(level) == (self.accepts(level) && requirement.accepts(level)),
+            joined.free() <==> self.free() && unconstrained()(requirement),
+            joined.open() <==> self.open() && open_above()(requirement),
     {
         proof {
             if obeys_cmp::<S>() {
@@ -663,6 +719,8 @@ impl<S: Copy + Ord> Joining<S> {
         ensures
             obeys_cmp::<S>() ==> forall|level: S|
                 #[trigger] composed.requirement.accepts(level) == self.accepts(level),
+            unconstrained()(composed.requirement) <==> self.free(),
+            open_above()(composed.requirement) <==> self.open(),
     {
         proof {
             if obeys_cmp::<S>() {
@@ -704,6 +762,19 @@ spec fn successors_accept<S: Ord>(
         0 <= k < count ==> composed[#[trigger] graph[node as int]@[k] as int].requirement.accepts(level)
 }
 
+/// The first `count` successors of `node` have composed requirements
+/// that `holds`.
+spec fn successors_all<S: Ord>(
+    graph: Seq<Vec<usize>>,
+    composed: Seq<Composed<S>>,
+    node: usize,
+    count: int,
+    holds: spec_fn(Requirement<S>) -> bool,
+) -> bool {
+    forall|k: int|
+        0 <= k < count ==> holds(composed[#[trigger] graph[node as int]@[k] as int].requirement)
+}
+
 /// `node`'s own requirement joined with its successors' composed
 /// ones: the node first, then the successors as listed.
 fn compose_node<S: Copy + Ord>(
@@ -721,6 +792,20 @@ fn compose_node<S: Copy + Ord>(
         obeys_cmp::<S>() ==> forall|level: S|
             #[trigger] result.requirement.accepts(level) == (own@[node as int].accepts(level)
                 && successors_accept(graph@, composed@, node, graph@[node as int]@.len() as int, level)),
+        unconstrained()(result.requirement) <==> unconstrained()(own@[node as int]) && successors_all(
+            graph@,
+            composed@,
+            node,
+            graph@[node as int]@.len() as int,
+            unconstrained(),
+        ),
+        open_above()(result.requirement) <==> open_above()(own@[node as int]) && successors_all(
+            graph@,
+            composed@,
+            node,
+            graph@[node as int]@.len() as int,
+            open_above(),
+        ),
 {
     let successors = &graph[node];
     let mut joining = Joining { forbidden: None, bounds: None }.join(own[node], Contributor::Own);
@@ -732,6 +817,20 @@ fn compose_node<S: Copy + Ord>(
             node < graph@.len(),
             successors@ == graph@[node as int]@,
             k <= successors@.len(),
+            joining.free() <==> unconstrained()(own@[node as int]) && successors_all(
+                graph@,
+                composed@,
+                node,
+                k as int,
+                unconstrained(),
+            ),
+            joining.open() <==> open_above()(own@[node as int]) && successors_all(
+                graph@,
+                composed@,
+                node,
+                k as int,
+                open_above(),
+            ),
             obeys_cmp::<S>() ==> forall|level: S|
                 #[trigger] joining.accepts(level) == (own@[node as int].accepts(level) && successors_accept(
                     graph@,
@@ -746,6 +845,7 @@ fn compose_node<S: Copy + Ord>(
         let ghost before = joining;
         joining = joining.join(composed[successor].requirement, Contributor::Dependency(successor));
         proof {
+            assert(graph@[node as int]@[k as int] == successor);
             if obeys_cmp::<S>() {
                 assert forall|level: S|
                     #[trigger] joining.accepts(level) == (own@[node as int].accepts(level) && successors_accept(
@@ -757,7 +857,6 @@ fn compose_node<S: Copy + Ord>(
                     )) by {
                     assert(joining.accepts(level) == (before.accepts(level)
                         && composed@[successor as int].requirement.accepts(level)));
-                    assert(graph@[node as int]@[k as int] == successor);
                 }
             }
         }
@@ -766,13 +865,88 @@ fn compose_node<S: Copy + Ord>(
     joining.finish()
 }
 
+/// `node`'s composed requirement `holds` exactly when the own
+/// requirement of every node it reaches does.
+spec fn shaped<S: Ord>(
+    graph: Seq<Vec<usize>>,
+    own: Seq<Requirement<S>>,
+    composed: Seq<Composed<S>>,
+    node: usize,
+    holds: spec_fn(Requirement<S>) -> bool,
+) -> bool {
+    holds(composed[node as int].requirement) <==> reached_all(graph, own, node, holds)
+}
+
+/// What [`compose_node`] joined for the `p`th node of `order` is
+/// [`shaped`], when the nodes before it are, and they stay so with it
+/// stored.
+proof fn lemma_node_shaped<S: Ord>(
+    graph: Seq<Vec<usize>>,
+    own: Seq<Requirement<S>>,
+    composed: Seq<Composed<S>>,
+    order: Seq<usize>,
+    p: int,
+    joined: Composed<S>,
+    holds: spec_fn(Requirement<S>) -> bool,
+)
+    requires
+        in_bounds(graph),
+        own.len() == graph.len(),
+        composed.len() == graph.len(),
+        topological(graph, order),
+        0 <= p < order.len(),
+        forall|q: int| 0 <= q < p ==> shaped(graph, own, composed, #[trigger] order[q], holds),
+        holds(joined.requirement) <==> holds(own[order[p] as int]) && successors_all(
+            graph,
+            composed,
+            order[p],
+            graph[order[p] as int]@.len() as int,
+            holds,
+        ),
+    ensures
+        forall|q: int|
+            0 <= q < p + 1 ==> shaped(
+                graph,
+                own,
+                composed.update(order[p] as int, joined),
+                #[trigger] order[q],
+                holds,
+            ),
+{
+    let node = order[p];
+    let successors = graph[node as int]@;
+    let stored = composed.update(node as int, joined);
+    lemma_reached_all_unfolds(graph, own, node, holds);
+    assert forall|k: int| 0 <= k < successors.len() implies (holds(
+        composed[#[trigger] successors[k] as int].requirement,
+    ) <==> reached_all(graph, own, successors[k], holds)) by {
+        assert(is_edge(graph, node, successors[k]));
+        assert(order.contains(successors[k]));
+        let q = choose|q: int| 0 <= q < order.len() && order[q] == successors[k];
+        assert(is_edge(graph, order[p], order[q]));
+    }
+    assert forall|q: int| 0 <= q < p + 1 implies shaped(
+        graph,
+        own,
+        stored,
+        #[trigger] order[q],
+        holds,
+    ) by {
+        if q < p {
+            assert(order[q] != order[p]);
+        }
+    }
+}
+
 /// D10 for one language: every node's own requirement joined with the
 /// composed requirements of its successors, or a cycle of `graph`.
 /// `graph[node]` lists the successors of `node`, its public
 /// dependencies.
 ///
 /// A level satisfies a node's composed requirement exactly when it
-/// satisfies the own requirement of every node that one reaches.
+/// satisfies the own requirement of every node that one reaches.  That
+/// requirement is `Unconstrained` exactly when each of those is, and
+/// unbounded above exactly when each is.
 /// Requirements come back only for a graph without a cycle, and
 /// `None` when an edge names no node or `own` is not one requirement
 /// for each node.
@@ -788,6 +962,16 @@ fn compose<S: Copy + Ord>(graph: &[Vec<usize>], own: &[Requirement<S>]) -> (resu
                 &&& obeys_cmp::<S>() ==> forall|node: usize, level: S|
                     node < graph@.len() ==> (#[trigger] composed@[node as int].requirement.accepts(level)
                         <==> reached_accept(graph@, own@, node, level))
+                &&& forall|node: usize|
+                    node < graph@.len() ==> #[trigger] shaped(
+                        graph@,
+                        own@,
+                        composed@,
+                        node,
+                        unconstrained(),
+                    )
+                &&& forall|node: usize|
+                    node < graph@.len() ==> #[trigger] shaped(graph@, own@, composed@, node, open_above())
             },
             Some(Err(cycle)) => is_cycle(graph@, cycle@),
             None => true,
@@ -821,11 +1005,17 @@ fn compose<S: Copy + Ord>(graph: &[Vec<usize>], own: &[Requirement<S>]) -> (resu
             obeys_cmp::<S>() ==> forall|q: int, level: S|
                 0 <= q < p ==> (#[trigger] composed@[order@[q] as int].requirement.accepts(level)
                     <==> reached_accept(graph@, own@, order@[q], level)),
+            forall|q: int|
+                0 <= q < p ==> shaped(graph@, own@, composed@, #[trigger] order@[q], unconstrained()),
+            forall|q: int|
+                0 <= q < p ==> shaped(graph@, own@, composed@, #[trigger] order@[q], open_above()),
         decreases order@.len() - p,
     {
         let node = order[p];
         let joined = compose_node(graph, own, &composed, node);
         proof {
+            lemma_node_shaped(graph@, own@, composed@, order@, p as int, joined, unconstrained());
+            lemma_node_shaped(graph@, own@, composed@, order@, p as int, joined, open_above());
             if obeys_cmp::<S>() {
                 assert forall|level: S|
                     #[trigger] joined.requirement.accepts(level) <==> reached_accept(graph@, own@, node, level) by {
@@ -858,6 +1048,26 @@ fn compose<S: Copy + Ord>(graph: &[Vec<usize>], own: &[Requirement<S>]) -> (resu
                 assert(order@.contains(node));
                 let q = choose|q: int| 0 <= q < order@.len() && order@[q] == node;
             }
+        }
+        assert forall|node: usize| node < graph@.len() implies #[trigger] shaped(
+            graph@,
+            own@,
+            composed@,
+            node,
+            unconstrained(),
+        ) by {
+            assert(order@.contains(node));
+            let q = choose|q: int| 0 <= q < order@.len() && order@[q] == node;
+        }
+        assert forall|node: usize| node < graph@.len() implies #[trigger] shaped(
+            graph@,
+            own@,
+            composed@,
+            node,
+            open_above(),
+        ) by {
+            assert(order@.contains(node));
+            let q = choose|q: int| 0 <= q < order@.len() && order@[q] == node;
         }
     }
     Some(Ok(composed))
