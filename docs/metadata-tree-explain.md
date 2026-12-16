@@ -90,12 +90,16 @@ Five subcommands:
 ### `cabin explain package <name>`
 
 Reports the resolved package's source provenance plus the minimal paths from selected roots that
-reach it, through packages the selected features include.  Paths are sorted by length, then by
-their package names compared step by step, so the answer is deterministic.  At
-most 64 shortest paths are kept per selected root (diamond-shaped graphs otherwise double the count
-with every layer); when a root had more, the human output says so and the JSON carries
-`"paths_truncated": true` (the field is omitted otherwise).  The `is_selected_root` flag
-distinguishes "this package is itself a root" from "this package was pulled in by a root".
+reach it, through the package dependencies active in each build: once a path takes a build
+dependency, it continues with the features and for the platform of the
+[build for the build machine](target-dependencies.md#evaluation-context).  A path shows that the
+package is available there; a normal dependency is compiled only when a target lists it in
+[`deps`](targets.md#manifest-syntax).  Paths are sorted by length, then by their package names
+compared step by step, so the answer is deterministic.  At most 64 shortest paths are kept per
+selected root (diamond-shaped graphs otherwise double the count with every layer); when a root had
+more, the human output says so and the JSON carries `"paths_truncated": true` (the field is omitted
+otherwise).  The `is_selected_root` flag distinguishes "this package is itself a root" from "this
+package was pulled in by a root".
 
 The JSON shape is `{ "kind": "package", "name", "version", "source", "paths": [ [ { "name",
 "version", "edge_kind" }, ... ] ], "is_selected_root", "paths_truncated"? }`.
@@ -128,6 +132,9 @@ array is empty for that invocation.
 
 Reports a feature's enablement on a specific package: whether the resolver enabled it for the
 current selection, what other features it implies, and whether it is in the package's default group.
+A package can build in two contexts with different features; the answer is for
+[the one `cabin metadata` reports](target-dependencies.md#evaluation-context).  A package the
+selection does not reach has no feature enabled, where `cabin metadata` shows its declared defaults.
 The query splits on its *last* `/`, so a scoped package's feature is `fmtlib/fmt/json`; querying
 `default` is supported.
 

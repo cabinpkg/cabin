@@ -1103,9 +1103,24 @@ int main() { std::printf("value=%d\n", util_value()); }
     let build_machine = "cannotplanthe`[build-dependencies]`forthebuildmachine";
     let dir = TempDir::new().unwrap();
     let app = dir.path().join("app");
+    let explain = |query: &[&str]| {
+        run_json(
+            cabin()
+                .current_dir(&app)
+                .args(["explain", "--format", "json"])
+                .args(query),
+        )
+    };
+    let paths_to_helper = || path_names(&explain(&["package", "helper"]));
 
     // Enabled for the build machine only: the program's plan fails.
+    // `cabin explain feature` answers for the `util` the program links.
     write(dir.path(), "", enable);
+    assert_eq!(
+        paths_to_helper(),
+        serde_json::json!([["app", "gen", "util", "helper"]])
+    );
+    assert_eq!(explain(&["feature", "util/with-helper"])["enabled"], false);
     let failed = cabin().current_dir(&app).arg("build").assert().failure();
     let stderr = stderr_with_wrapping_joined(&failed);
     assert_disabled_optional_once(&stderr, "util:util", "helper");
@@ -1114,6 +1129,11 @@ int main() { std::printf("value=%d\n", util_value()); }
 
     // Enabled for the program only: the build machine's plan fails.
     write(dir.path(), enable, "");
+    assert_eq!(
+        paths_to_helper(),
+        serde_json::json!([["app", "util", "helper"]])
+    );
+    assert_eq!(explain(&["feature", "util/with-helper"])["enabled"], true);
     let failed = cabin().current_dir(&app).arg("build").assert().failure();
     let stderr = stderr_with_wrapping_joined(&failed);
     assert_disabled_optional_once(&stderr, "util:util", "helper");

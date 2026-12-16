@@ -133,21 +133,30 @@ pub(crate) fn explain(
         Some(&platform),
         Some(&build_machine),
     )?;
-    let included: std::collections::BTreeSet<usize> = (feature_resolution.included)
-        .union(&build_features.included)
-        .copied()
-        .collect();
 
     let explanation = match &args.command {
         ExplainCommand::Package { name } => {
+            let enabled_optional_deps = crate::cli::enabled_optional_deps_by_package;
+            let (target, build) = (
+                enabled_optional_deps(&feature_resolution),
+                enabled_optional_deps(&build_features),
+            );
             let exp = cabin_explain::explain_package(
                 &graph,
                 &resolved_selection.packages,
                 name,
                 Some(&active_patches),
                 lockfile.as_ref(),
-                Some(&included),
-                Some(&platform),
+                Some(cabin_explain::PathScope {
+                    target: cabin_explain::PathContext {
+                        platform: &platform,
+                        enabled_optional_deps: &target,
+                    },
+                    build: cabin_explain::PathContext {
+                        platform: &build_machine,
+                        enabled_optional_deps: &build,
+                    },
+                }),
             )?;
             cabin_explain::Explanation::Package(exp)
         }
@@ -172,7 +181,14 @@ pub(crate) fn explain(
                 .rsplit_once('/')
                 .map_or_else(|| query.clone(), |(p, _)| p.to_owned());
             let view = if let Some(idx) = graph.index_of(&pkg_name) {
-                let enabled = feature_resolution.for_package(idx).enabled_features.clone();
+                // A package only build dependencies reach has the
+                // features of its build for the build machine.
+                let features = if feature_resolution.included.contains(&idx) {
+                    &feature_resolution
+                } else {
+                    &build_features
+                };
+                let enabled = features.for_package(idx).enabled_features.clone();
                 Some(cabin_explain::cabin_feature_per_package_view::FeatureView { enabled })
             } else {
                 None

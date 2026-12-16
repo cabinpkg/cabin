@@ -83,10 +83,8 @@ impl PackageGraph {
             .position(|p| p.package.name.as_str() == name)
     }
 
-    /// The `kind` dependency edges of `package` active on `platform`,
-    /// the platform of the context that builds `package`.  An
-    /// `optional = true` entry is active only when
-    /// `enabled_optional_deps`, that context's for `package`, names it.
+    /// The `kind` dependency edges of `package` that are
+    /// [active](Self::is_active).
     pub fn active_edges<'g>(
         &'g self,
         package: usize,
@@ -94,19 +92,35 @@ impl PackageGraph {
         platform: &TargetPlatform,
         enabled_optional_deps: &BTreeSet<String>,
     ) -> impl Iterator<Item = &'g DependencyEdge> {
-        let dependent = &self.packages[package];
-        dependent.deps.iter().filter(move |edge| {
-            let name = &self.packages[edge.index].package.name;
-            edge.kind == kind
-                && edge.matches_platform(platform)
-                && (enabled_optional_deps.contains(name.as_str())
-                    || !dependent.package.dependencies.iter().any(|dep| {
+        self.packages[package].deps.iter().filter(move |edge| {
+            edge.kind == kind && self.is_active(package, edge, platform, enabled_optional_deps)
+        })
+    }
+
+    /// Whether `edge`, one of `package`'s, is active on `platform`, the
+    /// platform of the context that builds `package`.  An
+    /// `optional = true` entry is active only when
+    /// `enabled_optional_deps`, that context's for `package`, names it.
+    pub fn is_active(
+        &self,
+        package: usize,
+        edge: &DependencyEdge,
+        platform: &TargetPlatform,
+        enabled_optional_deps: &BTreeSet<String>,
+    ) -> bool {
+        let name = &self.packages[edge.index].package.name;
+        edge.matches_platform(platform)
+            && (enabled_optional_deps.contains(name.as_str())
+                || !self.packages[package]
+                    .package
+                    .dependencies
+                    .iter()
+                    .any(|dep| {
                         dep.optional
                             && dep.kind == edge.kind
                             && dep.name == *name
                             && dep.condition == edge.condition
                     }))
-        })
     }
 
     /// The consumer standards for standard-aware version preference:

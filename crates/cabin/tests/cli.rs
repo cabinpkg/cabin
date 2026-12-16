@@ -228,6 +228,24 @@ fn run_json(cmd: &mut Command) -> serde_json::Value {
     serde_json::from_slice(&out.stdout).expect("command stdout should be valid JSON")
 }
 
+/// The package names on each path of a `cabin explain package`
+/// document.
+fn path_names(explained: &serde_json::Value) -> serde_json::Value {
+    explained["paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|path| {
+            path.as_array()
+                .unwrap()
+                .iter()
+                .map(|step| step["name"].clone())
+                .collect()
+        })
+        .collect::<Vec<serde_json::Value>>()
+        .into()
+}
+
 /// Build a zip archive at `path` from `entries` (each a
 /// `(relative-path, file-body)` pair) and return its lower-case SHA-256
 /// hex digest.  Shared by the registry / vendor / artifact-fetch tests

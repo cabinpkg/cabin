@@ -166,6 +166,56 @@ fn follows(
         && platform.is_none_or(|platform| edge.matches_platform(platform))
 }
 
+/// One of the two contexts a build plans, as [`explain_package`] walks
+/// it.
+#[derive(Debug, Clone, Copy)]
+pub struct PathContext<'a> {
+    /// The platform the context builds for.
+    pub platform: &'a TargetPlatform,
+    /// The optional dependencies feature resolution enabled in it, by
+    /// package.
+    pub enabled_optional_deps: &'a HashMap<usize, BTreeSet<String>>,
+}
+
+/// The dependencies a build plans, which [`explain_package`]'s paths
+/// follow.  A path starts in `target`; a build edge enters `build` and
+/// the path stays there, as a build dependency and everything below it
+/// build for the build machine.
+#[derive(Debug, Clone, Copy)]
+pub struct PathScope<'a> {
+    pub target: PathContext<'a>,
+    pub build: PathContext<'a>,
+}
+
+/// A package in a path, and whether the path reached it in
+/// [`PathScope::build`].
+type PathNode = (usize, bool);
+
+/// The edges out of `node` that `scope` follows - every edge without
+/// one - each with the node it reaches.
+fn followed<'g>(
+    graph: &'g PackageGraph,
+    (package, in_build): PathNode,
+    scope: Option<PathScope<'g>>,
+) -> impl Iterator<Item = (&'g DependencyEdge, PathNode)> {
+    static NONE: BTreeSet<String> = BTreeSet::new();
+    let context = scope.map(|scope| if in_build { scope.build } else { scope.target });
+    let follows = move |edge: &&DependencyEdge| {
+        context.is_none_or(|context| {
+            let enabled = context.enabled_optional_deps.get(&package);
+            graph.is_active(package, edge, context.platform, enabled.unwrap_or(&NONE))
+        })
+    };
+    graph.packages[package]
+        .deps
+        .iter()
+        .filter(follows)
+        .map(move |edge| {
+            let enters_build = scope.is_some() && edge.kind == DependencyKind::Build;
+            (edge, (edge.index, in_build || enters_build))
+        })
+}
+
 /// Build a deterministic [`TreeNode`] forest rooted at
 /// `inputs.roots` (the graph's primary packages when empty).
 /// Every level is sorted, so renderers iterate without
@@ -525,9 +575,8 @@ pub struct FeatureExplanation {
     pub is_default: bool,
 }
 
-/// Build a [`PackageExplanation`] for `name`.  With `included` or
-/// `platform` set, paths run only through those packages and that
-/// platform's edges, as [`TreeInputs`] scopes the tree.
+/// Build a [`PackageExplanation`] for `name`, with paths through what
+/// `scope` follows, or through every edge without one.
 ///
 /// # Errors
 /// Returns [`ExplainError::PackageNotFound`] (with the known package
@@ -540,8 +589,7 @@ pub fn explain_package(
     name: &str,
     active_patches: Option<&cabin_workspace::ActivePatchSet>,
     lockfile: Option<&Lockfile>,
-    included: Option<&BTreeSet<usize>>,
-    platform: Option<&TargetPlatform>,
+    scope: Option<PathScope<'_>>,
 ) -> Result<PackageExplanation, ExplainError> {
     let target_idx = locate_package(graph, name)?;
     let pkg = &graph.packages[target_idx];
@@ -551,8 +599,8 @@ pub fn explain_package(
         lockfile,
         active_patches,
         kind_filter: None,
-        included,
-        platform,
+        included: None,
+        platform: None,
     };
     let source = source_provenance_for(pkg, &inputs);
 
@@ -566,11 +614,10 @@ pub fn explain_package(
     let mut paths: Vec<Vec<ExplainStep>> = Vec::new();
     let mut paths_truncated = false;
     for &root in &effective_roots {
-        let (root_paths, truncated) =
-            shortest_paths_to(graph, root, target_idx, included, platform);
+        let (root_paths, truncated) = shortest_paths_to(graph, root, target_idx, scope);
         paths_truncated |= truncated;
         for path in root_paths {
-            paths.push(materialize_path(graph, &path, included, platform));
+            paths.push(materialize_path(graph, &path, scope));
         }
     }
     paths.sort_by(|a, b| {
@@ -644,35 +691,31 @@ fn known_package_names(graph: &PackageGraph) -> Vec<String> {
 }
 
 /// Walk the graph from `start` to `target` and return the shortest
-/// paths of package indices - at most [`MAX_PATHS_PER_ROOT`] of them,
-/// with the flag saying whether more existed.  The caller labels each
-/// step's edge kind through [`materialize_path`].
+/// paths - at most [`MAX_PATHS_PER_ROOT`] of them, with the flag saying
+/// whether more existed.  The caller labels each step's edge kind
+/// through [`materialize_path`].
 fn shortest_paths_to(
     graph: &PackageGraph,
     start: usize,
     target: usize,
-    included: Option<&BTreeSet<usize>>,
-    platform: Option<&TargetPlatform>,
-) -> (Vec<Vec<usize>>, bool) {
-    if start == target {
+    scope: Option<PathScope<'_>>,
+) -> (Vec<Vec<PathNode>>, bool) {
+    let start = (start, false);
+    if start.0 == target {
         return (vec![vec![start]], false);
     }
     // BFS by depth to find the *shortest* paths first; collect
     // every parent at the depth where the target was reached.
-    let mut depth: BTreeMap<usize, usize> = BTreeMap::new();
-    let mut parents: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut depth: BTreeMap<PathNode, usize> = BTreeMap::new();
+    let mut parents: BTreeMap<PathNode, Vec<PathNode>> = BTreeMap::new();
     depth.insert(start, 0);
-    let mut frontier: Vec<usize> = vec![start];
+    let mut frontier: Vec<PathNode> = vec![start];
     let mut found: bool = false;
     let mut level = 0usize;
     while !frontier.is_empty() && !found {
-        let mut next: Vec<usize> = Vec::new();
+        let mut next: Vec<PathNode> = Vec::new();
         for &node in &frontier {
-            for edge in &graph.packages[node].deps {
-                if !follows(edge, included, platform) {
-                    continue;
-                }
-                let child = edge.index;
+            for (_, child) in followed(graph, node, scope) {
                 let new_depth = level + 1;
                 if let Some(&existing) = depth.get(&child) {
                     // Parallel edges (the same dependency as both normal
@@ -686,7 +729,7 @@ fn shortest_paths_to(
                 }
                 depth.insert(child, new_depth);
                 parents.entry(child).or_default().push(node);
-                if child == target {
+                if child.0 == target {
                     found = true;
                 }
                 next.push(child);
@@ -695,16 +738,17 @@ fn shortest_paths_to(
         frontier = next;
         level += 1;
     }
-    if !depth.contains_key(&target) {
-        return (Vec::new(), false);
-    }
     // Reconstruct the shortest paths by walking parents backwards
     // from target, keeping the partial-path set under the cap at
     // every level so the work stays bounded.
-    let mut paths: Vec<Vec<usize>> = vec![vec![target]];
+    let mut paths: Vec<Vec<PathNode>> = [(target, false), (target, true)]
+        .into_iter()
+        .filter(|node| depth.contains_key(node))
+        .map(|node| vec![node])
+        .collect();
     let mut truncated = false;
     loop {
-        let mut next: Vec<Vec<usize>> = Vec::new();
+        let mut next: Vec<Vec<PathNode>> = Vec::new();
         let mut grew = false;
         for path in &paths {
             let head = *path.first().expect("path is non-empty");
@@ -722,10 +766,20 @@ fn shortest_paths_to(
                 grew = true;
             }
         }
-        if next.len() > MAX_PATHS_PER_ROOT {
-            next.truncate(MAX_PATHS_PER_ROOT);
-            truncated = true;
-        }
+        // The same packages reached in the other context are the same
+        // path to a reader: the cap counts package sequences, and each
+        // keeps one path per context of its first step, which is all
+        // that decides how it extends.
+        let mut kept: BTreeMap<Vec<usize>, [bool; 2]> = BTreeMap::new();
+        next.retain(|path| {
+            let packages: Vec<usize> = path.iter().map(|&(package, _)| package).collect();
+            if kept.len() == MAX_PATHS_PER_ROOT && !kept.contains_key(&packages) {
+                truncated = true;
+                return false;
+            }
+            let seen = &mut kept.entry(packages).or_default()[usize::from(path[0].1)];
+            !std::mem::replace(seen, true)
+        });
         paths = next;
         if !grew {
             break;
@@ -738,26 +792,22 @@ fn shortest_paths_to(
     (paths, truncated)
 }
 
-/// Label each step with the first edge from its parent that the walk's
-/// `included` / `platform` scope follows.
+/// Label each step with the first edge the walk follows to it from its
+/// parent.
 fn materialize_path(
     graph: &PackageGraph,
-    path: &[usize],
-    included: Option<&BTreeSet<usize>>,
-    platform: Option<&TargetPlatform>,
+    path: &[PathNode],
+    scope: Option<PathScope<'_>>,
 ) -> Vec<ExplainStep> {
     let mut out: Vec<ExplainStep> = Vec::with_capacity(path.len());
-    for (i, &idx) in path.iter().enumerate() {
-        let pkg = &graph.packages[idx];
+    for (i, &node) in path.iter().enumerate() {
+        let pkg = &graph.packages[node.0];
         let edge_kind = if i == 0 {
             None
         } else {
-            let parent = &graph.packages[path[i - 1]];
-            parent
-                .deps
-                .iter()
-                .find(|e| e.index == idx && follows(e, included, platform))
-                .map(|e| e.kind.as_str())
+            followed(graph, path[i - 1], scope)
+                .find(|&(_, child)| child == node)
+                .map(|(edge, _)| edge.kind.as_str())
         };
         out.push(ExplainStep {
             name: pkg.package.name.as_str().to_owned(),
@@ -1203,6 +1253,31 @@ mod tests {
         }
     }
 
+    /// A scope whose two contexts both build for `platform`.
+    fn on<'a>(
+        platform: &'a TargetPlatform,
+        enabled_optional_deps: &'a HashMap<usize, BTreeSet<String>>,
+    ) -> PathScope<'a> {
+        let context = PathContext {
+            platform,
+            enabled_optional_deps,
+        };
+        PathScope {
+            target: context,
+            build: context,
+        }
+    }
+
+    fn edge(index: usize, kind: DependencyKind, condition: Option<&str>) -> DependencyEdge {
+        DependencyEdge {
+            index,
+            kind,
+            condition: condition.map(|cfg| cabin_core::Condition::parse_cfg(cfg).unwrap()),
+            ignore_interface_standard: false,
+            targets: BTreeSet::new(),
+        }
+    }
+
     #[test]
     fn build_tree_orders_children_by_kind_then_name() {
         let graph = three_pkg_graph();
@@ -1280,11 +1355,19 @@ mod tests {
     }
 
     #[test]
-    fn explain_package_paths_skip_packages_outside_the_included_set() {
-        let graph = three_pkg_graph();
-        let included = BTreeSet::from([0, 1]);
-        let exp = explain_package(&graph, &[0], "util", None, None, Some(&included), None).unwrap();
-        assert!(exp.paths.is_empty());
+    fn explain_package_paths_skip_an_optional_dependency_nothing_enables() {
+        // app -> lib -> util, the last optional.
+        let mut graph = three_pkg_graph();
+        graph.packages[1].package.dependencies[0].optional = true;
+        let host = TargetPlatform::current();
+        let paths = |enabled: HashMap<usize, BTreeSet<String>>| {
+            explain_package(&graph, &[0], "util", None, None, Some(on(&host, &enabled)))
+                .unwrap()
+                .paths
+        };
+        assert!(paths(HashMap::new()).is_empty());
+        let enabled = HashMap::from([(1, BTreeSet::from(["util".to_owned()]))]);
+        assert_eq!(paths(enabled).len(), 1);
     }
 
     #[test]
@@ -1310,7 +1393,9 @@ mod tests {
         });
         let children: Vec<&str> = forest[0].children.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(children, ["lib"]);
-        let exp = explain_package(&graph, &[0], "util", None, None, None, Some(&host)).unwrap();
+        let none = HashMap::new();
+        let exp =
+            explain_package(&graph, &[0], "util", None, None, Some(on(&host, &none))).unwrap();
         let names: Vec<Vec<&str>> = exp
             .paths
             .iter()
@@ -1335,15 +1420,109 @@ mod tests {
             },
         );
         let host = TargetPlatform::current();
-        let exp = explain_package(&graph, &[0], "lib", None, None, None, Some(&host)).unwrap();
+        let none = HashMap::new();
+        let exp = explain_package(&graph, &[0], "lib", None, None, Some(on(&host, &none))).unwrap();
         assert_eq!(exp.paths.len(), 1);
         assert_eq!(exp.paths[0][1].edge_kind, Some("normal"));
     }
 
     #[test]
+    fn paths_follow_a_build_dependency_in_the_build_context() {
+        // app -> util, and app's build tool lib, which it also links,
+        // -> util; util -> gen only in the tool's build: first by
+        // platform, then as an optional dependency only that build
+        // enables.
+        let riscv64 = TargetPlatform::from_triple("riscv64-unknown-linux-gnu").unwrap();
+        let x86_64 = TargetPlatform::from_triple("x86_64-unknown-linux-gnu").unwrap();
+        let none = HashMap::new();
+        let enabled = HashMap::from([(2, BTreeSet::from(["gen".to_owned()]))]);
+        let context = |platform, enabled_optional_deps| PathContext {
+            platform,
+            enabled_optional_deps,
+        };
+        for (condition, optional, target, build) in [
+            (
+                Some(r#"cfg(arch = "x86_64")"#),
+                false,
+                context(&riscv64, &none),
+                context(&x86_64, &none),
+            ),
+            (
+                None,
+                true,
+                context(&x86_64, &none),
+                context(&x86_64, &enabled),
+            ),
+        ] {
+            let mut graph = three_pkg_graph();
+            graph.packages[2] = make_pkg("util", "0.3.0", &[("gen", DependencyKind::Normal)]);
+            graph.packages[2].package.dependencies[0].optional = optional;
+            graph.packages.push(make_pkg("gen", "0.4.0", &[]));
+            graph.packages[0].deps = vec![
+                edge(1, DependencyKind::Normal, None),
+                edge(1, DependencyKind::Build, None),
+                edge(2, DependencyKind::Normal, None),
+            ];
+            graph.packages[2].deps = vec![edge(3, DependencyKind::Normal, condition)];
+            let scope = Some(PathScope { target, build });
+            let exp = explain_package(&graph, &[0], "gen", None, None, scope).unwrap();
+            let steps: Vec<Vec<_>> = exp
+                .paths
+                .iter()
+                .map(|path| {
+                    path.iter()
+                        .map(|step| (step.name.as_str(), step.edge_kind))
+                        .collect()
+                })
+                .collect();
+            // Not `app -> util -> gen`: `util` as `app` links it has no
+            // such dependency.
+            assert_eq!(
+                steps,
+                [[
+                    ("app", None),
+                    ("lib", Some("build")),
+                    ("util", Some("normal")),
+                    ("gen", Some("normal")),
+                ]]
+            );
+        }
+    }
+
+    #[test]
+    fn the_path_cap_counts_a_path_through_both_contexts_once() {
+        // app -> l01..l32 as normal and as build dependencies, and ->
+        // l33 as a build dependency; each -> leaf -> end.  33 paths, 65
+        // with the context each step is in.
+        let mut graph = three_pkg_graph();
+        graph.packages.truncate(1);
+        graph.packages[0].deps.clear();
+        for lib in 1..=33 {
+            let mut pkg = make_pkg(&format!("l{lib:02}"), "0.1.0", &[]);
+            pkg.deps = vec![edge(34, DependencyKind::Normal, None)];
+            graph.packages.push(pkg);
+            if lib < 33 {
+                graph.packages[0]
+                    .deps
+                    .push(edge(lib, DependencyKind::Normal, None));
+            }
+            graph.packages[0]
+                .deps
+                .push(edge(lib, DependencyKind::Build, None));
+        }
+        let mut leaf = make_pkg("leaf", "0.1.0", &[]);
+        leaf.deps = vec![edge(35, DependencyKind::Normal, None)];
+        graph.packages.extend([leaf, make_pkg("end", "0.1.0", &[])]);
+        let (host, none) = (TargetPlatform::current(), HashMap::new());
+        let (paths, truncated) = shortest_paths_to(&graph, 0, 35, Some(on(&host, &none)));
+        assert_eq!(paths.len(), 33);
+        assert!(!truncated);
+    }
+
+    #[test]
     fn explain_package_returns_dep_path_from_root() {
         let graph = three_pkg_graph();
-        let exp = explain_package(&graph, &[0], "util", None, None, None, None).unwrap();
+        let exp = explain_package(&graph, &[0], "util", None, None, None).unwrap();
         assert_eq!(exp.name, "util");
         assert!(!exp.is_selected_root);
         assert_eq!(exp.paths.len(), 1);
@@ -1404,7 +1583,7 @@ mod tests {
     #[test]
     fn explain_package_caps_the_shortest_paths_per_root() {
         // 5 layers: 8 paths, under the cap - all listed, no flag.
-        let exp = explain_package(&lattice_graph(5), &[0], "a4", None, None, None, None).unwrap();
+        let exp = explain_package(&lattice_graph(5), &[0], "a4", None, None, None).unwrap();
         assert_eq!(exp.paths.len(), 8);
         assert!(!exp.paths_truncated);
         assert!(
@@ -1414,7 +1593,7 @@ mod tests {
         );
 
         // 12 layers: 1024 paths - capped, flagged, still shortest.
-        let exp = explain_package(&lattice_graph(12), &[0], "a11", None, None, None, None).unwrap();
+        let exp = explain_package(&lattice_graph(12), &[0], "a11", None, None, None).unwrap();
         assert_eq!(exp.paths.len(), MAX_PATHS_PER_ROOT);
         assert!(exp.paths.iter().all(|p| p.len() == 12));
         assert!(exp.paths_truncated);
@@ -1435,15 +1614,15 @@ mod tests {
             ..graph.packages[0].deps[0].clone()
         };
         graph.packages[0].deps.push(dev_edge);
-        let (paths, truncated) = shortest_paths_to(&graph, 0, 2, None, None);
-        assert_eq!(paths, vec![vec![0, 1, 2]]);
+        let (paths, truncated) = shortest_paths_to(&graph, 0, 2, None);
+        assert_eq!(paths, vec![vec![(0, false), (1, false), (2, false)]]);
         assert!(!truncated);
     }
 
     #[test]
     fn explain_package_marks_selected_root() {
         let graph = three_pkg_graph();
-        let exp = explain_package(&graph, &[0], "app", None, None, None, None).unwrap();
+        let exp = explain_package(&graph, &[0], "app", None, None, None).unwrap();
         assert!(exp.is_selected_root);
         assert_eq!(exp.paths.len(), 1);
         assert_eq!(exp.paths[0].len(), 1);
@@ -1452,7 +1631,7 @@ mod tests {
     #[test]
     fn explain_package_returns_actionable_error_for_unknown_name() {
         let graph = three_pkg_graph();
-        let err = explain_package(&graph, &[0], "missing", None, None, None, None).unwrap_err();
+        let err = explain_package(&graph, &[0], "missing", None, None, None).unwrap_err();
         match err {
             ExplainError::PackageNotFound { name, candidates } => {
                 assert_eq!(name, "missing");
