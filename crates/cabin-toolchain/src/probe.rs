@@ -439,6 +439,7 @@ mod tests {
                 instruction_sets: Vec::new(),
                 pic: false,
                 dynamic_runtime: false,
+                zc_cplusplus: false,
                 provider_flags: Vec::new(),
                 extra_flags: vec!["-Werror".to_owned()],
             },

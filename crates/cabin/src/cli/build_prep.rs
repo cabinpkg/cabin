@@ -1331,6 +1331,11 @@ fn target_request<'a>(
             prepared.detection_report.lead().identity.kind,
         ),
         archiver_windows_rsp_quoting: prepared.detection_report.ar.identity.windows_rsp_quoting(),
+        zc_cplusplus: prepared
+            .detection_report
+            .cxx
+            .as_ref()
+            .is_some_and(|cxx| cxx.identity.zc_cplusplus()),
         msvc_external_includes: cabin_build::msvc_external_includes_supported(
             &prepared.detection_report,
             prepared.approx_standards.has_c_sources(),
@@ -1375,6 +1380,11 @@ pub(crate) fn plan_build_context(
             context.detection_report.lead().identity.kind,
         ),
         archiver_windows_rsp_quoting: context.detection_report.ar.identity.windows_rsp_quoting(),
+        zc_cplusplus: context
+            .detection_report
+            .cxx
+            .as_ref()
+            .is_some_and(|cxx| cxx.identity.zc_cplusplus()),
         msvc_external_includes: cabin_build::msvc_external_includes_supported(
             &context.detection_report,
             // A `build.c` is a C source no manifest lists.

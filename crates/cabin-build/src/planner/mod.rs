@@ -271,6 +271,11 @@ pub struct PlanRequest<'a> {
     /// when it runs on Windows
     /// ([`cabin_core::ArchiverIdentity::windows_rsp_quoting`]).
     pub archiver_windows_rsp_quoting: bool,
+    /// Whether the C++ compiler takes `/Zc:__cplusplus`
+    /// ([`cabin_core::CompilerIdentity::zc_cplusplus`]), which every
+    /// C++ compile then passes
+    /// ([`cabin_driver::CompileArguments::zc_cplusplus`]).
+    pub zc_cplusplus: bool,
     /// Whether the MSVC-dialect compilers accept the `/external:I`
     /// block ([`crate::msvc_external_includes_supported`]).  When
     /// `false` on an MSVC build, the planner collapses the system
@@ -1070,6 +1075,7 @@ fn emit_actions(
                     instruction_sets: ps.instruction_sets.clone(),
                     pic: pic.contains(tid),
                     dynamic_runtime,
+                    zc_cplusplus: req.zc_cplusplus,
                     provider_flags: collected.args.clone(),
                     extra_flags,
                 },

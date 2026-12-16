@@ -139,8 +139,9 @@ pub enum PchUse {
 pub struct CompileAction {
     /// Effective language standard for this translation unit.  Also
     /// determines the source language (`standard.language()`), which
-    /// selects the rule / lowered action kind, `/EHsc`, and the
-    /// `/Tp` / `/Tc` source-language flag on MSVC.
+    /// selects the rule / lowered action kind, `/EHsc`,
+    /// `/Zc:__cplusplus`, and the `/Tp` / `/Tc` source-language flag
+    /// on MSVC.
     pub standard: LanguageStandard,
     /// Whether this translation unit compiles with GNU language
     /// extensions.  Strictly per-target: two compiles in one build
@@ -393,6 +394,12 @@ pub struct CompileArguments {
     /// Compile against the DLL C runtime (`/MD`) in place of the
     /// static one `cl` defaults to.  MSVC dialect only.
     pub dynamic_runtime: bool,
+    /// Make `__cplusplus` name the selected standard (`/Zc:__cplusplus`)
+    /// on a C++ compile, where `cl` otherwise defines it as `199711L`
+    /// whatever `/std:` selects.  The planner sets it for a `cl` that
+    /// knows the switch; `clang-cl` defines the real value without it.
+    /// MSVC dialect only.
+    pub zc_cplusplus: bool,
     /// Compile arguments system providers supply for the dependencies
     /// this source sees, verbatim.  Spelled ahead of the standard and
     /// profile flags, so the compile's own choices win over a

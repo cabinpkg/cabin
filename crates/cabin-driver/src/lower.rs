@@ -847,7 +847,8 @@ pub open spec fn msvc_compile_head_words(compile: CompileAction) -> Seq<Seq<char
     ) + seq![msvc_std_text(compile.standard)] + flag_if(
         language_of(compile.standard) is Cxx,
         "/EHsc"@,
-    ) + seq![msvc_opt_text(args.opt_level)] + flag_if(args.debug_info, "/Z7"@) + flag_if(
+    ) + flag_if(language_of(compile.standard) is Cxx && args.zc_cplusplus, "/Zc:__cplusplus"@)
+        + seq![msvc_opt_text(args.opt_level)] + flag_if(args.debug_info, "/Z7"@) + flag_if(
         args.define_ndebug,
         "/DNDEBUG"@,
     ) + flag_if(args.dynamic_runtime, "/MD"@)
@@ -1856,8 +1857,10 @@ pub proof fn lemma_msvc_compile_standard(compile: CompileAction)
     assert(p.subrange(4, 4 + run.len() as int) =~= run);
     let h1 = p + flag_if(language_of(compile.standard) is Cxx, "/EHsc"@);
     lemma_run_right(p, flag_if(language_of(compile.standard) is Cxx, "/EHsc"@), run);
-    let h2 = h1 + seq![msvc_opt_text(args.opt_level)];
-    lemma_run_right(h1, seq![msvc_opt_text(args.opt_level)], run);
+    let zc = flag_if(language_of(compile.standard) is Cxx && args.zc_cplusplus, "/Zc:__cplusplus"@);
+    lemma_run_right(h1, zc, run);
+    let h2 = h1 + zc + seq![msvc_opt_text(args.opt_level)];
+    lemma_run_right(h1 + zc, seq![msvc_opt_text(args.opt_level)], run);
     let h3 = h2 + flag_if(args.debug_info, "/Z7"@);
     lemma_run_right(h2, flag_if(args.debug_info, "/Z7"@), run);
     let h4 = h3 + flag_if(args.define_ndebug, "/DNDEBUG"@);
@@ -2639,6 +2642,15 @@ fn msvc_compile_head(compile: &CompileAction) -> (command: Vec<String>)
         SourceLanguage::Cxx => push_word(&mut command, "/EHsc".to_owned()),
         SourceLanguage::C => {}
     }
+    // Without it `cl` defines `__cplusplus` as `199711L` whatever
+    // `/std:` selects, so a header that tests it takes its C++98
+    // branch on `cl` alone.
+    match compile.standard.language() {
+        SourceLanguage::Cxx => if args.zc_cplusplus {
+            push_word(&mut command, "/Zc:__cplusplus".to_owned());
+        },
+        SourceLanguage::C => {}
+    }
     push_word(&mut command, msvc_opt_flag(args.opt_level));
     if args.debug_info {
         push_word(&mut command, "/Z7".to_owned());
@@ -2728,7 +2740,8 @@ fn msvc_compile_mode(compile: &CompileAction) -> (command: Vec<String>)
 }
 
 /// MSVC `cl.exe` compile argv: the GNU layout with `cl` spellings,
-/// plus `/nologo`, `/utf-8`, `/bigobj`, and `/EHsc` (C++ only).  `/Z7` embeds
+/// plus `/nologo`, `/utf-8`, `/bigobj`, and `/EHsc` and
+/// [`crate::CompileArguments::zc_cplusplus`] (C++ only).  `/Z7` embeds
 /// debug info in each object, so parallel compiles never contend on a
 /// shared PDB.  The mode-specific tail is `/c /Tp<src> /Fo<obj>` or
 /// `/Tp<src> /Zs`, with `/Tc` for C.
@@ -2982,6 +2995,7 @@ mod tests {
                 instruction_sets: vec![],
                 pic: false,
                 dynamic_runtime: false,
+                zc_cplusplus: false,
                 provider_flags: vec![],
                 extra_flags: strs(&["-Wall"]),
             },
@@ -3764,6 +3778,7 @@ mod tests {
                 instruction_sets: vec![],
                 pic: false,
                 dynamic_runtime: false,
+                zc_cplusplus: true,
                 provider_flags: vec![],
                 extra_flags: strs(&["/W4"]),
             },
@@ -3790,6 +3805,7 @@ mod tests {
                 "/bigobj",
                 "/std:c++17",
                 "/EHsc",
+                "/Zc:__cplusplus",
                 "/O2",
                 "/Z7",
                 "/DNDEBUG",
@@ -4007,6 +4023,7 @@ mod tests {
     fn clang_cl_writes_its_own_depfile_in_place_of_show_includes() {
         let mut compile = msvc_cxx_compile(CompileMode::Object);
         compile.clang_depfile = true;
+        compile.arguments.zc_cplusplus = false;
         let lowered = lower(Dialect::Msvc, &BuildAction::Compile(compile.clone()));
         assert_eq!(lowered.depfile, compile.depfile);
         assert!(!lowered.command.iter().any(|a| a == "/showIncludes"));
@@ -4065,6 +4082,49 @@ mod tests {
             };
             assert_eq!(count(Dialect::Msvc), 1, "{compile:?}");
             assert_eq!(count(Dialect::GnuLike), 0, "{compile:?}");
+        }
+    }
+
+    /// Every C++ compile of a `cl` that knows `/Zc:__cplusplus` takes it
+    /// once: an object, a precompile, a precompiled header's user, and
+    /// a check.  A C compile, a compile without the switch (`clang-cl`,
+    /// an older `cl`) and the GNU dialect never take it.
+    #[test]
+    fn zc_cplusplus_is_on_every_cl_cxx_compile_once() {
+        let count = |dialect, compile: &CompileAction| {
+            compile_argv(dialect, compile)
+                .iter()
+                .filter(|a| *a == "/Zc:__cplusplus")
+                .count()
+        };
+        let pch = precompiled(
+            PchFormat::Msvc,
+            Some("C:/build/pch.cpp"),
+            "C:/build/pch.pch",
+        );
+        let mut consume = msvc_cxx_compile(CompileMode::Object);
+        consume.pch = Some(PchUse::Binary(Box::new(pch.clone())));
+        let check = msvc_cxx_compile(CompileMode::SyntaxOnly {
+            stamp: Utf8PathBuf::from("C:/build/main.obj.check"),
+        });
+        for compile in [
+            msvc_cxx_compile(CompileMode::Object),
+            msvc_cxx_compile(CompileMode::Precompile(Box::new(pch))),
+            consume,
+            check,
+        ] {
+            assert_eq!(count(Dialect::Msvc, &compile), 1, "{compile:?}");
+        }
+        assert_eq!(
+            count(Dialect::GnuLike, &msvc_cxx_compile(CompileMode::Object)),
+            0
+        );
+        let mut c = msvc_cxx_compile(CompileMode::Object);
+        c.standard = LanguageStandard::C(CStandard::C11);
+        let mut without = msvc_cxx_compile(CompileMode::Object);
+        without.arguments.zc_cplusplus = false;
+        for compile in [c, without] {
+            assert_eq!(count(Dialect::Msvc, &compile), 0, "{compile:?}");
         }
     }
 

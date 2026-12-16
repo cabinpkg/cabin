@@ -259,6 +259,7 @@ fn plan_request<'a>(
         compiler_wrapper: None,
         dialect: Dialect::GnuLike,
         archiver_windows_rsp_quoting: false,
+        zc_cplusplus: false,
         msvc_external_includes: true,
         clang_cl: Vec::new(),
         modules: Err("the test names none".to_owned()),
@@ -3288,6 +3289,44 @@ fn clang_cl_compiles_write_a_depfile_unless_wrapped() {
     req.compiler_wrapper = Some(&wrapper);
     let bg = plan(&req).unwrap();
     assert!(!compile_for(&bg, "b.cc").clang_depfile);
+}
+
+/// A `cl` that takes `/Zc:__cplusplus` gets it on its C++ compiles and
+/// not its C ones, in the build and the compile database alike.
+#[test]
+fn cl_cxx_compiles_take_zc_cplusplus() {
+    let package = Package::new(
+        pkg_name("hello"),
+        version(),
+        vec![target(
+            "hello",
+            TargetKind::Library,
+            &["src/a.c", "src/b.cc"],
+            &[],
+        )],
+        Vec::new(),
+    )
+    .unwrap();
+    let graph = single_package_graph(package, "/abs/proj");
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, "/abs/proj/build");
+    req.dialect = Dialect::Msvc;
+    let count = |bg: &BuildGraph, source: &str| {
+        let entry = bg
+            .compile_commands
+            .iter()
+            .find(|cc| cc.file.as_str().ends_with(source))
+            .unwrap();
+        let argv = compile_argv(Dialect::Msvc, compile_for(bg, source)).unwrap();
+        assert_eq!(argv, entry.arguments);
+        argv.iter().filter(|a| *a == "/Zc:__cplusplus").count()
+    };
+    let bg = plan(&req).unwrap();
+    assert_eq!(count(&bg, "b.cc"), 0);
+    req.zc_cplusplus = true;
+    let bg = plan(&req).unwrap();
+    assert_eq!(count(&bg, "b.cc"), 1);
+    assert_eq!(count(&bg, "a.c"), 0);
 }
 
 #[test]
