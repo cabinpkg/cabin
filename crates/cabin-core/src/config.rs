@@ -492,7 +492,8 @@ pub struct BuildConfigurationInput<'a> {
     /// Already-resolved per-package language standards summary.
     pub language: LanguageStandardsSummary,
     /// The package's targets, for the per-target settings the
-    /// fingerprint covers (`instruction-sets`, the precompiled headers).
+    /// fingerprint covers (`interface-defines`, `instruction-sets`, the
+    /// precompiled headers).
     pub targets: &'a [crate::Target],
 }
 
@@ -683,9 +684,25 @@ fn compute_fingerprint(
     crate::hash::hex_digest(&hasher.finalize())
 }
 
-/// The sections that come from the targets: their per-source instruction
-/// sets and their precompiled headers.
+/// The sections that come from the targets: their interface definitions,
+/// their per-source instruction sets and their precompiled headers.
 fn hash_target_sections(hasher: &mut Sha256, targets: &[crate::Target]) {
+    hash_section(
+        hasher,
+        "interface-defines",
+        targets.iter().flat_map(|target| {
+            let name = target.name.as_str();
+            let plain = target.interface_defines.iter();
+            let plain = plain.map(move |define| format!("{name}={define}"));
+            let conditional = target.conditional_interface_defines.iter();
+            let conditional = conditional.flat_map(move |list| {
+                let condition = &list.condition;
+                let defines = list.defines.iter();
+                defines.map(move |define| format!("{name}:cfg({condition})={define}"))
+            });
+            plain.chain(conditional)
+        }),
+    );
     hash_section(
         hasher,
         "instruction-sets",
@@ -1376,6 +1393,7 @@ mod tests {
                 links: None,
                 interface_defines: Vec::new(),
                 conditional_sources: Vec::new(),
+                conditional_interface_defines: Vec::new(),
                 instruction_sets: BTreeMap::from([(Utf8PathBuf::from("src/sum_simd.c"), sets)]),
                 pch: crate::PrecompiledHeaders::default(),
             };
@@ -1400,6 +1418,59 @@ mod tests {
     }
 
     #[test]
+    fn fingerprint_differs_when_interface_defines_change() {
+        use crate::{Condition, ConditionalInterfaceDefines, TargetKind, TargetName};
+        let resolve = |defines: &[&str], condition: &str, conditional: &[&str]| {
+            let strings = |list: &[&str]| list.iter().map(|d| (*d).to_owned()).collect();
+            let target = crate::Target {
+                name: TargetName::new("lib").unwrap(),
+                kind: TargetKind::HeaderOnly,
+                sources: Vec::new(),
+                include_dirs: Vec::new(),
+                defines: Vec::new(),
+                deps: Vec::new(),
+                required_features: Vec::new(),
+                language: crate::LanguageStandardSettings::default(),
+                links: None,
+                interface_defines: strings(defines),
+                conditional_sources: Vec::new(),
+                conditional_interface_defines: vec![ConditionalInterfaceDefines {
+                    condition: Condition::parse_cfg(condition).unwrap(),
+                    defines: strings(conditional),
+                }],
+                instruction_sets: BTreeMap::new(),
+                pch: crate::PrecompiledHeaders::default(),
+            };
+            BuildConfiguration::resolve(BuildConfigurationInput {
+                package: "demo",
+                features: &Features::default(),
+                request: &SelectionRequest::default(),
+                profile: dev(),
+                toolchain: ToolchainSummary::default(),
+                build_flags: ResolvedProfileFlags::default(),
+                language: LanguageStandardsSummary::default(),
+                targets: &[target],
+            })
+            .unwrap()
+            .fingerprint
+        };
+        let windows = r#"cfg(os = "windows")"#;
+        let baseline = resolve(&["API"], windows, &["WIN32"]);
+        assert_eq!(baseline, resolve(&["API"], windows, &["WIN32"]));
+        assert_ne!(baseline, resolve(&["API=1"], windows, &["WIN32"]));
+        assert_ne!(baseline, resolve(&["API"], windows, &["WIN32=1"]));
+        assert_ne!(
+            resolve(&["API"], windows, &["LEVEL=1"]),
+            resolve(&["API"], windows, &["LEVEL=2"])
+        );
+        assert_ne!(
+            baseline,
+            resolve(&["API"], r#"cfg(os = "linux")"#, &["WIN32"])
+        );
+        assert_ne!(baseline, resolve(&["API", "WIN32"], windows, &[]));
+    }
+
+    #[test]
     fn fingerprint_differs_when_precompiled_headers_change() {
         use crate::{PrecompiledHeaders, TargetKind, TargetName};
         let resolve = |pch: PrecompiledHeaders| {
@@ -1415,6 +1486,7 @@ mod tests {
                 links: None,
                 interface_defines: Vec::new(),
                 conditional_sources: Vec::new(),
+                conditional_interface_defines: Vec::new(),
                 instruction_sets: BTreeMap::new(),
                 pch,
             };

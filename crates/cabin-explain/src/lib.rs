@@ -1482,6 +1482,7 @@ mod tests {
             links: None,
             interface_defines: Vec::new(),
             conditional_sources: Vec::new(),
+            conditional_interface_defines: Vec::new(),
             instruction_sets: BTreeMap::new(),
             pch: cabin_core::PrecompiledHeaders::default(),
         };
@@ -1511,6 +1512,7 @@ mod tests {
             links: None,
             interface_defines: Vec::new(),
             conditional_sources: Vec::new(),
+            conditional_interface_defines: Vec::new(),
             instruction_sets: BTreeMap::new(),
             pch: cabin_core::PrecompiledHeaders::default(),
         };

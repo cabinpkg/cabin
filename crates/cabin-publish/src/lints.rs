@@ -377,6 +377,7 @@ mod tests {
             links: None,
             interface_defines: Vec::new(),
             conditional_sources: Vec::new(),
+            conditional_interface_defines: Vec::new(),
             instruction_sets: std::collections::BTreeMap::new(),
             pch: cabin_core::PrecompiledHeaders::default(),
         }

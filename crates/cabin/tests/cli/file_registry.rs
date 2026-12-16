@@ -812,6 +812,131 @@ fn published_registry_can_be_built() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("hello from fmt"));
 }
 
+/// A registry dependency's `[target.'cfg(...)'.interface-defines]`
+/// lists survive publishing and reach its consumer's C and C++ compiles
+/// on the platforms their conditions match, and only there.
+#[test]
+fn a_registry_dependency_defines_for_its_consumers_per_platform() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let root = assert_fs::fixture::ChildPath::new(dir.path());
+    root.child("plat/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "acme/plat"
+version = "1.0.0"
+license = "MIT"
+c-standard = "c11"
+
+[target.plat]
+type = "header-only"
+include-dirs = ["include"]
+interface-c-standard = "c99"
+interface-defines = ["PLAT_API", "PLAT_KIND=0"]
+
+[target.'cfg(family = "windows")'.interface-defines]
+plat = ["PLAT_KIND=1"]
+
+[target.'cfg(not(family = "windows"))'.interface-defines]
+plat = ["PLAT_KIND=2"]
+"#,
+        )
+        .unwrap();
+    root.child("plat/include/plat.h")
+        .write_str(
+            r#"#if !defined(PLAT_API) || PLAT_KIND == 0
+#error "expected PLAT_API and the platform's PLAT_KIND"
+#endif
+#if PLAT_KIND == 1
+#define PLAT_NAME "windows"
+#else
+#define PLAT_NAME "elsewhere"
+#endif
+"#,
+        )
+        .unwrap();
+    let registry = dir.path().join("registry");
+    cabin()
+        .args(["publish", "--no-verify", "--manifest-path"])
+        .arg(dir.path().join("plat/cabin.toml"))
+        .arg("--registry-dir")
+        .arg(&registry)
+        .assert()
+        .success();
+    root.child("app/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+c-standard = "c11"
+cxx-standard = "c++17"
+
+[dependencies]
+"acme/plat" = "=1.0.0"
+
+[target.app]
+type = "executable"
+sources = ["src/main.c", "src/name.cc"]
+deps = ["acme/plat"]
+"#,
+        )
+        .unwrap();
+    root.child("app/src/main.c")
+        .write_str(
+            r#"#include <stdio.h>
+#include <plat.h>
+const char *cxx_name(void);
+int main(void) { printf("%s %s\n", PLAT_NAME, cxx_name()); return 0; }
+"#,
+        )
+        .unwrap();
+    root.child("app/src/name.cc")
+        .write_str("#include <plat.h>\nextern \"C\" const char *cxx_name() { return PLAT_NAME; }\n")
+        .unwrap();
+
+    let build_dir = dir.path().join("build");
+    cabin()
+        .args(["build", "--manifest-path"])
+        .arg(dir.path().join("app/cabin.toml"))
+        .arg("--index-path")
+        .arg(&registry)
+        .arg("--cache-dir")
+        .arg(dir.path().join("cache"))
+        .arg("--build-dir")
+        .arg(&build_dir)
+        .assert()
+        .success();
+    let kind = if cfg!(windows) {
+        "PLAT_KIND=1"
+    } else {
+        "PLAT_KIND=2"
+    };
+    let database: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(build_dir.join("dev/compile_commands.json")).unwrap(),
+    )
+    .unwrap();
+    let entries = database.as_array().unwrap();
+    assert_eq!(entries.len(), 2, "{database:#}");
+    // The matching table's value replaces the unconditional one.
+    for entry in entries {
+        let defines: Vec<&str> = (entry["arguments"].as_array().unwrap().iter())
+            .filter_map(|a| a.as_str()?.strip_prefix(['-', '/'])?.strip_prefix('D'))
+            .filter(|define| define.starts_with("PLAT_"))
+            .collect();
+        assert_eq!(defines, ["PLAT_API", kind], "{entry}");
+    }
+    let exe = build_dir.join("dev/packages/app").join(host_exe("app"));
+    let name = if cfg!(windows) {
+        "windows"
+    } else {
+        "elsewhere"
+    };
+    Command::new(&exe)
+        .assert()
+        .success()
+        .stdout(predicate::str::diff(format!("{name} {name}")).trim());
+}
+
 /// The strict reload after the artifact pipeline must not require a
 /// dormant patch's versioned deps either: an ordinary registry
 /// dependency plus an unused patch whose fork declares its own

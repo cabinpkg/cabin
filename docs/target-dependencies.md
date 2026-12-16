@@ -48,8 +48,10 @@ defines = ["USE_EPOLL"]
 ldflags = ["-static"]
 ```
 
-A `[target.'cfg(...)'.sources]` table adds sources to a named target on matching hosts; see
-[Platform-conditional sources](targets.md#platform-conditional-sources).
+A `[target.'cfg(...)'.sources]` table adds sources to a named target on matching platforms; see
+[Platform-conditional sources](targets.md#platform-conditional-sources).  A
+`[target.'cfg(...)'.interface-defines]` table adds a library's interface defines on matching
+platforms; see [Platform-conditional interface defines](targets.md#platform-conditional-interface-defines).
 
 Conditional `[toolchain]` tables follow the same workspace-root- only rule as the unconditional
 `[toolchain]` table.  Conditional profile flag tables are per-package, like the rest of
@@ -120,10 +122,11 @@ C/C++ `#if` bridge: a feature condition gates Cabin's own build-flag layers (`de
 
 **`feature` is accepted on flag tables only** - i.e. inside `[target.'cfg(...)'.profile]`.  A
 `cfg(...)` that references `feature` is **rejected** when it gates a `dependencies`,
-`dev-dependencies`, `toolchain`, or `sources` table, because feature resolution itself walks the
-dependency graph: a feature-gated dependency would be circular, the dependency/toolchain evaluation
-paths run before features are known, and a target's sources must not depend on its features.  Use `[features]` with `dep:<name>` / `<dep>/<feature>` entries to
-gate optional dependencies on features instead.
+`dev-dependencies`, `toolchain`, `sources`, or `interface-defines` table, because feature
+resolution itself walks the dependency graph: a feature-gated dependency would be circular, the
+dependency/toolchain evaluation paths run before features are known, and a target's sources and
+interface defines must not depend on its features.  Use `[features]` with `dep:<name>` /
+`<dep>/<feature>` entries to gate optional dependencies on features instead.
 
 ### Compiler conditions
 
@@ -152,9 +155,10 @@ versions are `19.x`), so a standalone `cxx_version` condition is legal but almos
 `all(...)` with the matching family check.
 
 **Compiler conditions are accepted on flag tables only** - the same placement rule as `feature`.
-They are **rejected** when they gate `dependencies`, `dev-dependencies`, `toolchain`, or `sources`:
-dependency resolution and toolchain selection run before any compiler has been detected, the
-toolchain case would be circular, and a target's sources must not depend on the detected compiler. Compiler-wrapper selection is unconditional manifest build configuration under
+They are **rejected** when they gate `dependencies`, `dev-dependencies`, `toolchain`, `sources`, or
+`interface-defines`: dependency resolution and toolchain selection run before any compiler has been
+detected, the toolchain case would be circular, and a target's sources and interface defines must
+not depend on the detected compiler. Compiler-wrapper selection is unconditional manifest build configuration under
 `[build]`; there is no target-conditional wrapper form.
 
 Adding more keys requires a spec-level decision because it widens the public manifest grammar and
@@ -177,17 +181,17 @@ under `toolchain.detected`); a build dependency's under `--target` read the buil
 toolchain, which `cabin metadata` does not report.
 
 A package built as a [build dependency](dependency-kinds.md#build-dependencies) runs on the build
-machine, so its own predicates - dependencies, sources, and flag tables - evaluate for the build
-machine even under `--target`.  The `[target.'cfg(...)'.build-dependencies]` predicate itself
-belongs to the declaring package and evaluates for that package's platform.  `cabin metadata`
-reports the `active` flag the same way, evaluating for the machine it runs on where a build would
-evaluate for the build machine.  It tells the two contexts apart by how the selected packages reach
-a package through the packages it loads, which leave out registry packages, so a path through a
-registry package, such as one to a local [patch](patch-overrides.md), does not count.  A package
-reached only through build dependencies gets the build machine's answer.  Every other package gets
-the answer for the platform the command builds for, including one reached in both contexts, such as
-a library that both a package and its build tool link: a declaration has a single `active` flag, and
-the build machine's answer for that package is not reported.
+machine, so its own predicates - dependencies, sources, interface defines, and flag tables -
+evaluate for the build machine even under `--target`.  The `[target.'cfg(...)'.build-dependencies]`
+predicate itself belongs to the declaring package and evaluates for that package's platform.
+`cabin metadata` reports the `active` flag the same way, evaluating for the machine it runs on where
+a build would evaluate for the build machine.  It tells the two contexts apart by how the selected
+packages reach a package through the packages it loads, which leave out registry packages, so a path
+through a registry package, such as one to a local [patch](patch-overrides.md), does not count.  A
+package reached only through build dependencies gets the build machine's answer.  Every other
+package gets the answer for the platform the command builds for, including one reached in both
+contexts, such as a library that both a package and its build tool link: a declaration has a single
+`active` flag, and the build machine's answer for that package is not reported.
 
 The evaluation rules are:
 
