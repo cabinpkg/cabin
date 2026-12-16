@@ -8,7 +8,9 @@
 //! for that edge; and, of a source `cabin_build`'s planner placed in a
 //! target, the statement that compiles it and the one that archives or
 //! links its object, when the graph written still has that planner's
-//! actions (`cabin check` rewrites the target context's).
+//! actions (`cabin check` rewrites the target context's); and the
+//! `default` statement, which the parser reads as the paths it was
+//! written of.
 
 use camino::Utf8PathBuf;
 use vstd::prelude::*;
@@ -1778,6 +1780,69 @@ pub open spec fn shown(action: BuildAction, translate: bool) -> BuildAction {
     }
 }
 
+/// The `default` statement that names `paths`, and nothing when there
+/// is none: Ninja then builds every output no edge reads.
+pub open spec fn default_text(paths: Seq<Seq<char>>) -> Seq<char> {
+    if paths.len() == 0 {
+        seq![]
+    } else {
+        "default"@ + spaced(paths) + seq!['\n']
+    }
+}
+
+/// Theorem: the parser reads the statement the writer makes of paths
+/// that can be spelled as those targets, and no further.
+pub proof fn lemma_default_reads(paths: Seq<Seq<char>>)
+    requires
+        paths.len() > 0,
+        all_spellable(paths),
+    ensures
+        default_text(paths).len() >= 8,
+        default_text(paths).take(8) =~= "default "@,
+        forall|rest: Seq<char>| #[trigger]
+            read_default(default_text(paths).skip(8) + rest) == Some(
+                (pieces(paths), default_text(paths).skip(8).len()),
+            ),
+{
+    reveal_strlit("default");
+    reveal_strlit("default ");
+    lemma_spaced_front(paths);
+    let text = default_text(paths);
+    assert(text.take(8) =~= "default "@);
+    assert forall|rest: Seq<char>| #[trigger]
+        read_default(text.skip(8) + rest) == Some((pieces(paths), text.skip(8).len())) by {
+        let end = seq!['\n'] + rest;
+        let list = spaced(paths).skip(1);
+        lemma_read_spaced(paths, seq![], end);
+        assert(text.skip(8) + rest =~= list + seq![] + end);
+        assert((list + seq![] + end).skip(list.len() as int) =~= end);
+        lemma_token_newline(rest);
+    }
+}
+
+/// Writes the `default` statement that names `paths`, and nothing when
+/// there is none.
+///
+/// # Errors
+/// When a path is empty, or holds a character with no spelling.
+pub fn write_default(out: &mut String, paths: &[Utf8PathBuf]) -> (r: Result<(), NinjaError>)
+    ensures
+        match r {
+            Ok(()) => all_spellable(texts(paths@)) && final(out)@ == old(out)@ + default_text(
+                texts(paths@),
+            ),
+            Err(_) => !all_spellable(texts(paths@)),
+        },
+{
+    if paths.is_empty() {
+        return Ok(());
+    }
+    out.push_str("default");
+    write_spaced(out, paths)?;
+    out.push('\n');
+    Ok(())
+}
+
 /// The statements of `edges`, each with its bindings, one after another.
 pub open spec fn statements_text(
     edges: Seq<LoweredAction>,
@@ -2122,5 +2187,54 @@ rule link_executable
             ninja(&["targets", "all"]),
             ["o 1: link_executable", "o2: link_executable"]
         );
+    }
+
+    /// `read_default` is a model of Ninja's parser too.  The real
+    /// `ninja` lists the commands of the targets it would build: those
+    /// the statement names, and every output no edge reads when there
+    /// is no statement.
+    #[test]
+    fn real_ninja_builds_the_named_defaults_and_every_output_without_any() {
+        const OUTPUTS: [&str; 6] = ["o 1", "d$e", "f:g", "h|i", "#j", "plain"];
+        let built = |defaults: &[&str]| {
+            let mut manifest = String::from(
+                r"pipe = |
+rule link_executable
+  command = $command
+",
+            );
+            for output in OUTPUTS {
+                let action = LoweredAction {
+                    kind: LoweredActionKind::LinkExecutable,
+                    inputs: Vec::new(),
+                    implicit_inputs: Vec::new(),
+                    outputs: vec![output.into()],
+                    stdout: None,
+                    dyndep: None,
+                    depfile: None,
+                    command: Vec::new(),
+                    description: String::new(),
+                };
+                let bindings = [(Variable::Command, output.to_owned())];
+                write_statement(&mut manifest, &action, &bindings).unwrap();
+            }
+            let defaults: Vec<Utf8PathBuf> = defaults.iter().map(Utf8PathBuf::from).collect();
+            write_default(&mut manifest, &defaults).unwrap();
+
+            let dir = TempDir::new().unwrap();
+            dir.child("build.ninja").write_str(&manifest).unwrap();
+            let ran = Command::new("ninja")
+                .current_dir(dir.path())
+                .args(["-t", "commands"])
+                .assert()
+                .success();
+            let printed = String::from_utf8(ran.get_output().stdout.clone()).unwrap();
+            printed.lines().map(str::to_owned).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            built(&["h|i", "o 1", "d$e", "#j", "f:g"]),
+            ["h|i", "o 1", "d$e", "#j", "f:g"]
+        );
+        assert_eq!(built(&[]), OUTPUTS);
     }
 }

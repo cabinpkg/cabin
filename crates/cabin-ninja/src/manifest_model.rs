@@ -1,13 +1,15 @@
-//! A model of how Ninja's parser reads a `build` statement, for the
-//! proofs in [`crate::statement`] to state which list each path of an
-//! edge lands in and which name each binding has.  It is spec-only.
+//! A model of how Ninja's parser reads a `build` statement and a
+//! `default` statement, for the proofs in [`crate::statement`] to state
+//! which list each path of an edge lands in, which name each binding
+//! has and which targets are the defaults.  It is spec-only.
 //!
-//! It follows `ManifestParser::ParseEdge` and `ManifestParser::ParseLet`
-//! of Ninja's `src/manifest_parser.cc` and `Lexer::ReadToken`,
-//! `Lexer::ReadIdent`, `Lexer::ReadPath` and `Lexer::ReadVarValue` of
-//! `src/lexer.in.cc`, as read at `v1.10.0` and `v1.13.1`.  It is
-//! transcribed by hand: the proofs show agreement with this model, and
-//! a test in `crate::statement` runs a statement through Ninja itself.
+//! It follows `ManifestParser::ParseEdge`, `ManifestParser::ParseLet`
+//! and `ManifestParser::ParseDefault` of Ninja's
+//! `src/manifest_parser.cc` and `Lexer::ReadToken`, `Lexer::ReadIdent`,
+//! `Lexer::ReadPath` and `Lexer::ReadVarValue` of `src/lexer.in.cc`, as
+//! read at `v1.10.0` and `v1.13.1`.  It is transcribed by hand: the
+//! proofs show agreement with this model, and tests in
+//! `crate::statement` run statements through Ninja itself.
 //! It covers the statements the writer emits: where the parser would
 //! read an implicit output (`|` before the `:`), a validation (`|@`),
 //! or a comment, the model gives no reading.  It is the reading of the
@@ -239,6 +241,23 @@ pub open spec fn read_statement(input: Seq<char>) -> Option<(Statement, nat)> {
         Some((line, a)) => match read_bindings(input.skip(a as int)) {
             None => None,
             Some((bindings, b)) => Some((Statement { line, bindings }, a + b)),
+        },
+    }
+}
+
+/// `ParseDefault` from behind the `default` token through the newline
+/// that ends the statement: each target as its pieces, and the
+/// characters consumed.  A statement with no target is an error.
+pub open spec fn read_default(input: Seq<char>) -> Option<(Seq<Seq<Unit>>, nat)> {
+    match read_paths(input) {
+        None => None,
+        Some((targets, a)) => match token(input.skip(a as int)) {
+            Some((Token::Newline, b)) => if targets.len() == 0 {
+                None
+            } else {
+                Some((targets, a + b))
+            },
+            _ => None,
         },
     }
 }

@@ -9,10 +9,10 @@ use cabin_driver::{
 use cabin_fs::write_atomic;
 
 use crate::error::NinjaError;
-use crate::escape::{escape_dyndep_path, escape_path, escape_value};
+use crate::escape::{escape_dyndep_path, escape_value};
 use crate::join::windows_join;
 pub use crate::statement::TOOLCHAIN_STAMP;
-use crate::statement::{Variable, write_statements};
+use crate::statement::{Variable, write_default, write_statements};
 
 /// The `msvc_deps_prefix` of a compile whose depfile `cabin depfile`
 /// reports: it prints each dependency as a line of this prefix and the
@@ -154,8 +154,9 @@ fn holds(path: &Path, body: &[u8]) -> bool {
 /// # Errors
 /// Returns [`NinjaError::PathHasNewline`] when a path token contains a
 /// newline, carriage return, or NUL, [`NinjaError::EmptyPath`] when an
-/// edge names an empty path, [`NinjaError::DyndepPathHasPipe`] when a
-/// path that goes into a dyndep file contains `|`,
+/// edge or default target names an empty path,
+/// [`NinjaError::DyndepPathHasPipe`] when a path that goes into a
+/// dyndep file contains `|`,
 /// [`NinjaError::ValueHasNewline`] when a binding's value contains a
 /// newline, carriage return, or NUL,
 /// [`NinjaError::UnquotableArgument`] when a command argument cannot be
@@ -279,14 +280,7 @@ fn render_with_inline_limit(
         },
     )?;
 
-    if !graph.default_outputs.is_empty() {
-        out.push_str("default");
-        for output in &graph.default_outputs {
-            out.push(' ');
-            out.push_str(&escape_path(output.as_str())?);
-        }
-        out.push('\n');
-    }
+    write_default(&mut out, &graph.default_outputs)?;
 
     Ok(out)
 }
@@ -587,6 +581,7 @@ fn shell_join(args: &[String]) -> Result<String, NinjaError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::escape::escape_path;
     use cabin_build::{
         ArchiveAction, BuildAction, BuildGraph, CompileAction, CompileArguments, CompileCommand,
         CompileMode, LinkAction,
@@ -1065,6 +1060,12 @@ mod tests {
         inner.inputs.push(Utf8PathBuf::new());
         assert_matches!(
             render(&graph_with(vec![archive], vec![])),
+            Err(NinjaError::EmptyPath)
+        );
+
+        let defaults = vec![Utf8PathBuf::new(), "/abs/build/main.o".into()];
+        assert_matches!(
+            render(&graph_with(vec![compile_action()], defaults)),
             Err(NinjaError::EmptyPath)
         );
     }
