@@ -5,11 +5,16 @@
 //! the statements of a graph, one for each action in order, each of
 //! the edge [`cabin_driver::lower()`] gives that action or the
 //! `/showIncludes` form of it, with the bindings the writer answers
-//! for that edge.
+//! for that edge; and, of a source `cabin_build`'s planner placed in a
+//! target, the statement that compiles it and the one that archives or
+//! links its object, when the graph written still has that planner's
+//! actions (`cabin check` rewrites the target context's).
 
 use camino::Utf8PathBuf;
 use vstd::prelude::*;
 
+#[cfg(verus_only)]
+use cabin_build::planner::{placed_at, planned};
 #[cfg(verus_only)]
 use cabin_driver::CompileAction;
 #[cfg(verus_only)]
@@ -1969,6 +1974,77 @@ pub fn write_statements<G, S, T, B>(
         assert(actions@.take(i as int) =~= actions@);
     }
     Ok(())
+}
+
+/// Whether, of the statements of `edges`, the `made`th, one of those
+/// from `start` up to `end`, is a compile or an assembly with `source`
+/// as its only explicit input, and the last of those, an archive or a
+/// link, takes its first output in as its `input`th input.
+pub open spec fn source_written(
+    source: Utf8PathBuf,
+    edges: Seq<LoweredAction>,
+    start: int,
+    end: int,
+    made: int,
+    input: int,
+) -> bool {
+    let object = build_line_of(edges[made]);
+    let target = build_line_of(edges[end - 1]);
+    &&& 0 <= start <= made < end <= edges.len()
+    &&& edges[made].kind is CompileC || edges[made].kind is CompileCpp
+        || edges[made].kind is Assemble
+    &&& object.explicit =~= seq![units(path_text(source), true)]
+    &&& object.outputs.len() > 0
+    &&& edges[end - 1].kind is ArchiveStaticLibrary || edges[end - 1].kind is LinkExecutable
+    &&& 0 <= input < target.explicit.len()
+    &&& target.explicit[input] == object.outputs[0]
+}
+
+/// What Ninja reads of a source the planner placed.  When the actions
+/// a graph is written from have, from `start` up to `end`, those the
+/// planner had when it placed `source` in a target ([`planned`]), one
+/// of their statements compiles or assembles the source and the last
+/// archives or links what that statement makes.  The lemma names the
+/// two lines; that Ninja reads each statement as its line is what
+/// [`written`], assumed here, says of every statement.
+pub proof fn lemma_planned_source_is_written<T, B>(
+    dialect: Dialect,
+    translate: T,
+    bind: B,
+    actions: Seq<BuildAction>,
+    edges: Seq<LoweredAction>,
+    bindings: Seq<Seq<(Variable, String)>>,
+    source: Utf8PathBuf,
+    start: int,
+    end: int,
+) where
+    T: Fn(&BuildAction) -> bool,
+    B: Fn(&BuildAction, &LoweredAction, bool) -> Result<Vec<(Variable, String)>, NinjaError>,
+
+    requires
+        written(dialect, translate, bind, actions, edges, bindings),
+        0 <= start < end <= actions.len(),
+        planned(source, actions.subrange(start, end)),
+    ensures
+        exists|made: int, input: int| #[trigger]
+            source_written(source, edges, start, end, made, input),
+{
+    let planner = actions.subrange(start, end);
+    let (action, input) = choose|action: int, input: int| #[trigger]
+        placed_at(source, planner, action, input);
+    let made = start + action;
+    assert(planner[action] == actions[made]);
+    assert(planner.last() == actions[end - 1]);
+    assert(edge_written(dialect, translate, bind, actions[made], edges[made], bindings[made]));
+    assert(edge_written(
+        dialect,
+        translate,
+        bind,
+        actions[end - 1],
+        edges[end - 1],
+        bindings[end - 1],
+    ));
+    assert(source_written(source, edges, start, end, made, input));
 }
 
 } // verus!

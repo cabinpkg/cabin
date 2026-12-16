@@ -35,6 +35,8 @@ use self::lowering::{
     topo_sort_targets,
 };
 use self::sources::{Place, first_unplaced};
+#[cfg(verus_only)]
+pub use self::sources::{placed_at, planned};
 
 /// Reference to a manifest target - one of the `[target.<name>]`
 /// declarations in a package's `cabin.toml`.  May be qualified
