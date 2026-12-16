@@ -17,10 +17,9 @@ use vstd::std_specs::iter::IteratorSpec;
 
 verus! {
 
-/// What the proofs take from the standard library and do not prove:
-/// strings compare as a total order in which two are equal exactly
-/// when they are the same text, and `map` is one that library keeps
-/// well formed.
+/// Map operations on string keys need a lawful order, agreement
+/// with equality of text, and a well-formed tree. `lemma_string_order`
+/// derives the second condition from the first.
 pub open spec fn sound(map: &BTreeMap<String, String>) -> bool {
     obeys_cmp::<String>() && obeys_cmp_deep_eq::<String>() && btree_map_inv(map)
 }
@@ -193,10 +192,21 @@ pub open spec fn marks(order: Seq<usize>, done: Seq<bool>, count: int) -> bool {
             0 <= q < count && order[q] == i)
 }
 
-/// [`sound`], of every table `imports` names.
+/// String equality is equality of text in vstd. A lawful ordering
+/// therefore agrees with the deep view of a string.
+proof fn lemma_string_order()
+    ensures
+        obeys_cmp::<String>() ==> obeys_cmp_deep_eq::<String>(),
+{
+    reveal(vstd::laws_cmp::obeys_cmp_ord);
+    reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+}
+
+/// String's lexicographic order is lawful and the imported maps are
+/// well formed. Serde deserializes each from `BTreeMap::new` and
+/// `insert`, which preserve the invariant for a lawful key order.
 pub open spec fn tables_sound(imports: Seq<Vec<Import>>) -> bool {
     &&& obeys_cmp::<String>()
-    &&& obeys_cmp_deep_eq::<String>()
     &&& forall|source: int, k: int|
         0 <= source < imports.len() && 0 <= k < imports[source]@.len() ==> (
         #[trigger] imports[source]@[k].declared matches Declared::There(table)
@@ -451,6 +461,9 @@ fn read_by(
             },
         decreases source@.len() - k,
     {
+        proof {
+            lemma_string_order();
+        }
         let import = &source[k];
         let ghost was = all.deep_view();
         match import.declared {
@@ -715,6 +728,7 @@ pub fn reads(imports: &[Vec<Import>], order: &[usize]) -> (result: Option<
     ensures
         result is Some <==> ordered(imports@, order@),
         result matches Some(reads) ==> reads@.len() == imports@.len(),
+        result matches Some(reads) ==> (tables_sound(imports@) ==> maps_sound(reads@)),
         result matches Some(reads) ==> (tables_sound(imports@) ==> forall|source: int|
             0 <= source < imports@.len() ==> #[trigger] reads_imports(imports@, reads@, source)),
         result matches Some(reads) ==> (tables_sound(imports@) ==> forall|source: int|
