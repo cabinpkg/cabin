@@ -2586,6 +2586,7 @@ fn msvc_compile_head(compile: &CompileAction) -> (command: Vec<String>)
             push_word(&mut command, "/EHsc".to_owned());
             push_word(&mut command, "/Zc:__cplusplus".to_owned());
             push_word(&mut command, "/permissive-".to_owned());
+            push_word(&mut command, "/Zc:preprocessor".to_owned());
         }
         SourceLanguage::C => {}
     }
