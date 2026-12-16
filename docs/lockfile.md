@@ -156,7 +156,9 @@ workspace member, path dependency, or `[patch]` fork) is never a `[[package]]` e
   entry for required package ...`; one that drops a package fails only `cabin resolve --locked`,
   which compares the lockfile it would write, while `cabin fetch`, `cabin build`, and the other
   artifact commands accept the leftover entry.  A run without `--locked` records the change (a
-  dropped entry is pruned subject to the workspace rule under [`cabin resolve`](#cabin-resolve));
+  dropped entry is pruned subject to the workspace rule under [`cabin resolve`](#cabin-resolve)).
+  If the change leaves no versioned dependency to resolve, no command compares or records the
+  dropped entry ([`cabin resolve --locked`](#cabin-resolve---locked));
 - under `--locked`, a locked version whose index entry does not declare a requested feature fails
   with `locked package ... does not declare the requested feature ...`; `cabin update` re-selects;
 - a lockfile written before registry feature resolution may list a `[patch]`ed name reached only
@@ -228,6 +230,10 @@ Reads `cabin.lock` and requires it to be current:
 - restricts each candidate set during resolution to the locked version, so any deviation surfaces a
   precise error (missing package, missing version, yanked, constraint violation, checksum mismatch);
 - never writes the lockfile.
+
+With no versioned dependency left to resolve, it compares only the
+[recorded patch state](#patch-and-source-replacement-arrays) of an existing lockfile: it passes
+without a lockfile, and with one that still lists packages.
 
 Use this in CI to verify that contributors didn't forget to commit their lockfile updates.
 
