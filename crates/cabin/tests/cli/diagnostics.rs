@@ -328,3 +328,48 @@ members = ["app"]
         "{stderr}"
     );
 }
+
+/// A lockfile error names the file once and shows each cause once: a
+/// file that cannot be read, one that is not TOML, and a version that is
+/// not SemVer.
+#[test]
+fn lockfile_errors_show_each_cause_once() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "demo"
+version = "0.1.0"
+"#,
+        )
+        .unwrap();
+    let invalid_version = br#"version = 1
+
+[[package]]
+name = "fmt"
+version = "x.y"
+source = "index"
+"#;
+    for (lockfile, cause) in [
+        (&b"\xff\xfe"[..], "valid UTF-8"),
+        (b"version = \n", "TOML parse error"),
+        (invalid_version, "major version number"),
+    ] {
+        dir.child("cabin.lock").write_binary(lockfile).unwrap();
+        let assertion = cabin()
+            .args(["metadata", "--manifest-path"])
+            .arg(dir.path().join("cabin.toml"))
+            .assert()
+            .failure()
+            .stdout("");
+        let stderr = stderr_with_wrapping_joined(&assertion);
+        assert!(stderr.contains("cabin::lockfile::error"), "{stderr}");
+        for once in ["failed to read", &host_path("/cabin.lock"), cause] {
+            assert_eq!(
+                stderr.matches(&once.replace(' ', "")).count(),
+                1,
+                "{once}: {stderr}"
+            );
+        }
+    }
+}

@@ -21,11 +21,7 @@ use crate::validate::validate;
 /// [`parse_lockfile_str`].
 #[tracing::instrument(level = "debug", skip_all)]
 pub fn read_lockfile(path: impl AsRef<Path>) -> Result<Lockfile, LockfileError> {
-    let path = path.as_ref();
-    let body = std::fs::read_to_string(path).map_err(|source| LockfileError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let body = std::fs::read_to_string(path).map_err(LockfileError::Io)?;
     parse_lockfile_str(&body)
 }
 
@@ -60,12 +56,8 @@ pub fn parse_lockfile_str(input: &str) -> Result<Lockfile, LockfileError> {
 /// write to `path` fails (for example, a missing parent directory).
 #[tracing::instrument(level = "debug", skip_all)]
 pub fn write_lockfile(path: impl AsRef<Path>, lockfile: &Lockfile) -> Result<(), LockfileError> {
-    let path = path.as_ref();
     let body = render_lockfile(lockfile)?;
-    write_atomic(path, &body).map_err(|source| LockfileError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
+    write_atomic(path, &body).map_err(LockfileError::Io)
 }
 
 /// Render `lockfile` as a deterministic TOML string.  Pulled out so unit
@@ -1087,15 +1079,12 @@ provenance = "user-config"
     }
 
     #[test]
-    fn write_lockfile_reports_destination_when_parent_directory_missing() {
+    fn write_lockfile_fails_when_parent_directory_missing() {
         let dir = assert_fs::TempDir::new().unwrap();
         let missing_parent = dir.path().join("nonexistent").join("cabin.lock");
         let lock = deterministic_sample();
         let err = write_lockfile(&missing_parent, &lock).unwrap_err();
-        match err {
-            LockfileError::Io { path, .. } => assert_eq!(path, missing_parent),
-            other => panic!("expected LockfileError::Io, got {other:?}"),
-        }
+        assert_matches!(err, LockfileError::Io(_));
     }
 
     #[test]

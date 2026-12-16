@@ -1,23 +1,23 @@
 use std::io;
-use std::path::PathBuf;
 
 use cabin_core::ValidationError;
 use thiserror::Error;
 
 /// Errors produced while reading, parsing, or writing a `cabin.lock`.
+///
+/// A variant with a cause exposes it only as its `source()`, never in its
+/// own message, so a renderer that walks the chain shows each cause once.
 #[derive(Debug, Error)]
 pub enum LockfileError {
-    #[error("failed to read {path}: {source}", path = path.display())]
-    Io {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
+    /// Reading or writing the file failed.  The caller, which knows
+    /// which of the two it asked for, names the file and the operation.
+    #[error(transparent)]
+    Io(io::Error),
 
-    #[error("failed to parse cabin.lock: {0}")]
+    #[error("failed to parse cabin.lock")]
     Toml(#[from] toml::de::Error),
 
-    #[error("failed to serialize cabin.lock: {0}")]
+    #[error("failed to serialize cabin.lock")]
     TomlSer(#[from] std::fmt::Error),
 
     #[error("unsupported cabin.lock version {version}; expected {expected}")]
@@ -26,9 +26,7 @@ pub enum LockfileError {
     #[error("duplicate package entry in cabin.lock: {name:?}")]
     DuplicatePackage { name: String },
 
-    #[error(
-        "invalid cabin.lock package {name:?}: version {value:?} is not valid SemVer ({source})"
-    )]
+    #[error("invalid cabin.lock package {name:?}: version {value:?} is not valid SemVer")]
     InvalidVersion {
         name: String,
         value: String,
