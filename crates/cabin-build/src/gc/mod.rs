@@ -155,8 +155,9 @@ impl State {
 
     /// Count `today` as an active day.  A clock that went backwards
     /// only moves `day`, so neither a jump forward nor its correction
-    /// adds more than one active day.  The count stops at its last
-    /// value and so never goes back.
+    /// adds more than one active day.  At the last count, ages freeze.
+    /// Once collected at that count, no further automatic collection
+    /// is due until the clock is reset.
     fn advance(&mut self, today: u64) -> bool {
         if today == self.day {
             return false;
