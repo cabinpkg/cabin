@@ -487,8 +487,9 @@ reach that source's compile only, never the target's other sources or its consum
 with them must run only after a runtime CPU check: here `src/sum.c` would pick a variant by the CPU
 it runs on.  In C++, keep such a source out of inline functions and templates that other sources
 also use: the linker keeps one copy of each, and it may be the one built with the instruction set.
-GCC, Clang, and `clang-cl` compile the source with `-m<name>` (`-msse4.1`); `cl.exe` gets no flag,
-since it exposes every intrinsic without one.  Off x86 (an `arch` other than `x86`
+GCC, Clang, and `clang-cl` compile the source with `-m<name>` (`-msse4.1`); `cl.exe` compiles it
+with `/arch:AVX2` when the list names `avx2`, else with `/arch:AVX` when it names `avx`, and with
+no flag for SSE alone.  Off x86 (an `arch` other than `x86`
 and `x86_64`) the table is ignored, like a non-matching `cfg`, so a source that guards its
 intrinsics with `#ifdef` builds on every platform.  The names are typed, so registry packages keep
 them, unlike raw `cflags`.
@@ -526,7 +527,7 @@ with or without `=`, and flags that start with `/FI`, `/Yc`, `/Yu` or `/Fp` (or 
 precompiled one instead.
 
 Cabin precompiles the header once for each set of compile flags the target's sources of that
-language share, so a source with its own `instruction-sets` gets a precompiled header of its own.
+language share; the flags a source's `instruction-sets` add are part of its set.
 The header and what it includes are dependencies of the precompile: editing any of them
 precompiles again and recompiles the sources that read it.  Sources a build script generates read
 the header like declared ones, and the header may include a header a build script generates.  The

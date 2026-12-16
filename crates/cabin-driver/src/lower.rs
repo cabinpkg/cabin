@@ -642,6 +642,29 @@ pub open spec fn isa_words(sets: Seq<InstructionSet>) -> Seq<Seq<char>> {
     sets.map_values(|isa: InstructionSet| isa_flag_text(isa))
 }
 
+/// The one `/arch:` word `cl` takes for `sets`: AVX2 over AVX, and
+/// none for SSE alone.
+pub open spec fn msvc_arch_words(sets: Seq<InstructionSet>) -> Seq<Seq<char>> {
+    if sets.contains(InstructionSet::Avx2) {
+        seq!["/arch:AVX2"@]
+    } else if sets.contains(InstructionSet::Avx) {
+        seq!["/arch:AVX"@]
+    } else {
+        seq![]
+    }
+}
+
+/// The instruction-set words of an MSVC compile: `clang-cl` takes the
+/// GNU dialect's, `cl` its `/arch:`.
+pub open spec fn msvc_isa_words(compile: CompileAction) -> Seq<Seq<char>> {
+    let sets = compile.arguments.instruction_sets@;
+    if compile.clang_cl {
+        isa_words(sets)
+    } else {
+        msvc_arch_words(sets)
+    }
+}
+
 /// Whether `pch` is one the planner lowers: GCC's has a stub.
 pub open spec fn pch_lowerable(pch: PchUse) -> bool {
     match pch {
@@ -878,7 +901,7 @@ pub open spec fn msvc_compile_include_words(compile: CompileAction) -> Seq<Seq<c
         + flag_if(args.system_include_dirs@.len() > 0, "/external:W0"@) + grouped(
         seq!["/external:I"@],
         texts(args.system_include_dirs@),
-    ) + isa_words(args.instruction_sets@)
+    ) + msvc_isa_words(compile)
 }
 
 /// What an MSVC precompile says of the header it writes.
@@ -1503,6 +1526,10 @@ pub proof fn lemma_compile_source(dialect: Dialect, compile: CompileAction)
             ),
         },
 {
+    hide(msvc_compile_head_words);
+    hide(msvc_compile_include_words);
+    hide(pch_option_words);
+    hide(msvc_precompile_words);
     match dialect {
         Dialect::GnuLike => {
             let mode = gnu_compile_mode_words(compile);
@@ -1767,7 +1794,7 @@ pub proof fn lemma_msvc_compile_order(compile: CompileAction)
         texts(args.system_include_dirs@),
     );
     let pre = msvc_compile_head_words(compile) + msvc_compile_dep_words(compile);
-    let post = isa_words(args.instruction_sets@) + pch_option_words(Dialect::Msvc, compile.pch)
+    let post = msvc_isa_words(compile) + pch_option_words(Dialect::Msvc, compile.pch)
         + msvc_precompile_words(compile) + words(args.extra_flags@)
         + msvc_compile_mode_words(compile);
     lemma_command_run(Dialect::Msvc, compile, pre, dirs, post);
@@ -2316,6 +2343,39 @@ fn isa_flags(sets: &[InstructionSet]) -> (items: Vec<String>)
     items
 }
 
+/// The `/arch:` flag `cl` takes for `sets`: the highest of AVX2 and
+/// AVX they name, and none for SSE alone.
+fn msvc_arch_flags(sets: &[InstructionSet]) -> (items: Vec<String>)
+    ensures
+        words(items@) == msvc_arch_words(sets@),
+{
+    let mut avx = false;
+    let mut avx2 = false;
+    let mut done = 0;
+    while done < sets.len()
+        invariant
+            done <= sets.len(),
+            avx == exists|i: int| 0 <= i < done && sets@[i] == InstructionSet::Avx,
+            avx2 == exists|i: int| 0 <= i < done && sets@[i] == InstructionSet::Avx2,
+        decreases sets.len() - done,
+    {
+        match sets[done] {
+            InstructionSet::Avx => avx = true,
+            InstructionSet::Avx2 => avx2 = true,
+            _ => {}
+        }
+        done += 1;
+    }
+    let mut items = Vec::new();
+    if avx2 {
+        items.push("/arch:AVX2".to_owned());
+    } else if avx {
+        items.push("/arch:AVX".to_owned());
+    }
+    assert(words(items@) =~= msvc_arch_words(sets@));
+    items
+}
+
 /// What makes a compile read `pch`, ahead of the flags a user adds,
 /// one of which could be a forced include of its own: GCC uses a
 /// `.gch` only for the first.
@@ -2706,7 +2766,11 @@ fn msvc_compile_includes(compile: &CompileAction) -> (command: Vec<String>)
         push_word(&mut command, "/external:W0".to_owned());
     }
     push_grouped(&mut command, "/external:I", &path_words(&args.system_include_dirs));
-    push_all(&mut command, isa_flags(&args.instruction_sets));
+    if compile.clang_cl {
+        push_all(&mut command, isa_flags(&args.instruction_sets));
+    } else {
+        push_all(&mut command, msvc_arch_flags(&args.instruction_sets));
+    }
     command
 }
 
@@ -2981,6 +3045,7 @@ mod tests {
             mode,
             depfile: Some(Utf8PathBuf::from("/abs/build/main.o.d")),
             clang_depfile: false,
+            clang_cl: false,
             compiler: Utf8PathBuf::from("/usr/bin/g++"),
             target: None,
             sysroot: None,
@@ -3230,6 +3295,8 @@ mod tests {
         );
     }
 
+    /// GCC, Clang and `clang-cl` take each instruction set; the GNU
+    /// dialect ignores [`CompileAction::clang_cl`].
     #[test]
     fn instruction_sets_lower_to_feature_flags() {
         let mut compile = cxx_compile(CompileMode::Object);
@@ -3237,10 +3304,55 @@ mod tests {
             cabin_core::InstructionSet::Sse41,
             cabin_core::InstructionSet::Avx2,
         ];
-        for dialect in [Dialect::GnuLike, Dialect::Msvc] {
+        for (dialect, clang_cl) in [
+            (Dialect::GnuLike, false),
+            (Dialect::GnuLike, true),
+            (Dialect::Msvc, true),
+        ] {
+            compile.clang_cl = clang_cl;
             let argv = compile_argv(dialect, &compile);
             let at = argv.iter().position(|arg| arg == "-msse4.1").unwrap();
             assert_eq!(argv[at + 1..at + 3], ["-mavx2", "-Wall"], "{dialect:?}");
+            assert!(!argv.iter().any(|arg| arg.starts_with("/arch:")));
+        }
+    }
+
+    /// `cl` takes one `/arch:` for the highest of AVX2 and AVX, where
+    /// the other compilers take `-m<name>`, and nothing for SSE alone.
+    #[test]
+    fn cl_lowers_avx_and_avx2_to_one_arch_flag() {
+        use cabin_core::InstructionSet::{Avx, Avx2, Sse2, Sse41, Sse42};
+        for (sets, arch) in [
+            (vec![Avx2], Some("/arch:AVX2")),
+            (vec![Avx], Some("/arch:AVX")),
+            (vec![Avx, Avx2], Some("/arch:AVX2")),
+            (vec![Avx2, Avx], Some("/arch:AVX2")),
+            (vec![Sse41, Avx], Some("/arch:AVX")),
+            (vec![Sse42], None),
+            (vec![Sse2, Sse41, Sse42], None),
+            (vec![], None),
+        ] {
+            for mode in [
+                CompileMode::Object,
+                CompileMode::SyntaxOnly {
+                    stamp: Utf8PathBuf::from("C:/build/main.obj.check"),
+                },
+            ] {
+                let mut compile = msvc_cxx_compile(mode);
+                compile.arguments.instruction_sets = sets.clone();
+                let argv = compile_argv(Dialect::Msvc, &compile);
+                let isa: Vec<_> = argv
+                    .iter()
+                    .filter(|arg| arg.starts_with("/arch:") || arg.starts_with("-m"))
+                    .collect();
+                assert_eq!(isa, arch.as_slice(), "{sets:?}");
+                // Where the GNU dialect's `-m<name>` words go: after the
+                // include block, before the user's flags.
+                if let Some(arch) = arch {
+                    let at = argv.iter().position(|arg| arg == arch).unwrap();
+                    assert_eq!(argv[at - 1..at + 2], ["C:/dep/include", arch, "/W4"]);
+                }
+            }
         }
     }
 
@@ -3764,6 +3876,7 @@ mod tests {
             mode,
             depfile: Some(Utf8PathBuf::from("C:/build/main.obj.d")),
             clang_depfile: false,
+            clang_cl: false,
             compiler: Utf8PathBuf::from("cl.exe"),
             target: None,
             sysroot: None,
@@ -4024,6 +4137,7 @@ mod tests {
         let mut compile = msvc_cxx_compile(CompileMode::Object);
         compile.clang_depfile = true;
         compile.arguments.zc_cplusplus = false;
+        compile.clang_cl = true;
         let lowered = lower(Dialect::Msvc, &BuildAction::Compile(compile.clone()));
         assert_eq!(lowered.depfile, compile.depfile);
         assert!(!lowered.command.iter().any(|a| a == "/showIncludes"));
@@ -4070,6 +4184,8 @@ mod tests {
         c.standard = LanguageStandard::C(CStandard::C11);
         let mut clang_cl = msvc_cxx_compile(CompileMode::Object);
         clang_cl.clang_depfile = true;
+        clang_cl.clang_cl = true;
+        clang_cl.arguments.zc_cplusplus = false;
         let check = msvc_cxx_compile(CompileMode::SyntaxOnly {
             stamp: Utf8PathBuf::from("C:/build/main.obj.check"),
         });

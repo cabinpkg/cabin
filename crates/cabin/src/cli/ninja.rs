@@ -360,6 +360,7 @@ fn emit_sysroot_diagnostic(req: &NinjaInvocationRequest<'_>, profile_build_root:
         };
         let toolchain = ProbeToolchain {
             dialect: req.plan_graph.dialect,
+            clang_cl: compile.clang_cl,
             compiler: &link.linker,
             target: link.target.as_deref(),
             sysroot: Some(sysroot),

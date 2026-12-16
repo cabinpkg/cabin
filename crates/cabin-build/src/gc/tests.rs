@@ -759,6 +759,7 @@ fn plan_products_lists_every_product_and_depfile() {
             mode,
             depfile: Some(depfile.into()),
             clang_depfile: false,
+            clang_cl: false,
             compiler: "cc".into(),
             target: None,
             sysroot: None,

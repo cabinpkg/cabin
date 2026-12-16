@@ -27,6 +27,9 @@ use crate::detect::{ProcessRunner, RunError, RunOutput, run_command_with_timeout
 /// The compiler a probe runs, set up as the build runs it.
 pub struct ProbeToolchain<'a> {
     pub dialect: Dialect,
+    /// On the MSVC dialect, whether the compiler is `clang-cl`
+    /// ([`CompileAction::clang_cl`]).
+    pub clang_cl: bool,
     /// Compiler driver for the probe's language; it links too.
     pub compiler: &'a Utf8Path,
     /// The `--target=` triple the build passes.
@@ -278,6 +281,7 @@ fn probe_in(
         mode: CompileMode::Object,
         depfile: None,
         clang_depfile: false,
+        clang_cl: toolchain.clang_cl,
         compiler: toolchain.compiler.to_owned(),
         target: toolchain.target.map(str::to_owned),
         sysroot: toolchain.sysroot.cloned(),
@@ -464,6 +468,7 @@ mod tests {
         };
         let toolchain = ProbeToolchain {
             dialect: Dialect::GnuLike,
+            clang_cl: false,
             compiler: Utf8Path::new("/bin/cc"),
             target: Some("aarch64-unknown-linux-gnu"),
             sysroot: Some(&sysroot),
@@ -479,6 +484,7 @@ mod tests {
         let scratch = assert_fs::TempDir::new().unwrap();
         let toolchain = ProbeToolchain {
             dialect: Dialect::Msvc,
+            clang_cl: false,
             compiler: Utf8Path::new("cl.exe"),
             target: None,
             sysroot: None,
@@ -500,6 +506,32 @@ mod tests {
             ))
         );
         assert_eq!(runner.argvs(), Vec::<Vec<String>>::new());
+    }
+
+    /// The probe spells an instruction set as the build does for the
+    /// compiler: `-m<name>` on `clang-cl`, `/arch:` on `cl`.
+    #[test]
+    fn an_instruction_set_is_spelled_for_the_msvc_compiler_kind() {
+        for (clang_cl, word) in [(true, "-mavx2"), (false, "/arch:AVX2")] {
+            let scratch = assert_fs::TempDir::new().unwrap();
+            let toolchain = ProbeToolchain {
+                dialect: Dialect::Msvc,
+                clang_cl,
+                compiler: Utf8Path::new("cl.exe"),
+                target: None,
+                sysroot: None,
+                env: &[],
+                dir: Utf8Path::from_path(scratch.path()).unwrap(),
+                execution: Execution::Native,
+            };
+            let mut request = request(c(), Check::Compiles("int x;".into()));
+            request.gnu_extensions = false;
+            request.arguments.instruction_sets = vec![cabin_core::InstructionSet::Avx2];
+            let runner = Scripted::new(&[Ok(0)]);
+            assert_eq!(probe(&toolchain, &request, &runner).unwrap(), Answer::Yes);
+            let argvs = runner.argvs();
+            assert!(argvs[0].contains(&word.to_owned()), "{argvs:?}");
+        }
     }
 
     #[test]

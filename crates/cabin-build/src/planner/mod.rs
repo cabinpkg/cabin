@@ -286,11 +286,12 @@ pub struct PlanRequest<'a> {
     /// dialect, where `-isystem` is part of the base command line.
     pub msvc_external_includes: bool,
     /// The languages whose MSVC-dialect compiler is `clang-cl`
-    /// ([`crate::clang_cl_languages`]), which needs a `-m<name>` flag
-    /// for an intrinsic past the x86 baseline; `cl.exe` exposes every
-    /// intrinsic without one.  Their compiles also write a depfile
+    /// ([`crate::clang_cl_languages`]), which spells an instruction set
+    /// as `-m<name>` where `cl.exe` takes `/arch:`
+    /// ([`cabin_driver::CompileAction::clang_cl`]).  Their compiles can
+    /// also write a depfile
     /// ([`cabin_driver::CompileAction::clang_depfile`]).  Ignored by the
-    /// GCC/Clang dialect, which always takes the flag.
+    /// GCC/Clang dialect.
     pub clang_cl: Vec<SourceLanguage>,
     /// How the C++ compiler builds C++ modules, or why it cannot.
     /// Read only when a planned target declares or imports one.
@@ -814,6 +815,16 @@ fn emit_actions(
                 let flags = req.dialect == Dialect::GnuLike || req.clang_cl.contains(&language);
                 let instruction_sets = match target.instruction_sets.get(source) {
                     Some(sets) if x86 && flags && !generated => sets.clone(),
+                    // `cl.exe` spells only the highest of `avx` and `avx2`,
+                    // so sources that differ in the rest share a
+                    // precompiled header.
+                    Some(sets) if x86 && !generated => sets
+                        .iter()
+                        .copied()
+                        .filter(|&set| set >= cabin_core::InstructionSet::Avx)
+                        .max()
+                        .into_iter()
+                        .collect(),
                     _ => Vec::new(),
                 };
                 prepared.push(PreparedSource {
@@ -1078,6 +1089,7 @@ fn emit_actions(
                 mode: CompileMode::Object,
                 depfile: Some(depfile),
                 clang_depfile: false,
+                clang_cl: req.clang_cl.contains(&ps.language),
                 compiler: dispatch.driver.to_path_buf(),
                 target: req.clang_target.clone(),
                 sysroot: req.sysroot.clone(),

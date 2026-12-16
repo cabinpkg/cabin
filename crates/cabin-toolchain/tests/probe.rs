@@ -52,6 +52,8 @@ fn ask(
     let dir = assert_fs::TempDir::new().unwrap();
     let toolchain = ProbeToolchain {
         dialect: host.dialect,
+        // Spells only instruction sets, which no request here names.
+        clang_cl: false,
         compiler,
         target: None,
         sysroot: None,

@@ -57,7 +57,6 @@ pub struct ExOptLevel(OptLevel);
 
 #[cfg(verus_only)]
 #[verifier::external_type_specification]
-#[verifier::external_body]
 pub struct ExInstructionSet(InstructionSet);
 
 /// What [`LanguageStandard::language`] answers.

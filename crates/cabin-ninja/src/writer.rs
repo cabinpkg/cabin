@@ -610,6 +610,7 @@ mod tests {
             mode: CompileMode::Object,
             depfile: Some(Utf8PathBuf::from("/abs/build/main.o.d")),
             clang_depfile: false,
+            clang_cl: false,
             compiler: Utf8PathBuf::from("/usr/bin/g++"),
             target: None,
             sysroot: None,
@@ -681,6 +682,7 @@ mod tests {
             },
             depfile: Some(Utf8PathBuf::from("/abs/build/main.o.d")),
             clang_depfile: false,
+            clang_cl: false,
             compiler: Utf8PathBuf::from("/usr/bin/g++"),
             target: None,
             sysroot: None,
@@ -836,7 +838,10 @@ mod tests {
 
     #[test]
     fn clang_cl_edge_reads_its_own_depfile_under_the_msvc_rules() {
-        let clang_cl = compile_with(|c| c.clang_depfile = true);
+        let clang_cl = compile_with(|c| {
+            c.clang_depfile = true;
+            c.clang_cl = true;
+        });
         let body = render(&msvc_graph_with(vec![clang_cl])).unwrap();
         let edge = body.split("build ").nth(1).expect("the compile edge");
         assert!(
@@ -847,15 +852,19 @@ mod tests {
         assert!(!body.contains("/showIncludes"), "{body}");
         // The rules keep `deps = msvc` for any `/showIncludes` compile.
         assert!(body.contains("deps = msvc"));
-        // A depfile Ninja cannot read keeps `/showIncludes` instead.
+        // A depfile Ninja cannot read keeps `/showIncludes` instead, and
+        // the compile stays `clang-cl`'s.
         let unreadable = compile_with(|c| {
             c.clang_depfile = true;
+            c.clang_cl = true;
             c.source = Utf8PathBuf::from("/abs/it's/main.cc");
+            c.arguments.instruction_sets = vec![cabin_core::InstructionSet::Avx2];
         });
         let body = render(&msvc_graph_with(vec![unreadable])).unwrap();
         let edge = body.split("build ").nth(1).expect("the compile edge");
         assert!(edge.contains("/showIncludes"), "{edge}");
         assert!(!edge.contains("depfile"), "{edge}");
+        assert!(edge.contains("-mavx2"), "{edge}");
     }
 
     /// The host-independent check command the rule must carry: the
