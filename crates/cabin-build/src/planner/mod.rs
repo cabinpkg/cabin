@@ -19,6 +19,7 @@ use std::path::PathBuf;
 
 mod build_dependencies;
 mod lowering;
+mod sources;
 
 pub use build_dependencies::{
     BuildScriptInputs, build_script_inputs, select_build_dependency_targets,
@@ -33,6 +34,7 @@ use self::lowering::{
     link_closure, loaded_libraries, object_path, promote_dir, resolve_target_dep_edge,
     topo_sort_targets,
 };
+use self::sources::{Place, first_unplaced};
 
 /// Reference to a manifest target - one of the `[target.<name>]`
 /// declarations in a package's `cabin.toml`.  May be qualified
@@ -357,12 +359,16 @@ struct PreparedSource {
     instruction_sets: Vec<cabin_core::InstructionSet>,
     /// Named in `pch-exclude`.
     pch_excluded: bool,
+    /// Its place among the target's sources.
+    index: usize,
 }
 
 struct PreparedAssembly {
     abs_source: Utf8PathBuf,
     object: Utf8PathBuf,
     syntax: AssemblySyntax,
+    /// Its place among the target's sources.
+    index: usize,
 }
 
 /// Plan a build for the requested package graph.
@@ -774,7 +780,8 @@ fn emit_actions(
             .map(|source| (source, false));
         let generated = reported.into_iter().flat_map(|reported| &reported.sources);
         let out_dir = script_dir.join(crate::layout::BUILD_SCRIPT_OUT_DIR);
-        for (source, generated) in declared.chain(generated.map(|source| (source, true))) {
+        let sources = declared.chain(generated.map(|source| (source, true)));
+        for (index, (source, generated)) in sources.enumerate() {
             // A generated source's object stays clear of a declared
             // source's of the same relative path.
             let (objects, sources) = if generated {
@@ -810,15 +817,20 @@ fn emit_actions(
                     language,
                     instruction_sets,
                     pch_excluded: !generated && target.pch.exclude.contains(source),
+                    index,
                 });
             } else if let Some(syntax) = syntax {
                 assembly.push(PreparedAssembly {
                     abs_source,
                     object,
                     syntax,
+                    index,
                 });
             }
         }
+        // Where each source's object is made and taken in, for the
+        // check that ends this target.
+        let mut places = vec![Place::Missing; prepared.len() + assembly.len()];
         if prepared.is_empty() && assembly.is_empty() {
             return Err(BuildError::EmptyTargetSources(format_target_id(
                 tid, req.graph,
@@ -1276,6 +1288,10 @@ fn emit_actions(
             // a missing depfile as no dependencies.
             compile.clang_depfile =
                 req.clang_cl.contains(&ps.language) && req.compiler_wrapper.is_none();
+            places[ps.index] = Place::At {
+                action: actions.len(),
+                input: objects.len(),
+            };
             objects.push(ps.object.clone());
             actions.push(BuildAction::Compile(compile));
             actions.extend(scan.map(BuildAction::Compile));
@@ -1362,7 +1378,12 @@ fn emit_actions(
                         needs,
                     },
                 });
+                places[asm.index] = Place::Unassembled;
                 continue;
+            };
+            places[asm.index] = Place::At {
+                action: actions.len(),
+                input: objects.len(),
             };
             actions.push(BuildAction::Assemble(AssembleAction {
                 assembler,
@@ -1572,6 +1593,20 @@ fn emit_actions(
                 unreachable!("header-only targets are skipped before action generation")
             }
         }
+        // The sources again, from the request and not from what was
+        // planned of them above.
+        let declared = target.sources_for(&req.platform);
+        let generated = reported.into_iter().flat_map(|reported| &reported.sources);
+        let sources: Vec<Utf8PathBuf> = declared
+            .map(|source| manifest_dir.join(source))
+            .chain(generated.map(|source| out_dir.join(source)))
+            .collect();
+        assert_eq!(
+            first_unplaced(&sources, &places, &actions),
+            None,
+            "the archive or link of `{}` takes in an object of each of its sources",
+            format_target_id(tid, req.graph),
+        );
         // A dependent links this target's own objects only when they
         // are archived (`collect_link_libs` keeps libraries).  A shared
         // library is linked whole, its language runtimes with it, and
