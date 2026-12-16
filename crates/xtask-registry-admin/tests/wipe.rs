@@ -24,18 +24,17 @@ const EMULATED: [(&str, bool); 6] = [
     ("state/v3/keep-me.json", true),
 ];
 
-/// The database id the scratch `wrangler.jsonc` binds before a remote
-/// wipe, and the one the fake account hands back once it is recreated.
-const OLD_ID: &str = "00000000-0000-0000-0000-000000000000";
-const NEW_ID: &str = "1234abcd-1234-abcd-1234-abcd1234abcd";
-/// The download statistics' cutoff the recreated database answers.
+/// The database id the scratch `wrangler.jsonc` binds and the fake
+/// account lists as `registry`.
+const ID: &str = "1234abcd-1234-abcd-1234-abcd1234abcd";
+/// The download statistics' cutoff the emptied database answers.
 const CUTOFF: &str = "2027-01-05T12:00:00.000Z";
 
 /// A scratch registry root plus a fake `node` that logs every call and
-/// answers the one `SELECT` the wipe makes with canned rows.  For the
-/// remote mode the root also carries a `wrangler.jsonc` and a migration,
-/// and the fake account lists `registry` under [`OLD_ID`] until a
-/// `d1 create` swaps in [`NEW_ID`].
+/// answers the wipe's `SELECT`s with canned rows: the schema it lists is
+/// one table and one view.  For the remote mode the root also carries a
+/// `wrangler.jsonc` binding [`ID`] and a migration, and the fake account
+/// lists `registry` under the same id.
 struct World {
     dir: assert_fs::TempDir,
 }
@@ -60,7 +59,7 @@ impl World {
     "CF_ACCOUNT_ID": "{}"
   }},
   "d1_databases": [
-    {{ "binding": "DB", "database_id": "{OLD_ID}" }}
+    {{ "binding": "DB", "database_id": "{ID}" }}
   ]
 }}
 "#,
@@ -73,23 +72,20 @@ impl World {
         let shim = dir.path().join("bin");
         fs::create_dir_all(&shim).expect("the shim directory");
         let script = shim.join("node.sh");
-        let created = dir.path().join("created");
         fs::write(
             &script,
             format!(
                 r#"#!/usr/bin/env bash
 printf '%s\n' "$*" >>"{log}"
 case "$*" in
-*"d1 list"*) if [[ -e "{created}" ]]; then id={NEW_ID}; else id={OLD_ID}; fi
-echo "[{{\"name\":\"registry\",\"uuid\":\"$id\"}}]" ;;
-*"d1 create"*) touch "{created}" ;;
+*"d1 list"*) echo '[{{"name":"registry","uuid":"{ID}"}}]' ;;
 *"SELECT value"*launched*) echo '[{{"results":{rows},"success":true}}]' ;;
+*"FROM sqlite_master"*) echo '[{{"results":[{{"type":"table","name":"meta"}},{{"type":"view","name":"current_revisions"}}],"success":true}}]' ;;
 *"SELECT value"*downloads_cutoff*) echo '[{{"results":[{{"value":"{CUTOFF}"}}],"success":true}}]' ;;
 *) echo '[{{"results":[],"success":true}}]' ;;
 esac
 "#,
                 log = dir.path().join("log").display(),
-                created = created.display(),
             ),
         )
         .expect("the node shim");
@@ -141,11 +137,10 @@ esac
         command
     }
 
-    /// Whether any call that changes the database, its config, or the
-    /// deployment ran.
+    /// Whether any call that changes the database ran.
     fn destroyed(&self) -> bool {
         self.log().iter().any(|call| {
-            ["d1 delete", "d1 create", "migrations apply", " deploy"]
+            ["DROP ", "migrations apply"]
                 .iter()
                 .any(|fragment| call.contains(fragment))
         })
@@ -265,12 +260,13 @@ fn a_refused_r2_listing_stops_the_remote_wipe_before_the_database() {
 }
 
 /// The whole remote procedure, in order: the four buckets swept, each
-/// as a whole, before the database is dropped, then the recreated id
-/// baked into the config, the migrations applied and stamped, and the
-/// Worker redeployed.
+/// as a whole, before every listed object of the database is dropped in
+/// one command, then the migrations applied and stamped.  The config
+/// and the deployment are left alone.
 #[test]
-fn a_remote_wipe_sweeps_the_four_buckets_before_recreating_the_database() {
+fn a_remote_wipe_sweeps_the_four_buckets_before_emptying_the_database() {
     let world = World::new("false");
+    let before = world.config();
     let r2 = R2::empty();
     world
         .remote(&r2)
@@ -294,20 +290,16 @@ fn a_remote_wipe_sweeps_the_four_buckets_before_recreating_the_database() {
     let expected = [
         " d1 list --json",
         "SELECT value FROM meta WHERE key = 'launched'",
-        " d1 delete registry -y",
-        " d1 create registry",
-        " d1 list --json",
+        " d1 execute DB --remote --json --command SELECT type, name FROM sqlite_master",
+        r#" d1 execute DB --remote --command PRAGMA defer_foreign_keys = on; DROP TABLE "meta"; DROP VIEW "current_revisions";"#,
         " d1 migrations apply DB --remote",
         "SELECT value FROM meta WHERE key = 'downloads_cutoff'",
-        " deploy",
     ];
     assert_eq!(log.len(), expected.len(), "{log:?}");
     for (call, fragment) in log.iter().zip(expected) {
         assert!(call.contains(fragment), "expected {fragment:?} in {call:?}");
     }
-    let config = world.config();
-    assert_eq!(config.matches(NEW_ID).count(), 1, "{config}");
-    assert!(!config.contains(OLD_ID), "{config}");
+    assert_eq!(world.config(), before);
     // `printf one | shasum -a 256`.
     assert_eq!(
         fs::read_to_string(world.root().join("migrations-applied")).expect("the stamp"),

@@ -73,7 +73,7 @@ enum Command {
         #[arg(long)]
         check_oidc: bool,
     },
-    /// Drop and recreate the registry's data from zero, pre-launch
+    /// Empty the registry and reapply its migrations from zero, pre-launch
     /// only (`cargo registry-wipe`).
     Wipe {
         /// Reset the emulated .wrangler/ state instead of the deployed

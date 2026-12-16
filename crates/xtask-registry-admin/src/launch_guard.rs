@@ -6,16 +6,15 @@
 //! (missing row, unreadable database, unexpected value), fail-safe.
 //! Flipping the flag to `true` is a one-time launch-checklist item.
 //!
-//! Remote reads go through the `DB` binding, because wrangler resolves
-//! even a database *name* through the config, so the binding is the
-//! only real path.  `d1 delete registry` resolves the name through
-//! the config as well, falling back to the account only when the config
-//! has no such entry or the entry has no id, while the wipe's `d1 create` and `d1 list` act on
-//! the account's database of that name.  So the guard first proves the
-//! two agree: the account's database named `registry` must carry
-//! exactly the id the config binds, and a config/account drift refuses
-//! before any delete.  Local mode has no name resolution - the `DB`
-//! binding is the local state - so it skips that check.
+//! The read goes through the `DB` binding, the database the wipe then
+//! empties.  The wipe's buckets are the account's, named in
+//! [`crate::BUCKETS`], not bound by the config, so remote the guard
+//! first proves the binding is the account's database named
+//! `registry`: a config bound to any other database, such as a
+//! scratch rehearsal's, refuses before anything is swept (within
+//! [`crate::declared_database_id`]'s ceilings).  Local mode
+//! has no account - the `DB` binding is the local state - so it skips
+//! that check.
 //!
 //! Nothing reaches stdout: a passing guard is silent, and every
 //! refusal is one `launch guard:` line on stderr.
@@ -44,15 +43,13 @@ use serde::Deserialize;
 
 use crate::{declared_database_id, display, output, registry_root, results, wrangler};
 
-/// The database whose two resolutions - the config's binding and the
-/// account's name lookup - the remote check proves identical.
+/// The account's database the remote check proves the config binds.
 const DATABASE: &str = "registry";
 
 const LAUNCHED: &str = "SELECT value FROM meta WHERE key = 'launched'";
 
 /// The deployed registry (`--remote`) or the emulated `.wrangler/`
-/// state (`--local`).  For the launch guard, local state has no
-/// account-level name resolution, which is the whole of the difference.
+/// state (`--local`).
 #[derive(Clone, Copy)]
 pub enum Mode {
     Remote,
@@ -157,8 +154,8 @@ fn launched(rows: &[serde_json::Map<String, serde_json::Value>]) -> String {
 }
 
 /// Proves the account's `registry` is the database the config
-/// binds, so the database the wipe recreates and lists by name is the
-/// one the guard read and `d1 delete` removes.
+/// binds, so the database the guard read and the wipe empties is the
+/// one paired with the buckets it sweeps.
 fn same_database() -> Result<()> {
     let answer = output(wrangler(&["d1", "list", "--json"]).current_dir(registry_root()))
         .with_context(|| refusal("could not list the account's databases"))?;

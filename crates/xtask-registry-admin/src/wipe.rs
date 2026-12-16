@@ -1,4 +1,4 @@
-//! Wipe and recreate the registry's data from zero
+//! Wipe the registry's data and start it again from zero
 //! (`api/README.md`, "Wipes"):
 //!
 //! ```text
@@ -7,19 +7,18 @@
 //! ```
 //!
 //! Remote first empties the registry's four buckets - archives,
-//! uploads, download logs and index - then drops and recreates the
-//! database, bakes the recreated id into `wrangler.jsonc`, reapplies
-//! every migration and redeploys.
+//! uploads, download logs and index - then empties the database in
+//! place and reapplies every migration.  The database itself, its id
+//! and the deployed Worker stay: `infra/core` owns the database, so no
+//! command here deletes or creates one.
 //! `--local` is the same reset of the local emulated state.  Once
 //! `meta.launched` is `true`, neither runs.
 //!
 //! Pre-launch only: [`launch_guard`] refuses once `meta.launched` is
 //! `true`.  It runs AFTER the confirmation prompt and immediately before
 //! anything destructive, so a flag flipped while the prompt sat waiting
-//! still refuses.  On remote it also proves the `DB` binding and the
-//! account's database named `registry` are the same database, so
-//! the `d1 create` and `d1 list` below act on the database the guard
-//! read and the `d1 delete` removes.
+//! still refuses.  The guard reads, and the wipe empties, the database
+//! through the same `DB` binding.
 //!
 //! **The guard is a function call.**  Spawning it through the
 //! `registry-launch-guard` alias or `cargo run` would let the
@@ -39,11 +38,13 @@
 //!   governor Durable Object's state and the emulated edge cache go with
 //!   the D1 and R2 state: a wiped registry must not keep serving deleted
 //!   archives.
-//! - **The textual `wrangler.jsonc` rewrite targets the FIRST
-//!   `database_id`**, which is only the `DB` binding's while it is the
-//!   only one - so a count guards it beforehand, and a second count
-//!   confirms the new id landed.
-//! - **The R2 sweeps run before the database is dropped**, so a sweep
+//! - **The database is emptied by one `--command`**, which D1 runs as
+//!   one transaction (it is how `wrangler d1 migrations apply` sends a
+//!   file, and a failed migration rolls back whole): its drops all land
+//!   or none does, and deferring foreign keys lets them run in any
+//!   order.  `d1_migrations` goes with the rest, so every migration
+//!   applies again from zero; `sqlite_*` and D1's own `_cf_*` stay.
+//! - **The R2 sweeps run before the database is emptied**, so a sweep
 //!   that fails partway - a token that cannot list or delete, a refused
 //!   key - leaves the launch guard's flag readable and a re-run of this
 //!   command resumes it.
@@ -75,6 +76,8 @@
 //!   so the environment names where `CLOUDFLARE_API_TOKEN` is sent;
 //! - `wrangler.jsonc` is read as UTF-8; a config carrying invalid bytes
 //!   ends the run;
+//! - the drop statement is built from the schema listing in one read,
+//!   so an object created between that read and the drop survives it;
 //! - the four local state directories are removed in order and the
 //!   first failure ends the run;
 //! - every abort exits 1, even when a failed wrangler call exited
@@ -86,24 +89,27 @@
 //!   refuses saying `FAIL: not confirmed`.
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::Path;
-use std::process::Stdio;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use serde::Deserialize;
+use serde_json::{Map, Value};
 use xtask_workflow_guard::migrations_pending;
 
 use crate::launch_guard::{self, Mode};
 use crate::r2::Buckets;
-use crate::{
-    BUCKETS, declared_account_id, display, output, registry_root, results, status, step, wrangler,
-};
+use crate::{BUCKETS, declared_account_id, output, registry_root, results, status, step, wrangler};
 
-/// The database this drops and recreates.
+/// The database this empties.
 const DATABASE: &str = "registry";
 
-/// Where the download statistics of the recreated database start: the
+/// Every view and table the wipe drops: all but SQLite's own `sqlite_*`
+/// and D1's internal `_cf_*`.
+const OBJECTS: &str = "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view') \
+     AND substr(name, 1, 7) <> 'sqlite_' AND substr(name, 1, 4) <> '_cf_' ORDER BY name";
+
+/// Where the download statistics of the emptied database start: the
 /// cutoff its migration wrote (`api/README.md`, "Download
 /// statistics").
 const CUTOFF: &str = "SELECT value FROM meta WHERE key = 'downloads_cutoff'";
@@ -123,7 +129,7 @@ fn or_fail<T>(result: Result<T>) -> T {
     result.unwrap_or_else(|error| fail(&format!("{error:#}")))
 }
 
-/// Wipes and recreates the registry's data.
+/// Wipes the registry's data and starts it again from zero.
 ///
 /// # Errors
 ///
@@ -134,7 +140,7 @@ pub fn run(mode: Mode) -> Result<()> {
         // The one follow-up that must happen BEFORE the wipe, so it is
         // printed before the confirmation rather than with the others:
         // a ports publish landing after a bucket's sweep would leave an
-        // object the recreated database has no row for.
+        // object the emptied database has no row for.
         println!(
             "before wiping: gh workflow disable publish.yml -R cabin-ports/ports and gh \
              workflow disable registry-verify.yml, and cancel every queued or in-flight run of \
@@ -169,10 +175,7 @@ fn local() -> Result<()> {
     }
 
     step("reapplying migrations from zero");
-    wrangler_run(
-        &["d1", "migrations", "apply", "DB", "--local"],
-        Show::Stdout,
-    )?;
+    wrangler_run(&["d1", "migrations", "apply", "DB", "--local"])?;
 
     println!("local wipe OK");
     Ok(())
@@ -201,48 +204,24 @@ fn remote() -> Result<()> {
         deleted += swept;
     }
 
-    step(&format!("dropping and recreating the {DATABASE} database"));
-    wrangler_run(&["d1", "delete", DATABASE, "-y"], Show::Stdout)?;
-    // The create says nothing, and the id is read from the listing
-    // rather than from its output.
-    wrangler_run(&["d1", "create", DATABASE], Show::Nothing)?;
-    let listing = output(wrangler(&["d1", "list", "--json"]).current_dir(&root))?;
-    let Some(new_id) = listed_id(&listing) else {
-        fail("the recreated database is missing from d1 list");
-    };
-    if !database_id(&new_id) {
-        fail(&format!("unexpected database id: '{new_id}'"));
-    }
-
-    // The binding deploys whatever `database_id` names, which must be
-    // the recreated id before migrating and deploying.
-    let path = root.join("wrangler.jsonc");
-    let config =
-        std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-    if config.matches("\"database_id\"").count() != 1 {
-        fail(
-            "wrangler.jsonc carries more than one d1 binding; bake the DB binding's new id in by \
-             hand",
-        );
-    }
-    step(&format!(
-        "baking the new database id into wrangler.jsonc ({new_id})"
-    ));
-    let baked = replace_id(&config, "database_id", &new_id);
-    std::fs::write(&path, &baked).with_context(|| format!("write {}", path.display()))?;
-    // Re-read the file this just wrote: the disk bytes, not this
-    // process's copy, are what every wrangler call below consumes.
-    let written =
-        std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-    if written.matches(new_id.as_str()).count() != 1 {
-        fail("wrangler.jsonc does not carry the new id exactly once; fix it by hand");
-    }
+    step(&format!("emptying the {DATABASE} database"));
+    let listing = output(
+        wrangler(&[
+            "d1",
+            "execute",
+            "DB",
+            "--remote",
+            "--json",
+            "--command",
+            OBJECTS,
+        ])
+        .current_dir(&root),
+    )?;
+    let drop = or_fail(drops(&results(&listing)?));
+    wrangler_run(&["d1", "execute", "DB", "--remote", "--command", &drop])?;
 
     step("applying all migrations from zero");
-    wrangler_run(
-        &["d1", "migrations", "apply", "DB", "--remote"],
-        Show::Stdout,
-    )?;
+    wrangler_run(&["d1", "migrations", "apply", "DB", "--remote"])?;
 
     // The boundary a wipe run is checked by: no request that started
     // before it is counted, however late its log arrives.
@@ -264,7 +243,7 @@ fn remote() -> Result<()> {
         .and_then(|row| row.get("value"))
         .and_then(serde_json::Value::as_str)
     else {
-        fail("the recreated database has no meta.downloads_cutoff");
+        fail("the emptied database has no meta.downloads_cutoff");
     };
 
     // The database now runs exactly the files' content, so the deploy
@@ -274,17 +253,15 @@ fn remote() -> Result<()> {
     step("refreshing the migrations-applied stamp");
     stamp(&root)?;
 
-    step("redeploying (bakes the new database id into the bindings)");
-    wrangler_run(&["deploy"], Show::Stdout)?;
-
     print!(
         r#"wipe OK ({deleted} object(s) deleted; downloads count from {cutoff})
 
 Follow-ups, IN THIS ORDER (api/README.md, "Wipes"):
-  1. commit the wrangler.jsonc database-id change and the refreshed
-     migrations-applied stamp to the pull request that changes the
-     migrations (to one of their own when main already carries them)
-     and merge it now: main still names the deleted database
+  1. if this wipe ran from a pull request's branch, merge it, with
+     migrations-applied committed to it if it changed, and wait for its
+     production deploy: until then the deployed Worker is the one built
+     for what was wiped.  From main, a changed migrations-applied goes
+     in a pull request of its own
   2. sign in again and re-claim scopes (/api/auth/claim/<scope>; a GitHub org's
      OAuth app grant survives the wipe, so re-claims grant immediately);
      the cabin-ports claim is what re-arms ports publishing - the
@@ -347,93 +324,24 @@ fn account(root: &Path) -> Result<String> {
         .ok_or_else(|| anyhow!("CF_ACCOUNT_ID not found in wrangler.jsonc"))
 }
 
-/// One entry of `wrangler d1 list --json`, whatever type each field
-/// carries.
-#[derive(Deserialize)]
-struct Database {
-    name: Option<serde_json::Value>,
-    uuid: Option<serde_json::Value>,
-    #[serde(rename = "database_id")]
-    id: Option<serde_json::Value>,
-}
-
-/// `list.find((db) => db.name === "registry")` and then
-/// `db.uuid || db.database_id`, rendered by `logged`.  The FIRST entry of
-/// that name wins, as it does for the launch guard's own cross-check.
-///
-/// `||` is a *falsy* fallback, so an empty, null, zero or `false` `uuid`
-/// falls through to `database_id` exactly as a missing one does.  A found
-/// entry carrying neither yields the word `undefined`, which the id
-/// grammar refuses; `None` is for no such database or an unparsable
-/// listing - the two take different refusals.
-fn listed_id(answer: &str) -> Option<String> {
-    let databases: Vec<Database> = serde_json::from_str(answer).ok()?;
-    let database = databases.into_iter().find(|database| {
-        // `===` against a string: no coercion, so a numeric or absent
-        // name is simply not this database.
-        database.name.as_ref().and_then(serde_json::Value::as_str) == Some(DATABASE)
-    })?;
-    let held = |value: Option<serde_json::Value>| value.filter(truthy);
-    Some(logged(
-        held(database.uuid).or_else(|| held(database.id)).as_ref(),
-    ))
-}
-
-/// A value as text, which is NOT [`display`]'s coercion: an array or an
-/// object renders as its JSON text, never as the bare element, where
-/// `String(["x"])` IS `"x"` - so routing one through [`display`] would
-/// let an id wrapped in an array pass the id grammar.
-fn logged(value: Option<&serde_json::Value>) -> String {
-    match value {
-        None => "undefined".to_owned(),
-        Some(value @ (serde_json::Value::Array(_) | serde_json::Value::Object(_))) => {
-            value.to_string()
-        }
-        Some(value) => display(value),
+/// One `--command` dropping every object [`OBJECTS`] listed.  The rows
+/// are the registry's own schema, but a row of any other shape still
+/// refuses rather than being guessed at.
+fn drops(rows: &[Map<String, Value>]) -> Result<String> {
+    let mut command = String::from("PRAGMA defer_foreign_keys = on;");
+    for row in rows {
+        let kind = match row.get("type").and_then(Value::as_str) {
+            Some("table") => "TABLE",
+            Some("view") => "VIEW",
+            _ => bail!("unexpected schema row: {}", Value::Object(row.clone())),
+        };
+        let Some(name) = row.get("name").and_then(Value::as_str) else {
+            bail!("unexpected schema row: {}", Value::Object(row.clone()));
+        };
+        write!(command, " DROP {kind} \"{}\";", name.replace('"', "\"\""))
+            .expect("writing to a String cannot fail");
     }
-}
-
-/// JavaScript truthiness over the values JSON can carry: `null`, `""`,
-/// `0` (`-0` included) and `false` are the falsy ones, and every array or
-/// object - `[]` included - is truthy.
-fn truthy(value: &serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::Null => false,
-        serde_json::Value::Bool(held) => *held,
-        serde_json::Value::Number(number) => number.as_f64().is_some_and(|held| held.abs() > 0.0),
-        serde_json::Value::String(text) => !text.is_empty(),
-        serde_json::Value::Array(_) | serde_json::Value::Object(_) => true,
-    }
-}
-
-/// `^[0-9a-f-]{36}$`, which is also the shape `replace_id` replaces.
-/// The same ceiling [`crate::declared_database_id`] carries: 36 hyphens
-/// satisfy it, because what is being checked is that a config and an
-/// account agree, and a malformed id agrees with nothing.
-fn database_id(text: &str) -> bool {
-    text.len() == 36
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte) || byte == b'-')
-}
-
-/// ``text.replace(/("<key>": ")[0-9a-f-]{36}(")/, `$1<id>$2`)``: the
-/// FIRST occurrence that fits the shape, and no error when there is
-/// none, which is what the counts around the call are for.  The
-/// separator is the literal `": "` the regex spelled, one space and no
-/// `\s`, so a config that formats its bindings otherwise is one this
-/// leaves alone.
-fn replace_id(text: &str, key: &str, id: &str) -> String {
-    let needle = format!("\"{key}\": \"");
-    let found = text.match_indices(&needle).find_map(|(index, matched)| {
-        let value = index + matched.len();
-        let held = text.get(value..value + 36)?;
-        (database_id(held) && text.get(value + 36..=value + 36) == Some("\"")).then_some(value)
-    });
-    let Some(start) = found else {
-        return text.to_owned();
-    };
-    format!("{}{id}{}", &text[..start], &text[start + 36..])
+    Ok(command)
 }
 
 /// Writes [`migrations_pending::stamp`] into `migrations-applied`.
@@ -485,31 +393,13 @@ fn api_base() -> String {
         .unwrap_or_else(|| crate::r2::API_BASE.to_owned())
 }
 
-/// Whether a wrangler call's stdout is the operator's sign of life or
-/// discarded.
-#[derive(Clone, Copy)]
-enum Show {
-    Stdout,
-    Nothing,
-}
-
-fn wrangler_run(arguments: &[&str], show: Show) -> Result<()> {
-    let mut command = wrangler(arguments);
-    command.current_dir(registry_root());
-    if matches!(show, Show::Nothing) {
-        command.stdout(Stdio::null());
-    }
-    status(&mut command)
+fn wrangler_run(arguments: &[&str]) -> Result<()> {
+    status(wrangler(arguments).current_dir(registry_root()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// An id of the shape the account hands back, and a second one to
-    /// tell a rewritten site from an untouched one.
-    const NEW: &str = "1234abcd-1234-abcd-1234-abcd1234abcd";
-    const OLD: &str = "00000000-0000-0000-0000-000000000000";
 
     /// The bucket the sweep tests empty, and one they must leave alone.
     const SWEPT: &str = BUCKETS[1];
@@ -532,110 +422,24 @@ mod tests {
         assert!(!confirmed("wipe"));
     }
 
-    #[test]
-    fn the_listed_id_falls_back_past_a_falsy_uuid() {
-        assert_eq!(
-            listed_id(&format!(r#"[{{"name":"registry","uuid":"{NEW}"}}]"#)),
-            Some(NEW.to_owned())
-        );
-        // Every falsy `uuid` falls through to `database_id`, a missing
-        // one included.
-        for falsy in ["\"\"", "null", "0", "false"] {
-            assert_eq!(
-                listed_id(&format!(
-                    r#"[{{"name":"registry","uuid":{falsy},"database_id":"{NEW}"}}]"#
-                )),
-                Some(NEW.to_owned()),
-                "uuid {falsy} is falsy"
-            );
-        }
-        assert_eq!(
-            listed_id(&format!(r#"[{{"name":"registry","database_id":"{NEW}"}}]"#)),
-            Some(NEW.to_owned())
-        );
-        // A truthy `uuid` wins even when it is not an id at all, and the
-        // grammar refuses it rather than reaching for the other field.
-        assert_eq!(
-            listed_id(&format!(
-                r#"[{{"name":"registry","uuid":"nope","database_id":"{NEW}"}}]"#
-            )),
-            Some("nope".to_owned())
-        );
-        // The first entry of the name wins, as it does for the guard.
-        assert_eq!(
-            listed_id(&format!(
-                r#"[{{"name":"registry","uuid":"{NEW}"}},
-                    {{"name":"registry","uuid":"{OLD}"}}]"#
-            )),
-            Some(NEW.to_owned())
-        );
-        // Found, but carrying neither: the word `undefined`, which the
-        // id grammar then refuses.
-        assert_eq!(
-            listed_id(r#"[{"name":"registry"}]"#),
-            Some("undefined".to_owned())
-        );
-        assert!(!database_id("undefined"));
-        // An id wrapped in an array is not that id: it renders as its
-        // JSON text, which the id grammar refuses.
-        let wrapped = listed_id(&format!(r#"[{{"name":"registry","uuid":["{NEW}"]}}]"#));
-        assert!(!database_id(&wrapped.expect("the entry is found")));
-        // No such database, and an answer that is not a listing at all:
-        // the other refusal.
-        assert_eq!(listed_id(r#"[{"name":"other","uuid":"x"}]"#), None);
-        assert_eq!(listed_id(r#"[{"name":42,"uuid":"x"}]"#), None);
-        assert_eq!(listed_id("not json"), None);
-        assert_eq!(listed_id("[]"), None);
+    fn row(kind: &str, name: &str) -> Map<String, Value> {
+        let mut row = Map::new();
+        row.insert("type".to_owned(), kind.into());
+        row.insert("name".to_owned(), name.into());
+        row
     }
 
     #[test]
-    fn the_id_grammar_checks_the_alphabet_and_the_width() {
-        assert!(database_id(NEW));
-        // The ceiling: 36 hyphens satisfy it.
-        assert!(database_id(&"-".repeat(36)));
-        assert!(!database_id(&"a".repeat(35)));
-        assert!(!database_id(&"a".repeat(37)));
-        assert!(!database_id("1234ABCD-1234-abcd-1234-abcd1234abcd"));
-        assert!(!database_id("1234abcg-1234-abcd-1234-abcd1234abcd"));
-    }
-
-    #[test]
-    fn the_rewrite_lands_on_the_first_binding() {
-        let bake = |config: &str, id: &str| replace_id(config, "database_id", id);
-        let config = format!(
-            r#"{{
-  "d1_databases": [
-    {{ "database_id": "{OLD}" }}
-  ]
-}}
-"#
+    fn the_drop_command_quotes_each_listed_object() {
+        assert_eq!(
+            drops(&[
+                row("table", "meta"),
+                row("view", "current_revisions"),
+                row("table", "odd\"name"),
+            ])
+            .unwrap(),
+            r#"PRAGMA defer_foreign_keys = on; DROP TABLE "meta"; DROP VIEW "current_revisions"; DROP TABLE "odd""name";"#
         );
-        let baked = bake(&config, NEW);
-        assert_eq!(baked.matches(NEW).count(), 1);
-        assert_eq!(baked.matches(OLD).count(), 0);
-
-        // A second `database_id` is left alone - the count guard before
-        // the rewrite is what refuses that config in the first place.
-        let two = format!("\"database_id\": \"{OLD}\"\n\"database_id\": \"{OLD}\"\n");
-        let baked = bake(&two, NEW);
-        assert_eq!(baked.matches(NEW).count(), 1);
-        assert_eq!(baked.matches(OLD).count(), 1);
-
-        // The separator is the literal `": "` the regex spelled, and the
-        // value must fit the shape: none of these is a match, and the
-        // once-present count is what catches it.
-        for missed in [
-            format!("\"database_id\":\"{OLD}\""),
-            format!("\"database_id\":  \"{OLD}\""),
-            "\"database_id\": \"short\"".to_owned(),
-            format!("\"database_id\": \"{}\"", &OLD[1..]),
-        ] {
-            assert_eq!(bake(&missed, NEW), missed, "matched {missed}");
-        }
-        // A candidate that does not fit is skipped, not fatal, so a later
-        // one still wins.
-        let late = format!("\"database_id\": \"short\"\n\"database_id\": \"{OLD}\"\n");
-        assert_eq!(bake(&late, NEW).matches(NEW).count(), 1);
     }
 
     /// A sweep over pages of two takes everything its bucket holds -
