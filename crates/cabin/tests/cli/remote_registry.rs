@@ -1388,6 +1388,23 @@ fn an_unreadable_credentials_file_does_not_break_reads() {
     );
 }
 
+/// An unreadable credentials file shows its OS error once.
+#[test]
+fn credentials_io_errors_show_each_cause_once() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().join("config-home");
+    // A directory where the file belongs fails to read for any user.
+    fs::create_dir_all(home.join("credentials.toml")).unwrap();
+    let assertion = cabin()
+        .args(["logout", "--index-url", "http://127.0.0.1:1/index"])
+        .env("CABIN_CONFIG_HOME", &home)
+        .assert()
+        .failure()
+        .stdout("");
+    let stderr = stderr_with_wrapping_joined(&assertion);
+    assert_eq!(stderr.matches("(oserror").count(), 1, "{stderr}");
+}
+
 /// `cabin login` over a pre-session `token`-only credentials file
 /// replaces it wholesale - the actionable advice the unreadable-file
 /// errors give must actually work.

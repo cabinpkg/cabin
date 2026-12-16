@@ -101,7 +101,7 @@ using identifiers exactly as listed at https://spdx.org/licenses/ (local-only bu
 
     /// A verification record that cannot be read or written (see
     /// [`crate::VerificationRecord`]).
-    #[error("verification record {path}: {source}")]
+    #[error("verification record {path}")]
     RecordIo {
         path: String,
         #[source]

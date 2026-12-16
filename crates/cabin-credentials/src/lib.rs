@@ -538,10 +538,17 @@ impl SessionStore for CredentialStore {
                 session: loaded.credentials.session_for(origin).cloned(),
                 warning: loaded.permissions_warning,
             }),
-            Err(err) if file_unreadable(&err) => Ok(SessionLoad {
-                session: None,
-                warning: Some(format!("ignoring unreadable credentials file: {err}")),
-            }),
+            Err(err) if file_unreadable(&err) => {
+                // Only `Io` has a source; the warning is not chain-rendered.
+                let cause =
+                    std::error::Error::source(&err).map_or_default(|source| format!(": {source}"));
+                Ok(SessionLoad {
+                    session: None,
+                    warning: Some(format!(
+                        "ignoring unreadable credentials file: {err}{cause}"
+                    )),
+                })
+            }
             Err(err) => Err(err),
         }
     }
@@ -1030,7 +1037,7 @@ struct RawRegistryCredentialOut<'a> {
 /// token bytes.
 #[derive(Debug, Error)]
 pub enum CredentialsError {
-    #[error("failed to access credentials file {path}: {source}")]
+    #[error("failed to access credentials file {path}")]
     Io {
         path: PathBuf,
         source: std::io::Error,
@@ -1957,7 +1964,9 @@ api-url = "{API}"
         std::fs::write(&path, b"[registries]\xff\xfe").unwrap();
         let load = SessionStore::load(&store, ORIGIN).unwrap();
         assert!(load.session.is_none());
-        assert!(load.warning.is_some());
+        let warning = load.warning.unwrap();
+        let cause = std::fs::read_to_string(&path).unwrap_err().to_string();
+        assert_eq!(warning.matches(&cause).count(), 1, "{warning}");
         SessionStore::store(&store, ORIGIN, &session()).unwrap();
         assert_eq!(
             SessionStore::load(&store, ORIGIN).unwrap().session.unwrap(),

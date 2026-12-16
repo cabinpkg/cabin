@@ -611,3 +611,56 @@ format = "tar.gz"
         .stderr(predicates::str::contains("https"));
     assert!(!dist.exists(), "nothing staged on a rejected manifest");
 }
+
+/// `PackageError::Io` and `PublishError::RecordIo` show the OS error
+/// once, not once in the wrapper and again as its source.
+#[test]
+fn package_io_errors_show_each_cause_once() {
+    require_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    write_scoped_package(dir.path());
+    let manifest = dir.path().join("cabin.toml");
+    let not_a_directory = dir.path().join("file");
+    fs::write(&not_a_directory, "").unwrap();
+
+    let assertion = cabin()
+        .args(["package", "--manifest-path"])
+        .arg(&manifest)
+        .arg("--output-dir")
+        .arg(&not_a_directory)
+        .assert()
+        .failure()
+        .stdout("");
+    let stderr = stderr_with_wrapping_joined(&assertion);
+    assert_eq!(stderr.matches("(oserror").count(), 1, "{stderr}");
+
+    let assertion = cabin()
+        .args(["publish", "--dry-run", "--manifest-path"])
+        .arg(&manifest)
+        .arg("--output-dir")
+        .arg(dir.path().join("dist"))
+        .arg("--record")
+        .arg(dir.path().join("missing/record.json"))
+        .assert()
+        .failure();
+    let stderr = stderr_with_wrapping_joined(&assertion);
+    assert!(stderr.contains("verificationrecord"), "{stderr}");
+    assert_eq!(stderr.matches("(oserror").count(), 1, "{stderr}");
+}
+
+/// `ScaffoldError::Io` shows the OS error once, not once in the
+/// wrapper and again as its source.
+#[test]
+fn init_io_errors_show_each_cause_once() {
+    let dir = TempDir::new().unwrap();
+    // `init` creates `src/`; a file of that name makes it fail.
+    fs::write(dir.path().join("src"), "").unwrap();
+    let assertion = cabin()
+        .current_dir(dir.path())
+        .args(["init", "--name", "hello"])
+        .assert()
+        .failure()
+        .stdout("");
+    let stderr = stderr_with_wrapping_joined(&assertion);
+    assert_eq!(stderr.matches("(oserror").count(), 1, "{stderr}");
+}

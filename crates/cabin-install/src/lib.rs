@@ -124,7 +124,7 @@ pub struct Installed {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("{}: {source}", path.display())]
+    #[error("{}", path.display())]
     Io { path: PathBuf, source: io::Error },
     #[error("cannot read the install record {}: {reason}", path.display())]
     Record { path: PathBuf, reason: String },

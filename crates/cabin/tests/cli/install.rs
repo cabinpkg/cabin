@@ -1531,3 +1531,20 @@ target_link_libraries(wrapped PRIVATE greet::wrap)
         eprintln!("skipping the pkg-config consumer: pkg-config or c++ is not on PATH");
     }
 }
+
+/// `cabin_install::Error::Io` shows the OS error once, not once in the
+/// wrapper and again as its source.
+#[test]
+fn install_io_errors_show_each_cause_once() {
+    let root = TempDir::new().unwrap();
+    // A directory where the record belongs fails its read on every platform.
+    fs::create_dir_all(root.path().join(".cabin-install/installs.json")).unwrap();
+    let assertion = cabin()
+        .args(["install", "--list", "--root"])
+        .arg(root.path())
+        .assert()
+        .failure()
+        .stdout("");
+    let stderr = stderr_with_wrapping_joined(&assertion);
+    assert_eq!(stderr.matches("(oserror").count(), 1, "{stderr}");
+}

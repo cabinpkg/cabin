@@ -45,7 +45,7 @@ pub enum ArchiveFetch {
 /// A staging failure.
 #[derive(Debug, Error)]
 pub enum UpstreamStageError {
-    #[error("{action} {}: {source}", path.display())]
+    #[error("{action} {}", path.display())]
     Io {
         action: &'static str,
         path: PathBuf,
@@ -72,7 +72,7 @@ pub enum UpstreamStageError {
     #[error("{}: {message}", path.display())]
     Manifest { path: PathBuf, message: String },
 
-    #[error("publishing {package} into the file registry: {source}")]
+    #[error("publishing {package} into the file registry")]
     Publish {
         package: String,
         source: PublishError,

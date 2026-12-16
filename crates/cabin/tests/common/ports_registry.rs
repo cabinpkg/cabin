@@ -135,8 +135,9 @@ fn stage(ports_dir: &Path, cache_dir: &Path, work_dir: &Path, fetch: ArchiveFetc
         stage_committed_package(&package_dir, &ports_cache, &registry_dir, fetch).unwrap_or_else(
             |err| {
                 panic!(
-                    "staging {} into the fixture registry: {err}",
-                    package_dir.display()
+                    "staging {} into the fixture registry: {:#}",
+                    package_dir.display(),
+                    anyhow::Error::new(err)
                 )
             },
         );

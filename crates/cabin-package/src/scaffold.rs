@@ -176,7 +176,7 @@ pub enum ScaffoldError {
 
     /// Filesystem IO failure when creating directories or writing
     /// generated files.
-    #[error("failed to write {}: {source}", path.display())]
+    #[error("failed to write {}", path.display())]
     Io {
         path: PathBuf,
         #[source]
