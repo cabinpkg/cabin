@@ -262,8 +262,10 @@ fmt = { path = "../forks/fmt" }
 ```
 
 The fork at `../forks/fmt` ships a `cabin.toml` with `name = "fmt"` and a version that satisfies
-`^10`.  `cabin build` resolves `fmt` to the fork without contacting the registry; the lockfile
-records the patch so `--locked` re-runs see the same state.
+`^10`.  `cabin build` resolves `fmt` to the fork without contacting the registry.  If another
+registry dependency causes `cabin build` to write a lockfile, it also
+[records the patch](lockfile.md#patch-and-source-replacement-arrays) so `--locked` re-runs see the
+same state.
 
 ### Workspace-wide local index mirror
 

@@ -87,6 +87,9 @@ vendored unless they are in the selection's build closure.
 | `--frozen`   | required, kept | not populated  | written (explicit output) | not used; HTTP index rejected |
 | `--offline`  | written        | populated      | written                   | **forbidden** |
 
+`--locked` and `--frozen` require a lockfile
+[when `cabin resolve --locked` requires one](lockfile.md#cabin-resolve---locked).
+
 "Upstream archives only" is the one download a local index leaves: the upstream archive a
 [recipe](artifacts.md#recipes) pins, when neither the artifact cache nor the index directory holds
 it.  `--frozen` and `--offline` never download it, so with either flag `cabin vendor` fails for a
@@ -106,7 +109,7 @@ cache without touching the lockfile or refreshing the cache" flow.  The vendor d
 lockfile and the artifact cache are not.
 
 `--offline` and `--frozen` compose: `cabin vendor --offline --frozen` succeeds when the closure is
-fully cached and the lockfile is current, and fails with an actionable diagnostic otherwise.
+fully cached and the lockfile passes `--frozen`, and fails with an actionable diagnostic otherwise.
 
 ## Patches and source replacement
 

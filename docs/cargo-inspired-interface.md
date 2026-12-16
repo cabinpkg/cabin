@@ -48,7 +48,7 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 | `--release` | Compatibility alias for `--profile release` | identical |
 | `--profile <name>` | Build profile | identical |
 | `-j`, `--jobs <N>` | Number of parallel jobs for the build backend | identical |
-| `--locked` / `--frozen` | Lockfile policy | identical |
+| `--locked` / `--frozen` | Lockfile policy | same flags; what each requires of the lockfile is [Cabin's own](lockfile.md#commands) |
 | `--offline` | Forbid network access | identical |
 | `--bin <name>` | Pick an `executable` to run (`cabin run`), or the executables to build, check, install, or remove (`cabin build` / `cabin check` / `cabin install` / `cabin uninstall`; repeatable) | matches Cargo's `cargo run --bin`; Cabin does *not* offer a Cargo-style `--target <name>` manifest-target selector on `cabin build` / `cabin test` (see below) |
 | `--test <name>` | Run only the named `test` target(s) (`cabin test`), or build or check them (`cabin build` / `cabin check`); repeatable | matches Cargo's `--test` |
