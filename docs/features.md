@@ -96,10 +96,68 @@ Effects on commands:
   or registry, never enters the resolver's selection, the fetch plan, or the lockfile.  Dev
   dependencies remain excluded by default.
 - **`cabin build`** sees the same filtered dep set, so a disabled optional dependency never enters
-  the build graph or links into ordinary C++ targets.
+  the build graph or links into a target.  A build that reaches a target naming one in `deps`
+  fails instead; see
+  [Targets that use an optional dependency](#targets-that-use-an-optional-dependency).
 - **`cabin package`** preserves `optional`, `features`, and `default-features` per dependency in the
   canonical metadata document.  Bare entries without overrides serialize as plain
   version-requirement strings so older readers stay happy.
+
+### Targets that use an optional dependency
+
+A `deps` entry never enables a dependency.  A target that names an optional dependency of its own
+package links it only in a build where a feature has enabled the dependency for that package.  A
+build that reaches the target without it stops before anything compiles:
+
+```
+target `app:app` lists `lib` in `deps`, but `lib` is an optional dependency of package "app" that
+no enabled feature turns on
+```
+
+Cabin neither drops the link nor enables the dependency on its own, so the manifest has to say
+which of these the target means:
+
+- **The target exists only with the feature.**  Gate it on the feature that enables the
+  dependency, and builds without the feature skip the target
+  (see [Feature-gated targets](#feature-gated-targets)):
+
+  ```toml
+  [dependencies]
+  lib = { path = "../lib", optional = true }
+
+  [features]
+  with-lib = ["dep:lib"]
+
+  [target.core]
+  type = "library"
+  sources = ["core.cpp"]
+
+  [target.app]
+  type = "executable"
+  sources = ["main.cpp"]
+  deps = ["core", "lib"]
+  required-features = ["with-lib"]
+  ```
+
+  `cabin build` now builds `core` and skips `app`, and `cabin build --features with-lib` builds
+  both and links `lib` into `app`.  When only part of a target needs the dependency, move that
+  part into a gated target of its own.
+- **This build should have the dependency.**  Enable the feature: `--features with-lib` for the
+  one package a command selects, since a feature flag must name a feature of every selected
+  package; `[features].default` in the package's own manifest; or `features = ["with-lib"]` on the
+  dependency entry that reaches the package when it is someone's dependency.
+- **The target always needs the dependency.**  Remove `optional = true` from the dependency.  A
+  `dep:lib` entry in `[features]` needs an optional `lib`, so remove those too unless another
+  declaration of `lib`, such as a build dependency, stays optional.
+
+Where a package's dev dependencies are active, as `cabin test` makes them for the packages it
+selects, a test or example links a dependency the package also declares under
+`[dev-dependencies]` through that declaration, with no feature.
+
+What a target may link is decided per package and per build context.  Another package that depends
+on `lib` unconditionally does not enable it for `app`, and a feature requested for a
+[build dependency](dependency-kinds.md#build-dependencies)'s copy of a package does not enable it
+for the copy the program links, or the reverse.
 
 ## Feature-gated targets
 

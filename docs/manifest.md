@@ -439,6 +439,9 @@ Inside a target's `deps` array, each entry is a reference string or a table wrap
   spelling above; `public` (default `false`) declares the edge's visibility.  A string entry is
   exactly equivalent to `{ name = "<reference>", public = false }`.
 
+An entry that names an `optional = true` dependency does not enable it; see
+[Targets that use an optional dependency](features.md#targets-that-use-an-optional-dependency).
+
 ### Edge visibility
 
 Every dependency edge is **private** unless the entry declares `public = true`:

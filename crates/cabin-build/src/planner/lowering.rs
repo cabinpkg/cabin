@@ -21,12 +21,11 @@ use super::{
 /// pre-alias names.
 pub(super) fn resolve_target_dep_edge(
     decl: &cabin_core::TargetDep,
-    pkg_idx: usize,
+    consumer: &TargetId,
     dev_deps_visible: bool,
-    graph: &PackageGraph,
-    platform: &cabin_core::TargetPlatform,
+    req: &PlanRequest<'_>,
 ) -> Result<TargetDepEdge, BuildError> {
-    let to = resolve_target_dep(&decl.reference, pkg_idx, dev_deps_visible, graph, platform)?;
+    let to = resolve_target_dep(&decl.reference, consumer, dev_deps_visible, req)?;
     Ok(TargetDepEdge {
         to,
         public: decl.public,
@@ -35,29 +34,74 @@ pub(super) fn resolve_target_dep_edge(
 
 pub(super) fn resolve_target_dep(
     raw: &str,
-    pkg_idx: usize,
+    consumer: &TargetId,
     dev_deps_visible: bool,
-    graph: &PackageGraph,
-    platform: &cabin_core::TargetPlatform,
+    req: &PlanRequest<'_>,
 ) -> Result<TargetId, BuildError> {
+    let (graph, platform) = (req.graph, &req.platform);
+    let pkg_idx = consumer.0;
     let pkg = &graph.packages[pkg_idx];
 
     // Cross-package target lookups see Normal-kind dependency
     // edges, plus Dev-kind edges when the referencing target is a
-    // dev-only kind (`test` / `example`), each active on the
-    // platform being built for.  Dev edges only exist in
-    // the graph when the loader activated them for the owning
-    // package (`cabin test` does, for the selected packages), so
-    // ordinary builds never resolve through them.
+    // dev-only kind (`test` / `example`) of the target context, each
+    // active on the platform being built for and, when optional,
+    // enabled for this package in this plan's context: another
+    // consumer or the other context reaching the same package
+    // activates nothing here.  Dev
+    // edges only exist in the graph when the loader activated them
+    // for the owning package (`cabin test` does, for the selected
+    // packages), so ordinary builds never resolve through them.
     let find_dep_edge = |name: &str| -> Option<usize> {
-        pkg.deps_of_kind(cabin_core::DependencyKind::Normal, platform)
+        req.active_edges(pkg_idx, cabin_core::DependencyKind::Normal)
             .chain(
                 dev_deps_visible
-                    .then(|| pkg.deps_of_kind(cabin_core::DependencyKind::Dev, platform))
+                    .then(|| req.active_edges(pkg_idx, cabin_core::DependencyKind::Dev))
                     .into_iter()
                     .flatten(),
             )
+            .map(|edge| edge.index)
             .find(|&di| graph.packages[di].package.name.as_str() == name)
+    };
+    // A lookup of `name` that found no edge because the manifest's
+    // declaration for this platform is optional and not enabled.
+    let disabled_optional = |name: &str| -> Option<BuildError> {
+        let declared = pkg.package.dependencies.iter().any(|d| {
+            d.optional
+                && d.kind == cabin_core::DependencyKind::Normal
+                && d.name.as_str() == name
+                && d.matches_platform(platform)
+        });
+        (declared && !req.enabled_optional_deps_of(pkg_idx).contains(name)).then(|| {
+            // Whether `entries` enable `name`: `Some(true)` through a
+            // `dep:` entry, which does nothing else.
+            let enabler = |entries: &[String]| {
+                let enables = |entry| match cabin_core::FeatureEntry::parse(entry) {
+                    Ok(cabin_core::FeatureEntry::OptionalDep(dep)) if dep == name => Some(true),
+                    Ok(cabin_core::FeatureEntry::DepFeature { dep, .. }) if dep == name => {
+                        Some(false)
+                    }
+                    _ => None,
+                };
+                entries.iter().filter_map(|entry| enables(entry)).max()
+            };
+            let feature = (pkg.package.features.features.iter())
+                .filter_map(|(feature, entries)| Some((enabler(entries)?, feature)))
+                .min_by_key(|(direct, _)| !direct)
+                .map(|(_, feature)| feature.as_str());
+            let roots = req.selected_packages.unwrap_or(&graph.primary_packages);
+            let package = pkg.package.name.as_str();
+            // Feature flags reach the selected packages of the target
+            // context and must name a feature of each, so they are
+            // the fix only where this package is the one selected.
+            let flags = !req.build_context && roots == [pkg_idx];
+            BuildError::OptionalDependencyNotEnabled {
+                consumer: format_target_id(consumer, graph),
+                reference: raw.to_owned(),
+                package: package.to_owned(),
+                fix: crate::error::optional_dep_fix(name, package, feature, flags),
+            }
+        })
     };
     // Whether the owning manifest declares `name` under
     // `[dev-dependencies]` at all - used to turn a failed lookup
@@ -77,6 +121,8 @@ pub(super) fn resolve_target_dep(
             pkg_idx
         } else if let Some(di) = find_dep_edge(p_name) {
             di
+        } else if let Some(disabled) = disabled_optional(p_name) {
+            return Err(disabled);
         } else if declared_as_dev(p_name) {
             return Err(BuildError::DevDependencyNotActive {
                 dep: p_name.to_owned(),
@@ -135,6 +181,9 @@ pub(super) fn resolve_target_dep(
         };
     }
 
+    if let Some(disabled) = disabled_optional(raw) {
+        return Err(disabled);
+    }
     if declared_as_dev(raw) {
         return Err(BuildError::DevDependencyNotActive {
             dep: raw.to_owned(),

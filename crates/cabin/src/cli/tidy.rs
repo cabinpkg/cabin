@@ -333,6 +333,9 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
                 .map_or_default(cabin_build::pch_formats)
         }),
         enabled_features: Some(&enabled_features),
+        enabled_optional_deps: Some(&crate::cli::enabled_optional_deps_by_package(
+            &feature_resolution,
+        )),
         standard_compat: false,
         export: false,
     })?;

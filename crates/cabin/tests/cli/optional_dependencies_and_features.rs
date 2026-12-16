@@ -556,3 +556,582 @@ fn registry_reached_patch_enables_its_optional_versioned_dependency() {
     assert!(lock.contains("name = \"acme/ccc\""), "{lock}");
     assert!(!lock.contains("name = \"acme/bbb\""), "{lock}");
 }
+
+/// `lib` is a C++ library returning 42.  `app` declares it optional
+/// and calls it from the executable `app`, whose `[target.app]` table
+/// ends with `app_target`; `features` is app's `[features]` table and
+/// `siblings` further target tables.
+fn write_optional_lib_consumer(root: &Path, features: &str, app_target: &str, siblings: &str) {
+    let root = assert_fs::fixture::ChildPath::new(root);
+    root.child("lib/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "lib"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[features]
+fancy = []
+
+[target.lib]
+type = "library"
+sources = ["src/lib.cpp"]
+include-dirs = ["include"]
+"#,
+        )
+        .unwrap();
+    root.child("lib/include/lib.hpp")
+        .write_str("int lib_answer();\n")
+        .unwrap();
+    root.child("lib/src/lib.cpp")
+        .write_str(
+            r#"#include "lib.hpp"
+int lib_answer() { return 42; }
+"#,
+        )
+        .unwrap();
+    root.child("app/cabin.toml")
+        .write_str(&format!(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[dependencies]
+lib = {{ path = "../lib", optional = true }}
+
+[features]
+{features}
+
+[target.app]
+type = "executable"
+sources = ["main.cpp"]
+deps = ["lib"]
+{app_target}
+{siblings}"#
+        ))
+        .unwrap();
+    root.child("app/main.cpp")
+        .write_str(
+            r#"#include <cstdio>
+#include "lib.hpp"
+int main() { std::printf("value=%d\n", lib_answer()); }
+"#,
+        )
+        .unwrap();
+}
+
+/// The diagnostic for the `deps` entry `reference` through a disabled
+/// optional dependency, once in `stderr`.
+fn assert_disabled_optional_once(stderr: &str, consumer: &str, reference: &str) {
+    let dep = reference.split(':').next().unwrap();
+    let lead =
+        format!("target`{consumer}`lists`{reference}`in`deps`,but`{dep}`isanoptionaldependency");
+    assert_eq!(stderr.matches(&lead).count(), 1, "{stderr}");
+}
+
+/// A `deps` entry never enables an optional dependency: the default
+/// build stops at planning, and the enabling feature builds, links,
+/// and runs the program.  Inspection still lists the declaration.
+#[test]
+fn deps_entry_through_a_disabled_optional_dependency_fails_before_compiling() {
+    require_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    write_optional_lib_consumer(
+        dir.path(),
+        r#"with-lib = ["dep:lib"]
+fancy = ["lib/fancy"]"#,
+        "",
+        "",
+    );
+    let app = dir.path().join("app");
+    for command in ["build", "check"] {
+        let failed = cabin().current_dir(&app).arg(command).assert().failure();
+        let stderr = stderr_with_wrapping_joined(&failed);
+        assert_disabled_optional_once(&stderr, "app:app", "lib");
+        // `fancy` enables `lib` too, with a request on it; the fix
+        // names the feature that only enables the dependency.
+        assert!(stderr.contains("`--featureswith-lib`"), "{stderr}");
+        // Nothing compiles through the disabled edge.
+        dir.child("app/build/dev/packages")
+            .assert(predicate::path::missing());
+    }
+    // `dep:lib`, and a `lib/<feature>` request, each enable it.
+    for feature in ["with-lib", "fancy"] {
+        cabin()
+            .current_dir(&app)
+            .args(["run", "--features", feature])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("value=42"));
+    }
+    let metadata = cabin()
+        .current_dir(&app)
+        .args(["metadata", "--format", "json"])
+        .assert()
+        .success();
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&metadata.get_output().stdout).unwrap();
+    let app_package = metadata["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|package| package["name"] == "app")
+        .unwrap();
+    assert_eq!(app_package["dependencies"][0]["name"], "lib");
+    assert_eq!(app_package["dependencies"][0]["optional"], true);
+}
+
+/// `[features].default` enables the dependency like any other
+/// feature, and `--no-default-features` takes it away again.
+#[test]
+fn default_features_enable_a_referenced_optional_dependency() {
+    require_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    write_optional_lib_consumer(
+        dir.path(),
+        r#"default = ["with-lib"]
+with-lib = ["dep:lib"]"#,
+        "",
+        "",
+    );
+    let app = dir.path().join("app");
+    cabin()
+        .current_dir(&app)
+        .arg("run")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("value=42"));
+    let failed = cabin()
+        .current_dir(&app)
+        .args(["build", "--no-default-features"])
+        .assert()
+        .failure();
+    assert_disabled_optional_once(&stderr_with_wrapping_joined(&failed), "app:app", "lib");
+}
+
+/// Gating the consumer on the enabling feature is the valid way to
+/// keep the dependency optional: the default build skips the gated
+/// target and builds its ungated sibling, and the existing
+/// explicit-selection and all-gated errors are unchanged.
+#[test]
+fn gated_consumer_of_an_optional_dependency_is_skipped_by_default() {
+    require_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let gate = "required-features = [\"with-lib\"]";
+    let plain = r#"
+[target.plain]
+type = "executable"
+sources = ["plain.cpp"]
+"#;
+    write_optional_lib_consumer(dir.path(), "with-lib = [\"dep:lib\"]", gate, plain);
+    dir.child("app/plain.cpp")
+        .write_str("int main() { return 0; }\n")
+        .unwrap();
+    let app = dir.path().join("app");
+    let products = dir.child("app/build/dev/packages");
+
+    cabin().current_dir(&app).arg("build").assert().success();
+    products
+        .child("app")
+        .child(host_exe("plain"))
+        .assert(predicate::path::is_file());
+    products
+        .child("app")
+        .child(host_exe("app"))
+        .assert(predicate::path::missing());
+    products.child("lib").assert(predicate::path::missing());
+
+    let failed = cabin()
+        .current_dir(&app)
+        .args(["run", "--bin", "app"])
+        .assert()
+        .failure();
+    let stderr = stderr_with_wrapping_joined(&failed);
+    assert!(
+        stderr.contains("target`app:app`requiresthefeatures[\"with-lib\"]"),
+        "{stderr}"
+    );
+
+    cabin()
+        .current_dir(&app)
+        .args(["run", "--bin", "app", "--features", "with-lib"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("value=42"));
+
+    write_optional_lib_consumer(dir.path(), "with-lib = [\"dep:lib\"]", gate, "");
+    let failed = cabin().current_dir(&app).arg("build").assert().failure();
+    let stderr = stderr_with_wrapping_joined(&failed);
+    assert!(
+        stderr.contains("everydefault-buildabletargetintheselectedpackagesrequiresfeatures"),
+        "{stderr}"
+    );
+}
+
+/// A C library names its package's optional dependency and an
+/// executable in another package links that library.  The library's
+/// package is not selected, so the fix is the feature request on the
+/// edge that reaches it, never a command-line feature.
+#[test]
+fn library_consumer_of_a_disabled_optional_dependency_names_the_edge_fix() {
+    require_c_and_cxx_build_tools();
+    let write = |root: &Path, edge: &str| {
+        let root = assert_fs::fixture::ChildPath::new(root);
+        root.child("leaf/cabin.toml")
+            .write_str(
+                r#"[package]
+name = "leaf"
+version = "0.1.0"
+c-standard = "c11"
+
+[target.leaf]
+type = "library"
+sources = ["leaf.c"]
+include-dirs = ["."]
+"#,
+            )
+            .unwrap();
+        root.child("leaf/leaf.h")
+            .write_str("int leaf_value(void);\n")
+            .unwrap();
+        root.child("leaf/leaf.c")
+            .write_str(
+                r#"#include "leaf.h"
+int leaf_value(void) { return 7; }
+"#,
+            )
+            .unwrap();
+        root.child("mid/cabin.toml")
+            .write_str(
+                r#"[package]
+name = "mid"
+version = "0.1.0"
+c-standard = "c11"
+
+[dependencies]
+leaf = { path = "../leaf", optional = true }
+
+[features]
+with-leaf = ["dep:leaf"]
+
+[target.mid]
+type = "library"
+sources = ["mid.c"]
+include-dirs = ["."]
+deps = [{ name = "leaf:leaf", public = true }]
+"#,
+            )
+            .unwrap();
+        root.child("mid/mid.h")
+            .write_str(
+                r#"#include "leaf.h"
+int mid_value(void);
+"#,
+            )
+            .unwrap();
+        root.child("mid/mid.c")
+            .write_str(
+                r#"#include "mid.h"
+int mid_value(void) { return leaf_value() + 1; }
+"#,
+            )
+            .unwrap();
+        root.child("app/cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "app"
+version = "0.1.0"
+c-standard = "c11"
+
+[dependencies]
+mid = {{ path = "../mid"{edge} }}
+
+[target.app]
+type = "executable"
+sources = ["main.c"]
+deps = ["mid"]
+"#
+            ))
+            .unwrap();
+        root.child("app/main.c")
+            .write_str(
+                r#"#include <stdio.h>
+#include "mid.h"
+int main(void) { printf("value=%d\n", mid_value() + leaf_value()); return 0; }
+"#,
+            )
+            .unwrap();
+    };
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), "");
+    let app = dir.path().join("app");
+    let failed = cabin().current_dir(&app).arg("build").assert().failure();
+    let stderr = stderr_with_wrapping_joined(&failed);
+    assert_disabled_optional_once(&stderr, "mid:mid", "leaf:leaf");
+    assert!(stderr.contains("`features=[\"with-leaf\"]`"), "{stderr}");
+    assert!(!stderr.contains("--features"), "{stderr}");
+
+    write(dir.path(), ", features = [\"with-leaf\"]");
+    cabin()
+        .current_dir(&app)
+        .arg("run")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("value=15"));
+}
+
+/// A disabled optional registry dependency a target names is refused
+/// by name without being resolved or fetched: the registry does not
+/// even hold it.  A `[patch]` fork of it is loaded from disk, and is
+/// refused the same way until the feature enables it.
+#[test]
+fn deps_entry_through_a_disabled_optional_registry_dependency_needs_no_fetch() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    publish_c_lib(
+        dir.path(),
+        "ccc",
+        r#"
+[target.ccc]
+type = "library"
+sources = ["src/ccc.c"]
+include-dirs = ["include"]
+c-standard = "c11""#,
+        "int ccc_value(void) { return 7; }\n",
+    );
+    for reference in ["acme/ghost", "acme/ghost:ghost"] {
+        dir.child("app/cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+"acme/ccc" = "^1"
+"acme/ghost" = {{ version = "^1", optional = true }}
+
+[features]
+haunted = ["dep:acme/ghost"]
+
+[target.app]
+type = "executable"
+sources = ["src/main.c"]
+c-standard = "c11"
+deps = ["acme/ccc", "{reference}"]
+"#
+            ))
+            .unwrap();
+        dir.child("app/src/main.c")
+            .write_str(
+                r#"#include "ccc.h"
+int main(void) { return ccc_value() == 7 ? 0 : 1; }
+"#,
+            )
+            .unwrap();
+        let failed = chain_cmd(dir.path(), "build", &dir.path().join("app/cabin.toml"))
+            .assert()
+            .failure();
+        let stderr = stderr_with_wrapping_joined(&failed);
+        assert_disabled_optional_once(&stderr, "app:app", reference);
+        assert!(stderr.contains("`--featureshaunted`"), "{stderr}");
+        let lock = fs::read_to_string(dir.path().join("app/cabin.lock")).unwrap();
+        assert!(lock.contains("name = \"acme/ccc\""), "{lock}");
+        assert!(!lock.contains("acme/ghost"), "{lock}");
+    }
+
+    dir.child("fork/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "acme/ghost"
+version = "1.0.0"
+
+[target.ghost]
+type = "library"
+sources = ["ghost.c"]
+c-standard = "c11"
+"#,
+        )
+        .unwrap();
+    dir.child("fork/ghost.c")
+        .write_str("int ghost_value(void) { return 3; }\n")
+        .unwrap();
+    let manifest = dir.path().join("app/cabin.toml");
+    let patched = fs::read_to_string(&manifest).unwrap()
+        + r#"
+[patch]
+"acme/ghost" = { path = "../fork" }
+"#;
+    dir.child("app/cabin.toml").write_str(&patched).unwrap();
+    let failed = chain_cmd(dir.path(), "build", &manifest).assert().failure();
+    assert_disabled_optional_once(
+        &stderr_with_wrapping_joined(&failed),
+        "app:app",
+        "acme/ghost:ghost",
+    );
+    chain_cmd(dir.path(), "build", &manifest)
+        .args(["--features", "haunted"])
+        .assert()
+        .success();
+    dir.child("build/dev/packages/acme/ghost")
+        .child(host_static_lib("ghost"))
+        .assert(predicate::path::is_file());
+}
+
+/// Each context enables an optional dependency for itself.  `util`
+/// names its optional `helper`; the program reaches `util` through a
+/// normal edge and the build tool `gen` through its own.  An edge
+/// that enables `helper` in one context leaves the other's plan
+/// refused.
+#[test]
+fn optional_dependency_enabled_in_one_context_stays_disabled_in_the_other() {
+    require_c_and_cxx_build_tools();
+    let write = |root: &Path, app_edge: &str, gen_edge: &str| {
+        let root = assert_fs::fixture::ChildPath::new(root);
+        root.child("helper/cabin.toml")
+            .write_str(
+                r#"[package]
+name = "helper"
+version = "0.1.0"
+c-standard = "c11"
+
+[target.helper]
+type = "library"
+sources = ["helper.c"]
+include-dirs = ["."]
+"#,
+            )
+            .unwrap();
+        root.child("helper/helper.h")
+            .write_str("int helper_value(void);\n")
+            .unwrap();
+        root.child("helper/helper.c")
+            .write_str(
+                r#"#include "helper.h"
+int helper_value(void) { return 5; }
+"#,
+            )
+            .unwrap();
+        root.child("util/cabin.toml")
+            .write_str(
+                r#"[package]
+name = "util"
+version = "0.1.0"
+c-standard = "c11"
+
+[dependencies]
+helper = { path = "../helper", optional = true }
+
+[features]
+with-helper = ["dep:helper"]
+
+[target.util]
+type = "library"
+sources = ["util.c"]
+include-dirs = ["."]
+deps = ["helper"]
+"#,
+            )
+            .unwrap();
+        root.child("util/util.h")
+            .write_str("int util_value(void);\n")
+            .unwrap();
+        root.child("util/util.c")
+            .write_str(
+                r#"#include "helper.h"
+#include "util.h"
+int util_value(void) { return helper_value(); }
+"#,
+            )
+            .unwrap();
+        root.child("gen/cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "gen"
+version = "0.1.0"
+c-standard = "c11"
+
+[dependencies]
+util = {{ path = "../util"{gen_edge} }}
+
+[target.gen]
+type = "executable"
+sources = ["gen.c"]
+deps = ["util"]
+"#
+            ))
+            .unwrap();
+        root.child("gen/gen.c")
+            .write_str(
+                r#"#include "util.h"
+int main(void) { return util_value() == 5 ? 0 : 1; }
+"#,
+            )
+            .unwrap();
+        root.child("app/cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[dependencies]
+util = {{ path = "../util"{app_edge} }}
+
+[build-dependencies]
+gen = {{ path = "../gen" }}
+
+[target.app]
+type = "executable"
+sources = ["main.cpp"]
+deps = ["util"]
+"#
+            ))
+            .unwrap();
+        root.child("app/main.cpp")
+            .write_str(
+                r#"#include <cstdio>
+extern "C" {
+#include "util.h"
+}
+int main() { std::printf("value=%d\n", util_value()); }
+"#,
+            )
+            .unwrap();
+    };
+    let enable = ", features = [\"with-helper\"]";
+    let build_machine = "forthebuildmachine";
+    let dir = TempDir::new().unwrap();
+    let app = dir.path().join("app");
+
+    // Enabled for the build machine only: the program's plan fails.
+    write(dir.path(), "", enable);
+    let failed = cabin().current_dir(&app).arg("build").assert().failure();
+    let stderr = stderr_with_wrapping_joined(&failed);
+    assert_disabled_optional_once(&stderr, "util:util", "helper");
+    assert!(!stderr.contains(build_machine), "{stderr}");
+    assert!(!stderr.contains("--features"), "{stderr}");
+
+    // Enabled for the program only: the build machine's plan fails.
+    write(dir.path(), enable, "");
+    let failed = cabin().current_dir(&app).arg("build").assert().failure();
+    let stderr = stderr_with_wrapping_joined(&failed);
+    assert_disabled_optional_once(&stderr, "util:util", "helper");
+    assert!(stderr.contains(build_machine), "{stderr}");
+    assert!(!stderr.contains("--features"), "{stderr}");
+
+    write(dir.path(), enable, enable);
+    cabin()
+        .current_dir(&app)
+        .arg("run")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("value=5"));
+    for context in ["packages", "build-machine/packages"] {
+        dir.child("app/build/dev")
+            .child(context)
+            .child("helper")
+            .child(host_static_lib("helper"))
+            .assert(predicate::path::is_file());
+    }
+}

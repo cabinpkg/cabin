@@ -93,7 +93,8 @@ pub fn build_script_inputs(
 ) -> Result<BuildScriptInputs, BuildError> {
     let empty = BTreeSet::new();
     let mut inputs = BuildScriptInputs::default();
-    for edge in graph.build_edges(package, platform, enabled_optional_deps) {
+    let kind = cabin_core::DependencyKind::Build;
+    for edge in graph.active_edges(package, kind, platform, enabled_optional_deps) {
         let dependency = &graph.packages[edge.index].package;
         let mut selected: Vec<&Target> = Vec::new();
         for name in &edge.targets {

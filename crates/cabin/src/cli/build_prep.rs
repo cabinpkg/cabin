@@ -322,6 +322,7 @@ pub(crate) struct PreparedWorkspace {
     pub resolved_selection: cabin_workspace::ResolvedSelection,
     pub feature_resolution: cabin_feature::FeatureResolution,
     pub enabled_features: HashMap<usize, BTreeSet<String>>,
+    pub enabled_optional_deps: HashMap<usize, BTreeSet<String>>,
     pub profile: cabin_core::ResolvedProfile,
     pub toolchain: cabin_core::ResolvedToolchain,
     pub detection_report: cabin_core::ToolchainDetectionReport,
@@ -426,6 +427,7 @@ pub(crate) struct BuildContextPrep {
     /// toolchain of its own.
     pub cross: bool,
     pub enabled_features: HashMap<usize, BTreeSet<String>>,
+    pub enabled_optional_deps: HashMap<usize, BTreeSet<String>>,
     pub build_flags: HashMap<usize, cabin_core::ResolvedProfileFlags>,
     pub standard_flag_conflicts: HashMap<usize, Vec<cabin_core::StandardFlagConflict>>,
     /// The build machine.
@@ -844,6 +846,7 @@ pub(crate) fn prepare_workspace_with(
         reporter,
     })?;
     let enabled_features = super::enabled_features_by_package(&feature_resolution);
+    let enabled_optional_deps = super::enabled_optional_deps_by_package(&feature_resolution);
     let scripts = find_build_scripts(
         &graph,
         &feature_resolution.included,
@@ -910,6 +913,7 @@ pub(crate) fn prepare_workspace_with(
         resolved_selection,
         feature_resolution,
         enabled_features,
+        enabled_optional_deps,
         profile,
         toolchain,
         detection_report,
@@ -1086,7 +1090,8 @@ fn build_context_prep(inputs: BuildContextInputs<'_>) -> Result<BuildContextPrep
     ] {
         for &idx in &features.included {
             let enabled = &features.for_package(idx).enabled_optional_deps;
-            for edge in graph.build_edges(idx, platform, enabled) {
+            let kind = cabin_core::DependencyKind::Build;
+            for edge in graph.active_edges(idx, kind, platform, enabled) {
                 roots.insert(edge.index);
                 edges.push((idx, edge));
             }
@@ -1099,6 +1104,7 @@ fn build_context_prep(inputs: BuildContextInputs<'_>) -> Result<BuildContextPrep
         features: inputs.features.clone(),
         cross: inputs.cross,
         enabled_features,
+        enabled_optional_deps: super::enabled_optional_deps_by_package(inputs.features),
         build_flags,
         standard_flag_conflicts,
         platform: inputs.build_machine,
@@ -1330,6 +1336,7 @@ fn target_request<'a>(
         modules: cabin_toolchain::module_support(&prepared.detection_report),
         pch: (!prepared.no_pch).then(|| cabin_build::pch_formats(&prepared.detection_report)),
         enabled_features: Some(&prepared.enabled_features),
+        enabled_optional_deps: Some(&prepared.enabled_optional_deps),
         standard_compat: true,
         clang_target: prepared.clang_target.clone(),
         sysroot: prepared.sysroot.clone(),
@@ -1383,6 +1390,7 @@ pub(crate) fn plan_build_context(
         modules: cabin_toolchain::module_support(&context.detection_report),
         pch: (!prepared.no_pch).then(|| cabin_build::pch_formats(&context.detection_report)),
         enabled_features: Some(&context.enabled_features),
+        enabled_optional_deps: Some(&context.enabled_optional_deps),
         standard_compat: true,
         export: false,
         clang_target: None,

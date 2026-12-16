@@ -83,6 +83,24 @@ pub enum BuildError {
     )]
     DevDependencyNotActive { dep: String, package: String },
 
+    /// A target's `deps` entry names an `optional = true` dependency
+    /// of its own package that nothing enables in the context being
+    /// planned.  A `deps` entry never enables a dependency, and
+    /// dropping the link would hide the request.
+    #[error(
+        "target `{consumer}` lists `{reference}` in `deps`, but `{}` is an optional dependency of package {package:?} that no enabled feature turns on; {fix}",
+        .reference.split_once(':').map_or(.reference.as_str(), |(dep, _)| dep)
+    )]
+    OptionalDependencyNotEnabled {
+        consumer: String,
+        /// The `deps` entry as written: the dependency's name, or
+        /// `<dependency>:<target>`.
+        reference: String,
+        package: String,
+        /// What the manifest or the command line can change.
+        fix: String,
+    },
+
     /// An explicitly selected target's `required-features` are not
     /// all enabled.  Default enumeration silently skips such
     /// targets; naming one (`cabin test --test`, `cabin run
@@ -461,6 +479,34 @@ fn format_dep_feature_help(dep_package: &str, missing: &[String], fix: FeatureGa
             "request them on the dependency edge that makes {dep_package:?} available, e.g. `{dep_package} = {{ version = \"...\", features = [{features}] }}` in the depending package's manifest"
         ),
     }
+}
+
+/// The fix for [`BuildError::OptionalDependencyNotEnabled`].  `feature`
+/// is a feature of `package` that enables `dep`, and `flags` whether
+/// the command line's feature flags select it.
+pub(crate) fn optional_dep_fix(
+    dep: &str,
+    package: &str,
+    feature: Option<&str>,
+    flags: bool,
+) -> String {
+    let Some(feature) = feature else {
+        return format!(
+            "no feature of {package:?} enables it: declare one that lists `dep:{dep}` and name it in the target's `required-features`, or, if the target always needs `{dep}`, remove `optional = true` from the dependency"
+        );
+    };
+    let enable = if flags {
+        format!(
+            "enable it with `--features {feature}` where the command takes feature flags, or list `{feature}` in `[features] default`"
+        )
+    } else {
+        format!(
+            "list `{feature}` in the `[features] default` of {package:?}, or request it on a dependency entry that reaches {package:?}, e.g. `features = [{feature:?}]`"
+        )
+    };
+    format!(
+        "{enable}, or add `{feature}` to the target's `required-features` so it is built only with that feature; if the target always needs `{dep}`, remove `optional = true` from the dependency (a `dep:{dep}` feature entry needs an optional `{dep}`)"
+    )
 }
 
 fn format_gated_targets(gated: &[(String, Vec<String>)]) -> String {

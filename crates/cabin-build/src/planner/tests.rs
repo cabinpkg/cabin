@@ -263,6 +263,7 @@ fn plan_request<'a>(
         modules: Err("the test names none".to_owned()),
         pch: None,
         enabled_features: None,
+        enabled_optional_deps: None,
         standard_compat: false,
         export: false,
     }
@@ -1736,14 +1737,9 @@ fn visibility_fixture() -> PackageGraph {
 }
 
 fn resolve_edge(decl: &cabin_core::TargetDep, graph: &PackageGraph) -> TargetDepEdge {
-    lowering::resolve_target_dep_edge(
-        decl,
-        1,
-        false,
-        graph,
-        &cabin_core::TargetPlatform::current(),
-    )
-    .unwrap()
+    let tc = toolchain();
+    let req = plan_request(graph, &tc, "/abs/build");
+    lowering::resolve_target_dep_edge(decl, &(1, "app".to_owned()), false, &req).unwrap()
 }
 
 #[test]
@@ -5096,34 +5092,44 @@ fn standard_compat_matches_override_to_the_selected_edge() {
             targets: std::collections::BTreeSet::new(),
         });
     let tc = toolchain_with_cc();
-    let violations_of = |graph: &PackageGraph| {
+    let on = enabled(&[(0, &["lib"])]);
+    let violations_of = |graph: &PackageGraph, lib_enabled: bool| {
         let mut req = plan_request(graph, &tc, "/abs/app/build");
         req.standard_compat = true;
         req.selected = Some(vec![ManifestTargetSelector::parse("app_test")]);
+        req.enabled_optional_deps = lib_enabled.then_some(&on);
         plan(&req).unwrap().standard_compat_violations
     };
-    let violations = violations_of(&graph);
-    assert_eq!(violations.len(), 1);
-    assert!(
-        !violations[0].ignored,
-        "resolution selected the [dependencies] entry, whose edge does not opt out"
-    );
-    assert_eq!(
-        violations[0].override_section.as_deref(),
-        Some("[dependencies]")
-    );
-    // With the Normal edge gone, the dev-only target resolves
-    // through the dev entry and its opt-out applies.
-    graph.packages[0]
-        .deps
-        .retain(|pkg_edge| pkg_edge.kind == cabin_core::DependencyKind::Dev);
-    let violations = violations_of(&graph);
-    assert_eq!(violations.len(), 1);
-    assert!(violations[0].ignored);
-    assert_eq!(
-        violations[0].override_section.as_deref(),
-        Some("[dev-dependencies]")
-    );
+    // The Normal entry is the one selected, not optional or optional
+    // and enabled.
+    for optional in [false, true] {
+        graph.packages[0].package.dependencies[0].optional = optional;
+        let violations = violations_of(&graph, optional);
+        assert_eq!(violations.len(), 1);
+        assert!(
+            !violations[0].ignored,
+            "resolution selected the [dependencies] entry, whose edge does not opt out"
+        );
+        assert_eq!(
+            violations[0].override_section.as_deref(),
+            Some("[dependencies]")
+        );
+    }
+    // With the Normal entry optional and not enabled, and then with
+    // its edge gone, the dev-only target resolves through the dev
+    // entry and its opt-out applies.
+    for normal_edge_in_graph in [true, false] {
+        graph.packages[0].deps.retain(|pkg_edge| {
+            normal_edge_in_graph || pkg_edge.kind == cabin_core::DependencyKind::Dev
+        });
+        let violations = violations_of(&graph, false);
+        assert_eq!(violations.len(), 1);
+        assert!(violations[0].ignored);
+        assert_eq!(
+            violations[0].override_section.as_deref(),
+            Some("[dev-dependencies]")
+        );
+    }
 }
 
 /// A conditional dependency entry's edge names its
@@ -7654,4 +7660,242 @@ fn a_flag_that_passes_its_own_precompiled_header_is_refused() {
         BuildError::PchFlagConflict { flag, .. } if flag == "-include",
         "{error}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// `deps` entries through an optional dependency
+// ---------------------------------------------------------------------------
+
+/// `lib` (index 0) has one C library.  `app` (index 1) declares it
+/// with `declaration`, has the feature `with-lib = ["dep:lib"]`, and
+/// holds `targets`; a normal edge backs the declaration, as the loader
+/// records for a path dependency whether or not it is enabled.
+fn optional_dep_graph(targets: Vec<CoreTarget>, declaration: Dependency) -> PackageGraph {
+    let lib = Package::new(
+        pkg_name("lib"),
+        version(),
+        vec![target("lib", TargetKind::Library, &["src/lib.c"], &[])],
+        Vec::new(),
+    )
+    .unwrap();
+    let features = cabin_core::Features::new(
+        Vec::new(),
+        [("with-lib".to_owned(), vec!["dep:lib".to_owned()])].into(),
+    )
+    .unwrap();
+    let app = Package::with_config(cabin_core::PackageConfigInput {
+        name: pkg_name("app"),
+        version: version(),
+        targets,
+        dependencies: vec![declaration],
+        features,
+    })
+    .unwrap();
+    let mut app = make_pkg("app", "/abs/app", app, vec![0]);
+    app.deps[0].condition = app.package.dependencies[0].condition.clone();
+    app.deps[0].kind = app.package.dependencies[0].kind;
+    graph_with(
+        vec![make_pkg("lib", "/abs/lib", lib, vec![]), app],
+        vec![1],
+        Some(1),
+    )
+}
+
+fn optional_lib() -> Dependency {
+    Dependency {
+        optional: true,
+        ..dep("lib", "../lib")
+    }
+}
+
+fn app_naming(reference: cabin_core::TargetDep) -> CoreTarget {
+    let mut app = target("app", TargetKind::Executable, &["src/main.cc"], &[]);
+    app.deps = vec![reference];
+    app
+}
+
+/// Whether the plan archives a library `lib` of the package `package`.
+fn archives_lib(graph: &BuildGraph, package: &str) -> bool {
+    graph.actions.iter().any(|action| {
+        let output = primary_output(action);
+        output.file_name() == Some("liblib.a")
+            && output.parent().and_then(Utf8Path::file_name) == Some(package)
+    })
+}
+
+/// Every spelling of a `deps` entry resolves through an optional
+/// dependency only once its own package enables it.
+#[test]
+fn deps_entry_needs_its_optional_dependency_enabled() {
+    let tc = toolchain_with_cc();
+    let on = enabled(&[(1, &["lib"])]);
+    for reference in [
+        cabin_core::TargetDep::private("lib"),
+        cabin_core::TargetDep::private("lib:lib"),
+        cabin_core::TargetDep {
+            reference: "lib".to_owned(),
+            public: true,
+        },
+    ] {
+        let written = reference.reference.clone();
+        let graph = optional_dep_graph(vec![app_naming(reference)], optional_lib());
+        let mut req = plan_request(&graph, &tc, "/abs/build");
+        let error = plan(&req).unwrap_err();
+        assert_matches!(
+            &error,
+            BuildError::OptionalDependencyNotEnabled { consumer, reference, package, .. }
+                if consumer == "app:app" && *reference == written && package == "app",
+            "{error}"
+        );
+        let message = error.to_string();
+        assert!(
+            message.contains("but `lib` is an optional dependency")
+                && message.contains("`--features with-lib`"),
+            "{message}"
+        );
+        req.enabled_optional_deps = Some(&on);
+        assert!(archives_lib(&plan(&req).unwrap(), "lib"));
+    }
+}
+
+/// The gate is the declaring package's in the plan's context: another
+/// package that reaches `lib`, or enables it for itself, links it
+/// without making `app`'s disabled edge resolve.
+#[test]
+fn optional_dependency_is_enabled_per_declaring_package() {
+    let tc = toolchain_with_cc();
+    let mut graph = optional_dep_graph(
+        vec![app_naming(cabin_core::TargetDep::private("lib"))],
+        optional_lib(),
+    );
+    let other = Package::new(
+        pkg_name("other"),
+        version(),
+        vec![target(
+            "other",
+            TargetKind::Executable,
+            &["src/main.c"],
+            &["lib"],
+        )],
+        vec![optional_lib()],
+    )
+    .unwrap();
+    graph
+        .packages
+        .push(make_pkg("other", "/abs/other", other, vec![0]));
+    graph.primary_packages.push(2);
+
+    let elsewhere = enabled(&[(2, &["lib"])]);
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.enabled_optional_deps = Some(&elsewhere);
+    let error = plan(&req).unwrap_err();
+    assert_matches!(
+        &error,
+        BuildError::OptionalDependencyNotEnabled { consumer, .. } if consumer == "app:app",
+        "{error}"
+    );
+    req.selected_packages = Some(&[2]);
+    assert!(archives_lib(&plan(&req).unwrap(), "lib"));
+}
+
+/// Command-line features reach a selected package of the target
+/// context only; elsewhere the fix names the dependency entry.
+#[test]
+fn disabled_optional_dependency_fix_follows_where_features_come_from() {
+    let tc = toolchain_with_cc();
+    let graph = optional_dep_graph(
+        vec![app_naming(cabin_core::TargetDep::private("lib"))],
+        optional_lib(),
+    );
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    let not_cli = |req: &PlanRequest<'_>| {
+        let message = plan(req).unwrap_err().to_string();
+        assert!(!message.contains("--features"), "{message}");
+        assert!(
+            message.contains(r#"list `with-lib` in the `[features] default` of "app""#)
+                && message.contains(r#"`features = ["with-lib"]`"#),
+            "{message}"
+        );
+    };
+    // Feature flags must name a feature of every selected package.
+    req.selected_packages = Some(&[0, 1]);
+    not_cli(&req);
+    // A tool built for the build machine.
+    req.selected_packages = None;
+    req.build_context = true;
+    not_cli(&req);
+    // A package the selection only reaches.
+    req.build_context = false;
+    req.selected = Some(vec![ManifestTargetSelector::parse("app:app")]);
+    req.selected_packages = Some(&[0]);
+    not_cli(&req);
+
+    // A request on the dependency enables it too; with no feature
+    // that does, the fix is to declare one.
+    let mut graph = graph;
+    let features = |name: &str, entries: &[&str]| {
+        let entries = entries.iter().map(|&entry| entry.to_owned()).collect();
+        cabin_core::Features::new(Vec::new(), [(name.to_owned(), entries)].into()).unwrap()
+    };
+    graph.packages[0].package.features = features("fancy", &[]);
+    graph.packages[1].package.features = features("with-fancy", &["lib/fancy"]);
+    let message = plan(&plan_request(&graph, &tc, "/abs/build"))
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("`--features with-fancy`"), "{message}");
+    graph.packages[1].package.features = cabin_core::Features::default();
+    let message = plan(&plan_request(&graph, &tc, "/abs/build"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.contains(r#"no feature of "app" enables it"#) && !message.contains("--features"),
+        "{message}"
+    );
+}
+
+/// What resolved before still resolves without the optional
+/// dependency: a same-package target of that name, and an activated
+/// dev edge under a dev-only target.  A declaration for another
+/// platform or another kind stays an unknown reference.
+#[test]
+fn disabled_optional_dependency_leaves_other_lookups_alone() {
+    let tc = toolchain_with_cc();
+    let app = || app_naming(cabin_core::TargetDep::private("lib"));
+
+    let own = target("lib", TargetKind::Library, &["src/own.cc"], &[]);
+    let graph = optional_dep_graph(vec![app(), own], optional_lib());
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.selected = Some(vec![ManifestTargetSelector::parse("app:app")]);
+    let own_first = plan(&req).unwrap();
+    assert!(archives_lib(&own_first, "app") && !archives_lib(&own_first, "lib"));
+
+    let mut test = app();
+    test.kind = TargetKind::Test;
+    let mut graph = optional_dep_graph(vec![test], optional_lib());
+    let dev = cabin_workspace::DependencyEdge {
+        kind: cabin_core::DependencyKind::Dev,
+        ..graph.packages[1].deps[0].clone()
+    };
+    graph.packages[1].deps.push(dev);
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.selected = Some(vec![ManifestTargetSelector::parse("app")]);
+    assert!(archives_lib(&plan(&req).unwrap(), "lib"));
+    // The build context activates no dev dependency.
+    req.build_context = true;
+    let error = plan(&req).unwrap_err();
+    assert_matches!(
+        &error,
+        BuildError::OptionalDependencyNotEnabled { .. },
+        "{error}"
+    );
+
+    let mut elsewhere = optional_lib();
+    elsewhere.condition = Some(cabin_core::Condition::parse_cfg(r#"cfg(os = "plan9")"#).unwrap());
+    let mut build = optional_lib();
+    build.kind = cabin_core::DependencyKind::Build;
+    for declaration in [elsewhere, build] {
+        let graph = optional_dep_graph(vec![app()], declaration);
+        let error = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap_err();
+        assert_matches!(&error, BuildError::UnknownTargetReference(name) if name == "lib", "{error}");
+    }
 }

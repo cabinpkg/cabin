@@ -300,6 +300,12 @@ pub struct PlanRequest<'a> {
     /// `deps` entry) is a hard error.  `None` (and missing
     /// entries) mean "no features enabled" for gating purposes.
     pub enabled_features: Option<&'a HashMap<usize, BTreeSet<String>>>,
+    /// Per-package names of the `optional = true` dependencies the
+    /// feature resolver enabled in this plan's context, keyed by
+    /// `graph.packages` index.  A `deps` entry resolves through an
+    /// optional dependency only when its own package enables it here;
+    /// `None` (and missing entries) mean none is enabled.
+    pub enabled_optional_deps: Option<&'a HashMap<usize, BTreeSet<String>>>,
     /// Whether the post-resolution standard-compatibility check runs
     /// over the resolved target graph ([`crate::standard_compat`]).
     /// The build / check / run / test commands set it; `cabin tidy`
@@ -313,6 +319,33 @@ pub struct PlanRequest<'a> {
     /// every library a link with it names, described in
     /// [`BuildGraph::exports`].
     pub export: bool,
+}
+
+impl PlanRequest<'_> {
+    /// The optional dependencies `package` enables in this plan's
+    /// context.
+    fn enabled_optional_deps_of(&self, package: usize) -> &BTreeSet<String> {
+        static NONE: BTreeSet<String> = BTreeSet::new();
+        self.enabled_optional_deps
+            .and_then(|enabled| enabled.get(&package))
+            .unwrap_or(&NONE)
+    }
+
+    /// The `kind` dependency edges of `package` this plan's context
+    /// makes active ([`PackageGraph::active_edges`]).  The build
+    /// context activates no dev dependency, whatever the graph the
+    /// target context shares with it holds.
+    pub(crate) fn active_edges(
+        &self,
+        package: usize,
+        kind: cabin_core::DependencyKind,
+    ) -> impl Iterator<Item = &cabin_workspace::DependencyEdge> {
+        let enabled = self.enabled_optional_deps_of(package);
+        let dev_in_build_context = self.build_context && kind == cabin_core::DependencyKind::Dev;
+        self.graph
+            .active_edges(package, kind, &self.platform, enabled)
+            .filter(move |_| !dev_in_build_context)
+    }
 }
 
 /// One manifest-declared source resolved to its absolute path and the
@@ -522,8 +555,7 @@ fn resolve_dependencies(
         // only.
         let dev_deps_visible = target.kind.is_dev_only();
         for decl in &target.deps {
-            let edge =
-                resolve_target_dep_edge(decl, tid.0, dev_deps_visible, req.graph, &req.platform)?;
+            let edge = resolve_target_dep_edge(decl, &tid, dev_deps_visible, req)?;
             let dep = edge.to.clone();
             // A dep edge is an explicit request: a feature-gated
             // dep target whose required features are not enabled
@@ -547,9 +579,9 @@ fn resolve_dependencies(
                     crate::error::FeatureGateFix::RootSelection
                 } else if dep.0 == tid.0 {
                     crate::error::FeatureGateFix::UpstreamEdge
-                } else if req.graph.packages[tid.0]
-                    .deps_of_kind(cabin_core::DependencyKind::Normal, &req.platform)
-                    .any(|di| di == dep.0)
+                } else if req
+                    .active_edges(tid.0, cabin_core::DependencyKind::Normal)
+                    .any(|edge| edge.index == dep.0)
                 {
                     crate::error::FeatureGateFix::DependencyEdge
                 } else {
