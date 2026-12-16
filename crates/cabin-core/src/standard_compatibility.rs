@@ -39,6 +39,8 @@ use crate::language_standard::{
     CStandard, CxxStandard, InterfaceRequirement, LanguageStandardSettings,
     ResolvedLanguageStandards, effective_c, effective_cxx,
 };
+#[cfg(verus_only)]
+use crate::language_standard::{lemma_c_levels_are_a_chain, lemma_cxx_levels_are_a_chain};
 use crate::{SourceLanguage, Target, classify_source};
 #[cfg(verus_only)]
 use vstd::laws_cmp::{
@@ -52,17 +54,9 @@ use vstd::std_specs::cmp::{OrdSpec, PartialEqSpec, PartialOrdSpec};
 
 verus! {
 
-// Verus does not read a derived `Ord`, so the contracts below that
-// depend on the order keep `obeys_cmp` as a hypothesis: nothing proves
-// it for `CStandard` or `CxxStandard`.  Their derives order the variants
-// by declaration, and the exhaustive tests check `join` on both chains.
-#[cfg(verus_only)]
-#[verifier::external_type_specification]
-pub struct ExCStandard(CStandard);
-
-#[cfg(verus_only)]
-#[verifier::external_type_specification]
-pub struct ExCxxStandard(CxxStandard);
+// The generic contracts below take `obeys_cmp` as a hypothesis.
+// `lemma_c_levels_are_a_chain` and `lemma_cxx_levels_are_a_chain`
+// prove it of the two chains Cabin has.
 
 /// `a` is not above `b` in the level chain.
 pub open spec fn at_most<S: Ord>(a: S, b: S) -> bool {
@@ -818,10 +812,13 @@ pub struct EffectiveRequirements {
 #[must_use]
 #[verus_spec(compatible =>
     ensures
-        obeys_cmp::<CStandard>() && obeys_cmp::<CxxStandard>()
-            ==> compatible == edge_accepts(consumer, dependency),
+        compatible == edge_accepts(consumer, dependency),
 )]
 pub fn edge_compatible(consumer: ConsumerStandards, dependency: EffectiveRequirements) -> bool {
+    proof! {
+        lemma_c_levels_are_a_chain();
+        lemma_cxx_levels_are_a_chain();
+    }
     language_compatible(consumer.c, dependency.c)
         && language_compatible(consumer.cxx, dependency.cxx)
 }

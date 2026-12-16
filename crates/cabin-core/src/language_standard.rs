@@ -18,16 +18,27 @@ use std::marker::PhantomData;
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+#[cfg(verus_only)]
+use vstd::laws_cmp::{
+    group_laws_cmp, obeys_cmp, obeys_cmp_ord, obeys_cmp_partial_ord,
+    obeys_partial_cmp_spec_properties,
+};
+#[cfg(verus_only)]
+use vstd::laws_eq::{group_laws_eq, obeys_eq_spec_properties};
+use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::std_specs::cmp::{OrdSpecImpl, PartialEqSpecImpl, PartialOrdSpecImpl};
 
 use crate::{ResolvedProfileFlags, SourceLanguage, Target, classify_source};
 
-/// C language standards Cabin can request, oldest to newest.  The
-/// `Ord` derive follows declaration order, implementing the level
+/// C language standards Cabin can request, oldest to newest.  `Ord`
+/// follows declaration order, implementing the level
 /// chain `Level_C` of D2: chronological enumeration order, not
 /// numeric (`c89 < c11`), with no equivalence special case anywhere
 /// in the chain.  The `c90` alias is normalized away by
 /// [`Self::parse`] and is not an element of the chain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub enum CStandard {
     #[serde(rename = "c89")]
     C89,
@@ -92,7 +103,8 @@ impl std::str::FromStr for CStandard {
 /// (`c++98 < c++11`), with no equivalence special case anywhere in
 /// the chain.  The `c++03` alias is normalized away by
 /// [`Self::parse`] and is not an element of the chain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub enum CxxStandard {
     #[serde(rename = "c++98")]
     Cxx98,
@@ -109,6 +121,199 @@ pub enum CxxStandard {
     #[serde(rename = "c++26")]
     Cxx26,
 }
+
+// `Ord` on the two chains is written out, not derived: Verus proves a
+// written `cmp` against its specification and can only assume a
+// derived one, and the standards proofs need the order's laws.
+verus! {
+
+/// How two places in a chain compare.
+pub open spec fn compare_places(a: nat, b: nat) -> core::cmp::Ordering {
+    if a < b {
+        core::cmp::Ordering::Less
+    } else if a == b {
+        core::cmp::Ordering::Equal
+    } else {
+        core::cmp::Ordering::Greater
+    }
+}
+
+/// The place of a C level in its chain, oldest first.
+pub open spec fn c_place(level: CStandard) -> nat {
+    match level {
+        CStandard::C89 => 0,
+        CStandard::C99 => 1,
+        CStandard::C11 => 2,
+        CStandard::C17 => 3,
+        CStandard::C23 => 4,
+    }
+}
+
+/// The place of a C++ level in its chain, oldest first.
+pub open spec fn cxx_place(level: CxxStandard) -> nat {
+    match level {
+        CxxStandard::Cxx98 => 0,
+        CxxStandard::Cxx11 => 1,
+        CxxStandard::Cxx14 => 2,
+        CxxStandard::Cxx17 => 3,
+        CxxStandard::Cxx20 => 4,
+        CxxStandard::Cxx23 => 5,
+        CxxStandard::Cxx26 => 6,
+    }
+}
+
+impl CStandard {
+    const fn place(self) -> (place: u8)
+        ensures
+            place == c_place(self),
+    {
+        match self {
+            Self::C89 => 0,
+            Self::C99 => 1,
+            Self::C11 => 2,
+            Self::C17 => 3,
+            Self::C23 => 4,
+        }
+    }
+}
+
+impl CxxStandard {
+    const fn place(self) -> (place: u8)
+        ensures
+            place == cxx_place(self),
+    {
+        match self {
+            Self::Cxx98 => 0,
+            Self::Cxx11 => 1,
+            Self::Cxx14 => 2,
+            Self::Cxx17 => 3,
+            Self::Cxx20 => 4,
+            Self::Cxx23 => 5,
+            Self::Cxx26 => 6,
+        }
+    }
+}
+
+#[cfg(verus_only)]
+impl PartialEqSpecImpl for CStandard {
+    open spec fn obeys_eq_spec() -> bool {
+        true
+    }
+
+    open spec fn eq_spec(&self, other: &Self) -> bool {
+        *self == *other
+    }
+}
+
+#[cfg(verus_only)]
+impl PartialOrdSpecImpl for CStandard {
+    open spec fn obeys_partial_cmp_spec() -> bool {
+        true
+    }
+
+    open spec fn partial_cmp_spec(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(compare_places(c_place(*self), c_place(*other)))
+    }
+}
+
+#[cfg(verus_only)]
+impl OrdSpecImpl for CStandard {
+    open spec fn obeys_cmp_spec() -> bool {
+        true
+    }
+
+    open spec fn cmp_spec(&self, other: &Self) -> core::cmp::Ordering {
+        compare_places(c_place(*self), c_place(*other))
+    }
+}
+
+impl PartialOrd for CStandard {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for CStandard {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        self.place().cmp(&other.place())
+    }
+}
+
+#[cfg(verus_only)]
+impl PartialEqSpecImpl for CxxStandard {
+    open spec fn obeys_eq_spec() -> bool {
+        true
+    }
+
+    open spec fn eq_spec(&self, other: &Self) -> bool {
+        *self == *other
+    }
+}
+
+#[cfg(verus_only)]
+impl PartialOrdSpecImpl for CxxStandard {
+    open spec fn obeys_partial_cmp_spec() -> bool {
+        true
+    }
+
+    open spec fn partial_cmp_spec(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(compare_places(cxx_place(*self), cxx_place(*other)))
+    }
+}
+
+#[cfg(verus_only)]
+impl OrdSpecImpl for CxxStandard {
+    open spec fn obeys_cmp_spec() -> bool {
+        true
+    }
+
+    open spec fn cmp_spec(&self, other: &Self) -> core::cmp::Ordering {
+        compare_places(cxx_place(*self), cxx_place(*other))
+    }
+}
+
+impl PartialOrd for CxxStandard {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for CxxStandard {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        self.place().cmp(&other.place())
+    }
+}
+
+/// The C levels are a chain: their `Ord` obeys the laws of a total
+/// order, which the standards contracts take as a hypothesis.
+pub proof fn lemma_c_levels_are_a_chain()
+    ensures
+        obeys_cmp::<CStandard>(),
+{
+    broadcast use group_laws_eq;
+    broadcast use group_laws_cmp;
+
+    reveal(obeys_eq_spec_properties);
+    reveal(obeys_partial_cmp_spec_properties);
+    reveal(obeys_cmp_partial_ord);
+    reveal(obeys_cmp_ord);
+}
+
+/// The C++ levels are a chain, as the C levels are.
+pub proof fn lemma_cxx_levels_are_a_chain()
+    ensures
+        obeys_cmp::<CxxStandard>(),
+{
+    broadcast use group_laws_eq;
+    broadcast use group_laws_cmp;
+
+    reveal(obeys_eq_spec_properties);
+    reveal(obeys_partial_cmp_spec_properties);
+    reveal(obeys_cmp_partial_ord);
+    reveal(obeys_cmp_ord);
+}
+
+} // verus!
 
 impl CxxStandard {
     pub const ALL: [Self; 7] = [
