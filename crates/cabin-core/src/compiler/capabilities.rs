@@ -149,6 +149,18 @@ pub fn derive_cxx_capabilities(identity: &CompilerIdentity) -> CompilerCapabilit
     }
 }
 
+/// Whether `identity` compiles without contracting floating-point
+/// operations when a target sets `fp-contract = "off"`.  GCC and the
+/// Clangs take a flag for it; `cl` takes none, and its default
+/// `/fp:precise` contracts nothing from 19.30 (Visual Studio 2022
+/// 17.0) on.  An unparsed version fails open, as for the standards.
+pub(crate) fn fp_contract_off_capability(identity: &CompilerIdentity) -> Capability {
+    match identity.kind {
+        CompilerKind::Msvc => version_gated_capability(identity.version.as_ref(), 19, 30),
+        _ => Capability::supported_from(CapabilitySource::Version),
+    }
+}
+
 /// Whether `identity` accepts the exact flag spelling for a C
 /// `standard` (`-std=<std>` on the GNU dialect, `/std:<std>` on
 /// MSVC).  Version thresholds follow the audited table in

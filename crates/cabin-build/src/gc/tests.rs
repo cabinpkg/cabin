@@ -772,6 +772,7 @@ fn plan_products_lists_every_product_and_depfile() {
                 system_include_dirs: vec![],
                 defines: vec![],
                 instruction_sets: vec![],
+                fp_contract_off: false,
                 pic: false,
                 dynamic_runtime: false,
                 zc_cplusplus: false,
@@ -883,6 +884,7 @@ fn plan_products_lists_every_product_and_depfile() {
         standard_violations: vec![],
         standard_compat_violations: vec![],
         pch_notes: Vec::new(),
+        fp_contract_off: std::collections::BTreeSet::new(),
     };
     let products: Vec<&str> = plan_products(&graph).map(Utf8Path::as_str).collect();
     assert_eq!(

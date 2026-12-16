@@ -174,6 +174,7 @@ pub fn into_check_graph(graph: BuildGraph, selected_pkg_dirs: &[PathBuf]) -> Bui
         // check rewrite's compile pruning does not apply to them.
         standard_compat_violations: graph.standard_compat_violations,
         pch_notes: graph.pch_notes,
+        fp_contract_off: graph.fp_contract_off,
     }
 }
 
@@ -218,6 +219,7 @@ mod tests {
                 system_include_dirs: vec![],
                 defines: vec![],
                 instruction_sets: vec![],
+                fp_contract_off: false,
                 pic: false,
                 dynamic_runtime: false,
                 zc_cplusplus: false,
@@ -272,6 +274,7 @@ mod tests {
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
             pch_notes: Vec::new(),
+            fp_contract_off: std::collections::BTreeSet::new(),
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
         };
@@ -344,6 +347,7 @@ mod tests {
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
             pch_notes: Vec::new(),
+            fp_contract_off: std::collections::BTreeSet::new(),
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
         };
@@ -373,6 +377,7 @@ mod tests {
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
             pch_notes: Vec::new(),
+            fp_contract_off: std::collections::BTreeSet::new(),
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
         };
@@ -406,6 +411,7 @@ mod tests {
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
             pch_notes: Vec::new(),
+            fp_contract_off: std::collections::BTreeSet::new(),
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
         };
@@ -437,6 +443,7 @@ mod tests {
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
             pch_notes: Vec::new(),
+            fp_contract_off: std::collections::BTreeSet::new(),
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
         };
@@ -538,6 +545,7 @@ mod tests {
                 ],
                 standard_compat_violations: Vec::new(),
                 pch_notes: Vec::new(),
+                fp_contract_off: std::collections::BTreeSet::new(),
                 planned_packages: BTreeSet::default(),
                 build_context_packages: BTreeSet::default(),
             },
@@ -606,6 +614,7 @@ mod tests {
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
             pch_notes: Vec::new(),
+            fp_contract_off: std::collections::BTreeSet::new(),
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
         };
@@ -642,6 +651,7 @@ mod tests {
             ],
             standard_compat_violations: Vec::new(),
             pch_notes: Vec::new(),
+            fp_contract_off: std::collections::BTreeSet::new(),
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
         };

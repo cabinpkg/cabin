@@ -777,6 +777,11 @@ pub struct Target {
     /// declared C or C++ source.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub instruction_sets: BTreeMap<Utf8PathBuf, Vec<InstructionSet>>,
+    /// How the target's own C and C++ compiles may contract
+    /// floating-point operations; `None` leaves it to the compiler.
+    /// Never reaches a consumer's compiles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fp_contract: Option<FpContract>,
     /// The headers the target's sources compile after, precompiled
     /// (`c-pch`, `cxx-pch`, `pch-exclude`).
     #[serde(default, skip_serializing_if = "PrecompiledHeaders::is_empty")]
@@ -851,6 +856,35 @@ impl InstructionSet {
             InstructionSet::Avx => "avx",
             InstructionSet::Avx2 => "avx2",
         }
+    }
+}
+
+/// A target's `fp-contract` setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FpContract {
+    /// Never fuse a multiply and an add (or other operations) into one
+    /// contracted operation such as an FMA instruction.
+    Off,
+}
+
+// By hand, so a value of the wrong type also names the accepted one.
+impl<'de> Deserialize<'de> for FpContract {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct FpContractVisitor;
+        impl serde::de::Visitor<'_> for FpContractVisitor {
+            type Value = FpContract;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("`off`")
+            }
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<FpContract, E> {
+                match value {
+                    "off" => Ok(FpContract::Off),
+                    other => Err(E::unknown_variant(other, &["off"])),
+                }
+            }
+        }
+        deserializer.deserialize_str(FpContractVisitor)
     }
 }
 
@@ -1585,6 +1619,7 @@ mod tests {
             conditional_sources: Vec::new(),
             conditional_interface_defines: Vec::new(),
             instruction_sets: BTreeMap::new(),
+            fp_contract: None,
             pch: crate::PrecompiledHeaders::default(),
         }
     }
