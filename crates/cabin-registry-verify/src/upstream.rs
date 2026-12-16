@@ -130,7 +130,7 @@ fn rebuild(
 /// filesystem failure that leaves its version pending.
 fn recipe_reason(err: RecipeError) -> Result<Reason, VerifyError> {
     Ok(match err {
-        RecipeError::Materialize(MaterializeError::Defect(defect)) => defect_reason(defect),
+        RecipeError::Materialize(MaterializeError::Defect(defect)) => defect_reason(&defect),
         RecipeError::UpstreamBuildScript(_) => Reason::UpstreamBuildScript,
         RecipeError::ForeignFile(_) => Reason::UpstreamTreeMismatch("extra file"),
         RecipeError::Package(PackageError::SourceMissing { .. }) => Reason::MissingSource,
@@ -184,11 +184,13 @@ fn fresh_scratch(tree: &Path) -> Result<(), VerifyError> {
 /// Map a deterministic materialization defect to its rejection
 /// reason.  The detail strings ride through verbatim: the shared
 /// pipeline's vocabulary is this verifier's stable reason vocabulary.
-fn defect_reason(defect: MaterializeDefect) -> Reason {
-    match defect {
+fn defect_reason(defect: &MaterializeDefect) -> Reason {
+    match *defect {
         MaterializeDefect::ChecksumMismatch => Reason::UpstreamChecksumMismatch,
         MaterializeDefect::ArchiveInvalid(detail) => Reason::UpstreamArchiveInvalid(detail),
-        MaterializeDefect::CopyInvalid(detail) => Reason::UpstreamCopyInvalid(detail),
+        MaterializeDefect::CopyInvalid(detail) | MaterializeDefect::FillInvalid { detail, .. } => {
+            Reason::UpstreamCopyInvalid(detail)
+        }
         MaterializeDefect::EmptyFileInvalid => Reason::UpstreamEmptyFileInvalid,
         MaterializeDefect::PatchInvalid(detail) => Reason::UpstreamPatchInvalid(detail),
     }
@@ -239,20 +241,27 @@ mod tests {
     #[test]
     fn materialize_defects_map_to_stable_reasons() {
         assert_eq!(
-            defect_reason(MaterializeDefect::ChecksumMismatch),
+            defect_reason(&MaterializeDefect::ChecksumMismatch),
             Reason::UpstreamChecksumMismatch
         );
         assert_eq!(
-            defect_reason(MaterializeDefect::ArchiveInvalid(Some("strip prefix"))),
+            defect_reason(&MaterializeDefect::ArchiveInvalid(Some("strip prefix"))),
             Reason::UpstreamArchiveInvalid(Some("strip prefix"))
         );
         assert_eq!(
-            defect_reason(MaterializeDefect::CopyInvalid("missing source")),
+            defect_reason(&MaterializeDefect::CopyInvalid("missing source")),
             Reason::UpstreamCopyInvalid("missing source")
         );
         assert_eq!(
-            defect_reason(MaterializeDefect::EmptyFileInvalid).to_string(),
+            defect_reason(&MaterializeDefect::EmptyFileInvalid).to_string(),
             "upstream_empty_file_invalid"
+        );
+        assert_eq!(
+            defect_reason(&MaterializeDefect::FillInvalid {
+                detail: "unused key",
+                name: "HAVE_X".to_owned()
+            }),
+            Reason::UpstreamCopyInvalid("unused key")
         );
         for detail in [
             "missing file",
@@ -269,7 +278,7 @@ mod tests {
             "shadows tree",
         ] {
             assert_eq!(
-                defect_reason(MaterializeDefect::PatchInvalid(detail)),
+                defect_reason(&MaterializeDefect::PatchInvalid(detail)),
                 Reason::UpstreamPatchInvalid(detail)
             );
         }

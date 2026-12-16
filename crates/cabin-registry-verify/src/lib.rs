@@ -207,9 +207,12 @@ pub enum Reason {
     UpstreamArchiveInvalid(Option<&'static str>),
     /// A declared copy step cannot be applied to the extracted
     /// upstream tree: its `from` file is absent (`missing source`),
-    /// or its `to` cannot name a regular file there (`destination` -
+    /// its `to` cannot name a regular file there (`destination` -
     /// the destination is a directory, or one of its ancestors is a
-    /// regular file).
+    /// regular file), a filled template or its result is over the
+    /// per-file cap (`too large`), or the step's `fill` table and
+    /// its template disagree (`unfilled placeholder`, `unused key`,
+    /// `value type`).
     UpstreamCopyInvalid(&'static str),
     /// A declared `empty-files` entry names a path the tree already
     /// holds after the copy steps (a file or directory under some

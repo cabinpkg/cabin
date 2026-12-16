@@ -246,7 +246,7 @@ pub(crate) struct RawPackage {
     /// `[package.upstream]` - optional machine-verifiable upstream
     /// provenance.  Validated into a typed
     /// `cabin_core::UpstreamProvenance` by the parser.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "upstream_table")]
     pub(crate) upstream: Option<RawUpstream>,
     /// SPDX license expression, validated into a
     /// `cabin_core::LicenseExpression` by the parser.
@@ -277,7 +277,7 @@ pub(crate) struct RawUpstream {
     #[serde(default, rename = "empty-files")]
     pub(crate) empty_files: Vec<String>,
     /// `[[package.upstream.copy]]` file placements.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "copy_tables")]
     pub(crate) copy: Vec<RawUpstreamCopy>,
 }
 
@@ -287,6 +287,59 @@ pub(crate) struct RawUpstream {
 pub(crate) struct RawUpstreamCopy {
     pub(crate) from: String,
     pub(crate) to: String,
+    #[serde(default)]
+    pub(crate) fill: Option<std::collections::BTreeMap<String, cabin_core::upstream::FillValue>>,
+}
+
+/// A value read from a table only.  A derived struct reader would also
+/// take an array positionally, and a Cabin with other fields reads that
+/// array differently (an older one ignores a `fill` or `copy` element
+/// that this one reads), so the two would silently build other trees.
+struct Table<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Table<T> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct TableVisitor<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for TableVisitor<T> {
+            type Value = T;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a table")
+            }
+
+            fn visit_map<M>(self, map: M) -> Result<Self::Value, M::Error>
+            where
+                M: MapAccess<'de>,
+            {
+                T::deserialize(MapAccessDeserializer::new(map))
+            }
+        }
+
+        deserializer
+            .deserialize_map(TableVisitor(std::marker::PhantomData))
+            .map(Table)
+    }
+}
+
+fn upstream_table<'de, D>(deserializer: D) -> Result<Option<RawUpstream>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Table::deserialize(deserializer).map(|table| Some(table.0))
+}
+
+fn copy_tables<'de, D>(deserializer: D) -> Result<Vec<RawUpstreamCopy>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Vec::<Table<_>>::deserialize(deserializer)?
+        .into_iter()
+        .map(|table| table.0)
+        .collect())
 }
 
 #[derive(Debug, Deserialize)]

@@ -169,8 +169,8 @@ to = "config.h"
 ```
 
 The assembly pipeline is fixed and normative: extract the archive, strip the declared prefix,
-apply the copy steps in declaration order, create the declared empty files, then apply the
-patches in declaration order.  Every step is a declarative, deterministic transformation - never
+apply the copy steps in declaration order (filling the templates of those with a `fill` table),
+create the declared empty files, then apply the patches in declaration order.  Every step is a declarative, deterministic transformation - never
 a script or build hook.
 
 | Field | Type | Required | Description |
@@ -181,7 +181,47 @@ a script or build hook.
 | `strip-prefix` | string | no | Single directory component stripped from every archive entry as it is extracted; omit it when the archive root is the source root.  Must be a portable component the extractor could accept (no `/` or `\`, at most 254 bytes so a child entry fits the 256-byte path cap, none of the Windows-hostile shapes). |
 | `patches` | array of strings | no | Unified-diff patch files applied to the assembled tree after every copy step, in declaration order.  Each entry is a plain portable forward-slash relative path naming a file *inside this package* (the patch ships in the published archive; `cabin package` refuses to stage a declaration whose file is absent).  At most 16 entries and at most 1 MiB per file; an entry must not duplicate, case- or normalization-collide with, or nest with a copy path, another patch, or the root `cabin.toml`.  A patch names each file at most once, each patched file is capped at 16 MiB, and the whole list may carry at most 1024 file entries and read or rewrite at most 128 MiB of the tree in total.  Application is byte-exact - fixed `-p1` strip, no fuzz, no offset search, no newline normalization, text diffs only (binary hunks are rejected) - and paths inside diff headers must resolve safely within the assembled tree.  A patch file must contain nothing but the diff itself (git's per-file preamble lines are accepted in their exact shape; commit-message text or any other surrounding content is rejected - use `git diff` output, not `git format-patch`): a patch file is placed in the rebuilt tree as it is, so its bytes must never be able to double as compilable source.  Note the key must appear before any `[[package.upstream.copy]]` table. |
 | `empty-files` | array of strings | no | Files created with zero bytes in the assembled tree after every copy step, before the patches, with their parent directories: for a header the upstream sources include unconditionally, such as a build-system-generated `config.h` or export header, whose every value the manifest already supplies through `defines` or `interface-defines`.  Each entry is a plain portable forward-slash relative path; at most 16 entries; an entry must not duplicate, case- or normalization-collide with, or nest with another entry, a copy path, a patch, or the root `cabin.toml`.  Once the copy steps ran, each must be a path the tree holds under no spelling, below no regular file, and below no directory the tree spells differently (`gen/config.h` where the tree holds `Gen/`): an empty file never replaces or empties a file of the tree.  A patch may then edit it.  Note the key must appear before any `[[package.upstream.copy]]` table. |
-| `[[package.upstream.copy]]` | array of tables | no | Declarative file placements applied to the extracted upstream tree, in declaration order: copy `from` to `to`.  Both are plain forward-slash relative paths with portable components (no absolute paths, no `.` / `..` components, no `\`), `from` and `to` must differ (including under case folding), steps' paths must not case-collide or nest one under another, at most 16 steps are accepted, and `strip-prefix` plus `/` plus `from` must fit the 256-byte archive entry-path cap.  Paths are matched against the tree by their exact spelling on every host: `from` names a file of the extracted tree, and `to` replaces a file of that spelling or is a path the tree holds under no spelling.  Static file-to-file copies only - never a build script or codegen hook. |
+| `[[package.upstream.copy]]` | array of tables | no | Declarative file placements applied to the extracted upstream tree, in declaration order: copy `from` to `to`.  Both are plain forward-slash relative paths with portable components (no absolute paths, no `.` / `..` components, no `\`), `from` and `to` must differ (including under case folding), steps' paths must not case-collide or nest one under another, at most 16 steps are accepted, and `strip-prefix` plus `/` plus `from` must fit the 256-byte archive entry-path cap.  Paths are matched against the tree by their exact spelling on every host: `from` names a file of the extracted tree, and `to` replaces a file of that spelling or is a path the tree holds under no spelling.  Static file-to-file copies only - never a build script or codegen hook.  A step with a `fill` table writes `from` to `to` as a [filled template](#filling-a-template). |
+
+#### Filling a template
+
+A copy step may carry a `fill` table.  `from` is then read as a template, as CMake's
+`configure_file` reads one, and the filled result is written to `to`; `from` stays in the tree:
+
+```toml
+[[package.upstream.copy]]
+from = "config.h.in"
+to = "config.h"
+fill = { VERSION = "1.2.3", HAVE_UNISTD_H = true, HAVE_WINDOWS_H = false }
+```
+
+Keys are C identifiers (`[A-Za-z_][A-Za-z0-9_]*`) of at most 64 bytes, values are booleans or
+strings of at most 128 bytes without NUL, and a step takes 1 to 64 keys.  The template has three
+forms, filled to CMake's output bytes:
+
+| Template | Value | Result |
+| --- | --- | --- |
+| `#cmakedefine NAME rest` | `true` or a string | `#define NAME rest`, its placeholders filled |
+| `#cmakedefine NAME rest` | `false` | `/* #undef NAME */` in place of the whole line |
+| `#cmakedefine01 NAME` | `true` / `false` | `#define NAME 1` / `#define NAME 0` |
+| `@NAME@` or `${NAME}` elsewhere | a string | the string, verbatim and not scanned again |
+
+As in CMake, a directive is found anywhere on its line and keeps the blanks after its `#`
+(`#  cmakedefine` becomes `#  define`), and a `#cmakedefine` set to `false` drops the
+placeholders on its line: they need no key, and a key that only they use is unused.  Unlike
+CMake, every other byte is copied as it is, line terminators (`\n` or `\r\n`) and a missing final
+newline included, and a string never counts as false: a boolean turns a definition on or off.
+
+The table and the template must agree.  A placeholder that names no key (`@lib.so@` too, whose
+name no key can spell), a key that nothing uses, and a value of the wrong type (a boolean at
+`@NAME@`, a string at `#cmakedefine01`) each fail the rebuild with an error that names it, so a
+placeholder an upstream release adds, or a key it stops using, cannot slip through.  Text that
+forms none of the three - an e-mail address, Doxygen's `@brief`, `$ENV{X}`, a nested `${A${B}}` -
+is copied as it is.  A template and its filled result are each capped at 16 MiB.
+
+Not supported, so still a patch: Meson's `#mesondefine`, autoheader `#undef` templates, CMake's
+`@ONLY` and its truthiness of strings, default values, values that depend on the platform or the
+compiler, generator expressions, and filling a file in place.
 
 A package that declares the table is packaged as a [recipe](artifacts.md#recipes): its archive
 holds the manifest, the declared patches and the root build script, and fetching it downloads the
@@ -536,6 +576,9 @@ The parser and downstream tools reject manifests when:
   / `"zip"`, a `strip-prefix`
   that is not a single relative path component, more than 16 copy steps, or a copy step whose
   `from` / `to` is not a plain portable forward-slash relative path or names the same file twice
+- a copy step's `fill` table is empty or has more than 64 keys, a key that is not a C identifier
+  of at most 64 bytes, or a value that is not a boolean or a string of at most 128 bytes without
+  NUL
 - a `[package.upstream]` `patches` list has more than 16 entries, an entry that is not a plain
   portable forward-slash relative path, or an entry that duplicates, case-collides with, or nests
   with a copy path, another patch, or the root `cabin.toml`
