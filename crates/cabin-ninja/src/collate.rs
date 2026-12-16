@@ -386,7 +386,8 @@ impl Collation<'_> {
             imports.filter_map(|module| Some(own(module)?.0)).collect()
         };
         let edges: Vec<Vec<usize>> = self.scanned.iter().map(declarers).collect();
-        let order = topological_order(&edges).map_err(|cycle| {
+        let order = topological_order(&edges).expect("a module's declarer is one of the sources");
+        let order = order.map_err(|cycle| {
             let around = cycle.iter().chain(cycle.first());
             let declared = around.filter_map(|&source| self.scanned[source].declares.as_ref());
             let names: Vec<&str> = declared.map(|(name, _)| name.as_str()).collect();

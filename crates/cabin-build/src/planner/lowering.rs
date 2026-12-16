@@ -213,7 +213,7 @@ pub(super) fn topo_sort_targets(
             deps.map(|dep| index(&dep.to)).collect()
         })
         .collect();
-    match topological_order(&edges) {
+    match topological_order(&edges).expect("each edge names a reachable target") {
         Ok(order) => Ok(order.into_iter().map(|at| targets[at].clone()).collect()),
         Err(cycle) => {
             let name = |at: &usize| format_target_id(targets[*at], graph);
@@ -441,6 +441,7 @@ fn reverse_postorder<T: Copy + Eq + std::hash::Hash>(
         );
     }
     let mut order = postorder_from(&graph, &roots)
+        .expect("each successor and root is one of the nodes")
         .expect("the target and package graphs a link walks are acyclic");
     order.reverse();
     order.into_iter().map(|node| nodes[node]).collect()
