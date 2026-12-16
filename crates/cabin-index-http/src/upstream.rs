@@ -139,7 +139,7 @@ pub enum UpstreamFetchError {
     #[error("{} did not arrive in time", escape_control_chars(url))]
     TimedOut { url: String },
 
-    #[error("failed to write {}: {source}", path.display())]
+    #[error("failed to write {}", path.display())]
     Io {
         path: PathBuf,
         source: std::io::Error,

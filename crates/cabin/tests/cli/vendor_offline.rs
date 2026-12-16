@@ -312,6 +312,27 @@ sources = ["src/lib.cc"]
     assert!(vendor.join("archives").is_dir());
 }
 
+/// A file-registry failure inside `cabin vendor` shows its cause once.
+#[test]
+fn vendor_registry_error_shows_its_cause_once() {
+    let dir = TempDir::new().unwrap();
+    write_minimal_project(dir.path());
+    let vendor = dir.path().join("vendor");
+    // A directory where the registry config file belongs fails its write on
+    // every platform.
+    fs::create_dir_all(vendor.join("config.json")).unwrap();
+    let assertion = cabin()
+        .args(["vendor", "--manifest-path"])
+        .arg(dir.path().join("cabin.toml"))
+        .arg("--vendor-dir")
+        .arg(&vendor)
+        .assert()
+        .failure()
+        .stdout("");
+    let stderr = stderr_with_wrapping_joined(&assertion);
+    assert_eq!(stderr.matches("(oserror").count(), 1, "{stderr}");
+}
+
 #[test]
 fn vendor_locked_succeeds_when_lockfile_is_current() {
     let dir = TempDir::new().unwrap();

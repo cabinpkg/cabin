@@ -7,7 +7,7 @@ use thiserror::Error;
 /// Errors produced by the file-registry layer.
 #[derive(Debug, Error)]
 pub enum RegistryError {
-    #[error("failed to access {}: {source}", path.display())]
+    #[error("failed to access {}", path.display())]
     Io {
         path: PathBuf,
         #[source]
@@ -74,10 +74,11 @@ pub enum RegistryError {
     },
 
     #[error(
-        "{index_error}; additionally, rolling back the just-written artifact `{}` failed ({cleanup}); remove the file manually before retrying, otherwise the next publish reports an orphaned artifact",
+        "the package index update failed, and rolling back the just-written artifact `{}` failed too ({cleanup}); remove the file manually before retrying, otherwise the next publish reports an orphaned artifact",
         artifact_path.display()
     )]
     PublishRollback {
+        #[source]
         index_error: Box<RegistryError>,
         artifact_path: PathBuf,
         cleanup: io::Error,
@@ -86,6 +87,6 @@ pub enum RegistryError {
     #[error("file registry is locked by another process")]
     Locked,
 
-    #[error("failed to render package index as JSON: {0}")]
+    #[error("failed to render package index as JSON")]
     Json(#[from] serde_json::Error),
 }

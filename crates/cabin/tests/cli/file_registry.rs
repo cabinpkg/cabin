@@ -647,6 +647,113 @@ fn resolution_reads_only_the_documents_it_needs() {
         .stderr(predicate::str::contains("failed to load index"));
 }
 
+/// A damaged package index names the entry once and shows each cause
+/// once: an entry that cannot be read, a version that is not SemVer, and a
+/// dependency requirement that is not SemVer.
+#[test]
+fn index_errors_show_each_cause_once() {
+    let dir = TempDir::new().unwrap();
+    let registry = publish_simple_package(dir.path());
+    write_app_using_scoped_fmt(dir.path(), None);
+    let entry_path = registry.join("packages/fmtlib/fmt.json");
+    let original: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&entry_path).unwrap()).unwrap();
+    let mut bad_version = original.clone();
+    let version = bad_version["versions"]["10.2.1"].take();
+    bad_version["versions"] = serde_json::json!({ "10.x": version });
+    let mut bad_requirement = original;
+    bad_requirement["versions"]["10.2.1"]["dependencies"] =
+        serde_json::json!({ "acme/zlib": "bad!!" });
+
+    let semver_cause = |err: semver::Error| err.to_string().replace(' ', "");
+    let cases = [
+        (None, "(oserror".to_owned()),
+        (
+            Some(bad_version),
+            semver_cause(semver::Version::parse("10.x").unwrap_err()),
+        ),
+        (
+            Some(bad_requirement),
+            semver_cause(semver::VersionReq::parse("bad!!").unwrap_err()),
+        ),
+    ];
+    for (document, cause) in cases {
+        fs::remove_dir_all(&entry_path).ok();
+        fs::remove_file(&entry_path).ok();
+        match document {
+            Some(document) => fs::write(&entry_path, document.to_string()).unwrap(),
+            // A directory in place of the entry fails the read on every platform.
+            None => fs::create_dir(&entry_path).unwrap(),
+        }
+        let assertion = cabin()
+            .args(["resolve", "--manifest-path"])
+            .arg(dir.path().join("app/cabin.toml"))
+            .arg("--index-path")
+            .arg(&registry)
+            .assert()
+            .failure()
+            .stdout("");
+        let stderr = stderr_with_wrapping_joined(&assertion);
+        assert_eq!(stderr.matches(&cause).count(), 1, "{cause}: {stderr}");
+    }
+}
+
+/// A failure of the file-registry layer shows its cause once on the path
+/// that renders the error chain (`publish`).
+#[test]
+fn registry_io_error_shows_its_cause_once() {
+    let dir = TempDir::new().unwrap();
+    let pkg_root = dir.path().join("pkg");
+    write_simple_package(&pkg_root);
+    let registry = dir.path().join("registry");
+    // A directory where the registry config file belongs fails its write on
+    // every platform.
+    fs::create_dir_all(registry.join("config.json")).unwrap();
+
+    let assertion = cabin()
+        .args(["publish", "--no-verify", "--manifest-path"])
+        .arg(pkg_root.join("cabin.toml"))
+        .arg("--registry-dir")
+        .arg(&registry)
+        .assert()
+        .failure()
+        .stdout("");
+    let stderr = stderr_with_wrapping_joined(&assertion);
+    assert_eq!(stderr.matches("(oserror").count(), 1, "{stderr}");
+}
+
+/// A cache failure while fetching an archive shows its cause once.
+#[test]
+fn fetch_cache_io_error_shows_its_cause_once() {
+    let dir = TempDir::new().unwrap();
+    let registry = publish_simple_package(dir.path());
+    write_app_using_scoped_fmt(dir.path(), None);
+    let entry: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(registry.join("packages/fmtlib/fmt.json")).unwrap(),
+    )
+    .unwrap();
+    let version = &entry["versions"]["10.2.1"];
+    let revision = version["revision"].as_str().unwrap();
+    let checksum = version["revisions"][revision]["checksum"].as_str().unwrap();
+    let hex = checksum.strip_prefix("sha256:").unwrap();
+    let cache = dir.path().join("cache");
+    // A directory where the archive's lock file belongs cannot be opened as
+    // a file on any platform.
+    fs::create_dir_all(cache.join(format!("archives/sha256/{hex}.zip.lock"))).unwrap();
+
+    let assertion = cabin()
+        .args(["fetch", "--manifest-path"])
+        .arg(dir.path().join("app/cabin.toml"))
+        .arg("--index-path")
+        .arg(&registry)
+        .arg("--cache-dir")
+        .arg(&cache)
+        .assert()
+        .failure();
+    let stderr = stderr_with_wrapping_joined(&assertion);
+    assert_eq!(stderr.matches("(oserror").count(), 1, "{stderr}");
+}
+
 #[test]
 fn published_registry_can_be_fetched() {
     let dir = TempDir::new().unwrap();
