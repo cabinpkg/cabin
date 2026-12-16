@@ -55,6 +55,7 @@ use crate::graph::BuildGraph;
 
 mod lock;
 mod select;
+mod stamp;
 #[cfg(test)]
 mod tests;
 
@@ -335,15 +336,7 @@ pub fn record_use<'a>(
         .iter()
         .filter_map(|product| relative_to(build_dir, product))
         .collect();
-    let mut changed = false;
-    for rel in &relative {
-        let index = tracked.entries.entry(rel.clone()).or_insert(0);
-        if *index < state.index {
-            *index = state.index;
-            changed = true;
-        }
-    }
-    if changed {
+    if stamp::stamp(&mut tracked.entries, &relative, state.index) {
         store(&catalog_path, &tracked)?;
     }
     if !state.plans.contains(&plan) {
