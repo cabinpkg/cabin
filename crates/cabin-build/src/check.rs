@@ -2,25 +2,942 @@
 //! `cabin check`.  Each compile of a selected package becomes a
 //! syntax-only check that produces a stamp instead of an object, which
 //! `cabin-ninja` lowers via [`cabin_driver::lower()`] and renders
-//! through the `c_check` / `cxx_check` rules; every other action is
-//! dropped.
+//! through the `c_check` / `cxx_check` rules, except the compile of a
+//! source with a C++ module interface, which stays as it is.  What
+//! those compiles read stays too: the scans, collations and interface
+//! compiles of C++ modules, of whatever package, and the precompiled
+//! headers still read in binary form.  Every other action is dropped.
 
 use std::path::PathBuf;
 
+use cabin_driver::{
+    BuildAction, CollateAction, CollateUnit, CompileAction, CompileMode, PchUse, path_str,
+};
+#[cfg(verus_only)]
+use cabin_driver::{path_text, same_path};
 use camino::{Utf8Path, Utf8PathBuf};
-
-use cabin_driver::{BuildAction, CompileAction, CompileMode, PchUse};
+use vstd::prelude::*;
 
 use crate::PlannedStandardError;
 use crate::graph::BuildGraph;
+#[cfg(verus_only)]
+use crate::planner::placed_at;
+#[cfg(verus_only)]
+use crate::trusted::selected;
+use crate::trusted::{is_selected, path_from};
+
+verus! {
+
+/// Whether `kept` has, in their order, what is kept of the wanted
+/// ones among `all`, the `k`th of them from `all[from[k]]` as `checks`
+/// has it: each wanted one once, and nothing else.
+pub open spec fn kept_from<T>(
+    all: Seq<T>,
+    wanted: spec_fn(T) -> bool,
+    checks: spec_fn(T, T) -> bool,
+    kept: Seq<T>,
+    from: Seq<int>,
+) -> bool {
+    &&& from.len() == kept.len()
+    &&& forall|k: int|
+        0 <= k < kept.len() ==> 0 <= #[trigger] from[k] < all.len() && wanted(all[from[k]])
+            && checks(all[from[k]], kept[k])
+    &&& forall|j: int, k: int| 0 <= j < k < kept.len() ==> #[trigger] from[j] < #[trigger] from[k]
+    &&& forall|i: int| 0 <= i < all.len() && wanted(#[trigger] all[i]) ==> from.contains(i)
+}
+
+/// [`kept_from`] goes on when the next of `all` is kept as `next`.
+proof fn lemma_kept<T>(
+    all: Seq<T>,
+    wanted: spec_fn(T) -> bool,
+    checks: spec_fn(T, T) -> bool,
+    kept: Seq<T>,
+    from: Seq<int>,
+    done: int,
+    next: T,
+)
+    requires
+        0 <= done < all.len(),
+        kept_from(all.take(done), wanted, checks, kept, from),
+        wanted(all[done]),
+        checks(all[done], next),
+    ensures
+        kept_from(all.take(done + 1), wanted, checks, kept.push(next), from.push(done)),
+{
+    let more = from.push(done);
+    assert forall|i: int|
+        0 <= i < done + 1 && wanted(#[trigger] all.take(done + 1)[i]) implies more.contains(i) by {
+        if i < done {
+            assert(all.take(done)[i] == all[i]);
+            let k = choose|k: int| 0 <= k < from.len() && from[k] == i;
+            assert(more[k] == i);
+        } else {
+            assert(more[from.len() as int] == i);
+        }
+    }
+    assert forall|k: int| 0 <= k < kept.len() + 1 implies 0 <= #[trigger] more[k] < done + 1
+        && wanted(all.take(done + 1)[more[k]]) && checks(
+        all.take(done + 1)[more[k]],
+        kept.push(next)[k],
+    ) by {
+        if k < kept.len() {
+            assert(more[k] == from[k]);
+            assert(all.take(done)[from[k]] == all[from[k]]);
+        }
+    }
+}
+
+/// [`kept_from`] goes on when the next of `all` is not wanted.
+proof fn lemma_dropped<T>(
+    all: Seq<T>,
+    wanted: spec_fn(T) -> bool,
+    checks: spec_fn(T, T) -> bool,
+    kept: Seq<T>,
+    from: Seq<int>,
+    done: int,
+)
+    requires
+        0 <= done < all.len(),
+        kept_from(all.take(done), wanted, checks, kept, from),
+        !wanted(all[done]),
+    ensures
+        kept_from(all.take(done + 1), wanted, checks, kept, from),
+{
+    assert forall|i: int|
+        0 <= i < done + 1 && wanted(#[trigger] all.take(done + 1)[i]) implies from.contains(i) by {
+        assert(all.take(done)[i] == all[i]);
+    }
+    assert forall|k: int| 0 <= k < kept.len() implies 0 <= #[trigger] from[k] < done + 1 && wanted(
+        all.take(done + 1)[from[k]],
+    ) && checks(all.take(done + 1)[from[k]], kept[k]) by {
+        assert(all.take(done)[from[k]] == all[from[k]]);
+    }
+}
+
+/// Being kept as it is.
+pub open spec fn same<T>() -> spec_fn(T, T) -> bool {
+    |one: T, kept: T| kept == one
+}
+
+/// What is kept as it is of `some`, themselves kept as they are of
+/// `all`, is kept as it is of `all`.
+proof fn lemma_kept_of_kept<T>(
+    all: Seq<T>,
+    first: spec_fn(T) -> bool,
+    some: Seq<T>,
+    from: Seq<int>,
+    wanted: spec_fn(T) -> bool,
+    kept: Seq<T>,
+    of: Seq<int>,
+)
+    requires
+        kept_from(all, first, same(), some, from),
+        kept_from(some, wanted, same(), kept, of),
+        forall|one: T| #[trigger] wanted(one) ==> first(one),
+    ensures
+        kept_from(all, wanted, same(), kept, Seq::new(kept.len(), |k: int| from[of[k]])),
+{
+    let through = Seq::new(kept.len(), |k: int| from[of[k]]);
+    assert forall|k: int| 0 <= k < kept.len() implies 0 <= #[trigger] through[k] < all.len()
+        && wanted(all[through[k]]) && same()(all[through[k]], kept[k]) by {
+        assert(some[of[k]] == all[from[of[k]]]);
+    }
+    assert forall|j: int, k: int| 0 <= j < k < kept.len() implies #[trigger] through[j]
+        < #[trigger] through[k] by {
+        assert(of[j] < of[k]);
+    }
+    assert forall|i: int| 0 <= i < all.len() && wanted(#[trigger] all[i]) implies through.contains(
+        i,
+    ) by {
+        let m = choose|m: int| 0 <= m < from.len() && from[m] == i;
+        assert(some[m] == all[i]);
+        let k = choose|k: int| 0 <= k < of.len() && of[k] == m;
+        assert(through[k] == i);
+    }
+}
+
+/// Whether `compile` is of a source with a module interface: the
+/// compile that writes the compiled interface its importers read, or
+/// the scan of that source.
+pub open spec fn of_interface(compile: CompileAction) -> bool {
+    compile.modules matches Some(modules) && modules.interface is Some
+}
+
+/// Whether a check keeps `compile`, once wanted, as it is: it is of
+/// a source with a module interface, or it is a scan.
+pub open spec fn stays(compile: CompileAction) -> bool {
+    of_interface(compile) || compile.mode is Scan
+}
+
+/// Whether a check has something to run for `compile`, which is no
+/// precompile: its object is under a selected directory, or it is of
+/// a source with a module interface, of whatever package.
+pub open spec fn wanted_compile(compile: CompileAction, dirs: Seq<PathBuf>) -> bool {
+    of_interface(compile) || selected(compile.object, dirs)
+}
+
+/// The precompiled header `compile` is checked with: the header
+/// itself in place of its binary form, unless the compile is modular.
+pub open spec fn checked_pch(compile: CompileAction) -> Option<PchUse> {
+    match (compile.modules, compile.pch) {
+        (None, Some(PchUse::Binary(pch))) => Some(PchUse::Text(pch.header)),
+        _ => compile.pch,
+    }
+}
+
+/// Whether `check` is the syntax check of `compile`: the same compile
+/// but for its description, which names the object, the mode, whose
+/// stamp is the object's path with `.check` after it, and the
+/// precompiled header.
+pub open spec fn check_of(compile: CompileAction, check: CompileAction) -> bool {
+    &&& match check.mode {
+        CompileMode::SyntaxOnly { stamp } => path_text(stamp) == path_text(compile.object)
+            + ".check"@,
+        _ => false,
+    }
+    &&& check.pch == checked_pch(compile)
+    &&& check.description@ == "CHECK "@ + path_text(compile.object)
+    &&& check == CompileAction {
+        mode: check.mode,
+        pch: check.pch,
+        description: check.description,
+        ..compile
+    }
+}
+
+/// Whether a check that wants `compile` runs `kept` for it.
+pub open spec fn checks_compile(compile: CompileAction, kept: CompileAction) -> bool {
+    if stays(compile) {
+        kept == compile
+    } else {
+        check_of(compile, kept)
+    }
+}
+
+/// What a check builds by default of a compile it runs as `kept`: the
+/// object of one that stays and makes an object, the stamp of a
+/// syntax check.
+pub open spec fn default_of(compile: CompileAction, kept: CompileAction) -> Option<Utf8PathBuf> {
+    if stays(compile) {
+        if compile.mode is Object {
+            Some(compile.object)
+        } else {
+            None
+        }
+    } else {
+        match kept.mode {
+            CompileMode::SyntaxOnly { stamp } => Some(stamp),
+            _ => None,
+        }
+    }
+}
 
 /// Stamp file `cabin stamp` writes after a successful syntax check.  Lives
 /// beside the object the normal build would have produced, so Ninja
 /// creates the same parent directory and the retained depfile write
 /// lands in an existing directory.
-fn check_stamp_path(object: &Utf8Path) -> Utf8PathBuf {
-    Utf8PathBuf::from(format!("{object}.check"))
+fn check_stamp_path(object: &Utf8PathBuf) -> (stamp: Utf8PathBuf)
+    ensures
+        path_text(stamp) == path_text(*object) + ".check"@,
+{
+    let mut text = path_str(object).to_owned();
+    text.push_str(".check");
+    path_from(text)
 }
+
+/// What Ninja prints for the check of the source `object` is made from.
+fn check_description(object: &Utf8PathBuf) -> (description: String)
+    ensures
+        description@ == "CHECK "@ + path_text(*object),
+{
+    let mut description = "CHECK ".to_owned();
+    description.push_str(path_str(object));
+    description
+}
+
+/// What a check runs for `compile`, which is no precompile, and what
+/// it builds by default of it.
+fn check_compile(compile: CompileAction, dirs: &[PathBuf]) -> (kept: Option<
+    (CompileAction, Option<Utf8PathBuf>),
+>)
+    ensures
+        match kept {
+            Some((kept, default)) => {
+                &&& wanted_compile(compile, dirs@)
+                &&& checks_compile(compile, kept)
+                &&& default == default_of(compile, kept)
+            },
+            None => !wanted_compile(compile, dirs@),
+        },
+{
+    // A check of a source that imports a module reads the module's
+    // compiled interface, which only the real compile of its
+    // source writes, whichever package it is in.
+    let interface = match &compile.modules {
+        Some(modules) => modules.interface.is_some(),
+        None => false,
+    };
+    if !interface && !is_selected(&compile.object, dirs) {
+        return None;
+    }
+    if interface || matches!(compile.mode, CompileMode::Scan { .. }) {
+        // A dependency's too: Ninja learns which compile writes a
+        // compiled interface only from a compile it was asked for.
+        let default = match &compile.mode {
+            CompileMode::Object => Some(compile.object.clone()),
+            _ => None,
+        };
+        return Some((compile, default));
+    }
+    let mut check = compile;
+    let stamp = check_stamp_path(&check.object);
+    let default = stamp.clone();
+    check.description = check_description(&check.object);
+    check.mode = CompileMode::SyntaxOnly { stamp };
+    // A check reads the header itself rather than build what it
+    // does not otherwise need.  A modular compile keeps the
+    // precompiled form: Clang reads a module's interface with the
+    // same flags it was compiled with.
+    let text = match (&check.modules, &check.pch) {
+        (None, Some(PchUse::Binary(pch))) => Some(pch.header.clone()),
+        _ => None,
+    };
+    if let Some(header) = text {
+        check.pch = Some(PchUse::Text(header));
+    }
+    Some((check, Some(default)))
+}
+
+/// Whether a check's collation keeps `unit`: it writes a compiled
+/// module interface, or its output is under a selected directory.
+pub open spec fn wanted_unit(unit: CollateUnit, dirs: Seq<PathBuf>) -> bool {
+    unit.interface is Some || selected(unit.output, dirs)
+}
+
+/// [`wanted_unit`] for `dirs`.
+pub open spec fn wants_unit(dirs: Seq<PathBuf>) -> spec_fn(CollateUnit) -> bool {
+    |unit: CollateUnit| wanted_unit(unit, dirs)
+}
+
+/// Whether `kept` is `unit` as a check's collation has it: itself
+/// when it writes a compiled module interface, and otherwise with the
+/// stamp of its check for its output.
+pub open spec fn checks_unit() -> spec_fn(CollateUnit, CollateUnit) -> bool {
+    |unit: CollateUnit, kept: CollateUnit|
+        if unit.interface is Some {
+            kept == unit
+        } else {
+            &&& kept == CollateUnit { output: kept.output, ..unit }
+            &&& path_text(kept.output) == path_text(unit.output) + ".check"@
+        }
+}
+
+/// Whether `kept` are the units a check's collation has of `units`:
+/// the wanted ones, each as [`checks_unit`] has it, in their order.
+pub open spec fn units_checked(
+    units: Seq<CollateUnit>,
+    dirs: Seq<PathBuf>,
+    kept: Seq<CollateUnit>,
+) -> bool {
+    exists|from: Seq<int>| kept_from(units, wants_unit(dirs), checks_unit(), kept, from)
+}
+
+/// The units of a collation that a check keeps: what its target's
+/// kept compiles need, and nothing of those a check drops.  Ninja
+/// refuses a dyndep file that names an edge the build does not have.
+fn check_units(units: Vec<CollateUnit>, dirs: &[PathBuf]) -> (kept: Vec<CollateUnit>)
+    ensures
+        units_checked(units@, dirs@, kept@),
+        kept@.len() > 0 <==> exists|u: int|
+            0 <= u < units@.len() && wanted_unit(#[trigger] units@[u], dirs@),
+{
+    let ghost all = units@;
+    let ghost mut from = Seq::<int>::empty();
+    let mut kept = Vec::new();
+    assert(kept_from(all.take(0), wants_unit(dirs@), checks_unit(), kept@, from));
+    for unit in rest: units
+        invariant
+            rest.seq() == all,
+            kept_from(all.take(rest.index()), wants_unit(dirs@), checks_unit(), kept@, from),
+    {
+        let ghost done = rest.index();
+        if unit.interface.is_some() {
+            proof {
+                lemma_kept(all, wants_unit(dirs@), checks_unit(), kept@, from, done, unit);
+                from = from.push(done);
+            }
+            kept.push(unit);
+        } else if is_selected(&unit.output, dirs) {
+            let mut stamped = unit;
+            stamped.output = check_stamp_path(&stamped.output);
+            proof {
+                lemma_kept(all, wants_unit(dirs@), checks_unit(), kept@, from, done, stamped);
+                from = from.push(done);
+            }
+            kept.push(stamped);
+        } else {
+            proof {
+                lemma_dropped(all, wants_unit(dirs@), checks_unit(), kept@, from, done);
+            };
+        }
+    }
+    proof {
+        assert(all.take(all.len() as int) =~= all);
+        if kept@.len() > 0 {
+            assert(wanted_unit(all[from[0]], dirs@));
+        }
+        if exists|u: int| 0 <= u < all.len() && wanted_unit(#[trigger] all[u], dirs@) {
+            let u = choose|u: int| 0 <= u < all.len() && wanted_unit(#[trigger] all[u], dirs@);
+            assert(from.contains(u));
+        }
+    }
+    kept
+}
+
+pub open spec fn is_precompile() -> spec_fn(BuildAction) -> bool {
+    |action: BuildAction|
+        action matches BuildAction::Compile(compile) && compile.mode is Precompile
+}
+
+/// Whether a check has something to run for `action`, which is no
+/// precompile: a compile it wants, or a collation with a unit it
+/// wants.
+pub open spec fn wants(dirs: Seq<PathBuf>) -> spec_fn(BuildAction) -> bool {
+    |action: BuildAction|
+        match action {
+            BuildAction::Compile(compile) => !(compile.mode is Precompile) && wanted_compile(
+                compile,
+                dirs,
+            ),
+            BuildAction::Collate(collate) => exists|u: int|
+                0 <= u < collate.units@.len() && wanted_unit(#[trigger] collate.units@[u], dirs),
+            _ => false,
+        }
+}
+
+/// Whether a check that wants `action` runs `kept` for it: the compile
+/// as [`checks_compile`] has it, the collation with the units
+/// [`units_checked`] keeps.
+pub open spec fn checks(dirs: Seq<PathBuf>) -> spec_fn(BuildAction, BuildAction) -> bool {
+    |action: BuildAction, kept: BuildAction|
+        match (action, kept) {
+            (BuildAction::Compile(compile), BuildAction::Compile(kept)) => checks_compile(
+                compile,
+                kept,
+            ),
+            (BuildAction::Collate(collate), BuildAction::Collate(kept)) => {
+                &&& kept == CollateAction { units: kept.units, ..collate }
+                &&& units_checked(collate.units@, dirs, kept.units@)
+            },
+            _ => false,
+        }
+}
+
+/// The precompiled header `action` reads in its binary form, if it is
+/// a compile that reads one.
+pub open spec fn binary_of(action: BuildAction) -> Option<Utf8PathBuf> {
+    match action {
+        BuildAction::Compile(compile) => match compile.pch {
+            Some(PchUse::Binary(pch)) => Some(pch.artifact),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn binary(action: &BuildAction) -> (artifact: Option<&Utf8PathBuf>)
+    ensures
+        match artifact {
+            Some(artifact) => binary_of(*action) == Some(*artifact),
+            None => binary_of(*action) is None,
+        },
+{
+    match action {
+        BuildAction::Compile(compile) => match &compile.pch {
+            Some(PchUse::Binary(pch)) => Some(&pch.artifact),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether one of `kept` reads the precompiled header `artifact` in
+/// its binary form.
+pub open spec fn read_by(kept: Seq<BuildAction>, artifact: Utf8PathBuf) -> bool {
+    exists|k: int|
+        0 <= k < kept.len() && (#[trigger] binary_of(kept[k]) matches Some(read) && same_path(
+            read,
+            artifact,
+        ))
+}
+
+/// Whether `action` is a precompile whose header one of `kept` reads
+/// in its binary form.
+pub open spec fn precompiles_for(kept: Seq<BuildAction>) -> spec_fn(BuildAction) -> bool {
+    |action: BuildAction|
+        action matches BuildAction::Compile(compile) && compile.mode matches CompileMode::Precompile(
+            pch,
+        ) && read_by(kept, pch.artifact)
+}
+
+/// What a check builds by default of `action`, which it runs as
+/// `kept`: the [`default_of`] a compile.
+pub open spec fn default_for(action: BuildAction, kept: BuildAction) -> Option<Utf8PathBuf> {
+    match (action, kept) {
+        (BuildAction::Compile(compile), BuildAction::Compile(kept)) => default_of(compile, kept),
+        _ => None,
+    }
+}
+
+/// What a check builds by default of what it runs as `kept`, the
+/// `k`th of them for `actions[from[k]]`: each [`default_for`], in
+/// that order.
+pub open spec fn defaults_of(
+    actions: Seq<BuildAction>,
+    kept: Seq<BuildAction>,
+    from: Seq<int>,
+) -> Seq<Utf8PathBuf>
+    decreases kept.len(),
+{
+    if kept.len() == 0 || from.len() == 0 {
+        Seq::empty()
+    } else {
+        let before = defaults_of(actions, kept.drop_last(), from.drop_last());
+        match default_for(actions[from.last()], kept.last()) {
+            Some(default) => before.push(default),
+            None => before,
+        }
+    }
+}
+
+/// [`defaults_of`] with `actions[done]` run as `next` after `kept`.
+proof fn lemma_default(
+    actions: Seq<BuildAction>,
+    kept: Seq<BuildAction>,
+    from: Seq<int>,
+    done: int,
+    next: BuildAction,
+)
+    ensures
+        defaults_of(actions, kept.push(next), from.push(done)) == match default_for(
+            actions[done],
+            next,
+        ) {
+            Some(default) => defaults_of(actions, kept, from).push(default),
+            None => defaults_of(actions, kept, from),
+        },
+{
+    assert(kept.push(next).drop_last() =~= kept);
+    assert(from.push(done).drop_last() =~= from);
+}
+
+/// Each [`default_for`] is one of [`defaults_of`].
+proof fn lemma_defaults(actions: Seq<BuildAction>, kept: Seq<BuildAction>, from: Seq<int>)
+    requires
+        from.len() == kept.len(),
+    ensures
+        forall|k: int|
+            0 <= k < kept.len() ==> (#[trigger] default_for(actions[from[k]], kept[k]) matches Some(
+                default,
+            ) ==> defaults_of(actions, kept, from).contains(default)),
+    decreases kept.len(),
+{
+    if kept.len() > 0 {
+        let fewer = kept.drop_last();
+        let of = from.drop_last();
+        let before = defaults_of(actions, fewer, of);
+        let all = defaults_of(actions, kept, from);
+        lemma_defaults(actions, fewer, of);
+        assert forall|k: int| 0 <= k < kept.len() implies (#[trigger] default_for(
+            actions[from[k]],
+            kept[k],
+        ) matches Some(default) ==> all.contains(default)) by {
+            if let Some(built) = default_for(actions[from[k]], kept[k]) {
+                if k < kept.len() - 1 {
+                    assert(default_for(actions[of[k]], fewer[k]) == Some(built));
+                    let d = choose|d: int| 0 <= d < before.len() && before[d] == built;
+                    assert(all[d] == built);
+                } else {
+                    assert(all[before.len() as int] == built);
+                }
+            }
+        }
+    }
+}
+
+/// Whether `check` and `defaults` are the actions and the default
+/// outputs of a check of the build that has `actions`, for the
+/// packages built under `dirs`.  The first `run` of `check` are, in
+/// their order, what the check runs of each action it [`wants`], as
+/// [`checks`] has it; the rest are, in their order, the precompiles
+/// among `actions` whose header one of those reads in its binary
+/// form.  So a check assembles, archives and links nothing.  `defaults`
+/// are, in the order of the actions they come of, what it builds by
+/// default: [`defaults_of`].
+pub open spec fn checked(
+    actions: Seq<BuildAction>,
+    dirs: Seq<PathBuf>,
+    check: Seq<BuildAction>,
+    defaults: Seq<Utf8PathBuf>,
+) -> bool {
+    exists|run: int, from: Seq<int>, precompiled: Seq<int>|
+        {
+            &&& 0 <= run <= check.len()
+            &&& #[trigger] kept_from(actions, wants(dirs), checks(dirs), check.take(run), from)
+            &&& defaults == defaults_of(actions, check.take(run), from)
+            &&& #[trigger] kept_from(
+                actions,
+                precompiles_for(check.take(run)),
+                same(),
+                check.skip(run),
+                precompiled,
+            )
+        }
+}
+
+/// The collation a check runs for `collate`, if it keeps a unit of it.
+fn check_collate(collate: CollateAction, dirs: &[PathBuf]) -> (kept: Option<CollateAction>)
+    ensures
+        match kept {
+            Some(kept) => wants(dirs@)(BuildAction::Collate(collate)) && checks(dirs@)(
+                BuildAction::Collate(collate),
+                BuildAction::Collate(kept),
+            ),
+            None => !wants(dirs@)(BuildAction::Collate(collate)),
+        },
+{
+    let mut kept = collate;
+    let units = check_units(kept.units, dirs);
+    if units.is_empty() {
+        return None;
+    }
+    kept.units = units;
+    Some(kept)
+}
+
+/// Whether one of `read` is the path `artifact`.
+pub open spec fn listed(read: Seq<Utf8PathBuf>, artifact: Utf8PathBuf) -> bool {
+    exists|r: int| 0 <= r < read.len() && same_path(#[trigger] read[r], artifact)
+}
+
+/// The precompiled headers the compiles among `kept` read in their
+/// binary form.
+fn read_artifacts(kept: &[BuildAction]) -> (read: Vec<Utf8PathBuf>)
+    ensures
+        forall|artifact: Utf8PathBuf| #[trigger] read_by(kept@, artifact) <==> listed(read@, artifact),
+{
+    let mut read = Vec::new();
+    let mut k = 0;
+    while k < kept.len()
+        invariant
+            k <= kept.len(),
+            forall|r: int|
+                0 <= r < read@.len() ==> exists|j: int|
+                    0 <= j < k && #[trigger] binary_of(kept@[j]) == Some(#[trigger] read@[r]),
+            forall|j: int|
+                0 <= j < k ==> (#[trigger] binary_of(kept@[j]) matches Some(artifact)
+                    ==> read@.contains(artifact)),
+        decreases kept.len() - k,
+    {
+        if let Some(artifact) = binary(&kept[k]) {
+            let ghost before = read@;
+            read.push(artifact.clone());
+            proof {
+                assert forall|j: int| 0 <= j < k + 1 implies (#[trigger] binary_of(
+                    kept@[j],
+                ) matches Some(artifact) ==> read@.contains(artifact)) by {
+                    if let Some(artifact) = binary_of(kept@[j]) {
+                        if j < k {
+                            let r = choose|r: int| 0 <= r < before.len() && before[r] == artifact;
+                            assert(read@[r] == artifact);
+                        } else {
+                            assert(read@[before.len() as int] == artifact);
+                        }
+                    }
+                }
+                assert forall|r: int| 0 <= r < read@.len() implies exists|j: int|
+                    0 <= j < k + 1 && #[trigger] binary_of(kept@[j]) == Some(#[trigger] read@[r]) by {
+                    if r < before.len() {
+                        let j = choose|j: int|
+                            0 <= j < k && #[trigger] binary_of(kept@[j]) == Some(before[r]);
+                        assert(binary_of(kept@[j]) == Some(read@[r]));
+                    } else {
+                        assert(binary_of(kept@[k as int]) == Some(read@[r]));
+                    }
+                }
+            };
+        }
+        k += 1;
+    }
+    proof {
+        assert forall|artifact: Utf8PathBuf| #[trigger] read_by(kept@, artifact) <==> listed(
+            read@,
+            artifact,
+        ) by {
+            if read_by(kept@, artifact) {
+                let j = choose|j: int|
+                    0 <= j < kept@.len() && (#[trigger] binary_of(kept@[j]) matches Some(read)
+                        && same_path(read, artifact));
+                let one = binary_of(kept@[j]).unwrap();
+                let r = choose|r: int| 0 <= r < read@.len() && read@[r] == one;
+                assert(same_path(read@[r], artifact));
+            }
+            if listed(read@, artifact) {
+                let r = choose|r: int| 0 <= r < read@.len() && same_path(#[trigger] read@[r], artifact);
+                let j = choose|j: int|
+                    0 <= j < kept@.len() && #[trigger] binary_of(kept@[j]) == Some(read@[r]);
+                assert(binary_of(kept@[j]) matches Some(read) && same_path(read, artifact));
+            }
+        }
+    }
+    read
+}
+
+fn is_listed(read: &[Utf8PathBuf], artifact: &Utf8PathBuf) -> (found: bool)
+    ensures
+        found == listed(read@, *artifact),
+{
+    let mut r = 0;
+    while r < read.len()
+        invariant
+            r <= read.len(),
+            forall|q: int| 0 <= q < r ==> !same_path(#[trigger] read@[q], *artifact),
+        decreases read.len() - r,
+    {
+        if read[r] == *artifact {
+            return true;
+        }
+        r += 1;
+    }
+    false
+}
+
+/// The actions and the default outputs of the check of a build that
+/// has `actions`, for the packages built under `dirs`: [`checked`].
+fn check_actions(actions: Vec<BuildAction>, dirs: &[PathBuf]) -> (check: (
+    Vec<BuildAction>,
+    Vec<Utf8PathBuf>,
+))
+    ensures
+        checked(actions@, dirs@, check.0@, check.1@),
+{
+    let ghost all = actions@;
+    let ghost mut from = Seq::<int>::empty();
+    let ghost mut precompiled = Seq::<int>::empty();
+    let mut kept = Vec::new();
+    let mut defaults = Vec::new();
+    let mut precompiles = Vec::new();
+    assert(kept_from(all.take(0), wants(dirs@), checks(dirs@), kept@, from));
+    assert(kept_from(all.take(0), is_precompile(), same(), precompiles@, precompiled));
+    for action in rest: actions
+        invariant
+            rest.seq() == all,
+            kept_from(all.take(rest.index()), wants(dirs@), checks(dirs@), kept@, from),
+            defaults@ == defaults_of(all, kept@, from),
+            kept_from(all.take(rest.index()), is_precompile(), same(), precompiles@, precompiled),
+    {
+        let ghost done = rest.index();
+        match action {
+            BuildAction::Compile(compile) => {
+                if matches!(compile.mode, CompileMode::Precompile(_)) {
+                    proof {
+                        lemma_dropped(all, wants(dirs@), checks(dirs@), kept@, from, done);
+                        lemma_kept(all, is_precompile(), same(), precompiles@, precompiled, done, all[done]);
+                        precompiled = precompiled.push(done);
+                    }
+                    precompiles.push(BuildAction::Compile(compile));
+                } else {
+                    proof {
+                        lemma_dropped(all, is_precompile(), same(), precompiles@, precompiled, done);
+                    }
+                    if let Some((check, default)) = check_compile(compile, dirs) {
+                        let check = BuildAction::Compile(check);
+                        proof {
+                            lemma_kept(all, wants(dirs@), checks(dirs@), kept@, from, done, check);
+                            lemma_default(all, kept@, from, done, check);
+                            from = from.push(done);
+                        }
+                        kept.push(check);
+                        if let Some(default) = default {
+                            defaults.push(default);
+                        }
+                    } else {
+                        proof {
+                            lemma_dropped(all, wants(dirs@), checks(dirs@), kept@, from, done);
+                        };
+                    }
+                }
+            },
+            BuildAction::Collate(collate) => {
+                proof {
+                    lemma_dropped(all, is_precompile(), same(), precompiles@, precompiled, done);
+                }
+                if let Some(collate) = check_collate(collate, dirs) {
+                    let collate = BuildAction::Collate(collate);
+                    proof {
+                        lemma_kept(all, wants(dirs@), checks(dirs@), kept@, from, done, collate);
+                        lemma_default(all, kept@, from, done, collate);
+                        from = from.push(done);
+                    }
+                    kept.push(collate);
+                } else {
+                    proof {
+                        lemma_dropped(all, wants(dirs@), checks(dirs@), kept@, from, done);
+                    };
+                }
+            },
+            _ => proof {
+                lemma_dropped(all, wants(dirs@), checks(dirs@), kept@, from, done);
+                lemma_dropped(all, is_precompile(), same(), precompiles@, precompiled, done);
+            },
+        }
+    }
+    // The precompiles that the compiles kept still read.
+    let ghost run = kept@;
+    let ghost some = precompiles@;
+    let ghost mut of = Seq::<int>::empty();
+    let read = read_artifacts(kept.as_slice());
+    proof {
+        assert(all.take(all.len() as int) =~= all);
+        assert(kept@.skip(run.len() as int) =~= Seq::<BuildAction>::empty());
+        assert(kept_from(some.take(0), precompiles_for(run), same(), kept@.skip(run.len() as int), of));
+    }
+    for precompile in rest: precompiles
+        invariant
+            rest.seq() == some,
+            run.len() <= kept@.len(),
+            kept@.take(run.len() as int) == run,
+            kept_from(
+                some.take(rest.index()),
+                precompiles_for(run),
+                same(),
+                kept@.skip(run.len() as int),
+                of,
+            ),
+            forall|artifact: Utf8PathBuf| #[trigger] read_by(run, artifact) <==> listed(read@, artifact),
+    {
+        let ghost done = rest.index();
+        let ghost before = kept@;
+        let wanted = match &precompile {
+            BuildAction::Compile(compile) => match &compile.mode {
+                CompileMode::Precompile(pch) => is_listed(read.as_slice(), &pch.artifact),
+                _ => false,
+            },
+            _ => false,
+        };
+        if wanted {
+            proof {
+                lemma_kept(
+                    some,
+                    precompiles_for(run),
+                    same(),
+                    before.skip(run.len() as int),
+                    of,
+                    done,
+                    precompile,
+                );
+                of = of.push(done);
+            }
+            kept.push(precompile);
+            proof {
+                assert(kept@.skip(run.len() as int) =~= before.skip(run.len() as int).push(precompile));
+                assert(kept@.take(run.len() as int) =~= before.take(run.len() as int));
+            };
+        } else {
+            proof {
+                lemma_dropped(some, precompiles_for(run), same(), before.skip(run.len() as int), of, done);
+            };
+        }
+    }
+    proof {
+        assert(some.take(some.len() as int) =~= some);
+        lemma_kept_of_kept(
+            all,
+            is_precompile(),
+            some,
+            precompiled,
+            precompiles_for(run),
+            kept@.skip(run.len() as int),
+            of,
+        );
+        let n = run.len() as int;
+        let through = Seq::new(kept@.skip(n).len(), |k: int| precompiled[of[k]]);
+        assert(kept_from(all, wants(dirs@), checks(dirs@), kept@.take(n), from));
+        assert(kept_from(all, precompiles_for(kept@.take(n)), same(), kept@.skip(n), through));
+    }
+    (kept, defaults)
+}
+
+/// Whether `check[k]` is what a check runs for `compile`, a compile
+/// of `source`, with what it builds by default of it among `defaults`.
+pub open spec fn source_checked(
+    source: Utf8PathBuf,
+    compile: CompileAction,
+    check: Seq<BuildAction>,
+    defaults: Seq<Utf8PathBuf>,
+    k: int,
+) -> bool {
+    &&& 0 <= k < check.len()
+    &&& check[k] matches BuildAction::Compile(kept) && {
+        &&& path_text(kept.source) == path_text(source)
+        &&& checks_compile(compile, kept)
+        &&& default_of(compile, kept) matches Some(default) ==> defaults.contains(default)
+    }
+}
+
+/// What a check runs of a source the planner placed
+/// ([`placed_at`]) among the first `end` actions, where its check of
+/// the source's target found it.  When the compile that makes its
+/// object is one the check wants, the check runs that compile as
+/// [`checks_compile`] has it, of the same source: the syntax check,
+/// whose stamp the check builds by default, or the compile itself when
+/// it stays.  Nothing is said of an assembly source: a check assembles
+/// nothing.
+pub proof fn lemma_placed_source_is_checked(
+    source: Utf8PathBuf,
+    actions: Seq<BuildAction>,
+    end: int,
+    action: int,
+    input: int,
+    dirs: Seq<PathBuf>,
+    check: Seq<BuildAction>,
+    defaults: Seq<Utf8PathBuf>,
+    compile: CompileAction,
+)
+    requires
+        0 <= end <= actions.len(),
+        placed_at(source, actions.take(end), action, input),
+        checked(actions, dirs, check, defaults),
+        actions[action] == BuildAction::Compile(compile),
+        wanted_compile(compile, dirs),
+    ensures
+        exists|k: int| #[trigger] source_checked(source, compile, check, defaults, k),
+{
+    let (run, from, precompiled) = choose|run: int, from: Seq<int>, precompiled: Seq<int>|
+        {
+            &&& 0 <= run <= check.len()
+            &&& #[trigger] kept_from(actions, wants(dirs), checks(dirs), check.take(run), from)
+            &&& defaults == defaults_of(actions, check.take(run), from)
+            &&& #[trigger] kept_from(
+                actions,
+                precompiles_for(check.take(run)),
+                same(),
+                check.skip(run),
+                precompiled,
+            )
+        };
+    lemma_defaults(actions, check.take(run), from);
+    assert(actions.take(end)[action] == actions[action]);
+    assert(wants(dirs)(actions[action]));
+    let k = choose|k: int| 0 <= k < from.len() && from[k] == action;
+    assert(checks(dirs)(actions[from[k]], check.take(run)[k]));
+    assert(check.take(run)[k] == check[k]);
+    assert(default_for(actions[from[k]], check.take(run)[k]) matches Some(default)
+        ==> defaults.contains(default));
+    assert(source_checked(source, compile, check, defaults, k));
+}
+
+} // verus!
 
 /// Rewrite a build graph into a syntax-check graph: every compile of a
 /// selected workspace package becomes an `-fsyntax-only` check that
@@ -47,98 +964,7 @@ fn check_stamp_path(object: &Utf8Path) -> Utf8PathBuf {
 /// filesystem build directories used only for an ancestor comparison
 /// against each object, never embedded in a command.
 pub fn into_check_graph(graph: BuildGraph, selected_pkg_dirs: &[PathBuf]) -> BuildGraph {
-    let mut actions = Vec::new();
-    let mut default_outputs = Vec::new();
-    // Workspace-own scope: only check translation units whose
-    // object would live under a selected package's build dir.
-    let selected = |object: &Utf8Path| {
-        selected_pkg_dirs
-            .iter()
-            .any(|dir| object.as_std_path().starts_with(dir))
-    };
-    let mut precompiles = Vec::new();
-    for action in graph.actions {
-        let mut compile = match action {
-            BuildAction::Compile(compile) if matches!(compile.mode, CompileMode::Precompile(_)) => {
-                precompiles.push(compile);
-                continue;
-            }
-            BuildAction::Compile(compile) => compile,
-            // What its target's kept compiles need, and nothing of
-            // those dropped below: Ninja refuses a dyndep file that
-            // names an edge the build does not have.
-            BuildAction::Collate(mut collate) => {
-                collate
-                    .units
-                    .retain(|unit| unit.interface.is_some() || selected(&unit.output));
-                for unit in &mut collate.units {
-                    if unit.interface.is_none() {
-                        unit.output = check_stamp_path(&unit.output);
-                    }
-                }
-                if !collate.units.is_empty() {
-                    actions.push(BuildAction::Collate(collate));
-                }
-                continue;
-            }
-            _ => continue,
-        };
-        // A check of a source that imports a module reads the module's
-        // compiled interface, which only the real compile of its
-        // source writes, whichever package it is in.
-        let interface = compile
-            .modules
-            .as_ref()
-            .is_some_and(|modules| modules.interface.is_some());
-        if !interface && !selected(&compile.object) {
-            continue;
-        }
-        if interface || matches!(compile.mode, CompileMode::Scan { .. }) {
-            // A dependency's too: Ninja learns which compile writes a
-            // compiled interface only from a compile it was asked for.
-            if compile.mode == CompileMode::Object {
-                default_outputs.push(compile.object.clone());
-            }
-            actions.push(BuildAction::Compile(compile));
-            continue;
-        }
-        let stamp = check_stamp_path(&compile.object);
-        compile.description = format!("CHECK {}", compile.object);
-        compile.mode = CompileMode::SyntaxOnly {
-            stamp: stamp.clone(),
-        };
-        // A check reads the header itself rather than build what it
-        // does not otherwise need.  A modular compile keeps the
-        // precompiled form: Clang reads a module's interface with the
-        // same flags it was compiled with.
-        if compile.modules.is_none()
-            && let Some(PchUse::Binary(pch)) = &compile.pch
-        {
-            compile.pch = Some(PchUse::Text(pch.header.clone()));
-        }
-        actions.push(BuildAction::Compile(compile));
-        default_outputs.push(stamp);
-    }
-    // The precompiles that the compiles kept still read.
-    let read: Vec<Utf8PathBuf> = actions
-        .iter()
-        .filter_map(|action| match action {
-            BuildAction::Compile(CompileAction {
-                pch: Some(PchUse::Binary(pch)),
-                ..
-            }) => Some(pch.artifact.clone()),
-            _ => None,
-        })
-        .collect();
-    actions.extend(
-        precompiles
-            .into_iter()
-            .filter(|precompile| match &precompile.mode {
-                CompileMode::Precompile(pch) => read.contains(&pch.artifact),
-                _ => false,
-            })
-            .map(BuildAction::Compile),
-    );
+    let (actions, default_outputs) = check_actions(graph.actions, selected_pkg_dirs);
     let compiled = |object: &Utf8Path| {
         let compiles =
             |action: &BuildAction| matches!(action, BuildAction::Compile(c) if c.object == object);
@@ -153,7 +979,7 @@ pub fn into_check_graph(graph: BuildGraph, selected_pkg_dirs: &[PathBuf]) -> Bui
             // compiles no C/C++, which a check never assembles.
             PlannedStandardError::ConflictingInterfaceDefines { .. } => compiled(&violation.object),
             // A dependency's compile that stays is held to its standard.
-            _ => selected(&violation.object) || compiled(&violation.object),
+            _ => is_selected(&violation.object, selected_pkg_dirs) || compiled(&violation.object),
         })
         .collect();
     BuildGraph {

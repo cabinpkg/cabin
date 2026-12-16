@@ -55,4 +55,4 @@ pub use dialect::{Dialect, NinjaDeps, join_args, windows_quote_arg};
 pub use lower::{LoweredAction, LoweredActionKind, Unlowerable, compile_argv, lower};
 pub use trusted::path_str;
 #[cfg(verus_only)]
-pub use trusted::path_text;
+pub use trusted::{path_text, same_path};
