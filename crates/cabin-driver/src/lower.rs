@@ -800,13 +800,13 @@ pub open spec fn gnu_compile_dep_words(compile: CompileAction) -> Seq<Seq<char>>
 }
 
 /// A GNU compile's defines, include directories, system include
-/// directories and instruction sets.
+/// directories, instruction sets and floating-point contraction.
 pub open spec fn gnu_compile_include_words(compile: CompileAction) -> Seq<Seq<char>> {
     let args = compile.arguments;
     wrapped("-D"@, words(args.defines@), ""@) + grouped(seq!["-I"@], texts(args.include_dirs@))
         + grouped(seq!["-isystem"@], texts(args.system_include_dirs@)) + isa_words(
         args.instruction_sets@,
-    )
+    ) + flag_if(args.fp_contract_off, "-ffp-contract=off"@)
 }
 
 /// What a GNU compile says of its modules, ahead of the source.
@@ -946,14 +946,17 @@ pub open spec fn msvc_compile_dep_words(compile: CompileAction) -> Seq<Seq<char>
 }
 
 /// An MSVC compile's defines, include directories, system include
-/// directories and instruction sets.
+/// directories, instruction sets and floating-point contraction.
 pub open spec fn msvc_compile_include_words(compile: CompileAction) -> Seq<Seq<char>> {
     let args = compile.arguments;
     wrapped("/D"@, words(args.defines@), ""@) + grouped(seq!["/I"@], texts(args.include_dirs@))
         + flag_if(args.system_include_dirs@.len() > 0, "/external:W0"@) + grouped(
         seq!["/external:I"@],
         texts(args.system_include_dirs@),
-    ) + msvc_isa_words(compile)
+    ) + msvc_isa_words(compile) + flag_if(
+        compile.clang_cl && args.fp_contract_off,
+        "/clang:-ffp-contract=off"@,
+    )
 }
 
 /// What an MSVC precompile says of the header it writes.
@@ -1883,6 +1886,38 @@ pub proof fn lemma_gnu_compile_order(compile: CompileAction)
     lemma_command_run(Dialect::GnuLike, compile, head + dep + include, tail, seq![]);
 }
 
+/// `-ffp-contract=off` follows the instruction sets, at the end of the
+/// include words, ahead of the precompiled header and the flags a user
+/// adds, which win where they disagree.
+pub proof fn lemma_gnu_compile_fp_contract(compile: CompileAction)
+    ensures
+        has_run(
+            compile_command_words(Dialect::GnuLike, compile),
+            isa_words(compile.arguments.instruction_sets@) + flag_if(
+                compile.arguments.fp_contract_off,
+                "-ffp-contract=off"@,
+            ) + pch_option_words(Dialect::GnuLike, compile.pch) + words(
+                compile.arguments.extra_flags@,
+            ),
+        ),
+{
+    hide(gnu_compile_head_words);
+    hide(gnu_compile_dep_words);
+    hide(pch_option_words);
+    hide(gnu_compile_module_words);
+    hide(gnu_compile_mode_words);
+    let args = compile.arguments;
+    let dirs = wrapped("-D"@, words(args.defines@), ""@) + grouped(
+        seq!["-I"@],
+        texts(args.include_dirs@),
+    ) + grouped(seq!["-isystem"@], texts(args.system_include_dirs@));
+    let pre = gnu_compile_head_words(compile) + gnu_compile_dep_words(compile) + dirs;
+    let run = isa_words(args.instruction_sets@) + flag_if(args.fp_contract_off, "-ffp-contract=off"@)
+        + pch_option_words(Dialect::GnuLike, compile.pch) + words(args.extra_flags@);
+    let post = gnu_compile_module_words(compile) + gnu_compile_mode_words(compile);
+    lemma_command_run(Dialect::GnuLike, compile, pre, run, post);
+}
+
 /// The same on the MSVC dialect: defines, `/I` dirs, `/external:I`
 /// dirs in the action's order, every `/I` before every
 /// `/external:I`.
@@ -1906,10 +1941,50 @@ pub proof fn lemma_msvc_compile_order(compile: CompileAction)
         texts(args.system_include_dirs@),
     );
     let pre = msvc_compile_head_words(compile) + msvc_compile_dep_words(compile);
-    let post = msvc_isa_words(compile) + pch_option_words(Dialect::Msvc, compile.pch)
-        + msvc_precompile_words(compile) + words(args.extra_flags@)
-        + msvc_compile_mode_words(compile);
+    let post = msvc_isa_words(compile) + flag_if(
+        compile.clang_cl && args.fp_contract_off,
+        "/clang:-ffp-contract=off"@,
+    ) + pch_option_words(Dialect::Msvc, compile.pch) + msvc_precompile_words(compile) + words(
+        args.extra_flags@,
+    ) + msvc_compile_mode_words(compile);
     lemma_command_run(Dialect::Msvc, compile, pre, dirs, post);
+}
+
+/// The same on the MSVC dialect: `/clang:-ffp-contract=off`, which
+/// only `clang-cl` gets, ahead of the precompiled header and the flags
+/// a user adds.
+pub proof fn lemma_msvc_compile_fp_contract(compile: CompileAction)
+    ensures
+        has_run(
+            compile_command_words(Dialect::Msvc, compile),
+            msvc_isa_words(compile) + flag_if(
+                compile.clang_cl && compile.arguments.fp_contract_off,
+                "/clang:-ffp-contract=off"@,
+            ) + pch_option_words(Dialect::Msvc, compile.pch) + msvc_precompile_words(compile)
+                + words(compile.arguments.extra_flags@),
+        ),
+{
+    hide(msvc_compile_head_words);
+    hide(msvc_compile_dep_words);
+    hide(pch_option_words);
+    hide(msvc_precompile_words);
+    hide(msvc_compile_mode_words);
+    let args = compile.arguments;
+    let dirs = wrapped("/D"@, words(args.defines@), ""@) + grouped(
+        seq!["/I"@],
+        texts(args.include_dirs@),
+    ) + flag_if(args.system_include_dirs@.len() > 0, "/external:W0"@) + grouped(
+        seq!["/external:I"@],
+        texts(args.system_include_dirs@),
+    );
+    let pre = msvc_compile_head_words(compile) + msvc_compile_dep_words(compile) + dirs;
+    let run = msvc_isa_words(compile) + flag_if(
+        compile.clang_cl && args.fp_contract_off,
+        "/clang:-ffp-contract=off"@,
+    ) + pch_option_words(Dialect::Msvc, compile.pch) + msvc_precompile_words(compile) + words(
+        args.extra_flags@,
+    );
+    lemma_command_run(Dialect::Msvc, compile, pre, run, msvc_compile_mode_words(compile));
 }
 
 /// `run` is found in `w` at `k`.
@@ -2631,7 +2706,8 @@ fn gnu_compile_deps(compile: &CompileAction) -> (command: Vec<String>)
     command
 }
 
-/// Defines, includes, system includes and instruction sets of a GNU compile.
+/// Defines, includes, system includes, instruction sets and
+/// floating-point contraction of a GNU compile.
 fn gnu_compile_includes(compile: &CompileAction) -> (command: Vec<String>)
     ensures
         words(command@) =~= gnu_compile_include_words(*compile),
@@ -2645,6 +2721,9 @@ fn gnu_compile_includes(compile: &CompileAction) -> (command: Vec<String>)
     // last keeps argv order aligned with the actual search order.
     push_grouped(&mut command, "-isystem", &path_words(&args.system_include_dirs));
     push_all(&mut command, isa_flags(&args.instruction_sets));
+    if args.fp_contract_off {
+        push_word(&mut command, "-ffp-contract=off".to_owned());
+    }
     command
 }
 
@@ -2939,7 +3018,8 @@ fn msvc_compile_deps(compile: &CompileAction) -> (command: Vec<String>)
     command
 }
 
-/// Defines, includes, system includes and instruction sets of an MSVC compile.
+/// Defines, includes, system includes, instruction sets and
+/// floating-point contraction of an MSVC compile.
 fn msvc_compile_includes(compile: &CompileAction) -> (command: Vec<String>)
     ensures
         words(command@) =~= msvc_compile_include_words(*compile),
@@ -2961,6 +3041,11 @@ fn msvc_compile_includes(compile: &CompileAction) -> (command: Vec<String>)
         push_all(&mut command, isa_flags(&args.instruction_sets));
     } else {
         push_all(&mut command, msvc_arch_flags(&args.instruction_sets));
+    }
+    // `/fp:` has no switch for it, so `clang-cl` takes Clang's; `cl.exe`
+    // from 19.30 contracts nothing by default.
+    if compile.clang_cl && args.fp_contract_off {
+        push_word(&mut command, "/clang:-ffp-contract=off".to_owned());
     }
     command
 }
@@ -3264,6 +3349,7 @@ mod tests {
                 system_include_dirs: vec![Utf8PathBuf::from("/abs/dep/include")],
                 defines: strs(&["FOO=1"]),
                 instruction_sets: vec![],
+                fp_contract_off: false,
                 pic: false,
                 dynamic_runtime: false,
                 zc_cplusplus: false,
@@ -3559,6 +3645,34 @@ mod tests {
                     assert_eq!(argv[at - 1..at + 2], ["C:/dep/include", arch, "/W4"]);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn fp_contract_off_lowers_after_the_instruction_sets() {
+        let mut compile = cxx_compile(CompileMode::Object);
+        compile.arguments.instruction_sets = vec![cabin_core::InstructionSet::Avx2];
+        // `cl.exe` gets no flag.
+        compile.arguments.fp_contract_off = true;
+        let argv = compile_argv(Dialect::Msvc, &compile);
+        let at = argv.iter().position(|arg| arg == "/arch:AVX2").unwrap();
+        assert_eq!(argv[at + 1], "-Wall", "{argv:?}");
+        compile.clang_cl = true;
+        for (dialect, flag) in [
+            (Dialect::GnuLike, "-ffp-contract=off"),
+            (Dialect::Msvc, "/clang:-ffp-contract=off"),
+        ] {
+            compile.arguments.fp_contract_off = false;
+            let argv = compile_argv(dialect, &compile);
+            assert!(
+                !argv.iter().any(|arg| arg.contains("fp-contract")),
+                "{argv:?}"
+            );
+            compile.arguments.fp_contract_off = true;
+            let argv = compile_argv(dialect, &compile);
+            let at = argv.iter().position(|arg| arg == "-mavx2").unwrap();
+            // Before the escape-hatch flags.
+            assert_eq!(argv[at + 1..at + 3], [flag, "-Wall"], "{dialect:?}");
         }
     }
 
@@ -4119,6 +4233,7 @@ mod tests {
                 system_include_dirs: vec![Utf8PathBuf::from("C:/dep/include")],
                 defines: strs(&["FOO=1"]),
                 instruction_sets: vec![],
+                fp_contract_off: false,
                 pic: false,
                 dynamic_runtime: false,
                 zc_cplusplus: true,

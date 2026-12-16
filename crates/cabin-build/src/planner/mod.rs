@@ -684,6 +684,7 @@ fn emit_actions(
     let mut compile_commands: Vec<CompileCommand> = Vec::new();
     let mut standard_violations: Vec<StandardViolation> = Vec::new();
     let mut pch_notes: Vec<crate::PchNote> = Vec::new();
+    let mut fp_contract_off = BTreeSet::new();
     // The file a dependent's link takes for each target, which for a
     // Windows shared library is its import library.
     let mut output_for_target: HashMap<TargetId, Utf8PathBuf> = HashMap::new();
@@ -1114,6 +1115,7 @@ fn emit_actions(
                     system_include_dirs: system_include_dirs.clone(),
                     defines: defines.clone(),
                     instruction_sets: ps.instruction_sets.clone(),
+                    fp_contract_off: target.fp_contract == Some(cabin_core::FpContract::Off),
                     pic: pic.contains(tid),
                     dynamic_runtime,
                     zc_cplusplus: req.zc_cplusplus,
@@ -1268,6 +1270,9 @@ fn emit_actions(
             // a missing depfile as no dependencies.
             compile.clang_depfile =
                 req.clang_cl.contains(&ps.language) && req.compiler_wrapper.is_none();
+            if target.fp_contract.is_some() {
+                fp_contract_off.insert(ps.object.clone());
+            }
             places[ps.index] = Place::At {
                 action: sources::target_actions(&actions, first_action).len(),
                 input: objects.len(),
@@ -1661,6 +1666,7 @@ fn emit_actions(
         standard_violations,
         standard_compat_violations,
         pch_notes,
+        fp_contract_off,
     })
 }
 
@@ -1785,6 +1791,7 @@ fn executable_of(script: &BuildScript) -> Target {
         conditional_sources: Vec::new(),
         conditional_interface_defines: Vec::new(),
         instruction_sets: std::collections::BTreeMap::new(),
+        fp_contract: None,
         pch: cabin_core::PrecompiledHeaders::default(),
     }
 }

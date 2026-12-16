@@ -86,6 +86,11 @@ pub struct BuildGraph {
     pub standard_compat_violations: Vec<StandardCompatViolation>,
     /// Where a declared precompiled header goes unread.
     pub pch_notes: Vec<PchNote>,
+    /// The objects of the source compiles whose target sets
+    /// `fp-contract = "off"`, whichever compiler runs them: `cl.exe`
+    /// takes no flag for it, so [`crate::requested_standards_of`]
+    /// learns here which compiles its version must honor it for.
+    pub fp_contract_off: std::collections::BTreeSet<Utf8PathBuf>,
 }
 
 /// A compile that does not read its target's precompiled header, or
@@ -153,6 +158,7 @@ impl BuildGraph {
         self.standard_compat_violations
             .extend(other.standard_compat_violations);
         self.pch_notes.extend(other.pch_notes);
+        self.fp_contract_off.extend(other.fp_contract_off);
     }
 }
 

@@ -30,6 +30,7 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
         gnu_extensions,
         links,
         instruction_sets,
+        fp_contract,
         c_pch,
         cxx_pch,
         pch_exclude,
@@ -51,6 +52,9 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
     }
     if kind.is_header_only() && !pch.is_empty() {
         return Err(ManifestError::HeaderOnlyDeclaresPch { target: name });
+    }
+    if kind.is_header_only() && fp_contract.is_some() {
+        return Err(ManifestError::HeaderOnlyDeclaresFpContract { target: name });
     }
     check_interface_defines(&name, &interface_defines)?;
 
@@ -118,6 +122,7 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
         conditional_sources: Vec::new(),
         conditional_interface_defines: Vec::new(),
         instruction_sets,
+        fp_contract,
         pch,
     })
 }

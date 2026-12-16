@@ -392,6 +392,8 @@ pub(crate) struct RawTarget {
     #[serde(default, rename = "instruction-sets")]
     pub(crate) instruction_sets:
         std::collections::BTreeMap<Utf8PathBuf, Vec<cabin_core::InstructionSet>>,
+    #[serde(default, rename = "fp-contract")]
+    pub(crate) fp_contract: Option<cabin_core::FpContract>,
     #[serde(default, rename = "c-pch")]
     pub(crate) c_pch: Option<Utf8PathBuf>,
     #[serde(default, rename = "cxx-pch")]

@@ -6,9 +6,11 @@ use thiserror::Error;
 use vstd::prelude::verus_verify;
 
 use super::capabilities::{
-    c_standard_capability, cxx_standard_capability, standard_support_detail,
+    c_standard_capability, cxx_standard_capability, fp_contract_off_capability,
+    standard_support_detail,
 };
-use super::identity::{ArchiverKind, CompilerIdentity, CompilerKind};
+use super::identity::{ArchiverKind, CompilerIdentity, CompilerKind, CompilerVersion};
+use crate::SourceLanguage;
 use crate::language_standard::{CStandard, CxxStandard};
 
 /// Errors produced while validating detected tools against a
@@ -50,6 +52,16 @@ pub enum ToolDetectionError {
         "selected archiver `{spec}` could not be identified and the current backend requires `ar crs`-compatible behavior"
     )]
     UnknownArchiverRequiresArCompatible { spec: String },
+
+    #[error(
+        "selected {language} compiler `{spec}` ({kind} {version}) cannot honor `fp-contract = \"off\"`: before version 19.30 (Visual Studio 2022 17.0) its default `/fp:precise` may contract floating-point operations, and no switch short of `/fp:strict` stops it"
+    )]
+    LacksFpContractOff {
+        spec: String,
+        kind: CompilerKind,
+        language: &'static str,
+        version: CompilerVersion,
+    },
 }
 
 /// Validate that the resolved C++ compiler can drive one of
@@ -127,6 +139,32 @@ pub fn validate_c_standards(
         }
     }
     Ok(())
+}
+
+/// Validate that the compiler of `language`'s compiles honors
+/// `fp-contract = "off"`.  Only `cl` takes no flag for it, and from
+/// 19.30 on its default `/fp:precise` contracts nothing.  An unparsed
+/// version passes, as it passes the `/std:` checks.
+///
+/// # Errors
+/// Returns [`ToolDetectionError::LacksFpContractOff`] for a `cl` older
+/// than 19.30.
+pub fn validate_fp_contract_off(
+    spec_display: &str,
+    identity: &CompilerIdentity,
+    language: SourceLanguage,
+) -> Result<(), ToolDetectionError> {
+    match &identity.version {
+        Some(version) if !fp_contract_off_capability(identity).supported => {
+            Err(ToolDetectionError::LacksFpContractOff {
+                spec: spec_display.to_owned(),
+                kind: identity.kind,
+                language: language.human_label(),
+                version: version.clone(),
+            })
+        }
+        _ => Ok(()),
+    }
 }
 
 /// C-side twin of [`validate_cxx_for_backend`].

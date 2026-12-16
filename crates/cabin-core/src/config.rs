@@ -521,8 +521,8 @@ pub struct BuildConfigurationInput<'a> {
     /// Already-resolved per-package language standards summary.
     pub language: LanguageStandardsSummary,
     /// The package's targets, for the per-target settings the
-    /// fingerprint covers (`interface-defines`, `instruction-sets`, the
-    /// precompiled headers).
+    /// fingerprint covers (`interface-defines`, `instruction-sets`,
+    /// `fp-contract`, the precompiled headers).
     pub targets: &'a [crate::Target],
 }
 
@@ -714,7 +714,8 @@ fn compute_fingerprint(
 }
 
 /// The sections that come from the targets: their interface definitions,
-/// their per-source instruction sets and their precompiled headers.
+/// their per-source instruction sets, their `fp-contract`, and their
+/// precompiled headers.
 fn hash_target_sections(hasher: &mut Sha256, targets: &[crate::Target]) {
     hash_section(
         hasher,
@@ -739,6 +740,16 @@ fn hash_target_sections(hasher: &mut Sha256, targets: &[crate::Target]) {
             target.instruction_sets.iter().map(|(source, sets)| {
                 let sets: Vec<_> = sets.iter().map(|set| set.as_str()).collect();
                 format!("{}:{source}={}", target.name.as_str(), sets.join(","))
+            })
+        }),
+    );
+    hash_section(
+        hasher,
+        "fp-contract",
+        targets.iter().filter_map(|target| {
+            let name = target.name.as_str();
+            target.fp_contract.map(|fp_contract| match fp_contract {
+                crate::FpContract::Off => format!("{name}=off"),
             })
         }),
     );
@@ -1452,6 +1463,7 @@ mod tests {
                 conditional_sources: Vec::new(),
                 conditional_interface_defines: Vec::new(),
                 instruction_sets: BTreeMap::from([(Utf8PathBuf::from("src/sum_simd.c"), sets)]),
+                fp_contract: None,
                 pch: crate::PrecompiledHeaders::default(),
             };
             BuildConfiguration::resolve(BuildConfigurationInput {
@@ -1496,6 +1508,7 @@ mod tests {
                     defines: strings(conditional),
                 }],
                 instruction_sets: BTreeMap::new(),
+                fp_contract: None,
                 pch: crate::PrecompiledHeaders::default(),
             };
             BuildConfiguration::resolve(BuildConfigurationInput {
@@ -1528,6 +1541,50 @@ mod tests {
     }
 
     #[test]
+    fn fingerprint_differs_when_fp_contract_changes() {
+        use crate::{FpContract, TargetKind, TargetName};
+        let resolve = |name: &str, fp_contract: Option<FpContract>| {
+            let target = crate::Target {
+                name: TargetName::new(name).unwrap(),
+                kind: TargetKind::Library,
+                sources: vec![Utf8PathBuf::from("src/gemm.c")],
+                include_dirs: Vec::new(),
+                defines: Vec::new(),
+                deps: Vec::new(),
+                required_features: Vec::new(),
+                language: crate::LanguageStandardSettings::default(),
+                links: None,
+                interface_defines: Vec::new(),
+                conditional_sources: Vec::new(),
+                conditional_interface_defines: Vec::new(),
+                instruction_sets: BTreeMap::new(),
+                fp_contract,
+                pch: crate::PrecompiledHeaders::default(),
+            };
+            BuildConfiguration::resolve(BuildConfigurationInput {
+                package: "demo",
+                features: &Features::default(),
+                request: &SelectionRequest::default(),
+                profile: dev(),
+                toolchain: ToolchainSummary::default(),
+                build_flags: ResolvedProfileFlags::default(),
+                language: LanguageStandardsSummary::default(),
+                targets: &[target],
+            })
+            .unwrap()
+            .fingerprint
+        };
+        assert_ne!(
+            resolve("gemm", None),
+            resolve("gemm", Some(FpContract::Off))
+        );
+        assert_ne!(
+            resolve("gemm", Some(FpContract::Off)),
+            resolve("gemv", Some(FpContract::Off))
+        );
+    }
+
+    #[test]
     fn fingerprint_differs_when_precompiled_headers_change() {
         use crate::{PrecompiledHeaders, TargetKind, TargetName};
         let resolve = |pch: PrecompiledHeaders| {
@@ -1545,6 +1602,7 @@ mod tests {
                 conditional_sources: Vec::new(),
                 conditional_interface_defines: Vec::new(),
                 instruction_sets: BTreeMap::new(),
+                fp_contract: None,
                 pch,
             };
             BuildConfiguration::resolve(BuildConfigurationInput {
