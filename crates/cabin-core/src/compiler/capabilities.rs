@@ -93,7 +93,7 @@ pub struct ArchiverCapabilities {
 /// `unsupported`.  An unparsed version (`None`) is `supported` as an
 /// assumed default - a recognized compiler always reports a version,
 /// so a parse miss must not reject an otherwise-modern compiler.
-fn version_gated_capability(
+pub(super) fn version_gated_capability(
     version: Option<&CompilerVersion>,
     min_major: u32,
     min_minor: u32,

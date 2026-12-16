@@ -57,8 +57,8 @@ directly.
 
 Cabin drives **two** command-line dialects: GCC/Clang style (`-std=c++17`, `-c`, `-o <file>`,
 `-MD`) and MSVC style (`cl /std:c++17 /c /Fo<obj> /showIncludes`, `lib /OUT:<lib>`).  The lead
-compiler picks the dialect - `cl.exe` selects MSVC, every other recognized family selects
-GCC/Clang - and the archiver and the other compiler must agree (see
+compiler picks the dialect - `cl.exe` and `clang-cl` select MSVC, every other recognized family
+selects GCC/Clang - and the archiver and the other compiler must agree (see
 [Validation](#validation-against-the-c-backend)).
 
 ## System include directories
@@ -712,8 +712,9 @@ the example packages that need no outbound network on a `windows-2025-vs2026` ru
   compile as C++.  The language is driven explicitly (`cl /Tp<file>` / `/Tc<file>`) rather than left
   to `cl`'s extension inference, so every supported extension compiles as the language Cabin
   classified it.  A `.asm` source assembles with the `ml64.exe` beside the resolved `cl.exe`.
-- **Command mapping.** `cl /nologo /utf-8 /bigobj /std:c++17 /EHsc /O2 /Z7 /showIncludes /D ... /I
-  ... /c /Tp<src> /Fo<obj>` for compiles (Ninja consumes `/showIncludes` via `deps = msvc`);
+- **Command mapping.** `cl /nologo /utf-8 /bigobj /std:c++17 /EHsc /Zc:__cplusplus /O2 /Z7
+  /showIncludes /D ... /I ... /c /Tp<src> /Fo<obj>` for compiles (Ninja consumes `/showIncludes` via
+  `deps = msvc`);
   `lib /nologo /OUT:<lib> <objs>` for archives;
   `ml64 /nologo /c /D ... /I ... /Fo <obj> <src>` for assembly;
   `cl /nologo <inputs> /Fe<exe> /link /SUBSYSTEM:CONSOLE <ldflags>` for links, and
@@ -735,7 +736,16 @@ the example packages that need no outbound network on a `windows-2025-vs2026` ru
   functions.  Cabin adds it to every compile command it generates, for a dependency's sources and
   for the sources that include its headers alike; a build that compiles the same headers with
   another build system passes the flag itself.  `clang-cl` accepts the flag and ignores it,
-  because LLVM chooses the object format from the section count.  `cabin check`
+  because LLVM chooses the object format from the section count.
+  `/Zc:__cplusplus` makes `__cplusplus` name the selected C++ standard (`201703L` under
+  `/std:c++17`); without it `cl` defines `199711L` whatever `/std:` selects,
+  so a header that tests `__cplusplus` takes its C++98 branch.  Cabin passes it on every C++
+  compile, `cabin check`'s and the compile database's included, to a `cl` from 19.14 (Visual
+  Studio 2017 15.7), which introduced it, or one whose version did not parse; under an older `cl`
+  `__cplusplus` stays `199711L`.
+  `clang-cl` defines the selected standard without it and does not get it.  A workspace package
+  that needs the old value on `cl` adds `/Zc:__cplusplus-` to its [`cxxflags`](#profile-flags),
+  which come later on the command line and win.  `cabin check`
   runs its syntax-only compile through a shell-free `cabin stamp` witness writer that stamps the
   output on a zero exit, so the rule is identical on every host and build paths containing shell
   metacharacters (`&`, `|`, `(`, `)`) never need escaping.

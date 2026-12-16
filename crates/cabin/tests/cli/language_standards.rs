@@ -126,8 +126,17 @@ int util(void);
     assert_fs::fixture::ChildPath::new(dir.path().join("src/util.c"))
         .write_str("#include \"util.h\"\nint util(void) { return 1; }\n")
         .unwrap();
+    // `cl` reports the declared standard too (`/Zc:__cplusplus`).  Only
+    // the MSVC dialect is asserted: GCC 5 and 6 define `201500L` at C++17.
     assert_fs::fixture::ChildPath::new(dir.path().join("src/main.cc"))
-        .write_str("#include \"util.h\"\nint main() { return util() == 1 ? 0 : 1; }\n")
+        .write_str(
+            r#"#include "util.h"
+#ifdef _MSC_VER
+static_assert(__cplusplus == 201703L, "__cplusplus names the declared standard");
+#endif
+int main() { return util() == 1 ? 0 : 1; }
+"#,
+        )
         .unwrap();
     cabin()
         .args(["build", "--manifest-path"])

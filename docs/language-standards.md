@@ -180,7 +180,10 @@ The GNU spelling is produced by the dialect layer at lowering time from the targ
 its effective `gnu-extensions` value - strictly per target, so two targets in one build may differ
 in both.  Standards without a stable MSVC flag (C89/C99/C23, C++98/11/23/26) are rejected before
 the build on the MSVC dialect, as is any target with `gnu-extensions = true` (`cl.exe` has no GNU
-dialect mode; remove the field or build with GCC/Clang).  `compile_commands.json` records the same
+dialect mode; remove the field or build with GCC/Clang).  A C++ compile on `cl` also passes
+`/Zc:__cplusplus`, so `__cplusplus` names the selected standard (see
+[Windows / MSVC](toolchains.md#windows--msvc) for the `cl` versions it needs).
+`compile_commands.json` records the same
 per-file standard the build uses, so
 clangd and `cabin tidy` see exactly how each translation unit compiles.  Changing a standard changes
 the lowered command, so Ninja rebuilds exactly the affected translation units.

@@ -305,6 +305,10 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
         dialect,
         // Tidy writes no archive commands.
         archiver_windows_rsp_quoting: false,
+        zc_cplusplus: detection_report
+            .as_ref()
+            .and_then(|report| report.cxx.as_ref())
+            .is_some_and(|cxx| cxx.identity.zc_cplusplus()),
         // Mirrors the fail-soft dialect fallback above: without a
         // detection report tidy cannot know the `cl` version, so it
         // conservatively spells dependency includes as plain `/I`.

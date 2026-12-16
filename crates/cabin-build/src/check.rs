@@ -219,6 +219,7 @@ mod tests {
                 instruction_sets: vec![],
                 pic: false,
                 dynamic_runtime: false,
+                zc_cplusplus: false,
                 provider_flags: vec![],
                 extra_flags: vec![],
             },

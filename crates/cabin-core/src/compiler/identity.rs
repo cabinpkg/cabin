@@ -270,6 +270,16 @@ impl CompilerIdentity {
             line,
         )
     }
+
+    /// Whether this compiler's C++ compiles pass `/Zc:__cplusplus`: a
+    /// `cl` from 19.14 (Visual Studio 2017 15.7), which introduced the
+    /// switch, or whose version was not read.  `clang-cl` already
+    /// defines `__cplusplus` as the selected standard.
+    pub fn zc_cplusplus(&self) -> bool {
+        self.kind == CompilerKind::Msvc
+            && super::capabilities::version_gated_capability(self.version.as_ref(), 19, 14)
+                .supported
+    }
 }
 
 /// Shared JSON shape for detected tool identities: `kind`, optional

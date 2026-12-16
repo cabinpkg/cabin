@@ -481,6 +481,30 @@ fn external_include_dirs_capability_is_version_gated_for_clang_cl() {
     );
 }
 
+/// `/Zc:__cplusplus` goes to a `cl` from 19.14 on, or of an unread
+/// version, and to no other compiler.
+#[test]
+fn zc_cplusplus_follows_the_cl_version() {
+    assert!(msvc_identity("19.14.26428").zc_cplusplus());
+    assert!(msvc_identity("19.50.35717").zc_cplusplus());
+    assert!(!msvc_identity("19.13.26132").zc_cplusplus());
+    assert!(msvc_identity("unparsed").zc_cplusplus());
+    for kind in [
+        CompilerKind::ClangCl,
+        CompilerKind::Clang,
+        CompilerKind::Gcc,
+        CompilerKind::Unknown,
+    ] {
+        let id = CompilerIdentity {
+            kind,
+            version: CompilerVersion::parse("19.14.0"),
+            target: None,
+            raw_version_line: "compiler 19.14.0".into(),
+        };
+        assert!(!id.zc_cplusplus(), "{kind:?}");
+    }
+}
+
 #[test]
 fn validate_standards_rejects_msvc_too_old_for_std_flags() {
     let old = msvc_identity("19.00.24210");

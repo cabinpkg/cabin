@@ -129,6 +129,10 @@ What the files do not say:
   static one (`/MT`, CMake's `MultiThreaded`), or the DLL one (`/MD`, `MultiThreadedDLL`) when
   the build that installed it [built a shared library or a plugin](targets.md#windows-c-runtime)
   too.
+- Whether the library's C++ compiles passed `/Zc:__cplusplus` to `cl`, as Cabin does but for the
+  cases in [Windows / MSVC](toolchains.md#windows--msvc).  Without it `cl` defines `__cplusplus`
+  as `199711L`, so a header that tests it can take another branch in the other build than in the
+  library.
 - Where a program of the other build finds an installed shared library when it runs.  CMake
   records the library's directory in the programs it builds; with pkg-config, pass a run path or
   install into a directory the loader searches.  On Windows the DLL is in `<root>/bin`.
