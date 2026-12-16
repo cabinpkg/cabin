@@ -309,6 +309,10 @@ pub struct PlanRequest<'a> {
     /// ([`cabin_driver::CompileAction::clang_depfile`]).  Ignored by the
     /// GCC/Clang dialect.
     pub clang_cl: Vec<SourceLanguage>,
+    /// The languages whose compiler is GCC ([`crate::gcc_languages`]),
+    /// the only one that takes `-ffloat-store`
+    /// ([`cabin_driver::CompileArguments::float_store`]).
+    pub gcc: Vec<SourceLanguage>,
     /// How the C++ compiler builds C++ modules, or why it cannot.
     /// Read only when a planned target declares or imports one.
     pub modules: Result<cabin_driver::ModuleSupport, String>,
@@ -1138,6 +1142,12 @@ fn emit_actions(
                     defines: defines.clone(),
                     instruction_sets: ps.instruction_sets.clone(),
                     fp_contract: target.fp_contract,
+                    float_store: sources::float_store(
+                        target.float_store,
+                        &req.platform,
+                        &req.gcc,
+                        ps.language,
+                    ),
                     pic: pic.contains(tid),
                     dynamic_runtime,
                     zc_cplusplus: req.zc_cplusplus,
@@ -1827,6 +1837,7 @@ fn executable_of(script: &BuildScript) -> Target {
         conditional_interface_defines: Vec::new(),
         instruction_sets: std::collections::BTreeMap::new(),
         fp_contract: None,
+        float_store: false,
         pch: cabin_core::PrecompiledHeaders::default(),
     }
 }

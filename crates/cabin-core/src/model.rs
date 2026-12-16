@@ -1008,6 +1008,12 @@ pub struct Target {
     /// Never reaches a consumer's compiles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fp_contract: Option<FpContract>,
+    /// Whether the target's own C and C++ compiles keep floating-point
+    /// variables in memory, so none carries the excess precision of a
+    /// register wider than its type.  Never reaches a consumer's
+    /// compiles.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub float_store: bool,
     /// The headers the target's sources compile after, precompiled
     /// (`c-pch`, `cxx-pch`, `pch-exclude`).
     #[serde(default, skip_serializing_if = "PrecompiledHeaders::is_empty")]
@@ -2211,6 +2217,7 @@ mod tests {
             conditional_interface_defines: Vec::new(),
             instruction_sets: BTreeMap::new(),
             fp_contract: None,
+            float_store: false,
             pch: crate::PrecompiledHeaders::default(),
         }
     }

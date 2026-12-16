@@ -14,11 +14,11 @@ use std::hash::BuildHasher;
 #[cfg(verus_only)]
 use cabin_core::language_standard::{language_of, lemma_c_levels_are_a_chain};
 use cabin_core::{
-    ArchiverKind, CStandard, CxxStandard, FpContract, LanguageStandard, ResolvedLanguageStandards,
-    ResolvedToolchain, SourceLanguage, ToolKind, ToolchainDetectionReport, classify_source,
-    effective_c, effective_cxx, validate_ar_for_backend, validate_c_standards,
-    validate_cc_for_backend, validate_cxx_for_backend, validate_cxx_standards,
-    validate_fp_contract_off,
+    ArchiverKind, CStandard, CompilerKind, CxxStandard, FpContract, LanguageStandard,
+    ResolvedLanguageStandards, ResolvedToolchain, SourceLanguage, ToolKind,
+    ToolchainDetectionReport, classify_source, effective_c, effective_cxx, validate_ar_for_backend,
+    validate_c_standards, validate_cc_for_backend, validate_cxx_for_backend,
+    validate_cxx_standards, validate_fp_contract_off,
 };
 use cabin_driver::BuildAction;
 #[cfg(verus_only)]
@@ -448,23 +448,63 @@ pub fn msvc_external_includes_supported(
     cxx_ok && cc_ok
 }
 
+verus! {
+
+/// Whether the detected compiler of `language` is a `kind`.
+pub open spec fn compiled_by(
+    report: ToolchainDetectionReport,
+    language: SourceLanguage,
+    kind: CompilerKind,
+) -> bool {
+    match language {
+        SourceLanguage::C => report.cc matches Some(cc) && cc.identity.kind == kind,
+        SourceLanguage::Cxx => report.cxx matches Some(cxx) && cxx.identity.kind == kind,
+    }
+}
+
 /// The languages whose detected compiler is `clang-cl`, for
 /// [`crate::PlanRequest::clang_cl`].
 #[must_use]
-pub fn clang_cl_languages(report: &ToolchainDetectionReport) -> Vec<SourceLanguage> {
-    let cc = report.cc.as_ref().map(|cc| cc.identity.kind);
-    [
-        (SourceLanguage::C, cc),
-        (
-            SourceLanguage::Cxx,
-            report.cxx.as_ref().map(|cxx| cxx.identity.kind),
-        ),
-    ]
-    .into_iter()
-    .filter(|(_, kind)| *kind == Some(cabin_core::CompilerKind::ClangCl))
-    .map(|(language, _)| language)
-    .collect()
+pub fn clang_cl_languages(report: &ToolchainDetectionReport) -> (languages: Vec<SourceLanguage>)
+    ensures
+        forall|language: SourceLanguage| #[trigger]
+            languages@.contains(language) == compiled_by(*report, language, CompilerKind::ClangCl),
+{
+    languages_compiled_by(report, CompilerKind::ClangCl)
 }
+
+/// The languages whose detected compiler is GCC, for
+/// [`crate::PlanRequest::gcc`].
+#[must_use]
+pub fn gcc_languages(report: &ToolchainDetectionReport) -> (languages: Vec<SourceLanguage>)
+    ensures
+        forall|language: SourceLanguage| #[trigger]
+            languages@.contains(language) == compiled_by(*report, language, CompilerKind::Gcc),
+{
+    languages_compiled_by(report, CompilerKind::Gcc)
+}
+
+fn languages_compiled_by(
+    report: &ToolchainDetectionReport,
+    kind: CompilerKind,
+) -> (languages: Vec<SourceLanguage>)
+    ensures
+        forall|language: SourceLanguage| #[trigger]
+            languages@.contains(language) == compiled_by(*report, language, kind),
+{
+    broadcast use vstd::seq_lib::lemma_seq_contains_after_push;
+
+    let mut languages = Vec::new();
+    if matches!(&report.cc, Some(cc) if cc.identity.kind == kind) {
+        languages.push(SourceLanguage::C);
+    }
+    if matches!(&report.cxx, Some(cxx) if cxx.identity.kind == kind) {
+        languages.push(SourceLanguage::Cxx);
+    }
+    languages
+}
+
+} // verus!
 
 /// How each language's detected compiler precompiles a header, for
 /// [`crate::PlanRequest::pch`]; a compiler Cabin does not know has
@@ -791,6 +831,40 @@ mod tests {
         );
     }
 
+    /// Each language follows its own compiler, whichever leads.
+    #[test]
+    fn languages_follow_their_own_compiler() {
+        let identity = |kind| CompilerIdentity {
+            kind,
+            version: CompilerVersion::parse("13.2.0"),
+            target: None,
+            raw_version_line: String::new(),
+        };
+        let report = |cc, cxx| {
+            let mut report = report_for(
+                identity(cxx),
+                ArchiverIdentity {
+                    kind: ArchiverKind::Ar,
+                    version: CompilerVersion::parse("2.40"),
+                    raw_version_line: "GNU ar".into(),
+                },
+            );
+            report.cc = Some(ToolDetection {
+                path: Utf8PathBuf::from("/bin/cc"),
+                capabilities: derive_cxx_capabilities(&identity(cc)),
+                identity: identity(cc),
+            });
+            report
+        };
+        let (gcc, clang) = (CompilerKind::Gcc, CompilerKind::Clang);
+        assert_eq!(gcc_languages(&report(gcc, clang)), [SourceLanguage::C]);
+        assert_eq!(gcc_languages(&report(clang, gcc)), [SourceLanguage::Cxx]);
+        assert!(gcc_languages(&report(clang, clang)).is_empty());
+        let report = report(CompilerKind::ClangCl, CompilerKind::Msvc);
+        assert_eq!(clang_cl_languages(&report), [SourceLanguage::C]);
+        assert!(gcc_languages(&report).is_empty());
+    }
+
     #[test]
     fn rejects_unknown_compiler_clearly() {
         let toolchain = make_toolchain("custom-cxx", "ar");
@@ -835,6 +909,7 @@ mod tests {
                 conditional_interface_defines: Vec::new(),
                 instruction_sets: std::collections::BTreeMap::new(),
                 fp_contract: None,
+                float_store: false,
                 pch: cabin_core::PrecompiledHeaders::default(),
             };
             let package = Package::new(
@@ -915,6 +990,7 @@ mod tests {
             conditional_interface_defines: Vec::new(),
             instruction_sets: std::collections::BTreeMap::new(),
             fp_contract: None,
+            float_store: false,
             pch: cabin_core::PrecompiledHeaders::default(),
         };
         let package = Package::new(

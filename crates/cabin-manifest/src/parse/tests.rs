@@ -4681,31 +4681,93 @@ fn fp_contract_off_is_the_only_accepted_value() {
     );
 }
 
-/// The setting is a target's: no package, profile or conditional table
-/// takes it.
+/// The settings are a target's: no package, profile or conditional
+/// table takes them.
 #[test]
-fn fp_contract_outside_a_target_is_an_unknown_field() {
+fn floating_point_settings_outside_a_target_are_unknown_fields() {
     for table in [
         "",
         "[profile.release]",
         "[target.'cfg(family = \"unix\")']",
         "[target.'cfg(family = \"unix\")'.profile]",
     ] {
-        let err = parse_project_err(&format!(
+        for (field, value) in [("fp-contract", r#""off""#), ("float-store", "true")] {
+            let err = parse_project_err(&format!(
+                r#"
+                    [package]
+                    name = "blas"
+                    version = "0.1.0"
+                    {table}
+                    {field} = {value}
+                "#
+            ));
+            let message = err.to_string();
+            assert!(
+                message.contains(&format!("unknown field `{field}`")),
+                "{table}: {message}"
+            );
+        }
+    }
+}
+
+#[test]
+fn float_store_is_a_boolean_that_defaults_to_false() {
+    let parse = |kind: &str, line: &str| {
+        parse_manifest_str(&format!(
             r#"
                 [package]
-                name = "blas"
+                name = "geo"
                 version = "0.1.0"
-                {table}
-                fp-contract = "off"
+                c-standard = "c11"
+
+                [target.geo]
+                type = "{kind}"
+                sources = ["src/dd.c"]
+                {line}
             "#
-        ));
-        let message = err.to_string();
-        assert!(
-            message.contains("unknown field `fp-contract`"),
-            "{table}: {message}"
-        );
+        ))
+    };
+    for kind in [
+        "library",
+        "shared-library",
+        "plugin",
+        "executable",
+        "test",
+        "example",
+    ] {
+        let package = parse(kind, "float-store = true").unwrap().package.unwrap();
+        assert!(package.targets[0].float_store, "{kind}");
     }
+    for line in ["", "float-store = false"] {
+        let package = parse("library", line).unwrap().package.unwrap();
+        assert!(!package.targets[0].float_store, "{line}");
+    }
+    for value in [r#""true""#, "1", r#""on""#] {
+        let err = parse("library", &format!("float-store = {value}")).unwrap_err();
+        assert!(err.to_string().contains("a boolean"), "{value}: {err}");
+    }
+
+    let header_only = |value: &str| {
+        parse_manifest_str(&format!(
+            r#"
+                [package]
+                name = "headers"
+                version = "0.1.0"
+
+                [target.headers]
+                type = "header-only"
+                include-dirs = ["include"]
+                interface-c-standard = "c11"
+                float-store = {value}
+            "#
+        ))
+    };
+    assert_matches!(
+        &header_only("true").unwrap_err(),
+        ManifestError::HeaderOnlyDeclaresFloatStore { target } if target == "headers"
+    );
+    // `false` is the absent field.
+    header_only("false").unwrap();
 }
 
 fn manifest_with_license(license: &str) -> String {

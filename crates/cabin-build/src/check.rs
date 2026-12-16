@@ -1456,6 +1456,7 @@ mod tests {
                 defines: vec![],
                 instruction_sets: vec![],
                 fp_contract: None,
+                float_store: false,
                 pic: false,
                 dynamic_runtime: false,
                 zc_cplusplus: false,

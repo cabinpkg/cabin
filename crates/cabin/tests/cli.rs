@@ -2559,6 +2559,9 @@ mod language_standards;
 #[path = "cli/standard_compat.rs"]
 mod standard_compat;
 
+#[cfg(unix)]
+#[path = "cli/float_store.rs"]
+mod float_store;
 #[path = "cli/fp_contract.rs"]
 mod fp_contract;
 #[path = "cli/links.rs"]

@@ -143,6 +143,7 @@ fn target(name: &str, kind: TargetKind, sources: &[&str], deps: &[&str]) -> Core
         conditional_interface_defines: Vec::new(),
         instruction_sets: BTreeMap::new(),
         fp_contract: None,
+        float_store: false,
         pch: cabin_core::PrecompiledHeaders::default(),
     }
 }
@@ -172,6 +173,7 @@ fn target_with_includes(
         conditional_interface_defines: Vec::new(),
         instruction_sets: BTreeMap::new(),
         fp_contract: None,
+        float_store: false,
         pch: cabin_core::PrecompiledHeaders::default(),
     }
 }
@@ -264,6 +266,7 @@ fn plan_request<'a>(
         zc_cplusplus: false,
         msvc_external_includes: true,
         clang_cl: Vec::new(),
+        gcc: Vec::new(),
         modules: Err("the test names none".to_owned()),
         pch: None,
         enabled_features: None,
@@ -3559,10 +3562,11 @@ fn instruction_sets_reach_their_source_only() {
     assert_eq!(words(&bg, "sum_avx2.cc"), ["-mavx2"]);
 }
 
-/// `gemm`, with `fp-contract = "off"`, compiles C and C++ sources, one
-/// only on Unix and one its build script generates, after a
-/// precompiled C++ header; `app` links it.
-fn plan_fp_contract(dialect: Dialect) -> BuildGraph {
+/// `gemm`, with `fp-contract = "off"` and `float-store = true`,
+/// compiles C and C++ sources, one only on Unix and one its build
+/// script generates, after a precompiled C++ header; `app` links it.
+/// `adjust` sets what the test varies of the request.
+fn plan_gemm(dialect: Dialect, adjust: impl FnOnce(&mut PlanRequest<'_>)) -> BuildGraph {
     let mut gemm = target(
         "gemm",
         TargetKind::Library,
@@ -3576,6 +3580,7 @@ fn plan_fp_contract(dialect: Dialect) -> BuildGraph {
         });
     gemm.pch.cxx = Some(Utf8PathBuf::from("src/pch.h"));
     gemm.fp_contract = Some(cabin_core::FpContract::Off);
+    gemm.float_store = true;
     let app = target("app", TargetKind::Executable, &["src/main.cc"], &["gemm"]);
     let package = Package::new(pkg_name("demo"), version(), vec![gemm, app], Vec::new()).unwrap();
     let graph = single_package_graph(package, "/abs/demo");
@@ -3597,6 +3602,7 @@ fn plan_fp_contract(dialect: Dialect) -> BuildGraph {
             Dialect::Msvc => PchFormat::Msvc,
         },
     )]);
+    adjust(&mut req);
     plan(&req).unwrap()
 }
 
@@ -3609,7 +3615,7 @@ fn fp_contract_reaches_its_targets_compiles_only() {
         setting == Some(cabin_core::FpContract::Off)
     };
     for dialect in [Dialect::GnuLike, Dialect::Msvc] {
-        let bg = plan_fp_contract(dialect);
+        let bg = plan_gemm(dialect, |_| {});
         for marker in [
             "/gemm.c.",
             "/gemm.cc.",
@@ -3730,6 +3736,124 @@ fn fp_contract_skips_a_build_script() {
     let bg = plan(&req).unwrap();
     let script = compile_for(&bg, "/.build-script/");
     assert_eq!(script.arguments.fp_contract, None);
+}
+
+/// `float-store` reaches every C and C++ compile of its own target,
+/// a precompile included, when GCC compiles it for 32-bit x86, and no
+/// compile of a target that links it.  Clang, `cl.exe`, and every
+/// other architecture take no flag.
+#[test]
+fn float_store_reaches_its_targets_gcc_compiles_for_x86_only() {
+    let stored = |bg: &BuildGraph, marker: &str| compile_for(bg, marker).arguments.float_store;
+    let gemm = [
+        "/gemm.c.",
+        "/gemm.cc.",
+        "/gemm_unix.c.",
+        "/kernel.c.",
+        "cxx-pch",
+    ];
+    let platform = |triple| cabin_core::TargetPlatform::from_triple(triple).unwrap();
+    let both = [SourceLanguage::C, SourceLanguage::Cxx];
+    let bg = plan_gemm(Dialect::GnuLike, |req| {
+        req.platform = platform("i686-unknown-linux-gnu");
+        req.gcc = both.to_vec();
+        req.pch = Some(vec![(SourceLanguage::Cxx, PchFormat::Gcc)]);
+    });
+    for marker in gemm {
+        assert!(stored(&bg, marker), "{marker}");
+    }
+    assert!(!stored(&bg, "/main.cc."));
+
+    // GCC for C, Clang for C++.
+    let bg = plan_gemm(Dialect::GnuLike, |req| {
+        req.platform = platform("i686-unknown-linux-gnu");
+        req.gcc = vec![SourceLanguage::C];
+    });
+    assert!(stored(&bg, "/gemm.c."));
+    assert!(!stored(&bg, "/gemm.cc."));
+    assert!(!stored(&bg, "cxx-pch"));
+
+    for triple in [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "armv7-unknown-linux-gnueabihf",
+    ] {
+        let bg = plan_gemm(Dialect::GnuLike, |req| {
+            req.platform = platform(triple);
+            req.gcc = both.to_vec();
+        });
+        for compile in compile_actions(&bg) {
+            assert!(!compile.arguments.float_store, "{triple}: {compile:?}");
+        }
+    }
+    let bg = plan_gemm(Dialect::Msvc, |req| {
+        req.platform = platform("i686-pc-windows-msvc");
+        req.clang_cl = vec![SourceLanguage::C];
+    });
+    for compile in compile_actions(&bg) {
+        assert!(!compile.arguments.float_store, "{compile:?}");
+    }
+}
+
+/// A C++ module's scan and its compile read the setting alike, and a
+/// build script compiles as no target of its package does.
+#[test]
+fn float_store_reaches_a_module_scan_and_skips_a_build_script() {
+    let x86 = cabin_core::TargetPlatform::from_triple("i686-unknown-linux-gnu").unwrap();
+    let mut graph = module_graph(cabin_core::CxxStandard::Cxx20);
+    graph.packages[0].package.targets[0].float_store = true;
+    let tc = toolchain();
+    let mut req = plan_request(&graph, &tc, "/abs/proj/build");
+    req.platform = x86.clone();
+    req.gcc = vec![SourceLanguage::Cxx];
+    req.modules = Ok(cabin_driver::ModuleSupport {
+        format: cabin_driver::ModuleFormat::Gcc,
+        scanner: None,
+        scan_compiler: None,
+    });
+    let bg = plan(&req).unwrap();
+    let greet: Vec<_> = compile_actions(&bg)
+        .into_iter()
+        .filter(|compile| {
+            compile
+                .object
+                .as_str()
+                .replace('\\', "/")
+                .contains("/greet/")
+        })
+        .collect();
+    assert!(
+        greet
+            .iter()
+            .any(|compile| matches!(compile.mode, CompileMode::Scan { .. })),
+        "{greet:?}"
+    );
+    assert!(greet.iter().all(|compile| compile.arguments.float_store));
+    let hello: Vec<_> = compile_actions(&bg)
+        .into_iter()
+        .filter(|compile| compile.source.as_str().ends_with("main.cc"))
+        .collect();
+    assert_eq!(hello.len(), 2, "{hello:?}");
+    assert!(hello.iter().all(|compile| !compile.arguments.float_store));
+
+    let mut app = target("app", TargetKind::Executable, &["src/main.c"], &[]);
+    app.float_store = true;
+    let app = Package::new(pkg_name("app"), version(), vec![app], Vec::new()).unwrap();
+    let graph = graph_with(
+        vec![make_pkg("app", "/abs/app", app, vec![])],
+        vec![0],
+        Some(0),
+    );
+    let scripts = [build_script(0, "build.c", &[])];
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.platform = x86;
+    req.gcc = vec![SourceLanguage::C, SourceLanguage::Cxx];
+    req.build_context = true;
+    req.selected_packages = Some(&[]);
+    req.build_scripts = &scripts;
+    let bg = plan(&req).unwrap();
+    assert!(!compile_for(&bg, "/.build-script/").arguments.float_store);
 }
 
 /// A `clang-cl` compile writes its own depfile, unless a compiler

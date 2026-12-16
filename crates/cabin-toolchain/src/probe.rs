@@ -444,6 +444,7 @@ mod tests {
                 defines: Vec::new(),
                 instruction_sets: Vec::new(),
                 fp_contract: None,
+                float_store: false,
                 pic: false,
                 dynamic_runtime: false,
                 zc_cplusplus: false,

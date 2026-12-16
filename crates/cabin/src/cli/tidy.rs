@@ -318,6 +318,9 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
         clang_cl: detection_report
             .as_ref()
             .map_or_default(cabin_build::clang_cl_languages),
+        gcc: detection_report
+            .as_ref()
+            .map_or_default(cabin_build::gcc_languages),
         modules: match &detection_report {
             Some(report) => cabin_toolchain::module_support(report)
                 .and_then(cabin_toolchain::tidy_module_support),
@@ -560,6 +563,7 @@ mod tests {
             conditional_interface_defines: Vec::new(),
             instruction_sets: std::collections::BTreeMap::new(),
             fp_contract: None,
+            float_store: false,
             pch: cabin_core::PrecompiledHeaders::default(),
         };
         let package = Package::new(
