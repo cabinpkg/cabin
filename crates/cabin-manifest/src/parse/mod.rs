@@ -19,7 +19,7 @@ use self::profile::{
     toolchain_decl_from_raw_ref,
 };
 use self::target::{
-    RawConditionalTarget, attach_conditional_sources, is_cfg_expression,
+    RawConditionalTarget, attach_conditional_lists, is_cfg_expression,
     parse_conditional_target_entry, parse_target_table, target_from_raw,
 };
 
@@ -225,7 +225,8 @@ fn parsed_from_raw(raw: RawManifest) -> Result<ParsedManifest, ManifestError> {
     // 1. Conditional tables - entry name is a `cfg(...)`
     //    expression.  Their values may hold `dependencies`,
     //    `dev-dependencies`, `build-dependencies`, `toolchain`,
-    //    `profile`, and `sources`; anything else is rejected.
+    //    `profile`, `sources`, and `interface-defines`; anything else
+    //    is rejected.
     // 2. Buildable C/C++ targets - entry name is a target
     //    identifier and the value is a `RawTarget`-shaped table.
     //    A dependency sub-table there is rejected with
@@ -339,6 +340,10 @@ fn reject_package_tables_without_package(
             ("dev-dependencies", cond_target.dev_deps.is_empty()),
             ("build-dependencies", cond_target.build_deps.is_empty()),
             ("sources", cond_target.sources.is_empty()),
+            (
+                "interface-defines",
+                cond_target.interface_defines.is_empty(),
+            ),
         ] {
             if !empty {
                 return Err(ManifestError::PackageTableWithoutPackage { table: table(kind) });
@@ -376,10 +381,19 @@ fn reject_unsupported_target_conditions(
         if !references_feature && !references_compiler {
             continue;
         }
-        if !cond_target.sources.is_empty() {
-            return Err(ManifestError::ConditionalSourcesNotPlatformOnly {
-                condition: cond_target.condition.to_string(),
-            });
+        for (table, empty) in [
+            ("sources", cond_target.sources.is_empty()),
+            (
+                "interface-defines",
+                cond_target.interface_defines.is_empty(),
+            ),
+        ] {
+            if !empty {
+                return Err(ManifestError::ConditionalSourcesNotPlatformOnly {
+                    condition: cond_target.condition.to_string(),
+                    table,
+                });
+            }
         }
         let table: &'static str = if !cond_target.deps.is_empty() {
             "dependencies"
@@ -478,7 +492,7 @@ fn project_from_raw(input: ProjectFromRawInput) -> Result<Package, ManifestError
     for (target_name, raw_target) in targets {
         target_models.push(target_from_raw(target_name, raw_target)?);
     }
-    attach_conditional_sources(&mut target_models, &conditional_targets)?;
+    attach_conditional_lists(&mut target_models, &conditional_targets)?;
     validate_language_standard_coverage(&target_models, language)?;
 
     let dep_models = collect_dependency_models(dependency_tables, &conditional_targets)?;

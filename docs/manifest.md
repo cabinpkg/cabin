@@ -19,6 +19,8 @@ A manifest may contain these top-level sections:
 - zero or more `[target.'cfg(...)'.profile.<name>]` named conditional flag overlays
 - zero or more `[target.'cfg(...)'.sources]` platform-conditional target sources (see
   [Targets](targets.md#platform-conditional-sources))
+- zero or more `[target.'cfg(...)'.interface-defines]` platform-conditional interface defines (see
+  [Targets](targets.md#platform-conditional-interface-defines))
 - zero or one `[dependencies]` table
 - zero or one `[dev-dependencies]` table
 - zero or one `[build-dependencies]` table (see
@@ -31,8 +33,9 @@ A manifest may contain these top-level sections:
 - at most one `[standard-header-shadowing]` table
 
 A manifest must contain at least one of `[package]` and `[workspace]`.  Package-specific tables such
-as targets, dependencies, features, conditional dependency, source, and profile flag tables, and
-the flag fields of the bare `[profile]` table require `[package]`; without it they are rejected.
+as targets, dependencies, features, conditional dependency, source, interface-define, and profile
+flag tables, and the flag fields of the bare `[profile]` table require `[package]`; without it they
+are rejected.
 Workspace policy tables such as `[workspace]`, `[profile.<name>]`, `[toolchain]`, `[patch]`, and
 `[standard-header-shadowing]` may appear on a workspace root without `[package]`.
 
@@ -225,7 +228,7 @@ volume, is not looked up on its own.
 | `sources` | array of strings | no | `[]` | Source files, relative to the manifest directory (no `..`). |
 | `include-dirs` | array of strings | no | `[]` | Additional include directories, relative to the manifest directory (no `..`, no absolute paths).  A dependency's entries reach its consumers' compile lines, so they may never point outside the declaring package. |
 | `defines` | array of strings | no | `[]` | Preprocessor definitions for this target's own compiles, e.g. `"FOO=1"`; never reach consumers.  Rejected on `header-only`, which compiles nothing. |
-| `interface-defines` | array of strings | no | `[]` | Preprocessor definitions for consumers' compiles, not this target's own: `NAME` or `NAME=value`, `NAME` a C identifier, no control characters; `library` / `shared-library` / `header-only` only.  List a macro in both fields when the target's own sources need it too.  See [Edge visibility](#edge-visibility). |
+| `interface-defines` | array of strings | no | `[]` | Preprocessor definitions for consumers' compiles, not this target's own: `NAME` or `NAME=value`, `NAME` a C identifier, no control characters, each `NAME` once per list; `library` / `shared-library` / `header-only` only.  List a macro in both fields when the target's own sources need it too.  See [Edge visibility](#edge-visibility); per-platform entries go in [`[target.'cfg(...)'.interface-defines]`](targets.md#platform-conditional-interface-defines). |
 | `deps` | array of strings or tables | no | `[]` | Target dependencies.  A string entry declares a private edge; the table form adds per-edge visibility: `{ name = "foo", public = true }`.  See [Target dependencies](#target-dependencies). |
 | `required-features` | array of strings | no | `[]` | Package features (declared in this package's `[features]` table) that must all be enabled for this target to be built or used.  Unknown names are rejected at manifest load.  See [Feature-gated targets](features.md#feature-gated-targets). |
 | `c-standard` | string | no | package value | Per-target C implementation standard override.  See [Language standards](language-standards.md). |

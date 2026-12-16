@@ -85,10 +85,11 @@ pub use language_standard::{
 };
 pub use license::{LicenseError, LicenseExpression};
 pub use model::{
-    ConditionalSources, Dependency, DependencyKind, DependencySource, InstructionSet, Package,
-    PackageConfigInput, PackageName, PrecompiledHeaders, Target, TargetDep, TargetKind, TargetName,
-    WorkspaceDepRequirements, is_path_safe_name, is_valid_interface_define,
-    is_valid_package_base_name, is_valid_package_scope, validate_links_identity,
+    ConditionalInterfaceDefines, ConditionalSources, Dependency, DependencyKind, DependencySource,
+    InstructionSet, Package, PackageConfigInput, PackageName, PrecompiledHeaders, Target,
+    TargetDep, TargetKind, TargetName, WorkspaceDepRequirements, is_path_safe_name,
+    is_valid_interface_define, is_valid_package_base_name, is_valid_package_scope,
+    validate_links_identity,
 };
 pub use patch::{
     PatchManifestSettings, PatchProvenance, PatchSource, PatchSourceKind, PatchValidationError,

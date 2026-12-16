@@ -121,14 +121,21 @@ pub enum ManifestError {
     InvalidInterfaceDefine { target: String, value: String },
 
     #[error(
-        "`[target.{condition:?}.sources]` names {target:?}, which is not a target of this package"
+        "`[target.{condition:?}.{table}]` names {target:?}, which is not a target of this package"
     )]
-    ConditionalSourcesUnknownTarget { condition: String, target: String },
+    ConditionalSourcesUnknownTarget {
+        condition: String,
+        table: &'static str,
+        target: String,
+    },
 
     #[error(
-        "`[target.{condition:?}.sources]` may only test the platform (`os`, `arch`, `family`, `env`, `abi`, `target`); a target's sources must not depend on features or the detected compiler"
+        "`[target.{condition:?}.{table}]` may only test the platform (`os`, `arch`, `family`, `env`, `abi`, `target`); a target's {table} must not depend on features or the detected compiler"
     )]
-    ConditionalSourcesNotPlatformOnly { condition: String },
+    ConditionalSourcesNotPlatformOnly {
+        condition: String,
+        table: &'static str,
+    },
 
     // -----------------------------------------------------------------
     // Dependency-kind errors.

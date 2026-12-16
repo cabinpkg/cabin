@@ -547,6 +547,7 @@ folds in:
 | sysroot                  | the `--sysroot` or `[sysroot]` value as written; absent for none or a detected Apple SDK |
 | build-flags              | `defines`, `include-dirs`, `cflags`, `cxxflags`, `ldflags`, `link-libs`, `frameworks`, plus language-neutral compile args from the environment |
 | language-standards       | The effective C / C++ standards (package level plus every target, implementation and interface values).  Provenance labels are excluded - only the values move the fingerprint. |
+| interface-defines        | Every target's `interface-defines` entries and each [platform-conditional](targets.md#platform-conditional-interface-defines) entry with its condition, as declared |
 | instruction-sets         | Every target's per-source [`instruction-sets`](targets.md#per-source-instruction-sets), as declared |
 | pch                      | Every target's [precompiled headers](targets.md#precompiled-headers) and `pch-exclude`, as declared; none under `--no-pch` |
 

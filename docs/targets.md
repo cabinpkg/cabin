@@ -435,6 +435,33 @@ Only the build selects by platform.  Everything else treats every conditional li
 `cabin package` archives the files, the registry verifier requires them, and the language-standard
 checks count them.  A manifest therefore loads, packages, and verifies identically on every host.
 
+### Platform-conditional interface defines
+
+A `[target.'cfg(...)'.interface-defines]` table adds `interface-defines` entries on particular
+platforms.  Each key names a `library`, `shared-library` or `header-only` target of the same
+package, and its value is a list of the `interface-defines` form:
+
+```toml
+[target.asock]
+type = "header-only"
+include-dirs = ["include"]
+
+[target.'cfg(os = "windows")'.interface-defines]
+asock = ["WIN32"]
+```
+
+A compile that sees the target's interface ([Edge visibility](manifest.md#edge-visibility)) gets its
+`interface-defines` followed by the list of every table whose predicate matches the platform that
+compile is for, in the order the tables' `cfg(...)` keys first appear in the manifest; when two of
+these define one macro, the later entry's value applies.  A table that names an unknown target or
+another kind, or lists an entry `interface-defines` would refuse, is a manifest error.  As for
+[platform-conditional sources](#platform-conditional-sources), predicates may test only the platform
+keys, and only the build selects by platform.
+
+Use it for a macro upstream's own build defines for consumers on that platform, such as the `WIN32`
+that CMake's default MSVC flags pass and that neither `cl` nor GCC and Clang under a strict `-std=`
+predefine; it is not a way to configure the library.
+
 ### Per-source instruction sets
 
 A source that uses SIMD intrinsics past the platform baseline names the instruction sets in its

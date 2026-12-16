@@ -1472,6 +1472,10 @@ fn pure_workspace_rejects_package_level_tables() {
             "[target.'cfg(os = \"linux\")'.dependencies]\nfmt = \"^10\"",
             "[target.'cfg(os = \"linux\")'.dependencies]",
         ),
+        (
+            "[target.'cfg(os = \"linux\")'.interface-defines]\nlib = [\"FOO\"]",
+            "[target.'cfg(os = \"linux\")'.interface-defines]",
+        ),
         ("[dependencies]\nfmt = \"^10\"", "[dependencies]"),
         ("[dev-dependencies]\nfmt = \"^10\"", "[dev-dependencies]"),
         ("[features]\nextra = []", "[features]"),
@@ -4081,6 +4085,107 @@ lib = ["simd.c"]
 "#
     ));
     assert_matches!(err, ManifestError::ConditionalSourcesNotPlatformOnly { .. });
+}
+
+#[test]
+fn conditional_interface_defines_attach_to_the_named_target() {
+    let manifest = r#"
+            [package]
+            name = "asock"
+            version = "0.1.0"
+
+            [target.asock]
+            type = "header-only"
+            include-dirs = ["include"]
+            interface-cxx-standard = "c++17"
+            interface-defines = ["ASOCK_API"]
+
+            [target.'cfg(os = "windows")'.interface-defines]
+            asock = ["WIN32", "ASOCK_API=1"]
+
+            [target.'cfg(family = "unix")'.interface-defines]
+            asock = ["ASOCK_POSIX"]
+        "#;
+    let package = parse_project(manifest);
+    let target = &package.targets[0];
+    let conditional: Vec<(String, Vec<String>)> = target
+        .conditional_interface_defines
+        .iter()
+        .map(|c| (c.condition.to_string(), c.defines.clone()))
+        .collect();
+    assert_eq!(
+        conditional,
+        [
+            (
+                r#"os = "windows""#.to_owned(),
+                vec!["WIN32".to_owned(), "ASOCK_API=1".to_owned()]
+            ),
+            (
+                r#"family = "unix""#.to_owned(),
+                vec!["ASOCK_POSIX".to_owned()]
+            ),
+        ]
+    );
+}
+
+#[test]
+fn conditional_interface_defines_need_a_library_a_valid_list_and_a_platform_condition() {
+    let base = r#"
+            [package]
+            name = "lib"
+            version = "0.1.0"
+            c-standard = "c11"
+
+            [target.lib]
+            type = "library"
+            sources = ["lib.c"]
+
+            [target.app]
+            type = "executable"
+            sources = ["main.c"]
+        "#;
+    let parse = |table: &str| parse_project_err(&format!("{base}\n{table}\n"));
+    let err = parse(
+        r#"[target.'cfg(os = "linux")'.interface-defines]
+missing = ["FOO"]"#,
+    );
+    assert_matches!(
+        &err,
+        ManifestError::ConditionalSourcesUnknownTarget { table, target, .. }
+            if *table == "interface-defines" && target == "missing"
+    );
+    let err = parse(
+        r#"[target.'cfg(os = "linux")'.interface-defines]
+app = ["FOO"]"#,
+    );
+    assert_matches!(
+        &err,
+        ManifestError::InterfaceFieldOnNonLibrary { target, field, .. }
+            if target == "app" && *field == "interface-defines"
+    );
+    for list in [r#"["-DFOO"]"#, r#"["FOO=1", "FOO=2"]"#] {
+        let err = parse(&format!(
+            r#"[target.'cfg(os = "linux")'.interface-defines]
+lib = {list}"#
+        ));
+        assert_matches!(
+            &err,
+            ManifestError::InvalidInterfaceDefine { target, .. } if target == "lib",
+            "{list}"
+        );
+    }
+    for condition in [r#"feature = "simd""#, r#"cc = "gcc""#] {
+        let err = parse(&format!(
+            r#"[target.'cfg({condition})'.interface-defines]
+lib = ["FOO"]"#
+        ));
+        assert_matches!(
+            &err,
+            ManifestError::ConditionalSourcesNotPlatformOnly { table, .. }
+                if *table == "interface-defines",
+            "{condition}"
+        );
+    }
 }
 
 #[test]

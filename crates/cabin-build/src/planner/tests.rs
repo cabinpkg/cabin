@@ -141,6 +141,7 @@ fn target(name: &str, kind: TargetKind, sources: &[&str], deps: &[&str]) -> Core
         links: None,
         interface_defines: Vec::new(),
         conditional_sources: Vec::new(),
+        conditional_interface_defines: Vec::new(),
         instruction_sets: BTreeMap::new(),
         pch: cabin_core::PrecompiledHeaders::default(),
     }
@@ -168,6 +169,7 @@ fn target_with_includes(
         links: None,
         interface_defines: Vec::new(),
         conditional_sources: Vec::new(),
+        conditional_interface_defines: Vec::new(),
         instruction_sets: BTreeMap::new(),
         pch: cabin_core::PrecompiledHeaders::default(),
     }
@@ -2057,6 +2059,35 @@ fn conflicting_interface_defines_escape_their_values() {
     let message = err.to_string();
     assert!(message.contains("MODE=\\u{202e}1"), "{message}");
     assert!(!message.contains('\u{202e}'), "{message}");
+}
+
+/// A dependency's `[target.'cfg(...)'.interface-defines]` list reaches
+/// a consumer's compile only on a platform its condition matches, and
+/// overrides the unconditional value of the same macro there.
+#[test]
+fn conditional_interface_defines_reach_consumers_on_a_matching_platform() {
+    let tc = toolchain_with_cc();
+    let mut graph = diamond_with_defines(&["A_API", "LEVEL=1"], &[], &[]);
+    graph.packages[0].package.targets[0]
+        .conditional_interface_defines
+        .push(cabin_core::ConditionalInterfaceDefines {
+            condition: cabin_core::Condition::parse_cfg(r#"cfg(family = "windows")"#).unwrap(),
+            defines: vec!["WIN32".to_owned(), "LEVEL=2".to_owned()],
+        });
+    for (family, expected) in [
+        ("unix", &["A_API", "LEVEL=1"][..]),
+        ("windows", &["A_API", "LEVEL=2", "WIN32"]),
+    ] {
+        let mut request = plan_request(&graph, &tc, "/abs/build");
+        request.platform.family = family.to_owned();
+        let bg = plan(&request).unwrap();
+        crate::validate_planned_standards(&bg).unwrap();
+        assert_eq!(
+            compile_for(&bg, "main.c").arguments.defines,
+            expected,
+            "{family}"
+        );
+    }
 }
 
 /// A conflict inside a dependency's compiles gates building it, not

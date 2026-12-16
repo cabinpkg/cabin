@@ -178,6 +178,12 @@ shared-gen-on = {{ path = "../shared-gen-on" }}
 
 [target.'{OFF}'.build-dependencies]
 shared-gen-off = {{ path = "../shared-gen-off" }}
+
+[target.'{ON}'.interface-defines]
+shared = ["SHARED_ON"]
+
+[target.'{OFF}'.interface-defines]
+shared = ["SHARED_OFF"]
 "#
         ),
     );
@@ -266,6 +272,17 @@ fn metadata_evaluates_each_packages_conditions_for_its_own_platform() {
         active(&native, "shared"),
         serde_json::json!({"shared-gen-on": false, "shared-gen-off": true})
     );
+    // Conditional interface defines are reported as declared, whatever
+    // the platform.
+    for value in [&cross, &native] {
+        assert_eq!(
+            package_in(value, "shared")["targets"][0]["conditional_interface_defines"],
+            serde_json::json!([
+                {"condition": r#"arch = "riscv64""#, "defines": ["SHARED_ON"]},
+                {"condition": r#"not(arch = "riscv64")"#, "defines": ["SHARED_OFF"]},
+            ])
+        );
+    }
 }
 
 #[test]

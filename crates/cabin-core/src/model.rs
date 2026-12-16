@@ -764,6 +764,11 @@ pub struct Target {
     /// table names, in manifest order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conditional_sources: Vec<ConditionalSources>,
+    /// Interface definitions added on the platforms a
+    /// `[target.'cfg(...)'.interface-defines]` table names, in manifest
+    /// order; see [`Target::interface_defines_for`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conditional_interface_defines: Vec<ConditionalInterfaceDefines>,
     /// Instruction sets one of the target's C or C++ sources, keyed by
     /// its declared path, may use beyond the platform baseline.  They
     /// reach that source's compile only, never its siblings or
@@ -858,7 +863,37 @@ pub struct ConditionalSources {
     pub sources: Vec<Utf8PathBuf>,
 }
 
+/// One `[target.'cfg(...)'.interface-defines]` entry: interface
+/// definitions a library's consumers compile with only on platforms
+/// where `condition` holds.  The condition is platform-only; the parser
+/// rejects feature and compiler leaves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConditionalInterfaceDefines {
+    pub condition: Condition,
+    pub defines: Vec<String>,
+}
+
 impl Target {
+    /// The interface definitions the target's consumers compile with on
+    /// `platform`: `interface_defines`, then each matching conditional
+    /// list in manifest order.  A later entry for a macro an earlier one
+    /// defines replaces that entry, so each macro has one value.
+    pub fn interface_defines_for(&self, platform: &TargetPlatform) -> Vec<&String> {
+        let ctx = ConditionContext::platform_only(platform);
+        let matching = (self.conditional_interface_defines.iter())
+            .filter(|c| c.condition.evaluate(&ctx))
+            .flat_map(|c| &c.defines);
+        let mut defines: Vec<&String> = self.interface_defines.iter().collect();
+        for define in matching {
+            let name = crate::macro_name(define);
+            match defines.iter_mut().find(|d| crate::macro_name(d) == name) {
+                Some(earlier) => *earlier = define,
+                None => defines.push(define),
+            }
+        }
+        defines
+    }
+
     /// Every source the target declares, whatever its condition:
     /// what validation, packaging, and verification must cover so a
     /// manifest means the same thing on every host.
@@ -1548,6 +1583,7 @@ mod tests {
             links: None,
             interface_defines: Vec::new(),
             conditional_sources: Vec::new(),
+            conditional_interface_defines: Vec::new(),
             instruction_sets: BTreeMap::new(),
             pch: crate::PrecompiledHeaders::default(),
         }
@@ -1661,6 +1697,38 @@ mod tests {
                 "expected InstructionSetsForUnknownSource for {path}, got {err:?}"
             );
         }
+    }
+
+    /// The unconditional list, then each matching conditional list in
+    /// order, a later entry replacing an earlier one's value for the
+    /// same macro.
+    #[test]
+    fn interface_defines_for_layers_matching_lists_later_wins() {
+        let mut t = target("lib", TargetKind::HeaderOnly, &[]);
+        t.interface_defines = vec!["API".into(), "LEVEL=1".into()];
+        for (condition, defines) in [
+            (r#"cfg(os = "windows")"#, ["WIN32", "LEVEL=2"]),
+            (r#"cfg(not(os = "linux"))"#, ["LEVEL", "NOT_LINUX"]),
+        ] {
+            t.conditional_interface_defines
+                .push(ConditionalInterfaceDefines {
+                    condition: Condition::parse_cfg(condition).unwrap(),
+                    defines: defines.map(String::from).to_vec(),
+                });
+        }
+        let on = |os: &str| {
+            let platform = TargetPlatform {
+                os: os.to_owned(),
+                ..TargetPlatform::current()
+            };
+            t.interface_defines_for(&platform)
+                .into_iter()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(on("linux"), ["API", "LEVEL=1"]);
+        assert_eq!(on("windows"), ["API", "LEVEL", "WIN32", "NOT_LINUX"]);
+        assert_eq!(on("macos"), ["API", "LEVEL", "NOT_LINUX"]);
     }
 
     #[test]

@@ -55,6 +55,9 @@ sources = ["src/main.c"]
 type = "library"
 sources = ["src/gated.c"]
 required-features = ["extras"]
+
+[target.'cfg(os = "windows")'.interface-defines]
+demo = ["DEMO_WIN32"]
 "#;
 
 /// No script of these tests runs a compiler.
@@ -580,6 +583,35 @@ fn what_a_script_links_into_its_directories_is_refused() {
         let refused = crate::scan(fixture.out().as_std_path()).unwrap_err();
         assert_matches!(refused, Error::Link(path) if path == second);
     }
+}
+
+/// What the manifest defines for the platform the script prepares the
+/// package for is defined: a list for another platform is not.
+#[test]
+fn a_script_redefines_no_macro_a_matching_conditional_list_defines() {
+    let Some(mut fixture) = Fixture::new("") else {
+        return;
+    };
+    let redefined = |line| {
+        let name = "DEMO_WIN32".into();
+        (
+            line,
+            Invalid::Redefined {
+                target: "demo".into(),
+                name,
+            },
+        )
+    };
+    fixture.platform.os = "windows".to_owned();
+    assert_eq!(
+        fixture.refused("interface-define demo DEMO_WIN32"),
+        redefined(1)
+    );
+    fixture.platform.os = "linux".to_owned();
+    assert_eq!(
+        fixture.refused("interface-define demo DEMO_WIN32\ninterface-define demo DEMO_WIN32=2"),
+        redefined(2)
+    );
 }
 
 #[test]

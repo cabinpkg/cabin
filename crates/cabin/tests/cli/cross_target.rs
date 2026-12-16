@@ -269,6 +269,28 @@ fn a_cross_build_plans_the_dependencies_metadata_reports_active() {
             )
         })
         .collect();
+    // `shared`'s conditional interface defines follow the platform of
+    // each consumer's compile: `app` for `--target`, `tool` for the
+    // build machine.
+    let mut consumers = 0;
+    for entry in database.as_array().unwrap() {
+        let file = entry["file"].as_str().unwrap();
+        let (defined, absent) = if file.ends_with("app.cc") {
+            ("SHARED_ON", "SHARED_OFF")
+        } else if file.ends_with("tool.cc") {
+            ("SHARED_OFF", "SHARED_ON")
+        } else {
+            continue;
+        };
+        let arguments = entry["arguments"].as_array().unwrap();
+        assert!(
+            arguments.contains(&serde_json::json!(format!("-D{defined}"))),
+            "{entry}"
+        );
+        assert!(!entry["arguments"].to_string().contains(absent), "{entry}");
+        consumers += 1;
+    }
+    assert_eq!(consumers, 2, "{database:#}");
 
     let metadata = run_json(cabin().current_dir(&app).args([
         "metadata",

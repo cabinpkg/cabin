@@ -333,8 +333,9 @@ fn directive(
             let name = macro_name(value);
             // An external target's manifest defines nothing for what
             // depends on it.
-            let declared = target.interface_defines.iter();
+            let declared = target.interface_defines_for(script.platform);
             if declared
+                .into_iter()
                 .filter(|_| !output.external)
                 .chain(&output.interface_defines)
                 .any(|define| macro_name(define) == name)

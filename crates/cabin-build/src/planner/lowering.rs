@@ -296,8 +296,8 @@ pub(super) fn collect_interface(
             let supplied_defines = provided.into_iter().flat_map(|system| &system.defines);
             let reported_defines = reported(tid).flat_map(|r| &r.interface_defines);
             for define in dep_target
-                .interface_defines
-                .iter()
+                .interface_defines_for(&req.platform)
+                .into_iter()
                 .filter(|_| built)
                 .chain(reported_defines)
                 .chain(supplied_defines)

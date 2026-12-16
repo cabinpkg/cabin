@@ -1,6 +1,8 @@
 use crate::error::ManifestError;
 use crate::raw::{RawDependency, RawStandardField, RawTarget};
-use cabin_core::{Condition, ConditionalSources, Target, TargetKind, TargetName};
+use cabin_core::{
+    Condition, ConditionalInterfaceDefines, ConditionalSources, Target, TargetKind, TargetName,
+};
 use camino::Utf8PathBuf;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -43,19 +45,7 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
     if kind.is_header_only() && !pch.is_empty() {
         return Err(ManifestError::HeaderOnlyDeclaresPch { target: name });
     }
-    // Interface definitions reach consumers' compiles, registry
-    // packages' included, so they get a strict grammar, and one
-    // target defines each macro once.
-    let mut defined = std::collections::HashSet::new();
-    if let Some(value) = interface_defines.iter().find(|value| {
-        !cabin_core::is_valid_interface_define(value)
-            || !defined.insert(value.split_once('=').map_or(value.as_str(), |(n, _)| n))
-    }) {
-        return Err(ManifestError::InvalidInterfaceDefine {
-            target: name,
-            value: value.clone(),
-        });
-    }
+    check_interface_defines(&name, &interface_defines)?;
 
     // `{ workspace = true }` is a `[package]`-level opt-in; a
     // target-level marker has no workspace tier to inherit from.
@@ -119,42 +109,88 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
         links,
         interface_defines,
         conditional_sources: Vec::new(),
+        conditional_interface_defines: Vec::new(),
         instruction_sets,
         pch,
     })
 }
 
-/// Fold each `[target.'cfg(...)'.sources]` table onto the targets it
+/// Interface definitions reach consumers' compiles, registry
+/// packages' included, so they get a strict grammar, and one list
+/// defines each macro once.
+fn check_interface_defines(target: &str, list: &[String]) -> Result<(), ManifestError> {
+    let mut defined = std::collections::HashSet::new();
+    if let Some(value) = list.iter().find(|value| {
+        !cabin_core::is_valid_interface_define(value)
+            || !defined.insert(value.split_once('=').map_or(value.as_str(), |(n, _)| n))
+    }) {
+        return Err(ManifestError::InvalidInterfaceDefine {
+            target: target.to_owned(),
+            value: value.clone(),
+        });
+    }
+    Ok(())
+}
+
+/// Fold each `[target.'cfg(...)'.sources]` and
+/// `[target.'cfg(...)'.interface-defines]` table onto the targets it
 /// names, in manifest order.
-pub(super) fn attach_conditional_sources(
+pub(super) fn attach_conditional_lists(
     targets: &mut [Target],
     conditional_targets: &[RawConditionalTarget],
 ) -> Result<(), ManifestError> {
     for cond_target in conditional_targets {
+        let condition = &cond_target.condition;
         for (name, sources) in &cond_target.sources {
-            let Some(target) = targets.iter_mut().find(|t| t.name.as_str() == name) else {
-                return Err(ManifestError::ConditionalSourcesUnknownTarget {
-                    condition: cond_target.condition.to_string(),
-                    target: name.clone(),
-                });
-            };
+            let target = named_target(targets, condition, "sources", name)?;
             if target.kind.is_header_only() {
                 return Err(ManifestError::HeaderOnlyDeclaresSources {
                     target: name.clone(),
                 });
             }
             target.conditional_sources.push(ConditionalSources {
-                condition: cond_target.condition.clone(),
+                condition: condition.clone(),
                 sources: sources.clone(),
             });
+        }
+        for (name, defines) in &cond_target.interface_defines {
+            let target = named_target(targets, condition, "interface-defines", name)?;
+            if !target.kind.is_library_like() {
+                return Err(ManifestError::InterfaceFieldOnNonLibrary {
+                    target: name.clone(),
+                    kind: target.kind.as_str().to_owned(),
+                    field: "interface-defines",
+                });
+            }
+            check_interface_defines(name, defines)?;
+            target
+                .conditional_interface_defines
+                .push(ConditionalInterfaceDefines {
+                    condition: condition.clone(),
+                    defines: defines.clone(),
+                });
         }
     }
     Ok(())
 }
 
+fn named_target<'a>(
+    targets: &'a mut [Target],
+    condition: &Condition,
+    table: &'static str,
+    name: &str,
+) -> Result<&'a mut Target, ManifestError> {
+    let found = targets.iter_mut().find(|t| t.name.as_str() == name);
+    found.ok_or_else(|| ManifestError::ConditionalSourcesUnknownTarget {
+        condition: condition.to_string(),
+        table,
+        target: name.to_owned(),
+    })
+}
+
 /// Parsed contents of one `[target.'cfg(...)']` entry, captured
-/// up-front so its dependency, toolchain, profile, and source
-/// tables can be folded into the package model and root settings
+/// up-front so its dependency, toolchain, profile, source, and
+/// interface-define tables can be folded into the package model and root settings
 /// alongside their unconditional counterparts.
 pub(super) struct RawConditionalTarget {
     pub(super) condition: Condition,
@@ -166,6 +202,8 @@ pub(super) struct RawConditionalTarget {
     pub(super) named_profiles: Vec<(cabin_core::ProfileName, crate::raw::RawProfileFlags)>,
     /// Target name -> sources added on matching hosts.
     pub(super) sources: BTreeMap<String, Vec<Utf8PathBuf>>,
+    /// Target name -> interface definitions added on matching platforms.
+    pub(super) interface_defines: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -183,6 +221,8 @@ struct RawConditionalTargetTable {
     profile: Option<toml::Table>,
     #[serde(default)]
     sources: BTreeMap<String, Vec<Utf8PathBuf>>,
+    #[serde(default, rename = "interface-defines")]
+    interface_defines: BTreeMap<String, Vec<String>>,
 }
 
 /// Whether a `[target.<NAME>]` entry name should be interpreted
@@ -222,6 +262,7 @@ pub(super) fn parse_conditional_target_entry(
         profile,
         named_profiles,
         sources: typed.sources,
+        interface_defines: typed.interface_defines,
     })
 }
 
