@@ -33,12 +33,12 @@ use crate::{
     action::CollateUnit,
     products::edge_outputs,
     trusted::{
-        gnu_std_text, isa_flag_text, language_of, leaf_text, msvc_has_std, msvc_std_text,
-        null_device_text, opt_flag_text, path_text, same_path, sysroot_apple, sysroot_text,
+        gnu_std_text, isa_flag_text, leaf_text, msvc_has_std, msvc_std_text, null_device_text,
+        opt_flag_text, path_text, same_path, sysroot_apple, sysroot_text,
     },
 };
 #[cfg(verus_only)]
-use cabin_core::LanguageStandard;
+use cabin_core::{LanguageStandard, language_standard::language_of};
 #[cfg(test)]
 const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 

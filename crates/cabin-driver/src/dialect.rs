@@ -126,26 +126,35 @@ impl Dialect {
         }
     }
 
-    /// The assembler for `syntax` sources given the C++ compiler the
-    /// dialect was detected from, or `None` when that toolchain cannot
-    /// assemble the syntax.  The GCC/Clang driver assembles GNU `.S`
-    /// itself; MASM goes through the `ml64.exe` Visual Studio installs
-    /// beside `cl.exe` (and not beside `clang-cl`).
+    /// The assembly syntax accepted by the detected driver. MSVC installs
+    /// `ml64.exe` beside `cl.exe`, but clang-cl does not.
     #[must_use]
-    pub fn assembler(self, syntax: AssemblySyntax, compiler: &Utf8Path) -> Option<Utf8PathBuf> {
-        match (self, syntax) {
-            (Dialect::GnuLike, AssemblySyntax::Gnu) => Some(compiler.to_path_buf()),
-            // shortcut: x64 MSVC only - an arm64 host needs `armasm64`
-            // and its own argv once Cabin builds there.
-            (Dialect::Msvc, AssemblySyntax::Masm)
+    pub fn assembly_syntax(self, compiler: &Utf8Path) -> Option<AssemblySyntax> {
+        match self {
+            Dialect::GnuLike => Some(AssemblySyntax::Gnu),
+            Dialect::Msvc
                 if compiler
                     .file_stem()
                     .is_some_and(|stem| stem.eq_ignore_ascii_case("cl")) =>
             {
-                Some(compiler.with_file_name("ml64.exe"))
+                Some(AssemblySyntax::Masm)
             }
-            _ => None,
+            Dialect::Msvc => None,
         }
+    }
+
+    /// The assembler for `syntax` sources, if this driver supports it.
+    #[must_use]
+    pub fn assembler(self, syntax: AssemblySyntax, compiler: &Utf8Path) -> Option<Utf8PathBuf> {
+        if self.assembly_syntax(compiler)? != syntax {
+            return None;
+        }
+        Some(match syntax {
+            AssemblySyntax::Gnu => compiler.to_path_buf(),
+            // shortcut: x64 MSVC only - an arm64 host needs `armasm64`
+            // and its own argv once Cabin builds there.
+            AssemblySyntax::Masm => compiler.with_file_name("ml64.exe"),
+        })
     }
 
     /// How Ninja should discover what an assembly source includes, or

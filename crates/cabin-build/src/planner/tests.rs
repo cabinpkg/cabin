@@ -853,6 +853,98 @@ fn a_library_that_declares_a_module_is_not_exported() {
     assert_matches!(&err, BuildError::ExportOfModules { modules, .. } if modules == "multi:greet");
 }
 
+#[test]
+fn placement_checks_the_compile_language_and_module_interface() {
+    let graph = module_graph(CxxStandard::Cxx20);
+    let tc = toolchain();
+    let mut req = plan_request(&graph, &tc, "/abs/proj/build");
+    req.modules = Ok(cabin_driver::ModuleSupport {
+        format: cabin_driver::ModuleFormat::Gcc,
+        scanner: None,
+        scan_compiler: None,
+    });
+    let bg = plan(&req).unwrap();
+    let mut compile = compile_actions(&bg)
+        .into_iter()
+        .find(|c| c.source.ends_with("greet.cppm") && matches!(c.mode, CompileMode::Object))
+        .unwrap()
+        .clone();
+    let (archive, input) = bg
+        .actions
+        .iter()
+        .find_map(|a| {
+            let BuildAction::Archive(ar) = a else {
+                return None;
+            };
+            Some((a, ar.inputs.iter().position(|p| *p == compile.object)?))
+        })
+        .unwrap();
+    let check = |path: &str, c: &CompileAction| {
+        let mut action = c.clone();
+        action.source = path.into();
+        let sources = [(Utf8Path::new(path), action.source.clone())];
+        let places = [Place::At { action: 0, input }];
+        let actions = [BuildAction::Compile(action), archive.clone()];
+        first_unplaced(&sources, &places, &actions, None)
+    };
+    assert_eq!(check("greet.cppm", &compile), None);
+    assert_eq!(check("greet.cpp", &compile), Some(0));
+    compile.modules.as_mut().unwrap().interface = None;
+    assert_eq!(check("greet.ixx", &compile), Some(0));
+    assert_eq!(check("greet.cpp", &compile), None);
+    // GCC module options would force C++ even for a C translation unit.
+    compile.standard = LanguageStandard::C(CStandard::C11);
+    assert_eq!(check("greet.c", &compile), Some(0));
+    compile.modules = None;
+    assert_eq!(check("greet.c", &compile), None);
+    assert_eq!(check("greet.cpp", &compile), Some(0));
+    compile.standard = LanguageStandard::Cxx(CxxStandard::Cxx20);
+    assert_eq!(check("greet.ixx", &compile), Some(0));
+}
+
+#[test]
+fn a_generated_module_alone_requires_scanning() {
+    let mut lib = target("lib", TargetKind::Library, &["src/lib.c"], &[]);
+    lib.language.cxx_standard = Some(cabin_core::StandardDeclaration::Declared(
+        cabin_core::CxxStandard::Cxx20,
+    ));
+    let package = Package::new(pkg_name("demo"), version(), vec![lib], Vec::new()).unwrap();
+    let graph = single_package_graph(package, "/abs/demo");
+    let outputs = HashMap::from([(
+        (0, "lib".to_owned()),
+        BuildScriptOutput {
+            sources: vec![Utf8PathBuf::from("generated.ixx")],
+            ..Default::default()
+        },
+    )]);
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.build_script_outputs = &outputs;
+    req.modules = Err("no scanner".to_owned());
+    assert_matches!(plan(&req), Err(BuildError::ModulesUnsupported { .. }));
+
+    req.modules = Ok(cabin_driver::ModuleSupport {
+        format: cabin_driver::ModuleFormat::Clang,
+        scanner: Some(Utf8PathBuf::from("/usr/bin/clang-scan-deps")),
+        scan_compiler: None,
+    });
+    let bg = plan(&req).unwrap();
+    let unit = bg
+        .actions
+        .iter()
+        .find_map(|action| match action {
+            BuildAction::Collate(c) if c.units.len() == 1 => c.units.first(),
+            _ => None,
+        })
+        .unwrap();
+    assert!(unit.source.ends_with("generated.ixx"));
+    assert!(unit.interface.is_some());
+    assert!(compile_actions(&bg).iter().any(|scan| {
+        scan.source == unit.source
+            && matches!(&scan.mode, CompileMode::Scan { report, .. } if report == &unit.scan)
+    }));
+}
+
 /// A module source needs a C++ standard that has modules and a
 /// compiler Cabin can build them with; the refusal names the target.
 #[test]
@@ -3722,18 +3814,13 @@ fn c_only_toolchain_assembles_and_links_with_the_c_driver() {
     let tc = c_only_toolchain();
     let cc = tc.cc.as_ref().unwrap().path.clone();
     let bg = plan(&plan_request(&graph, &tc, "/abs/proj/build")).unwrap();
-    for action in &bg.actions {
-        match action {
-            BuildAction::Assemble(a) => assert_eq!(a.assembler, cc),
-            BuildAction::Link(l) => assert_eq!(l.linker, cc),
-            _ => {}
-        }
-    }
+    assert_eq!(bg.actions.len(), 2);
     assert!(
         bg.actions
             .iter()
-            .any(|a| matches!(a, BuildAction::Assemble(_)))
+            .any(|a| matches!(a, BuildAction::Assemble(a) if a.assembler == cc))
     );
+    assert_eq!(link_action(&bg).linker, cc);
 }
 
 #[test]

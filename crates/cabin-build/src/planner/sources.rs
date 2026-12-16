@@ -3,6 +3,14 @@
 //! before it goes on to the next target, with a Verus proof of what an
 //! accepted target has.
 
+use cabin_core::{
+    AssemblySyntax, SourceLanguage, classify_assembly, classify_source, is_module_source,
+};
+#[cfg(verus_only)]
+use cabin_core::{
+    language_standard::language_of,
+    source_language::{cxx_extension, extension, module_extension},
+};
 #[cfg(verus_only)]
 use cabin_driver::lower::edge_inputs;
 #[cfg(verus_only)]
@@ -10,10 +18,45 @@ use cabin_driver::path_text;
 #[cfg(verus_only)]
 use cabin_driver::products::edge_outputs;
 use cabin_driver::{BuildAction, CompileMode, path_str};
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use vstd::prelude::*;
 
 verus! {
+
+pub(super) enum SourceKind {
+    Compile { language: SourceLanguage, importable: bool },
+    Assemble(AssemblySyntax),
+}
+
+/// The meaning of a supported suffix on the declaration or report.
+pub(super) open spec fn source_kind(path: &Utf8Path) -> Option<SourceKind> {
+    if extension(path) == Some("c"@) {
+        Some(SourceKind::Compile { language: SourceLanguage::C, importable: false })
+    } else if cxx_extension(extension(path)) {
+        Some(SourceKind::Compile {
+            language: SourceLanguage::Cxx,
+            importable: module_extension(extension(path)),
+        })
+    } else if extension(path) == Some("S"@) {
+        Some(SourceKind::Assemble(AssemblySyntax::Gnu))
+    } else if extension(path) == Some("asm"@) {
+        Some(SourceKind::Assemble(AssemblySyntax::Masm))
+    } else {
+        None
+    }
+}
+
+/// Classify the declared or reported path before resolving its directory.
+pub(super) fn classify(path: &Utf8Path) -> (kind: Option<SourceKind>)
+    ensures
+        kind == source_kind(path),
+{
+    if let Some(language) = classify_source(path) {
+        Some(SourceKind::Compile { language, importable: is_module_source(path) })
+    } else {
+        Some(SourceKind::Assemble(classify_assembly(path)?))
+    }
+}
 
 /// Where the planner says a source's object is made and taken in.
 #[derive(Clone, Copy)]
@@ -95,32 +138,78 @@ fn inputs(action: &BuildAction) -> (taken_in: Option<&[Utf8PathBuf]>)
     }
 }
 
-/// Whether `places` has the `i`th of `sources` rightly, or as one the
-/// toolchain cannot assemble.
-pub open spec fn accounted(
-    sources: Seq<Utf8PathBuf>,
-    places: Seq<Place>,
-    actions: Seq<BuildAction>,
-    i: int,
+/// A declared or reported spelling and the path in its source directory.
+/// The caller supplies the pair directly from the request, independently
+/// of the actions and the intermediate lists of prepared sources.
+pub(super) type Source<'a> = (&'a Utf8Path, Utf8PathBuf);
+
+pub(super) open spec fn serves(
+    kind: SourceKind,
+    action: BuildAction,
+    assembler: Option<AssemblySyntax>,
 ) -> bool {
-    i < places.len() && (places[i] is Unassembled || placed(sources[i], places[i], actions))
+    match (kind, action) {
+        (SourceKind::Compile { language, importable }, BuildAction::Compile(c)) => {
+            &&& language_of(c.standard) == language
+            &&& language is C ==> c.modules is None
+            &&& importable == (c.modules matches Some(m) && m.interface is Some)
+        },
+        (SourceKind::Assemble(syntax), BuildAction::Assemble(_)) => assembler == Some(syntax),
+        _ => false,
+    }
 }
 
-/// The first of `sources` that `places` does not place among `actions`,
-/// the last of which is the target's archive or link.  With none, that
-/// action takes in an object of each source but those the toolchain
-/// cannot assemble.
-pub fn first_unplaced(sources: &[Utf8PathBuf], places: &[Place], actions: &[BuildAction]) -> (first:
-    Option<usize>)
+/// An object may be absent only for an assembly syntax unsupported
+/// by this toolchain. A compile must have the requested language and
+/// produce a module interface exactly for module sources.
+pub(super) open spec fn accounted(
+    sources: Seq<Source>,
+    places: Seq<Place>,
+    actions: Seq<BuildAction>,
+    assembler: Option<AssemblySyntax>,
+    i: int,
+) -> bool {
+    &&& i < places.len()
+    &&& source_kind(sources[i].0) matches Some(kind)
+        && match places[i] {
+            Place::Unassembled => kind matches SourceKind::Assemble(s) && assembler != Some(s),
+            Place::At { action, input } => placed(sources[i].1, places[i], actions)
+                && serves(kind, actions[action as int], assembler),
+            Place::Missing => false,
+        }
+}
+
+fn supported(syntax: AssemblySyntax, assembler: Option<AssemblySyntax>) -> (ok: bool)
+    ensures
+        ok == (assembler == Some(syntax)),
+{
+    matches!((syntax, assembler),
+        (AssemblySyntax::Gnu, Some(AssemblySyntax::Gnu)) |
+        (AssemblySyntax::Masm, Some(AssemblySyntax::Masm)))
+}
+
+/// The first unplaced source, if any. An unknown suffix never counts
+/// as a toolchain exception.
+pub(super) fn first_unplaced(
+    sources: &[Source],
+    places: &[Place],
+    actions: &[BuildAction],
+    assembler: Option<AssemblySyntax>,
+) -> (first: Option<usize>)
     ensures
         match first {
-            None => forall|i: int|
-                0 <= i < sources@.len() ==> i < places@.len() && (#[trigger] places@[i]
-                    is Unassembled || planned(sources@[i], actions@)),
+            None => sources@.len() <= places@.len() && forall|i: int|
+                #![trigger places@[i]]
+                #![trigger accounted(sources@, places@, actions@, assembler, i)]
+                0 <= i < sources@.len() ==> {
+                    &&& accounted(sources@, places@, actions@, assembler, i)
+                    &&& places@[i] is Unassembled || planned(sources@[i].1, actions@)
+                },
             Some(first) => {
                 &&& first < sources@.len()
-                &&& !accounted(sources@, places@, actions@, first as int)
-                &&& forall|i: int| 0 <= i < first ==> #[trigger] accounted(sources@, places@, actions@, i)
+                &&& !accounted(sources@, places@, actions@, assembler, first as int)
+                &&& forall|i: int| 0 <= i < first ==>
+                    #[trigger] accounted(sources@, places@, actions@, assembler, i)
             },
         },
 {
@@ -128,26 +217,41 @@ pub fn first_unplaced(sources: &[Utf8PathBuf], places: &[Place], actions: &[Buil
     while i < sources.len()
         invariant
             i <= sources.len(),
-            forall|j: int| 0 <= j < i ==> #[trigger] accounted(sources@, places@, actions@, j),
+            i <= places.len(),
+            forall|j: int| 0 <= j < i ==>
+                #[trigger] accounted(sources@, places@, actions@, assembler, j),
         decreases sources.len() - i,
     {
         if i >= places.len() {
             return Some(i);
         }
+        let Some(kind) = classify(sources[i].0) else {
+            return Some(i);
+        };
+        let source = &sources[i].1;
         let right = match places[i] {
             Place::Missing => false,
-            Place::Unassembled => true,
+            Place::Unassembled => match kind {
+                SourceKind::Assemble(syntax) => !supported(syntax, assembler),
+                SourceKind::Compile { .. } => false,
+            },
             Place::At { action, input } => action < actions.len() && match inputs(
                 &actions[actions.len() - 1],
             ) {
-                Some(taken_in) => input < taken_in.len() && match &actions[action] {
-                    BuildAction::Compile(compile) => matches!(compile.mode, CompileMode::Object)
-                        && path_str(&compile.source) == path_str(&sources[i]) && path_str(
-                        &taken_in[input],
-                    ) == path_str(&compile.object),
-                    BuildAction::Assemble(assemble) => path_str(&assemble.source) == path_str(
-                        &sources[i],
-                    ) && path_str(&taken_in[input]) == path_str(&assemble.object),
+                Some(taken_in) => input < taken_in.len() && match (kind, &actions[action]) {
+                    (SourceKind::Compile { language, importable }, BuildAction::Compile(c)) =>
+                        matches!(c.mode, CompileMode::Object)
+                        && matches!((language, c.standard.language()),
+                            (SourceLanguage::C, SourceLanguage::C) |
+                            (SourceLanguage::Cxx, SourceLanguage::Cxx))
+                        && (matches!(language, SourceLanguage::Cxx) || c.modules.is_none())
+                        && importable == matches!(&c.modules, Some(m) if m.interface.is_some())
+                        && path_str(&c.source) == path_str(source)
+                        && path_str(&taken_in[input]) == path_str(&c.object),
+                    (SourceKind::Assemble(syntax), BuildAction::Assemble(a)) =>
+                        supported(syntax, assembler)
+                        && path_str(&a.source) == path_str(source)
+                        && path_str(&taken_in[input]) == path_str(&a.object),
                     _ => false,
                 },
                 None => false,
@@ -162,11 +266,11 @@ pub fn first_unplaced(sources: &[Utf8PathBuf], places: &[Place], actions: &[Buil
         i += 1;
     }
     proof {
-        assert forall|i: int| 0 <= i < sources@.len() implies i < places@.len() && (
-        #[trigger] places@[i] is Unassembled || planned(sources@[i], actions@)) by {
-            assert(accounted(sources@, places@, actions@, i));
+        assert forall|i: int| 0 <= i < sources@.len() implies
+            #[trigger] places@[i] is Unassembled || planned(sources@[i].1, actions@) by {
+            assert(accounted(sources@, places@, actions@, assembler, i));
             if let Place::At { action, input } = places@[i] {
-                assert(placed_at(sources@[i], actions@, action as int, input as int));
+                assert(placed_at(sources@[i].1, actions@, action as int, input as int));
             }
         }
     }
@@ -207,32 +311,65 @@ mod tests {
     }
 
     #[test]
+    fn a_c_source_cannot_be_assembled_or_skipped() {
+        let sources = [(Utf8Path::new("a.c"), "src/a.c".into())];
+        let actions = [assemble("src/a.c", "a.o"), archive(&["a.o"])];
+        let placed = [Place::At {
+            action: 0,
+            input: 0,
+        }];
+        assert_eq!(
+            first_unplaced(&sources, &placed, &actions, Some(AssemblySyntax::Gnu)),
+            Some(0)
+        );
+        assert_eq!(
+            first_unplaced(&sources, &[Place::Unassembled], &actions, None),
+            Some(0)
+        );
+    }
+
+    #[test]
     fn a_source_is_placed_only_where_its_object_is_made_and_taken_in() {
-        let sources = ["a.s".into(), "b.s".into()];
+        let sources = [
+            (Utf8Path::new("a.S"), "a.S".into()),
+            (Utf8Path::new("b.S"), "b.S".into()),
+        ];
+        let gnu = Some(AssemblySyntax::Gnu);
         let actions = [
-            assemble("a.s", "a.o"),
-            assemble("b.s", "b.o"),
+            assemble("a.S", "a.o"),
+            assemble("b.S", "b.o"),
             archive(&["a.o", "b.o"]),
         ];
         let at = |action, input| Place::At { action, input };
-        let unplaced = |places: [Place; 2]| first_unplaced(&sources, &places, &actions);
+        let unplaced = |places: [Place; 2]| first_unplaced(&sources, &places, &actions, gnu);
 
         assert_eq!(unplaced([at(0, 0), at(1, 1)]), None);
-        assert_eq!(unplaced([at(0, 0), Place::Unassembled]), None);
+        assert_eq!(unplaced([at(0, 0), Place::Unassembled]), Some(1));
+        assert_eq!(
+            first_unplaced(&sources, &[Place::Unassembled; 2], &actions, None),
+            None
+        );
+        assert_eq!(
+            first_unplaced(&sources, &[at(0, 0), at(1, 1)], &actions, None),
+            Some(0)
+        );
         assert_eq!(unplaced([at(0, 0), Place::Missing]), Some(1));
         // Another source's action, and another object's input.
         assert_eq!(unplaced([at(1, 1), at(1, 1)]), Some(0));
         assert_eq!(unplaced([at(0, 0), at(1, 0)]), Some(1));
-        assert_eq!(first_unplaced(&sources, &[at(0, 0)], &actions), Some(1));
+        assert_eq!(
+            first_unplaced(&sources, &[at(0, 0)], &actions, gnu),
+            Some(1)
+        );
         // The last action is no archive and no link.
         assert_eq!(
-            first_unplaced(&sources, &[at(0, 0)], &actions[..2]),
+            first_unplaced(&sources, &[at(0, 0)], &actions[..2], gnu),
             Some(0)
         );
         // An object under another spelling is another file to Ninja.
-        let respelled = [assemble("a.s", "obj/a.o"), archive(&["obj/./a.o"])];
+        let respelled = [assemble("a.S", "obj/a.o"), archive(&["obj/./a.o"])];
         assert_eq!(
-            first_unplaced(&sources[..1], &[at(0, 0)], &respelled),
+            first_unplaced(&sources[..1], &[at(0, 0)], &respelled, gnu),
             Some(0)
         );
     }
