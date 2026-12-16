@@ -1,16 +1,24 @@
 //! A `build` statement as the writer emits it: its first line and its
 //! bindings, with a Verus proof that Ninja's parser (modeled in
 //! `crate::manifest_model`) reads each path back in the list the edge
-//! has it in and each binding under the name it was written by.
+//! has it in and each binding under the name it was written by; and
+//! the statements of a graph, one for each action in order, each of
+//! the edge [`cabin_driver::lower()`] gives that action or the
+//! `/showIncludes` form of it, with the bindings the writer answers
+//! for that edge.
 
 use camino::Utf8PathBuf;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
-use cabin_driver::lower::texts;
+use cabin_driver::CompileAction;
+#[cfg(verus_only)]
+use cabin_driver::lower::{lowerable, lowers, texts};
 #[cfg(verus_only)]
 use cabin_driver::path_text;
-use cabin_driver::{LoweredAction, LoweredActionKind, path_str};
+#[cfg(verus_only)]
+use cabin_driver::products::edge_outputs;
+use cabin_driver::{BuildAction, Dialect, LoweredAction, LoweredActionKind, lower, path_str};
 
 use crate::error::NinjaError;
 #[cfg(verus_only)]
@@ -20,7 +28,7 @@ use crate::escape::{escape_path, escape_value};
 use crate::lexer_model::*;
 #[cfg(verus_only)]
 use crate::manifest_model::*;
-use crate::trusted::empty_path;
+use crate::trusted::{empty_path, show_includes, unlowerable};
 
 verus! {
 
@@ -1480,16 +1488,16 @@ proof fn lemma_variable_is_name(kind: LoweredActionKind, variable: Variable)
 }
 
 /// Each binding under the name it is written by.
-pub open spec fn named(kind: LoweredActionKind, bindings: Seq<(Variable, &str)>) -> Seq<
+pub open spec fn named(kind: LoweredActionKind, bindings: Seq<(Variable, String)>) -> Seq<
     (Seq<char>, Seq<char>),
 > {
     bindings.map_values(
-        |binding: (Variable, &str)| (variable_text(kind, binding.0), binding.1@),
+        |binding: (Variable, String)| (variable_text(kind, binding.0), binding.1@),
     )
 }
 
 /// Whether every value can be spelled.
-pub open spec fn values_spellable(bindings: Seq<(Variable, &str)>) -> bool {
+pub open spec fn values_spellable(bindings: Seq<(Variable, String)>) -> bool {
     forall|i: int| 0 <= i < bindings.len() ==> !has_bad((#[trigger] bindings[i]).1@)
 }
 
@@ -1507,7 +1515,7 @@ pub open spec fn binds(bindings: Seq<(Seq<char>, Seq<Unit>)>, name: Seq<char>) -
 
 /// Theorem: an edge whose rule wraps its command line binds no
 /// `command`, which Ninja would run in place of the rule's.
-pub proof fn lemma_wrapped_command_stands(kind: LoweredActionKind, bindings: Seq<(Variable, &str)>)
+pub proof fn lemma_wrapped_command_stands(kind: LoweredActionKind, bindings: Seq<(Variable, String)>)
     requires
         rule_wraps(kind),
     ensures
@@ -1536,14 +1544,14 @@ pub proof fn lemma_wrapped_command_stands(kind: LoweredActionKind, bindings: Seq
 
 /// The statement as written: its first line, its bindings, and the
 /// empty line that ends it.
-pub open spec fn statement_text(action: LoweredAction, bindings: Seq<(Variable, &str)>) -> Seq<
+pub open spec fn statement_text(action: LoweredAction, bindings: Seq<(Variable, String)>) -> Seq<
     char,
 > {
     build_text(action) + bindings_text(named(action.kind, bindings)) + seq!['\n']
 }
 
 /// What the parser is to read the statement as.
-pub open spec fn statement_of(action: LoweredAction, bindings: Seq<(Variable, &str)>) -> Statement {
+pub open spec fn statement_of(action: LoweredAction, bindings: Seq<(Variable, String)>) -> Statement {
     Statement { line: build_line_of(action), bindings: bound(named(action.kind, bindings)) }
 }
 
@@ -1576,7 +1584,7 @@ proof fn lemma_skip_prefix(first: Seq<char>, behind: Seq<char>)
     assert((first + behind).skip(first.len() as int) =~= behind);
 }
 
-proof fn lemma_names_bindable(kind: LoweredActionKind, bindings: Seq<(Variable, &str)>)
+proof fn lemma_names_bindable(kind: LoweredActionKind, bindings: Seq<(Variable, String)>)
     requires
         values_spellable(bindings),
     ensures
@@ -1591,7 +1599,7 @@ proof fn lemma_names_bindable(kind: LoweredActionKind, bindings: Seq<(Variable, 
 
 proof fn lemma_statement_reads_at(
     action: LoweredAction,
-    bindings: Seq<(Variable, &str)>,
+    bindings: Seq<(Variable, String)>,
     rest: Seq<char>,
 )
     requires
@@ -1631,7 +1639,7 @@ proof fn lemma_statement_reads_at(
 
 /// Theorem: the parser reads the statement the writer makes of an
 /// edge as that edge's lists and bindings.
-pub proof fn lemma_statement_reads(action: LoweredAction, bindings: Seq<(Variable, &str)>)
+pub proof fn lemma_statement_reads(action: LoweredAction, bindings: Seq<(Variable, String)>)
     requires
         edge_spellable(action),
         values_spellable(bindings),
@@ -1685,7 +1693,7 @@ fn write_binding(out: &mut String, name: &str, value: &str) -> (r: Result<(), Ni
 pub fn write_statement(
     out: &mut String,
     action: &LoweredAction,
-    bindings: &[(Variable, &str)],
+    bindings: &[(Variable, String)],
 ) -> (r: Result<(), NinjaError>)
     ensures
         match r {
@@ -1717,7 +1725,7 @@ pub fn write_statement(
         decreases bindings.len() - i,
     {
         let binding = &bindings[i];
-        match write_binding(out, variable_name(action.kind, binding.0), binding.1) {
+        match write_binding(out, variable_name(action.kind, binding.0), binding.1.as_str()) {
             Ok(()) => {},
             Err(error) => {
                 return Err(error);
@@ -1744,6 +1752,221 @@ pub fn write_statement(
         if rule_wraps(action.kind) {
             lemma_wrapped_command_stands(action.kind, bindings@);
         }
+    }
+    Ok(())
+}
+
+// Every action's statement.
+
+/// The action the writer lowers for `action`.  Through `cabin depfile`
+/// (`translate`), a `clang-cl` compile that includes a Windows SDK
+/// header would rerun on every build; `/showIncludes` keeps it
+/// incremental, though blind to that header.
+pub open spec fn shown(action: BuildAction, translate: bool) -> BuildAction {
+    match action {
+        BuildAction::Compile(compile) => if compile.clang_depfile && translate {
+            BuildAction::Compile(CompileAction { clang_depfile: false, ..compile })
+        } else {
+            action
+        },
+        _ => action,
+    }
+}
+
+/// The statements of `edges`, each with its bindings, one after another.
+pub open spec fn statements_text(
+    edges: Seq<LoweredAction>,
+    bindings: Seq<Seq<(Variable, String)>>,
+) -> Seq<char>
+    decreases edges.len(),
+{
+    if edges.len() == 0 || bindings.len() == 0 {
+        seq![]
+    } else {
+        statements_text(edges.drop_last(), bindings.drop_last()) + statement_text(
+            edges.last(),
+            bindings.last(),
+        )
+    }
+}
+
+/// Whether `edge`, with `bindings`, is what the writer writes for
+/// `action`: for an answer of `translate`, the edge that the form of
+/// the action [`shown`] gives lowers to, with the bindings `bind`
+/// answers for that form and edge, in a statement Ninja reads as that
+/// edge with those bindings.
+#[verifier::prophetic]
+pub open spec fn edge_written<T, B>(
+    dialect: Dialect,
+    translate: T,
+    bind: B,
+    action: BuildAction,
+    edge: LoweredAction,
+    bindings: Seq<(Variable, String)>,
+) -> bool where
+    T: Fn(&BuildAction) -> bool,
+    B: Fn(&BuildAction, &LoweredAction, bool) -> Result<Vec<(Variable, String)>, NinjaError>,
+ {
+    &&& exists|translated: bool, values: Vec<(Variable, String)>|
+        {
+            &&& #[trigger] translate.ensures((&action,), translated)
+            &&& lowerable(dialect, shown(action, translated))
+            &&& lowers(dialect, shown(action, translated), edge)
+            &&& #[trigger] bind.ensures((&shown(action, translated), &edge, translated), Ok(values))
+            &&& values@ == bindings
+        }
+    &&& edge_spellable(edge)
+    &&& values_spellable(bindings)
+    &&& statement_text(edge, bindings).take(6) =~= "build "@
+    &&& reads_as_statement(statement_text(edge, bindings).skip(6), statement_of(edge, bindings))
+    &&& rule_wraps(edge.kind) ==> !binds(statement_of(edge, bindings).bindings, "command"@)
+}
+
+/// Whether `edges`, with `bindings`, are what the writer writes for
+/// `actions`: one edge for each action, in order.
+#[verifier::prophetic]
+pub open spec fn written<T, B>(
+    dialect: Dialect,
+    translate: T,
+    bind: B,
+    actions: Seq<BuildAction>,
+    edges: Seq<LoweredAction>,
+    bindings: Seq<Seq<(Variable, String)>>,
+) -> bool where
+    T: Fn(&BuildAction) -> bool,
+    B: Fn(&BuildAction, &LoweredAction, bool) -> Result<Vec<(Variable, String)>, NinjaError>,
+ {
+    &&& edges.len() == actions.len()
+    &&& bindings.len() == actions.len()
+    &&& forall|i: int|
+        0 <= i < actions.len() ==> #[trigger] edge_written(
+            dialect,
+            translate,
+            bind,
+            actions[i],
+            edges[i],
+            bindings[i],
+        )
+}
+
+/// Every edge has an output.
+proof fn lemma_lowered_has_output(dialect: Dialect, action: BuildAction, edge: LoweredAction)
+    requires
+        lowers(dialect, action, edge),
+    ensures
+        edge.outputs@.len() > 0,
+{
+    assert(edge.outputs@ == edge_outputs(action));
+}
+
+/// Writes the `build` statement of each of `actions`, in order.
+/// `scope` gives what lasts as long as one action's lowering does,
+/// `translate` says whether Ninja could misread an action's depfile,
+/// and `bind` gives an edge its bindings.  What the bindings are is
+/// `bind`'s to say: the proof is that Ninja reads the values it is
+/// given, not that a command is the edge's.  `bind` is called only
+/// with an edge the action lowers to.
+///
+/// # Errors
+/// When an action has no command line in `dialect`, when `bind` fails,
+/// and when a statement cannot be written.
+pub fn write_statements<G, S, T, B>(
+    out: &mut String,
+    dialect: Dialect,
+    actions: &[BuildAction],
+    scope: S,
+    translate: T,
+    bind: B,
+) -> (r: Result<(), NinjaError>) where
+    S: Fn() -> G,
+    T: Fn(&BuildAction) -> bool,
+    B: Fn(&BuildAction, &LoweredAction, bool) -> Result<Vec<(Variable, String)>, NinjaError>,
+
+    requires
+        scope.requires(()),
+        forall|action: &BuildAction| translate.requires((action,)),
+        forall|action: &BuildAction, edge: &LoweredAction, translated: bool|
+            lowers(dialect, *action, *edge) ==> bind.requires((action, edge, translated)),
+    ensures
+        r is Ok ==> exists|edges: Seq<LoweredAction>, bindings: Seq<Seq<(Variable, String)>>|
+            #![trigger written(dialect, translate, bind, actions@, edges, bindings)]
+            written(dialect, translate, bind, actions@, edges, bindings) && final(out)@ == old(out)@
+                + statements_text(edges, bindings),
+{
+    let ghost mut edges: Seq<LoweredAction> = seq![];
+    let ghost mut bindings: Seq<Seq<(Variable, String)>> = seq![];
+    let mut i = 0;
+    while i < actions.len()
+        invariant
+            i <= actions.len(),
+            scope.requires(()),
+            forall|action: &BuildAction| translate.requires((action,)),
+            forall|action: &BuildAction, edge: &LoweredAction, translated: bool|
+                lowers(dialect, *action, *edge) ==> bind.requires((action, edge, translated)),
+            written(dialect, translate, bind, actions@.take(i as int), edges, bindings),
+            out@ == old(out)@ + statements_text(edges, bindings),
+        decreases actions.len() - i,
+    {
+        let translated = translate(&actions[i]);
+        let show_includes_form;
+        let action = match &actions[i] {
+            BuildAction::Compile(compile) if compile.clang_depfile && translated => {
+                show_includes_form = BuildAction::Compile(show_includes(compile));
+                &show_includes_form
+            },
+            action => action,
+        };
+        assert(*action == shown(actions@[i as int], translated));
+        let lowered = {
+            let _scope = scope();
+            lower(dialect, action)
+        };
+        let edge = match lowered {
+            Ok(edge) => edge,
+            Err(reason) => {
+                return Err(unlowerable(reason));
+            },
+        };
+        let bound = bind(action, &edge, translated);
+        let values = match bound {
+            Ok(values) => values,
+            Err(error) => {
+                return Err(error);
+            },
+        };
+        write_statement(out, &edge, &values)?;
+        proof {
+            lemma_lowered_has_output(dialect, *action, edge);
+            let done = actions@.take(i as int);
+            let next = actions@.take(i as int + 1);
+            let more_edges = edges.push(edge);
+            let more_bindings = bindings.push(values@);
+            assert(more_edges.drop_last() =~= edges);
+            assert(more_bindings.drop_last() =~= bindings);
+            assert(out@ =~= old(out)@ + statements_text(more_edges, more_bindings));
+            assert forall|j: int| 0 <= j < next.len() implies #[trigger] edge_written(
+                dialect,
+                translate,
+                bind,
+                next[j],
+                more_edges[j],
+                more_bindings[j],
+            ) by {
+                if j < i {
+                    assert(edge_written(dialect, translate, bind, done[j], edges[j], bindings[j]));
+                } else {
+                    assert(translate.ensures((&next[j],), translated));
+                    assert(bind.ensures((&shown(next[j], translated), &edge, translated), Ok(values)));
+                }
+            }
+            assert(written(dialect, translate, bind, next, more_edges, more_bindings));
+            edges = more_edges;
+            bindings = more_bindings;
+        }
+        i += 1;
+    }
+    proof {
+        assert(actions@.take(i as int) =~= actions@);
     }
     Ok(())
 }
@@ -1783,8 +2006,8 @@ rule link_executable
 ",
         );
         let bindings = [
-            (Variable::Command, " run $it | x"),
-            (Variable::Description, "LINK o"),
+            (Variable::Command, " run $it | x".to_owned()),
+            (Variable::Description, "LINK o".to_owned()),
         ];
         write_statement(&mut manifest, &action, &bindings).unwrap();
 
