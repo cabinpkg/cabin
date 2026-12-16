@@ -374,7 +374,7 @@ dependencies = [
  "cabinpkg-package",
  "cabinpkg-sandbox",
  "camino",
- "object 0.41.0",
+ "object 0.41.1",
  "sha2",
  "thiserror",
 ]
@@ -1968,9 +1968,9 @@ dependencies = [
 
 [[package]]
 name = "object"
-version = "0.41.0"
+version = "0.41.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "11dbdb66876026054e4ffc8d757d862bdf5df5aebd5c0b95a41f17832a94f7d2"
+checksum = "61d294bc254b94d6535104c15fed6c315463ff2fd097f2c8ee4786c70431001b"
 dependencies = [
  "memchr",
 ]
