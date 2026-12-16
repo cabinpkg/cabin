@@ -2582,7 +2582,10 @@ fn msvc_compile_head(compile: &CompileAction) -> (command: Vec<String>)
     push_all(&mut command, args.provider_flags.clone());
     push_word(&mut command, msvc_std_string(compile.standard));
     match compile.standard.language() {
-        SourceLanguage::Cxx => push_word(&mut command, "/EHsc".to_owned()),
+        SourceLanguage::Cxx => {
+            push_word(&mut command, "/EHsc".to_owned());
+            push_word(&mut command, "/Zc:__cplusplus".to_owned());
+        }
         SourceLanguage::C => {}
     }
     push_word(&mut command, msvc_opt_flag(args.opt_level));
