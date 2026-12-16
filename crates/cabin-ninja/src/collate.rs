@@ -29,6 +29,7 @@ use cabin_workspace::topo::topological_order;
 
 use crate::NinjaError;
 use crate::escape::escape_dyndep_path;
+use crate::reads::{Declared, Import, reads};
 use crate::writer::write_if_changed;
 
 #[derive(Debug, thiserror::Error)]
@@ -397,17 +398,15 @@ impl Collation<'_> {
             }
         })?;
 
-        let mut reads = vec![BTreeMap::new(); self.scanned.len()];
-        // A source comes after those it imports from, whose answers
-        // `reads` therefore holds.
-        for index in order {
+        // Sources in `order`, imports as scanned: the first import that
+        // does not fit, read that way, is the one reported.
+        let mut imports: Vec<Vec<Import>> = self.scanned.iter().map(|_| Vec::new()).collect();
+        for &index in &order {
             let source = &self.scanned[index];
             let source_file = || source.unit.source.clone();
-            let mut all = BTreeMap::new();
             for module in &source.imports {
-                if let Some((declarer, interface)) = own(module) {
-                    all.extend(reads[declarer].clone());
-                    all.insert(module.clone(), interface.to_owned());
+                let (interface, declared) = if let Some((declarer, interface)) = own(module) {
+                    (interface, Declared::Here(declarer))
                 } else if let Some((table, declared, may_import)) = self.theirs.get(module.as_str())
                 {
                     if !may_import {
@@ -427,19 +426,25 @@ impl Collation<'_> {
                             theirs: table.standard.clone(),
                         });
                     }
-                    all.extend(declared.imports.clone());
-                    all.insert(module.clone(), declared.interface.clone());
+                    (
+                        declared.interface.as_str(),
+                        Declared::There(&declared.imports),
+                    )
                 } else {
                     return Err(CollateError::NotDeclared {
                         source_file: source_file(),
                         module: module.clone(),
                         target: target.clone(),
                     });
-                }
+                };
+                imports[index].push(Import {
+                    module,
+                    interface,
+                    declared,
+                });
             }
-            reads[index] = all;
         }
-        Ok(reads)
+        Ok(reads(&imports, &order).expect("a source comes after those it imports from"))
     }
 }
 
