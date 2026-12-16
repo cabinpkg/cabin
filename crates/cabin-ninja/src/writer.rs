@@ -278,7 +278,7 @@ fn render_with_inline_limit(
             }
             _ => action,
         };
-        let lowered = lower(graph.dialect, action)?;
+        let lowered = tracing::trace_span!("lower").in_scope(|| lower(graph.dialect, action))?;
         write_edge(
             &mut out,
             action,

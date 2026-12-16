@@ -139,8 +139,6 @@ impl std::error::Error for Unlowerable {}
 /// command line for.  `cabin_build::validate_planned_standards`
 /// reports the two a manifest can ask for with their targets, so it
 /// runs first.
-// Verus proves the body as written; the span wraps it in a build.
-#[cfg_attr(not(verus_only), tracing::instrument(level = "trace", skip_all))]
 #[verus_spec(lowered =>
     ensures
         match lowered {

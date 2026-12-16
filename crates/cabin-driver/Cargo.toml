@@ -13,7 +13,6 @@ name = "cabin_driver"
 [dependencies]
 cabin-core = { workspace = true }
 camino = { workspace = true }
-tracing = { workspace = true }
 vstd = { workspace = true }
 
 [lints]
