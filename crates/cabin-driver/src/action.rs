@@ -169,6 +169,13 @@ pub struct CompileAction {
     /// `Microsoft Visual Studio`, as the Windows SDK's and MSVC's do.
     /// Ignored by the GNU/Clang dialect, which always writes one.
     pub clang_depfile: bool,
+    /// On the MSVC dialect, whether the compiler is `clang-cl` rather
+    /// than `cl`, which spell [`CompileArguments::instruction_sets`]
+    /// differently.  Unlike [`Self::clang_depfile`], which the planner
+    /// leaves off under a compiler wrapper and in the compilation
+    /// database, it holds for every compile `clang-cl` runs.  Ignored by
+    /// the GNU/Clang dialect.
+    pub clang_cl: bool,
     /// Compiler driver executable.
     pub compiler: Utf8PathBuf,
     /// Platform triple a Clang-family driver builds for, spelled
@@ -382,9 +389,9 @@ pub struct CompileArguments {
     /// / `/D<define>`.
     pub defines: Vec<String>,
     /// Instruction sets this source may use beyond the platform
-    /// baseline.  Spelled `-m<name>` by both dialects: the planner
-    /// leaves it empty for `cl.exe`, which exposes every intrinsic
-    /// without a flag, so on the MSVC dialect only `clang-cl` gets it.
+    /// baseline.  Spelled `-m<name>` each by GCC, Clang and `clang-cl`,
+    /// and by `cl.exe` as one `/arch:AVX2` or `/arch:AVX` for the
+    /// highest of the two the list names, or nothing for SSE alone.
     pub instruction_sets: Vec<InstructionSet>,
     /// Compile position-independent code (`-fPIC`), as an object
     /// linked into a shared library needs.  The planner sets it only

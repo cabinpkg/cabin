@@ -3220,8 +3220,9 @@ fn plan_instruction_sets(arch: &str, dialect: Dialect, clang_cl: &[SourceLanguag
     plan(&req).unwrap()
 }
 
-/// An instruction set reaches its own source's compile only; off x86
-/// and for a `cl.exe` compile it reaches none.
+/// An instruction set reaches its own source's compile only, and off
+/// x86 none.  On the MSVC dialect `clang-cl` spells it `-m<name>` and
+/// `cl.exe` `/arch:`, in the build and the compilation database.
 #[test]
 fn instruction_sets_reach_their_source_only() {
     use cabin_core::InstructionSet::Avx2;
@@ -3234,16 +3235,37 @@ fn instruction_sets_reach_their_source_only() {
         assert!(sets(&bg, "/sum.c").is_empty());
         assert!(sets(&bg, "main.c").is_empty());
     }
-    let bg = plan_instruction_sets("aarch64", Dialect::GnuLike, &[]);
-    assert!(sets(&bg, "sum_avx2.c.").is_empty());
-    assert!(sets(&bg, "sum_avx2.cc").is_empty());
+    for dialect in [Dialect::GnuLike, Dialect::Msvc] {
+        let bg = plan_instruction_sets("aarch64", dialect, &[]);
+        assert!(sets(&bg, "sum_avx2.c.").is_empty());
+        assert!(sets(&bg, "sum_avx2.cc").is_empty());
+    }
+    let isa = |argv: Vec<String>| -> Vec<String> {
+        argv.into_iter()
+            .filter(|arg| arg.starts_with("/arch:") || arg.starts_with("-m"))
+            .collect()
+    };
+    let words = |bg: &BuildGraph, marker: &str| {
+        isa(cabin_driver::compile_argv(Dialect::Msvc, compile_for(bg, marker)).unwrap())
+    };
     // `clang-cl` for one language and `cl.exe` for the other.
     let bg = plan_instruction_sets("x86_64", Dialect::Msvc, &[SourceLanguage::C]);
-    assert_eq!(sets(&bg, "sum_avx2.c."), [Avx2]);
-    assert!(sets(&bg, "sum_avx2.cc").is_empty());
+    assert_eq!(words(&bg, "sum_avx2.c."), ["-mavx2"]);
+    assert_eq!(words(&bg, "sum_avx2.cc"), ["/arch:AVX2"]);
+    assert!(words(&bg, "/sum.c").is_empty());
+    assert!(words(&bg, "main.c").is_empty());
+    let database = |source: &str| {
+        let entry = bg
+            .compile_commands
+            .iter()
+            .find(|entry| entry.file.as_str().ends_with(source));
+        isa(entry.unwrap().arguments.clone())
+    };
+    assert_eq!(database("sum_avx2.c"), ["-mavx2"]);
+    assert_eq!(database("sum_avx2.cc"), ["/arch:AVX2"]);
     let bg = plan_instruction_sets("x86_64", Dialect::Msvc, &[SourceLanguage::Cxx]);
-    assert!(sets(&bg, "sum_avx2.c.").is_empty());
-    assert_eq!(sets(&bg, "sum_avx2.cc"), [Avx2]);
+    assert_eq!(words(&bg, "sum_avx2.c."), ["/arch:AVX2"]);
+    assert_eq!(words(&bg, "sum_avx2.cc"), ["-mavx2"]);
 }
 
 /// A `clang-cl` compile writes its own depfile, unless a compiler
@@ -7451,21 +7473,56 @@ fn precompiled_headers_are_shared_by_the_sources_that_compile_alike() {
 }
 
 /// `cl.exe` writes an object beside the precompiled header, which the
-/// target links; it takes no flag for AVX2, so all C++ sources share.
+/// target links.  The AVX2 sources read a header precompiled with
+/// their `/arch:AVX2`, and the other C++ sources, the SSE one included,
+/// share one without.
 #[test]
 fn msvc_links_the_object_its_precompiled_header_compiles_to() {
-    let graph = pch_graph();
+    use cabin_core::InstructionSet::{Avx, Avx2, Sse41};
+    let mut graph = pch_graph();
+    let words = &mut graph.packages[0].package.targets[0];
+    words.sources.push(Utf8PathBuf::from("src/avx.cc"));
+    words.instruction_sets.extend([
+        (Utf8PathBuf::from("src/b.cc"), vec![Sse41]),
+        (Utf8PathBuf::from("src/avx.cc"), vec![Avx, Avx2]),
+    ]);
     let tc = toolchain_with_cc();
     let mut req = plan_request(&graph, &tc, "/abs/proj/build");
     req.dialect = Dialect::Msvc;
     req.pch = Some(pch_formats(cabin_driver::PchFormat::Msvc));
     let bg = plan(&req).unwrap();
     let generated = precompiles(&bg);
-    assert_eq!(generated.len(), 2, "{generated:#?}");
+    assert_eq!(generated.len(), 3, "{generated:#?}");
     let inputs = &link_action(&bg).inputs;
-    for compile in generated {
+    for compile in &generated {
         assert!(inputs.contains(&compile.object), "{inputs:?}");
         assert!(compile.object.as_str().ends_with("pch.obj"));
+    }
+    let artifact = |source| pch_artifact(compile_for(&bg, source)).unwrap();
+    assert_eq!(artifact("/b.cc"), artifact("/a.cc"));
+    assert_eq!(artifact("/avx.cc"), artifact("/simd.cc"));
+    assert_ne!(artifact("/a.cc"), artifact("/simd.cc"));
+    let isa = |compile: &CompileAction| -> Vec<String> {
+        let argv = cabin_driver::compile_argv(Dialect::Msvc, compile).unwrap();
+        argv.into_iter()
+            .filter(|arg| arg.starts_with("/arch:") || arg.starts_with("-m"))
+            .collect()
+    };
+    let precompile = |source| {
+        let artifact = artifact(source);
+        let generate = generated
+            .iter()
+            .find(|c| matches!(&c.mode, CompileMode::Precompile(pch) if pch.artifact == artifact));
+        generate.unwrap()
+    };
+    for (source, words) in [
+        ("/simd.cc", &["/arch:AVX2"][..]),
+        ("/avx.cc", &["/arch:AVX2"]),
+        ("/a.cc", &[]),
+        ("/b.cc", &[]),
+    ] {
+        assert_eq!(isa(compile_for(&bg, source)), words, "{source}");
+        assert_eq!(isa(precompile(source)), words, "{source}");
     }
 }
 

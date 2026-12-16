@@ -205,6 +205,7 @@ mod tests {
             mode: CompileMode::Object,
             depfile: Some(Utf8PathBuf::from(depfile)),
             clang_depfile: false,
+            clang_cl: false,
             compiler: Utf8PathBuf::from("/usr/bin/c++"),
             target: None,
             sysroot: None,
