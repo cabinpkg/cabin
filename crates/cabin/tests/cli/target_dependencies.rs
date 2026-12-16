@@ -92,8 +92,10 @@ spdlog = "^1"
 /// tool `tool`, built for the build machine, each declare dependencies
 /// under complementary `arch = "riscv64"` predicates; `shared` is built
 /// in both contexts.  No supported runner is riscv64, so a predicate
-/// evaluated for the wrong platform flips its answer.  The sources mix
-/// C and C++.
+/// evaluated for the wrong platform flips its answer.  Every package
+/// defines `ON_RISCV64` or `OFF_RISCV64` by the same predicates, and
+/// only `app`'s build edge requests `tool`'s feature `fast`.  The
+/// sources mix C and C++.
 pub(crate) fn write_two_context_project(root: &Path) {
     const ON: &str = r#"cfg(arch = "riscv64")"#;
     const OFF: &str = r#"cfg(not(arch = "riscv64"))"#;
@@ -107,6 +109,12 @@ version = "0.1.0"
 c-standard = "c11"
 cxx-standard = "c++17"
 {rest}
+[target.'{ON}'.profile]
+defines = ["ON_RISCV64"]
+
+[target.'{OFF}'.profile]
+defines = ["OFF_RISCV64"]
+
 [target.{name}]
 type = "{kind}"
 sources = ["src/{source}"]
@@ -132,7 +140,7 @@ deps = [{deps}]
 shared = {{ path = "../shared" }}
 
 [build-dependencies]
-tool = {{ path = "../tool" }}
+tool = {{ path = "../tool", features = ["fast"] }}
 
 [target.'{ON}'.dependencies]
 on-target = {{ path = "../on-target" }}
@@ -163,6 +171,18 @@ tool-host = {{ path = "../tool-host" }}
 
 [target.'{ON}'.dependencies]
 tool-cross = {{ path = "../tool-cross" }}
+
+[features]
+fast = []
+
+[target.'cfg(feature = "fast")'.profile]
+defines = ["TOOL_FAST"]
+
+[target.'cfg(cxx_version = ">=13")'.profile]
+defines = ["TOOL_CXX_NEW"]
+
+[target.'cfg(cxx_version = "<13")'.profile]
+defines = ["TOOL_CXX_OLD"]
 "#
         ),
     );
@@ -272,6 +292,30 @@ fn metadata_evaluates_each_packages_conditions_for_its_own_platform() {
         active(&native, "shared"),
         serde_json::json!({"shared-gen-on": false, "shared-gen-off": true})
     );
+    // A package's configuration is the one it builds with: `tool` and
+    // its dependency `tool-host` build only for the build machine, with
+    // the feature `app`'s build edge requests.
+    let defines = |value: &serde_json::Value, package: &str| -> Vec<String> {
+        package_in(value, package)["configuration"]["build_flags"]["defines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|define| define.as_str().unwrap().to_owned())
+            // Which of these holds is the machine's compiler's to say.
+            .filter(|define| !define.starts_with("TOOL_CXX_"))
+            .collect()
+    };
+    for (value, target_define) in [(&cross, "ON_RISCV64"), (&native, "OFF_RISCV64")] {
+        for package in ["app", "shared"] {
+            assert_eq!(defines(value, package), [target_define], "{package}");
+        }
+        assert_eq!(defines(value, "tool-host"), ["OFF_RISCV64"]);
+        assert_eq!(defines(value, "tool"), ["OFF_RISCV64", "TOOL_FAST"]);
+        assert_eq!(
+            package_in(value, "tool")["configuration"]["features"],
+            serde_json::json!(["fast"])
+        );
+    }
     // Conditional interface defines are reported as declared, whatever
     // the platform.
     for value in [&cross, &native] {

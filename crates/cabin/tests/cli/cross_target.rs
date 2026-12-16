@@ -77,15 +77,15 @@ fn a_mingw_build_takes_the_drivers_siblings_and_names_executables_exe() {
     );
 }
 
-/// Fake GCCs in `bin` that compile nothing: one building for
-/// `riscv64-linux-gnu`, one for the build machine, and an `ar`.
+/// Fake GCCs in `bin` that compile nothing: a GCC 13 building for
+/// `riscv64-linux-gnu`, a GCC 12 for the build machine, and an `ar`.
 fn fake_riscv64_cross_toolchain(bin: &Path) -> (PathBuf, PathBuf, PathBuf) {
-    let fake_gcc = |name: &str, machine: &str| {
+    let fake_gcc = |name: &str, machine: &str, version: &str| {
         let path = bin.join(name);
         write_executable(
             &path,
             &format!(
-                "#!/bin/sh\nif [ \"$1\" = -dumpmachine ]; then echo {machine}; else echo 'g++ (GCC) 13.2.0'; fi\n"
+                "#!/bin/sh\nif [ \"$1\" = -dumpmachine ]; then echo {machine}; else echo 'g++ (GCC) {version}'; fi\n"
             ),
         );
         path
@@ -96,8 +96,12 @@ fn fake_riscv64_cross_toolchain(bin: &Path) -> (PathBuf, PathBuf, PathBuf) {
         "linux-gnu"
     };
     (
-        fake_gcc("fake-g++", "riscv64-linux-gnu"),
-        fake_gcc("host-g++", &format!("{}-{os}", std::env::consts::ARCH)),
+        fake_gcc("fake-g++", "riscv64-linux-gnu", "13.2.0"),
+        fake_gcc(
+            "host-g++",
+            &format!("{}-{os}", std::env::consts::ARCH),
+            "12.2.0",
+        ),
         fake_tool_with_output(bin, "ar", "GNU ar (GNU Binutils) 2.40\n", "", 0),
     )
 }
@@ -327,6 +331,272 @@ fn a_cross_build_plans_the_dependencies_metadata_reports_active() {
             "{planned:?}"
         );
     }
+}
+
+/// [`crate::target_dependencies::write_two_context_project`] as a workspace of `app`, its build
+/// tool `tool`, and `sibling`, whose feature `std` is on by default.
+/// Under `-p app` only build dependencies reach `tool`, and `sibling`
+/// is unselected.
+fn write_two_context_workspace(root: &Path) {
+    crate::target_dependencies::write_two_context_project(root);
+    let root = assert_fs::fixture::ChildPath::new(root);
+    root.child("cabin.toml")
+        .write_str(
+            r#"[workspace]
+members = ["app", "tool", "sibling"]
+"#,
+        )
+        .unwrap();
+    root.child("sibling/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "sibling"
+version = "0.1.0"
+c-standard = "c11"
+
+[features]
+default = ["std"]
+std = []
+
+[target.sibling]
+type = "library"
+sources = ["src/sibling.c"]
+"#,
+        )
+        .unwrap();
+    root.child("sibling/src/sibling.c")
+        .write_str("int unused(void) { return 0; }\n")
+        .unwrap();
+}
+
+/// `cabin metadata` and `cabin explain build-config` report for each
+/// package what its compiles receive.  Only build dependencies reach
+/// `tool`, so it takes the build context's features, flags, and tools.
+/// `shared` compiles in both contexts, and the reports keep its answer
+/// for the platform the command builds for.
+#[test]
+fn inspection_reports_the_configuration_each_package_builds_with() {
+    let dir = TempDir::new().unwrap();
+    write_two_context_workspace(dir.path());
+    let bin = TempDir::new().unwrap();
+    let (gcc, host, ar) = fake_riscv64_cross_toolchain(bin.path());
+    let sysroot = TempDir::new().unwrap();
+    let sysroot_name = sysroot.path().file_name().unwrap().to_str().unwrap();
+    let mut tool_host_fingerprints = Vec::new();
+    for cross in [true, false] {
+        if !cross {
+            // Off riscv64 `app` links its other conditional dependency.
+            let manifest = dir.path().join("app/cabin.toml");
+            let text = fs::read_to_string(&manifest).unwrap();
+            fs::write(&manifest, text.replace(r#""on-target""#, r#""off-target""#)).unwrap();
+        }
+        // `cabin <subcommand> <the selection and toolchain> <rest>`.
+        let command = |subcommand: &str, rest: &[&str]| {
+            let mut command = cabin();
+            command
+                .current_dir(dir.path())
+                .args([subcommand, "-p", "app", "--sysroot"])
+                .arg(sysroot.path())
+                .arg("--ar")
+                .arg(&ar)
+                .env("CPPFLAGS", "-DFROM_ENV")
+                .env("HOST_CC", &host)
+                .env("HOST_CXX", &host)
+                .env("HOST_AR", &ar);
+            let compiler = if cross {
+                command.args(["--target", "riscv64-unknown-linux-gnu"]);
+                &gcc
+            } else {
+                &host
+            };
+            command.arg("--cc").arg(compiler).arg("--cxx").arg(compiler);
+            command.args(rest);
+            command
+        };
+        // The fakes compile nothing, so only the plan is checked.
+        command("build", &[]).output().unwrap();
+        let platform_dir = if cross {
+            "build/.targets/riscv64-unknown-linux-gnu"
+        } else {
+            "build"
+        };
+        let database: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(
+                dir.path()
+                    .join(platform_dir)
+                    .join("dev/compile_commands.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let entries = database.as_array().unwrap();
+        let in_build_context =
+            |entry: &serde_json::Value| entry["output"].as_str().unwrap().contains("build-machine");
+        // A package's one source is named after it.
+        let package_of = |entry: &serde_json::Value| {
+            let file = Path::new(entry["file"].as_str().unwrap());
+            file.file_stem().unwrap().to_str().unwrap().to_owned()
+        };
+        // The defines a compile receives, less `shared`'s interface defines.
+        let planned_defines = |entry: &serde_json::Value| -> Vec<String> {
+            let mut defines: Vec<String> = (entry["arguments"].as_array().unwrap().iter())
+                .map(|argument| argument.as_str().unwrap().to_owned())
+                .filter(|argument| argument.starts_with("-D") && !argument.starts_with("-DSHARED_"))
+                .collect();
+            defines.sort();
+            defines
+        };
+        let built_for_target: std::collections::BTreeSet<String> = (entries.iter())
+            .filter(|entry| !in_build_context(entry))
+            .map(package_of)
+            .collect();
+
+        let metadata = run_json(&mut command("metadata", &[]));
+        let configuration = |package: &str| package_in(&metadata, package)["configuration"].clone();
+        // The defines `configuration` gives a source of the language
+        // whose flags are under `language_flags`.
+        let reported_defines = |configuration: &serde_json::Value, language_flags: &str| {
+            let flags = &configuration["build_flags"];
+            let mut defines: Vec<String> = (flags["defines"].as_array().unwrap().iter())
+                .map(|define| format!("-D{}", define.as_str().unwrap()))
+                .collect();
+            for key in ["extra_compile_args", language_flags] {
+                defines.extend(
+                    (flags[key].as_array().unwrap().iter())
+                        .map(|argument| argument.as_str().unwrap().to_owned()),
+                );
+            }
+            defines.sort();
+            defines
+        };
+        for entry in entries {
+            let package = package_of(entry);
+            // The reports hold one answer for a package: its target
+            // compile's when it has one.
+            if in_build_context(entry) && built_for_target.contains(&package) {
+                continue;
+            }
+            let configuration = configuration(&package);
+            let file = Path::new(entry["file"].as_str().unwrap());
+            let (tool, language_flags) = if file.extension().is_some_and(|c| c == "c") {
+                ("cc", "cflags")
+            } else {
+                ("cxx", "cxxflags")
+            };
+            assert_eq!(
+                planned_defines(entry),
+                reported_defines(&configuration, language_flags),
+                "cross={cross}: {entry}"
+            );
+            assert_eq!(
+                entry["arguments"][0], configuration["toolchain"]["tools"][tool],
+                "cross={cross}: {entry}"
+            );
+            // The flag naming the sysroot varies with the platform.
+            assert_eq!(
+                entry["arguments"].to_string().contains(sysroot_name),
+                !configuration["toolchain"]["sysroot"].is_null(),
+                "cross={cross}: {entry}"
+            );
+            assert_eq!(
+                metadata["toolchain"]["build_flags_per_package"][&package],
+                configuration["build_flags"],
+                "cross={cross}: {package}"
+            );
+        }
+
+        // `tool` builds for the build machine alone: with the feature
+        // `app`'s build edge requests, the build machine's compiler,
+        // and the environment's flags only when they describe that
+        // machine.
+        let tool = configuration("tool");
+        assert!(!built_for_target.contains("tool"), "{database:#}");
+        assert_eq!(tool["features"], serde_json::json!(["fast"]));
+        assert_eq!(
+            tool["build_flags"]["defines"],
+            serde_json::json!(["OFF_RISCV64", "TOOL_CXX_OLD", "TOOL_FAST"])
+        );
+        assert_eq!(
+            tool["build_flags"]["extra_compile_args"],
+            if cross {
+                serde_json::json!([])
+            } else {
+                serde_json::json!(["-DFROM_ENV"])
+            }
+        );
+        assert_eq!(tool["toolchain"]["tools"]["cxx"], host.to_str().unwrap());
+        assert!(tool["toolchain"]["sysroot"].is_null(), "{tool}");
+        tool_host_fingerprints.push(configuration("tool-host")["fingerprint"].clone());
+        // `shared` builds in both contexts, differently under
+        // `--target`; the reports keep the target's.
+        let shared = configuration("shared");
+        let for_build_machine = (entries.iter())
+            .find(|entry| in_build_context(entry) && package_of(entry) == "shared")
+            .unwrap();
+        assert_eq!(planned_defines(for_build_machine), ["-DOFF_RISCV64"]);
+        assert_eq!(
+            shared["build_flags"]["defines"],
+            if cross {
+                serde_json::json!(["ON_RISCV64"])
+            } else {
+                serde_json::json!(["OFF_RISCV64"])
+            }
+        );
+        assert!(!shared["toolchain"]["sysroot"].is_null(), "{shared}");
+        // `sibling` is unselected: it is not built, and reports its
+        // default features.
+        assert!(entries.iter().all(|entry| package_of(entry) != "sibling"));
+        assert_eq!(
+            configuration("sibling")["features"],
+            serde_json::json!(["std"])
+        );
+
+        if !cross {
+            // The environment's flags reach both contexts and are
+            // announced once.
+            for subcommand in ["build", "metadata"] {
+                let output = command(subcommand, &["-v"]).output().unwrap();
+                let stderr = String::from_utf8(output.stderr).unwrap();
+                assert_eq!(stderr.matches("applying CPPFLAGS").count(), 1, "{stderr}");
+            }
+        }
+        if cross {
+            // Without the build machine's tools the reports stand, less
+            // `tool`'s tools and what their compiler would define.
+            let missing = bin.path().join("no-such-compiler");
+            let metadata = run_json(command("metadata", &[]).env("HOST_CXX", &missing));
+            let tool = &package_in(&metadata, "tool")["configuration"];
+            assert_eq!(tool["toolchain"]["tools"], serde_json::json!({}));
+            assert_eq!(
+                tool["build_flags"]["defines"],
+                serde_json::json!(["OFF_RISCV64", "TOOL_FAST"])
+            );
+            // A package of the target context does not need them at all.
+            let output = command("explain", &["build-config", "app"])
+                .env("HOST_CXX", &missing)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(output.status.success(), "{stderr}");
+            assert!(!stderr.contains("build machine"), "{stderr}");
+        }
+
+        for package in ["app", "tool", "shared", "sibling"] {
+            let explained = run_json(&mut command(
+                "explain",
+                &["--format", "json", "build-config", package],
+            ));
+            assert_eq!(
+                explained["configuration"],
+                configuration(package),
+                "{package}"
+            );
+        }
+    }
+    // `tool-host` builds for the build machine from the same inputs
+    // either way: `--target` and its sysroot leave no trace in it.
+    assert!(tool_host_fingerprints[0].is_string());
+    assert_eq!(tool_host_fingerprints[0], tool_host_fingerprints[1]);
 }
 
 /// The build machine's toolchain for a `--target` build is a project

@@ -395,7 +395,8 @@ cxxflags = ["-stdlib=libc++"]
 The conditions read the same detection report `cabin metadata` shows under `toolchain.detected` (see
 [Compiler / tool capability detection](#compiler--tool-capability-detection) below for the family
 ids and [target-dependencies](target-dependencies.md) for the full key semantics and placement
-rules).  Because a matched general or named layer changes the resolved per-package flags, flipping
+rules); a build dependency's read
+[the build machine's](target-dependencies.md#evaluation-context).  Because a matched general or named layer changes the resolved per-package flags, flipping
 a compiler condition - e.g. by upgrading the compiler across a version bound - moves the
 [build configuration fingerprint](#build-configuration-fingerprint) automatically.  On the
 fail-soft commands (`cabin metadata`, `cabin tidy`, `cabin explain build-config`) a failed detection
@@ -500,7 +501,10 @@ is checked before planning.
 `cabin metadata` is fail-soft after toolchain resolution succeeds: detection failures, including
 version-probe timeouts, are logged to stderr and the JSON view's `toolchain.detected` field becomes
 `null`.  Missing required tools are still resolution errors; set `CC` or `CXX`, `AR`, or `[toolchain]` when
-metadata needs to report a build configuration on a machine without the default tool names.
+metadata needs to report a build configuration on a machine without the default tool names.  Under
+`--target`, the build machine's tools matter only to the configuration of a package built as a
+build dependency alone.  They never fail the command or change `toolchain.detected`: when they do
+not resolve, a warning says so and that configuration lists no tools.
 
 ### Determinism and network access
 

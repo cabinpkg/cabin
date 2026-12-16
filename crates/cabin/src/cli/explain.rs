@@ -17,7 +17,7 @@ use crate::cli::{
     ConfigSelectionArgs, ResolveFormat, ToolchainSelectionArgs, WorkspaceSelectionArgs,
     build_selection_request, build_workspace_selection, compiler_wrapper_override_from_args,
     compute_feature_resolution, lockfile_path_for, read_optional_lockfile,
-    resolve_build_configurations, resolve_invocation_manifest, workspace_compiler_wrapper_settings,
+    resolve_invocation_manifest, workspace_compiler_wrapper_settings,
 };
 
 #[derive(Debug, Args)]
@@ -126,7 +126,17 @@ pub(crate) fn explain(
         Some(&platform),
         &std::collections::BTreeSet::new(),
     )?;
-    let included = crate::cli::included_in_either_context(&graph, &feature_resolution, &platform)?;
+    let build_machine = cabin_core::TargetPlatform::current();
+    let build_features = cabin_feature::resolve_build_context_features(
+        &graph,
+        &feature_resolution,
+        Some(&platform),
+        Some(&build_machine),
+    )?;
+    let included: std::collections::BTreeSet<usize> = (feature_resolution.included)
+        .union(&build_features.included)
+        .copied()
+        .collect();
 
     let explanation = match &args.command {
         ExplainCommand::Package { name } => {
@@ -200,13 +210,33 @@ pub(crate) fn explain(
                     reporter,
                 },
             )?;
-            let configurations = resolve_build_configurations(
-                &graph,
-                &feature_resolution,
-                &inspection.profile,
-                &prep.toolchain_summary,
-                &prep.build_flags,
-                args.toolchain.no_pch,
+            // Only the package asked about needs the build context's answer.
+            let build_machine_only = graph
+                .index_of(name)
+                .filter(|idx| {
+                    build_features.included.contains(idx)
+                        && !feature_resolution.included.contains(idx)
+                })
+                .into_iter()
+                .collect();
+            let (_, configurations) = crate::cli::build_prep::resolve_inspection_configurations(
+                &crate::cli::build_prep::InspectionConfigInputs {
+                    graph: &graph,
+                    effective_config: &effective_config,
+                    features: &feature_resolution,
+                    build_features: &build_features,
+                    build_machine_only: &build_machine_only,
+                    build_machine: &build_machine,
+                    cross: args.toolchain.target.is_some(),
+                    profile: &inspection.profile,
+                    toolchain: &inspection.toolchain,
+                    detection: inspection.detection.as_ref(),
+                    toolchain_summary: &prep.toolchain_summary,
+                    compiler_wrapper: prep.compiler_wrapper.as_ref(),
+                    no_pch: args.toolchain.no_pch,
+                    reporter,
+                },
+                prep.build_flags,
             )?;
             let config = cabin_explain::explain_build_config(&configurations, &graph, name)?;
             // Rendered outside `Explanation` so the JSON matches

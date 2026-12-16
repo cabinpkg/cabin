@@ -136,7 +136,9 @@ The query splits on its *last* `/`, so a scoped package's feature is `fmtlib/fmt
 Reports the resolved build configuration for the package: profile, toolchain (with the same
 per-tool source labels metadata uses, and an explicit sysroot as written), build flags (with profile / manifest / condition overlays),
 enabled features, and the SHA-256 fingerprint of the configuration.  A future cache layer would key
-on this value.
+on this value.  For a package that build dependencies reach,
+[the evaluation context](target-dependencies.md#evaluation-context) says which of its builds the
+configuration describes.
 
 The JSON shape wraps the per-package `configuration` document under a top-level
 `{"kind": "build-config", "package", "configuration": ...}` envelope so the inner shape matches what
@@ -175,10 +177,11 @@ does not make two machines, or two checkouts, print the same output:
   `cabin explain build-config --format json` report the tools and per-package flags they resolve,
   and those values enter each package's configuration fingerprint.
 - **Detected tools.**  `cabin metadata` and `cabin explain build-config` probe the selected
-  compilers, the archiver, and any configured compiler wrapper.
+  compilers, the archiver, and any configured compiler wrapper, and under `--target` the build
+  machine's compilers and archiver when a package they report builds only as a build dependency.
   [Compiler-conditioned flags](toolchains.md#compiler-conditioned-flags) follow what the probes
-  find, and `cabin metadata --format json` reports the results, along with any Apple SDK path it
-  detects.
+  find, and `cabin metadata --format json` reports the selected tools' results, along with any
+  Apple SDK path it detects.
 - **Paths.**  In JSON, `cabin metadata` prints absolute paths, and `cabin tree`,
   `cabin explain package`, and `cabin explain source` include the directory of a patched package in
   its provenance.  Relative build and cache directories resolve as [`[paths]`](config.md#paths)
