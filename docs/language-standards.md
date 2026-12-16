@@ -10,7 +10,7 @@ This document is the canonical specification.
 
 ## Manifest fields
 
-Four kebab-case standard fields plus the `gnu-extensions` boolean, accepted at both `[package]` and
+Four kebab-case standard fields plus `gnu-extensions`, accepted at both `[package]` and
 `[target.<name>]` level:
 
 ```toml
@@ -47,12 +47,19 @@ gnu-extensions = true             # GNU-extension dialect for this target
   targets (they are allowed, and inert, in packages without any).  The special value `"none"`
   declares that the target's headers are not consumable from that language at all; it is valid
   only on these two fields.
-- `gnu-extensions` - whether the target's sources rely on GNU language extensions.  A plain boolean
-  (no `{ workspace = true }` form), defaulting to `false`; a target-level value overrides the
-  package-level one.  It affects only which compiler flag spelling the standard lowers to
-  (`-std=gnu++20` instead of `-std=c++20` on GCC/Clang; see [Flag lowering](#flag-lowering)) and
-  never participates in interface compatibility.  On the MSVC dialect it is rejected at planning
-  time - `cl.exe` has no GNU dialect mode - never silently ignored.
+- `gnu-extensions` - whether the target's sources compile in the compiler's GNU dialect: `false`
+  (the default), `true`, or `"if-available"`, with no `{ workspace = true }` form; any other
+  value is a manifest error.  A target-level value overrides the package-level one.  It affects
+  only which compiler flag spelling the standard lowers to (`-std=gnu++20` instead of
+  `-std=c++20` on GCC/Clang; see [Flag lowering](#flag-lowering)) and never participates in
+  interface compatibility.
+  - `true` states that the sources need GNU extensions.  On the MSVC dialect a target that
+    compiles sources with it is rejected at planning time - `cl.exe` has no GNU dialect mode -
+    never silently ignored.
+  - `"if-available"` states that the sources build in the compiler's GNU dialect where it has one,
+    and in its own dialect elsewhere - the usual shape of a C library built with CMake's default
+    `C_EXTENSIONS ON` and `#ifdef _MSC_VER` branches for MSVC.  It lowers like `true` on
+    GCC/Clang and like `false` on the MSVC dialect.
 
 Mental model: `c-standard` / `cxx-standard` set how the target is compiled **and** double as its
 interface requirement unless `interface-*` overrides them.  Declare `interface-*` when the
@@ -112,7 +119,7 @@ identifiers.
 
 Ordering is the plain chronological chain per language (in particular `c11 < c17`).  GNU dialect
 spellings (`gnu11`, `gnu++20`, …) are not standard values - GNU extensions are the orthogonal
-per-target `gnu-extensions` boolean - so they are rejected as ordinary unknown values.
+per-target `gnu-extensions` setting - so they are rejected as ordinary unknown values.
 
 Two further shapes get dedicated diagnostics instead of the generic unknown-value error:
 
@@ -173,14 +180,15 @@ The standard never appears in `[profile]` flags; the dialect layer spells it:
 
 | Dialect | Spelling |
 | --- | --- |
-| GCC / Clang | `-std=<value>` (e.g. `-std=c++20`); with `gnu-extensions = true`, the GNU spelling of the same ISO level (`-std=gnu++20`, `-std=gnu17`) |
-| MSVC (`cl` / `clang-cl`) | `/std:<value>` - only `c11`, `c17`, `c++14`, `c++17`, `c++20` have stable flags |
+| GCC / Clang | `-std=<value>` (e.g. `-std=c++20`); with `gnu-extensions = true` or `"if-available"`, the GNU spelling of the same ISO level (`-std=gnu++20`, `-std=gnu17`) |
+| MSVC (`cl` / `clang-cl`) | `/std:<value>` - only `c11`, `c17`, `c++14`, `c++17`, `c++20` have stable flags; `gnu-extensions = "if-available"` adds nothing |
 
 The GNU spelling is produced by the dialect layer at lowering time from the target's ISO level and
 its effective `gnu-extensions` value - strictly per target, so two targets in one build may differ
 in both.  Standards without a stable MSVC flag (C89/C99/C23, C++98/11/23/26) are rejected before
-the build on the MSVC dialect, as is any target with `gnu-extensions = true` (`cl.exe` has no GNU
-dialect mode; remove the field or build with GCC/Clang).  A C++ compile on `cl` also passes
+the build on the MSVC dialect, as is any compile of a target with `gnu-extensions = true` (`cl.exe` has no GNU
+dialect mode; remove the field, use `"if-available"` if the sources also build without GNU
+extensions, or build with GCC/Clang).  A C++ compile on `cl` also passes
 `/Zc:__cplusplus`, so `__cplusplus` names the selected standard (see
 [Windows / MSVC](toolchains.md#windows--msvc) for the `cl` versions it needs).
 `compile_commands.json` records the same
@@ -282,8 +290,11 @@ deliberately unvalidated injection point (see [Not supported](#not-supported)).
 The effective standards (package level plus every target, implementation and interface) are folded
 into the [build-configuration fingerprint](toolchains.md#build-configuration-fingerprint) under a
 labeled `language-standards` section - values only; provenance labels do not move the fingerprint.
-A target's effective `gnu-extensions` contributes a line only when `true`, so the default moves
-nothing.
+A target's effective `gnu-extensions` contributes a line only when `true` or `"if-available"`, so
+the default moves nothing.  The two values contribute the same line, because they lower to the
+same command on every dialect where `true` builds; on the MSVC dialect `"if-available"` still moves
+the fingerprint away from `false`, which lowers the same, because the fingerprint hashes the
+requested tools rather than the compiler detected for them.
 
 ## Metadata
 
@@ -313,8 +324,8 @@ reports no entry at all - there is no built-in default.  A workspace-inherited v
 standards alike.  `interface_*` keys appear only on `library` / `shared-library` / `header-only` targets; their
 `requirement` is the `{ min, max }` pair (an explicit `"none"` reports as the string `"none"`),
 with `max` present exactly when the requirement is bounded.  `gnu_extensions` is the target's
-effective value and appears only when `true`.  The block is deterministic and additive to the
-stable metadata contract.
+effective value as declared - `true` or `"if-available"` - and is omitted when `false`.  The block
+is deterministic and additive to the stable metadata contract.
 
 `cabin package` / `cabin publish` preserve manifest-declared standard fields in the canonical
 per-version metadata, and the index loaders round-trip them opaquely (older index entries without

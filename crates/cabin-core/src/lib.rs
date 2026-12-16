@@ -74,7 +74,7 @@ pub use error::ValidationError;
 pub use experimental::{ExperimentalFeature, ExperimentalFeatures, UnknownExperimentalFeature};
 pub use index_standards::{StandardsMetadata, TargetStandards};
 pub use language_standard::{
-    CStandard, CxxStandard, InterfaceRequirement, InterfaceStandard,
+    CStandard, CxxStandard, GnuExtensions, InterfaceRequirement, InterfaceStandard,
     InterfaceStandardContradiction, InterfaceStandardSource, LanguageStandard,
     LanguageStandardParseError, LanguageStandardSettings, LanguageStandardSource,
     LanguageStandardsSummary, ResolvedLanguageStandards, ResolvedStandard, StandardDeclaration,

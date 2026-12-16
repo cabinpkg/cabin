@@ -2249,7 +2249,7 @@ mod tests {
     /// per-target flags survive.
     #[test]
     fn loads_standards_table() {
-        use cabin_core::{CStandard, CxxStandard, Requirement};
+        use cabin_core::{CStandard, CxxStandard, GnuExtensions, Requirement};
         let dir = TempDir::new().unwrap();
         dir.child("mixed.json")
             .write_str(
@@ -2270,7 +2270,8 @@ mod tests {
                                 "clib": {
                                     "gnu-extensions": true,
                                     "interface": { "c": { "min": "c11" } }
-                                }
+                                },
+                                "portable": { "gnu-extensions": "if-available" }
                             }
                         }
                     }
@@ -2289,17 +2290,22 @@ mod tests {
         assert_eq!(cxxlib.interface_c, Requirement::Forbidden);
         assert_eq!(cxxlib.interface_cxx, Requirement::Min(CxxStandard::Cxx17));
         assert!(!cxxlib.header_only);
-        assert!(!cxxlib.gnu_extensions);
+        assert_eq!(cxxlib.gnu_extensions, GnuExtensions::Off);
 
         let hdr = &meta.standards.targets["hdr"];
         assert!(hdr.header_only);
         assert_eq!(hdr.interface_cxx, Requirement::Min(CxxStandard::Cxx20));
 
         let clib = &meta.standards.targets["clib"];
-        assert!(clib.gnu_extensions);
+        assert_eq!(clib.gnu_extensions, GnuExtensions::On);
         assert_eq!(clib.interface_c, Requirement::Min(CStandard::C11));
         // Omitted `c++` key means unconstrained for that language.
         assert_eq!(clib.interface_cxx, Requirement::Unconstrained);
+
+        assert_eq!(
+            meta.standards.targets["portable"].gnu_extensions,
+            GnuExtensions::IfAvailable
+        );
     }
 
     /// A published `links` table parses into the typed per-target

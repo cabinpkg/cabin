@@ -239,10 +239,10 @@ pub(crate) struct RawPackage {
     #[serde(default, rename = "interface-cxx-standard")]
     pub(crate) interface_cxx_standard: Option<RawStandardField>,
     /// `[package]`-level default for the per-target `gnu-extensions`
-    /// boolean.  Plain boolean only - no `{ workspace = true }`
-    /// marker form.
+    /// setting: `true`, `false`, or `"if-available"` - no
+    /// `{ workspace = true }` marker form.
     #[serde(default, rename = "gnu-extensions")]
-    pub(crate) gnu_extensions: Option<bool>,
+    pub(crate) gnu_extensions: Option<cabin_core::GnuExtensions>,
     /// `[package.upstream]` - optional machine-verifiable upstream
     /// provenance.  Validated into a typed
     /// `cabin_core::UpstreamProvenance` by the parser.
@@ -378,7 +378,7 @@ pub(crate) struct RawTarget {
     /// Per-target `gnu-extensions` override (target ▶ package ▶
     /// `false`).
     #[serde(default, rename = "gnu-extensions")]
-    pub(crate) gnu_extensions: Option<bool>,
+    pub(crate) gnu_extensions: Option<cabin_core::GnuExtensions>,
     /// Native-library identity claim; validated (grammar, kind,
     /// per-package uniqueness) by `cabin_core::Package`.
     #[serde(default)]

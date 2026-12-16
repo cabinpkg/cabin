@@ -809,7 +809,7 @@ mod tests {
             "fmt".to_owned(),
             TargetStandards {
                 header_only: false,
-                gnu_extensions: true,
+                gnu_extensions: cabin_core::GnuExtensions::On,
                 interface_c: Requirement::Forbidden,
                 interface_cxx: Requirement::Min(CxxStandard::Cxx20),
             },

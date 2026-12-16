@@ -400,12 +400,12 @@ pub enum PlannedStandardError {
         standard: &'static str,
     },
 
-    /// An MSVC-dialect compile belongs to a target that enables
-    /// `gnu-extensions`.
+    /// An MSVC-dialect compile belongs to a target with
+    /// `gnu-extensions = true`.
     /// `cl.exe` has no GNU dialect mode, so the flag cannot be
     /// honored and is never silently ignored.
     #[error(
-        "target `{target}` enables `gnu-extensions`, but this compiler has no GNU dialect mode; remove `gnu-extensions` or build with a GCC/Clang toolchain"
+        "target `{target}` enables `gnu-extensions`, but this compiler has no GNU dialect mode; remove `gnu-extensions`, set it to `\"if-available\"` if the sources also build without GNU extensions, or build with a GCC/Clang toolchain"
     )]
     GnuExtensionsUnsupportedOnMsvcDialect { target: String },
 

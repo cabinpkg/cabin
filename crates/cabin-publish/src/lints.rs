@@ -403,7 +403,7 @@ mod tests {
     ) -> TargetStandards {
         TargetStandards {
             header_only: false,
-            gnu_extensions: false,
+            gnu_extensions: cabin_core::GnuExtensions::Off,
             interface_c,
             interface_cxx,
         }
