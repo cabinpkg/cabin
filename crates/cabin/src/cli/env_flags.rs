@@ -74,19 +74,19 @@ where
     Ok(build_flags)
 }
 
-/// The environment's flags alone, for each primary package: what
-/// [`augment_build_flags_with_env`] adds to a package's own.
-pub(crate) fn env_build_flags<F>(
+/// [`augment_build_flags_with_env`] without its report, for the flags
+/// of a second context the same environment reaches.
+pub(crate) fn add_env_build_flags<F>(
     graph: &PackageGraph,
+    mut build_flags: HashMap<usize, ResolvedProfileFlags>,
     env: F,
 ) -> Result<HashMap<usize, ResolvedProfileFlags>>
 where
     F: Fn(&str) -> Option<std::ffi::OsString>,
 {
     let parsed = parse_env_build_flags(&env).map_err(format_parse_error)?;
-    let mut flags = HashMap::new();
-    apply_to_primary_packages(graph, &mut flags, &parsed);
-    Ok(flags)
+    apply_to_primary_packages(graph, &mut build_flags, &parsed);
+    Ok(build_flags)
 }
 
 fn format_parse_error(err: EnvBuildFlagsError) -> anyhow::Error {

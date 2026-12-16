@@ -268,7 +268,10 @@ the package declared features:
 Selection flags passed to `cabin metadata` flow into the configuration block exactly the way they do
 for `cabin build`.  A package the selection reaches carries the features enabled on it - the
 selection flags on selected packages plus every local dependency edge's requests; a package outside the
-selection, such as an unselected workspace member, shows its declared defaults.
+selection, such as an unselected workspace member, shows its declared defaults.  A package that
+build dependencies reach can build twice with different features;
+[the evaluation context](target-dependencies.md#evaluation-context) says which build the block
+describes.
 
 ## Package metadata and registry preservation
 

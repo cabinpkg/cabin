@@ -13,15 +13,15 @@ use cabin_lockfile::Lockfile;
 use cabin_workspace::PackageGraph;
 
 use crate::cli::build_prep::{
-    InspectionPrep, resolve_compiler_wrapper_layered, resolve_inspection_prep,
+    InspectionConfigInputs, InspectionPrep, resolve_compiler_wrapper_layered,
+    resolve_inspection_configurations, resolve_inspection_prep,
 };
 use crate::cli::term_verbosity::Reporter;
 use crate::cli::{
     ManifestArgs, ResolveFormat, augment_build_flags, build_selection_request,
     build_workspace_selection, compiler_wrapper_override_from_args, compute_feature_resolution,
-    lockfile_path_for, read_optional_lockfile, resolve_build_configurations,
-    resolve_invocation_manifest, resolve_per_package_build_flags,
-    workspace_compiler_wrapper_settings,
+    lockfile_path_for, read_optional_lockfile, resolve_invocation_manifest,
+    resolve_per_package_build_flags, workspace_compiler_wrapper_settings,
 };
 
 /// Top-level `cabin metadata --format json` document.
@@ -622,13 +622,24 @@ pub(crate) fn metadata(args: &ManifestArgs, reporter: Reporter) -> Result<()> {
         detection_report.as_ref(),
     );
     let build_flags = augment_build_flags(&graph, build_flags, reporter)?;
-    let configurations = resolve_build_configurations(
-        &graph,
-        &feature_resolution,
-        &profile,
-        &toolchain_summary,
-        &build_flags,
-        args.toolchain.no_pch,
+    let (build_flags, configurations) = resolve_inspection_configurations(
+        &InspectionConfigInputs {
+            graph: &graph,
+            effective_config: &effective_config,
+            features: &feature_resolution,
+            build_features: &build_features,
+            build_machine_only: &build_machine_only,
+            build_machine: &build_machine,
+            cross: args.toolchain.target.is_some(),
+            profile: &profile,
+            toolchain: &toolchain,
+            detection: detection_report.as_ref(),
+            toolchain_summary: &toolchain_summary,
+            compiler_wrapper: compiler_wrapper.as_ref(),
+            no_pch: args.toolchain.no_pch,
+            reporter,
+        },
+        build_flags,
     )?;
     let resolver_incompatible_standards =
         crate::cli::config::resolve_incompatible_standards_sourced(&effective_config)?;

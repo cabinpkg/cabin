@@ -7,9 +7,8 @@
 //! wrapper, then folds them into a [`cabin_core::ToolchainSummary`].
 //! [`resolve_build_prep`] is the single home for that fail-hard
 //! sequence so a change to how those inputs are assembled lands in one
-//! place.  The caller keeps its own `resolve_build_configurations` call
-//! (it needs the per-command package selection, which is computed at
-//! the call site) and threads [`BuildPrep`] into it.
+//! place.  `cabin explain build-config` threads [`BuildPrep`] into
+//! [`resolve_inspection_configurations`].
 //!
 //! Scope: [`resolve_build_prep`] owns only the part *after* the
 //! caller has resolved (and, for the building commands, detected /
@@ -70,7 +69,7 @@ pub(crate) struct BuildConfigInputs<'a> {
 /// The resolved per-package flags, compiler wrapper, and the
 /// toolchain summary they fold into.  The caller feeds
 /// `toolchain_summary` + `build_flags` into
-/// `resolve_build_configurations`, and threads `build_flags` +
+/// [`resolve_inspection_configurations`], or threads `build_flags` +
 /// `compiler_wrapper` into the planner.
 pub(crate) struct BuildPrep {
     pub build_flags: HashMap<usize, cabin_core::ResolvedProfileFlags>,
@@ -178,6 +177,109 @@ pub(crate) fn resolve_inspection_prep(
         detection,
         sysroot,
     })
+}
+
+/// What [`resolve_inspection_configurations`] reads beside the target
+/// context's per-package flags.
+pub(crate) struct InspectionConfigInputs<'a> {
+    pub graph: &'a PackageGraph,
+    pub effective_config: &'a cabin_config::EffectiveConfig,
+    /// The target context's features.
+    pub features: &'a cabin_feature::FeatureResolution,
+    /// The build context's features.
+    pub build_features: &'a cabin_feature::FeatureResolution,
+    /// The packages to report in the build context: ones only build
+    /// dependencies reach.
+    pub build_machine_only: &'a BTreeSet<usize>,
+    pub build_machine: &'a cabin_core::TargetPlatform,
+    /// Whether `--target` names the platform.
+    pub cross: bool,
+    pub profile: &'a cabin_core::ResolvedProfile,
+    /// The target context's toolchain, detection, and summary.
+    pub toolchain: &'a cabin_core::ResolvedToolchain,
+    pub detection: Option<&'a cabin_core::ToolchainDetectionReport>,
+    pub toolchain_summary: &'a cabin_core::ToolchainSummary,
+    pub compiler_wrapper: Option<&'a cabin_core::ResolvedCompilerWrapper>,
+    pub no_pch: bool,
+    pub reporter: Reporter,
+}
+
+/// The per-package flags and configurations `cabin metadata` and
+/// `cabin explain build-config` report.  Every package takes the target
+/// context's (`build_flags`), except those in `build_machine_only`:
+/// they take the build context's, as [`plan_build_context`] builds
+/// them, with their own features, `cfg(...)` evaluated for the build
+/// machine, and the build machine's tools, and with no `--target`
+/// triple or sysroot.
+pub(crate) fn resolve_inspection_configurations(
+    inputs: &InspectionConfigInputs<'_>,
+    mut build_flags: HashMap<usize, cabin_core::ResolvedProfileFlags>,
+) -> Result<(
+    HashMap<usize, cabin_core::ResolvedProfileFlags>,
+    HashMap<usize, cabin_core::BuildConfiguration>,
+)> {
+    let graph = inputs.graph;
+    let mut configurations = resolve_build_configurations(
+        graph,
+        inputs.features,
+        inputs.profile,
+        inputs.toolchain_summary,
+        &build_flags,
+        inputs.no_pch,
+    )?;
+    if inputs.build_machine_only.is_empty() {
+        return Ok((build_flags, configurations));
+    }
+    // The build machine's tools are fail-soft, resolution included: a
+    // machine that cannot build the build dependencies still inspects
+    // them, and reports no tools for them.
+    let (build_machine_toolchain, build_machine_detection);
+    let (toolchain, detection) = if inputs.cross {
+        build_machine_toolchain =
+            resolve_build_machine_toolchain(graph, inputs.effective_config, inputs.build_machine)
+                .map_err(|err| inputs.reporter.warning(format_args!("{err:#}")))
+                .ok();
+        build_machine_detection = build_machine_toolchain.as_ref().and_then(|toolchain| {
+            cabin_toolchain::detect_toolchain(toolchain, &cabin_toolchain::ProcessRunner)
+                .map_err(|err| {
+                    inputs.reporter.warning(format_args!(
+                        "toolchain detection failed for the build machine: {:#}",
+                        anyhow::Error::new(err)
+                    ));
+                })
+                .ok()
+        });
+        (
+            build_machine_toolchain.as_ref(),
+            build_machine_detection.as_ref(),
+        )
+    } else {
+        (Some(inputs.toolchain), inputs.detection)
+    };
+    let (context_flags, _) = resolve_per_package_build_flags(
+        graph,
+        inputs.profile,
+        inputs.build_machine,
+        inputs.build_features,
+        detection,
+    );
+    let mut context_flags = augment_build_context_flags(graph, context_flags, inputs.cross)?;
+    let summary = toolchain.map_or_else(Default::default, |toolchain| {
+        cabin_core::ToolchainSummary::from_resolved_parts(toolchain, inputs.compiler_wrapper)
+    });
+    let mut context_configurations = resolve_build_configurations(
+        graph,
+        inputs.build_features,
+        inputs.profile,
+        &summary,
+        &context_flags,
+        inputs.no_pch,
+    )?;
+    for idx in inputs.build_machine_only {
+        build_flags.extend(context_flags.remove_entry(idx));
+        configurations.extend(context_configurations.remove_entry(idx));
+    }
+    Ok((build_flags, configurations))
 }
 
 /// The sysroot a command builds with, and where it came from.
@@ -885,7 +987,6 @@ pub(crate) fn prepare_workspace_with(
             profile: &profile,
             toolchain: context_toolchain,
             detection: context_detection,
-            reporter,
         })?)
     };
 
@@ -1003,11 +1104,7 @@ fn needed_build_scripts(
         ))?;
         found.retain(|&(package, build_context, _)| build_context || planned.contains(&package));
     }
-    let flags = if context.cross {
-        HashMap::new()
-    } else {
-        crate::cli::env_flags::env_build_flags(&prepared.graph, |k| std::env::var_os(k))?
-    };
+    let flags = augment_build_context_flags(&prepared.graph, HashMap::new(), context.cross)?;
     found
         .into_iter()
         .map(|(package, build_context, source)| {
@@ -1058,7 +1155,22 @@ struct BuildContextInputs<'a> {
     profile: &'a cabin_core::ResolvedProfile,
     toolchain: cabin_core::ResolvedToolchain,
     detection: cabin_core::ToolchainDetectionReport,
-    reporter: Reporter,
+}
+
+/// [`augment_build_flags`] for the build context's `build_flags`.
+/// Environment flags describe the target platform; they reach the
+/// build context only when it is the same build, and the target
+/// context has reported them by then.
+fn augment_build_context_flags(
+    graph: &PackageGraph,
+    build_flags: HashMap<usize, cabin_core::ResolvedProfileFlags>,
+    cross: bool,
+) -> Result<HashMap<usize, cabin_core::ResolvedProfileFlags>> {
+    if cross {
+        Ok(build_flags)
+    } else {
+        crate::cli::env_flags::add_env_build_flags(graph, build_flags, |k| std::env::var_os(k))
+    }
 }
 
 /// Prepare the build context's plan inputs: its roots, features, and
@@ -1072,18 +1184,7 @@ fn build_context_prep(inputs: BuildContextInputs<'_>) -> Result<BuildContextPrep
         inputs.features,
         Some(&inputs.detection),
     );
-    // Environment flags describe the target platform; they reach the
-    // build context only when it is the same build.
-    let build_flags = if inputs.cross {
-        build_flags
-    } else {
-        crate::cli::env_flags::augment_build_flags_with_env(
-            graph,
-            build_flags,
-            |k| std::env::var_os(k),
-            inputs.reporter,
-        )?
-    };
+    let build_flags = augment_build_context_flags(graph, build_flags, inputs.cross)?;
     let enabled_features = super::enabled_features_by_package(inputs.features);
     let mut roots = BTreeSet::new();
     let mut edges = Vec::new();
@@ -1116,22 +1217,16 @@ fn build_context_prep(inputs: BuildContextInputs<'_>) -> Result<BuildContextPrep
     })
 }
 
-/// Resolve and detect the build machine's toolchain for a `--target`
-/// build's build context.  `HOST_CC`, `HOST_CXX`, and `HOST_AR` stand
-/// in for `CC`, `CXX`, and `AR`, and the manifest's `[toolchain]`
-/// tables apply as evaluated for the build machine; the CLI flags, the
-/// environment's `CC`, `CXX`, and `AR`, and config describe the target.
-fn build_machine_toolchain(
+/// Resolve the build machine's toolchain for a `--target` build's
+/// build context.  `HOST_CC`, `HOST_CXX`, and `HOST_AR` stand in for
+/// `CC`, `CXX`, and `AR`, and the manifest's `[toolchain]` tables apply
+/// as evaluated for the build machine; the CLI flags, the environment's
+/// `CC`, `CXX`, and `AR`, and config describe the target.
+fn resolve_build_machine_toolchain(
     graph: &PackageGraph,
     effective_config: &cabin_config::EffectiveConfig,
     build_machine: &cabin_core::TargetPlatform,
-    platform: &cabin_core::TargetPlatform,
-    target: &cabin_core::ToolchainDetectionReport,
-) -> Result<(
-    cabin_core::ResolvedToolchain,
-    cabin_core::ToolchainDetectionReport,
-)> {
-    cabin_toolchain::check_build_machine_beside(target, platform, build_machine)?;
+) -> Result<cabin_core::ResolvedToolchain> {
     let manifest = workspace_toolchain_settings(graph);
     let selection = cabin_core::ToolchainSelection::default();
     let mut inputs =
@@ -1148,6 +1243,23 @@ fn build_machine_toolchain(
         "failed to resolve the build machine's toolchain for `[build-dependencies]` (set HOST_CC, HOST_CXX, and HOST_AR to choose it)",
     )?;
     ensure_toolchain_may_run(graph, effective_config, &toolchain, true)?;
+    Ok(toolchain)
+}
+
+/// [`resolve_build_machine_toolchain`], then detect it and check it can
+/// build beside the `target` toolchain.
+fn build_machine_toolchain(
+    graph: &PackageGraph,
+    effective_config: &cabin_config::EffectiveConfig,
+    build_machine: &cabin_core::TargetPlatform,
+    platform: &cabin_core::TargetPlatform,
+    target: &cabin_core::ToolchainDetectionReport,
+) -> Result<(
+    cabin_core::ResolvedToolchain,
+    cabin_core::ToolchainDetectionReport,
+)> {
+    cabin_toolchain::check_build_machine_beside(target, platform, build_machine)?;
+    let toolchain = resolve_build_machine_toolchain(graph, effective_config, build_machine)?;
     let report = cabin_toolchain::detect_toolchain(&toolchain, &cabin_toolchain::ProcessRunner)
         .context("failed to detect the build machine's toolchain for `[build-dependencies]`")?;
     cabin_toolchain::check_build_machine_compilers(
@@ -1802,7 +1914,7 @@ pub(crate) fn augment_build_flags(
 /// dependency edge's requests; one outside the selection, such as an
 /// unselected workspace sibling, shows its declared defaults.  Under
 /// `no_pch` (`--no-pch`) no target has a precompiled header.
-pub(crate) fn resolve_build_configurations(
+fn resolve_build_configurations(
     graph: &PackageGraph,
     features: &cabin_feature::FeatureResolution,
     profile: &cabin_core::ResolvedProfile,
