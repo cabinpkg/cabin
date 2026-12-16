@@ -301,8 +301,7 @@ Default `--manifest-path` is `cabin.toml`, default `--output-dir` is `dist`, def
 cabin publish --dry-run \
   [--manifest-path <path>... | --manifest-path-file <path>] \
   [--output-dir <path>] \
-  [--no-verify | --record <path>] \
-  [--keep-going] \
+  [--no-verify | [--record <path>] [--keep-going] [--fetch-first]] \
   [--format human|json]
 ```
 
@@ -386,6 +385,24 @@ dev-dependencies do not, and a published package in between is not looked throug
 behind one is verified, and fails, instead.  It ends by listing each package that failed, with
 the code of its error (`no code` when there is none), and each that was skipped, and fails.
 Nothing is written, the `--record` file included, unless every package verified.
+
+A [port](#port-consumer-tests) otherwise downloads the upstream archive it pins when its turn to be
+verified comes, so one that cannot be had may fail a long batch at its end.  With `--fetch-first`,
+a dry-run puts the upstream archive of every port of the invocation in the artifact cache the
+user's configuration names before it verifies any package, and the verifications then read that
+cache; a consumer package whose own `.cabin/config.toml` names another cache still downloads into
+it.  An archive the cache already holds is not downloaded.  Each other is downloaded as a build
+downloads it ([mirrors](config.md#upstream) first, then its URL, under the retries and limits of
+the [materialization pipeline](foundation-ports.md#materialization-pipeline)), once for the ports
+that declare the same URL, checksum, and format.  Ports that pin the same bytes at different URLs
+are downloaded separately, so with a cold cache and no mirror every declared URL is asked.  Up
+to eight archives download at once, four of them from one host, going by the hosts of the
+declared URLs.  A failed archive stops none of the others.  When any failed, nothing is
+verified: the dry-run reports each failure, lists every port whose archive failed with the code
+of its error, a line for each as `--keep-going` lists a package that failed, and fails.
+[Offline](environment-variables.md), an archive the cache lacks is such a failure, even where a
+build would find the tree it rebuilt from that archive still in the cache.  Packages the ports
+depend on in the registry are still fetched as their builds need them.
 
 - No test target of the package is built or run, and dev-dependencies are not resolved.
 - Registry dependencies are read from the registry the publish targets: the `--registry-dir`

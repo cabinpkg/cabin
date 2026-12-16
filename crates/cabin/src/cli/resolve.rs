@@ -1277,21 +1277,8 @@ fn build_fetch_plan(
     lockfile: &Lockfile,
     request: &ArtifactPipelineRequest<'_>,
 ) -> Result<FetchPlan> {
-    let reporter = request.reporter;
-    let download_upstream = (!request.offline).then(|| {
-        let mirrors = request.upstream_mirrors.to_vec();
-        std::sync::Arc::new(move |upstream: &UpstreamProvenance, dest: &Path| {
-            let deadline = std::time::Instant::now() + cabin_index_http::upstream::TRANSFER_CAP;
-            Ok(cabin_index_http::upstream::fetch_mirrored(
-                &mirrors,
-                upstream.checksum().hex(),
-                upstream.url().as_str(),
-                dest,
-                deadline,
-                &mut |notice| reporter.warning(notice),
-            )?)
-        }) as std::sync::Arc<cabin_artifact::DownloadUpstream>
-    });
+    let download_upstream =
+        (!request.offline).then(|| upstream_download(request.upstream_mirrors, request.reporter));
     let mut entries = Vec::new();
     for resolved in &output.packages {
         // Local selections (a `[patch]` fork reached through a
@@ -1389,6 +1376,26 @@ fn build_fetch_plan(
         });
     }
     Ok(FetchPlan { entries })
+}
+
+/// The download of the upstream archive a recipe pins: from `mirrors`
+/// first, warning of each retry and each mirror that failed.
+pub(crate) fn upstream_download(
+    mirrors: &[String],
+    reporter: Reporter,
+) -> std::sync::Arc<cabin_artifact::DownloadUpstream> {
+    let mirrors = mirrors.to_vec();
+    std::sync::Arc::new(move |upstream: &UpstreamProvenance, dest: &Path| {
+        let deadline = std::time::Instant::now() + cabin_index_http::upstream::TRANSFER_CAP;
+        Ok(cabin_index_http::upstream::fetch_mirrored(
+            &mirrors,
+            upstream.checksum().hex(),
+            upstream.url().as_str(),
+            dest,
+            deadline,
+            &mut |notice| reporter.warning(notice),
+        )?)
+    })
 }
 
 pub(crate) fn lockfile_path_for(manifest_path: &Path) -> PathBuf {

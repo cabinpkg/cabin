@@ -470,12 +470,8 @@ fn ensure_upstream(
     upstream: &UpstreamProvenance,
     frozen: bool,
 ) -> Result<PathBuf, ArtifactError> {
-    static UNLOCKED: Mutex<()> = Mutex::new(());
-    let hex = upstream.checksum().hex();
     let cached = cache.upstream_path(upstream);
-    let hit =
-        || -> Result<bool, ArtifactError> { Ok(cached.is_file() && hash_file(&cached)? == hex) };
-    if hit()? {
+    if upstream_cached(&cached, upstream)? {
         return Ok(cached);
     }
     if frozen {
@@ -483,32 +479,221 @@ fn ensure_upstream(
     }
     // One downloads an archive that several recipes miss at once, and
     // the others take it.
-    let _turn = take_turn(&cached, &UNLOCKED)?;
-    if hit()? {
+    let _turn = take_turn(&cached, &UPSTREAM_UNLOCKED)?;
+    if upstream_cached(&cached, upstream)? {
         return Ok(cached);
     }
+    fill_upstream(&entry.name, &entry.version, upstream, &cached, |staging| {
+        stage_upstream(entry, fetch, upstream, staging)
+    })?;
+    Ok(cached)
+}
+
+/// [`take_turn`]'s in-process turn for an upstream archive.
+static UPSTREAM_UNLOCKED: Mutex<()> = Mutex::new(());
+
+/// Whether `cached` holds the archive `upstream` pins.
+fn upstream_cached(cached: &Path, upstream: &UpstreamProvenance) -> Result<bool, ArtifactError> {
+    Ok(cached.is_file() && hash_file(cached)? == upstream.checksum().hex())
+}
+
+/// Have `stage` write the archive `upstream` pins, for the package
+/// `name` `version`, into a directory of this call alone, and move it
+/// to `cached` only once it hashes to the pin.
+fn fill_upstream(
+    name: &PackageName,
+    version: &semver::Version,
+    upstream: &UpstreamProvenance,
+    cached: &Path,
+    stage: impl FnOnce(&Path) -> Result<(), ArtifactError>,
+) -> Result<(), ArtifactError> {
     let io_error = |source| ArtifactError::Io {
-        path: cached.clone(),
+        path: cached.to_path_buf(),
         source,
     };
-    let parent = cached.parent().unwrap_or(&cached);
+    let parent = cached.parent().unwrap_or(cached);
     fs::create_dir_all(parent).map_err(io_error)?;
     // Created exclusively and removed when dropped: processes that
     // share a cache, and in containers a process id, never stage into
     // one file.
     let scratch = tempfile::tempdir_in(parent).map_err(io_error)?;
     let staging = scratch.path().join("archive");
-    stage_upstream(entry, fetch, upstream, &staging)?;
+    stage(&staging)?;
+    let hex = upstream.checksum().hex();
     if hash_file(&staging)? != hex {
         return Err(ArtifactError::UpstreamChecksumMismatch {
-            name: entry.name.as_str().to_owned(),
-            version: entry.version.to_string(),
+            name: name.as_str().to_owned(),
+            version: version.to_string(),
             url: upstream.url().as_str().to_owned(),
             expected: hex.to_owned(),
         });
     }
-    fs::rename(&staging, &cached).map_err(io_error)?;
-    Ok(cached)
+    fs::rename(&staging, cached).map_err(io_error)
+}
+
+/// How many upstream archives [`fetch_upstreams`] downloads at once.
+pub const UPSTREAM_DOWNLOADS: usize = 8;
+
+/// How many of them from one host, by the URLs the manifests declare.
+pub const UPSTREAM_DOWNLOADS_PER_HOST: usize = 4;
+
+/// A package and the upstream archive its manifest pins.
+#[derive(Debug, Clone, Copy)]
+pub struct PinnedUpstream<'a> {
+    pub name: &'a PackageName,
+    pub version: &'a semver::Version,
+    pub upstream: &'a UpstreamProvenance,
+}
+
+/// What became of one upstream archive [`fetch_upstreams`] was asked
+/// for.
+#[derive(Debug)]
+pub struct UpstreamOutcome {
+    /// The packages that declare the archive's URL and pin, by their
+    /// positions in the call, ascending.
+    pub packages: Vec<usize>,
+    /// How many bytes were downloaded, or `None` when the cache held
+    /// the archive.  An error that names a package names the first of
+    /// `packages`.
+    pub result: Result<Option<u64>, ArtifactError>,
+}
+
+/// Put the upstream archive of every package of `packages` in the
+/// cache, where the build that rebuilds its recipe reads it, and say
+/// what became of each, in the order of the first package that pins it.
+///
+/// An archive the cache holds when the call first looks for it is left
+/// there, and so is one that a single URL of the call pins and another
+/// process puts there before its download's turn.
+/// Every other is downloaded with `download`, once for all the
+/// packages that declare its URL and cache entry: `download` is called
+/// for each of two URLs that pin the same bytes, so that each is seen
+/// to serve them.  At most [`UPSTREAM_DOWNLOADS`] download at once, and
+/// [`UPSTREAM_DOWNLOADS_PER_HOST`] of them from one declared host; what
+/// `download` asks besides, such as a mirror, is not counted.  One that
+/// fails stops none of the others, and nothing here asks for it again:
+/// which failures are worth a retry is `download`'s to know, and bytes
+/// that miss the pin never are.
+///
+/// Without `download`, the run may not use the network, and an archive
+/// the cache lacks is [`ArtifactError::UpstreamUnavailable`].
+pub fn fetch_upstreams(
+    packages: &[PinnedUpstream<'_>],
+    cache: &ArtifactCache,
+    download: Option<&DownloadUpstream>,
+) -> Vec<UpstreamOutcome> {
+    let mut requests: Vec<Vec<usize>> = Vec::new();
+    let mut seen = std::collections::BTreeMap::new();
+    // How many requests fill each cache entry: one for each URL that
+    // pins its bytes.
+    let mut urls = std::collections::BTreeMap::<_, usize>::new();
+    for (index, package) in packages.iter().enumerate() {
+        let entry = cache.upstream_path(package.upstream);
+        let key = (package.upstream.url().as_str(), entry.clone());
+        let request = *seen.entry(key).or_insert(requests.len());
+        if request == requests.len() {
+            requests.push(Vec::new());
+            *urls.entry(entry).or_default() += 1;
+        }
+        requests[request].push(index);
+    }
+    let first = |request: usize| &packages[requests[request][0]];
+    let fill = |request: usize| -> Result<Option<u64>, ArtifactError> {
+        let PinnedUpstream {
+            name,
+            version,
+            upstream,
+        } = *first(request);
+        let Some(download) = download else {
+            return Err(ArtifactError::UpstreamUnavailable {
+                name: name.as_str().to_owned(),
+                version: version.to_string(),
+                url: upstream.url().as_str().to_owned(),
+            });
+        };
+        let cached = cache.upstream_path(upstream);
+        // Two URLs that pin the same bytes fill one entry in turn, and
+        // both are asked.  An entry with one URL is taken when a
+        // process sharing the cache filled it meanwhile.
+        let _turn = take_turn(&cached, &UPSTREAM_UNLOCKED)?;
+        if urls[&cached] == 1 && upstream_cached(&cached, upstream)? {
+            return Ok(None);
+        }
+        fill_upstream(name, version, upstream, &cached, |staging| {
+            download(upstream, staging).map_err(|source| ArtifactError::UpstreamDownload {
+                name: name.as_str().to_owned(),
+                version: version.to_string(),
+                source,
+            })
+        })?;
+        let size = fs::metadata(&cached).map_err(|source| ArtifactError::Io {
+            path: cached.clone(),
+            source,
+        })?;
+        Ok(Some(size.len()))
+    };
+
+    // Each host's downloads are dealt into as many lanes as it may have
+    // at once, and a lane downloads one archive at a time.
+    let mut lanes = std::collections::BTreeMap::<_, Vec<usize>>::new();
+    let mut dealt = std::collections::BTreeMap::<_, usize>::new();
+    let mut results = Vec::with_capacity(requests.len());
+    // Whether the cache held each entry when the call first looked: the
+    // answer for every URL that pins it, so that a process sharing the
+    // cache cannot have one of them asked and another not.
+    let mut held = std::collections::BTreeMap::new();
+    for request in 0..requests.len() {
+        let upstream = first(request).upstream;
+        let entry = cache.upstream_path(upstream);
+        let cached = match held.get(&entry).copied() {
+            Some(cached) => Ok(cached),
+            None => upstream_cached(&entry, upstream).inspect(|cached| {
+                held.insert(entry.clone(), *cached);
+            }),
+        };
+        if matches!(cached, Ok(false)) {
+            let host = upstream.url().host_str();
+            let lane = dealt.entry(host).or_default();
+            lanes
+                .entry((host, *lane % UPSTREAM_DOWNLOADS_PER_HOST))
+                .or_default()
+                .push(request);
+            *lane += 1;
+        }
+        // What its lane makes of a request replaces this.
+        results.push(cached.map(|_| None));
+    }
+    let lanes: Vec<_> = lanes.into_values().collect();
+    let workers = UPSTREAM_DOWNLOADS.min(lanes.len());
+    let lanes = Mutex::new(lanes);
+    let take = || lanes.lock().unwrap_or_else(PoisonError::into_inner).pop();
+    let downloaded = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some(lane) = take() {
+                    for request in lane {
+                        let result = fill(request);
+                        downloaded
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push((request, result));
+                    }
+                }
+            });
+        }
+    });
+    for (request, result) in downloaded
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner)
+    {
+        results[request] = result;
+    }
+    requests
+        .into_iter()
+        .zip(results)
+        .map(|(packages, result)| UpstreamOutcome { packages, result })
+        .collect()
 }
 
 /// Write the upstream archive to `staging`: the file registry's copy
@@ -1777,5 +1962,304 @@ version = "{version}"
         );
         let err = fetch(&plan, &cache_root(dir.path()), FetchOptions::default()).unwrap_err();
         assert_matches!(err, ArtifactError::UpstreamUnavailable { .. }, "{err}");
+    }
+
+    /// The provenance of an archive that is `bytes`, at `url`.
+    fn pinned(url: &str, bytes: &[u8]) -> UpstreamProvenance {
+        UpstreamProvenance::new(
+            url,
+            cabin_core::Checksum::of_bytes(bytes).as_str(),
+            "tar.gz",
+            None,
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap()
+    }
+
+    type Requests = Arc<Mutex<std::collections::BTreeMap<String, usize>>>;
+
+    /// A download that serves each URL of `served` its bytes and fails
+    /// for any other, and how often each URL was asked for.
+    fn serving(served: &[(&str, &[u8])]) -> (Arc<DownloadUpstream>, Requests) {
+        let served: std::collections::BTreeMap<String, Vec<u8>> = served
+            .iter()
+            .map(|(url, bytes)| ((*url).to_owned(), bytes.to_vec()))
+            .collect();
+        let requests = Requests::default();
+        let download: Arc<DownloadUpstream> = {
+            let requests = Arc::clone(&requests);
+            Arc::new(move |upstream: &UpstreamProvenance, dest: &Path| {
+                let url = upstream.url().as_str();
+                *requests.lock().unwrap().entry(url.to_owned()).or_default() += 1;
+                match served.get(url) {
+                    Some(bytes) => Ok(fs::write(dest, bytes)?),
+                    None => Err(format!("{url} is gone").into()),
+                }
+            })
+        };
+        (download, requests)
+    }
+
+    /// The archives in the cache of `dir`, their lock files aside.
+    fn cached_upstreams(dir: &TempDir) -> usize {
+        fs::read_dir(dir.path().join("cache/upstream/sha256"))
+            .unwrap()
+            .filter(|entry| {
+                let path = entry.as_ref().unwrap().path();
+                path.extension().is_none_or(|extension| extension != "lock")
+            })
+            .count()
+    }
+
+    /// Each declared URL is asked once, for all the packages that pin
+    /// its archive, even when another URL has served the same bytes.
+    /// Once the cache holds the archives, neither a second call nor the
+    /// build that rebuilds a recipe from one downloads anything.
+    #[test]
+    fn upstream_archives_are_fetched_once_for_each_url_and_then_reused() {
+        let dir = TempDir::new().unwrap();
+        let cache = cache_root(dir.path());
+        assert!(fetch_upstreams(&[], &cache, None).is_empty());
+
+        let (first, second) = (
+            "https://one.example/a.tar.gz",
+            "https://two.example/a.tar.gz",
+        );
+        let other = "https://one.example/b.tar.gz";
+        let upstreams = [
+            pinned(first, b"a"),
+            pinned(other, b"bb"),
+            pinned(first, b"a"),
+            pinned(second, b"a"),
+        ];
+        let (name, version) = (pkg("cabin-ports/lib"), ver("1.0.0"));
+        let packages: Vec<_> = upstreams
+            .iter()
+            .map(|upstream| PinnedUpstream {
+                name: &name,
+                version: &version,
+                upstream,
+            })
+            .collect();
+        let (download, requests) = serving(&[(first, b"a"), (other, b"bb"), (second, b"a")]);
+        let once: std::collections::BTreeMap<_, _> =
+            [first, other, second].map(|url| (url.to_owned(), 1)).into();
+
+        let outcomes = fetch_upstreams(&packages, &cache, Some(&*download));
+        let fetched: Vec<_> = outcomes
+            .iter()
+            .map(|outcome| (outcome.packages.clone(), *outcome.result.as_ref().unwrap()))
+            .collect();
+        assert_eq!(
+            fetched,
+            [
+                (vec![0, 2], Some(1)),
+                (vec![1], Some(2)),
+                (vec![3], Some(1))
+            ]
+        );
+        assert_eq!(*requests.lock().unwrap(), once);
+        assert_eq!(cached_upstreams(&dir), 2);
+
+        for outcome in fetch_upstreams(&packages, &cache, Some(&*download)) {
+            assert_matches!(outcome.result, Ok(None));
+        }
+        let entry = FetchEntry {
+            name: name.clone(),
+            version: version.clone(),
+            checksum: cabin_core::Checksum::of_bytes(b"unused"),
+            source: local(&dir, &dir.child("unused.zip")),
+            upstream: None,
+        };
+        let fetch = UpstreamFetch {
+            registry: None,
+            download: Some(download),
+        };
+        for upstream in &upstreams {
+            ensure_upstream(&entry, &fetch, &cache, upstream, false).unwrap();
+        }
+        assert_eq!(*requests.lock().unwrap(), once);
+    }
+
+    /// An archive whose download fails, or whose bytes miss the pin, is
+    /// asked for once and leaves nothing in the cache, and the others
+    /// are fetched all the same, those queued behind it too.  Without a
+    /// download, what the cache lacks fails and what it holds does not.
+    #[test]
+    fn a_failed_upstream_archive_stops_no_other() {
+        let dir = TempDir::new().unwrap();
+        let cache = cache_root(dir.path());
+        // One host's archives: the fifth and sixth queue behind the
+        // first and second.
+        let urls = ["gone", "wrong", "a", "b", "after-gone", "after-wrong"]
+            .map(|archive| format!("https://one.example/{archive}.tar.gz"));
+        let upstreams: Vec<_> = urls
+            .iter()
+            .map(|url| {
+                pinned(
+                    url,
+                    if *url == urls[1] {
+                        b"right"
+                    } else {
+                        url.as_bytes()
+                    },
+                )
+            })
+            .collect();
+        let (name, version) = (pkg("cabin-ports/lib"), ver("1.0.0"));
+        let packages: Vec<_> = upstreams
+            .iter()
+            .map(|upstream| PinnedUpstream {
+                name: &name,
+                version: &version,
+                upstream,
+            })
+            .collect();
+        let served: Vec<_> = urls[1..]
+            .iter()
+            .map(|url| (url.as_str(), url.as_bytes()))
+            .collect();
+        let (download, requests) = serving(&served);
+
+        let outcomes = fetch_upstreams(&packages, &cache, Some(&*download));
+        assert_matches!(
+            outcomes[0].result,
+            Err(ArtifactError::UpstreamDownload { .. })
+        );
+        assert_matches!(
+            outcomes[1].result,
+            Err(ArtifactError::UpstreamChecksumMismatch { .. })
+        );
+        for fetched in &outcomes[2..] {
+            assert_matches!(fetched.result, Ok(Some(_)));
+        }
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), urls.len());
+        assert!(requests.values().all(|asked| *asked == 1));
+        assert_eq!(cached_upstreams(&dir), 4);
+
+        let outcomes = fetch_upstreams(&packages, &cache, None);
+        for failed in &outcomes[..2] {
+            assert_matches!(
+                failed.result,
+                Err(ArtifactError::UpstreamUnavailable { .. })
+            );
+        }
+        for held in &outcomes[2..] {
+            assert_matches!(held.result, Ok(None));
+        }
+    }
+
+    /// An archive a process sharing the cache puts there while this
+    /// call's download of it waits its turn is taken, not downloaded.
+    #[test]
+    fn an_upstream_archive_cached_meanwhile_is_not_downloaded() {
+        let dir = TempDir::new().unwrap();
+        let cache = cache_root(dir.path());
+        // One host's archives: the fifth queues behind the first, whose
+        // download leaves the fifth in the cache as another process would.
+        let urls: Vec<_> = (0..5)
+            .map(|archive| format!("https://one.example/{archive}.tar.gz"))
+            .collect();
+        let upstreams: Vec<_> = urls.iter().map(|url| pinned(url, url.as_bytes())).collect();
+        let (name, version) = (pkg("cabin-ports/lib"), ver("1.0.0"));
+        let packages: Vec<_> = upstreams
+            .iter()
+            .map(|upstream| PinnedUpstream {
+                name: &name,
+                version: &version,
+                upstream,
+            })
+            .collect();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let download: Arc<DownloadUpstream> = {
+            let asked = Arc::clone(&asked);
+            let (first, fifth) = (urls[0].clone(), urls[4].clone());
+            let entry = cache.upstream_path(&upstreams[4]);
+            Arc::new(move |upstream: &UpstreamProvenance, dest: &Path| {
+                let url = upstream.url().as_str();
+                asked.lock().unwrap().push(url.to_owned());
+                if url == first {
+                    fs::write(&entry, &fifth)?;
+                }
+                Ok(fs::write(dest, url)?)
+            })
+        };
+
+        let outcomes = fetch_upstreams(&packages, &cache, Some(&*download));
+        for fetched in &outcomes[..4] {
+            assert_matches!(fetched.result, Ok(Some(_)));
+        }
+        assert_matches!(outcomes[4].result, Ok(None));
+        assert_eq!(asked.lock().unwrap().len(), 4);
+    }
+
+    /// As many archives download at once as the limits allow, in all
+    /// and from one host, and no more.
+    #[test]
+    fn upstream_downloads_are_bounded_in_all_and_for_each_host() {
+        use std::collections::BTreeMap;
+        use std::sync::Condvar;
+
+        #[derive(Default)]
+        struct Flight {
+            hosts: BTreeMap<String, usize>,
+            most: usize,
+            most_of_a_host: usize,
+        }
+
+        let dir = TempDir::new().unwrap();
+        let upstreams: Vec<_> = ["a", "b", "c"]
+            .iter()
+            .flat_map(|host| {
+                (0..2 * UPSTREAM_DOWNLOADS_PER_HOST).map(move |archive| {
+                    let url = format!("https://{host}.example/{archive}.tar.gz");
+                    pinned(&url, url.as_bytes())
+                })
+            })
+            .collect();
+        let (name, version) = (pkg("cabin-ports/lib"), ver("1.0.0"));
+        let packages: Vec<_> = upstreams
+            .iter()
+            .map(|upstream| PinnedUpstream {
+                name: &name,
+                version: &version,
+                upstream,
+            })
+            .collect();
+        let flight = Arc::new((Mutex::new(Flight::default()), Condvar::new()));
+        let landed = Arc::clone(&flight);
+        let download = move |upstream: &UpstreamProvenance,
+                             dest: &Path|
+              -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+            let host = upstream.url().host_str().unwrap().to_owned();
+            let mut now = flight.0.lock().unwrap();
+            *now.hosts.entry(host.clone()).or_default() += 1;
+            now.most = now.most.max(now.hosts.values().sum());
+            now.most_of_a_host = now.most_of_a_host.max(now.hosts[&host]);
+            flight.1.notify_all();
+            // Each waits for as many as may download at once, so the
+            // limit is seen reached, and then for any more to arrive; a
+            // fetch that never reaches it fails the assertion below
+            // after the wait.
+            let (now, _) = flight
+                .1
+                .wait_timeout_while(now, std::time::Duration::from_secs(10), |now| {
+                    now.most < UPSTREAM_DOWNLOADS
+                })
+                .unwrap();
+            drop(now);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            *flight.0.lock().unwrap().hosts.get_mut(&host).unwrap() -= 1;
+            Ok(fs::write(dest, upstream.url().as_str())?)
+        };
+
+        for outcome in fetch_upstreams(&packages, &cache_root(dir.path()), Some(&download)) {
+            outcome.result.unwrap();
+        }
+        let flight = landed.0.lock().unwrap();
+        assert_eq!(flight.most, UPSTREAM_DOWNLOADS);
+        assert_eq!(flight.most_of_a_host, UPSTREAM_DOWNLOADS_PER_HOST);
     }
 }

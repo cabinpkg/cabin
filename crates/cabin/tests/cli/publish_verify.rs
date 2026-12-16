@@ -1372,6 +1372,164 @@ fn keep_going_verifies_what_a_failure_does_not_reach() {
     assert!(built_with("dep").is_empty());
 }
 
+/// `--fetch-first` has the upstream archive of every port in the cache
+/// before the first package is verified.  Archives the cache lacks and
+/// the run cannot download, though the batch names their ports last,
+/// fail the run before any build: each is reported once, every port
+/// that pins one is listed in the batch's order under its error's code,
+/// and no record is written.  Without the flag the port before them is
+/// built.  Once the cache holds every archive, the ports verify from
+/// it, and a port whose consumer test then fails is reported, and what
+/// depends on it skipped, as without the flag.
+#[test]
+fn fetch_first_builds_nothing_until_every_upstream_archive_is_cached() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    write_answer_port(dir.path());
+    // The answer port under another name, its archive at another host
+    // and pinned by `pin`; returns its manifest and the archive's pin.
+    let copy = |name: &str, host: &str, pin: &str| {
+        let manifest = write_answer_port(&dir.path().join(name));
+        let real = manifest
+            .split_once("sha256:")
+            .and_then(|(_, rest)| rest.get(..64))
+            .expect("the pin of the answer port")
+            .to_owned();
+        let copied = manifest
+            .replace("cabin-ports/answer", &format!("cabin-ports/{name}"))
+            .replace("ports.invalid", host)
+            .replace(&real, pin);
+        fs::write(dir.path().join(name).join("port/cabin.toml"), &copied).unwrap();
+        (copied, real)
+    };
+    let record = dir.path().join("record.json");
+    let dry_run = |flags: &[&str]| {
+        let mut cmd = publish(&dir.path().join("cache"));
+        cmd.env("CABIN_NET_OFFLINE", "1")
+            .args(["--dry-run", "--registry-dir"])
+            .arg(dir.path().join("registry"))
+            .arg("--record")
+            .arg(&record)
+            .args(flags)
+            .arg("--manifest-path")
+            .arg(dir.path().join("port/cabin.toml"));
+        for port in ["user", "late", "lost", "twin"] {
+            let manifest = dir.path().join(port).join("port/cabin.toml");
+            if manifest.is_file() {
+                cmd.arg("--manifest-path").arg(manifest);
+            }
+        }
+        cmd.output().unwrap()
+    };
+
+    // `late` and `twin` pin one archive the cache lacks, `lost` another.
+    let (zeros, ones) = ("0".repeat(64), "1".repeat(64));
+    let (late, pin) = copy("late", "elsewhere.invalid", &zeros);
+    copy("lost", "lost.invalid", &ones);
+    copy("twin", "elsewhere.invalid", &zeros);
+    let output = dry_run(&["--fetch-first"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
+    assert!(!output.status.success(), "{stderr}");
+    assert!(!stdout.contains("Verifying"), "{stdout}");
+    for (archive, reports) in [("elsewhere", 1), ("lost", 1), ("ports", 0)] {
+        let unavailable =
+            format!("this run may not download https://{archive}.invalid/answer-1.0.tar.gz");
+        assert_eq!(stderr.matches(&unavailable).count(), reports, "{stderr}");
+    }
+    let summary = stderr
+        .split_once(
+            "error: the upstream archives of 3 of the 4 packages were not fetched, so the \
+             packages were not verified:\n",
+        )
+        .unwrap_or_else(|| panic!("no summary in {stderr}"))
+        .1;
+    assert_eq!(
+        summary.lines().collect::<Vec<_>>(),
+        [
+            "  `cabin-ports/late 1.0.0` failed: cabin::artifact::error",
+            "  `cabin-ports/lost 1.0.0` failed: cabin::artifact::error",
+            "  `cabin-ports/twin 1.0.0` failed: cabin::artifact::error",
+        ],
+        "{stderr}"
+    );
+    assert!(!record.exists());
+
+    let output = dry_run(&["--keep-going"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!output.status.success());
+    assert!(
+        stdout.contains("Verifying cabin-ports/answer 1.0.0"),
+        "{stdout}"
+    );
+    assert!(!record.exists());
+
+    // `late` now pins the answer port's archive, at its other URL.
+    for gone in ["lost", "twin"] {
+        fs::remove_dir_all(dir.path().join(gone)).unwrap();
+    }
+    let late_manifest = dir.path().join("late/port/cabin.toml");
+    fs::write(&late_manifest, late.replace(&zeros, &pin)).unwrap();
+    let output = dry_run(&["--fetch-first"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for expected in [
+        "Fetched upstream archives: 0 downloaded (0 B), 2 already cached",
+        "Verifying cabin-ports/answer 1.0.0",
+        "Verifying cabin-ports/late 1.0.0",
+    ] {
+        assert!(stdout.contains(expected), "{stdout}");
+    }
+    assert!(record.is_file());
+    fs::remove_file(&record).unwrap();
+
+    // `user`, named before `late`, depends on it.
+    let (user, _) = copy("user", "third.invalid", &pin);
+    let dependent = user.replace(
+        "[target.answer]",
+        "[dependencies]\n\"cabin-ports/late\" = \"=1.0.0\"\n\n[target.answer]",
+    );
+    assert!(dependent.contains("[dependencies]"), "{dependent}");
+    fs::write(dir.path().join("user/port/cabin.toml"), dependent).unwrap();
+    for test in ["tests/main.c", "tests/main.cc"] {
+        fs::write(
+            dir.path().join("late/port").join(test),
+            "int main() { return 1; }\n",
+        )
+        .unwrap();
+    }
+    let output = dry_run(&["--fetch-first", "--keep-going"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
+    assert!(!output.status.success(), "{stderr}");
+    for expected in [
+        "Fetched upstream archives: 0 downloaded (0 B), 3 already cached",
+        "Verifying cabin-ports/answer 1.0.0",
+        "Verifying cabin-ports/late 1.0.0",
+    ] {
+        assert!(stdout.contains(expected), "{stdout}");
+    }
+    assert!(!stdout.contains("Verifying cabin-ports/user"), "{stdout}");
+    let summary = stderr
+        .split_once("error: 2 of the 3 packages were not verified:\n")
+        .unwrap_or_else(|| panic!("no summary in {stderr}"))
+        .1;
+    assert_eq!(
+        summary.lines().collect::<Vec<_>>(),
+        [
+            "  `cabin-ports/late 1.0.0` failed: no code",
+            "  `cabin-ports/user 1.0.0` skipped: it depends on `cabin-ports/late`, which was not \
+             verified",
+        ],
+        "{stderr}"
+    );
+    assert!(!record.exists());
+}
+
 /// The source of `name`, whose compiler, GCC, Clang, or MSVC, writes
 /// `compiling-<name>` as it compiles it.
 fn compiles_as(name: &str) -> String {
