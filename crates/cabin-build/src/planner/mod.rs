@@ -19,6 +19,7 @@ use vstd::prelude::verus_verify;
 
 mod build_dependencies;
 mod lowering;
+mod scopes;
 mod sources;
 
 pub use build_dependencies::{
@@ -434,7 +435,7 @@ pub fn plan(req: &PlanRequest<'_>) -> Result<BuildGraph, BuildError> {
 pub fn planned_packages(req: &PlanRequest<'_>) -> Result<BTreeSet<usize>, BuildError> {
     let selected = select_targets(req)?;
     let resolved = resolve_dependencies(&selected, req)?;
-    Ok(resolved.reachable.into_iter().map(|tid| tid.0).collect())
+    Ok(resolved.packages)
 }
 
 /// What a plan made without running build scripts takes in place of
@@ -524,7 +525,8 @@ fn select_targets(req: &PlanRequest<'_>) -> Result<Vec<TargetId>, BuildError> {
 /// Everything dependency resolution hands the emission phase.
 struct ResolvedTargets {
     resolved_deps: HashMap<TargetId, Vec<TargetDepEdge>>,
-    reachable: HashSet<TargetId>,
+    packages: BTreeSet<usize>,
+    package_names: HashSet<String>,
     topo: Vec<TargetId>,
     standard_compat_violations: Vec<crate::standard_compat::StandardCompatViolation>,
 }
@@ -618,7 +620,16 @@ fn resolve_dependencies(
         resolved_deps.insert(tid, resolved);
     }
 
-    reject_bare_name_scope_collisions(req.graph, &reachable)?;
+    // Package order makes the reported pair deterministic even with
+    // several collisions and multiple reachable targets per package.
+    let packages: BTreeSet<usize> = reachable.iter().map(|tid| tid.0).collect();
+    let names: Vec<_> = packages
+        .iter()
+        .map(|&idx| &req.graph.packages[idx].package.name)
+        .collect();
+    let package_names = scopes::checked_names(&names).map_err(|(package, scoped)| {
+        BuildError::PackageNameCollidesWithScope { package, scoped }
+    })?;
 
     let topo = topo_sort_targets(&reachable, &resolved_deps, req.graph)?;
 
@@ -636,7 +647,8 @@ fn resolve_dependencies(
 
     Ok(ResolvedTargets {
         resolved_deps,
-        reachable,
+        packages,
+        package_names,
         topo,
         standard_compat_violations,
     })
@@ -652,7 +664,8 @@ fn emit_actions(
 ) -> Result<BuildGraph, BuildError> {
     let ResolvedTargets {
         resolved_deps,
-        reachable,
+        packages: _,
+        package_names,
         topo,
         standard_compat_violations,
     } = resolved;
@@ -1700,11 +1713,6 @@ fn emit_actions(
         }
     }
 
-    let planned_packages: BTreeSet<String> = reachable
-        .iter()
-        .map(|tid| req.graph.packages[tid.0].package.name.as_str().to_owned())
-        .collect();
-
     Ok(BuildGraph {
         actions,
         dialect: req.dialect,
@@ -1713,7 +1721,7 @@ fn emit_actions(
         shared_libraries,
         exports,
         plugins,
-        planned_packages,
+        planned_packages: package_names.into_iter().collect(),
         build_context_packages: BTreeSet::new(),
         compile_commands,
         standard_violations,
@@ -1908,49 +1916,6 @@ pub(crate) fn format_target_id(tid: &TargetId, graph: &PackageGraph) -> String {
 // ---------------------------------------------------------------------------
 // internal: interface-standard compatibility
 // ---------------------------------------------------------------------------
-
-/// Reject a plan where one planned package's bare name equals
-/// another planned package's scope.  Both would claim
-/// `packages/<name>` in this build tree: the bare package writes its
-/// target files there while the scoped one nests its package
-/// directory inside, so the build could fail on a file/directory
-/// clash and `cabin clean -p <name>` would remove the scoped
-/// package's output too.  Rejecting the combination up front keeps
-/// the on-disk layout unambiguous for every consumer that parses it
-/// back (progress banners, link diagnostics, clean).  Only packages
-/// whose targets are reachable from this plan's selection
-/// participate: an unrelated bare workspace member named like some
-/// dependency's scope never blocks a selection that does not build
-/// it.
-fn reject_bare_name_scope_collisions(
-    graph: &PackageGraph,
-    reachable: &HashSet<TargetId>,
-) -> Result<(), BuildError> {
-    // Sorted so a multi-collision graph reports the same pair every
-    // run.
-    let planned: BTreeSet<usize> = reachable.iter().map(|tid| tid.0).collect();
-    let bare: HashSet<&str> = planned
-        .iter()
-        .map(|&idx| &graph.packages[idx].package.name)
-        .filter(|name| !name.is_scoped())
-        .map(cabin_core::PackageName::as_str)
-        .collect();
-    if bare.is_empty() {
-        return Ok(());
-    }
-    for &idx in &planned {
-        let name = &graph.packages[idx].package.name;
-        if let Some(scope) = name.scope()
-            && bare.contains(scope)
-        {
-            return Err(BuildError::PackageNameCollidesWithScope {
-                package: scope.to_owned(),
-                scoped: name.as_str().to_owned(),
-            });
-        }
-    }
-    Ok(())
-}
 
 /// Pre-build interface-standard compatibility: a consuming target's
 /// effective implementation standard must fall inside the declared
