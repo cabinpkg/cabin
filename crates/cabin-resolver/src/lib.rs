@@ -2276,12 +2276,7 @@ mod tests {
         assert!(detail.contains("local bbb 1.1.0-alpha"), "{detail}");
     }
 
-    #[test]
-    fn unpatched_workspace_declarations_share_prerelease_opt_in() {
-        let mut source = featured_version(vec![("base", edge("^1"))], &[], &[]);
-        source
-            .build_dependencies
-            .insert(pkg_name("base"), edge("^1.2.0-beta.1"));
+    fn local_prerelease_input(source: VersionMetadata) -> ResolveInput {
         let mut input = make_input(vec![("source", "^1")]);
         input.local_packages = BTreeMap::from([
             (
@@ -2293,9 +2288,43 @@ mod tests {
                 entry("base", vec![("1.2.0-beta.1", vec![], false)]),
             ),
         ]);
+        input
+    }
 
+    #[test]
+    fn unpatched_workspace_declarations_share_prerelease_opt_in() {
+        let mut source = featured_version(vec![("base", edge("^1"))], &[], &[]);
+        source
+            .build_dependencies
+            .insert(pkg_name("base"), edge("^1.2.0-beta.1"));
+        let input = local_prerelease_input(source);
         let output = resolve(&input, &build_index(vec![])).unwrap();
         assert_eq!(selected(&output, "base").version, version("1.2.0-beta.1"));
+    }
+
+    #[test]
+    fn optional_requirement_constrains_a_prerelease_patch_only_when_enabled() {
+        let mut source = featured_version(
+            vec![("base", optional("^1"))],
+            &[],
+            &[("use-base", &["dep:base"])],
+        );
+        source
+            .build_dependencies
+            .insert(pkg_name("base"), edge("=1.2.0-beta.1"));
+        let mut input = local_prerelease_input(source);
+        input.patched_packages.insert(pkg_name("base"));
+        let index = build_index(vec![]);
+        let output = resolve(&input, &index).unwrap();
+        assert_eq!(selected(&output, "base").version, version("1.2.0-beta.1"));
+
+        request(&mut input, "source", &["use-base"]);
+        let err = resolve(&input, &index).unwrap_err();
+        let ResolveError::Conflict { detail, .. } = err else {
+            panic!("expected a conflict, got {err:?}");
+        };
+        assert!(detail.contains("base ^1"), "{detail}");
+        assert!(detail.contains("local base 1.2.0-beta.1"), "{detail}");
     }
 
     /// The same package reported through both `local_links` and the
