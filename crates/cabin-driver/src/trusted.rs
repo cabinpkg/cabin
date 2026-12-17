@@ -24,11 +24,6 @@ verus! {
 
 #[cfg(verus_only)]
 #[verifier::external_type_specification]
-#[verifier::external_body]
-pub struct ExSysroot(Sysroot);
-
-#[cfg(verus_only)]
-#[verifier::external_type_specification]
 pub struct ExOptLevel(OptLevel);
 
 /// The text [`opt_flag_string`] returns.
