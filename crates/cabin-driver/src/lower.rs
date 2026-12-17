@@ -13,10 +13,8 @@ use camino::Utf8PathBuf;
 use vstd::prelude::*;
 
 #[cfg(test)]
-use cabin_core::LanguageStandard;
-#[cfg(test)]
 use cabin_core::{CStandard, CxxStandard};
-use cabin_core::{InstructionSet, OptLevel, SourceLanguage, Sysroot};
+use cabin_core::{InstructionSet, LanguageStandard, OptLevel, SourceLanguage, Sysroot};
 
 use crate::action::{
     ArchiveAction, AssembleAction, BuildAction, CollateAction, CompileAction, CompileMode,
@@ -25,23 +23,24 @@ use crate::action::{
 use crate::dialect::Dialect;
 use crate::products::owned;
 use crate::trusted::{
-    gnu_std_string, isa_flag_string, leaf_string, null_device_string, opt_flag_string, path_str,
-    sysroot_is_apple, sysroot_string,
+    isa_flag_string, leaf_string, null_device_string, opt_flag_string, path_str, sysroot_is_apple,
+    sysroot_string,
 };
 #[cfg(verus_only)]
 use crate::{
     action::CollateUnit,
     products::edge_outputs,
     trusted::{
-        gnu_std_text, isa_flag_text, leaf_text, null_device_text, opt_flag_text, path_text,
-        same_path, sysroot_apple, sysroot_text,
+        isa_flag_text, leaf_text, null_device_text, opt_flag_text, path_text, same_path,
+        sysroot_apple, sysroot_text,
     },
 };
 #[cfg(verus_only)]
-use cabin_core::{
-    LanguageStandard,
-    language_standard::{language_of, msvc_has_std, msvc_std_text},
+use cabin_core::language_standard::{
+    iso_std_text, language_of, lemma_iso_prefix, msvc_has_std, msvc_std_text,
 };
+#[cfg(verus_only)]
+use vstd::string::StringSliceAdditionalSpecFns;
 #[cfg(test)]
 const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 
@@ -742,6 +741,15 @@ pub open spec fn pch_option_words(dialect: Dialect, pch: Option<PchUse>) -> Seq<
     match pch {
         Some(pch) => pch_words(dialect, pch),
         None => seq![],
+    }
+}
+
+/// GNU extensions replace only the leading `c` of the ISO level.
+pub open spec fn gnu_std_text(standard: LanguageStandard, gnu_extensions: bool) -> Seq<char> {
+    if gnu_extensions {
+        "-std=gnu"@ + iso_std_text(standard).drop_first()
+    } else {
+        "-std="@ + iso_std_text(standard)
     }
 }
 
@@ -2451,6 +2459,33 @@ fn pch_option_flags(dialect: Dialect, compile: &CompileAction) -> (flags: Vec<St
     }
 }
 
+fn gnu_std_string(standard: LanguageStandard, gnu_extensions: bool) -> (word: String)
+    ensures
+        word@ == gnu_std_text(standard, gnu_extensions),
+{
+    let iso = standard.as_str();
+    if !gnu_extensions {
+        return prefixed("-std=", iso);
+    }
+    proof {
+        lemma_iso_prefix(standard);
+        vstd::utf8::encode_utf8_first_scalar(iso@);
+        vstd::utf8::encode_utf8_valid_utf8(iso@);
+        assert(vstd::utf8::encode_scalar('c' as u32).len() == 1);
+        reveal_with_fuel(vstd::utf8::is_char_boundary, 2);
+        vstd::utf8::encode_utf8_valid_utf8(iso@.drop_first());
+        assert(vstd::utf8::pop_first_scalar(iso.spec_bytes())
+            =~= vstd::utf8::encode_utf8(iso@.drop_first()));
+    }
+    let suffix = iso.split_at(1).1;
+    proof {
+        assert(suffix.spec_bytes() =~= vstd::utf8::encode_utf8(iso@.drop_first()));
+        vstd::utf8::encode_utf8_decode_utf8(iso@.drop_first());
+        vstd::utf8::encode_utf8_decode_utf8(suffix@);
+    }
+    prefixed("-std=gnu", suffix)
+}
+
 /// GNU/Clang compile argv: driver, target and sysroot, provider flags,
 /// standard, profile (`-O<n>` / `-g` / `-DNDEBUG`).
 fn gnu_compile_head(compile: &CompileAction) -> (command: Vec<String>)
@@ -3684,14 +3719,17 @@ mod tests {
             (cxx(CxxStandard::Cxx23), "c++23", "gnu++23", None),
             (cxx(CxxStandard::Cxx26), "c++26", "gnu++26", None),
         ] {
-            assert_eq!(gnu_std_string(standard, false), format!("-std={iso}"));
-            assert_eq!(gnu_std_string(standard, true), format!("-std={gnu}"));
             let mut compile = cxx_compile(CompileMode::Object);
             compile.standard = standard;
             let argv = super::compile_argv(Dialect::Msvc, &compile);
             match msvc {
                 Some(flag) => assert_eq!(argv.unwrap()[4], format!("/std:{flag}")),
                 None => assert_eq!(argv, Err(Unlowerable::MsvcStandard)),
+            }
+            for (extensions, flag) in [(false, iso), (true, gnu)] {
+                compile.gnu_extensions = extensions;
+                let argv = super::compile_argv(Dialect::GnuLike, &compile).unwrap();
+                assert_eq!(argv[1], format!("-std={flag}"));
             }
         }
         for (opt, flag) in [
