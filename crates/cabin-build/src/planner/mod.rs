@@ -15,6 +15,7 @@ use cabin_workspace::PackageGraph;
 use camino::Utf8PathBuf;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
+use vstd::prelude::verus_verify;
 
 mod build_dependencies;
 mod lowering;
@@ -33,7 +34,7 @@ use self::lowering::{
     link_closure, loaded_libraries, object_path, promote_dir, resolve_target_dep_edge,
     topo_sort_targets,
 };
-use self::sources::{Place, SourceKind, classify, first_unplaced};
+use self::sources::{Place, SourceKind, check_sources, classify};
 #[cfg(verus_only)]
 pub use self::sources::{placed_at, planned};
 
@@ -74,6 +75,7 @@ impl ManifestTargetSelector {
 /// beside the include dirs and `interface-defines` the script reports,
 /// and every link that reaches the target takes its link arguments.
 #[derive(Debug, Default)]
+#[verus_verify]
 pub struct SystemTargetInterface {
     /// Include dirs passed as plain `-I`: compiler default dirs such as
     /// `/usr/include`, which a system search path would move ahead of
@@ -152,6 +154,7 @@ impl BuildScript {
 /// package, which the planner applies as though the manifest declared
 /// it.
 #[derive(Debug, Default)]
+#[verus_verify]
 pub struct BuildScriptOutput {
     /// Absolute include dirs, after the target's `include-dirs`.
     pub include_dirs: Vec<Utf8PathBuf>,
@@ -1621,17 +1624,17 @@ fn emit_actions(
                 unreachable!("header-only targets are skipped before action generation")
             }
         }
-        // The sources again, from the request and not from what was
-        // planned of them above.
-        let declared = target.sources_for(&req.platform);
-        let generated = reported.into_iter().flat_map(|reported| &reported.sources);
-        let sources: Vec<_> = declared
-            .map(|source| (source.as_path(), manifest_dir.join(source)))
-            .chain(generated.map(|source| (source.as_path(), out_dir.join(source))))
-            .collect();
         let assembler = req.dialect.assembly_syntax(req.toolchain.lead().path());
         assert_eq!(
-            first_unplaced(&sources, &places, &actions, req.toolchain, assembler),
+            check_sources(
+                target.sources_for(&req.platform),
+                reported,
+                (manifest_dir, out_dir.as_path()),
+                &places,
+                &actions,
+                req.toolchain,
+                assembler,
+            ),
             None,
             "the archive or link of `{}` takes in an object of each of its sources",
             format_target_id(tid, req.graph),

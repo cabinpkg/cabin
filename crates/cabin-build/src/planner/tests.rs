@@ -911,7 +911,7 @@ fn placement_checks_the_compile_language_and_module_interface() {
         let sources = [(Utf8Path::new(path), action.source.clone())];
         let places = [Place::At { action: 0, input }];
         let actions = [BuildAction::Compile(action), archive.clone()];
-        first_unplaced(&sources, &places, &actions, &tc, None)
+        sources::first_unplaced(&sources, &places, &actions, &tc, None)
     };
     assert_eq!(check("greet.cppm", &compile), None);
     assert_eq!(check("greet.cpp", &compile), Some(0));
@@ -3985,21 +3985,35 @@ fn graph_with_mixed_sources() -> PackageGraph {
 fn placement_checks_the_compiler_of_each_language() {
     let graph = graph_with_mixed_sources();
     let tools = toolchain_with_cc();
-    let actions = plan(&plan_request(&graph, &tools, "/abs/mixed/build"))
-        .unwrap()
-        .actions;
-    let sources = ["src/c_part.c", "src/cpp_part.cc"].map(|source| {
-        (
-            Utf8Path::new(source),
-            Utf8Path::new("/abs/mixed").join(source),
-        )
-    });
+    let request = plan_request(&graph, &tools, "/abs/mixed/build");
+    let actions = plan(&request).unwrap().actions;
+    let target = &graph.packages[0].package.targets[0];
+    let dirs = (
+        Utf8Path::new("/abs/mixed"),
+        Utf8Path::new("/abs/mixed/build/out"),
+    );
     let places = [0, 1].map(|i| Place::At {
         action: i,
         input: i,
     });
-    let check = |actions: &[BuildAction]| first_unplaced(&sources, &places, actions, &tools, None);
-    assert_eq!(check(&actions), None);
+    let check = |actions: &[BuildAction], reported| {
+        check_sources(
+            target.sources_for(&request.platform),
+            reported,
+            dirs,
+            &places,
+            actions,
+            &tools,
+            None,
+        )
+    };
+    let report = BuildScriptOutput {
+        sources: vec!["src/c_part.c".into()],
+        ..Default::default()
+    };
+    assert_eq!(check(&actions, None), None);
+    // The manifest's object does not cover the same path under the script output directory.
+    assert_eq!(check(&actions, Some(&report)), Some(2));
 
     for (i, tag) in ["CC", "CXX"].into_iter().enumerate() {
         let mut wrong = actions.clone();
@@ -4008,7 +4022,7 @@ fn placement_checks_the_compiler_of_each_language() {
         };
         assert_eq!(compile.description, format!("{tag} {}", compile.object));
         compile.compiler = "other-compiler".into();
-        assert_eq!(check(&wrong), Some(i));
+        assert_eq!(check(&wrong, None), Some(i));
     }
 }
 

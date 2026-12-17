@@ -1,4 +1,4 @@
-//! What the proofs in [`crate::gc`] and [`crate::check`] assume of
+//! What the proofs in [`crate::gc`], [`crate::check`] and [`crate::planner`] assume of
 //! `std`, `camino` and `cabin-core`.  Verus runs with `--no-cheating`, so an
 //! assumption anywhere else in the crate fails verification, and
 //! nothing here may refer to the rest of the crate.
@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 #[cfg(verus_only)]
 use cabin_driver::path_text;
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use vstd::prelude::*;
 
 verus! {
@@ -64,6 +64,27 @@ pub fn starts_with(object: &Utf8PathBuf, dir: &PathBuf) -> (matches: bool)
         matches == dir_components(*dir).is_prefix_of(components(path_text(*object))),
 {
     object.as_std_path().starts_with(dir)
+}
+
+/// Camino borrows the same immutable UTF-8 path without changing its spelling.
+pub uninterp spec fn borrowed(path: &Utf8PathBuf) -> &Utf8Path;
+
+pub assume_specification[ Utf8PathBuf::as_path ](path: &Utf8PathBuf) -> (p: &Utf8Path)
+    ensures
+        p == borrowed(path),
+;
+
+/// The spelling returned by the host's `Path::join`. No assumption
+/// about normalization or whether the second path is relative.
+pub uninterp spec fn joined_text(dir: &Utf8Path, path: Utf8PathBuf) -> Seq<char>;
+
+/// Camino delegates to `Path::join` on these two immutable inputs.
+#[verifier::external_body]
+pub fn join(dir: &Utf8Path, path: &Utf8PathBuf) -> (result: Utf8PathBuf)
+    ensures
+        path_text(result) == joined_text(dir, *path),
+{
+    dir.join(path)
 }
 
 /// The path `text` spells.

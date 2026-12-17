@@ -21,7 +21,10 @@ use cabin_driver::products::edge_outputs;
 use cabin_driver::{BuildAction, CompileMode, path_str};
 use camino::{Utf8Path, Utf8PathBuf};
 use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::std_specs::iter::IteratorSpec;
 
+use super::BuildScriptOutput;
 use super::lowering::compile_dispatch;
 #[cfg(verus_only)]
 use super::lowering::compiler_path;
@@ -197,6 +200,107 @@ fn supported(syntax: AssemblySyntax, assembler: Option<AssemblySyntax>) -> (ok: 
         (AssemblySyntax::Masm, Some(AssemblySyntax::Masm)))
 }
 
+pub(super) open spec fn placement_result(
+    sources: Seq<Source>,
+    places: Seq<Place>,
+    actions: Seq<BuildAction>,
+    tools: ResolvedToolchain,
+    assembler: Option<AssemblySyntax>,
+    first: Option<usize>,
+) -> bool {
+    match first {
+        None => sources.len() <= places.len() && forall|i: int|
+            #![trigger places[i]]
+            #![trigger accounted(sources, places, actions, tools, assembler, i)]
+            0 <= i < sources.len() ==> {
+                &&& accounted(sources, places, actions, tools, assembler, i)
+                &&& places[i] is Unassembled || planned(sources[i].1, actions)
+            },
+        Some(first) => {
+            &&& first < sources.len()
+            &&& !accounted(sources, places, actions, tools, assembler, first as int)
+            &&& forall|i: int| 0 <= i < first ==>
+                #[trigger] accounted(sources, places, actions, tools, assembler, i)
+        },
+    }
+}
+
+pub(super) open spec fn from_dir(item: Source, dir: &Utf8Path, path: &Utf8PathBuf) -> bool {
+    &&& item.0 == crate::trusted::borrowed(path)
+    &&& path_text(item.1) == crate::trusted::joined_text(dir, *path)
+}
+
+/// Each occurrence, in order, including paths in both directories.
+pub(super) open spec fn requested(
+    sources: Seq<Source>,
+    declared: Seq<&Utf8PathBuf>,
+    reported: Option<&BuildScriptOutput>,
+    dirs: (&Utf8Path, &Utf8Path),
+) -> bool {
+    let generated = match reported { Some(report) => report.sources@, None => Seq::empty() };
+    &&& sources.len() == declared.len() + generated.len()
+    &&& forall|i: int| 0 <= i < declared.len() ==>
+        from_dir(#[trigger] sources[i], dirs.0, declared[i])
+    &&& forall|i: int| 0 <= i < generated.len() ==>
+        from_dir(#[trigger] sources[declared.len() + i], dirs.1, &generated[i])
+}
+
+fn map_sources<I: Iterator, T, F: FnMut(I::Item) -> T>(iter: I, f: F) -> (values: Vec<T>)
+    requires forall|x: I::Item| #[trigger] f.requires((x,)),
+    ensures
+        iter.obeys_prophetic_iter_laws() ==> {
+            &&& values@.len() == iter.remaining().len()
+            &&& forall|i: int| 0 <= i < values@.len() ==>
+                f.ensures((iter.remaining()[i],), #[trigger] values@[i])
+        },
+{
+    iter.map(f).collect()
+}
+
+/// Check a fresh enumeration, independent of the prepared objects.
+/// The manifest iterator obeys the iterator laws for platform-only rows.
+pub(super) fn check_sources<'a, I: Iterator<Item = &'a Utf8PathBuf>>(
+    declared: I,
+    reported: Option<&'a BuildScriptOutput>,
+    dirs: (&Utf8Path, &Utf8Path),
+    places: &[Place],
+    actions: &[BuildAction],
+    tools: &ResolvedToolchain,
+    assembler: Option<AssemblySyntax>,
+) -> (first: Option<usize>)
+    ensures
+        declared.obeys_prophetic_iter_laws() ==> exists|sources: Seq<Source>| {
+            &&& #[trigger] requested(sources, declared.remaining(), reported, dirs)
+            &&& placement_result(sources, places@, actions@, *tools, assembler, first)
+        },
+{
+    let mut sources = map_sources(declared, |path: &'a Utf8PathBuf| -> (item: Source<'a>)
+        ensures from_dir(item, dirs.0, path),
+    {
+        (path.as_path(), crate::trusted::join(dirs.0, path))
+    });
+    if let Some(report) = reported {
+        let ghost base = sources@;
+        for path in iter: &report.sources
+            invariant
+                sources@.len() == base.len() + iter.index(),
+                forall|i: int| 0 <= i < base.len() ==> #[trigger] sources@[i] == base[i],
+                forall|i: int| 0 <= i < iter.index() ==> from_dir(
+                    #[trigger] sources@[base.len() + i], dirs.1, &report.sources@[i],
+                ),
+        {
+            sources.push((path.as_path(), crate::trusted::join(dirs.1, path)));
+        }
+    }
+    let first = first_unplaced(&sources, places, actions, tools, assembler);
+    proof {
+        if declared.obeys_prophetic_iter_laws() {
+            assert(requested(sources@, declared.remaining(), reported, dirs));
+        }
+    }
+    first
+}
+
 /// The first unplaced source, if any. An unknown suffix never counts
 /// as a toolchain exception.
 pub(super) fn first_unplaced(
@@ -207,21 +311,7 @@ pub(super) fn first_unplaced(
     assembler: Option<AssemblySyntax>,
 ) -> (first: Option<usize>)
     ensures
-        match first {
-            None => sources@.len() <= places@.len() && forall|i: int|
-                #![trigger places@[i]]
-                #![trigger accounted(sources@, places@, actions@, *tools, assembler, i)]
-                0 <= i < sources@.len() ==> {
-                    &&& accounted(sources@, places@, actions@, *tools, assembler, i)
-                    &&& places@[i] is Unassembled || planned(sources@[i].1, actions@)
-                },
-            Some(first) => {
-                &&& first < sources@.len()
-                &&& !accounted(sources@, places@, actions@, *tools, assembler, first as int)
-                &&& forall|i: int| 0 <= i < first ==>
-                    #[trigger] accounted(sources@, places@, actions@, *tools, assembler, i)
-            },
-        },
+        placement_result(sources@, places@, actions@, *tools, assembler, first),
 {
     let mut i = 0;
     while i < sources.len()
