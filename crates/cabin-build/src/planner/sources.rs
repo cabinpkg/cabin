@@ -362,6 +362,30 @@ fn map_sources<I: Iterator, T, F: FnMut(I::Item) -> T>(iter: I, f: F) -> (values
     iter.map(f).collect()
 }
 
+/// Paths required by one target, independent of the objects the planner
+/// prepared. Script entries count even when their spelling repeats a
+/// declaration: their directory is the script's output directory.
+pub open spec fn requested_paths(
+    declared: (&[Utf8PathBuf], &[ConditionalSources], &TargetPlatform),
+    reported: Option<&BuildScriptOutput>,
+    dirs: (&Utf8Path, &Utf8Path),
+) -> Seq<Seq<char>> {
+    let manifest = declared.0@.as_ref() + matching_sources(declared.1@, 0, *declared.2);
+    let generated = match reported { Some(report) => report.sources@, None => Seq::empty() };
+    manifest.map_values(|path: &Utf8PathBuf| crate::trusted::joined_text(dirs.0, *path))
+        + generated.map_values(|path: Utf8PathBuf| crate::trusted::joined_text(dirs.1, path))
+}
+
+pub open spec fn planned_path(path: Seq<char>, actions: Seq<BuildAction>) -> bool {
+    exists|source: Utf8PathBuf| path_text(source) == path && #[trigger] planned(source, actions)
+}
+
+/// Every occurrence has a compile or assembly and a consuming archive
+/// or link within the same target. This does not require distinct objects.
+pub open spec fn planned_paths(paths: Seq<Seq<char>>, actions: Seq<BuildAction>) -> bool {
+    forall|i: int| 0 <= i < paths.len() ==> planned_path(#[trigger] paths[i], actions)
+}
+
 /// Check the manifest's unconditional and matching conditional sources,
 /// then the script's report, against this target's actions. The manifest
 /// parser restricts source conditions to platform predicates.
@@ -375,6 +399,8 @@ pub(super) fn check_manifest_sources<'a>(
     assembler: Option<AssemblySyntax>,
 ) -> (first: Option<usize>)
     ensures
+        platform_rows(declared.1@) && first is None && graph.1@.len() == 0 ==>
+            planned_paths(requested_paths(declared, reported, dirs), graph.0@),
         platform_rows(declared.1@) ==> exists|sources: Seq<Source>| {
             &&& #[trigger] requested(
                 sources, declared.0@.as_ref() + matching_sources(declared.1@, 0, *declared.2),
@@ -384,7 +410,29 @@ pub(super) fn check_manifest_sources<'a>(
         },
 {
     let paths = Sources::new(declared.0, declared.1, declared.2);
-    check_sources(paths, reported, dirs, places, graph, tools, assembler)
+    let first = check_sources(paths, reported, dirs, places, graph, tools, assembler);
+    proof {
+        if platform_rows(declared.1@) && first is None && graph.1@.len() == 0 {
+            let manifest = declared.0@.as_ref() + matching_sources(declared.1@, 0, *declared.2);
+            let sources = choose|sources: Seq<Source>|
+                #[trigger] requested(sources, manifest, reported, dirs)
+                    && placement_result(sources, places@, graph.0@, graph.1@, *tools, assembler, first);
+            let needed = requested_paths(declared, reported, dirs);
+            assert forall|i: int| 0 <= i < needed.len() implies
+                planned_path(#[trigger] needed[i], graph.0@) by {
+                if i < manifest.len() {
+                    assert(from_dir(sources[i], dirs.0, manifest[i]));
+                } else if let Some(report) = reported {
+                    let j = i - manifest.len();
+                    assert(from_dir(sources[manifest.len() + j], dirs.1, &report.sources@[j]));
+                }
+                assert(path_text(sources[i].1) == needed[i]);
+                assert(accounted(sources, places@, graph.0@, graph.1@, *tools, assembler, i));
+                assert(planned(sources[i].1, graph.0@));
+            }
+        }
+    }
+    first
 }
 
 /// Check a fresh enumeration, independent of the prepared objects.
