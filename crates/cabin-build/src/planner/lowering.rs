@@ -1,12 +1,13 @@
 use crate::error::BuildError;
 use crate::{LibraryExport, PlannedStandardError, StandardViolation};
-use cabin_core::{SourceLanguage, Target, TargetKind, macro_name};
+use cabin_core::{ResolvedToolchain, SourceLanguage, Target, TargetKind, macro_name};
 use cabin_driver::Dialect;
 use cabin_workspace::PackageGraph;
 use cabin_workspace::topo::{postorder_from, topological_order};
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use vstd::prelude::*;
 
 use super::{
     PlanRequest, SystemTargetInterface, TargetDepEdge, TargetId, find_target, format_target_id,
@@ -783,9 +784,10 @@ pub(super) fn loaded_libraries(
 }
 
 /// The per-language parts of one source's compile.
+#[verus_verify]
 pub(super) struct CompileDispatch<'a> {
     /// Driver executable (the compiler binary).
-    pub(super) driver: &'a Utf8Path,
+    pub(super) driver: &'a Utf8PathBuf,
     /// Short human-readable tag (`CC` or `CXX`) used in Ninja
     /// `description = ...` lines.
     pub(super) description_tag: &'static str,
@@ -794,6 +796,7 @@ pub(super) struct CompileDispatch<'a> {
 /// Failure modes for [`compile_dispatch`].  Carry only the
 /// language-level reason; the planner attaches target / source
 /// context via [`CompileDispatchError::attach_target_path`].
+#[verus_verify]
 pub(super) enum CompileDispatchError {
     MissingCCompiler,
     MissingCxxCompiler,
@@ -819,37 +822,49 @@ impl CompileDispatchError {
     }
 }
 
-/// Choose the driver and description tag for a single compile, given
-/// the classified source language and the resolved toolchain.
-pub(super) fn compile_dispatch<'a>(
+verus! {
+
+pub(super) open spec fn compiler_path(
     language: SourceLanguage,
-    req: &'a PlanRequest<'a>,
-) -> Result<CompileDispatch<'a>, CompileDispatchError> {
-    match language {
-        SourceLanguage::Cxx => {
-            let cxx = req
-                .toolchain
-                .cxx
-                .as_ref()
-                .ok_or(CompileDispatchError::MissingCxxCompiler)?;
-            Ok(CompileDispatch {
-                driver: cxx.path(),
-                description_tag: "CXX",
-            })
-        }
-        SourceLanguage::C => {
-            let cc = req
-                .toolchain
-                .cc
-                .as_ref()
-                .ok_or(CompileDispatchError::MissingCCompiler)?;
-            Ok(CompileDispatch {
-                driver: cc.path(),
-                description_tag: "CC",
-            })
-        }
+    tools: ResolvedToolchain,
+) -> Option<Utf8PathBuf> {
+    let slot = match language {
+        SourceLanguage::C => tools.cc,
+        SourceLanguage::Cxx => tools.cxx,
+    };
+    match slot {
+        Some(tool) => Some(tool.path),
+        None => None,
     }
 }
+
+/// Choose the compiler for this language. The other compiler cannot
+/// stand in for a missing one, even when it leads the toolchain.
+pub(super) fn compile_dispatch(
+    language: SourceLanguage,
+    tools: &ResolvedToolchain,
+) -> (result: Result<CompileDispatch<'_>, CompileDispatchError>)
+    ensures
+        match result {
+            Ok(dispatch) => {
+                &&& compiler_path(language, *tools) == Some(*dispatch.driver)
+                &&& dispatch.description_tag@ == if language is C { "CC"@ } else { "CXX"@ }
+            },
+            Err(CompileDispatchError::MissingCCompiler) => language is C && tools.cc is None,
+            Err(CompileDispatchError::MissingCxxCompiler) => language is Cxx && tools.cxx is None,
+        },
+{
+    let (slot, tag, missing) = match language {
+        SourceLanguage::C => (&tools.cc, "CC", CompileDispatchError::MissingCCompiler),
+        SourceLanguage::Cxx => (&tools.cxx, "CXX", CompileDispatchError::MissingCxxCompiler),
+    };
+    let Some(tool) = slot else {
+        return Err(missing);
+    };
+    Ok(CompileDispatch { driver: &tool.path, description_tag: tag })
+}
+
+} // verus!
 
 pub(super) fn object_path(
     pkg_build_dir: &Utf8Path,
