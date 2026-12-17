@@ -77,6 +77,9 @@ impl CompilerKind {
     /// the GCC/Clang backend emits (`-O<n>`, `-std=c++NN`,
     /// `-MD -MF`, `-DNAME`, `-Idir`, …).  Note `clang-cl` is
     /// excluded: it is Clang but parses the MSVC command line.
+    #[verus_spec(supported =>
+        ensures supported == (self is Gcc || self is Clang || self is AppleClang),
+    )]
     pub fn supports_gcc_style_command_line(self) -> bool {
         matches!(
             self,
@@ -87,6 +90,7 @@ impl CompilerKind {
     /// Whether this compiler drives the MSVC command-line dialect
     /// (`/std:…`, `/Fo…`, `/showIncludes`, `<name>.lib` archives):
     /// `cl.exe` and Clang's `cl`-compatible `clang-cl` driver.
+    #[verus_spec(msvc => ensures msvc == (self is Msvc || self is ClangCl))]
     pub fn speaks_msvc_dialect(self) -> bool {
         matches!(self, CompilerKind::Msvc | CompilerKind::ClangCl)
     }
