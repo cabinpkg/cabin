@@ -18,14 +18,14 @@ use vstd::prelude::*;
 #[cfg(verus_only)]
 use cabin_build::planner::{placed_at, planned};
 #[cfg(verus_only)]
-use cabin_driver::CompileAction;
-#[cfg(verus_only)]
-use cabin_driver::lower::{lowerable, lowers, texts};
+use cabin_driver::lower::{lowerable, lowers, lowers_with_description, refuses, texts};
 #[cfg(verus_only)]
 use cabin_driver::path_text;
 #[cfg(verus_only)]
 use cabin_driver::products::edge_outputs;
 use cabin_driver::{BuildAction, Dialect, LoweredAction, LoweredActionKind, lower, path_str};
+#[cfg(verus_only)]
+use cabin_driver::{CompileAction, Unlowerable};
 
 use crate::error::NinjaError;
 #[cfg(verus_only)]
@@ -1893,6 +1893,39 @@ pub open spec fn edge_written<T, B>(
     &&& rule_wraps(edge.kind) ==> !binds(statement_of(edge, bindings).bindings, "command"@)
 }
 
+/// One action can stop emission only at lowering, binding or spelling.
+/// The callback contracts determine the possible answers. A binding
+/// refusal carries the callback's error. The other two cases justify
+/// refusal without inspecting the opaque diagnostic.
+#[verifier::prophetic]
+pub open spec fn edge_refused<T, B>(
+    dialect: Dialect,
+    translate: T,
+    bind: B,
+    action: BuildAction,
+    error: NinjaError,
+) -> bool where
+    T: Fn(&BuildAction) -> bool,
+    B: Fn(&BuildAction, &LoweredAction, bool) -> Result<Vec<(Variable, String)>, NinjaError>,
+ {
+    exists|translated: bool| {
+        let form = shown(action, translated);
+        &&& #[trigger] translate.ensures((&action,), translated)
+        &&& if lowerable(dialect, form) {
+            exists|edge: LoweredAction| {
+                &&& #[trigger] lowers_with_description(dialect, form, edge)
+                &&& bind.ensures((&form, &edge, translated), Err(error))
+                    || exists|values: Vec<(Variable, String)>|
+                        #[trigger] bind.ensures((&form, &edge, translated), Ok(values))
+                            && (!edge_spellable(edge) || !values_spellable(values@))
+            }
+        } else {
+            form matches BuildAction::Compile(compile)
+                && exists|reason: Unlowerable| #[trigger] refuses(reason, dialect, compile)
+        }
+    }
+}
+
 /// Whether `edges`, with `bindings`, are what the writer writes for
 /// `actions`: one edge for each action, in order.
 #[verifier::prophetic]
@@ -1920,6 +1953,39 @@ pub open spec fn written<T, B>(
         )
 }
 
+/// Even a binding that inspects the progress text sees the planner's
+/// description. Keep this separate from `written` so placement proofs
+/// still need only the build effects of lowering.
+pub open spec fn described(
+    dialect: Dialect, actions: Seq<BuildAction>, edges: Seq<LoweredAction>,
+) -> bool {
+    &&& edges.len() == actions.len()
+    &&& forall|i: int, translated: bool| 0 <= i < actions.len()
+        && #[trigger] lowers(dialect, shown(actions[i], translated), edges[i])
+        ==> lowers_with_description(dialect, shown(actions[i], translated), edges[i])
+}
+
+proof fn lemma_described_push(
+    dialect: Dialect, actions: Seq<BuildAction>, edges: Seq<LoweredAction>,
+    action: BuildAction, edge: LoweredAction, translated: bool,
+)
+    requires
+        described(dialect, actions, edges),
+        lowers_with_description(dialect, shown(action, translated), edge),
+    ensures
+        described(dialect, actions.push(action), edges.push(edge)),
+{
+    let next = actions.push(action);
+    let more = edges.push(edge);
+    assert forall|i: int, t: bool| 0 <= i < next.len()
+        && #[trigger] lowers(dialect, shown(next[i], t), more[i])
+        implies lowers_with_description(dialect, shown(next[i], t), more[i]) by {
+        if i < actions.len() {
+            assert(lowers(dialect, shown(actions[i], t), edges[i]));
+        }
+    }
+}
+
 /// Every edge has an output.
 proof fn lemma_lowered_has_output(dialect: Dialect, action: BuildAction, edge: LoweredAction)
     requires
@@ -1940,7 +2006,8 @@ proof fn lemma_lowered_has_output(dialect: Dialect, action: BuildAction, edge: L
 ///
 /// # Errors
 /// When an action has no command line in `dialect`, when `bind` fails,
-/// and when a statement cannot be written.
+/// and when a statement cannot be written. All preceding actions have
+/// statements. The failing statement may have been started.
 pub fn write_statements<G, S, T, B>(
     out: &mut String,
     dialect: Dialect,
@@ -1963,7 +2030,18 @@ pub fn write_statements<G, S, T, B>(
             #![trigger written(dialect, translate, bind, actions@, edges, bindings)]
             written(dialect, translate, bind, actions@, edges, bindings)
                 && placements_written(actions@, edges)
+                && described(dialect, actions@, edges)
                 && final(out)@ == old(out)@ + statements_text(edges, bindings),
+        r matches Err(error) ==> exists|
+            i: int, edges: Seq<LoweredAction>, bindings: Seq<Seq<(Variable, String)>>,
+        |
+            #![trigger written(dialect, translate, bind, actions@.take(i), edges, bindings)]
+            {
+                &&& 0 <= i < actions.len()
+                &&& written(dialect, translate, bind, actions@.take(i), edges, bindings)
+                &&& described(dialect, actions@.take(i), edges)
+                &&& edge_refused(dialect, translate, bind, actions@[i], error)
+            },
 {
     let ghost mut edges: Seq<LoweredAction> = seq![];
     let ghost mut bindings: Seq<Seq<(Variable, String)>> = seq![];
@@ -1976,6 +2054,7 @@ pub fn write_statements<G, S, T, B>(
             forall|action: &BuildAction, edge: &LoweredAction, translated: bool|
                 lowers(dialect, *action, *edge) ==> bind.requires((action, edge, translated)),
             written(dialect, translate, bind, actions@.take(i as int), edges, bindings),
+            described(dialect, actions@.take(i as int), edges),
             out@ == old(out)@ + statements_text(edges, bindings),
         decreases actions.len() - i,
     {
@@ -2032,6 +2111,8 @@ pub fn write_statements<G, S, T, B>(
                 }
             }
             assert(written(dialect, translate, bind, next, more_edges, more_bindings));
+            assert(next =~= done.push(actions@[i as int]));
+            lemma_described_push(dialect, done, edges, actions@[i as int], edge, translated);
             edges = more_edges;
             bindings = more_bindings;
         }
