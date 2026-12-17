@@ -176,9 +176,8 @@ pub open spec fn stays(compile: CompileAction) -> bool {
 
 /// An object's path begins with all components of some selected
 /// package directory. A sibling whose name extends that directory's
-/// last component is outside it. The planner rejects nested package
-/// directories among planned packages. The caller must restrict the
-/// selection to those packages, including when a target filter is used.
+/// last component is outside it. See [`into_check_graph`] for the
+/// restriction on the supplied directories.
 pub open spec fn selected(object: Utf8PathBuf, dirs: Seq<PathBuf>) -> bool {
     exists|i: int| 0 <= i < dirs.len() &&
         dir_components(#[trigger] dirs[i]).is_prefix_of(components(path_text(object)))
@@ -1180,9 +1179,12 @@ fn check_violations(
 /// original object commands in `compile_commands`. A standard violation
 /// for a dependency's compile gates the check only if the compile stays.
 ///
-/// `selected_pkg_dirs` stay [`std::path::PathBuf`]: they are
-/// filesystem build directories used only for an ancestor comparison
-/// against each object, never embedded in a command.
+/// Supply the build directories of exactly the selected packages in
+/// [`BuildGraph::planned_packages`]. The planner rules out nested
+/// directories only among planned packages. After target filtering,
+/// including an unplanned `acme` would also select objects of `acme/kit`.
+/// These [`std::path::PathBuf`]s are used only for ancestor comparisons
+/// and never embedded in a command.
 #[verus_spec(check =>
     ensures
         checked(graph.actions@, selected_pkg_dirs@, check.actions@, check.default_outputs@),
