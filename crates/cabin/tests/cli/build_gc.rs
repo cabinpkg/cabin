@@ -152,6 +152,11 @@ fn auto_false_leaves_collection_to_clean_gc() {
     let dir = tmp.path();
     write(dir, ".cabin/config.toml", "[gc]\nauto = false\n");
     build_then_rename(dir);
+    // cl uses /showIncludes, so its planned .obj.d paths can hold user files.
+    let untracked = ["main.cc", "helper.c"].map(|src| object(dir, src).with_extension("obj.d"));
+    for path in &untracked {
+        fs::write(path, "mine").unwrap();
+    }
     pass_active_days(dir, 31);
 
     cabin_in(dir, &["build"]).success();
@@ -161,7 +166,9 @@ fn auto_false_leaves_collection_to_clean_gc() {
     cabin_in(dir, &["clean", "--gc", "--dry-run"])
         .success()
         .stdout(predicate::str::contains("(dry-run"))
-        .stdout(predicate::str::contains(host_path("src/main.cc.")));
+        .stdout(predicate::str::contains(host_path("src/main.cc.")))
+        .stdout(predicate::str::contains(host_path("src/main.cc.obj.d")).not())
+        .stdout(predicate::str::contains(host_path("src/helper.c.obj.d")).not());
     assert_eq!(
         dir_files(&dir.join("build")),
         before,
@@ -169,6 +176,9 @@ fn auto_false_leaves_collection_to_clean_gc() {
     );
 
     cabin_in(dir, &["clean", "--gc"]).success();
+    for path in untracked {
+        assert_eq!(fs::read_to_string(path).unwrap(), "mine");
+    }
     let mut removed: Vec<_> = before
         .difference(&dir_files(&dir.join("build")))
         .cloned()
