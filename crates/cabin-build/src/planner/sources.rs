@@ -31,6 +31,7 @@ use super::BuildScriptOutput;
 use super::lowering::compile_dispatch;
 #[cfg(verus_only)]
 use super::lowering::compiler_path;
+use crate::{PlannedStandardError, StandardViolation};
 
 verus! {
 
@@ -156,10 +157,9 @@ pub(super) fn classify(path: &Utf8Path) -> (kind: Option<SourceKind>)
 pub enum Place {
     /// Nowhere yet.
     Missing,
-    /// Nowhere: the toolchain has no assembler for the source.  The
-    /// planner records that, and [`crate::validate_planned_standards`]
-    /// refuses to build the graph.
-    Unassembled,
+    /// The toolchain cannot assemble the source. The indexed violation
+    /// keeps the graph from passing [`crate::validate_planned_standards`].
+    Unassembled { violation: usize },
     /// Made by `actions[action]`, the `input`th input of the target's
     /// archive or link.
     At { action: usize, input: usize },
@@ -256,12 +256,14 @@ pub(super) open spec fn serves(
 }
 
 /// An object may be absent only for an assembly syntax unsupported
-/// by this toolchain. A compile must use the resolved compiler for
-/// its language and produce an interface exactly for module sources.
+/// by this toolchain, with a refusal for this source. A compile must
+/// use its language's resolved compiler and produce an interface
+/// exactly for module sources.
 pub(super) open spec fn accounted(
     sources: Seq<Source>,
     places: Seq<Place>,
     actions: Seq<BuildAction>,
+    violations: Seq<StandardViolation>,
     tools: ResolvedToolchain,
     assembler: Option<AssemblySyntax>,
     i: int,
@@ -269,7 +271,13 @@ pub(super) open spec fn accounted(
     &&& i < places.len()
     &&& source_kind(sources[i].0) matches Some(kind)
         && match places[i] {
-            Place::Unassembled => kind matches SourceKind::Assemble(s) && assembler != Some(s),
+            Place::Unassembled { violation } => {
+                &&& kind matches SourceKind::Assemble(s) && assembler != Some(s)
+                &&& violation < violations.len()
+                &&& violations[violation as int].error matches
+                    PlannedStandardError::AssemblyNeedsToolchain { path, .. }
+                    && path_text(path) == path_text(sources[i].1)
+            },
             Place::At { action, input } => placed(sources[i].1, places[i], actions)
                 && serves(kind, actions[action as int], tools, assembler),
             Place::Missing => false,
@@ -289,6 +297,7 @@ pub(super) open spec fn placement_result(
     sources: Seq<Source>,
     places: Seq<Place>,
     actions: Seq<BuildAction>,
+    violations: Seq<StandardViolation>,
     tools: ResolvedToolchain,
     assembler: Option<AssemblySyntax>,
     first: Option<usize>,
@@ -296,16 +305,17 @@ pub(super) open spec fn placement_result(
     match first {
         None => sources.len() <= places.len() && forall|i: int|
             #![trigger places[i]]
-            #![trigger accounted(sources, places, actions, tools, assembler, i)]
+            #![trigger accounted(sources, places, actions, violations, tools, assembler, i)]
             0 <= i < sources.len() ==> {
-                &&& accounted(sources, places, actions, tools, assembler, i)
-                &&& places[i] is Unassembled || planned(sources[i].1, actions)
+                &&& accounted(sources, places, actions, violations, tools, assembler, i)
+                &&& (places[i] is Unassembled && violations.len() > 0)
+                    || planned(sources[i].1, actions)
             },
         Some(first) => {
             &&& first < sources.len()
-            &&& !accounted(sources, places, actions, tools, assembler, first as int)
+            &&& !accounted(sources, places, actions, violations, tools, assembler, first as int)
             &&& forall|i: int| 0 <= i < first ==>
-                #[trigger] accounted(sources, places, actions, tools, assembler, i)
+                #[trigger] accounted(sources, places, actions, violations, tools, assembler, i)
         },
     }
 }
@@ -350,7 +360,7 @@ pub(super) fn check_manifest_sources<'a>(
     reported: Option<&'a BuildScriptOutput>,
     dirs: (&Utf8Path, &Utf8Path),
     places: &[Place],
-    actions: &[BuildAction],
+    graph: (&[BuildAction], &[StandardViolation]),
     tools: &ResolvedToolchain,
     assembler: Option<AssemblySyntax>,
 ) -> (first: Option<usize>)
@@ -360,11 +370,11 @@ pub(super) fn check_manifest_sources<'a>(
                 sources, declared.0@.as_ref() + matching_sources(declared.1@, 0, *declared.2),
                 reported, dirs,
             )
-            &&& placement_result(sources, places@, actions@, *tools, assembler, first)
+            &&& placement_result(sources, places@, graph.0@, graph.1@, *tools, assembler, first)
         },
 {
     let paths = Sources::new(declared.0, declared.1, declared.2);
-    check_sources(paths, reported, dirs, places, actions, tools, assembler)
+    check_sources(paths, reported, dirs, places, graph, tools, assembler)
 }
 
 /// Check a fresh enumeration, independent of the prepared objects.
@@ -374,14 +384,14 @@ pub(super) fn check_sources<'a, I: Iterator<Item = &'a Utf8PathBuf>>(
     reported: Option<&'a BuildScriptOutput>,
     dirs: (&Utf8Path, &Utf8Path),
     places: &[Place],
-    actions: &[BuildAction],
+    graph: (&[BuildAction], &[StandardViolation]),
     tools: &ResolvedToolchain,
     assembler: Option<AssemblySyntax>,
 ) -> (first: Option<usize>)
     ensures
         declared.obeys_prophetic_iter_laws() ==> exists|sources: Seq<Source>| {
             &&& #[trigger] requested(sources, declared.remaining(), reported, dirs)
-            &&& placement_result(sources, places@, actions@, *tools, assembler, first)
+            &&& placement_result(sources, places@, graph.0@, graph.1@, *tools, assembler, first)
         },
 {
     let mut sources = map_sources(declared, |path: &'a Utf8PathBuf| -> (item: Source<'a>)
@@ -402,7 +412,7 @@ pub(super) fn check_sources<'a, I: Iterator<Item = &'a Utf8PathBuf>>(
             sources.push((path.as_path(), crate::trusted::join(dirs.1, path)));
         }
     }
-    let first = first_unplaced(&sources, places, actions, tools, assembler);
+    let first = first_unplaced(&sources, places, graph.0, graph.1, tools, assembler);
     proof {
         if declared.obeys_prophetic_iter_laws() {
             assert(requested(sources@, declared.remaining(), reported, dirs));
@@ -417,11 +427,12 @@ pub(super) fn first_unplaced(
     sources: &[Source],
     places: &[Place],
     actions: &[BuildAction],
+    violations: &[StandardViolation],
     tools: &ResolvedToolchain,
     assembler: Option<AssemblySyntax>,
 ) -> (first: Option<usize>)
     ensures
-        placement_result(sources@, places@, actions@, *tools, assembler, first),
+        placement_result(sources@, places@, actions@, violations@, *tools, assembler, first),
 {
     let mut i = 0;
     while i < sources.len()
@@ -429,7 +440,7 @@ pub(super) fn first_unplaced(
             i <= sources.len(),
             i <= places.len(),
             forall|j: int| 0 <= j < i ==>
-                #[trigger] accounted(sources@, places@, actions@, *tools, assembler, j),
+                #[trigger] accounted(sources@, places@, actions@, violations@, *tools, assembler, j),
         decreases sources.len() - i,
     {
         if i >= places.len() {
@@ -441,8 +452,12 @@ pub(super) fn first_unplaced(
         let source = &sources[i].1;
         let right = match places[i] {
             Place::Missing => false,
-            Place::Unassembled => match kind {
-                SourceKind::Assemble(syntax) => !supported(syntax, assembler),
+            Place::Unassembled { violation } => match kind {
+                SourceKind::Assemble(syntax) => !supported(syntax, assembler)
+                    && violation < violations.len()
+                    && matches!(&violations[violation].error,
+                        PlannedStandardError::AssemblyNeedsToolchain { path, .. }
+                            if path_str(path) == path_str(source)),
                 SourceKind::Compile { .. } => false,
             },
             Place::At { action, input } => action < actions.len() && match inputs(
@@ -479,8 +494,9 @@ pub(super) fn first_unplaced(
     }
     proof {
         assert forall|i: int| 0 <= i < sources@.len() implies
-            #[trigger] places@[i] is Unassembled || planned(sources@[i].1, actions@) by {
-            assert(accounted(sources@, places@, actions@, *tools, assembler, i));
+            (#[trigger] places@[i] is Unassembled && violations@.len() > 0)
+                || planned(sources@[i].1, actions@) by {
+            assert(accounted(sources@, places@, actions@, violations@, *tools, assembler, i));
             if let Place::At { action, input } = places@[i] {
                 assert(placed_at(sources@[i].1, actions@, action as int, input as int));
             }
@@ -536,15 +552,50 @@ mod tests {
                 &sources,
                 &placed,
                 &actions,
+                &[],
                 &tools,
                 Some(AssemblySyntax::Gnu)
             ),
             Some(0)
         );
         assert_eq!(
-            first_unplaced(&sources, &[Place::Unassembled], &actions, &tools, None),
+            first_unplaced(
+                &sources,
+                &[Place::Unassembled { violation: 0 }],
+                &actions,
+                &[],
+                &tools,
+                None
+            ),
             Some(0)
         );
+    }
+
+    #[test]
+    fn skipping_assembly_needs_a_refusal_for_that_source() {
+        let tools = super::super::tests::toolchain_with_cc();
+        let sources = [
+            (Utf8Path::new("a.S"), "src/a.S".into()),
+            (Utf8Path::new("b.S"), "src/b.S".into()),
+        ];
+        let places = [0, 1].map(|violation| Place::Unassembled { violation });
+        let mut violations = ["a", "b"].map(|name| StandardViolation {
+            object: format!("{name}.o").into(),
+            error: PlannedStandardError::AssemblyNeedsToolchain {
+                target: "lib".into(),
+                path: format!("src/{name}.S").into(),
+                syntax: "GNU",
+                needs: "a GCC or Clang toolchain",
+            },
+        });
+        let check = |errors: &[StandardViolation], assembler| {
+            first_unplaced(&sources, &places, &[], errors, &tools, assembler)
+        };
+        assert_eq!(check(&violations, None), None);
+        assert_eq!(check(&violations, Some(AssemblySyntax::Gnu)), Some(0));
+        assert_eq!(check(&violations[..1], None), Some(1));
+        violations.swap(0, 1);
+        assert_eq!(check(&violations, None), Some(0));
     }
 
     #[test]
@@ -562,16 +613,15 @@ mod tests {
         ];
         let at = |action, input| Place::At { action, input };
         let unplaced =
-            |places: [Place; 2]| first_unplaced(&sources, &places, &actions, &tools, gnu);
+            |places: [Place; 2]| first_unplaced(&sources, &places, &actions, &[], &tools, gnu);
 
         assert_eq!(unplaced([at(0, 0), at(1, 1)]), None);
-        assert_eq!(unplaced([at(0, 0), Place::Unassembled]), Some(1));
         assert_eq!(
-            first_unplaced(&sources, &[Place::Unassembled; 2], &actions, &tools, None),
-            None
+            unplaced([at(0, 0), Place::Unassembled { violation: 0 }]),
+            Some(1)
         );
         assert_eq!(
-            first_unplaced(&sources, &[at(0, 0), at(1, 1)], &actions, &tools, None),
+            first_unplaced(&sources, &[at(0, 0), at(1, 1)], &actions, &[], &tools, None),
             Some(0)
         );
         assert_eq!(unplaced([at(0, 0), Place::Missing]), Some(1));
@@ -579,18 +629,18 @@ mod tests {
         assert_eq!(unplaced([at(1, 1), at(1, 1)]), Some(0));
         assert_eq!(unplaced([at(0, 0), at(1, 0)]), Some(1));
         assert_eq!(
-            first_unplaced(&sources, &[at(0, 0)], &actions, &tools, gnu),
+            first_unplaced(&sources, &[at(0, 0)], &actions, &[], &tools, gnu),
             Some(1)
         );
         // The last action is no archive and no link.
         assert_eq!(
-            first_unplaced(&sources, &[at(0, 0)], &actions[..2], &tools, gnu),
+            first_unplaced(&sources, &[at(0, 0)], &actions[..2], &[], &tools, gnu),
             Some(0)
         );
         // An object under another spelling is another file to Ninja.
         let respelled = [assemble("a.S", "obj/a.o"), archive(&["obj/./a.o"])];
         assert_eq!(
-            first_unplaced(&sources[..1], &[at(0, 0)], &respelled, &tools, gnu),
+            first_unplaced(&sources[..1], &[at(0, 0)], &respelled, &[], &tools, gnu),
             Some(0)
         );
     }

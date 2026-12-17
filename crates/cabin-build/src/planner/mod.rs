@@ -1401,6 +1401,7 @@ fn emit_actions(
                         "MSVC's `cl.exe`, beside which `ml64.exe` is installed",
                     ),
                 };
+                let violation = standard_violations.len();
                 standard_violations.push(StandardViolation {
                     object: asm.object.clone(),
                     error: PlannedStandardError::AssemblyNeedsToolchain {
@@ -1410,7 +1411,7 @@ fn emit_actions(
                         needs,
                     },
                 });
-                places[asm.index] = Place::Unassembled;
+                places[asm.index] = Place::Unassembled { violation };
                 continue;
             };
             places[asm.index] = Place::At {
@@ -1632,7 +1633,7 @@ fn emit_actions(
                 reported,
                 (manifest_dir, out_dir.as_path()),
                 &places,
-                &actions,
+                (&actions, &standard_violations),
                 req.toolchain,
                 assembler,
             ),
