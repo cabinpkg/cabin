@@ -1207,7 +1207,7 @@ c-standard = "c11"
 "acme/base" = { version = "^1", optional = true }
 
 [build-dependencies]
-"acme/base" = { version = "^2", optional = true }
+"acme/base" = { version = "^1", optional = true }
 
 [features]
 default = ["use-base"]
@@ -1227,20 +1227,24 @@ c-standard = "c11"
             serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         let version = entry["versions"]["1.0.0"].as_object_mut().unwrap();
         assert!(version.remove(omitted).is_some());
+        if omitted == "features" {
+            // A bare index requirement selects that kind unconditionally.
+            version.get_mut(other).unwrap()["acme/base"] = serde_json::json!("^1");
+        }
         path.write_str(&entry.to_string()).unwrap();
-        let failed = cabin()
-            .current_dir(dir.path())
-            .args([
+        let build = || {
+            let mut cmd = cabin();
+            cmd.current_dir(dir.path()).args([
                 "build",
                 "--offline",
                 "--index-path",
                 "registry",
                 "--cache-dir",
                 "cache",
-            ])
-            .assert()
-            .failure()
-            .stdout("");
+            ]);
+            cmd
+        };
+        let failed = build().assert().failure().stdout("");
         let stderr = stderr_with_wrapping_joined(&failed);
         assert_eq!(
             stderr
@@ -1251,8 +1255,15 @@ c-standard = "c11"
         );
         assert!(stderr.contains("`acme/base`"), "{stderr}");
         assert!(stderr.contains("`acme/via`"), "{stderr}");
-        if omitted == "build-dependencies" {
+        if omitted == "features" && kind == "dependencies" {
+            assert!(stderr.contains("normaldependency"), "{stderr}");
+        } else {
             assert!(stderr.contains("builddependency"), "{stderr}");
+        }
+        if omitted == "features" {
+            entry["versions"]["1.0.0"][kind]["acme/base"] = serde_json::json!("^1");
+            path.write_str(&entry.to_string()).unwrap();
+            build().assert().success();
         }
     }
 }

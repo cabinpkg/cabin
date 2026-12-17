@@ -23,17 +23,17 @@ pub struct ResolveOutput {
 }
 
 impl ResolveOutput {
-    /// Optional edges enabled in this solve, including local packages
-    /// reached through the index. Use the input and index of the solve.
+    /// Declarations selected below the root, including local packages
+    /// reached through the index. Use the input and index of this solve.
     #[must_use]
-    pub fn enabled_optional_edges(
+    pub fn selected_edges(
         &self,
         input: &ResolveInput,
         index: &PackageIndex,
     ) -> BTreeSet<(PackageName, DependencyKind, PackageName)> {
         let mut edges = BTreeSet::new();
         for pkg in &self.packages {
-            if pkg.features.is_empty() {
+            if pkg.source == ResolvedSource::Root {
                 continue;
             }
             let Some(meta) = version_metadata(input, index, &pkg.name, &pkg.version) else {
@@ -45,7 +45,7 @@ impl ResolveOutput {
                 (DependencyKind::Build, &meta.build_dependencies),
             ] {
                 for (name, dep) in dependencies {
-                    if dep.optional && active(name, dep) {
+                    if active(name, dep) {
                         edges.insert((pkg.name.clone(), kind, name.clone()));
                     }
                 }

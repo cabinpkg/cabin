@@ -963,8 +963,8 @@ pub(crate) struct ArtifactPipeline {
     /// their versioned deps were deliberately never resolved, so
     /// the strict workspace reload must not require them.
     pub(crate) activated_patches: BTreeSet<String>,
-    /// Optional edges selected by the solver, before fetching manifests.
-    pub(crate) optional_edges: BTreeSet<(PackageName, DependencyKind, PackageName)>,
+    /// Edges selected by the solver, before fetching manifests.
+    pub(crate) selected_edges: BTreeSet<(PackageName, DependencyKind, PackageName)>,
     /// The build script each fetched package's index entry declares,
     /// for the packaging revision fetched.  A registry package's
     /// script runs only when it is listed here.
@@ -1017,7 +1017,7 @@ pub(crate) fn run_artifact_pipeline(
             fetched: Vec::new(),
             lockfile_pinned: BTreeSet::new(),
             activated_patches: seed.patched_deps.activated.clone(),
-            optional_edges: BTreeSet::new(),
+            selected_edges: BTreeSet::new(),
             build_scripts: BTreeMap::new(),
         });
     }
@@ -1151,7 +1151,7 @@ pub(crate) fn run_artifact_pipeline(
     Ok(ArtifactPipeline {
         fetched: result.packages,
         activated_patches,
-        optional_edges: output.enabled_optional_edges(&input, &index),
+        selected_edges: output.selected_edges(&input, &index),
         build_scripts,
         // `PreferLocked` falls back to a fresh selection when a pin
         // no longer satisfies its constraint, so membership is

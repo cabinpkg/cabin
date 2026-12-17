@@ -666,7 +666,7 @@ pub(crate) fn prepare_workspace_with(
         dev_for: &dev_for,
     })?;
     let has_versioned = seed.has_versioned_deps();
-    let mut selected_optional_edges = BTreeSet::new();
+    let mut selected_edges = BTreeSet::new();
 
     let (registry, lockfile_pinned, checksums, activated_patches, registry_scripts) =
         if has_versioned {
@@ -710,7 +710,7 @@ pub(crate) fn prepare_workspace_with(
                 candidates,
             })?;
             let sources = pipeline.registry_sources();
-            selected_optional_edges = pipeline.optional_edges;
+            selected_edges = pipeline.selected_edges;
             (
                 sources,
                 pipeline.lockfile_pinned,
@@ -850,16 +850,16 @@ pub(crate) fn prepare_workspace_with(
             "feature resolution enables dependency `{name}`, which dependency resolution did not select"
         );
     }
-    // A different edge can already have supplied the package. Check
-    // the optional edge itself against the local and solver selections.
+    // Another edge can supply the same package. The declaration itself
+    // must be selected, even if the index listed it as mandatory.
     if has_versioned {
         for features in [&seed.features, &seed.build_features] {
-            selected_optional_edges.extend(features.enabled_optional_edges(probe_graph, None));
+            selected_edges.extend(features.enabled_optional_edges(probe_graph, None));
         }
         if let Some((parent, kind, name)) = feature_resolution
             .enabled_optional_edges(&graph, Some(&platform))
             .chain(build_features.enabled_optional_edges(&graph, Some(&build_machine)))
-            .find(|edge| !selected_optional_edges.contains(edge))
+            .find(|edge| !selected_edges.contains(edge))
         {
             bail!(
                 "feature resolution enables {} dependency `{name}` of `{parent}`, which dependency resolution did not select",
