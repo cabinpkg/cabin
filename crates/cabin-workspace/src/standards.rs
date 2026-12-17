@@ -715,11 +715,21 @@ spec fn clash<S: Ord>(inputs: Seq<Input<S>>, lower: Contributor, upper: Contribu
     }
 }
 
+/// A bounded result has a witness. An empty intersection must
+/// instead keep its clashing contributors as a refusal. Only an
+/// unconstrained requirement may lack a witness on an empty type.
+spec fn valid_result<S: Ord>(r: Requirement<S>) -> bool {
+    &&& r matches Requirement::Bounded(range) ==> at_most(range.low(), range.high())
+    &&& r is Forbidden <==> !(r is Unconstrained)
+        && forall|level: S| !#[trigger] r.accepts(level)
+}
+
 /// The first forbidden contribution, or the first tightest bound on
 /// each side. A clash retains its two witnesses even though the
 /// resulting requirement has lost the values.
 spec fn credited<S: Ord>(result: Composed<S>, inputs: Seq<Input<S>>) -> bool {
     &&& result.has_origins()
+    &&& valid_result(result.requirement)
     &&& if result.requirement is Forbidden && result.max_from is None {
         first_forbidden(inputs, result.min_from)
     } else {
@@ -962,12 +972,22 @@ impl<S: Copy + Ord> Joining<S> {
             unconstrained()(composed.requirement) <==> self.free(),
             open_above()(composed.requirement) <==> self.open(),
             composed.has_origins(),
+            obeys_cmp::<S>() ==> valid_result(composed.requirement),
             obeys_cmp::<S>() ==> forall|inputs: Seq<Input<S>>|
                 #[trigger] self.tracks(inputs) ==> credited(composed, inputs),
     {
         proof {
             if obeys_cmp::<S>() {
                 lemma_chain::<S>();
+                assert forall|r: Requirement<S>|
+                    (r matches Requirement::Bounded(range) ==> at_most(range.low(), range.high()))
+                    implies #[trigger] valid_result(r) by {
+                    match r {
+                        Requirement::Min(lo) => assert(r.accepts(lo)),
+                        Requirement::Bounded(range) => assert(r.accepts(range.low())),
+                        _ => {},
+                    }
+                }
                 if let Some(((lo, lower), Some((hi, upper)))) = self.bounds {
                     assert forall|xs: Seq<Input<S>>| #[trigger] self.tracks(xs)
                         && !at_most(lo, hi) implies clash(xs, lower, upper) by {
@@ -1043,6 +1063,7 @@ fn compose_node<S: Copy + Ord>(
             #[trigger] result.requirement.accepts(level) == (own@[node as int].accepts(level)
                 && successors_accept(graph@, composed@, node, graph@[node as int]@.len() as int, level)),
         result.has_origins(),
+        obeys_cmp::<S>() ==> valid_result(result.requirement),
         obeys_cmp::<S>() ==> credited(
             result, contributions(graph@[node as int]@, own@[node as int], composed@),
         ),
@@ -1292,6 +1313,8 @@ fn compose<S: Copy + Ord>(graph: &[Vec<usize>], own: &[Requirement<S>]) -> (resu
                 &&& forall|i: int| 0 <= i < composed@.len() ==> #[trigger] composed@[i].has_origins()
                 &&& obeys_cmp::<S>() ==> forall|node: usize| node < graph@.len() ==>
                     #[trigger] origins(graph@, own@, composed@, node)
+                &&& obeys_cmp::<S>() ==> forall|node: usize| node < graph@.len() ==>
+                    #[trigger] valid_result(composed@[node as int].requirement)
                 &&& obeys_cmp::<S>() ==> forall|node: usize, level: S|
                     node < graph@.len() ==> (#[trigger] composed@[node as int].requirement.accepts(level)
                         <==> reached_accept(graph@, own@, node, level))
@@ -1391,10 +1414,12 @@ fn compose<S: Copy + Ord>(graph: &[Vec<usize>], own: &[Requirement<S>]) -> (resu
             #![trigger shaped(graph@, own@, composed@, node, unconstrained())]
             #![trigger shaped(graph@, own@, composed@, node, open_above())]
             #![trigger origins(graph@, own@, composed@, node)]
+            #![trigger valid_result(composed@[node as int].requirement)]
             node < graph@.len() implies {
                 &&& shaped(graph@, own@, composed@, node, unconstrained())
                 &&& shaped(graph@, own@, composed@, node, open_above())
                 &&& obeys_cmp::<S>() ==> origins(graph@, own@, composed@, node)
+                &&& obeys_cmp::<S>() ==> valid_result(composed@[node as int].requirement)
             } by {
             assert(order@.contains(node));
             let q = choose|q: int| 0 <= q < order@.len() && order@[q] == node;
