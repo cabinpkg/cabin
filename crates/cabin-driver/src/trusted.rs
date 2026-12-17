@@ -15,7 +15,7 @@
 use std::cmp::Ordering;
 
 use cabin_core::Sysroot;
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use vstd::prelude::*;
 #[cfg(verus_only)]
 use vstd::utf8::encode_utf8;
@@ -32,6 +32,33 @@ pub fn null_device_string() -> (text: String)
         text@ == null_device_text(),
 {
     (if cfg!(windows) { "NUL" } else { "/dev/null" }).to_owned()
+}
+
+/// The stem and owned copy are fixed by the same immutable Camino path.
+/// These observations use the host's path components, as does the sibling
+/// formed by replacing the last name with the supplied file name.
+pub uninterp spec fn file_stem(path: &Utf8Path) -> Option<Seq<char>>;
+
+pub assume_specification[ Utf8Path::file_stem ](path: &Utf8Path) -> (stem: Option<&str>)
+    ensures
+        stem.deep_view() == file_stem(path),
+;
+
+pub uninterp spec fn owned(path: &Utf8Path) -> Utf8PathBuf;
+
+pub assume_specification[ Utf8Path::to_path_buf ](path: &Utf8Path) -> (copy: Utf8PathBuf)
+    ensures
+        copy == owned(path),
+;
+
+pub uninterp spec fn sibling(path: &Utf8Path, name: Seq<char>) -> Utf8PathBuf;
+
+#[verifier::external_body]
+pub fn with_file_name(path: &Utf8Path, name: &str) -> (result: Utf8PathBuf)
+    ensures
+        result == sibling(path, name@),
+{
+    path.with_file_name(name)
 }
 
 /// A clone is the path it was made from.
