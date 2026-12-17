@@ -35,6 +35,7 @@ pub(crate) fn run(
     scripts: &[cabin_build::BuildScript],
     selected: Option<&Vec<cabin_build::ManifestTargetSelector>>,
     check: bool,
+    color: cabin_core::ColorChoice,
     jobs: Option<cabin_core::BuildJobs>,
     reporter: Reporter,
 ) -> Result<(BuildScriptOutputs, Option<Locks>)> {
@@ -99,10 +100,13 @@ pub(crate) fn run(
             runs.push((script, built(script.package, script.name()), tools));
         }
 
-        let graph = match plan_target_context(prepared, selected.cloned(), check, &outputs[0]) {
+        let context_standards = cabin_build::requested_standards_of(&context_graph);
+        let target = plan_target_context(prepared, selected.cloned(), check, &outputs[0]);
+        let (graph, target_standards) = match target {
             Ok(mut graph) => {
+                let standards = cabin_build::requested_standards_of(&graph);
                 graph.append(context_graph);
-                graph
+                (graph, standards)
             }
             // A target whose every source a script generates plans only
             // once that script has run.
@@ -112,13 +116,27 @@ pub(crate) fn run(
                     Some(cabin_build::BuildError::EmptyTargetSources(_))
                 ) =>
             {
-                context_graph
+                (context_graph, cabin_build::RequestedStandards::default())
             }
             Err(error) => return Err(error),
         };
-        // Writing a Ninja file relies on a plan free of the standards
-        // violations its planning recorded.
-        cabin_build::validate_planned_standards(&graph)?;
+        let validation = prepared.validate_plan(
+            &graph,
+            &target_standards,
+            Some((context, context_standards)),
+        );
+        // Keep compatibility diagnostics first. On success, the final
+        // plan reports ignored edges once for the whole command.
+        let violations = &graph.standard_compat_violations;
+        if validation.is_err() || violations.iter().any(|violation| !violation.ignored) {
+            super::standard_compat::report(
+                violations,
+                color,
+                reporter.verbosity(),
+                &prepared.lockfile_pinned,
+            )?;
+        }
+        validation?;
         let request = prepared.ninja_request(&graph, jobs, reporter);
         if locks.is_none() {
             locks = Some(ninja::lock(&request)?);

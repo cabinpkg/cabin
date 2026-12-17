@@ -106,6 +106,35 @@ fn fake_riscv64_cross_toolchain(bin: &Path) -> (PathBuf, PathBuf, PathBuf) {
     )
 }
 
+#[test]
+fn a_cross_build_checks_the_script_against_the_host_compiler() {
+    let dir = TempDir::new().unwrap();
+    write_hello_project(dir.path());
+    dir.child("build.c")
+        .write_str("int main(void) { return 0; }\n")
+        .unwrap();
+    let bin = TempDir::new().unwrap();
+    let (gcc, host, ar) = fake_riscv64_cross_toolchain(bin.path());
+    let unknown = fake_tool_with_output(bin.path(), "cc", "Example compiler 99.0\n", "", 0);
+    cabin()
+        .current_dir(dir.path())
+        .args(["build", "--target", "riscv64-unknown-linux-gnu", "--cc"])
+        .arg(&gcc)
+        .arg("--cxx")
+        .arg(&gcc)
+        .arg("--ar")
+        .arg(&ar)
+        .env("HOST_CC", unknown)
+        .env("HOST_CXX", host)
+        .env("HOST_AR", &ar)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("selected C compiler"))
+        .stderr(predicate::str::contains("could not be identified"));
+    dir.child("build/.targets/riscv64-unknown-linux-gnu/dev/build.ninja")
+        .assert(predicate::path::missing());
+}
+
 /// A GCC builds only its own target, so build dependencies build with
 /// the build machine's compilers, chosen by `HOST_CC`, `HOST_CXX`, and
 /// `HOST_AR`.  A build-machine compiler of another dialect is refused.

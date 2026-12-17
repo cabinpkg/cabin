@@ -200,12 +200,15 @@ the lowered command, so Ninja rebuilds exactly the affected translation units.
 
 ## Toolchain validation
 
-After planning and before any Ninja file is written, Cabin checks every standard the planned
-compiles request against the detected compiler - the whole set, not the maximum, because MSVC
-support is non-monotonic (`/std:c++20` exists, `/std:c++11` does not).  Because the set comes from
-the final planned graph, only compiles the command runs participate: a sibling target that `cabin
-run --bin <name>` never plans cannot gate the toolchain, and the dependency compiles `cabin check`
-drops do not gate the check.  The thresholds gate acceptance of the exact flag spelling:
+Before writing each Ninja file, Cabin checks every standard the planned compiles request against
+the detected compiler.  Checking only the highest standard would miss gaps in MSVC support
+(`/std:c++20` exists but `/std:c++11` does not).  A sibling target that `cabin run --bin <name>`
+never plans cannot gate the toolchain, and the dependency compiles `cabin check` drops do not
+gate the check.
+
+Each [build script](build-scripts.md) step checks its plan too, including a library the script
+may later [replace](build-scripts.md#supplying-a-library).  Cabin checks build-machine and
+target compiles against their respective compilers.  The thresholds gate acceptance of the exact flag spelling:
 
 | C standard | GCC | Clang | Apple Clang | `clang-cl` | MSVC `cl` |
 | --- | --- | --- | --- | --- | --- |

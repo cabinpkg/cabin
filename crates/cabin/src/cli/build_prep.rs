@@ -489,6 +489,31 @@ impl PreparedWorkspace {
             .map(|context| &context.detection_report)
     }
 
+    /// Validate every Ninja plan, including intermediate build-script steps.
+    /// Take the standards after any check rewrite and before appending the
+    /// build context, which may use a different toolchain.
+    pub(super) fn validate_plan(
+        &self,
+        graph: &cabin_build::BuildGraph,
+        target_standards: &cabin_build::RequestedStandards,
+        context_standards: Option<(&BuildContextPrep, cabin_build::RequestedStandards)>,
+    ) -> Result<()> {
+        cabin_build::validate_planned_standards(graph)?;
+        cabin_build::validate_toolchain_standards(
+            &self.toolchain,
+            &self.detection_report,
+            target_standards,
+        )?;
+        if let Some((context, standards)) = context_standards {
+            cabin_build::validate_toolchain_standards(
+                &context.toolchain,
+                &context.detection_report,
+                &standards,
+            )?;
+        }
+        Ok(())
+    }
+
     /// The Ninja run of `plan_graph`, a plan of this workspace.
     pub(crate) fn ninja_request<'a>(
         &'a self,
@@ -1315,8 +1340,15 @@ pub(crate) fn build_prepared(
 ) -> Result<(cabin_build::BuildGraph, super::ninja::Built)> {
     let started = std::time::Instant::now();
     let scripts = needed_build_scripts(prepared, selected.as_ref())?;
-    let (outputs, locks) =
-        super::build_script::run(prepared, &scripts, selected.as_ref(), check, jobs, reporter)?;
+    let (outputs, locks) = super::build_script::run(
+        prepared,
+        &scripts,
+        selected.as_ref(),
+        check,
+        color,
+        jobs,
+        reporter,
+    )?;
     let stepped = locks.is_some();
     let plan_graph = plan_prepared(
         prepared,
@@ -1389,23 +1421,7 @@ fn plan_prepared(
         verbosity,
         &prepared.lockfile_pinned,
     )?;
-    // Validate the plan-dependent toolchain contract against exactly
-    // the compiles the final graph runs - after the check rewrite
-    // (which drops dependency compiles) and before any Ninja file is
-    // written.
-    cabin_build::validate_planned_standards(&plan_graph)?;
-    cabin_build::validate_toolchain_standards(
-        &prepared.toolchain,
-        &prepared.detection_report,
-        &target_standards,
-    )?;
-    if let Some((context, standards)) = context_standards {
-        cabin_build::validate_toolchain_standards(
-            &context.toolchain,
-            &context.detection_report,
-            &standards,
-        )?;
-    }
+    prepared.validate_plan(&plan_graph, &target_standards, context_standards)?;
     Ok(plan_graph)
 }
 
