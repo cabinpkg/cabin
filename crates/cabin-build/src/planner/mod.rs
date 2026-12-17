@@ -507,6 +507,7 @@ fn select_targets(req: &PlanRequest<'_>) -> Result<Vec<TargetId>, BuildError> {
                 return Err(BuildError::EmptySelectedPackages);
             }
             return Err(BuildError::AllDefaultTargetsRequireFeatures {
+                build_context: req.build_context,
                 gated: gated
                     .into_iter()
                     .map(|(tid, missing)| (format_target_id(&tid, req.graph), missing))
