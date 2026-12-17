@@ -534,8 +534,6 @@ impl StandardLevel for CxxStandard {
 /// [`crate::standard_compatibility::Requirement::Bounded`].
 /// Keep both fields private. A declaration must come from
 /// [`Self::at_least`] or [`Self::bounded`], including on the wire.
-/// The range proof depends on these constructors, so a new input
-/// path must preserve that obligation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[verus_verify(external_derive(Serialize))]
 pub struct StandardRequirement<S> {
@@ -581,9 +579,7 @@ impl<S: Copy> StandardRequirement<S> {
 }
 
 impl<S: Copy + Ord> StandardRequirement<S> {
-    /// Composition at the two construction sites. Callers outside
-    /// verification (including deserialization) must forward the
-    /// successful result unchanged to `from_declared`.
+    /// Valid declarations preserve their original bounds through conversion.
     proof fn lemma_declared_interval(
         min: S, max: Option<S>, declared: Self,
         requirement: crate::standard_compatibility::Requirement<S>,
@@ -1803,6 +1799,17 @@ mod tests {
             err.to_string(),
             "empty C++ interface requirement: min `c++20` is newer than max `c++14`; an inclusive range needs min <= max"
         );
+    }
+
+    #[test]
+    fn inverted_declarations_allow_no_consumer() {
+        use crate::standard_compatibility::Requirement;
+
+        let inverted = StandardRequirement {
+            min: CStandard::C17,
+            max: Some(CStandard::C99),
+        };
+        assert_eq!(Requirement::from_declared(inverted), Requirement::Forbidden);
     }
 
     #[test]

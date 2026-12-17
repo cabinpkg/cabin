@@ -345,7 +345,7 @@ pub enum Requirement<S> {
 }
 
 /// A non-empty inclusive range `[min, max]`. The private fields must
-/// be ordered by the constructor, join, or original declaration.
+/// be ordered by the constructor or join.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[verus_verify]
 pub struct BoundedRange<S> {
@@ -394,27 +394,38 @@ impl<S: Copy + Ord> BoundedRange<S> {
 impl<S: Copy + Ord> Requirement<S> {
     /// The declared-requirement embedding (D9 row 2): a
     /// minimum-only declaration is `[m, ∞)`, a bounded one the
-    /// inclusive interval.
+    /// inclusive interval. An inverted interval admits no consumer,
+    /// even if a declaration bypassed validation.
     #[must_use]
     #[verus_spec(r =>
         ensures
             match declared.bounds().1 {
                 None => r == Self::Min(declared.bounds().0),
-                Some(hi) => r matches Self::Bounded(b)
-                    && b.low() == declared.bounds().0 && b.high() == hi,
+                Some(hi) => match r {
+                    Self::Bounded(b) => b.low() == declared.bounds().0 && b.high() == hi,
+                    Self::Forbidden => !obeys_cmp::<S>() || !at_most(declared.bounds().0, hi),
+                    _ => false,
+                },
             },
-            r.valid() <==> (declared.bounds().1 matches Some(hi)
-                ==> at_most(declared.bounds().0, hi)),
+            obeys_cmp::<S>() ==> r.valid(),
+            obeys_cmp::<S>() ==> forall|level: S| #[trigger] r.accepts(level) <==>
+                at_most(declared.bounds().0, level) && (declared.bounds().1 matches Some(hi)
+                    ==> at_most(level, hi)),
     )]
     pub fn from_declared(declared: crate::language_standard::StandardRequirement<S>) -> Self {
         match declared.max() {
             None => Self::Min(declared.min()),
-            // The declaration must come from at_least or a
-            // successful bounded check (lemma_declared_interval).
-            Some(max) => Self::Bounded(BoundedRange {
-                min: declared.min(),
-                max,
-            }),
+            Some(max) => match BoundedRange::new(declared.min(), max) {
+                Some(range) => Self::Bounded(range),
+                None => {
+                    proof! {
+                        if obeys_cmp::<S>() {
+                            lemma_chain::<S>();
+                        }
+                    }
+                    Self::Forbidden
+                }
+            },
         }
     }
 
