@@ -911,7 +911,7 @@ fn placement_checks_the_compile_language_and_module_interface() {
         let sources = [(Utf8Path::new(path), action.source.clone())];
         let places = [Place::At { action: 0, input }];
         let actions = [BuildAction::Compile(action), archive.clone()];
-        sources::first_unplaced(&sources, &places, &actions, &tc, None)
+        sources::first_unplaced(&sources, &places, &actions, &[], &tc, None)
     };
     assert_eq!(check("greet.cppm", &compile), None);
     assert_eq!(check("greet.cpp", &compile), Some(0));
@@ -4013,7 +4013,7 @@ fn placement_checks_the_compiler_of_each_language() {
             reported,
             dirs,
             places,
-            actions,
+            (actions, &[]),
             &tools,
             None,
         )
