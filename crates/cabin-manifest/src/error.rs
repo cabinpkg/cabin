@@ -1,3 +1,4 @@
+use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
@@ -370,33 +371,49 @@ pub enum ManifestError {
 }
 
 /// Source-annotated form of a TOML parse failure.  Carries the
-/// original file path, the full source text, and the offending
-/// byte span so the diagnostic renderer can draw a snippet with
-/// a caret at the failing region.
+/// original file path, the source text and, when the parser
+/// provides one, the byte span for the diagnostic snippet.
 ///
 /// The struct is reachable from outside as
 /// [`ManifestError::TomlAt`]; callers that already own the
 /// path / source text construct it through [`ManifestParseError::from_toml`].
-#[derive(Debug, Error, Diagnostic)]
+#[derive(Debug, Error)]
 #[error("could not parse Cabin manifest at {path}", path = path.display())]
-#[diagnostic(
-    code(cabin::manifest::parse_error),
-    help("check that the manifest is valid TOML; the caret above marks where the parser stopped")
-)]
 pub struct ManifestParseError {
     pub path: PathBuf,
-    #[source_code]
     pub source_text: miette::NamedSource<String>,
-    /// Stable label text the diagnostic renderer prints next to
-    /// the caret.  Precomputed from the inner `toml::de::Error`'s
-    /// message so the user sees the actual cause - for example,
-    /// "unknown field `required`" - rather than a generic
-    /// "syntax error".
+    /// The parser's explanation, shown next to the caret or in the help.
     pub label_message: String,
-    #[label("{label_message}")]
+    /// Only `source.span()` distinguishes a missing span from a real `0..0`.
     pub span: miette::SourceSpan,
     #[source]
     pub source: toml::de::Error,
+}
+
+impl Diagnostic for ManifestParseError {
+    fn code(&self) -> Option<Box<dyn fmt::Display + '_>> {
+        Some(Box::new("cabin::manifest::parse_error"))
+    }
+
+    fn help(&self) -> Option<Box<dyn fmt::Display + '_>> {
+        let help = "check that the manifest is valid TOML";
+        Some(Box::new(if self.source.span().is_some() {
+            format!("{help}; the caret above marks where the parser stopped")
+        } else {
+            format!("{help}: {}", self.label_message)
+        }))
+    }
+
+    fn source_code(&self) -> Option<&dyn miette::SourceCode> {
+        Some(&self.source_text)
+    }
+
+    fn labels(&self) -> Option<Box<dyn Iterator<Item = miette::LabeledSpan> + '_>> {
+        self.source.span()?;
+        Some(Box::new(std::iter::once(
+            miette::LabeledSpan::new_with_span(Some(self.label_message.clone()), self.span),
+        )))
+    }
 }
 
 impl ManifestParseError {

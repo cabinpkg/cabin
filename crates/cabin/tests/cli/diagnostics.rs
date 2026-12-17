@@ -77,6 +77,42 @@ fn invalid_toml_manifest_renders_source_snippet() {
 }
 
 #[test]
+fn spanless_target_error_does_not_point_at_the_first_line() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"# unrelated
+[package]
+name = "fmt"
+version = "1.0.0"
+
+[target.fmt]
+type = "header-only"
+required = true
+"#,
+        )
+        .unwrap();
+    let failed = cabin()
+        .current_dir(dir.path())
+        .args(["metadata", "--format", "json"])
+        .assert()
+        .failure()
+        .stdout("");
+    let stderr = stderr_with_wrapping_joined(&failed);
+    for part in [
+        "cabin::manifest::parse_error",
+        "unknownfield`required`",
+        "help:checkthatthemanifestisvalidTOML",
+    ] {
+        assert_eq!(stderr.matches(part).count(), 1, "{stderr}");
+    }
+    assert!(stderr.contains("cabin.toml"), "{stderr}");
+    assert!(!stderr.contains("cabin.toml:1:1"), "{stderr}");
+    assert!(!stderr.contains("#unrelated"), "{stderr}");
+    assert!(!stderr.contains("caretabove"), "{stderr}");
+}
+
+#[test]
 fn cabin_help_works_outside_workspace() {
     // clap handles `--help` before dispatch, so no `cabin.toml` is
     // needed.
