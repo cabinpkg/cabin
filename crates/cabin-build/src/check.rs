@@ -11,6 +11,10 @@
 
 use std::path::PathBuf;
 
+#[cfg(verus_only)]
+use cabin_driver::lower::edge_implicit_inputs;
+#[cfg(verus_only)]
+use cabin_driver::products::edge_outputs;
 use cabin_driver::{
     BuildAction, CollateAction, CollateUnit, CompileAction, CompileMode, PchUse, path_str,
 };
@@ -172,7 +176,9 @@ pub open spec fn stays(compile: CompileAction) -> bool {
 
 /// An object's path begins with all components of some selected
 /// package directory. A sibling whose name extends that directory's
-/// last component is outside it.
+/// last component is outside it. The planner rejects nested package
+/// directories among planned packages. The caller must restrict the
+/// selection to those packages, including when a target filter is used.
 pub open spec fn selected(object: Utf8PathBuf, dirs: Seq<PathBuf>) -> bool {
     exists|i: int| 0 <= i < dirs.len() &&
         dir_components(#[trigger] dirs[i]).is_prefix_of(components(path_text(object)))
@@ -625,6 +631,69 @@ pub open spec fn checked(
         }
 }
 
+/// A module table a collation has as an implicit input.
+pub open spec fn reads_table(actions: Seq<BuildAction>, table: Utf8PathBuf) -> bool {
+    exists|k: int| 0 <= k < actions.len() && #[trigger] actions[k] is Collate
+        && edge_implicit_inputs(actions[k]).contains(table)
+}
+
+/// The planner publishes a table to dependents only for a target
+/// declaring a module. Such a collation has an interface unit.
+pub open spec fn writes_table(actions: Seq<BuildAction>, table: Utf8PathBuf) -> bool {
+    exists|k: int| 0 <= k < actions.len() && (#[trigger] actions[k] matches
+        BuildAction::Collate(c) && c.table == table && edge_outputs(actions[k]).contains(table)
+        && exists|u: int| 0 <= u < c.units@.len() && (#[trigger] c.units@[u]).interface is Some)
+}
+
+/// A check introduces no new module-table read, and keeps every
+/// interface table's producer, including in unselected dependencies.
+proof fn lemma_tables(
+    actions: Seq<BuildAction>, dirs: Seq<PathBuf>, check: Seq<BuildAction>,
+    n: int, from: Seq<int>, extra: Seq<int>,
+)
+    requires
+        0 <= n <= check.len(),
+        kept_from(actions, wants(dirs), checks(dirs), check.take(n), from),
+        kept_from(actions, precompiles_for(check.take(n)), same(), check.skip(n), extra),
+    ensures
+        forall|t: Utf8PathBuf| #[trigger] reads_table(check, t) ==> reads_table(actions, t),
+        forall|t: Utf8PathBuf| #[trigger] writes_table(actions, t) ==> writes_table(check, t),
+{
+    assert forall|t: Utf8PathBuf| #[trigger] reads_table(check, t)
+        implies reads_table(actions, t) by {
+        let k = choose|k: int| 0 <= k < check.len() && #[trigger] check[k] is Collate
+            && edge_implicit_inputs(check[k]).contains(t);
+        if k < n {
+            assert(check.take(n)[k] == check[k]);
+            assert(checks(dirs)(actions[from[k]], check[k]));
+            assert(edge_implicit_inputs(actions[from[k]]) == edge_implicit_inputs(check[k]));
+        } else {
+            assert(check.skip(n)[k - n] == check[k]);
+            assert(precompiles_for(check.take(n))(actions[extra[k - n]]));
+        }
+    }
+    assert forall|t: Utf8PathBuf| #[trigger] writes_table(actions, t)
+        implies writes_table(check, t) by {
+        let i = choose|i: int| 0 <= i < actions.len() && (#[trigger] actions[i] matches
+            BuildAction::Collate(c) && c.table == t && edge_outputs(actions[i]).contains(t)
+            && exists|u: int| 0 <= u < c.units@.len() && (#[trigger] c.units@[u]).interface is Some);
+        let c = choose|c: CollateAction| actions[i] == BuildAction::Collate(c);
+        let u = choose|u: int| 0 <= u < c.units@.len() && (#[trigger] c.units@[u]).interface is Some;
+        assert(wanted_unit(c.units@[u], dirs));
+        assert(wants(dirs)(actions[i]));
+        let k = choose|k: int| 0 <= k < from.len() && from[k] == i;
+        assert(check.take(n)[k] == check[k]);
+        assert(checks(dirs)(actions[from[k]], check[k]));
+        let kept = choose|c: CollateAction| check[k] == BuildAction::Collate(c);
+        let units = choose|units: Seq<int>| kept_from(
+            c.units@, wants_unit(dirs), checks_unit(), kept.units@, units,
+        );
+        let j = choose|j: int| 0 <= j < units.len() && units[j] == u;
+        assert(kept.units@[j] == c.units@[u]);
+        assert(edge_outputs(check[k])[1] == t);
+    }
+}
+
 /// Without a scan, no compile requests this target's duplicate
 /// declaration check. It must run by default.
 pub open spec fn checks_declarations(
@@ -763,6 +832,8 @@ fn check_actions(actions: Vec<BuildAction>, dirs: &[PathBuf]) -> (check: (
         checked(actions@, dirs@, check.0@, check.1@),
         checks_sources(actions@, dirs@, check.0@, check.1@),
         checks_declarations(actions@, dirs@, check.1@),
+        forall|t: Utf8PathBuf| #[trigger] reads_table(check.0@, t) ==> reads_table(actions@, t),
+        forall|t: Utf8PathBuf| #[trigger] writes_table(actions@, t) ==> writes_table(check.0@, t),
 {
     let ghost all = actions@;
     let ghost mut from = Seq::<int>::empty();
@@ -911,6 +982,7 @@ fn check_actions(actions: Vec<BuildAction>, dirs: &[PathBuf]) -> (check: (
         assert(kept_from(all, wants(dirs@), checks(dirs@), kept@.take(n), from));
         assert(kept_from(all, precompiles_for(kept@.take(n)), same(), kept@.skip(n), through));
         assert(checked(all, dirs@, kept@, defaults@));
+        lemma_tables(all, dirs@, kept@, n, from, through);
         lemma_defaults(all, run, from);
         assert forall|c: CollateAction| #[trigger] all.contains(BuildAction::Collate(c))
             && c.units@.len() == 0 && c.dependencies@.len() > 1 && selected(c.dyndep, dirs@)
@@ -955,8 +1027,9 @@ pub open spec fn source_checked(
     }
 }
 
-/// Every wanted compile placed by the planner, including those in
-/// earlier targets, has a corresponding action in this check.
+/// A wanted compile placed in any prefix has a corresponding check.
+/// The planner must establish placement in the final action sequence
+/// and the caller must supply the directories that make it wanted.
 pub open spec fn checks_sources(
     actions: Seq<BuildAction>,
     dirs: Seq<PathBuf>,
@@ -1115,6 +1188,10 @@ fn check_violations(
         checked(graph.actions@, selected_pkg_dirs@, check.actions@, check.default_outputs@),
         checks_sources(graph.actions@, selected_pkg_dirs@, check.actions@, check.default_outputs@),
         checks_declarations(graph.actions@, selected_pkg_dirs@, check.default_outputs@),
+        forall|t: Utf8PathBuf| #[trigger] reads_table(check.actions@, t)
+            ==> reads_table(graph.actions@, t),
+        forall|t: Utf8PathBuf| #[trigger] writes_table(graph.actions@, t)
+            ==> writes_table(check.actions@, t),
         check.standard_violations@ == graph.standard_violations@.filter(
             relevant(check.actions@, selected_pkg_dirs@),
         ),

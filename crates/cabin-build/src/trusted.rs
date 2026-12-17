@@ -53,6 +53,7 @@ pub fn fold(text: &str) -> (folded: String)
 /// A directory need not be UTF-8. An object's spelling always is.
 pub uninterp spec fn dir_components(dir: PathBuf) -> Seq<int>;
 
+/// The same component keys for the UTF-8 object path spelled by `text`.
 pub uninterp spec fn components(text: Seq<char>) -> Seq<int>;
 
 /// `Path::starts_with` compares the two component iterators, with no
