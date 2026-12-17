@@ -479,6 +479,7 @@ impl From<PackageName> for String {
 /// Validated target name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct TargetName(String);
 
 impl TargetName {
@@ -1276,6 +1277,7 @@ fn default_true() -> bool {
 /// A package-level Cabin dependency declared in `[dependencies]`,
 /// `[dev-dependencies]`, or `[build-dependencies]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct Dependency {
     /// The dependency alias used in the manifest.  The alias must
     /// equal the depended-on package's `[package].name`.
@@ -1347,13 +1349,17 @@ impl Dependency {
     /// [`crate::TargetPlatform`].  Unconditional declarations
     /// are always active; conditional declarations are active
     /// iff their condition evaluates to `true`.
+    #[verus_spec(active =>
+        ensures match self.condition {
+            None => active,
+            Some(c) => crate::condition::platform_only(c)
+                ==> active == crate::condition::applies(c, *platform),
+        },
+    )]
     pub fn matches_platform(&self, platform: &crate::TargetPlatform) -> bool {
         match &self.condition {
             None => true,
-            // Manifest load rejects a feature- or compiler-referencing
-            // `cfg` on dependency tables, so a platform-only context
-            // can evaluate every condition that reaches here.
-            Some(cond) => cond.evaluate(&crate::ConditionContext::platform_only(platform)),
+            Some(condition) => condition.on_platform(platform),
         }
     }
 }
@@ -1366,6 +1372,7 @@ impl Dependency {
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
 #[serde(rename_all = "lowercase")]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub enum DependencyKind {
     /// `[dependencies]`.  Linked into ordinary builds.
     #[default]
@@ -1490,6 +1497,7 @@ impl WorkspaceDepRequirements {
 /// package was loaded outside `cabin-workspace`, a workspace
 /// invariant violation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub enum DependencySource {
     /// Local path dependency.  The path is interpreted relative to the
     /// manifest directory of the package that declared the dependency.
