@@ -9,6 +9,8 @@
 //! [`crate::lower()`] without this IR changing.
 
 use camino::{Utf8Path, Utf8PathBuf};
+#[cfg(verus_only)]
+use vstd::prelude::View;
 use vstd::prelude::{verus_spec, verus_verify};
 
 use cabin_core::{InstructionSet, LanguageStandard, OptLevel, Sysroot};
@@ -244,9 +246,16 @@ pub enum ModuleFormat {
     Gcc,
 }
 
+#[verus_verify]
 impl ModuleFormat {
     /// Stable name, for the request a collation reads.
     #[must_use]
+    #[verus_spec(name =>
+        ensures name@ == match self {
+            Self::Clang => "clang"@,
+            Self::Gcc => "gcc"@,
+        },
+    )]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Clang => "clang",
@@ -256,12 +265,27 @@ impl ModuleFormat {
 
     /// The inverse of [`Self::as_str`].
     #[must_use]
+    #[verus_spec(format =>
+        ensures format == if name@ == "clang"@ {
+            Some(Self::Clang)
+        } else if name@ == "gcc"@ {
+            Some(Self::Gcc)
+        } else {
+            None
+        },
+    )]
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Clang, Self::Gcc]
-            .into_iter()
-            .find(|format| format.as_str() == name)
+        if name == Self::Clang.as_str() {
+            Some(Self::Clang)
+        } else if name == Self::Gcc.as_str() {
+            Some(Self::Gcc)
+        } else {
+            None
+        }
     }
+}
 
+impl ModuleFormat {
     /// The compiled module interface the compile of an importable
     /// source writes beside `object`.
     #[must_use]
