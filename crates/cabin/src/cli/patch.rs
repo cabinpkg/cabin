@@ -54,7 +54,7 @@ pub(crate) fn load_active_patches(
         manifest_patches: &manifest_patches,
         config_patches: &config_patches,
     };
-    load_patch_manifests(&inputs).map_err(|err| anyhow!(err.to_string()))
+    Ok(load_patch_manifests(&inputs)?)
 }
 
 /// Check local declarations individually. Registry declarations use the
@@ -69,9 +69,8 @@ pub(crate) fn validate_patch_versions<'a>(
         .map(|&idx| &graph.packages[idx])
         .filter(|pkg| pkg.kind == cabin_workspace::PackageKind::Local)
         .map(|pkg| &pkg.package);
-    patches
-        .validate_versions(packages)
-        .map_err(|err| anyhow!(err.to_string()))
+    patches.validate_versions(packages)?;
+    Ok(())
 }
 
 /// Apply the source-replacement chain to `initial`.  Returns the

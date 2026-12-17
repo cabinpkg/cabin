@@ -76,6 +76,9 @@ pub(crate) fn downcast_diagnostic<'a>(
     if let Some(e) = err.downcast_ref::<cabin_workspace::WorkspaceError>() {
         return Some(DiagnosticCandidate::Rich(e));
     }
+    if let Some(e) = err.downcast_ref::<cabin_workspace::PatchResolutionError>() {
+        return Some(DiagnosticCandidate::Rich(e));
+    }
     if let Some(e) = err.downcast_ref::<cabin_system_deps::PkgConfigError>() {
         return Some(DiagnosticCandidate::Rich(e));
     }

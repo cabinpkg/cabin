@@ -243,6 +243,47 @@ version = "10.2.1"
 }
 
 #[test]
+fn malformed_patch_manifest_shows_the_failing_field_once() {
+    let root = TempDir::new().unwrap();
+    write_root_manifest(
+        root.path(),
+        r#"[package]
+name = "app"
+version = "1.0.0"
+
+[patch]
+fmt = { path = "fork" }
+"#,
+    );
+    write_patched_fork(
+        root.path(),
+        "fork",
+        r#"[package]
+name = "fmt"
+version = "10.2.1"
+required = true
+"#,
+    );
+    let failed = cabin()
+        .current_dir(root.path())
+        .args(["metadata", "--format", "json"])
+        .assert()
+        .failure()
+        .stdout("");
+    let stderr = stderr_with_wrapping_joined(&failed).replace('\\', "/");
+    assert!(stderr.contains("`fmt`"), "{stderr}");
+    assert!(stderr.contains("fork/cabin.toml"), "{stderr}");
+    for part in [
+        "unknownfield`required`",
+        "cabin::manifest::parse_error",
+        "required=true",
+        "help:checkthatthemanifestisvalidTOML",
+    ] {
+        assert_eq!(stderr.matches(part).count(), 1, "{stderr}");
+    }
+}
+
+#[test]
 fn missing_patch_path_yields_clear_error() {
     let parent = TempDir::new().unwrap();
     let root = parent.path().join("app");
