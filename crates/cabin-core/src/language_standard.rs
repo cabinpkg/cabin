@@ -1392,10 +1392,6 @@ pub fn imposes_requirement(
     has_sources || target_declares || library_package_interface
 }
 
-/// Token prefixes that select a language standard inside an
-/// escape-hatch flag list.
-const STANDARD_FLAG_PREFIXES: [&str; 3] = ["-std=", "--std=", "/std:"];
-
 /// A first-class standard declaration conflicting with an explicit
 /// standard flag in the same package's manifest-derived flags.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -1436,12 +1432,41 @@ impl Clone for StandardFlagConflict {
     }
 }
 
-fn first_standard_token(flags: &[String]) -> Option<String> {
-    flags
-        .iter()
-        .find(|f| STANDARD_FLAG_PREFIXES.iter().any(|p| f.starts_with(p)))
-        .cloned()
+verus! {
+
+/// The three standard selectors in a manifest-derived flag list.
+spec fn standard_token(flag: String) -> bool {
+    let bytes = vstd::utf8::encode_utf8(flag@);
+    ||| b"-std="@.is_prefix_of(bytes)
+    ||| b"--std="@.is_prefix_of(bytes)
+    ||| b"/std:"@.is_prefix_of(bytes)
 }
+
+fn first_standard_token(flags: &[String]) -> (found: Option<String>)
+    ensures
+        match found {
+            Some(flag) => exists|i: int| {
+                &&& 0 <= i < flags@.len()
+                &&& flag == #[trigger] flags@[i]
+                &&& standard_token(flag)
+                &&& forall|j: int| 0 <= j < i ==> !standard_token(#[trigger] flags@[j])
+            },
+            None => forall|i: int| 0 <= i < flags@.len() ==> !standard_token(#[trigger] flags@[i]),
+        },
+{
+    for flag in iter: flags
+        invariant
+            forall|i: int| 0 <= i < iter.index() ==> !standard_token(#[trigger] flags@[i]),
+    {
+        let bytes = flag.as_str().as_bytes();
+        if bytes.starts_with(b"-std=") || bytes.starts_with(b"--std=") || bytes.starts_with(b"/std:") {
+            return Some(flag.clone());
+        }
+    }
+    None
+}
+
+} // verus!
 
 /// Detect the documented conflict candidates: an explicit
 /// first-class implementation standard declaration (package or
@@ -2350,6 +2375,12 @@ mod tests {
     }
 
     #[test]
+    fn standard_token_is_the_first_selector_at_a_flag_boundary() {
+        let flags = ["-DMSG=-std=c99", "--std=c17", "/std:c11"].map(String::from);
+        assert_eq!(first_standard_token(&flags).as_deref(), Some("--std=c17"));
+    }
+
+    #[test]
     fn conflict_fires_only_for_declared_language_and_matching_bucket() {
         let flags = ResolvedProfileFlags {
             cxxflags: vec!["-std=c++14".to_owned()],
@@ -2407,7 +2438,7 @@ mod tests {
         // compile is planned.
         assert_eq!(conflict.target.as_deref(), Some("t"));
 
-        // `/std:` and `--std=` prefixes are recognized too.
+        // The MSVC spelling also selects a standard.
         let msvc_flags = ResolvedProfileFlags {
             cxxflags: vec!["/std:c++latest".to_owned()],
             ..Default::default()
