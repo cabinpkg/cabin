@@ -115,12 +115,29 @@ pub enum CollateError {
 #[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 struct Request {
     target: String,
-    format: String,
+    #[serde(with = "module_format")]
+    format: ModuleFormat,
     standard: String,
     units: Vec<Unit>,
     dependencies: Vec<Dependency>,
     dyndep: String,
     table: String,
+}
+
+mod module_format {
+    use cabin_driver::ModuleFormat;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    // Serde passes the field by reference.
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    pub(super) fn serialize<S: Serializer>(format: &ModuleFormat, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(format.as_str())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<ModuleFormat, D::Error> {
+        let name = String::deserialize(d)?;
+        ModuleFormat::from_name(&name).ok_or_else(|| D::Error::custom("unknown module format"))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -187,7 +204,7 @@ struct Named {
 pub(crate) fn request(action: &CollateAction) -> String {
     let request = Request {
         target: action.target.clone(),
-        format: action.format.as_str().to_owned(),
+        format: action.format,
         standard: action.standard.clone(),
         units: action
             .units
@@ -807,8 +824,6 @@ fn write(
     scanned: &[Scanned],
     reads: Vec<BTreeMap<String, String>>,
 ) -> Result<(), NinjaError> {
-    let format = ModuleFormat::from_name(&request.format)
-        .unwrap_or_else(|| unreachable!("`request` writes a format's own name"));
     let mut dyndep = String::from("ninja_dyndep_version = 1\n");
     let mut table = Table {
         target: request.target.clone(),
@@ -823,7 +838,7 @@ fn write(
             .iter()
             .map(|(name, interface)| (name.as_str(), Utf8Path::new(interface)))
             .collect();
-        let map = format.map(
+        let map = request.format.map(
             declares.map(|(name, interface)| (name, Utf8Path::new(interface))),
             &imports,
         );
@@ -1297,6 +1312,37 @@ mod tests {
             .replace("\\\\", "\\")
             .replace(dir, "")
             .replace('\\', "/")
+    }
+
+    #[test]
+    fn an_unknown_module_format_is_a_malformed_request() {
+        let dir = TempDir::new().unwrap();
+        let action = target(&dir, "t", &[("m.cppm", Some("m"), &[])], &[]);
+        let mut data: serde_json::Value = serde_json::from_str(&request(&action)).unwrap();
+        data["format"] = "unknown".into();
+        let file = dir.child("request.rsp");
+        file.write_str(&data.to_string()).unwrap();
+
+        assert!(matches!(
+            collate_modules(file.path()),
+            Err(CollateError::Parse { path, .. }) if path == file.path()
+        ));
+        assert!(!action.dyndep.exists() && !action.table.exists());
+        assert!(!action.units[0].map.exists());
+    }
+
+    #[test]
+    fn a_gcc_request_writes_a_mapper_file() {
+        let dir = TempDir::new().unwrap();
+        let mut action = target(&dir, "t", &[("m.cppm", Some("m"), &[])], &[]);
+        action.format = ModuleFormat::Gcc;
+        let interface = action.format.interface_path(&action.units[0].output);
+        action.units[0].interface = Some(interface.clone());
+        collate(&dir, &action).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&action.units[0].map).unwrap(),
+            format!("m {interface}\n")
+        );
     }
 
     #[test]
