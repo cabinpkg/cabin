@@ -23,16 +23,15 @@ use crate::action::{
 use crate::dialect::Dialect;
 use crate::products::owned;
 use crate::trusted::{
-    isa_flag_string, leaf_string, null_device_string, opt_flag_string, path_str, sysroot_is_apple,
-    sysroot_string,
+    leaf_string, null_device_string, opt_flag_string, path_str, sysroot_is_apple, sysroot_string,
 };
 #[cfg(verus_only)]
 use crate::{
     action::CollateUnit,
     products::edge_outputs,
     trusted::{
-        isa_flag_text, leaf_text, null_device_text, opt_flag_text, path_text, same_path,
-        sysroot_apple, sysroot_text,
+        leaf_text, null_device_text, opt_flag_text, path_text, same_path, sysroot_apple,
+        sysroot_text,
     },
 };
 #[cfg(verus_only)]
@@ -651,6 +650,10 @@ pub open spec fn flag_if(on: bool, flag: Seq<char>) -> Seq<Seq<char>> {
     } else {
         seq![]
     }
+}
+
+pub open spec fn isa_flag_text(isa: InstructionSet) -> Seq<char> {
+    "-m"@ + cabin_core::model::instruction_set_name(isa)
 }
 
 /// The `-m<name>` word of each of `sets`.
@@ -2357,7 +2360,7 @@ fn isa_flags(sets: &[InstructionSet]) -> (items: Vec<String>)
         decreases sets.len() - done,
     {
         let ghost before = items@;
-        items.push(isa_flag_string(sets[done]));
+        items.push(prefixed("-m", sets[done].as_str()));
         done += 1;
         assert(sets@.take(done as int) =~= sets@.take(done - 1).push(sets@[done - 1]));
         assert(words(items@) =~= words(before).push(items@.last()@));
@@ -3751,7 +3754,7 @@ mod tests {
             (Isa::Avx, "-mavx"),
             (Isa::Avx2, "-mavx2"),
         ] {
-            assert_eq!(isa_flag_string(isa), flag);
+            assert_eq!(isa_flags(&[isa]), [flag]);
         }
     }
 

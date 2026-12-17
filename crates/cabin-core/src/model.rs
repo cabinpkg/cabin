@@ -835,6 +835,7 @@ impl PrecompiledHeaders {
 /// (`-m<name>`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub enum InstructionSet {
     Sse2,
     Sse3,
@@ -847,7 +848,24 @@ pub enum InstructionSet {
     Avx2,
 }
 
+verus! {
+
+pub open spec fn instruction_set_name(set: InstructionSet) -> Seq<char> {
+    match set {
+        InstructionSet::Sse2 => "sse2"@,
+        InstructionSet::Sse3 => "sse3"@,
+        InstructionSet::Ssse3 => "ssse3"@,
+        InstructionSet::Sse41 => "sse4.1"@,
+        InstructionSet::Sse42 => "sse4.2"@,
+        InstructionSet::Avx => "avx"@,
+        InstructionSet::Avx2 => "avx2"@,
+    }
+}
+
+} // verus!
+
 impl InstructionSet {
+    #[verus_spec(text => ensures text@ == instruction_set_name(self))]
     pub fn as_str(self) -> &'static str {
         match self {
             InstructionSet::Sse2 => "sse2",
