@@ -306,6 +306,60 @@ version = "10.2.1"
 }
 
 #[test]
+fn resolve_checks_an_optional_patch_requirement_only_when_enabled() {
+    let parent = TempDir::new().unwrap();
+    let root = parent.path().join("app");
+    write_root_manifest(
+        &root,
+        r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+fmt = { version = "^10", optional = true }
+
+[features]
+format = ["dep:fmt"]
+
+[patch]
+fmt = { path = "../fmt" }
+"#,
+    );
+    write_patched_fork(
+        parent.path(),
+        "fmt",
+        r#"[package]
+name = "fmt"
+version = "9.1.0"
+"#,
+    );
+
+    let resolve = || {
+        let mut cmd = cabin();
+        cmd.current_dir(&root)
+            .args(["resolve", "--offline", "--format", "json"]);
+        cmd
+    };
+    resolve().assert().success();
+    let failed = resolve()
+        .args(["--features", "format"])
+        .assert()
+        .failure()
+        .stdout("");
+    let stderr = stderr_with_wrapping_joined(&failed);
+    assert!(stderr.contains("dependencyof`app`"), "{stderr}");
+    assert_eq!(
+        stderr.matches("patchpackage`fmt`hasversion`9.1.0`").count(),
+        1,
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("doesnotsatisfydependencyrequirement`^10`"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn patch_version_mismatch_yields_clear_error() {
     let parent = TempDir::new().unwrap();
     let root = parent.path().join("app");

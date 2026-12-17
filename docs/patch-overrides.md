@@ -62,7 +62,7 @@ the chosen layer is auditable.
 
 ## Patch validation
 
-Before any consumer sees a resolved patch, Cabin validates each entry:
+Choose a fork that meets these requirements.
 
 - The patch path must point at a directory containing a `cabin.toml`.  Missing files surface `patch
   for package <name> points to <path>, but that path does not contain a cabin.toml`.
@@ -71,19 +71,14 @@ Before any consumer sees a resolved patch, Cabin validates each entry:
 - For every active dependency edge that requests the patched name with a SemVer constraint, the
   patched package's `[package].version` must satisfy that constraint.  Mismatches surface `patch
   package <name> has version <ver>, which does not satisfy dependency requirement <req>`.
-
-"Active" means the edge would contribute to the resolver input on this invocation.  Cabin skips:
-
- - the dev kind - declaration-only, never resolved by the default build;
- - `optional = true` deps - feature resolution decides their membership; if a feature later enables
-   one, the patched manifest is used directly and any version mismatch surfaces against the real
-   resolver input.
-
-This means a patch on `foo = ">= 99"` declared only as a dev-dep does not block validation, because
-that requirement is not part of the default build closure.
-
 - Within a single layer the same name cannot appear twice (TOML table-key uniqueness already handles
   this); across layers the higher layer wins (documented above).
+
+When resolving dependencies, Cabin checks an optional dependency's version requirement
+if a feature enables it. A dev dependency constrains the fork when the command activates it.
+For example, a fork at `1.0.0` can pass `cabin build` when only a dev dependency needs
+`^2`, but `cabin test` for that package rejects it. Use a fork that satisfies all active
+requirements, even when every dependency is available locally.
 
 ## Resolver / fetch / build integration
 

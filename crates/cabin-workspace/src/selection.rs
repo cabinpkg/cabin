@@ -330,9 +330,12 @@ where
 /// `excluded_names` drops every dependency name in the set -
 /// typically used by the artifact pipeline to skip patched
 /// packages that ship from a local working copy and never need
-/// to be fetched from the index.
+/// to be fetched from the index. A loaded fork still has to
+/// satisfy each active requirement.
 ///
 /// # Errors
+/// Returns [`WorkspaceError::PatchRequirement`] if an active edge
+/// requires a different version of a local fork.
 /// Returns [`WorkspaceError::UncombinableRequirements`] when the
 /// requirements collected for a single dependency name cannot be
 /// combined into one [`semver::VersionReq`] (see
@@ -368,6 +371,24 @@ where
                 versioned_dep_active(dep, idx, dev_active_here, &is_optional_dep_enabled)
             {
                 if excluded_names.contains(dep.name.as_str()) {
+                    // Early patch validation cannot know which optional and
+                    // dev edges are active. The index never sees these edges.
+                    if let Some(fork) = pkg
+                        .deps
+                        .iter()
+                        .filter(|edge| edge.kind == dep.kind)
+                        .map(|edge| &graph.packages[edge.index])
+                        .find(|p| {
+                            p.kind == crate::graph::PackageKind::Local && p.package.name == dep.name
+                        })
+                    {
+                        crate::patch::check_patch_version(&fork.package, req).map_err(
+                            |source| WorkspaceError::PatchRequirement {
+                                consumer: pkg.package.name.as_str().to_owned(),
+                                source,
+                            },
+                        )?;
+                    }
                     referenced_excluded.insert(dep.name.as_str().to_owned());
                     continue;
                 }

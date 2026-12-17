@@ -13,11 +13,10 @@
 //!   stale patch policy;
 //! - the metadata view reports each entry deterministically.
 //!
-//! Validation runs eagerly: missing paths, missing `cabin.toml`,
-//! package-name mismatches, and version-requirement mismatches
-//! all surface as [`PatchResolutionError`] before any consumer
-//! sees the resolved set.  Wording is stable so integration tests
-//! can match substrings.
+//! Patch resolution checks paths, manifests, package names and
+//! non-optional normal and build requirements across platforms.
+//! The selected closure checks optional and dev requirements once
+//! their activation is known.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -294,8 +293,8 @@ pub struct ConfigPatchInput {
 /// Returns a [`PatchResolutionError`] when a merged patch fails to
 /// resolve: [`PatchResolutionError::Validation`] when the patched
 /// `cabin.toml` is missing, declares no `[package]`, names a
-/// different package, or carries a version no active requirement
-/// accepts; and [`PatchResolutionError::ManifestParse`] when the
+/// different package, or violates a non-optional normal or build
+/// requirement; and [`PatchResolutionError::ManifestParse`] when the
 /// patched manifest cannot be loaded or its path canonicalized.
 pub fn resolve_active_patches(
     inputs: &PatchResolutionInputs<'_>,
@@ -354,13 +353,9 @@ struct MergedEntry {
 /// not cause spurious version-mismatch errors.  Target-conditioned
 /// deps count on every platform, as in the lockfile.
 ///
-/// Optional deps are conservative: even if a feature would
-/// enable them, this function lacks the cross-package feature
-/// resolution result and so cannot decide membership precisely.
-/// The orchestration layer handles enabled optional patches via
-/// the resolver / loader path, where the patched manifest is
-/// used directly and any version mismatch surfaces against the
-/// real resolver input.
+/// Feature and dev activation aren't known yet. The selected
+/// closure checks those requirements before excluding local forks
+/// from the registry request.
 fn collect_version_requirements(
     graph: &PackageGraph,
     merged: &BTreeMap<PackageName, MergedEntry>,
@@ -382,6 +377,20 @@ fn collect_version_requirements(
         reqs.dedup_by(|a, b| a.to_string() == b.to_string());
     }
     out
+}
+
+pub(crate) fn check_patch_version(
+    package: &Package,
+    requirement: &semver::VersionReq,
+) -> Result<(), PatchValidationError> {
+    if requirement.matches(&package.version) {
+        return Ok(());
+    }
+    Err(PatchValidationError::VersionMismatch {
+        package: package.name.as_str().to_owned(),
+        version: package.version.to_string(),
+        requirement: requirement.to_string(),
+    })
 }
 
 fn resolve_one_patch(
@@ -442,22 +451,14 @@ fn resolve_one_patch(
                     },
                 });
             }
-            // Version-requirement validation.  Each requirement
-            // collected from active dep edges must accept the
-            // patched version; otherwise we surface a clear error
-            // before the loader stitches the wrong manifest.
             if let Some(reqs) = requirements.get(name) {
                 for req in reqs {
-                    if !req.matches(&package.version) {
-                        return Err(PatchResolutionError::Validation {
+                    check_patch_version(&package, req).map_err(|source| {
+                        PatchResolutionError::Validation {
                             package: name.as_str().to_owned(),
-                            source: PatchValidationError::VersionMismatch {
-                                package: name.as_str().to_owned(),
-                                version: package.version.to_string(),
-                                requirement: req.to_string(),
-                            },
-                        });
-                    }
+                            source,
+                        }
+                    })?;
                 }
             }
             // Canonicalize the manifest path so the workspace
@@ -609,25 +610,46 @@ fmt = {{ path = "../fmt" }}
     }
 
     #[test]
-    fn dev_only_dep_does_not_block_patch_version() {
-        // `fmt` is referenced only as a dev dep with an
-        // unsatisfiable requirement.  The patch's `0.1.0` would
-        // never satisfy `>= 99`, but dev deps are not active for
-        // the default build, so validation must skip the edge.
+    fn dev_dependency_constrains_the_patch_version_only_when_active() {
         let dir = TempDir::new().unwrap();
         let graph = fixture(&dir, "[dev-dependencies]\nfmt = \">=99\"");
         let resolved = resolve_with(&graph).expect("dev-only requirement must not gate patch");
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved.iter().next().unwrap().name.as_str(), "fmt");
+
+        let dev_for = BTreeSet::from(["app".to_owned()]);
+        let graph = crate::load_workspace_with_options(
+            dir.path().join("app/cabin.toml"),
+            &crate::WorkspaceLoadOptions {
+                registry: &[],
+                patches: &resolved.workspace_sources(),
+                registry_policy: crate::RegistryPolicy::Strict,
+                include_dev_for: &dev_for,
+            },
+        )
+        .unwrap();
+        let selection =
+            crate::resolve_package_selection(&graph, &crate::PackageSelection::current_package())
+                .unwrap();
+        let deps = crate::collect_closure_versioned_deps_excluding_with_dev(
+            &graph,
+            &selection.closure(&graph),
+            |_, _| false,
+            &resolved.owned_patched_names(),
+            &dev_for,
+        );
+        assert_matches!(
+            deps,
+            Err(crate::WorkspaceError::PatchRequirement {
+                source: PatchValidationError::VersionMismatch { .. },
+                ..
+            })
+        );
     }
 
     #[test]
     fn optional_dep_does_not_block_patch_version() {
-        // Optional deps are conservatively skipped: their
-        // activation depends on feature resolution we don't
-        // perform here.  If the feature later enables them, the
-        // resolver path surfaces any version mismatch using the
-        // patched manifest directly.
+        // The selected closure checks the requirement after feature resolution.
         let dir = TempDir::new().unwrap();
         let graph = fixture(
             &dir,
