@@ -61,29 +61,24 @@ pub(super) fn clean(args: &CleanArgs, reporter: Reporter) -> Result<()> {
             .iter()
             .map(|&idx| graph.packages[idx].package.name.clone())
             .collect();
-        // `packages/<bare>` doubles as the scope directory of every
-        // `<bare>/<name>` package, and removal is recursive: refuse
-        // to clean a bare package whose name is also a scope in this
-        // workspace, instead of silently deleting scoped outputs
-        // that were never selected.  (Scoped residue from graphs no
-        // longer loaded is out of reach of this check; cleaning the
-        // profile or the whole build dir always works.)
+        // Recursive removal of packages/<bare> also takes <bare>/<name>.
+        // Clean loads local packages only. Other selections may have built
+        // their registry, optional or dev dependencies.
+        let names = graph.packages.iter().flat_map(|p| {
+            std::iter::once(&p.package.name).chain(p.package.dependencies.iter().map(|d| &d.name))
+        });
         for pkg in &packages {
             if pkg.is_scoped() {
                 continue;
             }
-            if let Some(scoped) = graph
-                .packages
-                .iter()
-                .find(|p| p.package.name.scope() == Some(pkg.as_str()))
+            if let Some(scoped) = names
+                .clone()
+                .find(|name| name.scope() == Some(pkg.as_str()))
             {
                 anyhow::bail!(
-                    "cannot clean package `{}`: its build directory `packages/{}` also holds \
-                     the output of scoped package `{}`; clean the scoped package directly, or \
-                     use `--profile` / no selection to clean a whole tree",
-                    pkg.as_str(),
-                    pkg.as_str(),
-                    scoped.package.name.as_str(),
+                    "cannot clean package `{pkg}`: its build directory `packages/{pkg}` can also \
+                     hold outputs of scoped package `{scoped}`; to clean a whole profile, replace \
+                     package selection with `--profile <name>`",
                 );
             }
         }
