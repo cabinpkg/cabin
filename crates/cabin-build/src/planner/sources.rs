@@ -221,6 +221,41 @@ pub(super) fn place_assembly(
     place
 }
 
+/// The final consumer preserves each target slice and takes its
+/// objects first, as required by `place_assembly`.
+pub(super) open spec fn consumes(
+    before: Seq<BuildAction>, objects: Seq<Utf8PathBuf>, actions: Seq<BuildAction>,
+) -> bool {
+    &&& actions.len() == before.len() + 1
+    &&& ends_target(actions.last())
+    &&& objects.is_prefix_of(edge_inputs(actions.last()))
+    &&& forall|first: int| 0 <= first <= before.len() ==>
+        before.skip(first).is_prefix_of(#[trigger] actions.skip(first))
+}
+
+pub(super) fn finish_archive(actions: &mut Vec<BuildAction>, archive: cabin_driver::ArchiveAction)
+    ensures
+        final(actions)@ == old(actions)@.push(BuildAction::Archive(archive)),
+        consumes(old(actions)@, archive.inputs@, final(actions)@),
+{
+    actions.push(BuildAction::Archive(archive));
+}
+
+pub(super) fn finish_link(
+    actions: &mut Vec<BuildAction>, mut link: cabin_driver::LinkAction, mut libraries: Vec<Utf8PathBuf>,
+)
+    ensures
+        final(actions)@.last() matches BuildAction::Link(done) && {
+            &&& final(actions)@ == old(actions)@.push(BuildAction::Link(done))
+            &&& done.inputs@ == link.inputs@ + libraries@
+            &&& done == cabin_driver::LinkAction { inputs: done.inputs, ..link }
+        },
+        consumes(old(actions)@, link.inputs@, final(actions)@),
+{
+    link.inputs.append(&mut libraries);
+    actions.push(BuildAction::Link(link));
+}
+
 /// Whether `action` makes the object of a source: a compile in object
 /// mode, or an assemble.
 pub open spec fn makes_object(action: BuildAction) -> bool {

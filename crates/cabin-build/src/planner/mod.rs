@@ -1423,13 +1423,14 @@ fn emit_actions(
             TargetKind::Library => {
                 let lib_path =
                     pkg_build_dir.join(req.dialect.static_library_name(target.name.as_str()));
-                actions.push(BuildAction::Archive(ArchiveAction {
+                let archive = ArchiveAction {
                     archiver: req.toolchain.ar.path().to_path_buf(),
                     windows_rsp_quoting: req.archiver_windows_rsp_quoting,
                     output: lib_path.clone(),
                     inputs: objects,
                     description: format!("AR {lib_path}"),
-                }));
+                };
+                sources::finish_archive(&mut actions, archive);
                 output_for_target.insert(tid.clone(), lib_path);
             }
             TargetKind::Executable
@@ -1468,9 +1469,6 @@ fn emit_actions(
                     )
                 };
                 let lib_paths = collect_link_libs(tid, &resolved_deps, req, &output_for_target);
-
-                let mut inputs = objects;
-                inputs.extend(lib_paths);
 
                 // System libraries required by this executable's
                 // dependency closure (e.g. a static library
@@ -1574,7 +1572,7 @@ fn emit_actions(
                     produces,
                     rpath,
                     rpath_link,
-                    inputs,
+                    inputs: objects,
                     arguments: link_arguments,
                     link_libs,
                     frameworks,
@@ -1584,7 +1582,7 @@ fn emit_actions(
                 // link takes a plugin.
                 let import_library = link.import_library().filter(|_| !plugin);
                 let linked_as = import_library.unwrap_or(&exe_path).clone();
-                actions.push(BuildAction::Link(link));
+                sources::finish_link(&mut actions, link, lib_paths);
                 output_for_target.insert(tid.clone(), linked_as);
                 // In the order of `deps`, which the manifest keeps.
                 let named = resolved_deps.get(tid).into_iter().flatten();
