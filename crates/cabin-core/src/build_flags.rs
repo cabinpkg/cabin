@@ -24,6 +24,9 @@ use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 use crate::condition::Condition;
 use crate::profile::{ProfileDefinition, ProfileName, ResolvedProfile};
@@ -376,11 +379,38 @@ fn finalize(target: &mut ResolvedProfileFlags) {
     target.defines = by_name.into_values().collect();
 }
 
+verus! {
+
 /// The macro a `-D` entry defines: everything before its `=`, or
 /// before the parameter list of a function-like `NAME(args)=body`.
-pub fn macro_name(define: &str) -> &str {
-    define.split(['=', '(']).next().unwrap_or(define)
+pub fn macro_name(define: &str) -> (name: &str)
+    ensures
+        name.spec_bytes().is_prefix_of(define.spec_bytes()),
+        forall|i: int| 0 <= i < name.spec_bytes().len() ==>
+            #[trigger] name.spec_bytes()[i] != b'=' && name.spec_bytes()[i] != b'(',
+        name.spec_bytes().len() < define.spec_bytes().len() ==>
+            define.spec_bytes()[name.spec_bytes().len() as int] == b'=' ||
+            define.spec_bytes()[name.spec_bytes().len() as int] == b'(',
+{
+    let bytes = define.as_bytes();
+    for (i, byte) in iter: bytes.iter().enumerate()
+        invariant
+            bytes@ == define.spec_bytes(),
+            forall|j: int| 0 <= j < iter.index() ==>
+                #[trigger] bytes@[j] != b'=' && bytes@[j] != b'(',
+    {
+        if matches!(*byte, b'=' | b'(') {
+            proof {
+                vstd::utf8::encode_utf8_valid_utf8(define@);
+                vstd::utf8::is_char_boundary_iff_is_leading_byte(bytes@, i as int);
+            }
+            return define.split_at(i).0;
+        }
+    }
+    define
 }
+
+} // verus!
 
 /// Errors produced while validating a manifest-side build-flags
 /// declaration.
@@ -758,7 +788,7 @@ mod tests {
         let release = selected_profile("release", &definitions);
         let settings = ProfileSettings {
             general: ProfileFlags {
-                defines: vec!["LEVEL=2".into(), "MODE=0".into()],
+                defines: vec!["LEVEL=2".into(), "MODE=0".into(), "OPT(x)=x".into()],
                 ..Default::default()
             },
             conditional: vec![ConditionalProfileFlags {
