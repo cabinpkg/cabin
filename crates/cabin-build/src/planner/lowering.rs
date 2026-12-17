@@ -7,6 +7,10 @@ use cabin_core::{ResolvedToolchain, SourceLanguage, Target, TargetKind, macro_na
 use cabin_driver::lower::{compile_argv_words, words};
 use cabin_driver::{CompileAction, Dialect, PchUse, compile_argv};
 use cabin_workspace::PackageGraph;
+#[cfg(verus_only)]
+use cabin_workspace::topo::{
+    in_bounds, is_cycle, is_edge, lemma_reversed_order, postorder, roots_in_bounds,
+};
 use cabin_workspace::topo::{postorder_from, topological_order};
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 use std::collections::{HashMap, HashSet};
@@ -445,12 +449,73 @@ fn reverse_postorder<T: Copy + Eq + std::hash::Hash>(
                 .collect(),
         );
     }
-    let mut order = postorder_from(&graph, &roots)
+    project_postorder(&nodes, &graph, &roots)
         .expect("each successor and root is one of the nodes")
-        .expect("the target and package graphs a link walks are acyclic");
-    order.reverse();
-    order.into_iter().map(|node| nodes[node]).collect()
+        .expect("the target and package graphs a link walks are acyclic")
 }
+
+verus! {
+
+/// Keep the identity at each position of the reverse postorder. The
+/// graph's indices distinguish nodes even if their values coincide.
+spec fn projects<T>(
+    nodes: Seq<T>, graph: Seq<Vec<usize>>, roots: Seq<usize>, post: Seq<usize>, items: Seq<T>,
+) -> bool {
+    &&& postorder(graph, roots, post)
+    &&& items.len() == post.len()
+    &&& forall|p: int| 0 <= p < items.len() ==>
+        #[trigger] items[p] == nodes[post[post.len() - 1 - p] as int]
+    &&& forall|p: int, q: int|
+        0 <= p < post.len() && 0 <= q < post.len() && is_edge(
+            graph, #[trigger] post[post.len() - 1 - p], #[trigger] post[post.len() - 1 - q],
+        ) ==> p < q
+}
+
+fn project_nodes<T, F: FnMut(usize) -> T>(order: Vec<usize>, f: F) -> (items: Vec<T>)
+    requires forall|p: int| 0 <= p < order.len() ==> f.requires((#[trigger] order@[p],)),
+    ensures
+        items.len() == order.len(),
+        forall|p: int| 0 <= p < items.len() ==> f.ensures((order@[p],), #[trigger] items@[p]),
+{
+    order.into_iter().map(f).collect()
+}
+
+fn project_postorder<T: Copy>(
+    nodes: &[T], graph: &[Vec<usize>], roots: &[usize],
+) -> (result: Option<Result<Vec<T>, Vec<usize>>>)
+    ensures
+        result is Some <==> nodes.len() == graph.len()
+            && in_bounds(graph@) && roots_in_bounds(graph@, roots@),
+        match result {
+            Some(Ok(items)) => exists|post: Seq<usize>|
+                #[trigger] projects(nodes@, graph@, roots@, post, items@),
+            Some(Err(cycle)) => is_cycle(graph@, cycle@) && cycle@.no_duplicates(),
+            None => true,
+        },
+{
+    if nodes.len() != graph.len() {
+        return None;
+    }
+    let mut order = match postorder_from(graph, roots)? {
+        Ok(order) => order,
+        Err(cycle) => return Some(Err(cycle)),
+    };
+    let ghost post = order@;
+    proof { lemma_reversed_order(graph@, post); }
+    order.reverse();
+    let items = project_nodes(order, |node: usize| -> (item: T)
+        requires node < nodes.len(),
+        ensures item == nodes@[node as int],
+    {
+        nodes[node]
+    });
+    assert(projects(nodes@, graph@, roots@, post, items@));
+    let result = Some(Ok(items));
+    assert(result matches Some(Ok(v)) && projects(nodes@, graph@, roots@, post, v@));
+    result
+}
+
+} // verus!
 
 /// Every target `start` depends on, through any edge but one to a
 /// plugin: nothing links a plugin, so what lies past one is in another
