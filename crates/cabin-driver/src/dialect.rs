@@ -33,13 +33,22 @@ pub enum Dialect {
     Msvc,
 }
 
+verus! {
+
 impl Dialect {
     /// Pick the dialect a compiler family speaks.  MSVC-dialect
     /// compilers (`cl.exe` and Clang's `clang-cl` driver) drive the
     /// MSVC dialect; every other recognized (or unrecognized)
     /// compiler drives the GCC/Clang dialect.
     #[must_use]
-    pub fn from_compiler_kind(kind: CompilerKind) -> Self {
+    pub fn from_compiler_kind(kind: CompilerKind) -> (dialect: Self)
+        ensures
+            dialect == match kind {
+                CompilerKind::Msvc | CompilerKind::ClangCl => Dialect::Msvc,
+                CompilerKind::Gcc | CompilerKind::Clang | CompilerKind::AppleClang
+                    | CompilerKind::Unknown => Dialect::GnuLike,
+            },
+    {
         if kind.speaks_msvc_dialect() {
             Dialect::Msvc
         } else {
@@ -52,14 +61,20 @@ impl Dialect {
     /// every other host to GCC/Clang, matching the default toolchain
     /// each host resolves.
     #[must_use]
-    pub fn host_default() -> Self {
+    pub fn host_default() -> (dialect: Self)
+        ensures (dialect is Msvc) == cfg!(windows),
+    {
         if cfg!(windows) {
             Dialect::Msvc
         } else {
             Dialect::GnuLike
         }
     }
+}
 
+} // verus!
+
+impl Dialect {
     /// Extension (without the leading dot) for compiled object files.
     #[must_use]
     pub fn object_extension(self) -> &'static str {
