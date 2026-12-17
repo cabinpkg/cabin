@@ -1306,9 +1306,7 @@ fn emit_actions(
                 action: sources::target_actions(&actions, first_action).len(),
                 input: objects.len(),
             };
-            objects.push(ps.object.clone());
-            actions.push(BuildAction::Compile(compile));
-            actions.extend(scan.map(BuildAction::Compile));
+            sources::append_compile(&mut actions, &mut objects, compile, scan);
         }
         if req.pch.is_some() {
             for language in [SourceLanguage::C, SourceLanguage::Cxx] {
