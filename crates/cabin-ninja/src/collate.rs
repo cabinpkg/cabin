@@ -34,7 +34,10 @@ use crate::reads::{Declared, Failure, Import, ReadMaps, lookup, resolve};
 use crate::reads::{lemma_text_order, named_value, resolved, tables_sound};
 use crate::writer::write_if_changed;
 #[cfg(verus_only)]
-use vstd::{laws_cmp::obeys_cmp, std_specs::btree::btree_map_inv, std_specs::cmp::OrdSpec};
+use vstd::{
+    laws_cmp::obeys_cmp,
+    std_specs::{btree::btree_map_inv, cmp::OrdSpec, iter::IteratorSpec},
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CollateError {
@@ -515,6 +518,152 @@ fn scan_units<E, F: Fn(&str) -> Result<Scan, E>>(
     Ok(Local { scanned, own })
 }
 
+type Providers<'a> = BTreeMap<&'a String, (&'a Table, &'a Module, bool)>;
+
+spec fn free_name(
+    own: &BTreeMap<String, usize>, before: &Providers, name: Seq<char>,
+) -> bool {
+    &&& named_value(own, name) is None
+    &&& forall|k: &String| #[trigger] before@.contains_key(k) ==> k@ != name
+}
+
+/// The earlier providers survive unchanged, and only this table can add names.
+spec fn retained(before: &Providers, table: &Table, visible: bool, now: &Providers) -> bool {
+    &&& btree_map_inv(now)
+    &&& forall|k: &String| #[trigger] before@.contains_key(k) ==>
+        now@.contains_key(k) && now@[k] == before@[k]
+    &&& forall|k: &String| #[trigger] now@.contains_key(k) && !before@.contains_key(k) ==>
+        table.modules@.contains_key(*k) && now@[k] == (table, &table.modules@[*k], visible)
+}
+
+/// Even a hidden dependency participates in duplicate detection. The
+/// visibility bit controls imports, never whether to index the declaration.
+fn add_table<'a>(
+    target: &'a str, own: &BTreeMap<String, usize>, table: &'a Table, visible: bool,
+    providers: &mut Providers<'a>,
+) -> (answer: Result<(), (&'a String, &'a str)>)
+    ensures
+        obeys_cmp::<String>() && btree_map_inv(own) && btree_map_inv(old(providers))
+            && btree_map_inv(&table.modules) ==> match answer {
+            Ok(()) => {
+                &&& retained(old(providers), table, visible, final(providers))
+                &&& forall|k: String| #[trigger] table.modules@.contains_key(k) ==> {
+                    &&& free_name(own, old(providers), k@)
+                    &&& final(providers)@.contains_key(&k)
+                    &&& final(providers)@[&k] == (table, &table.modules@[k], visible)
+                }
+            },
+            Err((name, first)) => {
+                &&& table.modules@.contains_key(*name)
+                &&& forall|k: String| #[trigger] table.modules@.contains_key(k)
+                    && k.cmp_spec(name) is Less ==> free_name(own, old(providers), k@)
+                &&& if named_value(own, name@) is Some {
+                    first@ == target@
+                } else {
+                    exists|k: &String| #[trigger] old(providers)@.contains_key(k)
+                        && k@ == name@ && first@ == old(providers)@[k].0.target@
+                }
+            },
+        },
+{
+    let mut entries = table.modules.iter();
+    let ghost all = entries.remaining();
+    let ghost valid = obeys_cmp::<String>() && btree_map_inv(own)
+        && btree_map_inv(providers) && btree_map_inv(&table.modules);
+    // The finite count bounds the walk even without the map and order laws.
+    let count = table.modules.len();
+    for _seen in 0..count
+        invariant
+            valid == (obeys_cmp::<String>() && btree_map_inv(own)
+                && btree_map_inv(old(providers)) && btree_map_inv(&table.modules)),
+            valid ==> {
+                &&& retained(old(providers), table, visible, providers)
+                &&& all.len() == count
+                &&& all.no_duplicates()
+                &&& vstd::std_specs::btree::increasing_seq(
+                    all.map_values(|kv: (&String, &Module)| *kv.0))
+                &&& entries.remaining() == all.skip(_seen as int)
+                &&& forall|k: String| #[trigger] table.modules@.contains_key(k) ==>
+                    all.contains((&k, &table.modules@[k]))
+                &&& forall|i: int| 0 <= i < all.len() ==>
+                    table.modules@.contains_key(*(#[trigger] all[i]).0)
+                        && table.modules@[*all[i].0] == *all[i].1
+                &&& forall|i: int| 0 <= i < _seen ==> {
+                    let k = (#[trigger] all[i]).0;
+                    &&& free_name(own, old(providers), k@)
+                    &&& providers@.contains_key(k)
+                    &&& providers@[k] == (table, all[i].1, visible)
+                }
+                &&& forall|k: &String| #[trigger] providers@.contains_key(k)
+                    && !old(providers)@.contains_key(k) ==>
+                    exists|i: int| 0 <= i < _seen && (#[trigger] all[i]).0 == k
+            },
+    {
+        proof {
+            lemma_text_order();
+            reveal(vstd::laws_cmp::obeys_cmp_ord);
+        }
+        let Some((name, module)) = entries.next() else {
+            assert(!valid);
+            continue;
+        };
+        proof {
+            if valid {
+                assert(all.skip(_seen as int)[0] == all[_seen as int]);
+                assert(all.skip(_seen as int).drop_first() =~= all.skip(_seen + 1));
+                assert(table.modules@.contains_key(*name));
+                assert forall|k: String| #[trigger] table.modules@.contains_key(k)
+                    && k.cmp_spec(name) is Less implies free_name(own, old(providers), k@) by {
+                    reveal(vstd::laws_cmp::obeys_partial_cmp_spec_properties);
+                    let i = choose|i: int| 0 <= i < all.len() && all[i] == (&k, &table.modules@[k]);
+                    if i > _seen {
+                        let keys = all.map_values(|kv: (&String, &Module)| *kv.0);
+                        vstd::std_specs::btree::axiom_increasing_seq_meaning(keys);
+                        assert(keys[_seen as int].cmp_spec(&keys[i]) is Less);
+                        assert(false);
+                    }
+                    assert(i < _seen);
+                }
+            }
+        }
+        if lookup(own, name).is_some() {
+            return Err((name, target));
+        }
+        let ghost prev = *providers;
+        if let Some((first, ..)) = providers.insert(name, (table, module, visible)) {
+            proof {
+                if valid {
+                    let k = choose|k: &String| #[trigger] prev@.contains_key(k)
+                        && name.cmp_spec(&k) is Equal && prev@[k].0 == first;
+                    assert(k@ == name@);
+                    if !old(providers)@.contains_key(k) {
+                        let i = choose|i: int| 0 <= i < _seen && (#[trigger] all[i]).0 == k;
+                        assert(*k == *name);
+                        assert(all[i] == all[_seen as int]);
+                        assert(false);
+                    }
+                    assert(k@ == name@ && first.target@ == old(providers)@[k].0.target@);
+                }
+            }
+            return Err((name, first.target.as_str()));
+        }
+    }
+    proof {
+        if valid {
+            assert forall|k: String| #[trigger] table.modules@.contains_key(k) implies {
+                &&& free_name(own, old(providers), k@)
+                &&& providers@.contains_key(&k)
+                &&& providers@[&k] == (table, &table.modules@[k], visible)
+            } by {
+                let i = choose|i: int| 0 <= i < all.len() && all[i] == (&k, &table.modules@[k]);
+                assert(i < count);
+                assert(providers@.contains_key(all[i].0));
+            }
+        }
+    }
+    Ok(())
+}
+
 } // verus!
 
 /// Collate the scans the request file at `request` names.  Every
@@ -556,19 +705,14 @@ pub fn collate_modules(request: &Path) -> Result<(), CollateError> {
     for dependency in &request.dependencies {
         tables.push((read(&dependency.table)?, dependency.visible));
     }
-    let mut theirs: BTreeMap<&String, (&Table, &Module, bool)> = BTreeMap::new();
+    let mut theirs = BTreeMap::new();
     for (table, may_import) in &tables {
-        for (name, module) in &table.modules {
-            let ours = own.get(name).map(|_| target.as_str());
-            let first = ours.or_else(|| theirs.get(name).map(|(first, ..)| &*first.target));
-            if let Some(first) = first {
-                return Err(CollateError::DeclaredTwice {
-                    module: name.clone(),
-                    first: first.to_owned(),
-                    second: table.target.clone(),
-                });
-            }
-            theirs.insert(name, (table, module, *may_import));
+        if let Err((name, first)) = add_table(target, &own, table, *may_import, &mut theirs) {
+            return Err(CollateError::DeclaredTwice {
+                module: name.clone(),
+                first: first.to_owned(),
+                second: table.target.clone(),
+            });
         }
     }
 
@@ -645,7 +789,7 @@ struct Collation<'a> {
     request: &'a Request,
     scanned: &'a [Scanned<'a>],
     own: &'a BTreeMap<String, usize>,
-    theirs: &'a BTreeMap<&'a String, (&'a Table, &'a Module, bool)>,
+    theirs: &'a Providers<'a>,
 }
 
 verus! {
@@ -1162,6 +1306,30 @@ build /app/main.cc.o: dyndep | /base/base.cppm.o.pcm /greet/greet.cppm.o.pcm /gr
 
     /// Sources and modules that do not fit together are reported by
     /// the names a reader knows them by.
+    #[test]
+    fn hidden_dependencies_report_the_first_shared_module() {
+        let dir = TempDir::new().unwrap();
+        for name in ["left", "right"] {
+            let provider = target(
+                &dir,
+                name,
+                &[("z.cppm", Some("z"), &[]), ("a.cppm", Some("a"), &[])],
+                &[],
+            );
+            collate(&dir, &provider).unwrap();
+        }
+        let consumer = target(
+            &dir,
+            "t",
+            &[("t.cc", None, &[])],
+            &[("right", false), ("left", false)],
+        );
+        assert_eq!(
+            collate(&dir, &consumer).unwrap_err().to_string(),
+            "the module `a` is declared twice: by `right:right` and by `left:left`"
+        );
+    }
+
     #[test]
     fn what_does_not_fit_together_is_reported() {
         let dir = TempDir::new().unwrap();
