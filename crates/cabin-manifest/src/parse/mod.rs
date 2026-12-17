@@ -1,9 +1,12 @@
 use crate::error::ManifestError;
 use crate::raw::{RawDependency, RawManifest, RawPackage, RawStandardField, RawTarget};
+#[cfg(verus_only)]
+use cabin_core::condition::{mentions, platform_only};
 use cabin_core::{Dependency, DependencyKind, Package, PackageName};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::Path;
+use vstd::prelude::*;
 
 mod build;
 mod dependency;
@@ -375,45 +378,112 @@ fn reject_package_tables_without_package(
 fn reject_unsupported_target_conditions(
     conditional_targets: &[RawConditionalTarget],
 ) -> Result<(), ManifestError> {
-    for cond_target in conditional_targets {
-        let references_feature = cond_target.condition.references_feature();
-        let references_compiler = cond_target.condition.references_compiler();
-        if !references_feature && !references_compiler {
-            continue;
-        }
-        for (table, empty) in [
-            ("sources", cond_target.sources.is_empty()),
-            (
-                "interface-defines",
-                cond_target.interface_defines.is_empty(),
-            ),
-        ] {
-            if !empty {
-                return Err(ManifestError::ConditionalSourcesNotPlatformOnly {
-                    condition: cond_target.condition.to_string(),
-                    table,
-                });
+    check_target_conditions(conditional_targets).map_err(|(condition, issue)| {
+        let condition = condition.to_string();
+        match issue {
+            ConditionIssue::TargetList(table) => {
+                ManifestError::ConditionalSourcesNotPlatformOnly { condition, table }
+            }
+            ConditionIssue::Feature(table) => {
+                ManifestError::FeatureConditionNotAllowedHere { condition, table }
+            }
+            ConditionIssue::Compiler(table) => {
+                ManifestError::CompilerConditionNotAllowedHere { condition, table }
             }
         }
-        let table: &'static str = if !cond_target.deps.is_empty() {
-            "dependencies"
-        } else if !cond_target.dev_deps.is_empty() {
-            "dev-dependencies"
-        } else if !cond_target.build_deps.is_empty() {
-            "build-dependencies"
-        } else if cond_target.toolchain.is_some() {
-            "toolchain"
+    })
+}
+
+verus! {
+
+enum ConditionIssue {
+    TargetList(&'static str),
+    Feature(&'static str),
+    Compiler(&'static str),
+}
+
+/// Only profile flags can depend on a feature or compiler, even when
+/// they share a condition with other tables.
+spec fn allowed<D>(row: RawConditionalTarget<D>) -> bool {
+    ||| platform_only(row.condition)
+    ||| row.sources@.is_empty() && row.interface_defines@.is_empty()
+        && row.deps@.is_empty() && row.dev_deps@.is_empty() && row.build_deps@.is_empty()
+        && row.toolchain is None
+}
+
+spec fn identifies<D>(row: RawConditionalTarget<D>, issue: ConditionIssue) -> bool {
+    if !row.sources@.is_empty() {
+        issue matches ConditionIssue::TargetList(table) && table@ == "sources"@
+    } else if !row.interface_defines@.is_empty() {
+        issue matches ConditionIssue::TargetList(table) && table@ == "interface-defines"@
+    } else {
+        let expected = if !row.deps@.is_empty() {
+            "dependencies"@
+        } else if !row.dev_deps@.is_empty() {
+            "dev-dependencies"@
+        } else if !row.build_deps@.is_empty() {
+            "build-dependencies"@
         } else {
-            continue;
+            "toolchain"@
         };
-        let condition = cond_target.condition.to_string();
-        if references_feature {
-            return Err(ManifestError::FeatureConditionNotAllowedHere { condition, table });
+        match issue {
+            ConditionIssue::TargetList(_) => false,
+            ConditionIssue::Feature(table) => mentions(row.condition, true) && table@ == expected,
+            ConditionIssue::Compiler(table) => !mentions(row.condition, true)
+                && mentions(row.condition, false) && table@ == expected,
         }
-        return Err(ManifestError::CompilerConditionNotAllowedHere { condition, table });
+    }
+}
+
+fn check_target_conditions<D>(
+    rows: &[RawConditionalTarget<D>],
+) -> (result: Result<(), (&cabin_core::Condition, ConditionIssue)>)
+    ensures
+        result.is_ok() == (forall|i: int| 0 <= i < rows.len() ==> allowed(#[trigger] rows@[i])),
+        result matches Err((condition, issue)) ==> exists|i: int| {
+            &&& 0 <= i < rows.len()
+            &&& !allowed(#[trigger] rows@[i])
+            &&& *condition == rows@[i].condition
+            &&& identifies(rows@[i], issue)
+            &&& forall|j: int| 0 <= j < i ==> allowed(#[trigger] rows@[j])
+        },
+{
+    for row in iter: rows
+        invariant
+            forall|i: int| 0 <= i < iter.index() ==> allowed(#[trigger] rows@[i]),
+    {
+        let feature = row.condition.references_feature();
+        if !feature && !row.condition.references_compiler() {
+            continue;
+        }
+        let issue = if !row.sources.is_empty() {
+            ConditionIssue::TargetList("sources")
+        } else if !row.interface_defines.is_empty() {
+            ConditionIssue::TargetList("interface-defines")
+        } else {
+            let table = if !row.deps.is_empty() {
+                "dependencies"
+            } else if !row.dev_deps.is_empty() {
+                "dev-dependencies"
+            } else if !row.build_deps.is_empty() {
+                "build-dependencies"
+            } else if row.toolchain.is_some() {
+                "toolchain"
+            } else {
+                continue;
+            };
+            if feature {
+                ConditionIssue::Feature(table)
+            } else {
+                ConditionIssue::Compiler(table)
+            }
+        };
+        return Err((&row.condition, issue));
     }
     Ok(())
 }
+
+} // verus!
 
 fn conditional_toolchains_from_raw(
     conditional_targets: &[RawConditionalTarget],

@@ -580,6 +580,7 @@ dependencies = [
  "toml",
  "toml_edit",
  "tracing",
+ "vstd",
 ]
 
 [[package]]

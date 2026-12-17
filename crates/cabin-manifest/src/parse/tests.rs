@@ -4221,6 +4221,42 @@ fn conditional_sources_attach_to_the_named_target() {
 }
 
 #[test]
+fn profile_condition_cannot_also_select_sources() {
+    let err = parse_project_err(
+        r#"
+            [package]
+            name = "lib"
+            version = "0.1.0"
+            c-standard = "c11"
+            cxx-standard = "c++17"
+
+            [target.lib]
+            type = "library"
+            sources = ["base.c"]
+
+            [target.'cfg(cc = "gcc")'.profile]
+            cflags = ["-O2"]
+
+            [target.'cfg(any(os = "linux", not(cxx = "clang")))'.profile]
+            cxxflags = ["-O2"]
+
+            [target.'cfg(any(os = "linux", not(cxx = "clang")))'.sources]
+            lib = ["other.cc"]
+
+            [target.'cfg(feature = "late")'.dependencies]
+            extra = "1"
+        "#,
+    );
+    assert_matches!(
+        err,
+        ManifestError::ConditionalSourcesNotPlatformOnly {
+            table: "sources",
+            ..
+        }
+    );
+}
+
+#[test]
 fn conditional_sources_need_a_compiled_target_and_a_platform_condition() {
     let base = r#"
             [package]

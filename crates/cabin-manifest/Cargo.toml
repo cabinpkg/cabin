@@ -20,6 +20,10 @@ thiserror = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
 tracing = { workspace = true }
+vstd = { workspace = true }
 
 [lints]
 workspace = true
+
+[package.metadata.verus]
+verify = true
