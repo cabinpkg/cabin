@@ -22,6 +22,10 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 vstd = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+rustix = { version = "1", features = ["fs"] }
+
 [dev-dependencies]
 assert_fs = { workspace = true }
 predicates = "3"

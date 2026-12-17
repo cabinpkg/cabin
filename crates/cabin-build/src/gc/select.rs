@@ -1,8 +1,8 @@
 //! Which catalog entries a collection removes, as verified code
-//! (`cargo verify`).  An entry `e[i]` is a catalog path and its active-day
-//! index of last use; `now` is the current active-day index.  `same_file`
-//! holds of two spellings with one lowercase form, which the collector
-//! takes for one file: a case-insensitive file system may store them as one.
+//! (`cargo verify`). An entry `e[i]` pairs a comparison key with the
+//! active-day index of last use. `now` is the current active-day index.
+//! `same_file` groups keys with one lowercase form. The caller must
+//! supply such keys for any spellings that can name the same output.
 
 // Verus does not take a `let` inside a condition chain.
 #![allow(clippy::collapsible_if)]

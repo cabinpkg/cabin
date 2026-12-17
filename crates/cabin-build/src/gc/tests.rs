@@ -200,6 +200,166 @@ fn a_spelling_that_differs_only_in_case_counts_as_used() {
 }
 
 #[test]
+fn unicode_aliases_share_the_latest_use_and_one_size() {
+    for (old, new) in [
+        ("dev/obj/caf\u{e9}.c.o", "dev/obj/cafe\u{301}.c.o"),
+        ("dev/obj/\u{3c2}.cpp.o", "dev/obj/\u{3c3}.cpp.o"),
+        ("dev/obj/x.c.o", "dev/obj/x\u{200c}.c.o"),
+    ] {
+        let fx = Fixture::new();
+        fx.build(DAY, &[old]);
+        let alias = fx.file(new).exists();
+        work_days(&fx, DAY, 2, &[new]);
+        let expected: Vec<_> = (!alias).then_some(old).into_iter().collect();
+        assert_eq!(fx.collected(&fx.collect(max_age(1), true)), expected);
+        for dry_run in [true, false] {
+            let report = fx.collect(
+                Policy {
+                    max_size: Some(0),
+                    ..max_age(30)
+                },
+                dry_run,
+            );
+            assert_eq!(fx.collected(&report), expected);
+            assert_eq!(report.retained_bytes, Some(new.len() as u64));
+            fx.file(new).assert(new);
+        }
+    }
+}
+
+#[test]
+fn expired_aliases_are_removed_together_and_previewed_once_per_file() {
+    for (old, new) in [
+        ("dev/obj/caf\u{e9}.c.o", "dev/obj/cafe\u{301}.c.o"),
+        ("dev/obj/Util.cc.o", "dev/obj/util.cc.o"),
+        ("dev/obj/\u{131}.cpp.o", "dev/obj/i.cpp.o"),
+    ] {
+        let fx = Fixture::new();
+        fx.build(DAY, &[old]);
+        let files = if fx.file(new).exists() { 1 } else { 2 };
+        fx.build(DAY, &[new]);
+        work_days(&fx, DAY, 2, &[APP]);
+        let policy = Policy {
+            max_size: Some(0),
+            ..max_age(30)
+        };
+        let preview = fx.collect(policy, true);
+        assert_eq!(preview.collected.len(), files);
+        let expired = fx.collect(max_age(1), true);
+        assert_eq!(fx.collected(&expired), fx.collected(&preview));
+
+        let actual = fx.collect(policy, false);
+        assert_eq!(fx.collected(&actual), fx.collected(&preview));
+        assert_eq!(actual.retained_bytes, Some(APP.len() as u64));
+        fx.file(old).assert(predicate::path::missing());
+        fx.file(new).assert(predicate::path::missing());
+        assert!(fx.collect(policy, false).collected.is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_second_link_cannot_split_a_case_group() {
+    let fx = Fixture::new();
+    let old = "dev/obj/foo.C.o";
+    let new = "dev/obj/foo.c.o";
+    let link = "dev/obj/a.cpp.o";
+    fx.build(DAY, &[old, link]);
+    work_days(&fx, DAY, 2, &[new]);
+    fs::remove_file(fx.file(link)).unwrap();
+    fs::hard_link(fx.file(new), fx.file(link)).unwrap();
+    let policy = Policy {
+        max_size: Some(u64::MAX),
+        ..max_age(1)
+    };
+    assert!(fx.collect(policy, false).collected.is_empty());
+    fx.file(old).assert(predicate::path::exists());
+    fx.file(new).assert(new);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hard_link_elsewhere_does_not_duplicate_a_preview() {
+    let fx = Fixture::new();
+    let old = "dev/obj/Util.c.o";
+    let new = "dev/obj/util.c.o";
+    fx.build(DAY, &[old]);
+    let files = if fx.file(new).exists() { 1 } else { 2 };
+    fx.build(DAY, &[new]);
+    fs::hard_link(fx.file(old), fx.tmp.child("untracked")).unwrap();
+    work_days(&fx, DAY, 2, &[APP]);
+    assert_eq!(fx.collect(max_age(1), true).collected.len(), files);
+    assert_eq!(fx.collect(max_age(1), false).collected.len(), files);
+    fx.tmp.child("untracked").assert(predicate::path::exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_preview_distinguishes_hard_links_with_similar_names() {
+    let fx = Fixture::new();
+    let old = "dev/obj/i.c.o";
+    let renamed = "dev/obj/I.c.o";
+    let other = "dev/obj/\u{131}.c.o";
+    fx.build(DAY, &[old]);
+    if fx.file(other).exists() {
+        return;
+    }
+    fs::hard_link(fx.file(old), fx.file(other)).unwrap();
+    fx.build(DAY, &[other, renamed]);
+    work_days(&fx, DAY, 2, &[APP]);
+    let names: Vec<_> = fs::read_dir(fx.file("dev/obj"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    let canonical = fx.file(renamed).canonicalize().unwrap();
+    let preview = fx.try_collect(max_age(1), true, None);
+    let actual = fx.collect(max_age(1), false);
+    assert_eq!(actual.collected.len(), names.len());
+    if names
+        .iter()
+        .any(|name| name == canonical.file_name().unwrap())
+    {
+        assert_eq!(fx.collected(&preview.unwrap()), fx.collected(&actual));
+    } else {
+        // realpath preserved the alias despite two links in this directory.
+        assert_matches!(preview, Err(GcError::Io { path, .. }) if path == fx.file(renamed).path());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_preview_does_not_guess_between_unicode_hard_links() {
+    // A volume can fold long s to s but predate the uppercase ram's horn.
+    // Rust lowercases the second link to the lookup name of the first.
+    let links = vec!["\u{17f}\u{264}.c.o".into(), "s\u{a7cb}.c.o".into()];
+    assert!(link_alias(std::ffi::OsStr::new("s\u{264}.c.o"), links).is_err());
+    // A volume can normalize the Kelvin sign to K while distinguishing case.
+    let links = vec!["\u{212a}.c.o".into(), "k.c.o".into()];
+    assert!(link_alias(std::ffi::OsStr::new("K.c.o"), links).is_err());
+    let links = vec!["i.c.o".into(), "\u{131}.c.o".into()];
+    assert!(link_alias(std::ffi::OsStr::new("I.c.o"), links).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_preview_counts_each_recorded_hard_link() {
+    let fx = Fixture::new();
+    let old = "dev/obj/old.c.o";
+    let other = "dev/obj/other.cpp.o";
+    fx.build(DAY, &[old, other]);
+    fs::remove_file(fx.file(other)).unwrap();
+    fs::hard_link(fx.file(old), fx.file(other)).unwrap();
+    work_days(&fx, DAY, 2, &[APP]);
+    let policy = Policy {
+        max_size: Some(0),
+        ..max_age(30)
+    };
+    let expected = [old, other];
+    assert_eq!(fx.collected(&fx.collect(policy, true)), expected);
+    assert_eq!(fx.collected(&fx.collect(policy, false)), expected);
+}
+
+#[test]
 fn spellings_that_differ_only_in_case_are_sized_once() {
     let fx = Fixture::new();
     let old = "dev/packages/app/obj/app/src/Util.cc.o";
@@ -230,13 +390,11 @@ fn a_missing_spelling_does_not_hide_an_existing_one_from_the_size_budget() {
     record_use(&fx.build_dir(), [missing.as_path()], DAY).unwrap();
     fx.build(DAY, &[new]);
     work_days(&fx, DAY, 2, &[APP]);
-    let report = fx.collect(
-        Policy {
-            max_size: Some(0),
-            ..max_age(30)
-        },
-        false,
-    );
+    let policy = Policy {
+        max_size: Some(0),
+        ..max_age(30)
+    };
+    let report = fx.try_collect(policy, false, Some(Duration::ZERO)).unwrap();
     assert_eq!(report.collected.len(), 1, "{:?}", report.collected);
     fx.file(new).assert(predicate::path::missing());
 }
@@ -448,7 +606,8 @@ fn a_time_limit_stops_removal_after_the_first_file_and_keeps_the_rest_tracked() 
 #[test]
 fn dry_run_reports_what_a_collection_removes_and_changes_nothing() {
     let fx = Fixture::new();
-    fx.build(DAY, &[OLD_OBJ, "dev/packages/gone/libgone.a"]);
+    let c_object = "dev/packages/gone/obj/gone/src/Cafe\u{301}.c.o";
+    fx.build(DAY, &[OLD_OBJ, "dev/packages/gone/libgone.a", c_object]);
     let day = work_days(&fx, DAY, 2, &[APP]);
     let catalog = fx.build_dir().join(CATALOG_DIR);
     let before = snapshot(&catalog);
@@ -456,10 +615,7 @@ fn dry_run_reports_what_a_collection_removes_and_changes_nothing() {
     let preview = fx.collect(max_age(1), true);
     assert_eq!(
         fx.collected(&preview),
-        [
-            "dev/packages/app/obj/app/src/old.cc.o",
-            "dev/packages/gone/libgone.a"
-        ]
+        [OLD_OBJ, "dev/packages/gone/libgone.a", c_object]
     );
     assert_eq!(snapshot(&catalog), before, "a dry run writes nothing");
     fx.file(OLD_OBJ).assert(predicate::path::exists());
@@ -468,6 +624,7 @@ fn dry_run_reports_what_a_collection_removes_and_changes_nothing() {
     let report = fx.collect(max_age(1), false);
     assert_eq!(fx.collected(&report), fx.collected(&preview));
     assert_eq!(report.collected_bytes(), preview.collected_bytes());
+    fx.file(c_object).assert(predicate::path::missing());
 }
 
 #[test]
@@ -565,6 +722,59 @@ fn size_budget_evicts_least_recently_used_but_spares_recent_products() {
 }
 
 #[test]
+fn a_recent_product_through_a_link_can_still_have_an_old_direct_path() {
+    let fx = Fixture::new();
+    let live = "dev/live/foo.c.o";
+    fx.build(DAY, &["dev/src/foo.c.o", "dev/src/foo.C.o"]);
+    if !symlink_dir(&fx.file("dev/src"), &fx.file("dev/live")) {
+        return;
+    }
+    work_days(&fx, DAY, 2, &[live]);
+    let budget = Policy {
+        max_size: Some(0),
+        ..max_age(30)
+    };
+    for policy in [budget, max_age(1)] {
+        for preview in [false, true] {
+            let result = fx.try_collect(policy, preview, None);
+            fx.file(live).assert(live);
+            assert_matches!(result, Err(GcError::Io { .. }));
+        }
+    }
+}
+
+#[test]
+fn a_symlinked_parent_cannot_inflate_the_size_budget() {
+    let fx = Fixture::new();
+    let keep = "dev/obj/small.c.o";
+    let linked = "other/obj/large.cpp.o";
+    fx.build(DAY, &[keep]);
+    fx.build(DAY + 1, &[linked]);
+    work_days(&fx, DAY + 1, 2, &[APP]);
+    let outside = fx.tmp.child("outside");
+    outside
+        .child("obj/large.cpp.o")
+        .write_str("external")
+        .unwrap();
+    fs::remove_dir_all(fx.file("other")).unwrap();
+    if !symlink_dir(&outside, &fx.file("other")) {
+        return;
+    }
+    let fits = (APP.len() + keep.len()) as u64;
+    let policy = Policy {
+        max_size: Some(fits),
+        ..max_age(30)
+    };
+    for dry_run in [true, false] {
+        let report = fx.collect(policy, dry_run);
+        assert!(report.collected.is_empty(), "{:?}", report.collected);
+        assert_eq!(report.retained_bytes, Some(fits));
+    }
+    fx.file(keep).assert(predicate::path::exists());
+    outside.child("obj/large.cpp.o").assert("external");
+}
+
+#[test]
 fn collection_never_follows_or_removes_links_and_directories() {
     let fx = Fixture::new();
     let outside = fx.tmp.child("outside");
@@ -584,8 +794,11 @@ fn collection_never_follows_or_removes_links_and_directories() {
     std::fs::remove_file(fx.file(APP)).unwrap();
     fx.file(APP).child("data").write_str("keep").unwrap();
 
+    let live = "dev/packages/app/obj/app/src/new.c.o";
+    fx.build(DAY + 2, &[live]);
     let report = fx.collect(max_age(1), false);
     assert!(report.collected.is_empty());
+    fx.file(live).assert(live);
     outside
         .child("obj/app/src/old.cc.o")
         .assert(predicate::path::exists());
@@ -737,6 +950,118 @@ fn an_unsafe_build_directory_is_refused() {
         err,
         GcError::UnsafeBuildDir(CleanError::WorkspaceRootBuildDir(_))
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_unreachable_alias_does_not_release_a_current_product() {
+    let fx = Fixture::new();
+    let old = "dev/packages/app/obj/app/src/caf\u{e9}.cpp.o";
+    let new = "dev/packages/app/obj/app/src/cafe\u{301}.cpp.o";
+    fx.build(DAY, &[old]);
+    if !fx.file(new).exists() {
+        return;
+    }
+    work_days(&fx, DAY, 2, &[new]);
+    // Only the decomposed spelling reaches Darwin's 1024-byte path limit.
+    let mut parent = fx.tmp.canonicalize().unwrap();
+    let len = 1023 - 1 - old.len();
+    while len - parent.as_os_str().len() > 200 {
+        parent.push("d".repeat(100));
+    }
+    fs::create_dir_all(&parent).unwrap();
+    let link = parent.join("x".repeat(len - parent.as_os_str().len() - 1));
+    std::os::unix::fs::symlink(fx.build_dir(), &link).unwrap();
+    assert!(link.join(old).is_file());
+    assert_eq!(
+        fs::symlink_metadata(link.join(new)).unwrap_err().kind(),
+        io::ErrorKind::InvalidFilename
+    );
+    let result = collect(&CollectRequest {
+        build_dir: &link,
+        workspace_root: &fx.tmp.child("ws"),
+        package_roots: &[],
+        protected_source_paths: &[],
+        policy: max_age(1),
+        dry_run: false,
+        time_limit: None,
+    });
+    fx.file(new).assert(new);
+    assert_matches!(result, Err(GcError::Io { .. }));
+}
+
+#[cfg(unix)]
+#[test]
+fn previewing_links_in_different_directories_needs_no_listing() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fx = Fixture::new();
+    let old = "dev/obj/old.cpp.o";
+    let other = "dev/other/old.c.o";
+    fx.build(DAY, &[old, other]);
+    fs::remove_file(fx.file(other)).unwrap();
+    fs::hard_link(fx.file(old), fx.file(other)).unwrap();
+    work_days(&fx, DAY, 2, &[APP]);
+    let dir = fx.file("dev/obj");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o300)).unwrap();
+    let preview = fx.try_collect(max_age(1), true, None);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(fx.collected(&preview.unwrap()), [old, other]);
+}
+
+#[test]
+fn a_name_too_long_for_the_volume_does_not_block_collection() {
+    let fx = Fixture::new();
+    fx.build(DAY, &[OLD_OBJ]);
+    // Including a name that crosses 255 UTF-16 code units on Windows.
+    for stem in ["x".repeat(252), "\u{1f431}".repeat(126)] {
+        let name = format!("dev/packages/app/obj/app/src/{stem}.c.o");
+        let missing = Utf8PathBuf::from_path_buf(fx.file(&name).to_path_buf()).unwrap();
+        record_use(&fx.build_dir(), [missing.as_path()], DAY).unwrap();
+    }
+    work_days(&fx, DAY, 2, &[APP]);
+    let policy = Policy {
+        max_size: Some(0),
+        ..max_age(30)
+    };
+    #[cfg(unix)]
+    let dir = fx.file("dev/packages/app/obj/app/src");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        dir.child("keep").touch().unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o300)).unwrap();
+    }
+    let preview = fx.try_collect(policy, true, None);
+    let actual = fx.try_collect(policy, false, None);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    assert_eq!(fx.collected(&preview.unwrap()), [OLD_OBJ]);
+    assert_eq!(fx.collected(&actual.unwrap()), [OLD_OBJ]);
+}
+
+#[cfg(unix)]
+#[test]
+fn previewing_one_tracked_link_needs_no_directory_listing() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fx = Fixture::new();
+    let old = "dev/Obj/old.cpp.o";
+    fx.build(DAY, &[old]);
+    let alias = "dev/obj/old.cpp.o";
+    if fx.file(alias).exists() {
+        fx.build(DAY, &[alias]);
+    }
+    fs::hard_link(fx.file(old), fx.tmp.child("untracked")).unwrap();
+    work_days(&fx, DAY, 2, &[APP]);
+    let dir = fx.file("dev/Obj");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o300)).unwrap();
+    let preview = fx.try_collect(max_age(1), true, None);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(fx.collected(&preview.unwrap()), [old]);
 }
 
 #[cfg(unix)]
