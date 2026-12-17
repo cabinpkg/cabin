@@ -1961,8 +1961,9 @@ pub fn write_statements<G, S, T, B>(
     ensures
         r is Ok ==> exists|edges: Seq<LoweredAction>, bindings: Seq<Seq<(Variable, String)>>|
             #![trigger written(dialect, translate, bind, actions@, edges, bindings)]
-            written(dialect, translate, bind, actions@, edges, bindings) && final(out)@ == old(out)@
-                + statements_text(edges, bindings),
+            written(dialect, translate, bind, actions@, edges, bindings)
+                && placements_written(actions@, edges)
+                && final(out)@ == old(out)@ + statements_text(edges, bindings),
 {
     let ghost mut edges: Seq<LoweredAction> = seq![];
     let ghost mut bindings: Seq<Seq<(Variable, String)>> = seq![];
@@ -2038,6 +2039,7 @@ pub fn write_statements<G, S, T, B>(
     }
     proof {
         assert(actions@.take(i as int) =~= actions@);
+        lemma_placements_written(dialect, translate, bind, actions@, edges, bindings);
     }
     Ok(())
 }
@@ -2064,6 +2066,51 @@ pub open spec fn source_written(
     &&& edges[end - 1].kind is ArchiveStaticLibrary || edges[end - 1].kind is LinkExecutable
     &&& 0 <= input < target.explicit.len()
     &&& target.explicit[input] == object.outputs[0]
+}
+
+/// Each placement keeps both positions in the emitted statements, even
+/// when the same source or object occurs more than once.
+pub open spec fn placements_written(actions: Seq<BuildAction>, edges: Seq<LoweredAction>) -> bool {
+    forall|source: Utf8PathBuf, start: int, end: int, action: int, input: int|
+        0 <= start < end <= actions.len()
+            && #[trigger] placed_at(source, actions.subrange(start, end), action, input)
+            ==> source_written(source, edges, start, end, start + action, input)
+}
+
+proof fn lemma_placements_written<T, B>(
+    dialect: Dialect,
+    translate: T,
+    bind: B,
+    actions: Seq<BuildAction>,
+    edges: Seq<LoweredAction>,
+    bindings: Seq<Seq<(Variable, String)>>,
+) where
+    T: Fn(&BuildAction) -> bool,
+    B: Fn(&BuildAction, &LoweredAction, bool) -> Result<Vec<(Variable, String)>, NinjaError>,
+
+    requires
+        written(dialect, translate, bind, actions, edges, bindings),
+    ensures
+        placements_written(actions, edges),
+{
+    assert forall|source: Utf8PathBuf, start: int, end: int, action: int, input: int|
+        0 <= start < end <= actions.len()
+            && #[trigger] placed_at(source, actions.subrange(start, end), action, input)
+            implies source_written(source, edges, start, end, start + action, input) by {
+        let planner = actions.subrange(start, end);
+        let made = start + action;
+        assert(planner[action] == actions[made]);
+        assert(planner.last() == actions[end - 1]);
+        assert(edge_written(dialect, translate, bind, actions[made], edges[made], bindings[made]));
+        assert(edge_written(
+            dialect,
+            translate,
+            bind,
+            actions[end - 1],
+            edges[end - 1],
+            bindings[end - 1],
+        ));
+    }
 }
 
 /// What Ninja reads of a source the planner placed.  When the actions
@@ -2098,19 +2145,8 @@ pub proof fn lemma_planned_source_is_written<T, B>(
     let planner = actions.subrange(start, end);
     let (action, input) = choose|action: int, input: int| #[trigger]
         placed_at(source, planner, action, input);
-    let made = start + action;
-    assert(planner[action] == actions[made]);
-    assert(planner.last() == actions[end - 1]);
-    assert(edge_written(dialect, translate, bind, actions[made], edges[made], bindings[made]));
-    assert(edge_written(
-        dialect,
-        translate,
-        bind,
-        actions[end - 1],
-        edges[end - 1],
-        bindings[end - 1],
-    ));
-    assert(source_written(source, edges, start, end, made, input));
+    lemma_placements_written(dialect, translate, bind, actions, edges, bindings);
+    assert(source_written(source, edges, start, end, start + action, input));
 }
 
 } // verus!
