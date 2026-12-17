@@ -86,10 +86,111 @@ impl<S: Ord> Requirement<S> {
         }
     }
 
+    /// Private range fields can still describe an inverted interval
+    /// in a specification. A valid bounded range includes both endpoints.
+    pub open spec fn valid(self) -> bool {
+        self matches Requirement::Bounded(r) ==> at_most(r.low(), r.high())
+    }
+
     /// Unbounded above: `Unconstrained`, or a minimum alone.
     pub open spec fn open_above(self) -> bool {
         self is Unconstrained || self is Min
     }
+}
+
+/// The equality that matters for endpoints: equal levels identify
+/// one value. A generic `Ord` may compare distinct representations alike.
+pub open spec fn exact_levels<S: Ord>() -> bool {
+    forall|a: S, b: S| #[trigger] a.cmp_spec(&b) == core::cmp::Ordering::Equal ==> a == b
+}
+
+pub proof fn lemma_exact_levels()
+    ensures
+        obeys_cmp::<CStandard>() && exact_levels::<CStandard>(),
+        obeys_cmp::<CxxStandard>() && exact_levels::<CxxStandard>(),
+{
+    lemma_c_levels_are_a_chain();
+    lemma_cxx_levels_are_a_chain();
+}
+
+/// Membership alone cannot tell a minimum from a range ending at
+/// today's highest standard, or the least minimum from no constraint.
+proof fn lemma_same_requirement<S: Ord>(a: Requirement<S>, b: Requirement<S>)
+    requires
+        obeys_cmp::<S>(),
+        exact_levels::<S>(),
+        a.valid(),
+        b.valid(),
+        a is Unconstrained <==> b is Unconstrained,
+        a.open_above() <==> b.open_above(),
+        forall|v: S| a.accepts(v) == b.accepts(v),
+    ensures
+        a == b,
+{
+    lemma_chain::<S>();
+    match (a, b) {
+        (Requirement::Min(x), Requirement::Min(y)) => {
+            assert(a.accepts(x) && b.accepts(y));
+            assert(x.cmp_spec(&y) is Equal);
+        },
+        (Requirement::Bounded(x), Requirement::Bounded(y)) => {
+            assert(a.accepts(x.low()) && a.accepts(x.high()));
+            assert(b.accepts(y.low()) && b.accepts(y.high()));
+            assert(x.low().cmp_spec(&y.low()) is Equal);
+            assert(x.high().cmp_spec(&y.high()) is Equal);
+        },
+        (Requirement::Bounded(x), _) => assert(a.accepts(x.low())),
+        (_, Requirement::Bounded(y)) => assert(b.accepts(y.low())),
+        _ => {},
+    }
+}
+
+pub proof fn lemma_join_commutes<S: Copy + Ord>(
+    a: Requirement<S>, b: Requirement<S>,
+    forward: Requirement<S>, reverse: Requirement<S>,
+)
+    requires
+        obeys_cmp::<S>(),
+        exact_levels::<S>(),
+        call_ensures(Requirement::join, (a, b), forward),
+        call_ensures(Requirement::join, (b, a), reverse),
+    ensures
+        forward == reverse,
+{
+    lemma_same_requirement(forward, reverse);
+}
+
+/// Both parenthesizations over the same three requirements keep
+/// exactly the same endpoints.
+pub proof fn lemma_join_associative<S: Copy + Ord>(
+    a: Requirement<S>, b: Requirement<S>, c: Requirement<S>,
+    ab: Requirement<S>, bc: Requirement<S>, left: Requirement<S>, right: Requirement<S>,
+)
+    requires
+        obeys_cmp::<S>(),
+        exact_levels::<S>(),
+        call_ensures(Requirement::join, (a, b), ab),
+        call_ensures(Requirement::join, (b, c), bc),
+        call_ensures(Requirement::join, (ab, c), left),
+        call_ensures(Requirement::join, (a, bc), right),
+    ensures
+        left == right,
+{
+    lemma_same_requirement(left, right);
+}
+
+/// An inverted interval, possible in a specification alone, would
+/// collapse to `Forbidden` even when joined with itself.
+pub proof fn lemma_join_idempotent<S: Copy + Ord>(a: Requirement<S>, joined: Requirement<S>)
+    requires
+        obeys_cmp::<S>(),
+        exact_levels::<S>(),
+        a.valid(),
+        call_ensures(Requirement::join, (a, a), joined),
+    ensures
+        joined == a,
+{
+    lemma_same_requirement(a, joined);
 }
 
 /// D13: whether every language the consumer compiles accepts the
@@ -283,15 +384,16 @@ impl<S: Copy + Ord> Requirement<S> {
         }
     }
 
-    /// A validated bounded requirement; `None` when the range would
-    /// be empty.
-    #[must_use]
-    pub fn bounded(min: S, max: S) -> Option<Self> {
-        BoundedRange::new(min, max).map(Self::Bounded)
-    }
-
     /// The lower endpoint of the denoted set, when one exists.
     #[must_use]
+    #[verus_spec(lower =>
+        ensures
+            lower == match self {
+                Self::Min(m) => Some(m),
+                Self::Bounded(r) => Some(r.low()),
+                _ => None,
+            },
+    )]
     pub fn lower_bound(self) -> Option<S> {
         match self {
             Self::Unconstrained | Self::Forbidden => None,
@@ -302,6 +404,13 @@ impl<S: Copy + Ord> Requirement<S> {
 
     /// The upper endpoint of the denoted set, when one exists.
     #[must_use]
+    #[verus_spec(upper =>
+        ensures
+            upper == match self {
+                Self::Bounded(r) => Some(r.high()),
+                _ => None,
+            },
+    )]
     pub fn upper_bound(self) -> Option<S> {
         match self {
             Self::Unconstrained | Self::Min(_) | Self::Forbidden => None,
@@ -327,25 +436,17 @@ impl<S: Copy + Ord> Requirement<S> {
                 && forall|level: S| !(self.accepts(level) && other.accepts(level))),
             joined is Unconstrained <==> self is Unconstrained && other is Unconstrained,
             joined.open_above() <==> self.open_above() && other.open_above(),
+            vstd::laws_cmp::obeys_cmp::<S>() ==> joined.valid(),
     )]
     pub fn join(self, other: Self) -> Self {
-        let (min1, max1) = match self {
-            Self::Forbidden => return Self::Forbidden,
-            Self::Unconstrained => (None, None),
-            Self::Min(min) => (Some(min), None),
-            Self::Bounded(range) => (Some(range.min), Some(range.max)),
-        };
-        let (min2, max2) = match other {
-            Self::Forbidden => return Self::Forbidden,
-            Self::Unconstrained => (None, None),
-            Self::Min(min) => (Some(min), None),
-            Self::Bounded(range) => (Some(range.min), Some(range.max)),
-        };
-        let min = match (min1, min2) {
+        if matches!(self, Self::Forbidden) || matches!(other, Self::Forbidden) {
+            return Self::Forbidden;
+        }
+        let min = match (self.lower_bound(), other.lower_bound()) {
             (None, bound) | (bound, None) => bound,
             (Some(a), Some(b)) => Some(a.max(b)),
         };
-        let max = match (max1, max2) {
+        let max = match (self.upper_bound(), other.upper_bound()) {
             (None, bound) | (bound, None) => bound,
             (Some(a), Some(b)) => Some(a.min(b)),
         };
@@ -405,6 +506,17 @@ impl<S: Copy + Ord> Requirement<S> {
 verus! {
 
 impl<S: Copy + Ord> Requirement<S> {
+    /// A validated bounded requirement; `None` when the range would be empty.
+    #[must_use]
+    pub fn bounded(min: S, max: S) -> (result: Option<Self>)
+        ensures
+            obeys_cmp::<S>() ==> (result is Some <==> at_most(min, max)),
+            result matches Some(r) ==> (r matches Self::Bounded(b)
+                && b.low() == min && b.high() == max),
+    {
+        Some(Self::Bounded(BoundedRange::new(min, max)?))
+    }
+
     /// D4: the join of every requirement in `requirements`, which
     /// accepts the levels all of them accept; `Unconstrained` for none.
     /// A result other than `Unconstrained` that accepts no level is
@@ -419,6 +531,7 @@ impl<S: Copy + Ord> Requirement<S> {
                     0 <= i < requirements@.len() ==> (#[trigger] requirements@[i]).accepts(level)),
             obeys_cmp::<S>() ==> (joined is Forbidden <==> !(joined is Unconstrained)
                 && forall|level: S| !joined.accepts(level)),
+            obeys_cmp::<S>() ==> joined.valid(),
             joined is Unconstrained <==> forall|i: int|
                 0 <= i < requirements@.len() ==> #[trigger] requirements@[i] is Unconstrained,
             joined.open_above() <==> forall|i: int|
@@ -434,6 +547,7 @@ impl<S: Copy + Ord> Requirement<S> {
                         0 <= k < i ==> (#[trigger] requirements@[k]).accepts(level)),
                 obeys_cmp::<S>() ==> (joined is Forbidden <==> !(joined is Unconstrained)
                     && forall|level: S| !joined.accepts(level)),
+                obeys_cmp::<S>() ==> joined.valid(),
                 joined is Unconstrained <==> forall|k: int|
                     0 <= k < i ==> #[trigger] requirements@[k] is Unconstrained,
                 joined.open_above() <==> forall|k: int|
