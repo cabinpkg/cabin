@@ -30,6 +30,21 @@ pub enum CompilerKind {
     Unknown,
 }
 
+verus! {
+
+#[cfg(verus_only)]
+impl vstd::std_specs::cmp::PartialEqSpecImpl for CompilerKind {
+    open spec fn obeys_eq_spec() -> bool {
+        true
+    }
+
+    open spec fn eq_spec(&self, other: &Self) -> bool {
+        *self == *other
+    }
+}
+
+} // verus!
+
 impl CompilerKind {
     /// Stable lower-case identifier used in metadata output.
     pub fn as_key(self) -> &'static str {
