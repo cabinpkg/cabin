@@ -49,7 +49,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vstd::prelude::*;
 
-use cabin_driver::BuildAction;
+use cabin_driver::{BuildAction, Dialect};
 
 use crate::clean::CleanError;
 use crate::graph::BuildGraph;
@@ -68,8 +68,10 @@ pub use lock::{BuildDirLock, LOCK_FILENAME};
 pub const CATALOG_DIR: &str = ".cabin-gc";
 const STATE_FILE: &str = "state.json";
 const CATALOG_FILE: &str = "catalog.json";
+// Version 2 could claim a depfile for /showIncludes or MASM.
+// Its stamps do not distinguish those paths from real products.
 #[verus_verify]
-const FORMAT_VERSION: u32 = 2;
+const FORMAT_VERSION: u32 = 3;
 
 /// Default [`Policy::max_age`], in active days.
 pub const DEFAULT_MAX_AGE: NonZeroU32 = NonZeroU32::new(30).unwrap();
@@ -209,14 +211,16 @@ pub fn today() -> u64 {
         .map_or(0, |since| since.as_secs() / 86_400)
 }
 
-/// Every file `graph`'s actions write with Cabin's own flags
-/// ([`BuildAction::products`]).  This is the complete ownership
-/// evidence collection accepts.
-pub fn plan_products(graph: &BuildGraph) -> impl Iterator<Item = &Utf8Path> {
+/// Products of every action, in plan order. Supply the writer's list
+/// so collection follows the dependency mode of each emitted edge.
+pub fn plan_products(
+    graph: &BuildGraph,
+    products: fn(Dialect, &BuildAction) -> Vec<&camino::Utf8PathBuf>,
+) -> impl Iterator<Item = &Utf8Path> {
     graph
         .actions
         .iter()
-        .flat_map(BuildAction::products)
+        .flat_map(move |action| products(graph.dialect, action))
         .map(camino::Utf8PathBuf::as_path)
 }
 

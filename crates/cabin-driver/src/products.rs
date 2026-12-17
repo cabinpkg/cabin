@@ -2,14 +2,16 @@
 //!
 //! The `spec` functions here are the one table of who writes what.
 //! Verus proves the code that depends on it against it:
-//! [`BuildAction::products`] lists exactly the
-//! table's files, [`crate::lower()`] puts on a Ninja edge only files
+//! [`BuildAction::products`] lists the table's files and
+//! [`BuildAction::products_for`] accounts for dependency tracking.
+//! [`crate::lower()`] puts on a Ninja edge only files
 //! the table gives its action, and [`crate::output_conflict`] finds
 //! every two entries of the table that cannot both exist.
 
 use camino::Utf8PathBuf;
 use vstd::prelude::*;
 
+use crate::Dialect;
 use crate::action::{BuildAction, CompileMode, LinkOutput, SharedLibraryFormat};
 #[cfg(verus_only)]
 use crate::action::{CollateUnit, PchFormat};
@@ -96,7 +98,7 @@ pub open spec fn written_beside(action: BuildAction) -> Seq<Utf8PathBuf> {
     }
 }
 
-/// Every file `action` writes with Cabin's own flags.
+/// Planned paths, including any reserved depfile.
 pub open spec fn products(action: BuildAction) -> Seq<Utf8PathBuf> {
     edge_outputs(action) + optional(depfile(action)) + written_beside(action)
 }
@@ -158,25 +160,39 @@ impl BuildAction {
         files
     }
 
-    /// Every file the action writes with Cabin's own flags: the
-    /// outputs of its Ninja edge, its depfile, and then what the Ninja
-    /// writer or a dyndep file adds.  Files user flags add, such as the
-    /// `.pdb` and `.ilk` an MSVC link writes for `/DEBUG`, are not
-    /// listed, and neither is a response file, which Ninja removes.
-    /// This is all `cabin gc` may collect and all the conflict check
-    /// compares, so an action that writes another file lists it in the
-    /// table above.
-    // shortcut: the `.exp` file `link.exe` writes beside an import
-    // library is not listed; list it once `cabin gc` should collect it.
+    /// Products reserved by the plan, including a requested depfile
+    /// even where the driver reports dependencies another way.
     #[must_use]
     pub fn products(&self) -> (files: Vec<&Utf8PathBuf>)
         ensures
             paths(files@) == products(*self),
     {
+        self.products_for(Dialect::GnuLike, false)
+    }
+
+    /// Outputs, actual depfile and side writes with Cabin's own flags.
+    /// For clang-cl, paths needing translation switch the command to
+    /// `/showIncludes`. User flags can add files, such as `.pdb` and
+    /// `.ilk` for `/DEBUG`. Ninja removes its own response files.
+    // shortcut: the `.exp` file `link.exe` writes beside an import
+    // library is not listed; list it once Cabin should collect it.
+    #[must_use]
+    pub fn products_for(&self, dialect: Dialect, translated: bool) -> (files: Vec<&Utf8PathBuf>)
+        ensures
+            paths(files@) == edge_outputs(*self) + optional(
+                if dialect == Dialect::Msvc && translated {
+                    None
+                } else {
+                    crate::lower::edge_depfile(dialect, *self)
+                },
+            ) + written_beside(*self),
+    {
         let mut files = self.outputs();
         match self {
             BuildAction::Compile(compile) => {
-                if let Some(depfile) = &compile.depfile {
+                let writes_depfile = matches!(dialect, Dialect::GnuLike)
+                    || (compile.clang_depfile && !translated);
+                if let (true, Some(depfile)) = (writes_depfile, &compile.depfile) {
                     files.push(depfile);
                 }
                 match (&compile.mode, &compile.modules) {
@@ -199,7 +215,7 @@ impl BuildAction {
                 }
             },
             BuildAction::Assemble(assemble) => {
-                if let Some(depfile) = &assemble.depfile {
+                if let (Dialect::GnuLike, Some(depfile)) = (dialect, &assemble.depfile) {
                     files.push(depfile);
                 }
             },

@@ -139,7 +139,7 @@ pub(crate) fn lock_exclusive(
 pub(crate) fn record_use(build_root: &Path, plan_graph: &cabin_build::BuildGraph) -> Result<bool> {
     cabin_build::gc::record_use(
         build_root,
-        cabin_build::gc::plan_products(plan_graph),
+        cabin_build::gc::plan_products(plan_graph, cabin_ninja::action_products),
         cabin_build::gc::today(),
     )
     .with_context(|| {

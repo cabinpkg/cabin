@@ -28,8 +28,8 @@
 //! Everything here is pure, deterministic, and free of I/O, so both
 //! dialects are unit-testable on any host.
 //!
-//! The crate also owns which files a build writes: [`BuildAction::products`]
-//! lists them, and [`output_conflict`] finds two that cannot both exist.
+//! [`BuildAction::products_for`] lists the files a command produces.
+//! [`output_conflict`] checks the paths reserved by the plan.
 //! Verus proves both, and that [`lower()`] puts only an action's own
 //! products on its Ninja edge (`cargo verify`).
 
