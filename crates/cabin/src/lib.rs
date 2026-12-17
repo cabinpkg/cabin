@@ -150,9 +150,8 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
-    // `cabin stamp|recreate|depfile <FILE> -- <CMD>` is internal Ninja
-    // plumbing (see `stamp.rs`); dispatch it before clap so it never
-    // enters the user-facing command surface.
+    // Dispatch internal Ninja commands before clap so they stay out
+    // of the user-facing command surface.
     let started = std::time::Instant::now();
     let arguments: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
     if let Some(code) = stamp::dispatch(&arguments) {

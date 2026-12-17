@@ -615,33 +615,34 @@ Ninja reads paths in two syntaxes: its own manifest, and the Makefile depfiles G
   when its build directory or the path of one of its sources below the package contains `|`.
   GCC takes what follows a `?` in the path of the module map it is given for something else, so
   with GCC such a build is refused for a `?` as well.
-- Ninja's depfile parser ends a path at `;`, `|`, `*`, `<`, `>`, `^`, `` ` ``, a tab, or a control
-  character, and before Ninja 1.13 also at `'`, `"`, `&`, and `?`, with no escape for any of them;
-  the split path never exists, so such a compile would rerun on every build.  A GCC/Clang compile
-  whose source, output, compiler, sysroot, include directories, or extra flags contain one of these
-  characters runs as `cabin depfile <depfile> -- <compile>`: after the compiler succeeds, Cabin
-  reads the depfile itself and reports each dependency on the line-based channel Ninja's
-  `deps = msvc` reads.  Every other compile keeps `deps = gcc` and pays nothing extra.
+- Ninja's depfile parser can split a path at `;`, `|`, `*`, `<`, `>`, `^`, `` ` ``, a tab, or a
+  control character.  Before Ninja 1.13 it also splits at `'`, `"`, `&`, and `?`.  If the pieces
+  happen to name existing files, editing the real header can leave a stale object.
 
-`cabin depfile` reads a path the way GCC and Clang write it: every byte other than an unescaped
-space, carriage return, or newline is part of it, so a tab, which GCC escapes and Clang writes as
-is, stays in the name.  Where Ninja's parser reads a depfile right, both record the same dependencies.
+Cabin checks for these characters on all supported Ninja versions.  When a GCC or Clang command
+has a path that Ninja could split, `cabin depfile` reads the compiler's depfile and reports the
+prerequisites one per line through Ninja's `deps = msvc` channel.  This preserves tabs, which GCC
+escapes and Clang writes as is.  Other Makefile depfiles keep `deps = gcc`.  The
+`cabin gcc-depfile` helper runs the compiler and checks the resulting file, since a header name
+can contain a delimiter even when the include directory does not.  If it finds one, or if a compiler
+wrapper leaves the file empty or missing, the compile reruns on the next build.
 
-What remains:
+Keep `cabin-untracked-dependency` absent from the directory where Ninja runs (normally
+`build/dev`).  Both helpers use this missing prerequisite to force a rebuild when Ninja cannot
+track a dependency.
 
-- Cabin decides from the paths it passes, so a header whose own file name contains such a
-  character, below an ordinary include directory, still reaches Ninja's parser: that compile reruns
-  on every build instead of going stale.
-- On Linux and macOS, Clang writes `\` in a path as `/`, so such a path loses its identity in
-  Clang's depfile, with the same effect.
+Other limits on header tracking include the following.
+
+- On Linux and macOS, Clang writes `\` in a path as `/`.  Avoid backslashes in file names.
+  A header edit can go unnoticed if the resulting path names a different file.
 - Ninja's `.ninja_log` separates its fields with tabs, so a command whose output path holds a tab,
   such as one below a build directory named with a tab, is never found there and reruns on every
   build.
 - Ninja's `deps = msvc` drops a dependency whose path contains `program files` or
   `microsoft visual studio` (case-insensitively) as a system header, and on Windows rejects one
   longer than 260 characters, failing the build.  `cabin depfile` reports a compile with such a
-  dependency as depending on a file that never exists instead: it reruns on every build rather
-  than going stale or failing.  On Windows, Ninja resolves that file's name against the
+  dependency through the missing prerequisite above, so the compile reruns on every build.
+  On Windows, Ninja resolves that file's name against the
   directory it runs in (`build/dev`) within 260 characters, so a path to that directory of 233
   characters or more still fails such a build.  `cabin depfile` checks the absolute paths the
   compiler writes, not the relative ones Ninja checks on Windows (see below), so it also reruns

@@ -55,8 +55,8 @@ const MAX_INLINE_COMMAND: usize = if cfg!(windows) {
 /// `check_stamp_runner` is the path to the `cabin` executable; the
 /// syntax-check rule invokes it as `cabin stamp` to run the
 /// compiler and stamp the check output without a shell, the
-/// GNU-dialect archive rule as `cabin recreate`, and a compile whose
-/// depfile Ninja cannot read as `cabin depfile` (see
+/// GNU-dialect archive rule as `cabin recreate`, and depfile-bearing
+/// commands as `cabin depfile` or `cabin gcc-depfile` (see
 /// [`render_build_ninja`]).
 ///
 /// The stamp's modification time changes only with
@@ -346,25 +346,11 @@ fn runner_token(runner: &Path) -> Result<String, NinjaError> {
     escape_value(&command_line(std::slice::from_ref(&runner_str))?)
 }
 
-/// Whether the depfile a GCC-style compile writes could name a path
-/// Ninja's depfile parser misreads.  That parser ends a path at any byte
-/// outside a fixed set - `;`, `|`, `*`, `<`, `>`, `^`, `` ` ``, control
-/// characters, and before Ninja 1.13 also `'`, `"`, `&`, `?` - and has
-/// no escape for them, so such a compile reports its dependencies
-/// through `cabin depfile` and Ninja's `deps = msvc` line format
-/// instead.  The paths checked are the ones a depfile is spelled from:
-/// the source, the outputs, the compiler (whose built-in include
-/// directories sit beside it), the sysroot, the include directories, and
-/// the provider and escape-hatch flags other than `-D` defines.  A
-/// header whose own name has such a byte below an ordinary include
-/// directory is not foreseen: Ninja then records paths that do not
-/// exist, so the compile reruns on every build rather than going stale.
+/// Route paths that Ninja can split through its line-based reader.
+/// Only the compiler knows the remaining headers, so gcc-mode edges
+/// also check the depfile itself after a successful compile.
 fn depfile_needs_translation(action: &BuildAction) -> bool {
-    let unreadable = |path: &str| {
-        path.chars().any(|c| {
-            !(c.is_ascii_alphanumeric() || !c.is_ascii() || "+,/_:.~(){}%=@[]!- #$\\".contains(c))
-        })
-    };
+    let unreadable = |path: &str| path.bytes().any(crate::depfile::splits_path);
     match action {
         BuildAction::Compile(compile) => {
             let stamp = match &compile.mode {
@@ -410,9 +396,8 @@ fn depfile_needs_translation(action: &BuildAction) -> bool {
     }
 }
 
-/// The bindings of one edge.  `runner` is the `cabin` executable, which
-/// reads the edge's depfile for Ninja (`cabin depfile`) when the edge
-/// has one and `translate_depfile` (see [`depfile_needs_translation`]).
+/// The bindings of one edge. The Cabin runner reports translated
+/// depfiles through Ninja's msvc channel and guards the native ones.
 /// An archive or link command longer than `inline_limit` passes its
 /// arguments through a response file.
 #[allow(clippy::too_many_lines)] // one step per part of an edge
@@ -439,11 +424,13 @@ fn edge_bindings(
     if let Some(file) = &action.stdout {
         argv = through("capture", file, argv);
     }
-    // `cabin depfile <depfile> -- <argv…>` runs the compile, then prints
-    // the depfile's dependencies for the edge's `deps = msvc` below.
-    let through_depfile = action.depfile.as_ref().filter(|_| translate_depfile);
-    if let Some(depfile) = through_depfile {
-        argv = through("depfile", depfile, argv);
+    if let Some(depfile) = &action.depfile {
+        let verb = if translate_depfile {
+            "depfile"
+        } else {
+            "gcc-depfile"
+        };
+        argv = through(verb, depfile, argv);
     }
     let mut response_file = Vec::new();
     // `cabin collate-modules <request>`, the request being a response
@@ -503,13 +490,13 @@ fn edge_bindings(
     // `depfile = $depfile` would otherwise refer to itself.
     if let Some(depfile) = &action.depfile {
         bindings.push((Variable::Depfile, depfile.to_string()));
-    }
-    if through_depfile.is_some() {
-        bindings.push((Variable::Deps, "msvc".to_owned()));
-        bindings.push((Variable::MsvcDepsPrefix, DEPFILE_DEPS_PREFIX.to_owned()));
-    } else if action.depfile.is_some() && dialect == Dialect::Msvc {
-        // `clang-cl` writes a depfile under a rule reading `/showIncludes`.
-        bindings.push((Variable::Deps, "gcc".to_owned()));
+        if translate_depfile {
+            bindings.push((Variable::Deps, "msvc".to_owned()));
+            bindings.push((Variable::MsvcDepsPrefix, DEPFILE_DEPS_PREFIX.to_owned()));
+        } else if dialect == Dialect::Msvc {
+            // `clang-cl` writes a depfile under a rule reading `/showIncludes`.
+            bindings.push((Variable::Deps, "gcc".to_owned()));
+        }
     }
     bindings.extend(response_file);
     bindings.push((Variable::Description, action.description.clone()));
@@ -945,6 +932,10 @@ mod tests {
             edge.contains("  depfile = /abs/build/main.o.d\n  deps = gcc\n"),
             "{edge}"
         );
+        assert!(
+            edge.contains("gcc-depfile /abs/build/main.o.d -- "),
+            "{edge}"
+        );
         assert!(edge.contains("/clang:-MD"), "{edge}");
         assert!(!body.contains("/showIncludes"), "{body}");
         // The rules keep `deps = msvc` for any `/showIncludes` compile.
@@ -1032,7 +1023,9 @@ mod tests {
         assert!(body.contains("build /abs/build/main.o.check: cxx_check /abs/src/main.cc"));
         // The argv binds to `$checkcmd` (not `command`) so the rule's
         // stamp tail is not shadowed by the edge binding.
-        assert!(body.contains("checkcmd = /usr/bin/g++"));
+        assert!(body.contains(
+            "checkcmd = /opt/cabin/bin/cabin gcc-depfile /abs/build/main.o.d -- /usr/bin/g++"
+        ));
         assert!(body.contains("-fsyntax-only"));
         assert!(body.contains("depfile = /abs/build/main.o.d"));
         // The C variant rule is always emitted alongside the C++ one.
@@ -1090,7 +1083,7 @@ mod tests {
             "build /abs/build/main.o: cxx_compile /abs/src/main.cc | cabin-toolchain.json /abs/build/main.o.modmap || /abs/build/app+modules.dd\n  dyndep = /abs/build/app+modules.dd\n"
         ));
         assert!(body.contains(
-            "build /abs/build/main.o.ddi: cxx_scan /abs/src/main.cc | cabin-toolchain.json\n  command = /opt/cabin/bin/cabin capture /abs/build/main.o.ddi -- /usr/bin/clang-scan-deps "
+            "build /abs/build/main.o.ddi: cxx_scan /abs/src/main.cc | cabin-toolchain.json\n  command = /opt/cabin/bin/cabin gcc-depfile /abs/build/main.o.ddi.d -- /opt/cabin/bin/cabin capture /abs/build/main.o.ddi -- /usr/bin/clang-scan-deps "
         ));
         assert!(body.contains(
             "build /abs/build/app+modules.dd /abs/build/app+modules.json /abs/build/main.o.modmap: cxx_collate /abs/build/main.o.ddi | cabin-toolchain.json /abs/build/dep+modules.json\n  command = /opt/cabin/bin/cabin collate-modules /abs/build/app+modules.rsp\n  rspfile = /abs/build/app+modules.rsp\n  rspfile_content = {\"target\":\"app:app\","
@@ -1360,6 +1353,10 @@ mod tests {
         assert_eq!(
             split,
             vec![
+                "/opt/cabin/bin/cabin",
+                "gcc-depfile",
+                "/abs/build/main.o.d",
+                "--",
                 "/usr/bin/g++",
                 "-std=c++17",
                 "-O0",

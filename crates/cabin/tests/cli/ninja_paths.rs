@@ -73,6 +73,45 @@ extern "C" int fx_b(void);
 }
 
 #[test]
+fn a_cache_hit_without_a_depfile_discards_stale_prerequisites() {
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), "stale.d", "out: old.h\n");
+    cabin()
+        .current_dir(dir.path())
+        .args(["gcc-depfile", "stale.d", "--"])
+        .arg(assert_cmd::cargo::cargo_bin("cabin"))
+        .arg("--version")
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read(dir.path().join("stale.d")).unwrap(),
+        b"cabin: cabin-untracked-dependency\n"
+    );
+}
+
+#[test]
+fn header_edit_rebuilds_even_when_the_split_name_exists() {
+    require_c_and_cxx_build_tools();
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    write_project(dir);
+    // Only the compiler sees the semicolon. Ninja would track the
+    // existing file named "value" and discard the trailing delimiter.
+    write(dir, "include/fx/inner.h", "#include \"value;\"\n");
+    write(dir, "include/fx/value", "");
+    write(dir, "include/fx/value;", "#define FX_INNER 1\n");
+    cabin().arg("build").current_dir(dir).assert().success();
+
+    write(dir, "include/fx/value;", "#define FX_INNER 2\n");
+    let root = dir.canonicalize().unwrap().join("build").join("dev");
+    let plan = ninja(&root, &["-n"]);
+    for object in ["a.cc.o", "b.c.o", "main.cc.o"] {
+        assert!(plan.contains(object), "{object} is not rebuilt: {plan}");
+    }
+    assert!(!plan.contains("plain.cc.o"), "{plan}");
+}
+
+#[test]
 fn special_character_paths_rebuild_only_what_changed() {
     require_c_and_cxx_build_tools();
     let tmp = TempDir::new().unwrap();
