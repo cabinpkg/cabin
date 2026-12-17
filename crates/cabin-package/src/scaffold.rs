@@ -206,11 +206,10 @@ pub enum ScaffoldError {
 /// [`ScaffoldError::Io`] when creating directories or writing a
 /// generated file fails.
 pub fn scaffold(request: ScaffoldRequest<'_>) -> Result<ScaffoldReport, ScaffoldError> {
-    let raw_name = request.name_override.map_or_else(
-        || default_package_name_from_dir(request.dest_dir),
-        str::to_owned,
-    );
-    let name = validate_package_name(raw_name)?;
+    let name = match request.name_override {
+        Some(name) => validate_package_name(name.to_owned())?,
+        None => default_package_name_from_dir(request.dest_dir)?,
+    };
 
     let manifest_path = request.dest_dir.join(MANIFEST_FILENAME);
     if manifest_path.exists() {
@@ -563,13 +562,13 @@ const CXX_KEYWORDS: &[&str] = &[
 /// component, ASCII-lowercased (`Boa` -> `boa`), or
 /// [`FALLBACK_PACKAGE_NAME`] when the component is missing, non-UTF-8,
 /// or not a valid bare package name even after lowercasing.
-pub(crate) fn default_package_name_from_dir(dest_dir: &Path) -> String {
-    dest_dir
-        .file_name()
-        .and_then(|s| s.to_str())
-        .map(str::to_ascii_lowercase)
-        .filter(|name| cabin_core::is_valid_package_base_name(name))
-        .unwrap_or_else(|| FALLBACK_PACKAGE_NAME.to_owned())
+fn default_package_name_from_dir(dest_dir: &Path) -> Result<PackageName, ScaffoldError> {
+    if let Some(component) = dest_dir.file_name().and_then(|s| s.to_str())
+        && let Ok(name) = validate_package_name(component.to_ascii_lowercase())
+    {
+        return Ok(name);
+    }
+    validate_package_name(FALLBACK_PACKAGE_NAME.to_owned())
 }
 
 fn validate_package_name(raw: String) -> Result<PackageName, ScaffoldError> {
@@ -844,7 +843,7 @@ mod tests {
     #[test]
     fn scaffold_rejects_invalid_explicit_names() {
         let dir = TempDir::new().unwrap();
-        for raw in ["", "foo bar", "foo.bar", "-foo", "_foo"] {
+        for raw in ["", "foo bar", "foo.bar", "-foo", "_foo", "con"] {
             let err = scaffold(binary_request(dir.path()).with_name(Some(raw))).unwrap_err();
             assert_matches!(err, ScaffoldError::InvalidName(_), "{raw:?}");
         }
@@ -881,7 +880,11 @@ mod tests {
     /// directory itself keeps its spelling.
     #[test]
     fn scaffold_lowercases_the_directory_name() {
-        for (dir_name, expected) in [("Boa", "boa"), ("MyProject", "myproject")] {
+        for (dir_name, expected) in [
+            ("Boa", "boa"),
+            ("MyProject", "myproject"),
+            ("Hello_World", "hello_world"),
+        ] {
             let parent = TempDir::new().unwrap();
             let child = parent.child(dir_name);
             child.create_dir_all().unwrap();
@@ -895,7 +898,14 @@ mod tests {
 
     #[test]
     fn scaffold_falls_back_when_directory_name_unusable() {
-        for dir_name in [".dotted", "foo.bar", "-dash", "_under"] {
+        for dir_name in [
+            ".dotted",
+            "foo.bar",
+            "-dash",
+            "_under",
+            #[cfg(unix)]
+            "CON",
+        ] {
             let parent = TempDir::new().unwrap();
             let child = parent.child(dir_name);
             child.create_dir_all().unwrap();
