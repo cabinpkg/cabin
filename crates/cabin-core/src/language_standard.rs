@@ -746,6 +746,7 @@ impl<'de, S: Deserialize<'de> + StandardLevel> Deserialize<'de> for StandardRequ
 /// declaration) is an absent `Option<InterfaceRequirement>` at the
 /// use sites.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verus_verify]
 pub enum InterfaceRequirement<S> {
     /// The target's headers are not consumable from this language:
     /// the declared `"none"` of D6, which D9 row 1 maps to the
