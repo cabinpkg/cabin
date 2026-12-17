@@ -3,18 +3,20 @@ use std::io::Read as _;
 use std::path::Path;
 
 use cabin_build::BuildGraph;
-use cabin_driver::{
-    BuildAction, CompileMode, Dialect, LoweredAction, LoweredActionKind, NinjaDeps, PchUse,
-};
+use cabin_driver::{BuildAction, CompileMode, Dialect, LoweredAction, NinjaDeps, PchUse};
 use cabin_fs::write_atomic;
 use camino::Utf8PathBuf;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
 use cabin_driver::dialect::{rsp_encodes, windows_rsp};
+#[cfg(verus_only)]
+use cabin_driver::lower::{command_tool, lemma_command_tool, lowers, words};
 use cabin_driver::path_str;
 #[cfg(verus_only)]
 use cabin_driver::path_text;
+#[cfg(verus_only)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 use crate::error::NinjaError;
 use crate::escape::{escape_dyndep_path, escape_value};
@@ -400,7 +402,6 @@ fn depfile_needs_translation(action: &BuildAction) -> bool {
 /// depfiles through Ninja's msvc channel and guards the native ones.
 /// An archive or link command longer than `inline_limit` passes its
 /// arguments through a response file.
-#[allow(clippy::too_many_lines)] // one step per part of an edge
 fn edge_bindings(
     build_action: &BuildAction,
     action: &LoweredAction,
@@ -456,34 +457,16 @@ fn edge_bindings(
     // for the platform that will run it (POSIX shell vs.  Windows
     // `CreateProcess`).
     let mut command_value = command_line(argv)?;
-    // Archive and link commands grow with the number of objects; past the
-    // inline limit the arguments move into a response file that Ninja
-    // writes before the command runs and removes after it succeeds.
-    if matches!(
-        action.kind,
-        LoweredActionKind::ArchiveStaticLibrary | LoweredActionKind::LinkExecutable
-    ) && command_value.len() > inline_limit
-        && let Some((program, args)) = action.command.split_first()
-    {
-        // `+` is outside the target-name grammar, so no other output
-        // can have this name.
-        let path = format!("{}+.rsp", action.outputs[0]);
-        let mut argv = vec![program.clone()];
-        argv.extend(
-            dialect
-                .response_file_option(build_action, cfg!(windows))
-                .map(str::to_owned),
-        );
-        argv.push(format!("@{path}"));
-        command_value = command_line(&argv)?;
-        response_file = response_file_bindings(
-            build_action,
-            &action.inputs,
-            args,
-            dialect,
-            cfg!(windows),
-            path,
-        );
+    if let Some(rsp) = response_command(
+        build_action,
+        action,
+        dialect,
+        cfg!(windows),
+        &command_value,
+        inline_limit,
+    ) {
+        command_value = command_line(&rsp.argv)?;
+        response_file = rsp.bindings;
     }
     bindings.push((Variable::Command, command_value));
     // Bound even when `cabin depfile` reads it: the rule's
@@ -504,6 +487,82 @@ fn edge_bindings(
 }
 
 verus! {
+
+struct ResponseCommand {
+    argv: Vec<String>,
+    bindings: Vec<(Variable, String)>,
+}
+
+/// The program stays on the command line. Only the arguments move to
+/// the response file beside the primary output, even for a COFF link
+/// with a second output.
+spec fn uses_response(
+    action: BuildAction, edge: LoweredAction, dialect: Dialect, windows_host: bool,
+    rsp: ResponseCommand,
+) -> bool {
+    let path = rsp.bindings@[0].1;
+    let option = dialect == Dialect::GnuLike && windows_rsp(dialect, action, windows_host);
+    let tool = path_text(command_tool(action).unwrap());
+    let reference = "@"@ + path@;
+    &&& edge.outputs@.len() > 0
+    &&& edge.command@.len() > 0
+    &&& rsp.bindings@.len() > 0
+    &&& path@ == path_text(edge.outputs@[0]) + "+.rsp"@
+    &&& words(rsp.argv@) =~= if option {
+        seq![tool, "--rsp-quoting=windows"@, reference]
+    } else {
+        seq![tool, reference]
+    }
+    &&& rsp_bindings(action, edge.inputs@, edge.command@.skip(1), dialect, windows_host, path, rsp.bindings@)
+}
+
+fn response_command(
+    action: &BuildAction,
+    edge: &LoweredAction,
+    dialect: Dialect,
+    windows_host: bool,
+    inline: &str,
+    inline_limit: usize,
+) -> (rsp: Option<ResponseCommand>)
+    ensures
+        lowers(dialect, *action, *edge) ==> {
+            &&& (rsp is Some) == ((*action is Archive || *action is Link)
+                && inline.spec_bytes().len() > inline_limit)
+            &&& rsp matches Some(command) ==> uses_response(*action, *edge, dialect, windows_host, command)
+        },
+{
+    let bytes = inline.as_bytes();
+    if bytes.len() <= inline_limit {
+        return None;
+    }
+    let output = match action {
+        BuildAction::Archive(archive) => &archive.output,
+        BuildAction::Link(link) => &link.output,
+        _ => return None,
+    };
+    proof {
+        lemma_command_tool(dialect, *action);
+    }
+    if edge.command.is_empty() {
+        return None;
+    }
+
+    // `+` is outside the target-name grammar.
+    let mut path = path_str(output).to_owned();
+    path.push_str("+.rsp");
+    let mut reference = "@".to_owned();
+    reference.push_str(path.as_str());
+    assert(words(edge.command@)[0] == edge.command@[0]@);
+    let mut argv = vec![edge.command[0].clone()];
+    if let Some(option) = dialect.response_file_option(action, windows_host) {
+        argv.push(option.to_owned());
+    }
+    argv.push(reference);
+    let bindings = response_file_bindings(
+        action, &edge.inputs, &edge.command[1..], dialect, windows_host, path,
+    );
+    Some(ResponseCommand { argv, bindings })
+}
 
 /// A nonempty run of the edge's explicit inputs, in order and with repetitions.
 spec fn input_run(args: Seq<String>, inputs: Seq<Utf8PathBuf>, start: int) -> bool {
@@ -1581,6 +1640,22 @@ mod tests {
             let body = render(&graph_with(vec![define], vec![])).unwrap();
             assert!(!body.contains("deps = msvc"), "{body}");
         }
+    }
+
+    #[test]
+    fn the_inline_limit_counts_bytes_of_the_quoted_command() {
+        let mut action = link_action();
+        if let BuildAction::Link(link) = &mut action {
+            link.inputs.push("many bytes/é.o".into());
+        }
+        let edge = cabin_driver::lower(Dialect::GnuLike, &action).unwrap();
+        let line = command_line(&edge.command).unwrap();
+        let graph = graph_with(vec![action], vec![]);
+        let at_limit = |limit| {
+            render_with_inline_limit(&graph, Path::new("/opt/cabin/bin/cabin"), limit).unwrap()
+        };
+        assert!(!at_limit(line.len()).contains("rspfile"));
+        assert!(at_limit(line.len() - 1).contains("rspfile = /abs/build/hello+.rsp"));
     }
 
     #[test]
