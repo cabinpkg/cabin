@@ -158,12 +158,14 @@ struct Module {
 
 /// The parts of a P1689 report a collation reads.
 #[derive(Deserialize)]
+#[verus_verify(external_derive(Deserialize))]
 struct Scan {
     #[serde(default)]
     rules: Vec<Rule>,
 }
 
 #[derive(Deserialize)]
+#[verus_verify(external_derive(Deserialize))]
 struct Rule {
     #[serde(default)]
     provides: Vec<Named>,
@@ -172,6 +174,7 @@ struct Rule {
 }
 
 #[derive(Deserialize)]
+#[verus_verify(external_derive(Deserialize))]
 struct Named {
     #[serde(rename = "logical-name")]
     name: String,
@@ -229,6 +232,100 @@ struct Scanned<'a> {
     imports: Vec<String>,
 }
 
+verus! {
+
+/// The first declaration is complete for a scan of one translation unit
+/// reporting at most one provided module.
+spec fn declarations(rules: Seq<Rule>) -> Seq<Named> {
+    rules.flat_map(|r: Rule| r.provides@)
+}
+
+spec fn required(rules: Seq<Rule>) -> Seq<Seq<char>> {
+    rules.flat_map(|r: Rule| r.requires@.map_values(|n: Named| n.name@))
+}
+
+enum DeclarationError {
+    Missing,
+    Unexpected(String),
+}
+
+impl Scan {
+    fn source<'a>(&self, unit: &'a Unit) -> (result: Result<Scanned<'a>, DeclarationError>)
+        ensures ({
+            let names = declarations(self.rules@);
+            match result {
+                Ok(source) => {
+                    &&& source.unit == unit
+                    &&& source.imports@.map_values(|s: String| s@) == required(self.rules@)
+                    &&& match (source.declares, unit.interface) {
+                        (None, None) => names.len() == 0,
+                        (Some((name, path)), Some(output)) =>
+                            names.len() > 0 && name@ == names[0].name@ && path@ == output@,
+                        _ => false,
+                    }
+                },
+                Err(DeclarationError::Missing) => names.len() == 0 && unit.interface is Some,
+                Err(DeclarationError::Unexpected(module)) =>
+                    names.len() > 0 && unit.interface is None && module@ == names[0].name@,
+            }
+        }),
+    {
+        let mut provided: Option<&Named> = None;
+        let mut imports: Vec<String> = Vec::new();
+        for rule in rules: &self.rules
+            invariant
+                imports@.map_values(|s: String| s@) == required(self.rules@.take(rules.index())),
+                ({
+                    let names = declarations(self.rules@.take(rules.index()));
+                    match provided {
+                        Some(module) => names.len() > 0 && *module == names[0],
+                        None => names.len() == 0,
+                    }
+                }),
+        {
+            let ghost i = rules.index();
+            proof {
+                self.rules@.lemma_flat_map_take_append(|r: Rule| r.provides@, i);
+                self.rules@.lemma_flat_map_take_append(
+                    |r: Rule| r.requires@.map_values(|n: Named| n.name@), i,
+                );
+            }
+            if provided.is_none() {
+                provided = rule.provides.first();
+            }
+            let ghost prior = required(self.rules@.take(i));
+            for import in row: &rule.requires
+                invariant
+                    imports@.map_values(|s: String| s@) == prior
+                        + rule.requires@.take(row.index()).map_values(|n: Named| n.name@),
+            {
+                let ghost before = imports@.map_values(|s: String| s@);
+                imports.push(import.name.clone());
+                proof {
+                    let j = row.index();
+                    assert(*import == rule.requires@[j]);
+                    assert(imports@.map_values(|s: String| s@) =~= before.push(import.name@));
+                    assert(rule.requires@.take(j + 1).map_values(|n: Named| n.name@)
+                        =~= rule.requires@.take(j).map_values(|n: Named| n.name@).push(import.name@));
+                    assert(before.push(import.name@) =~= prior
+                        + rule.requires@.take(j + 1).map_values(|n: Named| n.name@));
+                };
+            }
+            assert(rule.requires@.take(rule.requires@.len() as int) =~= rule.requires@);
+        }
+        assert(self.rules@.take(self.rules@.len() as int) =~= self.rules@);
+        let declares = match (provided, &unit.interface) {
+            (None, Some(_)) => return Err(DeclarationError::Missing),
+            (Some(module), None) => return Err(DeclarationError::Unexpected(module.name.clone())),
+            (Some(module), Some(interface)) => Some((module.name.clone(), interface.as_str())),
+            (None, None) => None,
+        };
+        Ok(Scanned { unit, declares, imports })
+    }
+}
+
+} // verus!
+
 /// Collate the scans the request file at `request` names.  Every
 /// output is left alone when it already holds what would be written,
 /// so that only the compiles a changed import concerns run again.
@@ -246,40 +343,26 @@ pub fn collate_modules(request: &Path) -> Result<(), CollateError> {
     let mut own: BTreeMap<String, usize> = BTreeMap::new();
     for unit in &request.units {
         let scan: Scan = read(&unit.scan)?;
-        let source_file = || unit.source.clone();
-        let imports = scan.rules.iter().flat_map(|rule| &rule.requires);
-        let imports = imports.map(|import| import.name.clone()).collect();
-        let provided = scan.rules.iter().flat_map(|rule| &rule.provides).next();
-        let declares = match (provided, &unit.interface) {
-            (None, Some(_)) => {
-                return Err(CollateError::NoModuleDeclared {
-                    source_file: source_file(),
-                });
-            }
-            (Some(module), None) => {
-                return Err(CollateError::ModuleInPlainSource {
-                    source_file: source_file(),
-                    module: module.name.clone(),
-                });
-            }
-            (Some(module), Some(interface)) => {
-                if let Some(first) = own.insert(module.name.clone(), scanned.len()) {
-                    let first: &Scanned = &scanned[first];
-                    return Err(CollateError::DeclaredTwice {
-                        module: module.name.clone(),
-                        first: first.unit.source.clone(),
-                        second: source_file(),
-                    });
-                }
-                Some((module.name.clone(), interface.as_str()))
-            }
-            (None, None) => None,
-        };
-        scanned.push(Scanned {
-            unit,
-            declares,
-            imports,
-        });
+        let source = scan.source(unit).map_err(|error| match error {
+            DeclarationError::Missing => CollateError::NoModuleDeclared {
+                source_file: unit.source.clone(),
+            },
+            DeclarationError::Unexpected(module) => CollateError::ModuleInPlainSource {
+                source_file: unit.source.clone(),
+                module,
+            },
+        })?;
+        if let Some((name, _)) = &source.declares
+            && let Some(first) = own.insert(name.clone(), scanned.len())
+        {
+            let first: &Scanned = &scanned[first];
+            return Err(CollateError::DeclaredTwice {
+                module: name.clone(),
+                first: first.unit.source.clone(),
+                second: unit.source.clone(),
+            });
+        }
+        scanned.push(source);
     }
 
     // By module name, what the dependencies declare, and whether the
@@ -733,6 +816,31 @@ mod tests {
             .replace("\\\\", "\\")
             .replace(dir, "")
             .replace('\\', "/")
+    }
+
+    #[test]
+    fn a_scan_takes_imports_in_order_across_rules() {
+        let scan: Scan = serde_json::from_str(
+            r#"{"rules":[
+                {"requires":[{"logical-name":"b"}]},
+                {},
+                {"provides":[{"logical-name":"m"}],
+                 "requires":[{"logical-name":"a"},{"logical-name":"b"}]}
+            ]}"#,
+        )
+        .unwrap();
+        let unit = Unit {
+            source: "m.cppm".into(),
+            scan: "m.ddi".into(),
+            output: "m.o".into(),
+            map: "m.modmap".into(),
+            interface: Some("m.pcm".into()),
+        };
+        let Ok(source) = scan.source(&unit) else {
+            panic!("the second nonempty rule declares the module");
+        };
+        assert_eq!(source.declares, Some(("m".into(), "m.pcm")));
+        assert_eq!(source.imports, ["b", "a", "b"]);
     }
 
     /// A compile reads the compiled interface of every module its
