@@ -18,7 +18,7 @@
 //! [`crate::error_rendering`] renders the deepest candidate in
 //! the source chain through [`cabin_diagnostics`].
 
-use termcolor::StandardStream;
+use termcolor::WriteColor;
 
 /// A diagnostic recovered from one item in the anyhow source
 /// chain.
@@ -36,7 +36,7 @@ impl DiagnosticCandidate<'_> {
     pub(crate) fn render(
         &self,
         root: &anyhow::Error,
-        stderr: &mut StandardStream,
+        stderr: &mut dyn WriteColor,
     ) -> std::io::Result<()> {
         match self {
             Self::Rich(diag) => cabin_diagnostics::render(*diag, stderr),
@@ -80,6 +80,10 @@ pub(crate) fn downcast_diagnostic<'a>(
         return Some(DiagnosticCandidate::Rich(e));
     }
     if let Some(e) = err.downcast_ref::<cabin_resolver::ResolveError>() {
+        return Some(DiagnosticCandidate::Rich(e));
+    }
+    // Walk's display already includes its source, so render the diagnostic alone.
+    if let Some(e) = err.downcast_ref::<cabin_source_discovery::SourceDiscoveryError>() {
         return Some(DiagnosticCandidate::Rich(e));
     }
     if let Some(e) = err.downcast_ref::<cabin_config::ConfigError>() {
@@ -157,10 +161,6 @@ pub(crate) fn downcast_diagnostic<'a>(
         ),
         (|e| e.is::<cabin_fmt::FormatError>(), code::FMT_ERROR),
         (|e| e.is::<cabin_tidy::TidyError>(), code::TIDY_ERROR),
-        (
-            |e| e.is::<cabin_source_discovery::SourceDiscoveryError>(),
-            code::SOURCE_DISCOVERY_ERROR,
-        ),
         (|e| e.is::<cabin_test::TestRunError>(), code::TEST_ERROR),
         (
             |e| e.is::<cabin_explain::ExplainError>(),

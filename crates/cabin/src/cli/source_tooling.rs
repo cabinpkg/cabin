@@ -77,8 +77,7 @@ pub(crate) fn discover_selected_sources(
             excluded_directories,
             respect_vcs_ignore,
         };
-        let discovered = discover_sources(&request)
-            .map_err(|err| anyhow::anyhow!("source discovery failed: {err}"))?;
+        let discovered = discover_sources(&request)?;
         files.extend(discovered.into_iter().map(|file| file.absolute_path));
     }
     Ok(files.into_iter().collect())

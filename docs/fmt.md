@@ -111,6 +111,10 @@ The walk skips:
 - The manifest directories of *unselected* workspace members, so walking one package never spills
   into another.
 
+If `cabin fmt` or `cabin tidy` cannot read a directory while looking for sources, it stops with
+`cabin::source_discovery::error`.  Check the permissions on the reported path.  To skip the
+directory, pass `--exclude <path>`.
+
 ## Style discovery
 
 `cabin fmt` always passes `--style=file` to `clang-format`, which makes `clang-format` walk upward

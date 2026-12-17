@@ -13,6 +13,7 @@ name = "cabin_source_discovery"
 [dependencies]
 cabin-fs = { workspace = true }
 ignore = { workspace = true }
+miette = { workspace = true, features = ["derive"] }
 thiserror = { workspace = true }
 
 [dev-dependencies]

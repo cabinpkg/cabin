@@ -339,6 +339,45 @@ fn vendor_and_cache_directories_are_not_formatted() {
     }
 }
 
+/// A directory the walk cannot read fails the command, and the error
+/// says once that source discovery failed.
+#[cfg(unix)]
+#[test]
+fn unreadable_directory_reports_source_discovery_once() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    write_minimal_project(dir.path());
+    let mut cmd = cabin_with_fake_formatter();
+    cmd.current_dir(dir.path()).args(["fmt", "--check"]);
+    let unreadable = dir.path().join("locked");
+    fs::create_dir(&unreadable).unwrap();
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads through 0o000, and then the walk does not fail.
+    let walk_error = fs::read_dir(&unreadable).err();
+    let output = cmd.output();
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o755)).unwrap();
+    let assertion = assert_cmd::assert::Assert::new(output.unwrap());
+    if let Some(error) = walk_error {
+        let assertion = assertion.failure().stdout("");
+        let stderr = stderr_with_wrapping_joined(&assertion);
+        assert!(stderr.contains("locked"), "{stderr}");
+        for once in [
+            "source discovery failed",
+            &error.to_string(),
+            cabin_diagnostics::code::SOURCE_DISCOVERY_ERROR,
+        ] {
+            assert_eq!(
+                stderr.matches(&once.replace(' ', "")).count(),
+                1,
+                "{once}: {stderr}"
+            );
+        }
+    } else {
+        eprintln!("skipping walk error assertions: this user can read a mode-000 directory");
+    }
+}
+
 #[test]
 fn missing_formatter_produces_actionable_error() {
     let dir = TempDir::new().unwrap();
