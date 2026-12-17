@@ -348,16 +348,16 @@ fn unreadable_directory_reports_source_discovery_once() {
 
     let dir = TempDir::new().unwrap();
     write_minimal_project(dir.path());
+    let mut cmd = cabin_with_fake_formatter();
+    cmd.current_dir(dir.path()).args(["fmt", "--check"]);
     let unreadable = dir.path().join("locked");
     fs::create_dir(&unreadable).unwrap();
     fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
     // Root reads through 0o000, and then the walk does not fail.
     let walk_error = fs::read_dir(&unreadable).err();
-    let assertion = cabin_with_fake_formatter()
-        .current_dir(dir.path())
-        .args(["fmt", "--check"])
-        .assert();
+    let output = cmd.output();
     fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o755)).unwrap();
+    let assertion = assert_cmd::assert::Assert::new(output.unwrap());
     if let Some(error) = walk_error {
         assertion
             .failure()
