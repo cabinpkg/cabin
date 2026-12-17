@@ -555,6 +555,93 @@ fn check_runs_a_build_script_and_inspection_does_not() {
         ));
 }
 
+/// Each half of the plan can be the only one that needs the C compiler.
+#[test]
+fn a_build_script_rejects_an_unknown_c_compiler_before_ninja() {
+    require_c_and_cxx_build_tools();
+    // Cabin answers --version successfully with an unrecognized banner.
+    let cc = assert_cmd::cargo::cargo_bin("cabin");
+    let c_script = TempDir::new().unwrap();
+    write_hello_project(c_script.path());
+    let main = "int main(void) { return 0; }\n";
+    c_script.child("build.c").write_str(main).unwrap();
+    let c_target = TempDir::new().unwrap();
+    write_app(c_target.path(), main);
+    fs::rename(
+        c_target.path().join("build.c"),
+        c_target.path().join("build.cpp"),
+    )
+    .unwrap();
+    // Keep the host C++ driver as the lead even on an MSVC-only host.
+    let detected = &run_metadata(&c_script.path().join("cabin.toml"))["toolchain"]["detected"];
+    let cxx = detected["cxx"]["path"].as_str().unwrap();
+    for dir in [&c_script, &c_target] {
+        for command in ["build", "check"] {
+            cabin_in(dir.path(), &[command, "--cxx", cxx, "--cc"])
+                .arg(&cc)
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("selected C compiler"))
+                .stderr(predicate::str::contains("could not be identified"));
+            assert!(!dir.path().join("build/dev/build.ninja").exists());
+        }
+    }
+
+    // Preserve compatibility diagnostics when validation ends the command.
+    c_target
+        .child("hdr/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "hdr"
+version = "0.1.0"
+c-standard = "c11"
+
+[target.hdr]
+type = "header-only"
+include-dirs = ["include"]
+interface-c-standard = "none"
+"#,
+        )
+        .unwrap();
+    c_target
+        .child("hdr/include/h.h")
+        .write_str("void h(void);\n")
+        .unwrap();
+    let manifest = c_target.child("cabin.toml");
+    let app = fs::read_to_string(manifest.path()).unwrap();
+    for ignore in [false, true] {
+        manifest
+            .write_str(&format!(
+                r#"{app}
+deps = ["hdr"]
+
+[dependencies]
+hdr = {{ path = "hdr", ignore-interface-standard = {ignore} }}
+"#
+            ))
+            .unwrap();
+        for command in ["build", "check"] {
+            let failure = cabin_in(c_target.path(), &[command, "--cxx", cxx, "--cc"])
+                .arg(&cc)
+                .assert()
+                .failure();
+            if ignore {
+                failure
+                    .stderr(
+                        predicate::str::contains("cabin::language::standard_compat_unchecked_edge")
+                            .count(1),
+                    )
+                    .stderr(predicate::str::contains("could not be identified"));
+            } else {
+                failure.stderr(predicate::str::contains(
+                    "1 standard compatibility violation",
+                ));
+            }
+            assert!(!c_target.path().join("build/dev/build.ninja").exists());
+        }
+    }
+}
+
 /// A standard the compiler has no flag for is refused before a build
 /// script's step writes a Ninja file, as it is without a build script.
 #[test]
