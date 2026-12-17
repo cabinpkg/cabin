@@ -47,27 +47,28 @@ use camino::Utf8Path;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use vstd::prelude::*;
 
 use cabin_driver::BuildAction;
 
 use crate::clean::CleanError;
 use crate::graph::BuildGraph;
 
+mod clock;
 mod lock;
 mod select;
 mod stamp;
 #[cfg(test)]
 mod tests;
 
+use clock::State;
 pub use lock::{BuildDirLock, LOCK_FILENAME};
 
 /// Directory under the build directory that holds the catalog.
 pub const CATALOG_DIR: &str = ".cabin-gc";
 const STATE_FILE: &str = "state.json";
 const CATALOG_FILE: &str = "catalog.json";
-/// Plans [`State`] remembers per active day; recording another forgets
-/// the oldest.
-const RECORDED_PLANS: usize = 16;
+#[verus_verify]
 const FORMAT_VERSION: u32 = 2;
 
 /// Default [`Policy::max_age`], in active days.
@@ -120,54 +121,6 @@ fn io_err(path: &Path) -> impl FnOnce(io::Error) -> GcError + '_ {
     move |source| GcError::Io {
         path: path.to_path_buf(),
         source,
-    }
-}
-
-/// The active-day clock.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct State {
-    version: u32,
-    /// UTC day (days since the Unix epoch) of the latest recorded use.
-    day: u64,
-    /// Active days counted so far; products record the index they were
-    /// last used at.
-    index: u64,
-    /// Index at which the latest complete collection ran.
-    collected: u64,
-    /// [`plan_digest`]s of the plans recorded on active day `index`,
-    /// oldest first, whose products then held a stamp of at least
-    /// `index` (higher after a lost clock), so recording one of them
-    /// again on that day changes nothing.
-    plans: Vec<String>,
-}
-
-impl State {
-    fn new(today: u64) -> Self {
-        Self {
-            version: FORMAT_VERSION,
-            day: today,
-            index: 1,
-            collected: 1,
-            plans: Vec::new(),
-        }
-    }
-
-    /// Count `today` as an active day.  A clock that went backwards
-    /// only moves `day`, so neither a jump forward nor its correction
-    /// adds more than one active day.  At the last count, ages freeze.
-    /// Once collected at that count, no further automatic collection
-    /// is due until the clock is reset.
-    fn advance(&mut self, today: u64) -> bool {
-        if today == self.day {
-            return false;
-        }
-        if today > self.day {
-            self.index = self.index.saturating_add(1);
-            self.plans.clear();
-        }
-        self.day = today;
-        true
     }
 }
 
@@ -271,7 +224,7 @@ pub fn plan_products(graph: &BuildGraph) -> impl Iterator<Item = &Utf8Path> {
 /// `today` as an active day and stamp each product with it.  The caller
 /// holds [`BuildDirLock`] shared, from before this call until it stops
 /// using the products.  Returns whether a collection is due: the first
-/// use on a new active day makes one due, until a complete collection
+/// use that advances the count makes one due until a complete collection
 /// runs.  A newer Cabin's catalog is left alone and never makes one due.
 ///
 /// # Errors
@@ -297,10 +250,9 @@ pub fn record_use<'a>(
     let plan = plan_digest(&products);
     let state_path = catalog.join(STATE_FILE);
     if let Loaded::Ok(state) = load::<State>(&state_path)?
-        && state.day == today
-        && state.plans.contains(&plan)
+        && state.recorded(today, &plan)
     {
-        return Ok(state.collected < state.index);
+        return Ok(state.due());
     }
 
     // The build directory lock's mechanism, on the catalog: held only
@@ -310,14 +262,14 @@ pub fn record_use<'a>(
     // Cabin records only under the build directory lock held shared,
     // and that clean holds it exclusively.
     let _recording = BuildDirLock::exclusive(&catalog, || {})?;
-    let (mut state, mut state_changed) = match load::<State>(&state_path)? {
-        Loaded::Ok(state) => (state, false),
+    let mut state = match load::<State>(&state_path)? {
+        Loaded::Ok(state) => state,
         // A lost clock restarts at 1; products stamped under the old
-        // one look newer than everything and are kept.
-        Loaded::Missing | Loaded::Unreadable => (State::new(today), true),
+        // one look newer than everything and are kept.  It remembers
+        // no plan, so the recording below stores it.
+        Loaded::Missing | Loaded::Unreadable => State::new(today),
         Loaded::Newer(_) => return Ok(false),
     };
-    state_changed |= state.advance(today);
 
     // `catalog.json` is written before `state.json`, so a remembered plan
     // never vouches for stamps not yet written.  A catalog that was not
@@ -338,21 +290,16 @@ pub fn record_use<'a>(
         .iter()
         .filter_map(|product| relative_to(build_dir, product))
         .collect();
-    if stamp::stamp(&mut tracked.entries, &relative, state.index) {
+    let (catalog_changed, state_changed) =
+        state.record(&mut tracked.entries, &relative, plan, today);
+    if catalog_changed {
         store(&catalog_path, &tracked)?;
-    }
-    if !state.plans.contains(&plan) {
-        if state.plans.len() == RECORDED_PLANS {
-            state.plans.remove(0);
-        }
-        state.plans.push(plan);
-        state_changed = true;
     }
     if state_changed {
         store(&state_path, &state)?;
     }
     tracing::Span::current().record("products", relative.len());
-    Ok(state.collected < state.index)
+    Ok(state.due())
 }
 
 /// Inputs to [`collect`].  The safety fields match
