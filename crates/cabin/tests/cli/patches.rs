@@ -2110,6 +2110,58 @@ bbb = { path = "../bbb-fork" }
         .success();
 }
 
+#[test]
+fn build_explains_why_a_versioned_dependency_cannot_use_an_unpatched_member() {
+    let root = TempDir::new().unwrap();
+    root.child("index").create_dir_all().unwrap();
+    write_root_manifest(
+        root.path(),
+        r#"[workspace]
+members = ["app", "fmt"]
+"#,
+    );
+    write_root_manifest(
+        &root.path().join("app"),
+        r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+fmt = { version = "^1", optional = true }
+
+[features]
+default = ["with-fmt"]
+with-fmt = ["dep:fmt"]
+"#,
+    );
+    write_root_manifest(
+        &root.path().join("fmt"),
+        r#"[package]
+name = "fmt"
+version = "1.0.0"
+"#,
+    );
+
+    let run = |command: &str| {
+        cabin()
+            .current_dir(root.path())
+            .args([command, "-p", "app", "--offline", "--index-path", "index"])
+            .assert()
+    };
+    run("resolve").success();
+    let failed = run("build").failure().stdout("");
+    let stderr = stderr_with_wrapping_joined(&failed);
+    assert_eq!(
+        stderr.matches("cabin::feature::error").count(),
+        1,
+        "{stderr}"
+    );
+    assert!(stderr.contains("versioneddependency`fmt`"), "{stderr}");
+    assert!(stderr.contains("localpackage"), "{stderr}");
+    assert_eq!(stderr.matches("`[patch]`").count(), 1, "{stderr}");
+    assert!(!stderr.contains("didnotselect"), "{stderr}");
+}
+
 /// A registry package's edge onto a name the workspace supplies only
 /// as a path dependency cannot link, so resolution refuses it and
 /// names the `[patch]` that would.

@@ -184,6 +184,11 @@ pub enum FeatureResolverError {
     },
 
     #[error(
+        "versioned dependency `{dependency}` cannot link to the local package without an active `[patch]` entry"
+    )]
+    UnpatchedLocalDependency { dependency: PackageName },
+
+    #[error(
         "feature {feature:?} in package {package:?} enables dependency {dependency:?}, but {dependency:?} is not optional"
     )]
     DepIsNotOptional {

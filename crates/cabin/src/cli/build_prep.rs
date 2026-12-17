@@ -846,6 +846,15 @@ pub(crate) fn prepare_workspace_with(
         .chain(build_features.versioned_requests.keys())
         .next()
     {
+        // Resolution can select a local package by name, but the loader
+        // only binds a versioned dependency to a registry source or patch.
+        if !patched_names.contains(name.as_str()) && probe_graph.index_of(name.as_str()).is_some() {
+            bail!(
+                cabin_feature::FeatureResolverError::UnpatchedLocalDependency {
+                    dependency: name.clone(),
+                }
+            );
+        }
         bail!(
             "feature resolution enables dependency `{name}`, which dependency resolution did not select"
         );

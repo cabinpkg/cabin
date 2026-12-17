@@ -87,6 +87,9 @@ requirements, even when every dependency is available locally.
 
 ## Resolver / fetch / build integration
 
+An unpatched workspace member can satisfy a version requirement during `cabin resolve`.
+To build against that member, use a path dependency or add a `[patch]` entry for it.
+
 Once patches are validated, Cabin treats them as *synthesized local-path packages*:
 
 - The workspace loader stitches each patched manifest into the package graph as a local package.
