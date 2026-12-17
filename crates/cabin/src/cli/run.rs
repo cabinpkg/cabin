@@ -336,7 +336,7 @@ fn pick_run_target(
     // selection lists every candidate.
     let empty_features = BTreeSet::new();
     let mut candidates: Vec<RunTarget> = Vec::new();
-    let mut gated: Vec<RunTarget> = Vec::new();
+    let mut gated = Vec::new();
     for &idx in &pool {
         let pkg = &graph.packages[idx];
         let enabled = enabled_features.get(&idx).unwrap_or(&empty_features);
@@ -348,20 +348,29 @@ fn pick_run_target(
                     &pkg.manifest_dir,
                     target.name.as_str(),
                 );
-                if target.missing_required_features(enabled).is_empty() {
+                let missing = target.missing_required_features(enabled);
+                if missing.is_empty() {
                     candidates.push(run_target);
                 } else {
-                    gated.push(run_target);
+                    gated.push((run_target, missing));
                 }
             }
         }
     }
     if candidates.is_empty() {
-        // Every executable is feature-gated: hand the first one to
-        // the planner so the failure names the missing features
-        // instead of claiming no executable exists.
-        if let Some(first) = gated.into_iter().next() {
-            return Ok(first);
+        // Keep the planner's concrete feature suggestion for a single executable.
+        if gated.len() > 1 {
+            let requirements = gated
+                .into_iter()
+                .map(|(t, missing)| (format!("{}:{}", t.package_name, t.target_name), missing))
+                .collect();
+            bail!(cabin_build::BuildError::AllTargetsOfKindRequireFeatures {
+                kind: TargetKind::Executable,
+                gated: requirements,
+            });
+        }
+        if let Some((only, _)) = gated.pop() {
+            return Ok(only);
         }
         bail!("no `executable` target found in the selected packages; declare one to run it");
     }

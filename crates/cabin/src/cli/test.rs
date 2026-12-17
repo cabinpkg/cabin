@@ -241,65 +241,44 @@ pub(crate) fn test(
     // to the requested names when `--test` is given (`--target`
     // stays reserved for a platform/toolchain target).  The
     // deselected count feeds the summary's `filtered out` field.
-    let all_test_selectors: Vec<ManifestTargetSelector> = select_targets_of_kind(
+    let mut test_selectors: Vec<ManifestTargetSelector> = select_targets_of_kind(
         &prepared.graph,
         Some(&prepared.resolved_selection.packages),
         TargetKind::Test,
     );
-    let total_test_targets = all_test_selectors.len();
-    let test_selectors: Vec<ManifestTargetSelector> = if args.test.is_empty() {
-        // Enumeration skips feature-gated tests (they count as
-        // filtered out below).  A test named via `--test` is an
-        // explicit request instead: it stays selected here and the
-        // planner hard-errors with the missing features.
-        all_test_selectors
-            .iter()
-            .filter(|sel| {
-                cabin_build::selector_required_features_met(
-                    sel,
-                    &prepared.graph,
-                    &prepared.enabled_features,
-                )
-            })
-            .cloned()
-            .collect()
+    let total_test_targets = test_selectors.len();
+    if args.test.is_empty() {
+        let gated = cabin_build::planner::filter_gated_targets(
+            &mut test_selectors,
+            &prepared.graph,
+            &prepared.enabled_features,
+        );
+        if test_selectors.is_empty() && !gated.is_empty() {
+            if args.allow_no_tests {
+                println!(
+                    "cabin test: no runnable test targets ({} filtered out by required-features)",
+                    gated.len()
+                );
+                return Ok(());
+            }
+            bail!(cabin_build::BuildError::AllTargetsOfKindRequireFeatures {
+                kind: TargetKind::Test,
+                gated,
+            });
+        }
     } else {
-        select_named_targets(
+        // Explicit requests stay selected so the planner reports missing features.
+        test_selectors = select_named_targets(
             &prepared.graph,
             &prepared.resolved_selection.packages,
             &[TargetKind::Test],
             "--test",
             &args.test,
-        )?
-    };
+        )?;
+    }
     let filtered_out = total_test_targets - test_selectors.len();
 
     if test_selectors.is_empty() {
-        // Distinguish "no tests declared" from "every declared test
-        // is feature-gated": the latter must name the gate, not
-        // suggest declaring a test target.
-        if filtered_out > 0 {
-            let gated: Vec<String> = all_test_selectors
-                .iter()
-                .map(|sel| {
-                    format!(
-                        "{}:{}",
-                        sel.package.as_deref().unwrap_or_default(),
-                        sel.name
-                    )
-                })
-                .collect();
-            if args.allow_no_tests {
-                println!(
-                    "cabin test: no runnable test targets ({filtered_out} filtered out by required-features)"
-                );
-                return Ok(());
-            }
-            bail!(
-                "every test target in the selected packages requires features that are not enabled ({}); enable them with `--features <name>`, or run `cabin test --test <name>` to see a target's missing features",
-                gated.join(", ")
-            );
-        }
         if args.allow_no_tests {
             println!("cabin test: no test targets found");
             return Ok(());

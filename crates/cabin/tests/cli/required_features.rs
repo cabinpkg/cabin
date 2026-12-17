@@ -389,7 +389,9 @@ required-features = ["slow"]
         .arg(dir.path().join("build"))
         .assert()
         .failure()
-        .stderr(predicate::str::contains("demo:slow_test"))
+        .stderr(predicate::str::contains(
+            r#"`demo:slow_test` requires ["slow"]"#,
+        ))
         .stderr(predicate::str::contains("--features"))
         .stderr(predicate::str::contains("no test targets found").not());
     // With it, the outcome reports the filtered count instead of
@@ -477,6 +479,75 @@ fn run_with_only_gated_executables_reports_missing_features() {
         .failure()
         .stderr(predicate::str::contains("demo:extra"))
         .stderr(predicate::str::contains("--features extra"));
+}
+
+#[test]
+fn gated_workspace_targets_report_each_packages_missing_features() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[workspace]
+members = ["packages/*"]
+"#,
+        )
+        .unwrap();
+    for (package, feature, extension) in [("left", "network", "c"), ("right", "storage", "cc")] {
+        let root = dir.child(format!("packages/{package}"));
+        root.child("cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "{package}"
+version = "0.1.0"
+c-standard = "c17"
+cxx-standard = "c++17"
+
+[features]
+shared = []
+{feature} = []
+
+[target.app]
+type = "executable"
+sources = ["app.{extension}"]
+required-features = ["shared", "{feature}"]
+
+[target.check_it]
+type = "test"
+sources = ["check.{extension}"]
+required-features = ["shared", "{feature}"]
+"#
+            ))
+            .unwrap();
+        for source in ["app", "check"] {
+            root.child(format!("{source}.{extension}"))
+                .write_str("int main(void) { return 0; }\n")
+                .unwrap();
+        }
+    }
+    for (command, target) in [("run", "app"), ("test", "check_it")] {
+        cabin()
+            .current_dir(dir.path())
+            .args([command, "--workspace", "--features", "shared"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(format!(
+                r#"`left:{target}` requires ["network"]"#
+            )))
+            .stderr(predicate::str::contains(format!(
+                r#"`right:{target}` requires ["storage"]"#
+            )))
+            .stderr(predicate::str::contains("cabin::build::error"))
+            .stderr(predicate::str::contains("-p"))
+            .stderr(predicate::str::contains("--features"));
+    }
+    cabin()
+        .current_dir(dir.path())
+        .args(["test", "--workspace", "--allow-no-tests"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "2 filtered out by required-features",
+        ));
 }
 
 #[test]

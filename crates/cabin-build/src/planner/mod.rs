@@ -2231,10 +2231,7 @@ fn default_selection(
 }
 
 /// Whether the selector's target has all of its
-/// `required-features` enabled under `enabled_features`.  Used by
-/// enumeration-style callers (`cabin test` without `--test`,
-/// `cabin tidy`) to *skip* feature-gated targets; explicitly named
-/// targets go through [`plan`], which hard-errors instead.
+/// `required-features` enabled under `enabled_features`.
 /// Unqualified selectors, and selectors that do not resolve to a
 /// target, return `true` so resolution diagnostics stay owned by
 /// [`plan`].
@@ -2247,23 +2244,44 @@ pub fn selector_required_features_met(
     graph: &PackageGraph,
     enabled_features: &HashMap<usize, BTreeSet<String>>,
 ) -> bool {
-    let empty = BTreeSet::new();
-    let Some(pkg_name) = &sel.package else {
-        return true;
-    };
-    let Some(pkg_idx) = graph.index_of(pkg_name) else {
-        return true;
-    };
-    let Some(target) = graph.packages[pkg_idx]
+    selector_gate(sel, graph, enabled_features).is_none()
+}
+
+/// Skip feature-gated targets during enumeration, returning their
+/// qualified names and missing features in selection order. Explicit
+/// requests go through [`plan`] instead and fail on a missing feature.
+#[allow(clippy::implicit_hasher)]
+pub fn filter_gated_targets(
+    selectors: &mut Vec<ManifestTargetSelector>,
+    graph: &PackageGraph,
+    enabled_features: &HashMap<usize, BTreeSet<String>>,
+) -> Vec<(String, Vec<String>)> {
+    let mut gated = Vec::new();
+    selectors.retain(|sel| {
+        if let Some(gate) = selector_gate(sel, graph, enabled_features) {
+            gated.push(gate);
+            return false;
+        }
+        true
+    });
+    gated
+}
+
+fn selector_gate(
+    sel: &ManifestTargetSelector,
+    graph: &PackageGraph,
+    enabled_features: &HashMap<usize, BTreeSet<String>>,
+) -> Option<(String, Vec<String>)> {
+    let package = sel.package.as_ref()?;
+    let idx = graph.index_of(package)?;
+    let target = graph.packages[idx]
         .package
         .targets
         .iter()
-        .find(|t| t.name.as_str() == sel.name)
-    else {
-        return true;
-    };
-    let enabled = enabled_features.get(&pkg_idx).unwrap_or(&empty);
-    target.missing_required_features(enabled).is_empty()
+        .find(|t| t.name.as_str() == sel.name)?;
+    let empty = BTreeSet::new();
+    let missing = target.missing_required_features(enabled_features.get(&idx).unwrap_or(&empty));
+    (!missing.is_empty()).then(|| (format!("{package}:{}", sel.name), missing))
 }
 
 /// Package-qualified selectors for every target of `kind` in the
