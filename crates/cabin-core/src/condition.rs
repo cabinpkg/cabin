@@ -35,7 +35,11 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
+#[cfg(verus_only)]
+use vstd::laws_cmp::obeys_cmp;
 use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::std_specs::btree::btree_set_inv;
 
 /// Typed AST for a `cfg(...)` target condition.
 ///
@@ -215,13 +219,79 @@ pub open spec fn applies(c: Condition, p: TargetPlatform) -> bool
     }
 }
 
+/// A possible result for the supplied platform, enabled features and
+/// detected compilers. Version matching is delegated on the original
+/// requirement and the zero-padded version of the requested slot.
+#[verifier::prophetic]
+pub open spec fn evaluates_to<F>(
+    condition: Condition,
+    ctx: ConditionContext,
+    matches_version: F,
+    yes: bool,
+) -> bool where F: Fn(&str, u64, u64, u64) -> bool,
+    decreases condition,
+{
+    match condition {
+        Condition::KeyValue { key, value } => yes == (field(key, *ctx.platform) == value@),
+        Condition::Feature(name) => yes == ctx.features.deep_view().contains(name@),
+        Condition::CompilerFamily { slot, family } => {
+            let id = match slot {
+                CompilerSlot::Cc => ctx.cc,
+                CompilerSlot::Cxx => ctx.cxx,
+            };
+            yes == match id {
+                Some(id) => id.kind == family,
+                None => family is Unknown,
+            }
+        },
+        Condition::CompilerVersionReq { slot, req } => {
+            let id = match slot {
+                CompilerSlot::Cc => ctx.cc,
+                CompilerSlot::Cxx => ctx.cxx,
+            };
+            match id {
+                Some(id) => match id.version {
+                    Some(v) => {
+                        let minor = match v.minor { Some(n) => n as u64, None => 0 };
+                        let patch = match v.patch { Some(n) => n as u64, None => 0 };
+                        exists|s: &str| #[trigger] s@ == req@ && matches_version.ensures(
+                            (s, v.major as u64, minor, patch), yes,
+                        )
+                    },
+                    None => !yes,
+                },
+                None => !yes,
+            }
+        },
+        Condition::All(items) => if yes {
+            forall|i: int| 0 <= i < items@.len()
+                ==> evaluates_to(#[trigger] items@[i], ctx, matches_version, true)
+        } else {
+            exists|i: int| 0 <= i < items@.len()
+                && evaluates_to(#[trigger] items@[i], ctx, matches_version, false)
+                && forall|j: int| 0 <= j < i
+                    ==> evaluates_to(#[trigger] items@[j], ctx, matches_version, true)
+        },
+        Condition::Any(items) => if yes {
+            exists|i: int| 0 <= i < items@.len()
+                && evaluates_to(#[trigger] items@[i], ctx, matches_version, true)
+                && forall|j: int| 0 <= j < i
+                    ==> evaluates_to(#[trigger] items@[j], ctx, matches_version, false)
+        } else {
+            forall|i: int| 0 <= i < items@.len()
+                ==> evaluates_to(#[trigger] items@[i], ctx, matches_version, false)
+        },
+        Condition::Not(inner) => evaluates_to(*inner, ctx, matches_version, !yes),
+    }
+}
+
 impl Condition {
     /// For the tables that admit only platform keys the result is
     /// independent of feature selection and toolchain detection.
     /// For trees mentioning a compiler, the caller must accept every
     /// requirement and version in its callback. The public `evaluate`
-    /// supplies this callback outside the proof. Truth for feature and
-    /// compiler conditions is outside this contract.
+    /// supplies this callback outside the proof. Only conditions testing
+    /// a feature depend on lawful string ordering and the set invariant.
     #[verifier::loop_isolation(false)]
     fn evaluate_with<F>(&self, ctx: &ConditionContext<'_>, matches_version: &F) -> (yes: bool)
         where F: Fn(&str, u64, u64, u64) -> bool,
@@ -230,8 +300,16 @@ impl Condition {
                 matches_version.requires((r, a, b, c)),
         ensures
             platform_only(*self) ==> yes == applies(*self, *ctx.platform),
+            (!mentions(*self, true) || obeys_cmp::<String>() && btree_set_inv(ctx.features))
+                ==> evaluates_to(*self, *ctx, *matches_version, yes),
         decreases self,
     {
+        broadcast use vstd::std_specs::btree::lemma_btree_set_contains_ensures_if_obeys_cmp_deep_eq;
+        proof {
+            reveal(vstd::laws_cmp::obeys_cmp_ord);
+            reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+            assert(obeys_cmp::<String>() ==> vstd::laws_cmp::obeys_cmp_deep_eq::<String>());
+        }
         match self {
             Condition::KeyValue { key, value } => key.lookup(ctx.platform) == value.as_str(),
             Condition::Feature(name) => ctx.features.contains(name),
@@ -257,6 +335,9 @@ impl Condition {
                     invariant
                         platform_only(*self) ==> forall|i: int| 0 <= i < iter.index()
                             ==> applies(#[trigger] items@[i], *ctx.platform),
+                        (!mentions(*self, true) || obeys_cmp::<String>() && btree_set_inv(ctx.features))
+                            ==> forall|i: int| 0 <= i < iter.index()
+                                ==> evaluates_to(#[trigger] items@[i], *ctx, *matches_version, true),
                 {
                     if !child.evaluate_with(ctx, matches_version) {
                         return false;
@@ -269,6 +350,9 @@ impl Condition {
                     invariant
                         platform_only(*self) ==> forall|i: int| 0 <= i < iter.index()
                             ==> !applies(#[trigger] items@[i], *ctx.platform),
+                        (!mentions(*self, true) || obeys_cmp::<String>() && btree_set_inv(ctx.features))
+                            ==> forall|i: int| 0 <= i < iter.index()
+                                ==> evaluates_to(#[trigger] items@[i], *ctx, *matches_version, false),
                 {
                     if child.evaluate_with(ctx, matches_version) {
                         return true;
