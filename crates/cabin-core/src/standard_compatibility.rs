@@ -195,6 +195,30 @@ pub proof fn lemma_join_idempotent<S: Copy + Ord>(a: Requirement<S>, joined: Req
     lemma_same_requirement(a, joined);
 }
 
+/// L2: no constraint is the identity and a forbidden requirement
+/// absorbs every other. This includes an empty type of levels.
+pub proof fn lemma_join_extremes<S: Copy + Ord>(
+    a: Requirement<S>, b: Requirement<S>, joined: Requirement<S>,
+)
+    requires
+        obeys_cmp::<S>(),
+        exact_levels::<S>(),
+        a.valid(),
+        b.valid(),
+        call_ensures(Requirement::join, (a, b), joined),
+    ensures
+        a is Unconstrained ==> joined == b,
+        b is Unconstrained ==> joined == a,
+        a is Forbidden || b is Forbidden ==> joined is Forbidden,
+{
+    if a is Unconstrained {
+        lemma_same_requirement(b, joined);
+    }
+    if b is Unconstrained {
+        lemma_same_requirement(a, joined);
+    }
+}
+
 /// D13: whether every language the consumer compiles accepts the
 /// dependency's effective requirement for it.
 pub open spec fn edge_accepts(consumer: ConsumerStandards, dependency: EffectiveRequirements) -> bool {
@@ -313,19 +337,15 @@ pub enum Requirement<S> {
     /// the carried minimum, unbounded above.
     Min(S),
     /// D3: `[min, max]` - requires a consumer level inside the
-    /// inclusive range.  The payload is a validated
-    /// [`BoundedRange`], so an inverted range is unrepresentable
-    /// even through this public variant; the join collapses an
-    /// empty intersection to [`Self::Forbidden`] instead of
-    /// building one.
+    /// inclusive range. Use [`BoundedRange::new`] to construct one.
+    /// Joining disjoint ranges gives [`Self::Forbidden`].
     Bounded(BoundedRange<S>),
     /// D3: unsatisfiable.
     Forbidden,
 }
 
-/// A validated inclusive range `[min, max]`: `min <= max` holds by
-/// construction (the fields are private), so every
-/// [`Requirement::Bounded`] denotes a non-empty interval.
+/// A non-empty inclusive range `[min, max]`. The private fields must
+/// be ordered by the constructor, join, or original declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[verus_verify]
 pub struct BoundedRange<S> {
@@ -389,7 +409,8 @@ impl<S: Copy + Ord> Requirement<S> {
     pub fn from_declared(declared: crate::language_standard::StandardRequirement<S>) -> Self {
         match declared.max() {
             None => Self::Min(declared.min()),
-            // Non-empty by `StandardRequirement`'s own invariant.
+            // The declaration must come from at_least or a
+            // successful bounded check (lemma_declared_interval).
             Some(max) => Self::Bounded(BoundedRange {
                 min: declared.min(),
                 max,

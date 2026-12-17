@@ -532,9 +532,10 @@ impl StandardLevel for CxxStandard {
 /// D4: D9 row 2 maps a declaration to the compatibility requirement
 /// [`crate::standard_compatibility::Requirement::Min`] /
 /// [`crate::standard_compatibility::Requirement::Bounded`].
-/// The fields are private so the `min <= max` invariant holds by
-/// construction: bounded values only exist through [`Self::bounded`],
-/// and deserialization routes through it on every wire format.
+/// Keep both fields private. A declaration must come from
+/// [`Self::at_least`] or [`Self::bounded`], including on the wire.
+/// The range proof depends on these constructors, so a new input
+/// path must preserve that obligation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[verus_verify(external_derive(Serialize))]
 pub struct StandardRequirement<S> {
@@ -580,6 +581,28 @@ impl<S: Copy> StandardRequirement<S> {
 }
 
 impl<S: Copy + Ord> StandardRequirement<S> {
+    /// Composition at the two construction sites. Callers outside
+    /// verification (including deserialization) must forward the
+    /// successful result unchanged to `from_declared`.
+    proof fn lemma_declared_interval(
+        min: S, max: Option<S>, declared: Self,
+        requirement: crate::standard_compatibility::Requirement<S>,
+    )
+        requires
+            obeys_cmp::<S>(),
+            (max is None && call_ensures(Self::at_least, (min,), declared))
+                || call_ensures(Self::checked, (min, max), Ok(declared)),
+            call_ensures(crate::standard_compatibility::Requirement::from_declared,
+                (declared,), requirement),
+        ensures
+            requirement.valid(),
+            requirement.open_above() <==> max is None,
+            forall|level: S| #[trigger] requirement.accepts(level)
+                <==> crate::standard_compatibility::at_most(min, level)
+                    && (max matches Some(hi) ==> crate::standard_compatibility::at_most(level, hi)),
+    {
+    }
+
     /// An empty interval returns its offending upper bound for the diagnostic.
     fn checked(min: S, max: Option<S>) -> (r: Result<Self, S>)
         ensures
