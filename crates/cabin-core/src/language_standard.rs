@@ -55,6 +55,7 @@ pub enum CStandard {
 impl CStandard {
     pub const ALL: [Self; 5] = [Self::C89, Self::C99, Self::C11, Self::C17, Self::C23];
 
+    #[verus_spec(text => ensures text@ == iso_std_text(LanguageStandard::C(self)))]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::C89 => "c89",
@@ -326,6 +327,7 @@ impl CxxStandard {
         Self::Cxx26,
     ];
 
+    #[verus_spec(text => ensures text@ == iso_std_text(LanguageStandard::Cxx(self)))]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Cxx98 => "c++98",
@@ -467,6 +469,43 @@ pub open spec fn language_of(standard: LanguageStandard) -> SourceLanguage {
     }
 }
 
+/// The canonical ISO identifier after alias normalization.
+pub open spec fn iso_std_text(standard: LanguageStandard) -> Seq<char> {
+    match standard {
+        LanguageStandard::C(CStandard::C89) => "c89"@,
+        LanguageStandard::C(CStandard::C99) => "c99"@,
+        LanguageStandard::C(CStandard::C11) => "c11"@,
+        LanguageStandard::C(CStandard::C17) => "c17"@,
+        LanguageStandard::C(CStandard::C23) => "c23"@,
+        LanguageStandard::Cxx(CxxStandard::Cxx98) => "c++98"@,
+        LanguageStandard::Cxx(CxxStandard::Cxx11) => "c++11"@,
+        LanguageStandard::Cxx(CxxStandard::Cxx14) => "c++14"@,
+        LanguageStandard::Cxx(CxxStandard::Cxx17) => "c++17"@,
+        LanguageStandard::Cxx(CxxStandard::Cxx20) => "c++20"@,
+        LanguageStandard::Cxx(CxxStandard::Cxx23) => "c++23"@,
+        LanguageStandard::Cxx(CxxStandard::Cxx26) => "c++26"@,
+    }
+}
+
+pub proof fn lemma_iso_prefix(standard: LanguageStandard)
+    ensures
+        iso_std_text(standard).len() > 1,
+        iso_std_text(standard)[0] == 'c',
+{
+    reveal_strlit("c89");
+    reveal_strlit("c99");
+    reveal_strlit("c11");
+    reveal_strlit("c17");
+    reveal_strlit("c23");
+    reveal_strlit("c++98");
+    reveal_strlit("c++11");
+    reveal_strlit("c++14");
+    reveal_strlit("c++17");
+    reveal_strlit("c++20");
+    reveal_strlit("c++23");
+    reveal_strlit("c++26");
+}
+
 /// Cabin's fixed MSVC-dialect flags. An empty word denotes a level
 /// with no flag and must never reach a command.
 pub open spec fn msvc_std_text(standard: LanguageStandard) -> Seq<char> {
@@ -498,6 +537,7 @@ impl LanguageStandard {
         }
     }
 
+    #[verus_spec(text => ensures text@ == iso_std_text(self))]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::C(s) => s.as_str(),

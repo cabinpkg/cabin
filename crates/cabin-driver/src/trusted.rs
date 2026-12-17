@@ -4,8 +4,8 @@
 //! assumption anywhere else in the crate fails verification, and
 //! nothing here may refer to the rest of the crate.
 //!
-//! `cabin-core` verifies the language and MSVC spelling of a standard
-//! and supplies the opaque Camino path types and the assumption about
+//! `cabin-core` verifies the language, ISO name and MSVC flag of a standard.
+//! It supplies the opaque Camino path types and the assumption about
 //! `Utf8Path::extension`.
 //!
 //! Every assumption has the same shape: the function returns one value
@@ -14,7 +14,7 @@
 
 use std::cmp::Ordering;
 
-use cabin_core::{InstructionSet, LanguageStandard, OptLevel, Sysroot};
+use cabin_core::{InstructionSet, OptLevel, Sysroot};
 use camino::Utf8PathBuf;
 use vstd::prelude::*;
 #[cfg(verus_only)]
@@ -34,26 +34,6 @@ pub struct ExOptLevel(OptLevel);
 #[cfg(verus_only)]
 #[verifier::external_type_specification]
 pub struct ExInstructionSet(InstructionSet);
-
-/// The text [`gnu_std_string`] returns.
-pub uninterp spec fn gnu_std_text(standard: LanguageStandard, gnu_extensions: bool) -> Seq<char>;
-
-/// The `-std=` word of a standard.
-#[verifier::external_body]
-pub fn gnu_std_string(standard: LanguageStandard, gnu_extensions: bool) -> (text: String)
-    ensures
-        text@ == gnu_std_text(standard, gnu_extensions),
-{
-    if gnu_extensions {
-        // The GNU spelling of every ISO level swaps the leading `c`
-        // for `gnu`: `c++20` → `gnu++20`, `c17` → `gnu17`.  The data
-        // model carries ISO levels only; this spelling exists at
-        // lowering time alone.
-        format!("-std=gnu{}", &standard.as_str()[1..])
-    } else {
-        format!("-std={standard}")
-    }
-}
 
 /// The text [`opt_flag_string`] returns.
 pub uninterp spec fn opt_flag_text(opt: OptLevel) -> Seq<char>;
