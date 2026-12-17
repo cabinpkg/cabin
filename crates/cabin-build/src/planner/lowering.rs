@@ -1,7 +1,11 @@
 use crate::error::BuildError;
-use crate::{LibraryExport, PlannedStandardError, StandardViolation};
+use crate::{CompileCommand, LibraryExport, PlannedStandardError, StandardViolation};
+#[cfg(verus_only)]
+use cabin_core::language_standard::msvc_has_std;
 use cabin_core::{ResolvedToolchain, SourceLanguage, Target, TargetKind, macro_name};
-use cabin_driver::Dialect;
+#[cfg(verus_only)]
+use cabin_driver::lower::{compile_argv_words, words};
+use cabin_driver::{CompileAction, Dialect, PchUse, compile_argv};
 use cabin_workspace::PackageGraph;
 use cabin_workspace::topo::{postorder_from, topological_order};
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
@@ -862,6 +866,66 @@ pub(super) fn compile_dispatch(
         return Err(missing);
     };
     Ok(CompileDispatch { driver: &tool.path, description_tag: tag })
+}
+
+/// Compilers use a binary header that editor tools cannot read. The
+/// database uses the source header even for a modular compile.
+pub(super) open spec fn database_compile(compile: CompileAction) -> CompileAction {
+    match compile.pch {
+        Some(PchUse::Binary(binary)) => CompileAction {
+            pch: Some(PchUse::Text(binary.header)),
+            ..compile
+        },
+        _ => compile,
+    }
+}
+
+/// Append the unwrapped command, leaving the build action intact. The
+/// planner passes the object compile before enabling clang-cl depfiles
+/// and records MSVC-dialect violations separately.
+pub(super) fn record_command(
+    commands: &mut Vec<CompileCommand>,
+    directory: Utf8PathBuf,
+    dialect: Dialect,
+    compile: &mut CompileAction,
+)
+    ensures
+        *final(compile) == *old(compile),
+        ({
+            let original = *old(compile);
+            let after = final(commands)@;
+            if dialect is Msvc && (original.mode is Scan || !msvc_has_std(original.standard)
+                || original.gnu_extensions) {
+                after == old(commands)@
+            } else {
+                &&& after.len() == old(commands)@.len() + 1
+                &&& after.drop_last() == old(commands)@
+                &&& after.last().directory == directory
+                &&& after.last().file == original.source
+                &&& after.last().output == original.object
+                &&& words(after.last().arguments@)
+                    == compile_argv_words(dialect, database_compile(original))
+            }
+        }),
+{
+    let arguments = if let Some(PchUse::Binary(pch)) = &compile.pch {
+        let text = PchUse::Text(pch.header.clone());
+        let saved = compile.pch.take();
+        compile.pch = Some(text);
+        let result = compile_argv(dialect, compile);
+        compile.pch = saved;
+        result
+    } else {
+        compile_argv(dialect, compile)
+    };
+    if let Ok(arguments) = arguments {
+        commands.push(CompileCommand {
+            directory,
+            file: compile.source.clone(),
+            arguments,
+            output: compile.object.clone(),
+        });
+    }
 }
 
 } // verus!

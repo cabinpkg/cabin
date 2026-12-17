@@ -3502,7 +3502,7 @@ fn cl_cxx_compiles_take_zc_cplusplus() {
             .iter()
             .find(|cc| cc.file.as_str().ends_with(source))
             .unwrap();
-        let argv = compile_argv(Dialect::Msvc, compile_for(bg, source)).unwrap();
+        let argv = cabin_driver::compile_argv(Dialect::Msvc, compile_for(bg, source)).unwrap();
         assert_eq!(argv, entry.arguments);
         argv.iter().filter(|a| *a == "/Zc:__cplusplus").count()
     };
@@ -7706,6 +7706,41 @@ fn only_ccache_wraps_the_compiles_of_a_gcc_precompiled_header() {
     assert_eq!(wrapped("sccache", PchFormat::Gcc), (false, 0, true));
     assert_eq!(wrapped("ccache", PchFormat::Gcc), (true, 3, true));
     assert_eq!(wrapped("sccache", PchFormat::Clang), (true, 3, true));
+}
+
+#[test]
+fn clang_cl_database_uses_textual_headers_and_show_includes() {
+    let graph = pch_graph();
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, "/abs/proj/build");
+    req.dialect = Dialect::Msvc;
+    req.clang_cl = vec![SourceLanguage::C, SourceLanguage::Cxx];
+    req.pch = Some(pch_formats(PchFormat::Msvc));
+    let bg = plan(&req).unwrap();
+
+    for (source, header) in [("/x.c", "c_pch.h"), ("/a.cc", "pch.h")] {
+        let build = compile_for(&bg, source);
+        assert!(build.clang_depfile);
+        assert_matches!(build.pch, Some(PchUse::Binary(_)));
+        let entry = bg
+            .compile_commands
+            .iter()
+            .find(|entry| entry.file == build.source)
+            .unwrap();
+        assert_eq!(entry.output, build.object);
+        let args = &entry.arguments;
+        let text = format!("/FI/abs/proj/src/{header}");
+        assert!(
+            args.iter().any(|arg| arg.replace('\\', "/") == text),
+            "{args:?}"
+        );
+        assert!(args.iter().any(|arg| arg == "/showIncludes"));
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg.starts_with("/Yu") || arg.starts_with("/Fp") || arg == "/clang:-MD")
+        );
+    }
 }
 
 /// Sources that compile alike share one precompiled header per
