@@ -467,6 +467,26 @@ pub open spec fn language_of(standard: LanguageStandard) -> SourceLanguage {
     }
 }
 
+/// Cabin's fixed MSVC-dialect flags. An empty word denotes a level
+/// with no flag and must never reach a command.
+pub open spec fn msvc_std_text(standard: LanguageStandard) -> Seq<char> {
+    match standard {
+        LanguageStandard::C(CStandard::C11) => "/std:c11"@,
+        LanguageStandard::C(CStandard::C17) => "/std:c17"@,
+        LanguageStandard::Cxx(CxxStandard::Cxx14) => "/std:c++14"@,
+        LanguageStandard::Cxx(CxxStandard::Cxx17) => "/std:c++17"@,
+        LanguageStandard::Cxx(CxxStandard::Cxx20) => "/std:c++20"@,
+        _ => seq![],
+    }
+}
+
+pub open spec fn msvc_has_std(standard: LanguageStandard) -> bool {
+    match standard {
+        LanguageStandard::C(s) => s is C11 || s is C17,
+        LanguageStandard::Cxx(s) => s is Cxx14 || s is Cxx17 || s is Cxx20,
+    }
+}
+
 } // verus!
 
 impl LanguageStandard {
@@ -489,6 +509,11 @@ impl LanguageStandard {
     /// stable one exists.  `None` marks the MSVC-dialect gaps
     /// (C89/C99/C23, C++98/11/23/26); the MSVC lowering refuses
     /// those, which the planner records as violations.
+    #[verus_spec(spelling =>
+        ensures
+            spelling.is_some() == msvc_has_std(self),
+            spelling matches Some(text) ==> text@ == msvc_std_text(self),
+    )]
     pub const fn msvc_spelling(self) -> Option<&'static str> {
         match self {
             Self::C(CStandard::C11) => Some("/std:c11"),
