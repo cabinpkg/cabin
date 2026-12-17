@@ -490,6 +490,48 @@ fn capture_dry_run(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+#[test]
+fn clean_protects_a_dependency_scope_declared_by_an_unselected_member() {
+    let dir = TempDir::new().unwrap();
+    populate_workspace(dir.path());
+    fs::write(
+        dir.path().join("util/cabin.toml"),
+        r#"[package]
+name = "util"
+version = "0.1.0"
+c-standard = "c11"
+
+[dependencies]
+"hello/support" = "=1.0.0"
+
+[target.util]
+type = "library"
+sources = ["src/util.c"]
+deps = ["hello/support"]
+"#,
+    )
+    .unwrap();
+    fs::write(dir.path().join("util/src/util.c"), "void util(void) {}").unwrap();
+    let scoped = dir.path().join("build/dev/packages/hello/support/artifact");
+    assert_fs::fixture::ChildPath::new(scoped.clone())
+        .write_str("dependency")
+        .unwrap();
+
+    for args in [
+        &["clean", "-p", "hello", "--dry-run"][..],
+        &["clean", "--workspace", "--exclude", "util"][..],
+    ] {
+        cabin()
+            .current_dir(dir.path())
+            .args(args)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("cannot clean package `hello`"))
+            .stderr(predicate::str::contains("hello/support"));
+        assert_eq!(fs::read_to_string(&scoped).unwrap(), "dependency");
+    }
+}
+
 /// A bare `-p` selection whose name is also a scope in the workspace
 /// is refused; cleaning the scoped package itself is allowed.
 #[test]
@@ -543,7 +585,8 @@ sources = ["src/fmt.cc"]
         .args(["clean", "-p", "fmtlib"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("also holds"));
+        .stderr(predicate::str::contains("cannot clean package `fmtlib`"))
+        .stderr(predicate::str::contains("fmtlib/fmt"));
     assert!(
         scoped_output.exists(),
         "the scoped package's output must survive the refused clean"

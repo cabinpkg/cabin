@@ -343,6 +343,14 @@ profile named like a triple keeps a tree of its own.  `.cabin-gc` and `.cabin-bu
 something it would remove is a symlink, since a link could point the removal outside the build
 directory.
 
+A package name can also be a scope.  For example, removing `packages/fmtlib` would remove
+`packages/fmtlib/fmt` too.  Cabin refuses `cabin clean -p fmtlib` if it finds
+a package or dependency in the `fmtlib` scope.  It checks workspace members and follows normal
+and build path dependencies, checking all dependency declarations in those manifests, even
+optional ones.  It can miss names found only inside registry packages, patches, dev-only
+dependencies or older builds.  To remove a whole profile, replace the package selection with
+`--profile <name>` and keep your manifest, build directory and target options.
+
 Cabin releases before `.targets` wrote `--target` builds to `<build-dir>/<triple>/<profile>/`.  Such
 a build directory also predates the [owner record](#build-directory-ownership), so every command
 refuses it until you remove it.  Should a release that old write one into a recorded build directory,
