@@ -1,4 +1,4 @@
-//! The internal `cabin stamp`, `cabin recreate`, `cabin depfile`,
+//! The internal `cabin stamp`, `cabin recreate`, `cabin depfile`, `cabin gcc-depfile`,
 //! `cabin capture`, and `cabin collate-modules` commands - shell-free
 //! Ninja plumbing.
 //!
@@ -17,7 +17,8 @@
 //! A compile whose depfile Ninja's parser would misread (see
 //! `cabin_ninja::writer`) runs through `cabin depfile <depfile> -- <argv…>`,
 //! which prints the depfile's prerequisites in the line format of
-//! Ninja's `deps = msvc` after the compiler succeeds.
+//! Ninja's `deps = msvc` after the compiler succeeds. Other depfiles
+//! run through `cabin gcc-depfile` to catch unanticipated delimiters.
 //!
 //! `clang-scan-deps` prints the report of a C++ module scan, which
 //! `cabin capture <file> -- <argv…>` writes to the file Ninja waits
@@ -42,6 +43,7 @@ use clap::Parser;
 const STAMP: &str = "stamp";
 const RECREATE: &str = "recreate";
 const DEPFILE: &str = "depfile";
+const GCC_DEPFILE: &str = "gcc-depfile";
 const CAPTURE: &str = "capture";
 const COLLATE: &str = "collate-modules";
 
@@ -50,7 +52,7 @@ const COLLATE: &str = "collate-modules";
 /// normal CLI parsing proceeds. `argv` is the full process argument
 /// vector, including `argv[0]`.
 pub(crate) fn dispatch(argv: &[OsString]) -> Option<ExitCode> {
-    let Some(verb @ (STAMP | RECREATE | DEPFILE | CAPTURE | COLLATE)) =
+    let Some(verb @ (STAMP | RECREATE | DEPFILE | GCC_DEPFILE | CAPTURE | COLLATE)) =
         argv.get(1).and_then(|first| first.to_str())
     else {
         return None;
@@ -93,12 +95,14 @@ pub(crate) fn dispatch(argv: &[OsString]) -> Option<ExitCode> {
 /// remove `FILE`, then run `COMMAND`, which writes it from scratch.
 /// `cabin depfile <FILE> -- <COMMAND>…`: run `COMMAND`; on a zero exit,
 /// print the prerequisites of the depfile `FILE` it wrote.
+/// `cabin gcc-depfile` instead leaves `FILE` for Ninja to read, replacing
+/// it with a missing prerequisite if Ninja could split a path.
 /// `cabin capture <FILE> -- <COMMAND>…`: run `COMMAND`, writing what it
 /// prints to its standard output to `FILE`.
 #[derive(Parser)]
 struct StampArgs {
     /// Witness file to create (`stamp`), output to remove (`recreate`),
-    /// depfile to report (`depfile`), or output to write (`capture`).
+    /// depfile to report or guard, or output to write (`capture`).
     #[arg(value_name = "FILE")]
     file: PathBuf,
 
@@ -130,12 +134,13 @@ fn execute(verb: &str, args: &StampArgs) -> anyhow::Result<ExitCode> {
         // is defensive only.
         anyhow::bail!("cabin {verb}: missing command after `--`");
     };
-    if verb == RECREATE
+    // A cache hit may omit the depfile. Never reuse one left by an earlier run.
+    if matches!(verb, RECREATE | GCC_DEPFILE)
         && let Err(err) = std::fs::remove_file(&args.file)
         && err.kind() != std::io::ErrorKind::NotFound
     {
         anyhow::bail!(
-            "cabin recreate: failed to remove {}: {err}",
+            "cabin {verb}: failed to remove {}: {err}",
             args.file.display()
         );
     }
@@ -159,7 +164,7 @@ fn execute(verb: &str, args: &StampArgs) -> anyhow::Result<ExitCode> {
                         args.file.display()
                     )
                 })?,
-                DEPFILE => report_depfile(&args.file)?,
+                DEPFILE | GCC_DEPFILE => finish_depfile(verb, &args.file)?,
                 _ => {}
             }
             Ok(ExitCode::SUCCESS)
@@ -171,12 +176,26 @@ fn execute(verb: &str, args: &StampArgs) -> anyhow::Result<ExitCode> {
     }
 }
 
-/// Print the [`cabin_ninja::msvc_deps_report`] of `depfile`, which
-/// Ninja's `deps = msvc` records and removes from the edge's output.  The
-/// paths are written as raw bytes because Ninja reads them as bytes.
-fn report_depfile(depfile: &Path) -> anyhow::Result<()> {
-    let content = std::fs::read(depfile)
-        .map_err(|err| anyhow!("cabin depfile: failed to read {}: {err}", depfile.display()))?;
+/// Ninja either reads the file directly or takes paths from stdout.
+fn finish_depfile(verb: &str, depfile: &Path) -> anyhow::Result<()> {
+    let content = match std::fs::read(depfile) {
+        Ok(bytes) => bytes,
+        Err(err) if verb == GCC_DEPFILE && err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(err) => {
+            return Err(anyhow!(
+                "cabin {verb}: failed to read {}: {err}",
+                depfile.display()
+            ));
+        }
+    };
+    if verb == GCC_DEPFILE {
+        if let Some(fallback) = cabin_ninja::depfile::gcc_depfile_fallback(&content) {
+            cabin_fs::write_atomic(depfile, fallback).map_err(|err| {
+                anyhow!("cabin {verb}: failed to write {}: {err}", depfile.display())
+            })?;
+        }
+        return Ok(());
+    }
     let report = cabin_ninja::msvc_deps_report(&content);
     std::io::stdout().write_all(&report).map_err(|err| {
         anyhow!(

@@ -39,8 +39,8 @@ pub(crate) struct NinjaRun {
 
 /// Path to the running `cabin` executable, which the generated Ninja
 /// rules invoke as `cabin stamp` (syntax check), `cabin recreate`
-/// (GNU-dialect archive), and `cabin depfile` (a compile whose depfile
-/// Ninja would misread); see [`crate::stamp`].  Falls back to
+/// (GNU-dialect archive), and `cabin depfile` or `cabin gcc-depfile`
+/// (header tracking). See [`crate::stamp`]. Falls back to
 /// the bare name `cabin` (resolved via `PATH`) only if the current-exe
 /// lookup fails, which should not happen in practice.
 pub(crate) fn check_stamp_runner() -> std::path::PathBuf {

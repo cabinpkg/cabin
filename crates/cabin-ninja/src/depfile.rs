@@ -1,5 +1,4 @@
-//! Reading the Makefile depfiles GCC and Clang write for `-MD`, for the
-//! compiles whose depfile Ninja's own parser would misread.
+//! Guarding and translating the Makefile depfiles GCC and Clang write for `-MD`.
 
 use crate::writer::DEPFILE_DEPS_PREFIX;
 use vstd::prelude::*;
@@ -7,6 +6,55 @@ use vstd::prelude::*;
 use vstd::std_specs::char::to_ascii_lowercase;
 
 verus! {
+
+/// Ninja 1.10's depfile word alphabet, plus space, hash, dollar and
+/// backslash for the compiler's escapes. This only checks the alphabet,
+/// not the form of an escape or a rule.
+pub open spec fn path_byte(b: u8) -> bool {
+    ||| b >= 128
+    ||| b'0' <= b <= b'9'
+    ||| b'A' <= b <= b'Z'
+    ||| b'a' <= b <= b'z'
+    ||| matches!(b,
+        b'+' | b',' | b'/' | b'_' | b':' | b'.' | b'~' | b'(' | b')' | b'{' | b'}'
+        | b'%' | b'=' | b'@' | b'[' | b']' | b'!' | b'-' | b' ' | b'#' | b'$' | b'\\')
+}
+
+pub(crate) fn splits_path(b: u8) -> (split: bool)
+    ensures
+        split == !path_byte(b),
+{
+    b < 32 || matches!(b,
+        127 | b'"' | b'&' | b'\'' | b'*' | b';' | b'<' | b'>'
+        | b'?' | b'^' | b'`' | b'|')
+}
+
+/// A header name can introduce a delimiter absent from the command.
+/// An empty slice also covers a wrapper that omitted the file.
+/// Ninja's gcc dependency reader uses the prerequisites, ignoring the
+/// target. While this relative name stays absent the edge stays dirty.
+#[must_use]
+pub fn gcc_depfile_fallback(content: &[u8]) -> (fallback: Option<&'static [u8]>)
+    ensures
+        fallback.is_some() == (content.len() == 0 || exists|i: int| 0 <= i < content.len()
+            && !path_byte(#[trigger] content@[i]) && content@[i] != b'\r' && content@[i] != b'\n'),
+        fallback matches Some(bytes) ==> bytes@ == b"cabin: cabin-untracked-dependency\n"@,
+{
+    if content.is_empty() {
+        return Some(b"cabin: cabin-untracked-dependency\n");
+    }
+    for byte in iter: content
+        invariant
+            forall|j: int| 0 <= j < iter.index() ==> path_byte(#[trigger] content@[j])
+                || content@[j] == b'\r' || content@[j] == b'\n',
+    {
+        let b = *byte;
+        if b != b'\r' && b != b'\n' && splits_path(b) {
+            return Some(b"cabin: cabin-untracked-dependency\n");
+        }
+    }
+    None
+}
 
 /// CLParser::IsSystemInclude in Ninja's src/clparser.cc compares
 /// ASCII without regard to case. Non-ASCII bytes remain distinct.
