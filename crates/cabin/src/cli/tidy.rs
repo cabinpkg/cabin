@@ -117,19 +117,25 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
     let crate::cli::workspace_prep::WorkspacePrep {
         effective_config,
         graph,
-        ..
+        active_patches,
     } = crate::cli::workspace_prep::load_workspace_and_patches(&manifest_path, false)?;
 
     let resolved_selection =
         cabin_workspace::resolve_package_selection(&graph, &workspace_selection)?;
     let selection_request = SelectionRequest::default();
+    let platform = TargetPlatform::current();
     let feature_resolution = crate::cli::compute_feature_resolution(
         &graph,
         &resolved_selection,
         &selection_request,
-        Some(&TargetPlatform::current()),
+        Some(&platform),
         &BTreeSet::new(),
     )?;
+    if !active_patches.is_empty() {
+        let included =
+            crate::cli::included_in_either_context(&graph, &feature_resolution, &platform)?;
+        crate::cli::patch::validate_patch_versions(&graph, &active_patches, &included)?;
+    }
 
     // `cabin tidy` does not run the artifact pipeline or load
     // extracted registry manifests, so selected packages with
@@ -181,7 +187,6 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let platform = cabin_core::TargetPlatform::current();
     let toolchain_selection = cabin_core::ToolchainSelection::default();
     let toolchain = crate::cli::resolve_toolchain_layered(
         &graph,

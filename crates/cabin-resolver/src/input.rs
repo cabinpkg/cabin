@@ -65,6 +65,9 @@ pub struct ResolveInput {
     /// edge that reaches the name, is exempt from the lockfile, and
     /// is reported as [`ResolvedSource::Local`](crate::ResolvedSource::Local).
     pub local_packages: BTreeMap<PackageName, IndexEntry>,
+    /// Local `[patch]` destinations. Each versioned declaration in
+    /// a local manifest must independently admit the patched version.
+    pub patched_packages: BTreeSet<PackageName>,
     /// Whether `index` holds only the metadata read so far, as Cabin's
     /// file and sparse HTTP sources load it.  A name missing from such
     /// an index fails with
@@ -94,6 +97,7 @@ impl ResolveInput {
             link_domains: None,
             root_features: BTreeMap::new(),
             local_packages: BTreeMap::new(),
+            patched_packages: BTreeSet::new(),
             lazy_index: false,
         }
     }

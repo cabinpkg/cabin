@@ -2276,6 +2276,28 @@ mod tests {
         assert!(detail.contains("local bbb 1.1.0-alpha"), "{detail}");
     }
 
+    #[test]
+    fn unpatched_workspace_declarations_share_prerelease_opt_in() {
+        let mut source = featured_version(vec![("base", edge("^1"))], &[], &[]);
+        source
+            .build_dependencies
+            .insert(pkg_name("base"), edge("^1.2.0-beta.1"));
+        let mut input = make_input(vec![("source", "^1")]);
+        input.local_packages = BTreeMap::from([
+            (
+                pkg_name("source"),
+                featured("source", vec![("1.0.0", source)]),
+            ),
+            (
+                pkg_name("base"),
+                entry("base", vec![("1.2.0-beta.1", vec![], false)]),
+            ),
+        ]);
+
+        let output = resolve(&input, &build_index(vec![])).unwrap();
+        assert_eq!(selected(&output, "base").version, version("1.2.0-beta.1"));
+    }
+
     /// The same package reported through both `local_links` and the
     /// index counts once: over-supplying local claims for a package
     /// the resolver also sees must not self-collide.

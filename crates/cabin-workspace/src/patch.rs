@@ -1,6 +1,6 @@
 //! Resolve the active patch set for one Cabin invocation.
 //!
-//! The CLI calls [`resolve_active_patches`] after loading the
+//! The CLI calls [`load_patch_manifests`] after loading the
 //! initial workspace graph and the merged effective config.  The
 //! returned [`ActivePatchSet`] is the typed input the rest of
 //! the pipeline consumes:
@@ -13,10 +13,9 @@
 //!   stale patch policy;
 //! - the metadata view reports each entry deterministically.
 //!
-//! Patch resolution checks paths, manifests, package names and
-//! non-optional normal and build requirements across platforms.
-//! The selected closure checks optional and dev requirements once
-//! their activation is known.
+//! Paths, manifests and names are checked when loading the forks.
+//! Dependency requirements apply only to the packages the command
+//! reaches, which can include the forks themselves.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -89,6 +88,36 @@ impl ActivePatchSet {
     /// Lookup by package name.
     pub fn get(&self, name: &PackageName) -> Option<&ActivePatch> {
         self.entries.iter().find(|p| &p.name == name)
+    }
+
+    /// Check mandatory normal and build requirements of the given packages
+    /// across platforms. Dependency resolution also checks enabled optional
+    /// and dev edges when collecting the selected closure.
+    ///
+    /// # Errors
+    /// Returns [`PatchResolutionError::Validation`] for an incompatible fork.
+    pub fn validate_versions<'a>(
+        &self,
+        packages: impl IntoIterator<Item = &'a Package>,
+    ) -> Result<(), PatchResolutionError> {
+        if self.is_empty() {
+            return Ok(());
+        }
+        let requirements = collect_version_requirements(packages, self);
+        for patch in self {
+            let Some(reqs) = requirements.get(&patch.name) else {
+                continue;
+            };
+            for req in reqs {
+                check_patch_version(&patch.package, req).map_err(|source| {
+                    PatchResolutionError::Validation {
+                        package: patch.name.as_str().to_owned(),
+                        source,
+                    }
+                })?;
+            }
+        }
+        Ok(())
     }
 
     /// Patched package names as owned strings.  Convenient for
@@ -280,14 +309,8 @@ pub struct ConfigPatchInput {
     pub declared_in: PathBuf,
 }
 
-/// Resolve the active patch set deterministically.
-///
-/// Precedence: config patches override manifest patches on
-/// overlap.  Within a single layer (one manifest table or one
-/// merged config map) duplicates are impossible because both
-/// inputs are keyed by [`PackageName`]; across layers the higher
-/// layer wins and the lower one is dropped silently - this
-/// matches the rest of the config-vs-manifest precedence ladder.
+/// Load patches and check mandatory requirements across the whole input
+/// graph. For a package selection, start with [`load_patch_manifests`].
 ///
 /// # Errors
 /// Returns a [`PatchResolutionError`] when a merged patch fails to
@@ -297,6 +320,20 @@ pub struct ConfigPatchInput {
 /// requirement; and [`PatchResolutionError::ManifestParse`] when the
 /// patched manifest cannot be loaded or its path canonicalized.
 pub fn resolve_active_patches(
+    inputs: &PatchResolutionInputs<'_>,
+) -> Result<ActivePatchSet, PatchResolutionError> {
+    let patches = load_patch_manifests(inputs)?;
+    patches.validate_versions(inputs.graph.packages.iter().map(|p| &p.package))?;
+    Ok(patches)
+}
+
+/// Load local forks before package selection. Config entries override
+/// manifest entries of the same name. Version checks depend on which
+/// packages the command reaches through the resulting graph.
+///
+/// # Errors
+/// Returns [`PatchResolutionError`] for an invalid path, manifest or name.
+pub fn load_patch_manifests(
     inputs: &PatchResolutionInputs<'_>,
 ) -> Result<ActivePatchSet, PatchResolutionError> {
     let root_dir = inputs.graph.root_dir.clone();
@@ -327,11 +364,9 @@ pub fn resolve_active_patches(
         );
     }
 
-    let requirements = collect_version_requirements(inputs.graph, &merged);
-
     let mut entries: Vec<ActivePatch> = Vec::with_capacity(merged.len());
     for (name, entry) in merged {
-        let resolved = resolve_one_patch(&name, entry, &requirements)?;
+        let resolved = resolve_one_patch(&name, entry)?;
         entries.push(resolved);
     }
     entries.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
@@ -345,25 +380,14 @@ struct MergedEntry {
     base_dir: PathBuf,
 }
 
-/// Walk every loaded package and collect, per patched name,
-/// the set of `Version`-source requirements that are
-/// *active* for the current invocation.  Inactive declarations
-/// (dev deps, optional deps regardless of feature state) are
-/// skipped so a patch on a dormant dependency does
-/// not cause spurious version-mismatch errors.  Target-conditioned
-/// deps count on every platform, as in the lockfile.
-///
-/// Feature and dev activation aren't known yet. The selected
-/// closure checks those requirements before excluding local forks
-/// from the registry request.
-fn collect_version_requirements(
-    graph: &PackageGraph,
-    merged: &BTreeMap<PackageName, MergedEntry>,
+fn collect_version_requirements<'a>(
+    packages: impl IntoIterator<Item = &'a Package>,
+    patches: &ActivePatchSet,
 ) -> BTreeMap<PackageName, Vec<semver::VersionReq>> {
     let mut out: BTreeMap<PackageName, Vec<semver::VersionReq>> = BTreeMap::new();
-    for pkg in &graph.packages {
-        for dep in &pkg.package.dependencies {
-            if !merged.contains_key(&dep.name) {
+    for package in packages {
+        for dep in &package.dependencies {
+            if patches.get(&dep.name).is_none() {
                 continue;
             }
             let Some(req) = active_versioned_req(dep) else {
@@ -396,7 +420,6 @@ pub(crate) fn check_patch_version(
 fn resolve_one_patch(
     name: &PackageName,
     entry: MergedEntry,
-    requirements: &BTreeMap<PackageName, Vec<semver::VersionReq>>,
 ) -> Result<ActivePatch, PatchResolutionError> {
     let MergedEntry {
         source,
@@ -451,16 +474,6 @@ fn resolve_one_patch(
                     },
                 });
             }
-            if let Some(reqs) = requirements.get(name) {
-                for req in reqs {
-                    check_patch_version(&package, req).map_err(|source| {
-                        PatchResolutionError::Validation {
-                            package: name.as_str().to_owned(),
-                            source,
-                        }
-                    })?;
-                }
-            }
             // Canonicalize the manifest path so the workspace
             // loader's dedup-by-canonical-path machinery sees a
             // consistent value - via the project's single canonicalize
@@ -491,7 +504,7 @@ fn resolve_one_patch(
     }
 }
 
-/// Errors produced by [`resolve_active_patches`].  Wording is
+/// Errors loading patches or checking their versions. Wording is
 /// stable so integration tests can match substrings.
 #[derive(Debug, Error)]
 pub enum PatchResolutionError {

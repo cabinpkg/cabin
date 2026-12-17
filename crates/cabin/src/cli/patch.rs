@@ -1,5 +1,5 @@
 //! Glue between [`cabin_config::EffectiveConfig`],
-//! [`cabin_workspace::resolve_active_patches`], and the rest of
+//! [`cabin_workspace::patch::load_patch_manifests`], and the rest of
 //! the CLI's command pipeline.
 //!
 //! Discovery, parsing, and merging live in `cabin-config` and
@@ -7,7 +7,7 @@
 //! *orchestration* the CLI needs:
 //!
 //! - convert the merged effective config into a typed input for
-//!   [`cabin_workspace::resolve_active_patches`];
+//!   [`cabin_workspace::patch::load_patch_manifests`];
 //! - resolve the source-replacement chain (with cycle detection)
 //!   for whichever index source the CLI / config picked;
 //! - build the lockfile records that capture active patch and
@@ -23,13 +23,10 @@ use cabin_core::{
     SourceReplacementSettings,
 };
 use cabin_lockfile::{LockedPatch, LockedSourceLocatorKind, LockedSourceReplacement};
-use cabin_workspace::{
-    ActivePatchSet, ConfigPatchInput, PackageGraph, PatchResolutionInputs, resolve_active_patches,
-};
+use cabin_workspace::patch::load_patch_manifests;
+use cabin_workspace::{ActivePatchSet, ConfigPatchInput, PackageGraph, PatchResolutionInputs};
 
-/// Resolve the active patch set: the manifest-declared patches plus
-/// the merged config-derived patches, through
-/// [`resolve_active_patches`].  `--no-patches` yields an empty set.
+/// Load manifest and config patches. `--no-patches` yields an empty set.
 pub(crate) fn load_active_patches(
     graph: &PackageGraph,
     effective_config: &EffectiveConfig,
@@ -57,8 +54,24 @@ pub(crate) fn load_active_patches(
         manifest_patches: &manifest_patches,
         config_patches: &config_patches,
     };
-    let resolved = resolve_active_patches(&inputs).map_err(|err| anyhow!(err.to_string()))?;
-    Ok(resolved)
+    load_patch_manifests(&inputs).map_err(|err| anyhow!(err.to_string()))
+}
+
+/// Check local declarations individually. Registry declarations use the
+/// resolver's combined requirements instead.
+pub(crate) fn validate_patch_versions<'a>(
+    graph: &PackageGraph,
+    patches: &ActivePatchSet,
+    included: impl IntoIterator<Item = &'a usize>,
+) -> Result<()> {
+    let packages = included
+        .into_iter()
+        .map(|&idx| &graph.packages[idx])
+        .filter(|pkg| pkg.kind == cabin_workspace::PackageKind::Local)
+        .map(|pkg| &pkg.package);
+    patches
+        .validate_versions(packages)
+        .map_err(|err| anyhow!(err.to_string()))
 }
 
 /// Apply the source-replacement chain to `initial`.  Returns the
