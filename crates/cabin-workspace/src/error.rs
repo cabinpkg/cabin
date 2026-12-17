@@ -312,6 +312,12 @@ pub enum WorkspaceError {
         path = path.display()
     )]
     PatchConflictsWithRegistry { package: String, path: PathBuf },
+
+    #[error("dependency of `{consumer}`: {source}")]
+    PatchRequirement {
+        consumer: String,
+        source: cabin_core::PatchValidationError,
+    },
 }
 
 fn format_cycle(cycle: &[String]) -> String {
