@@ -178,7 +178,7 @@ fn run(out: Box<dyn std::io::Write + Send>, capture: bool) -> Result<()> {
 
     gate.step(
         "cargo fmt --all --verbose -- --check",
-        Command::new("cargo").args(["fmt", "--all", "--verbose", "--", "--check"]),
+        cargo().args(["fmt", "--all", "--verbose", "--", "--check"]),
     )?;
     gate.step(
         "taplo fmt --check",
@@ -235,7 +235,7 @@ fn checks(
     if surfaces.rust {
         gate.launch(
             "cargo clippy (workspace, all targets, all features)",
-            Command::new("cargo")
+            cargo()
                 .env("CARGO_TARGET_DIR", target("ci-clippy"))
                 .args(["clippy", "--workspace", "--all-targets", "--all-features"])
                 .args(["--locked", "--verbose", "--jobs", &jobs.clippy.to_string()])
@@ -243,7 +243,7 @@ fn checks(
         )?;
         gate.launch(
             "cargo check (workspace, all targets, -D warnings)",
-            Command::new("cargo")
+            cargo()
                 .env("CARGO_TARGET_DIR", target("ci-check"))
                 .env("RUSTFLAGS", "-D warnings")
                 .args([
@@ -262,23 +262,30 @@ fn checks(
         )?;
         gate.launch(
             "cargo doc (workspace, no deps, -D warnings)",
-            Command::new("cargo")
+            cargo()
                 .env("CARGO_TARGET_DIR", target("ci-doc"))
                 .env("RUSTDOCFLAGS", "-D warnings")
                 .args(["doc", "--workspace", "--all-features", "--no-deps"])
                 .args(["--locked", "--verbose", "--jobs", &jobs.doc.to_string()]),
         )?;
-        gate.launch("cargo verify", Command::new("cargo").arg("verify"))?;
+        gate.launch("cargo verify", cargo().arg("verify"))?;
     } else {
         gate.say("skipping clippy/check/test/doc/verify: no Rust changes since main")?;
     }
     // Unscoped: a filter-file or registry-manifest edit alone can break it.
     gate.launch(
         "cargo workflow-filter-coverage",
-        Command::new("cargo").arg("workflow-filter-coverage"),
+        cargo().arg("workflow-filter-coverage"),
     )?;
 
     website(gate, surfaces, gate_binary)
+}
+
+/// Match CI's toolchain setup. RUSTFLAGS misses Cargo lints such as unused dependencies.
+fn cargo() -> Command {
+    let mut command = Command::new("cargo");
+    command.env("CARGO_BUILD_WARNINGS", "deny");
+    command
 }
 
 /// The test phase's command over the whole workspace.
@@ -289,7 +296,7 @@ fn checks(
 /// without it the phase runs CI's command plus the `--jobs` and
 /// `--test-threads` caps.
 fn test_phase(nextest: bool, target: std::path::PathBuf, jobs: &str) -> Command {
-    let mut command = Command::new("cargo");
+    let mut command = cargo();
     command
         .env("CARGO_TARGET_DIR", target)
         .env("RUSTFLAGS", "-D warnings");
