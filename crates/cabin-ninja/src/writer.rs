@@ -7,6 +7,14 @@ use cabin_driver::{
     BuildAction, CompileMode, Dialect, LoweredAction, LoweredActionKind, NinjaDeps, PchUse,
 };
 use cabin_fs::write_atomic;
+use camino::Utf8PathBuf;
+use vstd::prelude::*;
+
+#[cfg(verus_only)]
+use cabin_driver::dialect::{rsp_encodes, windows_rsp};
+use cabin_driver::path_str;
+#[cfg(verus_only)]
+use cabin_driver::path_text;
 
 use crate::error::NinjaError;
 use crate::escape::{escape_dyndep_path, escape_value};
@@ -481,7 +489,14 @@ fn edge_bindings(
         );
         argv.push(format!("@{path}"));
         command_value = command_line(&argv)?;
-        response_file = response_file_bindings(build_action, action, args, dialect, path);
+        response_file = response_file_bindings(
+            build_action,
+            &action.inputs,
+            args,
+            dialect,
+            cfg!(windows),
+            path,
+        );
     }
     bindings.push((Variable::Command, command_value));
     // Bound even when `cabin depfile` reads it: the rule's
@@ -501,45 +516,133 @@ fn edge_bindings(
     Ok(bindings)
 }
 
+verus! {
+
+/// A nonempty run of the edge's explicit inputs, in order and with repetitions.
+spec fn input_run(args: Seq<String>, inputs: Seq<Utf8PathBuf>, start: int) -> bool {
+    &&& 0 <= start
+    &&& 0 < inputs.len() <= args.len() - start
+    &&& forall|i: int| 0 <= i < inputs.len() ==>
+        args[start + i]@ == path_text(#[trigger] inputs[i])
+}
+
+fn first_input_run(args: &[String], inputs: &[Utf8PathBuf]) -> (found: Option<usize>)
+    ensures
+        match found {
+            Some(start) => input_run(args@, inputs@, start as int)
+                && forall|k: int| 0 <= k < start ==> !input_run(args@, inputs@, k),
+            None => forall|k: int| !input_run(args@, inputs@, k),
+        },
+{
+    let n = inputs.len();
+    if n == 0 || n > args.len() {
+        return None;
+    }
+    let mut start = 0;
+    while start <= args.len() - n
+        invariant
+            0 < n == inputs.len() <= args.len(),
+            forall|k: int| 0 <= k < start ==> !input_run(args@, inputs@, k),
+        decreases args.len() - start,
+    {
+        let mut i = 0;
+        while i < n
+            invariant
+                0 <= i <= n == inputs.len(),
+                start + n <= args.len(),
+                forall|j: int| 0 <= j < i ==>
+                    args@[start + j]@ == path_text(#[trigger] inputs@[j]),
+            ensures
+                i == n || !input_run(args@, inputs@, start as int),
+            decreases n - i,
+        {
+            if args[start + i].as_str() != path_str(&inputs[i]) {
+                break;
+            }
+            i += 1;
+        }
+        if i == n {
+            return Some(start);
+        }
+        start += 1;
+    }
+    None
+}
+
+/// Arguments encoded for the tool after its required file header.
+spec fn rsp_body(dialect: Dialect, windows: bool, args: Seq<String>, out: Seq<char>) -> bool {
+    let header = if dialect == Dialect::Msvc { "\u{feff}"@ } else { ""@ };
+    exists|body: Seq<char>| #[trigger] rsp_encodes(windows, args, body) && out == header + body
+}
+
+/// Only Windows MSVC can use Ninja's host-quoted `$in_newline` for the
+/// first occurrence of the inputs. Otherwise the file holds all the arguments.
+spec fn rsp_bindings(
+    action: BuildAction,
+    inputs: Seq<Utf8PathBuf>,
+    args: Seq<String>,
+    dialect: Dialect,
+    windows_host: bool,
+    path: String,
+    bindings: Seq<(Variable, String)>,
+) -> bool {
+    let windows = windows_rsp(dialect, action, windows_host);
+    let lines = windows_host && dialect == Dialect::Msvc;
+    if lines && exists|k: int| input_run(args, inputs, k) {
+        &&& bindings.len() == 3
+        &&& bindings[0] == (Variable::RspFile, path)
+        &&& bindings[1].0 == Variable::RspHead
+        &&& bindings[2].0 == Variable::RspTail
+        &&& exists|start: int| {
+            &&& #[trigger] input_run(args, inputs, start)
+            &&& forall|k: int| 0 <= k < start ==> !input_run(args, inputs, k)
+            &&& rsp_body(dialect, windows, args.take(start), bindings[1].1@)
+            &&& rsp_encodes(windows, args.skip(start + inputs.len()), bindings[2].1@)
+        }
+    } else {
+        &&& bindings.len() == 2
+        &&& bindings[0] == (Variable::Rspfile, path)
+        &&& bindings[1].0 == Variable::RspfileContent
+        &&& rsp_body(dialect, windows, args, bindings[1].1@)
+    }
+}
+
 /// The edge bindings that hand `args` to the tool through the response
 /// file at `path`.
 fn response_file_bindings(
     build_action: &BuildAction,
-    action: &LoweredAction,
+    inputs: &[Utf8PathBuf],
     args: &[String],
     dialect: Dialect,
+    windows_host: bool,
     path: String,
-) -> Vec<(Variable, String)> {
-    let header = dialect.response_file_header();
-    let spell = |args: &[String]| dialect.response_file_args(build_action, cfg!(windows), args);
-    // The rule's `$in_newline` writes the edge's inputs one per line,
-    // quoted for the host as `$in` is, which is how MSVC tools read
-    // them on Windows; the arguments around them keep their places.
-    let inputs = action.inputs.len();
-    match (cfg!(windows) && dialect.response_file_input_lines() && inputs > 0)
-        .then(|| {
-            args.windows(inputs).position(|run| {
-                run.iter()
-                    .map(String::as_str)
-                    .eq(action.inputs.iter().map(|input| input.as_str()))
-            })
-        })
-        .flatten()
-    {
-        Some(start) => {
-            let (before, rest) = args.split_at(start);
-            vec![
-                (Variable::RspFile, path),
-                (Variable::RspHead, format!("{header}{}", spell(before))),
-                (Variable::RspTail, spell(&rest[inputs..])),
-            ]
-        }
-        None => vec![
-            (Variable::Rspfile, path),
-            (Variable::RspfileContent, format!("{header}{}", spell(args))),
-        ],
+) -> (bindings: Vec<(Variable, String)>)
+    ensures rsp_bindings(*build_action, inputs@, args@, dialect, windows_host, path, bindings@),
+{
+    let mut head = dialect.response_file_header().to_owned();
+    let split = if windows_host && dialect.response_file_input_lines() {
+        first_input_run(args, inputs)
+    } else {
+        None
+    };
+    if let Some(start) = split {
+        assert(start + inputs.len() <= args.len());
+        let end = start + inputs.len();
+        let before = dialect.response_file_args(build_action, windows_host, &args[..start]);
+        head.push_str(before.as_str());
+        let tail = dialect.response_file_args(build_action, windows_host, &args[end..]);
+        vec![
+            (Variable::RspFile, path),
+            (Variable::RspHead, head),
+            (Variable::RspTail, tail),
+        ]
+    } else {
+        head.push_str(dialect.response_file_args(build_action, windows_host, args).as_str());
+        vec![(Variable::Rspfile, path), (Variable::RspfileContent, head)]
     }
 }
+
+} // verus!
 
 /// Join an argv into the single command string Ninja will hand to the
 /// platform's process launcher for a `build.ninja` edge.
@@ -588,7 +691,6 @@ mod tests {
     };
     use cabin_core::OptLevel;
     use cabin_driver::Dialect;
-    use camino::Utf8PathBuf;
     use std::assert_matches;
     use std::collections::BTreeSet;
 
@@ -1528,6 +1630,44 @@ mod tests {
             )),
             "{body}"
         );
+    }
+
+    #[test]
+    fn windows_msvc_substitutes_only_the_first_complete_input_run() {
+        let action = archive_action();
+        let bindings = |inputs: &[Utf8PathBuf], args: &[&str]| {
+            let args = args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+            response_file_bindings(
+                &action,
+                inputs,
+                &args,
+                Dialect::Msvc,
+                true,
+                "out.rsp".into(),
+            )
+        };
+        let repeated = ["a.obj".into(), "a.obj".into()];
+        let split = bindings(&repeated, &["a.obj", "/x", "a.obj", "a.obj", "a.obj"]);
+        let [
+            (Variable::RspFile, file),
+            (Variable::RspHead, head),
+            (Variable::RspTail, tail),
+        ] = split.as_slice()
+        else {
+            panic!("expected a split response file");
+        };
+        assert_eq!(file, "out.rsp");
+        assert_eq!(head, "\u{feff}a.obj /x");
+        assert_eq!(tail, "a.obj");
+
+        for inputs in [repeated.as_slice(), &[]] {
+            let flat = bindings(inputs, &["a.obj", "/x"]);
+            let [(Variable::Rspfile, _), (Variable::RspfileContent, content)] = flat.as_slice()
+            else {
+                panic!("expected a flat response file");
+            };
+            assert_eq!(content, "\u{feff}a.obj /x");
+        }
     }
 
     #[test]
