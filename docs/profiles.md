@@ -412,15 +412,24 @@ profile, or platform does not make its outputs unused.  An output is unused once
 for more than `max-age` active days (default 30).  A command records its use when it starts, so a
 program that `cabin run` keeps running for days counts as used on the day it started.
 
+A rename that changes only case or Unicode normalization can leave two names for the same file.
+Cabin counts the size once and measures age from the last time a plan used any of those names.
+Cabin also groups names with the same lowercase spelling on a case-sensitive file system and,
+on Unix, hard links to one file. An older output can then live longer. Cabin selects every recorded
+spelling in an evicted group for removal.  If an output within `max-age` goes through a link below
+the build directory, Cabin cannot tell which file to protect.  It reports an error before removing
+anything in that case.
+
 **When it is removed.**  The first `build`, `check`, `run`, or `test` of an active day removes
 unused outputs once it no longer uses its own: after a successful build, or once the program or
-tests exit.  It stops removing after one second; the next build continues where it stopped.  It
+tests exit.  It stops removing after one second. The next build reassesses the remaining outputs.  It
 skips collection when another Cabin process is using the build directory or its file system has no
 file locks, and a collection problem is a warning, never a build failure.
 `[gc] auto = false` turns this off (see [`config.md`](config.md#gc)).
 
 `cabin clean --gc` collects now, without the time limit, waiting for other Cabin processes to finish
-with the build directory.  `--dry-run` lists what it would remove and writes nothing.
+with the build directory.  `--dry-run` lists what it would remove and writes nothing.  On Unix,
+the preview reports an error if it cannot tell which hard link a recorded name identifies.
 `--max-age <DAYS>` and `--max-size <SIZE>` override the configured policy for one run.
 
 **Size budget.**  With `max-size`, after the age rule, collection removes the least recently used

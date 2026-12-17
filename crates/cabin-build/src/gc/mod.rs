@@ -451,8 +451,9 @@ pub fn validate_build_dir(req: &CollectRequest<'_>) -> Result<(), GcError> {
 /// build directory, [`GcError::UnsupportedVersion`] when a
 /// newer Cabin owns the catalog, [`GcError::UnsafeCatalog`] when the
 /// catalog is not a real directory, and [`GcError::Io`] when the
-/// catalog cannot be read or rewritten.  A product that cannot be
-/// removed is reported in [`CollectReport::failed`] instead.
+/// catalog cannot be read or rewritten or the file identities needed
+/// for selection cannot be established. A removal failure is reported
+/// in [`CollectReport::failed`] instead.
 #[tracing::instrument(level = "info", skip_all, fields(tracked = tracing::field::Empty, collected = tracing::field::Empty, bytes = tracing::field::Empty, failed = tracing::field::Empty))]
 pub fn collect(req: &CollectRequest<'_>) -> Result<CollectReport, GcError> {
     validate_build_dir(req)?;
@@ -487,46 +488,138 @@ pub fn collect(req: &CollectRequest<'_>) -> Result<CollectReport, GcError> {
             Catalog::new()
         }
     };
-    // Spellings that differ only in case can name one file (the macOS
-    // and Windows defaults), so a path counts as used when any spelling
-    // of it was: after `Util.cc` becomes `util.cc`, removing the old
-    // spelling's object would remove the new one.  `select` decides.
     let names: Vec<String> = tracked.entries.keys().cloned().collect();
-    let entries: Vec<(&str, u64)> = names
+    let mut entries: Vec<(&str, u64)> = names
         .iter()
         .map(String::as_str)
         .zip(tracked.entries.values().copied())
         .collect();
     let max_age = u64::from(req.policy.max_age.get());
+    let mut sizes = Vec::new();
+    let mut group = Vec::new();
+    let mut aliases = BTreeSet::new();
+    let mut links = Vec::new();
+    #[cfg(unix)]
+    let mut repeated = BTreeSet::new();
+    if req.policy.max_size.is_some()
+        || entries
+            .iter()
+            .any(|&(_, day)| state.index.saturating_sub(day) > max_age)
+    {
+        // A new spelling can connect two groups, one by case and one
+        // by file identity (including short names on mounted volumes).
+        let mut folded = BTreeMap::new();
+        let mut files = BTreeMap::new();
+        #[cfg(unix)]
+        let mut hard_links = BTreeMap::new();
+        for (i, name) in names.iter().enumerate() {
+            let file = product_or_link(req.build_dir, name)
+                .map_err(|err| io_err(&req.build_dir.join(name))(err))?;
+            if file.as_ref().is_some_and(|(_, meta)| meta.is_symlink()) {
+                links.push(i);
+            }
+            let file = file.filter(|(_, meta)| meta.is_file());
+            sizes.push(file.as_ref().map(|(_, meta)| meta.len()));
+            let same_file = if let Some((path, meta)) = file {
+                let previous = files.insert(file_id(&path, &meta, false)?, i);
+                if req.dry_run {
+                    #[cfg(unix)]
+                    let previous =
+                        if let Some(id) = hard_link_dir(&path, &meta).map_err(io_err(&path))? {
+                            let peer = *hard_links.entry(id).or_insert(i);
+                            if peer == i {
+                                None
+                            } else if Path::new(&names[peer]).file_name() == path.file_name() {
+                                // Same parent and basename, even if an ancestor changed case.
+                                repeated.insert(name.as_str());
+                                None
+                            } else {
+                                Some(peer)
+                            }
+                        } else {
+                            previous
+                        };
+                    if let Some(peer) = previous {
+                        aliases.insert(names[peer].as_str());
+                        aliases.insert(name.as_str());
+                    }
+                }
+                previous
+            } else {
+                None
+            };
+            let same_case = folded.insert(crate::trusted::fold(name), i);
+            group.push(i);
+            for mut previous in [same_file, same_case].into_iter().flatten() {
+                loop {
+                    let next = std::mem::replace(&mut group[previous], i);
+                    if previous == next {
+                        break;
+                    }
+                    previous = next;
+                }
+            }
+        }
+        // Every link leads forward, so its destination already names
+        // the final representative on the reverse pass.
+        for i in (0..names.len()).rev() {
+            group[i] = group[group[i]];
+            entries[i].0 = &names[group[i]];
+        }
+    }
     let (ages, unused) = select::unused(&entries, state.index, max_age);
     let mut evict: Vec<(&str, Reason)> = unused
         .iter()
-        .map(|&i| (entries[i].0, Reason::Unused { days: ages[i] }))
+        .map(|&i| (names[i].as_str(), Reason::Unused { days: ages[i] }))
         .collect();
+    let mut removing_file = unused.iter().any(|&i| sizes[i].is_some());
     if let Some(budget) = req.policy.max_size {
-        let sizes: Vec<Option<u64>> = entries
-            .iter()
-            .zip(&ages)
-            .map(|(&(path, _), &age)| {
-                if age > max_age {
-                    return None;
-                }
-                // Sizing only: removal checks the path again.
-                let meta = fs::symlink_metadata(req.build_dir.join(path)).ok()?;
-                meta.is_file().then_some(meta.len())
-            })
-            .collect();
         let (over, retained) = select::size_budget(&entries, state.index, max_age, budget, &sizes);
-        evict.extend(over.iter().map(|&i| (entries[i].0, Reason::SizeBudget)));
+        if !over.is_empty() {
+            removing_file = true;
+            // A budget counts just the first spelling of each group. A
+            // case-sensitive volume may have a file at every spelling.
+            let mut spellings = BTreeMap::<_, Vec<&str>>::new();
+            for (&id, name) in group.iter().zip(&names) {
+                spellings.entry(id).or_default().push(name);
+            }
+            for i in over {
+                // Try the counted file before an earlier missing spelling
+                // can consume the only attempt under a short time limit.
+                let counted = names[i].as_str();
+                evict.push((counted, Reason::SizeBudget));
+                for &name in &spellings[&group[i]] {
+                    if name != counted {
+                        evict.push((name, Reason::SizeBudget));
+                    }
+                }
+            }
+        }
         report.retained_bytes = Some(u64::try_from(retained).unwrap_or(u64::MAX));
     }
 
+    // An output built through a link can have a direct, older path.
+    // We cannot rule that out without following the link.
+    if removing_file && let Some(i) = links.into_iter().find(|&i| ages[i] <= max_age) {
+        return Err(io_err(&req.build_dir.join(&names[i]))(io::Error::other(
+            "cannot identify a recent product through a link",
+        )));
+    }
+
     if req.dry_run {
-        for (path, reason) in evict {
-            if let Ok(Some((path, bytes))) = regular_file(req.build_dir, path) {
+        // A real removal makes later aliases disappear.
+        let mut seen = BTreeSet::new();
+        for (rel, reason) in evict {
+            #[cfg(unix)]
+            if repeated.contains(rel) {
+                continue;
+            }
+            if let Ok(Some((path, meta))) = regular_file(req.build_dir, rel)
+                && (!aliases.contains(rel) || seen.insert(file_id(&path, &meta, true)?))
+            {
                 report.collected.push(Collected {
                     path,
-                    bytes,
+                    bytes: meta.len(),
                     reason,
                 });
             }
@@ -604,26 +697,102 @@ pub fn collect(req: &CollectRequest<'_>) -> Result<CollectReport, GcError> {
     Ok(report)
 }
 
+// A shared inode protects every spelling. The preview counts hard
+// links separately because unlinking one leaves the others in place.
+#[cfg(unix)]
+type FileId = (u64, u64, Option<(u64, std::ffi::OsString)>);
+
+#[cfg(unix)]
+fn file_id(path: &Path, meta: &fs::Metadata, per_link: bool) -> Result<FileId, GcError> {
+    use std::os::unix::fs::MetadataExt as _;
+    let link = if per_link && meta.nlink() > 1 {
+        Some(link_id(path, meta.ino()).map_err(io_err(path))?)
+    } else {
+        None
+    };
+    Ok((meta.dev(), meta.ino(), link))
+}
+
+// Only links in the same directory can be one directory entry.
+#[cfg(unix)]
+fn hard_link_dir(path: &Path, meta: &fs::Metadata) -> io::Result<Option<(u64, u64, u64)>> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    if meta.nlink() <= 1 {
+        return Ok(None);
+    }
+    let dir = fs::metadata(path.parent().expect("a product has a parent"))?;
+    Ok(Some((meta.dev(), meta.ino(), dir.ino())))
+}
+
+// On a case-folding volume realpath can preserve the caller's spelling.
+// Use the parent inode and the stored name of this directory entry.
+#[cfg(unix)]
+fn link_id(path: &Path, inode: u64) -> io::Result<(u64, std::ffi::OsString)> {
+    use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _};
+
+    let canonical = cabin_fs::canonicalize(path)?;
+    let parent = canonical.parent().expect("a product has a parent");
+    let dir = fs::metadata(parent)?.ino();
+    let name = canonical.file_name().expect("a product has a name");
+    let mut links = Vec::new();
+    for entry in fs::read_dir(parent)? {
+        let entry = entry?;
+        if entry.ino() == inode {
+            links.push(entry.file_name());
+        }
+    }
+    Ok((dir, link_alias(name, links)?))
+}
+
+#[cfg(unix)]
+fn link_alias(
+    name: &std::ffi::OsStr,
+    mut links: Vec<std::ffi::OsString>,
+) -> io::Result<std::ffi::OsString> {
+    // Normalization and case folding are independent. Even a unique
+    // ASCII case match can identify the wrong link.
+    if links.len() > 1 {
+        links.retain(|s| s == name);
+    }
+    match links.as_slice() {
+        [stored] => Ok(stored.clone()),
+        _ => Err(io::Error::other(
+            "cannot distinguish hard links for the GC preview",
+        )),
+    }
+}
+
+#[cfg(not(unix))]
+fn file_id(path: &Path, _meta: &fs::Metadata, _per_link: bool) -> Result<PathBuf, GcError> {
+    cabin_fs::canonicalize(path).map_err(io_err(path))
+}
+
 /// Remove the product at `rel`: `Some` with its path and size when a
 /// regular file was removed, `None` when nothing Cabin wrote is there
 /// any more.
 fn remove_product(build_dir: &Path, rel: &str) -> io::Result<Option<(PathBuf, u64)>> {
-    let Some((path, bytes)) = regular_file(build_dir, rel)? else {
+    let Some((path, meta)) = regular_file(build_dir, rel)? else {
         return Ok(None);
     };
     match fs::remove_file(&path) {
-        Ok(()) => Ok(Some((path, bytes))),
+        Ok(()) => Ok(Some((path, meta.len()))),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err),
     }
 }
 
-/// The regular file at `rel` under `build_dir` and its length, when
+/// The regular file at `rel` under `build_dir` and its metadata, when
 /// every directory on the way is a real directory.  A symlink or
 /// junction anywhere on the path means it no longer names a file Cabin
 /// wrote, so the answer is `None` and nothing is followed:
 /// `symlink_metadata` reports a link as neither a file nor a directory.
-fn regular_file(build_dir: &Path, rel: &str) -> io::Result<Option<(PathBuf, u64)>> {
+fn regular_file(build_dir: &Path, rel: &str) -> io::Result<Option<(PathBuf, fs::Metadata)>> {
+    Ok(product_or_link(build_dir, rel)?.filter(|(_, meta)| meta.is_file()))
+}
+
+/// The product or the first link below the build directory on the way to it.
+fn product_or_link(build_dir: &Path, rel: &str) -> io::Result<Option<(PathBuf, fs::Metadata)>> {
     let mut path = build_dir.to_path_buf();
     let mut components = rel.split('/').peekable();
     while let Some(component) = components.next() {
@@ -631,10 +800,46 @@ fn regular_file(build_dir: &Path, rel: &str) -> io::Result<Option<(PathBuf, u64)
         let meta = match fs::symlink_metadata(&path) {
             Ok(meta) => meta,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) if err.kind() == io::ErrorKind::InvalidFilename => {
+                // Plans precede creation. An impossible component is absent,
+                // but an overlong full path may still alias a current product.
+                #[cfg(unix)]
+                {
+                    use rustix::fs::{AtFlags, statat};
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    use std::os::unix::fs::OpenOptionsExt as _;
+                    // Searching the parent works even if the caller cannot list it.
+                    let mut options = fs::File::options();
+                    #[cfg(target_os = "linux")]
+                    options.custom_flags(libc::O_PATH | libc::O_DIRECTORY);
+                    #[cfg(target_os = "macos")]
+                    options.custom_flags(libc::O_SEARCH);
+                    let dir = options
+                        .read(true)
+                        .open(path.parent().expect("a product has a parent"))?;
+                    if let Err(cause) = statat(&dir, component, AtFlags::SYMLINK_NOFOLLOW)
+                        && matches!(
+                            io::Error::from(cause).kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::InvalidFilename
+                        )
+                    {
+                        return Ok(None);
+                    }
+                }
+                // NTFS, exFAT and FAT32 limit a single name to 255 UTF-16 units.
+                #[cfg(windows)]
+                if component.encode_utf16().count() > 255 {
+                    return Ok(None);
+                }
+                return Err(err);
+            }
             Err(err) => return Err(err),
         };
+        if meta.is_symlink() {
+            return Ok(Some((path, meta)));
+        }
         if components.peek().is_none() {
-            return Ok(meta.is_file().then_some((path, meta.len())));
+            return Ok(meta.is_file().then_some((path, meta)));
         }
         if !meta.is_dir() {
             return Ok(None);
