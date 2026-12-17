@@ -133,6 +133,39 @@ mod tests {
     }
 
     #[test]
+    fn source_discovery_reports_the_code_and_cause_once() {
+        use cabin_source_discovery::SourceDiscoveryError;
+
+        for (error, cause) in [
+            (
+                SourceDiscoveryError::Walk(std::io::Error::other("unreadable").into()),
+                "unreadable",
+            ),
+            (
+                SourceDiscoveryError::ExcludeNotAbsolute {
+                    path: "src".to_owned(),
+                },
+                "exclude path must be absolute: src",
+            ),
+        ] {
+            let error = anyhow::Error::new(error);
+            let mut stderr = termcolor::Buffer::no_color();
+            deepest_diagnostic(&error)
+                .unwrap()
+                .render(&error, &mut stderr)
+                .unwrap();
+            let text = String::from_utf8(stderr.into_inner()).unwrap();
+            for once in [
+                code::SOURCE_DISCOVERY_ERROR,
+                "source discovery failed",
+                cause,
+            ] {
+                assert_eq!(text.matches(once).count(), 1, "{text}");
+            }
+        }
+    }
+
+    #[test]
     fn plain_error_escapes_control_characters() {
         let mut sink = termcolor::Ansi::new(Vec::new());
         write_plain_error(&mut sink, "bad key `\u{1b}]0;title\u{7}`").unwrap();

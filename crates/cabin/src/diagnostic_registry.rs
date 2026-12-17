@@ -18,7 +18,7 @@
 //! [`crate::error_rendering`] renders the deepest candidate in
 //! the source chain through [`cabin_diagnostics`].
 
-use termcolor::StandardStream;
+use termcolor::WriteColor;
 
 /// A diagnostic recovered from one item in the anyhow source
 /// chain.
@@ -36,7 +36,7 @@ impl DiagnosticCandidate<'_> {
     pub(crate) fn render(
         &self,
         root: &anyhow::Error,
-        stderr: &mut StandardStream,
+        stderr: &mut dyn WriteColor,
     ) -> std::io::Result<()> {
         match self {
             Self::Rich(diag) => cabin_diagnostics::render(*diag, stderr),

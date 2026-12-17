@@ -8,7 +8,7 @@
 //! - **Stable codes.** Diagnostic codes
 //!   (`cabin::workspace::manifest_not_found`,
 //!   `cabin::config::load_failed`, …) are stable across releases.
-//!   [`code`] holds the ones the CLI attaches as a `&str`.
+//!   [`code`] exposes stable string constants for matching them.
 //! - **Rendering.** [`render`] walks a [`miette::Diagnostic`]
 //!   and emits the report through miette's `fancy`
 //!   `GraphicalReportHandler`: source-spanned diagnostics get
@@ -37,12 +37,10 @@ pub use miette;
 ///
 /// Codes look like `cabin::<area>::<symbol>`.  They are
 /// embedded in error reports for users and tooling to match
-/// on.  This module holds the codes the CLI attaches as a
-/// `&str` (through [`CodedMessage`]).  A typed error deriving
-/// [`miette::Diagnostic`] spells its code in
-/// `#[diagnostic(code(...))]`, which takes a bareword path
-/// token and cannot reference a constant, so a code used both
-/// ways (`cabin::resolver::error`) is written in both places.
+/// on.  The CLI can attach a constant through [`CodedMessage`].
+/// A typed error deriving [`miette::Diagnostic`] also spells
+/// out the code in `#[diagnostic(code(...))]`, which takes a
+/// bareword path and cannot reference a constant.
 pub mod code {
     /// Fallback for config discovery, read, parse, and validation
     /// failures.
