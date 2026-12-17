@@ -77,6 +77,7 @@ pub struct TargetNode {
 
 /// One resolved dependency edge of the compatibility graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verus_verify]
 pub struct TargetEdge {
     /// Index of the depended-on target in the node slice.
     pub to: usize,
@@ -115,6 +116,7 @@ pub struct DeclarationSites {
 
 /// `R_L` for one target across both languages, with provenance.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct EffectiveTarget {
     /// D10: `R_C(t)`.
     pub c: Effective<CStandard>,
@@ -126,6 +128,11 @@ impl EffectiveTarget {
     /// The bare requirement pair for D13 edge-compatibility
     /// checks (`cabin_core::standard_compatibility::edge_compatible`).
     #[must_use]
+    #[verus_spec(pair =>
+        ensures
+            pair.c == self.c.requirement,
+            pair.cxx == self.cxx.requirement,
+    )]
     pub fn requirements(&self) -> EffectiveRequirements {
         EffectiveRequirements {
             c: self.c.requirement,
@@ -149,6 +156,7 @@ impl EffectiveTarget {
 ///   both pointers, naming the clashing lower- and upper-bound
 ///   contributions.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct Effective<S> {
     /// D10: the effective requirement `R_L(t)`.
     pub requirement: Requirement<S>,
@@ -166,6 +174,7 @@ pub struct Effective<S> {
 /// `ReqOf` when it attains the bound, and otherwise the first
 /// attaining public dependency in declaration order.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub enum Attained {
     /// The target's own `ReqOf` (D9) attains the bound; the
     /// chain ends here.
@@ -178,6 +187,15 @@ pub enum Attained {
 
 /// The declaration-shaped end of a provenance chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
+// The pointer proofs stop at the declaration. Its manifest path,
+// optional source span and declaration kind are opaque.
+#[cfg_attr(verus_only, verifier::external_body)]
+#[verus_verify(
+    external_derive(Debug),
+    external_derive(Clone),
+    external_derive(PartialEq),
+    external_derive(Eq)
+)]
 pub struct Origin {
     /// Which D9 row produced the requirement.
     pub source: ReqOfSource,
@@ -203,10 +221,7 @@ pub struct Origin {
 pub fn effective_requirements(targets: &[TargetNode]) -> Vec<EffectiveTarget> {
     let graph: Vec<Vec<usize>> = targets
         .iter()
-        .map(|target| {
-            let public = target.deps.iter().filter(|edge| edge.public);
-            public.map(|edge| edge.to).collect()
-        })
+        .map(|target| public_edges(&target.deps))
         .collect();
     let c = effective(targets, &graph, req_of_c_with_source, |sites| {
         (sites.decl_c.as_ref(), sites.impl_c.as_ref())
@@ -214,9 +229,60 @@ pub fn effective_requirements(targets: &[TargetNode]) -> Vec<EffectiveTarget> {
     let cxx = effective(targets, &graph, req_of_cxx_with_source, |sites| {
         (sites.decl_cxx.as_ref(), sites.impl_cxx.as_ref())
     });
-    let pairs = c.into_iter().zip(cxx);
-    pairs.map(|(c, cxx)| EffectiveTarget { c, cxx }).collect()
+    pair_languages(c, cxx)
 }
+
+verus! {
+
+spec fn public_ids(edges: Seq<TargetEdge>) -> Seq<usize> {
+    edges.filter(|e: TargetEdge| e.public).map_values(|e: TargetEdge| e.to)
+}
+
+/// D10 follows exactly the public subsequence, including duplicates
+/// in declaration order for the provenance tie-break.
+fn public_edges(edges: &[TargetEdge]) -> (ids: Vec<usize>)
+    ensures
+        ids@ == public_ids(edges@),
+{
+    reveal(Seq::<_>::filter);
+    let mut ids = Vec::new();
+    for edge in iter: edges
+        invariant
+            ids@ == public_ids(edges@.take(iter.index())),
+    {
+        if edge.public {
+            ids.push(edge.to);
+        }
+        proof {
+            let prefix = edges@.take(iter.index() + 1);
+            assert(prefix.drop_last() =~= edges@.take(iter.index()));
+            assert(prefix.last() == *edge);
+            reveal(Seq::<_>::filter);
+            assert(public_ids(prefix) =~= ids@);
+        };
+    }
+    assert(edges@.take(edges@.len() as int) =~= edges@);
+    ids
+}
+
+fn pair_languages(c: Vec<Effective<CStandard>>, cxx: Vec<Effective<CxxStandard>>)
+    -> (pairs: Vec<EffectiveTarget>)
+    ensures
+        pairs@.len() == if c@.len() <= cxx@.len() { c@.len() } else { cxx@.len() },
+        forall|i: int| 0 <= i < pairs@.len() ==> {
+            &&& (#[trigger] pairs@[i]).c == c@[i]
+            &&& pairs@[i].cxx == cxx@[i]
+        },
+{
+    let pairs = c.into_iter().zip(cxx);
+    pairs.map(|p: (Effective<CStandard>, Effective<CxxStandard>)| -> (target: EffectiveTarget)
+        ensures target.c == p.0, target.cxx == p.1,
+    {
+        EffectiveTarget { c: p.0, cxx: p.1 }
+    }).collect()
+}
+
+} // verus!
 
 /// `R_L` of every target for one language: [`compose`] over the
 /// targets' own requirements, with each attaining contributor turned
@@ -250,6 +316,8 @@ fn effective<S: Copy + Ord>(
             targets[cycle[0]].name
         )
     });
+    // `compose` preserves the node indices. Each pointer must keep
+    // its side and its dependency index for the provenance walks.
     let effective = composed.into_iter().enumerate().map(|(index, composed)| {
         let attained = |from| match from {
             Contributor::Own => {
@@ -342,6 +410,7 @@ fn provenance<'a, S: Copy + 'a>(
     target: usize,
     of: impl Fn(&'a EffectiveTarget) -> &'a Effective<S> + Copy,
 ) -> RequirementProvenance<'a> {
+    // `Composed::has_origins` excludes an upper pointer alone.
     let start = of(&results[target]);
     match (&start.min_attained, &start.max_attained) {
         (None, None) => RequirementProvenance::Unconstrained,
@@ -371,7 +440,9 @@ fn provenance<'a, S: Copy + 'a>(
 
 /// Follow one bound's parent pointers from the last node of `path`
 /// to its `Own` origin.  Every node on a bound chain stores a
-/// pointer for that bound (the bound propagated through it).
+/// pointer for that bound: `credited` points at a contribution
+/// attaining that endpoint, and `has_origins` supplies its pointer.
+/// The caller starts with the target or the prefix to a clash.
 fn walk_bound<'a, S: 'a>(
     results: &'a [EffectiveTarget],
     mut path: Vec<usize>,
@@ -397,7 +468,9 @@ fn walk_bound<'a, S: 'a>(
 /// `Own` origin (a declared `"none"` or the strict cross-language
 /// default) or reaches a node whose forbidden arose from an empty
 /// intersection - the walk then forks into that node's two bound
-/// chains, keeping the shared prefix.
+/// chains, keeping the shared prefix. Before the fork, `credited`
+/// follows the first forbidden contribution, which `has_origins`
+/// gives a lower pointer. Each step goes down a public DAG edge.
 fn walk_forbidden<'a, S: Copy + 'a>(
     results: &'a [EffectiveTarget],
     target: usize,
@@ -456,7 +529,7 @@ pub open spec fn reached_accept<S: Ord>(
 
 /// Every node `node` reaches that `own` has a requirement for has one
 /// that `holds`.
-pub open spec fn reached_all<S: Ord>(
+spec fn reached_all<S: Ord>(
     graph: Seq<Vec<usize>>,
     own: Seq<Requirement<S>>,
     node: usize,
@@ -466,12 +539,12 @@ pub open spec fn reached_all<S: Ord>(
 }
 
 /// Imposing nothing.
-pub open spec fn unconstrained<S>() -> spec_fn(Requirement<S>) -> bool {
+spec fn unconstrained<S>() -> spec_fn(Requirement<S>) -> bool {
     |requirement: Requirement<S>| requirement is Unconstrained
 }
 
 /// Unbounded above: nothing, or a minimum alone.
-pub open spec fn open_above<S>() -> spec_fn(Requirement<S>) -> bool {
+spec fn open_above<S>() -> spec_fn(Requirement<S>) -> bool {
     |requirement: Requirement<S>| requirement is Unconstrained || requirement is Min
 }
 
