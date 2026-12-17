@@ -48,14 +48,9 @@ use vstd::std_specs::btree::btree_set_inv;
 /// combinators.  Equality and ordering are structural, so
 /// identical expressions always compare equal regardless of
 /// whitespace or quote style in the original source.
-// The recursive derives traverse the AST through Box and Vec. The
-// proofs below use pattern matching and structural descent only.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[verus_verify(
-    external_derive(Debug),
-    external_derive(Clone),
-    external_derive(PartialEq)
-)]
+// The recursive Debug and PartialEq derives traverse the AST through Box and Vec.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[verus_verify(external_derive(Debug), external_derive(PartialEq))]
 pub enum Condition {
     /// `key = "value"`.  The key is restricted to the
     /// [`ConditionKey`] set; the value is a free-form ASCII
@@ -100,6 +95,89 @@ pub enum Condition {
 }
 
 verus! {
+
+/// Structural equality of independent trees, including child order
+/// and multiplicity. Vec allocations need not be identical.
+pub open spec fn same_condition(a: Condition, b: Condition) -> bool
+    decreases a,
+{
+    match (a, b) {
+        (Condition::KeyValue { key, value }, Condition::KeyValue { key: k, value: v }) =>
+            key == k && value@ == v@,
+        (Condition::Feature(x), Condition::Feature(y)) => x@ == y@,
+        (Condition::CompilerFamily { slot, family }, Condition::CompilerFamily { slot: s, family: f }) =>
+            slot == s && family == f,
+        (Condition::CompilerVersionReq { slot, req }, Condition::CompilerVersionReq { slot: s, req: r }) =>
+            slot == s && req@ == r@,
+        (Condition::Not(x), Condition::Not(y)) => same_condition(*x, *y),
+        (Condition::All(xs), Condition::All(ys)) =>
+            xs@.len() == ys@.len() && forall|i: int| 0 <= i < xs@.len() ==>
+                same_condition(#[trigger] xs@[i], ys@[i]),
+        (Condition::Any(xs), Condition::Any(ys)) =>
+            xs@.len() == ys@.len() && forall|i: int| 0 <= i < xs@.len() ==>
+                same_condition(#[trigger] xs@[i], ys@[i]),
+        _ => false,
+    }
+}
+
+// A conditional table can feed several targets. Each receives a copy
+// of the parsed predicate, including all its nested clauses.
+impl Clone for Condition {
+    #[verifier::loop_isolation(false)]
+    fn clone(&self) -> (copy: Self)
+        ensures
+            same_condition(*self, copy),
+        decreases self,
+    {
+        match self {
+            Self::KeyValue { key, value } => Self::KeyValue { key: *key, value: value.clone() },
+            Self::Feature(name) => Self::Feature(name.clone()),
+            Self::CompilerFamily { slot, family } =>
+                Self::CompilerFamily { slot: *slot, family: *family },
+            Self::CompilerVersionReq { slot, req } =>
+                Self::CompilerVersionReq { slot: *slot, req: req.clone() },
+            Self::Not(inner) => Self::Not(Box::new((**inner).clone())),
+            Self::All(items) | Self::Any(items) => {
+                let mut copies = Vec::with_capacity(items.len());
+                for child in iter: items
+                    invariant
+                        copies@.len() == iter.index(),
+                        forall|i: int| 0 <= i < iter.index() ==>
+                            same_condition(items@[i], #[trigger] copies@[i]),
+                {
+                    copies.push(child.clone());
+                }
+                if matches!(self, Self::All(_)) { Self::All(copies) } else { Self::Any(copies) }
+            },
+        }
+    }
+}
+
+/// A copied condition gates the same platform sources and passes
+/// exactly the same checks for forbidden leaves.
+pub proof fn lemma_same_platform(a: Condition, b: Condition, p: TargetPlatform)
+    requires
+        same_condition(a, b),
+    ensures
+        mentions(a, true) == mentions(b, true),
+        mentions(a, false) == mentions(b, false),
+        platform_only(a) ==> applies(a, p) == applies(b, p),
+    decreases a,
+{
+    match (a, b) {
+        (Condition::Not(x), Condition::Not(y)) => lemma_same_platform(*x, *y, p),
+        (Condition::All(xs), Condition::All(ys)) | (Condition::Any(xs), Condition::Any(ys)) => {
+            assert forall|i: int| #![trigger xs@[i]] #![trigger ys@[i]] 0 <= i < xs@.len() implies {
+                &&& mentions(xs@[i], true) == mentions(ys@[i], true)
+                &&& mentions(xs@[i], false) == mentions(ys@[i], false)
+                &&& platform_only(xs@[i]) ==> applies(xs@[i], p) == applies(ys@[i], p)
+            } by {
+                lemma_same_platform(xs@[i], ys@[i], p);
+            }
+        },
+        _ => {},
+    }
+}
 
 /// The platform-only tables reject a reference even when it is
 /// negated or an earlier child decides the whole expression.
@@ -1903,7 +1981,7 @@ mod tests {
     }
 
     #[test]
-    fn display_round_trips_through_parse_inner() {
+    fn copied_conditions_round_trip_through_display_and_parse_inner() {
         for raw in [
             r#"os = "linux""#,
             r#"feature = "simd""#,
@@ -1919,9 +1997,11 @@ mod tests {
             r#"all(cxx = "clang", cxx_version = ">=18")"#,
             r#"not(cxx = "msvc")"#,
             r#"all(cxx = "apple-clang", os = "macos")"#,
+            r#"any(cc = "clang", all(feature = "simd", not(cxx_version = ">=18")), cc = "clang")"#,
         ] {
             let cond = Condition::parse_inner(raw).unwrap();
-            let rendered = cond.to_string();
+            let copy = cond.clone();
+            let rendered = copy.to_string();
             assert_eq!(rendered, raw, "round-trip should be byte-identical");
             let again = Condition::parse_inner(&rendered).unwrap();
             assert_eq!(cond, again);
