@@ -789,7 +789,9 @@ mod tests {
     fn a_redirect_target_is_named_without_its_query() {
         let cut = serve_raw(|stream| {
             let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nab");
-            let _ = stream.shutdown(std::net::Shutdown::Both);
+            // Shutting down the unread request can reset the connection on
+            // Windows before the client receives the status line.
+            let _ = stream.shutdown(std::net::Shutdown::Write);
         });
         let (server, base) = serve(move |origin, path, count| {
             let location = |to: String| Some(("Location", to));
