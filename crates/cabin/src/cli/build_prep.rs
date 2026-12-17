@@ -666,6 +666,7 @@ pub(crate) fn prepare_workspace_with(
         dev_for: &dev_for,
     })?;
     let has_versioned = seed.has_versioned_deps();
+    let mut selected_edges = BTreeSet::new();
 
     let (registry, lockfile_pinned, checksums, activated_patches, registry_scripts) =
         if has_versioned {
@@ -708,8 +709,10 @@ pub(crate) fn prepare_workspace_with(
                 dev_for: &dev_for,
                 candidates,
             })?;
+            let sources = pipeline.registry_sources();
+            selected_edges = pipeline.selected_edges;
             (
-                pipeline.registry_sources(),
+                sources,
                 pipeline.lockfile_pinned,
                 pipeline
                     .fetched
@@ -847,6 +850,25 @@ pub(crate) fn prepare_workspace_with(
             "feature resolution enables dependency `{name}`, which dependency resolution did not select"
         );
     }
+    // Another edge can supply the same package. The declaration itself
+    // must be selected, even if the index listed it as mandatory.
+    if has_versioned {
+        for features in [&seed.features, &seed.build_features] {
+            selected_edges.extend(features.enabled_optional_edges(probe_graph, None));
+        }
+        if let Some((package, kind, dependency)) = feature_resolution
+            .enabled_optional_edges(&graph, Some(&platform))
+            .chain(build_features.enabled_optional_edges(&graph, Some(&build_machine)))
+            .find(|edge| !selected_edges.contains(edge))
+        {
+            bail!(cabin_feature::FeatureResolverError::UnselectedDependency {
+                package,
+                kind,
+                dependency,
+            });
+        }
+    }
+
     // The exact links-uniqueness check.  The final graph is the
     // only place every claimant exists as a loaded manifest -
     // fetched registry packages and activated forks alike -
