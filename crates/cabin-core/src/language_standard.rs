@@ -881,6 +881,7 @@ impl<'de, S: Deserialize<'de> + StandardLevel> Deserialize<'de> for InterfaceReq
 /// accessors treat it as absent - both cases are unreachable
 /// post-loader under the rewrite invariant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verus_verify]
 pub enum StandardDeclaration<S> {
     /// Literal value written in this manifest → source `package`
     /// (or `target` for a target-level field).
@@ -948,6 +949,7 @@ impl<'de, S: Deserialize<'de>> Deserialize<'de> for StandardDeclaration<S> {
 /// `"if-available"` existed serialize unchanged, and a reader that
 /// predates it fails on the string instead of reading it as `false`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[verus_verify]
 pub enum GnuExtensions {
     #[default]
     Off,
@@ -1016,6 +1018,7 @@ impl<'de> Deserialize<'de> for GnuExtensions {
 /// GNU-extension compiler flag spellings only and never participates
 /// in interface compatibility.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct LanguageStandardSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub c_standard: Option<StandardDeclaration<CStandard>>,
@@ -1107,6 +1110,7 @@ pub fn effective_gnu_extensions(
 /// on `[package]`.  Plain values only - the opt-in marker is not
 /// accepted on the `[workspace]` table itself.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[verus_verify(external_derive(Serialize))]
 pub struct WorkspaceStandardDefaults {
     #[serde(rename = "c-standard", skip_serializing_if = "Option::is_none")]
     pub c_standard: Option<CStandard>,

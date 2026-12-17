@@ -1415,6 +1415,40 @@ interface-cxx-standard = { workspace = true }
 }
 
 #[test]
+fn workspace_standard_error_names_first_missing_field_in_member() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[workspace]
+members = ["app"]
+c-standard = "c17"
+"#,
+        )
+        .unwrap();
+    let member = dir.child("app/cabin.toml");
+    member
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+interface-c-standard = { workspace = true }
+cxx-standard = { workspace = true }
+c-standard = { workspace = true }
+"#,
+        )
+        .unwrap();
+    let manifest = canonicalize(member.path()).unwrap();
+    assert_matches!(
+        load_workspace(dir.path().join("cabin.toml")),
+        Err(WorkspaceError::UnresolvedWorkspaceStandard {
+            package,
+            field: "cxx-standard",
+            path,
+        }) if package == "app" && path == manifest
+    );
+}
+
+#[test]
 fn root_package_may_opt_into_its_own_workspace_standards() {
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")
