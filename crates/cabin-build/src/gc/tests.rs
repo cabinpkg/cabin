@@ -159,6 +159,34 @@ fn idle_days_and_clock_jumps_age_nothing() {
 }
 
 #[test]
+fn the_count_of_active_days_stops_at_its_last_value() {
+    let fx = Fixture::new();
+    fx.build(DAY, &[OLD_OBJ]);
+    let state = fx.build_dir().join(CATALOG_DIR).join(STATE_FILE);
+    store(
+        &state,
+        &State {
+            version: FORMAT_VERSION,
+            day: DAY,
+            index: u64::MAX - 1,
+            collected: u64::MAX - 1,
+            plans: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert!(fx.build(DAY + 1, &[NEW_OBJ]));
+    assert_eq!(fx.collected(&fx.collect(max_age(1), false)), [OLD_OBJ]);
+    assert!(!fx.build(DAY + 2, &[APP]));
+    assert!(!fx.build(DAY + 3, &[APP]));
+    assert!(fx.collect(max_age(1), false).collected.is_empty());
+    fx.file(NEW_OBJ).assert(predicate::path::exists());
+    let Ok(Loaded::Ok(state)) = load::<State>(&state) else {
+        panic!("the state cannot be read");
+    };
+    assert_eq!(state.index, u64::MAX);
+}
+
+#[test]
 fn a_spelling_that_differs_only_in_case_counts_as_used() {
     let fx = Fixture::new();
     let old = "dev/packages/app/obj/app/src/Util.cc.o";
