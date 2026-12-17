@@ -6699,7 +6699,18 @@ fn a_build_script_compiles_within_the_standards_its_libraries_accept() {
 /// its object apart from that of a declared source at the same path.
 #[test]
 fn what_a_build_script_reported_applies_to_its_target() {
-    let mut codec = target("codec", TargetKind::Library, &["src/codec.c"], &[]);
+    let mut codec = target(
+        "codec",
+        TargetKind::Library,
+        &["src/codec.c", "src/unix.cc"],
+        &[],
+    );
+    codec
+        .conditional_sources
+        .push(cabin_core::ConditionalSources {
+            condition: cabin_core::Condition::parse_cfg(r#"cfg(family = "unix")"#).unwrap(),
+            sources: vec![codec.sources.pop().unwrap()],
+        });
     let avx2 = vec![cabin_core::InstructionSet::Avx2];
     codec.instruction_sets = [(Utf8PathBuf::from("src/codec.c"), avx2.clone())].into();
     let package = Package::new(
@@ -6757,6 +6768,10 @@ fn what_a_build_script_reported_applies_to_its_target() {
                 &format!("{demo}/obj/codec/src/codec.c.o")
             ),
             paths(
+                "/abs/demo/src/unix.cc",
+                &format!("{demo}/obj/codec/src/unix.cc.o")
+            ),
+            paths(
                 &format!("{demo}/.build-script/out/src/codec.c"),
                 &format!("{demo}/.build-script/obj/codec/src/codec.c.o")
             ),
@@ -6771,7 +6786,7 @@ fn what_a_build_script_reported_applies_to_its_target() {
             .iter()
             .map(|compile| compile.arguments.instruction_sets.clone())
             .collect::<Vec<_>>(),
-        [avx2, Vec::new(), Vec::new()]
+        [avx2, Vec::new(), Vec::new(), Vec::new()]
     );
     let [app] = app.as_slice() else {
         panic!("one compile for `app`: {app:?}");
