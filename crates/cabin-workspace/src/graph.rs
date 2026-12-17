@@ -1,11 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
+use vstd::prelude::{verus_spec, verus_verify};
+
 use cabin_core::standard_compatibility::{ConsumerStandards, dependency_attributes};
 use cabin_core::{
-    CStandard, CompilerWrapperRequest, Condition, ConditionContext, CxxStandard, DependencyKind,
-    Package, PackageName, PatchManifestSettings, ProfileDefinition, ProfileName, TargetName,
-    TargetPlatform, ToolchainSettings, resolve_language_standards,
+    CStandard, CompilerWrapperRequest, Condition, CxxStandard, DependencyKind, Package,
+    PackageName, PatchManifestSettings, ProfileDefinition, ProfileName, TargetName, TargetPlatform,
+    ToolchainSettings, resolve_language_standards,
 };
 
 /// Root-manifest policy settings that apply workspace-wide even
@@ -250,6 +252,7 @@ pub struct WorkspacePackage {
 /// whatever their condition, and consumers that build for one
 /// platform filter with [`DependencyEdge::matches_platform`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct DependencyEdge {
     /// Index of the depended-on package in [`PackageGraph::packages`].
     pub index: usize,
@@ -270,10 +273,18 @@ pub struct DependencyEdge {
 
 impl DependencyEdge {
     /// Whether this edge's condition, if any, holds on `platform`.
+    #[verus_spec(active =>
+        ensures match self.condition {
+            None => active,
+            Some(c) => cabin_core::condition::platform_only(c)
+                ==> active == cabin_core::condition::applies(c, *platform),
+        },
+    )]
     pub fn matches_platform(&self, platform: &TargetPlatform) -> bool {
-        self.condition
-            .as_ref()
-            .is_none_or(|condition| condition.evaluate(&ConditionContext::platform_only(platform)))
+        match &self.condition {
+            None => true,
+            Some(condition) => condition.on_platform(platform),
+        }
     }
 }
 

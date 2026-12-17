@@ -481,9 +481,10 @@ impl Condition {
         }
     }
 
-    /// No compiler identity is available in a platform-only table, so
-    /// the version callback is unreachable even for a malformed condition.
-    pub(crate) fn on_platform(&self, platform: &TargetPlatform) -> (yes: bool)
+    /// Evaluate a condition from a table that rejects feature and
+    /// compiler predicates, such as a dependency table. With no compiler
+    /// identity the version callback is unreachable even for malformed input.
+    pub fn on_platform(&self, platform: &TargetPlatform) -> (yes: bool)
         ensures
             platform_only(*self) ==> yes == applies(*self, *platform),
     {

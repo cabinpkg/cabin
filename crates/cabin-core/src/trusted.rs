@@ -1,7 +1,5 @@
-//! The shared opaque Camino path types and the stability of an extension
-//! read on the same path. Verus needs one specification per type, including
-//! both the owned path and its `Deref` target. Nothing in this trusted
-//! module may refer to the rest of the crate.
+//! Shared opaque types and the stability of a path extension read.
+//! Nothing in this trusted module may refer to the rest of the crate.
 
 use camino::{Utf8Path, Utf8PathBuf};
 use vstd::prelude::*;
@@ -15,6 +13,12 @@ pub struct ExUtf8Path(Utf8Path);
 #[verifier::external_type_specification]
 #[verifier::external_body]
 pub struct ExUtf8PathBuf(Utf8PathBuf);
+
+/// A dependency carries its version requirement through platform
+/// selection. No parsing, comparison or matching behavior is assumed.
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExVersionReq(semver::VersionReq);
 
 /// Camino delegates to `Path::extension` on the same immutable
 /// path. Only the stability of that observation is assumed.
