@@ -271,13 +271,12 @@ platform `--target <triple>` names.
 
 ## Errors
 
-Errors are rendered without referring to internal step numbers.  Examples (the precise wording lives
-in the manifest / index error types):
+`cabin metadata`, `cabin resolve`, and `cabin build` stop while reading the manifest for the errors
+below. These messages omit line numbers. Use the `cfg(...)` expression in the message to find the
+conditional table in `cabin.toml`.
 
-- "invalid `cfg(...)` expression in `[target.' ...'.dependencies]`: unknown key `host_endian`"
-- "`cfg(...)` expressions do not accept `workspace = true` - declare the dependency in
-  `[workspace.dependencies]` and use `dep = { workspace = true }` outside any `target.cfg` table"
-- "expected double-quoted string after `os =`"
-
-The CLI surfaces them through the same channel as ordinary manifest errors: `cabin metadata`, `cabin
-resolve`, and `cabin build` all stop early and report the offending line.
+- For an unknown key such as `host_endian`, Cabin lists the supported keys.
+- For an unquoted value such as `cfg(os = linux)`, put the value in double quotes, as in
+  `cfg(os = "linux")`.
+- For `workspace = true` inside a conditional table, Cabin also names the dependency. Declare it
+  directly in that table or [inherit it unconditionally](#manifest-syntax).
