@@ -4,6 +4,9 @@ use cabin_fs::path::PortabilityViolation;
 use camino::Utf8PathBuf;
 
 use serde::{Deserialize, Serialize};
+use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::std_specs::iter::IteratorSpec;
 
 use crate::build_flags::ProfileSettings;
 use crate::compiler_wrapper::CompilerWrapperRequest;
@@ -858,10 +861,114 @@ impl InstructionSet {
 /// only on platforms where `condition` holds.  The condition is
 /// platform-only; the parser rejects feature and compiler leaves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct ConditionalSources {
     pub condition: Condition,
     pub sources: Vec<Utf8PathBuf>,
 }
+
+verus! {
+
+spec fn platform_rows(rows: Seq<ConditionalSources>) -> bool {
+    forall|i: int| 0 <= i < rows.len()
+        ==> crate::condition::platform_only(#[trigger] rows[i].condition)
+}
+
+/// The additional lists in manifest order, retaining every occurrence.
+spec fn matching<'a>(rows: Seq<ConditionalSources>, start: int, p: TargetPlatform) -> Seq<&'a Utf8PathBuf>
+    recommends
+        0 <= start,
+        forall|i: int| start <= i < rows.len()
+            ==> crate::condition::platform_only(#[trigger] rows[i].condition),
+    decreases rows.len() - start,
+{
+    if start >= rows.len() {
+        Seq::empty()
+    } else {
+        let tail = matching(rows, start + 1, p);
+        if crate::condition::applies(rows[start].condition, p) {
+            rows[start].sources@.as_ref() + tail
+        } else {
+            tail
+        }
+    }
+}
+
+struct Sources<'a> {
+    current: &'a [Utf8PathBuf],
+    rows: &'a [ConditionalSources],
+    start: usize,
+    platform: &'a TargetPlatform,
+}
+
+impl<'a> Sources<'a> {
+    spec fn rest(&self) -> Seq<&'a Utf8PathBuf> {
+        self.current@.as_ref() + matching(self.rows@, self.start as int, *self.platform)
+    }
+
+    fn new(
+        base: &'a [Utf8PathBuf], rows: &'a [ConditionalSources], platform: &'a TargetPlatform,
+    ) -> (it: Self)
+        ensures
+            platform_rows(rows@) ==> (
+                it.obeys_prophetic_iter_laws()
+                && it.remaining() == base@.as_ref() + matching(rows@, 0, *platform)
+            ),
+    {
+        Self { current: base, rows, start: 0, platform }
+    }
+}
+
+#[cfg(verus_only)]
+impl<'a> vstd::std_specs::iter::IteratorSpecImpl for Sources<'a> {
+    closed spec fn obeys_prophetic_iter_laws(&self) -> bool {
+        platform_rows(self.rows@)
+    }
+
+    #[verifier::prophetic]
+    closed spec fn remaining(&self) -> Seq<Self::Item> {
+        self.rest()
+    }
+
+    #[verifier::prophetic]
+    closed spec fn produces(&self) -> Seq<bool> {
+        Seq::new(self.rest().len(), |_: int| true)
+    }
+
+    closed spec fn decrease(&self) -> Option<nat> {
+        Some(self.rest().len())
+    }
+
+    #[verifier::prophetic]
+    closed spec fn peek(&self, index: int) -> Option<Self::Item> {
+        if 0 <= index < self.rest().len() { Some(self.rest()[index]) } else { None }
+    }
+}
+
+impl<'a> Iterator for Sources<'a> {
+    type Item = &'a Utf8PathBuf;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.current.is_empty() && self.start < self.rows.len()
+            invariant
+                self.rows == old(self).rows,
+                self.platform == old(self).platform,
+                platform_rows(self.rows@) ==> self.rest() == old(self).rest(),
+            decreases self.rows@.len() - self.start,
+        {
+            let row = &self.rows[self.start];
+            self.start += 1;
+            if row.condition.on_platform(self.platform) {
+                self.current = &row.sources;
+            }
+        }
+        let (first, tail) = self.current.split_first()?;
+        self.current = tail;
+        Some(first)
+    }
+}
+
+} // verus!
 
 /// One `[target.'cfg(...)'.interface-defines]` entry: interface
 /// definitions a library's consumers compile with only on platforms
@@ -908,13 +1015,7 @@ impl Target {
         &'a self,
         platform: &'a TargetPlatform,
     ) -> impl Iterator<Item = &'a Utf8PathBuf> {
-        let ctx = ConditionContext::platform_only(platform);
-        self.sources.iter().chain(
-            self.conditional_sources
-                .iter()
-                .filter(move |c| c.condition.evaluate(&ctx))
-                .flat_map(|c| &c.sources),
-        )
+        Sources::new(&self.sources, &self.conditional_sources, platform)
     }
 
     /// The subset of this target's `required-features` that is not
@@ -1697,6 +1798,33 @@ mod tests {
                 "expected InstructionSetsForUnknownSource for {path}, got {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn sources_for_appends_every_matching_list_in_order() {
+        let mut t = target("lib", TargetKind::Library, &[]);
+        t.sources = vec!["base.c".into(), "base.cpp".into()];
+        for (condition, paths) in [
+            (r#"cfg(os = "linux")"#, &["one.cc", "two.c"][..]),
+            (r#"cfg(os = "windows")"#, &["skip.c"][..]),
+            (r#"cfg(arch = "aarch64")"#, &[][..]),
+            (r#"cfg(not(os = "windows"))"#, &["three.S", "one.cc"][..]),
+        ] {
+            t.conditional_sources.push(ConditionalSources {
+                condition: Condition::parse_cfg(condition).unwrap(),
+                sources: paths.iter().map(Utf8PathBuf::from).collect(),
+            });
+        }
+        let platform = TargetPlatform {
+            os: "linux".into(),
+            arch: "aarch64".into(),
+            ..TargetPlatform::current()
+        };
+        let paths: Vec<_> = t.sources_for(&platform).map(|p| p.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["base.c", "base.cpp", "one.cc", "two.c", "three.S", "one.cc"]
+        );
     }
 
     /// The unconditional list, then each matching conditional list in

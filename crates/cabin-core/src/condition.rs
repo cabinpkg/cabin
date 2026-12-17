@@ -280,6 +280,15 @@ impl Condition {
         }
     }
 
+    /// No compiler identity is available in a platform-only table, so
+    /// the version callback is unreachable even for a malformed condition.
+    pub(crate) fn on_platform(&self, platform: &TargetPlatform) -> (yes: bool)
+        ensures
+            platform_only(*self) ==> yes == applies(*self, *platform),
+    {
+        self.evaluate_with(&ConditionContext::platform_only(platform), &|_: &str, _, _, _| false)
+    }
+
     /// Whether this condition references any `feature = "..."`
     /// leaf.  Used by the manifest layer to reject feature
     /// conditions on dependency tables (where they would be
@@ -772,13 +781,25 @@ pub struct ConditionContext<'a> {
     pub cxx: Option<&'a crate::compiler::CompilerIdentity>,
 }
 
-static EMPTY_FEATURES: BTreeSet<String> = BTreeSet::new();
+verus! {
+
+exec static EMPTY_FEATURES: BTreeSet<String>
+    ensures EMPTY_FEATURES@ == Set::<String>::empty(),
+{
+    BTreeSet::new()
+}
 
 impl<'a> ConditionContext<'a> {
     /// Evaluate without features or detected compilers. The manifest
     /// and index loaders reject both kinds of predicate on dependencies.
     /// Toolchain selection and conditional sources have the same restriction.
-    pub fn platform_only(platform: &'a TargetPlatform) -> Self {
+    pub fn platform_only(platform: &'a TargetPlatform) -> (ctx: Self)
+        ensures
+            ctx.platform == platform,
+            ctx.features@ == Set::<String>::empty(),
+            ctx.cc is None,
+            ctx.cxx is None,
+    {
         Self {
             platform,
             features: &EMPTY_FEATURES,
@@ -786,7 +807,11 @@ impl<'a> ConditionContext<'a> {
             cxx: None,
         }
     }
+}
 
+} // verus!
+
+impl<'a> ConditionContext<'a> {
     /// Platform + enabled-feature evaluation (no detected
     /// compilers attached yet).
     pub fn with_features(platform: &'a TargetPlatform, features: &'a BTreeSet<String>) -> Self {
