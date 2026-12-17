@@ -224,6 +224,18 @@ impl PackageName {
     }
 }
 
+verus! {
+
+pub open spec fn path_safe_name(bytes: Seq<u8>) -> bool {
+    &&& bytes.len() > 0
+    &&& forall|i: int| 0 <= i < bytes.len() ==> {
+        ||| package_alphanumeric(#[trigger] bytes[i])
+        ||| b'A' <= bytes[i] <= b'Z'
+        ||| bytes[i] == b'_'
+        ||| i > 0 && (bytes[i] == b'-' || bytes[i] == b'.')
+    }
+}
+
 /// Single-component path-safety predicate.
 ///
 /// A name passes when it is safe to use, all at once, as
@@ -263,21 +275,27 @@ impl PackageName {
 /// - A trailing `.` and a Windows device stem (`CON`, `NUL`, ...)
 ///   pass; [`TargetName::new`] rejects them separately through
 ///   [`cabin_fs::path::component_portability`].
-pub fn is_path_safe_name(name: &str) -> bool {
-    if name.is_empty() {
+pub fn is_path_safe_name(name: &str) -> (valid: bool)
+    ensures
+        valid == path_safe_name(name.spec_bytes()),
+{
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || matches!(bytes[0], b'.' | b'-') {
         return false;
     }
-    if name == "." || name == ".." {
-        return false;
+    for &b in chars: bytes
+        invariant
+            bytes@ == name.spec_bytes(),
+            forall|i: int| 0 <= i < chars.index() ==>
+                package_alphanumeric(#[trigger] bytes@[i]) || b'A' <= bytes@[i] <= b'Z'
+                    || bytes@[i] == b'_' || bytes@[i] == b'-' || bytes@[i] == b'.',
+    {
+        if !matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-' | b'.') {
+            return false;
+        }
     }
-    if name.starts_with('.') || name.starts_with('-') {
-        return false;
-    }
-    name.bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    true
 }
-
-verus! {
 
 pub open spec fn package_alphanumeric(b: u8) -> bool {
     b'a' <= b <= b'z' || b'0' <= b <= b'9'
@@ -293,6 +311,7 @@ pub open spec fn package_alphanumeric(b: u8) -> bool {
 /// must fit.
 pub fn is_valid_package_scope(scope: &str) -> (valid: bool)
     ensures
+        valid ==> path_safe_name(scope.spec_bytes()),
         valid == {
             let s = scope.spec_bytes();
             &&& 1 <= s.len() <= 39
@@ -324,6 +343,7 @@ pub fn is_valid_package_scope(scope: &str) -> (valid: bool)
 /// mirrors it (`api/src/routes.rs`, `is_valid_name`).
 pub fn is_valid_package_base_name(name: &str) -> (valid: bool)
     ensures
+        valid ==> path_safe_name(name.spec_bytes()),
         valid == {
             let s = name.spec_bytes();
             &&& s.len() > 0
@@ -2423,7 +2443,9 @@ mod tests {
 
     #[test]
     fn target_name_accepts_path_safe_values() {
-        for raw in ["foo", "foo-bar", "foo_bar", "foo.bar", "lib1", "a"] {
+        for raw in [
+            "foo", "foo-bar", "foo_bar", "foo.bar", "lib1", "a", "_", "A..Z",
+        ] {
             assert!(TargetName::new(raw).is_ok(), "{raw:?} should be accepted");
         }
     }
