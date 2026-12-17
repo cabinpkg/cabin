@@ -1396,11 +1396,7 @@ fn emit_actions(
                 places[asm.index] = Place::Unassembled { violation };
                 continue;
             };
-            places[asm.index] = Place::At {
-                action: sources::target_actions(&actions, first_action).len(),
-                input: objects.len(),
-            };
-            actions.push(BuildAction::Assemble(AssembleAction {
+            let action = AssembleAction {
                 assembler,
                 target: req.clang_target.clone(),
                 sysroot: req.sysroot.clone(),
@@ -1415,8 +1411,9 @@ fn emit_actions(
                 defines: defines.clone(),
                 pic: pic.contains(tid),
                 description: format!("AS {}", asm.object),
-            }));
-            objects.push(asm.object.clone());
+            };
+            places[asm.index] =
+                sources::place_assembly(&mut actions, first_action, &mut objects, action);
         }
 
         let mut languages_here = linked_through.clone();

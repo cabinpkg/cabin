@@ -175,6 +175,52 @@ pub(super) fn target_actions(actions: &[BuildAction], first: usize) -> (target: 
     actions.get(first..).unwrap_or(&[])
 }
 
+/// Append the assembler and the input it contributes to the target.
+/// Later sources can add more actions and objects before the final
+/// archive or link takes those objects as its initial inputs.
+pub(super) fn place_assembly(
+    actions: &mut Vec<BuildAction>,
+    first: usize,
+    objects: &mut Vec<Utf8PathBuf>,
+    assembly: cabin_driver::AssembleAction,
+) -> (place: Place)
+    ensures
+        final(actions)@ == old(actions)@.push(BuildAction::Assemble(assembly)),
+        final(objects)@ == old(objects)@.push(assembly.object),
+        first <= old(actions)@.len() ==> {
+            &&& place == Place::At {
+                action: (old(actions)@.len() - first) as usize,
+                input: old(objects).len(),
+            }
+            &&& forall|target: Seq<BuildAction>|
+                final(actions)@.skip(first as int).is_prefix_of(target)
+                && ends_target(target.last())
+                && final(objects)@.is_prefix_of(edge_inputs(target.last()))
+                ==> #[trigger] placed(assembly.source, place, target)
+        },
+{
+    let action = target_actions(actions, first).len();
+    let input = objects.len();
+    objects.push(assembly.object.clone());
+    actions.push(BuildAction::Assemble(assembly));
+    let place = Place::At { action, input };
+    proof {
+        if first <= old(actions)@.len() {
+            let prefix = actions@.skip(first as int);
+            assert(prefix[action as int] == BuildAction::Assemble(assembly));
+            assert forall|target: Seq<BuildAction>|
+                prefix.is_prefix_of(target)
+                && ends_target(target.last())
+                && objects@.is_prefix_of(edge_inputs(target.last()))
+                implies #[trigger] placed(assembly.source, place, target) by {
+                assert(target[action as int] == prefix[action as int]);
+                assert(edge_inputs(target.last())[input as int] == objects@[input as int]);
+            }
+        }
+    }
+    place
+}
+
 /// Whether `action` makes the object of a source: a compile in object
 /// mode, or an assemble.
 pub open spec fn makes_object(action: BuildAction) -> bool {
