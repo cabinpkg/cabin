@@ -23,7 +23,9 @@ use std::path::{Path, PathBuf};
 use cabin_core::{
     DependencySource, Package, PackageName, PatchProvenance, PatchSource, PatchValidationError,
 };
+use cabin_manifest::ManifestError;
 use camino::Utf8PathBuf;
+use miette::Diagnostic;
 use thiserror::Error;
 
 use crate::graph::PackageGraph;
@@ -504,9 +506,8 @@ fn resolve_one_patch(
     }
 }
 
-/// Errors loading patches or checking their versions. Wording is
-/// stable so integration tests can match substrings.
-#[derive(Debug, Error)]
+/// Errors loading patches or checking their versions.
+#[derive(Debug, Error, Diagnostic)]
 pub enum PatchResolutionError {
     /// A patch failed structural validation (missing source,
     /// missing cabin.toml, name mismatch, version mismatch, …).
@@ -523,9 +524,10 @@ pub enum PatchResolutionError {
     /// typed [`PatchManifestLoadError`] so callers can inspect
     /// the failure kind.
     #[error(
-        "failed to parse patch manifest for `{package}` at {path}: {source}",
-        path = path.display()
+        "invalid patch for `{package}`{}: {source}",
+        .source.location(.path)
     )]
+    #[diagnostic(forward(source))]
     ManifestParse {
         package: String,
         path: PathBuf,
@@ -538,12 +540,27 @@ pub enum PatchResolutionError {
 /// parse, or its path could not be canonicalized.  The parse error
 /// is boxed to keep this enum (and the containing
 /// [`PatchResolutionError`]) small.
-#[derive(Debug, Error)]
+#[derive(Debug, Error, Diagnostic)]
 pub enum PatchManifestLoadError {
     #[error(transparent)]
-    Parse(Box<cabin_manifest::ManifestError>),
+    #[diagnostic(transparent)]
+    Parse(Box<ManifestError>),
     #[error(transparent)]
     Canonicalize(std::io::Error),
+}
+
+impl PatchManifestLoadError {
+    fn location(&self, path: &Path) -> String {
+        if let Self::Parse(err) = self
+            && matches!(
+                err.as_ref(),
+                ManifestError::Io { .. } | ManifestError::TomlAt(_)
+            )
+        {
+            return String::new();
+        }
+        format!(" at {}", path.display())
+    }
 }
 
 #[cfg(test)]
@@ -592,6 +609,35 @@ fmt = {{ path = "../fmt" }}
             manifest_patches,
             config_patches: &empty,
         })
+    }
+
+    #[test]
+    fn patch_error_displays_the_manifest_path_once() {
+        let dir = TempDir::new().unwrap();
+        let graph = fixture(&dir, "");
+        for (manifest, reason) in [
+            ("[package", "could not parse"),
+            (
+                r#"[package]
+name = "fmt"
+version = "bad"
+"#,
+                "invalid version",
+            ),
+        ] {
+            dir.child("fmt/cabin.toml").write_str(manifest).unwrap();
+            let err = resolve_with(&graph).unwrap_err();
+            let PatchResolutionError::ManifestParse { path, .. } = &err else {
+                panic!("{err}");
+            };
+            let message = err.to_string();
+            assert!(message.contains(reason), "{message}");
+            assert_eq!(
+                message.matches(&path.display().to_string()).count(),
+                1,
+                "{message}"
+            );
+        }
     }
 
     #[test]
