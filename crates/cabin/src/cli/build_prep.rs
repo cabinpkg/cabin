@@ -1396,20 +1396,15 @@ pub(crate) fn plan_target_context(
     if check {
         let profile_dir =
             cabin_build::layout::profile_dir(&prepared.build_dir, &prepared.profile.name);
-        // The planner's own output dirs, which the check-graph filter
-        // compares against.
-        let selected_pkg_dirs: Vec<PathBuf> = prepared
-            .resolved_selection
-            .packages
-            .iter()
-            .map(|&idx| {
-                cabin_build::layout::package_dir(
-                    &profile_dir,
-                    false,
-                    &prepared.graph.packages[idx].package.name,
-                )
-            })
-            .collect();
+        let mut selected_pkg_dirs = Vec::new();
+        for &idx in &prepared.resolved_selection.packages {
+            let name = &prepared.graph.packages[idx].package.name;
+            // Only planned packages are checked for name/scope collisions.
+            // An unplanned `tools` would also select `tools/math`.
+            if plan_graph.planned_packages.contains(name.as_str()) {
+                selected_pkg_dirs.push(cabin_build::layout::package_dir(&profile_dir, false, name));
+            }
+        }
         Ok(cabin_build::into_check_graph(
             plan_graph,
             &selected_pkg_dirs,

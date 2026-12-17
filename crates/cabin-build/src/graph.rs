@@ -1,4 +1,5 @@
 use camino::Utf8PathBuf;
+use vstd::prelude::verus_verify;
 
 use cabin_driver::{BuildAction, Dialect};
 
@@ -11,6 +12,7 @@ use crate::standard_compat::StandardCompatViolation;
 /// [`cabin_driver::lower()`] for the graph's [`Dialect`], and emits the
 /// equivalent build-system-specific representation.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct BuildGraph {
     /// All actions to execute.  Their order says nothing about
     /// dependencies: an action may read a file a later one writes, as a
@@ -89,6 +91,7 @@ pub struct BuildGraph {
 /// A compile that does not read its target's precompiled header, or
 /// (with no `source`) a precompiled header no compile reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify(external_derive(Clone))]
 pub struct PchNote {
     pub target: String,
     pub language: cabin_core::SourceLanguage,
@@ -101,6 +104,7 @@ pub struct PchNote {
 /// What a build outside this one needs to use a library target: what
 /// a target with that one dependency compiles and links with.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct LibraryExport {
     /// The files a link names, in link order: the library's own (none
     /// for a `header-only` target), then those of every library it
@@ -157,6 +161,7 @@ impl BuildGraph {
 /// rewrite can prune violations with the same path filter as the
 /// compiles they belong to.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct StandardViolation {
     /// Object path of the offending compile (for an interface
     /// incompatibility or conflicting define, one of the target's
@@ -169,6 +174,7 @@ pub struct StandardViolation {
 /// Which side of an interface requirement a consuming compile
 /// fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verus_verify]
 pub enum InterfaceViolationKind {
     /// The consumer's level is below the requirement's minimum.
     BelowMinimum { min: &'static str },
@@ -182,6 +188,7 @@ pub enum InterfaceViolationKind {
 /// however the format requires (LLVM accepts both `command` and
 /// `arguments` keys; `cabin-ninja` emits `arguments`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct CompileCommand {
     pub directory: Utf8PathBuf,
     pub file: Utf8PathBuf,

@@ -124,6 +124,70 @@ fn check_produces_no_objects_archives_or_binaries() {
 }
 
 #[test]
+fn a_filtered_out_package_does_not_select_a_whole_scope() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let write = |path: &str, contents: &str| dir.child(path).write_str(contents).unwrap();
+    write(
+        "cabin.toml",
+        r#"[workspace]
+members = ["app", "tools", "math"]
+"#,
+    );
+    write(
+        "app/cabin.toml",
+        r#"[package]
+name = "app"
+version = "1.0.0"
+cxx-standard = "c++17"
+
+[dependencies]
+"tools/math" = { path = "../math" }
+
+[target.demo]
+type = "executable"
+sources = ["app.cpp"]
+deps = ["tools/math"]
+"#,
+    );
+    write("app/app.cpp", "int main() {}\n");
+    for (member, package) in [("tools", "tools"), ("math", "tools/math")] {
+        write(
+            &format!("{member}/cabin.toml"),
+            &format!(
+                r#"[package]
+name = "{package}"
+version = "1.0.0"
+c-standard = "c11"
+
+[target.{member}]
+type = "library"
+sources = ["value.c"]
+"#
+            ),
+        );
+        write(
+            &format!("{member}/value.c"),
+            "int value(void) { return 1; }\n",
+        );
+    }
+
+    // Only app owns demo. The two selections differ in whether the
+    // library reached through demo is itself selected for checking.
+    let packages = dir.path().join("build/dev/packages");
+    for (selected, check_math) in [("tools", false), ("tools/math", true)] {
+        cabin()
+            .current_dir(dir.path())
+            .args(["check", "--bin", "demo", "-p", "app", "-p", selected])
+            .assert()
+            .success();
+        assert!(any_with_ext(&collect_files(&packages.join("app")), "check"));
+        let math = collect_files(&packages.join("tools/math"));
+        assert_eq!(any_with_ext(&math, "check"), check_math, "{math:?}");
+    }
+}
+
+#[test]
 fn check_fails_on_semantic_error() {
     require_cxx_build_tools();
     let dir = TempDir::new().expect("temp dir");

@@ -795,19 +795,24 @@ fn a_target_without_scans_collates_what_two_dependencies_declare() {
         |name: &str, source: &str| cxx20(target(name, TargetKind::Library, &[source], &[]));
     let program =
         |name: &str, deps: &[&str]| target(name, TargetKind::Executable, &["src/main.cc"], deps);
-    let package = Package::new(
-        pkg_name("multi"),
+    let libraries = Package::new(
+        pkg_name("modules"),
         version(),
-        vec![
-            library("a", "src/a.cppm"),
-            library("b", "src/b.cppm"),
-            program("both", &["a", "b"]),
-            program("one", &["a"]),
-        ],
+        vec![library("a", "src/a.cppm"), library("b", "src/b.cppm")],
         Vec::new(),
     )
     .unwrap();
-    let graph = single_package_graph(package, "/abs/proj");
+    let app = Package::new(
+        pkg_name("app"),
+        version(),
+        vec![
+            program("both", &["modules:a", "modules:b"]),
+            program("one", &["modules:a"]),
+        ],
+        vec![dep("modules", "../modules")],
+    )
+    .unwrap();
+    let graph = app_dep_graph(app, libraries, "modules");
     let tc = toolchain();
     let mut req = plan_request(&graph, &tc, "/abs/proj/build");
     req.modules = Ok(cabin_driver::ModuleSupport {
@@ -825,9 +830,30 @@ fn a_target_without_scans_collates_what_two_dependencies_declare() {
         })
         .collect();
     assert_eq!(unscanned.len(), 1, "{unscanned:?}");
-    assert_eq!(unscanned[0].target, "multi:both");
+    assert_eq!(unscanned[0].target, "app:both");
     assert_eq!(unscanned[0].dependencies.len(), 2);
     assert!(bg.default_outputs.contains(&unscanned[0].dyndep));
+
+    let collate = unscanned[0].clone();
+    let profile = crate::layout::profile_dir(&req.build_dir, &req.profile.name);
+    let selected = crate::layout::package_dir(&profile, false, &graph.packages[0].package.name);
+    let dependency = crate::layout::package_dir(&profile, false, &graph.packages[1].package.name);
+    let other = crate::into_check_graph(bg.clone(), &[dependency]);
+    assert!(!other.default_outputs.contains(&collate.dyndep));
+    assert!(
+        !other
+            .actions
+            .contains(&BuildAction::Collate(collate.clone()))
+    );
+    let check = crate::into_check_graph(bg, &[selected]);
+    assert!(check.default_outputs.contains(&collate.dyndep));
+    for (table, _) in &collate.dependencies {
+        assert!(check.actions.iter().any(|action| matches!(action,
+            BuildAction::Collate(producer) if &producer.table == table
+                && producer.units.iter().any(|u| u.interface.is_some())
+        )));
+    }
+    assert!(check.actions.contains(&BuildAction::Collate(collate)));
 }
 
 /// Nothing installs a module, so a library whose dependents may
@@ -1488,6 +1514,49 @@ fn scoped_dependency_nests_build_dirs_and_links_sole_target() {
         "scoped object path must nest per component: {}",
         fmt_compile.object
     );
+}
+
+#[test]
+fn check_selects_the_scoped_package_but_not_its_sibling() {
+    let app = Package::new(
+        pkg_name("acme/app"),
+        version(),
+        vec![target(
+            "app",
+            TargetKind::Executable,
+            &["main.cc", "helper.c"],
+            &["acme/appkit"],
+        )],
+        vec![dep("acme/appkit", "../appkit")],
+    )
+    .unwrap();
+    let kit = Package::new(
+        pkg_name("acme/appkit"),
+        version(),
+        vec![target("kit", TargetKind::Library, &["kit.c"], &[])],
+        Vec::new(),
+    )
+    .unwrap();
+    let graph = app_dep_graph(app, kit, "acme/appkit");
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.selected_packages = Some(&[0]);
+    let build = plan(&req).unwrap();
+    let profile = crate::layout::profile_dir(&req.build_dir, &req.profile.name);
+    let selected = crate::layout::package_dir(&profile, false, &graph.packages[0].package.name);
+
+    let full = compile_actions(&build);
+    assert_eq!(full.len(), 3);
+    assert!(full.iter().any(|c| c.source.ends_with("kit.c")));
+    let check = crate::into_check_graph(build, &[selected]);
+    let checks = compile_actions(&check);
+    assert_eq!(checks.len(), 2);
+    assert_eq!(check.default_outputs.len(), 2);
+    for (i, source) in ["main.cc", "helper.c"].iter().enumerate() {
+        assert!(checks[i].source.ends_with(source));
+        assert_matches!(&checks[i].mode, CompileMode::SyntaxOnly { stamp }
+            if stamp == &check.default_outputs[i] && stamp.as_str() == format!("{}.check", checks[i].object));
+    }
 }
 
 /// A scoped dependency resolves its bare shorthand exactly like a
