@@ -664,6 +664,98 @@ fn add_table<'a>(
     Ok(())
 }
 
+/// Each name in the first `count` tables occurs once, outside the local
+/// declarations, and identifies its original table, module and visibility.
+spec fn dependency_index(
+    own: &BTreeMap<String, usize>, tables: Seq<(Table, bool)>, count: int, providers: &Providers,
+) -> bool {
+    &&& btree_map_inv(providers)
+    &&& forall|i: int, k: String| 0 <= i < count
+        && #[trigger] tables[i].0.modules@.contains_key(k) ==> {
+        &&& named_value(own, k@) is None
+        &&& forall|j: int| 0 <= j < i ==> !(#[trigger] tables[j].0.modules@.contains_key(k))
+        &&& providers@.contains_key(&k)
+        &&& providers@[&k] == (&tables[i].0, &tables[i].0.modules@[k], tables[i].1)
+    }
+    &&& forall|k: &String| #[trigger] providers@.contains_key(k) ==>
+        exists|i: int| 0 <= i < count && #[trigger] tables[i].0.modules@.contains_key(*k)
+}
+
+/// The first conflicting table in request order, then the least name
+/// in that table that was already declared.
+spec fn duplicate_dependency(
+    target: &str, own: &BTreeMap<String, usize>, tables: Seq<(Table, bool)>, i: int,
+    earlier: &Providers, error: (&String, &str, &str),
+) -> bool {
+    let (name, first, second) = error;
+    &&& 0 <= i < tables.len()
+    &&& dependency_index(own, tables, i, earlier)
+    &&& second@ == tables[i].0.target@
+    &&& tables[i].0.modules@.contains_key(*name)
+    &&& forall|k: String| #[trigger] tables[i].0.modules@.contains_key(k)
+        && k.cmp_spec(name) is Less ==> free_name(own, earlier, k@)
+    &&& if named_value(own, name@) is Some {
+        first@ == target@
+    } else {
+        exists|k: &String| #[trigger] earlier@.contains_key(k)
+            && k@ == name@ && first@ == earlier@[k].0.target@
+    }
+}
+
+spec fn valid_tables(own: &BTreeMap<String, usize>, tables: Seq<(Table, bool)>) -> bool {
+    &&& obeys_cmp::<String>()
+    &&& btree_map_inv(own)
+    &&& forall|i: int| 0 <= i < tables.len() ==> #[trigger] btree_map_inv(&tables[i].0.modules)
+}
+
+spec fn first_duplicate(
+    target: &str, own: &BTreeMap<String, usize>, tables: Seq<(Table, bool)>, error: (&String, &str, &str),
+) -> bool {
+    exists|i: int, earlier: Providers|
+        #[trigger] duplicate_dependency(target, own, tables, i, &earlier, error)
+}
+
+fn index_dependencies<'a>(
+    target: &'a str, own: &BTreeMap<String, usize>, tables: &'a [(Table, bool)],
+) -> (result: Result<Providers<'a>, (&'a String, &'a str, &'a str)>)
+    ensures
+        valid_tables(own, tables@) ==> match result {
+            Ok(providers) => dependency_index(own, tables@, tables@.len() as int, &providers),
+            Err(error) => first_duplicate(target, own, tables@, error),
+        },
+{
+    let mut providers = BTreeMap::new();
+    for entry in rows: tables
+        invariant
+            valid_tables(own, tables@) ==> dependency_index(own, tables@, rows.index(), &providers),
+    {
+        let (table, visible) = entry;
+        let ghost before = providers;
+        if let Err((name, first)) = add_table(target, own, table, *visible, &mut providers) {
+            let error = (name, first, table.target.as_str());
+            assert(valid_tables(own, tables@) ==>
+                duplicate_dependency(target, own, tables@, rows.index(), &before, error));
+            return Err(error);
+        }
+        proof {
+            if valid_tables(own, tables@) {
+                assert forall|k: &String| #[trigger] providers@.contains_key(k) implies
+                    exists|i: int| 0 <= i < rows.index() + 1
+                        && #[trigger] tables@[i].0.modules@.contains_key(*k) by {
+                    if before@.contains_key(k) {
+                        let i = choose|i: int| 0 <= i < rows.index()
+                            && #[trigger] tables@[i].0.modules@.contains_key(*k);
+                        assert(i < rows.index() + 1);
+                    } else {
+                        assert(tables@[rows.index()].0.modules@.contains_key(*k));
+                    }
+                }
+            }
+        };
+    }
+    Ok(providers)
+}
+
 } // verus!
 
 /// Collate the scans the request file at `request` names.  Every
@@ -705,16 +797,13 @@ pub fn collate_modules(request: &Path) -> Result<(), CollateError> {
     for dependency in &request.dependencies {
         tables.push((read(&dependency.table)?, dependency.visible));
     }
-    let mut theirs = BTreeMap::new();
-    for (table, may_import) in &tables {
-        if let Err((name, first)) = add_table(target, &own, table, *may_import, &mut theirs) {
-            return Err(CollateError::DeclaredTwice {
-                module: name.clone(),
-                first: first.to_owned(),
-                second: table.target.clone(),
-            });
+    let theirs = index_dependencies(target, &own, &tables).map_err(|(name, first, second)| {
+        CollateError::DeclaredTwice {
+            module: name.clone(),
+            first: first.to_owned(),
+            second: second.to_owned(),
         }
-    }
+    })?;
 
     let collation = Collation {
         request: &request,
@@ -1328,6 +1417,33 @@ build /app/main.cc.o: dyndep | /base/base.cppm.o.pcm /greet/greet.cppm.o.pcm /gr
             collate(&dir, &consumer).unwrap_err().to_string(),
             "the module `a` is declared twice: by `right:right` and by `left:left`"
         );
+    }
+
+    /// A C-only target has no scans. Its first duplicate follows dependency
+    /// order even if a later conflict has a lexically smaller name.
+    #[test]
+    fn a_duplicate_dependency_reaches_a_target_without_scans() {
+        let dir = TempDir::new().unwrap();
+        for (name, module) in [("first", "z"), ("next", "a"), ("third", "z"), ("last", "a")] {
+            let provider = target(&dir, name, &[("m.cppm", Some(module), &[])], &[]);
+            collate(&dir, &provider).unwrap();
+        }
+        let consumer = target(
+            &dir,
+            "t",
+            &[],
+            &[
+                ("first", false),
+                ("next", true),
+                ("third", false),
+                ("last", true),
+            ],
+        );
+        assert!(matches!(
+            collate(&dir, &consumer),
+            Err(CollateError::DeclaredTwice { module, first, second })
+                if module == "z" && first == "first:first" && second == "third:third"
+        ));
     }
 
     #[test]
