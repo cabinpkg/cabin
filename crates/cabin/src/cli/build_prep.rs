@@ -856,15 +856,16 @@ pub(crate) fn prepare_workspace_with(
         for features in [&seed.features, &seed.build_features] {
             selected_edges.extend(features.enabled_optional_edges(probe_graph, None));
         }
-        if let Some((parent, kind, name)) = feature_resolution
+        if let Some((package, kind, dependency)) = feature_resolution
             .enabled_optional_edges(&graph, Some(&platform))
             .chain(build_features.enabled_optional_edges(&graph, Some(&build_machine)))
             .find(|edge| !selected_edges.contains(edge))
         {
-            bail!(
-                "feature resolution enables {} dependency `{name}` of `{parent}`, which dependency resolution did not select",
-                kind.as_str()
-            );
+            bail!(cabin_feature::FeatureResolverError::UnselectedDependency {
+                package,
+                kind,
+                dependency,
+            });
         }
     }
 

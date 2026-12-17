@@ -1247,6 +1247,11 @@ c-standard = "c11"
         let failed = build().assert().failure().stdout("");
         let stderr = stderr_with_wrapping_joined(&failed);
         assert_eq!(
+            stderr.matches("cabin::feature::error").count(),
+            1,
+            "{stderr}"
+        );
+        assert_eq!(
             stderr
                 .matches("whichdependencyresolutiondidnotselect")
                 .count(),

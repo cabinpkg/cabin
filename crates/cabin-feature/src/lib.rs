@@ -151,7 +151,7 @@ impl FeatureResolution {
     }
 }
 
-/// Errors produced by [`resolve_features`].
+/// Errors resolving or checking package features.
 #[derive(Debug, Error)]
 pub enum FeatureResolverError {
     #[error("unknown feature {feature:?} for package {package:?}")]
@@ -171,6 +171,16 @@ pub enum FeatureResolverError {
         package: String,
         feature: String,
         dependency: String,
+    },
+
+    #[error(
+        "feature resolution enables {} dependency `{dependency}` of `{package}`, which dependency resolution did not select",
+        .kind.as_str()
+    )]
+    UnselectedDependency {
+        package: PackageName,
+        kind: DependencyKind,
+        dependency: PackageName,
     },
 
     #[error(
