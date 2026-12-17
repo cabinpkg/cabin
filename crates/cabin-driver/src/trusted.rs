@@ -4,47 +4,22 @@
 //! assumption anywhere else in the crate fails verification, and
 //! nothing here may refer to the rest of the crate.
 //!
+//! `cabin-core` verifies the language of a standard and supplies the opaque Camino
+//! path types and the assumption about `Utf8Path::extension`.
+//!
 //! Every assumption has the same shape: the function returns one value
 //! for one input.  Only [`cmp_bytes`] and a path's `clone` say which
 //! value, and [`lowercase_bytes`] that its bytes are a text's UTF-8.
 
 use std::cmp::Ordering;
 
-#[cfg(verus_only)]
-use cabin_core::SourceLanguage;
 use cabin_core::{InstructionSet, LanguageStandard, OptLevel, Sysroot};
-#[cfg(verus_only)]
-use camino::Utf8Path;
 use camino::Utf8PathBuf;
 use vstd::prelude::*;
 #[cfg(verus_only)]
 use vstd::utf8::encode_utf8;
 
 verus! {
-
-// Types defined elsewhere.  A path is opaque: the proofs learn of it
-// only what the functions below return.
-
-#[cfg(verus_only)]
-#[verifier::external_type_specification]
-#[verifier::external_body]
-pub struct ExUtf8PathBuf(Utf8PathBuf);
-
-// `Utf8PathBuf`'s `Deref` target, which Verus must know to accept the
-// `DerefMut` beside it.
-#[cfg(verus_only)]
-#[verifier::external_type_specification]
-#[verifier::external_body]
-pub struct ExUtf8Path(Utf8Path);
-
-#[cfg(verus_only)]
-#[verifier::external_type_specification]
-#[verifier::external_body]
-pub struct ExLanguageStandard(LanguageStandard);
-
-#[cfg(verus_only)]
-#[verifier::external_type_specification]
-pub struct ExSourceLanguage(SourceLanguage);
 
 #[cfg(verus_only)]
 #[verifier::external_type_specification]
@@ -58,15 +33,6 @@ pub struct ExOptLevel(OptLevel);
 #[cfg(verus_only)]
 #[verifier::external_type_specification]
 pub struct ExInstructionSet(InstructionSet);
-
-/// What [`LanguageStandard::language`] answers.
-pub uninterp spec fn language_of(standard: LanguageStandard) -> SourceLanguage;
-
-pub assume_specification[ LanguageStandard::language ](standard: LanguageStandard) -> (language:
-    SourceLanguage)
-    ensures
-        language == language_of(standard),
-;
 
 /// The text [`gnu_std_string`] returns.
 pub uninterp spec fn gnu_std_text(standard: LanguageStandard, gnu_extensions: bool) -> Seq<char>;

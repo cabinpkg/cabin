@@ -38,6 +38,9 @@ pub mod term_color;
 pub mod term_text;
 pub mod term_verbosity;
 pub mod toolchain;
+#[cfg(verus_only)]
+#[verus::trusted]
+mod trusted;
 pub mod upstream;
 pub mod version_req;
 

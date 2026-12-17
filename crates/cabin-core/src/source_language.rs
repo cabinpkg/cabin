@@ -13,6 +13,7 @@
 //! | ---------------------------------- | -------- |
 //! | `.c` | [`SourceLanguage::C`] |
 //! | `.cc`, `.cpp`, `.cxx`, `.c++`, `.C` | [`SourceLanguage::Cxx`] |
+//! | `.cppm`, `.ccm`, `.cxxm`, `.c++m`, `.ixx` | [`SourceLanguage::Cxx`] (module) |
 //!
 //! Assembly sources are assembled rather than compiled, so they have
 //! no language standard and [`classify_assembly`] classifies them
@@ -26,14 +27,41 @@
 //! silently picking the wrong compiler.
 
 use camino::Utf8Path;
+use vstd::prelude::*;
+
+#[cfg(verus_only)]
+pub use crate::trusted::extension;
+
+verus! {
+
+/// The supported module suffixes, independent of the lookup table.
+pub open spec fn module_extension(ext: Option<Seq<char>>) -> bool {
+    ||| ext == Some("cppm"@)
+    ||| ext == Some("ccm"@)
+    ||| ext == Some("cxxm"@)
+    ||| ext == Some("c++m"@)
+    ||| ext == Some("ixx"@)
+}
+
+/// An ordinary or importable C++ translation unit.
+pub open spec fn cxx_extension(ext: Option<Seq<char>>) -> bool {
+    ||| ext == Some("cc"@)
+    ||| ext == Some("cpp"@)
+    ||| ext == Some("cxx"@)
+    ||| ext == Some("c++"@)
+    ||| ext == Some("C"@)
+    ||| module_extension(ext)
+}
+
+} // verus!
 
 /// Source-file language as observed by the build planner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[verus_verify]
 pub enum SourceLanguage {
     /// A C translation unit (`.c`).
     C,
-    /// A C++ translation unit (`.cc`, `.cpp`, `.cxx`, `.c++`,
-    /// `.C`).
+    /// A C++ translation unit, including a module source.
     Cxx,
 }
 
@@ -71,31 +99,45 @@ impl std::fmt::Display for SourceLanguage {
 /// upper-case `.C` extension that traditionally indicates a C++
 /// translation unit on POSIX systems.  A C++ module source
 /// ([`is_module_source`]) is a C++ source.
+#[verus_spec(language =>
+    ensures
+        language == Some(SourceLanguage::C) <==> extension(path) == Some("c"@),
+        language == Some(SourceLanguage::Cxx) <==> cxx_extension(extension(path)),
+)]
 pub fn classify_source(path: &Utf8Path) -> Option<SourceLanguage> {
     // Lower-casing the extension would classify `.C` (C++) as `.c` (C).
     let ext = path.extension()?;
-    match ext {
-        "c" => Some(SourceLanguage::C),
-        "cc" | "cpp" | "cxx" | "c++" | "C" => Some(SourceLanguage::Cxx),
-        _ if MODULE_EXTENSIONS.contains(&ext) => Some(SourceLanguage::Cxx),
-        _ => None,
+    if ext == "c" {
+        Some(SourceLanguage::C)
+    } else if ["cc", "cpp", "cxx", "c++", "C"].contains(&ext) || MODULE_EXTENSIONS.contains(&ext) {
+        Some(SourceLanguage::Cxx)
+    } else {
+        None
     }
 }
 
 /// The extensions of a C++ module source: `.cppm`, `.ccm`, `.cxxm`,
 /// and `.c++m`, which Clang names, and MSVC's `.ixx`.
+#[verus_verify]
 pub const MODULE_EXTENSIONS: [&str; 5] = ["cppm", "ccm", "cxxm", "c++m", "ixx"];
 
 /// Whether `path` is a C++ source other sources import: a module
 /// interface unit or a partition, which its extension says it is.  No
 /// compiler tells one from the source without compiling it.
+#[verus_spec(module =>
+    ensures
+        module == module_extension(extension(path)),
+)]
 pub fn is_module_source(path: &Utf8Path) -> bool {
-    path.extension()
-        .is_some_and(|ext| MODULE_EXTENSIONS.contains(&ext))
+    match path.extension() {
+        Some(ext) => MODULE_EXTENSIONS.contains(&ext),
+        None => false,
+    }
 }
 
 /// Assembler syntax of an assembly source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verus_verify]
 pub enum AssemblySyntax {
     /// Preprocessed GNU assembly (`.S`), assembled by the GCC/Clang
     /// driver.
@@ -106,36 +148,53 @@ pub enum AssemblySyntax {
 
 /// Classify an assembly source by its filename extension, or `None`
 /// for anything else (including every [`classify_source`] extension).
+#[verus_spec(syntax =>
+    ensures
+        syntax == Some(AssemblySyntax::Gnu) <==> extension(path) == Some("S"@),
+        syntax == Some(AssemblySyntax::Masm) <==> extension(path) == Some("asm"@),
+)]
 pub fn classify_assembly(path: &Utf8Path) -> Option<AssemblySyntax> {
-    match path.extension()? {
-        "S" => Some(AssemblySyntax::Gnu),
-        "asm" => Some(AssemblySyntax::Masm),
-        _ => None,
+    let ext = path.extension()?;
+    if ext == "S" {
+        Some(AssemblySyntax::Gnu)
+    } else if ext == "asm" {
+        Some(AssemblySyntax::Masm)
+    } else {
+        None
     }
 }
+
+verus! {
 
 /// Pick the link-driver language for a target whose objects
 /// span the supplied set of source languages.
 ///
-/// **Rule:** if any object came from a C++ source (or any
-/// transitively linked library declares any C++ object), the
-/// link driver is the C++ compiler.  Otherwise the C compiler
-/// drives the link.  The C++ driver pulls in the C++ runtime
-/// (`libstdc++` / `libc++`), which is required for any
-/// translation unit that uses C++; the C driver omits that
-/// runtime, which is correct for pure-C link lines.
+/// Any C++ object in the link needs the C++ driver for its runtime.
+/// A nonempty set of C objects alone uses the C driver.
 ///
-/// Returns [`SourceLanguage::Cxx`] for an empty input - an
-/// executable built only from assembly - because the C++ driver is
-/// the one Cabin always validates (and the one that assembled the
-/// objects on GNU); the C compiler may be an unchecked host default.
-pub fn link_driver_language(languages: &[SourceLanguage]) -> SourceLanguage {
-    if languages.is_empty() || languages.contains(&SourceLanguage::Cxx) {
-        SourceLanguage::Cxx
-    } else {
-        SourceLanguage::C
+/// An assembly-only link has no source languages. It returns
+/// [`SourceLanguage::Cxx`] to select the toolchain's lead compiler,
+/// which is the C compiler on a C-only toolchain.
+pub fn link_driver_language(languages: &[SourceLanguage]) -> (driver: SourceLanguage)
+    ensures
+        driver is C <==> languages@.len() > 0 && forall|i: int|
+            0 <= i < languages@.len() ==> #[trigger] languages@[i] is C,
+{
+    if languages.is_empty() {
+        return SourceLanguage::Cxx;
     }
+    for language in iter: languages
+        invariant
+            forall|i: int| 0 <= i < iter.index() ==> #[trigger] languages@[i] is C,
+    {
+        if matches!(language, SourceLanguage::Cxx) {
+            return SourceLanguage::Cxx;
+        }
+    }
+    SourceLanguage::C
 }
+
+} // verus!
 
 #[cfg(test)]
 mod tests {
@@ -168,17 +227,38 @@ mod tests {
 
     #[test]
     fn classification_is_case_sensitive_for_lower_case_only() {
-        assert_eq!(
-            classify_source(&Utf8PathBuf::from("file.C")),
-            Some(SourceLanguage::Cxx)
-        );
+        for path in ["file.C", "file.c.C"] {
+            assert_eq!(
+                classify_source(Utf8Path::new(path)),
+                Some(SourceLanguage::Cxx)
+            );
+        }
         assert!(classify_source(&Utf8PathBuf::from("file.CPP")).is_none());
-        for module in ["greet.cppm", "greet.ixx", "a/part.c++m"] {
+        for module in ["greet.cppm", "greet.ixx", "a/part.c++m", "a.ccm", "a.cxxm"] {
             let module = Utf8PathBuf::from(module);
             assert_eq!(classify_source(&module), Some(SourceLanguage::Cxx));
             assert!(is_module_source(&module));
         }
         assert!(!is_module_source(&Utf8PathBuf::from("greet.cpp")));
+    }
+
+    #[test]
+    fn assembly_and_compilation_are_disjoint() {
+        for (name, syntax) in [
+            ("src/v1.2/start.S", Some(AssemblySyntax::Gnu)),
+            ("src/start.asm", Some(AssemblySyntax::Masm)),
+            ("src/start.s", None),
+            ("src/start.ASM", None),
+            ("src/.S", None),
+        ] {
+            let path = Utf8Path::new(name);
+            assert_eq!(classify_assembly(path), syntax);
+            assert_eq!(classify_source(path), None);
+            assert!(!is_module_source(path));
+        }
+        for name in ["src/start.c", "src/start.C", "src/start.ixx"] {
+            assert_eq!(classify_assembly(Utf8Path::new(name)), None);
+        }
     }
 
     #[test]

@@ -451,12 +451,26 @@ const fn implementation_field(language: SourceLanguage) -> &'static str {
 /// the source language, so the dialect lowering derives both the
 /// rule kind and the standard flag from this single field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[verus_verify]
 pub enum LanguageStandard {
     C(CStandard),
     Cxx(CxxStandard),
 }
 
+verus! {
+
+/// The standard on a compile selects its source language and driver rule.
+pub open spec fn language_of(standard: LanguageStandard) -> SourceLanguage {
+    match standard {
+        LanguageStandard::C(_) => SourceLanguage::C,
+        LanguageStandard::Cxx(_) => SourceLanguage::Cxx,
+    }
+}
+
+} // verus!
+
 impl LanguageStandard {
+    #[verus_spec(language => ensures language == language_of(self))]
     pub const fn language(self) -> SourceLanguage {
         match self {
             Self::C(_) => SourceLanguage::C,

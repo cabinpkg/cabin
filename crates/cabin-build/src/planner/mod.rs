@@ -1,10 +1,9 @@
 use crate::error::{BuildError, IncompatibleLanguageStandardError, PlannedStandardError};
 use crate::graph::{BuildGraph, CompileCommand, InterfaceViolationKind, StandardViolation};
-use cabin_core::{AssemblySyntax, classify_assembly};
 use cabin_core::{
-    InterfaceStandardSource, LanguageStandard, Package, ResolvedCompilerWrapper,
+    AssemblySyntax, InterfaceStandardSource, LanguageStandard, Package, ResolvedCompilerWrapper,
     ResolvedLanguageStandards, ResolvedProfile, ResolvedProfileFlags, ResolvedToolchain,
-    SourceLanguage, StandardFlagConflict, Target, TargetKind, classify_source, is_module_source,
+    SourceLanguage, StandardFlagConflict, Target, TargetKind, classify_source,
     link_driver_language, macro_name,
 };
 use cabin_driver::{
@@ -34,7 +33,7 @@ use self::lowering::{
     link_closure, loaded_libraries, object_path, promote_dir, resolve_target_dep_edge,
     topo_sort_targets,
 };
-use self::sources::{Place, first_unplaced};
+use self::sources::{Place, SourceKind, classify, first_unplaced};
 #[cfg(verus_only)]
 pub use self::sources::{placed_at, planned};
 
@@ -358,12 +357,13 @@ impl PlanRequest<'_> {
     }
 }
 
-/// One manifest-declared source resolved to its absolute path and the
+/// One declared or generated source resolved to its absolute path and the
 /// per-target object path it compiles to.
 struct PreparedSource {
     abs_source: Utf8PathBuf,
     object: Utf8PathBuf,
     language: SourceLanguage,
+    importable: bool,
     instruction_sets: Vec<cabin_core::InstructionSet>,
     /// Named in `pch-exclude`.
     pch_excluded: bool,
@@ -797,14 +797,12 @@ fn emit_actions(
             } else {
                 (&pkg_build_dir, manifest_dir)
             };
-            let language = classify_source(source);
-            let syntax = classify_assembly(source);
-            if language.is_none() && syntax.is_none() {
+            let Some(kind) = classify(source) else {
                 return Err(BuildError::UnrecognizedSourceExtension {
                     target: format_target_id(tid, req.graph),
                     path: source.clone(),
                 });
-            }
+            };
             let object = object_path(objects, target.name.as_str(), source, req.dialect).map_err(
                 |reason| BuildError::InvalidSourcePath {
                     target: format_target_id(tid, req.graph),
@@ -813,37 +811,42 @@ fn emit_actions(
                 },
             )?;
             let abs_source = sources.join(source);
-            if let Some(language) = language {
-                let flags = req.dialect == Dialect::GnuLike || req.clang_cl.contains(&language);
-                let instruction_sets = match target.instruction_sets.get(source) {
-                    Some(sets) if x86 && flags && !generated => sets.clone(),
-                    // `cl.exe` spells only the highest of `avx` and `avx2`,
-                    // so sources that differ in the rest share a
-                    // precompiled header.
-                    Some(sets) if x86 && !generated => sets
-                        .iter()
-                        .copied()
-                        .filter(|&set| set >= cabin_core::InstructionSet::Avx)
-                        .max()
-                        .into_iter()
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                prepared.push(PreparedSource {
-                    abs_source,
-                    object,
+            match kind {
+                SourceKind::Compile {
                     language,
-                    instruction_sets,
-                    pch_excluded: !generated && target.pch.exclude.contains(source),
-                    index,
-                });
-            } else if let Some(syntax) = syntax {
-                assembly.push(PreparedAssembly {
+                    importable,
+                } => {
+                    let flags = req.dialect == Dialect::GnuLike || req.clang_cl.contains(&language);
+                    let instruction_sets = match target.instruction_sets.get(source) {
+                        Some(sets) if x86 && flags && !generated => sets.clone(),
+                        // `cl.exe` spells only the highest of `avx` and `avx2`,
+                        // so sources that differ in the rest share a
+                        // precompiled header.
+                        Some(sets) if x86 && !generated => sets
+                            .iter()
+                            .copied()
+                            .filter(|&set| set >= cabin_core::InstructionSet::Avx)
+                            .max()
+                            .into_iter()
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    prepared.push(PreparedSource {
+                        abs_source,
+                        object,
+                        language,
+                        importable,
+                        instruction_sets,
+                        pch_excluded: !generated && target.pch.exclude.contains(source),
+                        index,
+                    });
+                }
+                SourceKind::Assemble(syntax) => assembly.push(PreparedAssembly {
                     abs_source,
                     object,
                     syntax,
                     index,
-                });
+                }),
             }
         }
         // Where each source's object is made and taken in, for the
@@ -860,7 +863,7 @@ fn emit_actions(
         // and of a dependency it keeps the compiles of module sources.
         let object = prepared
             .iter()
-            .find(|source| is_module_source(&source.abs_source))
+            .find(|source| source.importable)
             .or(prepared.first())
             .map_or_else(|| &assembly[0].object, |source| &source.object);
         let collected = collect_interface(
@@ -967,7 +970,7 @@ fn emit_actions(
         // A target's C++ sources are scanned for the modules they
         // import when it, or a target it depends on, declares one: a
         // build without module sources runs no scanner.
-        let declares_modules = prepared.iter().any(|ps| is_module_source(&ps.abs_source));
+        let declares_modules = prepared.iter().any(|ps| ps.importable);
         let module_dependencies: Vec<(Utf8PathBuf, bool)> =
             dependencies_of(tid, &resolved_deps, req)
                 .into_iter()
@@ -1120,7 +1123,7 @@ fn emit_actions(
             // violating compile has no lowerable argv, so its entry is
             // omitted - the violation above makes that loud, never
             // silent.
-            let importable = is_module_source(&ps.abs_source);
+            let importable = ps.importable;
             let modular = match standard {
                 LanguageStandard::Cxx(standard) if standard >= cabin_core::CxxStandard::Cxx20 => {
                     scanned
@@ -1622,12 +1625,13 @@ fn emit_actions(
         // planned of them above.
         let declared = target.sources_for(&req.platform);
         let generated = reported.into_iter().flat_map(|reported| &reported.sources);
-        let sources: Vec<Utf8PathBuf> = declared
-            .map(|source| manifest_dir.join(source))
-            .chain(generated.map(|source| out_dir.join(source)))
+        let sources: Vec<_> = declared
+            .map(|source| (source.as_path(), manifest_dir.join(source)))
+            .chain(generated.map(|source| (source.as_path(), out_dir.join(source))))
             .collect();
+        let assembler = req.dialect.assembly_syntax(req.toolchain.lead().path());
         assert_eq!(
-            first_unplaced(&sources, &places, &actions),
+            first_unplaced(&sources, &places, &actions, assembler),
             None,
             "the archive or link of `{}` takes in an object of each of its sources",
             format_target_id(tid, req.graph),
@@ -1988,7 +1992,7 @@ fn enforce_interface_standards(
 ) -> Result<(), BuildError> {
     let object_of = |language: SourceLanguage| {
         let compiled = || prepared.iter().filter(|p| p.language == language);
-        let module = compiled().find(|p| is_module_source(&p.abs_source));
+        let module = compiled().find(|p| p.importable);
         module
             .or_else(|| compiled().next())
             .map(|p| p.object.clone())
