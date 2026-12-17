@@ -596,6 +596,42 @@ pub fn action_products(dialect: Dialect, action: &BuildAction) -> (files: Vec<&U
     action.products_for(dialect, fallback)
 }
 
+fn through(runner: &str, verb: &str, file: &Utf8PathBuf, argv: Vec<String>) -> (out: Vec<String>)
+    ensures words(out@) =~= seq![runner@, verb@, path_text(*file), "--"@] + words(argv@),
+{
+    let mut out = vec![runner.to_owned(), verb.to_owned(), path_str(file).to_owned(), "--".to_owned()];
+    let mut argv = argv;
+    out.append(&mut argv);
+    out
+}
+
+/// Capture only the scanner's stdout. The outer runner must report
+/// dependencies to Ninja, outside the captured stream.
+fn runner_argv(edge: &LoweredAction, runner: &str, translate: bool) -> (out: Vec<String>)
+    ensures ({
+        let deps = match edge.depfile {
+            Some(path) => seq![runner@, if translate { "depfile"@ } else { "gcc-depfile"@ },
+                path_text(path), "--"@],
+            None => seq![],
+        };
+        let capture = match edge.stdout {
+            Some(path) => seq![runner@, "capture"@, path_text(path), "--"@],
+            None => seq![],
+        };
+        words(out@) == deps + capture + words(edge.command@)
+    }),
+{
+    let mut argv = edge.command.clone();
+    if let Some(file) = &edge.stdout {
+        argv = through(runner, "capture", file, argv);
+    }
+    if let Some(depfile) = &edge.depfile {
+        let verb = if translate { "depfile" } else { "gcc-depfile" };
+        argv = through(runner, verb, depfile, argv);
+    }
+    argv
+}
+
 } // verus!
 
 /// The bindings of one edge. The Cabin runner reports translated
@@ -615,24 +651,7 @@ fn edge_bindings(
     }
 
     let runner = runner.to_string_lossy().into_owned();
-    let through = |verb: &str, file: &camino::Utf8PathBuf, argv: Vec<String>| -> Vec<String> {
-        let wrapper = [&runner, verb, file.as_str(), "--"].map(str::to_owned);
-        wrapper.into_iter().chain(argv).collect()
-    };
-    let mut argv = action.command.clone();
-    // `cabin capture <file> -- <argv…>` writes what the command prints
-    // to the file.
-    if let Some(file) = &action.stdout {
-        argv = through("capture", file, argv);
-    }
-    if let Some(depfile) = &action.depfile {
-        let verb = if translate_depfile {
-            "depfile"
-        } else {
-            "gcc-depfile"
-        };
-        argv = through(verb, depfile, argv);
-    }
+    let mut argv = runner_argv(action, &runner, translate_depfile);
     let mut response_file = Vec::new();
     // `cabin collate-modules <request>`, the request being a response
     // file for its size.
@@ -1402,6 +1421,22 @@ mod tests {
         assert!(body.contains("depfile = /abs/build/main.o.d"));
         // The C variant rule is always emitted alongside the C++ one.
         assert!(body.contains("rule c_check"));
+    }
+
+    #[test]
+    fn translated_dependencies_stay_outside_the_scanner_report() {
+        let scan = compile_with(|compile| {
+            compile.arguments.include_dirs.push("/abs/inc;v2".into());
+            compile.depfile = Some("/abs/build/main.o.ddi.d".into());
+            compile.mode = CompileMode::Scan {
+                report: "/abs/build/main.o.ddi".into(),
+                scanner: Some("/usr/bin/clang-scan-deps".into()),
+            };
+        });
+        let body = render(&graph_with(vec![scan], vec![])).unwrap();
+        assert!(body.contains(
+            "  command = /opt/cabin/bin/cabin depfile /abs/build/main.o.ddi.d -- /opt/cabin/bin/cabin capture /abs/build/main.o.ddi -- /usr/bin/clang-scan-deps "
+        ));
     }
 
     /// A build of C++ modules scans each source, collates the scans of
