@@ -266,7 +266,7 @@ fn render_with_inline_limit(
         graph.dialect,
         &graph.actions,
         || tracing::trace_span!("lower").entered(),
-        depfile_needs_translation,
+        |action| depfile_needs_translation(graph.dialect, action),
         |build_action, action, translate| {
             edge_bindings(
                 build_action,
@@ -339,8 +339,45 @@ fn runner_token(runner: &Path) -> Result<String, NinjaError> {
 /// Route paths that Ninja can split through its line-based reader.
 /// Only the compiler knows the remaining headers, so gcc-mode edges
 /// also check the depfile itself after a successful compile.
-fn depfile_needs_translation(action: &BuildAction) -> bool {
+fn depfile_needs_translation(dialect: Dialect, action: &BuildAction) -> bool {
     let unreadable = |path: &str| path.bytes().any(crate::depfile::splits_path);
+    let flags_split = |flags: &[String]| {
+        let splits = |arg: &str| !arg.starts_with("-D") && unreadable(arg);
+        let mut flags = flags.iter().map(String::as_str).peekable();
+        while let Some(flag) = flags.next() {
+            // In clang-cl's dialect a path operand such as `/Data=SDK/inc;v2`
+            // can look like an attached macro definition.
+            let split = match (dialect, flag.strip_prefix(['/', '-'])) {
+                (Dialect::Msvc, Some("D")) => {
+                    // A bare /D can itself be an operand. A macro name
+                    // cannot start with the prefix of the next option.
+                    flags.next_if(|arg| !arg.starts_with(['/', '-']));
+                    false
+                }
+                (Dialect::Msvc, Some(option)) if option.starts_with('D') => false,
+                (Dialect::Msvc, _) if flag == "-fdebug-compilation-dir" => {
+                    flags.next().is_some_and(splits)
+                }
+                // Disambiguate operands that would hide this path or the
+                // next option. A token like /I may introduce the next path.
+                (
+                    Dialect::Msvc,
+                    Some(
+                        "I" | "AI" | "FI" | "external:I" | "imsvc" | "winsysroot" | "winsdkdir"
+                        | "vctoolsdir" | "diasdkdir" | "resource-dir" | "vfsoverlay"
+                        | "-vfsoverlay" | "Xclang",
+                    ),
+                ) => flags
+                    .next_if(|arg| arg.starts_with("/D") || *arg == "-fdebug-compilation-dir")
+                    .is_some_and(unreadable),
+                _ => splits(flag),
+            };
+            if split {
+                return true;
+            }
+        }
+        false
+    };
     match action {
         BuildAction::Compile(compile) => {
             let stamp = match &compile.mode {
@@ -367,12 +404,8 @@ fn depfile_needs_translation(action: &BuildAction) -> bool {
                 .chain(&compile.arguments.include_dirs)
                 .chain(&compile.arguments.system_include_dirs)
                 .any(|path| unreadable(path.as_str()))
-                || compile
-                    .arguments
-                    .provider_flags
-                    .iter()
-                    .chain(&compile.arguments.extra_flags)
-                    .any(|flag| !flag.starts_with("-D") && unreadable(flag))
+                || flags_split(&compile.arguments.provider_flags)
+                || flags_split(&compile.arguments.extra_flags)
         }
         BuildAction::Assemble(assemble) => {
             [&assemble.source, &assemble.object, &assemble.assembler]
@@ -987,6 +1020,7 @@ mod tests {
         assert!(!body.contains("/showIncludes"), "{body}");
         // The rules keep `deps = msvc` for any `/showIncludes` compile.
         assert!(body.contains("deps = msvc"));
+
         // A depfile Ninja cannot read keeps `/showIncludes` instead, and
         // the compile stays `clang-cl`'s.
         let unreadable = compile_with(|c| {
@@ -1000,6 +1034,87 @@ mod tests {
         assert!(edge.contains("/showIncludes"), "{edge}");
         assert!(!edge.contains("depfile"), "{edge}");
         assert!(edge.contains("-mavx2"), "{edge}");
+    }
+
+    #[test]
+    fn clang_cl_distinguishes_macro_definitions_from_path_operands() {
+        let defines = compile_with(|c| {
+            c.clang_depfile = true;
+            c.clang_cl = true;
+            c.arguments.provider_flags = vec!["/DMSG=a;b".into(), "/DOTHER#x;y".into()];
+            c.arguments.extra_flags = vec![
+                "/D".into(),
+                "SEPARATE=a;b".into(),
+                "-Xclang".into(),
+                "-DFORWARDED=a;b".into(),
+                "-fdebug-compilation-dir".into(),
+                "/I".into(),
+                "-DDEBUG=a;b".into(),
+                "-fdebug-compilation-dir".into(),
+                "/I".into(),
+                "/DREPEAT=a;b".into(),
+            ];
+        });
+        let body = render(&msvc_graph_with(vec![defines])).unwrap();
+        assert!(
+            body.contains("gcc-depfile /abs/build/main.o.d -- "),
+            "{body}"
+        );
+        for option in [
+            "/I",
+            "-I",
+            "/FI",
+            "/external:I",
+            "/imsvc",
+            "/winsysroot",
+            "/winsdkdir",
+            "/vctoolsdir",
+            "/diasdkdir",
+            "-resource-dir",
+            "-vfsoverlay",
+            "--vfsoverlay",
+        ] {
+            let include = compile_with(|c| {
+                c.clang_depfile = true;
+                c.clang_cl = true;
+                c.arguments.extra_flags = vec![option.into(), "/Data=SDK/inc;v2".into()];
+            });
+            let body = render(&msvc_graph_with(vec![include])).unwrap();
+            assert!(body.contains("/showIncludes"), "{option}: {body}");
+        }
+        for (option, value) in [
+            ("/AI", "/D"),
+            ("/FU", "/I"),
+            ("-object-file-name", "/I"),
+            ("/I", "/fdebug-compilation-dir"),
+            ("/I", "-fdebug-compilation-dir"),
+        ] {
+            let directory = compile_with(|c| {
+                c.clang_depfile = true;
+                c.clang_cl = true;
+                c.arguments.extra_flags = vec![
+                    option.into(),
+                    value.into(),
+                    "/I".into(),
+                    "/Data=SDK/inc;v2".into(),
+                ];
+            });
+            let body = render(&msvc_graph_with(vec![directory])).unwrap();
+            assert!(body.contains("/showIncludes"), "{option}: {body}");
+        }
+
+        let forced = compile_with(|c| {
+            c.clang_depfile = true;
+            c.clang_cl = true;
+            c.arguments.extra_flags = vec![
+                "-Xclang".into(),
+                "-include".into(),
+                "-Xclang".into(),
+                "/Data=SDK/inc;v2/forced.h".into(),
+            ];
+        });
+        let body = render(&msvc_graph_with(vec![forced])).unwrap();
+        assert!(body.contains("/showIncludes"), "{body}");
     }
 
     /// The host-independent check command the rule must carry: the
@@ -1580,6 +1695,11 @@ mod tests {
             compile_with(|c| c.arguments.include_dirs = vec!["/abs/a|b/include".into()]),
             compile_with(|c| c.arguments.system_include_dirs = vec!["/abs/a*b".into()]),
             compile_with(|c| c.arguments.extra_flags = vec!["-I/abs/a&b".into()]),
+            compile_with(|c| {
+                // The GNU dialect ignores the MSVC compiler selection.
+                c.clang_cl = true;
+                c.arguments.extra_flags = vec!["-isystem".into(), "/Data=SDK/inc;v2".into()];
+            }),
             compile_with(|c| c.arguments.provider_flags = vec!["-I/abs/a^b".into()]),
             compile_with(|c| {
                 c.sysroot = Some(cabin_core::Sysroot {
