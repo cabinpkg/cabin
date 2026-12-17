@@ -209,7 +209,7 @@ fn toolchain() -> ResolvedToolchain {
 
 /// Toolchain with both compilers resolved.  Used by tests that
 /// exercise the C compile path or the link-driver pick.
-fn toolchain_with_cc() -> ResolvedToolchain {
+pub(super) fn toolchain_with_cc() -> ResolvedToolchain {
     use cabin_core::{ResolvedTool, ToolKind, ToolSource, ToolSpec};
     let mut tc = toolchain();
     tc.cc = Some(ResolvedTool {
@@ -882,7 +882,7 @@ fn a_library_that_declares_a_module_is_not_exported() {
 #[test]
 fn placement_checks_the_compile_language_and_module_interface() {
     let graph = module_graph(CxxStandard::Cxx20);
-    let tc = toolchain();
+    let tc = toolchain_with_cc();
     let mut req = plan_request(&graph, &tc, "/abs/proj/build");
     req.modules = Ok(cabin_driver::ModuleSupport {
         format: cabin_driver::ModuleFormat::Gcc,
@@ -911,7 +911,7 @@ fn placement_checks_the_compile_language_and_module_interface() {
         let sources = [(Utf8Path::new(path), action.source.clone())];
         let places = [Place::At { action: 0, input }];
         let actions = [BuildAction::Compile(action), archive.clone()];
-        first_unplaced(&sources, &places, &actions, None)
+        first_unplaced(&sources, &places, &actions, &tc, None)
     };
     assert_eq!(check("greet.cppm", &compile), None);
     assert_eq!(check("greet.cpp", &compile), Some(0));
@@ -920,9 +920,11 @@ fn placement_checks_the_compile_language_and_module_interface() {
     assert_eq!(check("greet.cpp", &compile), None);
     // GCC module options would force C++ even for a C translation unit.
     compile.standard = LanguageStandard::C(CStandard::C11);
+    compile.compiler = tc.cc.as_ref().unwrap().path.clone();
     assert_eq!(check("greet.c", &compile), Some(0));
     compile.modules = None;
     assert_eq!(check("greet.c", &compile), None);
+    compile.compiler = tc.cxx.as_ref().unwrap().path.clone();
     assert_eq!(check("greet.cpp", &compile), Some(0));
     compile.standard = LanguageStandard::Cxx(CxxStandard::Cxx20);
     assert_eq!(check("greet.ixx", &compile), Some(0));
@@ -3913,6 +3915,11 @@ fn missing_c_compiler_yields_actionable_error_with_target_id() {
     let graph = single_package_graph(package, "/abs/cdemo");
     let tc = toolchain(); // no cc populated
     let err = plan(&plan_request(&graph, &tc, "/abs/cdemo/build")).unwrap_err();
+    assert_matches!(
+        &err,
+        BuildError::MissingCCompiler { target, path }
+            if target == "cdemo:cdemo_exe" && path == Utf8Path::new("/abs/cdemo/src/main.c")
+    );
     let rendered = err.to_string();
     assert!(
         rendered.contains("cdemo:cdemo_exe"),
@@ -3972,6 +3979,37 @@ fn graph_with_mixed_sources() -> PackageGraph {
     )
     .unwrap();
     single_package_graph(package, "/abs/mixed")
+}
+
+#[test]
+fn placement_checks_the_compiler_of_each_language() {
+    let graph = graph_with_mixed_sources();
+    let tools = toolchain_with_cc();
+    let actions = plan(&plan_request(&graph, &tools, "/abs/mixed/build"))
+        .unwrap()
+        .actions;
+    let sources = ["src/c_part.c", "src/cpp_part.cc"].map(|source| {
+        (
+            Utf8Path::new(source),
+            Utf8Path::new("/abs/mixed").join(source),
+        )
+    });
+    let places = [0, 1].map(|i| Place::At {
+        action: i,
+        input: i,
+    });
+    let check = |actions: &[BuildAction]| first_unplaced(&sources, &places, actions, &tools, None);
+    assert_eq!(check(&actions), None);
+
+    for (i, tag) in ["CC", "CXX"].into_iter().enumerate() {
+        let mut wrong = actions.clone();
+        let BuildAction::Compile(compile) = &mut wrong[i] else {
+            panic!("expected an object compile");
+        };
+        assert_eq!(compile.description, format!("{tag} {}", compile.object));
+        compile.compiler = "other-compiler".into();
+        assert_eq!(check(&wrong), Some(i));
+    }
 }
 
 /// Build per-package flag map carrying a single

@@ -994,7 +994,7 @@ fn emit_actions(
         let mut precompiled: Vec<(CompileAction, Box<PrecompiledHeader>)> = Vec::new();
         for ps in &prepared {
             let depfile = depfile_path(&ps.object);
-            let dispatch = compile_dispatch(ps.language, req)
+            let dispatch = compile_dispatch(ps.language, req.toolchain)
                 .map_err(|err| err.attach_target_path(tid, req.graph, &ps.abs_source))?;
             // Escape-hatch flags: the language-neutral list first, then
             // the language-specific one - so a per-language override
@@ -1095,7 +1095,7 @@ fn emit_actions(
                 depfile: Some(depfile),
                 clang_depfile: false,
                 clang_cl: req.clang_cl.contains(&ps.language),
-                compiler: dispatch.driver.to_path_buf(),
+                compiler: dispatch.driver.clone(),
                 target: req.clang_target.clone(),
                 sysroot: req.sysroot.clone(),
                 compiler_wrapper,
@@ -1631,7 +1631,7 @@ fn emit_actions(
             .collect();
         let assembler = req.dialect.assembly_syntax(req.toolchain.lead().path());
         assert_eq!(
-            first_unplaced(&sources, &places, &actions, assembler),
+            first_unplaced(&sources, &places, &actions, req.toolchain, assembler),
             None,
             "the archive or link of `{}` takes in an object of each of its sources",
             format_target_id(tid, req.graph),

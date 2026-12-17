@@ -20,12 +20,14 @@ use camino::{Utf8Path, Utf8PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use vstd::prelude::*;
 
 use crate::condition::Condition;
 
 /// Which kind of tool a selection refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub enum ToolKind {
     /// C compiler (driver, e.g. `cc`, `clang`, `gcc`).
     CCompiler,
@@ -70,6 +72,7 @@ impl fmt::Display for ToolKind {
 /// without re-deriving it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub enum ToolSource {
     /// Set by a CLI flag (`--cc`, `--cxx`, `--ar`).
     Cli,
@@ -114,6 +117,7 @@ pub struct Sysroot {
 /// concrete [`Utf8PathBuf`] when it builds a [`ResolvedTool`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub enum ToolSpec {
     /// Filesystem path.  Absolute paths are validated as-is;
     /// relative paths are resolved against the current working
@@ -274,6 +278,7 @@ impl ToolchainSettings {
 
 /// One concrete tool, ready to be invoked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct ResolvedTool {
     pub kind: ToolKind,
     /// Absolute filesystem path the tool was resolved to.  Always
@@ -329,6 +334,7 @@ pub(crate) fn tool_source_label(source: ToolSource) -> &'static str {
 ///
 /// The build planner reads `cxx`, `cc`, and `ar` directly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct ResolvedToolchain {
     /// C++ compiler.  Used for `.cc` / `.cpp` / `.cxx` / `.c++` /
     /// `.C` compiles and for linking any target whose object set
