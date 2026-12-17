@@ -156,7 +156,7 @@ Each version's metadata:
 
 | Field | Required | Default | Description |
 | --- | --- | --- | --- |
-| `dependencies` | no | `{}` | Map from package name to version requirement string.  The same requirement subset as `cabin.toml` (see [`docs/manifest.md`](manifest.md)). |
+| `dependencies` | no | `{}` | Map each package name to a [version requirement](manifest.md) as in `cabin.toml`, or to an object with a required `version` field.  The object also accepts `optional`, `features`, `default-features`, and `target`.  Write `target` as the inner [platform condition](target-dependencies.md) without the `cfg(...)` wrapper. |
 | `build-dependencies` | no | `{}` | The version's [build dependencies](dependency-kinds.md#build-dependencies), in the encoding of `dependencies`.  They resolve with `dependencies` into one lockfile.  A Cabin older than this field rejects a package document that carries it. |
 | `build-script` | no | none | The [build script](build-scripts.md) the version's archive holds in its root: `"build.c"` or `"build.cpp"`, and no other value.  A build runs a registry package's script only when this field declares it.  A Cabin older than this field rejects a package document that carries it. |
 | `yanked` | no | `false` | When `true`, the resolver excludes this version from candidate sets. |
@@ -386,6 +386,7 @@ these rules:
 - a version key is not a valid SemVer string, or carries SemVer build metadata
 - a version entry has no `license`
 - a dependency requirement is not parseable
+- a dependency’s `target` tests a feature or compiler, even inside `all`, `any`, or `not`
 - a revision id is not exactly 16 lowercase hex characters
 - a revision id is not the leading hex prefix of its own `checksum`
 - a revision's `published-at` is empty

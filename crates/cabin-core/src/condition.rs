@@ -775,11 +775,9 @@ pub struct ConditionContext<'a> {
 static EMPTY_FEATURES: BTreeSet<String> = BTreeSet::new();
 
 impl<'a> ConditionContext<'a> {
-    /// Platform-only evaluation: no features, no detected
-    /// compilers.  Correct for dependency gating, toolchain
-    /// selection, and conditional sources, where the manifest loader
-    /// rejects feature and compiler leaves (the index loader rejects
-    /// compiler leaves only).
+    /// Evaluate without features or detected compilers. The manifest
+    /// and index loaders reject both kinds of predicate on dependencies.
+    /// Toolchain selection and conditional sources have the same restriction.
     pub fn platform_only(platform: &'a TargetPlatform) -> Self {
         Self {
             platform,

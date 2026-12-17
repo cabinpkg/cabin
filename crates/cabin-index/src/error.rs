@@ -81,6 +81,16 @@ pub enum IndexError {
     },
 
     #[error(
+        "invalid index entry for package {package:?} version {version}: dependency {dep:?} tests a feature in `target` ({condition:?}). Index dependency gates must stay platform-only"
+    )]
+    FeatureConditionedDependency {
+        package: String,
+        version: String,
+        dep: String,
+        condition: String,
+    },
+
+    #[error(
         "invalid index entry for package {package:?} version {version}: dependency {dep:?} has invalid requirement {requirement:?}"
     )]
     InvalidRequirement {
