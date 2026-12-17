@@ -23,14 +23,18 @@ use std::path::{Path, PathBuf};
 
 use camino::Utf8Path;
 use serde::{Deserialize, Serialize};
+use vstd::prelude::*;
 
 use cabin_driver::{CollateAction, ModuleFormat};
-use cabin_workspace::topo::topological_order;
 
 use crate::NinjaError;
 use crate::escape::escape_dyndep_path;
-use crate::reads::{Declared, Import, reads};
+use crate::reads::{Declared, Failure, Import, ReadMaps, lookup, resolve};
+#[cfg(verus_only)]
+use crate::reads::{lemma_text_order, named_value, resolved, tables_sound};
 use crate::writer::write_if_changed;
+#[cfg(verus_only)]
+use vstd::{laws_cmp::obeys_cmp, std_specs::btree::btree_map_inv};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CollateError {
@@ -105,6 +109,7 @@ pub enum CollateError {
 /// What a collation is asked: a [`CollateAction`], as the build file
 /// hands it over.
 #[derive(Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 struct Request {
     target: String,
     format: String,
@@ -116,6 +121,7 @@ struct Request {
 }
 
 #[derive(Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 struct Unit {
     source: String,
     scan: String,
@@ -125,6 +131,7 @@ struct Unit {
 }
 
 #[derive(Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 struct Dependency {
     table: String,
     visible: bool,
@@ -132,6 +139,7 @@ struct Dependency {
 
 /// The modules one target declares.
 #[derive(Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 struct Table {
     target: String,
     standard: String,
@@ -139,6 +147,7 @@ struct Table {
 }
 
 #[derive(Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 struct Module {
     /// The compiled module interface.
     interface: String,
@@ -212,6 +221,7 @@ fn read<T: for<'de> Deserialize<'de>>(path: &str) -> Result<T, CollateError> {
 }
 
 /// One of the target's sources, as its scan reports it.
+#[verus_verify]
 struct Scanned<'a> {
     unit: &'a Unit,
     /// The module it declares, and the compiled interface of it.
@@ -279,12 +289,11 @@ pub fn collate_modules(request: &Path) -> Result<(), CollateError> {
     for dependency in &request.dependencies {
         tables.push((read(&dependency.table)?, dependency.visible));
     }
-    let mut theirs: BTreeMap<&str, (&Table, &Module, bool)> = BTreeMap::new();
+    let mut theirs: BTreeMap<&String, (&Table, &Module, bool)> = BTreeMap::new();
     for (table, may_import) in &tables {
         for (name, module) in &table.modules {
             let ours = own.get(name).map(|_| target.as_str());
-            let first =
-                ours.or_else(|| theirs.get(name.as_str()).map(|(first, ..)| &*first.target));
+            let first = ours.or_else(|| theirs.get(name).map(|(first, ..)| &*first.target));
             if let Some(first) = first {
                 return Err(CollateError::DeclaredTwice {
                     module: name.clone(),
@@ -302,7 +311,10 @@ pub fn collate_modules(request: &Path) -> Result<(), CollateError> {
         own: &own,
         theirs: &theirs,
     };
-    Ok(write(&request, &scanned, collation.reads()?)?)
+    let reads = collation
+        .reads()
+        .map_err(|error| collation.diagnostic(error))?;
+    Ok(write(&request, &scanned, reads)?)
 }
 
 /// Write what a collation found: `reads` holds, for each of `scanned`,
@@ -361,97 +373,295 @@ fn write(
     Ok(())
 }
 
+#[verus_verify]
 struct Collation<'a> {
     request: &'a Request,
     scanned: &'a [Scanned<'a>],
     own: &'a BTreeMap<String, usize>,
-    theirs: &'a BTreeMap<&'a str, (&'a Table, &'a Module, bool)>,
+    theirs: &'a BTreeMap<&'a String, (&'a Table, &'a Module, bool)>,
 }
 
-impl Collation<'_> {
-    /// For each source, the compiled interface of every module its
-    /// compile reads, by module name: those it imports and those they
-    /// import.
-    fn reads(&self) -> Result<Vec<BTreeMap<String, String>>, CollateError> {
-        let target = &self.request.target;
-        // The source of this target declaring `module`, and the
-        // compiled interface.
-        let own = |module: &String| {
-            let &source = self.own.get(module)?;
-            let (_, interface) = self.scanned[source].declares.as_ref()?;
-            Some((source, *interface))
-        };
-        // Per source, the sources it imports a module from.
-        let declarers = |source: &Scanned| {
-            let imports = source.imports.iter();
-            imports.filter_map(|module| Some(own(module)?.0)).collect()
-        };
-        let edges: Vec<Vec<usize>> = self.scanned.iter().map(declarers).collect();
-        let order = topological_order(&edges).expect("a module's declarer is one of the sources");
-        let order = order.map_err(|cycle| {
-            let around = cycle.iter().chain(cycle.first());
-            let declared = around.filter_map(|&source| self.scanned[source].declares.as_ref());
-            let names: Vec<&str> = declared.map(|(name, _)| name.as_str()).collect();
-            CollateError::Cycle {
-                target: target.clone(),
-                cycle: names.join(" -> "),
-            }
-        })?;
+verus! {
 
-        // Sources in `order`, imports as scanned: the first import that
-        // does not fit, read that way, is the one reported.
-        let mut imports: Vec<Vec<Import>> = self.scanned.iter().map(|_| Vec::new()).collect();
-        for &index in &order {
-            let source = &self.scanned[index];
-            let source_file = || source.unit.source.clone();
-            for module in &source.imports {
-                let (interface, declared) = if let Some((declarer, interface)) = own(module) {
-                    (interface, Declared::Here(declarer))
-                } else if let Some((table, declared, may_import)) = self.theirs.get(module.as_str())
-                {
-                    if !may_import {
-                        return Err(CollateError::NotVisible {
-                            source_file: source_file(),
-                            module: module.clone(),
-                            provider: table.target.clone(),
-                            target: target.clone(),
-                        });
-                    }
-                    if table.standard != self.request.standard {
-                        return Err(CollateError::StandardMismatch {
-                            source_file: source_file(),
-                            ours: self.request.standard.clone(),
-                            module: module.clone(),
-                            provider: table.target.clone(),
-                            theirs: table.standard.clone(),
-                        });
-                    }
-                    (
-                        declared.interface.as_str(),
-                        Declared::There(&declared.imports),
-                    )
-                } else {
-                    return Err(CollateError::NotDeclared {
-                        source_file: source_file(),
-                        module: module.clone(),
-                        target: target.clone(),
-                    });
-                };
-                imports[index].push(Import {
-                    module,
+enum Refusal<'a> {
+    NotDeclared,
+    NotVisible(&'a Table),
+    StandardMismatch(&'a Table),
+}
+
+struct Issue<'a> {
+    source: &'a str,
+    module: &'a str,
+    refusal: Refusal<'a>,
+}
+
+impl<'a> Collation<'a> {
+    /// The indexes come from inserting declarations once. Their
+    /// string ordering and the trees read from dependency tables
+    /// must meet the standard library's contracts.
+    spec fn sound(&self) -> bool {
+        &&& obeys_cmp::<String>()
+        &&& btree_map_inv(self.own)
+        &&& btree_map_inv(self.theirs)
+        &&& forall|key: String| #[trigger] self.own@.contains_key(key) ==> {
+            let d = self.own@[key];
+            &&& d < self.scanned@.len()
+            &&& self.scanned@[d as int].declares matches Some((name, _)) && name@ == key@
+        }
+        &&& forall|key: &String| #[trigger] self.theirs@.contains_key(key)
+            ==> btree_map_inv(&self.theirs@[key].1.imports)
+    }
+
+    /// Local declarations take precedence. An external module is
+    /// usable exactly when visible and compiled to the same standard.
+    spec fn meaning(&self, module: Seq<char>, result: Result<Import, Refusal>) -> bool {
+        match named_value(self.own, module) {
+            Some(d) => {
+                &&& d < self.scanned@.len()
+                &&& self.scanned@[d as int].declares matches Some((name, path))
+                    && name@ == module && (result matches Ok(i) && i.module@ == module
+                    && i.interface@ == path@ && i.declared == Declared::Here(d))
+            },
+            None => match named_value(self.theirs, module) {
+                None => result == Err(Refusal::NotDeclared),
+                Some((table, provider, visible)) => {
+                    let same = table.standard@ == self.request.standard@;
+                    &&& !visible ==> result == Err(Refusal::NotVisible(table))
+                    &&& visible && !same ==> result == Err(Refusal::StandardMismatch(table))
+                    &&& visible && same ==> (result matches Ok(i) && i.module@ == module
+                        && i.interface@ == provider.interface@
+                        && i.declared == Declared::There(&provider.imports))
+                },
+            },
+        }
+    }
+
+    fn import(&'a self, module: &'a String) -> (answer: Result<Import<'a>, Refusal<'a>>)
+        ensures
+            self.sound() ==> self.meaning(module@, answer),
+            answer matches Ok(i) ==> (self.sound() ==> (i.declared matches Declared::There(table)
+                ==> btree_map_inv(table))),
+            answer matches Ok(i) ==> i.module@ == module@
+                && (i.declared matches Declared::Here(d) ==> d < self.scanned@.len()),
+    {
+        let name = module.as_str();
+        proof { lemma_text_order(); }
+        if let Some(declarer) = lookup(self.own, module) {
+            let declarer = *declarer;
+            if let Some(Scanned { declares: Some((_, interface)), .. }) = self.scanned.get(declarer) {
+                return Ok(Import {
+                    module: name,
                     interface,
-                    declared,
+                    declared: Declared::Here(declarer),
                 });
             }
         }
-        // The same `own` lookup supplies every local edge and its
-        // `Here` index, so the topological order covers these imports.
-        // Exact interfaces (`named`) also rely on the planner supplying
-        // the complete set of declaring dependencies' tables, each
-        // produced by `write` for this plan.
-        // Each nested import then traces to a unique declaration checked
-        // by `collate_modules`. Stale nested entries aren't checked.
-        Ok(reads(&imports, &order).expect("a source comes after those it imports from"))
+        let Some((table, declared, may_import)) = lookup(self.theirs, &module) else {
+            return Err(Refusal::NotDeclared);
+        };
+        if !*may_import {
+            return Err(Refusal::NotVisible(table));
+        }
+        if table.standard != self.request.standard {
+            return Err(Refusal::StandardMismatch(table));
+        }
+        Ok(Import {
+            module: name,
+            interface: declared.interface.as_str(),
+            declared: Declared::There(&declared.imports),
+        })
+    }
+
+    /// One decision per name in scanner order. Keep every successful
+    /// import, including duplicates and successes after a failure.
+    spec fn decisions(
+        &self, source: &Scanned, outcomes: Seq<Result<Import, Refusal>>,
+        row: Seq<Import>, issue: Option<Issue>,
+    ) -> bool {
+        &&& forall|k: int| 0 <= k < outcomes.len()
+            ==> self.meaning(source.imports@[k]@, #[trigger] outcomes[k])
+        &&& row.map_values(|i: Import| Ok::<Import, Refusal>(i))
+            == outcomes.filter(|r: Result<Import, Refusal>| r is Ok)
+        &&& match issue {
+            None => forall|k: int| 0 <= k < outcomes.len() ==> #[trigger] outcomes[k] is Ok,
+            Some(e) => {
+                &&& e.source@ == source.unit.source@
+                &&& exists|k: int| 0 <= k < outcomes.len()
+                    && #[trigger] outcomes[k] == Err(e.refusal)
+                    && e.module@ == source.imports@[k]@
+                    && forall|j: int| 0 <= j < k ==> #[trigger] outcomes[j] is Ok
+            },
+        }
+    }
+
+    spec fn scanned_row(&self, source: &Scanned, row: Seq<Import>, issue: Option<Issue>) -> bool {
+        exists|outcomes: Seq<Result<Import, Refusal>>| outcomes.len() == source.imports@.len()
+            && #[trigger] self.decisions(source, outcomes, row, issue)
+    }
+
+    fn row(&'a self, source: &'a Scanned<'a>) -> (pair: (Vec<Import<'a>>, Option<Issue<'a>>))
+        ensures
+            self.sound() ==> self.scanned_row(source, pair.0@, pair.1),
+            self.sound() ==> forall|k: int| 0 <= k < pair.0@.len() ==> (
+                #[trigger] pair.0@[k].declared matches Declared::There(table) ==> btree_map_inv(table)),
+            forall|k: int| 0 <= k < pair.0@.len() ==> (
+                #[trigger] pair.0@[k].declared matches Declared::Here(d) ==> d < self.scanned@.len()),
+    {
+        let mut row: Vec<Import> = Vec::with_capacity(source.imports.len());
+        let mut first = None;
+        let ghost mut outcomes: Seq<Result<Import, Refusal>> = seq![];
+        proof {
+            reveal(Seq::<_>::filter);
+            assert(row@.map_values(|i: Import| Ok::<Import, Refusal>(i)) =~=
+                outcomes.filter(|r: Result<Import, Refusal>| r is Ok));
+        }
+        for module in iter: &source.imports
+            invariant
+                outcomes.len() == iter.index(),
+                self.sound() ==> self.decisions(source, outcomes, row@, first),
+                self.sound() ==> forall|k: int| 0 <= k < row@.len() ==> (
+                    #[trigger] row@[k].declared matches Declared::There(table) ==> btree_map_inv(table)),
+                forall|k: int| 0 <= k < row@.len() ==> (
+                    #[trigger] row@[k].declared matches Declared::Here(d) ==> d < self.scanned@.len()),
+        {
+            // Keep later local imports for cycle detection, but report
+            // only the first invalid import in scanner order.
+            let decision = self.import(module);
+            let ghost previous = first;
+            match decision {
+                Ok(import) => row.push(import),
+                Err(refusal) if first.is_none() => {
+                    first = Some(Issue {
+                        source: source.unit.source.as_str(),
+                        module: module.as_str(),
+                        refusal,
+                    });
+                },
+                Err(_) => {},
+            }
+            proof {
+                let earlier = outcomes;
+                outcomes = earlier.push(decision);
+                if self.sound() {
+                    assert(outcomes.drop_last() =~= earlier);
+                    assert(outcomes.last() == decision);
+                    reveal(Seq::<_>::filter);
+                    assert(source.imports@[iter.index()] == *module);
+                    assert(row@.map_values(|i: Import| Ok::<Import, Refusal>(i)) =~=
+                        outcomes.filter(|r: Result<Import, Refusal>| r is Ok));
+                    if let Some(e) = previous {
+                        let k = choose|k: int| 0 <= k < earlier.len()
+                            && #[trigger] earlier[k] == Err(e.refusal)
+                            && e.module@ == source.imports@[k]@
+                            && forall|j: int| 0 <= j < k ==> #[trigger] earlier[j] is Ok;
+                        assert(outcomes[k] == Err(e.refusal));
+                        assert(forall|j: int| 0 <= j < k ==> #[trigger] outcomes[j] is Ok);
+                    } else {
+                        assert(forall|j: int| 0 <= j < iter.index() ==> #[trigger] outcomes[j] is Ok);
+                        assert(outcomes[iter.index()] == decision);
+                    }
+                    assert(self.decisions(source, outcomes, row@, first));
+                }
+            };
+        }
+        (row, first)
+    }
+
+    /// One row per scanner record in the same order. Each row records
+    /// every successful lookup and the first failure, if any.
+    spec fn scanned_inputs(&self, imports: Seq<Vec<Import>>, issues: Seq<Option<Issue>>) -> bool {
+        &&& imports.len() == self.scanned@.len()
+        &&& issues.len() == imports.len()
+        &&& forall|i: int| 0 <= i < imports.len() ==> #[trigger] self.scanned_row(
+            &self.scanned@[i], imports[i]@, issues[i],
+        )
+    }
+
+    /// Each successful lookup of a local declaration identifies a
+    /// scanned source. Every such source contributes exactly one row.
+    fn reads(&'a self) -> (answer: Result<ReadMaps, Failure<Issue<'a>>>)
+        ensures
+            self.sound() ==> exists|imports: Seq<Vec<Import>>, issues: Seq<Option<Issue>>|
+                #[trigger] self.scanned_inputs(imports, issues)
+                && tables_sound(imports) && resolved(imports, issues, answer),
+            answer matches Ok(maps) ==> maps@.len() == self.scanned@.len(),
+            answer matches Err(Failure::Cycle(c)) ==> forall|i: int|
+                0 <= i < c@.len() ==> #[trigger] c@[i] < self.scanned@.len(),
+    {
+        let mut imports: Vec<Vec<Import>> = Vec::with_capacity(self.scanned.len());
+        let mut issues = Vec::with_capacity(self.scanned.len());
+        for source in iter: self.scanned
+            invariant
+                imports@.len() == iter.index(),
+                issues@.len() == imports@.len(),
+                self.sound() ==> tables_sound(imports@),
+                self.sound() ==> forall|i: int| 0 <= i < imports@.len() ==> #[trigger] self.scanned_row(
+                    &self.scanned@[i], imports@[i]@, issues@[i],
+                ),
+                forall|i: int, k: int| 0 <= i < imports@.len() && 0 <= k < imports@[i]@.len()
+                    ==> (#[trigger] imports@[i]@[k].declared matches Declared::Here(d)
+                        ==> d < self.scanned@.len()),
+        {
+            let (row, first) = self.row(source);
+            imports.push(row);
+            issues.push(first);
+        }
+        proof {
+            assert forall|i: int, d: usize| 0 <= i < imports@.len()
+                && #[trigger] crate::reads::from_here(imports@, i, d) implies d < imports@.len() by {
+                let k = choose|k: int| 0 <= k < imports@[i]@.len()
+                    && #[trigger] imports@[i]@[k].declared == Declared::Here(d);
+            }
+        }
+        assert(self.sound() ==> self.scanned_inputs(imports@, issues@));
+        // Graph construction and reads use the very same Here indices.
+        // Exact interfaces (named) additionally rely on the planner supplying
+        // every declaring dependency's table, written for this plan. A stale
+        // nested entry need not name the interface of its declaration.
+        resolve(&imports, issues).expect("one row per source and valid local indices")
+    }
+}
+
+} // verus!
+
+impl Collation<'_> {
+    fn diagnostic(&self, error: Failure<Issue<'_>>) -> CollateError {
+        let target = self.request.target.clone();
+        match error {
+            Failure::Import(issue) => {
+                let source_file = issue.source.to_owned();
+                let module = issue.module.to_owned();
+                match issue.refusal {
+                    Refusal::NotDeclared => CollateError::NotDeclared {
+                        source_file,
+                        module,
+                        target,
+                    },
+                    Refusal::NotVisible(table) => CollateError::NotVisible {
+                        source_file,
+                        module,
+                        provider: table.target.clone(),
+                        target,
+                    },
+                    Refusal::StandardMismatch(table) => CollateError::StandardMismatch {
+                        source_file,
+                        ours: self.request.standard.clone(),
+                        module,
+                        provider: table.target.clone(),
+                        theirs: table.standard.clone(),
+                    },
+                }
+            }
+            Failure::Cycle(cycle) => {
+                let around = cycle.iter().chain(cycle.first());
+                let declared = around.filter_map(|&source| self.scanned[source].declares.as_ref());
+                let names: Vec<&str> = declared.map(|(name, _)| name.as_str()).collect();
+                CollateError::Cycle {
+                    target,
+                    cycle: names.join(" -> "),
+                }
+            }
+        }
     }
 }
 
@@ -600,6 +810,38 @@ build /app/main.cc.o: dyndep | /base/base.cppm.o.pcm /greet/greet.cppm.o.pcm /gr
         std::thread::sleep(std::time::Duration::from_millis(20));
         collate(&dir, &base).unwrap();
         assert_eq!(files.map(written), before);
+    }
+
+    #[test]
+    fn failures_follow_dependency_order_then_scanner_order() {
+        let dir = TempDir::new().unwrap();
+        let invalid = target(
+            &dir,
+            "t",
+            &[
+                ("a.cppm", Some("a"), &["missing", "b"]),
+                ("b.cppm", Some("b"), &["first", "second"]),
+            ],
+            &[],
+        );
+        assert!(matches!(
+            collate(&dir, &invalid),
+            Err(CollateError::NotDeclared { source_file, module, .. })
+                if source_file == "t/b.cppm" && module == "first"
+        ));
+        let cycle = target(
+            &dir,
+            "t",
+            &[
+                ("a.cppm", Some("a"), &["missing", "b"]),
+                ("b.cppm", Some("b"), &["first", "a"]),
+            ],
+            &[],
+        );
+        assert!(matches!(
+            collate(&dir, &cycle),
+            Err(CollateError::Cycle { cycle, .. }) if cycle == "a -> b -> a"
+        ));
     }
 
     /// Sources and modules that do not fit together are reported by

@@ -660,6 +660,7 @@ proof fn lemma_read_implicit(action: LoweredAction, rest: Seq<char>)
     hide(units);
     hide(spellable);
     hide(spaced);
+    hide(from_order_only);
     let stamp = TOOLCHAIN_STAMP@;
     let implicit = texts(action.implicit_inputs@);
     let pad = order_only_pad(action);
