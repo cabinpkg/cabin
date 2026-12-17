@@ -30,6 +30,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use ignore::WalkBuilder;
+use miette::Diagnostic;
 use thiserror::Error;
 
 /// Input shape for [`discover_sources`].
@@ -86,13 +87,14 @@ pub struct DiscoveredSourceFile {
 /// `excluded_paths` entry - so the orchestration layer can
 /// render a single actionable diagnostic instead of a noisy
 /// per-entry list.
-#[derive(Debug, Error)]
+#[derive(Debug, Error, Diagnostic)]
 pub enum SourceDiscoveryError {
     /// `excluded_paths` / `excluded_directories` contained a
     /// relative path.  The caller is expected to absolutize
     /// excludes before invoking the walker; this error catches a
     /// bypass of that rule.
-    #[error("exclude path must be absolute: {path}")]
+    #[error("source discovery failed: exclude path must be absolute: {path}")]
+    #[diagnostic(code(cabin::source_discovery::error))]
     ExcludeNotAbsolute {
         /// The offending exclude entry, rendered as the caller
         /// supplied it.
@@ -103,6 +105,7 @@ pub enum SourceDiscoveryError {
     /// underlying error is preserved so callers can render it
     /// verbatim.
     #[error("source discovery failed: {0}")]
+    #[diagnostic(code(cabin::source_discovery::error))]
     Walk(#[from] ignore::Error),
 }
 

@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use cabin_source_discovery::{SourceDiscoveryError, SourceDiscoveryRequest, discover_sources};
+use cabin_source_discovery::{SourceDiscoveryRequest, discover_sources};
 use cabin_workspace::{PackageGraph, PackageSelection, SelectionMode};
 
 /// Translate the standard `--workspace` / `--package` /
@@ -77,13 +77,7 @@ pub(crate) fn discover_selected_sources(
             excluded_directories,
             respect_vcs_ignore,
         };
-        let discovered = discover_sources(&request).map_err(|err| match err {
-            // Walk already displays both the discovery context and the underlying cause.
-            SourceDiscoveryError::Walk(_) => anyhow::anyhow!(err.to_string()),
-            SourceDiscoveryError::ExcludeNotAbsolute { .. } => {
-                anyhow::anyhow!("source discovery failed: {err}")
-            }
-        })?;
+        let discovered = discover_sources(&request)?;
         files.extend(discovered.into_iter().map(|file| file.absolute_path));
     }
     Ok(files.into_iter().collect())

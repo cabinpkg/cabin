@@ -359,12 +359,20 @@ fn unreadable_directory_reports_source_discovery_once() {
     fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o755)).unwrap();
     let assertion = assert_cmd::assert::Assert::new(output.unwrap());
     if let Some(error) = walk_error {
-        assertion
-            .failure()
-            .stdout(predicate::str::is_empty())
-            .stderr(predicate::str::contains("source discovery failed").count(1))
-            .stderr(predicate::str::contains("locked"))
-            .stderr(predicate::str::contains(error.to_string()).count(1));
+        let assertion = assertion.failure().stdout("");
+        let stderr = stderr_with_wrapping_joined(&assertion);
+        assert!(stderr.contains("locked"), "{stderr}");
+        for once in [
+            "source discovery failed",
+            &error.to_string(),
+            cabin_diagnostics::code::SOURCE_DISCOVERY_ERROR,
+        ] {
+            assert_eq!(
+                stderr.matches(&once.replace(' ', "")).count(),
+                1,
+                "{once}: {stderr}"
+            );
+        }
     } else {
         eprintln!("skipping walk error assertions: this user can read a mode-000 directory");
     }
