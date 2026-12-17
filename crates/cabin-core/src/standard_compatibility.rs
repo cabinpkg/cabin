@@ -104,6 +104,7 @@ pub open spec fn exact_levels<S: Ord>() -> bool {
     forall|a: S, b: S| #[trigger] a.cmp_spec(&b) == core::cmp::Ordering::Equal ==> a == b
 }
 
+/// The C and C++ chains discharge both order hypotheses of L2.
 pub proof fn lemma_exact_levels()
     ensures
         obeys_cmp::<CStandard>() && exact_levels::<CStandard>(),
@@ -145,6 +146,7 @@ proof fn lemma_same_requirement<S: Ord>(a: Requirement<S>, b: Requirement<S>)
     }
 }
 
+/// L2: exchanging the operands preserves even the shape of the result.
 pub proof fn lemma_join_commutes<S: Copy + Ord>(
     a: Requirement<S>, b: Requirement<S>,
     forward: Requirement<S>, reverse: Requirement<S>,
@@ -160,7 +162,7 @@ pub proof fn lemma_join_commutes<S: Copy + Ord>(
     lemma_same_requirement(forward, reverse);
 }
 
-/// Both parenthesizations over the same three requirements keep
+/// L2: both parenthesizations over the same three requirements keep
 /// exactly the same endpoints.
 pub proof fn lemma_join_associative<S: Copy + Ord>(
     a: Requirement<S>, b: Requirement<S>, c: Requirement<S>,
@@ -179,8 +181,8 @@ pub proof fn lemma_join_associative<S: Copy + Ord>(
     lemma_same_requirement(left, right);
 }
 
-/// An inverted interval, possible in a specification alone, would
-/// collapse to `Forbidden` even when joined with itself.
+/// L2: a valid requirement joined with itself is unchanged. An
+/// inverted interval in a specification would collapse to `Forbidden`.
 pub proof fn lemma_join_idempotent<S: Copy + Ord>(a: Requirement<S>, joined: Requirement<S>)
     requires
         obeys_cmp::<S>(),
@@ -368,11 +370,22 @@ impl<S: Copy + Ord> BoundedRange<S> {
     }
 }
 
+#[verus_verify]
 impl<S: Copy + Ord> Requirement<S> {
     /// The declared-requirement embedding (D9 row 2): a
     /// minimum-only declaration is `[m, ∞)`, a bounded one the
     /// inclusive interval.
     #[must_use]
+    #[verus_spec(r =>
+        ensures
+            match declared.bounds().1 {
+                None => r == Self::Min(declared.bounds().0),
+                Some(hi) => r matches Self::Bounded(b)
+                    && b.low() == declared.bounds().0 && b.high() == hi,
+            },
+            r.valid() <==> (declared.bounds().1 matches Some(hi)
+                ==> at_most(declared.bounds().0, hi)),
+    )]
     pub fn from_declared(declared: crate::language_standard::StandardRequirement<S>) -> Self {
         match declared.max() {
             None => Self::Min(declared.min()),

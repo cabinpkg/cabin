@@ -536,15 +536,25 @@ impl StandardLevel for CxxStandard {
 /// construction: bounded values only exist through [`Self::bounded`],
 /// and deserialization routes through it on every wire format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[verus_verify(external_derive(Serialize))]
 pub struct StandardRequirement<S> {
     min: S,
     #[serde(skip_serializing_if = "Option::is_none")]
     max: Option<S>,
 }
 
+verus! {
+
 impl<S> StandardRequirement<S> {
+    pub closed spec fn bounds(self) -> (S, Option<S>) {
+        (self.min, self.max)
+    }
+
     /// A minimum-only requirement: consumers at `min` or newer.
-    pub fn at_least(min: S) -> Self {
+    pub fn at_least(min: S) -> (r: Self)
+        ensures
+            r.bounds() == (min, None),
+    {
         Self { min, max: None }
     }
 }
@@ -552,16 +562,45 @@ impl<S> StandardRequirement<S> {
 impl<S: Copy> StandardRequirement<S> {
     /// The inclusive lower bound of the accepted range.
     #[must_use]
-    pub fn min(self) -> S {
+    pub fn min(self) -> (level: S)
+        ensures
+            level == self.bounds().0,
+    {
         self.min
     }
 
     /// The inclusive upper bound, absent for the minimum-only form.
     #[must_use]
-    pub fn max(self) -> Option<S> {
+    pub fn max(self) -> (level: Option<S>)
+        ensures
+            level == self.bounds().1,
+    {
         self.max
     }
 }
+
+impl<S: Copy + Ord> StandardRequirement<S> {
+    /// An empty interval returns its offending upper bound for the diagnostic.
+    fn checked(min: S, max: Option<S>) -> (r: Result<Self, S>)
+        ensures
+            obeys_cmp::<S>() ==> (r is Ok <==> (max matches Some(hi) ==>
+                crate::standard_compatibility::at_most(min, hi))),
+            r matches Ok(value) ==> value.bounds() == (min, max),
+            r matches Err(hi) ==> max == Some(hi),
+    {
+        proof {
+            if obeys_cmp::<S>() {
+                crate::standard_compatibility::lemma_chain::<S>();
+            }
+        }
+        match max {
+            Some(hi) if hi < min => Err(hi),
+            _ => Ok(Self { min, max }),
+        }
+    }
+}
+
+} // verus!
 
 impl<S: StandardLevel> StandardRequirement<S> {
     /// A validated requirement: inclusive `[min, max]` when `max` is
@@ -571,16 +610,11 @@ impl<S: StandardLevel> StandardRequirement<S> {
     /// Returns [`LanguageStandardParseError::EmptyRange`] when
     /// `max < min` (the range would accept no standard at all).
     pub fn bounded(min: S, max: Option<S>) -> Result<Self, LanguageStandardParseError> {
-        if let Some(max) = max
-            && max < min
-        {
-            return Err(LanguageStandardParseError::EmptyRange {
-                language: S::LANGUAGE,
-                min: min.level_str().to_owned(),
-                max: max.level_str().to_owned(),
-            });
-        }
-        Ok(Self { min, max })
+        Self::checked(min, max).map_err(|max| LanguageStandardParseError::EmptyRange {
+            language: S::LANGUAGE,
+            min: min.level_str().to_owned(),
+            max: max.level_str().to_owned(),
+        })
     }
 }
 
