@@ -828,6 +828,20 @@ fn a_target_without_scans_collates_what_two_dependencies_declare() {
     assert_eq!(unscanned[0].target, "multi:both");
     assert_eq!(unscanned[0].dependencies.len(), 2);
     assert!(bg.default_outputs.contains(&unscanned[0].dyndep));
+
+    let collate = unscanned[0].clone();
+    let profile = crate::layout::profile_dir(&req.build_dir, &req.profile.name);
+    let selected = crate::layout::package_dir(&profile, false, &graph.packages[0].package.name);
+    let other = crate::into_check_graph(bg.clone(), &[]);
+    assert!(!other.default_outputs.contains(&collate.dyndep));
+    assert!(
+        !other
+            .actions
+            .contains(&BuildAction::Collate(collate.clone()))
+    );
+    let check = crate::into_check_graph(bg, &[selected]);
+    assert!(check.default_outputs.contains(&collate.dyndep));
+    assert!(check.actions.contains(&BuildAction::Collate(collate)));
 }
 
 /// Nothing installs a module, so a library whose dependents may

@@ -6,7 +6,8 @@
 //! source with a C++ module interface, which stays as it is.  What
 //! those compiles read stays too: the scans, collations and interface
 //! compiles of C++ modules, of whatever package, and the precompiled
-//! headers still read in binary form.  Every other action is dropped.
+//! headers still read in binary form. A selected target without scans
+//! still checks that its dependencies declare each module name once.
 
 use std::path::PathBuf;
 
@@ -363,7 +364,9 @@ pub open spec fn units_checked(
     dirs: Seq<PathBuf>,
     kept: Seq<CollateUnit>,
 ) -> bool {
-    exists|from: Seq<int>| kept_from(units, wants_unit(dirs), checks_unit(), kept, from)
+    &&& exists|from: Seq<int>| kept_from(units, wants_unit(dirs), checks_unit(), kept, from)
+    &&& kept.len() > 0 <==> exists|u: int|
+        0 <= u < units.len() && wanted_unit(#[trigger] units[u], dirs)
 }
 
 /// The units of a collation that a check keeps: what its target's
@@ -372,8 +375,6 @@ pub open spec fn units_checked(
 fn check_units(units: Vec<CollateUnit>, dirs: &[PathBuf]) -> (kept: Vec<CollateUnit>)
     ensures
         units_checked(units@, dirs@, kept@),
-        kept@.len() > 0 <==> exists|u: int|
-            0 <= u < units@.len() && wanted_unit(#[trigger] units@[u], dirs@),
 {
     let ghost all = units@;
     let ghost mut from = Seq::<int>::empty();
@@ -424,8 +425,8 @@ pub open spec fn is_precompile() -> spec_fn(BuildAction) -> bool {
 }
 
 /// Whether a check has something to run for `action`, which is no
-/// precompile: a compile it wants, or a collation with a unit it
-/// wants.
+/// precompile. A collation can also be needed solely to detect a
+/// second declaration of a module among a selected target's dependencies.
 pub open spec fn wants(dirs: Seq<PathBuf>) -> spec_fn(BuildAction) -> bool {
     |action: BuildAction|
         match action {
@@ -433,8 +434,11 @@ pub open spec fn wants(dirs: Seq<PathBuf>) -> spec_fn(BuildAction) -> bool {
                 compile,
                 dirs,
             ),
-            BuildAction::Collate(collate) => exists|u: int|
-                0 <= u < collate.units@.len() && wanted_unit(#[trigger] collate.units@[u], dirs),
+            BuildAction::Collate(collate) => {
+                ||| collate.dependencies@.len() > 1 && selected(collate.dyndep, dirs)
+                ||| exists|u: int| 0 <= u < collate.units@.len()
+                    && wanted_unit(#[trigger] collate.units@[u], dirs)
+            },
             _ => false,
         }
 }
@@ -505,10 +509,12 @@ pub open spec fn precompiles_for(kept: Seq<BuildAction>) -> spec_fn(BuildAction)
 }
 
 /// What a check builds by default of `action`, which it runs as
-/// `kept`: the [`default_of`] a compile.
+/// `kept`. No compile requests a collation without scans.
 pub open spec fn default_for(action: BuildAction, kept: BuildAction) -> Option<Utf8PathBuf> {
     match (action, kept) {
         (BuildAction::Compile(compile), BuildAction::Compile(kept)) => default_of(compile, kept),
+        (BuildAction::Collate(_), BuildAction::Collate(kept)) if kept.units@.len() == 0 =>
+            Some(kept.dyndep),
         _ => None,
     }
 }
@@ -619,7 +625,18 @@ pub open spec fn checked(
         }
 }
 
-/// The collation a check runs for `collate`, if it keeps a unit of it.
+/// Without a scan, no compile requests this target's duplicate
+/// declaration check. It must run by default.
+pub open spec fn checks_declarations(
+    actions: Seq<BuildAction>,
+    dirs: Seq<PathBuf>,
+    defaults: Seq<Utf8PathBuf>,
+) -> bool {
+    forall|c: CollateAction| #[trigger] actions.contains(BuildAction::Collate(c))
+        && c.units@.len() == 0 && c.dependencies@.len() > 1 && selected(c.dyndep, dirs)
+        ==> defaults.contains(c.dyndep)
+}
+
 fn check_collate(collate: CollateAction, dirs: &[PathBuf]) -> (kept: Option<CollateAction>)
     ensures
         match kept {
@@ -632,7 +649,7 @@ fn check_collate(collate: CollateAction, dirs: &[PathBuf]) -> (kept: Option<Coll
 {
     let mut kept = collate;
     let units = check_units(kept.units, dirs);
-    if units.is_empty() {
+    if units.is_empty() && !(kept.dependencies.len() > 1 && is_selected(&kept.dyndep, dirs)) {
         return None;
     }
     kept.units = units;
@@ -745,6 +762,7 @@ fn check_actions(actions: Vec<BuildAction>, dirs: &[PathBuf]) -> (check: (
     ensures
         checked(actions@, dirs@, check.0@, check.1@),
         checks_sources(actions@, dirs@, check.0@, check.1@),
+        checks_declarations(actions@, dirs@, check.1@),
 {
     let ghost all = actions@;
     let ghost mut from = Seq::<int>::empty();
@@ -798,6 +816,9 @@ fn check_actions(actions: Vec<BuildAction>, dirs: &[PathBuf]) -> (check: (
                     lemma_dropped(all, is_precompile(), same(), precompiles@, precompiled, done);
                 }
                 if let Some(collate) = check_collate(collate, dirs) {
+                    if collate.units.is_empty() {
+                        defaults.push(collate.dyndep.clone());
+                    }
                     let collate = BuildAction::Collate(collate);
                     proof {
                         lemma_kept(all, wants(dirs@), checks(dirs@), kept@, from, done, collate);
@@ -890,6 +911,16 @@ fn check_actions(actions: Vec<BuildAction>, dirs: &[PathBuf]) -> (check: (
         assert(kept_from(all, wants(dirs@), checks(dirs@), kept@.take(n), from));
         assert(kept_from(all, precompiles_for(kept@.take(n)), same(), kept@.skip(n), through));
         assert(checked(all, dirs@, kept@, defaults@));
+        lemma_defaults(all, run, from);
+        assert forall|c: CollateAction| #[trigger] all.contains(BuildAction::Collate(c))
+            && c.units@.len() == 0 && c.dependencies@.len() > 1 && selected(c.dyndep, dirs@)
+            implies defaults@.contains(c.dyndep) by {
+            let i = choose|i: int| 0 <= i < all.len() && all[i] == BuildAction::Collate(c);
+            assert(wants(dirs@)(all[i]));
+            let k = choose|k: int| 0 <= k < from.len() && from[k] == i;
+            assert(checks(dirs@)(all[from[k]], run[k]));
+            assert(default_for(all[from[k]], run[k]) == Some(c.dyndep));
+        }
         assert forall|source: Utf8PathBuf, end: int, action: int, input: int|
             0 <= end <= all.len() && #[trigger] placed_at(source, all.take(end), action, input)
             implies (all[action] matches BuildAction::Compile(compile) ==>
@@ -1083,6 +1114,7 @@ fn check_violations(
     ensures
         checked(graph.actions@, selected_pkg_dirs@, check.actions@, check.default_outputs@),
         checks_sources(graph.actions@, selected_pkg_dirs@, check.actions@, check.default_outputs@),
+        checks_declarations(graph.actions@, selected_pkg_dirs@, check.default_outputs@),
         check.standard_violations@ == graph.standard_violations@.filter(
             relevant(check.actions@, selected_pkg_dirs@),
         ),
