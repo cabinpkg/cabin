@@ -285,19 +285,58 @@ pub open spec fn evaluates_to<F>(
     }
 }
 
+/// A version callback need only handle tests reachable before the first
+/// deciding operand. Consider every answer its contract permits.
+#[verifier::prophetic]
+pub open spec fn can_evaluate<F>(
+    condition: Condition, ctx: ConditionContext, matches_version: F,
+) -> bool where F: Fn(&str, u64, u64, u64) -> bool,
+    decreases condition,
+{
+    match condition {
+        Condition::CompilerVersionReq { slot, req } => {
+            let id = match slot { CompilerSlot::Cc => ctx.cc, CompilerSlot::Cxx => ctx.cxx };
+            id matches Some(id) && id.version matches Some(v) ==>
+                forall|s: &str| #[trigger] s@ == req@ ==> matches_version.requires((
+                    s, v.major as u64,
+                    match v.minor { Some(n) => n as u64, None => 0 },
+                    match v.patch { Some(n) => n as u64, None => 0 },
+                ))
+        },
+        Condition::All(items) => {
+            forall|i: int| 0 <= i < items@.len()
+                && (forall|j: int| 0 <= j < i ==> evaluates_to(
+                    #[trigger] items@[j], ctx, matches_version, true,
+                )) ==> can_evaluate(#[trigger] items@[i], ctx, matches_version)
+        },
+        Condition::Any(items) => {
+            forall|i: int| 0 <= i < items@.len()
+                && (forall|j: int| 0 <= j < i ==> evaluates_to(
+                    #[trigger] items@[j], ctx, matches_version, false,
+                )) ==> can_evaluate(#[trigger] items@[i], ctx, matches_version)
+        },
+        Condition::Not(inner) => can_evaluate(*inner, ctx, matches_version),
+        _ => true,
+    }
+}
+
 impl Condition {
     /// For the tables that admit only platform keys the result is
     /// independent of feature selection and toolchain detection.
-    /// For trees mentioning a compiler, the caller must accept every
-    /// requirement and version in its callback. The public `evaluate`
-    /// supplies this callback outside the proof. Only conditions testing
-    /// a feature depend on lawful string ordering and the set invariant.
+    /// Version matching can be total, as in the public `evaluate`,
+    /// or limited to reachable tests when the result contract applies.
+    /// Only conditions testing a feature depend on lawful string ordering
+    /// and the set invariant.
     #[verifier::loop_isolation(false)]
     fn evaluate_with<F>(&self, ctx: &ConditionContext<'_>, matches_version: &F) -> (yes: bool)
         where F: Fn(&str, u64, u64, u64) -> bool,
         requires
-            mentions(*self, false) ==> forall|r: &str, a: u64, b: u64, c: u64|
-                matches_version.requires((r, a, b, c)),
+            mentions(*self, false) ==> {
+                ||| forall|r: &str, a: u64, b: u64, c: u64|
+                    matches_version.requires((r, a, b, c))
+                ||| (!mentions(*self, true) || obeys_cmp::<String>() && btree_set_inv(ctx.features))
+                    && can_evaluate(*self, *ctx, *matches_version)
+            },
         ensures
             platform_only(*self) ==> yes == applies(*self, *ctx.platform),
             (!mentions(*self, true) || obeys_cmp::<String>() && btree_set_inv(ctx.features))
@@ -1536,6 +1575,29 @@ mod tests {
             Condition::parse_cfg(r#"cfg(all(cc_version = "=12.3.0", cxx_version = "=18.1.3"))"#)
                 .unwrap();
         assert!(cond.evaluate(&ctx));
+    }
+
+    #[test]
+    fn version_checks_stop_at_the_deciding_child() {
+        let platform = linux_x86_64();
+        let cc = identity(CompilerKind::Gcc, "12");
+        let cxx = identity(CompilerKind::Clang, "18.1");
+        let ctx = ConditionContext::platform_only(&platform).with_compilers(Some(&cc), Some(&cxx));
+        let condition = Condition::parse_cfg(
+            r#"cfg(any(all(cc_version = ">=13", cxx_version = "<17"), cxx_version = ">=18", cc_version = "<12"))"#,
+        )
+        .unwrap();
+        let calls = std::cell::RefCell::new(Vec::new());
+        assert!(condition.evaluate_with(&ctx, &|req, major, minor, patch| {
+            calls
+                .borrow_mut()
+                .push((req.to_owned(), major, minor, patch));
+            req == ">=18"
+        }));
+        assert_eq!(
+            calls.into_inner(),
+            [(">=13".to_owned(), 12, 0, 0), (">=18".to_owned(), 18, 1, 0)]
+        );
     }
 
     #[test]
