@@ -17,6 +17,8 @@ use cabin_core::{
     effective_cxx, validate_ar_for_backend, validate_c_standards, validate_cc_for_backend,
     validate_cxx_for_backend, validate_cxx_standards,
 };
+#[cfg(verus_only)]
+use cabin_driver::conflict::{all_products, conflict, key};
 use cabin_workspace::PackageGraph;
 use vstd::prelude::*;
 
@@ -285,28 +287,53 @@ pub fn validate_output_paths(
     graph: &crate::BuildGraph,
     profile_dir: &std::path::Path,
 ) -> Result<(), BuildError> {
-    // Folding when unsure can only refuse more.  The whole output tree
-    // is taken to share the profile directory's setting: a directory in
-    // it given another by hand, or a symlink to another volume, is not
-    // looked up.
-    let fold_case = cabin_fs::ignores_case(profile_dir).unwrap_or(true);
-    validate_output_paths_folding(graph, fold_case)
+    validate_output_paths_folding(graph, cabin_fs::ignores_case(profile_dir))
 }
 
-/// [`validate_output_paths`], comparing paths ignoring letter case when
-/// `fold_case`.  Outputs one letter case apart come only from sources
-/// one letter case apart (`foo.c` and the C++ `foo.C`), which a
-/// case-sensitive filesystem keeps apart.
+verus! {
+
+pub(crate) open spec fn output_validation(
+    graph: &crate::BuildGraph,
+    fold: bool,
+    result: Result<(), BuildError>,
+) -> bool {
+    let files = all_products(graph.actions@);
+    match result {
+        Ok(()) => forall|i: int, j: int| !#[trigger] conflict(files, fold, i, j),
+        Err(BuildError::OutputPathConflict { first, second, reason }) =>
+            exists|i: int, j: int|
+                conflict(files, fold, i, j)
+                && first == #[trigger] files[i] && second == #[trigger] files[j]
+                && reason@ == if key(first, fold) != key(second, fold) {
+                    "the second needs a directory where the first is a file"@
+                } else if cabin_driver::same_path(first, second) {
+                    "they are the same file"@
+                } else {
+                    "they differ only in letter case, which this filesystem ignores"@
+                },
+        _ => false,
+    }
+}
+
+} // verus!
+
+/// The whole output tree is taken to share the profile directory's
+/// setting. If the probe is inconclusive, compare ignoring case.
+#[verus_spec(result =>
+    ensures
+        output_validation(graph, ignores_case != Some(false), result),
+)]
 pub(crate) fn validate_output_paths_folding(
     graph: &crate::BuildGraph,
-    fold_case: bool,
+    ignores_case: Option<bool>,
 ) -> Result<(), BuildError> {
+    let fold_case = ignores_case.unwrap_or(true);
     let Some(conflict) = cabin_driver::output_conflict(&graph.actions, fold_case) else {
         return Ok(());
     };
     let reason = if conflict.nested {
         "the second needs a directory where the first is a file"
-    } else if conflict.first == conflict.second {
+    } else if *conflict.first == *conflict.second {
         "they are the same file"
     } else {
         "they differ only in letter case, which this filesystem ignores"

@@ -6227,7 +6227,7 @@ fn standard_compat_violations_are_toolchain_independent() {
 fn output_conflict(
     targets: Vec<CoreTarget>,
     dialect: Dialect,
-    fold_case: bool,
+    ignores_case: Option<bool>,
 ) -> Option<(String, String, &'static str)> {
     let package = Package::new(pkg_name("app"), version(), targets, Vec::new()).unwrap();
     let graph = single_package_graph(package, "/abs/proj");
@@ -6235,7 +6235,7 @@ fn output_conflict(
     let mut req = plan_request(&graph, &tc, "/abs/proj/build");
     req.dialect = dialect;
     let packages = "/abs/proj/build/dev/packages/app/";
-    match crate::validate::validate_output_paths_folding(&plan(&req).unwrap(), fold_case) {
+    match crate::validate::validate_output_paths_folding(&plan(&req).unwrap(), ignores_case) {
         Ok(()) => None,
         Err(BuildError::OutputPathConflict {
             first,
@@ -6266,7 +6266,7 @@ fn output_conflicts_follow_the_dialects_file_names() {
         ]
     };
     assert_eq!(
-        output_conflict(targets(), Dialect::GnuLike, false),
+        output_conflict(targets(), Dialect::GnuLike, Some(false)),
         Some((
             "libfoo.a".into(),
             "libfoo.a".into(),
@@ -6274,7 +6274,7 @@ fn output_conflicts_follow_the_dialects_file_names() {
         ))
     );
     // MSVC writes `foo.lib` and `libfoo.a.exe`.
-    assert_eq!(output_conflict(targets(), Dialect::Msvc, true), None);
+    assert_eq!(output_conflict(targets(), Dialect::Msvc, Some(true)), None);
 
     // An executable named `obj` is a file where objects need a directory,
     // even with `obj-tool`, which bytewise sorts between `obj` and `obj/`.
@@ -6291,14 +6291,14 @@ fn output_conflicts_follow_the_dialects_file_names() {
         ]
     };
     assert_eq!(
-        output_conflict(targets(), Dialect::GnuLike, false),
+        output_conflict(targets(), Dialect::GnuLike, Some(false)),
         Some((
             "obj".into(),
             "obj/foo/src/foo.c.o".into(),
             "the second needs a directory where the first is a file"
         ))
     );
-    assert_eq!(output_conflict(targets(), Dialect::Msvc, true), None);
+    assert_eq!(output_conflict(targets(), Dialect::Msvc, Some(true)), None);
 }
 
 /// A source listed twice writes one object twice everywhere.  Sources
@@ -6314,9 +6314,9 @@ fn output_conflicts_compare_paths_as_the_filesystem_does() {
             &[],
         )]
     };
-    for fold_case in [false, true] {
+    for ignores_case in [Some(false), Some(true), None] {
         assert_eq!(
-            output_conflict(twice(), Dialect::GnuLike, fold_case),
+            output_conflict(twice(), Dialect::GnuLike, ignores_case),
             Some((
                 "obj/app/src/main.c.o".into(),
                 "obj/app/src/main.c.o".into(),
@@ -6332,15 +6332,20 @@ fn output_conflicts_compare_paths_as_the_filesystem_does() {
             &[],
         )]
     };
-    assert_eq!(output_conflict(cased(), Dialect::GnuLike, false), None);
     assert_eq!(
-        output_conflict(cased(), Dialect::GnuLike, true),
-        Some((
-            "obj/app/src/foo.C.o".into(),
-            "obj/app/src/foo.c.o".into(),
-            "they differ only in letter case, which this filesystem ignores"
-        ))
+        output_conflict(cased(), Dialect::GnuLike, Some(false)),
+        None
     );
+    for ignores_case in [Some(true), None] {
+        assert_eq!(
+            output_conflict(cased(), Dialect::GnuLike, ignores_case),
+            Some((
+                "obj/app/src/foo.C.o".into(),
+                "obj/app/src/foo.c.o".into(),
+                "they differ only in letter case, which this filesystem ignores"
+            ))
+        );
+    }
 }
 
 /// Several executables linking one library share it as an input, and
@@ -6413,7 +6418,7 @@ fn shared_inputs_and_both_contexts_do_not_conflict() {
     req.build_context = true;
     let target_outputs = bg.target_outputs.clone();
     bg.append(plan(&req).unwrap());
-    crate::validate::validate_output_paths_folding(&bg, true).unwrap();
+    crate::validate::validate_output_paths_folding(&bg, Some(true)).unwrap();
     // A lookup by name never answers with a build-machine artifact.
     assert_eq!(bg.target_outputs, target_outputs);
 }
