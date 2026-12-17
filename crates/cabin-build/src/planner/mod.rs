@@ -36,7 +36,7 @@ use self::lowering::{
 };
 use self::sources::{Place, SourceKind, check_manifest_sources, classify};
 #[cfg(verus_only)]
-pub use self::sources::{placed_at, planned};
+pub use self::sources::{placed_at, planned, planned_paths, requested_paths};
 
 /// Reference to a manifest target - one of the `[target.<name>]`
 /// declarations in a package's `cabin.toml`.  May be qualified

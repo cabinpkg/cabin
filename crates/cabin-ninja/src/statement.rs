@@ -18,7 +18,7 @@ use camino::Utf8PathBuf;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
-use cabin_build::planner::{placed_at, planned};
+use cabin_build::planner::{placed_at, planned, planned_paths};
 #[cfg(verus_only)]
 use cabin_driver::conflict::{
     all_products, conflict, covers, edge_files, key, lemma_edges_write_apart,
@@ -2250,6 +2250,7 @@ pub fn write_statements<G, S, T, B>(
             #![trigger written(dialect, translate, bind, actions@, edges, bindings)]
             written(dialect, translate, bind, actions@, edges, bindings)
                 && placements_written(actions@, edges)
+                && target_paths_written(actions@, edges)
                 && writes_apart(actions@, edges)
                 && described(dialect, actions@, edges)
                 && final(out)@ == old(out)@ + statements_text(edges, bindings),
@@ -2342,6 +2343,7 @@ pub fn write_statements<G, S, T, B>(
     proof {
         assert(actions@.take(i as int) =~= actions@);
         lemma_placements_written(dialect, translate, bind, actions@, edges, bindings);
+        lemma_target_paths_written(actions@, edges);
         lemma_writes_apart(dialect, translate, bind, actions@, edges, bindings);
     }
     Ok(())
@@ -2378,6 +2380,43 @@ pub open spec fn placements_written(actions: Seq<BuildAction>, edges: Seq<Lowere
         0 <= start < end <= actions.len()
             && #[trigger] placed_at(source, actions.subrange(start, end), action, input)
             ==> source_written(source, edges, start, end, start + action, input)
+}
+
+pub open spec fn path_written(
+    path: Seq<char>, edges: Seq<LoweredAction>, start: int, end: int,
+) -> bool {
+    exists|source: Utf8PathBuf, made: int, input: int|
+        path_text(source) == path && #[trigger] source_written(source, edges, start, end, made, input)
+}
+
+/// Within a target's checked action slice, each required path has an
+/// object statement and an archive or link that reads its output.
+pub open spec fn target_paths_written(actions: Seq<BuildAction>, edges: Seq<LoweredAction>) -> bool {
+    forall|paths: Seq<Seq<char>>, start: int, end: int, i: int|
+        #![trigger planned_paths(paths, actions.subrange(start, end)), paths[i]]
+        0 <= start <= end <= actions.len() && 0 <= i < paths.len()
+            && planned_paths(paths, actions.subrange(start, end))
+            ==> path_written(paths[i], edges, start, end)
+}
+
+proof fn lemma_target_paths_written(actions: Seq<BuildAction>, edges: Seq<LoweredAction>)
+    requires
+        placements_written(actions, edges),
+    ensures
+        target_paths_written(actions, edges),
+{
+    assert forall|paths: Seq<Seq<char>>, start: int, end: int, i: int|
+        #![trigger planned_paths(paths, actions.subrange(start, end)), paths[i]]
+        0 <= start <= end <= actions.len() && 0 <= i < paths.len()
+            && planned_paths(paths, actions.subrange(start, end))
+        implies path_written(paths[i], edges, start, end) by {
+        let target = actions.subrange(start, end);
+        let source = choose|source: Utf8PathBuf|
+            path_text(source) == paths[i] && #[trigger] planned(source, target);
+        let (action, input) = choose|action: int, input: int| #[trigger]
+            placed_at(source, target, action, input);
+        assert(source_written(source, edges, start, end, start + action, input));
+    }
 }
 
 /// If the planned products passed the conflict check, no two edge
