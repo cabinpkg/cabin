@@ -773,6 +773,63 @@ fn index_dependencies<'a>(
     Ok(providers)
 }
 
+#[verifier::prophetic]
+spec fn table_read<E, F: Fn(&str) -> Result<Table, E>>(
+    read: F, dependency: Dependency, result: Result<Table, E>,
+) -> bool {
+    exists|path: &str| #[trigger] read.ensures((path,), result) && path@ == dependency.table@
+}
+
+#[verifier::prophetic]
+spec fn loaded<E, F: Fn(&str) -> Result<Table, E>>(
+    read: F, dependencies: Seq<Dependency>, tables: Seq<(Table, bool)>,
+) -> bool {
+    &&& tables.len() <= dependencies.len()
+    &&& forall|i: int| 0 <= i < tables.len() ==> {
+        &&& table_read(read, dependencies[i], Ok(#[trigger] tables[i].0))
+        &&& tables[i].1 == dependencies[i].visible
+    }
+}
+
+/// Hidden dependencies also take part in duplicate detection. The
+/// reader accepts every path, returning I/O and parse errors as values.
+fn read_tables<E, F: Fn(&str) -> Result<Table, E>>(
+    dependencies: &[Dependency], read: F,
+) -> (result: Result<Vec<(Table, bool)>, E>)
+    requires
+        forall|path: &str| read.requires((path,)),
+    ensures
+        match result {
+            Ok(tables) => tables@.len() == dependencies@.len()
+                && loaded(read, dependencies@, tables@),
+            Err(e) => exists|prefix: Seq<(Table, bool)>| {
+                &&& #[trigger] loaded(read, dependencies@, prefix)
+                &&& prefix.len() < dependencies@.len()
+                &&& table_read(read, dependencies@[prefix.len() as int], Err(e))
+            },
+        },
+{
+    let mut tables = Vec::new();
+    for dependency in rows: dependencies
+        invariant
+            forall|path: &str| read.requires((path,)),
+            tables@.len() == rows.index(),
+            loaded(read, dependencies@, tables@),
+    {
+        let path = dependency.table.as_str();
+        let table = match read(path) {
+            Ok(table) => table,
+            Err(e) => {
+                assert(table_read(read, *dependency, Err(e)));
+                return Err(e);
+            },
+        };
+        assert(table_read(read, *dependency, Ok(table)));
+        tables.push((table, dependency.visible));
+    }
+    Ok(tables)
+}
+
 } // verus!
 
 /// Collate the scans the request file at `request` names.  Every
@@ -805,13 +862,7 @@ pub fn collate_modules(request: &Path) -> Result<(), CollateError> {
         },
     })?;
 
-    // By module name, what the dependencies declare, and whether the
-    // target may import it.  One program links them all, so a name is
-    // declared once among them, importable or not.
-    let mut tables: Vec<(Table, bool)> = Vec::new();
-    for dependency in &request.dependencies {
-        tables.push((read(&dependency.table)?, dependency.visible));
-    }
+    let tables = read_tables(&request.dependencies, read)?;
     let reads = module_reads(&request, &local, &tables)
         .map_err(|error| error.diagnostic(&request, &local.scanned))?;
     Ok(write(&request, &local.scanned, reads)?)
@@ -1372,6 +1423,29 @@ mod tests {
         ));
         assert!(!action.dyndep.exists() && !action.table.exists());
         assert!(action.units.iter().all(|unit| !unit.map.exists()));
+    }
+
+    #[test]
+    fn a_hidden_table_must_be_read_before_later_dependencies() {
+        let dir = TempDir::new().unwrap();
+        collate(&dir, &target(&dir, "base", &[], &[])).unwrap();
+        let action = target(
+            &dir,
+            "t",
+            &[],
+            &[("base", true), ("hidden", false), ("later", true)],
+        );
+        let hidden = &action.dependencies[1].0;
+        assert!(matches!(
+            collate(&dir, &action),
+            Err(CollateError::Read { path, .. }) if path == hidden.as_std_path()
+        ));
+        std::fs::write(hidden, "{}").unwrap();
+        assert!(matches!(
+            collate(&dir, &action),
+            Err(CollateError::Parse { path, .. }) if path == hidden.as_std_path()
+        ));
+        assert!(!action.dyndep.exists() && !action.table.exists());
     }
 
     #[test]
