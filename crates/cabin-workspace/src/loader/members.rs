@@ -1,7 +1,11 @@
 use crate::error::WorkspaceError;
-use cabin_core::{DependencyKind, DependencySource};
+use cabin_core::{
+    DependencyKind, DependencySource, LanguageStandardSettings, StandardDeclaration,
+    WorkspaceStandardDefaults,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use vstd::prelude::*;
 
 use super::canonicalize;
 
@@ -126,57 +130,95 @@ pub(super) fn resolve_workspace_dependencies(
 /// where the defaults are all `None`).
 pub(super) fn resolve_workspace_standards(
     mut package: cabin_core::Package,
-    defaults: cabin_core::WorkspaceStandardDefaults,
+    defaults: WorkspaceStandardDefaults,
     manifest_path: &Path,
 ) -> Result<cabin_core::Package, WorkspaceError> {
-    fn resolve_field<S: Copy>(
-        field: &mut Option<cabin_core::StandardDeclaration<S>>,
-        default: Option<S>,
-        field_name: &'static str,
-        package: &str,
-        manifest_path: &Path,
-    ) -> Result<(), WorkspaceError> {
-        if !matches!(field, Some(cabin_core::StandardDeclaration::Workspace)) {
-            return Ok(());
-        }
-        let value = default.ok_or_else(|| WorkspaceError::UnresolvedWorkspaceStandard {
-            package: package.to_owned(),
-            field: field_name,
+    package.language = inherit_standards(package.language, defaults).map_err(|field| {
+        WorkspaceError::UnresolvedWorkspaceStandard {
+            package: package.name.as_str().to_owned(),
+            field,
             path: manifest_path.to_path_buf(),
-        })?;
-        *field = Some(cabin_core::StandardDeclaration::Inherited(value));
-        Ok(())
-    }
-    resolve_field(
-        &mut package.language.c_standard,
-        defaults.c_standard,
-        "c-standard",
-        package.name.as_str(),
-        manifest_path,
-    )?;
-    resolve_field(
-        &mut package.language.cxx_standard,
-        defaults.cxx_standard,
-        "cxx-standard",
-        package.name.as_str(),
-        manifest_path,
-    )?;
-    resolve_field(
-        &mut package.language.interface_c_standard,
-        defaults.interface_c_standard,
-        "interface-c-standard",
-        package.name.as_str(),
-        manifest_path,
-    )?;
-    resolve_field(
-        &mut package.language.interface_cxx_standard,
-        defaults.interface_cxx_standard,
-        "interface-cxx-standard",
-        package.name.as_str(),
-        manifest_path,
-    )?;
+        }
+    })?;
     Ok(package)
 }
+
+verus! {
+
+spec fn missing<S>(field: Option<StandardDeclaration<S>>, default: Option<S>) -> bool {
+    field matches Some(StandardDeclaration::Workspace) && default is None
+}
+
+/// Only explicit opt-ins pick up a value. A missing declaration stays
+/// absent even where the corresponding default exists.
+spec fn resolved<S>(
+    field: Option<StandardDeclaration<S>>,
+    default: Option<S>,
+    result: Option<StandardDeclaration<S>>,
+) -> bool {
+    match field {
+        Some(StandardDeclaration::Workspace) => default matches Some(value)
+            && result == Some(StandardDeclaration::Inherited(value)),
+        _ => result == field,
+    }
+}
+
+fn resolve_field<S>(
+    field: Option<StandardDeclaration<S>>,
+    default: Option<S>,
+    name: &'static str,
+) -> (result: Result<Option<StandardDeclaration<S>>, &'static str>)
+    ensures
+        result is Err <==> missing(field, default),
+        result matches Err(key) ==> key@ == name@,
+        result matches Ok(value) ==> resolved(field, default, value),
+{
+    match field {
+        Some(StandardDeclaration::Workspace) => Ok(Some(StandardDeclaration::Inherited(
+            default.ok_or(name)?,
+        ))),
+        other => Ok(other),
+    }
+}
+
+fn inherit_standards(
+    settings: LanguageStandardSettings,
+    defaults: WorkspaceStandardDefaults,
+) -> (result: Result<LanguageStandardSettings, &'static str>)
+    ensures
+        result matches Ok(s) ==> {
+            &&& resolved(settings.c_standard, defaults.c_standard, s.c_standard)
+            &&& resolved(settings.cxx_standard, defaults.cxx_standard, s.cxx_standard)
+            &&& resolved(settings.interface_c_standard, defaults.interface_c_standard, s.interface_c_standard)
+            &&& resolved(settings.interface_cxx_standard, defaults.interface_cxx_standard, s.interface_cxx_standard)
+            &&& s.gnu_extensions == settings.gnu_extensions
+        },
+        if missing(settings.c_standard, defaults.c_standard) {
+            result matches Err(key) && key@ == "c-standard"@
+        } else if missing(settings.cxx_standard, defaults.cxx_standard) {
+            result matches Err(key) && key@ == "cxx-standard"@
+        } else if missing(settings.interface_c_standard, defaults.interface_c_standard) {
+            result matches Err(key) && key@ == "interface-c-standard"@
+        } else if missing(settings.interface_cxx_standard, defaults.interface_cxx_standard) {
+            result matches Err(key) && key@ == "interface-cxx-standard"@
+        } else {
+            result is Ok
+        },
+{
+    Ok(LanguageStandardSettings {
+        c_standard: resolve_field(settings.c_standard, defaults.c_standard, "c-standard")?,
+        cxx_standard: resolve_field(settings.cxx_standard, defaults.cxx_standard, "cxx-standard")?,
+        interface_c_standard: resolve_field(
+            settings.interface_c_standard, defaults.interface_c_standard, "interface-c-standard",
+        )?,
+        interface_cxx_standard: resolve_field(
+            settings.interface_cxx_standard, defaults.interface_cxx_standard, "interface-cxx-standard",
+        )?,
+        gnu_extensions: settings.gnu_extensions,
+    })
+}
+
+} // verus!
 
 /// Parse a `[workspace.<kind>-dependencies]` value into a
 /// `DependencySource`.  Uses the existing manifest-side parser so
