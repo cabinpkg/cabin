@@ -532,19 +532,28 @@ impl StandardLevel for CxxStandard {
 /// D4: D9 row 2 maps a declaration to the compatibility requirement
 /// [`crate::standard_compatibility::Requirement::Min`] /
 /// [`crate::standard_compatibility::Requirement::Bounded`].
-/// The fields are private so the `min <= max` invariant holds by
-/// construction: bounded values only exist through [`Self::bounded`],
-/// and deserialization routes through it on every wire format.
+/// Keep both fields private. A declaration must come from
+/// [`Self::at_least`] or [`Self::bounded`], including on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[verus_verify(external_derive(Serialize))]
 pub struct StandardRequirement<S> {
     min: S,
     #[serde(skip_serializing_if = "Option::is_none")]
     max: Option<S>,
 }
 
+verus! {
+
 impl<S> StandardRequirement<S> {
+    pub closed spec fn bounds(self) -> (S, Option<S>) {
+        (self.min, self.max)
+    }
+
     /// A minimum-only requirement: consumers at `min` or newer.
-    pub fn at_least(min: S) -> Self {
+    pub fn at_least(min: S) -> (r: Self)
+        ensures
+            r.bounds() == (min, None),
+    {
         Self { min, max: None }
     }
 }
@@ -552,16 +561,65 @@ impl<S> StandardRequirement<S> {
 impl<S: Copy> StandardRequirement<S> {
     /// The inclusive lower bound of the accepted range.
     #[must_use]
-    pub fn min(self) -> S {
+    pub fn min(self) -> (level: S)
+        ensures
+            level == self.bounds().0,
+    {
         self.min
     }
 
     /// The inclusive upper bound, absent for the minimum-only form.
     #[must_use]
-    pub fn max(self) -> Option<S> {
+    pub fn max(self) -> (level: Option<S>)
+        ensures
+            level == self.bounds().1,
+    {
         self.max
     }
 }
+
+impl<S: Copy + Ord> StandardRequirement<S> {
+    /// Valid declarations preserve their original bounds through conversion.
+    proof fn lemma_declared_interval(
+        min: S, max: Option<S>, declared: Self,
+        requirement: crate::standard_compatibility::Requirement<S>,
+    )
+        requires
+            obeys_cmp::<S>(),
+            (max is None && call_ensures(Self::at_least, (min,), declared))
+                || call_ensures(Self::checked, (min, max), Ok(declared)),
+            call_ensures(crate::standard_compatibility::Requirement::from_declared,
+                (declared,), requirement),
+        ensures
+            requirement.valid(),
+            requirement.open_above() <==> max is None,
+            forall|level: S| #[trigger] requirement.accepts(level)
+                <==> crate::standard_compatibility::at_most(min, level)
+                    && (max matches Some(hi) ==> crate::standard_compatibility::at_most(level, hi)),
+    {
+    }
+
+    /// An empty interval returns its offending upper bound for the diagnostic.
+    fn checked(min: S, max: Option<S>) -> (r: Result<Self, S>)
+        ensures
+            obeys_cmp::<S>() ==> (r is Ok <==> (max matches Some(hi) ==>
+                crate::standard_compatibility::at_most(min, hi))),
+            r matches Ok(value) ==> value.bounds() == (min, max),
+            r matches Err(hi) ==> max == Some(hi),
+    {
+        proof {
+            if obeys_cmp::<S>() {
+                crate::standard_compatibility::lemma_chain::<S>();
+            }
+        }
+        match max {
+            Some(hi) if hi < min => Err(hi),
+            _ => Ok(Self { min, max }),
+        }
+    }
+}
+
+} // verus!
 
 impl<S: StandardLevel> StandardRequirement<S> {
     /// A validated requirement: inclusive `[min, max]` when `max` is
@@ -571,16 +629,11 @@ impl<S: StandardLevel> StandardRequirement<S> {
     /// Returns [`LanguageStandardParseError::EmptyRange`] when
     /// `max < min` (the range would accept no standard at all).
     pub fn bounded(min: S, max: Option<S>) -> Result<Self, LanguageStandardParseError> {
-        if let Some(max) = max
-            && max < min
-        {
-            return Err(LanguageStandardParseError::EmptyRange {
-                language: S::LANGUAGE,
-                min: min.level_str().to_owned(),
-                max: max.level_str().to_owned(),
-            });
-        }
-        Ok(Self { min, max })
+        Self::checked(min, max).map_err(|max| LanguageStandardParseError::EmptyRange {
+            language: S::LANGUAGE,
+            min: min.level_str().to_owned(),
+            max: max.level_str().to_owned(),
+        })
     }
 }
 
@@ -1746,6 +1799,17 @@ mod tests {
             err.to_string(),
             "empty C++ interface requirement: min `c++20` is newer than max `c++14`; an inclusive range needs min <= max"
         );
+    }
+
+    #[test]
+    fn inverted_declarations_allow_no_consumer() {
+        use crate::standard_compatibility::Requirement;
+
+        let inverted = StandardRequirement {
+            min: CStandard::C17,
+            max: Some(CStandard::C99),
+        };
+        assert_eq!(Requirement::from_declared(inverted), Requirement::Forbidden);
     }
 
     #[test]
