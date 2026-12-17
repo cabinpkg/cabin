@@ -479,6 +479,7 @@ impl From<TargetName> for String {
 /// parser, surfaced by `cabin metadata`, and consumed by the build graph
 /// planner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub enum TargetKind {
     /// Static-archive library (`lib<name>.a`, or `<name>.lib` under
     /// MSVC).
@@ -512,7 +513,19 @@ pub enum TargetKind {
     Example,
 }
 
+#[verus_verify]
 impl TargetKind {
+    #[verus_spec(name =>
+        ensures name@ == match self {
+            Self::Library => "library"@,
+            Self::SharedLibrary => "shared-library"@,
+            Self::Plugin => "plugin"@,
+            Self::HeaderOnly => "header-only"@,
+            Self::Executable => "executable"@,
+            Self::Test => "test"@,
+            Self::Example => "example"@,
+        },
+    )]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Library => "library",
@@ -527,6 +540,14 @@ impl TargetKind {
 
     /// All kinds, in declaration order.  Useful for error messages that list
     /// the supported types.
+    #[verus_spec(kinds =>
+        ensures
+            kinds@ == seq![
+                Self::Library, Self::SharedLibrary, Self::Plugin, Self::HeaderOnly,
+                Self::Executable, Self::Test, Self::Example,
+            ],
+            forall|kind: TargetKind| kinds@.contains(kind),
+    )]
     pub const fn all() -> &'static [TargetKind] {
         &[
             Self::Library,
@@ -541,34 +562,40 @@ impl TargetKind {
 
     /// Whether this kind produces an executable (linked binary).
     /// Library kinds return `false`.
+    #[verus_spec(yes => ensures yes == (self is Executable || self is Test || self is Example))]
     pub const fn produces_executable(self) -> bool {
         matches!(self, Self::Executable | Self::Test | Self::Example)
     }
 
     /// Whether this kind produces a static-archive library.
+    #[verus_spec(yes => ensures yes == self is Library)]
     pub const fn produces_archive(self) -> bool {
         matches!(self, Self::Library)
     }
 
     /// Whether this kind produces a shared library.
+    #[verus_spec(yes => ensures yes == self is SharedLibrary)]
     pub const fn produces_shared_library(self) -> bool {
         matches!(self, Self::SharedLibrary)
     }
 
     /// Whether this kind produces a file a program loads while it
     /// runs: a shared library or a plugin.
+    #[verus_spec(yes => ensures yes == (self is SharedLibrary || self is Plugin))]
     pub const fn is_loaded(self) -> bool {
         matches!(self, Self::SharedLibrary | Self::Plugin)
     }
 
     /// Whether this kind produces a file other targets' links take:
     /// a static archive or a shared library.
+    #[verus_spec(yes => ensures yes == (self is Library || self is SharedLibrary))]
     pub const fn is_linkable(self) -> bool {
         self.produces_archive() || self.produces_shared_library()
     }
 
     /// Whether this kind is a header-only library (no compile/
     /// archive actions; consumers pick up `include_dirs`).
+    #[verus_spec(yes => ensures yes == self is HeaderOnly)]
     pub const fn is_header_only(self) -> bool {
         matches!(self, Self::HeaderOnly)
     }
@@ -577,6 +604,7 @@ impl TargetKind {
     /// shared, or header-only library.  These are the kinds that
     /// carry a public interface (include dirs, interface standards)
     /// to their consumers, as opposed to executable-like kinds.
+    #[verus_spec(yes => ensures yes == (self is Library || self is SharedLibrary || self is HeaderOnly))]
     pub const fn is_library_like(self) -> bool {
         self.is_linkable() || self.is_header_only()
     }
@@ -590,6 +618,7 @@ impl TargetKind {
     /// Header-only libraries are included so the dependency
     /// closure walk reaches them; the planner emits no compile or
     /// archive actions for them.
+    #[verus_spec(yes => ensures yes == !(self is Test || self is Example))]
     pub const fn is_default_buildable(self) -> bool {
         matches!(
             self,
@@ -606,12 +635,14 @@ impl TargetKind {
     /// of the package's public surface.  Production callers use this
     /// to decide whether dev-dependencies should be activated and
     /// whether the target may be run by `cabin test`.
+    #[verus_spec(yes => ensures yes == (self is Test || self is Example))]
     pub const fn is_dev_only(self) -> bool {
         matches!(self, Self::Test | Self::Example)
     }
 
     /// Whether `cabin test` runs this kind after building it.  Today
     /// only `test` runs; `example` is build-only.
+    #[verus_spec(yes => ensures yes == self is Test)]
     pub const fn is_test(self) -> bool {
         matches!(self, Self::Test)
     }
