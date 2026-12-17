@@ -12,14 +12,14 @@
 use std::path::PathBuf;
 
 #[cfg(verus_only)]
-use cabin_driver::lower::edge_implicit_inputs;
+use cabin_driver::lower::{compile_lowerable, edge_implicit_inputs, refuses};
 #[cfg(verus_only)]
 use cabin_driver::products::edge_outputs;
 use cabin_driver::{
     BuildAction, CollateAction, CollateUnit, CompileAction, CompileMode, PchUse, path_str,
 };
 #[cfg(verus_only)]
-use cabin_driver::{path_text, same_path};
+use cabin_driver::{Dialect, Unlowerable, path_text, same_path};
 use camino::Utf8PathBuf;
 use vstd::prelude::*;
 
@@ -644,6 +644,50 @@ pub open spec fn writes_table(actions: Seq<BuildAction>, table: Utf8PathBuf) -> 
         && exists|u: int| 0 <= u < c.units@.len() && (#[trigger] c.units@[u]).interface is Some)
 }
 
+/// A check introduces no new reason for the driver to refuse a
+/// compile. Switching to a textual header can remove a refusal.
+pub open spec fn lowering_from(
+    actions: Seq<BuildAction>, kept: CompileAction,
+) -> bool {
+    exists|i: int| 0 <= i < actions.len() && (#[trigger] actions[i] matches
+        BuildAction::Compile(original) && {
+            &&& if original.mode is Precompile { kept == original } else {
+                checks_compile(original, kept)
+            }
+            &&& forall|d: Dialect| compile_lowerable(d, original)
+                ==> #[trigger] compile_lowerable(d, kept)
+            &&& forall|r: Unlowerable, d: Dialect| #[trigger] refuses(r, d, kept)
+                ==> refuses(r, d, original)
+        })
+}
+
+proof fn lemma_lowering(
+    actions: Seq<BuildAction>, dirs: Seq<PathBuf>, check: Seq<BuildAction>,
+    n: int, from: Seq<int>, extra: Seq<int>,
+)
+    requires
+        0 <= n <= check.len(),
+        kept_from(actions, wants(dirs), checks(dirs), check.take(n), from),
+        kept_from(actions, precompiles_for(check.take(n)), same(), check.skip(n), extra),
+    ensures
+        forall|c: CompileAction| #[trigger] check.contains(BuildAction::Compile(c))
+            ==> lowering_from(actions, c),
+{
+    assert forall|c: CompileAction| #[trigger] check.contains(BuildAction::Compile(c))
+        implies lowering_from(actions, c) by {
+        let k = choose|k: int| 0 <= k < check.len() && check[k] == BuildAction::Compile(c);
+        if k < n {
+            assert(check.take(n)[k] == check[k]);
+            assert(wants(dirs)(actions[from[k]]));
+            assert(checks(dirs)(actions[from[k]], check[k]));
+        } else {
+            assert(check.skip(n)[k - n] == check[k]);
+            assert(precompiles_for(check.take(n))(actions[extra[k - n]]));
+            assert(actions[extra[k - n]] == check[k]);
+        }
+    }
+}
+
 /// A check introduces no new module-table read, and keeps every
 /// interface table's producer, including in unselected dependencies.
 proof fn lemma_tables(
@@ -831,6 +875,8 @@ fn check_actions(actions: Vec<BuildAction>, dirs: &[PathBuf]) -> (check: (
         checked(actions@, dirs@, check.0@, check.1@),
         checks_sources(actions@, dirs@, check.0@, check.1@),
         checks_declarations(actions@, dirs@, check.1@),
+        forall|c: CompileAction| #[trigger] check.0@.contains(BuildAction::Compile(c))
+            ==> lowering_from(actions@, c),
         forall|t: Utf8PathBuf| #[trigger] reads_table(check.0@, t) ==> reads_table(actions@, t),
         forall|t: Utf8PathBuf| #[trigger] writes_table(actions@, t) ==> writes_table(check.0@, t),
 {
@@ -982,6 +1028,7 @@ fn check_actions(actions: Vec<BuildAction>, dirs: &[PathBuf]) -> (check: (
         assert(kept_from(all, precompiles_for(kept@.take(n)), same(), kept@.skip(n), through));
         assert(checked(all, dirs@, kept@, defaults@));
         lemma_tables(all, dirs@, kept@, n, from, through);
+        lemma_lowering(all, dirs@, kept@, n, from, through);
         lemma_defaults(all, run, from);
         assert forall|c: CollateAction| #[trigger] all.contains(BuildAction::Collate(c))
             && c.units@.len() == 0 && c.dependencies@.len() > 1 && selected(c.dyndep, dirs@)
@@ -1190,6 +1237,8 @@ fn check_violations(
         checked(graph.actions@, selected_pkg_dirs@, check.actions@, check.default_outputs@),
         checks_sources(graph.actions@, selected_pkg_dirs@, check.actions@, check.default_outputs@),
         checks_declarations(graph.actions@, selected_pkg_dirs@, check.default_outputs@),
+        forall|c: CompileAction| #[trigger] check.actions@.contains(BuildAction::Compile(c))
+            ==> lowering_from(graph.actions@, c),
         forall|t: Utf8PathBuf| #[trigger] reads_table(check.actions@, t)
             ==> reads_table(graph.actions@, t),
         forall|t: Utf8PathBuf| #[trigger] writes_table(graph.actions@, t)
@@ -1311,6 +1360,28 @@ mod tests {
             frameworks: vec![],
             description: format!("LINK {exe}"),
         })
+    }
+
+    #[test]
+    fn syntax_checks_preserve_msvc_extension_refusals() {
+        for language in [SourceLanguage::C, SourceLanguage::Cxx] {
+            let strict = compile(language, "/b/app/a.obj");
+            let mut gnu = compile(language, "/b/app/b.obj");
+            let BuildAction::Compile(action) = &mut gnu else {
+                unreachable!()
+            };
+            action.gnu_extensions = true;
+            let (checks, _) = check_actions(vec![strict, gnu], &[PathBuf::from("/b/app")]);
+            let [strict, gnu] = checks.as_slice() else {
+                panic!("expected both checks");
+            };
+            lower(Dialect::Msvc, strict).unwrap();
+            assert_matches!(
+                lower(Dialect::Msvc, gnu),
+                Err(cabin_driver::Unlowerable::MsvcGnuExtensions)
+            );
+            lower(Dialect::GnuLike, gnu).unwrap();
+        }
     }
 
     #[test]
