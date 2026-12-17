@@ -44,6 +44,7 @@ use crate::toolchain::ToolchainSettings;
 /// [`PackageName::path_components`] instead of `as_str`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct PackageName(String);
 
 impl PackageName {
@@ -71,7 +72,7 @@ impl PackageName {
         if value.chars().any(char::is_whitespace) {
             return Err(ValidationError::PackageNameContainsWhitespace(value));
         }
-        let Some((scope, base)) = value.split_once('/') else {
+        let (Some(scope), base) = package_parts(&value) else {
             if !is_valid_package_base_name(&value) {
                 return Err(ValidationError::InvalidPackageName(value));
             }
@@ -108,30 +109,99 @@ impl PackageName {
             None => Ok(Self(value)),
         }
     }
+}
 
-    pub fn as_str(&self) -> &str {
-        &self.0
+verus! {
+
+/// Split the original UTF-8 spelling at its first slash. Validation
+/// checks the two parts, including any further slash in the base.
+fn package_parts(name: &str) -> (parts: (Option<&str>, &str))
+    ensures
+        match name.spec_bytes().index_of_first(b'/') {
+            Some(i) => parts.0 matches Some(scope)
+                && scope.spec_bytes() == name.spec_bytes().take(i)
+                && parts.1.spec_bytes() == name.spec_bytes().skip(i + 1),
+            None => parts.0 is None && parts.1 == name,
+        },
+{
+    let bytes = name.as_bytes();
+    for (i, byte) in iter: bytes.iter().enumerate()
+        invariant
+            bytes@ == name.spec_bytes(),
+            forall|j: int| 0 <= j < iter.index() ==> #[trigger] bytes@[j] != b'/',
+    {
+        if *byte == b'/' {
+            proof {
+                bytes@.index_of_first_ensures(b'/');
+                assert(bytes@.contains(b'/'));
+                vstd::utf8::encode_utf8_valid_utf8(name@);
+                vstd::utf8::is_char_boundary_iff_is_leading_byte(bytes@, i as int);
+            }
+            let (scope, rest) = name.split_at(i);
+            proof {
+                vstd::utf8::encode_utf8_valid_utf8(rest@);
+                reveal_with_fuel(vstd::utf8::is_char_boundary, 2);
+            }
+            let base = rest.split_at(1).1;
+            proof {
+                assert(base.spec_bytes() =~= bytes@.skip(i + 1));
+            }
+            return (Some(scope), base);
+        }
+    }
+    proof {
+        bytes@.index_of_first_ensures(b'/');
+    }
+    (None, name)
+}
+
+impl PackageName {
+    pub closed spec fn spelling(&self) -> Seq<char> {
+        self.0@
+    }
+
+    pub fn as_str(&self) -> (name: &str)
+        ensures name@ == self.spelling(),
+    {
+        self.0.as_str()
     }
 
     /// The scope part of a scoped name, `None` for a bare name.
-    pub fn scope(&self) -> Option<&str> {
-        self.0.split_once('/').map(|(scope, _)| scope)
+    pub fn scope(&self) -> (scope: Option<&str>)
+        ensures
+            match vstd::utf8::encode_utf8(self.spelling()).index_of_first(b'/') {
+                Some(i) => scope matches Some(s)
+                    && s.spec_bytes() == vstd::utf8::encode_utf8(self.spelling()).take(i),
+                None => scope is None,
+            },
+    {
+        package_parts(self.as_str()).0
     }
 
-    /// The package part: everything after the `/` for a scoped name,
-    /// the whole name for a bare one.  This is the value to derive
-    /// default target names and artifact/library file names from -
-    /// those grammars have no `/`.
-    pub fn base_name(&self) -> &str {
-        self.0
-            .split_once('/')
-            .map_or(self.0.as_str(), |(_, base)| base)
+    /// The part after the slash, or the whole bare name.
+    pub fn base_name(&self) -> (base: &str)
+        ensures
+            match vstd::utf8::encode_utf8(self.spelling()).index_of_first(b'/') {
+                Some(i) => base.spec_bytes() == vstd::utf8::encode_utf8(self.spelling()).skip(i + 1),
+                None => base@ == self.spelling(),
+            },
+    {
+        package_parts(self.as_str()).1
     }
 
-    pub fn is_scoped(&self) -> bool {
-        self.0.contains('/')
+    pub fn is_scoped(&self) -> (scoped: bool)
+        ensures scoped == vstd::utf8::encode_utf8(self.spelling()).contains(b'/'),
+    {
+        proof {
+            vstd::utf8::encode_utf8(self.spelling()).index_of_first_ensures(b'/');
+        }
+        self.scope().is_some()
     }
+}
 
+} // verus!
+
+impl PackageName {
     /// Filesystem path components for this package's directory
     /// subtree: `[scope, name]` for a scoped name, `[name]` for a
     /// bare one.  Every name-to-path sink must fold these into the
@@ -2119,7 +2189,7 @@ mod tests {
 
     #[test]
     fn package_name_rejects_more_than_one_slash() {
-        for raw in ["a/b/c", "a//b", "fmtlib/fmt/extra", "a/b/"] {
+        for raw in ["a/b/c", "a//b", "fmtlib/fmt/extra", "a/b/", "fmé/fmt/x"] {
             assert_matches!(
                 PackageName::new(raw).unwrap_err(),
                 ValidationError::PackageNameTooManySlashes(_),
@@ -2137,6 +2207,7 @@ mod tests {
         for raw in [
             "Fmtlib/fmt",
             "fmt_lib/fmt",
+            "fmé/fmt",
             "fmt.lib/fmt",
             "-fmtlib/fmt",
             "fmtlib-/fmt",
@@ -2171,10 +2242,16 @@ mod tests {
     #[test]
     fn package_name_path_components_never_yield_a_slash() {
         let scoped = PackageName::new("fmtlib/fmt").unwrap();
+        assert!(scoped.is_scoped());
+        assert_eq!(scoped.scope(), Some("fmtlib"));
+        assert_eq!(scoped.base_name(), "fmt");
         let components: Vec<&str> = scoped.path_components().collect();
         assert_eq!(components, ["fmtlib", "fmt"]);
 
         let bare = PackageName::new("fmt").unwrap();
+        assert!(!bare.is_scoped());
+        assert_eq!(bare.scope(), None);
+        assert_eq!(bare.base_name(), "fmt");
         let components: Vec<&str> = bare.path_components().collect();
         assert_eq!(components, ["fmt"]);
 
