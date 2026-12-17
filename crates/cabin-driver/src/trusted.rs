@@ -4,8 +4,9 @@
 //! assumption anywhere else in the crate fails verification, and
 //! nothing here may refer to the rest of the crate.
 //!
-//! `cabin-core` verifies the language of a standard and supplies the opaque Camino
-//! path types and the assumption about `Utf8Path::extension`.
+//! `cabin-core` verifies the language and MSVC spelling of a standard
+//! and supplies the opaque Camino path types and the assumption about
+//! `Utf8Path::extension`.
 //!
 //! Every assumption has the same shape: the function returns one value
 //! for one input.  Only [`cmp_bytes`] and a path's `clone` say which
@@ -52,24 +53,6 @@ pub fn gnu_std_string(standard: LanguageStandard, gnu_extensions: bool) -> (text
     } else {
         format!("-std={standard}")
     }
-}
-
-/// Whether `cl` has a stable `/std:` flag for a standard: it stands
-/// for `LanguageStandard::msvc_spelling` returning one, which
-/// [`msvc_std_string`] decides.
-pub uninterp spec fn msvc_has_std(standard: LanguageStandard) -> bool;
-
-/// The text [`msvc_std_string`] returns.
-pub uninterp spec fn msvc_std_text(standard: LanguageStandard) -> Seq<char>;
-
-/// The `/std:` word of a standard, when `cl` has a stable one.
-#[verifier::external_body]
-pub fn msvc_std_string(standard: LanguageStandard) -> (text: Option<String>)
-    ensures
-        text.is_some() == msvc_has_std(standard),
-        text matches Some(text) ==> text@ == msvc_std_text(standard),
-{
-    standard.msvc_spelling().map(str::to_owned)
 }
 
 /// The text [`opt_flag_string`] returns.

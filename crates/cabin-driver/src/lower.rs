@@ -25,20 +25,23 @@ use crate::action::{
 use crate::dialect::Dialect;
 use crate::products::owned;
 use crate::trusted::{
-    gnu_std_string, isa_flag_string, leaf_string, msvc_std_string, null_device_string,
-    opt_flag_string, path_str, sysroot_is_apple, sysroot_string,
+    gnu_std_string, isa_flag_string, leaf_string, null_device_string, opt_flag_string, path_str,
+    sysroot_is_apple, sysroot_string,
 };
 #[cfg(verus_only)]
 use crate::{
     action::CollateUnit,
     products::edge_outputs,
     trusted::{
-        gnu_std_text, isa_flag_text, leaf_text, msvc_has_std, msvc_std_text, null_device_text,
-        opt_flag_text, path_text, same_path, sysroot_apple, sysroot_text,
+        gnu_std_text, isa_flag_text, leaf_text, null_device_text, opt_flag_text, path_text,
+        same_path, sysroot_apple, sysroot_text,
     },
 };
 #[cfg(verus_only)]
-use cabin_core::{LanguageStandard, language_standard::language_of};
+use cabin_core::{
+    LanguageStandard,
+    language_standard::{language_of, msvc_has_std, msvc_std_text},
+};
 #[cfg(test)]
 const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 
@@ -2709,8 +2712,8 @@ fn msvc_compile_head(compile: &CompileAction) -> (command: Vec<String>)
     // the object format from the section count.
     push_word(&mut command, "/bigobj".to_owned());
     push_all(&mut command, args.provider_flags.clone());
-    match msvc_std_string(compile.standard) {
-        Some(standard) => push_word(&mut command, standard),
+    match compile.standard.msvc_spelling() {
+        Some(standard) => push_word(&mut command, standard.to_owned()),
         None => unreachable!("the standard has a `/std:` flag"),
     }
     match compile.standard.language() {
@@ -2864,7 +2867,7 @@ fn compile_refusal(dialect: Dialect, compile: &CompileAction) -> (refusal: Optio
         Dialect::GnuLike => None,
         Dialect::Msvc => match &compile.mode {
             CompileMode::Scan { .. } => Some(Unlowerable::MsvcScan),
-            _ => if msvc_std_string(compile.standard).is_none() {
+            _ => if compile.standard.msvc_spelling().is_none() {
                 Some(Unlowerable::MsvcStandard)
             } else if compile.gnu_extensions {
                 Some(Unlowerable::MsvcGnuExtensions)
@@ -3663,7 +3666,7 @@ mod tests {
     }
 
     #[test]
-    fn the_flag_words_the_proofs_do_not_read_are_the_ones_the_compilers_take() {
+    fn driver_flags_use_the_expected_compiler_spellings() {
         use cabin_core::InstructionSet as Isa;
         let c = LanguageStandard::C;
         let cxx = LanguageStandard::Cxx;
@@ -3683,10 +3686,13 @@ mod tests {
         ] {
             assert_eq!(gnu_std_string(standard, false), format!("-std={iso}"));
             assert_eq!(gnu_std_string(standard, true), format!("-std={gnu}"));
-            assert_eq!(
-                msvc_std_string(standard),
-                msvc.map(|msvc| format!("/std:{msvc}"))
-            );
+            let mut compile = cxx_compile(CompileMode::Object);
+            compile.standard = standard;
+            let argv = super::compile_argv(Dialect::Msvc, &compile);
+            match msvc {
+                Some(flag) => assert_eq!(argv.unwrap()[4], format!("/std:{flag}")),
+                None => assert_eq!(argv, Err(Unlowerable::MsvcStandard)),
+            }
         }
         for (opt, flag) in [
             (OptLevel::O0, "-O0"),
