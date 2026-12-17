@@ -336,48 +336,212 @@ fn runner_token(runner: &Path) -> Result<String, NinjaError> {
     escape_value(&command_line(std::slice::from_ref(&runner_str))?)
 }
 
+verus! {
+
+spec fn has_delimiter(text: Seq<char>) -> bool {
+    let bytes = vstd::utf8::encode_utf8(text);
+    exists|i: int| 0 <= i < bytes.len() && !crate::depfile::path_byte(#[trigger] bytes[i])
+}
+
+spec fn split_path(path: Utf8PathBuf) -> bool {
+    has_delimiter(path_text(path))
+}
+
+spec fn define_prefix(flag: Seq<char>, prefix: u8) -> bool {
+    let bytes = vstd::utf8::encode_utf8(flag);
+    bytes.len() >= 2 && bytes[0] == prefix && bytes[1] == b'D'
+}
+
+spec fn bare_define(flag: Seq<char>) -> bool {
+    flag == "/D"@ || flag == "-D"@
+}
+
+spec fn path_option(flag: Seq<char>) -> bool {
+    ||| flag == "/I"@ || flag == "-I"@
+    ||| flag == "/AI"@ || flag == "-AI"@
+    ||| flag == "/FI"@ || flag == "-FI"@
+    ||| flag == "/external:I"@ || flag == "-external:I"@
+    ||| flag == "/imsvc"@ || flag == "-imsvc"@
+    ||| flag == "/winsysroot"@ || flag == "-winsysroot"@
+    ||| flag == "/winsdkdir"@ || flag == "-winsdkdir"@
+    ||| flag == "/vctoolsdir"@ || flag == "-vctoolsdir"@
+    ||| flag == "/diasdkdir"@ || flag == "-diasdkdir"@
+    ||| flag == "/resource-dir"@ || flag == "-resource-dir"@
+    ||| flag == "/vfsoverlay"@ || flag == "-vfsoverlay"@
+    ||| flag == "/-vfsoverlay"@ || flag == "--vfsoverlay"@
+    ||| flag == "/Xclang"@ || flag == "-Xclang"@
+}
+
+/// Adjacent tokens for which treating the second as a fresh option
+/// could hide a path or mistake a macro body for one.
+spec fn takes_operand(option: Seq<char>, arg: Seq<char>) -> bool {
+    let bytes = vstd::utf8::encode_utf8(arg);
+    ||| bare_define(option) && (bytes.len() == 0 || (bytes[0] != b'/' && bytes[0] != b'-'))
+    ||| option == "-fdebug-compilation-dir"@
+    ||| path_option(option) && (define_prefix(arg, b'/') || arg == "-fdebug-compilation-dir"@)
+}
+
+spec fn operand(flags: Seq<String>, i: int) -> bool
+    decreases i,
+{
+    &&& 0 < i < flags.len()
+    &&& !operand(flags, i - 1)
+    &&& takes_operand(flags[i - 1]@, flags[i]@)
+}
+
+spec fn split_flag(dialect: Dialect, flags: Seq<String>, i: int) -> bool {
+    let text = flags[i]@;
+    &&& has_delimiter(text)
+    &&& !define_prefix(text, b'-')
+    &&& dialect is Msvc ==> if operand(flags, i) {
+        !bare_define(flags[i - 1]@)
+    } else {
+        !define_prefix(text, b'/')
+    }
+}
+
+spec fn split_flags(dialect: Dialect, flags: Seq<String>) -> bool {
+    exists|i: int| 0 <= i < flags.len() && #[trigger] split_flag(dialect, flags, i)
+}
+
+/// Whether the known paths or potential path flags contain a delimiter
+/// outside the depfile alphabet. The precompile's own header takes
+/// precedence over any header the compile would otherwise consume.
+spec fn translation_needed(dialect: Dialect, action: BuildAction) -> bool {
+    match action {
+        BuildAction::Compile(c) => {
+            ||| split_path(c.compiler)
+            ||| split_path(c.source)
+            ||| split_path(c.object)
+            ||| c.depfile matches Some(p) && split_path(p)
+            ||| c.sysroot matches Some(root) && split_path(root.path)
+            ||| c.mode matches CompileMode::SyntaxOnly { stamp } && split_path(stamp)
+            ||| c.mode matches CompileMode::Scan { report, .. } && split_path(report)
+            ||| match (c.mode, c.pch) {
+                (CompileMode::Precompile(pch), _) | (_, Some(PchUse::Binary(pch))) => {
+                    ||| split_path(pch.artifact)
+                    ||| split_path(pch.header)
+                    ||| pch.stub matches Some(p) && split_path(p)
+                },
+                (_, Some(PchUse::Text(p))) => split_path(p),
+                _ => false,
+            }
+            ||| exists|i: int| 0 <= i < c.arguments.include_dirs@.len()
+                && split_path(#[trigger] c.arguments.include_dirs@[i])
+            ||| exists|i: int| 0 <= i < c.arguments.system_include_dirs@.len()
+                && split_path(#[trigger] c.arguments.system_include_dirs@[i])
+            ||| split_flags(dialect, c.arguments.provider_flags@)
+            ||| split_flags(dialect, c.arguments.extra_flags@)
+        },
+        BuildAction::Assemble(a) => {
+            ||| split_path(a.assembler)
+            ||| split_path(a.source)
+            ||| split_path(a.object)
+            ||| a.depfile matches Some(p) && split_path(p)
+            ||| a.sysroot matches Some(root) && split_path(root.path)
+            ||| exists|i: int| 0 <= i < a.include_dirs@.len()
+                && split_path(#[trigger] a.include_dirs@[i])
+        },
+        _ => false,
+    }
+}
+
+fn unreadable(text: &str) -> (split: bool)
+    ensures
+        split == has_delimiter(text@),
+{
+    let bytes = text.as_bytes();
+    for &byte in input: bytes
+        invariant
+            bytes@ == text.spec_bytes(),
+            forall|i: int| 0 <= i < input.index()
+                ==> crate::depfile::path_byte(#[trigger] bytes@[i]),
+    {
+        if crate::depfile::splits_path(byte) {
+            return true;
+        }
+    }
+    false
+}
+
+fn path_splits(path: &Utf8PathBuf) -> (split: bool)
+    ensures
+        split == split_path(*path),
+{
+    unreadable(path_str(path))
+}
+
+fn include_splits(dirs: &[Utf8PathBuf]) -> (split: bool)
+    ensures
+        split == exists|i: int| 0 <= i < dirs.len() && split_path(#[trigger] dirs@[i]),
+{
+    for dir in seen: dirs
+        invariant
+            forall|i: int| 0 <= i < seen.index() ==> !split_path(#[trigger] dirs@[i]),
+    {
+        if path_splits(dir) {
+            return true;
+        }
+    }
+    false
+}
+
+fn path_argument(option: &str) -> (takes: bool)
+    ensures
+        takes == path_option(option@),
+{
+    [
+        "/I", "-I", "/AI", "-AI", "/FI", "-FI", "/external:I", "-external:I",
+        "/imsvc", "-imsvc", "/winsysroot", "-winsysroot", "/winsdkdir", "-winsdkdir",
+        "/vctoolsdir", "-vctoolsdir", "/diasdkdir", "-diasdkdir", "/resource-dir", "-resource-dir",
+        "/vfsoverlay", "-vfsoverlay", "/-vfsoverlay", "--vfsoverlay", "/Xclang", "-Xclang",
+    ].contains(&option)
+}
+
+fn flag_splits(dialect: Dialect, flags: &[String]) -> (split: bool)
+    ensures
+        split == split_flags(dialect, flags@),
+{
+    let mut consumed = false;
+    let mut i = 0;
+    while i < flags.len()
+        invariant
+            i <= flags.len(),
+            consumed == (dialect is Msvc && operand(flags@, i - 1)),
+            forall|j: int| 0 <= j < i ==> !(#[trigger] split_flag(dialect, flags@, j)),
+        decreases flags.len() - i,
+    {
+        let flag = flags[i].as_str();
+        let bytes = flag.as_bytes();
+        let dash_d = bytes.len() >= 2 && bytes[0] == b'-' && bytes[1] == b'D';
+        let mut define = dash_d;
+        if matches!(dialect, Dialect::Msvc) {
+            // A path operand like /Data=SDK/inc;v2 can look like a define.
+            // A consumed operand cannot itself take the next argument.
+            let previous = if i > 0 && !consumed { flags[i - 1].as_str() } else { "" };
+            let slash_d = bytes.len() >= 2 && bytes[0] == b'/' && bytes[1] == b'D';
+            let macro_body = (previous == "/D" || previous == "-D")
+                && (bytes.is_empty() || (bytes[0] != b'/' && bytes[0] != b'-'));
+            consumed = macro_body || previous == "-fdebug-compilation-dir"
+                || ((slash_d || flag == "-fdebug-compilation-dir") && path_argument(previous));
+            define = dash_d || macro_body || (slash_d && !consumed);
+        }
+        if !define && unreadable(flag) {
+            assert(split_flag(dialect, flags@, i as int));
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Route paths that Ninja can split through its line-based reader.
 /// Only the compiler knows the remaining headers, so gcc-mode edges
 /// also check the depfile itself after a successful compile.
-fn depfile_needs_translation(dialect: Dialect, action: &BuildAction) -> bool {
-    let unreadable = |path: &str| path.bytes().any(crate::depfile::splits_path);
-    let flags_split = |flags: &[String]| {
-        let splits = |arg: &str| !arg.starts_with("-D") && unreadable(arg);
-        let mut flags = flags.iter().map(String::as_str).peekable();
-        while let Some(flag) = flags.next() {
-            // In clang-cl's dialect a path operand such as `/Data=SDK/inc;v2`
-            // can look like an attached macro definition.
-            let split = match (dialect, flag.strip_prefix(['/', '-'])) {
-                (Dialect::Msvc, Some("D")) => {
-                    // A bare /D can itself be an operand. A macro name
-                    // cannot start with the prefix of the next option.
-                    flags.next_if(|arg| !arg.starts_with(['/', '-']));
-                    false
-                }
-                (Dialect::Msvc, Some(option)) if option.starts_with('D') => false,
-                (Dialect::Msvc, _) if flag == "-fdebug-compilation-dir" => {
-                    flags.next().is_some_and(splits)
-                }
-                // Disambiguate operands that would hide this path or the
-                // next option. A token like /I may introduce the next path.
-                (
-                    Dialect::Msvc,
-                    Some(
-                        "I" | "AI" | "FI" | "external:I" | "imsvc" | "winsysroot" | "winsdkdir"
-                        | "vctoolsdir" | "diasdkdir" | "resource-dir" | "vfsoverlay"
-                        | "-vfsoverlay" | "Xclang",
-                    ),
-                ) => flags
-                    .next_if(|arg| arg.starts_with("/D") || *arg == "-fdebug-compilation-dir")
-                    .is_some_and(unreadable),
-                _ => splits(flag),
-            };
-            if split {
-                return true;
-            }
-        }
-        false
-    };
+fn depfile_needs_translation(dialect: Dialect, action: &BuildAction) -> (translate: bool)
+    ensures
+        translate == translation_needed(dialect, *action),
+{
     match action {
         BuildAction::Compile(compile) => {
             let stamp = match &compile.mode {
@@ -387,37 +551,34 @@ fn depfile_needs_translation(dialect: Dialect, action: &BuildAction) -> bool {
             };
             let pch = match (&compile.mode, &compile.pch) {
                 (CompileMode::Precompile(pch), _) | (_, Some(PchUse::Binary(pch))) => {
-                    vec![&pch.header, &pch.artifact]
-                        .into_iter()
-                        .chain(&pch.stub)
-                        .collect()
+                    path_splits(&pch.header) || path_splits(&pch.artifact)
+                        || matches!(&pch.stub, Some(p) if path_splits(p))
                 }
-                (_, Some(PchUse::Text(header))) => vec![header],
-                (_, None) => Vec::new(),
+                (_, Some(PchUse::Text(header))) => path_splits(header),
+                (_, None) => false,
             };
-            [&compile.source, &compile.object, &compile.compiler]
-                .into_iter()
-                .chain(&compile.depfile)
-                .chain(stamp)
-                .chain(pch)
-                .chain(compile.sysroot.as_ref().map(|sysroot| &sysroot.path))
-                .chain(&compile.arguments.include_dirs)
-                .chain(&compile.arguments.system_include_dirs)
-                .any(|path| unreadable(path.as_str()))
-                || flags_split(&compile.arguments.provider_flags)
-                || flags_split(&compile.arguments.extra_flags)
-        }
+            pch || path_splits(&compile.source) || path_splits(&compile.object)
+                || path_splits(&compile.compiler)
+                || matches!(&compile.depfile, Some(p) if path_splits(p))
+                || matches!(stamp, Some(p) if path_splits(p))
+                || matches!(&compile.sysroot, Some(root) if path_splits(&root.path))
+                || include_splits(&compile.arguments.include_dirs)
+                || include_splits(&compile.arguments.system_include_dirs)
+                || flag_splits(dialect, &compile.arguments.provider_flags)
+                || flag_splits(dialect, &compile.arguments.extra_flags)
+        },
         BuildAction::Assemble(assemble) => {
-            [&assemble.source, &assemble.object, &assemble.assembler]
-                .into_iter()
-                .chain(&assemble.depfile)
-                .chain(assemble.sysroot.as_ref().map(|sysroot| &sysroot.path))
-                .chain(&assemble.include_dirs)
-                .any(|path| unreadable(path.as_str()))
-        }
+            path_splits(&assemble.source) || path_splits(&assemble.object)
+                || path_splits(&assemble.assembler)
+                || matches!(&assemble.depfile, Some(p) if path_splits(p))
+                || matches!(&assemble.sysroot, Some(root) if path_splits(&root.path))
+                || include_splits(&assemble.include_dirs)
+        },
         BuildAction::Archive(_) | BuildAction::Link(_) | BuildAction::Collate(_) => false,
     }
 }
+
+} // verus!
 
 /// The bindings of one edge. The Cabin runner reports translated
 /// depfiles through Ninja's msvc channel and guards the native ones.
@@ -1701,6 +1862,10 @@ mod tests {
                 c.arguments.extra_flags = vec!["-isystem".into(), "/Data=SDK/inc;v2".into()];
             }),
             compile_with(|c| c.arguments.provider_flags = vec!["-I/abs/a^b".into()]),
+            compile_with(|c| {
+                c.arguments.provider_flags = vec!["-DMSG=a;b".into(), "-I/abs/a^b".into()];
+            }),
+            compile_with(|c| c.pch = Some(PchUse::Text("/abs/a;b/prefix.h".into()))),
             compile_with(|c| {
                 c.sysroot = Some(cabin_core::Sysroot {
                     path: "/abs/a;b/sdk".into(),

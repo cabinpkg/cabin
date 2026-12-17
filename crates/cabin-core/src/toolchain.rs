@@ -105,6 +105,7 @@ pub enum ToolSource {
 /// The directory a GCC or Clang driver searches for the target's
 /// headers and libraries instead of the build machine's.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct Sysroot {
     pub path: Utf8PathBuf,
     /// An Apple SDK: the drivers take it as `-isysroot`, since Apple
