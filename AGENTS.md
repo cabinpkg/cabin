@@ -181,6 +181,14 @@ evidence of current behavior, not proof that the behavior is correct.
   independently buildable, testable, and reviewable. Split independent
   changes by default; keep changes together when a split would leave a
   broken, untestable, unsafe, misleading, or meaningless intermediate state.
+- Define what each PR must deliver. It must be correct, safe, useful,
+  and independently verifiable even if no follow-up ever lands. Keep
+  fixes, tests, and documentation needed for that outcome in the PR.
+  Put further improvements in separate PRs, even in the same files.
+  Do not expand a PR just to reduce the number of PRs.
+- Prioritize finishing the required checks and reviews for open PRs.
+  When authorized, enqueue each PR as soon as it meets all requirements
+  for queue entry. Do not wait for the rest of the task to finish.
 - If work needs multiple PRs, state their order and responsibility. Handle
   dependent PRs sequentially: do not start or open a later dependent branch
   or PR until the current PR has no blocking review findings, is green,
