@@ -14,7 +14,7 @@
 
 use std::cmp::Ordering;
 
-use cabin_core::{InstructionSet, OptLevel, Sysroot};
+use cabin_core::{OptLevel, Sysroot};
 use camino::Utf8PathBuf;
 use vstd::prelude::*;
 #[cfg(verus_only)]
@@ -31,10 +31,6 @@ pub struct ExSysroot(Sysroot);
 #[verifier::external_type_specification]
 pub struct ExOptLevel(OptLevel);
 
-#[cfg(verus_only)]
-#[verifier::external_type_specification]
-pub struct ExInstructionSet(InstructionSet);
-
 /// The text [`opt_flag_string`] returns.
 pub uninterp spec fn opt_flag_text(opt: OptLevel) -> Seq<char>;
 
@@ -45,18 +41,6 @@ pub fn opt_flag_string(opt: OptLevel) -> (text: String)
         text@ == opt_flag_text(opt),
 {
     opt.as_flag().to_owned()
-}
-
-/// The text [`isa_flag_string`] returns.
-pub uninterp spec fn isa_flag_text(isa: InstructionSet) -> Seq<char>;
-
-/// The `-m<name>` flag of an instruction set.
-#[verifier::external_body]
-pub fn isa_flag_string(isa: InstructionSet) -> (text: String)
-    ensures
-        text@ == isa_flag_text(isa),
-{
-    format!("-m{}", isa.as_str())
 }
 
 /// The text [`null_device_string`] returns.
