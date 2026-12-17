@@ -221,8 +221,52 @@ pub(super) fn place_assembly(
     place
 }
 
+/// Each object compile contributes one input to the final archive or
+/// link. Its optional module scan adds an action but no second input.
+pub(super) fn append_compile(
+    actions: &mut Vec<BuildAction>,
+    objects: &mut Vec<Utf8PathBuf>,
+    compile: cabin_driver::CompileAction,
+    scan: Option<cabin_driver::CompileAction>,
+)
+    ensures
+        final(objects)@ == old(objects)@.push(compile.object),
+        ({
+            let next = old(actions)@.push(BuildAction::Compile(compile));
+            final(actions)@ == match scan {
+                Some(s) => next.push(BuildAction::Compile(s)),
+                None => next,
+            }
+        }),
+        compile.mode is Object ==> forall|first: int, target: Seq<BuildAction>|
+            0 <= first <= old(actions)@.len()
+            && #[trigger] final(actions)@.skip(first).is_prefix_of(target)
+            && ends_target(target.last())
+            && final(objects)@.is_prefix_of(edge_inputs(target.last()))
+            ==> placed_at(compile.source, target, old(actions)@.len() - first, old(objects)@.len() as int),
+{
+    objects.push(compile.object.clone());
+    actions.push(BuildAction::Compile(compile));
+    if let Some(scan) = scan {
+        actions.push(BuildAction::Compile(scan));
+    }
+    proof {
+        let input = old(objects)@.len() as int;
+        assert forall|first: int, target: Seq<BuildAction>|
+            compile.mode is Object && 0 <= first <= old(actions)@.len()
+            && #[trigger] actions@.skip(first).is_prefix_of(target)
+            && ends_target(target.last())
+            && objects@.is_prefix_of(edge_inputs(target.last()))
+            implies placed_at(compile.source, target, old(actions)@.len() - first, input) by {
+            let action = old(actions)@.len() - first;
+            assert(target[action] == actions@.skip(first)[action]);
+            assert(edge_inputs(target.last())[input] == objects@[input]);
+        }
+    };
+}
+
 /// The final consumer preserves each target slice and takes its
-/// objects first, as required by `place_assembly`.
+/// objects first, as required by `place_assembly` and `append_compile`.
 pub(super) open spec fn consumes(
     before: Seq<BuildAction>, objects: Seq<Utf8PathBuf>, actions: Seq<BuildAction>,
 ) -> bool {
