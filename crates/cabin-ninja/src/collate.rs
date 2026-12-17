@@ -998,6 +998,35 @@ mod tests {
     }
 
     #[test]
+    fn the_first_unreadable_scan_is_reported_at_its_requested_path() {
+        let dir = TempDir::new().unwrap();
+        let mut action = target(
+            &dir,
+            "t",
+            &[
+                ("first.cc", None, &[]),
+                ("second.cc", None, &[]),
+                ("later.cppm", None, &[]),
+            ],
+            &[],
+        );
+        let scan = action.units[1].scan.with_file_name("other.ddi");
+        action.units[1].scan = scan.clone();
+        assert!(matches!(
+            collate(&dir, &action),
+            Err(CollateError::Read { path, .. }) if path == scan.as_std_path()
+        ));
+
+        std::fs::write(&scan, r#"{"rules":[{"requires":[{}]}]}"#).unwrap();
+        assert!(matches!(
+            collate(&dir, &action),
+            Err(CollateError::Parse { path, .. }) if path == scan.as_std_path()
+        ));
+        assert!(!action.dyndep.exists() && !action.table.exists());
+        assert!(action.units.iter().all(|unit| !unit.map.exists()));
+    }
+
+    #[test]
     fn a_scan_takes_imports_in_order_across_rules() {
         let scan: Scan = serde_json::from_str(
             r#"{"rules":[
