@@ -405,8 +405,12 @@ longer used pile up.  Cabin removes those it can tell are unused.  A build never
 Ninja rebuilds any output that is missing, so collecting only trades disk space for rebuild time.
 
 **What counts as unused.**  `build`, `check`, `run`, and `test` record, in `<build-dir>/.cabin-gc/`,
-that their plan uses each object, depfile, static library, executable, and `cabin check` stamp it
-names.  Age is counted in *active days*: days on which one of those commands used the build
+the objects, depfiles, static libraries, executables, and `cabin check` stamps their commands
+are set to write.  Compiles using `/showIncludes` and assemblies using MASM record no depfile.
+When upgrading from a version that recorded those paths, Cabin starts a fresh usage record.
+Old outputs stay on disk until a new plan records them or you remove them with `cabin clean`.
+
+Age is counted in *active days*: days on which one of those commands used the build
 directory.  A project left alone for a month ages nothing, and a build that skips a package,
 profile, or platform does not make its outputs unused.  An output is unused once no plan has used it
 for more than `max-age` active days (default 30).  A command records its use when it starts, so a

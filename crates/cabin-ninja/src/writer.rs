@@ -10,10 +10,12 @@ use vstd::prelude::*;
 #[cfg(verus_only)]
 use cabin_driver::dialect::{rsp_encodes, windows_rsp};
 #[cfg(verus_only)]
-use cabin_driver::lower::{command_tool, lemma_command_tool, lowers, words};
+use cabin_driver::lower::{command_tool, edge_depfile, lemma_command_tool, lowers, words};
 use cabin_driver::path_str;
 #[cfg(verus_only)]
 use cabin_driver::path_text;
+#[cfg(verus_only)]
+use cabin_driver::products::{edge_outputs, optional, paths, written_beside};
 #[cfg(verus_only)]
 use vstd::string::StringSliceAdditionalSpecFns;
 
@@ -407,7 +409,7 @@ spec fn split_flags(dialect: Dialect, flags: Seq<String>) -> bool {
 /// Whether the known paths or potential path flags contain a delimiter
 /// outside the depfile alphabet. The precompile's own header takes
 /// precedence over any header the compile would otherwise consume.
-spec fn translation_needed(dialect: Dialect, action: BuildAction) -> bool {
+pub closed spec fn translation_needed(dialect: Dialect, action: BuildAction) -> bool {
     match action {
         BuildAction::Compile(c) => {
             ||| split_path(c.compiler)
@@ -576,6 +578,22 @@ fn depfile_needs_translation(dialect: Dialect, action: &BuildAction) -> (transla
         },
         BuildAction::Archive(_) | BuildAction::Link(_) | BuildAction::Collate(_) => false,
     }
+}
+
+/// Files the writer requests for this action. Only a clang-cl depfile
+/// can disappear when the writer switches to `/showIncludes`.
+pub fn action_products(dialect: Dialect, action: &BuildAction) -> (files: Vec<&Utf8PathBuf>)
+    ensures
+        ({
+            let written = crate::statement::shown(*action, translation_needed(dialect, *action));
+            paths(files@) == edge_outputs(written) + optional(edge_depfile(dialect, written))
+                + written_beside(written)
+        }),
+{
+    let fallback = matches!(dialect, Dialect::Msvc)
+        && matches!(action, BuildAction::Compile(c) if c.clang_depfile)
+        && depfile_needs_translation(dialect, action);
+    action.products_for(dialect, fallback)
 }
 
 } // verus!
@@ -1108,7 +1126,12 @@ mod tests {
             pic: false,
             description: "AS /abs/build/jump.o".into(),
         });
-        let gnu = render(&graph_with(vec![assemble.clone()], vec![])).unwrap();
+        let graph = graph_with(vec![assemble.clone()], vec![]);
+        let gnu = render(&graph).unwrap();
+        assert_eq!(
+            planned_files(&graph),
+            ["/abs/build/jump.o", "/abs/build/jump.o.d"]
+        );
         assert!(gnu.contains(
             r"rule assemble
   command = $command
@@ -1118,7 +1141,9 @@ mod tests {
         ));
         assert!(gnu.contains("build /abs/build/jump.o: assemble /abs/src/jump.S"));
         assert!(gnu.contains("depfile = /abs/build/jump.o.d"));
-        let msvc = render(&msvc_graph_with(vec![assemble])).unwrap();
+        let graph = msvc_graph_with(vec![assemble]);
+        let msvc = render(&graph).unwrap();
+        assert_eq!(planned_files(&graph), ["/abs/build/jump.o"]);
         assert!(msvc.contains(
             r"rule assemble
   command = $command
@@ -1127,6 +1152,12 @@ mod tests {
         assert!(!msvc.contains("depfile = /abs/build/jump.o.d"));
         let plain = render(&graph_with(vec![compile_action()], vec![])).unwrap();
         assert!(!plain.contains("rule assemble"));
+    }
+
+    fn planned_files(graph: &BuildGraph) -> Vec<&str> {
+        cabin_build::gc::plan_products(graph, action_products)
+            .map(camino::Utf8Path::as_str)
+            .collect()
     }
 
     /// Build a graph that renders for the MSVC dialect.
@@ -1150,7 +1181,18 @@ mod tests {
 
     #[test]
     fn msvc_dialect_uses_showincludes_deps_not_depfile() {
-        let body = render(&msvc_graph_with(vec![compile_action()])).unwrap();
+        let c = compile_with(|c| {
+            c.standard = cabin_core::LanguageStandard::C(cabin_core::CStandard::C11);
+            c.source = "/abs/src/main.c".into();
+            c.object = "/abs/build/c.obj".into();
+            c.depfile = Some("/abs/build/c.obj.d".into());
+        });
+        let graph = msvc_graph_with(vec![compile_action(), c]);
+        let body = render(&graph).unwrap();
+        assert_eq!(
+            planned_files(&graph),
+            ["/abs/build/main.o", "/abs/build/c.obj"]
+        );
         // MSVC compiles discover headers through `cl /showIncludes`,
         // parsed by Ninja's `deps = msvc` + `msvc_deps_prefix` - never a
         // Makefile depfile or `deps = gcc`.
@@ -1167,7 +1209,12 @@ mod tests {
             c.clang_depfile = true;
             c.clang_cl = true;
         });
-        let body = render(&msvc_graph_with(vec![clang_cl])).unwrap();
+        let graph = msvc_graph_with(vec![clang_cl]);
+        let body = render(&graph).unwrap();
+        assert_eq!(
+            planned_files(&graph),
+            ["/abs/build/main.o", "/abs/build/main.o.d"]
+        );
         let edge = body.split("build ").nth(1).expect("the compile edge");
         assert!(
             edge.contains("  depfile = /abs/build/main.o.d\n  deps = gcc\n"),
@@ -1190,7 +1237,9 @@ mod tests {
             c.source = Utf8PathBuf::from("/abs/it's/main.cc");
             c.arguments.instruction_sets = vec![cabin_core::InstructionSet::Avx2];
         });
-        let body = render(&msvc_graph_with(vec![unreadable])).unwrap();
+        let graph = msvc_graph_with(vec![unreadable]);
+        let body = render(&graph).unwrap();
+        assert_eq!(planned_files(&graph), ["/abs/build/main.o"]);
         let edge = body.split("build ").nth(1).expect("the compile edge");
         assert!(edge.contains("/showIncludes"), "{edge}");
         assert!(!edge.contains("depfile"), "{edge}");

@@ -897,6 +897,31 @@ fn a_malformed_catalog_authorizes_nothing() {
 }
 
 #[test]
+fn legacy_depfile_claims_cannot_authorize_collection() {
+    let fx = Fixture::new();
+    let path = "dev/packages/app/obj/app/src/main.c.obj.d";
+    fx.file(path).write_str("another tool's file").unwrap();
+    let dir = fx.build_dir().join(CATALOG_DIR);
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(
+        dir.join(STATE_FILE),
+        r#"{"version":2,"day":20000,"index":10,"collected":0,"plans":[]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join(CATALOG_FILE),
+        format!(r#"{{"version":2,"entries":{{"{path}":1}}}}"#),
+    )
+    .unwrap();
+
+    assert!(fx.collect(max_age(1), true).collected.is_empty());
+    fx.build(DAY + 1, &[NEW_OBJ]);
+    work_days(&fx, DAY + 1, 3, &[APP]);
+    assert_eq!(fx.collected(&fx.collect(max_age(1), false)), [NEW_OBJ]);
+    fx.file(path).assert("another tool's file");
+}
+
+#[test]
 fn a_newer_catalog_is_neither_recorded_into_nor_collected() {
     let fx = Fixture::new();
     fx.build(DAY, &[OLD_OBJ]);
@@ -1237,7 +1262,11 @@ fn plan_products_lists_every_product_and_depfile() {
         standard_compat_violations: vec![],
         pch_notes: Vec::new(),
     };
-    let products: Vec<&str> = plan_products(&graph).map(Utf8Path::as_str).collect();
+    let products: Vec<&str> = plan_products(&graph, |dialect, action| {
+        action.products_for(dialect, false)
+    })
+    .map(Utf8Path::as_str)
+    .collect();
     assert_eq!(
         products,
         [
