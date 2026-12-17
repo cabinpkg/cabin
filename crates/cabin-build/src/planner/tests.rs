@@ -7881,6 +7881,22 @@ fn modules_and_unknown_compilers_leave_a_precompiled_header_unread() {
         let bg = plan(&req).unwrap();
         let reads = |marker| pch_artifact(compile_for(&bg, marker)).is_some();
         let read = [reads("greet.cppm.o"), reads("impl.cc.o")];
+        if module == ModuleFormat::Clang && pch.is_some() {
+            let compile = compile_for(&bg, "impl.cc.o");
+            let entry = bg
+                .compile_commands
+                .iter()
+                .find(|entry| entry.file == compile.source)
+                .unwrap();
+            assert_eq!(entry.output, compile.object);
+            let map = format!("@{}.modmap", compile.object);
+            assert!(entry.arguments.contains(&map), "missing {map}");
+            assert!(entry.arguments.windows(2).any(|pair| {
+                pair[0] == "-include"
+                    && Utf8Path::new(&pair[1]) == Utf8Path::new("/abs/proj/src/pch.h")
+            }));
+            assert!(!entry.arguments.iter().any(|arg| arg == "-include-pch"));
+        }
         let notes = bg.pch_notes.iter().map(|note| {
             let source = note
                 .source
