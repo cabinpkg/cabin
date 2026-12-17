@@ -18,11 +18,16 @@ use vstd::prelude::*;
 #[cfg(verus_only)]
 use cabin_build::planner::{placed_at, planned};
 #[cfg(verus_only)]
+use cabin_driver::conflict::{
+    all_products, conflict, covers, edge_files, key, lemma_edges_write_apart,
+    lemma_products_whatever_clang_depfile,
+};
+#[cfg(verus_only)]
 use cabin_driver::lower::{lowerable, lowers, lowers_with_description, refuses, texts};
 #[cfg(verus_only)]
 use cabin_driver::path_text;
 #[cfg(verus_only)]
-use cabin_driver::products::edge_outputs;
+use cabin_driver::products::{edge_outputs, products};
 use cabin_driver::{BuildAction, Dialect, LoweredAction, LoweredActionKind, lower, path_str};
 #[cfg(verus_only)]
 use cabin_driver::{CompileAction, Unlowerable};
@@ -2030,6 +2035,7 @@ pub fn write_statements<G, S, T, B>(
             #![trigger written(dialect, translate, bind, actions@, edges, bindings)]
             written(dialect, translate, bind, actions@, edges, bindings)
                 && placements_written(actions@, edges)
+                && writes_apart(actions@, edges)
                 && described(dialect, actions@, edges)
                 && final(out)@ == old(out)@ + statements_text(edges, bindings),
         r matches Err(error) ==> exists|
@@ -2121,6 +2127,7 @@ pub fn write_statements<G, S, T, B>(
     proof {
         assert(actions@.take(i as int) =~= actions@);
         lemma_placements_written(dialect, translate, bind, actions@, edges, bindings);
+        lemma_writes_apart(dialect, translate, bind, actions@, edges, bindings);
     }
     Ok(())
 }
@@ -2156,6 +2163,65 @@ pub open spec fn placements_written(actions: Seq<BuildAction>, edges: Seq<Lowere
         0 <= start < end <= actions.len()
             && #[trigger] placed_at(source, actions.subrange(start, end), action, input)
             ==> source_written(source, edges, start, end, start + action, input)
+}
+
+/// If the planned products passed the conflict check, no two edge
+/// outputs or depfiles coincide or lie beneath one another under the
+/// same path comparison. This includes files of the same edge.
+pub open spec fn writes_apart(actions: Seq<BuildAction>, edges: Seq<LoweredAction>) -> bool {
+    forall|fold_case: bool, m: int, i: int, n: int, j: int|
+        (forall|a: int, b: int| !conflict(all_products(actions), fold_case, a, b))
+            && 0 <= m < edges.len() && 0 <= i < edge_files(edges[m]).len()
+            && 0 <= n < edges.len() && 0 <= j < edge_files(edges[n]).len()
+            && (m != n || i != j)
+            ==> !#[trigger] covers(
+                key(edge_files(edges[m])[i], fold_case),
+                key(edge_files(edges[n])[j], fold_case),
+            )
+}
+
+proof fn lemma_writes_apart<T, B>(
+    dialect: Dialect,
+    translate: T,
+    bind: B,
+    actions: Seq<BuildAction>,
+    edges: Seq<LoweredAction>,
+    bindings: Seq<Seq<(Variable, String)>>,
+) where
+    T: Fn(&BuildAction) -> bool,
+    B: Fn(&BuildAction, &LoweredAction, bool) -> Result<Vec<(Variable, String)>, NinjaError>,
+
+    requires
+        written(dialect, translate, bind, actions, edges, bindings),
+    ensures
+        writes_apart(actions, edges),
+{
+    let forms = Seq::new(actions.len(), |i: int| {
+        let t = choose|t: bool| lowers(dialect, #[trigger] shown(actions[i], t), edges[i]);
+        shown(actions[i], t)
+    });
+    assert forall|i: int| 0 <= i < actions.len()
+        implies lowers(dialect, forms[i], #[trigger] edges[i]) by {
+        assert(edge_written(dialect, translate, bind, actions[i], edges[i], bindings[i]));
+        assert(exists|t: bool| lowers(dialect, #[trigger] shown(actions[i], t), edges[i]));
+    }
+    assert forall|i: int| 0 <= i < actions.len()
+        implies products(#[trigger] forms[i]) == products(actions[i]) by {
+        if let (BuildAction::Compile(c), BuildAction::Compile(form)) = (actions[i], forms[i]) {
+            lemma_products_whatever_clang_depfile(c, form);
+        }
+    }
+    assert forall|fold_case: bool, m: int, i: int, n: int, j: int|
+        (forall|a: int, b: int| !conflict(all_products(actions), fold_case, a, b))
+            && 0 <= m < edges.len() && 0 <= i < edge_files(edges[m]).len()
+            && 0 <= n < edges.len() && 0 <= j < edge_files(edges[n]).len()
+            && (m != n || i != j)
+            implies !#[trigger] covers(
+                key(edge_files(edges[m])[i], fold_case),
+                key(edge_files(edges[n])[j], fold_case),
+            ) by {
+        lemma_edges_write_apart(dialect, actions, forms, edges, fold_case, m, i, n, j);
+    }
 }
 
 proof fn lemma_placements_written<T, B>(
