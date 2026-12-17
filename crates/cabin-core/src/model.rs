@@ -11,6 +11,8 @@ use vstd::prelude::*;
 use vstd::std_specs::btree::btree_set_inv;
 #[cfg(verus_only)]
 use vstd::std_specs::iter::IteratorSpec;
+#[cfg(verus_only)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 use crate::build_flags::ProfileSettings;
 use crate::compiler_wrapper::CompilerWrapperRequest;
@@ -205,6 +207,12 @@ pub fn is_path_safe_name(name: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 
+verus! {
+
+pub open spec fn package_alphanumeric(b: u8) -> bool {
+    b'a' <= b <= b'z' || b'0' <= b <= b'9'
+}
+
 /// Scope validity predicate for scoped package names.
 ///
 /// Mirrors the registry's scope grammar (`api/src/routes.rs`,
@@ -213,14 +221,30 @@ pub fn is_path_safe_name(name: &str) -> bool {
 /// is granted by proving control of the same-named GitHub account
 /// (logins are lowercased at claim time), so every claimable login
 /// must fit.
-pub fn is_valid_package_scope(scope: &str) -> bool {
-    !scope.is_empty()
-        && scope.len() <= 39
-        && scope
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && !scope.starts_with('-')
-        && !scope.ends_with('-')
+pub fn is_valid_package_scope(scope: &str) -> (valid: bool)
+    ensures
+        valid == {
+            let s = scope.spec_bytes();
+            &&& 1 <= s.len() <= 39
+            &&& forall|i: int| 0 <= i < s.len() ==> package_alphanumeric(#[trigger] s[i])
+                || (s[i] == b'-' && 0 < i < s.len() - 1)
+        },
+{
+    let bytes = scope.as_bytes();
+    if bytes.is_empty() || bytes.len() > 39 || bytes[0] == b'-' || bytes[bytes.len() - 1] == b'-' {
+        return false;
+    }
+    for &b in chars: bytes
+        invariant
+            bytes@ == scope.spec_bytes(),
+            forall|i: int| 0 <= i < chars.index() ==> package_alphanumeric(#[trigger] bytes@[i])
+                || bytes@[i] == b'-',
+    {
+        if !matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-') {
+            return false;
+        }
+    }
+    true
 }
 
 /// Grammar for a bare package name and the package part of a scoped
@@ -228,13 +252,33 @@ pub fn is_valid_package_scope(scope: &str) -> bool {
 /// dependency keys, lockfiles, indexes, both registry kinds - goes
 /// through [`PackageName`], which enforces it; the hosted registry
 /// mirrors it (`api/src/routes.rs`, `is_valid_name`).
-pub fn is_valid_package_base_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.as_bytes()[0].is_ascii_alphanumeric()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+pub fn is_valid_package_base_name(name: &str) -> (valid: bool)
+    ensures
+        valid == {
+            let s = name.spec_bytes();
+            &&& s.len() > 0
+            &&& forall|i: int| 0 <= i < s.len() ==> package_alphanumeric(#[trigger] s[i])
+                || (i > 0 && (s[i] == b'_' || s[i] == b'-'))
+        },
+{
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || matches!(bytes[0], b'_' | b'-') {
+        return false;
+    }
+    for &b in chars: bytes
+        invariant
+            bytes@ == name.spec_bytes(),
+            forall|i: int| 0 <= i < chars.index() ==> package_alphanumeric(#[trigger] bytes@[i])
+                || bytes@[i] == b'_' || bytes@[i] == b'-',
+    {
+        if !matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-') {
+            return false;
+        }
+    }
+    true
 }
+
+} // verus!
 
 fn validate_path_safe_name(
     value: String,
@@ -2000,6 +2044,7 @@ mod tests {
             "fmtlib/fmt",
             "a/b",
             "s0me-org/pkg_name",
+            "a--b/0_-",
         ] {
             assert!(PackageName::new(raw).is_ok(), "{raw:?} should be accepted");
         }
