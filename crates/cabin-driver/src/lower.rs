@@ -142,7 +142,7 @@ impl std::error::Error for Unlowerable {}
 #[verus_spec(lowered =>
     ensures
         match lowered {
-            Ok(edge) => lowerable(dialect, *action) && lowers(dialect, *action, edge),
+            Ok(edge) => lowerable(dialect, *action) && lowers_with_description(dialect, *action, edge),
             Err(reason) => {
                 &&& !lowerable(dialect, *action)
                 &&& *action matches BuildAction::Compile(compile) && refuses(reason, dialect, compile)
@@ -271,9 +271,8 @@ pub open spec fn edge_depfile(dialect: Dialect, action: BuildAction) -> Option<U
     }
 }
 
-/// What Verus proves of the edge [`lower()`] returns for `action` in
-/// `dialect`: every field the Ninja writer reads is the one the tables
-/// above give, and its command is the one `command_spec` gives.
+/// The build effects of lowering. Output separation and input
+/// placement use these independently of the progress text.
 pub open spec fn lowers(dialect: Dialect, action: BuildAction, edge: LoweredAction) -> bool {
     &&& edge.kind == edge_kind(action)
     &&& edge.inputs@ == edge_inputs(action)
@@ -283,6 +282,21 @@ pub open spec fn lowers(dialect: Dialect, action: BuildAction, edge: LoweredActi
     &&& edge.dyndep == edge_dyndep(action)
     &&& edge.depfile == edge_depfile(dialect, action)
     &&& words(edge.command@) == command_spec(dialect, action)
+}
+
+/// [`lower()`] also preserves the planner's progress text, including
+/// for scans and checks that share the compile action.
+pub open spec fn lowers_with_description(
+    dialect: Dialect, action: BuildAction, edge: LoweredAction,
+) -> bool {
+    &&& lowers(dialect, action, edge)
+    &&& edge.description@ == match action {
+        BuildAction::Compile(compile) => compile.description@,
+        BuildAction::Assemble(assemble) => assemble.description@,
+        BuildAction::Archive(archive) => archive.description@,
+        BuildAction::Link(link) => link.description@,
+        BuildAction::Collate(collate) => collate.description@,
+    }
 }
 
 /// The file an edge's standard output is captured to is one of its
@@ -303,7 +317,7 @@ pub proof fn lemma_edge_writes_products(dialect: Dialect, action: BuildAction)
 /// The edge that runs `action`.
 #[verus_spec(edge =>
     requires lowerable(dialect, *action),
-    ensures lowers(dialect, *action, edge),
+    ensures lowers_with_description(dialect, *action, edge),
 )]
 fn edge(dialect: Dialect, action: &BuildAction) -> LoweredAction {
     let outputs = owned(action.outputs().as_slice());
@@ -320,7 +334,7 @@ fn edge(dialect: Dialect, action: &BuildAction) -> LoweredAction {
     requires
         outputs@ == edge_outputs(BuildAction::Compile(*compile)),
         compile_lowerable(dialect, *compile),
-    ensures lowers(dialect, BuildAction::Compile(*compile), edge),
+    ensures lowers_with_description(dialect, BuildAction::Compile(*compile), edge),
 )]
 fn lower_compile(
     dialect: Dialect,
@@ -390,7 +404,7 @@ fn lower_collate(collate: &CollateAction, outputs: Vec<Utf8PathBuf>) -> (edge: L
     requires
         outputs@ == edge_outputs(BuildAction::Collate(*collate)),
     ensures
-        forall|dialect: Dialect| lowers(dialect, BuildAction::Collate(*collate), edge),
+        forall|dialect: Dialect| lowers_with_description(dialect, BuildAction::Collate(*collate), edge),
 {
     let mut inputs = Vec::new();
     for unit in iter: &collate.units
@@ -1512,6 +1526,7 @@ pub proof fn lemma_msvc_syntax_only_stamp(compile: CompileAction)
 
 /// The source is a word of the command, or the `/Tp<source>` or
 /// `/Tc<source>` word on the MSVC dialect, where a scan has none.
+#[verifier::spinoff_prover]
 pub proof fn lemma_compile_source(dialect: Dialect, compile: CompileAction)
     requires
         compile_lowerable(dialect, compile),
@@ -2937,7 +2952,7 @@ fn compile_command(dialect: Dialect, compile: &CompileAction) -> (command: Vec<S
 
 #[verus_spec(edge =>
     requires outputs@ == edge_outputs(BuildAction::Assemble(*assemble)),
-    ensures lowers(dialect, BuildAction::Assemble(*assemble), edge),
+    ensures lowers_with_description(dialect, BuildAction::Assemble(*assemble), edge),
 )]
 fn lower_assemble(
     dialect: Dialect,
@@ -2971,7 +2986,7 @@ fn lower_assemble(
 
 #[verus_spec(edge =>
     requires outputs@ == edge_outputs(BuildAction::Archive(*archive)),
-    ensures lowers(dialect, BuildAction::Archive(*archive), edge),
+    ensures lowers_with_description(dialect, BuildAction::Archive(*archive), edge),
 )]
 fn lower_archive(
     dialect: Dialect,
@@ -2997,7 +3012,7 @@ fn lower_archive(
 
 #[verus_spec(edge =>
     requires outputs@ == edge_outputs(BuildAction::Link(*link)),
-    ensures lowers(dialect, BuildAction::Link(*link), edge),
+    ensures lowers_with_description(dialect, BuildAction::Link(*link), edge),
 )]
 fn lower_link(dialect: Dialect, link: &LinkAction, outputs: Vec<Utf8PathBuf>) -> LoweredAction {
     let command = match dialect {
