@@ -6,6 +6,7 @@ use cabin_core::{
 use camino::Utf8PathBuf;
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use vstd::prelude::verus_verify;
 
 pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, ManifestError> {
     let RawTarget {
@@ -192,11 +193,14 @@ fn named_target<'a>(
 /// up-front so its dependency, toolchain, profile, source, and
 /// interface-define tables can be folded into the package model and root settings
 /// alongside their unconditional counterparts.
-pub(super) struct RawConditionalTarget {
+/// Condition checking needs only the presence of dependencies,
+/// independently of how their values are parsed.
+#[verus_verify]
+pub(super) struct RawConditionalTarget<D = RawDependency> {
     pub(super) condition: Condition,
-    pub(super) deps: BTreeMap<String, RawDependency>,
-    pub(super) dev_deps: BTreeMap<String, RawDependency>,
-    pub(super) build_deps: BTreeMap<String, RawDependency>,
+    pub(super) deps: BTreeMap<String, D>,
+    pub(super) dev_deps: BTreeMap<String, D>,
+    pub(super) build_deps: BTreeMap<String, D>,
     pub(super) toolchain: Option<crate::raw::RawToolchain>,
     pub(super) profile: Option<crate::raw::RawProfileFlags>,
     pub(super) named_profiles: Vec<(cabin_core::ProfileName, crate::raw::RawProfileFlags)>,

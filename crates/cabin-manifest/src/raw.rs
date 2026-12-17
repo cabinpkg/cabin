@@ -11,6 +11,7 @@ use camino::Utf8PathBuf;
 
 use serde::Deserialize;
 use serde::de::{Deserializer, MapAccess, Visitor, value::MapAccessDeserializer};
+use vstd::prelude::verus_verify;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -97,6 +98,7 @@ pub(crate) struct RawStandardHeaderShadowing {
 /// extension in `cabin_core::toolchain`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[verus_verify(external_derive(Deserialize))]
 pub(crate) struct RawToolchain {
     #[serde(default)]
     pub(crate) cc: Option<String>,
@@ -152,6 +154,7 @@ pub(crate) struct RawProfileTable {
 /// flag-bag.  Same shape as the per-package base flags on `[profile]`.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[verus_verify(external_derive(Deserialize))]
 pub(crate) struct RawProfileFlags {
     #[serde(default)]
     pub(crate) defines: Vec<String>,

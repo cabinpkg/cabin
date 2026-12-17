@@ -26,6 +26,7 @@ use std::fmt;
 use cabin_fs::path::PortabilityViolation;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use vstd::prelude::verus_verify;
 
 /// One of the two profiles Cabin always provides without any
 /// manifest declaration.
@@ -210,6 +211,7 @@ impl OptLevel {
 /// platform names the same directories on every other.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct ProfileName(String);
 
 impl ProfileName {
