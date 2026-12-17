@@ -35,6 +35,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
+use vstd::prelude::*;
 
 /// Typed AST for a `cfg(...)` target condition.
 ///
@@ -43,7 +44,14 @@ use thiserror::Error;
 /// combinators.  Equality and ordering are structural, so
 /// identical expressions always compare equal regardless of
 /// whitespace or quote style in the original source.
+// The recursive derives traverse the AST through Box and Vec. The
+// proofs below use pattern matching and structural descent only.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[verus_verify(
+    external_derive(Debug),
+    external_derive(Clone),
+    external_derive(PartialEq)
+)]
 pub enum Condition {
     /// `key = "value"`.  The key is restricted to the
     /// [`ConditionKey`] set; the value is a free-form ASCII
@@ -86,6 +94,27 @@ pub enum Condition {
     /// `not(<single condition>)`.
     Not(Box<Condition>),
 }
+
+verus! {
+
+/// The platform-only tables reject a reference even when it is
+/// negated or an earlier child decides the whole expression.
+pub open spec fn mentions(condition: Condition, feature: bool) -> bool
+    decreases condition,
+{
+    match condition {
+        Condition::Feature(_) => feature,
+        Condition::CompilerFamily { .. } | Condition::CompilerVersionReq { .. } => !feature,
+        Condition::KeyValue { .. } => false,
+        Condition::Not(inner) => mentions(*inner, feature),
+        Condition::All(items) => exists|i: int|
+            0 <= i < items@.len() && mentions(#[trigger] items@[i], feature),
+        Condition::Any(items) => exists|i: int|
+            0 <= i < items@.len() && mentions(#[trigger] items@[i], feature),
+    }
+}
+
+} // verus!
 
 impl Condition {
     /// Parse a full `cfg(...)` expression.  The wrapping
@@ -143,29 +172,111 @@ impl Condition {
     /// `Feature` leaf can only be reached here through a flag table
     /// that threaded the real enabled-feature set in.
     pub fn evaluate(&self, ctx: &ConditionContext<'_>) -> bool {
+        // The version test accepts any requirement text and any
+        // numeric components. A parse error is a non-match.
+        self.evaluate_with(ctx, &|req, major, minor, patch| {
+            crate::version_req::parse_lenient(req)
+                .is_ok_and(|parsed| parsed.matches(&semver::Version::new(major, minor, patch)))
+        })
+    }
+}
+
+verus! {
+
+pub open spec fn platform_only(c: Condition) -> bool {
+    !mentions(c, true) && !mentions(c, false)
+}
+
+pub open spec fn field(key: ConditionKey, p: TargetPlatform) -> Seq<char> {
+    match key {
+        ConditionKey::Os => p.os@,
+        ConditionKey::Arch => p.arch@,
+        ConditionKey::Family => p.family@,
+        ConditionKey::Env => p.env@,
+        ConditionKey::Abi => p.abi@,
+        ConditionKey::Target => p.target@,
+    }
+}
+
+/// Truth of a platform-only `cfg` on the six supplied values.
+pub open spec fn applies(c: Condition, p: TargetPlatform) -> bool
+    recommends
+        platform_only(c),
+    decreases c,
+{
+    match c {
+        Condition::KeyValue { key, value } => field(key, p) == value@,
+        Condition::All(items) => forall|i: int|
+            0 <= i < items@.len() ==> applies(#[trigger] items@[i], p),
+        Condition::Any(items) => exists|i: int|
+            0 <= i < items@.len() && applies(#[trigger] items@[i], p),
+        Condition::Not(inner) => !applies(*inner, p),
+        _ => false,
+    }
+}
+
+impl Condition {
+    /// For the tables that admit only platform keys the result is
+    /// independent of feature selection and toolchain detection.
+    /// For trees mentioning a compiler, the caller must accept every
+    /// requirement and version in its callback. The public `evaluate`
+    /// supplies this callback outside the proof. Truth for feature and
+    /// compiler conditions is outside this contract.
+    #[verifier::loop_isolation(false)]
+    fn evaluate_with<F>(&self, ctx: &ConditionContext<'_>, matches_version: &F) -> (yes: bool)
+        where F: Fn(&str, u64, u64, u64) -> bool,
+        requires
+            mentions(*self, false) ==> forall|r: &str, a: u64, b: u64, c: u64|
+                matches_version.requires((r, a, b, c)),
+        ensures
+            platform_only(*self) ==> yes == applies(*self, *ctx.platform),
+        decreases self,
+    {
         match self {
-            Condition::KeyValue { key, value } => key.lookup(ctx.platform) == value,
+            Condition::KeyValue { key, value } => key.lookup(ctx.platform) == value.as_str(),
             Condition::Feature(name) => ctx.features.contains(name),
             Condition::CompilerFamily { slot, family } => {
-                let detected = ctx
-                    .identity(*slot)
-                    .map_or(crate::compiler::CompilerKind::Unknown, |id| id.kind);
+                let detected = match ctx.identity(*slot) {
+                    Some(id) => id.kind,
+                    None => crate::compiler::CompilerKind::Unknown,
+                };
                 detected == *family
             }
-            Condition::CompilerVersionReq { slot, req } => ctx
-                .identity(*slot)
-                .and_then(|id| id.version.as_ref())
-                .zip(crate::version_req::parse_lenient(req).ok())
-                .is_some_and(|(v, parsed)| {
-                    parsed.matches(&semver::Version::new(
-                        u64::from(v.major),
-                        u64::from(v.minor.unwrap_or(0)),
-                        u64::from(v.patch.unwrap_or(0)),
-                    ))
-                }),
-            Condition::All(items) => items.iter().all(|c| c.evaluate(ctx)),
-            Condition::Any(items) => items.iter().any(|c| c.evaluate(ctx)),
-            Condition::Not(inner) => !inner.evaluate(ctx),
+            Condition::CompilerVersionReq { slot, req } => {
+                let Some(id) = ctx.identity(*slot) else { return false };
+                let Some(v) = &id.version else { return false };
+                matches_version(
+                    req.as_str(),
+                    u64::from(v.major),
+                    u64::from(v.minor.unwrap_or(0)),
+                    u64::from(v.patch.unwrap_or(0)),
+                )
+            }
+            Condition::All(items) => {
+                for child in iter: items
+                    invariant
+                        platform_only(*self) ==> forall|i: int| 0 <= i < iter.index()
+                            ==> applies(#[trigger] items@[i], *ctx.platform),
+                {
+                    if !child.evaluate_with(ctx, matches_version) {
+                        return false;
+                    }
+                }
+                true
+            }
+            Condition::Any(items) => {
+                for child in iter: items
+                    invariant
+                        platform_only(*self) ==> forall|i: int| 0 <= i < iter.index()
+                            ==> !applies(#[trigger] items@[i], *ctx.platform),
+                {
+                    if child.evaluate_with(ctx, matches_version) {
+                        return true;
+                    }
+                }
+                false
+            }
+            Condition::Not(inner) => !inner.evaluate_with(ctx, matches_version),
         }
     }
 
@@ -173,14 +284,27 @@ impl Condition {
     /// leaf.  Used by the manifest layer to reject feature
     /// conditions on dependency tables (where they would be
     /// circular) while allowing them on flag tables.
-    pub fn references_feature(&self) -> bool {
+    #[verifier::loop_isolation(false)]
+    pub fn references_feature(&self) -> (found: bool)
+        ensures
+            found == mentions(*self, true),
+        decreases self,
+    {
         match self {
             Condition::Feature(_) => true,
             Condition::KeyValue { .. }
             | Condition::CompilerFamily { .. }
             | Condition::CompilerVersionReq { .. } => false,
             Condition::All(items) | Condition::Any(items) => {
-                items.iter().any(Condition::references_feature)
+                for item in iter: items
+                    invariant
+                        forall|j: int| 0 <= j < iter.index() ==> !mentions(#[trigger] items@[j], true),
+                {
+                    if item.references_feature() {
+                        return true;
+                    }
+                }
+                false
             }
             Condition::Not(inner) => inner.references_feature(),
         }
@@ -191,17 +315,32 @@ impl Condition {
     /// compiler conditions where no detected compiler is available:
     /// dependency tables and index entries, toolchain selection, and
     /// conditional sources.
-    pub fn references_compiler(&self) -> bool {
+    #[verifier::loop_isolation(false)]
+    pub fn references_compiler(&self) -> (found: bool)
+        ensures
+            found == mentions(*self, false),
+        decreases self,
+    {
         match self {
             Condition::CompilerFamily { .. } | Condition::CompilerVersionReq { .. } => true,
             Condition::KeyValue { .. } | Condition::Feature(_) => false,
             Condition::All(items) | Condition::Any(items) => {
-                items.iter().any(Condition::references_compiler)
+                for item in iter: items
+                    invariant
+                        forall|j: int| 0 <= j < iter.index() ==> !mentions(#[trigger] items@[j], false),
+                {
+                    if item.references_compiler() {
+                        return true;
+                    }
+                }
+                false
             }
             Condition::Not(inner) => inner.references_compiler(),
         }
     }
 }
+
+} // verus!
 
 impl fmt::Display for Condition {
     /// Canonical string form.  Round-trips through
@@ -247,6 +386,7 @@ fn write_list(f: &mut fmt::Formatter<'_>, items: &[Condition]) -> fmt::Result {
 /// [`crate::toolchain::ToolKind`], which includes the archiver -
 /// conditions support compiler slots only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[verus_verify]
 pub enum CompilerSlot {
     Cc,
     Cxx,
@@ -273,6 +413,7 @@ impl CompilerSlot {
 /// Recognized target-condition keys.  Anything else is rejected
 /// at parse time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[verus_verify]
 pub enum ConditionKey {
     /// Operating system name (`linux`, `macos`, `windows`, …).
     Os,
@@ -301,6 +442,7 @@ impl ConditionKey {
         }
     }
 
+    #[verus_spec(text => ensures text@ == field(self, *platform))]
     fn lookup(self, platform: &TargetPlatform) -> &str {
         match self {
             ConditionKey::Os => platform.os.as_str(),
@@ -337,6 +479,7 @@ impl FromStr for ConditionKey {
 /// the literal `unknown`, which is matchable in `cfg(...)`
 /// expressions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct TargetPlatform {
     pub os: String,
     pub arch: String,
@@ -618,6 +761,7 @@ fn normalize_env(os: &str) -> String {
 /// compiler-referencing leaves are reachable (the manifest layer
 /// rejects them elsewhere).
 #[derive(Debug, Clone, Copy)]
+#[verus_verify]
 pub struct ConditionContext<'a> {
     pub platform: &'a TargetPlatform,
     pub features: &'a BTreeSet<String>,
@@ -669,6 +813,10 @@ impl<'a> ConditionContext<'a> {
     }
 
     /// Detected identity for `slot`, when available.
+    #[verus_spec(id => ensures id == match slot {
+        CompilerSlot::Cc => self.cc,
+        CompilerSlot::Cxx => self.cxx,
+    })]
     pub fn identity(&self, slot: CompilerSlot) -> Option<&'a crate::compiler::CompilerIdentity> {
         match slot {
             CompilerSlot::Cc => self.cc,
@@ -1271,6 +1419,19 @@ mod tests {
     }
 
     #[test]
+    fn compiler_versions_use_the_requested_language() {
+        let platform = linux_x86_64();
+        let gcc = identity(CompilerKind::Gcc, "12.3");
+        let clang = identity(CompilerKind::Clang, "18.1.3");
+        let ctx =
+            ConditionContext::platform_only(&platform).with_compilers(Some(&gcc), Some(&clang));
+        let cond =
+            Condition::parse_cfg(r#"cfg(all(cc_version = "=12.3.0", cxx_version = "=18.1.3"))"#)
+                .unwrap();
+        assert!(cond.evaluate(&ctx));
+    }
+
+    #[test]
     fn compiler_version_zero_pads_missing_components() {
         let platform = linux_x86_64();
         let gcc14 = identity(CompilerKind::Gcc, "14.2");
@@ -1548,6 +1709,17 @@ mod tests {
         assert!(cond.evaluate(&ConditionContext::with_features(&linux, &enabled)));
         assert!(!cond.evaluate(&ConditionContext::with_features(&macos, &enabled))); // wrong arch
         assert!(!cond.evaluate(&ConditionContext::platform_only(&linux))); // feature off
+    }
+
+    #[test]
+    fn short_circuiting_does_not_hide_flag_references() {
+        let cond = Condition::parse_cfg(
+            r#"cfg(any(os = "linux", all(not(feature = "simd"), cc_version = ">=12", cxx = "clang")))"#,
+        )
+        .unwrap();
+        assert!(cond.evaluate(&ConditionContext::platform_only(&linux_x86_64())));
+        assert!(cond.references_feature());
+        assert!(cond.references_compiler());
     }
 
     #[test]

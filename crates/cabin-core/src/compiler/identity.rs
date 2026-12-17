@@ -3,10 +3,12 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use vstd::prelude::*;
 
 /// Recognized C/C++ compiler family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub enum CompilerKind {
     /// LLVM Clang.
     Clang,
@@ -138,6 +140,7 @@ impl fmt::Display for ArchiverKind {
 /// some versions only report two components. `raw` keeps the
 /// original substring for diagnostics.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct CompilerVersion {
     pub major: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -212,6 +215,7 @@ fn leading_digits(part: &str) -> Option<u32> {
 
 /// Detected identity of one C/C++ compiler.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct CompilerIdentity {
     pub kind: CompilerKind,
     /// Parsed version, when the version-output line was
