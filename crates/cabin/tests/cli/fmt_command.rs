@@ -365,6 +365,8 @@ fn unreadable_directory_reports_source_discovery_once() {
             .stderr(predicate::str::contains("source discovery failed").count(1))
             .stderr(predicate::str::contains("locked"))
             .stderr(predicate::str::contains(error.to_string()).count(1));
+    } else {
+        eprintln!("skipping walk error assertions: this user can read a mode-000 directory");
     }
 }
 
