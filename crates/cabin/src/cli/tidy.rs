@@ -241,34 +241,18 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
     // enumeration skips them: tidy analyzes what would build under
     // the default feature set.
     let enabled_features = crate::cli::enabled_features_by_package(&feature_resolution);
-    let all_selectors: Vec<ManifestTargetSelector> = TargetKind::all()
+    let mut tidy_selectors: Vec<ManifestTargetSelector> = TargetKind::all()
         .iter()
         .copied()
         .flat_map(|kind| select_targets_of_kind(&graph, Some(&resolved_selection.packages), kind))
         .collect();
-    let tidy_selectors: Vec<ManifestTargetSelector> = all_selectors
-        .iter()
-        .filter(|sel| cabin_build::selector_required_features_met(sel, &graph, &enabled_features))
-        .cloned()
-        .collect();
+    let gated =
+        cabin_build::planner::filter_gated_targets(&mut tidy_selectors, &graph, &enabled_features);
     // Every target gated off is a dead end, not a clean pass: an
     // empty explicit selection would plan an empty compile database
     // and end in a misleading "no C/C++ source files" success.
-    if tidy_selectors.is_empty() && !all_selectors.is_empty() {
-        let gated: Vec<String> = all_selectors
-            .iter()
-            .map(|sel| {
-                format!(
-                    "{}:{}",
-                    sel.package.as_deref().unwrap_or_default(),
-                    sel.name
-                )
-            })
-            .collect();
-        bail!(
-            "every C/C++ target in the selected packages requires features that are not enabled ({}); `cabin tidy` analyzes the default feature set - add the features to `[features].default` to include those targets",
-            gated.join(", ")
-        );
+    if tidy_selectors.is_empty() && !gated.is_empty() {
+        bail!(cabin_build::BuildError::AllTidyTargetsRequireFeatures { gated });
     }
 
     // No build script runs here.  A lookup that fails counts as no

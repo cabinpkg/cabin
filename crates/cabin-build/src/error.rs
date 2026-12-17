@@ -201,6 +201,21 @@ pub enum BuildError {
         gated: Vec<(String, Vec<String>)>,
     },
 
+    #[error(
+        "every {kind} target in the selected packages requires features that are not enabled ({}). Enable them with `--features <name>`. In a workspace, select the package with `-p <package>`",
+        format_gated_targets(.gated)
+    )]
+    AllTargetsOfKindRequireFeatures {
+        kind: cabin_core::TargetKind,
+        gated: Vec<(String, Vec<String>)>,
+    },
+
+    #[error(
+        "every C/C++ target in the selected packages requires features that are not enabled ({}). `cabin tidy` analyzes the default feature set. Add the features to `[features].default` to include those targets",
+        format_gated_targets(.gated)
+    )]
+    AllTidyTargetsRequireFeatures { gated: Vec<(String, Vec<String>)> },
+
     /// A registry dependency's include dir holds a file that a
     /// standard header include would open instead of the standard
     /// header.

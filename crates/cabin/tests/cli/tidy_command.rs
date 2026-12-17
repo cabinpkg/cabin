@@ -279,7 +279,8 @@ required-features = ["ssl"]
         .arg("tidy")
         .assert()
         .failure()
-        .stderr(predicate::str::contains("demo:tls"))
+        .stderr(predicate::str::contains("cabin::build::error"))
+        .stderr(predicate::str::contains(r#"`demo:tls` requires ["ssl"]"#))
         .stderr(predicate::str::contains("[features].default"));
 }
 
