@@ -34,7 +34,7 @@ use crate::reads::{Declared, Failure, Import, ReadMaps, lookup, resolve};
 use crate::reads::{lemma_text_order, named_value, resolved, tables_sound};
 use crate::writer::write_if_changed;
 #[cfg(verus_only)]
-use vstd::{laws_cmp::obeys_cmp, std_specs::btree::btree_map_inv};
+use vstd::{laws_cmp::obeys_cmp, std_specs::btree::btree_map_inv, std_specs::cmp::OrdSpec};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CollateError {
@@ -250,25 +250,27 @@ enum DeclarationError {
 }
 
 impl Scan {
+    spec fn interprets(&self, unit: &Unit, result: Result<Scanned, DeclarationError>) -> bool {
+        let names = declarations(self.rules@);
+        match result {
+            Ok(source) => {
+                &&& source.unit == unit
+                &&& source.imports@.map_values(|s: String| s@) == required(self.rules@)
+                &&& match (source.declares, unit.interface) {
+                    (None, None) => names.len() == 0,
+                    (Some((name, path)), Some(output)) =>
+                        names.len() > 0 && name@ == names[0].name@ && path@ == output@,
+                    _ => false,
+                }
+            },
+            Err(DeclarationError::Missing) => names.len() == 0 && unit.interface is Some,
+            Err(DeclarationError::Unexpected(module)) =>
+                names.len() > 0 && unit.interface is None && module@ == names[0].name@,
+        }
+    }
+
     fn source<'a>(&self, unit: &'a Unit) -> (result: Result<Scanned<'a>, DeclarationError>)
-        ensures ({
-            let names = declarations(self.rules@);
-            match result {
-                Ok(source) => {
-                    &&& source.unit == unit
-                    &&& source.imports@.map_values(|s: String| s@) == required(self.rules@)
-                    &&& match (source.declares, unit.interface) {
-                        (None, None) => names.len() == 0,
-                        (Some((name, path)), Some(output)) =>
-                            names.len() > 0 && name@ == names[0].name@ && path@ == output@,
-                        _ => false,
-                    }
-                },
-                Err(DeclarationError::Missing) => names.len() == 0 && unit.interface is Some,
-                Err(DeclarationError::Unexpected(module)) =>
-                    names.len() > 0 && unit.interface is None && module@ == names[0].name@,
-            }
-        }),
+        ensures self.interprets(unit, result),
     {
         let mut provided: Option<&Named> = None;
         let mut imports: Vec<String> = Vec::new();
@@ -324,6 +326,195 @@ impl Scan {
     }
 }
 
+
+struct Local<'a> {
+    scanned: Vec<Scanned<'a>>,
+    own: BTreeMap<String, usize>,
+}
+
+enum ScanFailure<'a, E> {
+    Read(E),
+    Declaration(&'a Unit, DeclarationError),
+    Duplicate(String, usize, &'a Unit),
+}
+
+spec fn local_sound(own: &BTreeMap<String, usize>, scanned: Seq<Scanned>) -> bool {
+    &&& btree_map_inv(own)
+    &&& forall|key: String| #[trigger] own@.contains_key(key) ==> {
+        let d = own@[key];
+        &&& d < scanned.len()
+        &&& scanned[d as int].declares matches Some((name, _)) && name@ == key@
+    }
+}
+
+/// Every declaration points back to its source. Along with local_sound,
+/// this rules out both duplicate declarations and missing entries.
+spec fn indexed(own: &BTreeMap<String, usize>, scanned: Seq<Scanned>) -> bool {
+    &&& local_sound(own, scanned)
+    &&& forall|i: int| 0 <= i < scanned.len() ==>
+        (#[trigger] scanned[i].declares matches Some((name, _))
+            ==> exists|key: String| #[trigger] own@.contains_key(key) && key@ == name@ && own@[key] == i)
+}
+
+#[verifier::prophetic]
+spec fn observed<E, F: Fn(&str) -> Result<Scan, E>>(
+    read: F, unit: &Unit, result: Result<Scanned, DeclarationError>,
+) -> bool {
+    exists|path: &str, scan: Scan| #[trigger] read.ensures((path,), Ok(scan))
+        && path@ == unit.scan@ && scan.interprets(unit, result)
+}
+
+#[verifier::prophetic]
+spec fn prefix<E, F: Fn(&str) -> Result<Scan, E>>(
+    read: F, units: Seq<Unit>, scanned: Seq<Scanned>, own: &BTreeMap<String, usize>,
+) -> bool {
+    &&& scanned.len() <= units.len()
+    &&& forall|i: int| 0 <= i < scanned.len()
+        ==> #[trigger] observed(read, &units[i], Ok(scanned[i]))
+    &&& indexed(own, scanned)
+}
+
+#[verifier::prophetic]
+spec fn failed_read<E, F: Fn(&str) -> Result<Scan, E>>(read: F, unit: &Unit, e: E) -> bool {
+    exists|path: &str| #[trigger] read.ensures((path,), Err(e)) && path@ == unit.scan@
+}
+
+#[verifier::prophetic]
+spec fn stopped<E, F: Fn(&str) -> Result<Scan, E>>(
+    read: F, units: Seq<Unit>, scanned: Seq<Scanned>, own: &BTreeMap<String, usize>,
+    error: ScanFailure<E>,
+) -> bool {
+    &&& prefix(read, units, scanned, own)
+    &&& scanned.len() < units.len()
+    &&& {
+        let unit = &units[scanned.len() as int];
+        match error {
+            ScanFailure::Read(e) => failed_read(read, unit, e),
+            ScanFailure::Declaration(u, e) => u == unit && observed(read, unit, Err(e)),
+            ScanFailure::Duplicate(module, first, second) => {
+                &&& second == unit
+                &&& first < scanned.len()
+                &&& scanned[first as int].declares matches Some((name, _)) && name@ == module@
+                &&& exists|s: Scanned| #[trigger] observed(read, unit, Ok(s))
+                    && (s.declares matches Some((name, _)) && name@ == module@)
+            },
+        }
+    }
+}
+
+/// The reader accepts every scan path, reporting I/O and parse errors
+/// as values. Its postcondition describes the possible reports for a
+/// path. String ordering must satisfy the standard library.
+fn scan_units<E, F: Fn(&str) -> Result<Scan, E>>(
+    units: &[Unit], read: F,
+) -> (result: Result<Local<'_>, ScanFailure<'_, E>>)
+    requires
+        forall|path: &str| read.requires((path,)),
+    ensures
+        obeys_cmp::<String>() ==> match result {
+            Ok(local) => {
+                &&& local.scanned@.len() == units@.len()
+                &&& prefix(read, units@, local.scanned@, &local.own)
+                &&& forall|i: int| 0 <= i < units@.len() ==>
+                    (#[trigger] local.scanned@[i].declares matches Some((name, _))
+                        ==> named_value(&local.own, name@) == Some(i as usize))
+            },
+            Err(error) => exists|scanned: Seq<Scanned>, own: BTreeMap<String, usize>|
+                #[trigger] stopped(read, units@, scanned, &own, error),
+        },
+{
+    let mut scanned = Vec::new();
+    let mut own: BTreeMap<String, usize> = BTreeMap::new();
+    for unit in rows: units
+        invariant
+            forall|path: &str| read.requires((path,)),
+            scanned@.len() == rows.index(),
+            obeys_cmp::<String>() ==> prefix(read, units@, scanned@, &own),
+    {
+        proof {
+            lemma_text_order();
+            reveal(vstd::laws_cmp::obeys_cmp_ord);
+        }
+        let path = unit.scan.as_str();
+        let scan = match read(path) {
+            Ok(scan) => scan,
+            Err(e) => {
+                assert(read.ensures((path,), Err(e)));
+                assert(failed_read(read, unit, e));
+                let error = ScanFailure::Read(e);
+                assert(obeys_cmp::<String>() ==> stopped(read, units@, scanned@, &own, error));
+                return Err(error);
+            },
+        };
+        let source = match scan.source(unit) {
+            Ok(source) => source,
+            Err(e) => {
+                let error = ScanFailure::Declaration(unit, e);
+                assert(obeys_cmp::<String>() ==> stopped(read, units@, scanned@, &own, error));
+                return Err(error);
+            },
+        };
+        assert(observed(read, unit, Ok(source)));
+        let ghost before = own;
+        if let Some((name, _)) = &source.declares {
+            let key = name.clone();
+            if let Some(first) = own.insert(key, scanned.len()) {
+                proof {
+                    if obeys_cmp::<String>() {
+                        let earlier = choose|k: String| #[trigger] before@.contains_key(k)
+                            && key.cmp_spec(&k) is Equal && before@[k] == first;
+                        assert(earlier@ == name@);
+                    }
+                }
+                let error = ScanFailure::Duplicate(name.clone(), first, unit);
+                assert(obeys_cmp::<String>() ==> stopped(read, units@, scanned@, &before, error));
+                return Err(error);
+            }
+            proof {
+                if obeys_cmp::<String>() {
+                    assert(own@ == before@.insert(key, scanned.len()) && !before@.contains_key(key));
+                    assert(own@.contains_key(key));
+                    assert(exists|k: String| #[trigger] own@.contains_key(k)
+                        && k@ == name@ && own@[k] == scanned.len());
+                }
+            };
+        }
+        scanned.push(source);
+        assert(obeys_cmp::<String>() ==> local_sound(&own, scanned@));
+        proof {
+            if obeys_cmp::<String>() {
+                assert forall|i: int| 0 <= i < scanned@.len()
+                    && #[trigger] scanned@[i].declares is Some implies
+                    exists|k: String| #[trigger] own@.contains_key(k)
+                        && k@ == scanned@[i].declares->Some_0.0@ && own@[k] == i by {
+                    if i < rows.index() {
+                        let k = choose|k: String| #[trigger] before@.contains_key(k)
+                            && k@ == scanned@[i].declares->Some_0.0@ && before@[k] == i;
+                        assert(own@.contains_key(k) && own@[k] == i);
+                    }
+                }
+            }
+        };
+    }
+    proof {
+        if obeys_cmp::<String>() {
+            lemma_text_order();
+            reveal(vstd::laws_cmp::obeys_cmp_ord);
+            assert forall|i: int| 0 <= i < scanned@.len()
+                && #[trigger] scanned@[i].declares is Some implies
+                named_value(&own, scanned@[i].declares->Some_0.0@) == Some(i as usize) by {
+                let module = scanned@[i].declares->Some_0.0@;
+                let key = choose|k: String| #[trigger] own@.contains_key(k)
+                    && k@ == module && own@[k] == i;
+                let found = choose|k: String| #[trigger] own@.contains_key(k) && k@ == module;
+                assert(key.cmp_spec(&found) is Equal);
+                assert(key == found);
+            }
+        }
+    }
+    Ok(Local { scanned, own })
+}
+
 } // verus!
 
 /// Collate the scans the request file at `request` names.  Every
@@ -338,32 +529,25 @@ pub fn collate_modules(request: &Path) -> Result<(), CollateError> {
     let request: Request = read(&request.to_string_lossy())?;
     let target = &request.target;
 
-    let mut scanned = Vec::new();
-    // By module name, the index in `scanned` of the source declaring it.
-    let mut own: BTreeMap<String, usize> = BTreeMap::new();
-    for unit in &request.units {
-        let scan: Scan = read(&unit.scan)?;
-        let source = scan.source(unit).map_err(|error| match error {
-            DeclarationError::Missing => CollateError::NoModuleDeclared {
+    let Local { scanned, own } = scan_units(&request.units, read).map_err(|error| match error {
+        ScanFailure::Read(e) => e,
+        ScanFailure::Declaration(unit, DeclarationError::Missing) => {
+            CollateError::NoModuleDeclared {
                 source_file: unit.source.clone(),
-            },
-            DeclarationError::Unexpected(module) => CollateError::ModuleInPlainSource {
+            }
+        }
+        ScanFailure::Declaration(unit, DeclarationError::Unexpected(module)) => {
+            CollateError::ModuleInPlainSource {
                 source_file: unit.source.clone(),
                 module,
-            },
-        })?;
-        if let Some((name, _)) = &source.declares
-            && let Some(first) = own.insert(name.clone(), scanned.len())
-        {
-            let first: &Scanned = &scanned[first];
-            return Err(CollateError::DeclaredTwice {
-                module: name.clone(),
-                first: first.unit.source.clone(),
-                second: unit.source.clone(),
-            });
+            }
         }
-        scanned.push(source);
-    }
+        ScanFailure::Duplicate(module, first, second) => CollateError::DeclaredTwice {
+            module,
+            first: request.units[first].source.clone(),
+            second: second.source.clone(),
+        },
+    })?;
 
     // By module name, what the dependencies declare, and whether the
     // target may import it.  One program links them all, so a name is
@@ -484,13 +668,8 @@ impl<'a> Collation<'a> {
     /// must meet the standard library's contracts.
     spec fn sound(&self) -> bool {
         &&& obeys_cmp::<String>()
-        &&& btree_map_inv(self.own)
+        &&& local_sound(self.own, self.scanned@)
         &&& btree_map_inv(self.theirs)
-        &&& forall|key: String| #[trigger] self.own@.contains_key(key) ==> {
-            let d = self.own@[key];
-            &&& d < self.scanned@.len()
-            &&& self.scanned@[d as int].declares matches Some((name, _)) && name@ == key@
-        }
         &&& forall|key: &String| #[trigger] self.theirs@.contains_key(key)
             ==> btree_map_inv(&self.theirs@[key].1.imports)
     }
@@ -969,7 +1148,12 @@ build /app/main.cc.o: dyndep | /base/base.cppm.o.pcm /greet/greet.cppm.o.pcm /gr
         let twice = target(
             &dir,
             "t",
-            &[("a.cppm", Some("a"), &[]), ("b.cppm", Some("a"), &[])],
+            &[
+                ("plain.cc", None, &[]),
+                ("a.cppm", Some("a"), &[]),
+                ("b.cppm", Some("a"), &[]),
+                ("later.cppm", None, &[]),
+            ],
             &[],
         );
         assert_eq!(
