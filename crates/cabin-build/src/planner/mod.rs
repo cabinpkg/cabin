@@ -1489,28 +1489,13 @@ fn emit_actions(
                     &output_for_target,
                     !apple,
                 ));
-                let link_libs = collect_link_names(
+                let (link_libs, frameworks) = collect_link_names(
                     tid,
                     script.map(|script| &script.flags),
                     &resolved_deps,
                     req,
-                    |flags| &flags.link_libs,
                     apple,
                 );
-                // Frameworks exist only on Apple platforms; elsewhere a
-                // package's list means nothing, like a non-matching `cfg`.
-                let frameworks = if apple {
-                    collect_link_names(
-                        tid,
-                        script.map(|script| &script.flags),
-                        &resolved_deps,
-                        req,
-                        |flags| &flags.frameworks,
-                        true,
-                    )
-                } else {
-                    Vec::new()
-                };
 
                 // Link-driver pick: C++ if any of this target's
                 // own objects came from a C++ source, or if any

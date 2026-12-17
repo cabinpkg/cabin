@@ -207,6 +207,7 @@ impl ProfileSettings {
 /// declaration order, and `include_dirs`, `link_libs`, and
 /// `frameworks` also drop repeats after the first occurrence.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct ResolvedProfileFlags {
     pub defines: Vec<String>,
     pub include_dirs: Vec<Utf8PathBuf>,

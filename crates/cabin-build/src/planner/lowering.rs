@@ -1,3 +1,5 @@
+mod names;
+
 use crate::error::BuildError;
 use crate::{CompileCommand, LibraryExport, PlannedStandardError, StandardViolation};
 #[cfg(verus_only)]
@@ -585,26 +587,16 @@ pub(super) fn link_closure<'a>(
     reverse_postorder(successors(start), &successors)
 }
 
-/// The bare names one field of the resolved build flags
-/// (`link_libs` or `frameworks`) contributes to the final link of
-/// `start`: each package the link reaches, dependents before the
-/// packages their linked targets depend on, so `start`'s own comes
-/// first.  The caller emits them after the archives, so a static
-/// library's system libraries (sqlite's `-lpthread -ldl -lm`)
-/// resolve against the archive that needs them.  A build script's own
-/// are `script`'s, and its package contributes only when the link
-/// reaches one of the package's targets.  `dedup` keeps only
-/// each name's first occurrence; otherwise a name two packages list
-/// repeats, as an order-sensitive linker needs.
+/// The link reaches packages through linked targets only, dependents
+/// before dependencies. A script contributes its own names first, then
+/// its package's only if the link reaches one of the package's targets.
 pub(super) fn collect_link_names(
     start: &TargetId,
     script: Option<&cabin_core::ResolvedProfileFlags>,
     resolved: &HashMap<TargetId, Vec<TargetDepEdge>>,
     req: &PlanRequest<'_>,
-    field: fn(&cabin_core::ResolvedProfileFlags) -> &[String],
-    dedup: bool,
-) -> Vec<String> {
-    let build_flags = req.build_flags;
+    apple: bool,
+) -> (Vec<String>, Vec<String>) {
     let successors = link_successors(start, resolved, req);
     let linked: Vec<&TargetId> = std::iter::once(start)
         .chain(link_closure(start, resolved, req))
@@ -626,16 +618,7 @@ pub(super) fn collect_link_names(
             .filter(|&to| to != pkg)
             .collect()
     });
-    let mut names: Vec<String> = script
-        .into_iter()
-        .chain(packages.iter().filter_map(|pkg| build_flags.get(pkg)))
-        .flat_map(|flags| field(flags).iter().cloned())
-        .collect();
-    if dedup {
-        let mut seen = HashSet::new();
-        names.retain(|name| seen.insert(name.clone()));
-    }
-    names
+    names::ordered(script, &packages, req.build_flags, apple)
 }
 
 /// What the system supplies for `tid`: what pkg-config gave a library
@@ -780,17 +763,13 @@ pub(super) fn library_export(
     }
     // As the link of a program names them.
     let apple = matches!(req.platform.os.as_str(), "macos" | "ios");
-    let linked = |field, dedup| collect_link_names(&dependent, None, &resolved, req, field, dedup);
+    let (link_libs, frameworks) = collect_link_names(&dependent, None, &resolved, req, apple);
     Ok(LibraryExport {
         libraries: collect_link_libs(&dependent, &resolved, req, output_for_target),
         include_dirs: interface.user.into_iter().chain(interface.system).collect(),
         defines: interface.defines,
-        link_libs: linked(|flags| &flags.link_libs, apple),
-        frameworks: if apple {
-            linked(|flags| &flags.frameworks, true)
-        } else {
-            Vec::new()
-        },
+        link_libs,
+        frameworks,
         c_standard,
         cxx_standard,
         links_cxx,
