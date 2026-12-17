@@ -1445,6 +1445,11 @@ mod tests {
             collate(&dir, &action),
             Err(CollateError::Parse { path, .. }) if path == hidden.as_std_path()
         ));
+        collate(&dir, &target(&dir, "hidden", &[], &[])).unwrap();
+        assert!(matches!(
+            collate(&dir, &action),
+            Err(CollateError::Read { path, .. }) if path == action.dependencies[2].0.as_std_path()
+        ));
         assert!(!action.dyndep.exists() && !action.table.exists());
     }
 
