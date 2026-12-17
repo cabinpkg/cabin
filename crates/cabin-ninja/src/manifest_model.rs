@@ -12,10 +12,9 @@
 //! `crate::statement` run statements through Ninja itself.
 //! It covers the statements the writer emits: where the parser would
 //! read an implicit output (`|` before the `:`), a validation (`|@`),
-//! or a comment, the model gives no reading.  It is the reading of the
-//! text alone: Ninja goes on to evaluate each path's pieces and
-//! canonicalize the path, to look the rule up, and to keep the later of
-//! two bindings of one name, where the model lists both.
+//! or a comment, the model gives no reading. It includes the edge
+//! environment for path evaluation, before path canonicalization.
+//! It does not look up rules or expand their commands.
 
 use vstd::prelude::*;
 
@@ -231,6 +230,36 @@ pub open spec fn read_bindings(input: Seq<char>) -> Option<(Seq<(Seq<char>, Seq<
 pub struct Statement {
     pub line: BuildLine,
     pub bindings: Seq<(Seq<char>, Seq<Unit>)>,
+}
+
+/// `ParseEdge` adds the edge's bindings in order. Each right-hand side
+/// sees the file environment. Paths see the last binding of each name
+/// (`BindingEnv::AddBinding` and `LookupVariable` in `src/eval_env.cc`,
+/// Ninja v1.10.0 and v1.13.2).
+pub open spec fn edge_env(
+    bindings: Seq<(Seq<char>, Seq<Unit>)>,
+    file: spec_fn(Seq<char>) -> Seq<char>,
+) -> spec_fn(Seq<char>) -> Seq<char>
+    decreases bindings.len(),
+{
+    if bindings.len() == 0 {
+        file
+    } else {
+        let before = edge_env(bindings.drop_last(), file);
+        |name: Seq<char>| if bindings.last().0 == name {
+            eval(bindings.last().1, file)
+        } else {
+            before(name)
+        }
+    }
+}
+
+/// Path texts before Ninja canonicalizes them.
+pub open spec fn eval_paths(
+    paths: Seq<Seq<Unit>>,
+    env: spec_fn(Seq<char>) -> Seq<char>,
+) -> Seq<Seq<char>> {
+    paths.map_values(|path: Seq<Unit>| eval(path, env))
 }
 
 /// `ParseEdge` from behind the `build` token to the end of the

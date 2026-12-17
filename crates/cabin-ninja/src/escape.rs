@@ -268,7 +268,7 @@ proof fn lemma_esc_read(s: Seq<char>, path: bool, rest: Seq<char>)
     }
 }
 
-proof fn lemma_eval_units(s: Seq<char>, path: bool, env: spec_fn(Seq<char>) -> Seq<char>)
+pub(crate) proof fn lemma_eval_units(s: Seq<char>, path: bool, env: spec_fn(Seq<char>) -> Seq<char>)
     requires
         path && has_pipe(s) ==> env(pipe_name()) == seq!['|'],
     ensures

@@ -1,6 +1,6 @@
 //! A `build` statement as the writer emits it: its first line and its
 //! bindings, with a Verus proof that Ninja's parser (modeled in
-//! `crate::manifest_model`) reads each path back in the list the edge
+//! `crate::manifest_model`) expands each path back in the list the edge
 //! has it in and each binding under the name it was written by; and
 //! the statements of a graph, one for each action in order, each of
 //! the edge [`cabin_driver::lower()`] gives that action or the
@@ -34,7 +34,10 @@ use cabin_driver::{CompileAction, Unlowerable};
 
 use crate::error::NinjaError;
 #[cfg(verus_only)]
-use crate::escape::{bad, esc, esc_char, has_bad, lemma_read_ends, lemma_reads_back, units};
+use crate::escape::{
+    bad, esc, esc_char, has_bad, lemma_eval_units, lemma_read_ends, lemma_reads_back, pipe_name,
+    units,
+};
 use crate::escape::{escape_path, escape_value};
 #[cfg(verus_only)]
 use crate::lexer_model::*;
@@ -1482,6 +1485,7 @@ fn variable_name(kind: LoweredActionKind, variable: Variable) -> (name: &'static
 proof fn lemma_variable_is_name(kind: LoweredActionKind, variable: Variable)
     ensures
         is_name(variable_text(kind, variable)),
+        variable_text(kind, variable) != pipe_name(),
 {
     reveal_strlit("checkcmd");
     reveal_strlit("archivecmd");
@@ -1497,6 +1501,9 @@ proof fn lemma_variable_is_name(kind: LoweredActionKind, variable: Variable)
     reveal_strlit("rsp_tail");
     reveal_strlit("description");
     let name = variable_text(kind, variable);
+    if name == pipe_name() {
+        assert(name[0] == 'p');
+    }
     assert forall|i: int| 0 <= i < name.len() implies is_name_char(#[trigger] name[i], true) by {}
 }
 
@@ -1566,6 +1573,72 @@ pub open spec fn statement_text(action: LoweredAction, bindings: Seq<(Variable, 
 /// What the parser is to read the statement as.
 pub open spec fn statement_of(action: LoweredAction, bindings: Seq<(Variable, String)>) -> Statement {
     Statement { line: build_line_of(action), bindings: bound(named(action.kind, bindings)) }
+}
+
+/// The edge cannot change what a reference to `pipe` means.
+proof fn lemma_pipe_stands(
+    kind: LoweredActionKind, bindings: Seq<(Variable, String)>,
+    file: spec_fn(Seq<char>) -> Seq<char>,
+)
+    ensures
+        edge_env(bound(named(kind, bindings)), file)(pipe_name()) == file(pipe_name()),
+    decreases bindings.len(),
+{
+    if bindings.len() > 0 {
+        lemma_pipe_stands(kind, bindings.drop_last(), file);
+        lemma_variable_is_name(kind, bindings.last().0);
+        let pairs = bound(named(kind, bindings));
+        assert(pairs.drop_last() =~= bound(named(kind, bindings.drop_last())));
+        assert(pairs.last().0 == variable_text(kind, bindings.last().0));
+    }
+}
+
+proof fn lemma_eval_paths(paths: Seq<Seq<char>>, env: spec_fn(Seq<char>) -> Seq<char>)
+    requires
+        env(pipe_name()) == seq!['|'],
+    ensures
+        eval_paths(pieces(paths), env) == paths,
+{
+    let result = eval_paths(pieces(paths), env);
+    assert forall|i: int| 0 <= i < paths.len() implies #[trigger] result[i] == paths[i] by {
+        lemma_eval_units(paths[i], true, env);
+    }
+    assert(result =~= paths);
+}
+
+/// The four lists after variable expansion, with their order and multiplicity.
+/// The manifest header supplies `pipe = |`.
+pub open spec fn paths_of(
+    statement: Statement, edge: LoweredAction, file: spec_fn(Seq<char>) -> Seq<char>,
+) -> bool {
+    let env = edge_env(statement.bindings, file);
+    &&& eval_paths(statement.line.outputs, env) == texts(edge.outputs@)
+    &&& eval_paths(statement.line.explicit, env) == texts(edge.inputs@)
+    &&& eval_paths(statement.line.implicit, env) == seq![TOOLCHAIN_STAMP@] + texts(edge.implicit_inputs@)
+    &&& eval_paths(statement.line.order_only, env) == dyndep_texts(edge)
+}
+
+pub open spec fn expanded(statement: Statement, edge: LoweredAction) -> bool {
+    forall|file: spec_fn(Seq<char>) -> Seq<char>| #[trigger] file(pipe_name()) == seq!['|']
+        ==> paths_of(statement, edge, file)
+}
+
+proof fn lemma_paths_of(action: LoweredAction, bindings: Seq<(Variable, String)>)
+    ensures
+        expanded(statement_of(action, bindings), action),
+{
+    let statement = statement_of(action, bindings);
+    let implicit = seq![TOOLCHAIN_STAMP@] + texts(action.implicit_inputs@);
+    assert(statement.line.implicit =~= pieces(implicit));
+    assert forall|file: spec_fn(Seq<char>) -> Seq<char>|
+        #[trigger] file(pipe_name()) == seq!['|'] implies paths_of(statement, action, file) by {
+        lemma_pipe_stands(action.kind, bindings, file);
+        let env = edge_env(statement.bindings, file);
+        lemma_eval_paths(texts(action.outputs@), env);
+        lemma_eval_paths(texts(action.inputs@), env);
+        lemma_eval_paths(implicit, env);
+        lemma_eval_paths(dyndep_texts(action), env);
+    }
 }
 
 /// The parser reads `text`, in front of any text, as `expected`, and
@@ -1713,6 +1786,7 @@ pub fn write_statement(
             Ok(()) => {
                 &&& edge_spellable(*action)
                 &&& values_spellable(bindings@)
+                &&& expanded(statement_of(*action, bindings@), *action)
                 &&& final(out)@ == old(out)@ + statement_text(*action, bindings@)
                 &&& rule_wraps(action.kind) ==> !binds(
                     statement_of(*action, bindings@).bindings,
@@ -1759,6 +1833,7 @@ pub fn write_statement(
     proof {
         assert(bindings@.take(bindings@.len() as int) =~= bindings@);
         assert(final(out)@ =~= old(out)@ + statement_text(*action, bindings@));
+        lemma_paths_of(*action, bindings@);
         if action.outputs@.len() > 0 {
             lemma_statement_reads(*action, bindings@);
         }
@@ -1796,6 +1871,17 @@ pub open spec fn default_text(paths: Seq<Seq<char>>) -> Seq<char> {
     }
 }
 
+/// Defaults see only file-level bindings.
+pub open spec fn expanded_defaults(paths: Seq<Seq<char>>) -> bool {
+    &&& default_text(paths).take(8) =~= "default "@
+    &&& forall|rest: Seq<char>| #[trigger]
+        read_default(default_text(paths).skip(8) + rest) == Some(
+            (pieces(paths), default_text(paths).skip(8).len()),
+        )
+    &&& forall|file: spec_fn(Seq<char>) -> Seq<char>| #[trigger] file(pipe_name()) == seq!['|']
+        ==> eval_paths(pieces(paths), file) == paths
+}
+
 /// Theorem: the parser reads the statement the writer makes of paths
 /// that can be spelled as those targets, and no further.
 pub proof fn lemma_default_reads(paths: Seq<Seq<char>>)
@@ -1803,6 +1889,7 @@ pub proof fn lemma_default_reads(paths: Seq<Seq<char>>)
         paths.len() > 0,
         all_spellable(paths),
     ensures
+        expanded_defaults(paths),
         default_text(paths).len() >= 8,
         default_text(paths).take(8) =~= "default "@,
         forall|rest: Seq<char>| #[trigger]
@@ -1810,6 +1897,10 @@ pub proof fn lemma_default_reads(paths: Seq<Seq<char>>)
                 (pieces(paths), default_text(paths).skip(8).len()),
             ),
 {
+    assert forall|file: spec_fn(Seq<char>) -> Seq<char>|
+        #[trigger] file(pipe_name()) == seq!['|'] implies eval_paths(pieces(paths), file) == paths by {
+        lemma_eval_paths(paths, file);
+    }
     reveal_strlit("default");
     reveal_strlit("default ");
     lemma_spaced_front(paths);
@@ -1834,9 +1925,11 @@ pub proof fn lemma_default_reads(paths: Seq<Seq<char>>)
 pub fn write_default(out: &mut String, paths: &[Utf8PathBuf]) -> (r: Result<(), NinjaError>)
     ensures
         match r {
-            Ok(()) => all_spellable(texts(paths@)) && final(out)@ == old(out)@ + default_text(
-                texts(paths@),
-            ),
+            Ok(()) => {
+                &&& all_spellable(texts(paths@))
+                &&& final(out)@ == old(out)@ + default_text(texts(paths@))
+                &&& paths.len() > 0 ==> expanded_defaults(texts(paths@))
+            },
             Err(_) => !all_spellable(texts(paths@)),
         },
 {
@@ -1846,6 +1939,9 @@ pub fn write_default(out: &mut String, paths: &[Utf8PathBuf]) -> (r: Result<(), 
     out.push_str("default");
     write_spaced(out, paths)?;
     out.push('\n');
+    proof {
+        lemma_default_reads(texts(paths@));
+    }
     Ok(())
 }
 
@@ -1892,6 +1988,7 @@ pub open spec fn edge_written<T, B>(
             &&& values@ == bindings
         }
     &&& edge_spellable(edge)
+    &&& expanded(statement_of(edge, bindings), edge)
     &&& values_spellable(bindings)
     &&& statement_text(edge, bindings).take(6) =~= "build "@
     &&& reads_as_statement(statement_text(edge, bindings).skip(6), statement_of(edge, bindings))
@@ -2316,10 +2413,10 @@ mod tests {
         let action = LoweredAction {
             kind: LoweredActionKind::LinkExecutable,
             inputs: paths(&["a", "b c", "d$e", "f:g", "h|i", "#j"]),
-            implicit_inputs: paths(&["k l", "m"]),
-            outputs: paths(&["o 1", "o2"]),
+            implicit_inputs: paths(&["k l", "m||m"]),
+            outputs: paths(&["o 1", "|o2"]),
             stdout: None,
-            dyndep: Some("n p".into()),
+            dyndep: Some("n |p".into()),
             depfile: None,
             command: Vec::new(),
             description: String::new(),
@@ -2331,6 +2428,7 @@ rule link_executable
 ",
         );
         let bindings = [
+            (Variable::Command, "overridden".to_owned()),
             (Variable::Command, " run $it | x".to_owned()),
             (Variable::Description, "LINK o".to_owned()),
         ];
@@ -2361,15 +2459,15 @@ rule link_executable
                 "    #j",
                 "    | cabin-toolchain.json",
                 "    | k l",
-                "    | m",
-                "    || n p",
+                "    | m||m",
+                "    || n |p",
                 "  outputs:",
             ]
         );
         assert_eq!(ninja(&["commands", "o 1"]), [" run $it | x"]);
         assert_eq!(
             ninja(&["targets", "all"]),
-            ["o 1: link_executable", "o2: link_executable"]
+            ["o 1: link_executable", "|o2: link_executable"]
         );
     }
 
