@@ -30,13 +30,6 @@ pub struct ExPathBuf(PathBuf);
 #[verifier::external_body]
 pub struct ExPath(Path);
 
-// A check keeps or drops this diagnostic whole. None of its fields
-// influence which compiles stay.
-#[cfg(verus_only)]
-#[verifier::external_type_specification]
-#[verifier::external_body]
-pub struct ExStandardFlagConflict(cabin_core::StandardFlagConflict);
-
 /// The characters of `text.to_lowercase()`.
 pub uninterp spec fn lowercase(text: Seq<char>) -> Seq<char>;
 

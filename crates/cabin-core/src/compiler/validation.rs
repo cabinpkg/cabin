@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use thiserror::Error;
+use vstd::prelude::verus_verify;
 
 use super::capabilities::{
     c_standard_capability, cxx_standard_capability, standard_support_detail,
@@ -13,6 +14,7 @@ use crate::language_standard::{CStandard, CxxStandard};
 /// Errors produced while validating detected tools against a
 /// backend's required capabilities and the requested standards.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[verus_verify(external_derive(Display), external_derive(Error))]
 pub enum ToolDetectionError {
     #[error(
         "selected C++ compiler `{spec}` could not be identified and the current backend requires GCC-style flags"

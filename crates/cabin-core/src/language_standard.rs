@@ -1394,11 +1394,12 @@ const STANDARD_FLAG_PREFIXES: [&str; 3] = ["-std=", "--std=", "/std:"];
 
 /// A first-class standard declaration conflicting with an explicit
 /// standard flag in the same package's manifest-derived flags.
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[derive(Debug, Error, PartialEq, Eq)]
 #[error(
     "package `{package}` declares a first-class {} standard (`{field}`) but its `{flag_list}` also select one via `{flag}`; remove the flag, or drop the `{field}` declaration and keep the raw flag",
     .language.human_label()
 )]
+#[verus_verify(external_derive(Display), external_derive(Error))]
 pub struct StandardFlagConflict {
     pub package: String,
     pub language: SourceLanguage,
@@ -1416,6 +1417,19 @@ pub struct StandardFlagConflict {
     /// planner uses the scope to surface a conflict only when a
     /// matching compile is planned.
     pub target: Option<String>,
+}
+
+#[verus_verify]
+impl Clone for StandardFlagConflict {
+    #[verus_spec(cloned => ensures cloned == *self)]
+    fn clone(&self) -> Self {
+        Self {
+            package: self.package.clone(),
+            flag: self.flag.clone(),
+            target: self.target.clone(),
+            ..*self
+        }
+    }
 }
 
 fn first_standard_token(flags: &[String]) -> Option<String> {

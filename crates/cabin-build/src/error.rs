@@ -2,10 +2,15 @@ use std::path::PathBuf;
 
 use camino::Utf8PathBuf;
 use thiserror::Error;
-use vstd::prelude::verus_verify;
+use vstd::prelude::*;
 
 /// Errors produced while planning a build graph.
 #[derive(Debug, Error)]
+#[verus_verify(
+    external_derive(Display),
+    external_derive(Error),
+    external_derive(From)
+)]
 pub enum BuildError {
     #[error("target dependency cycle detected: {}", format_cycle(.0))]
     DependencyCycle(Vec<String>),
@@ -369,12 +374,8 @@ pub enum BuildError {
 /// `cabin check` rewrite can drop those of pruned compiles.
 /// `validate_planned_standards` surfaces the first survivor as
 /// [`BuildError::PlannedStandard`].
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-#[verus_verify(
-    external_derive(Display),
-    external_derive(Error),
-    external_derive(Clone)
-)]
+#[derive(Debug, Error, PartialEq, Eq)]
+#[verus_verify(external_derive(Display), external_derive(Error))]
 pub enum PlannedStandardError {
     /// Two dependencies a target compiles against define one macro
     /// with different values through their `interface-defines`.
@@ -439,6 +440,55 @@ pub enum PlannedStandardError {
     StandardFlagConflict(#[source] Box<cabin_core::StandardFlagConflict>),
 }
 
+#[verus_verify]
+impl Clone for PlannedStandardError {
+    #[verus_spec(cloned => ensures cloned == *self)]
+    fn clone(&self) -> Self {
+        match self {
+            Self::ConflictingInterfaceDefines {
+                target,
+                name,
+                first,
+                second,
+            } => Self::ConflictingInterfaceDefines {
+                target: target.clone(),
+                name: name.clone(),
+                first: first.clone(),
+                second: second.clone(),
+            },
+            Self::AssemblyNeedsToolchain {
+                target,
+                path,
+                syntax,
+                needs,
+            } => Self::AssemblyNeedsToolchain {
+                target: target.clone(),
+                path: path.clone(),
+                syntax,
+                needs,
+            },
+            Self::IncompatibleLanguageStandard(error) => {
+                Self::IncompatibleLanguageStandard(error.clone())
+            }
+            Self::StandardUnsupportedOnMsvcDialect {
+                target,
+                language,
+                standard,
+            } => Self::StandardUnsupportedOnMsvcDialect {
+                target: target.clone(),
+                language,
+                standard,
+            },
+            Self::GnuExtensionsUnsupportedOnMsvcDialect { target } => {
+                Self::GnuExtensionsUnsupportedOnMsvcDialect {
+                    target: target.clone(),
+                }
+            }
+            Self::StandardFlagConflict(error) => Self::StandardFlagConflict(error.clone()),
+        }
+    }
+}
+
 fn format_cycle(cycle: &[String]) -> String {
     cycle.join(" -> ")
 }
@@ -461,6 +511,7 @@ fn format_feature_list(features: &[String]) -> String {
 /// packages, so the actionable fix depends on how the gated
 /// package entered the graph - not on which target referenced it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verus_verify]
 pub enum FeatureGateFix {
     /// The gated package is a selected root: `--features` /
     /// `[features].default` apply to it directly.
@@ -539,16 +590,12 @@ fn format_gated_targets(gated: &[(String, Vec<String>)]) -> String {
 }
 
 /// Payload of [`PlannedStandardError::IncompatibleLanguageStandard`].
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[derive(Debug, Error, PartialEq, Eq)]
 #[error(
     "target `{consumer}` compiles {language} as `{consumer_standard}`, but its dependency `{dependency}` accepts {language} consumers at `{required}` for its public interface (from {requirement_source}); {}",
     interface_remedy(.consumer, .language, *.kind)
 )]
-#[verus_verify(
-    external_derive(Display),
-    external_derive(Error),
-    external_derive(Clone)
-)]
+#[verus_verify(external_derive(Display), external_derive(Error))]
 pub struct IncompatibleLanguageStandardError {
     pub consumer: String,
     pub dependency: String,
@@ -558,6 +605,19 @@ pub struct IncompatibleLanguageStandardError {
     pub required: String,
     pub kind: crate::InterfaceViolationKind,
     pub requirement_source: &'static str,
+}
+
+#[verus_verify]
+impl Clone for IncompatibleLanguageStandardError {
+    #[verus_spec(cloned => ensures cloned == *self)]
+    fn clone(&self) -> Self {
+        Self {
+            consumer: self.consumer.clone(),
+            dependency: self.dependency.clone(),
+            required: self.required.clone(),
+            ..*self
+        }
+    }
 }
 
 fn interface_remedy(consumer: &str, language: &str, kind: crate::InterfaceViolationKind) -> String {

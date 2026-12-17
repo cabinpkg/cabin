@@ -1743,14 +1743,26 @@ mod tests {
     #[test]
     fn check_rewrite_prunes_dependency_standard_violations() {
         use crate::graph::StandardViolation;
-        let violation = |object: &str| StandardViolation {
+        let violation = |object: &str, target: &str, language, standard| StandardViolation {
             object: Utf8PathBuf::from(object),
             error: PlannedStandardError::StandardUnsupportedOnMsvcDialect {
-                target: "dep:lib".to_owned(),
-                language: "C++",
-                standard: "c++23",
+                target: target.to_owned(),
+                language,
+                standard,
             },
         };
+        let first = violation(
+            "/abs/build/dev/packages/app/app/exotic.o",
+            "app:app",
+            "C",
+            "c23",
+        );
+        let last = violation(
+            "/abs/build/dev/packages/app/app/next.o",
+            "app:app",
+            "C++",
+            "c++23",
+        );
         let graph = BuildGraph {
             actions: vec![compile(
                 SourceLanguage::Cxx,
@@ -1764,8 +1776,14 @@ mod tests {
             plugins: std::collections::BTreeMap::new(),
             compile_commands: Vec::new(),
             standard_violations: vec![
-                violation("/abs/build/dev/packages/dep/lib/dep.o"),
-                violation("/abs/build/dev/packages/app/app/exotic.o"),
+                violation(
+                    "/abs/build/dev/packages/dep/lib/dep.o",
+                    "dep:lib",
+                    "C++",
+                    "c++23",
+                ),
+                first.clone(),
+                last.clone(),
             ],
             standard_compat_violations: Vec::new(),
             pch_notes: Vec::new(),
@@ -1774,14 +1792,10 @@ mod tests {
         };
         let selected = vec![PathBuf::from("/abs/build/dev/packages/app")];
         let checked = into_check_graph(graph, &selected);
-        // The dependency package's violation is pruned with its
-        // compile; the selected package's own violation survives and
-        // still gates the check.
-        assert_eq!(checked.standard_violations.len(), 1);
-        assert_eq!(
-            checked.standard_violations[0].object,
-            Utf8PathBuf::from("/abs/build/dev/packages/app/app/exotic.o")
-        );
-        assert!(crate::validate_planned_standards(&checked).is_err());
+        assert!(matches!(
+            crate::validate_planned_standards(&checked),
+            Err(crate::BuildError::PlannedStandard(error)) if error == first.error
+        ));
+        assert_eq!(checked.standard_violations, [first, last]);
     }
 }

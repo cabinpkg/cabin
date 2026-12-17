@@ -18,6 +18,7 @@ use cabin_core::{
     validate_cxx_for_backend, validate_cxx_standards,
 };
 use cabin_workspace::PackageGraph;
+use vstd::prelude::*;
 
 use crate::error::BuildError;
 
@@ -253,9 +254,17 @@ pub fn validate_toolchain_standards(
 /// # Errors
 /// Returns [`BuildError::PlannedStandard`] for the first surviving
 /// violation.
+#[verus_spec(result =>
+    ensures
+        match result {
+            Ok(()) => graph.standard_violations@.len() == 0,
+            Err(error) => graph.standard_violations@.len() > 0
+                && error == BuildError::PlannedStandard(graph.standard_violations@[0].error),
+        },
+)]
 pub fn validate_planned_standards(graph: &crate::BuildGraph) -> Result<(), BuildError> {
     match graph.standard_violations.first() {
-        Some(violation) => Err(violation.error.clone().into()),
+        Some(violation) => Err(BuildError::PlannedStandard(violation.error.clone())),
         None => Ok(()),
     }
 }
