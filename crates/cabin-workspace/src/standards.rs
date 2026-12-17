@@ -187,8 +187,8 @@ pub enum Attained {
 
 /// The declaration-shaped end of a provenance chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
-// The pointer proofs stop at the declaration. Its manifest path,
-// optional source span and declaration kind are opaque.
+// Language pairing carries each origin unchanged. Its declaration
+// site and source are opaque to the proof.
 #[cfg_attr(verus_only, verifier::external_body)]
 #[verus_verify(
     external_derive(Debug),
@@ -229,6 +229,8 @@ pub fn effective_requirements(targets: &[TargetNode]) -> Vec<EffectiveTarget> {
     let cxx = effective(targets, &graph, req_of_cxx_with_source, |sites| {
         (sites.decl_cxx.as_ref(), sites.impl_cxx.as_ref())
     });
+    // Each call to `effective` must preserve one entry per target:
+    // `pair_languages` pairs only the common prefix.
     pair_languages(c, cxx)
 }
 
@@ -316,8 +318,9 @@ fn effective<S: Copy + Ord>(
             targets[cycle[0]].name
         )
     });
-    // `compose` preserves the node indices. Each pointer must keep
-    // its side and its dependency index for the provenance walks.
+    // The pointer proofs end at `Composed`. This unverified map must
+    // preserve each requirement, pointer side and dependency index
+    // for the provenance walks.
     let effective = composed.into_iter().enumerate().map(|(index, composed)| {
         let attained = |from| match from {
             Contributor::Own => {
@@ -410,7 +413,8 @@ fn provenance<'a, S: Copy + 'a>(
     target: usize,
     of: impl Fn(&'a EffectiveTarget) -> &'a Effective<S> + Copy,
 ) -> RequirementProvenance<'a> {
-    // `Composed::has_origins` excludes an upper pointer alone.
+    // `effective` must carry over `Composed::has_origins`, which
+    // excludes an upper pointer alone.
     let start = of(&results[target]);
     match (&start.min_attained, &start.max_attained) {
         (None, None) => RequirementProvenance::Unconstrained,
@@ -439,10 +443,10 @@ fn provenance<'a, S: Copy + 'a>(
 }
 
 /// Follow one bound's parent pointers from the last node of `path`
-/// to its `Own` origin.  Every node on a bound chain stores a
-/// pointer for that bound: `credited` points at a contribution
-/// attaining that endpoint, and `has_origins` supplies its pointer.
-/// The caller starts with the target or the prefix to a clash.
+/// to its `Own` origin. For `Composed` under `obeys_cmp`, `credited`
+/// picks an attaining contribution and `has_origins` supplies its
+/// pointer. This walk relies on `effective` preserving both and the
+/// caller starting with the target or the prefix to a clash.
 fn walk_bound<'a, S: 'a>(
     results: &'a [EffectiveTarget],
     mut path: Vec<usize>,
@@ -468,9 +472,10 @@ fn walk_bound<'a, S: 'a>(
 /// `Own` origin (a declared `"none"` or the strict cross-language
 /// default) or reaches a node whose forbidden arose from an empty
 /// intersection - the walk then forks into that node's two bound
-/// chains, keeping the shared prefix. Before the fork, `credited`
-/// follows the first forbidden contribution, which `has_origins`
-/// gives a lower pointer. Each step goes down a public DAG edge.
+/// chains, keeping the shared prefix. For `Composed` under `obeys_cmp`,
+/// `credited` picks the first forbidden contribution before the fork.
+/// The walk relies on `effective` preserving its lower pointer so
+/// each step follows a public DAG edge.
 fn walk_forbidden<'a, S: Copy + 'a>(
     results: &'a [EffectiveTarget],
     target: usize,
