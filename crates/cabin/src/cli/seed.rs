@@ -517,9 +517,7 @@ mod tests {
             )
             .unwrap()
         };
-        let active_patches =
-            crate::cli::patch::load_active_patches(&graph, &config, false).unwrap();
-        (graph, active_patches)
+        (graph, patches)
     }
 
     fn seed(

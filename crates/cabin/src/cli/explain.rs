@@ -133,6 +133,11 @@ pub(crate) fn explain(
         Some(&platform),
         Some(&build_machine),
     )?;
+    crate::cli::patch::validate_patch_versions(
+        &graph,
+        &active_patches,
+        feature_resolution.included.union(&build_features.included),
+    )?;
 
     let explanation = match &args.command {
         ExplainCommand::Package { name } => {

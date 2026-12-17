@@ -574,6 +574,11 @@ pub(crate) fn metadata(args: &ManifestArgs, reporter: Reporter) -> Result<()> {
         Some(&platform),
         Some(&build_machine),
     )?;
+    crate::cli::patch::validate_patch_versions(
+        &graph,
+        &active_patches,
+        feature_resolution.included.union(&build_features.included),
+    )?;
     let build_machine_only: BTreeSet<usize> = build_features
         .included
         .difference(&feature_resolution.included)

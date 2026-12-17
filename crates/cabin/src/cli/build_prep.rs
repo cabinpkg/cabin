@@ -867,6 +867,12 @@ pub(crate) fn prepare_workspace_with(
                 dependency,
             });
         }
+        // A fetched manifest can reach a local fork absent from the index graph.
+        crate::cli::patch::validate_patch_versions(
+            &graph,
+            &active_patches,
+            feature_resolution.included.union(&build_features.included),
+        )?;
     }
 
     // The exact links-uniqueness check.  The final graph is the

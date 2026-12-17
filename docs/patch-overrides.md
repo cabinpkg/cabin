@@ -74,6 +74,11 @@ Choose a fork that meets these requirements.
 - Within a single layer the same name cannot appear twice (TOML table-key uniqueness already handles
   this); across layers the higher layer wins (documented above).
 
+Only the selected packages and their dependencies constrain the fork's version.
+If `app` requires `^1` and an unrelated member requires `^2`, `cabin resolve -p app`
+accepts a fork at `1.0.0`. Selecting both members with `cabin resolve --workspace`
+rejects that fork.
+
 When resolving dependencies, Cabin checks an optional dependency's version requirement
 if a feature enables it. A dev dependency constrains the fork when the command activates it.
 For example, a fork at `1.0.0` can pass `cabin build` when only a dev dependency needs

@@ -360,6 +360,83 @@ version = "9.1.0"
 }
 
 #[test]
+fn patch_requirements_follow_the_selected_packages_in_both_build_contexts() {
+    let root = TempDir::new().unwrap();
+    write_root_manifest(
+        root.path(),
+        r#"[workspace]
+members = ["app", "tool"]
+
+[patch]
+fmt = { path = "fmt" }
+"#,
+    );
+    write_root_manifest(
+        &root.path().join("app"),
+        r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+fmt = "^1"
+
+[build-dependencies]
+tool = { path = "../tool", optional = true }
+
+[features]
+generate = ["dep:tool"]
+"#,
+    );
+    write_root_manifest(
+        &root.path().join("tool"),
+        r#"[package]
+name = "tool"
+version = "0.1.0"
+
+[dependencies]
+fmt = "^2"
+"#,
+    );
+    write_patched_fork(
+        root.path(),
+        "fmt",
+        r#"[package]
+name = "fmt"
+version = "1.0.0"
+"#,
+    );
+
+    for command in ["resolve", "metadata", "tree", "explain"] {
+        let run = |selection: &[&str]| {
+            let mut cmd = cabin();
+            cmd.current_dir(root.path())
+                .env("CABIN_NET_OFFLINE", "true")
+                .args([command, "--format", "json"])
+                .args(selection);
+            if command == "explain" {
+                cmd.args(["package", "app"]);
+            }
+            cmd
+        };
+        run_json(&mut run(&["-p", "app"]));
+        for selection in [
+            &["-p", "app", "--features", "generate"][..],
+            &["--workspace"],
+        ] {
+            let failed = run(selection).assert().failure().stdout("");
+            let stderr = stderr_with_wrapping_joined(&failed);
+            assert_eq!(
+                stderr
+                    .matches("doesnotsatisfydependencyrequirement`^2`")
+                    .count(),
+                1,
+                "{stderr}"
+            );
+        }
+    }
+}
+
+#[test]
 fn patch_version_mismatch_yields_clear_error() {
     let parent = TempDir::new().unwrap();
     let root = parent.path().join("app");
@@ -1712,7 +1789,7 @@ sources = ["src/main.cc"]
 }
 
 /// A patch discovered only through an index edge is validated
-/// against that edge's requirement: `resolve_active_patches` never
+/// against that edge's requirement: the local graph never
 /// saw `aaa`'s `bbb >= 2` (aaa is index-only), so resolution, which
 /// offers the fork as the only `bbb`, refuses the mismatch and names
 /// the local supply.
@@ -1793,6 +1870,133 @@ c-standard = "c11"
     ] {
         assert!(stderr.contains(needle), "expected {needle:?} in: {stderr}");
     }
+}
+
+fn write_registry_patch_chain(root: &Path, base: &str) {
+    write_root_manifest(
+        root,
+        r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+via = "^1"
+
+[target.app]
+type = "executable"
+sources = ["main.c"]
+c-standard = "c11"
+
+[patch]
+source = { path = "source" }
+base = { path = "base" }
+"#,
+    );
+    assert_fs::fixture::ChildPath::new(root.join("main.c"))
+        .write_str("int main(void) { return 0; }\n")
+        .unwrap();
+    write_patched_fork(
+        root,
+        "source",
+        r#"[package]
+name = "source"
+version = "1.0.0"
+
+[dependencies]
+base = "^1"
+
+[build-dependencies]
+base = { path = "../base" }
+"#,
+    );
+    write_patched_fork(
+        root,
+        "base",
+        &format!(
+            r#"[package]
+name = "base"
+version = "{base}"
+
+[target.base]
+type = "library"
+sources = ["base.c"]
+c-standard = "c11"
+"#
+        ),
+    );
+    assert_fs::fixture::ChildPath::new(root.join("base/base.c"))
+        .write_str("int base(void) { return 42; }\n")
+        .unwrap();
+}
+
+#[test]
+fn registry_selection_can_backtrack_past_an_incompatible_patch_requirement() {
+    for (base, expected) in [("1.2.0-beta.1", "1.0.0"), ("1.2.0", "1.1.0")] {
+        let dir = TempDir::new().unwrap();
+        dir.child("index/via.json")
+            .write_str(
+                r#"{"schema": 1, "name": "via", "versions": {
+  "1.0.0": {"license": "MIT", "dependencies": {}, "yanked": false},
+  "1.1.0": {"license": "MIT", "dependencies": {"source": "^1"}, "yanked": false}
+}}"#,
+            )
+            .unwrap();
+        write_registry_patch_chain(dir.path(), base);
+        let resolved = run_json(cabin().current_dir(dir.path()).args([
+            "resolve",
+            "--offline",
+            "--index-path",
+            "index",
+            "--format",
+            "json",
+        ]));
+        let via = resolved["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|pkg| pkg["name"] == "via")
+            .unwrap();
+        assert_eq!(via["version"], expected, "{resolved}");
+    }
+}
+
+#[test]
+fn build_checks_a_patch_requirement_reached_only_after_fetching() {
+    require_c_and_cxx_build_tools();
+    let build = |base: &str| {
+        let dir = TempDir::new().unwrap();
+        write_registry_patch_chain(dir.path(), base);
+        let index = dir.path().join("index");
+        let archive = make_archive(
+            &index.join("via.zip"),
+            &[(
+                "cabin.toml",
+                r#"[package]
+name = "via"
+version = "1.0.0"
+
+[dependencies]
+source = "^1"
+"#,
+            )],
+        );
+        // Only the fetched manifest names the patched dependency.
+        write_index_entry(&index, "via", "1.0.0", "{}", &archive, "via.zip");
+        cabin()
+            .current_dir(dir.path())
+            .args(["build", "--offline", "--index-path", "index"])
+            .assert()
+    };
+    build("1.2.0").success();
+    let failed = build("1.2.0-beta.1").failure().stdout("");
+    let stderr = stderr_with_wrapping_joined(&failed);
+    assert_eq!(
+        stderr
+            .matches("doesnotsatisfydependencyrequirement`^1`")
+            .count(),
+        1,
+        "{stderr}"
+    );
 }
 
 /// A registry-reached fork's feature may enable a path dependency gated

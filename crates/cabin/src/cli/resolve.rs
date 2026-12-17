@@ -188,6 +188,7 @@ fn refuse_system_dependencies(output: &ResolveOutput, index: &PackageIndex) -> R
 fn resolve_input(
     graph: &PackageGraph,
     seed: &ResolutionSeed,
+    patches: &cabin_workspace::ActivePatchSet,
     root_deps: BTreeMap<PackageName, semver::VersionReq>,
     lockfile: Option<&Lockfile>,
     mode: ResolveMode,
@@ -212,6 +213,7 @@ fn resolve_input(
     input.mode = mode;
     input.root_features = seed.root_features();
     input.local_packages = super::seed::local_packages(graph);
+    input.patched_packages = patches.iter().map(|patch| patch.name.clone()).collect();
     input.local_links.clone_from(&seed.local_links);
     input.link_domains.clone_from(&seed.link_domains);
     // Both index sources read metadata on demand.
@@ -655,6 +657,7 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
     let mut input = resolve_input(
         &graph,
         &seed,
+        &active_patches,
         root_deps,
         existing_lockfile.as_ref(),
         request.policy.resolve_mode(),
@@ -1041,6 +1044,7 @@ pub(crate) fn run_artifact_pipeline(
     let mut input = resolve_input(
         graph,
         seed,
+        request.active_patches,
         root_deps,
         existing_lockfile.as_ref(),
         request.policy.resolve_mode(),

@@ -18,9 +18,8 @@ use cabin_workspace::PackageGraph;
 /// alongside it.
 pub(crate) struct WorkspacePrep {
     pub effective_config: cabin_config::EffectiveConfig,
-    /// Active patches resolved against the final `graph`, so the
-    /// patched-version requirement validation sees the same edges
-    /// the command itself operates on.
+    /// Local forks loaded into `graph`. The command checks version
+    /// requirements once it knows which packages are included.
     pub active_patches: cabin_workspace::ActivePatchSet,
     pub graph: PackageGraph,
 }
@@ -50,17 +49,15 @@ fn load(manifest_path: &Path, no_patches: bool, user_config_only: bool) -> Resul
     // manifest path, so under a symlinked `--manifest-path` the
     // graph's root dir (and therefore the discovered workspace
     // config files) can differ from the raw manifest parent.  Both
-    // loads share the same canonical root, so one discovery serves
-    // the first patch pass, the final patch resolution, and the
-    // returned bundle.
+    // loads share the same canonical root.
     let effective_config = if user_config_only {
         crate::cli::config::load_user_config()?
     } else {
         crate::cli::config::load_effective_config(&unpatched)?
     };
-    let patches =
+    let active_patches =
         crate::cli::patch::load_active_patches(&unpatched, &effective_config, no_patches)?;
-    let patched_sources = patches.workspace_sources();
+    let patched_sources = active_patches.workspace_sources();
     let graph = if patched_sources.is_empty() {
         unpatched
     } else {
@@ -74,10 +71,6 @@ fn load(manifest_path: &Path, no_patches: bool, user_config_only: bool) -> Resul
             },
         )?
     };
-    // Re-resolve against the final graph: patched manifests
-    // contribute version requirements the first pass could not see.
-    let active_patches =
-        crate::cli::patch::load_active_patches(&graph, &effective_config, no_patches)?;
     Ok(WorkspacePrep {
         effective_config,
         active_patches,

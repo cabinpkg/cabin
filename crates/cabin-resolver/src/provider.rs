@@ -317,21 +317,34 @@ impl<'a> Provider<'a> {
         deps: &mut Constraints,
         parent: &PackageName,
         version: &Version,
+        meta: &VersionMetadata,
         dep_name: &PackageName,
         dep: &IndexPackageDependency,
     ) -> Result<(), EdgeError> {
         self.check_locked_edge(parent, dep_name, dep)?;
-        // The trimmed edge range already excludes a local pre-release
-        // this edge rejects; failing the edge here names the local
-        // version in the conflict instead of a range with a hole.
         if let Some(local) = self.input.local_packages.get(dep_name)
             && let Some(local_version) = local.versions.keys().find(|v| !v.pre.is_empty())
-            && !dep.req.matches(local_version)
         {
-            return Err(EdgeError::Unavailable(format!(
-                "{parent} {version} requires {dep_name} {}, which the local {dep_name} {local_version} does not satisfy",
-                dep.req
-            )));
+            // Local declarations must each admit the fork. Joining them
+            // could let a path's exact version opt in for a versioned edge.
+            let rejected =
+                if self.is_local(parent) && self.input.patched_packages.contains(dep_name) {
+                    meta.dependencies
+                        .get(dep_name)
+                        .into_iter()
+                        .chain(meta.build_dependencies.get(dep_name))
+                        // Only a feature edge includes optional declarations.
+                        .filter(|decl| !decl.optional || dep.optional)
+                        .find(|decl| !decl.req.matches(local_version))
+                } else {
+                    (!dep.req.matches(local_version)).then_some(dep)
+                };
+            if let Some(rejected) = rejected {
+                return Err(EdgeError::Unavailable(format!(
+                    "{parent} {version} requires {dep_name} {}, which the local {dep_name} {local_version} does not satisfy",
+                    rejected.req
+                )));
+            }
         }
         let range = edge_range(self.input, self.index, parent, version, dep_name, dep)?;
         if dep.default_features && self.declares_default_features(dep_name, &range)? {
@@ -393,7 +406,7 @@ impl<'a> Provider<'a> {
             // them.  A `cfg(...)`-gated edge participates whatever
             // its predicate: the lockfile serves every platform.
             for (dep_name, dep) in meta.resolved_dependencies(|_, dep| !dep.optional) {
-                self.require_edge(&mut deps, name, version, dep_name, &dep)?;
+                self.require_edge(&mut deps, name, version, meta, dep_name, &dep)?;
             }
             return Ok(deps);
         };
@@ -429,7 +442,7 @@ impl<'a> Provider<'a> {
                             "{name} {version} feature {feature:?} enables {dep_name}, which is not optional"
                         )));
                     }
-                    self.require_edge(&mut deps, name, version, dep_name, &dep)?;
+                    self.require_edge(&mut deps, name, version, meta, dep_name, &dep)?;
                 }
                 FeatureEntry::DepFeature {
                     dep: dep_name,
@@ -437,7 +450,7 @@ impl<'a> Provider<'a> {
                 } => {
                     let (dep_name, dep) = declared_dep(name, version, feature, meta, &dep_name)?;
                     if dep.optional {
-                        self.require_edge(&mut deps, name, version, dep_name, &dep)?;
+                        self.require_edge(&mut deps, name, version, meta, dep_name, &dep)?;
                     } else {
                         self.check_locked_edge(name, dep_name, &dep)?;
                     }

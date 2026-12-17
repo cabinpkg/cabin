@@ -106,6 +106,7 @@ pub(crate) fn tree(args: &TreeArgs) -> Result<()> {
         &std::collections::BTreeSet::new(),
     )?;
     let included = crate::cli::included_in_either_context(&graph, &feature_resolution, &platform)?;
+    crate::cli::patch::validate_patch_versions(&graph, &active_patches, &included)?;
 
     let inputs = cabin_explain::TreeInputs {
         graph: &graph,
