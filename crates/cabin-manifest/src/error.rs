@@ -381,6 +381,7 @@ pub enum ManifestError {
 #[error("could not parse Cabin manifest at {path}", path = path.display())]
 pub struct ManifestParseError {
     pub path: PathBuf,
+    /// Snippet text with a virtual line ending when the parser points at EOF.
     pub source_text: miette::NamedSource<String>,
     /// The parser's explanation, shown next to the caret or in the help.
     pub label_message: String,
@@ -421,11 +422,16 @@ impl ManifestParseError {
     /// plus the path and full text Cabin already has at parse
     /// time.  Falls back to a zero-width span at byte 0 when the
     /// underlying error has no `.span()`.
-    pub fn from_toml(path: PathBuf, source_text: String, source: toml::de::Error) -> Self {
-        let span = source.span().map_or_else(
-            || miette::SourceSpan::new(0_usize.into(), 0),
-            |range| miette::SourceSpan::new(range.start.into(), range.len()),
-        );
+    pub fn from_toml(path: PathBuf, mut source_text: String, source: toml::de::Error) -> Self {
+        let span = if let Some(range) = source.span() {
+            // miette only draws labels inside a line, including its terminator.
+            if range.start == source_text.len() {
+                source_text.push('\n');
+            }
+            range.into()
+        } else {
+            (0, 0).into()
+        };
         let display_path = path.display().to_string();
         let label_message = source.message().to_owned();
         Self {

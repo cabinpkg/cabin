@@ -77,6 +77,27 @@ fn invalid_toml_manifest_renders_source_snippet() {
 }
 
 #[test]
+fn manifest_error_at_end_of_file_shows_the_parser_reason() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml").write_str("[package").unwrap();
+    let failed = cabin()
+        .current_dir(dir.path())
+        .args(["metadata", "--format", "json"])
+        .assert()
+        .failure()
+        .stdout("");
+    let stderr = stderr_with_wrapping_joined(&failed);
+    for part in [
+        "cabin::manifest::parse_error",
+        "cabin.toml:1:9",
+        "unclosedtable",
+        "▲",
+    ] {
+        assert_eq!(stderr.matches(part).count(), 1, "{stderr}");
+    }
+}
+
+#[test]
 fn spanless_target_error_does_not_point_at_the_first_line() {
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")
