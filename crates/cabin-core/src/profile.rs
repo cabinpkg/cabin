@@ -26,7 +26,7 @@ use std::fmt;
 use cabin_fs::path::PortabilityViolation;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use vstd::prelude::verus_verify;
+use vstd::prelude::*;
 
 /// One of the two profiles Cabin always provides without any
 /// manifest declaration.
@@ -97,6 +97,7 @@ pub struct ProfileDefaults {
 /// layer; [`OptLevel::as_flag`] is the GCC / Clang spelling, and
 /// `cabin-driver` translates each level for MSVC `cl.exe`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[verus_verify]
 pub enum OptLevel {
     /// `-O0`.  No optimization; the dev profile default.
     O0,
@@ -112,9 +113,26 @@ pub enum OptLevel {
     Z,
 }
 
+verus! {
+
+/// The manifest spelling and its GCC / Clang option.
+pub open spec fn opt_level_spellings(level: OptLevel) -> (Seq<char>, Seq<char>) {
+    match level {
+        OptLevel::O0 => ("0"@, "-O0"@),
+        OptLevel::O1 => ("1"@, "-O1"@),
+        OptLevel::O2 => ("2"@, "-O2"@),
+        OptLevel::O3 => ("3"@, "-O3"@),
+        OptLevel::S => ("s"@, "-Os"@),
+        OptLevel::Z => ("z"@, "-Oz"@),
+    }
+}
+
+}
+
 impl OptLevel {
     /// GCC / Clang flag for this level, appended verbatim to
     /// GNU-like C/C++ compile commands.
+    #[verus_spec(flag => ensures flag@ == opt_level_spellings(self).1)]
     pub fn as_flag(self) -> &'static str {
         match self {
             OptLevel::O0 => "-O0",
@@ -128,6 +146,7 @@ impl OptLevel {
 
     /// Spelling of the `opt-level` manifest value; also used in
     /// JSON / metadata serialization.
+    #[verus_spec(text => ensures text@ == opt_level_spellings(self).0)]
     pub fn as_str(self) -> &'static str {
         match self {
             OptLevel::O0 => "0",
