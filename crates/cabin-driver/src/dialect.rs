@@ -200,6 +200,9 @@ impl Dialect {
     /// starts with: MSVC tools read one as UTF-8 only after a byte order
     /// mark.
     #[must_use]
+    #[verus_spec(header =>
+        ensures header@ == if self == Dialect::Msvc { "\u{feff}"@ } else { ""@ },
+    )]
     pub fn response_file_header(self) -> &'static str {
         match self {
             Dialect::GnuLike => "",
@@ -212,8 +215,9 @@ impl Dialect {
     /// or more (LNK1170), so a library of many objects cannot list them
     /// on one.  GCC, Clang, and `ar` read lines of any length.
     #[must_use]
+    #[verus_spec(lines => ensures lines == (self == Dialect::Msvc))]
     pub fn response_file_input_lines(self) -> bool {
-        self == Dialect::Msvc
+        matches!(self, Dialect::Msvc)
     }
 
     /// `args` spelled for a response file that `action`'s archiver or
@@ -226,13 +230,17 @@ impl Dialect {
     /// Clang driver keeps GNU rules everywhere.  Neither form can carry a
     /// NUL.
     #[must_use]
+    #[verus_spec(line =>
+        ensures rsp_encodes(windows_rsp(self, *action, windows_host), args@, line@),
+    )]
     pub fn response_file_args(
         self,
         action: &BuildAction,
         windows_host: bool,
         args: &[String],
     ) -> String {
-        let windows = self == Dialect::Msvc || self.llvm_ar_windows_quoting(action, windows_host);
+        let windows =
+            matches!(self, Dialect::Msvc) || self.llvm_ar_windows_quoting(action, windows_host);
         join_args(windows, args)
     }
 
@@ -243,17 +251,30 @@ impl Dialect {
     /// knows no `--rsp-quoting`, then fails on the option instead of
     /// splitting the file with GNU rules.
     #[must_use]
+    #[verus_spec(option =>
+        ensures option == if self == Dialect::GnuLike && windows_rsp(self, *action, windows_host) {
+            Some("--rsp-quoting=windows")
+        } else {
+            None
+        },
+    )]
     pub fn response_file_option(
         self,
         action: &BuildAction,
         windows_host: bool,
     ) -> Option<&'static str> {
-        self.llvm_ar_windows_quoting(action, windows_host)
-            .then_some("--rsp-quoting=windows")
+        if self.llvm_ar_windows_quoting(action, windows_host) {
+            Some("--rsp-quoting=windows")
+        } else {
+            None
+        }
     }
 
+    #[verus_spec(force =>
+        ensures force == (self == Dialect::GnuLike && windows_rsp(self, *action, windows_host)),
+    )]
     fn llvm_ar_windows_quoting(self, action: &BuildAction, windows_host: bool) -> bool {
-        self == Dialect::GnuLike
+        matches!(self, Dialect::GnuLike)
             && windows_host
             && matches!(action, BuildAction::Archive(archive) if archive.windows_rsp_quoting)
     }
@@ -515,6 +536,29 @@ proof fn lemma_rsp_line_push(windows: bool, args: Seq<Seq<char>>, x: Seq<char>)
     }
 }
 
+/// The reader for the supplied action. GNU linkers keep GNU quoting
+/// even when the host launches commands with Windows quoting.
+pub open spec fn windows_rsp(dialect: Dialect, action: BuildAction, windows_host: bool) -> bool {
+    match dialect {
+        Dialect::Msvc => true,
+        Dialect::GnuLike => match action {
+            BuildAction::Archive(archive) => windows_host && archive.windows_rsp_quoting,
+            _ => false,
+        },
+    }
+}
+
+/// Exact spelling and recovery under the corresponding reader model.
+pub open spec fn rsp_encodes(windows: bool, args: Seq<String>, out: Seq<char>) -> bool {
+    &&& out == rsp_line(windows, arg_texts(args))
+    &&& windows ==> splits_to(out, arg_texts(args))
+    &&& !windows ==> forall|sep: Set<char>, drop_nl: bool, drop_empty: bool|
+        separators(sep) && (drop_nl ==> forall|i: int|
+            0 <= i < args.len() ==> !(#[trigger] args[i]@).contains('\n')) && (drop_empty
+            ==> forall|i: int| 0 <= i < args.len() ==> (#[trigger] args[i]@).len() > 0)
+            ==> split(sep, drop_nl, drop_empty, out) == arg_texts(args)
+}
+
 /// `args` spelled for a response file or a Windows command line, in
 /// the Windows form or the GNU form, separated by spaces.
 ///
@@ -526,13 +570,7 @@ proof fn lemma_rsp_line_push(windows: bool, args: Seq<Seq<char>>, x: Seq<char>)
 /// drops empty tokens.
 pub fn join_args(windows: bool, args: &[String]) -> (out: String)
     ensures
-        out@ == rsp_line(windows, arg_texts(args@)),
-        windows ==> splits_to(out@, arg_texts(args@)),
-        !windows ==> forall|sep: Set<char>, drop_nl: bool, drop_empty: bool|
-            separators(sep) && (drop_nl ==> forall|i: int|
-                0 <= i < args@.len() ==> !(#[trigger] args@[i]@).contains('\n')) && (drop_empty
-                ==> forall|i: int| 0 <= i < args@.len() ==> (#[trigger] args@[i]@).len() > 0)
-                ==> split(sep, drop_nl, drop_empty, out@) == arg_texts(args@),
+        rsp_encodes(windows, args@, out@),
 {
     let mut out = String::new();
     let mut i = 0;
@@ -707,10 +745,16 @@ mod tests {
             );
         }
         // `lib.exe` reads its response file like a command line on its own.
-        assert_eq!(
-            Dialect::Msvc.response_file_option(&archive(true), true),
-            None
-        );
+        for windows_host in [false, true] {
+            assert_eq!(
+                Dialect::Msvc.response_file_args(&archive(true), windows_host, &args),
+                windows
+            );
+            assert_eq!(
+                Dialect::Msvc.response_file_option(&archive(true), windows_host),
+                None
+            );
+        }
     }
 
     #[test]
