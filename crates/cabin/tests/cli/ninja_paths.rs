@@ -75,18 +75,26 @@ extern "C" int fx_b(void);
 #[test]
 fn a_cache_hit_without_a_depfile_discards_stale_prerequisites() {
     let dir = TempDir::new().unwrap();
-    write(dir.path(), "stale.d", "out: old.h\n");
-    cabin()
-        .current_dir(dir.path())
-        .args(["gcc-depfile", "stale.d", "--"])
-        .arg(assert_cmd::cargo::cargo_bin("cabin"))
-        .arg("--version")
-        .assert()
-        .success();
+    let hit = |verb: &str| {
+        write(dir.path(), "stale.d", "out: old.h\n");
+        cabin()
+            .current_dir(dir.path())
+            .args([verb, "stale.d", "--"])
+            .arg(assert_cmd::cargo::cargo_bin("cabin"))
+            .arg("--version")
+            .assert()
+            .success()
+    };
+    hit("gcc-depfile");
     assert_eq!(
         std::fs::read(dir.path().join("stale.d")).unwrap(),
         b"cabin: cabin-untracked-dependency\n"
     );
+    hit("depfile")
+        .stdout(predicate::str::contains(
+            "cabin-depfile: cabin-untracked-dependency",
+        ))
+        .stdout(predicate::str::contains("old.h").not());
 }
 
 #[test]
@@ -273,6 +281,41 @@ fn clang_cl_tracks_headers_ninja_takes_for_system_headers() {
         .stdout(predicate::str::contains("plain.cc.o").not());
 }
 
+#[cfg(unix)]
+fn cabin_for_ninja() -> String {
+    let cabin = assert_cmd::cargo::cargo_bin("cabin");
+    cabin
+        .to_str()
+        .unwrap()
+        .replace('\'', "'\\''")
+        .replace('$', "$$")
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unterminated_message_cannot_hide_a_missing_depfile_from_ninja() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "build.ninja",
+        &format!(
+            r"rule hit
+  command = '{}' depfile $out.d -- sh -c 'printf hit >&2' && touch $out
+  deps = msvc
+  msvc_deps_prefix = cabin-depfile:
+build obj: hit
+",
+            cabin_for_ninja()
+        ),
+    );
+    for _ in 0..2 {
+        let log = ninja(tmp.path(), &[]);
+        assert!(log.lines().any(|line| line == "hit"), "{log}");
+    }
+    let deps = ninja(tmp.path(), &["-t", "deps", "obj"]);
+    assert!(deps.contains("    cabin-untracked-dependency"), "{deps}");
+}
+
 /// Where Ninja's own depfile parser reads a depfile right - names made
 /// of the bytes every Ninja since 1.10 takes as plain text, with the
 /// escapes compilers write - Ninja records the same dependencies through
@@ -300,22 +343,17 @@ fn cabin_depfile_reads_what_ninja_reads() {
     };
 
     let tmp = TempDir::new().unwrap();
-    let cabin = assert_cmd::cargo::cargo_bin("cabin");
     let mut manifest = format!(
         r"rule gcc
-  command = touch $out
+  command = cp $out.data $out.d && touch $out
   depfile = $out.d
   deps = gcc
 rule cabin
-  command = '{}' depfile $out.d -- touch $out
+  command = '{}' depfile $out.d -- cp $out.data $out.d && touch $out
   deps = msvc
   msvc_deps_prefix = cabin-depfile:
 ",
-        cabin
-            .to_str()
-            .unwrap()
-            .replace('\'', "'\\''")
-            .replace('$', "$$"),
+        cabin_for_ninja(),
     );
     for edge in 0..100 {
         let mut prerequisites = String::new();
@@ -334,7 +372,7 @@ rule cabin
         for out in [format!("gcc{edge}"), format!("cabin{edge}")] {
             write(
                 tmp.path(),
-                &format!("{out}.d"),
+                &format!("{out}.data"),
                 &format!("{out}:{prerequisites}\n"),
             );
         }

@@ -133,8 +133,9 @@ fn append_line(out: &mut Vec<u8>, prefix: &[u8], path: &[u8])
 
 fn report_paths(paths: &[Vec<u8>], prefix: &[u8], windows: bool) -> (out: Vec<u8>)
     ensures
+        out@.len() > 0,
         out@ == lines(paths@, prefix@, windows)
-            + if any_omitted(paths@, windows) {
+            + if paths.len() == 0 || any_omitted(paths@, windows) {
                 line(prefix@, b"cabin-untracked-dependency"@)
             } else { Seq::empty() },
 {
@@ -144,6 +145,7 @@ fn report_paths(paths: &[Vec<u8>], prefix: &[u8], windows: bool) -> (out: Vec<u8
         invariant
             report@ == lines(paths@.take(iter.index()), prefix@, windows),
             dropped == any_omitted(paths@.take(iter.index()), windows),
+            iter.index() > 0 && !dropped ==> report@.len() > 0,
     {
         if (windows && path.len() > 260)
             || contains_name(path, b"program files")
@@ -163,7 +165,7 @@ fn report_paths(paths: &[Vec<u8>], prefix: &[u8], windows: bool) -> (out: Vec<u8
     assert(paths@.take(paths@.len() as int) =~= paths@);
     // A single relative name avoids any system-header spelling in
     // the build root. Rebuilding relies on this file remaining absent.
-    if dropped {
+    if dropped || paths.is_empty() {
         append_line(&mut report, prefix, b"cabin-untracked-dependency");
     }
     report
@@ -178,8 +180,9 @@ fn report_paths(paths: &[Vec<u8>], prefix: &[u8], windows: bool) -> (out: Vec<u8
 /// Ninja drops a dependency whose path contains `program files` or
 /// `microsoft visual studio` as a system header, and on Windows rejects
 /// one longer than 260 bytes.  Such a path is left out and the report
-/// names a file Cabin never creates. While that file is absent, the
-/// compile reruns on every build.
+/// names a file Cabin never creates. A report with no prerequisites
+/// names the same file. While it is absent, the compile reruns on
+/// every build.
 #[must_use]
 pub fn msvc_deps_report(content: &[u8]) -> Vec<u8> {
     report_paths(
@@ -361,6 +364,9 @@ mod tests {
     fn reports_a_missing_path_when_ninja_would_drop_a_dependency() {
         let report =
             |content: &str| String::from_utf8(msvc_deps_report(content.as_bytes())).unwrap();
+        for empty in ["", "/b/x.o:\n"] {
+            assert_eq!(report(empty), "cabin-depfile: cabin-untracked-dependency\n");
+        }
         assert_eq!(
             report("/b/x.o: /p/a;b/x.c /p/a;b/x.h\n"),
             "cabin-depfile: /p/a;b/x.c\ncabin-depfile: /p/a;b/x.h\n"

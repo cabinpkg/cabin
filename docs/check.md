@@ -7,10 +7,10 @@ per-package flags - but compiles each translation unit in the compiler's syntax-
 (`-fsyntax-only` for GCC/Clang-family drivers, `/Zs` for MSVC `cl`) and skips archiving and linking
 entirely.
 
-Because it shares the build pipeline (and the Ninja backend), a check is **incremental and
-parallel**: a second run with no source changes does nothing, and editing a header re-checks only
-the translation units that include it.  It is the fast inner-loop command for catching compile
-errors before paying for a full build.
+A check is **incremental and parallel**.  Ninja normally skips unchanged translation units and
+re-checks those that include an edited header.  If a compiler wrapper omits a dependency file or
+Ninja [cannot track a header path](toolchains.md#paths-ninja-cannot-spell), Cabin may re-check
+the affected translation unit on every run.
 
 ## Usage
 
