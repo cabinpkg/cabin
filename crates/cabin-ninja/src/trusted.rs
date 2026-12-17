@@ -6,11 +6,6 @@
 //!
 //! An error is opaque: the proofs learn of it only that the function
 //! returned `Err`, which is what the theorems say.
-//!
-//! The module-read contents are conditional on `tables_sound` in
-//! `reads`. The caller relies on lawful `String` ordering and on
-//! Serde building each imported map by `BTreeMap::new` and `insert`.
-//! The proof leaves both premises explicit.
 
 use std::path::PathBuf;
 
