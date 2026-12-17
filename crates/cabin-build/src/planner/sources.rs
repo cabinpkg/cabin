@@ -34,6 +34,88 @@ use super::lowering::compiler_path;
 
 verus! {
 
+/// Input to source preparation. The flag distinguishes the script's
+/// output directory from the manifest directory even for equal paths.
+pub(super) struct TargetSources<'a> {
+    declared: Sources<'a>,
+    generated: &'a [Utf8PathBuf],
+}
+
+pub(super) open spec fn tagged<'a>(
+    declared: Seq<&'a Utf8PathBuf>, generated: Seq<Utf8PathBuf>,
+) -> Seq<(&'a Utf8PathBuf, bool)> {
+    declared.map_values(|path: &Utf8PathBuf| (path, false))
+        + generated.as_ref().map_values(|path: &Utf8PathBuf| (path, true))
+}
+
+pub(super) fn target_sources<'a>(
+    base: &'a [Utf8PathBuf],
+    rows: &'a [ConditionalSources],
+    platform: &'a TargetPlatform,
+    reported: Option<&'a BuildScriptOutput>,
+) -> (it: TargetSources<'a>)
+    ensures
+        platform_rows(rows@) ==> {
+            let generated = match reported { Some(r) => r.sources@, None => Seq::empty() };
+            &&& it.obeys_prophetic_iter_laws()
+            &&& it.decrease() == Some(it.remaining().len())
+            &&& it.remaining() == tagged(
+                base@.as_ref() + matching_sources(rows@, 0, *platform), generated,
+            )
+        },
+{
+    TargetSources {
+        declared: Sources::new(base, rows, platform),
+        generated: match reported { Some(r) => &r.sources, None => &[] },
+    }
+}
+
+#[cfg(verus_only)]
+impl<'a> TargetSources<'a> {
+    spec fn rest(&self) -> Seq<(&'a Utf8PathBuf, bool)> {
+        tagged(self.declared.rest(), self.generated@)
+    }
+}
+
+#[cfg(verus_only)]
+impl<'a> vstd::std_specs::iter::IteratorSpecImpl for TargetSources<'a> {
+    closed spec fn obeys_prophetic_iter_laws(&self) -> bool {
+        IteratorSpec::obeys_prophetic_iter_laws(&self.declared)
+    }
+
+    #[verifier::prophetic]
+    closed spec fn remaining(&self) -> Seq<Self::Item> {
+        self.rest()
+    }
+
+    #[verifier::prophetic]
+    closed spec fn produces(&self) -> Seq<bool> {
+        Seq::new(self.rest().len(), |_: int| true)
+    }
+
+    closed spec fn decrease(&self) -> Option<nat> {
+        Some(self.rest().len())
+    }
+
+    #[verifier::prophetic]
+    closed spec fn peek(&self, index: int) -> Option<Self::Item> {
+        if 0 <= index < self.rest().len() { Some(self.rest()[index]) } else { None }
+    }
+}
+
+impl<'a> Iterator for TargetSources<'a> {
+    type Item = (&'a Utf8PathBuf, bool);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some(source) = self.declared.next() {
+            return Some((source, false));
+        }
+        let (source, rest) = self.generated.split_first()?;
+        self.generated = rest;
+        Some((source, true))
+    }
+}
+
 pub(super) enum SourceKind {
     Compile { language: SourceLanguage, importable: bool },
     Assemble(AssemblySyntax),

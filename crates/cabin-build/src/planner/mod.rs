@@ -786,12 +786,13 @@ fn emit_actions(
         // Instruction sets mean nothing off x86, like a non-matching
         // `cfg`, so one source can serve every platform.
         let x86 = matches!(req.platform.arch.as_str(), "x86" | "x86_64");
-        let declared = target
-            .sources_for(&req.platform)
-            .map(|source| (source, false));
-        let generated = reported.into_iter().flat_map(|reported| &reported.sources);
         let out_dir = script_dir.join(crate::layout::BUILD_SCRIPT_OUT_DIR);
-        let sources = declared.chain(generated.map(|source| (source, true)));
+        let sources = sources::target_sources(
+            &target.sources,
+            &target.conditional_sources,
+            &req.platform,
+            reported,
+        );
         for (index, (source, generated)) in sources.enumerate() {
             // A generated source's object stays clear of a declared
             // source's of the same relative path.

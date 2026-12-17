@@ -927,7 +927,7 @@ pub struct Sources<'a> {
 }
 
 impl<'a> Sources<'a> {
-    spec fn rest(&self) -> Seq<&'a Utf8PathBuf> {
+    pub closed spec fn rest(&self) -> Seq<&'a Utf8PathBuf> {
         self.current@.as_ref() + matching_sources(self.rows@, self.start as int, *self.platform)
     }
 
@@ -951,7 +951,7 @@ impl<'a> vstd::std_specs::iter::IteratorSpecImpl for Sources<'a> {
     }
 
     #[verifier::prophetic]
-    closed spec fn remaining(&self) -> Seq<Self::Item> {
+    open spec fn remaining(&self) -> Seq<Self::Item> {
         self.rest()
     }
 
