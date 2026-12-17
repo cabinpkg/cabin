@@ -444,6 +444,13 @@ impl Collation<'_> {
                 });
             }
         }
+        // The same `own` lookup supplies every local edge and its
+        // `Here` index, so the topological order covers these imports.
+        // Exact interfaces (`named`) also rely on the planner supplying
+        // the complete set of declaring dependencies' tables, each
+        // produced by `write` for this plan.
+        // Each nested import then traces to a unique declaration checked
+        // by `collate_modules`. Stale nested entries aren't checked.
         Ok(reads(&imports, &order).expect("a source comes after those it imports from"))
     }
 }
