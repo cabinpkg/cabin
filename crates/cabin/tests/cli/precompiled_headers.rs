@@ -141,6 +141,13 @@ fn database(build: &Path, source: &str) -> Vec<String> {
         .collect()
 }
 
+fn forces_header(arguments: &[String]) -> bool {
+    arguments.iter().any(|arg| {
+        matches!(arg.as_str(), "-include" | "-include-pch")
+            || ((arg.starts_with("/FI") || arg.starts_with("/Yu")) && arg.ends_with("pch.h"))
+    })
+}
+
 fn files_named(dir: &Path, names: &[&str]) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for entry in fs::read_dir(dir).unwrap() {
@@ -166,7 +173,7 @@ fn files_named(dir: &Path, names: &[&str]) -> Vec<PathBuf> {
 fn each_compiler_builds_with_and_without_the_precompiled_headers() {
     require_c_and_cxx_build_tools();
     let tmp = TempDir::new().unwrap();
-    let dir = tmp.path().join("words");
+    let dir = tmp.path().join("words-pch");
     for (n, compilers) in compilers().into_iter().enumerate() {
         write_project(&dir);
         let build = tmp.path().join(format!("build-{n}"));
@@ -206,7 +213,7 @@ fn each_compiler_builds_with_and_without_the_precompiled_headers() {
         cabin_with(&["check"]);
         cabin_with(&["check", "--no-pch"]);
         let main = database(&build, "main.cc");
-        assert!(!main.iter().any(|a| a.contains("pch")), "{main:?}");
+        assert!(!forces_header(&main), "{main:?}");
         run(&[], "42 1 1\n");
         let no_op = cabin_with(&["-v", "build"]);
         assert!(
@@ -235,6 +242,7 @@ fn each_compiler_builds_with_and_without_the_precompiled_headers() {
 
         cabin_with(&["check"]);
         let main = database(&build, "main.cc");
+        assert!(forces_header(&main), "{main:?}");
         assert!(main.iter().any(|a| a.ends_with("pch.h")), "{main:?}");
         assert!(
             !main.iter().any(|a| Path::new(a)
@@ -243,7 +251,7 @@ fn each_compiler_builds_with_and_without_the_precompiled_headers() {
             "{main:?}"
         );
         let excluded = database(&build, "excluded.cc");
-        assert!(!excluded.iter().any(|a| a.contains("pch")), "{excluded:?}");
+        assert!(!forces_header(&excluded), "{excluded:?}");
     }
 }
 
