@@ -1306,14 +1306,10 @@ pub struct Dependency {
     /// includes them.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub default_features: bool,
-    /// Optional target condition.  `Some` when the dependency was
-    /// declared inside a `[target.'cfg(...)'.<kind>]` table;
-    /// `None` for unconditional declarations.  Conditional
-    /// dependencies whose condition does not match the
-    /// evaluation [`crate::TargetPlatform`] are filtered out by
-    /// `cabin-workspace` / `cabin-feature` / `cabin-build`
-    /// before reaching the resolver or the build planner, but they
-    /// stay on `Package::dependencies` for metadata round-trip.
+    /// The condition from `[target.'cfg(...)'.<kind>]`, or `None` for an
+    /// unconditional declaration. Resolution ignores this condition so
+    /// one lockfile serves every platform. Builds evaluate it for the
+    /// declaring package's platform (see [`Self::matches_platform`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<crate::Condition>,
     /// `ignore-interface-standard = true`: exempt exactly this
