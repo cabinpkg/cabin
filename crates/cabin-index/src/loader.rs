@@ -274,8 +274,9 @@ fn load_package_file(path: &Path, scope: Option<&str>) -> Result<IndexEntry, Ind
 /// [`IndexError::VersionBuildMetadata`] for a version carrying build
 /// metadata, [`IndexError::InvalidRequirement`] for an unparsable
 /// dependency requirement, [`IndexError::CompilerConditionedDependency`]
-/// when a dependency `target` references the
-/// compiler, [`IndexError::InvalidRevision`] for an invalid `revision`
+/// or [`IndexError::FeatureConditionedDependency`] when a dependency
+/// `target` tests the compiler or a feature, [`IndexError::InvalidRevision`]
+/// for an invalid `revision`
 /// / `revisions` pair, and [`IndexError::InvalidLinks`] /
 /// [`IndexError::InvalidFeatures`] for an invalid `links` or
 /// `features` table.  It also propagates the source-artifact errors
@@ -467,9 +468,8 @@ fn validated_package_name(name: &str) -> Result<PackageName, IndexError> {
     })
 }
 
-/// Parse one per-kind dependency table (`dependencies` /
-/// `dev_dependencies`) of an index version entry. `package` and
-/// `version` only feed the error context.
+/// Parse a normal, build, or development dependency table.
+/// `package` and `version` only feed the error context.
 fn parse_kinded_dependencies(
     package: &str,
     version: &str,
@@ -497,7 +497,7 @@ fn parse_kinded_dependencies(
                 source,
             }
         })?;
-        reject_compiler_condition(package, version, &dep_name, condition.as_ref())?;
+        validate_dependency_condition(package, version, &dep_name, condition.as_ref())?;
         deps.insert(
             dep_name_validated,
             IndexPackageDependency {
@@ -512,27 +512,31 @@ fn parse_kinded_dependencies(
     Ok(deps)
 }
 
-/// Reject a compiler-referencing (`cc` / `cxx` / `cc_version` /
-/// `cxx_version`) `target` condition on an index dependency entry.
-/// Resolution ignores index gates and builds evaluate the package
-/// manifest's own copy, whose dependency tables the manifest layer
-/// restricts to platform-only conditions.  An index entry carrying a
-/// compiler leaf therefore matches no manifest Cabin accepts and can
-/// only be hand-authored; refuse to load such an entry.
-fn reject_compiler_condition(
+/// Resolution ignores these gates, but the index must describe a
+/// dependency condition the manifest can express.
+fn validate_dependency_condition(
     package: &str,
     version: &str,
     dep: &str,
     condition: Option<&Condition>,
 ) -> Result<(), IndexError> {
-    if let Some(cond) = condition
-        && cond.references_compiler()
-    {
+    let Some(condition) = condition else {
+        return Ok(());
+    };
+    if condition.references_compiler() {
         return Err(IndexError::CompilerConditionedDependency {
             package: package.to_owned(),
             version: version.to_owned(),
             dep: dep.to_owned(),
-            condition: cond.to_string(),
+            condition: condition.to_string(),
+        });
+    }
+    if condition.references_feature() {
+        return Err(IndexError::FeatureConditionedDependency {
+            package: package.to_owned(),
+            version: version.to_owned(),
+            dep: dep.to_owned(),
+            condition: condition.to_string(),
         });
     }
     Ok(())
@@ -835,7 +839,7 @@ struct RawResolution {
 /// On-disk shape of one Cabin package dependency entry inside an
 /// index version document.  Either a bare requirement string
 /// (oldest shape) or a table that records
-/// `optional` / `features` / `default-features`.
+/// `optional` / `features` / `default-features` / `target`.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum RawIndexPackageDep {
@@ -1241,11 +1245,41 @@ mod tests {
     }
 
     #[test]
+    fn a_dependency_can_request_features_but_not_test_them() {
+        let parse = |target: &str| {
+            let doc = serde_json::json!({
+                "schema": 1, "name": "demo",
+                "versions": {"1.0.0": {
+                    "license": "MIT",
+                    "build-dependencies": {
+                        "tool": {"version": "^1", "features": ["simd"], "target": target}
+                    }
+                }}
+            });
+            parse_package_entry(
+                &doc.to_string(),
+                None,
+                &SourceContext::LocalDir(Path::new(".")),
+                None,
+            )
+        };
+        let platform = r#"any(os = "linux", not(arch = "aarch64"))"#;
+        let entry = parse(platform).unwrap();
+        let version = &entry.versions[&semver::Version::new(1, 0, 0)];
+        let tool = &version.build_dependencies[&PackageName::new("tool").unwrap()];
+        assert_eq!(tool.features, ["simd"]);
+        assert_eq!(tool.condition.as_ref().unwrap().to_string(), platform);
+
+        let target = r#"any(os = "linux", not(feature = "simd"))"#;
+        assert_matches!(
+            parse(target),
+            Err(IndexError::FeatureConditionedDependency { dep, condition, .. })
+                if dep == "tool" && condition == target
+        );
+    }
+
+    #[test]
     fn compiler_conditioned_dependency_target_is_rejected() {
-        // A platform-conditioned target loads; a compiler-conditioned
-        // one must refuse to load - index gates are evaluated
-        // platform-only, so `cc = "unknown"` / `not(cxx = ...)` would
-        // otherwise evaluate true and feed bogus resolver edges.
         let dir = TempDir::new().unwrap();
         dir.child("spdlog.json")
             .write_str(
