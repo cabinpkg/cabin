@@ -2,10 +2,126 @@
 //! compiles whose depfile Ninja's own parser would misread.
 
 use crate::writer::DEPFILE_DEPS_PREFIX;
+use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::std_specs::char::to_ascii_lowercase;
 
-/// The longest dependency path Ninja's `deps = msvc` accepts on Windows,
-/// where it fails the edge on a longer one.
-const MAX_MSVC_DEPS_PATH: usize = 260;
+verus! {
+
+/// CLParser::IsSystemInclude in Ninja's src/clparser.cc compares
+/// ASCII without regard to case. Non-ASCII bytes remain distinct.
+spec fn matches_at(path: Seq<u8>, name: Seq<u8>, start: int) -> bool {
+    &&& 0 <= start < path.len()
+    &&& start + name.len() <= path.len()
+    &&& forall|j: int| 0 <= j < name.len() ==>
+        to_ascii_lowercase(#[trigger] path[start + j] as char)
+            == to_ascii_lowercase(name[j] as char)
+}
+
+spec fn contains(path: Seq<u8>, name: Seq<u8>) -> bool {
+    exists|i: int| matches_at(path, name, i)
+}
+
+#[verifier::loop_isolation(false)]
+fn contains_name(path: &[u8], name: &[u8]) -> (found: bool)
+    ensures
+        found == contains(path@, name@),
+{
+    'candidate: for start in 0..path.len()
+        invariant
+            forall|i: int| 0 <= i < start ==> !matches_at(path@, name@, i),
+    {
+        if name.len() > path.len() - start {
+            return false;
+        }
+        for j in 0..name.len()
+            invariant
+                forall|k: int| 0 <= k < j ==>
+                    to_ascii_lowercase(#[trigger] path@[start + k] as char)
+                        == to_ascii_lowercase(name@[k] as char),
+        {
+            if !(path[start + j] as char).eq_ignore_ascii_case(&(name[j] as char)) {
+                assert(!matches_at(path@, name@, start as int));
+                continue 'candidate;
+            }
+        }
+        assert(matches_at(path@, name@, start as int));
+        return true;
+    }
+    false
+}
+
+/// Cabin checks the bytes in the depfile. Ninja can additionally
+/// normalize paths before applying its system-header filter.
+spec fn omitted(path: Seq<u8>, windows: bool) -> bool {
+    ||| windows && path.len() > 260
+    ||| contains(path, b"program files"@)
+    ||| contains(path, b"microsoft visual studio"@)
+}
+
+spec fn line(prefix: Seq<u8>, path: Seq<u8>) -> Seq<u8> {
+    prefix.push(b' ') + path.push(b'\n')
+}
+
+spec fn lines(paths: Seq<Vec<u8>>, prefix: Seq<u8>, windows: bool) -> Seq<u8> {
+    paths.fold_left(Seq::empty(), |out: Seq<u8>, p: Vec<u8>|
+        if omitted(p@, windows) { out } else { out + line(prefix, p@) })
+}
+
+spec fn any_omitted(paths: Seq<Vec<u8>>, windows: bool) -> bool {
+    exists|i: int| 0 <= i < paths.len() && omitted(#[trigger] paths[i]@, windows)
+}
+
+fn append_line(out: &mut Vec<u8>, prefix: &[u8], path: &[u8])
+    ensures
+        final(out)@ == old(out)@ + line(prefix@, path@),
+{
+    out.extend_from_slice(prefix);
+    out.push(b' ');
+    out.extend_from_slice(path);
+    out.push(b'\n');
+    assert(out@ =~= old(out)@ + line(prefix@, path@));
+}
+
+fn report_paths(paths: &[Vec<u8>], prefix: &[u8], windows: bool) -> (out: Vec<u8>)
+    ensures
+        out@ == lines(paths@, prefix@, windows)
+            + if any_omitted(paths@, windows) {
+                line(prefix@, b"cabin-untracked-dependency"@)
+            } else { Seq::empty() },
+{
+    let mut report = Vec::new();
+    let mut dropped = false;
+    for path in iter: paths
+        invariant
+            report@ == lines(paths@.take(iter.index()), prefix@, windows),
+            dropped == any_omitted(paths@.take(iter.index()), windows),
+    {
+        if (windows && path.len() > 260)
+            || contains_name(path, b"program files")
+            || contains_name(path, b"microsoft visual studio")
+        {
+            dropped = true;
+        } else {
+            append_line(&mut report, prefix, path);
+        }
+        proof {
+            let i = iter.index();
+            let next = paths@.take(i + 1);
+            assert(next.drop_last() =~= paths@.take(i));
+            assert(next.last() == *path);
+        };
+    }
+    assert(paths@.take(paths@.len() as int) =~= paths@);
+    // A single relative name avoids any system-header spelling in
+    // the build root. Rebuilding relies on this file remaining absent.
+    if dropped {
+        append_line(&mut report, prefix, b"cabin-untracked-dependency");
+    }
+    report
+}
+
+} // verus!
 
 /// What `cabin depfile` prints for Ninja's `deps = msvc`: a line of
 /// [`DEPFILE_DEPS_PREFIX`] and the path for each prerequisite of the
@@ -14,37 +130,15 @@ const MAX_MSVC_DEPS_PATH: usize = 260;
 /// Ninja drops a dependency whose path contains `program files` or
 /// `microsoft visual studio` as a system header, and on Windows rejects
 /// one longer than 260 bytes.  Such a path is left out and the report
-/// names a file that never exists instead, so the compile reruns on
-/// every build.
+/// names a file Cabin never creates. While that file is absent, the
+/// compile reruns on every build.
 #[must_use]
 pub fn msvc_deps_report(content: &[u8]) -> Vec<u8> {
-    let mut report = Vec::new();
-    let mut line = |path: &[u8]| {
-        report.extend_from_slice(DEPFILE_DEPS_PREFIX.as_bytes());
-        report.push(b' ');
-        report.extend_from_slice(path);
-        report.push(b'\n');
-    };
-    let mut dropped = false;
-    for path in depfile_prerequisites(content) {
-        let lower = path.to_ascii_lowercase();
-        if (cfg!(windows) && path.len() > MAX_MSVC_DEPS_PATH)
-            || [&b"program files"[..], b"microsoft visual studio"]
-                .iter()
-                .any(|name| lower.windows(name.len()).any(|window| window == *name))
-        {
-            dropped = true;
-        } else {
-            line(&path);
-        }
-    }
-    // Relative, so Ninja looks for it in the build root, where Cabin never
-    // creates it, and the build root's own path, which may hold one of
-    // those names, cannot get it dropped too.
-    if dropped {
-        line(b"cabin-untracked-dependency");
-    }
-    report
+    report_paths(
+        &depfile_prerequisites(content),
+        DEPFILE_DEPS_PREFIX.as_bytes(),
+        cfg!(windows),
+    )
 }
 
 /// The prerequisites a GCC/Clang `-MD` depfile names, in order.
@@ -238,6 +332,31 @@ mod tests {
                     "d".repeat(300)
                 )
             }
+        );
+    }
+
+    #[test]
+    fn one_fallback_follows_all_kept_paths_in_order() {
+        let content =
+            b"x.o: \xff.h a/prOGRam\\ FilEs/sdk.h y.h \xff.h miCROsoft\\ Visual\\ Studio/z.h\n";
+        assert_eq!(
+            msvc_deps_report(content),
+            b"cabin-depfile: \xff.h\ncabin-depfile: y.h\ncabin-depfile: \xff.h\ncabin-depfile: cabin-untracked-dependency\n"
+        );
+    }
+
+    #[test]
+    fn windows_limit_counts_bytes_and_keeps_the_boundary() {
+        let paths = [vec![b'a'; 260], vec![b'b'; 261]];
+        let prefix = DEPFILE_DEPS_PREFIX.as_bytes();
+        let at_limit = format!("cabin-depfile: {}\n", "a".repeat(260));
+        assert_eq!(
+            report_paths(&paths, prefix, true),
+            format!("{at_limit}cabin-depfile: cabin-untracked-dependency\n").as_bytes(),
+        );
+        assert_eq!(
+            report_paths(&paths, prefix, false),
+            format!("{at_limit}cabin-depfile: {}\n", "b".repeat(261)).as_bytes(),
         );
     }
 
