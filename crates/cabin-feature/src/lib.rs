@@ -128,6 +128,27 @@ impl FeatureResolution {
             .get(&package)
             .is_some_and(|r| r.enabled_optional_deps.contains(dep_name))
     }
+
+    /// Enabled declarations, identified across graph reloads by package,
+    /// kind and dependency. Pass the platform used to resolve this context.
+    pub fn enabled_optional_edges(
+        &self,
+        graph: &PackageGraph,
+        platform: Option<&TargetPlatform>,
+    ) -> impl Iterator<Item = (PackageName, DependencyKind, PackageName)> {
+        self.included.iter().flat_map(move |&idx| {
+            let package = &graph.packages[idx].package;
+            package
+                .dependencies
+                .iter()
+                .filter(move |dep| {
+                    dep.optional
+                        && self.is_optional_dep_enabled(idx, dep.name.as_str())
+                        && platform.is_none_or(|p| dep.matches_platform(p))
+                })
+                .map(|dep| (package.name.clone(), dep.kind, dep.name.clone()))
+        })
+    }
 }
 
 /// Errors produced by [`resolve_features`].

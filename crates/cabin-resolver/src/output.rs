@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use cabin_core::{DEFAULT_FEATURE_KEY, FeatureEntry, PackageName, SourceLanguage};
+use cabin_core::{DEFAULT_FEATURE_KEY, DependencyKind, FeatureEntry, PackageName, SourceLanguage};
 use cabin_index::{IndexPackageDependency, PackageIndex, VersionMetadata};
 use pubgrub::SelectedDependencies;
 use semver::Version;
@@ -20,6 +20,39 @@ pub struct ResolveOutput {
     /// the three shapes.  Empty under `Allow`; ordinary semver
     /// hold-backs are never reported.  Sorted by package name.
     pub held_back: Vec<HeldBack>,
+}
+
+impl ResolveOutput {
+    /// Optional edges enabled in this solve, including local packages
+    /// reached through the index. Use the input and index of the solve.
+    #[must_use]
+    pub fn enabled_optional_edges(
+        &self,
+        input: &ResolveInput,
+        index: &PackageIndex,
+    ) -> BTreeSet<(PackageName, DependencyKind, PackageName)> {
+        let mut edges = BTreeSet::new();
+        for pkg in &self.packages {
+            if pkg.features.is_empty() {
+                continue;
+            }
+            let Some(meta) = version_metadata(input, index, &pkg.name, &pkg.version) else {
+                continue;
+            };
+            let active = active_dependency(meta, &pkg.features);
+            for (kind, dependencies) in [
+                (DependencyKind::Normal, &meta.dependencies),
+                (DependencyKind::Build, &meta.build_dependencies),
+            ] {
+                for (name, dep) in dependencies {
+                    if dep.optional && active(name, dep) {
+                        edges.insert((pkg.name.clone(), kind, name.clone()));
+                    }
+                }
+            }
+        }
+        edges
+    }
 }
 
 /// A standard-compatibility note about a resolved package.  Three

@@ -1155,3 +1155,104 @@ int main() { std::printf("value=%d\n", util_value()); }
             .assert(predicate::path::is_file());
     }
 }
+
+#[test]
+fn a_fetched_feature_cannot_enable_an_unselected_edge_to_a_selected_package() {
+    require_c_and_cxx_build_tools();
+    for (kind, other, omitted) in [
+        ("dependencies", "build-dependencies", "features"),
+        ("build-dependencies", "dependencies", "features"),
+        ("dependencies", "build-dependencies", "build-dependencies"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        dir.child("cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[features]
+default = ["use-base"]
+use-base = ["dep:acme/base"]
+
+[target.app]
+type = "executable"
+sources = ["main.cc"]
+
+[{kind}]
+"acme/base" = {{ version = "^1", optional = true }}
+"acme/via" = "^1"
+
+[{other}]
+"acme/base" = {{ version = "^1", optional = true }}
+"#
+            ))
+            .unwrap();
+        dir.child("main.cc").write_str("int main() {}\n").unwrap();
+        publish_c_lib(
+            dir.path(),
+            "base",
+            r#"[target.base]
+type = "library"
+sources = ["src/base.c"]
+c-standard = "c11"
+"#,
+            "int base_value(void) { return 1; }\n",
+        );
+        publish_c_lib(
+            dir.path(),
+            "via",
+            r#"[dependencies]
+"acme/base" = { version = "^1", optional = true }
+
+[build-dependencies]
+"acme/base" = { version = "^2", optional = true }
+
+[features]
+default = ["use-base"]
+use-base = ["dep:acme/base"]
+
+[target.via]
+type = "library"
+sources = ["src/via.c"]
+c-standard = "c11"
+"#,
+            "int via_value(void) { return 1; }\n",
+        );
+        // A legacy index can lack features. An incomplete file index can
+        // also select via's normal dependency but omit its build edge.
+        let path = dir.child("registry/packages/acme/via.json");
+        let mut entry: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let version = entry["versions"]["1.0.0"].as_object_mut().unwrap();
+        assert!(version.remove(omitted).is_some());
+        path.write_str(&entry.to_string()).unwrap();
+        let failed = cabin()
+            .current_dir(dir.path())
+            .args([
+                "build",
+                "--offline",
+                "--index-path",
+                "registry",
+                "--cache-dir",
+                "cache",
+            ])
+            .assert()
+            .failure()
+            .stdout("");
+        let stderr = stderr_with_wrapping_joined(&failed);
+        assert_eq!(
+            stderr
+                .matches("whichdependencyresolutiondidnotselect")
+                .count(),
+            1,
+            "{stderr}"
+        );
+        assert!(stderr.contains("`acme/base`"), "{stderr}");
+        assert!(stderr.contains("`acme/via`"), "{stderr}");
+        if omitted == "build-dependencies" {
+            assert!(stderr.contains("builddependency"), "{stderr}");
+        }
+    }
+}
