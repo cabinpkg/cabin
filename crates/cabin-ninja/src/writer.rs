@@ -1153,6 +1153,30 @@ mod tests {
     }
 
     #[test]
+    fn render_reports_the_first_failed_action() {
+        let bad_argument = compile_with(|c| {
+            c.standard = cabin_core::LanguageStandard::C(cabin_core::CStandard::C11);
+            c.source = "helper.c".into();
+            c.object = "helper.obj".into();
+            c.arguments.extra_flags.push("bad\0flag".into());
+        });
+        let unsupported = compile_with(|c| c.gnu_extensions = true);
+        let bad_description = compile_with(|c| c.description.push('\n'));
+        assert_matches!(
+            render(&msvc_graph_with(vec![
+                bad_description,
+                bad_argument.clone()
+            ])),
+            Err(NinjaError::ValueHasNewline(_))
+        );
+        let graph = msvc_graph_with(vec![compile_action(), bad_argument, unsupported]);
+        assert_matches!(
+            render(&graph),
+            Err(NinjaError::UnquotableArgument(arg)) if arg == "bad\0flag"
+        );
+    }
+
+    #[test]
     fn an_empty_path_aborts_render() {
         // Spelled as nothing, it would vanish from the edge unnoticed.
         let mut archive = archive_action();
