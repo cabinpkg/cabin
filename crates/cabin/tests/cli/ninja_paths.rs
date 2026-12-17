@@ -240,6 +240,20 @@ fn clang_cl_tracks_headers_ninja_takes_for_system_headers() {
     let dir = base.join("Program Files");
     let build = base.join("out");
     write_project(&dir);
+    let set_header = |value| {
+        write(
+            &dir,
+            "include/fx/inner.h",
+            &format!(
+                r#"#ifndef MSG
+#error Missing CPPFLAGS macro
+#endif
+#define FX_INNER {value}
+"#
+            ),
+        );
+    };
+    set_header(1);
     let cabin_clang_cl = |args: &[&str]| {
         cabin()
             .args(args)
@@ -247,6 +261,8 @@ fn clang_cl_tracks_headers_ninja_takes_for_system_headers() {
             .arg(&build)
             .env("CC", "clang-cl")
             .env("CXX", "clang-cl")
+            // A delimiter in a macro value cannot split a depfile path.
+            .env("CPPFLAGS", "/DMSG=a;b")
             .current_dir(&dir)
             .assert()
             .success()
@@ -256,7 +272,7 @@ fn clang_cl_tracks_headers_ninja_takes_for_system_headers() {
     let plan = ninja(&root, &["-n"]);
     assert!(plan.contains("no work to do"), "{plan}");
 
-    write(&dir, "include/fx/inner.h", "#define FX_INNER 2\n");
+    set_header(2);
     let plan = ninja(&root, &["-n"]);
     for object in ["a.cc.o", "b.c.o", "main.cc.o"] {
         assert!(plan.contains(object), "{object} is not rebuilt: {plan}");
@@ -267,9 +283,10 @@ fn clang_cl_tracks_headers_ninja_takes_for_system_headers() {
 
     cabin_clang_cl(&["check"]);
     cabin_clang_cl(&["-v", "check"]).stdout(predicate::str::contains("ninja: no work to do."));
-    write(&dir, "include/fx/inner.h", "#define FX_INNER 3\n");
+    set_header(3);
     cabin_clang_cl(&["-v", "check"])
         .stdout(predicate::str::contains("a.cc.o"))
+        .stdout(predicate::str::contains("b.c.o"))
         .stdout(predicate::str::contains("plain.cc.o").not());
 }
 
