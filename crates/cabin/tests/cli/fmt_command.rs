@@ -352,16 +352,19 @@ fn unreadable_directory_reports_source_discovery_once() {
     fs::create_dir(&unreadable).unwrap();
     fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
     // Root reads through 0o000, and then the walk does not fail.
-    let walk_fails = fs::read_dir(&unreadable).is_err();
+    let walk_error = fs::read_dir(&unreadable).err();
     let assertion = cabin_with_fake_formatter()
         .current_dir(dir.path())
         .args(["fmt", "--check"])
         .assert();
     fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o755)).unwrap();
-    if walk_fails {
+    if let Some(error) = walk_error {
         assertion
             .failure()
-            .stderr(predicate::str::contains("source discovery failed").count(1));
+            .stdout(predicate::str::is_empty())
+            .stderr(predicate::str::contains("source discovery failed").count(1))
+            .stderr(predicate::str::contains("locked"))
+            .stderr(predicate::str::contains(error.to_string()).count(1));
     }
 }
 
