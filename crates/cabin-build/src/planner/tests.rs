@@ -1748,23 +1748,24 @@ fn unplanned_bare_member_named_like_a_scope_does_not_block_the_plan() {
 /// the plan before any path is derived.
 #[test]
 fn bare_package_name_colliding_with_a_scope_is_rejected() {
-    let bare_proj = Package::new(
-        pkg_name("fmtlib"),
-        version(),
-        vec![target("fmt", TargetKind::Library, &["src/fmt.cc"], &[])],
-        Vec::new(),
-    )
-    .unwrap();
-    let scoped_proj = Package::new(
-        pkg_name("fmtlib/fmt"),
-        version(),
-        vec![target("fmt", TargetKind::Library, &["src/fmt.cc"], &[])],
-        Vec::new(),
-    )
-    .unwrap();
-    let bare_pkg = make_pkg("fmtlib", "/abs/fmtlib", bare_proj, vec![]);
-    let scoped_pkg = make_pkg("fmtlib/fmt", "/abs/fmt", scoped_proj, vec![]);
-    let graph = graph_with(vec![bare_pkg, scoped_pkg], vec![0, 1], Some(0));
+    let library = |name: &str, dir: &str, source: &str| {
+        let pkg = Package::new(
+            pkg_name(name),
+            version(),
+            vec![target("fmt", TargetKind::Library, &[source], &[])],
+            Vec::new(),
+        )
+        .unwrap();
+        make_pkg(name, dir, pkg, vec![])
+    };
+    // The first scoped package in graph order wins, even when another
+    // sorts first by name and appears earlier in the selection.
+    let packages = vec![
+        library("fmtlib/fmt", "/abs/fmt", "src/fmt.cc"),
+        library("fmtlib/core", "/abs/core", "src/fmt.c"),
+        library("fmtlib", "/abs/fmtlib", "src/fmt.c"),
+    ];
+    let graph = graph_with(packages, vec![2, 1, 0], Some(2));
     let tc = toolchain();
     let err = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap_err();
     match &err {
