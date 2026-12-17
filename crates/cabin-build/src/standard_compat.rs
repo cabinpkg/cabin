@@ -25,6 +25,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use vstd::prelude::verus_verify;
 
 use cabin_core::standard_compatibility::{
     DependencyAttributes, ReqOfSource, Requirement, req_of_c, req_of_cxx,
@@ -46,6 +47,7 @@ use crate::planner::{PlanRequest, TargetDepEdge, TargetId, format_target_id, loo
 /// with [`DeclSite::field`] this is enough for a renderer to
 /// re-locate the declaration's span in the manifest text.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub enum DeclScope {
     /// The `[package]` table.
     Package,
@@ -58,6 +60,7 @@ pub enum DeclScope {
 
 /// A manifest declaration a violation cites: file, table, and field.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify(external_derive(Clone))]
 pub struct DeclSite {
     /// Manifest that carries the declaration.  The workspace root
     /// manifest for [`DeclScope::Workspace`], the declaring
@@ -71,6 +74,7 @@ pub struct DeclSite {
 /// Why a dependency's effective requirement is what it is - the D9
 /// row that originates the join, with the declaration to cite.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub enum RequirementOrigin {
     /// Row 2: an explicit `interface-*-standard` minimum.
     Declared { site: DeclSite },
@@ -95,6 +99,7 @@ pub enum RequirementOrigin {
 /// `Forbidden`, and the lower-bound side for `EmptyIntersection`,
 /// whose upper side travels in the variant).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify(external_derive(Clone))]
 pub enum EdgeRequirement {
     /// `[m, ∞)` - the consumer is below the minimum.
     Min(&'static str),
@@ -126,6 +131,7 @@ pub enum EdgeRequirement {
 /// flat `origin_target` / `origin` / `chain` fields (which cite the
 /// lower-bound side).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify(external_derive(Clone))]
 pub struct ClashingBound {
     pub value: &'static str,
     /// `package:target` whose own `ReqOf` originates the upper
@@ -142,6 +148,7 @@ pub struct ClashingBound {
 /// consumer language.  A mixed-language consumer failing both
 /// languages on the same edge yields two records.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify(external_derive(Clone))]
 pub struct StandardCompatViolation {
     /// `package:target` of the consuming side of the edge.
     pub consumer: String,

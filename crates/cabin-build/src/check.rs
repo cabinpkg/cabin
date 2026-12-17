@@ -15,16 +15,16 @@ use cabin_driver::{
 };
 #[cfg(verus_only)]
 use cabin_driver::{path_text, same_path};
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8PathBuf;
 use vstd::prelude::*;
 
 use crate::PlannedStandardError;
-use crate::graph::BuildGraph;
+use crate::graph::{BuildGraph, StandardViolation};
 #[cfg(verus_only)]
 use crate::planner::placed_at;
 #[cfg(verus_only)]
-use crate::trusted::selected;
-use crate::trusted::{is_selected, path_from};
+pub use crate::trusted::{components, dir_components};
+use crate::trusted::{path_from, starts_with};
 
 verus! {
 
@@ -167,6 +167,30 @@ pub open spec fn of_interface(compile: CompileAction) -> bool {
 /// a source with a module interface, or it is a scan.
 pub open spec fn stays(compile: CompileAction) -> bool {
     of_interface(compile) || compile.mode is Scan
+}
+
+/// An object's path begins with all components of some selected
+/// package directory. A sibling whose name extends that directory's
+/// last component is outside it.
+pub open spec fn selected(object: Utf8PathBuf, dirs: Seq<PathBuf>) -> bool {
+    exists|i: int| 0 <= i < dirs.len() &&
+        dir_components(#[trigger] dirs[i]).is_prefix_of(components(path_text(object)))
+}
+
+fn is_selected(object: &Utf8PathBuf, dirs: &[PathBuf]) -> (chosen: bool)
+    ensures
+        chosen == selected(*object, dirs@),
+{
+    for dir in iter: dirs
+        invariant
+            forall|i: int| 0 <= i < iter.index() ==>
+                !dir_components(#[trigger] dirs@[i]).is_prefix_of(components(path_text(*object))),
+    {
+        if starts_with(object, dir) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether a check has something to run for `compile`, which is no
@@ -720,6 +744,7 @@ fn check_actions(actions: Vec<BuildAction>, dirs: &[PathBuf]) -> (check: (
 ))
     ensures
         checked(actions@, dirs@, check.0@, check.1@),
+        checks_sources(actions@, dirs@, check.0@, check.1@),
 {
     let ghost all = actions@;
     let ghost mut from = Seq::<int>::empty();
@@ -864,6 +889,20 @@ fn check_actions(actions: Vec<BuildAction>, dirs: &[PathBuf]) -> (check: (
         let through = Seq::new(kept@.skip(n).len(), |k: int| precompiled[of[k]]);
         assert(kept_from(all, wants(dirs@), checks(dirs@), kept@.take(n), from));
         assert(kept_from(all, precompiles_for(kept@.take(n)), same(), kept@.skip(n), through));
+        assert(checked(all, dirs@, kept@, defaults@));
+        assert forall|source: Utf8PathBuf, end: int, action: int, input: int|
+            0 <= end <= all.len() && #[trigger] placed_at(source, all.take(end), action, input)
+            implies (all[action] matches BuildAction::Compile(compile) ==>
+                (wanted_compile(compile, dirs@) ==>
+                exists|k: int| #[trigger] source_checked(source, compile, kept@, defaults@, k))) by {
+            if let BuildAction::Compile(compile) = all[action] {
+                if wanted_compile(compile, dirs@) {
+                    lemma_placed_source_is_checked(
+                        source, all, end, action, input, dirs@, kept@, defaults@, compile,
+                    );
+                }
+            }
+        }
     }
     (kept, defaults)
 }
@@ -883,6 +922,21 @@ pub open spec fn source_checked(
         &&& checks_compile(compile, kept)
         &&& default_of(compile, kept) matches Some(default) ==> defaults.contains(default)
     }
+}
+
+/// Every wanted compile placed by the planner, including those in
+/// earlier targets, has a corresponding action in this check.
+pub open spec fn checks_sources(
+    actions: Seq<BuildAction>,
+    dirs: Seq<PathBuf>,
+    check: Seq<BuildAction>,
+    defaults: Seq<Utf8PathBuf>,
+) -> bool {
+    forall|source: Utf8PathBuf, end: int, action: int, input: int|
+        0 <= end <= actions.len() && #[trigger] placed_at(source, actions.take(end), action, input)
+        ==> (actions[action] matches BuildAction::Compile(compile) ==>
+            (wanted_compile(compile, dirs) ==>
+            exists|k: int| #[trigger] source_checked(source, compile, check, defaults, k)))
 }
 
 /// What a check runs of a source the planner placed
@@ -937,51 +991,116 @@ pub proof fn lemma_placed_source_is_checked(
     assert(source_checked(source, compile, check, defaults, k));
 }
 
+/// Does the check run a compile for this object, including a module
+/// interface or its scan in an otherwise unselected package?
+pub open spec fn compiles(actions: Seq<BuildAction>, object: Utf8PathBuf) -> bool {
+    exists|i: int| 0 <= i < actions.len() && (#[trigger] actions[i] matches
+        BuildAction::Compile(c) && same_path(c.object, object))
+}
+
+fn compiled(actions: &[BuildAction], object: &Utf8PathBuf) -> (found: bool)
+    ensures
+        found == compiles(actions@, *object),
+{
+    for action in iter: actions
+        invariant
+            forall|i: int| 0 <= i < iter.index() ==> (#[trigger] actions@[i] matches
+                BuildAction::Compile(c) ==> !same_path(c.object, *object)),
+    {
+        if matches!(action, BuildAction::Compile(c) if c.object == *object) {
+            return true;
+        }
+    }
+    false
+}
+
+/// An interface conflict can be recorded against an assembly object
+/// when a target compiles no C or C++. It matters only if a compile
+/// survives. A dependency's retained compiles still need their standards.
+pub open spec fn relevant(
+    actions: Seq<BuildAction>,
+    dirs: Seq<PathBuf>,
+) -> spec_fn(StandardViolation) -> bool {
+    |v: StandardViolation| {
+        &&& !(v.error is AssemblyNeedsToolchain)
+        &&& compiles(actions, v.object)
+            || (!(v.error is ConflictingInterfaceDefines) && selected(v.object, dirs))
+    }
+}
+
+fn check_violations(
+    violations: Vec<StandardViolation>,
+    actions: &[BuildAction],
+    dirs: &[PathBuf],
+) -> (kept: Vec<StandardViolation>)
+    ensures
+        kept@ == violations@.filter(relevant(actions@, dirs@)),
+{
+    let ghost all = violations@;
+    let ghost wanted = relevant(actions@, dirs@);
+    let mut kept = Vec::new();
+    for violation in rest: violations
+        invariant
+            rest.seq() == all,
+            wanted == relevant(actions@, dirs@),
+            kept@ == all.take(rest.index()).filter(wanted),
+    {
+        let keep = match violation.error {
+            PlannedStandardError::AssemblyNeedsToolchain { .. } => false,
+            PlannedStandardError::ConflictingInterfaceDefines { .. } =>
+                compiled(actions, &violation.object),
+            _ => is_selected(&violation.object, dirs) || compiled(actions, &violation.object),
+        };
+        proof {
+            let done = rest.index();
+            assert(all.take(done + 1) =~= all.take(done).push(violation));
+            all.take(done).lemma_filter_push(violation, wanted);
+        }
+        if keep {
+            kept.push(violation);
+        }
+    }
+    assert(all.take(all.len() as int) =~= all);
+    kept
+}
+
 } // verus!
 
-/// Rewrite a build graph into a syntax-check graph: every compile of a
-/// selected workspace package becomes an `-fsyntax-only` check that
-/// produces a stamp instead of an object, and all assemble, archive, link,
-/// and dependency-package actions are dropped. `selected_pkg_dirs` are the
-/// per-package build directories (`<build_dir>/<profile>/packages/<pkg>`)
-/// whose translation units should be checked.  The scans and collations
-/// of C++ modules stay, and so does the real compile of each source
-/// other sources import, of any package: a check reads the compiled
-/// module interface it writes.
+/// Check translation units under the selected packages' build
+/// directories (`<build_dir>/<profile>/packages/<pkg>`). Ordinary
+/// compiles become [`CompileMode::SyntaxOnly`] checks with a stamp.
+/// Module interfaces still need real compiles, even in dependencies.
+/// A check never assembles, archives or links.
 ///
-/// The transform is purely semantic: it flips each surviving compile's
-/// [`CompileMode`] from [`CompileMode::Object`] to
-/// [`CompileMode::SyntaxOnly`] and retypes its description.  The
-/// compiler driver, wrapper, depfile, and flags are preserved
-/// untouched; the actual `-fsyntax-only` / `-MT <stamp>`
-/// argv is produced later by lowering, not here. `compile_commands` is
-/// passed through unchanged so IDE tooling keeps the real object-build
-/// commands.  Recorded MSVC standard violations are pruned with the
-/// same path filter as their compiles: a dependency compile the
-/// check drops must not gate the check.
+/// Lowering supplies the syntax-only flags. IDE tooling keeps the
+/// original object commands in `compile_commands`. A standard violation
+/// for a dependency's compile gates the check only if the compile stays.
 ///
 /// `selected_pkg_dirs` stay [`std::path::PathBuf`]: they are
 /// filesystem build directories used only for an ancestor comparison
 /// against each object, never embedded in a command.
+#[verus_spec(check =>
+    ensures
+        checked(graph.actions@, selected_pkg_dirs@, check.actions@, check.default_outputs@),
+        checks_sources(graph.actions@, selected_pkg_dirs@, check.actions@, check.default_outputs@),
+        check.standard_violations@ == graph.standard_violations@.filter(
+            relevant(check.actions@, selected_pkg_dirs@),
+        ),
+        check.target_outputs@ == Map::empty(),
+        check.shared_libraries@ == Map::empty(),
+        check.exports@ == Map::empty(),
+        check.plugins@ == Map::empty(),
+        check.dialect == graph.dialect,
+        check.planned_packages == graph.planned_packages,
+        check.build_context_packages == graph.build_context_packages,
+        check.compile_commands == graph.compile_commands,
+        check.standard_compat_violations == graph.standard_compat_violations,
+        check.pch_notes == graph.pch_notes,
+)]
 pub fn into_check_graph(graph: BuildGraph, selected_pkg_dirs: &[PathBuf]) -> BuildGraph {
     let (actions, default_outputs) = check_actions(graph.actions, selected_pkg_dirs);
-    let compiled = |object: &Utf8Path| {
-        let compiles =
-            |action: &BuildAction| matches!(action, BuildAction::Compile(c) if c.object == object);
-        actions.iter().any(compiles)
-    };
-    let standard_violations = graph
-        .standard_violations
-        .into_iter()
-        .filter(|violation| match violation.error {
-            PlannedStandardError::AssemblyNeedsToolchain { .. } => false,
-            // Recorded against an assembly object when the target
-            // compiles no C/C++, which a check never assembles.
-            PlannedStandardError::ConflictingInterfaceDefines { .. } => compiled(&violation.object),
-            // A dependency's compile that stays is held to its standard.
-            _ => is_selected(&violation.object, selected_pkg_dirs) || compiled(&violation.object),
-        })
-        .collect();
+    let standard_violations =
+        check_violations(graph.standard_violations, &actions, selected_pkg_dirs);
     BuildGraph {
         actions,
         dialect: graph.dialect,

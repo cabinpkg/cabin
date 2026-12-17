@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use camino::Utf8PathBuf;
 use thiserror::Error;
+use vstd::prelude::verus_verify;
 
 /// Errors produced while planning a build graph.
 #[derive(Debug, Error)]
@@ -354,6 +355,11 @@ pub enum BuildError {
 /// `validate_planned_standards` surfaces the first survivor as
 /// [`BuildError::PlannedStandard`].
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[verus_verify(
+    external_derive(Display),
+    external_derive(Error),
+    external_derive(Clone)
+)]
 pub enum PlannedStandardError {
     /// Two dependencies a target compiles against define one macro
     /// with different values through their `interface-defines`.
@@ -522,6 +528,11 @@ fn format_gated_targets(gated: &[(String, Vec<String>)]) -> String {
 #[error(
     "target `{consumer}` compiles {language} as `{consumer_standard}`, but its dependency `{dependency}` accepts {language} consumers at `{required}` for its public interface (from {requirement_source}); {}",
     interface_remedy(.consumer, .language, *.kind)
+)]
+#[verus_verify(
+    external_derive(Display),
+    external_derive(Error),
+    external_derive(Clone)
 )]
 pub struct IncompatibleLanguageStandardError {
     pub consumer: String,

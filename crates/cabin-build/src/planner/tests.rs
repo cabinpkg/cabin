@@ -1490,6 +1490,49 @@ fn scoped_dependency_nests_build_dirs_and_links_sole_target() {
     );
 }
 
+#[test]
+fn check_selects_the_scoped_package_but_not_its_sibling() {
+    let app = Package::new(
+        pkg_name("acme/app"),
+        version(),
+        vec![target(
+            "app",
+            TargetKind::Executable,
+            &["main.cc", "helper.c"],
+            &["acme/appkit"],
+        )],
+        vec![dep("acme/appkit", "../appkit")],
+    )
+    .unwrap();
+    let kit = Package::new(
+        pkg_name("acme/appkit"),
+        version(),
+        vec![target("kit", TargetKind::Library, &["kit.c"], &[])],
+        Vec::new(),
+    )
+    .unwrap();
+    let graph = app_dep_graph(app, kit, "acme/appkit");
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.selected_packages = Some(&[0]);
+    let build = plan(&req).unwrap();
+    let profile = crate::layout::profile_dir(&req.build_dir, &req.profile.name);
+    let selected = crate::layout::package_dir(&profile, false, &graph.packages[0].package.name);
+
+    let full = compile_actions(&build);
+    assert_eq!(full.len(), 3);
+    assert!(full.iter().any(|c| c.source.ends_with("kit.c")));
+    let check = crate::into_check_graph(build, &[selected]);
+    let checks = compile_actions(&check);
+    assert_eq!(checks.len(), 2);
+    assert_eq!(check.default_outputs.len(), 2);
+    for (i, source) in ["main.cc", "helper.c"].iter().enumerate() {
+        assert!(checks[i].source.ends_with(source));
+        assert_matches!(&checks[i].mode, CompileMode::SyntaxOnly { stamp }
+            if stamp == &check.default_outputs[i] && stamp.as_str() == format!("{}.check", checks[i].object));
+    }
+}
+
 /// A scoped dependency resolves its bare shorthand exactly like a
 /// bare one: the sole library-like target is selected whatever it
 /// is named - the base name plays no role.

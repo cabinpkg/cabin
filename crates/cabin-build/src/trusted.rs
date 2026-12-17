@@ -1,12 +1,11 @@
 //! What the proofs in [`crate::gc`] and [`crate::check`] assume of
-//! `std` and `camino`.  Verus runs with `--no-cheating`, so an
+//! `std`, `camino` and `cabin-core`.  Verus runs with `--no-cheating`, so an
 //! assumption anywhere else in the crate fails verification, and
 //! nothing here may refer to the rest of the crate.
 //!
 //! The case folding itself is not modeled: `lowercase` is an opaque
-//! function of the characters, and [`fold`] computes it.  Nor is which
-//! objects a check selects: [`is_selected`] answers one way for one
-//! object and one list of directories.
+//! function of the characters, and [`fold`] computes it. Path components
+//! are opaque too. The standard library compares whole components.
 
 #[cfg(verus_only)]
 use std::path::Path;
@@ -31,6 +30,13 @@ pub struct ExPathBuf(PathBuf);
 #[verifier::external_body]
 pub struct ExPath(Path);
 
+// A check keeps or drops this diagnostic whole. None of its fields
+// influence which compiles stay.
+#[cfg(verus_only)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExStandardFlagConflict(cabin_core::StandardFlagConflict);
+
 /// The characters of `text.to_lowercase()`.
 pub uninterp spec fn lowercase(text: Seq<char>) -> Seq<char>;
 
@@ -43,18 +49,20 @@ pub fn fold(text: &str) -> (folded: String)
     text.to_lowercase()
 }
 
-/// What [`is_selected`] answers.
-pub uninterp spec fn selected(object: Utf8PathBuf, dirs: Seq<PathBuf>) -> bool;
+/// Keys for equality of `std::path::Component` on the host, in order.
+/// A directory need not be UTF-8. An object's spelling always is.
+pub uninterp spec fn dir_components(dir: PathBuf) -> Seq<int>;
 
-/// Whether `object` is under one of `dirs`, compared by components.
-///
-/// Assumed: the answer depends on nothing but the two.
+pub uninterp spec fn components(text: Seq<char>) -> Seq<int>;
+
+/// `Path::starts_with` compares the two component iterators, with no
+/// filesystem lookup. Camino exposes the same path via `as_std_path`.
 #[verifier::external_body]
-pub fn is_selected(object: &Utf8PathBuf, dirs: &[PathBuf]) -> (chosen: bool)
+pub fn starts_with(object: &Utf8PathBuf, dir: &PathBuf) -> (matches: bool)
     ensures
-        chosen == selected(*object, dirs@),
+        matches == dir_components(*dir).is_prefix_of(components(path_text(*object))),
 {
-    dirs.iter().any(|dir| object.as_std_path().starts_with(dir))
+    object.as_std_path().starts_with(dir)
 }
 
 /// The path `text` spells.
