@@ -4,7 +4,11 @@ use cabin_fs::path::PortabilityViolation;
 use camino::Utf8PathBuf;
 
 use serde::{Deserialize, Serialize};
+#[cfg(verus_only)]
+use vstd::laws_cmp::obeys_cmp;
 use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::std_specs::btree::btree_set_inv;
 #[cfg(verus_only)]
 use vstd::std_specs::iter::IteratorSpec;
 
@@ -1021,17 +1025,63 @@ impl Target {
     /// The subset of this target's `required-features` that is not
     /// in `enabled`, in declaration order.  Empty when the target
     /// is buildable under the given feature set.
-    pub fn missing_required_features(
-        &self,
-        enabled: &std::collections::BTreeSet<String>,
-    ) -> Vec<String> {
-        self.required_features
-            .iter()
-            .filter(|f| !enabled.contains(*f))
-            .cloned()
-            .collect()
+    pub fn missing_required_features(&self, enabled: &BTreeSet<String>) -> Vec<String> {
+        missing_features(&self.required_features, enabled)
     }
 }
+
+verus! {
+
+/// String ordering must be lawful and the standard library must
+/// preserve the enabled set's tree invariant.
+fn missing_features(required: &[String], enabled: &BTreeSet<String>) -> (missing: Vec<String>)
+    ensures
+        obeys_cmp::<String>() && btree_set_inv(enabled) ==> {
+            &&& missing@.map_values(|s: String| s@)
+                == required@.map_values(|s: String| s@).filter(
+                    |name: Seq<char>| !enabled.deep_view().contains(name))
+            &&& (missing@.len() == 0 <==> forall|i: int| 0 <= i < required@.len()
+                ==> enabled.deep_view().contains(#[trigger] required@[i]@))
+        },
+{
+    broadcast use vstd::std_specs::btree::lemma_btree_set_contains_ensures_if_obeys_cmp_deep_eq;
+    proof {
+        reveal(vstd::laws_cmp::obeys_cmp_ord);
+        reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+        assert(obeys_cmp::<String>() ==> vstd::laws_cmp::obeys_cmp_deep_eq::<String>());
+    }
+    let ghost names = required@.map_values(|s: String| s@);
+    let ghost absent = |name: Seq<char>| !enabled.deep_view().contains(name);
+    let mut missing = Vec::new();
+    for feature in features: required
+        invariant
+            names == required@.map_values(|s: String| s@),
+            absent == (|name: Seq<char>| !enabled.deep_view().contains(name)),
+            obeys_cmp::<String>() ==> vstd::laws_cmp::obeys_cmp_deep_eq::<String>(),
+            obeys_cmp::<String>() && btree_set_inv(enabled) ==> {
+                &&& missing@.map_values(|s: String| s@) == names.take(features.index()).filter(absent)
+                &&& (missing@.len() == 0 <==> forall|i: int| 0 <= i < features.index()
+                    ==> enabled.deep_view().contains(#[trigger] required@[i]@))
+            },
+    {
+        proof {
+            let i = features.index();
+            assert(*feature == required@[i]);
+            assert(names[i] == feature@);
+            assert(names.take(i + 1) =~= names.take(i).push(feature@));
+            names.take(i).lemma_filter_push(feature@, absent);
+        }
+        if !enabled.contains(feature) {
+            let ghost before = missing@.map_values(|s: String| s@);
+            missing.push(feature.clone());
+            assert(missing@.map_values(|s: String| s@) =~= before.push(feature@));
+        }
+    }
+    assert(names.take(names.len() as int) =~= names);
+    missing
+}
+
+} // verus!
 
 fn default_true() -> bool {
     true
@@ -2414,9 +2464,13 @@ mod tests {
     fn missing_required_features_reports_unmet_subset_in_order() {
         let mut gated = target("tls", TargetKind::Library, &[]);
         gated.required_features = vec!["ssl".into(), "net".into()];
-        let enabled: std::collections::BTreeSet<String> = ["net".to_owned()].into();
+        assert_eq!(
+            gated.missing_required_features(&BTreeSet::new()),
+            ["ssl", "net"]
+        );
+        let enabled: BTreeSet<String> = ["net".to_owned()].into();
         assert_eq!(gated.missing_required_features(&enabled), vec!["ssl"]);
-        let both: std::collections::BTreeSet<String> = ["net".to_owned(), "ssl".to_owned()].into();
+        let both: BTreeSet<String> = ["net".to_owned(), "ssl".to_owned()].into();
         assert!(gated.missing_required_features(&both).is_empty());
     }
 
