@@ -873,13 +873,15 @@ pub struct ConditionalSources {
 
 verus! {
 
-spec fn platform_rows(rows: Seq<ConditionalSources>) -> bool {
+pub open spec fn platform_rows(rows: Seq<ConditionalSources>) -> bool {
     forall|i: int| 0 <= i < rows.len()
         ==> crate::condition::platform_only(#[trigger] rows[i].condition)
 }
 
 /// The additional lists in manifest order, retaining every occurrence.
-spec fn matching<'a>(rows: Seq<ConditionalSources>, start: int, p: TargetPlatform) -> Seq<&'a Utf8PathBuf>
+pub open spec fn matching_sources<'a>(
+    rows: Seq<ConditionalSources>, start: int, p: TargetPlatform,
+) -> Seq<&'a Utf8PathBuf>
     recommends
         0 <= start,
         forall|i: int| start <= i < rows.len()
@@ -889,7 +891,7 @@ spec fn matching<'a>(rows: Seq<ConditionalSources>, start: int, p: TargetPlatfor
     if start >= rows.len() {
         Seq::empty()
     } else {
-        let tail = matching(rows, start + 1, p);
+        let tail = matching_sources(rows, start + 1, p);
         if crate::condition::applies(rows[start].condition, p) {
             rows[start].sources@.as_ref() + tail
         } else {
@@ -898,7 +900,8 @@ spec fn matching<'a>(rows: Seq<ConditionalSources>, start: int, p: TargetPlatfor
     }
 }
 
-struct Sources<'a> {
+/// Source paths for a platform, in manifest order.
+pub struct Sources<'a> {
     current: &'a [Utf8PathBuf],
     rows: &'a [ConditionalSources],
     start: usize,
@@ -907,16 +910,16 @@ struct Sources<'a> {
 
 impl<'a> Sources<'a> {
     spec fn rest(&self) -> Seq<&'a Utf8PathBuf> {
-        self.current@.as_ref() + matching(self.rows@, self.start as int, *self.platform)
+        self.current@.as_ref() + matching_sources(self.rows@, self.start as int, *self.platform)
     }
 
-    fn new(
+    pub fn new(
         base: &'a [Utf8PathBuf], rows: &'a [ConditionalSources], platform: &'a TargetPlatform,
     ) -> (it: Self)
         ensures
             platform_rows(rows@) ==> (
                 it.obeys_prophetic_iter_laws()
-                && it.remaining() == base@.as_ref() + matching(rows@, 0, *platform)
+                && it.remaining() == base@.as_ref() + matching_sources(rows@, 0, *platform)
             ),
     {
         Self { current: base, rows, start: 0, platform }
