@@ -9,7 +9,7 @@ use cabin_core::{
 use cabin_driver::{
     ArchiveAction, AssembleAction, BuildAction, CollateAction, CollateUnit, CompileAction,
     CompileArguments, CompileMode, Dialect, LinkAction, LinkOutput, ModuleCompile, PchFormat,
-    PchUse, PrecompiledHeader, SharedLibraryFormat, compile_argv,
+    PchUse, PrecompiledHeader, SharedLibraryFormat,
 };
 use cabin_workspace::PackageGraph;
 use camino::Utf8PathBuf;
@@ -31,8 +31,8 @@ mod tests;
 use self::lowering::{
     collect_interface, collect_link_libs, collect_link_names, collect_system_link_args,
     compile_dispatch, dependencies_of, depfile_path, is_plugin, kind_of, library_export,
-    link_closure, loaded_libraries, object_path, promote_dir, resolve_target_dep_edge,
-    topo_sort_targets,
+    link_closure, loaded_libraries, object_path, promote_dir, record_command,
+    resolve_target_dep_edge, topo_sort_targets,
 };
 use self::sources::{Place, SourceKind, check_manifest_sources, classify};
 #[cfg(verus_only)]
@@ -1121,12 +1121,6 @@ fn emit_actions(
                 pch: None,
                 description: format!("{} {}", dispatch.description_tag, ps.object),
             };
-            // `compile_commands.json` records the unwrapped, object-mode
-            // argv.  Deriving it from the same lowering the Ninja writer
-            // uses (minus the wrapper) keeps the two in lockstep.  A
-            // violating compile has no lowerable argv, so its entry is
-            // omitted - the violation above makes that loud, never
-            // silent.
             let importable = ps.importable;
             let modular = match standard {
                 LanguageStandard::Cxx(standard) if standard >= cabin_core::CxxStandard::Cxx20 => {
@@ -1291,27 +1285,12 @@ fn emit_actions(
                     ..compile.clone()
                 });
             }
-            // A tool reads the header itself: it cannot read what
-            // another compiler, or another version, precompiled.
-            let arguments = match &compile.pch {
-                Some(PchUse::Binary(pch)) => compile_argv(
-                    req.dialect,
-                    &CompileAction {
-                        pch: Some(PchUse::Text(pch.header.clone())),
-                        ..compile.clone()
-                    },
-                ),
-                _ => compile_argv(req.dialect, &compile),
-            };
-            // The MSVC-dialect violations recorded above have none.
-            if let Ok(arguments) = arguments {
-                compile_commands.push(CompileCommand {
-                    directory: profile_dir.to_path_buf(),
-                    file: ps.abs_source.clone(),
-                    arguments,
-                    output: ps.object.clone(),
-                });
-            }
+            record_command(
+                &mut compile_commands,
+                profile_dir.to_path_buf(),
+                req.dialect,
+                &mut compile,
+            );
             // Only after the database entry, which keeps `/showIncludes`:
             // clang-tidy drops that from a database command but not
             // `/clang:-MD`, whose depfile it would write.  A compiler
