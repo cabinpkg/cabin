@@ -768,9 +768,7 @@ fn index_dependencies<'a>(
 /// [`CollateError`].
 pub fn collate_modules(request: &Path) -> Result<(), CollateError> {
     let request: Request = read(&request.to_string_lossy())?;
-    let target = &request.target;
-
-    let Local { scanned, own } = scan_units(&request.units, read).map_err(|error| match error {
+    let local = scan_units(&request.units, read).map_err(|error| match error {
         ScanFailure::Read(e) => e,
         ScanFailure::Declaration(unit, DeclarationError::Missing) => {
             CollateError::NoModuleDeclared {
@@ -797,24 +795,9 @@ pub fn collate_modules(request: &Path) -> Result<(), CollateError> {
     for dependency in &request.dependencies {
         tables.push((read(&dependency.table)?, dependency.visible));
     }
-    let theirs = index_dependencies(target, &own, &tables).map_err(|(name, first, second)| {
-        CollateError::DeclaredTwice {
-            module: name.clone(),
-            first: first.to_owned(),
-            second: second.to_owned(),
-        }
-    })?;
-
-    let collation = Collation {
-        request: &request,
-        scanned: &scanned,
-        own: &own,
-        theirs: &theirs,
-    };
-    let reads = collation
-        .reads()
-        .map_err(|error| collation.diagnostic(error))?;
-    Ok(write(&request, &scanned, reads)?)
+    let reads = module_reads(&request, &local, &tables)
+        .map_err(|error| error.diagnostic(&request, &local.scanned))?;
+    Ok(write(&request, &local.scanned, reads)?)
 }
 
 /// Write what a collation found: `reads` holds, for each of `scanned`,
@@ -874,11 +857,11 @@ fn write(
 }
 
 #[verus_verify]
-struct Collation<'a> {
+struct Collation<'a, 'p> {
     request: &'a Request,
     scanned: &'a [Scanned<'a>],
     own: &'a BTreeMap<String, usize>,
-    theirs: &'a Providers<'a>,
+    theirs: &'p Providers<'a>,
 }
 
 verus! {
@@ -895,7 +878,7 @@ struct Issue<'a> {
     refusal: Refusal<'a>,
 }
 
-impl<'a> Collation<'a> {
+impl<'a> Collation<'a, '_> {
     /// The indexes come from inserting declarations once. Their
     /// string ordering and the trees read from dependency tables
     /// must meet the standard library's contracts.
@@ -931,7 +914,7 @@ impl<'a> Collation<'a> {
         }
     }
 
-    fn import(&'a self, module: &'a String) -> (answer: Result<Import<'a>, Refusal<'a>>)
+    fn import(&self, module: &'a String) -> (answer: Result<Import<'a>, Refusal<'a>>)
         ensures
             self.sound() ==> self.meaning(module@, answer),
             answer matches Ok(i) ==> (self.sound() ==> (i.declared matches Declared::There(table)
@@ -994,7 +977,7 @@ impl<'a> Collation<'a> {
             && #[trigger] self.decisions(source, outcomes, row, issue)
     }
 
-    fn row(&'a self, source: &'a Scanned<'a>) -> (pair: (Vec<Import<'a>>, Option<Issue<'a>>))
+    fn row(&self, source: &'a Scanned<'a>) -> (pair: (Vec<Import<'a>>, Option<Issue<'a>>))
         ensures
             self.sound() ==> self.scanned_row(source, pair.0@, pair.1),
             self.sound() ==> forall|k: int| 0 <= k < pair.0@.len() ==> (
@@ -1072,13 +1055,24 @@ impl<'a> Collation<'a> {
         )
     }
 
+    spec fn for_inputs(&self, request: &Request, local: &Local, tables: Seq<(Table, bool)>) -> bool {
+        &&& self.request == request
+        &&& self.scanned@ == local.scanned@
+        &&& self.own == &local.own
+        &&& dependency_index(&local.own, tables, tables.len() as int, self.theirs)
+    }
+
+    spec fn accounts_for(&self, answer: Result<ReadMaps, Failure<Issue>>) -> bool {
+        exists|imports: Seq<Vec<Import>>, issues: Seq<Option<Issue>>|
+            #[trigger] self.scanned_inputs(imports, issues)
+            && tables_sound(imports) && resolved(imports, issues, answer)
+    }
+
     /// Each successful lookup of a local declaration identifies a
     /// scanned source. Every such source contributes exactly one row.
-    fn reads(&'a self) -> (answer: Result<ReadMaps, Failure<Issue<'a>>>)
+    fn reads(&self) -> (answer: Result<ReadMaps, Failure<Issue<'a>>>)
         ensures
-            self.sound() ==> exists|imports: Seq<Vec<Import>>, issues: Seq<Option<Issue>>|
-                #[trigger] self.scanned_inputs(imports, issues)
-                && tables_sound(imports) && resolved(imports, issues, answer),
+            self.sound() ==> self.accounts_for(answer),
             answer matches Ok(maps) ==> maps@.len() == self.scanned@.len(),
             answer matches Err(Failure::Cycle(c)) ==> forall|i: int|
                 0 <= i < c@.len() ==> #[trigger] c@[i] < self.scanned@.len(),
@@ -1117,11 +1111,86 @@ impl<'a> Collation<'a> {
     }
 }
 
+enum ReadFailure<'a> {
+    Duplicate((&'a String, &'a str, &'a str)),
+    Resolve(Failure<Issue<'a>>),
+}
+
+spec fn valid_imports(tables: Seq<(Table, bool)>) -> bool {
+    forall|i: int, k: String| 0 <= i < tables.len()
+        && #[trigger] tables[i].0.modules@.contains_key(k) ==>
+        btree_map_inv(&tables[i].0.modules@[k].imports)
+}
+
+/// Local declarations come from `scan_units`. The decoded dependency
+/// tables and their nested maps must satisfy the library's tree invariants.
+fn module_reads<'a>(
+    request: &'a Request, local: &'a Local<'a>, tables: &'a [(Table, bool)],
+) -> (answer: Result<ReadMaps, ReadFailure<'a>>)
+    ensures
+        answer matches Ok(maps) ==> maps@.len() == local.scanned@.len(),
+        answer matches Err(ReadFailure::Resolve(Failure::Cycle(c))) ==> forall|i: int|
+            0 <= i < c@.len() ==> #[trigger] c@[i] < local.scanned@.len(),
+        valid_tables(&local.own, tables@) ==> match answer {
+            Err(ReadFailure::Duplicate(error)) =>
+                exists|target: &str| #[trigger] target@ == request.target@
+                    && first_duplicate(target, &local.own, tables@, error),
+            _ => exists|c: Collation| #[trigger] c.for_inputs(request, local, tables@)
+                && (local_sound(&local.own, local.scanned@) && valid_imports(tables@) ==> {
+                    &&& c.sound()
+                    &&& match answer {
+                        Ok(maps) => c.accounts_for(Ok(maps)),
+                        Err(ReadFailure::Resolve(e)) => c.accounts_for(Err(e)),
+                        _ => false,
+                    }
+                }),
+        },
+{
+    let theirs = match index_dependencies(request.target.as_str(), &local.own, tables) {
+        Ok(providers) => providers,
+        Err(error) => return Err(ReadFailure::Duplicate(error)),
+    };
+    let collation = Collation {
+        request,
+        scanned: &local.scanned,
+        own: &local.own,
+        theirs: &theirs,
+    };
+    proof {
+        if valid_tables(&local.own, tables@) {
+            assert(collation.for_inputs(request, local, tables@));
+            if local_sound(&local.own, local.scanned@) && valid_imports(tables@) {
+                assert forall|k: &String| #[trigger] collation.theirs@.contains_key(k) implies
+                    btree_map_inv(&collation.theirs@[k].1.imports) by {
+                    let i = choose|i: int| 0 <= i < tables@.len()
+                        && #[trigger] tables@[i].0.modules@.contains_key(*k);
+                    assert(collation.theirs@[k].1 == &tables@[i].0.modules@[*k]);
+                }
+                assert(collation.sound());
+            }
+        }
+    }
+    match collation.reads() {
+        Ok(maps) => Ok(maps),
+        Err(error) => Err(ReadFailure::Resolve(error)),
+    }
+}
+
 } // verus!
 
-impl Collation<'_> {
-    fn diagnostic(&self, error: Failure<Issue<'_>>) -> CollateError {
-        let target = self.request.target.clone();
+impl ReadFailure<'_> {
+    fn diagnostic(self, request: &Request, scanned: &[Scanned<'_>]) -> CollateError {
+        let error = match self {
+            Self::Duplicate((module, first, second)) => {
+                return CollateError::DeclaredTwice {
+                    module: module.clone(),
+                    first: first.to_owned(),
+                    second: second.to_owned(),
+                };
+            }
+            Self::Resolve(error) => error,
+        };
+        let target = request.target.clone();
         match error {
             Failure::Import(issue) => {
                 let source_file = issue.source.to_owned();
@@ -1140,7 +1209,7 @@ impl Collation<'_> {
                     },
                     Refusal::StandardMismatch(table) => CollateError::StandardMismatch {
                         source_file,
-                        ours: self.request.standard.clone(),
+                        ours: request.standard.clone(),
                         module,
                         provider: table.target.clone(),
                         theirs: table.standard.clone(),
@@ -1149,7 +1218,7 @@ impl Collation<'_> {
             }
             Failure::Cycle(cycle) => {
                 let around = cycle.iter().chain(cycle.first());
-                let declared = around.filter_map(|&source| self.scanned[source].declares.as_ref());
+                let declared = around.filter_map(|&source| scanned[source].declares.as_ref());
                 let names: Vec<&str> = declared.map(|(name, _)| name.as_str()).collect();
                 CollateError::Cycle {
                     target,
@@ -1428,7 +1497,7 @@ build /app/main.cc.o: dyndep | /base/base.cppm.o.pcm /greet/greet.cppm.o.pcm /gr
             let provider = target(&dir, name, &[("m.cppm", Some(module), &[])], &[]);
             collate(&dir, &provider).unwrap();
         }
-        let consumer = target(
+        let mut consumer = target(
             &dir,
             "t",
             &[],
@@ -1439,11 +1508,14 @@ build /app/main.cc.o: dyndep | /base/base.cppm.o.pcm /greet/greet.cppm.o.pcm /gr
                 ("last", true),
             ],
         );
-        assert!(matches!(
-            collate(&dir, &consumer),
-            Err(CollateError::DeclaredTwice { module, first, second })
-                if module == "z" && first == "first:first" && second == "third:third"
-        ));
+        for standard in ["c++20", ""] {
+            consumer.standard = standard.to_owned();
+            assert!(matches!(
+                collate(&dir, &consumer),
+                Err(CollateError::DeclaredTwice { module, first, second })
+                    if module == "z" && first == "first:first" && second == "third:third"
+            ));
+        }
     }
 
     #[test]
