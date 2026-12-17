@@ -34,7 +34,7 @@ use self::lowering::{
     link_closure, loaded_libraries, object_path, promote_dir, resolve_target_dep_edge,
     topo_sort_targets,
 };
-use self::sources::{Place, SourceKind, check_sources, classify};
+use self::sources::{Place, SourceKind, check_manifest_sources, classify};
 #[cfg(verus_only)]
 pub use self::sources::{placed_at, planned};
 
@@ -1626,8 +1626,8 @@ fn emit_actions(
         }
         let assembler = req.dialect.assembly_syntax(req.toolchain.lead().path());
         assert_eq!(
-            check_sources(
-                target.sources_for(&req.platform),
+            check_manifest_sources(
+                (&target.sources, &target.conditional_sources, &req.platform),
                 reported,
                 (manifest_dir, out_dir.as_path()),
                 &places,

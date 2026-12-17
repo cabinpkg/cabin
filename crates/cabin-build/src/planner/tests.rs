@@ -3983,7 +3983,14 @@ fn graph_with_mixed_sources() -> PackageGraph {
 
 #[test]
 fn placement_checks_the_compiler_of_each_language() {
-    let graph = graph_with_mixed_sources();
+    let mut graph = graph_with_mixed_sources();
+    let mixed = &mut graph.packages[0].package.targets[0];
+    mixed
+        .conditional_sources
+        .push(cabin_core::ConditionalSources {
+            condition: cabin_core::Condition::parse_cfg(r#"cfg(family = "unix")"#).unwrap(),
+            sources: vec![mixed.sources.pop().unwrap()],
+        });
     let tools = toolchain_with_cc();
     let request = plan_request(&graph, &tools, "/abs/mixed/build");
     let actions = plan(&request).unwrap().actions;
@@ -3996,12 +4003,16 @@ fn placement_checks_the_compiler_of_each_language() {
         action: i,
         input: i,
     });
-    let check = |actions: &[BuildAction], reported| {
-        check_sources(
-            target.sources_for(&request.platform),
+    let check = |actions: &[BuildAction], reported, places: &[Place]| {
+        check_manifest_sources(
+            (
+                &target.sources,
+                &target.conditional_sources,
+                &request.platform,
+            ),
             reported,
             dirs,
-            &places,
+            places,
             actions,
             &tools,
             None,
@@ -4011,9 +4022,11 @@ fn placement_checks_the_compiler_of_each_language() {
         sources: vec!["src/c_part.c".into()],
         ..Default::default()
     };
-    assert_eq!(check(&actions, None), None);
+    assert_eq!(check(&actions, None, &places), None);
+    assert_eq!(check(&actions, Some(&report), &places), Some(2));
     // The manifest's object does not cover the same path under the script output directory.
-    assert_eq!(check(&actions, Some(&report)), Some(2));
+    let reused = [places[0], places[1], places[0]];
+    assert_eq!(check(&actions, Some(&report), &reused), Some(2));
 
     for (i, tag) in ["CC", "CXX"].into_iter().enumerate() {
         let mut wrong = actions.clone();
@@ -4022,7 +4035,7 @@ fn placement_checks_the_compiler_of_each_language() {
         };
         assert_eq!(compile.description, format!("{tag} {}", compile.object));
         compile.compiler = "other-compiler".into();
-        assert_eq!(check(&wrong, None), Some(i));
+        assert_eq!(check(&wrong, None, &places), Some(i));
     }
 }
 

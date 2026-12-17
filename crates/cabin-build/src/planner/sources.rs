@@ -3,9 +3,12 @@
 //! before it goes on to the next target, with a Verus proof of what an
 //! accepted target has.
 
+use cabin_core::model::Sources;
+#[cfg(verus_only)]
+use cabin_core::model::{matching_sources, platform_rows};
 use cabin_core::{
-    AssemblySyntax, ResolvedToolchain, SourceLanguage, classify_assembly, classify_source,
-    is_module_source,
+    AssemblySyntax, ConditionalSources, ResolvedToolchain, SourceLanguage, TargetPlatform,
+    classify_assembly, classify_source, is_module_source,
 };
 #[cfg(verus_only)]
 use cabin_core::{
@@ -255,6 +258,31 @@ fn map_sources<I: Iterator, T, F: FnMut(I::Item) -> T>(iter: I, f: F) -> (values
         },
 {
     iter.map(f).collect()
+}
+
+/// Check the manifest's unconditional and matching conditional sources,
+/// then the script's report, against this target's actions. The manifest
+/// parser restricts source conditions to platform predicates.
+pub(super) fn check_manifest_sources<'a>(
+    declared: (&'a [Utf8PathBuf], &'a [ConditionalSources], &'a TargetPlatform),
+    reported: Option<&'a BuildScriptOutput>,
+    dirs: (&Utf8Path, &Utf8Path),
+    places: &[Place],
+    actions: &[BuildAction],
+    tools: &ResolvedToolchain,
+    assembler: Option<AssemblySyntax>,
+) -> (first: Option<usize>)
+    ensures
+        platform_rows(declared.1@) ==> exists|sources: Seq<Source>| {
+            &&& #[trigger] requested(
+                sources, declared.0@.as_ref() + matching_sources(declared.1@, 0, *declared.2),
+                reported, dirs,
+            )
+            &&& placement_result(sources, places@, actions@, *tools, assembler, first)
+        },
+{
+    let paths = Sources::new(declared.0, declared.1, declared.2);
+    check_sources(paths, reported, dirs, places, actions, tools, assembler)
 }
 
 /// Check a fresh enumeration, independent of the prepared objects.
