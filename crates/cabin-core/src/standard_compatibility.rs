@@ -666,6 +666,7 @@ impl<S: crate::language_standard::StandardLevel> std::fmt::Display for Requireme
 /// D6: `kind(t)` - whether a dependency target has translation
 /// units of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verus_verify]
 pub enum DependencyKind {
     /// The target compiles translation units.
     Compiled,
@@ -680,6 +681,7 @@ pub enum DependencyKind {
 /// `Some` exactly when the target itself implements the language - a
 /// package-level implementation default alone never populates it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verus_verify]
 pub struct DependencyAttributes {
     /// D6: `kind(t)`.
     pub kind: DependencyKind,
@@ -708,6 +710,7 @@ pub struct DependencyAttributes {
 /// declaring an interface standard there replaces it and can admit
 /// levels: the laws that requirements only grow do not cover that edit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verus_verify]
 pub enum ReqOfSource {
     /// Row 1: the explicit interface declaration `"none"`.
     DeclaredNone,
@@ -724,19 +727,83 @@ pub enum ReqOfSource {
     CrossLanguageDefault,
 }
 
+verus! {
+
+/// D9. Keep the endpoints and shape, even when a bounded interval
+/// happens to accept exactly the same levels as a minimum.
+pub open spec fn interface_rule<S: Ord>(
+    kind: DependencyKind,
+    decl: Option<InterfaceRequirement<S>>,
+    implementation: Option<S>,
+    absent: Requirement<S>,
+    r: Requirement<S>,
+) -> bool {
+    match decl {
+        Some(InterfaceRequirement::None) => r is Forbidden,
+        Some(InterfaceRequirement::Requirement(d)) => match d.bounds() {
+            (lo, None) => r == Requirement::Min(lo),
+            (lo, Some(hi)) => if at_most(lo, hi) {
+                r matches Requirement::Bounded(b) && b.low() == lo && b.high() == hi
+            } else {
+                r is Forbidden
+            },
+        },
+        None => match implementation {
+            None => r == absent,
+            Some(level) => if kind is HeaderOnly {
+                r == Requirement::Min(level)
+            } else {
+                r is Unconstrained
+            },
+        },
+    }
+}
+
+/// A declaration wins even if inference would give the same requirement.
+pub open spec fn rule_source<S>(
+    kind: DependencyKind,
+    decl: Option<InterfaceRequirement<S>>,
+    implementation: Option<S>,
+) -> ReqOfSource {
+    if decl is Some {
+        if decl.unwrap() is None { ReqOfSource::DeclaredNone } else { ReqOfSource::Declared }
+    } else if implementation is None {
+        ReqOfSource::CrossLanguageDefault
+    } else if kind is HeaderOnly {
+        ReqOfSource::HeaderOnlyInference
+    } else {
+        ReqOfSource::CompiledNoDeclaration
+    }
+}
+
+} // verus!
+
 /// D9: `ReqOf(d, C)`.  Shares rows 1-4 with the C++ side and
 /// lands on row 6 - the strict C++-to-C default `forbidden` - when
 /// the target neither declares a C interface nor implements C.
 #[must_use]
+#[verus_spec(r =>
+    ensures
+        r.valid(),
+        interface_rule(dependency.kind, dependency.decl_c, dependency.impl_c, Requirement::Forbidden, r),
+)]
 pub fn req_of_c(dependency: &DependencyAttributes) -> Requirement<CStandard> {
     req_of_c_with_source(dependency).0
 }
 
 /// D9: `ReqOf(d, C)` together with the row that produced it.
 #[must_use]
+#[verus_spec(result =>
+    ensures
+        result.0.valid(),
+        interface_rule(dependency.kind, dependency.decl_c, dependency.impl_c,
+            Requirement::Forbidden, result.0),
+        result.1 == rule_source(dependency.kind, dependency.decl_c, dependency.impl_c),
+)]
 pub fn req_of_c_with_source(
     dependency: &DependencyAttributes,
 ) -> (Requirement<CStandard>, ReqOfSource) {
+    proof! { lemma_exact_levels(); }
     req_of(
         dependency.kind,
         dependency.decl_c,
@@ -750,15 +817,28 @@ pub fn req_of_c_with_source(
 /// when the target neither declares a C++ interface nor implements
 /// C++.
 #[must_use]
+#[verus_spec(r =>
+    ensures
+        r.valid(),
+        interface_rule(dependency.kind, dependency.decl_cxx, dependency.impl_cxx, Requirement::Unconstrained, r),
+)]
 pub fn req_of_cxx(dependency: &DependencyAttributes) -> Requirement<CxxStandard> {
     req_of_cxx_with_source(dependency).0
 }
 
 /// D9: `ReqOf(d, C++)` together with the row that produced it.
 #[must_use]
+#[verus_spec(result =>
+    ensures
+        result.0.valid(),
+        interface_rule(dependency.kind, dependency.decl_cxx, dependency.impl_cxx,
+            Requirement::Unconstrained, result.0),
+        result.1 == rule_source(dependency.kind, dependency.decl_cxx, dependency.impl_cxx),
+)]
 pub fn req_of_cxx_with_source(
     dependency: &DependencyAttributes,
 ) -> (Requirement<CxxStandard>, ReqOfSource) {
+    proof! { lemma_exact_levels(); }
     req_of(
         dependency.kind,
         dependency.decl_cxx,
@@ -769,6 +849,12 @@ pub fn req_of_cxx_with_source(
 
 /// D9 rows 1-4, shared by both languages; `absent_default` is
 /// the language-specific row 5/6 outcome for `decl = ⊥`, `impl = ⊥`.
+#[verus_spec(result =>
+    ensures
+        obeys_cmp::<S>() ==> interface_rule(kind, decl, implementation, absent_default, result.0),
+        obeys_cmp::<S>() && absent_default.valid() ==> result.0.valid(),
+        result.1 == rule_source(kind, decl, implementation),
+)]
 fn req_of<S: Copy + Ord>(
     kind: DependencyKind,
     decl: Option<InterfaceRequirement<S>>,
