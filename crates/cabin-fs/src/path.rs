@@ -9,6 +9,7 @@
 //! stays with the caller.
 
 use std::path::{Component, Path};
+use vstd::prelude::*;
 
 /// Returns true when `path` is relative and every component is
 /// `Normal` or `CurDir`.
@@ -27,19 +28,42 @@ pub fn is_safe_relative_path(path: &Path) -> bool {
         .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
 }
 
+verus! {
+
+pub open spec fn single_component(value: Seq<char>) -> bool {
+    &&& value.len() > 0
+    &&& value != "."@
+    &&& value != ".."@
+    &&& !value.contains('/')
+    &&& !value.contains('\\')
+}
+
 /// Returns true when `value` is a single, non-empty path component
 /// suitable for matching against one segment of a relative path.
 ///
 /// Rejects the empty string, `.`, `..`, and any value containing a
 /// `/` or `\`.  Intended for fields like an archive `strip_prefix`
 /// that must name exactly one directory level.
-pub fn is_safe_single_component(value: &str) -> bool {
-    !value.is_empty()
-        && value != "."
-        && value != ".."
-        && !value.contains('/')
-        && !value.contains('\\')
+pub fn is_safe_single_component(value: &str) -> (safe: bool)
+    ensures safe == single_component(value@),
+{
+    if value.is_empty() || value == "." || value == ".." {
+        return false;
+    }
+    for ch in chars: value.chars()
+        invariant
+            chars.seq() == value@,
+            forall|i: int| 0 <= i < chars.index() ==> value@[i] != '/' && value@[i] != '\\',
+    {
+        if ch == '/' || ch == '\\' {
+            assert(value@[chars.index()] == ch);
+            return false;
+        }
+    }
+    true
 }
+
+} // verus!
 
 /// Reserved DOS device names.  Windows resolves any path component
 /// whose stem (the text before the first `.`, less trailing spaces)

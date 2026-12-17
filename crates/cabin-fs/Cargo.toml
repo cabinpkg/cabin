@@ -13,6 +13,7 @@ name = "cabin_fs"
 [dependencies]
 atomic-write-file = { workspace = true }
 dunce = { workspace = true }
+vstd = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
@@ -22,3 +23,6 @@ assert_fs = { workspace = true }
 
 [lints]
 workspace = true
+
+[package.metadata.verus]
+verify = true

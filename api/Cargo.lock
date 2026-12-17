@@ -125,6 +125,7 @@ dependencies = [
  "atomic-write-file",
  "dunce",
  "libc",
+ "vstd",
 ]
 
 [[package]]
