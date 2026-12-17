@@ -3982,6 +3982,37 @@ fn graph_with_mixed_sources() -> PackageGraph {
 }
 
 #[test]
+fn shared_sources_feed_each_targets_own_archive() {
+    let sources = ["src/common.c", "src/common.cc", "src/common.S"];
+    let package = Package::new(
+        pkg_name("mixed"),
+        version(),
+        vec![
+            target("one", TargetKind::Library, &sources, &[]),
+            target("two", TargetKind::Library, &sources, &[]),
+        ],
+        Vec::new(),
+    )
+    .unwrap();
+    let graph = single_package_graph(package, "/abs/mixed");
+    let tools = toolchain_with_cc();
+    let bg = plan(&plan_request(&graph, &tools, "/abs/mixed/build")).unwrap();
+    let archives: Vec<_> = bg
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            BuildAction::Archive(a) => Some(&a.inputs),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(archives.len(), 2);
+    for inputs in &archives {
+        assert_eq!(inputs.len(), sources.len());
+    }
+    assert!(archives[0].iter().all(|obj| !archives[1].contains(obj)));
+}
+
+#[test]
 fn placement_checks_the_compiler_of_each_language() {
     let mut graph = graph_with_mixed_sources();
     let mixed = &mut graph.packages[0].package.targets[0];

@@ -165,6 +165,16 @@ pub enum Place {
     At { action: usize, input: usize },
 }
 
+/// The current target's actions, including its final archive or link
+/// once emitted. An out-of-range start cannot witness any placement.
+pub(super) fn target_actions(actions: &[BuildAction], first: usize) -> (target: &[BuildAction])
+    ensures
+        first <= actions.len() ==> target@ == actions@.subrange(first as int, actions.len() as int),
+        first > actions.len() ==> target.len() == 0,
+{
+    actions.get(first..).unwrap_or(&[])
+}
+
 /// Whether `action` makes the object of a source: a compile in object
 /// mode, or an assemble.
 pub open spec fn makes_object(action: BuildAction) -> bool {

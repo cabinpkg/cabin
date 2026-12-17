@@ -781,6 +781,9 @@ fn emit_actions(
             continue;
         }
 
+        // Another target may compile the same path with different flags.
+        // A placement can only refer to an action of this target.
+        let first_action = actions.len();
         let mut prepared: Vec<PreparedSource> = Vec::new();
         let mut assembly: Vec<PreparedAssembly> = Vec::new();
         // Instruction sets mean nothing off x86, like a non-matching
@@ -1321,7 +1324,7 @@ fn emit_actions(
             compile.clang_depfile =
                 req.clang_cl.contains(&ps.language) && req.compiler_wrapper.is_none();
             places[ps.index] = Place::At {
-                action: actions.len(),
+                action: sources::target_actions(&actions, first_action).len(),
                 input: objects.len(),
             };
             objects.push(ps.object.clone());
@@ -1415,7 +1418,7 @@ fn emit_actions(
                 continue;
             };
             places[asm.index] = Place::At {
-                action: actions.len(),
+                action: sources::target_actions(&actions, first_action).len(),
                 input: objects.len(),
             };
             actions.push(BuildAction::Assemble(AssembleAction {
@@ -1633,7 +1636,10 @@ fn emit_actions(
                 reported,
                 (manifest_dir, out_dir.as_path()),
                 &places,
-                (&actions, &standard_violations),
+                (
+                    sources::target_actions(&actions, first_action),
+                    &standard_violations,
+                ),
                 req.toolchain,
                 assembler,
             ),
