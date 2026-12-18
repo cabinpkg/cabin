@@ -1,12 +1,17 @@
 //! The command line Ninja hands to `CreateProcess` on Windows, with a
 //! Verus proof that the C runtime's argument rules (modeled in
-//! `cabin_driver::argv_model`) split it back into the arguments it was
-//! made from.
+//! `cabin_driver::argv_model`) and its special program-name rule
+//! recover the original argv. This assumes that the launch preserves
+//! the command text through any code-page conversion. Executable
+//! lookup and the OS command length limit are outside the model.
 
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
-use cabin_driver::argv_model::splits_to;
+use cabin_driver::argv_model::{
+    body, lemma_quoted_reads_back, lemma_rep_push, plain, quoted, read, rep, scan, special,
+    splits_to,
+};
 #[cfg(verus_only)]
 use cabin_driver::dialect::{arg_texts, rsp_line};
 use cabin_driver::join_args;
@@ -18,6 +23,160 @@ verus! {
 
 pub open spec fn has_nul(s: Seq<char>) -> bool {
     exists|i: int| 0 <= i < s.len() && (#[trigger] s[i]) == '\0'
+}
+
+/// A nonempty program with no embedded quote. Backslashes are literal
+/// in the program token, so a trailing one must not be doubled before a
+/// closing quote. A path to an executable cannot end in a separator.
+pub open spec fn program_name(name: Seq<char>) -> bool {
+    &&& name.len() > 0
+    &&& !name.contains('"')
+    &&& plain(name) || name.last() != '\\'
+}
+
+/// The two program forms Cabin emits, under the Universal CRT's
+/// `parse_command_line` rules. In a bare name a space or tab ends the
+/// token. Between quotes every character up to the closing quote is
+/// literal, including backslashes. Only the remaining arguments use
+/// the backslash and quote rules of `splits_to`.
+pub open spec fn command_splits_to(line: Seq<char>, args: Seq<Seq<char>>) -> bool {
+    &&& !line.contains('\0')
+    &&& line.len() > 0 && args.len() > 0
+    &&& {
+        let name = args[0];
+        let enclosed = line[0] == '"';
+        let end: int = name.len() + if enclosed { 2int } else { 0int };
+        &&& name.len() > 0 && !name.contains('"')
+        &&& end <= line.len()
+        &&& if enclosed {
+            line.take(end) == seq!['"'] + name + seq!['"']
+        } else {
+            !name.contains(' ') && !name.contains('\t') && line.take(end) == name
+        }
+        &&& if args.len() == 1 {
+            end == line.len()
+        } else {
+            end < line.len() && line[end] == ' ' && splits_to(
+                line.skip(end + 1),
+                args.skip(1),
+            )
+        }
+    }
+}
+
+proof fn lemma_slashes_no_nul(k: nat)
+    ensures !rep('\\', k).contains('\0'),
+    decreases k,
+{
+    broadcast use vstd::seq_lib::lemma_seq_concat_contains_all_elements;
+    if k > 0 {
+        lemma_slashes_no_nul((k - 1) as nat);
+    }
+}
+
+proof fn lemma_body_no_nul(s: Seq<char>, k: nat)
+    requires !s.contains('\0'),
+    ensures !body(s, k).contains('\0'),
+    decreases s.len(),
+{
+    broadcast use vstd::seq_lib::lemma_seq_concat_contains_all_elements;
+    if s.len() == 0 {
+        lemma_slashes_no_nul(2 * k);
+    } else {
+        vstd::seq_lib::lemma_seq_skip_contains(s, 1, '\0');
+        if s[0] == '\\' {
+            lemma_body_no_nul(s.skip(1), k + 1);
+        } else {
+            lemma_slashes_no_nul(if s[0] == '"' { 2 * k + 1 } else { k });
+            lemma_body_no_nul(s.skip(1), 0);
+        }
+    }
+}
+
+proof fn lemma_line_no_nul(args: Seq<Seq<char>>)
+    requires forall|i: int| 0 <= i < args.len() ==> !(#[trigger] args[i]).contains('\0'),
+    ensures !rsp_line(true, args).contains('\0'),
+    decreases args.len(),
+{
+    broadcast use vstd::seq_lib::lemma_seq_concat_contains_all_elements;
+    if args.len() > 0 {
+        lemma_body_no_nul(args[0], 0);
+        assert(!quoted(args[0]).contains('\0'));
+        if args.len() > 1 {
+            assert forall|i: int| 0 <= i < args.skip(1).len() implies
+                !(#[trigger] args.skip(1)[i]).contains('\0') by {
+                assert(args.skip(1)[i] == args[i + 1]);
+            }
+            lemma_line_no_nul(args.skip(1));
+        }
+    }
+}
+
+// No quote in the name, no backslash at the end: the program passes
+// through unchanged inside the quotes.
+proof fn lemma_literal_body(s: Seq<char>, k: nat)
+    requires
+        !s.contains('"'),
+        if s.len() > 0 { s.last() != '\\' } else { k == 0 },
+    ensures
+        body(s, k) == rep('\\', k) + s + seq!['"'],
+    decreases s.len(),
+{
+    if s.len() > 0 {
+        vstd::seq_lib::lemma_seq_skip_contains(s, 1, '"');
+        if s[0] == '\\' {
+            lemma_literal_body(s.skip(1), k + 1);
+            lemma_rep_push('\\', k);
+            assert(rep('\\', k + 1) + s.skip(1) =~= rep('\\', k) + s);
+        } else {
+            lemma_literal_body(s.skip(1), 0);
+            assert(rep('\\', k) + s + seq!['"'] =~= rep('\\', k) + seq![s[0]] + body(s.skip(1), 0));
+        }
+    }
+}
+
+proof fn lemma_command(line: Seq<char>, args: Seq<Seq<char>>)
+    requires
+        args.len() > 0,
+        program_name(args[0]),
+        !line.contains('\0'),
+        line == rsp_line(true, args),
+        splits_to(line, args),
+    ensures
+        command_splits_to(line, args),
+{
+    let name = args[0];
+    let q = quoted(name);
+    let rest = if args.len() == 1 { seq![] } else { seq![' '] + rsp_line(true, args.skip(1)) };
+    assert(line =~= q + rest);
+    lemma_quoted_reads_back(name);
+    assert(read(q + rest) == (name, q.len()));
+    assert(line.take(q.len() as int) =~= q);
+    if plain(name) {
+        assert(!special(name[0]));
+        assert(!name.contains(' ') && !name.contains('\t'));
+    } else {
+        lemma_literal_body(name, 0);
+        assert(q =~= seq!['"'] + name + seq!['"']);
+    }
+}
+
+// The quoted directory suffix is doubled for an ordinary argument;
+// the program scanner would copy both backslashes.
+proof fn lemma_program_examples()
+    ensures
+        program_name(seq!['a', ' ', '\\', 'b']),
+        command_splits_to(seq!['"', 'a', ' ', '\\', 'b', '"', ' ', '"', '"'],
+            seq![seq!['a', ' ', '\\', 'b'], seq![]]),
+        command_splits_to(seq!['c', 'l'], seq![seq!['c', 'l']]),
+        !command_splits_to(seq!['"', 'a', ' ', '\\', '\\', '"'], seq![seq!['a', ' ', '\\']]),
+{
+    let spaced = seq!['"', 'a', ' ', '\\', 'b', '"', ' ', '"', '"'];
+    assert(spaced.take(6) =~= seq!['"'] + seq!['a', ' ', '\\', 'b'] + seq!['"']);
+    assert(spaced.skip(7) =~= seq!['"', '"']);
+    assert(seq!['c', 'l'].take(2) =~= seq!['c', 'l']);
+    reveal_with_fuel(scan, 3);
+    reveal_with_fuel(splits_to, 2);
 }
 
 /// Whether `arg` holds a NUL.
@@ -52,8 +211,8 @@ fn contains_nul(arg: &str) -> (nul: bool)
 /// and otherwise `join_args`'s line: `windows_quote_arg`'s spelling of
 /// each argument, one space between them.  That line splits back into
 /// the arguments, in order, under the model's rules for arguments
-/// (`splits_to`).  The program name, the first token, is read by other
-/// rules; the statement applies the argument rules to it as well.
+/// (`splits_to`). With a program satisfying `program_name` it also
+/// splits back under the separate first-token rule (`command_splits_to`).
 pub fn windows_join(args: &[String]) -> (r: Result<String, NinjaError>)
     ensures
         match r {
@@ -61,6 +220,9 @@ pub fn windows_join(args: &[String]) -> (r: Result<String, NinjaError>)
                 &&& forall|i: int| 0 <= i < args@.len() ==> !has_nul(#[trigger] args@[i]@)
                 &&& out@ == rsp_line(true, arg_texts(args@))
                 &&& splits_to(out@, arg_texts(args@))
+                &&& !has_nul(out@)
+                &&& args@.len() > 0 && program_name(args@[0]@)
+                    ==> command_splits_to(out@, arg_texts(args@))
             },
             Err(_) => exists|i: int| 0 <= i < args@.len() && has_nul((#[trigger] args@[i])@),
         },
@@ -77,7 +239,18 @@ pub fn windows_join(args: &[String]) -> (r: Result<String, NinjaError>)
         }
         i += 1;
     }
-    Ok(join_args(true, args))
+    let line = join_args(true, args);
+    proof {
+        let words = arg_texts(args@);
+        assert forall|j: int| 0 <= j < words.len() implies !(#[trigger] words[j]).contains('\0') by {
+            assert(words[j] == args@[j]@);
+        }
+        lemma_line_no_nul(words);
+        if words.len() > 0 && program_name(words[0]) {
+            lemma_command(line@, words);
+        }
+    }
+    Ok(line)
 }
 
 } // verus!
