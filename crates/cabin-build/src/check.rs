@@ -874,6 +874,7 @@ fn check_actions(actions: Vec<BuildAction>, dirs: &[PathBuf]) -> (check: (
     ensures
         checked(actions@, dirs@, check.0@, check.1@),
         checks_sources(actions@, dirs@, check.0@, check.1@),
+        checks_target_sources(actions@, dirs@, check.0@, check.1@),
         checks_declarations(actions@, dirs@, check.1@),
         forall|c: CompileAction| #[trigger] check.0@.contains(BuildAction::Compile(c))
             ==> lowering_from(actions@, c),
@@ -1052,6 +1053,7 @@ fn check_actions(actions: Vec<BuildAction>, dirs: &[PathBuf]) -> (check: (
                 }
             }
         }
+        lemma_check_targets(all, dirs@, kept@, defaults@);
     }
     (kept, defaults)
 }
@@ -1087,6 +1089,58 @@ pub open spec fn checks_sources(
         ==> (actions[action] matches BuildAction::Compile(compile) ==>
             (wanted_compile(compile, dirs) ==>
             exists|k: int| #[trigger] source_checked(source, compile, check, defaults, k)))
+}
+
+/// A placement is relative to one target. The corresponding check
+/// builds the edge's output by default: the interface compile's object
+/// or the syntax check's stamp.
+pub open spec fn checks_target_sources(
+    actions: Seq<BuildAction>,
+    dirs: Seq<PathBuf>,
+    check: Seq<BuildAction>,
+    defaults: Seq<Utf8PathBuf>,
+) -> bool {
+    forall|source: Utf8PathBuf, start: int, end: int, action: int, input: int|
+        0 <= start <= end <= actions.len()
+        && #[trigger] placed_at(source, actions.subrange(start, end), action, input)
+        ==> (actions[start + action] matches BuildAction::Compile(compile) ==>
+            (wanted_compile(compile, dirs) ==> exists|k: int| {
+                &&& #[trigger] source_checked(source, compile, check, defaults, k)
+                &&& edge_outputs(check[k]).len() == 1
+                &&& defaults.contains(edge_outputs(check[k])[0])
+            }))
+}
+
+proof fn lemma_check_targets(
+    actions: Seq<BuildAction>,
+    dirs: Seq<PathBuf>,
+    check: Seq<BuildAction>,
+    defaults: Seq<Utf8PathBuf>,
+)
+    requires checks_sources(actions, dirs, check, defaults),
+    ensures checks_target_sources(actions, dirs, check, defaults),
+{
+    assert forall|source: Utf8PathBuf, start: int, end: int, action: int, input: int|
+        0 <= start <= end <= actions.len()
+        && #[trigger] placed_at(source, actions.subrange(start, end), action, input)
+        implies (actions[start + action] matches BuildAction::Compile(compile) ==>
+            (wanted_compile(compile, dirs) ==> exists|k: int| {
+                &&& #[trigger] source_checked(source, compile, check, defaults, k)
+                &&& edge_outputs(check[k]).len() == 1
+                &&& defaults.contains(edge_outputs(check[k])[0])
+            })) by {
+        let target = actions.subrange(start, end);
+        assert(target[action] == actions.take(end)[start + action]);
+        assert(target.last() == actions.take(end).last());
+        assert(placed_at(source, actions.take(end), start + action, input));
+        if let BuildAction::Compile(compile) = actions[start + action] {
+            if wanted_compile(compile, dirs) {
+                let k = choose|k: int| #[trigger] source_checked(source, compile, check, defaults, k);
+                assert(edge_outputs(check[k]).len() == 1);
+                assert(defaults.contains(edge_outputs(check[k])[0]));
+            }
+        }
+    }
 }
 
 /// What a check runs of a source the planner placed
@@ -1236,6 +1290,7 @@ fn check_violations(
     ensures
         checked(graph.actions@, selected_pkg_dirs@, check.actions@, check.default_outputs@),
         checks_sources(graph.actions@, selected_pkg_dirs@, check.actions@, check.default_outputs@),
+        checks_target_sources(graph.actions@, selected_pkg_dirs@, check.actions@, check.default_outputs@),
         checks_declarations(graph.actions@, selected_pkg_dirs@, check.default_outputs@),
         forall|c: CompileAction| #[trigger] check.actions@.contains(BuildAction::Compile(c))
             ==> lowering_from(graph.actions@, c),
