@@ -1,10 +1,10 @@
 //! The file header and the statements the writer emits.
 //!
-//! A `build` statement: its first line and its
-//! bindings, with a Verus proof that Ninja's parser (modeled in
-//! `crate::manifest_model`) expands each path back in the list the edge
-//! has it in and each binding under the name it was written by; and
-//! the statements of a graph, one for each action in order, each of
+//! The Verus proof uses the Ninja parser in `crate::manifest_model`.
+//! For each `build` statement the parser expands every path back in its
+//! original list and gives each bound name its last supplied value.
+//!
+//! The proof covers the statements of a graph, one for each action in order, each of
 //! the edge [`cabin_driver::lower()`] gives that action or the
 //! `/showIncludes` form of it, with the bindings the writer answers
 //! for that edge; and, of a source `cabin_build`'s planner placed in a
@@ -1693,6 +1693,68 @@ pub open spec fn statement_of(action: LoweredAction, bindings: Seq<(Variable, St
     Statement { line: build_line_of(action), bindings: bound(named(action.kind, bindings)) }
 }
 
+/// Edge bindings override the file even when the last value is empty.
+/// This is edge scope, before a rule supplies any fallback.
+pub open spec fn resolves(
+    pairs: Seq<(Seq<char>, Seq<Unit>)>, supplied: Seq<(Seq<char>, Seq<char>)>,
+    file: spec_fn(Seq<char>) -> Seq<char>, name: Seq<char>,
+) -> bool {
+    let matching = supplied.filter(|p: (Seq<char>, Seq<char>)| p.0 == name);
+    &&& binds(pairs, name) == (matching.len() > 0)
+    &&& edge_env(pairs, file)(name)
+        == if matching.len() > 0 { matching.last().1 } else { file(name) }
+}
+
+pub open spec fn resolved(statement: Statement, supplied: Seq<(Seq<char>, Seq<char>)>) -> bool {
+    forall|file: spec_fn(Seq<char>) -> Seq<char>, name: Seq<char>|
+        #[trigger] resolves(statement.bindings, supplied, file, name)
+}
+
+proof fn lemma_resolution(
+    supplied: Seq<(Seq<char>, Seq<char>)>, file: spec_fn(Seq<char>) -> Seq<char>, name: Seq<char>,
+)
+    ensures
+        resolves(bound(supplied), supplied, file, name),
+    decreases supplied.len(),
+{
+    reveal(Seq::filter);
+    let pairs = bound(supplied);
+    if supplied.len() > 0 {
+        let before = supplied.drop_last();
+        assert(pairs.drop_last() =~= bound(before));
+        assert(pairs.last() == (supplied.last().0, units(supplied.last().1, false)));
+        if supplied.last().0 == name {
+            lemma_eval_units(supplied.last().1, false, file);
+            assert(pairs[pairs.len() - 1].0 == name);
+        } else {
+            lemma_resolution(before, file, name);
+            assert(binds(pairs, name) == binds(pairs.drop_last(), name)) by {
+                if binds(pairs, name) {
+                    let i = choose|i: int| 0 <= i < pairs.len() && (#[trigger] pairs[i]).0 == name;
+                    assert(pairs.drop_last()[i].0 == name);
+                }
+                if binds(pairs.drop_last(), name) {
+                    let i = choose|i: int| 0 <= i < pairs.drop_last().len()
+                        && (#[trigger] pairs.drop_last()[i]).0 == name;
+                    assert(pairs[i].0 == name);
+                }
+            }
+        }
+    }
+}
+
+proof fn lemma_resolved(action: LoweredAction, bindings: Seq<(Variable, String)>)
+    ensures
+        resolved(statement_of(action, bindings), named(action.kind, bindings)),
+{
+    let statement = statement_of(action, bindings);
+    let supplied = named(action.kind, bindings);
+    assert forall|file: spec_fn(Seq<char>) -> Seq<char>, name: Seq<char>|
+        #[trigger] resolves(statement.bindings, supplied, file, name) by {
+        lemma_resolution(supplied, file, name);
+    }
+}
+
 /// The edge cannot change what a reference to `pipe` means.
 proof fn lemma_pipe_stands(
     kind: LoweredActionKind, bindings: Seq<(Variable, String)>,
@@ -1905,6 +1967,7 @@ pub fn write_statement(
                 &&& edge_spellable(*action)
                 &&& values_spellable(bindings@)
                 &&& expanded(statement_of(*action, bindings@), *action)
+                &&& resolved(statement_of(*action, bindings@), named(action.kind, bindings@))
                 &&& final(out)@ == old(out)@ + statement_text(*action, bindings@)
                 &&& rule_wraps(action.kind) ==> !binds(
                     statement_of(*action, bindings@).bindings,
@@ -1952,6 +2015,7 @@ pub fn write_statement(
         assert(bindings@.take(bindings@.len() as int) =~= bindings@);
         assert(final(out)@ =~= old(out)@ + statement_text(*action, bindings@));
         lemma_paths_of(*action, bindings@);
+        lemma_resolved(*action, bindings@);
         if action.outputs@.len() > 0 {
             lemma_statement_reads(*action, bindings@);
         }
@@ -2249,6 +2313,9 @@ pub fn write_statements<G, S, T, B>(
         r is Ok ==> exists|edges: Seq<LoweredAction>, bindings: Seq<Seq<(Variable, String)>>|
             #![trigger written(dialect, translate, bind, actions@, edges, bindings)]
             written(dialect, translate, bind, actions@, edges, bindings)
+                && (forall|i: int| 0 <= i < edges.len() ==> #[trigger] resolved(
+                    statement_of(edges[i], bindings[i]), named(edges[i].kind, bindings[i]),
+                ))
                 && placements_written(actions@, edges)
                 && target_paths_written(actions@, edges)
                 && writes_apart(actions@, edges)
@@ -2342,6 +2409,11 @@ pub fn write_statements<G, S, T, B>(
     }
     proof {
         assert(actions@.take(i as int) =~= actions@);
+        assert forall|j: int| 0 <= j < edges.len() implies #[trigger] resolved(
+            statement_of(edges[j], bindings[j]), named(edges[j].kind, bindings[j]),
+        ) by {
+            lemma_resolved(edges[j], bindings[j]);
+        }
         lemma_placements_written(dialect, translate, bind, actions@, edges, bindings);
         lemma_target_paths_written(actions@, edges);
         lemma_writes_apart(dialect, translate, bind, actions@, edges, bindings);
@@ -2587,6 +2659,21 @@ mod tests {
         ];
         write_statement(&mut manifest, &action, &bindings).unwrap();
 
+        manifest.push_str("checkcmd = inherited\nrule c_check\n  command = stamp [$checkcmd]\n");
+        let mut check = LoweredAction {
+            kind: LoweredActionKind::SyntaxCheckC,
+            outputs: paths(&["empty"]),
+            dyndep: None,
+            ..action
+        };
+        let overriding = [
+            (Variable::Command, "overridden".to_owned()),
+            (Variable::Command, String::new()),
+        ];
+        write_statement(&mut manifest, &check, &overriding).unwrap();
+        check.outputs = paths(&["inherited"]);
+        write_statement(&mut manifest, &check, &[]).unwrap();
+
         let dir = TempDir::new().unwrap();
         dir.child("build.ninja").write_str(&manifest).unwrap();
         let ninja = |tool: &[&str]| {
@@ -2618,9 +2705,16 @@ mod tests {
             ]
         );
         assert_eq!(ninja(&["commands", "o 1"]), [" run $it | x"]);
+        assert_eq!(ninja(&["commands", "empty"]), ["stamp []"]);
+        assert_eq!(ninja(&["commands", "inherited"]), ["stamp [inherited]"]);
         assert_eq!(
             ninja(&["targets", "all"]),
-            ["o 1: link_executable", "|o2: link_executable"]
+            [
+                "o 1: link_executable",
+                "|o2: link_executable",
+                "empty: c_check",
+                "inherited: c_check",
+            ]
         );
     }
 
