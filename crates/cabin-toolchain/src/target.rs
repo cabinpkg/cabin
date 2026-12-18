@@ -6,6 +6,7 @@ use cabin_core::{
     ToolchainDetectionReport,
 };
 use thiserror::Error;
+use vstd::prelude::*;
 
 use crate::detect::{RunError, ToolRunner, first_non_empty_line};
 
@@ -191,9 +192,7 @@ pub fn check_build_machine_beside(
     platform: &TargetPlatform,
     build_machine: &TargetPlatform,
 ) -> Result<(), BuildMachineToolchainError> {
-    if target.lead().identity.kind.speaks_msvc_dialect()
-        && (platform.arch != build_machine.arch || platform.os != build_machine.os)
-    {
+    if lib_conflict(target.lead().identity.kind, platform, build_machine) {
         return Err(BuildMachineToolchainError::SharedLib {
             build_machine: build_machine.target.clone(),
             target: platform.target.clone(),
@@ -201,6 +200,34 @@ pub fn check_build_machine_beside(
     }
     Ok(())
 }
+
+verus! {
+
+spec fn msvc(kind: CompilerKind) -> bool {
+    kind is Msvc || kind is ClangCl
+}
+
+fn lib_conflict(
+    target: CompilerKind,
+    platform: &TargetPlatform,
+    build_machine: &TargetPlatform,
+) -> (conflict: bool)
+    ensures
+        conflict == (msvc(target)
+            && (platform.arch@ != build_machine.arch@ || platform.os@ != build_machine.os@)),
+{
+    target.speaks_msvc_dialect()
+        && (platform.arch != build_machine.arch || platform.os != build_machine.os)
+}
+
+fn same_dialect(compiler: CompilerKind, target: CompilerKind) -> (same: bool)
+    ensures
+        same == (msvc(compiler) == msvc(target)),
+{
+    compiler.speaks_msvc_dialect() == target.speaks_msvc_dialect()
+}
+
+} // verus!
 
 /// Check the toolchain `report` resolved for `[build-dependencies]`
 /// beside a `--target` build whose toolchain is `target`.
@@ -220,9 +247,7 @@ pub fn check_build_machine_compilers(
     build_machine: &TargetPlatform,
     runner: &dyn ToolRunner,
 ) -> Result<(), BuildMachineToolchainError> {
-    if report.lead().identity.kind.speaks_msvc_dialect()
-        != target.lead().identity.kind.speaks_msvc_dialect()
-    {
+    if !same_dialect(report.lead().identity.kind, target.lead().identity.kind) {
         return Err(BuildMachineToolchainError::MixedDialects {
             compiler: report.lead().path.to_string(),
             target_compiler: target.lead().path.to_string(),
@@ -491,6 +516,27 @@ mod tests {
         assert_matches!(
             check_compiler_targets(&unknown, &linux_arm64(), true, &FakeRunner::new()),
             Err(CompilerTargetError::Unknown { .. })
+        );
+    }
+
+    #[test]
+    fn build_machine_checks_use_the_lead_compiler_before_probing() {
+        let mut target = report(compiler(CompilerKind::ClangCl, "clang-cl", None), None);
+        target.cc = target.cxx.take();
+        let windows = TargetPlatform::from_triple("aarch64-pc-windows-msvc").unwrap();
+        let linux = linux_arm64();
+        assert_matches!(
+            check_build_machine_beside(&target, &windows, &linux),
+            Err(BuildMachineToolchainError::SharedLib { build_machine, target })
+                if build_machine == linux.target && target == windows.target
+        );
+        check_build_machine_beside(&target, &windows, &windows).unwrap();
+
+        let host = report(compiler(CompilerKind::Gcc, "g++", None), None);
+        assert_matches!(
+            check_build_machine_compilers(&host, &target, &windows, &FakeRunner::new()),
+            Err(BuildMachineToolchainError::MixedDialects { compiler, target_compiler })
+                if compiler == "g++" && target_compiler == "clang-cl"
         );
     }
 
