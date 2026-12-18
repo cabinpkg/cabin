@@ -166,6 +166,22 @@ impl PackageName {
         self.0.as_str()
     }
 
+    /// Membership by full spelling, assuming lawful string ordering
+    /// and the standard library's tree invariant.
+    pub fn is_in(&self, names: &BTreeSet<String>) -> (found: bool)
+        ensures
+            obeys_cmp::<String>() && btree_set_inv(names)
+                ==> found == names.deep_view().contains(self.spelling()),
+    {
+        broadcast use vstd::std_specs::btree::lemma_btree_set_contains_ensures_if_obeys_cmp_deep_eq;
+        proof {
+            reveal(vstd::laws_cmp::obeys_cmp_ord);
+            reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+            assert(obeys_cmp::<String>() ==> vstd::laws_cmp::obeys_cmp_deep_eq::<String>());
+        }
+        names.contains(&self.0)
+    }
+
     /// The scope part of a scoped name, `None` for a bare name.
     pub fn scope(&self) -> (scope: Option<&str>)
         ensures

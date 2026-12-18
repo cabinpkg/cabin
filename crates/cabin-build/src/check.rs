@@ -11,6 +11,7 @@
 
 use std::path::PathBuf;
 
+use cabin_core::PackageName;
 #[cfg(verus_only)]
 use cabin_driver::lower::{compile_lowerable, edge_implicit_inputs, refuses};
 #[cfg(verus_only)]
@@ -21,7 +22,11 @@ use cabin_driver::{
 #[cfg(verus_only)]
 use cabin_driver::{Dialect, Unlowerable, path_text, same_path};
 use camino::Utf8PathBuf;
+#[cfg(verus_only)]
+use vstd::laws_cmp::obeys_cmp;
 use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::std_specs::btree::btree_set_inv;
 
 use crate::PlannedStandardError;
 use crate::graph::{BuildGraph, StandardViolation};
@@ -1268,6 +1273,100 @@ fn check_violations(
     kept
 }
 
+/// The same graph rewrite applies to explicit directories and to a
+/// selection projected from the workspace.
+pub open spec fn rewritten(graph: BuildGraph, dirs: Seq<PathBuf>, check: BuildGraph) -> bool {
+    &&& checked(graph.actions@, dirs, check.actions@, check.default_outputs@)
+    &&& checks_sources(graph.actions@, dirs, check.actions@, check.default_outputs@)
+    &&& checks_target_sources(graph.actions@, dirs, check.actions@, check.default_outputs@)
+    &&& checks_declarations(graph.actions@, dirs, check.default_outputs@)
+    &&& forall|c: CompileAction| #[trigger] check.actions@.contains(BuildAction::Compile(c))
+        ==> lowering_from(graph.actions@, c)
+    &&& forall|t: Utf8PathBuf| #[trigger] reads_table(check.actions@, t)
+        ==> reads_table(graph.actions@, t)
+    &&& forall|t: Utf8PathBuf| #[trigger] writes_table(graph.actions@, t)
+        ==> writes_table(check.actions@, t)
+    &&& check.standard_violations@ == graph.standard_violations@.filter(
+        relevant(check.actions@, dirs),
+    )
+    &&& check.target_outputs@ == Map::empty()
+    &&& check.shared_libraries@ == Map::empty()
+    &&& check.exports@ == Map::empty()
+    &&& check.plugins@ == Map::empty()
+    &&& check.dialect == graph.dialect
+    &&& check.planned_packages == graph.planned_packages
+    &&& check.build_context_packages == graph.build_context_packages
+    &&& check.compile_commands == graph.compile_commands
+    &&& check.standard_compat_violations == graph.standard_compat_violations
+    &&& check.pch_notes == graph.pch_notes
+}
+
+/// The selected workspace entries in request order, filtered by the
+/// planner's full package names before projecting to build directories.
+#[verifier::prophetic]
+pub open spec fn selected_directories<'a, P: 'a, N, D>(
+    packages: Seq<P>, selection: Seq<usize>, name: N, directory: D,
+    planned: Set<Seq<char>>, names: Seq<&'a PackageName>, dirs: Seq<PathBuf>,
+) -> bool
+    where N: Fn(&'a P) -> &'a PackageName, D: Fn(&PackageName) -> PathBuf,
+{
+    let kept = names.filter(|n: &PackageName| planned.contains(n.spelling()));
+    &&& names.len() == selection.len()
+    &&& forall|i: int| 0 <= i < names.len() ==> selection[i] < packages.len()
+        && name.ensures((&packages[selection[i] as int],), #[trigger] names[i])
+    &&& dirs.len() == kept.len()
+    &&& forall|i: int| 0 <= i < dirs.len() ==> directory.ensures((kept[i],), #[trigger] dirs[i])
+}
+
+/// Check the selected entries in the workspace graph. Only planned
+/// packages have been checked for scope collisions: an unplanned
+/// `tools` directory would also select `tools/math`.
+///
+/// Supply the package name and target-context directory projections.
+/// Membership assumes lawful string ordering and the tree invariant.
+#[verifier::loop_isolation(false)]
+pub fn check_selected<'a, P, N, D>(
+    graph: BuildGraph, packages: &'a [P], selection: &[usize], name: N, directory: D,
+) -> (result: Option<BuildGraph>)
+    where N: Fn(&'a P) -> &'a PackageName, D: Fn(&PackageName) -> PathBuf,
+    requires
+        forall|p: &P| #[trigger] name.requires((p,)),
+        forall|n: &PackageName| #[trigger] directory.requires((n,)),
+    ensures
+        result is Some <==> forall|i: int| 0 <= i < selection.len()
+            ==> #[trigger] selection@[i] < packages.len(),
+        obeys_cmp::<String>() && btree_set_inv(&graph.planned_packages) && result is Some ==> {
+            let check = result->Some_0;
+            exists|names: Seq<&PackageName>, dirs: Seq<PathBuf>|
+                #[trigger] selected_directories(packages@, selection@, name, directory,
+                    graph.planned_packages.deep_view(), names, dirs)
+                && rewritten(graph, dirs, check)
+        },
+{
+    let ghost planned = graph.planned_packages.deep_view();
+    let ghost mut names = Seq::<&PackageName>::empty();
+    let mut dirs = Vec::new();
+    for index in indices: selection
+        invariant
+            forall|i: int| 0 <= i < indices.index() ==> #[trigger] selection@[i] < packages.len(),
+            obeys_cmp::<String>() && btree_set_inv(&graph.planned_packages) ==>
+                selected_directories(packages@, selection@.take(indices.index()), name, directory,
+                    planned, names, dirs@),
+    {
+        let pkg = name(packages.get(*index)?);
+        proof {
+            names.lemma_filter_push(pkg, |n: &PackageName| planned.contains(n.spelling()));
+            names = names.push(pkg);
+        }
+        if pkg.is_in(&graph.planned_packages) {
+            dirs.push(directory(pkg));
+        }
+    }
+    assert(selection@.take(selection@.len() as int) =~= selection@);
+    let check = into_check_graph(graph, &dirs);
+    Some(check)
+}
+
 } // verus!
 
 /// Check translation units under the selected packages' build
@@ -1287,30 +1386,7 @@ fn check_violations(
 /// These [`std::path::PathBuf`]s are used only for ancestor comparisons
 /// and never embedded in a command.
 #[verus_spec(check =>
-    ensures
-        checked(graph.actions@, selected_pkg_dirs@, check.actions@, check.default_outputs@),
-        checks_sources(graph.actions@, selected_pkg_dirs@, check.actions@, check.default_outputs@),
-        checks_target_sources(graph.actions@, selected_pkg_dirs@, check.actions@, check.default_outputs@),
-        checks_declarations(graph.actions@, selected_pkg_dirs@, check.default_outputs@),
-        forall|c: CompileAction| #[trigger] check.actions@.contains(BuildAction::Compile(c))
-            ==> lowering_from(graph.actions@, c),
-        forall|t: Utf8PathBuf| #[trigger] reads_table(check.actions@, t)
-            ==> reads_table(graph.actions@, t),
-        forall|t: Utf8PathBuf| #[trigger] writes_table(graph.actions@, t)
-            ==> writes_table(check.actions@, t),
-        check.standard_violations@ == graph.standard_violations@.filter(
-            relevant(check.actions@, selected_pkg_dirs@),
-        ),
-        check.target_outputs@ == Map::empty(),
-        check.shared_libraries@ == Map::empty(),
-        check.exports@ == Map::empty(),
-        check.plugins@ == Map::empty(),
-        check.dialect == graph.dialect,
-        check.planned_packages == graph.planned_packages,
-        check.build_context_packages == graph.build_context_packages,
-        check.compile_commands == graph.compile_commands,
-        check.standard_compat_violations == graph.standard_compat_violations,
-        check.pch_notes == graph.pch_notes,
+    ensures rewritten(graph, selected_pkg_dirs@, check),
 )]
 pub fn into_check_graph(graph: BuildGraph, selected_pkg_dirs: &[PathBuf]) -> BuildGraph {
     let (actions, default_outputs) = check_actions(graph.actions, selected_pkg_dirs);
@@ -1600,11 +1676,9 @@ mod tests {
 
     #[test]
     fn drops_dependency_package_compiles() {
-        // `app` is selected; `dep` is a dependency package, so its
-        // object lives under a different package dir and is not checked.
         let app_obj = "/b/dev/packages/app/obj/app/src/a.cc.o";
-        let dep_obj = "/b/dev/packages/dep/obj/dep/src/d.cc.o";
-        let graph = BuildGraph {
+        let dep_obj = "/b/dev/packages/tools/math/obj/dep/src/d.cc.o";
+        let mut graph = BuildGraph {
             dialect: Dialect::GnuLike,
             actions: vec![
                 compile(SourceLanguage::Cxx, app_obj),
@@ -1622,7 +1696,21 @@ mod tests {
             planned_packages: BTreeSet::default(),
             build_context_packages: BTreeSet::default(),
         };
-        let out = into_check_graph(graph, &[PathBuf::from("/b/dev/packages/app")]);
+        // Only app is both selected and planned. The selected tools
+        // must not bring in the dependency tools/math.
+        let packages = ["tools/math", "app", "tools"].map(|s| PackageName::new(s).unwrap());
+        let check = |graph, selection: &[usize]| {
+            check_selected(
+                graph,
+                &packages,
+                selection,
+                |p| p,
+                |p| crate::layout::package_dir(std::path::Path::new("/b/dev"), false, p),
+            )
+        };
+        assert!(check(graph.clone(), &[1, packages.len()]).is_none());
+        graph.planned_packages = BTreeSet::from(["app".into(), "tools/math".into()]);
+        let out = check(graph, &[1, 2]).unwrap();
         assert_eq!(out.actions.len(), 1);
         let app_stamp = Utf8PathBuf::from(format!("{app_obj}.check"));
         let BuildAction::Compile(c) = &out.actions[0] else {
