@@ -8,8 +8,8 @@ use cabin_core::{
 };
 use cabin_driver::{
     ArchiveAction, AssembleAction, BuildAction, CollateAction, CollateUnit, CompileAction,
-    CompileArguments, CompileMode, Dialect, LinkAction, LinkOutput, ModuleCompile, PchFormat,
-    PchUse, PrecompiledHeader, SharedLibraryFormat,
+    CompileArguments, CompileMode, Dialect, LinkAction, LinkOutput, PchFormat, PchUse,
+    PrecompiledHeader, SharedLibraryFormat,
 };
 use cabin_workspace::PackageGraph;
 use camino::Utf8PathBuf;
@@ -1252,8 +1252,7 @@ fn emit_actions(
                     });
                 }
             }
-            let mut scan = None;
-            if modular {
+            let scan = if modular {
                 let support =
                     req.modules
                         .as_ref()
@@ -1261,29 +1260,19 @@ fn emit_actions(
                             target: format_target_id(tid, req.graph),
                             reason: reason.clone(),
                         })?;
-                let map = Utf8PathBuf::from(format!("{}.modmap", ps.object));
-                // GCC takes what follows a `?` in `-fmodule-mapper=`
-                // for something other than the file's name.
-                if support.format == cabin_driver::ModuleFormat::Gcc && map.as_str().contains('?') {
-                    return Err(BuildError::ModuleMapPath { path: map });
-                }
-                let interface = importable.then(|| support.format.interface_path(&ps.object));
-                let modules = ModuleCompile {
-                    format: support.format,
-                    interface,
-                    map,
-                    dyndep: collated("modules.dd"),
-                };
-                let report = Utf8PathBuf::from(format!("{}.ddi", ps.object));
-                scan = Some(sources::module_scan(
-                    &mut compile,
-                    &mut units,
-                    modules,
-                    depfile_path(&report),
-                    report,
-                    support,
-                ));
-            }
+                Some(
+                    sources::prepare_scan(
+                        &mut compile,
+                        &mut units,
+                        support,
+                        importable,
+                        collated("modules.dd"),
+                    )
+                    .map_err(|path| BuildError::ModuleMapPath { path })?,
+                )
+            } else {
+                None
+            };
             record_command(
                 &mut compile_commands,
                 profile_dir.to_path_buf(),

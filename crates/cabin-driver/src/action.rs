@@ -284,6 +284,21 @@ impl ModuleFormat {
             None
         }
     }
+
+    /// Suffix of the compiled interface, appended to the whole object name.
+    #[must_use]
+    #[verus_spec(suffix =>
+        ensures suffix@ == match self {
+            Self::Clang => ".pcm"@,
+            Self::Gcc => ".gcm"@,
+        },
+    )]
+    pub const fn interface_suffix(self) -> &'static str {
+        match self {
+            Self::Clang => ".pcm",
+            Self::Gcc => ".gcm",
+        }
+    }
 }
 
 impl ModuleFormat {
@@ -291,11 +306,7 @@ impl ModuleFormat {
     /// source writes beside `object`.
     #[must_use]
     pub fn interface_path(self, object: &Utf8Path) -> Utf8PathBuf {
-        let extension = match self {
-            Self::Clang => "pcm",
-            Self::Gcc => "gcm",
-        };
-        Utf8PathBuf::from(format!("{object}.{extension}"))
+        Utf8PathBuf::from(format!("{object}{}", self.interface_suffix()))
     }
 
     /// The content of the file a compile reads its module files from

@@ -28,9 +28,9 @@ use vstd::prelude::*;
 use vstd::std_specs::iter::IteratorSpec;
 
 use super::BuildScriptOutput;
-use super::lowering::compile_dispatch;
 #[cfg(verus_only)]
 use super::lowering::compiler_path;
+use super::lowering::{compile_dispatch, depfile_path, side_path};
 use crate::{PlannedStandardError, StandardViolation};
 
 verus! {
@@ -246,6 +246,115 @@ pub(super) open spec fn same_arguments(
 
 /// The scan reports on this compile, and the collator writes its map
 /// and names the same object and optional interface in the dyndep file.
+pub(super) open spec fn scanned(
+    original: CompileAction, earlier: Seq<CollateUnit>,
+    compile: CompileAction, units: Seq<CollateUnit>, scan: CompileAction,
+    modules: ModuleCompile, depfile: Utf8PathBuf, report: Utf8PathBuf,
+    support: cabin_driver::ModuleSupport,
+) -> bool {
+    &&& compile == (CompileAction {
+        modules: Some(Box::new(modules)),
+        compiler_wrapper: None,
+        ..original
+    })
+    &&& units == earlier.push(CollateUnit {
+        source: compile.source,
+        scan: report,
+        output: compile.object,
+        map: modules.map,
+        interface: modules.interface,
+    })
+    &&& scan.description@ == "SCAN "@ + path_text(compile.object)
+    &&& same_arguments(scan.arguments, compile.arguments)
+    &&& scan == (CompileAction {
+        arguments: scan.arguments,
+        depfile: Some(depfile),
+        mode: CompileMode::Scan { report, scanner: support.scanner },
+        description: scan.description,
+        compiler: match support.scan_compiler {
+            Some(path) => path,
+            None => compile.compiler,
+        },
+        ..compile
+    })
+}
+
+/// GCC takes the text following a `?` in `-fmodule-mapper=` for
+/// something other than the file's name.
+fn has_question_mark(text: &str) -> (found: bool)
+    ensures
+        found == text@.contains('?'),
+{
+    for ch in iter: text.chars()
+        invariant
+            iter.seq() == text@,
+            forall|i: int| 0 <= i < iter.index() ==> text@[i] != '?',
+    {
+        if ch == '?' {
+            assert(text@[iter.index() as int] == '?');
+            return true;
+        }
+    }
+    false
+}
+
+/// All per-source side files belong to the same object. The whole
+/// target shares the dyndep file supplied by the caller.
+pub(super) fn prepare_scan(
+    compile: &mut CompileAction,
+    units: &mut Vec<CollateUnit>,
+    support: &cabin_driver::ModuleSupport,
+    importable: bool,
+    dyndep: Utf8PathBuf,
+) -> (result: Result<CompileAction, Utf8PathBuf>)
+    ensures
+        result.is_err() == (support.format is Gcc
+            && path_text(old(compile).object).contains('?')),
+        ({
+            let object = path_text(old(compile).object);
+            match result {
+                Err(path) => {
+                    &&& path_text(path) == object + ".modmap"@
+                    &&& *final(compile) == *old(compile)
+                    &&& *final(units) == *old(units)
+                },
+                Ok(scan) => {
+                    let modules = *final(compile).modules.unwrap();
+                    let report = final(units)@.last().scan;
+                    let depfile = scan.depfile.unwrap();
+                    &&& scanned(*old(compile), old(units)@, *final(compile), final(units)@,
+                        scan, modules, depfile, report, *support)
+                    &&& modules.format == support.format
+                    &&& modules.dyndep == dyndep
+                    &&& path_text(modules.map) == object + ".modmap"@
+                    &&& path_text(report) == object + ".ddi"@
+                    &&& path_text(depfile) == path_text(report) + ".d"@
+                    &&& match modules.interface {
+                        None => !importable,
+                        Some(path) => importable && path_text(path) == object + match support.format {
+                            cabin_driver::ModuleFormat::Clang => ".pcm"@,
+                            cabin_driver::ModuleFormat::Gcc => ".gcm"@,
+                        },
+                    }
+                },
+            }
+        }),
+{
+    let map = side_path(&compile.object, ".modmap");
+    if matches!(support.format, cabin_driver::ModuleFormat::Gcc)
+        && has_question_mark(path_str(&compile.object)) {
+        return Err(map);
+    }
+    let interface = if importable {
+        Some(side_path(&compile.object, support.format.interface_suffix()))
+    } else {
+        None
+    };
+    let modules = ModuleCompile { format: support.format, interface, map, dyndep };
+    let report = side_path(&compile.object, ".ddi");
+    Ok(module_scan(compile, units, modules, depfile_path(&report), report, support))
+}
+
 pub(super) fn module_scan(
     compile: &mut CompileAction,
     units: &mut Vec<CollateUnit>,
@@ -255,31 +364,8 @@ pub(super) fn module_scan(
     support: &cabin_driver::ModuleSupport,
 ) -> (scan: CompileAction)
     ensures
-        *final(compile) == (CompileAction {
-            modules: Some(Box::new(modules)),
-            compiler_wrapper: None,
-            ..*old(compile)
-        }),
-        final(units)@ == old(units)@.push(CollateUnit {
-            source: final(compile).source,
-            scan: report,
-            output: final(compile).object,
-            map: modules.map,
-            interface: modules.interface,
-        }),
-        scan.description@ == "SCAN "@ + path_text(final(compile).object),
-        same_arguments(scan.arguments, final(compile).arguments),
-        scan == (CompileAction {
-            arguments: scan.arguments,
-            depfile: Some(depfile),
-            mode: CompileMode::Scan { report, scanner: support.scanner },
-            description: scan.description,
-            compiler: match support.scan_compiler {
-                Some(path) => path,
-                None => final(compile).compiler,
-            },
-            ..*final(compile)
-        }),
+        scanned(*old(compile), old(units)@, *final(compile), final(units)@,
+            scan, modules, depfile, report, *support),
 {
     units.push(CollateUnit {
         source: compile.source.clone(),
