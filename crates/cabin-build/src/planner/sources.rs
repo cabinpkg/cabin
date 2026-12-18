@@ -7,8 +7,9 @@ use cabin_core::model::Sources;
 #[cfg(verus_only)]
 use cabin_core::model::{matching_sources, platform_rows};
 use cabin_core::{
-    AssemblySyntax, ConditionalSources, CxxStandard, LanguageStandard, ResolvedToolchain,
-    SourceLanguage, TargetPlatform, classify_assembly, classify_source, is_module_source,
+    AssemblySyntax, ConditionalSources, CxxStandard, InstructionSet, LanguageStandard,
+    ResolvedToolchain, SourceLanguage, TargetPlatform, classify_assembly, classify_source,
+    is_module_source,
 };
 #[cfg(verus_only)]
 use cabin_core::{
@@ -16,12 +17,14 @@ use cabin_core::{
     source_language::{cxx_extension, extension, module_extension},
 };
 #[cfg(verus_only)]
-use cabin_driver::lower::edge_inputs;
+use cabin_driver::lower::{edge_inputs, msvc_arch_words};
 #[cfg(verus_only)]
 use cabin_driver::path_text;
 #[cfg(verus_only)]
 use cabin_driver::products::edge_outputs;
-use cabin_driver::{BuildAction, CollateUnit, CompileAction, CompileMode, ModuleCompile, path_str};
+use cabin_driver::{
+    BuildAction, CollateUnit, CompileAction, CompileMode, Dialect, ModuleCompile, path_str,
+};
 use camino::{Utf8Path, Utf8PathBuf};
 use vstd::prelude::*;
 #[cfg(verus_only)]
@@ -149,6 +152,52 @@ pub(super) fn classify(path: &Utf8Path) -> (kind: Option<SourceKind>)
         Some(SourceKind::Compile { language, importable: is_module_source(path) })
     } else {
         Some(SourceKind::Assemble(classify_assembly(path)?))
+    }
+}
+
+/// Generated files never inherit the settings of a declared source with
+/// the same spelling. For `cl`, only the effective `/arch:` flag matters
+/// when grouping sources for a precompiled header.
+pub(super) fn instruction_sets(
+    platform: &TargetPlatform,
+    dialect: Dialect,
+    clang_cl: &[SourceLanguage],
+    language: SourceLanguage,
+    generated: bool,
+    declared: Option<&Vec<InstructionSet>>,
+) -> (sets: Vec<InstructionSet>)
+    ensures
+        ({
+            let x86 = platform.arch@ == "x86"@ || platform.arch@ == "x86_64"@;
+            let active = if x86 && !generated && declared is Some {
+                declared.unwrap()@
+            } else {
+                Seq::empty()
+            };
+            if dialect is GnuLike || clang_cl@.contains(language) {
+                sets@ == active
+            } else {
+                &&& (sets@.len() == 0 || sets@ == seq![InstructionSet::Avx]
+                    || sets@ == seq![InstructionSet::Avx2])
+                &&& msvc_arch_words(sets@) == msvc_arch_words(active)
+            }
+        }),
+{
+    let Some(sets) = declared else {
+        return Vec::new();
+    };
+    let arch = platform.arch.as_str();
+    if generated || (arch != "x86" && arch != "x86_64") {
+        return Vec::new();
+    }
+    if matches!(dialect, Dialect::GnuLike) || clang_cl.contains(&language) {
+        sets.clone()
+    } else if sets.contains(&InstructionSet::Avx2) {
+        vec![InstructionSet::Avx2]
+    } else if sets.contains(&InstructionSet::Avx) {
+        vec![InstructionSet::Avx]
+    } else {
+        Vec::new()
     }
 }
 
@@ -909,6 +958,29 @@ mod tests {
     use cabin_driver::{ArchiveAction, AssembleAction};
 
     use super::*;
+
+    #[test]
+    fn clang_cl_keeps_the_declared_order_while_cl_takes_the_highest_arch() {
+        use InstructionSet::{Avx, Avx2, Sse41};
+        use SourceLanguage::{C, Cxx};
+
+        let platform = TargetPlatform::from_triple("x86_64-pc-windows-msvc").unwrap();
+        let declared = vec![Avx2, Sse41, Avx, Sse41];
+        let sets = |language, generated| {
+            instruction_sets(
+                &platform,
+                Dialect::Msvc,
+                &[C],
+                language,
+                generated,
+                Some(&declared),
+            )
+        };
+        assert_eq!(sets(C, false), declared);
+        assert_eq!(sets(Cxx, false), [Avx2]);
+        assert!(sets(C, true).is_empty());
+        assert!(sets(Cxx, true).is_empty());
+    }
 
     fn assemble(source: &str, object: &str) -> BuildAction {
         BuildAction::Assemble(AssembleAction {

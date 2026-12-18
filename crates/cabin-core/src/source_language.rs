@@ -166,6 +166,17 @@ pub fn classify_assembly(path: &Utf8Path) -> Option<AssemblySyntax> {
 
 verus! {
 
+#[cfg(verus_only)]
+impl vstd::std_specs::cmp::PartialEqSpecImpl for SourceLanguage {
+    open spec fn obeys_eq_spec() -> bool {
+        true
+    }
+
+    open spec fn eq_spec(&self, other: &Self) -> bool {
+        *self == *other
+    }
+}
+
 /// Pick the link-driver language for a target whose objects
 /// span the supplied set of source languages.
 ///

@@ -1044,6 +1044,17 @@ pub enum InstructionSet {
 
 verus! {
 
+#[cfg(verus_only)]
+impl vstd::std_specs::cmp::PartialEqSpecImpl for InstructionSet {
+    open spec fn obeys_eq_spec() -> bool {
+        true
+    }
+
+    open spec fn eq_spec(&self, other: &Self) -> bool {
+        *self == *other
+    }
+}
+
 pub open spec fn instruction_set_name(set: InstructionSet) -> Seq<char> {
     match set {
         InstructionSet::Sse2 => "sse2"@,
