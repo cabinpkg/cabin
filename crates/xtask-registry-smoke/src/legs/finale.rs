@@ -172,6 +172,13 @@ struct Fixtures {
 pub fn run(smoke: &mut Smoke, inputs: &mut FinaleInputs<'_>) -> Result<()> {
     breaker_cron(smoke, inputs)?;
     alert_mail(smoke)?;
+    // D1 and the Worker must see the same UTC day from the first seed
+    // through the last upload check. Allow five minutes for those legs.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    if let Some(wait) = allowance_delay(now.as_secs()) {
+        step("waiting for UTC midnight before checking daily allowances");
+        std::thread::sleep(wait);
+    }
     allowance_alert(smoke)?;
     admin_cron(smoke)?;
     upload_limits(smoke, inputs)?;
@@ -189,6 +196,11 @@ pub fn run(smoke: &mut Smoke, inputs: &mut FinaleInputs<'_>) -> Result<()> {
     crate::legs::admission::run(smoke)?;
     println!("smoke OK");
     Ok(())
+}
+
+fn allowance_delay(now: u64) -> Option<Duration> {
+    let until = 86_400 - now % 86_400;
+    (until <= 5 * 60).then_some(Duration::from_secs(until + 1))
 }
 
 /// The `/__scheduled` route invokes the cron handler; the breaker
@@ -1525,6 +1537,18 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn the_allowance_checks_wait_only_at_the_end_of_the_day() {
+        let midnight = 2 * 86_400;
+        assert_eq!(allowance_delay(midnight - 301), None);
+        assert_eq!(
+            allowance_delay(midnight - 300),
+            Some(Duration::from_secs(301))
+        );
+        assert_eq!(allowance_delay(midnight - 1), Some(Duration::from_secs(2)));
+        assert_eq!(allowance_delay(midnight), None);
+    }
 
     fn hex(bytes: &[u8]) -> String {
         use std::fmt::Write as _;
