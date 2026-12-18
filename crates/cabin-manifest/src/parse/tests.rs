@@ -4185,7 +4185,12 @@ fn conditional_sources_attach_to_the_named_target() {
             [package]
             name = "thread"
             version = "0.1.0"
+            c-standard = "c11"
             cxx-standard = "c++17"
+
+            [target.util]
+            type = "library"
+            sources = ["src/util.c"]
 
             [target.thread]
             type = "library"
@@ -4196,9 +4201,24 @@ fn conditional_sources_attach_to_the_named_target() {
 
             [target.'cfg(family = "unix")'.sources]
             thread = ["src/pthread/thread.cc"]
+            util = ["src/lock.c", "src/unlock.c"]
         "#;
     let package = parse_project(manifest);
-    let target = &package.targets[0];
+    let named = |name: &str| {
+        package
+            .targets
+            .iter()
+            .find(|t| t.name.as_str() == name)
+            .unwrap()
+    };
+    let linux = cabin_core::TargetPlatform::from_triple("x86_64-unknown-linux-gnu").unwrap();
+    let paths: Vec<_> = named("util")
+        .sources_for(&linux)
+        .map(|p| p.as_str())
+        .collect();
+    assert_eq!(paths, ["src/util.c", "src/lock.c", "src/unlock.c"]);
+
+    let target = named("thread");
     assert_eq!(target.sources, vec![Utf8PathBuf::from("src/future.cc")]);
     let conditional: Vec<(String, Vec<Utf8PathBuf>)> = target
         .conditional_sources
