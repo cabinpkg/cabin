@@ -137,12 +137,9 @@ pub(crate) fn lock_exclusive(
 /// collection treat the outputs as unused.
 /// Returns whether a collection is due.
 pub(crate) fn record_use(build_root: &Path, plan_graph: &cabin_build::BuildGraph) -> Result<bool> {
-    cabin_build::gc::record_use(
-        build_root,
-        cabin_build::gc::plan_products(plan_graph, cabin_ninja::action_products),
-        cabin_build::gc::today(),
-    )
-    .with_context(|| {
+    let today = cabin_build::gc::today();
+    let products = cabin_ninja::writer::plan_products(plan_graph);
+    cabin_build::gc::record_use(build_root, products, today).with_context(|| {
         format!(
             "failed to record the use of build outputs under {}",
             build_root.display()
