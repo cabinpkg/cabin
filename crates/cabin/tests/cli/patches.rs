@@ -750,18 +750,19 @@ version = "10.2.0"
 fn locked_fails_when_patch_policy_changed_after_lockfile() {
     let parent = TempDir::new().unwrap();
     let (root, index) = lockfile_then_add_covering_patch(parent.path());
-    let assertion = cabin()
-        .args(["resolve", "--locked", "--manifest-path"])
-        .arg(root.join("cabin.toml"))
-        .arg("--index-path")
-        .arg(&index)
-        .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
-    assert!(
-        stderr.contains("patch / source-replacement policy differs"),
-        "expected patch staleness error, got: {stderr}"
-    );
+    for flag in ["--locked", "--frozen"] {
+        cabin()
+            .args(["resolve", flag, "--manifest-path"])
+            .arg(root.join("cabin.toml"))
+            .arg("--index-path")
+            .arg(&index)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(
+                "patch / source-replacement policy differs",
+            ))
+            .stderr(predicate::str::contains(format!("without {flag}")));
+    }
 }
 
 fn parse_lock(path: &Path) -> cabin_lockfile::Lockfile {

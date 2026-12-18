@@ -567,7 +567,9 @@ fn frozen_does_not_write_lockfile_or_cache() {
         .arg("--cache-dir")
         .arg(&cache)
         .assert()
-        .failure();
+        .failure()
+        .stderr(predicate::str::contains("--frozen"))
+        .stderr(predicate::str::contains("does not exist"));
     assert!(!dir.path().join("app/cabin.lock").exists());
     let archive_in_cache = cache.join("archives/sha256").join(format!("{hex}.zip"));
     assert!(!archive_in_cache.exists());

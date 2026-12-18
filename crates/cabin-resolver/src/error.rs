@@ -85,13 +85,11 @@ pub enum ResolveError {
     )]
     Conflict { package: String, detail: String },
 
-    #[error(
-        "cabin.lock has no entry for required package {0:?}; run `cabin resolve` or `cabin update` to refresh it"
-    )]
+    #[error("cabin.lock has no entry for required package {0:?}")]
     #[diagnostic(
         code(cabin::resolver::error),
         help(
-            "run `cabin update` (or drop `--locked`) so the lockfile picks up the missing package"
+            "refresh the lockfile without `--locked` or `--frozen` using a command that selects this package, such as `cabin resolve` or `cabin test`"
         )
     )]
     LockfileMissingPackage(String),
