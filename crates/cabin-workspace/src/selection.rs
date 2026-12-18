@@ -9,6 +9,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use vstd::prelude::*;
 
 use crate::error::WorkspaceError;
 use crate::graph::PackageGraph;
@@ -58,18 +59,39 @@ impl PackageSelection {
 /// Final, validated selection.  Indices are into [`PackageGraph::packages`]
 /// and are ordered by package name.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct ResolvedSelection {
     pub packages: Vec<usize>,
 }
+
+verus! {
+
+impl ResolvedSelection {
+    fn covers(&self, primaries: &[usize]) -> (covers: bool)
+        ensures
+            covers == forall|i: int| 0 <= i < primaries@.len() ==>
+                self.packages@.contains(#[trigger] primaries@[i]),
+    {
+        for primary in iter: primaries
+            invariant
+                forall|i: int| 0 <= i < iter.index() ==>
+                    self.packages@.contains(#[trigger] primaries@[i]),
+        {
+            if !self.packages.contains(primary) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+} // verus!
 
 impl ResolvedSelection {
     /// Whether every primary package of `graph` is selected, so a
     /// run's resolution accounts for the whole workspace lockfile.
     pub fn covers_all_primaries(&self, graph: &PackageGraph) -> bool {
-        graph
-            .primary_packages
-            .iter()
-            .all(|idx| self.packages.contains(idx))
+        self.covers(&graph.primary_packages)
     }
 
     /// Every package reachable from `self.packages` by walking
@@ -669,6 +691,24 @@ spdlog = "^1"
             )
             .unwrap();
         dir
+    }
+
+    #[test]
+    fn reaching_an_unselected_member_does_not_give_full_lockfile_coverage() {
+        let dir = three_member_workspace_app_lib_unrelated();
+        let graph = load_workspace(dir.path().join("cabin.toml")).unwrap();
+        let all = resolve_package_selection(&graph, &PackageSelection::current_package()).unwrap();
+        let partial = resolve_package_selection(
+            &graph,
+            &PackageSelection {
+                mode: SelectionMode::WholeWorkspace,
+                exclude: vec!["lib".into()],
+            },
+        )
+        .unwrap();
+        assert_eq!(partial.closure(&graph), all.closure(&graph));
+        assert!(!partial.covers_all_primaries(&graph));
+        assert!(all.covers_all_primaries(&graph));
     }
 
     #[test]
