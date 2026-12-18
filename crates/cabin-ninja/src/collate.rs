@@ -353,7 +353,7 @@ struct Local<'a> {
 }
 
 enum ScanFailure<'a, E> {
-    Read(E),
+    Reported(E),
     Declaration(&'a Unit, DeclarationError),
     Duplicate(String, usize, &'a Unit),
 }
@@ -409,7 +409,7 @@ spec fn stopped<E, F: Fn(&str) -> Result<Scan, E>>(
     &&& {
         let unit = &units[scanned.len() as int];
         match error {
-            ScanFailure::Read(e) => failed_read(read, unit, e),
+            ScanFailure::Reported(e) => failed_read(read, unit, e),
             ScanFailure::Declaration(u, e) => u == unit && observed(read, unit, Err(e)),
             ScanFailure::Duplicate(module, first, second) => {
                 &&& second == unit
@@ -461,7 +461,7 @@ fn scan_units<E, F: Fn(&str) -> Result<Scan, E>>(
             Err(e) => {
                 assert(read.ensures((path,), Err(e)));
                 assert(failed_read(read, unit, e));
-                let error = ScanFailure::Read(e);
+                let error = ScanFailure::Reported(e);
                 assert(obeys_cmp::<String>() ==> stopped(read, units@, scanned@, &own, error));
                 return Err(error);
             },
@@ -838,6 +838,22 @@ spec fn all_scanned<E, F: Fn(&str) -> Result<Scan, E>>(
     &&& prefix(read, request.units@, local.scanned@, &local.own)
 }
 
+#[verifier::prophetic]
+spec fn input_failure<E, S: Fn(&str) -> Result<Scan, E>, T: Fn(&str) -> Result<Table, E>>(
+    request: &Request, scan: S, table: T, error: ScanFailure<E>,
+) -> bool {
+    ||| exists|scanned: Seq<Scanned>, own: BTreeMap<String, usize>|
+        #[trigger] stopped(scan, request.units@, scanned, &own, error)
+    ||| error matches ScanFailure::Reported(e) && {
+        &&& exists|local: Local| #[trigger] all_scanned(scan, request, &local)
+        &&& exists|prior: Seq<(Table, bool)>| {
+            &&& #[trigger] loaded(table, request.dependencies@, prior)
+            &&& prior.len() < request.dependencies@.len()
+            &&& table_read(table, request.dependencies@[prior.len() as int], Err(e))
+        }
+    }
+}
+
 type Inputs<'a> = (Local<'a>, Vec<(Table, bool)>);
 
 /// Finish the local index before reading any dependency, including
@@ -859,25 +875,14 @@ fn read_inputs<E, S: Fn(&str) -> Result<Scan, E>, T: Fn(&str) -> Result<Table, E
                     #[trigger] btree_map_inv(&tables@[i].0.modules)) ==>
                     valid_tables(&local.own, tables@)
             },
-            Err(error) => {
-                ||| exists|scanned: Seq<Scanned>, own: BTreeMap<String, usize>|
-                    #[trigger] stopped(scan, request.units@, scanned, &own, error)
-                ||| error matches ScanFailure::Read(e) && {
-                    &&& exists|local: Local| #[trigger] all_scanned(scan, request, &local)
-                    &&& exists|prior: Seq<(Table, bool)>| {
-                        &&& #[trigger] loaded(table, request.dependencies@, prior)
-                        &&& prior.len() < request.dependencies@.len()
-                        &&& table_read(table, request.dependencies@[prior.len() as int], Err(e))
-                    }
-                }
-            },
+            Err(error) => input_failure(request, scan, table, error),
         },
 {
     let local = scan_units(&request.units, scan)?;
     assert(obeys_cmp::<String>() ==> all_scanned(scan, request, &local));
     match read_tables(&request.dependencies, table) {
         Ok(tables) => Ok((local, tables)),
-        Err(error) => Err(ScanFailure::Read(error)),
+        Err(error) => Err(ScanFailure::Reported(error)),
     }
 }
 
@@ -893,8 +898,11 @@ fn read_inputs<E, S: Fn(&str) -> Result<Scan, E>, T: Fn(&str) -> Result<Table, E
 /// [`CollateError`].
 pub fn collate_modules(request: &Path) -> Result<(), CollateError> {
     let request: Request = read(&request.to_string_lossy())?;
-    let (local, tables) = read_inputs(&request, read, read).map_err(|error| match error {
-        ScanFailure::Read(e) => e,
+    let (scanned, reads) = request_reads(&request, read, read, |error, sources| {
+        error.diagnostic(&request, sources)
+    })
+    .map_err(|error| match error {
+        ScanFailure::Reported(e) => e,
         ScanFailure::Declaration(unit, DeclarationError::Missing) => {
             CollateError::NoModuleDeclared {
                 source_file: unit.source.clone(),
@@ -912,10 +920,7 @@ pub fn collate_modules(request: &Path) -> Result<(), CollateError> {
             second: second.source.clone(),
         },
     })?;
-
-    let reads = module_reads(&request, &local, &tables)
-        .map_err(|error| error.diagnostic(&request, &local.scanned))?;
-    Ok(write(&request, &local.scanned, reads)?)
+    Ok(write(&request, &scanned, reads)?)
 }
 
 /// Write what a collation found: `reads` holds, for each of `scanned`,
@@ -1238,6 +1243,26 @@ spec fn valid_imports(tables: Seq<(Table, bool)>) -> bool {
         btree_map_inv(&tables[i].0.modules@[k].imports)
 }
 
+spec fn answers(
+    request: &Request, local: &Local, tables: Seq<(Table, bool)>,
+    answer: Result<ReadMaps, ReadFailure>,
+) -> bool {
+    valid_tables(&local.own, tables) ==> match answer {
+        Err(ReadFailure::Duplicate(error)) =>
+            exists|target: &str| #[trigger] target@ == request.target@
+                && first_duplicate(target, &local.own, tables, error),
+        _ => exists|c: Collation| #[trigger] c.for_inputs(request, local, tables)
+            && (local_sound(&local.own, local.scanned@) && valid_imports(tables) ==> {
+                &&& c.sound()
+                &&& match answer {
+                    Ok(maps) => c.accounts_for(Ok(maps)),
+                    Err(ReadFailure::Resolve(e)) => c.accounts_for(Err(e)),
+                    _ => false,
+                }
+            }),
+    }
+}
+
 /// Local declarations come from `scan_units`. The decoded dependency
 /// tables and their nested maps must satisfy the library's tree invariants.
 fn module_reads<'a>(
@@ -1247,20 +1272,7 @@ fn module_reads<'a>(
         answer matches Ok(maps) ==> maps@.len() == local.scanned@.len(),
         answer matches Err(ReadFailure::Resolve(Failure::Cycle(c))) ==> forall|i: int|
             0 <= i < c@.len() ==> #[trigger] c@[i] < local.scanned@.len(),
-        valid_tables(&local.own, tables@) ==> match answer {
-            Err(ReadFailure::Duplicate(error)) =>
-                exists|target: &str| #[trigger] target@ == request.target@
-                    && first_duplicate(target, &local.own, tables@, error),
-            _ => exists|c: Collation| #[trigger] c.for_inputs(request, local, tables@)
-                && (local_sound(&local.own, local.scanned@) && valid_imports(tables@) ==> {
-                    &&& c.sound()
-                    &&& match answer {
-                        Ok(maps) => c.accounts_for(Ok(maps)),
-                        Err(ReadFailure::Resolve(e)) => c.accounts_for(Err(e)),
-                        _ => false,
-                    }
-                }),
-        },
+        answers(request, local, tables@, answer),
 {
     let theirs = match index_dependencies(request.target.as_str(), &local.own, tables) {
         Ok(providers) => providers,
@@ -1289,6 +1301,79 @@ fn module_reads<'a>(
     match collation.reads() {
         Ok(maps) => Ok(maps),
         Err(error) => Err(ReadFailure::Resolve(error)),
+    }
+}
+
+spec fn in_bounds(error: ReadFailure, scanned: Seq<Scanned>) -> bool {
+    error matches ReadFailure::Resolve(Failure::Cycle(c)) ==> forall|i: int|
+        0 <= i < c@.len() ==> #[trigger] c@[i] < scanned.len()
+}
+
+#[verifier::prophetic]
+spec fn diagnosed<E, D: Fn(ReadFailure, &[Scanned]) -> E>(
+    request: &Request, local: &Local, tables: Seq<(Table, bool)>, diagnose: D, e: E,
+) -> bool {
+    exists|error: ReadFailure, sources: &[Scanned]| {
+        &&& #[trigger] diagnose.ensures((error, sources), e)
+        &&& sources@ == local.scanned@
+        &&& in_bounds(error, sources@)
+        &&& answers(request, local, tables, Err(error))
+    }
+}
+
+type Prepared<'a> = (Vec<Scanned<'a>>, ReadMaps);
+
+/// The readers accept every path. The diagnostic can refer to sources by
+/// index in a cycle, so it needs those indices to be in range.
+fn request_reads<
+    E, S: Fn(&str) -> Result<Scan, E>, T: Fn(&str) -> Result<Table, E>,
+    D: Fn(ReadFailure, &[Scanned]) -> E,
+>(
+    request: &Request, scan: S, table: T, diagnose: D,
+) -> (result: Result<Prepared<'_>, ScanFailure<'_, E>>)
+    requires
+        forall|path: &str| scan.requires((path,)),
+        forall|path: &str| table.requires((path,)),
+        forall|error: ReadFailure, sources: &[Scanned]| in_bounds(error, sources@) ==>
+            #[trigger] diagnose.requires((error, sources)),
+    ensures
+        result matches Ok((sources, maps)) ==> {
+            &&& sources@.len() == maps@.len()
+            &&& obeys_cmp::<String>() ==> sources@.len() == request.units@.len()
+        },
+        obeys_cmp::<String>() ==> {
+            ||| result matches Err(e) && input_failure(request, scan, table, e)
+            ||| exists|local: Local, tables: Seq<(Table, bool)>| {
+                &&& #[trigger] all_scanned(scan, request, &local)
+                &&& #[trigger] loaded(table, request.dependencies@, tables)
+                &&& tables.len() == request.dependencies@.len()
+                &&& local_sound(&local.own, local.scanned@)
+                &&& (forall|i: int| 0 <= i < tables.len() ==>
+                    #[trigger] btree_map_inv(&tables[i].0.modules)) ==>
+                    valid_tables(&local.own, tables)
+                &&& match result {
+                    Ok((sources, maps)) => {
+                        &&& sources@ == local.scanned@
+                        &&& answers(request, &local, tables, Ok(maps))
+                    },
+                    Err(ScanFailure::Reported(e)) => diagnosed(
+                        request, &local, tables, diagnose, e),
+                    _ => false,
+                }
+            }
+        },
+{
+    let (local, tables) = read_inputs(request, scan, table)?;
+    match module_reads(request, &local, &tables) {
+        Ok(maps) => Ok((local.scanned, maps)),
+        Err(error) => {
+            let sources = local.scanned.as_slice();
+            assert(in_bounds(error, sources@));
+            let e = diagnose(error, sources);
+            assert(diagnose.ensures((error, sources), e));
+            assert(diagnosed(request, &local, tables@, diagnose, e));
+            Err(ScanFailure::Reported(e))
+        },
     }
 }
 
@@ -1632,15 +1717,23 @@ build /app/main.cc.o: dyndep | /base/base.cppm.o.pcm /greet/greet.cppm.o.pcm /gr
             &dir,
             "t",
             &[
+                ("plain.cc", None, &[]),
                 ("a.cppm", Some("a"), &["missing", "b"]),
                 ("b.cppm", Some("b"), &["first", "a"]),
             ],
-            &[],
+            &[("hidden", false)],
         );
+        assert!(matches!(
+            collate(&dir, &cycle),
+            Err(CollateError::Read { path, .. }) if path == cycle.dependencies[0].0.as_std_path()
+        ));
+        collate(&dir, &target(&dir, "hidden", &[], &[])).unwrap();
         assert!(matches!(
             collate(&dir, &cycle),
             Err(CollateError::Cycle { cycle, .. }) if cycle == "a -> b -> a"
         ));
+        assert!(!cycle.dyndep.exists() && !cycle.table.exists());
+        assert!(cycle.units.iter().all(|unit| !unit.map.exists()));
     }
 
     /// Sources and modules that do not fit together are reported by
