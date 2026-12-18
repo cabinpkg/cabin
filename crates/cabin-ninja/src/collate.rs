@@ -830,6 +830,57 @@ fn read_tables<E, F: Fn(&str) -> Result<Table, E>>(
     Ok(tables)
 }
 
+#[verifier::prophetic]
+spec fn all_scanned<E, F: Fn(&str) -> Result<Scan, E>>(
+    read: F, request: &Request, local: &Local,
+) -> bool {
+    &&& local.scanned@.len() == request.units@.len()
+    &&& prefix(read, request.units@, local.scanned@, &local.own)
+}
+
+type Inputs<'a> = (Local<'a>, Vec<(Table, bool)>);
+
+/// Finish the local index before reading any dependency, including
+/// hidden ones. Each reader accepts every path and reports I/O errors.
+fn read_inputs<E, S: Fn(&str) -> Result<Scan, E>, T: Fn(&str) -> Result<Table, E>>(
+    request: &Request, scan: S, table: T,
+) -> (result: Result<Inputs<'_>, ScanFailure<'_, E>>)
+    requires
+        forall|path: &str| scan.requires((path,)),
+        forall|path: &str| table.requires((path,)),
+    ensures
+        obeys_cmp::<String>() ==> match result {
+            Ok((local, tables)) => {
+                &&& all_scanned(scan, request, &local)
+                &&& tables@.len() == request.dependencies@.len()
+                &&& loaded(table, request.dependencies@, tables@)
+                &&& local_sound(&local.own, local.scanned@)
+                &&& (forall|i: int| 0 <= i < tables@.len() ==>
+                    #[trigger] btree_map_inv(&tables@[i].0.modules)) ==>
+                    valid_tables(&local.own, tables@)
+            },
+            Err(error) => {
+                ||| exists|scanned: Seq<Scanned>, own: BTreeMap<String, usize>|
+                    #[trigger] stopped(scan, request.units@, scanned, &own, error)
+                ||| error matches ScanFailure::Read(e) && {
+                    &&& exists|local: Local| #[trigger] all_scanned(scan, request, &local)
+                    &&& exists|prior: Seq<(Table, bool)>| {
+                        &&& #[trigger] loaded(table, request.dependencies@, prior)
+                        &&& prior.len() < request.dependencies@.len()
+                        &&& table_read(table, request.dependencies@[prior.len() as int], Err(e))
+                    }
+                }
+            },
+        },
+{
+    let local = scan_units(&request.units, scan)?;
+    assert(obeys_cmp::<String>() ==> all_scanned(scan, request, &local));
+    match read_tables(&request.dependencies, table) {
+        Ok(tables) => Ok((local, tables)),
+        Err(error) => Err(ScanFailure::Read(error)),
+    }
+}
+
 } // verus!
 
 /// Collate the scans the request file at `request` names.  Every
@@ -842,7 +893,7 @@ fn read_tables<E, F: Fn(&str) -> Result<Table, E>>(
 /// [`CollateError`].
 pub fn collate_modules(request: &Path) -> Result<(), CollateError> {
     let request: Request = read(&request.to_string_lossy())?;
-    let local = scan_units(&request.units, read).map_err(|error| match error {
+    let (local, tables) = read_inputs(&request, read, read).map_err(|error| match error {
         ScanFailure::Read(e) => e,
         ScanFailure::Declaration(unit, DeclarationError::Missing) => {
             CollateError::NoModuleDeclared {
@@ -862,7 +913,6 @@ pub fn collate_modules(request: &Path) -> Result<(), CollateError> {
         },
     })?;
 
-    let tables = read_tables(&request.dependencies, read)?;
     let reads = module_reads(&request, &local, &tables)
         .map_err(|error| error.diagnostic(&request, &local.scanned))?;
     Ok(write(&request, &local.scanned, reads)?)
@@ -1407,7 +1457,7 @@ mod tests {
                 ("second.cc", None, &[]),
                 ("later.cppm", None, &[]),
             ],
-            &[],
+            &[("missing", true)],
         );
         let scan = action.units[1].scan.with_file_name("other.ddi");
         action.units[1].scan = scan.clone();
@@ -1420,6 +1470,12 @@ mod tests {
         assert!(matches!(
             collate(&dir, &action),
             Err(CollateError::Parse { path, .. }) if path == scan.as_std_path()
+        ));
+
+        std::fs::write(&scan, r#"{"rules":[]}"#).unwrap();
+        assert!(matches!(
+            collate(&dir, &action),
+            Err(CollateError::NoModuleDeclared { source_file }) if source_file == "t/later.cppm"
         ));
         assert!(!action.dyndep.exists() && !action.table.exists());
         assert!(action.units.iter().all(|unit| !unit.map.exists()));
