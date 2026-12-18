@@ -17,6 +17,8 @@ use cabin_driver::path_text;
 #[cfg(verus_only)]
 use cabin_driver::products::{edge_outputs, optional, paths, written_beside};
 #[cfg(verus_only)]
+use vstd::std_specs::iter::IteratorSpec;
+#[cfg(verus_only)]
 use vstd::string::StringSliceAdditionalSpecFns;
 
 use crate::error::NinjaError;
@@ -594,6 +596,39 @@ pub fn action_products(dialect: Dialect, action: &BuildAction) -> (files: Vec<&U
         && matches!(action, BuildAction::Compile(c) if c.clang_depfile)
         && depfile_needs_translation(dialect, action);
     action.products_for(dialect, fallback)
+}
+
+/// Products the Ninja edges request, including files written beside
+/// each edge and depfiles only where the selected mode writes one.
+pub open spec fn product_rows<'a>(
+    dialect: Dialect, actions: Seq<BuildAction>,
+) -> Seq<Seq<&'a camino::Utf8Path>> {
+    actions.map_values(|action: BuildAction| {
+        let written = crate::statement::shown(action, translation_needed(dialect, action));
+        cabin_build::gc::product_paths(edge_outputs(written) + optional(edge_depfile(dialect, written))
+            + written_beside(written))
+    })
+}
+
+/// Files garbage collection must record for this plan, in action order.
+pub fn plan_products(graph: &BuildGraph) -> (files: std::vec::IntoIter<&camino::Utf8Path>)
+    ensures
+        files.decrease() is Some,
+        files.remaining() == product_rows(graph.dialect, graph.actions@).flatten_alt(),
+{
+    let files = cabin_build::gc::plan_products(graph, action_products);
+    proof {
+        let rows = choose|rows: Seq<Vec<&Utf8PathBuf>>| #[trigger] cabin_build::gc::supplied(
+            graph.dialect, graph.actions@, action_products, rows, files.remaining());
+        let expected = product_rows(graph.dialect, graph.actions@);
+        assert forall|i: int| 0 <= i < graph.actions@.len() implies
+            cabin_build::gc::product_paths(paths(#[trigger] rows[i]@)) == expected[i] by {
+            assert(action_products.ensures((graph.dialect, &graph.actions@[i]), rows[i]));
+        }
+        assert(rows.map_values(|row: Vec<&Utf8PathBuf>|
+            cabin_build::gc::product_paths(paths(row@))) =~= expected);
+    }
+    files
 }
 
 fn through(runner: &str, verb: &str, file: &Utf8PathBuf, argv: Vec<String>) -> (out: Vec<String>)
@@ -1174,9 +1209,7 @@ mod tests {
     }
 
     fn planned_files(graph: &BuildGraph) -> Vec<&str> {
-        cabin_build::gc::plan_products(graph, action_products)
-            .map(camino::Utf8Path::as_str)
-            .collect()
+        plan_products(graph).map(camino::Utf8Path::as_str).collect()
     }
 
     /// Build a graph that renders for the MSVC dialect.

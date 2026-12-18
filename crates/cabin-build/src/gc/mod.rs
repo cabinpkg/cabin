@@ -43,7 +43,7 @@ use std::num::NonZeroU32;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -211,18 +211,96 @@ pub fn today() -> u64 {
         .map_or(0, |since| since.as_secs() / 86_400)
 }
 
-/// Products of every action, in plan order. Supply the writer's list
-/// so collection follows the dependency mode of each emitted edge.
-pub fn plan_products(
-    graph: &BuildGraph,
-    products: fn(Dialect, &BuildAction) -> Vec<&camino::Utf8PathBuf>,
-) -> impl Iterator<Item = &Utf8Path> {
-    graph
-        .actions
-        .iter()
-        .flat_map(move |action| products(graph.dialect, action))
-        .map(camino::Utf8PathBuf::as_path)
+verus! {
+
+/// Borrow each spelling without changing order or collapsing repeated products.
+pub open spec fn product_paths<'a>(files: Seq<Utf8PathBuf>) -> Seq<&'a Utf8Path> {
+    files.map_values(|file: Utf8PathBuf| crate::trusted::borrowed(&file))
 }
+
+#[verifier::prophetic]
+pub open spec fn supplied<F>(
+    dialect: Dialect, actions: Seq<BuildAction>, products: F,
+    rows: Seq<Vec<&Utf8PathBuf>>, files: Seq<&Utf8Path>,
+) -> bool where
+    F: Fn(Dialect, &BuildAction) -> Vec<&Utf8PathBuf>,
+{
+    &&& rows.len() == actions.len()
+    &&& forall|i: int| 0 <= i < actions.len() ==>
+        #[trigger] products.ensures((dialect, &actions[i]), rows[i])
+    &&& files == rows.map_values(|row: Vec<&Utf8PathBuf>|
+        product_paths(cabin_driver::products::paths(row@))).flatten_alt()
+}
+
+/// Products of every action, in plan order. This calls `products` for
+/// the whole graph before returning. Supply the writer's function,
+/// defined for every action under the plan's dialect.
+pub fn plan_products<F>(
+    graph: &BuildGraph,
+    products: F,
+) -> (files: std::vec::IntoIter<&Utf8Path>) where
+    F: Fn(Dialect, &BuildAction) -> Vec<&Utf8PathBuf>,
+    requires
+        forall|i: int| 0 <= i < graph.actions@.len() ==>
+            products.requires((graph.dialect, &graph.actions@[i])),
+    ensures
+        vstd::std_specs::iter::IteratorSpec::decrease(&files) is Some,
+        exists|rows: Seq<Vec<&Utf8PathBuf>>| #[trigger] supplied(
+            graph.dialect, graph.actions@, products, rows,
+            vstd::std_specs::iter::IteratorSpec::remaining(&files)),
+{
+    let mut files = Vec::new();
+    let ghost mut rows: Seq<Vec<&Utf8PathBuf>> = Seq::empty();
+    for action in actions: &graph.actions
+        invariant
+            forall|i: int| 0 <= i < graph.actions@.len() ==>
+                products.requires((graph.dialect, &graph.actions@[i])),
+            supplied(graph.dialect, graph.actions@.take(actions.index() as int), products, rows, files@),
+    {
+        let row = products(graph.dialect, action);
+        let ghost before = files@;
+        let ghost paths = product_paths(cabin_driver::products::paths(row@));
+        for path in items: &row
+            invariant
+                files@ == before + paths.take(items.index() as int),
+                paths == product_paths(cabin_driver::products::paths(row@)),
+        {
+            files.push(path.as_path());
+            proof {
+                let j = items.index() as int;
+                assert(paths[j] == crate::trusted::borrowed(*path));
+                assert(paths.take(j + 1) =~= paths.take(j).push(paths[j]));
+            };
+        }
+        proof {
+            let previous = rows;
+            rows = rows.push(row);
+            let i = actions.index() as int;
+            assert(graph.actions@[i] == *action);
+            assert forall|j: int| 0 <= j <= i implies
+                #[trigger] products.ensures((graph.dialect, &graph.actions@[j]), rows[j]) by {
+                if j < i {
+                    assert(products.ensures((graph.dialect, &graph.actions@.take(i)[j]), previous[j]));
+                }
+            }
+            let lists = rows.map_values(|r: Vec<&Utf8PathBuf>|
+                product_paths(cabin_driver::products::paths(r@)));
+            assert(lists.drop_last() =~= previous.map_values(|r: Vec<&Utf8PathBuf>|
+                product_paths(cabin_driver::products::paths(r@))));
+            assert(lists.last() == paths);
+            assert(files@ == lists.flatten_alt());
+        };
+    }
+    let files = files.into_iter();
+    proof {
+        assert(graph.actions@.take(graph.actions@.len() as int) =~= graph.actions@);
+        assert(supplied(graph.dialect, graph.actions@, products, rows,
+            vstd::std_specs::iter::IteratorSpec::remaining(&files)));
+    }
+    files
+}
+
+} // verus!
 
 /// Record that the products under `build_dir` were used today: count
 /// `today` as an active day and stamp each product with it.  The caller
