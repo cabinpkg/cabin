@@ -619,25 +619,20 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
         return Ok(());
     }
 
-    if request.policy.locked()
-        && let Some(prev) = &existing_lockfile
-    {
+    if let Some(flag) = request.policy.lock_flag() {
+        let Some(prev) = &existing_lockfile else {
+            bail!(
+                "cannot resolve with {flag} because {} does not exist",
+                lockfile_path.display()
+            );
+        };
         ensure_patch_state_current(
+            flag,
             prev,
             &lockfile_path,
             &active_patch_records,
             &active_replacement_records,
         )?;
-    }
-
-    // Locked mode (with versioned deps) still requires an existing
-    // lockfile - the staleness check above is a no-op when one is
-    // missing.
-    if existing_lockfile.is_none() && request.policy.locked() {
-        bail!(
-            "cannot resolve with --locked because {} does not exist",
-            lockfile_path.display()
-        );
     }
 
     // With versioned deps present and nothing configured, fall back
@@ -885,7 +880,15 @@ impl LockPolicy {
     /// Whether the lockfile is authoritative (`--locked` or
     /// `--frozen`): resolution must not diverge from it.
     pub(crate) fn locked(&self) -> bool {
-        matches!(self, LockPolicy::Locked | LockPolicy::Frozen)
+        self.lock_flag().is_some()
+    }
+
+    fn lock_flag(&self) -> Option<&'static str> {
+        match self {
+            Self::Locked => Some("--locked"),
+            Self::Frozen => Some("--frozen"),
+            _ => None,
+        }
     }
 
     /// Whether `--frozen` additionally forbids network fetches and
@@ -1032,9 +1035,9 @@ pub(crate) fn run_artifact_pipeline(
                 .with_context(|| format!("failed to read {}", lockfile_path.display()))?,
         )
     } else {
-        if request.policy.locked() {
+        if let Some(flag) = request.policy.lock_flag() {
             bail!(
-                "cannot resolve with --locked because {} does not exist",
+                "cannot resolve with {flag} because {} does not exist",
                 lockfile_path.display()
             );
         }
@@ -1083,10 +1086,11 @@ pub(crate) fn run_artifact_pipeline(
         request.source_replacements,
         request.no_patches,
     );
-    if request.policy.locked()
+    if let Some(flag) = request.policy.lock_flag()
         && let Some(prev) = &existing_lockfile
     {
         ensure_patch_state_current(
+            flag,
             prev,
             &lockfile_path,
             &active_patch_records,
@@ -1430,9 +1434,10 @@ pub(crate) fn read_optional_lockfile(lockfile_path: &Path) -> Result<Option<Lock
     }
 }
 
-/// Under `--locked` the recorded `[[patch]]` / `[[source-replacement]]`
-/// arrays must match the active policy exactly.
+/// Under `--locked` or `--frozen` the recorded `[[patch]]` and
+/// `[[source-replacement]]` arrays must match the active policy exactly.
 fn ensure_patch_state_current(
+    flag: &str,
     prev: &Lockfile,
     lockfile_path: &Path,
     active_patches: &[cabin_lockfile::LockedPatch],
@@ -1440,7 +1445,7 @@ fn ensure_patch_state_current(
 ) -> Result<()> {
     if !prev.matches_patch_state(active_patches, active_replacements) {
         bail!(
-            "--locked cannot be used because active patch / source-replacement policy differs from {}; re-run without --locked, or run cabin update when nothing is left to resolve, to refresh the record",
+            "{flag} cannot be used because active patch / source-replacement policy differs from {}; re-run without {flag}, or run cabin update when nothing is left to resolve, to refresh the record",
             lockfile_path.display()
         );
     }
@@ -1466,8 +1471,14 @@ fn settle_fast_path_patch_state(
     let Some(prev) = prev else {
         return Ok(());
     };
-    if policy.locked() {
-        return ensure_patch_state_current(prev, lockfile_path, &patches, &source_replacements);
+    if let Some(flag) = policy.lock_flag() {
+        return ensure_patch_state_current(
+            flag,
+            prev,
+            lockfile_path,
+            &patches,
+            &source_replacements,
+        );
     }
     if matches!(policy, LockPolicy::UpdateAll)
         && !prev.matches_patch_state(&patches, &source_replacements)

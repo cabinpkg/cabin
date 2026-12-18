@@ -2049,7 +2049,9 @@ fn frozen_does_not_write_lockfile() {
         .arg("--index-path")
         .arg(dir.path().join("index"))
         .assert()
-        .failure();
+        .failure()
+        .stderr(predicate::str::contains("--frozen"))
+        .stderr(predicate::str::contains("does not exist"));
     assert!(
         !dir.path().join("app/cabin.lock").exists(),
         "cabin.lock must not be created in --frozen mode"
@@ -2115,6 +2117,29 @@ b = "^1"
         .stderr(predicate::str::contains("cabin::resolver::error"))
         .stderr(predicate::str::contains("a"))
         .stderr(predicate::str::contains("b"));
+}
+
+#[test]
+fn frozen_explains_how_to_add_a_missing_lockfile_entry() {
+    let dir = TempDir::new().unwrap();
+    write_app_with_dep(dir.path(), r#"fmt = ">=10.0.0 <11.0.0""#);
+    dir.child("index/fmt.json")
+        .write_str(FMT_INDEX_TWO_VERSIONS)
+        .unwrap();
+    dir.child("app/cabin.lock")
+        .write_str("version = 1")
+        .unwrap();
+
+    cabin()
+        .args(["resolve", "--frozen", "--manifest-path"])
+        .arg(dir.path().join("app/cabin.toml"))
+        .arg("--index-path")
+        .arg(dir.path().join("index"))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no entry for required package"))
+        .stderr(predicate::str::contains("--frozen"))
+        .stderr(predicate::str::contains("cabin test"));
 }
 
 /// `--locked` failures keep their targeted message ("does not
