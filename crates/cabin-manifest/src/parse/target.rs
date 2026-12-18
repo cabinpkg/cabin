@@ -3,10 +3,16 @@ use crate::raw::{RawDependency, RawStandardField, RawTarget};
 use cabin_core::{
     Condition, ConditionalInterfaceDefines, ConditionalSources, Target, TargetKind, TargetName,
 };
+#[cfg(verus_only)]
+use cabin_core::{
+    TargetPlatform,
+    condition::{applies, lemma_same_platform, platform_only, same_condition},
+    model::{matching_sources, platform_rows},
+};
 use camino::Utf8PathBuf;
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use vstd::prelude::verus_verify;
+use vstd::prelude::*;
 
 pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, ManifestError> {
     let RawTarget {
@@ -133,26 +139,99 @@ fn check_interface_defines(target: &str, list: &[String]) -> Result<(), Manifest
     Ok(())
 }
 
+verus! {
+
+proof fn lemma_append(
+    rows: Seq<ConditionalSources>, start: int, row: ConditionalSources, p: TargetPlatform,
+)
+    requires
+        0 <= start <= rows.len(),
+        platform_rows(rows),
+        platform_only(row.condition),
+    ensures
+        matching_sources(rows.push(row), start, p) == matching_sources(rows, start, p)
+            + if applies(row.condition, p) { row.sources@.as_ref() } else { seq![] },
+    decreases rows.len() - start,
+{
+    reveal_with_fuel(matching_sources, 2);
+    if start < rows.len() {
+        lemma_append(rows, start + 1, row, p);
+    }
+}
+
+/// Each target sharing the condition takes its own source list. Appending
+/// one row leaves all earlier platform selections in manifest order.
+fn attach_sources(
+    rows: &mut Vec<ConditionalSources>,
+    kind: TargetKind,
+    condition: &Condition,
+    sources: &mut Vec<Utf8PathBuf>,
+) -> (added: bool)
+    ensures
+        added == !(kind is HeaderOnly),
+        !added ==> *final(rows) == *old(rows) && *final(sources) == *old(sources),
+        added ==> {
+            let row = final(rows)@.last();
+            &&& final(sources)@.len() == 0
+            &&& final(rows)@.len() == old(rows)@.len() + 1
+            &&& final(rows)@.drop_last() == old(rows)@
+            &&& same_condition(*condition, row.condition)
+            &&& row.sources == *old(sources)
+            &&& platform_rows(old(rows)@) && platform_only(*condition) ==> {
+                &&& platform_rows(final(rows)@)
+                &&& forall|p: TargetPlatform| #[trigger] matching_sources(final(rows)@, 0, p)
+                    == matching_sources(old(rows)@, 0, p)
+                        + if applies(*condition, p) { old(sources)@.as_ref() } else { seq![] }
+            }
+        },
+{
+    if kind.is_header_only() {
+        return false;
+    }
+    let mut paths = Vec::new();
+    std::mem::swap(sources, &mut paths);
+    rows.push(ConditionalSources {
+        condition: condition.clone(),
+        sources: paths,
+    });
+    proof {
+        let row = rows@.last();
+        if platform_rows(old(rows)@) && platform_only(*condition) {
+            lemma_same_platform(*condition, row.condition, arbitrary());
+            assert forall|p: TargetPlatform| #[trigger] matching_sources(rows@, 0, p)
+                == matching_sources(old(rows)@, 0, p)
+                    + if applies(*condition, p) { old(sources)@.as_ref() } else { seq![] } by {
+                lemma_same_platform(*condition, row.condition, p);
+                lemma_append(old(rows)@, 0, row, p);
+            }
+        }
+    }
+    true
+}
+
+} // verus!
+
 /// Fold each `[target.'cfg(...)'.sources]` and
 /// `[target.'cfg(...)'.interface-defines]` table onto the targets it
 /// names, in manifest order.
 pub(super) fn attach_conditional_lists(
     targets: &mut [Target],
-    conditional_targets: &[RawConditionalTarget],
+    conditional_targets: &mut [RawConditionalTarget],
 ) -> Result<(), ManifestError> {
     for cond_target in conditional_targets {
         let condition = &cond_target.condition;
-        for (name, sources) in &cond_target.sources {
+        for (name, sources) in &mut cond_target.sources {
             let target = named_target(targets, condition, "sources", name)?;
-            if target.kind.is_header_only() {
+            if !attach_sources(
+                &mut target.conditional_sources,
+                target.kind,
+                condition,
+                sources,
+            ) {
                 return Err(ManifestError::HeaderOnlyDeclaresSources {
                     target: name.clone(),
                 });
             }
-            target.conditional_sources.push(ConditionalSources {
-                condition: condition.clone(),
-                sources: sources.clone(),
-            });
         }
         for (name, defines) in &cond_target.interface_defines {
             let target = named_target(targets, condition, "interface-defines", name)?;

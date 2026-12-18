@@ -523,7 +523,7 @@ fn project_from_raw(input: ProjectFromRawInput) -> Result<Package, ManifestError
         package,
         targets,
         dependency_tables,
-        conditional_targets,
+        mut conditional_targets,
         raw_features,
         profiles,
         toolchain,
@@ -562,7 +562,7 @@ fn project_from_raw(input: ProjectFromRawInput) -> Result<Package, ManifestError
     for (target_name, raw_target) in targets {
         target_models.push(target_from_raw(target_name, raw_target)?);
     }
-    attach_conditional_lists(&mut target_models, &conditional_targets)?;
+    attach_conditional_lists(&mut target_models, &mut conditional_targets)?;
     validate_language_standard_coverage(&target_models, language)?;
 
     let dep_models = collect_dependency_models(dependency_tables, &conditional_targets)?;
