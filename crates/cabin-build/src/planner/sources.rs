@@ -7,8 +7,8 @@ use cabin_core::model::Sources;
 #[cfg(verus_only)]
 use cabin_core::model::{matching_sources, platform_rows};
 use cabin_core::{
-    AssemblySyntax, ConditionalSources, ResolvedToolchain, SourceLanguage, TargetPlatform,
-    classify_assembly, classify_source, is_module_source,
+    AssemblySyntax, ConditionalSources, CxxStandard, LanguageStandard, ResolvedToolchain,
+    SourceLanguage, TargetPlatform, classify_assembly, classify_source, is_module_source,
 };
 #[cfg(verus_only)]
 use cabin_core::{
@@ -27,10 +27,10 @@ use vstd::prelude::*;
 #[cfg(verus_only)]
 use vstd::std_specs::iter::IteratorSpec;
 
-use super::BuildScriptOutput;
 #[cfg(verus_only)]
 use super::lowering::compiler_path;
 use super::lowering::{compile_dispatch, depfile_path, side_path};
+use super::{BuildScriptOutput, PreparedSource};
 use crate::{PlannedStandardError, StandardViolation};
 
 verus! {
@@ -149,6 +149,50 @@ pub(super) fn classify(path: &Utf8Path) -> (kind: Option<SourceKind>)
         Some(SourceKind::Compile { language, importable: is_module_source(path) })
     } else {
         Some(SourceKind::Assemble(classify_assembly(path)?))
+    }
+}
+
+/// Prefer this source's object for definition conflicts that must
+/// survive checking a dependency.
+pub(super) fn first_module(sources: &[PreparedSource]) -> (module: Option<&PreparedSource>)
+    ensures
+        match module {
+            None => forall|i: int| 0 <= i < sources@.len() ==> !(#[trigger] sources@[i]).importable,
+            Some(source) => exists|i: int| {
+                &&& 0 <= i < sources@.len()
+                &&& #[trigger] sources@[i] == *source
+                &&& source.importable
+                &&& forall|j: int| 0 <= j < i ==> !(#[trigger] sources@[j]).importable
+            },
+        },
+{
+    sources.iter().find(|source: &&PreparedSource| -> (found: bool)
+        ensures found == source.importable,
+    {
+        source.importable
+    })
+}
+
+/// None refuses a module source below C++20. A target's own
+/// interfaces and those of its dependencies trigger C++ scans.
+pub(super) fn needs_scan(
+    standard: LanguageStandard,
+    source: &PreparedSource,
+    module: Option<&PreparedSource>,
+    dependencies: &[(Utf8PathBuf, bool)],
+) -> (scan: Option<bool>)
+    ensures
+        scan == match standard {
+            LanguageStandard::Cxx(level) if level is Cxx20 || level is Cxx23 || level is Cxx26 =>
+                Some(module is Some || dependencies@.len() > 0),
+            _ => if source.importable { None } else { Some(false) },
+        },
+{
+    match standard {
+        LanguageStandard::Cxx(level) if level >= CxxStandard::Cxx20 =>
+            Some(module.is_some() || !dependencies.is_empty()),
+        _ if source.importable => None,
+        _ => Some(false),
     }
 }
 

@@ -363,6 +363,7 @@ impl PlanRequest<'_> {
 
 /// One declared or generated source resolved to its absolute path and the
 /// per-target object path it compiles to.
+#[verus_verify]
 struct PreparedSource {
     abs_source: Utf8PathBuf,
     object: Utf8PathBuf,
@@ -881,9 +882,8 @@ fn emit_actions(
         // A C/C++ compile when the target has one: the `cabin check`
         // rewrite keeps a definition conflict only with that compile,
         // and of a dependency it keeps the compiles of module sources.
-        let object = prepared
-            .iter()
-            .find(|source| source.importable)
+        let module = sources::first_module(&prepared);
+        let object = module
             .or(prepared.first())
             .map_or_else(|| &assembly[0].object, |source| &source.object);
         let collected = collect_interface(
@@ -987,10 +987,6 @@ fn emit_actions(
             cabin_core::GnuExtensions::On => true,
             cabin_core::GnuExtensions::IfAvailable => req.dialect == Dialect::GnuLike,
         };
-        // A target's C++ sources are scanned for the modules they
-        // import when it, or a target it depends on, declares one: a
-        // build without module sources runs no scanner.
-        let declares_modules = prepared.iter().any(|ps| ps.importable);
         let module_dependencies: Vec<(Utf8PathBuf, bool)> =
             dependencies_of(tid, &resolved_deps, req)
                 .into_iter()
@@ -999,7 +995,6 @@ fn emit_actions(
                     Some((module_tables.get(dep)?.clone(), visible))
                 })
                 .collect();
-        let scanned = declares_modules || !module_dependencies.is_empty();
         // `+` is outside the target-name grammar, so no object
         // directory has these names.
         let collated = |file: &str| {
@@ -1138,19 +1133,13 @@ fn emit_actions(
                 description: format!("{} {}", dispatch.description_tag, ps.object),
             };
             let importable = ps.importable;
-            let modular = match standard {
-                LanguageStandard::Cxx(standard) if standard >= cabin_core::CxxStandard::Cxx20 => {
-                    scanned
-                }
-                // An older C++ source can import nothing.
-                _ if importable => {
-                    return Err(BuildError::ModuleNeedsCxx20 {
-                        target: format_target_id(tid, req.graph),
-                        path: ps.abs_source.clone(),
-                        standard: standard.as_str(),
-                    });
-                }
-                _ => false,
+            let Some(modular) = sources::needs_scan(standard, ps, module, &module_dependencies)
+            else {
+                return Err(BuildError::ModuleNeedsCxx20 {
+                    target: format_target_id(tid, req.graph),
+                    path: ps.abs_source.clone(),
+                    standard: standard.as_str(),
+                });
             };
             if let (Some(header), Some(formats)) = (target.pch.header(ps.language), &req.pch)
                 && !ps.pch_excluded
@@ -1333,7 +1322,7 @@ fn emit_actions(
             let standard = cabin_core::effective_cxx(&pkg_standards, target)
                 .map_or("", |effective| effective.standard.as_str());
             let table = collated("modules.json");
-            if declares_modules {
+            if module.is_some() {
                 module_tables.insert(tid.clone(), table.clone());
             }
             let name = format_target_id(tid, req.graph);
