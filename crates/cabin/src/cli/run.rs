@@ -76,12 +76,10 @@ pub(crate) struct RunArgs {
     #[arg(long, value_name = "PATH")]
     pub cache_dir: Option<PathBuf>,
 
-    /// Require an existing, current `cabin.lock`.
-    #[arg(long, conflicts_with = "frozen")]
+    #[arg(long, conflicts_with = "frozen", help = super::LOCKED_HELP)]
     pub locked: bool,
 
-    /// Like `--locked`, but also rejects state-writing side effects.
-    #[arg(long)]
+    #[arg(long, help = super::FROZEN_HELP)]
     pub frozen: bool,
 
     /// Forbid network access.
