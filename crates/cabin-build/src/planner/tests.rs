@@ -755,6 +755,11 @@ fn a_module_source_has_its_target_and_its_dependents_scanned() {
     assert!(compiles[1].compiler_wrapper.is_none());
     // The scan names the compiler as the toolchain resolved it, the
     // compile as it was given.
+    assert_matches!(
+        &compiles[2].mode,
+        CompileMode::Scan { scanner: Some(scanner), .. }
+            if scanner == "/usr/bin/clang-scan-deps"
+    );
     assert_eq!(compiles[2].compiler, "/opt/llvm/bin/clang++");
     assert_ne!(compiles[1].compiler, compiles[2].compiler);
     // Only a module source writes an interface.
