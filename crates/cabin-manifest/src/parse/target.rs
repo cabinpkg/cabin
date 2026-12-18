@@ -209,6 +209,53 @@ fn attach_sources(
     true
 }
 
+#[verifier::prophetic]
+spec fn name_matches<T, N: Fn(&T) -> &TargetName>(
+    project: N, target: &T, name: &str, matches: bool,
+) -> bool {
+    exists|key: &TargetName| #[trigger] project.ensures((target,), key)
+        && matches == (key.spelling() == name@)
+}
+
+/// Supply the target's name for every entry. Only the first exact match
+/// can receive the table's changes.
+#[verifier::loop_isolation(false)]
+fn find_target<'a, T, N: Fn(&T) -> &TargetName>(
+    targets: &'a mut [T], name: &str, project: N,
+) -> (found: Option<&'a mut T>)
+    requires forall|t: &T| #[trigger] project.requires((t,)),
+    ensures
+        match found {
+            Some(target) => exists|i: int| {
+                &&& 0 <= i < old(targets)@.len()
+                &&& #[trigger] name_matches(project, &old(targets)@[i], name, true)
+                &&& forall|j: int| 0 <= j < i ==>
+                    #[trigger] name_matches(project, &old(targets)@[j], name, false)
+                &&& *target == old(targets)@[i]
+                &&& final(targets)@ == old(targets)@.update(i, *final(target))
+            },
+            None => {
+                &&& final(targets)@ == old(targets)@
+                &&& forall|i: int| 0 <= i < old(targets)@.len() ==>
+                    #[trigger] name_matches(project, &old(targets)@[i], name, false)
+            },
+        },
+{
+    for (i, target) in iter: targets.iter().enumerate()
+        invariant
+            targets@ == old(targets)@,
+            forall|j: int| 0 <= j < iter.index() ==>
+                #[trigger] name_matches(project, &targets@[j], name, false),
+    {
+        let key = project(target);
+        if key.as_str() == name {
+            assert(name_matches(project, &old(targets)@[i as int], name, true));
+            return Some(&mut targets[i]);
+        }
+    }
+    None
+}
+
 } // verus!
 
 /// Fold each `[target.'cfg(...)'.sources]` and
@@ -260,11 +307,12 @@ fn named_target<'a>(
     table: &'static str,
     name: &str,
 ) -> Result<&'a mut Target, ManifestError> {
-    let found = targets.iter_mut().find(|t| t.name.as_str() == name);
-    found.ok_or_else(|| ManifestError::ConditionalSourcesUnknownTarget {
-        condition: condition.to_string(),
-        table,
-        target: name.to_owned(),
+    find_target(targets, name, |target| &target.name).ok_or_else(|| {
+        ManifestError::ConditionalSourcesUnknownTarget {
+            condition: condition.to_string(),
+            table,
+            target: name.to_owned(),
+        }
     })
 }
 

@@ -4293,16 +4293,19 @@ fn conditional_sources_need_a_compiled_target_and_a_platform_condition() {
             include-dirs = ["include"]
             interface-c-standard = "c11"
         "#;
-    let err = parse_project_err(&format!(
-        r#"{base}
+    for name in ["missing", "Headers"] {
+        let err = parse_project_err(&format!(
+            r#"{base}
 [target.'cfg(os = "linux")'.sources]
-missing = ["linux.c"]
+{name} = ["linux.c"]
 "#
-    ));
-    assert_matches!(
-        &err,
-        ManifestError::ConditionalSourcesUnknownTarget { target, .. } if target == "missing"
-    );
+        ));
+        assert_matches!(
+            &err,
+            ManifestError::ConditionalSourcesUnknownTarget { table, target, .. }
+                if *table == "sources" && target == name
+        );
+    }
     let err = parse_project_err(&format!(
         r#"{base}
 [target.'cfg(os = "linux")'.sources]
@@ -4380,15 +4383,17 @@ fn conditional_interface_defines_need_a_library_a_valid_list_and_a_platform_cond
             sources = ["main.c"]
         "#;
     let parse = |table: &str| parse_project_err(&format!("{base}\n{table}\n"));
-    let err = parse(
-        r#"[target.'cfg(os = "linux")'.interface-defines]
-missing = ["FOO"]"#,
-    );
-    assert_matches!(
-        &err,
-        ManifestError::ConditionalSourcesUnknownTarget { table, target, .. }
-            if *table == "interface-defines" && target == "missing"
-    );
+    for name in ["missing", "Lib"] {
+        let err = parse(&format!(
+            r#"[target.'cfg(os = "linux")'.interface-defines]
+{name} = ["FOO"]"#
+        ));
+        assert_matches!(
+            &err,
+            ManifestError::ConditionalSourcesUnknownTarget { table, target, .. }
+                if *table == "interface-defines" && target == name
+        );
+    }
     let err = parse(
         r#"[target.'cfg(os = "linux")'.interface-defines]
 app = ["FOO"]"#,

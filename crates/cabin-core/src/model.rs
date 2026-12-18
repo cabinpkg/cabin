@@ -540,11 +540,23 @@ impl TargetName {
         };
         Err(ValidationError::NonPortableTargetName { name, reason })
     }
+}
 
-    pub fn as_str(&self) -> &str {
-        &self.0
+verus! {
+
+impl TargetName {
+    pub closed spec fn spelling(&self) -> Seq<char> {
+        self.0@
+    }
+
+    pub fn as_str(&self) -> (name: &str)
+        ensures name@ == self.spelling(),
+    {
+        self.0.as_str()
     }
 }
+
+} // verus!
 
 impl AsRef<str> for TargetName {
     fn as_ref(&self) -> &str {
