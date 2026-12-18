@@ -343,9 +343,20 @@ profile named like a triple keeps a tree of its own.  `.cabin-gc` and `.cabin-bu
 something it would remove is a symlink, since a link could point the removal outside the build
 directory.
 
+To remove only selected members' outputs, use `cabin clean -p <name>`,
+`cabin clean --default-members`, or `cabin clean --workspace`.  The last two accept
+`--exclude <name>`.  These commands remove the selected package directories across known
+profiles unless you choose one with `--profile` or `--release`.  Plain `cabin clean` cleans the
+whole build directory even when the workspace declares default members.
+
 A package name can also be a scope.  For example, removing `packages/fmtlib` would remove
 `packages/fmtlib/fmt` too.  Cabin refuses `cabin clean -p fmtlib` if it finds
-a package or dependency in the `fmtlib` scope.  It checks workspace members and follows normal
+a package or dependency in the `fmtlib` scope.  It also refuses to clean `fmtlib/obj` when it
+finds a package named `fmtlib`, since both can use `packages/fmtlib/obj`.  Package selection
+leaves regular files at package directory paths alone, since they can be another package's
+executables.
+
+Cabin checks workspace members and follows normal
 and build path dependencies, checking all dependency declarations in those manifests, even
 optional ones.  It can miss names found only inside registry packages, patches, dev-only
 dependencies or older builds.  To remove a whole profile, replace the package selection with
@@ -354,8 +365,8 @@ dependencies or older builds.  To remove a whole profile, replace the package se
 Cabin releases before `.targets` wrote `--target` builds to `<build-dir>/<triple>/<profile>/`.  Such
 a build directory also predates the [owner record](#build-directory-ownership), so every command
 refuses it until you remove it.  Should a release that old write one into a recorded build directory,
-`cabin clean --profile` and `--package` refuse to remove it as the tree of a profile named like the
-triple, and `cabin clean` with no `--profile`, `--package`, or `--target` removes it.
+Cabin refuses to remove it as part of a profile or package selection when the profile name matches
+the triple.  Plain `cabin clean` removes it.
 
 Two effects:
 

@@ -33,6 +33,10 @@ pub const TARGETS_DIR: &str = ".targets";
 /// context's units.
 pub const BUILD_CONTEXT_DIR: &str = "build-machine";
 
+/// Objects and precompiled headers live here. This can also be a
+/// scoped package's name, so package cleanup must check for overlap.
+pub const OBJECT_DIR: &str = "obj";
+
 /// The entry of a package's output directory holding what its build
 /// script takes part in: the script's own executable, built in the
 /// build context, and what the script writes for the package's units of
