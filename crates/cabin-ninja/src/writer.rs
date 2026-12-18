@@ -26,10 +26,13 @@ use crate::escape::{escape_dyndep_path, escape_value};
 use crate::join::windows_join;
 pub use crate::statement::TOOLCHAIN_STAMP;
 use crate::statement::{Variable, write_default, write_header, write_statements};
+#[cfg(verus_only)]
+use crate::statement::{named, variable_text};
 
 /// The `msvc_deps_prefix` of a compile whose depfile `cabin depfile`
 /// reports: it prints each dependency as a line of this prefix and the
 /// path, the format Ninja's `deps = msvc` reads.
+#[verus_verify]
 pub const DEPFILE_DEPS_PREFIX: &str = "cabin-depfile:";
 
 /// Longest archive or link command an edge spells inline; a longer one
@@ -680,11 +683,6 @@ fn edge_bindings(
     (runner, translate_depfile): (&Path, bool),
     inline_limit: usize,
 ) -> Result<Vec<(Variable, String)>, NinjaError> {
-    let mut bindings = Vec::new();
-    if let Some(dyndep) = &action.dyndep {
-        bindings.push((Variable::Dyndep, dyndep.to_string()));
-    }
-
     let runner = runner.to_string_lossy().into_owned();
     let mut argv = runner_argv(action, &runner, translate_depfile);
     let mut response_file = Vec::new();
@@ -722,25 +720,75 @@ fn edge_bindings(
         command_value = command_line(&rsp.argv)?;
         response_file = rsp.bindings;
     }
+    Ok(command_bindings(
+        action,
+        dialect,
+        translate_depfile,
+        command_value,
+        response_file,
+    ))
+}
+
+verus! {
+
+/// The ordered names and values supplied to Ninja for this edge.
+spec fn command_pairs(
+    action: LoweredAction, dialect: Dialect, translate: bool,
+    command: Seq<char>, response: Seq<(Variable, String)>,
+) -> Seq<(Seq<char>, Seq<char>)> {
+    let dynamic = match action.dyndep {
+        Some(path) => seq![("dyndep"@, path_text(path))],
+        None => seq![],
+    };
+    let dependencies = match action.depfile {
+        Some(path) => seq![("depfile"@, path_text(path))] + if translate {
+            seq![("deps"@, "msvc"@), ("msvc_deps_prefix"@, "cabin-depfile:"@)]
+        } else if dialect == Dialect::Msvc {
+            seq![("deps"@, "gcc"@)]
+        } else {
+            seq![]
+        },
+        None => seq![],
+    };
+    dynamic + seq![(variable_text(action.kind, Variable::Command), command)]
+        + dependencies + named(action.kind, response) + seq![("description"@, action.description@)]
+}
+
+fn command_bindings(
+    action: &LoweredAction,
+    dialect: Dialect,
+    translate_depfile: bool,
+    command_value: String,
+    mut response_file: Vec<(Variable, String)>,
+) -> (bindings: Vec<(Variable, String)>)
+    ensures
+        named(action.kind, bindings@) == command_pairs(
+            *action, dialect, translate_depfile, command_value@, response_file@),
+{
+    let ghost expected = command_pairs(
+        *action, dialect, translate_depfile, command_value@, response_file@);
+    let mut bindings = Vec::new();
+    if let Some(dyndep) = &action.dyndep {
+        bindings.push((Variable::Dyndep, path_str(dyndep).to_owned()));
+    }
     bindings.push((Variable::Command, command_value));
     // Bound even when `cabin depfile` reads it: the rule's
     // `depfile = $depfile` would otherwise refer to itself.
     if let Some(depfile) = &action.depfile {
-        bindings.push((Variable::Depfile, depfile.to_string()));
+        bindings.push((Variable::Depfile, path_str(depfile).to_owned()));
         if translate_depfile {
             bindings.push((Variable::Deps, "msvc".to_owned()));
             bindings.push((Variable::MsvcDepsPrefix, DEPFILE_DEPS_PREFIX.to_owned()));
-        } else if dialect == Dialect::Msvc {
+        } else if matches!(dialect, Dialect::Msvc) {
             // `clang-cl` writes a depfile under a rule reading `/showIncludes`.
             bindings.push((Variable::Deps, "gcc".to_owned()));
         }
     }
-    bindings.extend(response_file);
+    bindings.append(&mut response_file);
     bindings.push((Variable::Description, action.description.clone()));
-    Ok(bindings)
+    assert(named(action.kind, bindings@) =~= expected);
+    bindings
 }
-
-verus! {
 
 struct ResponseCommand {
     argv: Vec<String>,
@@ -1454,6 +1502,31 @@ mod tests {
         assert!(body.contains("depfile = /abs/build/main.o.d"));
         // The C variant rule is always emitted alongside the C++ one.
         assert!(body.contains("rule c_check"));
+    }
+
+    #[test]
+    fn translated_c_check_keeps_its_stamp_wrapper_and_depfile_report() {
+        let mut check = syntax_check_action();
+        let BuildAction::Compile(compile) = &mut check else {
+            unreachable!();
+        };
+        compile.standard = cabin_core::LanguageStandard::C(cabin_core::CStandard::C17);
+        compile.source = "/abs/src/main.c".into();
+        compile.compiler = "/usr/bin/gcc".into();
+        compile.arguments.include_dirs.push("/abs/inc;v2".into());
+        let body = render(&graph_with(vec![check], vec![])).unwrap();
+        let (_, edge) = body
+            .split_once("build /abs/build/main.o.check: c_check ")
+            .unwrap();
+        assert!(edge.contains("  checkcmd = /opt/cabin/bin/cabin depfile /abs/build/main.o.d -- "));
+        assert!(!edge.contains("  command = "));
+        assert!(edge.contains(
+            r"  depfile = /abs/build/main.o.d
+  deps = msvc
+  msvc_deps_prefix = cabin-depfile:
+  description = CHECK /abs/build/main.o
+"
+        ));
     }
 
     #[test]
