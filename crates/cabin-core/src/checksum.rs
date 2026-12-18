@@ -19,8 +19,12 @@ use serde::de::{Deserializer, Error as _};
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 /// The one checksum algorithm prefix Cabin supports.
+#[verus_verify]
 const CHECKSUM_PREFIX: &str = "sha256:";
 
 /// Why a checksum string was rejected.  The message is the normative
@@ -31,6 +35,7 @@ const CHECKSUM_PREFIX: &str = "sha256:";
     "checksum {value:?} must be `sha256:` followed by 64 lowercase hexadecimal characters \
      (sha256 is the only supported algorithm)"
 )]
+#[verus_verify(external_derive(Display), external_derive(Error))]
 pub struct ChecksumError {
     pub value: String,
 }
@@ -41,9 +46,40 @@ pub struct ChecksumError {
 /// always well-formed; display, serialization, and [`Checksum::as_str`]
 /// all yield the identical prefixed string.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[verus_verify]
 pub struct Checksum(String);
 
+verus! {
+
+pub open spec fn lower_hex(bytes: Seq<u8>) -> bool {
+    forall|i: int| 0 <= i < bytes.len() ==> {
+        let b = #[trigger] bytes[i];
+        b'0' <= b <= b'9' || b'a' <= b <= b'f'
+    }
+}
+
+pub(crate) fn is_lower_hex(bytes: &[u8]) -> (ok: bool)
+    ensures
+        ok == lower_hex(bytes@),
+{
+    bytes.iter().all(|b: &u8| -> (digit: bool)
+        ensures digit == (b'0' <= *b <= b'9' || b'a' <= *b <= b'f'),
+    {
+        matches!(*b, b'0'..=b'9' | b'a'..=b'f')
+    })
+}
+
+pub open spec fn canonical(bytes: Seq<u8>) -> bool {
+    &&& bytes.len() == 71
+    &&& bytes.take(7) =~= "sha256:".spec_bytes()
+    &&& lower_hex(bytes.skip(7))
+}
+
 impl Checksum {
+    pub closed spec fn spelling(&self) -> Seq<char> {
+        self.0@
+    }
+
     /// Parse the canonical spelling, strictly: the exact `sha256:`
     /// prefix followed by exactly 64 lowercase hexadecimal
     /// characters.  Anything else - a bare digest, uppercase hex, a
@@ -52,13 +88,24 @@ impl Checksum {
     ///
     /// # Errors
     /// Returns [`ChecksumError`] echoing the rejected value.
-    pub fn parse(value: &str) -> Result<Self, ChecksumError> {
-        let digest_ok = value.strip_prefix(CHECKSUM_PREFIX).is_some_and(|digest| {
-            digest.len() == 64
-                && digest
-                    .bytes()
-                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        });
+    pub fn parse(value: &str) -> (result: Result<Self, ChecksumError>)
+        ensures
+            result is Ok <==> canonical(value.spec_bytes()),
+            match result {
+                Ok(checksum) => checksum.spelling() == value@,
+                Err(error) => error.value@ == value@,
+            },
+    {
+        let bytes = value.as_bytes();
+        let prefix = CHECKSUM_PREFIX.as_bytes();
+        proof {
+            reveal_strlit("sha256:");
+            vstd::string::is_ascii_spec_bytes("sha256:");
+            assert(prefix@.len() == 7);
+        }
+        let digest_ok = bytes.len() == prefix.len() + 64
+            && bytes.starts_with(prefix)
+            && is_lower_hex(&bytes[prefix.len()..]);
         if !digest_ok {
             return Err(ChecksumError {
                 value: value.to_owned(),
@@ -67,6 +114,19 @@ impl Checksum {
         Ok(Self(value.to_owned()))
     }
 
+    /// The canonical `sha256:<hex>` spelling - exactly what
+    /// serialization and display emit.
+    #[must_use]
+    pub fn as_str(&self) -> (value: &str)
+        ensures value@ == self.spelling(),
+    {
+        self.0.as_str()
+    }
+}
+
+} // verus!
+
+impl Checksum {
     /// Hash `bytes` with SHA-256.
     #[must_use]
     pub fn of_bytes(bytes: &[u8]) -> Self {
@@ -89,13 +149,6 @@ impl Checksum {
     fn from_hex(hex: &str) -> Self {
         debug_assert_eq!(hex.len(), 64);
         Self(format!("{CHECKSUM_PREFIX}{hex}"))
-    }
-
-    /// The canonical `sha256:<hex>` spelling - exactly what
-    /// serialization and display emit.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
     }
 
     /// The 64-character lowercase hex digest without the algorithm
@@ -165,6 +218,9 @@ mod tests {
             // digest equality everywhere.
             &format!("sha256:{}", SHA.to_uppercase()),
             &format!("sha256:g{}", &SHA[1..]),
+            // Correct byte length with the prefix boundary inside a character.
+            &format!("sha256é{}", &SHA[1..]),
+            &format!("sha256:é{}", &SHA[2..]),
             // The prefix is case-sensitive too: `SHA256:` is not the
             // canonical spelling.
             &format!("SHA256:{SHA}"),

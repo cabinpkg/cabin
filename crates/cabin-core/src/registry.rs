@@ -11,6 +11,9 @@
 //! diagnostic.
 
 use std::path::Path;
+use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 /// Supported `config.json` `schema` version.
 pub const REGISTRY_CONFIG_SCHEMA: u32 = 2;
@@ -22,16 +25,18 @@ pub const REGISTRY_CONFIG_SCHEMA: u32 = 2;
 /// keep filenames and display short; a same-version collision of
 /// *different* archives is negligible, and writers reject it because
 /// the full checksum stored next to the id disagrees.
+#[verus_verify]
 pub const PACKAGING_REVISION_HEX_LEN: usize = 16;
 
 /// Whether `value` is a well-formed packaging-revision identifier
 /// (exactly [`PACKAGING_REVISION_HEX_LEN`] lowercase hex characters).
 #[must_use]
+#[verus_spec(ok =>
+    ensures ok == (value.spec_bytes().len() == 16 && crate::checksum::lower_hex(value.spec_bytes())),
+)]
 pub fn is_valid_packaging_revision(value: &str) -> bool {
-    value.len() == PACKAGING_REVISION_HEX_LEN
-        && value
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    let bytes = value.as_bytes();
+    bytes.len() == PACKAGING_REVISION_HEX_LEN && crate::checksum::is_lower_hex(bytes)
 }
 
 /// Required `config.json` `kind` discriminant for a file registry.
