@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use vstd::prelude::*;
 
 use crate::build_flags::ResolvedProfileFlags;
 use crate::compiler_wrapper::{CompilerWrapperSummary, ResolvedCompilerWrapper};
@@ -255,6 +256,7 @@ pub enum FeatureEntry {
 /// the original string and the structural reason it was
 /// rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verus_verify]
 pub enum InvalidFeatureEntryKind {
     /// The entry was empty.
     Empty,
@@ -355,15 +357,42 @@ fn check_dep_reference_chars(s: &str) -> Result<(), InvalidFeatureEntryKind> {
     }
 }
 
-fn check_identifier_chars(s: &str) -> Result<(), InvalidFeatureEntryKind> {
-    for c in s.chars() {
+verus! {
+
+spec fn entry_char(c: char) -> bool {
+    vstd::std_specs::char::is_ascii_alphanumeric(c) || c == '_' || c == '-' || c == '.'
+}
+
+fn check_identifier_chars(s: &str) -> (result: Result<(), InvalidFeatureEntryKind>)
+    ensures
+        match result {
+            Ok(()) => forall|i: int| 0 <= i < s@.len() ==> entry_char(s@[i]),
+            Err(InvalidFeatureEntryKind::UnsupportedCharacter(c)) =>
+                !entry_char(c) && exists|i: int| {
+                    &&& 0 <= i < s@.len()
+                    &&& s@[i] == c
+                    &&& forall|j: int| 0 <= j < i ==> entry_char(s@[j])
+                },
+            _ => false,
+        },
+{
+    for c in chars: s.chars()
+        invariant
+            chars.seq() == s@,
+            forall|i: int| 0 <= i < chars.index() ==> entry_char(s@[i]),
+    {
         match c {
             'A'..='Z' | 'a'..='z' | '0'..='9' | '_' | '-' | '.' => {}
-            other => return Err(InvalidFeatureEntryKind::UnsupportedCharacter(other)),
+            other => {
+                assert(s@[chars.index()] == other);
+                return Err(InvalidFeatureEntryKind::UnsupportedCharacter(other));
+            }
         }
     }
     Ok(())
 }
+
+} // verus!
 
 /// User-supplied flag inputs that select features.
 /// Built by `cabin` from `--features`, `--all-features`, and
@@ -782,6 +811,14 @@ mod tests {
         ProfileDefinition, ProfileName, ProfileSelection, ResolvedProfile, resolve_profile,
     };
     use camino::Utf8PathBuf;
+
+    #[test]
+    fn feature_entries_report_the_first_unsupported_character() {
+        assert_eq!(
+            FeatureEntry::parse("scope-1/lib.v2/Foo_2é!"),
+            Err(InvalidFeatureEntryKind::UnsupportedCharacter('é'))
+        );
+    }
 
     #[test]
     fn feature_entries_accept_scoped_dependency_references() {
