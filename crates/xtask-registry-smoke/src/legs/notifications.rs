@@ -268,6 +268,7 @@ fn with_mails_owed(
     recipient: &str,
     refused: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
+    super::avoid_utc_midnight()?;
     d1(&format!(
         "WITH RECURSIVE fixture(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM fixture WHERE i < {mails})
          INSERT INTO notifications (kind, event, recipient, detail, created_at)
