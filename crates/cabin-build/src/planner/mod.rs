@@ -1281,8 +1281,7 @@ fn emit_actions(
                     modules,
                     depfile_path(&report),
                     report,
-                    support.scanner.clone(),
-                    support.scan_compiler.clone(),
+                    support,
                 ));
             }
             record_command(

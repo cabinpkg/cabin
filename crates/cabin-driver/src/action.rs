@@ -224,6 +224,7 @@ pub struct ModuleCompile {
 
 /// How a toolchain builds C++ modules.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct ModuleSupport {
     pub format: ModuleFormat,
     /// [`CompileMode::Scan::scanner`].

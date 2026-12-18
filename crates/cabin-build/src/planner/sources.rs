@@ -252,8 +252,7 @@ pub(super) fn module_scan(
     modules: ModuleCompile,
     depfile: Utf8PathBuf,
     report: Utf8PathBuf,
-    scanner: Option<Utf8PathBuf>,
-    scan_compiler: Option<Utf8PathBuf>,
+    support: &cabin_driver::ModuleSupport,
 ) -> (scan: CompileAction)
     ensures
         *final(compile) == (CompileAction {
@@ -273,9 +272,9 @@ pub(super) fn module_scan(
         scan == (CompileAction {
             arguments: scan.arguments,
             depfile: Some(depfile),
-            mode: CompileMode::Scan { report, scanner },
+            mode: CompileMode::Scan { report, scanner: support.scanner },
             description: scan.description,
-            compiler: match scan_compiler {
+            compiler: match support.scan_compiler {
                 Some(path) => path,
                 None => final(compile).compiler,
             },
@@ -296,10 +295,10 @@ pub(super) fn module_scan(
     description.push_str(path_str(&compile.object));
     CompileAction {
         depfile: Some(depfile),
-        mode: CompileMode::Scan { report, scanner },
+        mode: CompileMode::Scan { report, scanner: support.scanner.clone() },
         description,
-        compiler: match scan_compiler {
-            Some(path) => path,
+        compiler: match &support.scan_compiler {
+            Some(path) => path.clone(),
             None => compile.compiler.clone(),
         },
         ..compile.clone()
