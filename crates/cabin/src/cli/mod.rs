@@ -76,6 +76,10 @@ use crate::cli::fetch_output::emit_fetch_output;
 use crate::cli::term_color::CliColorChoice;
 use crate::cli::term_verbosity::Reporter;
 
+const LOCKED_HELP: &str = "Leave `cabin.lock` unchanged. Require it and use its pins when resolving registry dependencies";
+const FROZEN_HELP: &str =
+    "Like `--locked`, but resolve from a local index and use only cached artifacts";
+
 /// Bail message shared by the resolve paths when `--index-url` is
 /// combined with `--frozen`: there is no persistent HTTP index cache,
 /// so a frozen run cannot honor the URL without forbidden fetches.
@@ -706,15 +710,10 @@ pub(crate) struct BuildArgs {
     #[arg(long, value_name = "PATH")]
     pub cache_dir: Option<PathBuf>,
 
-    /// Require an existing, current `cabin.lock`.  Resolution is not
-    /// allowed to choose any version that differs from the lockfile.
-    #[arg(long, conflicts_with = "frozen")]
+    #[arg(long, conflicts_with = "frozen", help = LOCKED_HELP)]
     pub locked: bool,
 
-    /// Like `--locked`, but also rejects state-writing side effects:
-    /// The lockfile must not change and the artifact cache will not be
-    /// populated.  Already-cached artifacts may be reused.
-    #[arg(long)]
+    #[arg(long, help = FROZEN_HELP)]
     pub frozen: bool,
 
     /// Forbid network access.  Cabin refuses to use an HTTP index URL
@@ -961,15 +960,10 @@ pub(crate) struct FetchArgs {
     #[arg(long, value_name = "PATH")]
     pub cache_dir: Option<PathBuf>,
 
-    /// Require an existing, current `cabin.lock`.  Resolution is not
-    /// allowed to choose any version that differs from the lockfile.
-    #[arg(long, conflicts_with = "frozen")]
+    #[arg(long, conflicts_with = "frozen", help = LOCKED_HELP)]
     pub locked: bool,
 
-    /// Like `--locked`, but also rejects state-writing side effects.
-    /// The lockfile is not written and the artifact cache will not be
-    /// populated.  Already-cached artifacts may be reused.
-    #[arg(long)]
+    #[arg(long, help = FROZEN_HELP)]
     pub frozen: bool,
 
     /// Forbid network access.  Cabin refuses to use an HTTP index
@@ -1172,14 +1166,12 @@ pub(crate) struct ResolveArgs {
     #[arg(long, value_name = "FORMAT", default_value = "human")]
     pub format: ResolveFormat,
 
-    /// Require an existing, current `cabin.lock`.  Resolution is not
-    /// allowed to choose any version that differs from the lockfile.
-    /// Implies that `cabin.lock` will not be written.
+    /// Leave `cabin.lock` unchanged. When resolving registry dependencies,
+    /// require it to match the lockfile this resolution would write.
     #[arg(long, conflicts_with = "frozen")]
     pub locked: bool,
 
-    /// Like `--locked`, but also rejects any state-writing side
-    /// effects.
+    /// Like `--locked`, but resolve only from a local index.
     #[arg(long)]
     pub frozen: bool,
 

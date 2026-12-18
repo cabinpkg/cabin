@@ -72,8 +72,7 @@ pub(crate) struct VendorArgs {
     #[arg(long, value_name = "PATH")]
     pub cache_dir: Option<PathBuf>,
 
-    /// Require an existing, current `cabin.lock`.
-    #[arg(long, conflicts_with = "frozen")]
+    #[arg(long, conflicts_with = "frozen", help = super::LOCKED_HELP)]
     pub locked: bool,
 
     /// Like `--locked`, but also rejects state-writing side
@@ -83,10 +82,8 @@ pub(crate) struct VendorArgs {
     #[arg(long)]
     pub frozen: bool,
 
-    /// Forbid network access.  Cabin refuses to use an HTTP
-    /// index URL (`--index-url` or a `[registry] index-url`
-    /// config setting) and expects every needed artifact to
-    /// already be available in the artifact cache.
+    /// Forbid network access. A local index can populate the artifact
+    /// cache unless `--frozen` is also set.
     #[arg(long)]
     pub offline: bool,
 
