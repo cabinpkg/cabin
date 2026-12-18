@@ -28,9 +28,9 @@ cabin update --package fmt --manifest-path app/cabin.toml --index-path index
 cabin resolve --locked --manifest-path app/cabin.toml --index-path index
 ```
 
-`--locked` and `--frozen` both forbid writing `cabin.lock`.  The distinction is intent: `--frozen`
-additionally forbids any other state-writing side effect.  It must not populate the artifact cache.
-Already-cached, already-extracted artifacts may be reused.
+`--locked` and `--frozen` both leave `cabin.lock` unchanged.  Choose
+[`--frozen`](#cabin-resolve---frozen) when a CI job must also resolve dependencies locally and
+use only cached artifacts.
 
 ## File location
 
@@ -239,10 +239,13 @@ Use this in CI to verify that contributors didn't forget to commit their lockfil
 
 ### `cabin resolve --frozen`
 
-Same lockfile-strict semantics as `--locked` plus a stricter promise: no generated state should be
-written.  For `cabin fetch` and `cabin build`, this also means the artifact cache must not be
-populated - already-cached and already-extracted artifacts may still be reused, but a cache miss in
-`--frozen` is a clear error rather than an excuse to copy.
+Checks the lockfile as [`--locked`](#cabin-resolve---locked) does.  If resolution needs an index,
+use a local one with `--index-path`.  `--frozen` rejects `--index-url`.
+
+Commands that need [artifacts](artifacts.md#--frozen) fail if a required archive or extracted
+source tree is missing from the cache.  Keep the output directory writable.  `cabin build` still
+writes build outputs, and [`cabin vendor`](vendoring-offline.md#locked-frozen-and-offline-semantics)
+still writes the vendor directory.
 
 ### `cabin update`
 

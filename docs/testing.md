@@ -223,7 +223,9 @@ stay declaration-only even under `cabin test`.
 
 - `--locked` requires the lockfile to satisfy the resolver's pick (and the patch /
   source-replacement state to match);
-- `--frozen` additionally forbids state-writing side effects (cache population, lockfile mutation).
+- [`--frozen`](lockfile.md#cabin-resolve---frozen) also prevents fetching a remote index or
+  populating the artifact cache.  Keep the build directory writable so Cabin can compile and
+  link the tests.
 
 Because `cabin test` includes `[dev-dependencies]` in resolution, projects that have never run
 `cabin test` may need one un-`--locked` invocation to add dev-deps to the lockfile.  The same holds
