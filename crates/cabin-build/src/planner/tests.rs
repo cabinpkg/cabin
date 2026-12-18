@@ -690,14 +690,16 @@ fn module_graph(standard: cabin_core::CxxStandard) -> PackageGraph {
     single_package_graph(package, "/abs/proj")
 }
 
-/// A target with a module source, and each target that depends on
-/// one, has every source scanned and its scans collated before any
-/// compile; a target that can reach no module is planned as it
-/// always was.
+/// A target with a module source and its dependents scan only
+/// their C++20 or later sources. A target that can reach no module
+/// runs no scanner.
 #[test]
 fn a_module_source_has_its_target_and_its_dependents_scanned() {
-    let graph = module_graph(cabin_core::CxxStandard::Cxx20);
-    let tc = toolchain();
+    let mut graph = module_graph(cabin_core::CxxStandard::Cxx20);
+    let hello = &mut graph.packages[0].package.targets[1];
+    hello.sources.push(Utf8PathBuf::from("src/helper.c"));
+    hello.language.c_standard = language_for_sources(&["src/helper.c"]).c_standard;
+    let tc = toolchain_with_cc();
     let wrapper = ResolvedCompilerWrapper {
         kind: cabin_core::CompilerWrapperKind::from_spec(&cabin_core::ToolSpec::parse("ccache")),
         path: Utf8PathBuf::from("/usr/local/bin/ccache"),
@@ -736,6 +738,7 @@ fn a_module_source_has_its_target_and_its_dependents_scanned() {
             "/abs/proj/build/dev/packages/multi/libgreet.a",
             "/hello/src/main.cc.o",
             "/hello/src/main.cc.o.ddi",
+            "/hello/src/helper.c.o",
             "/hello+modules.dd",
             "/abs/proj/build/dev/packages/multi/hello",
         ]
