@@ -278,13 +278,13 @@ fn render_with_inline_limit(
         || tracing::trace_span!("lower").entered(),
         |action| depfile_needs_translation(graph.dialect, action),
         |build_action, action, translate| {
-            edge_bindings(
+            host_bindings(
                 build_action,
                 action,
                 graph.dialect,
                 (&runner, translate),
                 (cfg!(windows), inline_limit),
-                command_line,
+                shell_join,
                 |collate| {
                     (
                         collate.dyndep.with_extension("rsp").into_string(),
@@ -722,6 +722,37 @@ spec fn launch<Q: Fn(&[String]) -> Result<String, NinjaError>>(
 
 spec fn dyndep_output(path: Utf8PathBuf) -> bool {
     !crate::escape::has_bad(path_text(path)) && !crate::escape::has_pipe(path_text(path))
+}
+
+/// Ninja launches every invocation on the host, including the short
+/// command that names a response file for a cross compiler.
+fn host_bindings<
+    Q: Fn(&[String]) -> Result<String, NinjaError>,
+    R: Fn(&CollateAction) -> (String, String),
+>(
+    build_action: &BuildAction,
+    action: &LoweredAction,
+    dialect: Dialect,
+    run: (&str, bool),
+    host: (bool, usize),
+    shell: Q,
+    request: R,
+) -> (result: Result<Vec<(Variable, String)>, NinjaError>)
+    requires
+        forall|args: &[String]| shell.requires((args,)),
+        forall|collate: &CollateAction| request.requires((collate,)),
+    ensures
+        if host.0 {
+            edge_bindings.ensures((build_action, action, dialect, run, host, windows_join, request), result)
+        } else {
+            edge_bindings.ensures((build_action, action, dialect, run, host, shell, request), result)
+        },
+{
+    if host.0 {
+        edge_bindings(build_action, action, dialect, run, host, windows_join, request)
+    } else {
+        edge_bindings(build_action, action, dialect, run, host, shell, request)
+    }
 }
 
 /// The host quoter and collation request encoder must accept any argument
@@ -2203,6 +2234,27 @@ mod tests {
         };
         assert!(!at_limit(line.len()).contains("rspfile"));
         assert!(at_limit(line.len() - 1).contains("rspfile = /abs/build/hello+.rsp"));
+    }
+
+    #[test]
+    fn the_host_quotes_the_gnu_archiver_with_or_without_a_response_file() {
+        let mut action = archive_action();
+        if let BuildAction::Archive(ar) = &mut action {
+            ar.archiver = r"tools\ar".into();
+        }
+        let graph = graph_with(vec![action], vec![]);
+        for limit in [0, usize::MAX] {
+            let body = render_with_inline_limit(&graph, Path::new("cabin"), limit).unwrap();
+            let line = body
+                .lines()
+                .find_map(|s| s.strip_prefix("  archivecmd = "))
+                .unwrap();
+            if cfg!(windows) {
+                assert!(line.starts_with(r"tools\ar "), "{line}");
+            } else {
+                assert_eq!(shlex::split(line).unwrap()[0], r"tools\ar");
+            }
+        }
     }
 
     #[test]
