@@ -19,9 +19,13 @@ find-msvc-tools = { workspace = true }
 shared_child = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+vstd = { workspace = true }
 
 [dev-dependencies]
 assert_fs = { workspace = true }
 
 [lints]
 workspace = true
+
+[package.metadata.verus]
+verify = true

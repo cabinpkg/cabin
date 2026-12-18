@@ -780,6 +780,7 @@ dependencies = [
  "shared_child",
  "thiserror",
  "tracing",
+ "vstd",
 ]
 
 [[package]]
