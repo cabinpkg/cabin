@@ -967,8 +967,18 @@ fn a_generated_module_alone_requires_scanning() {
         .unwrap();
     assert!(unit.source.ends_with("generated.ixx"));
     assert!(unit.interface.is_some());
-    assert!(compile_actions(&bg).iter().any(|scan| {
+    let compiles = compile_actions(&bg);
+    let object = compiles
+        .iter()
+        .find(|c| c.source == unit.source && matches!(c.mode, CompileMode::Object))
+        .unwrap();
+    assert_eq!(unit.output, object.object);
+    let modules = object.modules.as_ref().unwrap();
+    assert_eq!(unit.map, modules.map);
+    assert_eq!(unit.interface, modules.interface);
+    assert!(compiles.iter().any(|scan| {
         scan.source == unit.source
+            && scan.object == unit.output
             && matches!(&scan.mode, CompileMode::Scan { report, .. } if report == &unit.scan)
     }));
 }

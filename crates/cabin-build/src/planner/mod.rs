@@ -1268,38 +1268,22 @@ fn emit_actions(
                     return Err(BuildError::ModuleMapPath { path: map });
                 }
                 let interface = importable.then(|| support.format.interface_path(&ps.object));
-                compile.modules = Some(Box::new(ModuleCompile {
+                let modules = ModuleCompile {
                     format: support.format,
-                    interface: interface.clone(),
-                    map: map.clone(),
-                    dyndep: collated("modules.dd"),
-                }));
-                // A compiler cache keys a compile on its command line
-                // and the headers it reads, and would reuse an object
-                // compiled against a module interface that has since
-                // changed.
-                compile.compiler_wrapper = None;
-                let report = Utf8PathBuf::from(format!("{}.ddi", ps.object));
-                units.push(CollateUnit {
-                    source: ps.abs_source.clone(),
-                    scan: report.clone(),
-                    output: ps.object.clone(),
-                    map,
                     interface,
-                });
-                scan = Some(CompileAction {
-                    depfile: Some(depfile_path(&report)),
-                    mode: CompileMode::Scan {
-                        report,
-                        scanner: support.scanner.clone(),
-                    },
-                    description: format!("SCAN {}", ps.object),
-                    compiler: support
-                        .scan_compiler
-                        .clone()
-                        .unwrap_or_else(|| compile.compiler.clone()),
-                    ..compile.clone()
-                });
+                    map,
+                    dyndep: collated("modules.dd"),
+                };
+                let report = Utf8PathBuf::from(format!("{}.ddi", ps.object));
+                scan = Some(sources::module_scan(
+                    &mut compile,
+                    &mut units,
+                    modules,
+                    depfile_path(&report),
+                    report,
+                    support.scanner.clone(),
+                    support.scan_compiler.clone(),
+                ));
             }
             record_command(
                 &mut compile_commands,

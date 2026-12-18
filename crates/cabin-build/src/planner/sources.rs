@@ -21,7 +21,7 @@ use cabin_driver::lower::edge_inputs;
 use cabin_driver::path_text;
 #[cfg(verus_only)]
 use cabin_driver::products::edge_outputs;
-use cabin_driver::{BuildAction, CompileMode, path_str};
+use cabin_driver::{BuildAction, CollateUnit, CompileAction, CompileMode, ModuleCompile, path_str};
 use camino::{Utf8Path, Utf8PathBuf};
 use vstd::prelude::*;
 #[cfg(verus_only)]
@@ -221,13 +221,98 @@ pub(super) fn place_assembly(
     place
 }
 
+/// A scan keeps every compile argument. Vector clones preserve entries
+/// and their order, but can have different capacities.
+pub(super) open spec fn same_arguments(
+    a: cabin_driver::CompileArguments,
+    b: cabin_driver::CompileArguments,
+) -> bool {
+    &&& a.include_dirs@ == b.include_dirs@
+    &&& a.system_include_dirs@ == b.system_include_dirs@
+    &&& a.defines@ == b.defines@
+    &&& a.instruction_sets@ == b.instruction_sets@
+    &&& a.provider_flags@ == b.provider_flags@
+    &&& a.extra_flags@ == b.extra_flags@
+    &&& (cabin_driver::CompileArguments {
+        include_dirs: b.include_dirs,
+        system_include_dirs: b.system_include_dirs,
+        defines: b.defines,
+        instruction_sets: b.instruction_sets,
+        provider_flags: b.provider_flags,
+        extra_flags: b.extra_flags,
+        ..a
+    }) == b
+}
+
+/// The scan reports on this compile, and the collator writes its map
+/// and names the same object and optional interface in the dyndep file.
+pub(super) fn module_scan(
+    compile: &mut CompileAction,
+    units: &mut Vec<CollateUnit>,
+    modules: ModuleCompile,
+    depfile: Utf8PathBuf,
+    report: Utf8PathBuf,
+    scanner: Option<Utf8PathBuf>,
+    scan_compiler: Option<Utf8PathBuf>,
+) -> (scan: CompileAction)
+    ensures
+        *final(compile) == (CompileAction {
+            modules: Some(Box::new(modules)),
+            compiler_wrapper: None,
+            ..*old(compile)
+        }),
+        final(units)@ == old(units)@.push(CollateUnit {
+            source: final(compile).source,
+            scan: report,
+            output: final(compile).object,
+            map: modules.map,
+            interface: modules.interface,
+        }),
+        scan.description@ == "SCAN "@ + path_text(final(compile).object),
+        same_arguments(scan.arguments, final(compile).arguments),
+        scan == (CompileAction {
+            arguments: scan.arguments,
+            depfile: Some(depfile),
+            mode: CompileMode::Scan { report, scanner },
+            description: scan.description,
+            compiler: match scan_compiler {
+                Some(path) => path,
+                None => final(compile).compiler,
+            },
+            ..*final(compile)
+        }),
+{
+    units.push(CollateUnit {
+        source: compile.source.clone(),
+        scan: report.clone(),
+        output: compile.object.clone(),
+        map: modules.map.clone(),
+        interface: modules.interface.clone(),
+    });
+    compile.modules = Some(Box::new(modules));
+    // A compiler cache keyed on flags and headers can miss a changed module interface.
+    compile.compiler_wrapper = None;
+    let mut description = "SCAN ".to_owned();
+    description.push_str(path_str(&compile.object));
+    CompileAction {
+        depfile: Some(depfile),
+        mode: CompileMode::Scan { report, scanner },
+        description,
+        compiler: match scan_compiler {
+            Some(path) => path,
+            None => compile.compiler.clone(),
+        },
+        ..compile.clone()
+    }
+}
+
 /// Each object compile contributes one input to the final archive or
 /// link. Its optional module scan adds an action but no second input.
 pub(super) fn append_compile(
     actions: &mut Vec<BuildAction>,
     objects: &mut Vec<Utf8PathBuf>,
-    compile: cabin_driver::CompileAction,
-    scan: Option<cabin_driver::CompileAction>,
+    compile: CompileAction,
+    scan: Option<CompileAction>,
 )
     ensures
         final(objects)@ == old(objects)@.push(compile.object),
