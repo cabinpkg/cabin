@@ -1013,7 +1013,7 @@ pub(super) fn object_path(
         dialect.object_extension()
     );
     Ok(pkg_build_dir
-        .join("obj")
+        .join(crate::layout::OBJECT_DIR)
         .join(target)
         .join(parent)
         .join(name))

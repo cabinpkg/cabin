@@ -1004,7 +1004,7 @@ fn emit_actions(
         // directory has these names.
         let collated = |file: &str| {
             pkg_build_dir
-                .join("obj")
+                .join(crate::layout::OBJECT_DIR)
                 .join(format!("{}+{file}", target.name))
         };
         let mut units: Vec<CollateUnit> = Vec::new();

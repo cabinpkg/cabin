@@ -125,8 +125,8 @@ pub enum CleanError {
 
     #[error(
         "refusing to clean {} as profile `{profile}`: {} is a `--target` build Cabin wrote there \
-         before it kept those under `{}`; remove {} yourself, or run `cabin clean` with no \
-         --profile, --package, or --target to empty the whole build directory",
+         before it kept those under `{}`; remove {} yourself, or run `cabin clean` without \
+         profile, package selection or target flags to empty the whole build directory",
         dir.display(),
         nested.display(),
         crate::layout::TARGETS_DIR,
@@ -239,8 +239,12 @@ pub fn plan_clean(req: &CleanRequest<'_>) -> Result<CleanPlan, CleanError> {
     let mut existing: Vec<PathBuf> = candidates
         .into_iter()
         .filter(|p| {
-            std::fs::symlink_metadata(p)
-                .is_ok_and(|meta| !meta.is_file() || p.parent() != Some(req.build_dir))
+            std::fs::symlink_metadata(p).is_ok_and(|meta| {
+                // A file at packages/<scope>/<name> can be an executable of <scope>.
+                !meta.is_file()
+                    || (p.parent() != Some(req.build_dir)
+                        && !matches!(req.scope, CleanScope::Packages { .. }))
+            })
         })
         .collect();
     existing.sort();
@@ -569,6 +573,28 @@ mod tests {
             v
         };
         assert_eq!(plan.removals, expected);
+    }
+
+    #[test]
+    fn scoped_package_clean_preserves_a_bare_package_executable() {
+        let tmp = TempDir::new().unwrap();
+        let build = tmp.child("build");
+        build
+            .child("dev/packages/hello/tool")
+            .write_str("exe")
+            .unwrap();
+        let scoped = build.child("release/packages/hello/tool");
+        scoped.child("libtool.a").write_str("archive").unwrap();
+        let plan = plan_clean(&req(
+            build.path(),
+            tmp.path(),
+            CleanScope::Packages {
+                profiles: vec![profile("dev"), profile("release")],
+                packages: vec![package("hello/tool")],
+            },
+        ))
+        .unwrap();
+        assert_eq!(plan.removals, vec![scoped.to_path_buf()]);
     }
 
     #[test]

@@ -371,6 +371,50 @@ sources = ["src/util.cc"]
 }
 
 #[test]
+fn clean_limits_explicit_workspace_selections_to_member_outputs() {
+    let dir = TempDir::new().unwrap();
+    populate_workspace(dir.path());
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[workspace]
+members = ["hello", "util"]
+default-members = ["hello"]
+"#,
+        )
+        .unwrap();
+    let dev = dir.child("build/dev/packages");
+    let release = dir.child("build/release/packages");
+    let dependency = dev.child("dependency/artifact");
+    dependency.write_str("dependency").unwrap();
+
+    cabin()
+        .current_dir(dir.path())
+        .args(["clean", "--default-members", "--release"])
+        .assert()
+        .success();
+    assert!(!release.child("hello").exists());
+    assert!(release.child("util/artifact").exists());
+    assert!(dev.child("hello/artifact").exists());
+
+    cabin()
+        .current_dir(dir.path())
+        .args(["clean", "--workspace"])
+        .assert()
+        .success();
+    assert!(!dev.child("hello").exists());
+    assert!(!dev.child("util").exists());
+    assert!(!release.child("util").exists());
+    assert!(dependency.exists());
+
+    cabin()
+        .current_dir(dir.path())
+        .arg("clean")
+        .assert()
+        .success();
+    assert!(!dependency.exists());
+}
+
+#[test]
 fn clean_workspace_with_exclude_skips_excluded_package() {
     let dir = TempDir::new().unwrap();
     populate_workspace(dir.path());
@@ -488,6 +532,52 @@ fn capture_dry_run(cwd: &Path, args: &[&str]) -> String {
         .get_output()
         .clone();
     String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn clean_refuses_a_scoped_member_sharing_a_bare_package_object_directory() {
+    let dir = TempDir::new().unwrap();
+    populate_workspace(dir.path());
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[workspace]
+members = ["hello", "util"]
+default-members = ["util"]
+"#,
+        )
+        .unwrap();
+    dir.child("util/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "hello/obj"
+version = "0.1.0"
+c-standard = "c11"
+
+[target.util]
+type = "library"
+sources = ["src/util.c"]
+"#,
+        )
+        .unwrap();
+    dir.child("util/src/util.c")
+        .write_str("void util(void) {}")
+        .unwrap();
+    let object = dir.child("build/dev/packages/hello/obj/hello/main.cc.o");
+    object.write_str("hello").unwrap();
+
+    for args in [
+        &["clean", "--default-members", "--dry-run"][..],
+        &["clean", "-p", "hello/obj"][..],
+    ] {
+        cabin()
+            .current_dir(dir.path())
+            .args(args)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("cannot clean package `hello/obj`"))
+            .stderr(predicate::str::contains("package `hello`"));
+        assert!(object.exists());
+    }
 }
 
 #[test]

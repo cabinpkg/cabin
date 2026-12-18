@@ -46,8 +46,8 @@ pub(super) fn clean(args: &CleanArgs, reporter: Reporter) -> Result<()> {
     let workspace_selection = build_workspace_selection(&args.workspace_selection);
     let resolved_selection =
         cabin_workspace::resolve_package_selection(&graph, &workspace_selection)?;
-    let selected_explicitly = !args.workspace_selection.package.is_empty()
-        || !args.workspace_selection.exclude.is_empty();
+    let selected_explicitly =
+        workspace_selection.mode != cabin_workspace::SelectionMode::CurrentPackage;
 
     let profile_selection =
         profile_selection_from_flags(args.profile.as_deref(), args.release, &effective_config)?;
@@ -61,23 +61,25 @@ pub(super) fn clean(args: &CleanArgs, reporter: Reporter) -> Result<()> {
             .iter()
             .map(|&idx| graph.packages[idx].package.name.clone())
             .collect();
-        // Recursive removal of packages/<bare> also takes <bare>/<name>.
         // Clean loads local packages only. Other selections may have built
         // their registry, optional or dev dependencies.
         let names = graph.packages.iter().flat_map(|p| {
             std::iter::once(&p.package.name).chain(p.package.dependencies.iter().map(|d| &d.name))
         });
         for pkg in &packages {
-            if pkg.is_scoped() {
-                continue;
-            }
-            if let Some(scoped) = names
-                .clone()
-                .find(|name| name.scope() == Some(pkg.as_str()))
-            {
+            let conflict = match pkg.scope() {
+                None => names
+                    .clone()
+                    .find(|name| name.scope() == Some(pkg.as_str())),
+                Some(scope) if pkg.base_name() == cabin_build::layout::OBJECT_DIR => {
+                    names.clone().find(|name| name.as_str() == scope)
+                }
+                Some(_) => None,
+            };
+            if let Some(other) = conflict {
                 anyhow::bail!(
                     "cannot clean package `{pkg}`: its build directory `packages/{pkg}` can also \
-                     hold outputs of scoped package `{scoped}`; to clean a whole profile, replace \
+                     hold outputs of package `{other}`; to clean a whole profile, replace \
                      package selection with `--profile <name>`",
                 );
             }
