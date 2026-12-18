@@ -1449,19 +1449,14 @@ pub(crate) fn plan_target_context(
     if check {
         let profile_dir =
             cabin_build::layout::profile_dir(&prepared.build_dir, &prepared.profile.name);
-        let mut selected_pkg_dirs = Vec::new();
-        for &idx in &prepared.resolved_selection.packages {
-            let name = &prepared.graph.packages[idx].package.name;
-            // Only planned packages are checked for name/scope collisions.
-            // An unplanned `tools` would also select `tools/math`.
-            if plan_graph.planned_packages.contains(name.as_str()) {
-                selected_pkg_dirs.push(cabin_build::layout::package_dir(&profile_dir, false, name));
-            }
-        }
-        Ok(cabin_build::into_check_graph(
+        cabin_build::check::check_selected(
             plan_graph,
-            &selected_pkg_dirs,
-        ))
+            &prepared.graph.packages,
+            &prepared.resolved_selection.packages,
+            |pkg| &pkg.package.name,
+            |name| cabin_build::layout::package_dir(&profile_dir, false, name),
+        )
+        .context("selected package index outside the workspace graph")
     } else {
         Ok(plan_graph)
     }
