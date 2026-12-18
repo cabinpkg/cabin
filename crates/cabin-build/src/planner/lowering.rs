@@ -1019,9 +1019,25 @@ pub(super) fn object_path(
         .join(name))
 }
 
-pub(super) fn depfile_path(object: &Utf8Path) -> Utf8PathBuf {
-    Utf8PathBuf::from(format!("{object}.d"))
+verus! {
+
+pub(super) fn side_path(object: &Utf8PathBuf, suffix: &str) -> (path: Utf8PathBuf)
+    ensures
+        cabin_driver::path_text(path) == cabin_driver::path_text(*object) + suffix@,
+{
+    let mut text = cabin_driver::path_str(object).to_owned();
+    text.push_str(suffix);
+    crate::trusted::path_from(text)
 }
+
+pub(super) fn depfile_path(object: &Utf8PathBuf) -> (path: Utf8PathBuf)
+    ensures
+        cabin_driver::path_text(path) == cabin_driver::path_text(*object) + ".d"@,
+{
+    side_path(object, ".d")
+}
+
+} // verus!
 
 /// Promote an OS-canonicalized directory into a [`Utf8Path`],
 /// rejecting non-UTF-8 paths with [`BuildError::NonUtf8Path`].  The

@@ -752,6 +752,11 @@ fn a_module_source_has_its_target_and_its_dependents_scanned() {
         Some(Utf8Path::new(&format!("{obj}/greet/src/greet.cppm.o.pcm")))
     );
     assert_eq!(interface.dyndep, format!("{obj}/greet+modules.dd"));
+    assert_eq!(interface.map, format!("{}.modmap", compiles[1].object));
+    assert_eq!(
+        compiles[2].depfile,
+        Some(Utf8PathBuf::from(format!("{}.ddi.d", compiles[1].object)))
+    );
     assert!(compiles[1].compiler_wrapper.is_none());
     // The scan names the compiler as the toolchain resolved it, the
     // compile as it was given.
@@ -900,6 +905,10 @@ fn placement_checks_the_compile_language_and_module_interface() {
         .find(|c| c.source.ends_with("greet.cppm") && matches!(c.mode, CompileMode::Object))
         .unwrap()
         .clone();
+    assert_eq!(
+        compile.modules.as_ref().unwrap().interface,
+        Some(Utf8PathBuf::from(format!("{}.gcm", compile.object)))
+    );
     let (archive, input) = bg
         .actions
         .iter()
@@ -1019,7 +1028,14 @@ fn a_module_source_is_refused_where_it_cannot_be_built() {
     plan(&req).unwrap();
     req.modules = Ok(support(cabin_driver::ModuleFormat::Gcc));
     let err = plan(&req).unwrap_err();
-    assert_matches!(err, BuildError::ModuleMapPath { .. }, "{err}");
+    assert_matches!(
+        err,
+        BuildError::ModuleMapPath { ref path }
+            if path.as_path() == Utf8Path::new(
+                "/abs/proj/why?/dev/packages/multi/obj/greet/src/greet.cppm.o.modmap"
+            ),
+        "{err}"
+    );
 }
 
 #[test]
