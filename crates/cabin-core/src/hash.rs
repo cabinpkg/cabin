@@ -1,18 +1,60 @@
 //! Shared hash-encoding helpers used across the workspace.
 
-use std::fmt::Write as _;
 use std::io::{Read, Write};
 
 use sha2::{Digest, Sha256};
+use vstd::prelude::*;
+
+verus! {
+
+pub open spec fn digit_value(digit: u8) -> int {
+    if digit <= b'9' { digit - b'0' } else { digit - b'a' + 10 }
+}
+
+pub open spec fn encodes(hex: Seq<u8>, digest: Seq<u8>) -> bool {
+    &&& hex.len() == 2 * digest.len()
+    &&& crate::checksum::lower_hex(hex)
+    &&& forall|i: int| 0 <= i < digest.len() ==>
+        16 * digit_value(hex[2 * i]) + digit_value(hex[2 * i + 1]) == #[trigger] digest[i]
+}
+
+fn digit(n: u8) -> (c: char)
+    requires n < 16,
+    ensures
+        '0' <= c <= '9' || 'a' <= c <= 'f',
+        digit_value(c as u8) == n,
+{
+    let byte = if n < 10 { b'0' + n } else { b'a' + (n - 10) };
+    byte as char
+}
 
 /// Lower-case hex encoding of a digest (or any byte slice).
-pub fn hex_digest(digest: &[u8]) -> String {
-    let mut hex = String::with_capacity(2 * digest.len());
-    for byte in digest {
-        let _ = write!(hex, "{byte:02x}");
+pub fn hex_digest(digest: &[u8]) -> (hex: String)
+    ensures
+        encodes(vstd::utf8::encode_utf8(hex@), digest@),
+{
+    let mut hex = String::new();
+    for byte in iter: digest
+        invariant
+            hex@.len() == 2 * iter.index(),
+            forall|j: int| 0 <= j < hex@.len() ==> {
+                let c = #[trigger] hex@[j];
+                '0' <= c <= '9' || 'a' <= c <= 'f'
+            },
+            forall|i: int| 0 <= i < iter.index() ==>
+                16 * digit_value(hex@[2 * i] as u8) + digit_value(hex@[2 * i + 1] as u8)
+                    == #[trigger] digest@[i],
+    {
+        hex.push(digit(*byte / 16));
+        hex.push(digit(*byte % 16));
+    }
+    proof {
+        vstd::utf8::is_ascii_chars_encode_utf8(hex@);
     }
     hex
 }
+
+} // verus!
 
 /// Stream `reader` through SHA-256 and return the lower-case hex
 /// digest.  Callers own opening the file and mapping any
@@ -73,6 +115,9 @@ mod tests {
         assert_eq!(hex_digest(&[]), "");
         assert_eq!(hex_digest(&[0x00]), "00");
         assert_eq!(hex_digest(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
+        for byte in 0..=u8::MAX {
+            assert_eq!(hex_digest(&[byte]), format!("{byte:02x}"));
+        }
     }
 
     #[test]
