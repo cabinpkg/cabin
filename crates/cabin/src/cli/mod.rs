@@ -344,14 +344,11 @@ pub(crate) enum Command {
     Build(BuildArgs),
     /// Check a local package for errors.
     ///
-    /// Type-checks the selected packages' own C/C++ sources in the
-    /// compiler's syntax-only mode (`-fsyntax-only`, or `/Zs` for
-    /// MSVC), reusing the same build graph as `cabin build` but
-    /// skipping code generation, archiving, and linking.
-    /// Dependencies' sources are not checked; their headers are,
-    /// where the selected packages include them.  No object files or
-    /// binaries are produced.  Faster than a full build for catching
-    /// compile errors.
+    /// Checks the selected packages' C and C++ sources in syntax-only
+    /// mode (`-fsyntax-only`, or `/Zs` for MSVC) without assembling,
+    /// archiving, or linking the selected targets. Compiles C++ module
+    /// interfaces even in dependencies, and builds and runs any build
+    /// scripts needed to prepare the sources.
     Check(BuildArgs),
     /// Remove build outputs.
     ///
