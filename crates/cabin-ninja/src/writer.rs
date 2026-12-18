@@ -2,7 +2,9 @@ use std::io::Read as _;
 use std::path::Path;
 
 use cabin_build::BuildGraph;
-use cabin_driver::{BuildAction, CompileMode, Dialect, LoweredAction, NinjaDeps, PchUse};
+use cabin_driver::{
+    BuildAction, CollateAction, CompileMode, Dialect, LoweredAction, NinjaDeps, PchUse,
+};
 use cabin_fs::write_atomic;
 use camino::Utf8PathBuf;
 use vstd::prelude::*;
@@ -268,6 +270,7 @@ fn render_with_inline_limit(
     out.push_str(input_lines);
     out.push_str("  description = $description\n\n");
 
+    let runner = check_stamp_runner.to_string_lossy();
     write_statements(
         &mut out,
         graph.dialect,
@@ -279,8 +282,15 @@ fn render_with_inline_limit(
                 build_action,
                 action,
                 graph.dialect,
-                (check_stamp_runner, translate),
-                inline_limit,
+                (&runner, translate),
+                (cfg!(windows), inline_limit),
+                command_line,
+                |collate| {
+                    (
+                        collate.dyndep.with_extension("rsp").into_string(),
+                        crate::collate::request(collate),
+                    )
+                },
             )
         },
     )?;
@@ -645,19 +655,21 @@ fn through(runner: &str, verb: &str, file: &Utf8PathBuf, argv: Vec<String>) -> (
 
 /// Capture only the scanner's stdout. The outer runner must report
 /// dependencies to Ninja, outside the captured stream.
+spec fn runner_words(edge: LoweredAction, runner: Seq<char>, translate: bool) -> Seq<Seq<char>> {
+    let deps = match edge.depfile {
+        Some(path) => seq![runner, if translate { "depfile"@ } else { "gcc-depfile"@ },
+            path_text(path), "--"@],
+        None => seq![],
+    };
+    let capture = match edge.stdout {
+        Some(path) => seq![runner, "capture"@, path_text(path), "--"@],
+        None => seq![],
+    };
+    deps + capture + words(edge.command@)
+}
+
 fn runner_argv(edge: &LoweredAction, runner: &str, translate: bool) -> (out: Vec<String>)
-    ensures ({
-        let deps = match edge.depfile {
-            Some(path) => seq![runner@, if translate { "depfile"@ } else { "gcc-depfile"@ },
-                path_text(path), "--"@],
-            None => seq![],
-        };
-        let capture = match edge.stdout {
-            Some(path) => seq![runner@, "capture"@, path_text(path), "--"@],
-            None => seq![],
-        };
-        words(out@) == deps + capture + words(edge.command@)
-    }),
+    ensures words(out@) == runner_words(*edge, runner@, translate),
 {
     let mut argv = edge.command.clone();
     if let Some(file) = &edge.stdout {
@@ -670,66 +682,118 @@ fn runner_argv(edge: &LoweredAction, runner: &str, translate: bool) -> (out: Vec
     argv
 }
 
-} // verus!
+spec fn bound_command(
+    edge: LoweredAction, dialect: Dialect, translate: bool,
+    line: Result<String, NinjaError>, files: Seq<(Variable, String)>,
+    result: Result<Vec<(Variable, String)>, NinjaError>,
+) -> bool {
+    match line {
+        Err(e) => result == Err(e),
+        Ok(value) => result matches Ok(bindings) && named(edge.kind, bindings@)
+            == command_pairs(edge, dialect, translate, value@, files),
+    }
+}
 
-/// The bindings of one edge. The Cabin runner reports translated
-/// depfiles through Ninja's msvc channel and guards the native ones.
-/// An archive or link command longer than `inline_limit` passes its
-/// arguments through a response file.
-fn edge_bindings(
+/// Quote the actual invocation for the host. Only long archive and link
+/// commands replace it with a second invocation referring to a response file.
+#[verifier::prophetic]
+spec fn launch<Q: Fn(&[String]) -> Result<String, NinjaError>>(
+    action: BuildAction, edge: LoweredAction, dialect: Dialect, translate: bool,
+    windows: bool, limit: usize, quote: Q,
+    argv: Seq<Seq<char>>, files: Seq<(Variable, String)>,
+    result: Result<Vec<(Variable, String)>, NinjaError>,
+) -> bool {
+    exists|args: &[String], line: Result<String, NinjaError>| {
+        &&& #[trigger] quote.ensures((args,), line)
+        &&& words(args@) == argv
+        &&& if line matches Ok(inline) && (action is Archive || action is Link)
+            && vstd::utf8::encode_utf8(inline@).len() > limit {
+            exists|rsp: ResponseCommand, actual: &[String], printed: Result<String, NinjaError>| {
+                &&& #[trigger] uses_response(action, edge, dialect, windows, rsp)
+                &&& #[trigger] quote.ensures((actual,), printed)
+                &&& actual@ == rsp.argv@
+                &&& bound_command(edge, dialect, translate, printed, rsp.bindings@, result)
+            }
+        } else {
+            bound_command(edge, dialect, translate, line, files, result)
+        }
+    }
+}
+
+spec fn dyndep_output(path: Utf8PathBuf) -> bool {
+    !crate::escape::has_bad(path_text(path)) && !crate::escape::has_pipe(path_text(path))
+}
+
+/// The host quoter and collation request encoder must accept any argument
+/// list or action. Their answers supply the command text and request bytes.
+fn edge_bindings<
+    Q: Fn(&[String]) -> Result<String, NinjaError>,
+    R: Fn(&CollateAction) -> (String, String),
+>(
     build_action: &BuildAction,
     action: &LoweredAction,
     dialect: Dialect,
-    (runner, translate_depfile): (&Path, bool),
-    inline_limit: usize,
-) -> Result<Vec<(Variable, String)>, NinjaError> {
-    let runner = runner.to_string_lossy().into_owned();
-    let mut argv = runner_argv(action, &runner, translate_depfile);
-    let mut response_file = Vec::new();
-    // `cabin collate-modules <request>`, the request being a response
-    // file for its size.
-    if let BuildAction::Collate(collate) = build_action {
-        // Refused here, before anything runs, and not by the collation.
-        for unit in &collate.units {
-            escape_dyndep_path(unit.output.as_str())?;
+    run: (&str, bool),
+    host: (bool, usize),
+    command_line: Q,
+    request: R,
+) -> (result: Result<Vec<(Variable, String)>, NinjaError>)
+    requires
+        forall|args: &[String]| command_line.requires((args,)),
+        forall|collate: &CollateAction| request.requires((collate,)),
+    ensures
+        lowers(dialect, *build_action, *action) ==> match *build_action {
+            BuildAction::Collate(c) => if forall|i: int| 0 <= i < c.units@.len()
+                ==> dyndep_output(#[trigger] c.units@[i].output) {
+                exists|file: (String, String)| {
+                    &&& #[trigger] request.ensures((&c,), file)
+                    &&& launch(*build_action, *action, dialect, run.1, host.0, host.1, command_line,
+                        seq![run.0@, "collate-modules"@, file.0@],
+                        seq![(Variable::Rspfile, file.0), (Variable::RspfileContent, file.1)], result)
+                }
+            } else {
+                result is Err
+            },
+            _ => launch(*build_action, *action, dialect, run.1, host.0, host.1, command_line,
+                runner_words(*action, run.0@, run.1), seq![], result),
+        },
+{
+    let (runner, translate_depfile) = run;
+    let (windows, inline_limit) = host;
+    let (argv, mut response_file) = if let BuildAction::Collate(collate) = build_action {
+        // Refuse unspellable outputs before Ninja can run any command.
+        for unit in iter: &collate.units
+            invariant
+                *build_action == BuildAction::Collate(*collate),
+                forall|i: int| 0 <= i < iter.index() ==>
+                    dyndep_output(#[trigger] collate.units@[i].output),
+        {
+            if let Err(error) = escape_dyndep_path(path_str(&unit.output)) {
+                assert(!dyndep_output(collate.units@[iter.index()].output));
+                return Err(error);
+            }
         }
-        let request = collate.dyndep.with_extension("rsp");
-        argv = vec![
-            runner.clone(),
-            "collate-modules".to_owned(),
-            request.to_string(),
-        ];
-        response_file = vec![
-            (Variable::Rspfile, request.into_string()),
-            (Variable::RspfileContent, crate::collate::request(collate)),
-        ];
-    }
-    let argv = &argv;
-    // Ninja launches each edge's command itself, so the argv is quoted
-    // for the platform that will run it (POSIX shell vs.  Windows
-    // `CreateProcess`).
-    let mut command_value = command_line(argv)?;
+        let (path, body) = request(collate);
+        let argv = vec![runner.to_owned(), "collate-modules".to_owned(), path.clone()];
+        assert(words(argv@) =~= seq![runner@, "collate-modules"@, path@]);
+        (
+            argv,
+            vec![(Variable::Rspfile, path), (Variable::RspfileContent, body)],
+        )
+    } else {
+        (runner_argv(action, runner, translate_depfile), Vec::new())
+    };
+    let mut command_value = command_line(&argv)?;
     if let Some(rsp) = response_command(
-        build_action,
-        action,
-        dialect,
-        cfg!(windows),
-        &command_value,
-        inline_limit,
+        build_action, action, dialect, windows, &command_value, inline_limit,
     ) {
         command_value = command_line(&rsp.argv)?;
         response_file = rsp.bindings;
     }
     Ok(command_bindings(
-        action,
-        dialect,
-        translate_depfile,
-        command_value,
-        response_file,
+        action, dialect, translate_depfile, command_value, response_file,
     ))
 }
-
-verus! {
 
 /// The ordered names and values supplied to Ninja for this edge.
 spec fn command_pairs(
@@ -1551,7 +1615,7 @@ mod tests {
     /// the build file it always had.
     #[test]
     fn module_edges_scan_collate_and_bind_compiles_to_the_dyndep_file() {
-        use cabin_driver::{CollateAction, CollateUnit, ModuleCompile, ModuleFormat};
+        use cabin_driver::{CollateUnit, ModuleCompile, ModuleFormat};
         let path = Utf8PathBuf::from;
         let modules = Box::new(ModuleCompile {
             format: ModuleFormat::Clang,
@@ -1587,7 +1651,12 @@ mod tests {
             })
         };
         let collate = collation("/abs/build/main.o");
-        let body = render(&graph_with(vec![compile, scan, collate], vec![])).unwrap();
+        let mut graph = graph_with(vec![compile, scan, collate], vec![]);
+        let body = render(&graph).unwrap();
+        assert_eq!(
+            render_with_inline_limit(&graph, Path::new("/opt/cabin/bin/cabin"), 0).unwrap(),
+            body
+        );
 
         assert!(body.contains("ninja_required_version = 1.11\n"), "{body}");
         assert!(body.contains("rule cxx_scan\n  command = $command\n  depfile = $depfile\n"));
@@ -1605,6 +1674,21 @@ mod tests {
         // A dyndep file cannot name it.
         let piped = graph_with(vec![collation("/abs/bu|ld/main.o")], vec![]);
         assert_matches!(render(&piped), Err(NinjaError::DyndepPathHasPipe(_)));
+
+        let BuildAction::Collate(action) = &mut graph.actions[2] else {
+            unreachable!()
+        };
+        action.units.push(CollateUnit {
+            source: path("/abs/src/util.cc"),
+            scan: path("/abs/build/util.o.ddi"),
+            output: path("/abs/bu|ld/util.o"),
+            map: path("/abs/build/util.o.modmap"),
+            interface: None,
+        });
+        assert_matches!(
+            render(&graph),
+            Err(NinjaError::DyndepPathHasPipe(file)) if file == Path::new("/abs/bu|ld/util.o")
+        );
 
         let plain = render(&graph_with(vec![compile_action()], vec![])).unwrap();
         assert!(plain.contains("ninja_required_version = 1.10\n"));
