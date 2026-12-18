@@ -22,10 +22,6 @@ use vstd::utf8::encode_utf8;
 
 verus! {
 
-#[cfg(verus_only)]
-#[verifier::external_type_specification]
-pub struct ExOptLevel(OptLevel);
-
 /// The text [`opt_flag_string`] returns.
 pub uninterp spec fn opt_flag_text(opt: OptLevel) -> Seq<char>;
 
