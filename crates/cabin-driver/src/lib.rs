@@ -36,6 +36,7 @@
 pub mod action;
 #[cfg(verus_only)]
 pub mod argv_model;
+#[vstd::prelude::verus_verify]
 pub mod conflict;
 pub mod dialect;
 #[cfg(verus_only)]

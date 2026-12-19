@@ -3590,12 +3590,16 @@ name = "xtask-verify"
 version = "0.18.0"
 dependencies = [
  "anyhow",
+ "assert_fs",
  "cabinpkg-core",
  "flate2",
  "serde_json",
  "sha2",
  "tempfile",
+ "toml",
  "ureq",
+ "verus_syn",
+ "vstd",
  "zip",
 ]
 

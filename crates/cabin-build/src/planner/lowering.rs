@@ -1,3 +1,4 @@
+#[verus_verify]
 mod names;
 
 use crate::error::BuildError;

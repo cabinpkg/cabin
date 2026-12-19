@@ -16,13 +16,17 @@ pub mod compile_commands;
 pub mod depfile;
 #[cfg_attr(verus_only, verus::trusted)]
 pub mod error;
+#[vstd::prelude::verus_verify]
 mod escape;
+#[vstd::prelude::verus_verify]
 mod join;
 #[cfg(verus_only)]
 mod lexer_model;
 #[cfg(verus_only)]
 mod manifest_model;
+#[vstd::prelude::verus_verify]
 mod reads;
+#[vstd::prelude::verus_verify]
 mod statement;
 #[cfg_attr(verus_only, verus::trusted)]
 mod trusted;

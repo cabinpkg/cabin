@@ -10,6 +10,24 @@ description = "Repository tool: checks the Verus proofs with the pinned Verus re
 # automation").
 publish = false
 
+[package.metadata]
+# Free-function leaves at crates/<crate>/src/<module>.rs.
+guarded-modules = [
+  "cabin-build/gc/select",
+  "cabin-build/gc/stamp",
+  "cabin-build/planner/lowering/names",
+  "cabin-driver/conflict",
+  "cabin-ninja/escape",
+  "cabin-ninja/join",
+  "cabin-ninja/reads",
+  "cabin-ninja/statement",
+  "cabin-workspace/topo",
+  "xtask-verify/coverage",
+]
+
+[package.metadata.verus]
+verify = true
+
 [dependencies]
 anyhow = { workspace = true }
 cabin-core = { workspace = true }
@@ -19,8 +37,14 @@ flate2 = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 tempfile = { workspace = true }
+toml = { workspace = true }
 ureq = { workspace = true }
+verus_syn = { version = "=0.0.0-2026-12-06-0432", features = ["visit"] }
+vstd = { workspace = true }
 zip = { workspace = true }
+
+[dev-dependencies]
+assert_fs = { workspace = true }
 
 [lints]
 workspace = true
