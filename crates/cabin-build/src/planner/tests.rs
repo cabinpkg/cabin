@@ -2778,7 +2778,10 @@ fn all_gated_default_selection_reports_actionable_error() {
     let tc = toolchain();
     let err = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap_err();
     match &err {
-        BuildError::AllDefaultTargetsRequireFeatures { gated } => {
+        BuildError::AllDefaultTargetsRequireFeatures {
+            gated,
+            build_context: false,
+        } => {
             assert_eq!(gated.len(), 1);
             assert_eq!(gated[0].0, "demo:tls");
             assert_eq!(gated[0].1, vec!["ssl".to_owned()]);
@@ -6649,10 +6652,12 @@ fn a_build_script_does_not_stand_in_for_gated_targets() {
     req.build_context = true;
     req.selected_packages = Some(&[0]);
     req.build_scripts = &scripts;
-    assert_matches!(
-        plan(&req),
-        Err(BuildError::AllDefaultTargetsRequireFeatures { .. })
-    );
+    let err = plan(&req).unwrap_err();
+    assert_matches!(err, BuildError::AllDefaultTargetsRequireFeatures { .. });
+    let message = err.to_string();
+    assert!(message.contains("[build-dependencies]"), "{message}");
+    assert!(!message.contains("--features"), "{message}");
+    assert!(!message.contains("-p "), "{message}");
 }
 
 /// No manifest field sets a script's standard, so it follows the

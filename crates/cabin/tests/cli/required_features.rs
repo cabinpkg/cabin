@@ -524,7 +524,7 @@ required-features = ["shared", "{feature}"]
                 .unwrap();
         }
     }
-    for (command, target) in [("run", "app"), ("test", "check_it")] {
+    for (command, target) in [("build", "app"), ("run", "app"), ("test", "check_it")] {
         cabin()
             .current_dir(dir.path())
             .args([command, "--workspace", "--features", "shared"])
