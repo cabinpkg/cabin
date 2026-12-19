@@ -1445,7 +1445,7 @@ fn ensure_patch_state_current(
 ) -> Result<()> {
     if !prev.matches_patch_state(active_patches, active_replacements) {
         bail!(
-            "{flag} cannot be used because active patch / source-replacement policy differs from {}; re-run without {flag}, or run cabin update when nothing is left to resolve, to refresh the record",
+            "{flag} cannot be used because active patch / source-replacement policy differs from {}. Refresh the lockfile without {flag} under the same policy. Include the required packages and features. If there are versioned dependencies to resolve, run cabin resolve for regular dependencies, cabin test for test dependencies or cabin build --example <name> for examples. Enable default features if needed. To refresh just the policy, run cabin update only if its own selection has nothing to resolve with defaults. Otherwise it may change locked versions",
             lockfile_path.display()
         );
     }

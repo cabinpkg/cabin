@@ -138,10 +138,9 @@ will refuse rather than silently succeed.  Every command that honors `--locked` 
 `cabin fetch`, `cabin vendor`, and `cabin build` / `run` / `test` included - even when the selected
 closure needs nothing from an index; only `cabin test --allow-no-tests` with no test targets, which
 prepares no dependencies at all, skips it.  Without `--locked`, such a run leaves the lockfile
-alone, as it always has; `cabin update` is the remedy (see below).  Comparison uses the same
-canonical (sorted) arrays the renderer emits, so it is deterministic.
-
-Full protocol in [`patch-overrides.md`](patch-overrides.md).
+alone.  See [how to refresh the policy](patch-overrides.md#lockfile-behavior) before using
+`cabin update`, which can change locked versions.  Comparison uses the same canonical (sorted)
+arrays the renderer emits, so it is deterministic.
 
 ## Features and the selected closure
 
@@ -309,5 +308,5 @@ The following are **not** part of the current lockfile contract:
 - a binary artifact cache or remote build cache
 - alternative `source` values in `cabin.lock` such as `path` or `git`
 - locking of local path packages
-- a separate `cabin generate-lockfile` command (`cabin resolve` and `cabin fetch` are the producers)
+- a separate `cabin generate-lockfile` command
 - a public JSON Schema document for `cabin.lock`

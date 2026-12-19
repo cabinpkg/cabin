@@ -761,8 +761,37 @@ fn locked_fails_when_patch_policy_changed_after_lockfile() {
             .stderr(predicate::str::contains(
                 "patch / source-replacement policy differs",
             ))
+            .stderr(predicate::str::contains(format!("{flag} cannot be used")))
             .stderr(predicate::str::contains(format!("without {flag}")));
     }
+}
+
+#[test]
+fn locked_install_points_to_a_command_that_can_refresh_patch_policy() {
+    let parent = TempDir::new().unwrap();
+    let (root, _) = lockfile_then_add_covering_patch(parent.path());
+    cabin()
+        .args(["install", "--locked", "--path"])
+        .arg(&root)
+        .arg("--root")
+        .arg(parent.path().join("installed"))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "patch / source-replacement policy differs",
+        ))
+        .stderr(predicate::str::contains("required packages and features"))
+        .stderr(predicate::str::contains(
+            "versioned dependencies to resolve",
+        ))
+        .stderr(predicate::str::contains(
+            "cabin resolve for regular dependencies",
+        ))
+        .stderr(predicate::str::contains("cabin test for test dependencies"))
+        .stderr(predicate::str::contains("cabin build --example <name>"))
+        .stderr(predicate::str::contains("default features"))
+        .stderr(predicate::str::contains("cabin update"))
+        .stderr(predicate::str::contains("may change locked versions"));
 }
 
 fn parse_lock(path: &Path) -> cabin_lockfile::Lockfile {
