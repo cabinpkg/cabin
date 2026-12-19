@@ -175,7 +175,11 @@ impl Dialect {
     /// How Ninja should discover what an assembly source includes, or
     /// `None` when the assembler cannot report it (`ml64`).
     #[must_use]
-    #[verus_spec(deps => ensures deps.is_some() == (self == Dialect::GnuLike))]
+    #[verus_spec(deps =>
+        ensures
+            deps.is_some() == (self == Dialect::GnuLike),
+            deps matches Some(mode) ==> mode is Gcc,
+    )]
     pub fn assemble_deps(self) -> Option<NinjaDeps> {
         match self {
             Dialect::GnuLike => Some(NinjaDeps::Gcc),
@@ -193,9 +197,16 @@ impl Dialect {
         matches!(self, Dialect::GnuLike)
     }
 
-    /// How Ninja should discover header dependencies for compiles in
-    /// this dialect.
+    /// The compile rule's default. An edge can override it for a
+    /// clang-cl depfile or a depfile translated by Cabin.
     #[must_use]
+    #[verus_spec(deps =>
+        ensures match deps {
+            NinjaDeps::Gcc => self == Dialect::GnuLike,
+            NinjaDeps::Msvc { prefix } => self == Dialect::Msvc
+                && prefix@ == "Note: including file:"@,
+        },
+    )]
     pub fn ninja_deps(self) -> NinjaDeps {
         match self {
             Dialect::GnuLike => NinjaDeps::Gcc,
@@ -820,6 +831,8 @@ mod tests {
 
     #[test]
     fn ninja_deps_mode_follows_the_dialect() {
+        assert_eq!(Dialect::GnuLike.assemble_deps(), Some(NinjaDeps::Gcc));
+        assert_eq!(Dialect::Msvc.assemble_deps(), None);
         assert_eq!(Dialect::GnuLike.ninja_deps(), NinjaDeps::Gcc);
         assert_eq!(
             Dialect::Msvc.ninja_deps(),
