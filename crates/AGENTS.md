@@ -35,20 +35,34 @@ current when one moves. Cross-crate rules that are easy to violate:
 
 ## Formal verification (Verus)
 
-- `cargo verify` checks the Verus contracts of every crate that sets
-  `package.metadata.verus.verify`; `cargo ci` and the required `verify`
-  job run it. The proved functions are the ones `cargo build` compiles:
-  keep no model or generated copy of Cabin's own code.
-- The contracts (`requires`, `ensures`) are the record of what is proved.
-  Do not add documents that restate them; state an assumption or a caller
-  obligation in a comment at its declaration.
+- Prove new or materially changed Cabin-owned decision logic in the same
+  PR, including decisions added to existing functions. Opt the crate into
+  verification if needed. Give the production function that `cargo build`
+  compiles a meaningful contract for the changed behavior. Reuse an
+  existing contract if it covers the change. Keep no separate model or
+  generated copy of Cabin's implementation. A vacuous postcondition, a
+  passing test or a promise of later proof is insufficient.
+- Separate pure decisions from filesystem, process, network, FFI and
+  third-party effects. Prove the decisions and test the real boundary.
+  For an unsupported boundary, identify the exact item, why Verus cannot
+  check it, the remaining assumption and the test covering it.
+- In review, both author and reviewer must identify the production function
+  and property for each changed decision or give the narrow boundary
+  justification above. Keep evidence proportional to the change. Keep
+  contract details in code and comment on assumptions and caller obligations
+  at their declarations.
+- `cargo ci` and the required Rust CI path run `cargo verify` for Rust
+  changes. It checks the Verus contracts of every crate that sets
+  `package.metadata.verus.verify`. Reviewers must still check contract
+  strength and look for decisions hidden in glue.
 - Assumed specifications live only in code marked `verus::trusted`, by
-  convention a crate's `trusted` module; `cargo verify` rejects them
-  elsewhere.
-- Verification can still pass on a weaker `ensures`, a function moved out
-  of verification, a new `verus::trusted` mark or item under one, and an
-  unverified call to a function with a `requires`. Treat each as a change
-  to the theorem and name it in the final reply.
+  convention a crate's `trusted` module. `cargo verify` rejects them
+  elsewhere. Never add a trust annotation just to pass verification.
+- In review and in the final reply, call out weakened guarantees,
+  strengthened preconditions, changes to trusted assumptions, newly
+  trusted items (including additions under an existing trust mark),
+  lost verification and caller obligations (including unverified calls
+  with `requires`).
 
 ## Test portability
 
