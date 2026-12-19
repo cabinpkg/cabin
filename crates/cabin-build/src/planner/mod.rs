@@ -800,9 +800,6 @@ fn emit_actions(
         let first_action = actions.len();
         let mut prepared: Vec<PreparedSource> = Vec::new();
         let mut assembly: Vec<PreparedAssembly> = Vec::new();
-        // Instruction sets mean nothing off x86, like a non-matching
-        // `cfg`, so one source can serve every platform.
-        let x86 = matches!(req.platform.arch.as_str(), "x86" | "x86_64");
         let out_dir = script_dir.join(crate::layout::BUILD_SCRIPT_OUT_DIR);
         let sources = sources::target_sources(
             &target.sources,
@@ -837,21 +834,14 @@ fn emit_actions(
                     language,
                     importable,
                 } => {
-                    let flags = req.dialect == Dialect::GnuLike || req.clang_cl.contains(&language);
-                    let instruction_sets = match target.instruction_sets.get(source) {
-                        Some(sets) if x86 && flags && !generated => sets.clone(),
-                        // `cl.exe` spells only the highest of `avx` and `avx2`,
-                        // so sources that differ in the rest share a
-                        // precompiled header.
-                        Some(sets) if x86 && !generated => sets
-                            .iter()
-                            .copied()
-                            .filter(|&set| set >= cabin_core::InstructionSet::Avx)
-                            .max()
-                            .into_iter()
-                            .collect(),
-                        _ => Vec::new(),
-                    };
+                    let instruction_sets = sources::instruction_sets(
+                        &req.platform,
+                        req.dialect,
+                        &req.clang_cl,
+                        language,
+                        generated,
+                        target.instruction_sets.get(source),
+                    );
                     prepared.push(PreparedSource {
                         abs_source,
                         object,
