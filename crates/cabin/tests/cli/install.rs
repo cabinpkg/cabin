@@ -1256,6 +1256,7 @@ interface-c-standard = "c99"
 type = "library"
 sources = ["greet.c"]
 include-dirs = ["api"]
+interface-cxx-standard = "c++20"
 interface-defines = ["GREET_OFFSET=2", "GREET_NAME=\"gr eet\""]
 deps = ["detail", { name = "base:base", public = true }]
 
@@ -1464,8 +1465,22 @@ fn an_installed_library_is_found_by_cmake_and_pkg_config_where_it_is_moved() {
         .unwrap();
 
     if command_exists("cmake") && (cfg!(not(windows)) || command_exists("cl")) {
+        consumer
+            .child("main.cc")
+            .write_str(
+                r#"extern "C" {
+#include <greet.h>
+}
+#ifdef _MSVC_LANG
+static_assert(_MSVC_LANG > 201703L);
+#else
+static_assert(__cplusplus > 201703L);
+#endif
+int main() { return greet() + GREET_OFFSET != 40; }
+"#,
+            )
+            .unwrap();
         // As Cabin compiled the library: with the static C runtime.
-        // The programs are C, and what they link is partly C++.
         consumer
             .child("CMakeLists.txt")
             .write_str(
@@ -1476,20 +1491,34 @@ find_package(greet 0.1...0.1.9 QUIET)
 if(greet_FOUND)
   message(FATAL_ERROR "0.2.0 is past 0.1...0.1.9")
 endif()
-find_package(greet 0.2 REQUIRED)
+find_package(greet 0.2 CONFIG REQUIRED)
 add_executable(app main.c)
 target_link_libraries(app PRIVATE greet::greet)
 add_executable(wrapped main.c)
 target_link_libraries(wrapped PRIVATE greet::wrap)
+add_executable(cxx main.cc)
+set_target_properties(cxx PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES)
+target_link_libraries(cxx PRIVATE greet::greet)
+# A compiler defaulting to C++20 could otherwise hide a missing requirement.
+get_target_property(features greet::greet INTERFACE_COMPILE_FEATURES)
+if(NOT "cxx_std_20" IN_LIST features)
+  message(FATAL_ERROR "greet::greet does not require C++20")
+endif()
 "#,
             )
             .unwrap();
+        let configure = |source: &Path, build: &Path| {
+            StdCommand::new("cmake")
+                .args(["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-S"])
+                .arg(source)
+                .arg("-B")
+                .arg(build)
+                .arg(format!("-DCMAKE_PREFIX_PATH={}", root.display()))
+                .output()
+                .unwrap()
+        };
         let build = dir.path().join("cmake-build");
-        let mut configure = StdCommand::new("cmake");
-        configure.args(["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-S"]);
-        configure.arg(consumer.path()).arg("-B").arg(&build);
-        configure.arg(format!("-DCMAKE_PREFIX_PATH={}", root.display()));
-        let configured = configure.output().unwrap();
+        let configured = configure(consumer.path(), &build);
         assert!(configured.status.success(), "{configured:?}");
         let compiled = StdCommand::new("cmake")
             .arg("--build")
@@ -1499,6 +1528,30 @@ target_link_libraries(wrapped PRIVATE greet::wrap)
         assert!(compiled.status.success(), "{compiled:?}");
         assert_eq!(output_of(&build.join(host_exe("app"))), "40 gr eet\n");
         assert_eq!(output_of(&build.join(host_exe("wrapped"))), "40 gr eet\n");
+        assert_eq!(output_of(&build.join(host_exe("cxx"))), "");
+
+        let c_only = dir.child("c-only");
+        c_only
+            .child("CMakeLists.txt")
+            .write_str(
+                r"cmake_minimum_required(VERSION 3.19)
+project(consumer C)
+find_package(greet 0.2 CONFIG REQUIRED)
+",
+            )
+            .unwrap();
+        let refused = configure(c_only.path(), &dir.path().join("c-only-build"));
+        assert!(!refused.status.success(), "{refused:?}");
+        let error = String::from_utf8_lossy(&refused.stderr)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            error.contains(
+                "greet links C++ code: name CXX in project() or call enable_language(CXX)"
+            ),
+            "{error}"
+        );
     } else {
         eprintln!("skipping the CMake consumer: cmake, or its compiler, is not on PATH");
     }

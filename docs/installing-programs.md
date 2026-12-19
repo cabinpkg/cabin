@@ -50,6 +50,9 @@ own: its files are not an interface.
 
 ## Installing a library
 
+These examples use Cabin built from [`main`](installation.md).  The 0.18.0 release does not
+include `cabin install`.
+
 `--lib <NAME>` installs a `library`, `shared-library`, or `header-only` target of the package for a
 build that does not use Cabin, and can be repeated.  With `--lib` and no `--bin`, no executable is installed.
 
@@ -87,15 +90,28 @@ installed.
 
 ### Finding the library from CMake and pkg-config
 
-Beside the library, Cabin writes what the two common lookups read, so the other build needs no
-handwritten paths or flags.  A Cabin package does not read them: it depends on another package
-through [`[dependencies]`](manifest.md#dependencies).
+An archive alone does not tell a consumer which headers, defines or other libraries it needs.
+Cabin exports those requirements from its build graph when it installs the library.  The
+downstream project keeps its own build graph.
+
+After installing version 0.2.0 of the `greet` package as above, put this `CMakeLists.txt` next
+to the consumer's `main.cc`.  Link the imported target to get the library's usage requirements.
 
 ```cmake
-# cmake -DCMAKE_PREFIX_PATH=/opt/greet ...
-find_package(greet 0.2 REQUIRED)
+cmake_minimum_required(VERSION 3.19)
+project(consumer LANGUAGES CXX)
+find_package(greet 0.2 CONFIG REQUIRED)
+add_executable(app main.cc)
 target_link_libraries(app PRIVATE greet::greet)
 ```
+
+```text
+$ cmake -S . -B build -DCMAKE_PREFIX_PATH=/opt/greet
+$ cmake --build build
+```
+
+For the same static library, ask pkg-config for the compile and link flags.  Choose the
+language standard and link driver yourself.
 
 ```text
 $ PKG_CONFIG_PATH=/opt/greet/lib/pkgconfig pkg-config --static --cflags --libs greet
@@ -109,9 +125,10 @@ $ PKG_CONFIG_PATH=/opt/greet/lib/pkgconfig pkg-config --static --cflags --libs g
   C++ standard the headers accept as `c_std_*` and `cxx_std_*` compile features.
   `find_package(<package> <version>)` accepts an installed version that is not older than the one
   asked for and starts with the same number, and not one past the end of a range; a pre-release
-  counts as older than its release.  A package with a library that links C++ code is found only
-  by a project that enables `CXX`, since CMake links a program with the compiler of a language
-  the project has.
+  counts as older than its release.  If any installed target brings C++ objects into the
+  consumer's link, even a C program needs the C++ runtime.  Name `CXX` in `project()` or call
+  `enable_language(CXX)` before `find_package`.  C++ code linked privately into a shared
+  library does not by itself require this.
 - **pkg-config**: `<root>/lib/pkgconfig/<package>.pc` describes the target named as the package,
   and `<package>-<target>.pc` any other.  `Cflags` holds the include directory and the defines,
   `Libs` the library alone, and `Libs.private` what it links.  A link with an archive needs them
@@ -136,8 +153,8 @@ What the files do not say:
 - Where a program of the other build finds an installed shared library when it runs.  CMake
   records the library's directory in the programs it builds; with pkg-config, pass a run path or
   install into a directory the loader searches.  On Windows the DLL is in `<root>/bin`.
-- pkg-config has no field for a language standard, nor for the C++ runtime a C program needs when
-  one of the libraries is written in C++: link with the C++ compiler driver then.
+- pkg-config has no field for a language standard or the C++ runtime.  Use the C++ compiler
+  driver to link a C program that takes C++ objects from an archive.
 - An upper bound on the standard (`interface-cxx-standard = { max = ... }`) is not written.
 - A define, `link-libs` name, or framework name that holds `$`, `\`, `[`, `]`, `#`, or a control
   character, or ends in a space, stops the installation, since the two files cannot both hold it
@@ -147,9 +164,11 @@ What the files do not say:
 - freedesktop's `pkg-config` splits the paths of a root whose path holds a space; pkgconf does not.
   CMake splits them at a `;`, as it does those of the packages it writes itself.
 
-`cabin install` copies what a build made.  [`cabin package`](package-format.md) makes the source
-archive a registry holds, and a [build script](build-scripts.md) is how a Cabin package *builds* a
-library with another build system; neither is involved here.
+Cabin resolves [package dependencies](manifest.md#dependencies) from `cabin.toml` and plans
+its own targets.  It does not search for CMake packages.  To use a
+[system library](system-dependencies.md) or run another build system, a package can
+[supply a library from a build script](build-scripts.md#supplying-a-library).
+[`cabin package`](package-format.md) makes the source archive a registry holds.
 
 ## How the package is built
 
