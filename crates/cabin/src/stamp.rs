@@ -31,7 +31,7 @@
 //! special-case filtering in any of them.
 
 use std::ffi::OsString;
-use std::io::Write as _;
+use std::io::{BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -117,17 +117,13 @@ struct StampArgs {
 }
 
 /// Run `args.command` and, on a zero exit, create `args.file` for
-/// `stamp` or report it for `depfile`.  `recreate` removes `args.file`
-/// first.
+/// `stamp` or report it for `depfile`.  `recreate` and both depfile
+/// helpers remove `args.file` first.
 ///
-/// The command's stdout / stderr are inherited so Ninja still surfaces
-/// the compiler's diagnostics; the witness is written only on success, so
-/// a failed check leaves the edge dirty and Ninja re-runs it next time.  A
-/// non-zero command exit is propagated verbatim and stays silent (the
-/// compiler already printed its own diagnostics); only Cabin-level
-/// failures (un-spawnable program, unwritable witness, unremovable
-/// output, unreadable or unreportable depfile) surface as a rendered
-/// error.
+/// Write the witness only on success so Ninja retries a failed check.
+/// The compiler's diagnostics reach Ninja directly or through the
+/// depfile helper. Propagate a command failure without an additional
+/// diagnostic and render only Cabin's own errors.
 fn execute(verb: &str, args: &StampArgs) -> anyhow::Result<ExitCode> {
     let Some((program, rest)) = args.command.split_first() else {
         // `required = true` already makes clap reject an empty argv; this
@@ -135,7 +131,7 @@ fn execute(verb: &str, args: &StampArgs) -> anyhow::Result<ExitCode> {
         anyhow::bail!("cabin {verb}: missing command after `--`");
     };
     // A cache hit may omit the depfile. Never reuse one left by an earlier run.
-    if matches!(verb, RECREATE | GCC_DEPFILE)
+    if matches!(verb, RECREATE | DEPFILE | GCC_DEPFILE)
         && let Err(err) = std::fs::remove_file(&args.file)
         && err.kind() != std::io::ErrorKind::NotFound
     {
@@ -155,7 +151,12 @@ fn execute(verb: &str, args: &StampArgs) -> anyhow::Result<ExitCode> {
         })?;
         command.stdout(file);
     }
-    match command.status() {
+    let status = if verb == DEPFILE {
+        run_translated(command)
+    } else {
+        command.status()
+    };
+    match status {
         Ok(status) if status.success() => {
             match verb {
                 STAMP => std::fs::write(&args.file, []).map_err(|err| {
@@ -176,11 +177,31 @@ fn execute(verb: &str, args: &StampArgs) -> anyhow::Result<ExitCode> {
     }
 }
 
+/// Ninja merges both streams. Keep their order and terminate any
+/// partial line so the first dependency starts at the left margin.
+fn run_translated(mut command: std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+    let (read, write) = std::io::pipe()?;
+    command.stdout(write.try_clone()?).stderr(write);
+    let mut child = command.spawn()?;
+    // Release our writers so the pipe closes when the compiler exits.
+    drop(command);
+    let mut output = std::io::stdout().lock();
+    let forwarded = std::io::BufReader::new(read)
+        .split(b'\n')
+        .try_for_each(|line| {
+            output.write_all(&line?)?;
+            output.write_all(b"\n")
+        });
+    let status = child.wait()?;
+    forwarded?;
+    Ok(status)
+}
+
 /// Ninja either reads the file directly or takes paths from stdout.
 fn finish_depfile(verb: &str, depfile: &Path) -> anyhow::Result<()> {
     let content = match std::fs::read(depfile) {
         Ok(bytes) => bytes,
-        Err(err) if verb == GCC_DEPFILE && err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(err) => {
             return Err(anyhow!(
                 "cabin {verb}: failed to read {}: {err}",
