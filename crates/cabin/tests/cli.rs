@@ -2473,6 +2473,8 @@ mod language_standards;
 #[path = "cli/standard_compat.rs"]
 mod standard_compat;
 
+#[path = "cli/fp_contract.rs"]
+mod fp_contract;
 #[path = "cli/links.rs"]
 mod links;
 #[path = "cli/plugins.rs"]

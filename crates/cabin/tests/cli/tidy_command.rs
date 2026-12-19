@@ -571,6 +571,53 @@ sources = ["src/main.cc", "src/a.cc", "src/b.cc"]
     assert!(!body.contains("src/b.cc"));
 }
 
+/// The database tidy reads spells a target's `fp-contract` as the
+/// build does: a GCC-style compile takes `-ffp-contract=off`, a
+/// `cl.exe` one no flag.
+#[test]
+fn tidy_database_spells_fp_contract() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "hello"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[target.hello]
+type = "executable"
+sources = ["src/main.cc"]
+fp-contract = "off"
+"#,
+        )
+        .unwrap();
+    dir.child("src/main.cc")
+        .write_str("int main() {}\n")
+        .unwrap();
+    cabin_with_fake_tidy()
+        .current_dir(dir.path())
+        .arg("tidy")
+        .assert()
+        .success();
+
+    let cdb: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(dir.path().join("build/dev/compile_commands.json")).unwrap(),
+    )
+    .unwrap();
+    let arguments: Vec<&str> = cdb[0]["arguments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    let gnu = arguments.contains(&"-std=c++17");
+    assert_eq!(
+        arguments.contains(&"-ffp-contract=off"),
+        gnu,
+        "{arguments:?}"
+    );
+}
+
 /// `run-clang-tidy` selects an entry by its own spelling of `file`,
 /// which keeps a manifest source's `./` that canonicalization drops.
 #[test]

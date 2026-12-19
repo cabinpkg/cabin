@@ -679,6 +679,7 @@ mod tests {
             conditional_sources: Vec::new(),
             conditional_interface_defines: Vec::new(),
             instruction_sets: BTreeMap::new(),
+            fp_contract: None,
             pch: cabin_core::PrecompiledHeaders::default(),
         };
         let proj = Package::new(

@@ -4557,6 +4557,85 @@ pch-exclude = ["src/x.c", "src/unix.cc"]"#,
     assert_matches!(&err, ManifestError::HeaderOnlyDeclaresPch { target } if target == "headers");
 }
 
+#[test]
+fn fp_contract_off_is_the_only_accepted_value() {
+    for kind in [
+        "library",
+        "shared-library",
+        "plugin",
+        "executable",
+        "test",
+        "example",
+    ] {
+        let package = parse_project(&format!(
+            r#"
+                [package]
+                name = "blas"
+                version = "0.1.0"
+                c-standard = "c11"
+
+                [target.blas]
+                type = "{kind}"
+                sources = ["src/gemm.c"]
+                fp-contract = "off"
+            "#
+        ));
+        assert_eq!(
+            package.targets[0].fp_contract,
+            Some(cabin_core::FpContract::Off),
+            "{kind}"
+        );
+    }
+
+    let package = parse_project(
+        r#"
+            [package]
+            name = "blas"
+            version = "0.1.0"
+            c-standard = "c11"
+
+            [target.blas]
+            type = "library"
+            sources = ["src/gemm.c"]
+        "#,
+    );
+    assert_eq!(package.targets[0].fp_contract, None);
+
+    for value in [r#""on""#, r#""fast""#, r#""OFF""#, "false", "true"] {
+        let err = parse_project_err(&format!(
+            r#"
+                [package]
+                name = "blas"
+                version = "0.1.0"
+                c-standard = "c11"
+
+                [target.blas]
+                type = "library"
+                sources = ["src/gemm.c"]
+                fp-contract = {value}
+            "#
+        ));
+        assert!(err.to_string().contains("`off`"), "{value}: {err}");
+    }
+
+    let err = parse_project_err(
+        r#"
+            [package]
+            name = "headers"
+            version = "0.1.0"
+
+            [target.headers]
+            type = "header-only"
+            include-dirs = ["include"]
+            fp-contract = "off"
+        "#,
+    );
+    assert_matches!(
+        &err,
+        ManifestError::HeaderOnlyDeclaresFpContract { target } if target == "headers"
+    );
+}
+
 fn manifest_with_license(license: &str) -> String {
     format!(
         r#"

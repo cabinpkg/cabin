@@ -396,6 +396,8 @@ Common fields:
   (`links = "z"`), enforced unique across a resolution graph; see [`links`](manifest.md#links).
 - `instruction-sets`: x86 instruction sets one of the target's C or C++ sources may use beyond the
   platform baseline; see [Per-source instruction sets](#per-source-instruction-sets).
+- `fp-contract`: `"off"` keeps the target's own C and C++ compiles from fusing floating-point
+  operations; see [Floating-point contraction](#floating-point-contraction).
 - `c-pch`, `cxx-pch`, `pch-exclude`: a header the target's C or C++ sources compile after,
   precompiled, and the sources that do without it; see [Precompiled headers](#precompiled-headers).
 
@@ -493,6 +495,48 @@ no flag for SSE alone.  Off x86 (an `arch` other than `x86`
 and `x86_64`) the table is ignored, like a non-matching `cfg`, so a source that guards its
 intrinsics with `#ifdef` builds on every platform.  The names are typed, so registry packages keep
 them, unlike raw `cflags`.
+
+### Floating-point contraction
+
+A target whose results must not depend on whether the compiler fused `a * b + c` into one
+fused multiply-add (FMA) instruction sets `fp-contract`:
+
+```toml
+[target.blas]
+type = "library"
+sources = ["src/gemm.c", "src/gemv.cc"]
+fp-contract = "off"
+```
+
+`"off"` is the only value.  Each of the target's own C and C++ compiles then keeps the compiler from
+fusing floating-point operations: its sources, conditional and build-script-generated ones included,
+the precompiled-header compiles, and the C++ module scans and interface compiles.  The setting does
+not override an explicit `fma()` call, an FMA intrinsic, or a source's own contraction pragma where
+the compiler honors one (Clang's `FP_CONTRACT`, `cl.exe`'s `fp_contract`), and changes no rounding
+mode, floating-point exception mode, fast-math option, or x87 excess precision.  Without the field
+each compiler keeps its own default, which may contract.
+
+| Compiler | Flag |
+| --- | --- |
+| GCC, Clang, Apple Clang | `-ffp-contract=off` |
+| `clang-cl` | `/clang:-ffp-contract=off` |
+| `cl.exe` | none |
+
+`cl.exe` gets no flag because from version 19.30 (Visual Studio 2022 17.0) its default `/fp:precise`
+contracts nothing; an older `cl` may contract, and only `/fp:strict` stops it, so a build that
+compiles such a target with a `cl` it detects as older than 19.30 is refused, naming that version.
+The flag comes right after the instruction-set flags and before a local package's `cflags` or
+`cxxflags`, so a flag there that allows contraction overrides the setting: `-ffp-contract=fast` with
+GCC or Clang, `-ffast-math` with Clang, `/fp:fast` or `/fp:contract` with `cl.exe`.  `clang-cl`
+reads every `/clang:` option after its others, so there only a `/clang:` option, such as
+`/clang:-ffp-contract=fast`, does.
+
+The setting is the target's own: its consumers' compiles, and a build script's compile, keep their
+own.  A header's inline function or template is compiled by every target that includes it, each
+with its own setting: a call inlined into a consumer follows the consumer's, and of the out-of-line
+copies the linker may keep any one.  Where such code must give the same results everywhere, set
+`fp-contract` on every target that compiles it.  The value is typed, so registry packages keep it,
+unlike raw `cflags`.
 
 ### Precompiled headers
 

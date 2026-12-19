@@ -552,6 +552,7 @@ folds in:
 | language-standards       | The effective C / C++ standards (package level plus every target, implementation and interface values).  Provenance labels are excluded - only the values move the fingerprint. |
 | interface-defines        | Every target's `interface-defines` entries and each [platform-conditional](targets.md#platform-conditional-interface-defines) entry with its condition, as declared |
 | instruction-sets         | Every target's per-source [`instruction-sets`](targets.md#per-source-instruction-sets), as declared |
+| fp-contract              | Every target's [`fp-contract`](targets.md#floating-point-contraction) setting |
 | pch                      | Every target's [precompiled headers](targets.md#precompiled-headers) and `pch-exclude`, as declared; none under `--no-pch` |
 
 The build-flags section uses one labeled sub-bucket per field, so language-neutral, C-only,
@@ -765,7 +766,9 @@ the example packages that need no outbound network on a `windows-2025-vs2026` ru
   `cl` version before the build - `/std:c++17` needs `cl` 19.11 (VS2017 15.3), `/std:c++20` needs
   `cl` 19.29 (VS2019 16.11), `/std:c11` / `/std:c17` need `cl` 19.28 (VS2019 16.8), and standards
   with no stable `/std:` flag are rejected outright - so a `cl` too old for the standard it would
-  emit fails with a clear error up front rather than at the first compile.  See
+  emit fails with a clear error up front rather than at the first compile.  A target with
+  [`fp-contract = "off"`](targets.md#floating-point-contraction) likewise needs `cl` 19.30 (VS2022
+  17.0).  See
   [Language standards](language-standards.md) for the full tables.
 - **Foundation ports.** The zlib port builds under MSVC (Unix-only defines such as
   `HAVE_UNISTD_H` are gated behind `cfg(family = "unix")`).
