@@ -818,10 +818,16 @@ impl TargetPlatform {
 
     /// Whether `other` builds for the same machine: equal `arch` and
     /// `os`, and equal `env` unless either side does not know it.
+    #[verus_spec(same => ensures same == (
+        self.arch@ == other.arch@ && self.os@ == other.os@
+            && (self.env@ != "unknown"@ && other.env@ != "unknown"@ ==> self.env@ == other.env@)
+    ))]
     pub fn same_machine(&self, other: &Self) -> bool {
         self.arch == other.arch
             && self.os == other.os
-            && (self.env == other.env || self.env == "unknown" || other.env == "unknown")
+            && (self.env == other.env
+                || self.env.as_str() == "unknown"
+                || other.env.as_str() == "unknown")
     }
 
     /// Whether the build machine runs this platform's binaries: the
