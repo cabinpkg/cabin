@@ -88,11 +88,23 @@ host; only `dl` names another host, and only for archives.  A subdirectory conta
 a filesystem path disagree about what those characters mean.  See
 [`registry-design.md`](registry-design.md) for the full layout contract.
 
-Schema 1, which the Cabin 0.18.0 release and earlier read and wrote, named the `archives` field
-`artifacts`.  Neither schema is read by the other's clients, and the old field has no alias.  A
-schema 1 file registry keeps working once its `config.json` says `"schema": 2` and names the field
-`archives`: `"archives": "artifacts"` leaves the directory and every published `source.path` as
-they are.
+To use a local registry from Cabin 0.18.0 with current Cabin, keep a copy for old clients and
+update both the registry configuration and the package files.
+
+1. In `config.json`, change `"schema": 1` to `"schema": 2` and rename the `artifacts` key to
+   `archives`.  Keeping its value (for example, `"archives": "artifacts"`) leaves the directory
+   and each `source.path` in place.  Neither client accepts the other's configuration.
+2. Each package version now needs `license`, including in a flat index.  Obtain the current
+   revision's license expression from the package provider.  The package file's own `schema`
+   can stay at 1 unless it needs [per-revision resolution data](#packaging-revisions).
+
+These changes let Cabin read the index.  Check the archives too.  A full source archive
+declaring `[package.upstream]` now fails fetch because only a [recipe](artifacts.md#recipes)
+may declare it.  `cabin vendor` requires `[package] license` in the archived manifest,
+which 0.18.0 did not support.  For either failure, obtain a compatible packaging revision,
+run [`cabin update --offline --index-path ./index`](lockfile.md#packaging-revisions) against
+the updated local index and review all version and checksum changes.  Never change the bytes
+of an existing revision.
 
 `config.json` may also carry three optional fields belonging to the remote-registry protocol:
 `auth-required` (bool; every request to the registry except the always-public `config.json`
@@ -198,8 +210,8 @@ resolving exactly what its archive declares:
 
 Plain resolution never moves a listed pin to another revision of its version: for that lockfile,
 the pinned revision's metadata is what the version declares.  When a manifest change needs what only
-a later revision declares, plain resolution chooses another version or fails, and
-`cabin update --package <name>` moves the pin.
+a later revision declares, plain resolution chooses another version or fails.
+[`cabin update`](lockfile.md#packaging-revisions) moves the pin.
 
 The version-level fields resolution does not read, such as `license` and `upstream`, are recorded
 for the current revision only.  A respin that changes one replaces the version's value without

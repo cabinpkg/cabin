@@ -8,6 +8,19 @@ verifies the fetched source archive in `cabin fetch` and `cabin build`.
 The lockfile is **generated** - Cabin owns its content.  Tracking it in version control is
 recommended so collaborators and CI converge on the same resolution and on the same archive bytes.
 
+## Upgrading from 0.18.0
+
+Keep your `cabin.toml` and `cabin.lock` and try `cabin resolve --locked` against a current
+index.  C and C++ projects with exact or compatible version requirements can reuse 0.18.0's
+version-1 lockfiles, including transitive dependencies and archive checksums, when the
+resolution still matches.  A successful locked resolve leaves the file untouched.
+
+For a changed dependency set, resolve without `--locked` and review the changes.  To switch
+to new [packaging revisions](#packaging-revisions), use `cabin update`.
+If an old [file registry](package-index.md#registry-root-layout) or
+[vendor directory](vendoring-offline.md#what-cabin-vendor-produces) fails to load, update
+that input first.  Its schema is independent of the lockfile version.
+
 ## Workflow
 
 ```sh
@@ -176,8 +189,8 @@ revision id is its digest's first 16 hex characters.
   revision, and resolves that revision's own dependencies, features, standards, and `links` - a
   respin may change them ([packaging revisions](package-index.md#packaging-revisions)).  Someone
   else's respin therefore never churns your lockfile: re-resolving after one rewrites nothing.
-- `cabin update` (and `cabin update --package <name>`) is the deliberate move to the version's
-  current revision, exactly as it is the deliberate move to a newer version.
+- `cabin update` selects current revisions and can also move to newer versions.  To refresh
+  one direct dependency, use `cabin update --package <name>`.
 - A first resolution locks the version's current revision.
 - Outside `cabin update`, a pinned revision or version the index no longer lists is an error naming
   `cabin update`, never a re-pin: published revisions are never removed (a version is only ever
@@ -265,8 +278,9 @@ is not created.
 Drops one entry from the locked map and re-resolves with the rest still preferred.  Useful for
 refreshing one dependency without touching the rest of the graph.
 
-`--package` validates that `<name>` is a versioned dependency of the root package - otherwise it
-errors.
+`<name>` must be a direct versioned dependency in the selected local dependency graph.
+For a transitive-only dependency, run `cabin update` without `--package`.  Updating its
+parent alone can leave the transitive version and checksum pinned.
 
 ## Yanked versions
 

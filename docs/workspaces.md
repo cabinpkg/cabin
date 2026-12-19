@@ -213,19 +213,9 @@ that only has members with `[dependencies]` produces a lockfile rooted at a synt
 `cabin/workspace` 0.0.0 identity.  The hosted registry reserves the `cabin` scope, and resolving
 a pure workspace against any other index that carries or depends on `cabin/workspace` fails.  Member-level requirements on one name are intersected, so
 conflicting ones (`fmt = "^10"` and `fmt = "^11"` in two members) fail resolution because no version satisfies both.
-- **`cabin update`** takes `--package <name>` as the registry dependency to refresh, not as a
-  workspace member.  To avoid colliding with that flag, `cabin update` exposes a *reduced*
-  workspace-selection bundle - `--workspace`, `--default-members`, and `--exclude` - but **not**
-  `-p` / `--package`.
-
-Cabin makes the scope explicit: `cabin update --package
-  <name>` only targets *direct* versioned dependencies of the
-root package - those declared under `[dependencies]` (or the workspace-inherited equivalent) of the
-manifest you are updating.  Transitive locked packages cannot be refreshed individually; to update a
-transitive lockfile entry, drop the `--package` flag (`cabin update`) so resolution rolls forward
-every relaxable constraint, or scope the refresh to a wider selection (`cabin update --workspace`,
-etc.).  An unknown or transitive name produces "package 'foo' is not a direct versioned dependency
-of `<root>`; cabin update --package only refreshes direct dependencies declared in [dependencies]".
+- **`cabin update`** uses `--workspace`, `--default-members` and `--exclude` to select members.
+  Its [`--package <name>`](lockfile.md#cabin-update---package-name) option refreshes a direct
+  registry dependency of the selected local graph.
 - **`cabin fetch`** validates the workspace selection up-front (so `cabin fetch -p missing` errors
   even when the workspace has no versioned deps) and then unions selected members' versioned deps
   for the resolution.  The artifact cache itself remains workspace-flat - every required artifact is

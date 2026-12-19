@@ -1970,6 +1970,90 @@ fn locked_fails_when_lockfile_missing() {
         .stderr(predicate::str::contains("does not exist"));
 }
 
+/// Pins a known modification time so a later check can tell "not
+/// rewritten" from "rewritten with the same bytes".
+fn pin_mtime(path: &Path) -> std::time::SystemTime {
+    let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    stamp
+}
+
+// Frozen manifests from examples/<name> at tag 0.18.0 (d9e70bf11872).
+// The 0.18.0 release binary wrote each lock with `cabin resolve --offline
+// --index-path <index>` against these synthetic entries, before the index
+// required license and before the addition of zlib 1.3.2.
+#[test]
+fn replay_0_18_0_manifests_and_locks_offline() {
+    let dir = TempDir::new().unwrap();
+    let index = dir.child("index");
+    write_index_entry(
+        index.path(),
+        "cabin-ports/libpng",
+        "1.6.59",
+        r#"{"cabin-ports/zlib":"^1.3"}"#,
+        &"a".repeat(64),
+        "unfetched.zip",
+    );
+    write_index_entry_no_source(index.path(), "cabin-ports/fmt", "12.2.0", &"c".repeat(64));
+    let zlib = "cabin-ports/zlib";
+    let entry = index.child("cabin-ports/zlib.json");
+    let read = || serde_json::from_slice::<serde_json::Value>(&fs::read(&entry).unwrap()).unwrap();
+    write_index_entry_no_source(index.path(), zlib, "1.3.1", &"b".repeat(64));
+    let mut versions = read();
+    write_index_entry_no_source(index.path(), zlib, "1.3.2", &"d".repeat(64));
+    versions["versions"]["1.3.2"] = read()["versions"]["1.3.2"].take();
+    entry.write_str(&versions.to_string()).unwrap();
+
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/0.18.0");
+    let resolve = |project: &Path, flags: &[&str]| {
+        run_json(
+            cabin()
+                .current_dir(project)
+                .args(["resolve", "--offline", "--format", "json", "--index-path"])
+                .arg(index.path())
+                .args(flags),
+        )
+    };
+    let replay = |name: &str, source: &str| {
+        let fixture = fixtures.join(name);
+        let project = dir.child(name);
+        project.copy_from(&fixture, &["*"]).unwrap();
+        let lock = project.child("cabin.lock");
+        let stamp = pin_mtime(&lock);
+        let manifest = project.child("cabin.toml");
+        let meta = run_metadata(&manifest);
+        assert_eq!(package_in(&meta, name)["targets"][0]["sources"][0], source);
+        let result = resolve(&project, &["--locked"]);
+        assert_eq!(result["root"]["name"], name);
+        assert_eq!(
+            fs::read(&lock).unwrap(),
+            fs::read(fixture.join("cabin.lock")).unwrap()
+        );
+        assert_eq!(lock.metadata().unwrap().modified().unwrap(), stamp);
+        (meta, result)
+    };
+    let (_, cpp) = replay("fmt-usage", "src/main.cc");
+    assert_eq!(package_in(&cpp, "cabin-ports/fmt")["version"], "12.2.0");
+    let (meta, c) = replay("png-info", "src/main.c");
+    assert_eq!(
+        package_in(&meta["lockfile"], "cabin-ports/libpng")["dependencies"],
+        serde_json::json!([zlib])
+    );
+    assert_eq!(package_in(&c, "cabin-ports/libpng")["version"], "1.6.59");
+    assert_eq!(package_in(&c, zlib)["version"], "1.3.1");
+
+    let fresh = dir.child("fresh");
+    fresh
+        .copy_from(fixtures.join("png-info"), &["cabin.toml"])
+        .unwrap();
+    assert_eq!(package_in(&resolve(&fresh, &[]), zlib)["version"], "1.3.2");
+}
+
 #[test]
 fn locked_succeeds_when_lockfile_is_current() {
     let dir = TempDir::new().unwrap();
