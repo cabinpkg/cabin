@@ -7,6 +7,8 @@ use cabin_core::{
 };
 use thiserror::Error;
 use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 use crate::detect::{RunError, ToolRunner, first_non_empty_line};
 
@@ -113,9 +115,7 @@ pub fn check_compiler_targets(
             .ok_or_else(|| CompilerTargetError::Unknown {
                 compiler: name.clone(),
             })?;
-        if !actual.same_machine(platform)
-            || big_endian(&actual.target) != big_endian(&platform.target)
-        {
+        if !fixed_target_matches(&actual, platform) {
             return Err(CompilerTargetError::Mismatch {
                 compiler: name,
                 actual: actual.target,
@@ -126,23 +126,69 @@ pub fn check_compiler_targets(
     Ok(CompilerTargets::default())
 }
 
+verus! {
+
+/// Byte order in the architecture component, before the first dash.
+/// Only spellings normalized to a common arch need distinguishing.
+spec fn big_endian_spelling(triple: Seq<u8>) -> bool {
+    let arch = match triple.index_of_first(b'-') {
+        Some(i) => triple.take(i),
+        None => triple,
+    };
+    ||| arch =~= b"powerpc64"@ || arch =~= b"ppc64"@
+    ||| arch =~= b"mips"@ || arch =~= b"mips64"@
+    ||| (b"armv"@.is_prefix_of(arch) || b"thumbv"@.is_prefix_of(arch))
+        && arch.last() == b'b'
+    ||| b"riscv32be"@.is_prefix_of(arch) || b"riscv64be"@.is_prefix_of(arch)
+}
+
+fn fixed_target_matches(actual: &TargetPlatform, requested: &TargetPlatform) -> (ok: bool)
+    ensures
+        ok == (actual.arch@ == requested.arch@
+            && actual.os@ == requested.os@
+            && (actual.env@ != "unknown"@ && requested.env@ != "unknown"@ ==>
+                actual.env@ == requested.env@)
+            && big_endian_spelling(vstd::utf8::encode_utf8(actual.target@))
+                == big_endian_spelling(vstd::utf8::encode_utf8(requested.target@))),
+{
+    actual.same_machine(requested)
+        && big_endian(&actual.target) == big_endian(&requested.target)
+}
+
 /// Whether a triple spells the big-endian half of an architecture
 /// whose two byte orders share one `arch`, which `same_machine`
 /// therefore cannot tell apart: `powerpc64` is `ppc64` and `ppc64le`,
 /// `mips` is `mips` and `mipsel`, `mips64` is `mips64` and `mips64el`,
 /// `arm` is `armv7` and `armv7eb` or `armv7b`, `riscv64` is `riscv64`
 /// and `riscv64be`.
-fn big_endian(triple: &str) -> bool {
-    let arch = triple.split('-').next().unwrap_or_default();
+fn big_endian(triple: &str) -> (big: bool)
+    ensures big == big_endian_spelling(triple.spec_bytes()),
+{
+    let bytes = triple.as_bytes();
+    let dash = bytes.iter().position(|b: &u8| -> (yes: bool)
+        ensures yes == (*b == b'-'),
+    { *b == b'-' });
+    proof {
+        bytes@.index_of_first_ensures(b'-');
+    }
+    let arch = match dash {
+        Some(i) => {
+            assert(bytes@.contains(b'-'));
+            bytes.split_at(i).0
+        },
+        None => bytes,
+    };
     // shortcut: a trailing `b` counts as big-endian for every compiler and
     // OS, as GCC for Linux and FreeBSD reads `armv7b`; LLVM and GCC for
     // NetBSD read only `eb` so.  Split the rule by compiler and OS if a
     // toolchain reports a bare `b` there.
-    matches!(arch, "powerpc64" | "ppc64" | "mips" | "mips64")
-        || ((arch.starts_with("armv") || arch.starts_with("thumbv")) && arch.ends_with('b'))
-        || arch.starts_with("riscv32be")
-        || arch.starts_with("riscv64be")
+    arch == b"powerpc64" || arch == b"ppc64" || arch == b"mips" || arch == b"mips64"
+        || ((arch.starts_with(b"armv") || arch.starts_with(b"thumbv")) && arch.last() == Some(&b'b'))
+        || arch.starts_with(b"riscv32be")
+        || arch.starts_with(b"riscv64be")
 }
+
+} // verus!
 
 /// A toolchain that cannot build `[build-dependencies]` for the build
 /// machine beside a `--target` build.
