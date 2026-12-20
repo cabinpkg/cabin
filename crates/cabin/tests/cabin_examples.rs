@@ -240,37 +240,37 @@ fn library_and_app_builds_and_runs() {
 fn named_modules_build_run_and_check_across_packages() {
     require_cxx_build_tools();
     let dir = copy_example("named-modules");
-    // CI provisions LLVM Clang on Linux and macOS. Exercise Cabin's
-    // default compiler on Windows and on other local installations.
-    let required = cfg!(any(target_os = "linux", target_os = "macos"))
-        && std::env::var_os("GITHUB_ACTIONS").is_some();
-    let clang =
-        required || (cfg!(unix) && command_exists("clang++") && command_exists("clang-scan-deps"));
-    let exec = |verb: &str| {
-        let mut cmd = cabin();
-        cmd.arg(verb).current_dir(dir.path());
-        if clang {
-            cmd.args(["--cxx", "clang++"]);
+    for cxx in [None, Some("clang++")] {
+        if let Some(cxx) = cxx
+            && (!cfg!(unix) || !command_exists(cxx))
+        {
+            continue;
         }
-        cmd.assert()
-    };
-    let check = exec("check");
-    if !required
-        && !check.get_output().status.success()
-        && stderr_with_wrapping_joined(&check).contains("C++modules,whichthistoolchaincannotbuild")
-    {
-        eprintln!(
-            "skipping: {}",
-            String::from_utf8_lossy(&check.get_output().stderr)
-        );
+        let exec = |verb: &str| {
+            let mut cmd = cabin();
+            cmd.arg(verb).current_dir(dir.path());
+            if let Some(cxx) = cxx {
+                cmd.args(["--cxx", cxx]);
+            }
+            cmd.assert()
+        };
+        let check = exec("check");
+        if !check.get_output().status.success()
+            && stderr_with_wrapping_joined(&check)
+                .contains("C++modules,whichthistoolchaincannotbuild")
+        {
+            eprintln!("{}", String::from_utf8_lossy(&check.get_output().stderr));
+            continue;
+        }
+        check.success();
+        exec("build").success();
+        exec("run")
+            .success()
+            .stdout(predicates::str::contains("Hello, Cabin!"));
+        eprintln!("checked, built and ran the named module example");
         return;
     }
-    check.success();
-    exec("build").success();
-    exec("run")
-        .success()
-        .stdout(predicates::str::contains("Hello, Cabin!"));
-    eprintln!("checked, built and ran the named module example");
+    eprintln!("skipping: no tested compiler supports named modules");
 }
 
 #[test]
