@@ -313,6 +313,15 @@ int main() { std::printf("%s %d\n", CABIN_LABEL, answer() + offset()); }
             .assert()
     };
     write(dir, "src/select.h", "#define SELECT 1\n");
+    let tidy = app(&["tidy"]).failure();
+    let stderr = stderr_with_wrapping_joined(&tidy);
+    let reason = "clang-tidy cannot read MSVC compiled module interfaces";
+    assert!(
+        stderr.contains("`app:app`") && stderr.contains(&reason.replace(' ', "")),
+        "{stderr}"
+    );
+    assert!(!dir.join("my build/dev/compile_commands.json").exists());
+
     app(&["check"]).success();
     app(&["run", "-j", "4"])
         .success()

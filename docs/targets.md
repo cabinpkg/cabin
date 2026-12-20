@@ -145,9 +145,9 @@ What else changes for a target whose sources are scanned:
   dependencies, which its archive holds nothing of.
 - `compile_commands.json` names a module map that the build writes for each compile
   (`@<object>.modmap` with Clang and MSVC, `-fmodule-mapper=<object>.modmap` with GCC).
-  Before [`cabin tidy`](tidy.md), run `cabin build` with the same LLVM Clang release as
-  `clang-tidy`. Cabin does not support using MSVC compiled interfaces with `clang-tidy` or
-  `clangd`.
+  [`cabin tidy`](tidy.md#compile-database-generation) requires a prior build with the
+  same LLVM Clang release as `clang-tidy`. Neither `clang-tidy` nor `clangd` can use MSVC
+  compiled module interfaces.
 
 ### Assembly sources
 

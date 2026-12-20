@@ -11,9 +11,8 @@ use cabin_driver::{ModuleFormat, ModuleSupport};
 /// How `report`'s C++ compiler builds C++ modules, or the reason it
 /// cannot, which completes "this toolchain cannot build C++ modules:".
 ///
-/// The oldest versions are the ones whose scanner writes the P1689
-/// format: Clang 16 with `clang-scan-deps`, which is a separate
-/// program some installations leave out, GCC 14 and MSVC 19.34.
+/// Cabin supports P1689 scans with Clang 16 or newer and its separate
+/// `clang-scan-deps` program, GCC 14 or newer and MSVC 19.34 or newer.
 /// Only Clang and GCC accept an unknown version.
 ///
 /// # Errors
@@ -66,11 +65,34 @@ pub fn module_support(report: &ToolchainDetectionReport) -> Result<ModuleSupport
 
 verus! {
 
-/// Earlier `/scanDependencies` versions do not reliably distinguish
-/// interface and internal partitions in the P1689 report.
+/// Filter [`module_support`] for the compile database that `cabin tidy` generates.
+///
+/// # Errors
+/// Reject MSVC module maps because `clang-tidy` cannot read their IFC files.
+pub fn tidy_module_support(support: ModuleSupport) -> (result: Result<ModuleSupport, String>)
+    ensures
+        match support.format {
+            ModuleFormat::Msvc => result matches Err(message)
+                && message@ == "clang-tidy cannot read MSVC compiled module interfaces"@,
+            _ => result == Ok(support),
+        },
+{
+    match support.format {
+        ModuleFormat::Msvc => Err(
+            "clang-tidy cannot read MSVC compiled module interfaces".to_owned(),
+        ),
+        _ => Ok(support),
+    }
+}
+
+/// VS 17.3 could put `is-interface` on the scan rule. Cabin needs it
+/// on the provider to identify internal partitions, so it uses the
+/// same minimum as [CMake].
 ///
 /// Verus cannot check `std::fmt`. The caller supplies the numeric version
 /// formatter, exercised by `msvc_scans_require_a_known_toolset_and_microsoft_driver`.
+///
+/// [CMake]: https://github.com/Kitware/CMake/commit/0e9782b336dbfd544257bee1da9a63cf84cfb058
 fn msvc_support<F: Fn(&CompilerVersion) -> String>(
     compiler: &CompilerIdentity, display: F,
 ) -> (result: Result<ModuleSupport, String>)
@@ -168,6 +190,7 @@ mod tests {
             "Microsoft (R) C/C++ Optimizing Compiler Version 19.34.31937 for x64",
         );
         assert_eq!(support(&cl).unwrap().format, ModuleFormat::Msvc);
+        assert!(support(&cl).and_then(tidy_module_support).is_err());
         cl.kind = CompilerKind::ClangCl;
         assert!(
             support(&cl)
