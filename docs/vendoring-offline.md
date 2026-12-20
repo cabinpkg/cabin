@@ -37,9 +37,12 @@ vendor/
 A bare-name package (from a legacy source registry) keeps the flat shape: `packages/<name>.json`
 and `archives/<name>/<name>-<version>-<revision>.zip`.
 
-A vendor directory written by the Cabin 0.18.0 release or earlier uses the file registry's
-[schema 1](package-index.md#registry-root-layout) and is refused: delete it and run `cabin vendor`
-again, or, without network access, edit its `config.json` as that section describes.
+Current Cabin refuses a vendor directory written by 0.18.0.  Follow the
+[file registry migration](package-index.md#registry-root-layout) for its index and archives.
+To vendor again, first update the [lockfile](lockfile.md#upgrading-from-0180) to revisions
+with a license in each archived manifest.  Run
+`cabin vendor --locked --index-path ./index --vendor-dir ./vendor-new` against the updated
+local index and check the build offline before replacing the old directory.
 
 `cabin-vendor.json` records the `(name, version, checksum, artifact)` set this invocation wrote, in
 stable `(name, version)` order.  Re-running `cabin vendor` against the same inputs produces a

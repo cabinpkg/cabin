@@ -1,2 +1,4 @@
 .github/workflows/*.lock.yml linguist-generated=true
 fuzz/seeds/apply_patch/** -text
+# Preserve the release writer's exact bytes, including its final blank line.
+crates/cabin/tests/fixtures/0.18.0/*/cabin.lock -text whitespace=-blank-at-eof

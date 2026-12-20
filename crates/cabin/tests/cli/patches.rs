@@ -769,19 +769,6 @@ fn parse_lock(path: &Path) -> cabin_lockfile::Lockfile {
     cabin_lockfile::read_lockfile(path).unwrap()
 }
 
-/// Pins a known modification time so a later check can tell "not
-/// rewritten" from "rewritten with the same bytes".
-fn pin_mtime(path: &Path) -> std::time::SystemTime {
-    let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
-    fs::File::options()
-        .write(true)
-        .open(path)
-        .unwrap()
-        .set_modified(stamp)
-        .unwrap();
-    stamp
-}
-
 /// Without `--locked`, a run with nothing to resolve leaves the
 /// lockfile alone, and the artifact commands never read it.
 #[test]
