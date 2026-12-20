@@ -76,9 +76,13 @@ pub fn check_compiler_targets(
             .chain(&report.cc)
             .filter_map(|compiler| {
                 let actual = banner_target(&compiler.identity)?;
-                // The build machine's env is a guess (`gnu` on every Linux), so
-                // only arch and OS can contradict it.
-                (actual.arch != platform.arch || actual.os != platform.os).then(|| {
+                (!host_target_matches(
+                    &actual,
+                    platform,
+                    compiler.identity.kind,
+                    cfg!(target_endian = "big"),
+                ))
+                .then(|| {
                     format!(
                         "{} builds for {}, not the build machine {}; `cfg(...)` conditions evaluate for the build machine unless `--target` names the compiler's platform",
                         compiler.path, actual.target, platform.target
@@ -133,7 +137,7 @@ verus! {
 
 /// Byte order in the architecture component, before the first dash.
 /// Only spellings normalized to a common arch need distinguishing.
-spec fn big_endian_spelling(triple: Seq<u8>) -> bool {
+spec fn big_endian_spelling(triple: Seq<u8>, bare_b: bool) -> bool {
     let arch = match triple.index_of_first(b'-') {
         Some(i) => triple.take(i),
         None => triple,
@@ -141,7 +145,7 @@ spec fn big_endian_spelling(triple: Seq<u8>) -> bool {
     ||| arch =~= b"powerpc64"@ || arch =~= b"ppc64"@
     ||| arch =~= b"mips"@ || arch =~= b"mips64"@
     ||| (b"armv"@.is_prefix_of(arch) || b"thumbv"@.is_prefix_of(arch))
-        && arch.last() == b'b'
+        && (if bare_b { arch.last() == b'b' } else { b"eb"@.is_suffix_of(arch) })
     ||| b"riscv32be"@.is_prefix_of(arch) || b"riscv64be"@.is_prefix_of(arch)
 }
 
@@ -150,8 +154,8 @@ spec fn same_fixed_target(actual: TargetPlatform, requested: TargetPlatform) -> 
     &&& actual.os@ == requested.os@
     &&& actual.env@ != "unknown"@ && requested.env@ != "unknown"@ ==>
         actual.env@ == requested.env@
-    &&& big_endian_spelling(vstd::utf8::encode_utf8(actual.target@))
-        == big_endian_spelling(vstd::utf8::encode_utf8(requested.target@))
+    &&& big_endian_spelling(vstd::utf8::encode_utf8(actual.target@), true)
+        == big_endian_spelling(vstd::utf8::encode_utf8(requested.target@), true)
 }
 
 #[verifier::prophetic]
@@ -207,11 +211,40 @@ fn check_fixed_compilers<E, P, M>(
     check(&report.cc)
 }
 
+/// Cabin's synthetic host triple uses `powerpc64` for both byte orders.
+/// Compare against Cabin's own byte order for such pairs. The host's
+/// `env` is a guess (`gnu` on every Linux).
+fn host_target_matches(
+    actual: &TargetPlatform, host: &TargetPlatform, kind: CompilerKind, host_big: bool,
+) -> (ok: bool)
+    ensures ok == ({
+        let arch = host.arch@;
+        let bare_b = kind is Gcc && (host.os@ == "linux"@ || host.os@ == "freebsd"@);
+        &&& actual.arch@ == arch
+        &&& actual.os@ == host.os@
+        &&& (arch == "arm"@ || arch == "mips"@ || arch == "mips64"@ || arch == "powerpc64"@
+            || arch == "riscv32"@ || arch == "riscv64"@)
+            ==> big_endian_spelling(vstd::utf8::encode_utf8(actual.target@), bare_b) == host_big
+    }),
+{
+    // GCC's config.gcc accepts arm*b on Linux and FreeBSD. LLVM's
+    // parseArchEndian and GCC on NetBSD require the suffix eb.
+    let bare_b = matches!(kind, CompilerKind::Gcc)
+        && (host.os.as_str() == "linux" || host.os.as_str() == "freebsd");
+    let arch = host.arch.as_str();
+    let paired = arch == "arm" || arch == "mips" || arch == "mips64" || arch == "powerpc64"
+        || arch == "riscv32" || arch == "riscv64";
+    actual.arch == host.arch && actual.os == host.os
+        && (!paired || big_endian(&actual.target, bare_b) == host_big)
+}
+
 fn fixed_target_matches(actual: &TargetPlatform, requested: &TargetPlatform) -> (ok: bool)
     ensures ok == same_fixed_target(*actual, *requested),
 {
+    // shortcut: compare explicit triples using GCC's Linux convention
+    // for armv7b until a fixed driver reports it with another meaning.
     actual.same_machine(requested)
-        && big_endian(&actual.target) == big_endian(&requested.target)
+        && big_endian(&actual.target, true) == big_endian(&requested.target, true)
 }
 
 /// Whether a triple spells the big-endian half of an architecture
@@ -220,8 +253,8 @@ fn fixed_target_matches(actual: &TargetPlatform, requested: &TargetPlatform) -> 
 /// `mips` is `mips` and `mipsel`, `mips64` is `mips64` and `mips64el`,
 /// `arm` is `armv7` and `armv7eb` or `armv7b`, `riscv64` is `riscv64`
 /// and `riscv64be`.
-fn big_endian(triple: &str) -> (big: bool)
-    ensures big == big_endian_spelling(triple.spec_bytes()),
+fn big_endian(triple: &str, bare_b: bool) -> (big: bool)
+    ensures big == big_endian_spelling(triple.spec_bytes(), bare_b),
 {
     let bytes = triple.as_bytes();
     let dash = bytes.iter().position(|b: &u8| -> (yes: bool)
@@ -237,12 +270,9 @@ fn big_endian(triple: &str) -> (big: bool)
         },
         None => bytes,
     };
-    // shortcut: a trailing `b` counts as big-endian for every compiler and
-    // OS, as GCC for Linux and FreeBSD reads `armv7b`; LLVM and GCC for
-    // NetBSD read only `eb` so.  Split the rule by compiler and OS if a
-    // toolchain reports a bare `b` there.
     arch == b"powerpc64" || arch == b"ppc64" || arch == b"mips" || arch == b"mips64"
-        || ((arch.starts_with(b"armv") || arch.starts_with(b"thumbv")) && arch.last() == Some(&b'b'))
+        || ((arch.starts_with(b"armv") || arch.starts_with(b"thumbv"))
+            && if bare_b { arch.last() == Some(&b'b') } else { arch.ends_with(b"eb") })
         || arch.starts_with(b"riscv32be")
         || arch.starts_with(b"riscv64be")
 }
@@ -339,9 +369,9 @@ fn same_dialect(compiler: CompilerKind, target: CompilerKind) -> (same: bool)
 /// `build.ninja` holds one dialect's rules, so both speak one dialect.
 /// The build-machine plan passes Clang no `--target=`, so every
 /// compiler must already build for the build machine: GCC's
-/// `-dumpmachine`, the others' banner.  As in a native build, only
-/// `arch` and `os` are compared, and a compiler naming no target
-/// passes.
+/// `-dumpmachine`, the others' banner. As in a native build, compare
+/// `arch` and `os`, including byte order for architectures with one
+/// name for both orders. A compiler naming no target passes.
 ///
 /// # Errors
 /// Returns [`BuildMachineToolchainError`] when the dialects differ, a
@@ -367,7 +397,12 @@ pub fn check_build_machine_compilers(
             }
         })?;
         if let Some(actual) = actual
-            && (actual.arch != build_machine.arch || actual.os != build_machine.os)
+            && !host_target_matches(
+                &actual,
+                build_machine,
+                compiler.identity.kind,
+                cfg!(target_endian = "big"),
+            )
         {
             return Err(BuildMachineToolchainError::Mismatch {
                 compiler: name,
@@ -688,6 +723,58 @@ mod tests {
             check_build_machine_compilers(&clang, &target, &linux_arm64(), &FakeRunner::new()),
             Err(BuildMachineToolchainError::Mismatch { .. })
         );
+    }
+
+    #[test]
+    fn build_machine_compilers_must_agree_on_byte_order() {
+        // Both PowerPC64 hosts have the same TargetPlatform::current() label.
+        let machine = TargetPlatform::from_triple("powerpc64-unix-linux").unwrap();
+        let big = "powerpc64-linux-gnu";
+        let little = "powerpc64le-linux-gnu";
+        let (native, other) = if cfg!(target_endian = "big") {
+            (big, little)
+        } else {
+            (little, big)
+        };
+        let target = report(compiler(CompilerKind::Gcc, "target-g++", None), None);
+        let host = report(
+            compiler(CompilerKind::Gcc, "g++", None),
+            Some(compiler(CompilerKind::Clang, "clang", Some(other))),
+        );
+        let runner = FakeRunner::new().with("g++", &["-dumpmachine"], native, "", 0);
+        assert_matches!(
+            check_build_machine_compilers(&host, &target, &machine, &runner),
+            Err(BuildMachineToolchainError::Mismatch { compiler, actual, .. })
+                if compiler == "clang" && actual == other
+        );
+        let result = check_compiler_targets(&host, &machine, false, &runner).unwrap();
+        assert_eq!(result.warnings.len(), 1);
+        assert!(result.warnings[0].contains(other));
+
+        let matching = report(compiler(CompilerKind::Clang, "clang++", Some(native)), None);
+        check_build_machine_compilers(&matching, &target, &machine, &runner).unwrap();
+    }
+
+    #[test]
+    fn arm_host_byte_order_depends_on_the_compiler_spelling() {
+        for (os, gcc_big) in [("linux", true), ("freebsd", true), ("netbsd", false)] {
+            let host = TargetPlatform::from_triple(&format!("arm-unix-{os}")).unwrap();
+            let bare = TargetPlatform::from_triple(&format!("armv7b-unknown-{os}")).unwrap();
+            let eb = TargetPlatform::from_triple(&format!("armv7eb-unknown-{os}")).unwrap();
+            assert!(host_target_matches(
+                &bare,
+                &host,
+                CompilerKind::Gcc,
+                gcc_big
+            ));
+            assert!(host_target_matches(
+                &bare,
+                &host,
+                CompilerKind::Clang,
+                false
+            ));
+            assert!(host_target_matches(&eb, &host, CompilerKind::Clang, true));
+        }
     }
 
     #[test]

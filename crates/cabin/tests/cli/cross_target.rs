@@ -90,6 +90,16 @@ fn fake_riscv64_cross_toolchain(bin: &Path) -> (PathBuf, PathBuf, PathBuf) {
         );
         path
     };
+    // Rust's ARCH combines byte orders that GCC's -dumpmachine distinguishes.
+    let arch = match (std::env::consts::ARCH, cfg!(target_endian = "big")) {
+        ("powerpc64", false) => "powerpc64le",
+        ("mips", false) => "mipsel",
+        ("mips64", false) => "mips64el",
+        ("arm", true) => "armv7eb",
+        ("riscv32", true) => "riscv32be",
+        ("riscv64", true) => "riscv64be",
+        (arch, _) => arch,
+    };
     let os = if cfg!(target_os = "macos") {
         "apple-darwin"
     } else {
@@ -97,11 +107,7 @@ fn fake_riscv64_cross_toolchain(bin: &Path) -> (PathBuf, PathBuf, PathBuf) {
     };
     (
         fake_gcc("fake-g++", "riscv64-linux-gnu", "13.2.0"),
-        fake_gcc(
-            "host-g++",
-            &format!("{}-{os}", std::env::consts::ARCH),
-            "12.2.0",
-        ),
+        fake_gcc("host-g++", &format!("{arch}-{os}"), "12.2.0"),
         fake_tool_with_output(bin, "ar", "GNU ar (GNU Binutils) 2.40\n", "", 0),
     )
 }
