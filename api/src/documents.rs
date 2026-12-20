@@ -203,9 +203,14 @@ pub struct CatalogRow {
     pub metadata_json: String,
 }
 
-/// The stored entry's fields the catalog copies verbatim: what the
-/// website renders of a version.  `upstream` is projected separately.
-const CATALOG_FIELDS: [&str; 4] = ["dependencies", "dev-dependencies", "features", "license"];
+/// Fields copied verbatim from a stored version. `upstream` is projected separately.
+const CATALOG_FIELDS: [&str; 5] = [
+    "dependencies",
+    "dev-dependencies",
+    "build-dependencies",
+    "features",
+    "license",
+];
 
 /// Composes `catalog.json`: every package with a verified, non-yanked
 /// version, by canonical name, each with `latest` and its versions in
@@ -333,6 +338,23 @@ mod tests {
             revision: revision.to_owned(),
             metadata_json: metadata_json.to_owned(),
         }
+    }
+
+    #[test]
+    fn catalog_keeps_build_dependencies_on_their_declaring_version() {
+        let tools = serde_json::json!({
+            "demo/gen": "^3",
+            "demo/extra": {"version":"^4","features":["extra"],"default-features":false}
+        });
+        let current = serde_json::json!({"dependencies": {}, "build-dependencies": tools});
+        let rows = [
+            catalog_row("demo", "audit", "1.2.3", REV_B, &current.to_string()),
+            catalog_row("demo", "audit", "1.0.0", REV_A, r#"{"dependencies":{}}"#),
+        ];
+        let doc: Value = serde_json::from_str(&catalog_json(&rows).unwrap()).unwrap();
+        let versions = &doc["packages"][0]["versions"];
+        assert_eq!(versions[0]["build-dependencies"], tools);
+        assert!(versions[1].get("build-dependencies").is_none());
     }
 
     #[test]
