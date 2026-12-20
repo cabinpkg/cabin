@@ -139,6 +139,8 @@ pub(crate) struct PackageView<'a> {
     /// the manifest declares none (unspecified).
     #[serde(skip_serializing_if = "Option::is_none")]
     license: Option<&'a str>,
+    #[serde(flatten)]
+    display: &'a cabin_core::PackageDisplay,
     manifest_path: &'a Path,
     /// Cabin package dependencies (`[dependencies]`,
     /// `[dev-dependencies]`).
@@ -347,6 +349,7 @@ fn build_package_view<'a>(
             .license
             .as_ref()
             .map(cabin_core::LicenseExpression::as_str),
+        display: &package.display,
         manifest_path: &pkg.manifest_path,
         dependencies,
         targets: &package.targets,

@@ -134,7 +134,8 @@ pub struct StagedPackage {
 /// [`archive::ensure_include_matched`]), and archive construction
 /// ([`archive::build_zip`]), and returns
 /// [`PackageError::SourceMissing`] for a target source a source
-/// archive would not contain.  When the on-disk manifest carries
+/// archive would not contain or [`PackageError::MissingDisplayFile`]
+/// for an absent README or license file. When the on-disk manifest carries
 /// `{ workspace = true }` markers - standard fields or dependency
 /// entries - rewriting them into the resolved literals yields
 /// [`PackageError::Io`] if the manifest cannot be re-read,
@@ -185,6 +186,14 @@ pub fn stage_with_project(
         )?,
     };
 
+    validated
+        .package
+        .display
+        .check_files(|path| files.iter().any(|file| &file.rel_path == path))
+        .map_err(|(field, path)| PackageError::MissingDisplayFile {
+            field,
+            path: path.clone(),
+        })?;
     let manifest_substitute = resolve_manifest_substitute(&validated, workspace_dep_requirements)?;
 
     let archive_bytes = archive::build_zip(&files, manifest_substitute.as_deref())?;
@@ -614,6 +623,70 @@ patches = ["patches/0001-fix.patch"]
     }
 
     #[test]
+    fn package_display_references_must_name_selected_files() {
+        let dir = TempDir::new().unwrap();
+        for (path, text) in [
+            ("src/lib.c", "int demo(void) { return 0; }\n"),
+            ("LICENSES/vendor.txt", "Vendor terms\n"),
+            ("README", "Demo\n"),
+            ("excluded", "Unselected\n"),
+        ] {
+            dir.child(path).write_str(text).unwrap();
+        }
+        let stage = |readme: &str, license: &str| {
+            dir.child("cabin.toml")
+                .write_str(&format!(
+                    r#"[package]
+name = "demo"
+version = "0.1.0"
+c-standard = "c17"
+license-file = "{license}"
+readme = "{readme}"
+keywords = []
+include = ["src", "README", "LICENSES"]
+
+[target.demo]
+type = "library"
+sources = ["src/lib.c"]
+"#
+                ))
+                .unwrap();
+            stage_with_project(
+                &dir.path().join("cabin.toml"),
+                None,
+                None,
+                &cabin_core::WorkspaceDepRequirements::default(),
+            )
+        };
+        let vendor = "LICENSES/vendor.txt";
+        let staged = stage("README", vendor).unwrap();
+        let metadata = serde_json::to_value(&staged.metadata).unwrap();
+        assert!(metadata.get("keywords").is_none());
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(staged.archive_bytes)).unwrap();
+        assert_eq!(
+            std::io::read_to_string(zip.by_name(vendor).unwrap()).unwrap(),
+            "Vendor terms\n"
+        );
+        assert!(zip.by_name("excluded").is_err());
+        for path in ["excluded", "absent", "LICENSES", "LICENSES/Vendor.txt"] {
+            assert_matches!(
+                stage("README", path),
+                Err(PackageError::MissingDisplayFile {
+                    field: "license-file",
+                    ..
+                })
+            );
+            assert_matches!(
+                stage(path, vendor),
+                Err(PackageError::MissingDisplayFile {
+                    field: "readme",
+                    ..
+                })
+            );
+        }
+    }
+
+    #[test]
     fn staging_requires_declared_sources_in_the_archive() {
         // `build/` exists on disk, so its source builds locally, but the
         // walk skips it; a `./` spelling names the archived file.
@@ -835,13 +908,13 @@ demo = ["src/win32.c"]
     /// The tree rebuilt from a recipe is cut to `include`, so a patch
     /// it leaves out would be missing where the package is built.
     #[test]
-    fn a_recipe_whose_include_omits_a_declared_patch_is_refused() {
+    fn a_recipe_checks_both_patch_selection_and_shipped_files() {
         let dir = TempDir::new().unwrap();
         write_patched_upstream_package(&dir, true);
         let manifest = std::fs::read_to_string(dir.path().join("cabin.toml")).unwrap();
-        let stage = |include: &str| {
+        let stage = |fields: &str| {
             dir.child("cabin.toml")
-                .write_str(&manifest.replacen("[package]", &format!("[package]\n{include}"), 1))
+                .write_str(&manifest.replacen("[package]", &format!("[package]\n{fields}"), 1))
                 .unwrap();
             stage_with_project(
                 &dir.path().join("cabin.toml"),
@@ -856,6 +929,17 @@ demo = ["src/win32.c"]
             &err,
             PackageError::UpstreamPatchMissing { path } if path == "patches/0001-fix.patch",
             "{err}"
+        );
+        dir.child("README").write_str("Overview").unwrap();
+        assert_matches!(
+            stage(
+                r#"include = ["src", "patches", "README"]
+readme = "README""#
+            ),
+            Err(PackageError::MissingDisplayFile {
+                field: "readme",
+                ..
+            })
         );
     }
 
@@ -1064,6 +1148,8 @@ name = "demo"
 version = "0.1.0"
 cxx-standard = { workspace = true }
 interface-cxx-standard = { workspace = true }
+description = "A workspace executable"
+readme = "overview.txt"
 
 [target.demo]
 type = "executable"
@@ -1071,6 +1157,7 @@ sources = ["src/main.cc"]
 "#,
             )
             .unwrap();
+        dir.child("overview.txt").write_str("Overview").unwrap();
         dir.child("src/main.cc")
             .write_str("int main() { return 0; }\n")
             .unwrap();
@@ -1099,6 +1186,12 @@ sources = ["src/main.cc"]
         .unwrap();
 
         let manifest_text = archived_manifest_text(&staged);
+        let archived = cabin_manifest::parse_manifest_str(&manifest_text)
+            .unwrap()
+            .package
+            .unwrap();
+        assert_eq!(archived.display.readme.as_deref(), Some("overview.txt"));
+        assert_eq!(archived.display, staged.metadata.display);
         assert!(
             manifest_text.contains("cxx-standard = \"c++20\""),
             "got: {manifest_text}"

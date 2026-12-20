@@ -63,7 +63,12 @@ pub(crate) fn check(
     let Some(package) = parsed.package else {
         return Ok(Err(Reason::ManifestInvalid));
     };
-    if cabin_package::validate::validate_publishable(&package).is_err() {
+    if cabin_package::validate::validate_publishable(&package).is_err()
+        || package
+            .display
+            .check_files(|path| files.contains(path))
+            .is_err()
+    {
         return Ok(Err(Reason::ManifestInvalid));
     }
 

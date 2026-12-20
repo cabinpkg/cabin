@@ -186,6 +186,16 @@ pub struct VersionMetadata {
     /// verifier's metadata-equality pass requires it to equal what the
     /// archived manifest's SPDX-validated field derives.
     pub license: String,
+    /// The verifier checks these optional catalog fields against the
+    /// validated manifest and the archive's actual file names.
+    pub description: Option<String>,
+    pub repository: Option<String>,
+    pub homepage: Option<String>,
+    pub documentation: Option<String>,
+    pub readme: Option<String>,
+    #[serde(rename = "license-file")]
+    pub license_file: Option<String>,
+    pub keywords: Option<Vec<String>>,
     /// The build script in the archive's root, `build.c` or
     /// `build.cpp` ([`validate_metadata`]), stored and served back
     /// verbatim.  Absent and explicit `null` both deserialize to
@@ -873,6 +883,13 @@ mod tests {
   "standards": {"targets": {"fmt": {"interface": {"c++": {"min": "c++17"}}}}},
   "links": {"fmt": "fmt"},
   "license": "Apache-2.0 AND (GPL-3.0-or-later WITH GCC-exception-3.1)",
+  "description": "Format text in C++",
+  "repository": "https://example.org/fmt",
+  "homepage": "https://example.org/",
+  "documentation": "https://example.org/docs",
+  "readme": "README.md",
+  "license-file": "LICENSE",
+  "keywords": ["c++", "text"],
   "build-script": "build.cpp",
   "yanked": false,
   "checksum": "sha256:bb",
@@ -1610,6 +1627,18 @@ mod tests {
             validate_metadata("fmtlib", "fmt", "1.0.0", REV, with_extra.as_bytes()).unwrap_err(),
             METADATA_NOT_CANONICAL,
         );
+        for invalid in [
+            r#""descriptions":"typo""#,
+            r#""keywords":[1]"#,
+            r#""readme":true"#,
+        ] {
+            let body =
+                metadata_json("fmtlib", "fmt", "1.0.0").replacen('{', &format!("{{{invalid},"), 1);
+            assert_eq!(
+                validate_metadata("fmtlib", "fmt", "1.0.0", REV, body.as_bytes()).unwrap_err(),
+                METADATA_NOT_CANONICAL,
+            );
+        }
         // Unknown fields inside `source` are rejected too.
         let with_extra = metadata_json("fmtlib", "fmt", "1.0.0").replace(
             "\"type\": \"archive\",",

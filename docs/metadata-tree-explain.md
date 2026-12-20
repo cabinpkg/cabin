@@ -4,7 +4,9 @@ Cabin gives you three complementary observability commands for the loaded worksp
 
 - `cabin metadata` - full deterministic JSON document covering workspace, packages, lockfile,
   patches, source replacements, profile, toolchain, config, and the resolved build configuration
-  of each selected package that declares features or language standards.
+  of each selected package that declares features or language standards.  Each local package
+  reports its declared [license](manifest.md#license) and [catalog fields](manifest.md#catalog-fields)
+  in `packages`.  File references are package-relative declarations.  Packaging checks inclusion.
 - `cabin tree` - the loaded workspace / local-path dependency graph, rooted at the selected primary
   packages, as either a Unicode-drawing tree (`--format human`, the default) or a structured JSON
   document.

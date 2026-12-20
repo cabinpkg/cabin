@@ -339,6 +339,7 @@ mod tests {
                 links: Default::default(),
                 upstream: None,
                 license: Some(cabin_core::LicenseExpression::new("MIT").unwrap()),
+                display: Default::default(),
                 build_script: None,
                 yanked: false,
                 checksum,

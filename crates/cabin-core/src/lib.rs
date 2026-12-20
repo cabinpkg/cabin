@@ -20,6 +20,7 @@ pub mod compiler_wrapper;
 pub mod condition;
 pub mod config;
 pub mod config_source;
+pub mod display;
 pub mod error;
 pub mod experimental;
 pub mod hash;
@@ -73,6 +74,7 @@ pub use config::{
     InvalidFeatureEntryKind, SelectionRequest, ToolchainSummary,
 };
 pub use config_source::ConfigValueSource;
+pub use display::PackageDisplay;
 pub use error::ValidationError;
 pub use experimental::{ExperimentalFeature, ExperimentalFeatures, UnknownExperimentalFeature};
 pub use index_standards::{StandardsMetadata, TargetStandards};

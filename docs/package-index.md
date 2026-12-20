@@ -544,6 +544,10 @@ cabin resolve --manifest-path app/cabin.toml --index-url http://localhost:8000
 
 ## Relationship to `cabin package`
 
+The [catalog fields](manifest.md#catalog-fields) stay out of the sparse index.  Read them from
+the archived manifest, or for a version's current revision from the hosted
+[catalog](remote-registry.md#the-catalog), which leaves out yanked versions.
+
 `cabin package` and `cabin publish --dry-run` produce a canonical metadata document next to the
 archive.  That document describes exactly **one packaging revision**: it carries the archive's
 `checksum` and a `source.path` whose filename already embeds the revision derived from that

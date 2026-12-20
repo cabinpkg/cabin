@@ -124,7 +124,10 @@ pub fn package_json(
     for row in rows {
         let mut fields = stored_entry(&name, &row.version, &row.metadata_json)?;
         let current = resolution_fields(&fields);
-        for stripped in ["schema", "name", "version", "checksum", "source"] {
+        for stripped in ["schema", "name", "version", "checksum", "source"]
+            .into_iter()
+            .chain(DISPLAY_FIELDS)
+        {
             // shift_remove: plain `remove` is a swap_remove under
             // `preserve_order` and would scramble the entry's key order.
             fields.shift_remove(stripped);
@@ -207,12 +210,23 @@ pub struct CatalogRow {
 /// website renders of a version.  `upstream` is projected separately.
 const CATALOG_FIELDS: [&str; 4] = ["dependencies", "dev-dependencies", "features", "license"];
 
+/// Catalog only. Sparse index readers reject unknown fields.
+const DISPLAY_FIELDS: [&str; 7] = [
+    "description",
+    "repository",
+    "homepage",
+    "documentation",
+    "readme",
+    "license-file",
+    "keywords",
+];
+
 /// Composes `catalog.json`: every package with a verified, non-yanked
 /// version, by canonical name, each with `latest` and its versions in
 /// descending `SemVer` precedence.  `latest` is the greatest version
 /// without a pre-release tag - what a `*` requirement resolves to - or,
 /// for a package with only pre-releases, the greatest of those.  Each
-/// version carries its served packaging revision, the [`CATALOG_FIELDS`]
+/// version carries its served packaging revision, the catalog and display fields
 /// its stored entry has, and the `url` and `checksum` of its `upstream`
 /// block; nothing else of the stored entry is exposed.
 ///
@@ -231,7 +245,7 @@ pub fn catalog_json(rows: &[CatalogRow]) -> Result<String, String> {
         let mut entry = Map::new();
         entry.insert("version".to_owned(), Value::String(row.version.clone()));
         entry.insert("revision".to_owned(), Value::String(row.revision.clone()));
-        for field in CATALOG_FIELDS {
+        for field in CATALOG_FIELDS.into_iter().chain(DISPLAY_FIELDS) {
             if let Some(value) = stored.get(field) {
                 entry.insert(field.to_owned(), value.clone());
             }
@@ -360,6 +374,58 @@ mod tests {
         );
         assert_eq!(catalog_json(&rows).unwrap(), expected);
         assert_eq!(catalog_json(&[]).unwrap(), r#"{"schema":1,"packages":[]}"#);
+    }
+
+    #[test]
+    fn display_fields_reach_the_catalog_but_never_the_sparse_index() {
+        let display = serde_json::json!({
+            "description":"Parse UTF-8 — café",
+            "repository":"https://example.org/code",
+            "homepage":"https://example.org/",
+            "documentation":"https://example.org/docs",
+            "readme":"README.md",
+            "license-file":"LICENSES/other.txt",
+            "keywords":["text","c++"]
+        });
+        let mut stored = display.clone();
+        stored["license"] = Value::from("MIT");
+        stored["dependencies"] = serde_json::json!({});
+        let current = stored.to_string();
+        let previous = r#"{"license":"MIT","dependencies":{}}"#;
+        let catalog = catalog_json(&[
+            catalog_row("demo", "text", "1.0.0", REV_A, previous),
+            catalog_row("demo", "text", "2.0.0", REV_B, &current),
+        ])
+        .unwrap();
+        let catalog: Value = serde_json::from_str(&catalog).unwrap();
+        let versions = &catalog["packages"][0]["versions"];
+        let prior = RevisionRow {
+            metadata_json: previous.to_owned(),
+            ..revision("2.0.0", REV_A, 'a')
+        };
+        let latest = RevisionRow {
+            metadata_json: current,
+            ..revision("2.0.0", REV_B, 'b')
+        };
+        let index = package_json(
+            "demo",
+            "text",
+            &[row("2.0.0", REV_B, &latest.metadata_json, false)],
+            &[prior, latest],
+        )
+        .unwrap();
+        let index: Value = serde_json::from_str(&index).unwrap();
+        assert_eq!(index["schema"], 1);
+        let entry = &index["versions"]["2.0.0"];
+        let prior = &entry["revisions"][REV_A];
+        assert!(prior.is_object() && prior.get("resolution").is_none());
+        assert_eq!(entry["license"], "MIT");
+        assert_eq!(versions[1]["version"], "1.0.0");
+        for (field, value) in display.as_object().unwrap() {
+            assert_eq!(&versions[0][field], value);
+            assert!(versions[1].get(field).is_none());
+            assert!(entry.get(field).is_none());
+        }
     }
 
     #[test]

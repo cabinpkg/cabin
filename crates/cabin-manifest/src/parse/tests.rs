@@ -4588,6 +4588,59 @@ fn package_without_license_is_unspecified() {
 }
 
 #[test]
+fn package_display_rejects_invalid_declarations() {
+    for (field, value) in [
+        ("description", r#""　 ""#),
+        ("description", r#""a\nb""#),
+        ("description", r#""a\u2028b""#),
+        ("description", r#""a\u202eb""#),
+        ("repository", r#""../local""#),
+        ("homepage", r#""http://example.org""#),
+        ("documentation", r#""https://private-user@example.org/doc""#),
+        ("repository", r#""https://@example.org/""#),
+        ("homepage", r#""mailto:private-user@example.org""#),
+        ("repository", r#""https:example.org""#),
+        ("homepage", r#""https://example.org/a b""#),
+        ("documentation", r#""https://example.org/a\u00a0b""#),
+        ("homepage", r#""https://example.org/%xz""#),
+        ("readme", r#""../README.md""#),
+        ("readme", r#""C:\\README.md""#),
+        ("license-file", r#""/LICENSE""#),
+        ("license-file", r#""legal/../LICENSE""#),
+        ("license-file", "{ workspace = true }"),
+        ("readme", "true"),
+        ("descriptions", r#""Misspelled""#),
+        ("keywords", r#"[""]"#),
+        ("keywords", r#"["-dash"]"#),
+        ("keywords", r#"["naïve"]"#),
+        ("keywords", r#"["123456789012345678901"]"#),
+        ("keywords", r#"["a","b","c","d","e","f"]"#),
+    ] {
+        let error = parse_project_err(&format!("{MINIMAL}{field} = {value}")).to_string();
+        assert!(error.contains(field), "{field} = {value}: {error}");
+        assert!(!error.contains("private-user"), "{error}");
+    }
+}
+
+#[test]
+fn package_description_limit_counts_utf8_bytes() {
+    let manifest = |s: &str| format!(r#"{MINIMAL}description = "{s}""#);
+    parse_project(&manifest(&"é".repeat(256)));
+    parse_project_err(&manifest(&"é".repeat(257)));
+}
+
+#[test]
+fn package_display_bounds_normalized_urls() {
+    let prefix = "https://example.org/@project/";
+    let link = format!("{prefix}{}", "x".repeat(2048 - prefix.len()));
+    let manifest = |link: &str| format!(r#"{MINIMAL}homepage = "{link}""#);
+    let package = parse_project(&manifest(&link));
+    assert_eq!(package.display.homepage.as_deref(), Some(link.as_str()));
+    let expanding = format!("{}é", &link[..2046]);
+    parse_project_err(&manifest(&expanding));
+}
+
+#[test]
 fn package_license_rejects_an_invalid_expression() {
     let err = parse_project_err(&manifest_with_license("MIT OR Apache2"));
     assert_matches!(err, ManifestError::License { .. });

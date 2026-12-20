@@ -116,6 +116,8 @@ pub struct PackageMetadata {
     /// refuses a package without one (`cabin_publish::require_license`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub license: Option<cabin_core::LicenseExpression>,
+    #[serde(flatten)]
+    pub display: cabin_core::PackageDisplay,
     /// The build script in the archive's root, `build.c` or
     /// `build.cpp`.  A build runs the script of a registry package
     /// only when the package's index entry carries this key.  Omitted
@@ -289,6 +291,7 @@ pub fn canonical_metadata(
         links: links_from_package(package),
         upstream: package.upstream.clone(),
         license: package.license.clone(),
+        display: package.display.clone(),
         build_script,
         yanked: false,
         checksum: checksum.clone(),

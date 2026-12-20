@@ -65,7 +65,14 @@ deps = ["greet", "fmt"]
 | --- | --- | --- | --- |
 | `name` | string | yes | Package name: a bare `<name>` or a scoped `<scope>/<name>` with exactly one `/`.  `<name>` matches `[a-z0-9][a-z0-9_-]*`: lowercase ASCII letters, digits, `_`, and `-`, starting with a letter or digit.  A scope has 1 to 39 lowercase ASCII letters, digits, or hyphens.  Hyphens may appear only between the first and last characters.  The hosted registry has separate [rules for claiming a scope](remote-registry.md#scopes).  Uppercase and `.` are rejected, and names are compared exactly, never case-folded.  Each part names a build directory, so neither may be a Windows device name (`con`, `prn`, `aux`, `nul`, `com1` to `com9`, or `lpt1` to `lpt9`); the registry refuses the same names.  Registry packages are always scoped; bare names are local-only and rejected by `cabin publish`. |
 | `version` | string | yes | Valid [SemVer](https://semver.org/) string. |
+| `description` | string | no | [One line of plain text](#catalog-fields) describing what the package does, up to 512 UTF-8 bytes. |
+| `repository` | string | no | [HTTPS link](#catalog-fields) to the source repository. |
+| `homepage` | string | no | [HTTPS link](#catalog-fields) to the project home page. |
+| `documentation` | string | no | [HTTPS link](#catalog-fields) to the package documentation. |
+| `readme` | string | no | [Path in the package](#catalog-fields) to the README file. |
+| `keywords` | array of strings | no | Up to five [search terms](#catalog-fields). |
 | `license` | string | no | [SPDX license expression](#license) describing the package's licensing, such as `"MIT OR Apache-2.0"`.  Omitted means unspecified.  A package that is published must declare it; see [`license`](#license). |
+| `license-file` | string | no | [Path in the package](#catalog-fields) to a file supplementing the [license expression](#license). |
 | `c-standard` | string | no | Package-wide C implementation standard (`c89`, `c99`, `c11`, `c17`, `c23`; `c90` is an alias of `c89`).  There is no built-in default: every target that compiles C sources needs an effective value from this field or its own `[target.<name>]` override.  See [Language standards](language-standards.md). |
 | `cxx-standard` | string | no | Package-wide C++ implementation standard (`c++98` … `c++26`; `c++03` is an alias of `c++98`).  There is no built-in default: every target that compiles C++ sources needs an effective value from this field or its own `[target.<name>]` override. |
 | `interface-c-standard` | string or `{ min, max }` table | no | Package-wide default C interface requirement for `library` / `shared-library` / `header-only` targets: a string minimum (`"c11"`), a bounded inclusive range (`{ min = "c99", max = "c17" }`, `max` optional), or `"none"` (headers not consumable from C). |
@@ -80,6 +87,53 @@ form, inheriting the literal declared on the workspace root's `[workspace]` tabl
 Source-language *classification* stays per-file (target kinds, `.c` vs `.cc` extensions - see
 [Targets](targets.md)); the standard each language compiles with is governed by the fields above and
 their per-target overrides ([Language standards](language-standards.md)).
+
+### Catalog fields
+
+Use a short description and a repository link to help people identify your package.  Add a home
+page or documentation link when you have a separate destination for it.  For example, a C library
+could declare the following fields.
+
+```toml
+[package]
+name = "demo/text"
+version = "1.0.0"
+description = "Decode UTF-8 text in C."
+repository = "https://example.org/code/text"
+documentation = "https://example.org/docs/text/"
+keywords = ["unicode", "text"]
+readme = "README.md"
+license = "MIT AND LicenseRef-Extra"
+license-file = "LICENSES/extra.txt"
+include = ["src", "include", "README.md", "LICENSES", "NOTICE"]
+```
+
+- A description must contain non-whitespace text.  Leave out control characters, bidirectional
+  controls and line or paragraph separators.
+- Give absolute HTTPS URLs with a host, without credentials or whitespace.  Cabin checks URL
+  syntax and stores the normalized spelling in metadata, up to 2048 bytes per link.  Use only
+  public links.  Never include tokens or private query parameters.
+- Each keyword must start with an ASCII letter or digit and may contain up to 20 ASCII letters,
+  digits, `-`, `_` or `+`, including the first character.  Order is preserved.
+- `readme` and `license-file` name individual files relative to the directory containing this
+  package's `cabin.toml`.  Use the exact case and portable forward-slash paths of [archive
+  entries](package-format.md#include--exclude-policy).  Paths may span up to 256 UTF-8 bytes
+  with at most 255 per component.  Absolute paths, backslashes, empty components, `.` and `..`
+  are invalid.  Cabin neither discovers these files nor inherits them from a workspace.
+  Packaging fails if a declared file is missing from the ZIP.  In a source package, use
+  `include` to select the file or a containing directory if you restrict the file list.
+  Select every other required notice separately.  The ZIP of a [recipe](#packageupstream)
+  holds only `cabin.toml`, its build script and its patches, so a recipe cannot name a file
+  from its upstream archive.
+
+[`cabin metadata`](metadata-tree-explain.md) reports the declarations for local packages.
+[Canonical package metadata](package-format.md#canonical-metadata) and the hosted
+[catalog](remote-registry.md#the-catalog) use the same keys per version, with paths only for
+file references.  Absent values and empty keyword lists are omitted.  These fields do not
+affect version selection or compiler flags.  Editing `cabin.toml` changes the archive checksum
+and [packaging revision](lockfile.md#packaging-revisions).
+
+Cabin 0.18 rejects these seven keys, so a package that declares one needs a newer Cabin to build it.  Existing manifests need no changes.
 
 ### `license`
 
@@ -146,6 +200,11 @@ Tools can read the declaration without unpacking a source archive:
   registry alike.
 
 `cabin metadata` and `cabin package` omit the key for a package that declares no license.
+
+Use [`license-file`](#catalog-fields) to point to additional terms, for example the text
+for a `LicenseRef-` identifier.  Publication, including `cabin publish --dry-run`, still
+requires the SPDX expression.  A single file reference says nothing about the completeness
+of the package's license texts and notices.
 
 ### `[package.upstream]`
 
