@@ -22,6 +22,8 @@ use vstd::prelude::*;
 #[cfg(verus_only)]
 use cabin_build::planner::{placed_at, planned, planned_paths};
 #[cfg(verus_only)]
+use cabin_driver::CompileAction;
+#[cfg(verus_only)]
 use cabin_driver::conflict::{
     all_products, conflict, covers, edge_files, key, lemma_edges_write_apart,
     lemma_products_whatever_clang_depfile,
@@ -33,8 +35,6 @@ use cabin_driver::path_text;
 #[cfg(verus_only)]
 use cabin_driver::products::{edge_outputs, products};
 use cabin_driver::{BuildAction, Dialect, LoweredAction, LoweredActionKind, lower, path_str};
-#[cfg(verus_only)]
-use cabin_driver::{CompileAction, Unlowerable};
 
 use crate::error::NinjaError;
 #[cfg(verus_only)]
@@ -49,7 +49,7 @@ use crate::lexer_model::*;
 pub use crate::manifest_model::binds;
 #[cfg(verus_only)]
 use crate::manifest_model::*;
-use crate::trusted::{empty_path, show_includes, unlowerable};
+use crate::trusted::show_includes;
 
 verus! {
 
@@ -1063,12 +1063,16 @@ fn spell_path(path: &Utf8PathBuf) -> (r: Result<String, NinjaError>)
     ensures
         match r {
             Ok(spelling) => spellable(path_text(*path)) && spelling@ == esc(path_text(*path), true),
-            Err(_) => !spellable(path_text(*path)),
+            Err(error) => !spellable(path_text(*path)) && (if path_text(*path).len() == 0 {
+                error is EmptyPath
+            } else {
+                error is PathHasNewline
+            }),
         },
 {
     let text = path_str(path);
     if text.is_empty() {
-        return Err(empty_path());
+        return Err(NinjaError::EmptyPath);
     }
     escape_path(text)
 }
@@ -2347,9 +2351,10 @@ pub open spec fn spelled(edge: LoweredAction, bindings: Seq<(Variable, String)>)
 }
 
 /// One action can stop emission only at lowering, binding or spelling.
-/// The callback contracts determine the possible answers. A binding
-/// refusal carries the callback's error. The other two cases justify
-/// refusal without inspecting the opaque diagnostic.
+/// A lowering error names a reason that applies to the compile. More
+/// than one may apply. A binding error must satisfy the callback's
+/// contract. A spelling refusal requires an unspellable path or value,
+/// but nothing is said of which error it carries.
 #[verifier::prophetic]
 pub open spec fn edge_refused<T, B>(
     dialect: Dialect,
@@ -2373,8 +2378,8 @@ pub open spec fn edge_refused<T, B>(
                             && (!edge_spellable(edge) || !values_spellable(values@))
             }
         } else {
-            form matches BuildAction::Compile(compile)
-                && exists|reason: Unlowerable| #[trigger] refuses(reason, dialect, compile)
+            (form, error) matches (BuildAction::Compile(compile), NinjaError::Unlowerable(reason))
+                && refuses(reason, dialect, compile)
         }
     }
 }
@@ -2537,7 +2542,7 @@ pub fn write_statements<G, S, T, B>(
         let edge = match lowered {
             Ok(edge) => edge,
             Err(reason) => {
-                return Err(unlowerable(reason));
+                return Err(NinjaError::Unlowerable(reason));
             },
         };
         let bound = bind(action, &edge, translated);

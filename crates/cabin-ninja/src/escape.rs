@@ -9,7 +9,7 @@ use vstd::prelude::*;
 use crate::error::NinjaError;
 #[cfg(verus_only)]
 use crate::lexer_model::*;
-use crate::trusted::{dyndep_path_has_pipe, path_unrepresentable, value_unrepresentable};
+use crate::trusted::diagnostic_path;
 
 verus! {
 
@@ -452,7 +452,7 @@ pub fn escape_path(s: &str) -> (r: Result<String, NinjaError>)
     ensures
         match r {
             Ok(out) => !has_bad(s@) && out@ == esc(s@, true) && reads_back(out@, s@, true),
-            Err(_) => has_bad(s@),
+            Err(error) => has_bad(s@) && error is PathHasNewline,
         },
 {
     let mut out = String::new();
@@ -469,7 +469,7 @@ pub fn escape_path(s: &str) -> (r: Result<String, NinjaError>)
             proof {
                 assert(s@[iter.index()] == c);
             }
-            return Err(path_unrepresentable(s));
+            return Err(NinjaError::PathHasNewline(diagnostic_path(s)));
         }
         match c {
             ' ' => out.push_str("$ "),
@@ -506,7 +506,11 @@ pub fn escape_dyndep_path(s: &str) -> (r: Result<String, NinjaError>)
                 s@,
                 true,
             ),
-            Err(_) => has_bad(s@) || has_pipe(s@),
+            Err(error) => if has_pipe(s@) {
+                error is DyndepPathHasPipe
+            } else {
+                has_bad(s@) && error is PathHasNewline
+            },
         },
 {
     for c in iter: s.chars()
@@ -518,7 +522,7 @@ pub fn escape_dyndep_path(s: &str) -> (r: Result<String, NinjaError>)
             proof {
                 assert(s@[iter.index()] == c);
             }
-            return Err(dyndep_path_has_pipe(s));
+            return Err(NinjaError::DyndepPathHasPipe(diagnostic_path(s)));
         }
         proof {
             assert forall|i: int| 0 <= i < iter.index() + 1 implies #[trigger] s@.take(iter.index() + 1)[i]
@@ -547,7 +551,8 @@ pub fn escape_value(s: &str) -> (r: Result<String, NinjaError>)
     ensures
         match r {
             Ok(out) => !has_bad(s@) && out@ == esc(s@, false) && reads_back(out@, s@, false),
-            Err(_) => has_bad(s@),
+            Err(error) => error matches NinjaError::ValueHasNewline(value)
+                && value@ == s@ && has_bad(s@),
         },
 {
     let mut out = String::new();
@@ -566,7 +571,7 @@ pub fn escape_value(s: &str) -> (r: Result<String, NinjaError>)
             proof {
                 assert(s@[iter.index()] == c);
             }
-            return Err(value_unrepresentable(s));
+            return Err(NinjaError::ValueHasNewline(s.to_owned()));
         }
         if c == '$' {
             out.push_str("$$");
@@ -597,6 +602,7 @@ pub fn escape_value(s: &str) -> (r: Result<String, NinjaError>)
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::fmt::Write as _;
 
     use assert_cmd::Command;
@@ -604,6 +610,14 @@ mod tests {
     use assert_fs::prelude::*;
 
     use super::*;
+
+    #[test]
+    fn diagnostics_keep_the_rejected_text() {
+        let name = "a/./mód|ule\n.o";
+        assert_matches!(escape_path(name), Err(NinjaError::PathHasNewline(p)) if p.as_os_str() == name);
+        assert_matches!(escape_dyndep_path(name), Err(NinjaError::DyndepPathHasPipe(p)) if p.as_os_str() == name);
+        assert_matches!(escape_value(name), Err(NinjaError::ValueHasNewline(s)) if s == name);
+    }
 
     /// `lexer_model` is a model of Ninja's lexer; this checks it against
     /// the real `ninja` on the characters that matter to it, each at the
