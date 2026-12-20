@@ -46,10 +46,10 @@ use cabin_driver::lower::{lowerable, lowers_with_description, refuses};
 #[verus_verify]
 pub const DEPFILE_DEPS_PREFIX: &str = "cabin-depfile:";
 
-/// Longest inline archive, link or Windows MSVC module command. Windows'
-/// `CreateProcess` takes at most 32,767 characters, and on Linux Ninja's
-/// `/bin/sh -c <command>` cannot exec a single argument over 128 KiB;
-/// both limits keep headroom for the `cabin recreate` wrapper.  Other
+/// Inline limit for archives, links and, on Windows, direct `cl.exe`
+/// compiles. Windows' `CreateProcess` takes at most 32,767 characters.
+/// On Linux Ninja's `/bin/sh -c <command>` cannot exec a single argument
+/// over 128 KiB. Both limits keep room for the `cabin recreate` wrapper. Other
 /// hosts cap only the total argument size, and the `ar` of macOS and
 /// the BSDs reads no response files, so commands there stay inline.
 const MAX_INLINE_COMMAND: usize = if cfg!(windows) {
@@ -1079,6 +1079,8 @@ spec fn uses_response(
     &&& rsp_bindings(action, edge.inputs@, edge.command@.skip(n), dialect, windows_host, path, rsp.bindings@)
 }
 
+/// We prove the encoding against Windows argv rules. The Windows module
+/// test checks that cl.exe also applies them to UTF-8 response files.
 fn response_command(
     action: &BuildAction,
     edge: &LoweredAction,

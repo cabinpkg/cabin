@@ -1,9 +1,9 @@
 //! Whether, and how, a detected C++ compiler builds C++ modules.
 
 use camino::{Utf8Path, Utf8PathBuf};
-#[cfg(verus_only)]
-use vstd::prelude::SpecOrd;
 use vstd::prelude::verus;
+#[cfg(verus_only)]
+use vstd::prelude::{SpecOrd, View};
 
 use cabin_core::{CompilerIdentity, CompilerKind, ToolchainDetectionReport};
 use cabin_driver::{ModuleFormat, ModuleSupport};
@@ -57,7 +57,12 @@ pub fn module_support(report: &ToolchainDetectionReport) -> Result<ModuleSupport
             "Apple Clang comes without `clang-scan-deps`, which finds the modules a source imports; use LLVM's Clang or GCC"
                 .to_owned(),
         ),
-        CompilerKind::Msvc | CompilerKind::ClangCl => msvc_support(&cxx.identity).map_err(str::to_owned),
+        CompilerKind::Msvc | CompilerKind::ClangCl => {
+            msvc_support(&cxx.identity).map_err(|reason| match &cxx.identity.version {
+                Some(version) => format!("{reason} (detected {version})"),
+                None => reason.to_owned(),
+            })
+        }
         CompilerKind::Unknown => Err("Cabin does not know its C++ compiler".to_owned()),
     }
 }
@@ -71,12 +76,16 @@ fn msvc_support(compiler: &CompilerIdentity) -> (result: Result<ModuleSupport, &
         result is Ok <==> compiler.kind is Msvc && (compiler.version matches Some(v)
             && (v.major > 19 || (v.major == 19 && (v.minor matches Some(m) && m >= 34)))),
         result matches Ok(s) ==> s.format is Msvc && s.scanner is None && s.scan_compiler is None,
+        compiler.kind is Msvc && compiler.version is None ==> (result matches Err(reason)
+            && reason@ == "Cabin could not read the MSVC version. C++ modules require MSVC 19.34 or later"@),
 {
     if !matches!(compiler.kind, CompilerKind::Msvc) {
         return Err("Cabin does not support C++ modules with clang-cl");
     }
-    if matches!(&compiler.version, Some(v) if v.major > 19
-        || (v.major == 19 && matches!(v.minor, Some(m) if m >= 34))) {
+    let Some(v) = &compiler.version else {
+        return Err("Cabin could not read the MSVC version. C++ modules require MSVC 19.34 or later");
+    };
+    if v.major > 19 || (v.major == 19 && matches!(v.minor, Some(m) if m >= 34)) {
         return Ok(ModuleSupport { format: ModuleFormat::Msvc, scanner: None, scan_compiler: None });
     }
     Err("C++ modules require MSVC 19.34 (Visual Studio 2022 17.4) or later")
@@ -140,9 +149,14 @@ mod tests {
         assert!(support(&cl).unwrap_err().contains("clang-cl"));
         cl.kind = CompilerKind::Msvc;
         cl.version.as_mut().unwrap().minor = Some(33);
-        assert!(support(&cl).unwrap_err().contains("19.34"));
+        let old = support(&cl).unwrap_err();
+        assert!(old.contains("19.33") && old.contains("19.34"));
         cl.version = None;
-        assert!(support(&cl).is_err());
+        assert!(
+            support(&cl)
+                .unwrap_err()
+                .contains("could not read the MSVC version")
+        );
     }
 
     /// The scanner is found beside the compiler under the compiler's

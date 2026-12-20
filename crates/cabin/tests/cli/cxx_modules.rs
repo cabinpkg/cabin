@@ -238,7 +238,8 @@ fn msvc_rescans_imports_and_builds_internal_partitions() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path();
     let padding = "x".repeat(100);
-    let defines: Vec<_> = (0..640).map(|i| format!("PAD{i}={padding}")).collect();
+    let mut defines = vec![r#"CABIN_LABEL="my build\\app""#.to_owned()];
+    defines.extend((1..640).map(|i| format!("PAD{i}={padding}")));
     let manifest = |defines: &[String]| {
         format!(
             r#"[package]
@@ -249,7 +250,7 @@ cxx-standard = "c++20"
 
 [target.app]
 type = "executable"
-sources = ["src/choice.ixx", "src/detail.cppm", "src/choice.ixx.obj+.rsp/other.cppm", "src/main.cc", "src/value.c"]
+sources = ["src/choice.ixx", "src/detail.cppm", "src/choice.ixx.obj+.rsp/other.cppm", "src/café.cc", "src/main.cc", "src/value.c"]
 cxx-pch = "src/pch.h"
 defines = {defines:?}
 "#
@@ -272,7 +273,12 @@ defines = {defines:?}
     write(
         dir,
         "src/choice.ixx.obj+.rsp/other.cppm",
-        "export module other;\nexport int answer() { return 2; }\n",
+        "export module other;\nexport int answer();\n",
+    );
+    write(
+        dir,
+        "src/café.cc",
+        "module other;\nint answer() { return 2; }\n",
     );
     write(
         dir,
@@ -286,7 +292,7 @@ import other;
 import missing;
 #endif
 extern "C" int offset(void);
-int main() { std::printf("%d\n", answer() + offset()); }
+int main() { std::printf("%s %d\n", CABIN_LABEL, answer() + offset()); }
 "#,
     );
     let app = |args: &[&str]| {
@@ -300,9 +306,9 @@ int main() { std::printf("%d\n", answer() + offset()); }
     app(&["check"]).success();
     app(&["run", "-j", "4"])
         .success()
-        .stdout(predicate::str::ends_with("\n11\n").normalize());
+        .stdout(predicate::str::ends_with("\nmy build\\app 11\n").normalize());
     let commands = compile_commands(&dir.join("my build"));
-    assert_eq!(commands.len(), 5);
+    assert_eq!(commands.len(), 6);
     for command in &commands {
         let object = command["output"].as_str().unwrap();
         let args = command["arguments"].as_array().unwrap();
@@ -328,12 +334,14 @@ int main() { std::printf("%d\n", answer() + offset()); }
         } else if source.ends_with("detail.cppm") {
             assert_eq!(provides["logical-name"], "choice:detail");
             assert_eq!(provides["is-interface"], false);
+        } else if source.ends_with("café.cc") {
+            assert_eq!(report["rules"][0]["requires"][0]["logical-name"], "other");
         } else if source.ends_with("main.cc") {
             assert_eq!(report["rules"][0]["requires"][0]["logical-name"], "choice");
         }
         assert_eq!(
             Path::new(&format!("{object}.ifc")).is_file(),
-            !source.ends_with("main.cc")
+            !source.ends_with(".cc")
         );
     }
     app(&["-v", "build"])
@@ -342,7 +350,7 @@ int main() { std::printf("%d\n", answer() + offset()); }
     write(dir, "src/select.h", "#define SELECT 2\n");
     app(&["run"])
         .success()
-        .stdout(predicate::str::ends_with("\n12\n").normalize());
+        .stdout(predicate::str::ends_with("\nmy build\\app 12\n").normalize());
     app(&["check"]).success();
     write(dir, "src/select.h", "#define SELECT 3\n");
     app(&["build"])
@@ -362,7 +370,7 @@ int main() { std::printf("%d\n", answer() + offset()); }
     write(dir, "src/select.h", "#define SELECT 1\n");
     app(&["run"])
         .success()
-        .stdout(predicate::str::ends_with("\n11\n").normalize());
+        .stdout(predicate::str::ends_with("\nmy build\\app 11\n").normalize());
     // The compiler need not report the user's response file as an input.
     write(dir, "my options.rsp", "/DPAD318_EXTRA\n");
     app(&["clean"]).success();
