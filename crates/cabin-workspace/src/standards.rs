@@ -267,6 +267,61 @@ fn public_edges(edges: &[TargetEdge]) -> (ids: Vec<usize>)
     ids
 }
 
+#[verifier::prophetic]
+spec fn records<F: Fn(usize) -> Origin>(
+    pointer: Option<Attained>, from: Option<Contributor>, index: usize, own: F,
+) -> bool {
+    match from {
+        None => pointer is None,
+        Some(Contributor::Own) => pointer matches Some(Attained::Own(site)) && own.ensures((index,), site),
+        Some(Contributor::Dependency(dep)) => pointer == Some(Attained::Via(dep)),
+    }
+}
+
+/// Keep the winning contributor on each side of the range, including
+/// a clash. The caller supplies the local declaration at each index.
+fn attach_origins<S, F: Fn(usize) -> Origin + Copy>(
+    composed: Vec<Composed<S>>, own: F,
+) -> (out: Vec<Effective<S>>)
+    requires
+        forall|i: usize| i < composed@.len() ==> own.requires((i,)),
+    ensures
+        out@.len() == composed@.len(),
+        forall|i: int| 0 <= i < out@.len() ==> {
+            &&& (#[trigger] out@[i]).requirement == composed@[i].requirement
+            &&& records(out@[i].min_attained, composed@[i].min_from, i as usize, own)
+            &&& records(out@[i].max_attained, composed@[i].max_from, i as usize, own)
+        },
+{
+    let mut out = Vec::<Effective<S>>::with_capacity(composed.len());
+    for item in iter: composed
+        invariant
+            forall|i: usize| i < composed@.len() ==> own.requires((i,)),
+            out@.len() == iter.index(),
+            forall|i: int| 0 <= i < out@.len() ==> {
+                &&& (#[trigger] out@[i]).requirement == composed@[i].requirement
+                &&& records(out@[i].min_attained, composed@[i].min_from, i as usize, own)
+                &&& records(out@[i].max_attained, composed@[i].max_from, i as usize, own)
+            },
+    {
+        let index = out.len();
+        let attained = |from: Contributor| -> (a: Attained)
+            ensures records(Some(a), Some(from), index, own),
+        {
+            match from {
+                Contributor::Own => Attained::Own(own(index)),
+                Contributor::Dependency(dependency) => Attained::Via(dependency),
+            }
+        };
+        out.push(Effective {
+            requirement: item.requirement,
+            min_attained: item.min_from.map(attained),
+            max_attained: item.max_from.map(attained),
+        });
+    }
+    out
+}
+
 fn pair_languages(c: Vec<Effective<CStandard>>, cxx: Vec<Effective<CxxStandard>>)
     -> (pairs: Vec<EffectiveTarget>)
     ensures
@@ -318,25 +373,13 @@ fn effective<S: Copy + Ord>(
             targets[cycle[0]].name
         )
     });
-    // The pointer proofs end at `Composed`. This unverified map must
-    // preserve each requirement, pointer side and dependency index
-    // for the provenance walks.
-    let effective = composed.into_iter().enumerate().map(|(index, composed)| {
-        let attained = |from| match from {
-            Contributor::Own => {
-                let node = &targets[index];
-                let (decl_site, impl_site) = sites(&node.sites);
-                Attained::Own(origin(node, declared[index].1, decl_site, impl_site))
-            }
-            Contributor::Dependency(dependency) => Attained::Via(dependency),
-        };
-        Effective {
-            requirement: composed.requirement,
-            min_attained: composed.min_from.map(attained),
-            max_attained: composed.max_from.map(attained),
-        }
-    });
-    effective.collect()
+    // declared and own have one entry per target. A successful composition
+    // preserves that length, so both lookups exist for every origin.
+    attach_origins(composed, |index| {
+        let node = &targets[index];
+        let (decl_site, impl_site) = sites(&node.sites);
+        origin(node, declared[index].1, decl_site, impl_site)
+    })
 }
 
 /// Materialize the C-side provenance for `target` from the results
