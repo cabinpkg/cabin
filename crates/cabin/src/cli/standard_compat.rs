@@ -185,8 +185,8 @@ fn violation_diagnostic(
         ),
         (EdgeRequirement::Forbidden, RequirementOrigin::CrossLanguageDefault) => format!(
             "{consumer} -> `{}` implements no {lang} and declares no `{}`, so it cannot be \
-             consumed from {lang}{via}",
-            violation.dependency,
+             consumed from {lang}",
+            violation.chain.join("` -> `"),
             interface_field(violation.language),
         ),
         // No single standard satisfies the composed requirements:
@@ -689,20 +689,29 @@ interface-cxx-standard = "c++20"
         assert!(pin < last_resort, "the override stays last: {rendered}");
     }
 
-    /// The strict C++-to-C default names the missing interface
-    /// field.
+    /// The strict C++-to-C default names the library missing the
+    /// interface, even when another library exposes it publicly.
     #[test]
     fn renders_cross_language_default() {
         let mut violation = min_violation();
         violation.language = cabin_core::SourceLanguage::C;
         violation.consumer_standard = "c11";
+        violation.consumer_site.field = "c-standard";
+        violation.requirement = EdgeRequirement::Forbidden;
+        violation.origin = RequirementOrigin::CrossLanguageDefault;
+        let rendered = render_error(&violation, false);
+        assert!(
+            rendered.contains(
+                "-> `liba:liba` -> `libb:libb` implements no C and declares no `interface-c-standard`"
+            ),
+            "{rendered}"
+        );
+
         violation.dependency = "cxxlib:cxxlib".to_owned();
         violation.dependency_package = "cxxlib".to_owned();
         violation.origin_target = "cxxlib:cxxlib".to_owned();
         violation.chain = vec!["cxxlib:cxxlib".to_owned()];
         violation.dependency_is_registry = false;
-        violation.requirement = EdgeRequirement::Forbidden;
-        violation.origin = RequirementOrigin::CrossLanguageDefault;
         let rendered = render_error(&violation, false);
         assert!(
             rendered.contains(
