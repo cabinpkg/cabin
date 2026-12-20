@@ -41,7 +41,7 @@ pub(super) open spec fn is_cxx(t: Template, modules: bool) -> bool {
     &&& t.language == SourceLanguage::Cxx
     &&& t.main == BINARY_MAIN_CC_TEMPLATE
     &&& t.source_ext@ == "cc"@ && t.header_ext@ == "hpp"@
-    &&& t.header_linkage@.len() == 0
+    &&& t.header_linkage@ == ""@
     &&& t.standard@ == if modules { r#"cxx-standard = "c++20""#@ } else { r#"cxx-standard = "c++17""#@ }
 }
 
