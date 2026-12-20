@@ -869,10 +869,8 @@ fn a_target_without_scans_collates_what_two_dependencies_declare() {
     assert!(check.actions.contains(&BuildAction::Collate(collate)));
 }
 
-/// Nothing installs a module, so a library whose dependents may
-/// import one is not exported.
 #[test]
-fn a_library_that_declares_a_module_is_not_exported() {
+fn a_library_exports_its_planned_collation_before_scanning() {
     let graph = module_graph(cabin_core::CxxStandard::Cxx20);
     let tc = toolchain();
     let mut req = plan_request(&graph, &tc, "/abs/proj/build");
@@ -885,11 +883,38 @@ fn a_library_that_declares_a_module_is_not_exported() {
         package: None,
         name: "greet".to_owned(),
     }]);
-    assert!(plan(&req).is_ok());
+    assert!(plan(&req).unwrap().exports.is_empty());
 
     req.export = true;
-    let err = plan(&req).unwrap_err();
-    assert_matches!(&err, BuildError::ExportOfModules { modules, .. } if modules == "multi:greet");
+    let plan = plan(&req).unwrap();
+    let export = &plan.exports[&("multi".to_owned(), "greet".to_owned())];
+    let [provider] = &export.modules[..] else {
+        panic!("expected one module provider");
+    };
+    assert_eq!(provider.source_root, "/abs/proj");
+    let collation = plan
+        .actions
+        .iter()
+        .find_map(|action| match action {
+            BuildAction::Collate(c) if c.target == "multi:greet" && c.table == provider.table => {
+                Some(c)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let unit = collation
+        .units
+        .iter()
+        .find(|unit| unit.interface.is_some())
+        .unwrap();
+    let bmi = unit.interface.as_ref().unwrap();
+    let (scan, report) = provider.scan(&plan.actions, bmi.as_str()).unwrap();
+    assert_eq!(report, &unit.scan);
+    assert_eq!(scan.source, "/abs/proj/src/greet.cppm");
+    assert!(provider.scan(&plan.actions, scan.source.as_str()).is_none());
+    let mut other = provider.clone();
+    other.dyndep = "/abs/proj/build/elsewhere.dd".into();
+    assert!(other.scan(&plan.actions, bmi.as_str()).is_none());
 }
 
 #[test]

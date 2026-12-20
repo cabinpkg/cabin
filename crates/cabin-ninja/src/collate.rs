@@ -175,6 +175,60 @@ struct Module {
     imports: BTreeMap<String, String>,
 }
 
+/// One declared name and the compiled interfaces needed to import it.
+#[verus_verify]
+pub struct CollatedModule {
+    pub name: String,
+    pub interface: String,
+    pub imports: Vec<(String, String)>,
+}
+
+verus! {
+
+impl Table {
+    fn declares_for(&self, target: &str) -> (ok: bool)
+        ensures ok == (self.target@ == target@ && !self.modules@.is_empty()),
+    {
+        self.target.as_str() == target && !self.modules.is_empty()
+    }
+}
+
+} // verus!
+
+/// Read an executed collation, returning `None` if the table does
+/// not declare modules for the target that the plan names.
+///
+/// # Errors
+/// If the table is missing, unreadable or malformed.
+pub fn read_modules(
+    path: &camino::Utf8Path,
+    target: &str,
+) -> Result<Option<impl Iterator<Item = CollatedModule>>, CollateError> {
+    let table: Table = read(path.as_str())?;
+    Ok(table.declares_for(target).then(|| {
+        table
+            .modules
+            .into_iter()
+            .map(|(name, module)| CollatedModule {
+                name,
+                interface: module.interface,
+                imports: module.imports.into_iter().collect(),
+            })
+    }))
+}
+
+impl CollatedModule {
+    /// Check the declaration of this module in its planned scan report.
+    /// An internal partition contributes no interface source to an export.
+    ///
+    /// # Errors
+    /// A missing, unreadable or malformed report prevents installation.
+    pub fn is_interface(&self, report: &camino::Utf8Path) -> Result<Option<bool>, CollateError> {
+        let scan: Scan = read(report.as_str())?;
+        Ok(scan.is_interface(&self.name))
+    }
+}
+
 /// The parts of a P1689 report a collation reads.
 #[derive(Deserialize)]
 #[verus_verify(external_derive(Deserialize))]
@@ -292,31 +346,63 @@ impl Scan {
         }
     }
 
+    fn declaration(&self) -> (provided: Option<&Named>)
+        ensures match provided {
+            Some(module) => declarations(self.rules@).len() > 0 && *module == declarations(self.rules@)[0],
+            None => declarations(self.rules@).len() == 0,
+        },
+    {
+        let mut provided: Option<&Named> = None;
+        for rule in rules: &self.rules
+            invariant ({
+                let names = declarations(self.rules@.take(rules.index()));
+                match provided {
+                    Some(module) => names.len() > 0 && *module == names[0],
+                    None => names.len() == 0,
+                }
+            }),
+        {
+            proof {
+                self.rules@.lemma_flat_map_take_append(|r: Rule| r.provides@, rules.index());
+            }
+            if provided.is_none() {
+                provided = rule.provides.first();
+            }
+        }
+        assert(self.rules@.take(self.rules@.len() as int) =~= self.rules@);
+        provided
+    }
+
+    /// P1689 defaults an absent is-interface field to true.
+    fn is_interface(&self, name: &str) -> (result: Option<bool>)
+        ensures ({
+            let names = declarations(self.rules@);
+            if names.len() > 0 && names[0].name@ == name@ {
+                result == Some(names[0].is_interface != Some(false))
+            } else {
+                result.is_none()
+            }
+        }),
+    {
+        match self.declaration() {
+            Some(module) if module.name.as_str() == name => Some(!matches!(module.is_interface, Some(false))),
+            _ => None,
+        }
+    }
+
     fn source<'a>(&self, unit: &'a Unit) -> (result: Result<Scanned<'a>, DeclarationError>)
         ensures self.interprets(unit, result),
     {
-        let mut provided: Option<&Named> = None;
         let mut imports: Vec<String> = Vec::new();
         for rule in rules: &self.rules
             invariant
                 imports@.map_values(|s: String| s@) == required(self.rules@.take(rules.index())),
-                ({
-                    let names = declarations(self.rules@.take(rules.index()));
-                    match provided {
-                        Some(module) => names.len() > 0 && *module == names[0],
-                        None => names.len() == 0,
-                    }
-                }),
         {
             let ghost i = rules.index();
             proof {
-                self.rules@.lemma_flat_map_take_append(|r: Rule| r.provides@, i);
                 self.rules@.lemma_flat_map_take_append(
                     |r: Rule| r.requires@.map_values(|n: Named| n.name@), i,
                 );
-            }
-            if provided.is_none() {
-                provided = rule.provides.first();
             }
             let ghost prior = required(self.rules@.take(i));
             for import in row: &rule.requires
@@ -339,6 +425,7 @@ impl Scan {
             assert(rule.requires@.take(rule.requires@.len() as int) =~= rule.requires@);
         }
         assert(self.rules@.take(self.rules@.len() as int) =~= self.rules@);
+        let provided = self.declaration();
         let declares = match (provided, &unit.interface) {
             (None, Some(_)) => return Err(DeclarationError::Missing),
             (Some(module), None) => return Err(DeclarationError::Unexpected(module.name.clone())),
@@ -1518,6 +1605,34 @@ mod tests {
         ));
         assert!(!action.dyndep.exists() && !action.table.exists());
         assert!(!action.units[0].map.exists());
+    }
+
+    #[test]
+    fn exports_require_a_table_for_the_planned_target() {
+        let dir = TempDir::new().unwrap();
+        let owner = target(&dir, "lib", &[("unit.cppm", Some("api"), &[])], &[]);
+        assert!(matches!(
+            read_modules(&owner.table, &owner.target),
+            Err(CollateError::Read { .. })
+        ));
+        collate(&dir, &owner).unwrap();
+        assert!(read_modules(&owner.table, "other:lib").unwrap().is_none());
+        let mut modules = read_modules(&owner.table, &owner.target).unwrap().unwrap();
+        let api = modules.next().unwrap();
+        assert_eq!(api.name, "api");
+        assert_eq!(
+            api.interface,
+            owner.units[0].interface.as_ref().unwrap().as_str()
+        );
+        assert!(modules.next().is_none());
+        let report = &owner.units[0].scan;
+        assert_eq!(api.is_interface(report).unwrap(), Some(true));
+        std::fs::write(
+            report,
+            r#"{"rules":[{"provides":[{"logical-name":"unrelated"}]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(api.is_interface(report).unwrap(), None);
     }
 
     #[test]

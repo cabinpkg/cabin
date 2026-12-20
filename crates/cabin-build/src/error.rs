@@ -274,11 +274,6 @@ pub enum BuildError {
     )]
     ExportOfSuppliedLibrary { target: String, supplied: String },
 
-    #[error(
-        "`{target}` cannot be installed: what depends on it may import the C++ modules of `{modules}`, and a module cannot be installed yet"
-    )]
-    ExportOfModules { target: String, modules: String },
-
     #[error("source path {path} for target {target:?} is not supported: {reason}")]
     InvalidSourcePath {
         target: String,

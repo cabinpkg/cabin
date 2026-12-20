@@ -101,15 +101,16 @@ source runs no scan and is unchanged.
 - **One declaration of a name.**  A target and the targets it depends on declare each module name
   once.  Cabin reports a second declaration when it builds a target that has sources.  A
   `header-only` target has none, so two of its dependencies that declare one name are reported
-  when a target that depends on it is built.
+  when a target that depends on it is built. Installation also checks the names the
+  `header-only` target passes on to consumers.
 - **One C++ standard.**  A module and a source that imports it compile as the same C++ standard,
   GNU extensions included (`c++20` and `gnu++20` differ, as do `c++20` and `c++23`): compilers
   refuse a compiled module interface built as another.  The other flags that compilers require to
   agree, such as `-fno-exceptions`, are not checked by Cabin; the compiler reports them.
 - **Not built.**  Header units (`import <vector>;`, `import "config.h";`) and the standard library
   modules (`import std;`).
-- **Not installed.**  [`cabin install --lib`](installing-programs.md#installing-a-library) refuses
-  a library that declares a module, or passes one on from a `public` dependency.
+- **Installing modules.**  [`cabin install --lib`](installing-programs.md#using-installed-c-modules)
+  installs public interface sources for CMake to compile in the consuming build.
 
 Toolchains:
 

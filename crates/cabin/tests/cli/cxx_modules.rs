@@ -6,11 +6,12 @@ use super::*;
 /// under the names CI's images and Homebrew install them by.  An LLVM
 /// Clang has `clang-scan-deps` beside it, which Apple's has not, and
 /// one without its version in its name may be older than Clang 16.
-fn module_compilers() -> Vec<[&'static str; 2]> {
-    const KNOWN: [[&str; 3]; 4] = [
+pub(super) fn module_compilers() -> Vec<[&'static str; 2]> {
+    const KNOWN: [[&str; 3]; 5] = [
         ["clang", "clang++", "clang-scan-deps"],
         ["clang-18", "clang++-18", "clang-scan-deps-18"],
         ["gcc-14", "g++-14", "g++-14"],
+        ["gcc-15", "g++-15", "g++-15"],
         ["gcc-16", "g++-16", "g++-16"],
     ];
     let usable = |[cc, cxx, beside]: &[&str; 3]| {

@@ -5,6 +5,14 @@ use vstd::prelude::*;
 #[cfg(verus_only)]
 use vstd::std_specs::char::to_ascii_lowercase;
 
+/// Read the prerequisites the compiler recorded for a module scan.
+///
+/// # Errors
+/// When the retained scan depfile cannot be read.
+pub fn read_prerequisites(path: &std::path::Path) -> std::io::Result<Vec<Vec<u8>>> {
+    Ok(depfile_prerequisites(&std::fs::read(path)?))
+}
+
 verus! {
 
 /// Ninja 1.10's depfile word alphabet, plus space, hash, dollar and

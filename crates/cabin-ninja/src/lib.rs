@@ -37,7 +37,7 @@ mod trusted;
 #[cfg_attr(verus_only, verus::untrusted)]
 pub mod writer;
 
-pub use collate::{CollateError, collate_modules};
+pub use collate::{CollateError, CollatedModule, collate_modules, read_modules};
 pub use compile_commands::write_compile_commands;
 pub use depfile::msvc_deps_report;
 pub use error::NinjaError;

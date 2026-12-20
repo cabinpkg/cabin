@@ -41,11 +41,13 @@ pub mod validate;
 // backend concern, consumed directly by `cabin-ninja`.
 pub use cabin_driver::{
     ArchiveAction, BuildAction, CompileAction, CompileArguments, CompileMode, Dialect, LinkAction,
+    ModuleFormat,
 };
 pub use check::into_check_graph;
 pub use error::{BuildError, FeatureGateFix, PlannedStandardError};
 pub use graph::{
-    BuildGraph, CompileCommand, InterfaceViolationKind, LibraryExport, PchNote, StandardViolation,
+    BuildGraph, CompileCommand, InterfaceViolationKind, LibraryExport, ModuleExport, PchNote,
+    StandardViolation,
 };
 pub use planner::{
     BuildScript, BuildScriptInputs, BuildScriptOutput, ManifestTargetSelector, PlanRequest,

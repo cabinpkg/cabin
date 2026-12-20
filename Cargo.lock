@@ -545,12 +545,14 @@ dependencies = [
  "cabinpkg-build",
  "cabinpkg-core",
  "cabinpkg-fs",
+ "cabinpkg-ninja",
  "camino",
  "predicates",
  "semver",
  "serde",
  "serde_json",
  "thiserror",
+ "vstd",
 ]
 
 [[package]]

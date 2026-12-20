@@ -1,12 +1,20 @@
 //! The files an installation copies for a library target.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::{Error, io_at};
+
+/// One source per destination, plus all the public header paths.
+/// A module scan can name either copy of two identical headers.
+#[derive(Debug, Default)]
+pub struct Files {
+    pub paths: BTreeMap<String, PathBuf>,
+    pub(crate) headers: BTreeSet<PathBuf>,
+}
 
 /// The files an installation of libraries takes, each with its path
 /// in the root: every one of `libraries` under `lib/`, and under
@@ -26,13 +34,10 @@ use crate::{Error, io_at};
 /// an include directory is a link, or holds a link to a directory or
 /// to a header, which a compile follows and this does not: a link in
 /// a package's sources may lead to any file its user can read.
-pub fn files(
-    libraries: &[Utf8PathBuf],
-    include_dirs: &[Utf8PathBuf],
-) -> Result<Vec<(String, PathBuf)>, Error> {
-    let mut files = BTreeMap::new();
+pub fn files(libraries: &[Utf8PathBuf], include_dirs: &[Utf8PathBuf]) -> Result<Files, Error> {
+    let mut files = Files::default();
     for library in libraries {
-        place(&mut files, placed(library), library.as_std_path())?;
+        place(&mut files.paths, placed(library), library.as_std_path())?;
     }
     for dir in include_dirs {
         let dir = dir.as_std_path();
@@ -44,7 +49,7 @@ pub fn files(
         }
         headers(&mut files, dir, "include")?;
     }
-    Ok(files.into_iter().collect())
+    Ok(files)
 }
 
 /// Where in the root the library file `file` goes: a DLL beside the
@@ -66,7 +71,7 @@ const HEADER_EXTENSIONS: [&str; 12] = [
     "h", "hh", "hpp", "hxx", "h++", "H", "inc", "inl", "ipp", "tcc", "tpp", "def",
 ];
 
-fn headers(files: &mut BTreeMap<String, PathBuf>, dir: &Path, at: &str) -> Result<(), Error> {
+fn headers(files: &mut Files, dir: &Path, at: &str) -> Result<(), Error> {
     let package_root = dir.join("cabin.toml").exists();
     let read = || -> std::io::Result<Vec<fs::DirEntry>> { fs::read_dir(dir)?.collect() };
     let mut entries = io_at(dir, read())?;
@@ -90,7 +95,8 @@ fn headers(files: &mut BTreeMap<String, PathBuf>, dir: &Path, at: &str) -> Resul
                 headers(files, &path, &to)?;
             }
         } else if kind.is_file() && header {
-            place(files, to, &path)?;
+            place(&mut files.paths, to, &path)?;
+            files.headers.insert(path);
         }
     }
     Ok(())
@@ -104,7 +110,11 @@ fn is_header(name: &Utf8Path, in_package_root: bool) -> bool {
     }
 }
 
-fn place(files: &mut BTreeMap<String, PathBuf>, to: String, from: &Path) -> Result<(), Error> {
+pub(crate) fn place(
+    files: &mut BTreeMap<String, PathBuf>,
+    to: String,
+    from: &Path,
+) -> Result<(), Error> {
     if let Some(first) = files.get(&to) {
         let same = || -> std::io::Result<bool> { Ok(fs::read(first)? == fs::read(from)?) };
         if first != from && !io_at(from, same())? {
@@ -131,8 +141,8 @@ mod tests {
         Utf8PathBuf::from_path_buf(dir.path().join(path)).unwrap()
     }
 
-    fn placed(files: &[(String, PathBuf)]) -> Vec<&str> {
-        files.iter().map(|(to, _)| to.as_str()).collect()
+    fn placed(files: &Files) -> Vec<&str> {
+        files.paths.keys().map(String::as_str).collect()
     }
 
     /// A package whose include directory is its root installs its
@@ -217,6 +227,8 @@ mod tests {
 
         let merged = files(&[], &dirs(&["a", "b"])).unwrap();
         assert_eq!(placed(&merged), ["include/config.h"]);
+        assert!(merged.headers.contains(&dir.path().join("a/config.h")));
+        assert!(merged.headers.contains(&dir.path().join("b/config.h")));
         let err = files(&[], &dirs(&["a", "c"])).unwrap_err();
         assert!(err.to_string().contains("`include/config.h`"), "{err}");
     }
