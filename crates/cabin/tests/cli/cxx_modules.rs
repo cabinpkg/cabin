@@ -32,6 +32,10 @@ fn module_compilers() -> Vec<[&'static str; 2]> {
     compilers
 }
 
+fn native_msvc_required() -> bool {
+    std::env::var("REQUIRE_NATIVE_MSVC_MODULES").as_deref() == Ok("true")
+}
+
 fn msvc_modules() -> bool {
     let cl = which::which("cl")
         .ok()
@@ -47,17 +51,16 @@ fn msvc_modules() -> bool {
                 .is_some_and(|v| (v.major, v.minor) >= (19, Some(34)))
     });
     assert!(
-        supported || std::env::var_os("GITHUB_ACTIONS").is_none(),
-        "Windows CI requires cl 19.34 or later"
+        supported || !native_msvc_required(),
+        "native MSVC module tests require cl 19.34 or later"
     );
     supported
 }
 
 fn module_cabin(cxx: &str) -> Command {
     let mut cmd = cabin();
-    // The hosted ARM64 environment activates an x64 compiler. Exercise
-    // native discovery there and on x64, leaving local toolsets alone.
-    if cxx == "cl" && std::env::var_os("GITHUB_ACTIONS").is_some() {
+    // An activated developer shell can target x64 even on ARM64.
+    if cxx == "cl" && native_msvc_required() {
         let path = std::env::var_os("PATH").unwrap();
         let dirs = std::env::split_paths(&path).filter(|p| !p.join("cl.exe").is_file());
         cmd.env("PATH", std::env::join_paths(dirs).unwrap())
@@ -227,30 +230,34 @@ fn modules_build_rebuild_and_check_across_packages() {
 #[cfg(windows)]
 #[test]
 fn msvc_rescans_imports_and_builds_internal_partitions() {
-    if std::env::var_os("GITHUB_ACTIONS").is_none() && !msvc_modules() {
+    if !msvc_modules() {
         eprintln!("skipping: no supported MSVC toolset");
         return;
     }
-    require_cxx_build_tools();
+    require_c_and_cxx_build_tools();
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path();
     let padding = "x".repeat(100);
-    let defines: Vec<_> = (0..320).map(|i| format!("PAD{i}={padding}")).collect();
+    let defines: Vec<_> = (0..640).map(|i| format!("PAD{i}={padding}")).collect();
     let manifest = |defines: &[String]| {
         format!(
             r#"[package]
 name = "app"
 version = "0.1.0"
+c-standard = "c17"
 cxx-standard = "c++20"
 
 [target.app]
 type = "executable"
-sources = ["src/choice.ixx", "src/detail.cppm", "src/choice.ixx.obj+.rsp/other.cppm", "src/main.cc"]
+sources = ["src/choice.ixx", "src/detail.cppm", "src/choice.ixx.obj+.rsp/other.cppm", "src/main.cc", "src/value.c"]
+cxx-pch = "src/pch.h"
 defines = {defines:?}
 "#
         )
     };
     write(dir, "cabin.toml", &manifest(&defines));
+    write(dir, "src/pch.h", "#pragma once\n#include <cstdio>\n");
+    write(dir, "src/value.c", "int offset(void) { return 10; }\n");
     write(
         dir,
         "src/detail.cppm",
@@ -270,16 +277,16 @@ defines = {defines:?}
     write(
         dir,
         "src/main.cc",
-        r#"#include <cstdio>
-#include "select.h"
-#if SELECT == 1 && defined(PAD319)
+        r#"#include "select.h"
+#if SELECT == 1 && defined(PAD639)
 import choice;
 #elif SELECT == 2
 import other;
 #else
 import missing;
 #endif
-int main() { std::printf("%d\n", answer()); }
+extern "C" int offset(void);
+int main() { std::printf("%d\n", answer() + offset()); }
 "#,
     );
     let app = |args: &[&str]| {
@@ -290,21 +297,27 @@ int main() { std::printf("%d\n", answer()); }
             .assert()
     };
     write(dir, "src/select.h", "#define SELECT 1\n");
+    app(&["check"]).success();
     app(&["run", "-j", "4"])
         .success()
-        .stdout(predicate::str::ends_with("\n1\n").normalize());
+        .stdout(predicate::str::ends_with("\n11\n").normalize());
     let commands = compile_commands(&dir.join("my build"));
-    assert_eq!(commands.len(), 4);
+    assert_eq!(commands.len(), 5);
     for command in &commands {
         let object = command["output"].as_str().unwrap();
         let args = command["arguments"].as_array().unwrap();
         assert!(Path::new(object).is_file() && object.ends_with(".obj"));
+        let source = command["file"].as_str().unwrap();
+        if source.ends_with("value.c") {
+            assert!(!Path::new(&format!("{object}.ddi")).exists());
+            assert!(!Path::new(&format!("{object}.modmap")).exists());
+            continue;
+        }
         let map = format!("@{object}.modmap");
         assert!(args.iter().any(|arg| arg == map.as_str()));
         let report = fs::read(format!("{object}.ddi")).unwrap();
         let report: serde_json::Value = serde_json::from_slice(&report).unwrap();
         eprintln!("{} {} {report}", std::env::consts::ARCH, args[0]);
-        let source = command["file"].as_str().unwrap();
         let provides = &report["rules"][0]["provides"][0];
         if source.ends_with("choice.ixx") {
             assert_eq!(provides["logical-name"], "choice");
@@ -329,7 +342,7 @@ int main() { std::printf("%d\n", answer()); }
     write(dir, "src/select.h", "#define SELECT 2\n");
     app(&["run"])
         .success()
-        .stdout(predicate::str::ends_with("\n2\n").normalize());
+        .stdout(predicate::str::ends_with("\n12\n").normalize());
     app(&["check"]).success();
     write(dir, "src/select.h", "#define SELECT 3\n");
     app(&["build"])
@@ -337,8 +350,8 @@ int main() { std::printf("%d\n", answer()); }
         .stdout(predicate::str::contains("imports the module `missing`"));
 
     // Between Cabin's 24 KiB threshold and the Windows limit, keep the
-    // user's response file inline. Both scan and compile need PAD319.
-    write(dir, "my options.rsp", "/DPAD319\n");
+    // user's response file inline. Both scan and compile need PAD639.
+    write(dir, "my options.rsp", "/DPAD639\n");
     let flags = format!("@{}", dir.join("my options.rsp").display());
     let shorter = manifest(&defines[..230]);
     write(
@@ -349,7 +362,7 @@ int main() { std::printf("%d\n", answer()); }
     write(dir, "src/select.h", "#define SELECT 1\n");
     app(&["run"])
         .success()
-        .stdout(predicate::str::ends_with("\n1\n").normalize());
+        .stdout(predicate::str::ends_with("\n11\n").normalize());
     // The compiler need not report the user's response file as an input.
     write(dir, "my options.rsp", "/DPAD318_EXTRA\n");
     app(&["clean"]).success();

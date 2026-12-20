@@ -149,6 +149,7 @@ jobs:
         run: cargo test --workspace --all-targets --all-features --locked --no-fail-fast --verbose -- --show-output
         env:
           RUST_BACKTRACE: "1"
+          REQUIRE_NATIVE_MSVC_MODULES: ${{ runner.os == 'Windows' }}
 
   # The fuzz workspace on its own pinned nightly (fuzz/README.md).
   # `build-and-test-required` gates on it too.

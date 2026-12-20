@@ -1046,7 +1046,6 @@ pub open spec fn response_prefix(
         BuildAction::Archive(a) => seq![path_text(a.archiver)],
         BuildAction::Link(l) => seq![path_text(l.linker)],
         BuildAction::Compile(c) if windows_host && dialect is Msvc
-            && (c.modules matches Some(m) && m.format is Msvc)
             && !c.clang_cl && !c.clang_depfile && compile_front_words(c).len() == 0 =>
             msvc_driver_words(c),
         _ => seq![],
@@ -2827,11 +2826,12 @@ pub fn response_file_prefix(
         prefix@.len() <= command_spec(dialect, *action).len(),
         command_spec(dialect, *action).take(prefix@.len() as int) == words(prefix@),
 {
+    hide(msvc_driver_words);
+    hide(msvc_compile_mode_words);
     let prefix = match action {
         BuildAction::Archive(a) => vec![path_string(&a.archiver)],
         BuildAction::Link(l) => vec![path_string(&l.linker)],
         BuildAction::Compile(c) if windows_host && matches!(dialect, Dialect::Msvc)
-            && matches!(&c.modules, Some(m) if matches!(m.format, ModuleFormat::Msvc))
             && !c.clang_cl && !c.clang_depfile => match &c.mode {
                 CompileMode::Scan { scanner: Some(_), .. } => Vec::new(),
                 CompileMode::Scan { .. } => msvc_driver(c),
@@ -4174,6 +4174,22 @@ mod tests {
     }
 
     #[test]
+    fn only_direct_cl_compiles_move_arguments_to_a_windows_response_file() {
+        let prefix = |c| super::response_file_prefix(Dialect::Msvc, &BuildAction::Compile(c), true);
+        let mut c = msvc_cxx_compile(CompileMode::Object);
+        c.standard = LanguageStandard::C(CStandard::C17);
+        assert_eq!(prefix(c.clone()), ["cl.exe"]);
+        c.compiler_wrapper = Some("sccache.exe".into());
+        assert!(prefix(c).is_empty());
+
+        let mut cpp = msvc_cxx_compile(CompileMode::Object);
+        assert_eq!(prefix(cpp.clone()), ["cl.exe"]);
+        cpp.clang_cl = true;
+        cpp.compiler = "clang-cl.exe".into();
+        assert!(prefix(cpp).is_empty());
+    }
+
+    #[test]
     fn msvc_object_mode_lowers_to_cl_argv_without_depfile() {
         let lowered = lower(
             Dialect::Msvc,
@@ -4300,7 +4316,12 @@ mod tests {
         let mut generate = msvc_cxx_compile(CompileMode::Precompile(Box::new(pch.clone())));
         generate.source = Utf8PathBuf::from("C:/build/pch.cpp");
         generate.object = Utf8PathBuf::from("C:/build/pch.obj");
-        let lowered = lower(Dialect::Msvc, &BuildAction::Compile(generate));
+        let action = BuildAction::Compile(generate);
+        assert_eq!(
+            super::response_file_prefix(Dialect::Msvc, &action, true),
+            ["cl.exe"]
+        );
+        let lowered = lower(Dialect::Msvc, &action);
         assert_eq!(
             lowered.outputs,
             vec![Utf8PathBuf::from("C:/build/pch.obj"), pch.artifact.clone()]

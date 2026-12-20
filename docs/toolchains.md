@@ -681,14 +681,16 @@ per line through Ninja's `$in_newline`, with the options around them, `/link` an
 it starts last, on the first and last lines.  Other hosts limit only the total argument size, and
 the `ar` of macOS and the BSDs reads no response files, so commands there stay inline.
 
-On Windows, `cl.exe` also uses the 24 KiB threshold for [C++ module](targets.md#c-modules)
-scans, compiles and checks.  A compile or check keeps its module map on the command line
+On Windows, direct `cl.exe` invocations also use the 24 KiB threshold for C and C++ compiles,
+precompiled headers, [module scans](targets.md#c-modules) and checks.  A compile or check
+that reads a module map keeps it on the command line
 alongside the response file for the remaining arguments (`cl @main.obj.modmap @main.obj.d`).
 Cabin can use the reserved `.d` path because `cl.exe` reports headers through `/showIncludes`.
 MSVC cannot expand a response file inside another one.  A scan needs no map.  If your flags
 already include an `@file`, Cabin keeps the command inline to preserve argument order, so it
 must fit the Windows command-line limit.  Cabin does not track changes inside a user-supplied
-response file.  Run `cabin clean` after editing one.  Other compile commands stay inline.
+response file.  Run `cabin clean` after editing one.  Wrapped compiles and other compilers
+keep their arguments inline.
 
 ## Package + index metadata
 
