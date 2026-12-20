@@ -192,13 +192,21 @@ evidence of current behavior, not proof that the behavior is correct.
 - If work needs multiple PRs, state their order and responsibility. Handle
   dependent PRs sequentially: do not start or open a later dependent branch
   or PR until the current PR has no blocking review findings, is green,
-  squash-merged, and origin/main is refreshed by fetching. Independent PRs
-  may overlap in time only when they do not overlap in scope.
+  squash-merged, and origin/main is refreshed by fetching.
+- Independent PRs may proceed concurrently in separate worktrees and
+  branches, even in the same file. A shared path alone requires no owner
+  release or user confirmation. Respect assigned responsibilities, explicit
+  reservations, and holds.
 - Before starting implementation and before opening or enqueueing a PR,
-  inspect all open PRs, including those in the merge queue, for potential
-  conflicts in files, behavior, interfaces, and dependencies. Account for
-  the latest default branch and queued PR order. Resolve or sequence
-  conflicting work rather than allowing incompatible changes to proceed.
+  fetch origin/main and inspect visible worktrees and local changes,
+  handoffs, and all open PRs, including the merge queue and its order.
+  Recheck affected work after relevant merges. Changes are independent
+  only if either can land first and both remain correct together. Check
+  behavior, interfaces, dependencies, and proof obligations across files.
+- For actual or uncertain conflicts, preserve others' work and coordinate
+  or sequence the affected changes. Continue independent work and resume
+  blocked changes once you verify their prerequisites. Ask only for
+  decisions or authorization still needed.
 - Before enqueueing or merging any PR, independently check the current
   `main` Registry deployment and migration status. Do not rely on another
   session's checks or treat a skipped or superseded deploy as successful.
@@ -207,10 +215,10 @@ evidence of current behavior, not proof that the behavior is correct.
   submissions, including unrelated PRs. Coordinate with the recovery owner
   and resume only after recovery and a verified production deployment.
   Never bypass the deployment gate or edit `migrations-applied` by hand.
-- Recheck affected open and queued PRs after relevant merges. For PRs under
-  your control, proactively resolve confirmed conflicts, rerun relevant
-  checks, and obtain a fresh review before re-enqueueing. Do not modify
-  PRs owned by other sessions or contributors without coordination.
+- Resolve routine conflicts on your own branch within existing permissions.
+  After resolving any conflict on a PR you manage, rerun affected checks
+  and obtain a fresh review before re-enqueueing. Do not modify PRs
+  owned by other sessions or contributors without coordination.
 - Track the merge-queue outcome of PRs you manage. If a PR is removed
   because of conflicts or failed checks, investigate and fix the cause
   before retrying. Do not update queued branches solely because the
