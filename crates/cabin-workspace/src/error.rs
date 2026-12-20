@@ -164,7 +164,7 @@ pub enum WorkspaceError {
     DefaultMemberNotInMembers { member: String },
 
     #[error(
-        "workspace exclude pattern {pattern:?} does not match any directory under {root}",
+        "workspace exclude pattern {pattern:?} does not match any remaining member under {root}",
         root = root.display()
     )]
     UnusedExcludePattern { pattern: String, root: PathBuf },
@@ -196,7 +196,7 @@ pub enum WorkspaceError {
     #[error("--default-members requires a workspace root")]
     DefaultMembersWithoutWorkspace,
 
-    #[error("--default-members requires a non-empty `[workspace.default-members]`")]
+    #[error("--default-members requires a non-empty `default-members` array in `[workspace]`")]
     NoDefaultMembers,
 
     #[error("the package selection is empty")]
