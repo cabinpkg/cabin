@@ -6,6 +6,7 @@
 @import "@fontsource/ibm-plex-mono/500.css";
 @import "@fontsource/ibm-plex-mono/600.css";
 
+/*! See /third-party-notices.txt for third-party notices. */
 @plugin "@tailwindcss/typography";
 
 /* Design tokens — "steel & blueprint".
