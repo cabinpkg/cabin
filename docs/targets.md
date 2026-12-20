@@ -126,7 +126,9 @@ On Windows, prefer the [default MSVC toolchain](installation.md). Cabin must be 
 its version. MinGW-w64 GCC and the `clang++` driver take the same path as on Unix and are
 untested for modules on Windows.
 
-With `cl.exe`, set `cxx-standard = "c++20"`. Use `.ixx` or `.cppm` for interfaces and partitions.
+With `cl.exe`, set `cxx-standard = "c++20"`. Use `.ixx` or `.cppm` for interfaces, including
+interface partitions. Use `.cppm` for internal partitions (`module greet:part;`). MSVC
+reserves `.ixx` for interfaces and rejects an internal partition in that file with C7622.
 Cabin writes a compiled interface (`.obj.ifc`) beside each provider's object in the selected
 build profile. The compiler's scan identifies internal partitions and determines which
 interfaces a source needs. Leave `/ifcOutput` and `/reference` to Cabin.

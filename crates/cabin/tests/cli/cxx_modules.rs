@@ -253,7 +253,7 @@ cxx-standard = "c++20"
 [target.app]
 type = "executable"
 sources = [
-    "src/choice.ixx", "src/detail.cppm", "src/constant.ixx",
+    "src/choice.ixx", "src/api.ixx", "src/detail.cppm",
     "src/choice.ixx.obj+.rsp/café.cppm", "src/café.cc", "src/main.cc", "src/value.c",
 ]
 cxx-pch = "src/pch.h"
@@ -266,18 +266,18 @@ defines = {defines:?}
     write(dir, "src/value.c", "int offset(void) { return 10; }\n");
     write(
         dir,
-        "src/constant.ixx",
-        "module choice:constant;\nint one() { return 1; }\n",
+        "src/choice.ixx",
+        "export module choice;\nexport import :api;\n",
+    );
+    write(
+        dir,
+        "src/api.ixx",
+        "export module choice:api;\nimport :detail;\nexport int answer() { return value(); }\n",
     );
     write(
         dir,
         "src/detail.cppm",
-        "module choice:detail;\nimport :constant;\nint value() { return one(); }\n",
-    );
-    write(
-        dir,
-        "src/choice.ixx",
-        "export module choice;\nimport :detail;\nexport int answer() { return value(); }\n",
+        "module choice:detail;\nint value() { return 1; }\n",
     );
     // Appending +.rsp to the first object's path would overwrite a directory.
     write(
@@ -339,17 +339,17 @@ int main() { std::printf("%s %d\n", CABIN_LABEL, answer() + offset()); }
             assert_eq!(provides["logical-name"], "choice");
             assert_eq!(
                 report["rules"][0]["requires"][0]["logical-name"],
+                "choice:api"
+            );
+        } else if source.ends_with("api.ixx") {
+            assert_eq!(provides["logical-name"], "choice:api");
+            assert_eq!(provides["is-interface"], true);
+            assert_eq!(
+                report["rules"][0]["requires"][0]["logical-name"],
                 "choice:detail"
             );
         } else if source.ends_with("detail.cppm") {
             assert_eq!(provides["logical-name"], "choice:detail");
-            assert_eq!(provides["is-interface"], false);
-            assert_eq!(
-                report["rules"][0]["requires"][0]["logical-name"],
-                "choice:constant"
-            );
-        } else if source.ends_with("constant.ixx") {
-            assert_eq!(provides["logical-name"], "choice:constant");
             assert_eq!(provides["is-interface"], false);
         } else if source.ends_with("café.cc") {
             assert_eq!(report["rules"][0]["requires"][0]["logical-name"], "other");
