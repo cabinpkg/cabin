@@ -23,6 +23,7 @@ User-facing runnable Cabin example projects, one per subdirectory.  Each example
 | [`hello-c/`](hello-c) | Smallest useful C project: one `executable` target with a `.c` source. |
 | [`hello-cpp/`](hello-cpp) | Smallest useful C++ project: one `executable` target with a `.cc` source. |
 | [`library-and-app/`](library-and-app) | A library target consumed by an executable target in the same package, with `include-dirs` propagation. |
+| [`named-modules/`](named-modules) | A C++20 application that imports a named module from a local path dependency. |
 | [`library-with-tests/`](library-with-tests) | A library plus two `test` targets, run with `cabin test`.  The example to read for unit testing. |
 | [`header-only-lib/`](header-only-lib) | Authoring a `header-only` target (include-dirs, nothing compiled) consumed by an executable in the same package. |
 | [`workspace-basic/`](workspace-basic) | A virtual workspace root with two members (`util` library, `cli` executable depending on `util` via a path dependency). |
@@ -77,7 +78,13 @@ binary.  From the repository root:
 
 ```sh
 cargo test --test cabin_examples
+cargo test --test cli cxx_modules:: -- --show-output
 ```
+
+The second command runs the [module tests](../crates/cabin/tests/cli/cxx_modules.rs).
+They require Ninja 1.11 or later. Look for `checked, built and ran the named module example`
+for each compiler tested. A skip for lack of a supported compiler or `running 0 tests`
+(as on Windows builds without the module tests) means the example did not run.
 
 The tests copy each example into a temporary directory before building, so the source tree never
 accumulates build output.  Tests that compile real sources fail with a clear message when Ninja or

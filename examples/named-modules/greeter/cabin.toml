@@ -1,0 +1,8 @@
+[package]
+name = "greeter"
+version = "0.1.0"
+cxx-standard = "c++20"
+
+[target.greeter]
+type = "library"
+sources = ["src/greeter.cppm"]
