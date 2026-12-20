@@ -33,15 +33,21 @@
 //! Verus proves both, and that [`lower()`] puts only an action's own
 //! products on its Ninja edge (`cargo verify`).
 
+#[cfg_attr(verus_only, verus::untrusted)]
 pub mod action;
 #[cfg(verus_only)]
+#[cfg_attr(verus_only, verus::untrusted)]
 pub mod argv_model;
 #[vstd::prelude::verus_verify]
 pub mod conflict;
+#[cfg_attr(verus_only, verus::untrusted)]
 pub mod dialect;
 #[cfg(verus_only)]
+#[cfg_attr(verus_only, verus::untrusted)]
 pub mod gnu_model;
+#[cfg_attr(verus_only, verus::untrusted)]
 pub mod lower;
+#[cfg_attr(verus_only, verus::untrusted)]
 pub mod products;
 #[cfg_attr(verus_only, verus::trusted)]
 mod trusted;
