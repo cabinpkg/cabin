@@ -15,7 +15,8 @@
 //! or a comment after the fixed header, the model gives no reading.
 //! It includes the edge environment for path evaluation, before path
 //! canonicalization.
-//! It does not look up rules or expand their commands.
+//! For an edge with local bindings it selects the command from the edge
+//! or a supplied rule table, before expanding the rule's command.
 
 use vstd::prelude::*;
 
@@ -293,6 +294,39 @@ pub open spec fn edge_env(
         } else {
             before(name)
         }
+    }
+}
+
+/// Whether one of the bindings has this name.
+pub open spec fn binds(bindings: Seq<(Seq<char>, Seq<Unit>)>, name: Seq<char>) -> bool {
+    exists|i: int| 0 <= i < bindings.len() && (#[trigger] bindings[i]).0 == name
+}
+
+/// The text of a local command is already evaluated. A rule command
+/// still needs expansion in the edge environment.
+pub enum CommandSource {
+    Edge(Seq<char>),
+    Rule(Seq<Unit>),
+}
+
+/// On an edge with bindings, ParseEdge looks up the rule and creates
+/// a child BindingEnv. For "command", EdgeEnv::LookupVariable uses
+/// LookupWithFallback: even an empty edge value wins over the rule.
+/// The table holds the command of each successfully parsed rule.
+/// See src/{manifest_parser,graph,eval_env}.cc in Ninja 1.10.0 and 1.13.2.
+pub open spec fn lookup_command(
+    edge: Statement,
+    rules: Map<Seq<char>, Seq<Unit>>,
+    file: spec_fn(Seq<char>) -> Seq<char>,
+) -> Option<CommandSource>
+    recommends edge.bindings.len() > 0,
+{
+    if !rules.dom().contains(edge.line.rule) {
+        None
+    } else if binds(edge.bindings, "command"@) {
+        Some(CommandSource::Edge(edge_env(edge.bindings, file)("command"@)))
+    } else {
+        Some(CommandSource::Rule(rules[edge.line.rule]))
     }
 }
 
