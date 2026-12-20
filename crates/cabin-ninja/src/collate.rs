@@ -21,7 +21,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use camino::Utf8Path;
 use serde::{Deserialize, Serialize};
 use vstd::prelude::*;
 
@@ -198,6 +197,8 @@ struct Rule {
 struct Named {
     #[serde(rename = "logical-name")]
     name: String,
+    #[serde(rename = "is-interface")]
+    is_interface: Option<bool>,
 }
 
 /// The request [`collate_modules`] reads for `action`, on one line.
@@ -249,6 +250,7 @@ struct Scanned<'a> {
     unit: &'a Unit,
     /// The module it declares, and the compiled interface of it.
     declares: Option<(String, &'a str)>,
+    internal_partition: bool,
     imports: Vec<String>,
 }
 
@@ -275,6 +277,7 @@ impl Scan {
         match result {
             Ok(source) => {
                 &&& source.unit == unit
+                &&& source.internal_partition == (names.len() > 0 && names[0].is_interface == Some(false))
                 &&& source.imports@.map_values(|s: String| s@) == required(self.rules@)
                 &&& match (source.declares, unit.interface) {
                     (None, None) => names.len() == 0,
@@ -342,7 +345,8 @@ impl Scan {
             (Some(module), Some(interface)) => Some((module.name.clone(), interface.as_str())),
             (None, None) => None,
         };
-        Ok(Scanned { unit, declares, imports })
+        let internal_partition = matches!(provided, Some(m) if matches!(m.is_interface, Some(false)));
+        Ok(Scanned { unit, declares, internal_partition, imports })
     }
 }
 
@@ -940,14 +944,13 @@ fn write(
         let declares = source.declares.as_ref();
         let declares = declares.map(|(name, interface)| (name.as_str(), *interface));
 
-        let imports: Vec<(&str, &Utf8Path)> = reads
+        let imports: Vec<_> = reads
             .iter()
-            .map(|(name, interface)| (name.as_str(), Utf8Path::new(interface)))
+            .map(|(name, interface)| (name.as_str(), interface.as_str()))
             .collect();
-        let map = request.format.map(
-            declares.map(|(name, interface)| (name, Utf8Path::new(interface))),
-            &imports,
-        );
+        let map = request
+            .format
+            .map(declares, source.internal_partition, &imports);
         write_if_changed(Path::new(&source.unit.map), map.as_bytes())?;
 
         dyndep.push_str("build ");
@@ -1437,7 +1440,7 @@ mod tests {
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
     use cabin_driver::CollateUnit;
-    use camino::Utf8PathBuf;
+    use camino::{Utf8Path, Utf8PathBuf};
 
     /// A target in `dir`: its sources, each with the module it
     /// declares and the modules it imports, as a scan reports them,
@@ -1528,6 +1531,46 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&action.units[0].map).unwrap(),
             format!("m {interface}\n")
+        );
+    }
+
+    #[test]
+    fn msvc_maps_follow_the_scan_and_quote_the_whole_reference() {
+        let dir = TempDir::new().unwrap();
+        let mut action = target(
+            &dir,
+            "my lib",
+            &[
+                ("part.cppm", Some("m:part"), &[]),
+                ("m.cppm", Some("m"), &["m:part"]),
+                ("main.cc", None, &["m"]),
+            ],
+            &[],
+        );
+        action.format = ModuleFormat::Msvc;
+        for unit in &mut action.units[..2] {
+            unit.interface = Some(action.format.interface_path(&unit.output));
+        }
+        dir.child("my lib/part.cppm.o.ddi")
+            .write_str(
+                r#"{"rules":[{"provides":[{"logical-name":"m:part","is-interface":false}]}]}"#,
+            )
+            .unwrap();
+        collate(&dir, &action).unwrap();
+        let part = action.units[0].interface.as_ref().unwrap();
+        let primary = action.units[1].interface.as_ref().unwrap();
+        let map = |i: usize| std::fs::read_to_string(&action.units[i].map).unwrap();
+        assert_eq!(
+            map(0),
+            format!("\u{feff}/internalPartition /ifcOutput \"{part}\"\n")
+        );
+        assert_eq!(
+            map(1),
+            format!("\u{feff}/interface /ifcOutput \"{primary}\"\n/reference \"m:part={part}\"\n")
+        );
+        assert_eq!(
+            map(2),
+            format!("\u{feff}/reference \"m={primary}\"\n/reference \"m:part={part}\"\n")
         );
     }
 

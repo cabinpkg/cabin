@@ -11,8 +11,9 @@ use vstd::prelude::*;
 
 #[cfg(verus_only)]
 use cabin_driver::dialect::{rsp_encodes, windows_rsp};
+use cabin_driver::lower::response_file_prefix;
 #[cfg(verus_only)]
-use cabin_driver::lower::{command_tool, edge_depfile, lemma_command_tool, lowers, words};
+use cabin_driver::lower::{edge_depfile, lowers, response_prefix, words};
 use cabin_driver::path_str;
 #[cfg(verus_only)]
 use cabin_driver::path_text;
@@ -45,8 +46,7 @@ use cabin_driver::lower::{lowerable, lowers_with_description, refuses};
 #[verus_verify]
 pub const DEPFILE_DEPS_PREFIX: &str = "cabin-depfile:";
 
-/// Longest archive or link command an edge spells inline; a longer one
-/// passes its arguments through a response file.  Windows'
+/// Longest inline archive, link or Windows MSVC module command. Windows'
 /// `CreateProcess` takes at most 32,767 characters, and on Linux Ninja's
 /// `/bin/sh -c <command>` cannot exec a single argument over 128 KiB;
 /// both limits keep headroom for the `cabin recreate` wrapper.  Other
@@ -693,8 +693,8 @@ spec fn bound_command(
     }
 }
 
-/// Quote the actual invocation for the host. Only long archive and link
-/// commands replace it with a second invocation referring to a response file.
+/// Quote the actual invocation for the host. For long commands whose
+/// driver supports it, quote the invocation with a response file instead.
 #[verifier::prophetic]
 spec fn launch<Q: Fn(&[String]) -> Result<String, NinjaError>>(
     action: BuildAction, edge: LoweredAction, dialect: Dialect, translate: bool,
@@ -705,7 +705,7 @@ spec fn launch<Q: Fn(&[String]) -> Result<String, NinjaError>>(
     exists|args: &[String], line: Result<String, NinjaError>| {
         &&& #[trigger] quote.ensures((args,), line)
         &&& words(args@) == argv
-        &&& if line matches Ok(inline) && (action is Archive || action is Link)
+        &&& if line matches Ok(inline) && can_use_response(action, edge, dialect, windows)
             && vstd::utf8::encode_utf8(inline@).len() > limit {
             exists|rsp: ResponseCommand, actual: &[String], printed: Result<String, NinjaError>| {
                 &&& #[trigger] uses_response(action, edge, dialect, windows, rsp)
@@ -1018,27 +1018,65 @@ struct ResponseCommand {
     bindings: Vec<(Variable, String)>,
 }
 
-/// The program stays on the command line. Only the arguments move to
-/// the response file beside the primary output, even for a COFF link
-/// with a second output.
+spec fn response_reference(arg: String) -> bool {
+    let bytes = vstd::utf8::encode_utf8(arg@);
+    bytes.len() > 0 && bytes[0] == b'@'
+}
+
+// cl does not expand nested response files. Keep user flags in place
+// when they already name another response file.
+fn has_response_file(args: &[String]) -> (found: bool)
+    ensures found == exists|i: int| 0 <= i < args.len() && response_reference(#[trigger] args@[i]),
+{
+    for arg in iter: args
+        invariant
+            forall|i: int| 0 <= i < iter.index() ==> !response_reference(#[trigger] args@[i]),
+    {
+        let bytes = arg.as_str().as_bytes();
+        if !bytes.is_empty() && bytes[0] == b'@' {
+            return true;
+        }
+    }
+    false
+}
+
+spec fn can_use_response(
+    action: BuildAction, edge: LoweredAction, dialect: Dialect, windows_host: bool,
+) -> bool {
+    let n = response_prefix(dialect, action, windows_host).len();
+    let tail = edge.command@.skip(n as int);
+    n > 0 && (action matches BuildAction::Compile(c) ==> {
+        &&& c.depfile is Some
+        &&& forall|i: int| 0 <= i < tail.len() ==> !response_reference(#[trigger] tail[i])
+    })
+}
+
+/// The tool and any module map stay on the command line. Only the tail
+/// moves to the response file. A compile uses its reserved depfile path
+/// only when the compiler writes no depfile.
 spec fn uses_response(
     action: BuildAction, edge: LoweredAction, dialect: Dialect, windows_host: bool,
     rsp: ResponseCommand,
 ) -> bool {
     let path = rsp.bindings@[0].1;
     let option = dialect == Dialect::GnuLike && windows_rsp(dialect, action, windows_host);
-    let tool = path_text(command_tool(action).unwrap());
+    let prefix = response_prefix(dialect, action, windows_host);
+    let n = prefix.len() as int;
     let reference = "@"@ + path@;
     &&& edge.outputs@.len() > 0
-    &&& edge.command@.len() > 0
+    &&& 0 < n <= edge.command@.len()
+    &&& words(edge.command@).take(n) == prefix
     &&& rsp.bindings@.len() > 0
-    &&& path@ == path_text(edge.outputs@[0]) + "+.rsp"@
-    &&& words(rsp.argv@) =~= if option {
-        seq![tool, "--rsp-quoting=windows"@, reference]
-    } else {
-        seq![tool, reference]
+    &&& match action {
+        BuildAction::Compile(c) => {
+            &&& edge.depfile is None
+            &&& c.depfile matches Some(reserved) && path@ == path_text(reserved)
+        },
+        _ => path@ == path_text(edge.outputs@[0]) + "+.rsp"@,
     }
-    &&& rsp_bindings(action, edge.inputs@, edge.command@.skip(1), dialect, windows_host, path, rsp.bindings@)
+    &&& words(rsp.argv@) =~= prefix
+        + (if option { seq!["--rsp-quoting=windows"@] } else { seq![] }) + seq![reference]
+    &&& rsp_bindings(action, edge.inputs@, edge.command@.skip(n), dialect, windows_host, path, rsp.bindings@)
 }
 
 fn response_command(
@@ -1051,7 +1089,7 @@ fn response_command(
 ) -> (rsp: Option<ResponseCommand>)
     ensures
         lowers(dialect, *action, *edge) ==> {
-            &&& (rsp is Some) == ((*action is Archive || *action is Link)
+            &&& (rsp is Some) == (can_use_response(*action, *edge, dialect, windows_host)
                 && inline.spec_bytes().len() > inline_limit)
             &&& rsp matches Some(command) ==> uses_response(*action, *edge, dialect, windows_host, command)
         },
@@ -1060,31 +1098,33 @@ fn response_command(
     if bytes.len() <= inline_limit {
         return None;
     }
-    let output = match action {
-        BuildAction::Archive(archive) => &archive.output,
-        BuildAction::Link(link) => &link.output,
-        _ => return None,
-    };
-    proof {
-        lemma_command_tool(dialect, *action);
-    }
-    if edge.command.is_empty() {
+    let mut argv = response_file_prefix(dialect, action, windows_host);
+    let n = argv.len();
+    if n == 0 || n > edge.command.len() || edge.outputs.is_empty() {
         return None;
     }
-
-    // `+` is outside the target-name grammar.
-    let mut path = path_str(output).to_owned();
-    path.push_str("+.rsp");
+    let tail = &edge.command[n..];
+    let path = if let BuildAction::Compile(c) = action {
+        if has_response_file(tail) {
+            return None;
+        }
+        // Source directory names can end in `+.rsp`. cl uses /showIncludes,
+        // leaving the plan's conflict-checked depfile path free.
+        path_str(c.depfile.as_ref()?).to_owned()
+    } else {
+        // `+` is outside the target-name grammar.
+        let mut path = path_str(&edge.outputs[0]).to_owned();
+        path.push_str("+.rsp");
+        path
+    };
     let mut reference = "@".to_owned();
     reference.push_str(path.as_str());
-    assert(words(edge.command@)[0] == edge.command@[0]@);
-    let mut argv = vec![edge.command[0].clone()];
     if let Some(option) = dialect.response_file_option(action, windows_host) {
         argv.push(option.to_owned());
     }
     argv.push(reference);
     let bindings = response_file_bindings(
-        action, &edge.inputs, &edge.command[1..], dialect, windows_host, path,
+        action, &edge.inputs, tail, dialect, windows_host, path,
     );
     Some(ResponseCommand { argv, bindings })
 }
@@ -1146,8 +1186,8 @@ spec fn rsp_body(dialect: Dialect, windows: bool, args: Seq<String>, out: Seq<ch
     exists|body: Seq<char>| #[trigger] rsp_encodes(windows, args, body) && out == header + body
 }
 
-/// Only Windows MSVC can use Ninja's host-quoted `$in_newline` for the
-/// first occurrence of the inputs. Otherwise the file holds all the arguments.
+/// Only archive and link rules on Windows MSVC expand `$in_newline`.
+/// A compile must keep its source in the response file.
 spec fn rsp_bindings(
     action: BuildAction,
     inputs: Seq<Utf8PathBuf>,
@@ -1158,7 +1198,7 @@ spec fn rsp_bindings(
     bindings: Seq<(Variable, String)>,
 ) -> bool {
     let windows = windows_rsp(dialect, action, windows_host);
-    let lines = windows_host && dialect == Dialect::Msvc;
+    let lines = windows_host && dialect == Dialect::Msvc && !(action is Compile);
     if lines && exists|k: int| input_run(args, inputs, k) {
         &&& bindings.len() == 3
         &&& bindings[0] == (Variable::RspFile, path)
@@ -1191,7 +1231,8 @@ fn response_file_bindings(
     ensures rsp_bindings(*build_action, inputs@, args@, dialect, windows_host, path, bindings@),
 {
     let mut head = dialect.response_file_header().to_owned();
-    let split = if windows_host && dialect.response_file_input_lines() {
+    let split = if windows_host && dialect.response_file_input_lines()
+        && !matches!(build_action, BuildAction::Compile(_)) {
         first_input_run(args, inputs)
     } else {
         None
@@ -2453,6 +2494,79 @@ mod tests {
             )),
             "{body}"
         );
+    }
+
+    #[test]
+    fn long_cl_commands_keep_the_module_map_outside_the_response_file() {
+        use cabin_core::{CxxStandard, LanguageStandard};
+        use cabin_driver::{ModuleCompile, ModuleFormat};
+
+        let driver = "C:/Program Files/VC/cl.exe";
+        let map = "C:/my build/m.obj.modmap";
+        for mode in [
+            CompileMode::Scan {
+                report: "C:/my build/m.obj.ddi".into(),
+                scanner: None,
+            },
+            CompileMode::Object,
+            CompileMode::SyntaxOnly {
+                stamp: "C:/my build/m.stamp".into(),
+            },
+        ] {
+            let scan = matches!(mode, CompileMode::Scan { .. });
+            let file = if scan {
+                "C:/my build/m.obj.ddi.d"
+            } else {
+                "C:/my build/m.obj.d"
+            };
+            let action = compile_with(|c| {
+                c.compiler = driver.into();
+                c.standard = LanguageStandard::Cxx(CxxStandard::Cxx20);
+                c.source = "C:/my src/m.cc".into();
+                c.object = "C:/my build/m.obj".into();
+                c.depfile = Some(file.into());
+                c.mode = mode;
+                c.modules = Some(Box::new(ModuleCompile {
+                    format: ModuleFormat::Msvc,
+                    map: map.into(),
+                    interface: None,
+                    dyndep: "C:/my build/app+modules.dd".into(),
+                }));
+            });
+            let edge = cabin_driver::lower(Dialect::Msvc, &action).unwrap();
+            let inline = windows_join(&edge.command).unwrap();
+            let rsp = response_command(&action, &edge, Dialect::Msvc, true, &inline, 0).unwrap();
+            assert!(edge.depfile.is_none());
+            let mut expected = vec![driver.to_owned()];
+            if !scan {
+                expected.push(format!("@{map}"));
+            }
+            let body = cabin_driver::join_args(true, &edge.command[expected.len()..]);
+            expected.push(format!("@{file}"));
+            assert_eq!(rsp.argv, expected);
+            let [
+                (Variable::Rspfile, path),
+                (Variable::RspfileContent, content),
+            ] = rsp.bindings.as_slice()
+            else {
+                panic!("expected a flat response file");
+            };
+            assert_eq!(path, file);
+            assert!(action.products().iter().any(|p| p.as_str() == path));
+            assert_eq!(content, &format!("\u{feff}{body}"));
+            assert!(!content.contains(map));
+
+            let mut with_flags = action;
+            let BuildAction::Compile(c) = &mut with_flags else {
+                unreachable!()
+            };
+            c.arguments.extra_flags.push("@my options.rsp".into());
+            let edge = cabin_driver::lower(Dialect::Msvc, &with_flags).unwrap();
+            let inline = windows_join(&edge.command).unwrap();
+            assert!(
+                response_command(&with_flags, &edge, Dialect::Msvc, true, &inline, 0).is_none()
+            );
+        }
     }
 
     #[test]

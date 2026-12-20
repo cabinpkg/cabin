@@ -24,7 +24,33 @@ fn module_compilers() -> Vec<[&'static str; 2]> {
         command_exists(cc) && which::which(cxx).is_ok_and(beside_cxx) && new_enough()
     };
     let found = KNOWN.into_iter().filter(usable);
-    found.map(|[cc, cxx, _]| [cc, cxx]).collect()
+    let mut compilers: Vec<_> = found.map(|[cc, cxx, _]| [cc, cxx]).collect();
+    if cfg!(windows) && msvc_modules() {
+        compilers.insert(0, ["cl", "cl"]);
+    }
+    eprintln!("named module compilers: {compilers:?}");
+    compilers
+}
+
+fn msvc_modules() -> bool {
+    let cl = which::which("cl")
+        .ok()
+        .or_else(|| cabin_toolchain::msvc_tool_path("cl"));
+    let supported = cl.is_some_and(|cl| {
+        let output = Command::new(cl).arg("--version").output().unwrap();
+        let banner = String::from_utf8_lossy(&output.stderr);
+        eprintln!("{banner}");
+        let compiler = cabin_core::parse_cxx_version_output(&banner);
+        compiler.kind == cabin_core::CompilerKind::Msvc
+            && compiler
+                .version
+                .is_some_and(|v| (v.major, v.minor) >= (19, Some(34)))
+    });
+    assert!(
+        supported || std::env::var_os("GITHUB_ACTIONS").is_none(),
+        "Windows CI requires cl 19.34 or later"
+    );
+    supported
 }
 
 fn write(dir: &Path, path: &str, body: &str) {
@@ -91,7 +117,7 @@ export std::string greet();
     write(
         dir,
         "greet/src/part.cppm",
-        "export module greet:part;\nexport inline int part() { return 2; }\n",
+        "export module greet:part;\nexport consteval int part() { return 2; }\n",
     );
     write(
         dir,
@@ -121,7 +147,7 @@ fn modules_build_rebuild_and_check_across_packages() {
     require_cxx_build_tools();
     let compilers = module_compilers();
     if compilers.is_empty() {
-        eprintln!("skipping: no LLVM Clang with clang-scan-deps and no GCC 14 or later on PATH");
+        eprintln!("skipping: no compiler with named module support");
         return;
     }
     for [cc, cxx] in compilers {
@@ -139,23 +165,23 @@ fn modules_build_rebuild_and_check_across_packages() {
                 .assert()
         };
 
-        cabin_in("build", &["run"])
+        cabin_in("build", &["run", "-j", "4"])
             .success()
-            .stdout(predicate::str::ends_with("\n42 2\n"));
+            .stdout(predicate::str::ends_with("\n42 2\n").normalize());
         cabin_in("build", &["-v", "build"])
             .success()
             .stdout(predicate::str::contains("ninja: no work to do."));
 
-        // `part` is inline, so only a recompile of what imports it
-        // changes what the program prints.
+        // Both callers evaluate `part` at compile time. Relinking with
+        // a new object alone cannot make either result change.
         write(
             &dir,
             "greet/src/part.cppm",
-            "export module greet:part;\nexport inline int part() { return 3; }\n",
+            "export module greet:part;\nexport consteval int part() { return 3; }\n",
         );
         cabin_in("build", &["run"])
             .success()
-            .stdout(predicate::str::ends_with("\n43 3\n"));
+            .stdout(predicate::str::ends_with("\n43 3\n").normalize());
 
         cabin_in("checked", &["check"]).success();
         write(
@@ -170,6 +196,161 @@ fn modules_build_rebuild_and_check_across_packages() {
     }
 }
 
+/// A header alone can change the required IFC. Force a command longer
+/// than CreateProcess accepts so a nested response file loses the map.
+#[cfg(windows)]
+#[test]
+fn msvc_rescans_imports_and_builds_internal_partitions() {
+    // The CI images have a discoverable toolset. Locally, keep the
+    // developer's environment so the probe and build select the same cl.
+    let discover = std::env::var_os("GITHUB_ACTIONS").is_some();
+    if !discover && !msvc_modules() {
+        eprintln!("skipping: no supported MSVC toolset");
+        return;
+    }
+    require_cxx_build_tools();
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let padding = "x".repeat(100);
+    let defines: Vec<_> = (0..320).map(|i| format!("PAD{i}={padding}")).collect();
+    let manifest = |defines: &[String]| {
+        format!(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++20"
+
+[target.app]
+type = "executable"
+sources = ["src/choice.ixx", "src/detail.cppm", "src/choice.ixx.obj+.rsp/other.cppm", "src/main.cc"]
+defines = {defines:?}
+"#
+        )
+    };
+    write(dir, "cabin.toml", &manifest(&defines));
+    write(
+        dir,
+        "src/detail.cppm",
+        "module choice:detail;\nint value() { return 1; }\n",
+    );
+    write(
+        dir,
+        "src/choice.ixx",
+        "export module choice;\nimport :detail;\nexport int answer() { return value(); }\n",
+    );
+    // Appending +.rsp to the first object's path would overwrite a directory.
+    write(
+        dir,
+        "src/choice.ixx.obj+.rsp/other.cppm",
+        "export module other;\nexport int answer() { return 2; }\n",
+    );
+    write(
+        dir,
+        "src/main.cc",
+        r#"#include <cstdio>
+#include "select.h"
+#if SELECT == 1 && defined(PAD319)
+import choice;
+#elif SELECT == 2
+import other;
+#else
+import missing;
+#endif
+int main() { std::printf("%d\n", answer()); }
+"#,
+    );
+    let path = std::env::var_os("PATH").unwrap();
+    let path =
+        std::env::join_paths(std::env::split_paths(&path).filter(|p| !p.join("cl.exe").is_file()))
+            .unwrap();
+    let app = |args: &[&str]| {
+        let mut cmd = cabin();
+        if discover {
+            cmd.env("PATH", &path)
+                .env_remove("INCLUDE")
+                .env_remove("LIB")
+                .env_remove("VCINSTALLDIR")
+                .env_remove("VSCMD_ARG_TGT_ARCH");
+        }
+        cmd.current_dir(dir)
+            .args(args)
+            .args(["--build-dir", "my build"])
+            .assert()
+    };
+    write(dir, "src/select.h", "#define SELECT 1\n");
+    app(&["run", "-j", "4"])
+        .success()
+        .stdout(predicate::str::ends_with("\n1\n").normalize());
+    let db = fs::read(dir.join("my build/dev/compile_commands.json")).unwrap();
+    let commands: Vec<serde_json::Value> = serde_json::from_slice(&db).unwrap();
+    assert_eq!(commands.len(), 4);
+    for command in &commands {
+        let object = command["output"].as_str().unwrap();
+        let args = command["arguments"].as_array().unwrap();
+        assert!(Path::new(object).is_file() && object.ends_with(".obj"));
+        let map = format!("@{object}.modmap");
+        assert!(args.iter().any(|arg| arg == map.as_str()));
+        let report = fs::read(format!("{object}.ddi")).unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&report).unwrap();
+        eprintln!("{} {} {report}", std::env::consts::ARCH, args[0]);
+        let source = command["file"].as_str().unwrap();
+        let provides = &report["rules"][0]["provides"][0];
+        if source.ends_with("choice.ixx") {
+            assert_eq!(provides["logical-name"], "choice");
+            assert_eq!(
+                report["rules"][0]["requires"][0]["logical-name"],
+                "choice:detail"
+            );
+        } else if source.ends_with("detail.cppm") {
+            assert_eq!(provides["logical-name"], "choice:detail");
+            assert_eq!(provides["is-interface"], false);
+        } else if source.ends_with("main.cc") {
+            assert_eq!(report["rules"][0]["requires"][0]["logical-name"], "choice");
+        }
+        assert_eq!(
+            Path::new(&format!("{object}.ifc")).is_file(),
+            !source.ends_with("main.cc")
+        );
+    }
+    app(&["-v", "build"])
+        .success()
+        .stdout(predicate::str::contains("ninja: no work to do."));
+    write(dir, "src/select.h", "#define SELECT 2\n");
+    app(&["run"])
+        .success()
+        .stdout(predicate::str::ends_with("\n2\n").normalize());
+    app(&["check"]).success();
+    write(dir, "src/select.h", "#define SELECT 3\n");
+    app(&["build"])
+        .failure()
+        .stdout(predicate::str::contains("imports the module `missing`"));
+
+    // Between Cabin's 24 KiB threshold and the Windows limit, keep the
+    // user's response file inline. Both scan and compile need PAD319.
+    write(dir, "my options.rsp", "/DPAD319\n");
+    let flags = format!("@{}", dir.join("my options.rsp").display());
+    let shorter = manifest(&defines[..230]);
+    write(
+        dir,
+        "cabin.toml",
+        &format!("{shorter}\n[profile]\ncxxflags = [{flags:?}]\n"),
+    );
+    write(dir, "src/select.h", "#define SELECT 1\n");
+    app(&["run"])
+        .success()
+        .stdout(predicate::str::ends_with("\n1\n").normalize());
+    // The compiler need not report the user's response file as an input.
+    write(dir, "my options.rsp", "/DPAD318_EXTRA\n");
+    app(&["clean"]).success();
+    for command in commands {
+        let object = command["output"].as_str().unwrap();
+        assert!(!Path::new(&format!("{object}.ifc")).exists());
+    }
+    app(&["build"])
+        .failure()
+        .stdout(predicate::str::contains("imports the module `missing`"));
+}
+
 /// What `cabin new --modules` writes builds as it is: a program that
 /// imports its module, and a library that is one.
 #[test]
@@ -177,7 +358,7 @@ fn module_scaffolds_build() {
     require_cxx_build_tools();
     let compilers = module_compilers();
     if compilers.is_empty() {
-        eprintln!("skipping: no LLVM Clang with clang-scan-deps and no GCC 14 or later on PATH");
+        eprintln!("skipping: no compiler with named module support");
         return;
     }
     for [cc, cxx] in compilers {
@@ -328,7 +509,7 @@ int main(void) {
                 .assert()
                 .success()
         };
-        cabin_app(&["run"]).stdout(predicate::str::ends_with("\n43\n"));
+        cabin_app(&["run"]).stdout(predicate::str::ends_with("\n43\n").normalize());
         // The build script's program is a run of Ninja of its own, and
         // the script runs outside of both.
         let unchanged = cabin_app(&["-v", "build"]);
@@ -344,7 +525,7 @@ int main(void) {
 }
 
 /// A precompiled header serves a source that imports a module with
-/// Clang, and none with GCC, which reads none in a compile that uses
+/// Clang and MSVC, and none with GCC, which reads none in a compile that uses
 /// modules and which Cabin reports; neither falls back to the header
 /// as text, and the program runs the same with `--no-pch`.
 #[test]
@@ -403,14 +584,14 @@ int main() { std::printf("%d %d\n", answer(), prefixed); }
                 .success()
         };
         let expected = if gcc { "42 0\n" } else { "42 1\n" };
-        let output = run(&[]).stdout(predicate::str::ends_with(expected));
+        let output = run(&[]).stdout(predicate::str::ends_with(expected).normalize());
         let stderr = String::from_utf8_lossy(&output.get_output().stderr).into_owned();
         assert_eq!(
             stderr.contains("which no compile reads"),
             gcc,
             "{cc}: {stderr}"
         );
-        run(&["--no-pch"]).stdout(predicate::str::ends_with("42 0\n"));
+        run(&["--no-pch"]).stdout(predicate::str::ends_with("42 0\n").normalize());
     }
 }
 

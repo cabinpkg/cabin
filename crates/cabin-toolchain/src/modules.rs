@@ -1,8 +1,11 @@
 //! Whether, and how, a detected C++ compiler builds C++ modules.
 
 use camino::{Utf8Path, Utf8PathBuf};
+#[cfg(verus_only)]
+use vstd::prelude::SpecOrd;
+use vstd::prelude::verus;
 
-use cabin_core::{CompilerKind, ToolchainDetectionReport};
+use cabin_core::{CompilerIdentity, CompilerKind, ToolchainDetectionReport};
 use cabin_driver::{ModuleFormat, ModuleSupport};
 
 /// How `report`'s C++ compiler builds C++ modules, or the reason it
@@ -10,8 +13,8 @@ use cabin_driver::{ModuleFormat, ModuleSupport};
 ///
 /// The oldest versions are the ones whose scanner writes the P1689
 /// format: Clang 16 with `clang-scan-deps`, which is a separate
-/// program some installations leave out, and GCC 14.  A version Cabin
-/// could not read is taken to be new enough.
+/// program some installations leave out, GCC 14 and MSVC 19.34.
+/// Only Clang and GCC accept an unknown version.
 ///
 /// # Errors
 /// See above.
@@ -54,12 +57,32 @@ pub fn module_support(report: &ToolchainDetectionReport) -> Result<ModuleSupport
             "Apple Clang comes without `clang-scan-deps`, which finds the modules a source imports; use LLVM's Clang or GCC"
                 .to_owned(),
         ),
-        CompilerKind::Msvc | CompilerKind::ClangCl => {
-            Err("Cabin builds C++ modules with Clang and GCC only".to_owned())
-        }
+        CompilerKind::Msvc | CompilerKind::ClangCl => msvc_support(&cxx.identity).map_err(str::to_owned),
         CompilerKind::Unknown => Err("Cabin does not know its C++ compiler".to_owned()),
     }
 }
+
+verus! {
+
+// Earlier /scanDependencies versions do not reliably distinguish
+// interface and internal partitions in the P1689 report.
+fn msvc_support(compiler: &CompilerIdentity) -> (result: Result<ModuleSupport, &'static str>)
+    ensures
+        result is Ok <==> compiler.kind is Msvc && (compiler.version matches Some(v)
+            && (v.major > 19 || (v.major == 19 && (v.minor matches Some(m) && m >= 34)))),
+        result matches Ok(s) ==> s.format is Msvc && s.scanner is None && s.scan_compiler is None,
+{
+    if !matches!(compiler.kind, CompilerKind::Msvc) {
+        return Err("Cabin does not support C++ modules with clang-cl");
+    }
+    if matches!(&compiler.version, Some(v) if v.major > 19
+        || (v.major == 19 && matches!(v.minor, Some(m) if m >= 34))) {
+        return Ok(ModuleSupport { format: ModuleFormat::Msvc, scanner: None, scan_compiler: None });
+    }
+    Err("C++ modules require MSVC 19.34 (Visual Studio 2022 17.4) or later")
+}
+
+} // verus!
 
 /// The `clang-scan-deps` of the Clang at `compiler`: beside it under
 /// its version suffix (`clang++-18` has `clang-scan-deps-18`), or
@@ -90,6 +113,37 @@ mod tests {
 
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
+
+    #[test]
+    fn msvc_scans_require_a_known_toolset_and_microsoft_driver() {
+        let support = |compiler: &CompilerIdentity| {
+            let ar = cabin_core::parse_ar_version_output("GNU ar 2.40");
+            module_support(&ToolchainDetectionReport {
+                cxx: Some(cabin_core::ToolDetection {
+                    path: "cl.exe".into(),
+                    capabilities: cabin_core::derive_cxx_capabilities(compiler),
+                    identity: compiler.clone(),
+                }),
+                cc: None,
+                ar: cabin_core::ToolDetection {
+                    path: "ar".into(),
+                    capabilities: cabin_core::derive_ar_capabilities(&ar),
+                    identity: ar,
+                },
+            })
+        };
+        let mut cl = cabin_core::parse_cxx_version_output(
+            "Microsoft (R) C/C++ Optimizing Compiler Version 19.34.31937 for x64",
+        );
+        assert_eq!(support(&cl).unwrap().format, ModuleFormat::Msvc);
+        cl.kind = CompilerKind::ClangCl;
+        assert!(support(&cl).unwrap_err().contains("clang-cl"));
+        cl.kind = CompilerKind::Msvc;
+        cl.version.as_mut().unwrap().minor = Some(33);
+        assert!(support(&cl).unwrap_err().contains("19.34"));
+        cl.version = None;
+        assert!(support(&cl).is_err());
+    }
 
     /// The scanner is found beside the compiler under the compiler's
     /// version suffix, and beside what an unversioned link leads to.

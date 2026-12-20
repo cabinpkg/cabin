@@ -117,12 +117,19 @@ Toolchains:
 | --- | --- |
 | LLVM Clang 16 or later, with its `clang-scan-deps` beside `clang++` or beside the file `clang++` links to | Built.  CI tests Clang 18 on Linux and Clang 20 on macOS. |
 | GCC 14 or later | Built.  CI tests GCC 14 on Linux. |
+| MSVC `cl.exe` 19.34 or later (Visual Studio 2022 17.4 or later) | Built on Windows with the compiler's `/scanDependencies` scanner. |
 | Apple Clang | Refused: Xcode ships no `clang-scan-deps`. |
-| MSVC `cl`, `clang-cl` | Refused: not implemented. |
+| `clang-cl` | Unsupported.  Use `cl.exe` on Windows. |
 
-A refusal is a planning error that names the target and the reason, before anything compiles.  On
-Windows no toolchain is tested: MinGW-w64 GCC and the `clang++` driver take the same path as on
-Unix, untested.
+A refusal is a planning error that names the target and the reason before anything compiles.
+On Windows, prefer the [default MSVC toolchain](installation.md). Cabin must be able to read
+its version. MinGW-w64 GCC and the `clang++` driver take the same path as on Unix and are
+untested for modules on Windows.
+
+With `cl.exe`, set `cxx-standard = "c++20"`. Use `.ixx` or `.cppm` for a module interface and `.cppm` for an internal
+partition. Cabin writes a compiled interface (`.obj.ifc`) beside each provider's object in
+the selected build profile. The compiler's scan determines which interfaces a source needs,
+including partitions. Leave `/ifcOutput` and `/reference` to Cabin.
 
 What else changes for a target whose sources are scanned:
 
@@ -134,8 +141,9 @@ What else changes for a target whose sources are scanned:
   since a check of a source that imports a module reads the compiled interface only that compile
   writes.  For the same reason a build of a `library` alone compiles the module sources of its
   dependencies, which its archive holds nothing of.
-- `compile_commands.json` names, per compile, a module map file (`@<object>.modmap`) that a build
-  writes.  [`cabin tidy`](tidy.md) therefore checks such a target only after a `cabin build` with
+- `compile_commands.json` names a module map that the build writes for each compile
+  (`@<object>.modmap` with Clang and MSVC, `-fmodule-mapper=<object>.modmap` with GCC).
+  [`cabin tidy`](tidy.md) therefore checks such a target only after a `cabin build` with
   a Clang whose compiled interfaces `clang-tidy` reads, which means the same LLVM release.
 
 ### Assembly sources
@@ -545,8 +553,8 @@ Some compiles do without the header:
 - a C++ module interface unit (`.cppm` and the other module extensions), since nothing may come
   ahead of a module's declaration;
 - with GCC, every compile of a target that uses [C++ modules](#c-modules), since GCC reads no
-  precompiled header in a compile with modules enabled.  With Clang, a source that imports a
-  module reads the precompiled header, and so does its scan;
+  precompiled header in a compile with modules enabled.  With Clang and MSVC, a source that
+  imports a module reads the precompiled header, and so does its scan;
 - every compile, when Cabin does not know how the compiler precompiles a header.
 
 `--verbose` names each source that compiles without the declared header and why.  A header that
@@ -557,7 +565,8 @@ no compile reads at all is a warning, and nothing is precompiled for it.
 of a source that imports a module is the exception: it compiles with the precompiled form, as the
 build does.  Under `--no-pch` neither has a prefix.
 
-A [compiler wrapper](compiler-cache.md) still runs these compiles, with one exception: with GCC,
+Cabin skips the [compiler wrapper](compiler-cache.md) for sources it scans for
+[C++ modules](#c-modules), even when they read a precompiled header.  With GCC,
 a wrapper other than `ccache` (one whose file name, less `.exe`, is not `ccache`) is left off the
 compile that writes a precompiled header and off the sources that read it, in `cabin check` too.
 What GCC preprocesses for such a source names the precompiled file and holds none of it, and

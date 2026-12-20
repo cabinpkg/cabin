@@ -3,11 +3,9 @@ mod names;
 
 use crate::error::BuildError;
 use crate::{CompileCommand, LibraryExport, PlannedStandardError, StandardViolation};
-#[cfg(verus_only)]
-use cabin_core::language_standard::msvc_has_std;
 use cabin_core::{ResolvedToolchain, SourceLanguage, Target, TargetKind, macro_name};
 #[cfg(verus_only)]
-use cabin_driver::lower::{compile_argv_words, words};
+use cabin_driver::lower::{compile_argv_words, compile_lowerable, words};
 use cabin_driver::{CompileAction, Dialect, PchUse, compile_argv};
 use cabin_workspace::PackageGraph;
 #[cfg(verus_only)]
@@ -939,8 +937,7 @@ pub(super) fn record_command(
         ({
             let original = *old(compile);
             let after = final(commands)@;
-            if dialect is Msvc && (original.mode is Scan || !msvc_has_std(original.standard)
-                || original.gnu_extensions) {
+            if !compile_lowerable(dialect, database_compile(original)) {
                 after == old(commands)@
             } else {
                 &&& after.len() == old(commands)@.len() + 1
