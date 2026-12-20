@@ -17,6 +17,8 @@ use cabin_driver::dialect::{arg_texts, rsp_line};
 use cabin_driver::join_args;
 
 use crate::error::NinjaError;
+#[cfg(verus_only)]
+use crate::escape::{bad, has_bad};
 use crate::trusted::unquotable_argument;
 
 verus! {
@@ -64,50 +66,62 @@ pub open spec fn command_splits_to(line: Seq<char>, args: Seq<Seq<char>>) -> boo
     }
 }
 
-proof fn lemma_slashes_no_nul(k: nat)
-    ensures !rep('\\', k).contains('\0'),
+proof fn lemma_slashes(k: nat, c: char)
+    requires bad(c),
+    ensures !rep('\\', k).contains(c),
     decreases k,
 {
     broadcast use vstd::seq_lib::lemma_seq_concat_contains_all_elements;
     if k > 0 {
-        lemma_slashes_no_nul((k - 1) as nat);
+        lemma_slashes((k - 1) as nat, c);
     }
 }
 
-proof fn lemma_body_no_nul(s: Seq<char>, k: nat)
-    requires !s.contains('\0'),
-    ensures !body(s, k).contains('\0'),
+proof fn lemma_body(s: Seq<char>, k: nat, c: char)
+    requires bad(c),
+    ensures body(s, k).contains(c) == s.contains(c),
     decreases s.len(),
 {
     broadcast use vstd::seq_lib::lemma_seq_concat_contains_all_elements;
     if s.len() == 0 {
-        lemma_slashes_no_nul(2 * k);
+        lemma_slashes(2 * k, c);
     } else {
-        vstd::seq_lib::lemma_seq_skip_contains(s, 1, '\0');
+        assert(s =~= seq![s[0]] + s.skip(1));
         if s[0] == '\\' {
-            lemma_body_no_nul(s.skip(1), k + 1);
+            lemma_body(s.skip(1), k + 1, c);
         } else {
-            lemma_slashes_no_nul(if s[0] == '"' { 2 * k + 1 } else { k });
-            lemma_body_no_nul(s.skip(1), 0);
+            lemma_slashes(if s[0] == '"' { 2 * k + 1 } else { k }, c);
+            lemma_body(s.skip(1), 0, c);
         }
     }
 }
 
-proof fn lemma_line_no_nul(args: Seq<Seq<char>>)
-    requires forall|i: int| 0 <= i < args.len() ==> !(#[trigger] args[i]).contains('\0'),
-    ensures !rsp_line(true, args).contains('\0'),
+// A character Ninja cannot spell in a binding survives quoting exactly
+// when it occurs in an argument, including the program name.
+proof fn lemma_line(args: Seq<Seq<char>>, c: char)
+    requires bad(c),
+    ensures
+        rsp_line(true, args).contains(c) == (exists|i: int|
+            0 <= i < args.len() && (#[trigger] args[i]).contains(c)),
     decreases args.len(),
 {
     broadcast use vstd::seq_lib::lemma_seq_concat_contains_all_elements;
     if args.len() > 0 {
-        lemma_body_no_nul(args[0], 0);
-        assert(!quoted(args[0]).contains('\0'));
+        lemma_body(args[0], 0, c);
+        assert(quoted(args[0]).contains(c) == args[0].contains(c));
         if args.len() > 1 {
-            assert forall|i: int| 0 <= i < args.skip(1).len() implies
-                !(#[trigger] args.skip(1)[i]).contains('\0') by {
-                assert(args.skip(1)[i] == args[i + 1]);
+            lemma_line(args.skip(1), c);
+            assert forall|i: int| 0 <= i < args.len() && (#[trigger] args[i]).contains(c)
+                implies rsp_line(true, args).contains(c) by {
+                if i > 0 {
+                    assert(args.skip(1)[i - 1] == args[i]);
+                }
             }
-            lemma_line_no_nul(args.skip(1));
+            if rsp_line(true, args.skip(1)).contains(c) {
+                let j = choose|j: int| 0 <= j < args.skip(1).len()
+                    && (#[trigger] args.skip(1)[j]).contains(c);
+                assert(args[j + 1] == args.skip(1)[j]);
+            }
         }
     }
 }
@@ -213,6 +227,7 @@ fn contains_nul(arg: &str) -> (nul: bool)
 /// the arguments, in order, under the model's rules for arguments
 /// (`splits_to`). With a program satisfying `program_name` it also
 /// splits back under the separate first-token rule (`command_splits_to`).
+/// The line has a CR or LF exactly when an argument does.
 pub fn windows_join(args: &[String]) -> (r: Result<String, NinjaError>)
     ensures
         match r {
@@ -221,6 +236,8 @@ pub fn windows_join(args: &[String]) -> (r: Result<String, NinjaError>)
                 &&& out@ == rsp_line(true, arg_texts(args@))
                 &&& splits_to(out@, arg_texts(args@))
                 &&& !has_nul(out@)
+                &&& has_bad(out@) == (exists|i: int|
+                    0 <= i < args@.len() && has_bad((#[trigger] args@[i])@))
                 &&& args@.len() > 0 && program_name(args@[0]@)
                     ==> command_splits_to(out@, arg_texts(args@))
             },
@@ -242,10 +259,23 @@ pub fn windows_join(args: &[String]) -> (r: Result<String, NinjaError>)
     let line = join_args(true, args);
     proof {
         let words = arg_texts(args@);
-        assert forall|j: int| 0 <= j < words.len() implies !(#[trigger] words[j]).contains('\0') by {
-            assert(words[j] == args@[j]@);
+        lemma_line(words, '\0');
+        lemma_line(words, '\r');
+        lemma_line(words, '\n');
+        assert forall|i: int| 0 <= i < args@.len() && has_bad((#[trigger] args@[i])@)
+            implies has_bad(line@) by {
+            assert(words[i] == args@[i]@);
         }
-        lemma_line_no_nul(words);
+        assert forall|i: int| 0 <= i < words.len() implies {
+            &&& !has_nul(#[trigger] words[i])
+            &&& has_bad(words[i]) ==> exists|j: int|
+                0 <= j < args@.len() && has_bad((#[trigger] args@[j])@)
+        } by {
+            assert(words[i] == args@[i]@);
+        }
+        assert(!has_nul(line@));
+        assert(has_bad(line@) == (exists|j: int|
+            0 <= j < args@.len() && has_bad((#[trigger] args@[j])@)));
         if words.len() > 0 && program_name(words[0]) {
             lemma_command(line@, words);
         }
