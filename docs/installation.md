@@ -50,7 +50,7 @@ it backs:
 | Tool | Required by | Override |
 | --- | --- | --- |
 | C++ compiler - GCC/Clang (`c++`, `clang++`, `g++`) on Unix; MSVC (`cl`) on Windows | `cabin build` / `cabin run` / `cabin test` / `cabin tidy` when the selected targets contain C++ sources | `CXX` |
-| C compiler - GCC/Clang (`cc`, `clang`, `gcc`) on Unix; MSVC (`cl`) on Windows | the same commands when the selected targets contain `.c` sources | `CC` |
+| C compiler - GCC/Clang (`cc`, `clang`, `gcc`) on Unix; MSVC (`cl`) on Windows | the same commands for `.c` sources, or [Objective-C](targets.md) with a compatible driver | `CC` |
 | Static-library archiver - `ar` on Unix; `lib` on Windows | `cabin build` / `cabin run` / `cabin test` / `cabin tidy` / `cabin metadata` / `cabin explain build-config` | `AR` |
 | Ninja (≥ 1.10; ≥ 1.11 to build [C++ modules](targets.md#c-modules)) | `cabin build` / `cabin run` / `cabin test` | `NINJA` |
 | `pkg-config` | builds in which a build script reports a [`pkg-config` line](system-dependencies.md) | `CABIN_PKG_CONFIG` |

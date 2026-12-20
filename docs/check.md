@@ -75,9 +75,10 @@ Without a package selection flag, `cabin check` uses the
 
 ## What gets checked
 
-Cabin syntax-checks C and C++ sources in the selected packages.  Headers from header-only targets,
-dependencies, and [foundation ports](foundation-ports.md) are checked where those sources include
-them.  Cabin skips assembly and ordinary implementation files of unselected dependencies.
+Cabin syntax-checks C, Objective-C and C++ sources in the selected packages.  Headers from
+header-only targets, dependencies, and [foundation ports](foundation-ports.md) are checked where
+those sources include them.  Cabin skips assembly and ordinary implementation files of unselected
+dependencies.
 
 Some inputs require a build even during a check.
 

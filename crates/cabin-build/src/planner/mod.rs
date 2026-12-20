@@ -1038,6 +1038,18 @@ fn emit_actions(
                         .standard,
                 ),
             };
+            // A different standard cannot make this driver compile Objective-C.
+            // Report the language first if the compile survives check pruning.
+            let unsupported_objc = sources::unsupported_objective_c(&ps.abs_source, req.dialect);
+            if unsupported_objc {
+                standard_violations.push(StandardViolation {
+                    object: ps.object.clone(),
+                    error: PlannedStandardError::ObjectiveCUnsupported {
+                        target: format_target_id(tid, req.graph),
+                        path: ps.abs_source.clone(),
+                    },
+                });
+            }
             // An MSVC-dialect compile whose standard has no stable
             // `/std:` flag cannot be lowered.  Record the violation
             // instead of failing eagerly: the `cabin check` rewrite
@@ -1140,7 +1152,7 @@ fn emit_actions(
                     .iter()
                     .find(|(language, _)| *language == ps.language)
                     .map(|(_, format)| *format);
-                let unread = match format {
+                let unread = sources::objective_c_pch_reason(&ps.abs_source).or(match format {
                     None => Some("Cabin does not know how its compiler precompiles a header"),
                     Some(PchFormat::Gcc) if modular => {
                         Some("GCC reads no precompiled header in a compile that uses C++ modules")
@@ -1148,7 +1160,7 @@ fn emit_actions(
                     // Nothing comes ahead of a module's declaration.
                     Some(_) if importable => Some("it is a C++ module interface"),
                     Some(_) => None,
-                };
+                });
                 if let (None, Some(format)) = (unread, format) {
                     // A forced include would land ahead of the header in
                     // the precompile and after it everywhere else.
@@ -1254,12 +1266,14 @@ fn emit_actions(
             } else {
                 None
             };
-            record_command(
-                &mut compile_commands,
-                profile_dir.to_path_buf(),
-                req.dialect,
-                &mut compile,
-            );
+            if !unsupported_objc {
+                record_command(
+                    &mut compile_commands,
+                    profile_dir.to_path_buf(),
+                    req.dialect,
+                    &mut compile,
+                );
+            }
             // Only after the database entry, which keeps `/showIncludes`:
             // clang-tidy drops that from a database command but not
             // `/clang:-MD`, whose depfile it would write.  A compiler

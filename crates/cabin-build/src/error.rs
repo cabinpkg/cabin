@@ -305,7 +305,7 @@ pub enum BuildError {
     /// A target carries a source whose extension does not match
     /// any of Cabin's recognized C/C++ extensions.
     #[error(
-        "target {target:?} has source `{path}` with an unrecognized extension; supported extensions are .c (C), .cc / .cpp / .cxx / .c++ / .C (C++), .cppm / .ccm / .cxxm / .c++m / .ixx (C++ module), .S (GNU assembly), and .asm (MASM)"
+        "target {target:?} has source `{path}` with an unrecognized extension; supported extensions are .c (C), .m (Objective-C), .cc / .cpp / .cxx / .c++ / .C (C++), .cppm / .ccm / .cxxm / .c++m / .ixx (C++ module), .S (GNU assembly), and .asm (MASM)"
     )]
     UnrecognizedSourceExtension { target: String, path: Utf8PathBuf },
 
@@ -388,6 +388,11 @@ pub enum PlannedStandardError {
         second: String,
     },
 
+    #[error(
+        "target {target:?} has Objective-C source `{path}`, which needs a GCC or Clang driver with Objective-C support"
+    )]
+    ObjectiveCUnsupported { target: String, path: Utf8PathBuf },
+
     /// An assembly source whose syntax the active toolchain cannot
     /// assemble: GNU `.S` needs GCC/Clang, MASM `.asm` needs MSVC.
     #[error(
@@ -455,6 +460,10 @@ impl Clone for PlannedStandardError {
                 name: name.clone(),
                 first: first.clone(),
                 second: second.clone(),
+            },
+            Self::ObjectiveCUnsupported { target, path } => Self::ObjectiveCUnsupported {
+                target: target.clone(),
+                path: path.clone(),
             },
             Self::AssemblyNeedsToolchain {
                 target,
