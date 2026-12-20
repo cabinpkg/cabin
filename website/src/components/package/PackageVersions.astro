@@ -18,7 +18,7 @@ const { versions, currentVersion } = Astro.props;
     <ul class="space-y-2">
         {
             versions.map((item) => (
-                <li class="flex items-center justify-between gap-3">
+                <li class="flex items-center justify-between gap-3 wrap-anywhere">
                     {item.version === currentVersion ? (
                         <span
                             aria-current="page"
@@ -34,7 +34,7 @@ const { versions, currentVersion } = Astro.props;
                             {item.version}
                         </a>
                     )}{" "}
-                    {item.isLatest && <Badge tone="muted">latest</Badge>}
+                    {item.isLatest && <Badge class="shrink-0" tone="muted">latest</Badge>}
                 </li>
             ))
         }

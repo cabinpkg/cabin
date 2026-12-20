@@ -164,7 +164,7 @@ const searchInputClass =
         <template id="search-hit-template">
             <li>
                 <a
-                    class="flex flex-wrap items-baseline gap-x-3 rounded-md border border-line bg-night-raised px-4 py-3 transition-colors hover:border-steel"
+                    class="flex flex-wrap items-baseline gap-x-3 wrap-anywhere rounded-md border border-line bg-night-raised px-4 py-3 transition-colors hover:border-steel"
                     data-slot="link"
                 >
                     <span
@@ -185,7 +185,7 @@ const searchInputClass =
         <template id="package-template">
             <li>
                 <article class="rounded-md border border-line bg-night-raised p-5">
-                    <div class="flex flex-wrap items-baseline gap-x-3">
+                    <div class="flex flex-wrap items-baseline gap-x-3 wrap-anywhere">
                         <h3
                             class="font-mono text-lg font-semibold text-steel"
                             data-slot="name"
@@ -203,7 +203,7 @@ const searchInputClass =
         </template>
         <template id="version-template">
             <li
-                class="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line py-2.5 first:border-t-0 first:pt-1"
+                class="flex flex-wrap items-center gap-x-3 gap-y-1 wrap-anywhere border-t border-line py-2.5 first:border-t-0 first:pt-1"
             >
                 <code class="font-mono text-sm" data-slot="version"></code>
                 <code class="font-mono text-xs text-ink-faint" data-slot="revision"></code>

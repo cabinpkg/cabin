@@ -59,7 +59,7 @@ import Badge from "../../components/ui/Badge.astro";
 
         <template id="package-version-template">
             <li
-                class="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line py-2.5 first:border-t-0 first:pt-1"
+                class="flex flex-wrap items-center gap-x-3 gap-y-1 wrap-anywhere border-t border-line py-2.5 first:border-t-0 first:pt-1"
             >
                 <code class="font-mono text-sm" data-slot="version"></code>
                 <code class="font-mono text-xs text-ink-faint" data-slot="revision"></code>
@@ -75,7 +75,7 @@ import Badge from "../../components/ui/Badge.astro";
             </li>
         </template>
         <template id="package-dependency-template">
-            <li class="flex flex-wrap items-baseline gap-x-3">
+            <li class="flex flex-wrap items-baseline gap-x-3 wrap-anywhere">
                 <a
                     class="font-mono text-sm text-steel hover:underline"
                     data-slot="link"
@@ -86,7 +86,7 @@ import Badge from "../../components/ui/Badge.astro";
             </li>
         </template>
         <template id="package-dependent-template">
-            <li class="flex flex-wrap items-baseline gap-x-3">
+            <li class="flex flex-wrap items-baseline gap-x-3 wrap-anywhere">
                 <a
                     class="font-mono text-sm text-steel hover:underline"
                     data-slot="link"></a>

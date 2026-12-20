@@ -32,7 +32,7 @@ const { pack } = Astro.props;
     contentClass="container-shell max-w-6xl py-10"
 >
     <header class="mb-6">
-        <h1 class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h1 class="flex flex-wrap items-baseline gap-x-3 gap-y-1 wrap-anywhere">
             <a
                 href={getPackageVersionHref(pack.name, pack.version)}
                 class="font-mono text-lg font-semibold text-steel hover:text-steel-bright"
