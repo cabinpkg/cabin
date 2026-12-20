@@ -22,6 +22,7 @@ guarded-modules = [
   "cabin-ninja/reads",
   "cabin-ninja/statement",
   "cabin-package/scaffold/template",
+  "cabin-workspace/selection/dev",
   "cabin-workspace/topo",
   "xtask-verify/coverage",
 ]

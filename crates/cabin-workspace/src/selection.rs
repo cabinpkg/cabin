@@ -14,6 +14,10 @@ use vstd::prelude::*;
 use crate::error::WorkspaceError;
 use crate::graph::PackageGraph;
 
+#[verus_verify]
+mod dev;
+pub use dev::dev_primaries;
+
 /// Selection mode the user requested.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectionMode {
