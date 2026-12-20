@@ -195,12 +195,16 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+          # The checked merge can have more than one queued PR above its base.
+          fetch-depth: 0
       - uses: actions-rust-lang/setup-rust-toolchain@v2.0.1
         with:
           cache: false
           rustflags: ""
 
       - name: Check the proofs
+        env:
+          VERUS_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: cargo verify
 
   # Branch protection pins this aggregate: a skipped matrix job never

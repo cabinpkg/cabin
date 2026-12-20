@@ -17,6 +17,7 @@ pub mod loader;
 pub mod patch;
 pub mod selection;
 pub mod standards;
+#[vstd::prelude::verus_verify]
 pub mod topo;
 
 pub use discovery::{DiscoveredManifest, discover_workspace_root};

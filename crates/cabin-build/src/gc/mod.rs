@@ -56,7 +56,9 @@ use crate::graph::BuildGraph;
 
 mod clock;
 mod lock;
+#[verus_verify]
 mod select;
+#[verus_verify]
 mod stamp;
 #[cfg(test)]
 mod tests;

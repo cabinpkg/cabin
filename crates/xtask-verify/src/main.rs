@@ -1,17 +1,24 @@
 //! `cargo verify`: checks the Verus proofs of every package that opts
-//! in, with the pinned Verus release.
+//! in, with the pinned Verus release. For the guarded modules in this
+//! crate's manifest, match each executable contract to Verus's results.
+//! Reviewers still check its strength and decisions in unguarded glue.
 //!
 //! The release for this host is fetched once into `target/verus/` and
 //! checked against its digest.  Arguments go on to Verus, as in
 //! `cargo verify --expand-errors`.
 
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use sha2::Digest as _;
+
+#[vstd::prelude::verus_verify]
+mod coverage;
+mod guard;
+mod items;
 
 /// The Verus release.  The workspace's `vstd` requirement is the one
 /// this release names, which `--check-toolchain` checks.
@@ -21,7 +28,7 @@ const TOOLCHAIN: &str = "1.100.1";
 
 fn main() -> ExitCode {
     match run() {
-        Ok(code) => code,
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error:#}");
             ExitCode::FAILURE
@@ -29,49 +36,60 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<ExitCode> {
+fn run() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let packages = opted_in(&root)?;
+    let metadata = metadata(&root)?;
+    let packages = verified(&metadata)?;
     ensure!(
         !packages.is_empty(),
         "no package sets `package.metadata.verus.verify`, so Verus would check nothing"
     );
+    let base = guard::base(&root)?;
+    let required = guard::required(&root, &metadata, base.as_deref())?;
     let target = root.join("target");
     let verus = installed(&target.join("verus"))?;
     let cargo_verus = verus.join(format!("cargo-verus{}", std::env::consts::EXE_SUFFIX));
     // Verus's own toolchain builds the proof, whichever one the
     // workspace pins.
-    let status = Command::new("rustup")
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let output = Command::new("rustup")
         .args(["run", "--install", TOOLCHAIN])
         .arg(cargo_verus)
         .args(["verify", "--locked"])
         .args(packages.iter().flat_map(|package| ["--package", package]))
         .args(["--check-toolchain", "--fwd-verus-args-to", "roots"])
         // Outside the trusted module, an assumption is an error.
-        .args(["--", "--no-cheating"])
-        .args(std::env::args_os().skip(1))
+        .args(["--", "--no-cheating", "--output-json", "--time-expanded"])
+        .args(
+            args.iter()
+                .filter(|arg| *arg != "--output-json" && *arg != "--time-expanded"),
+        )
         // The workspace toolchain's cargo, set by the `cargo run` above this.
         .env_remove("CARGO")
         .env("CARGO_TARGET_DIR", target.join("verify"))
         .current_dir(&root)
-        .status()
+        .stderr(Stdio::inherit())
+        .output()
         .context("run cargo-verus through rustup")?;
-    Ok(if status.success() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    if args
+        .iter()
+        .any(|arg| arg == "--output-json" || arg == "--time-expanded")
+    {
+        std::io::stdout().write_all(&output.stdout)?;
+    }
+    guard::check(&required, &output)?;
+    eprintln!("Verus checked the proofs and all guarded production functions");
+    Ok(())
 }
 
-/// The packages that ask Verus to verify them.
-fn opted_in(root: &Path) -> Result<Vec<String>> {
+fn metadata(root: &Path) -> Result<serde_json::Value> {
     let out = Command::new("cargo")
         .args(["metadata", "--no-deps", "--format-version", "1", "--locked"])
         .current_dir(root)
         .output()
         .context("run cargo metadata")?;
     ensure!(out.status.success(), "cargo metadata failed");
-    verified(&serde_json::from_slice(&out.stdout).context("parse cargo metadata")?)
+    serde_json::from_slice(&out.stdout).context("parse cargo metadata")
 }
 
 /// The packages of `cargo metadata`'s answer that set
