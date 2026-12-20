@@ -189,7 +189,95 @@ pub fn msvc_deps_report(content: &[u8]) -> Vec<u8> {
     )
 }
 
-/// The prerequisites a GCC/Clang `-MD` depfile names, in order.
+verus! {
+
+spec fn slashes(n: nat) -> Seq<u8> {
+    Seq::new(n, |_: int| b'\\')
+}
+
+spec fn complete(word: Seq<u8>, after_target: bool) -> Seq<Seq<u8>> {
+    if after_target && word.len() > 0 { seq![word] } else { Seq::empty() }
+}
+
+spec fn after_word(word: Seq<u8>, after_target: bool) -> bool {
+    after_target || (word.len() > 0 && word.last() == b':')
+}
+
+/// The prerequisites still due, including a pending word. A rule starts
+/// with targets and crosses into prerequisites at the first word ending
+/// in a colon. Continuations end a word but keep that rule open.
+spec fn remaining(bytes: Seq<u8>, word: Seq<u8>, run: nat, after_target: bool)
+    -> Seq<Seq<u8>>
+    decreases bytes.len(),
+{
+    let full = word + slashes(run);
+    if bytes.len() == 0 {
+        complete(full, after_target)
+    } else {
+        let c = bytes[0];
+        let rest = bytes.skip(1);
+        if c == b'\\' {
+            remaining(rest, word, run + 1, after_target)
+        } else if (c == b' ' || c == b'\t') && run % 2 == 1 {
+            remaining(rest, (word + slashes(run / 2)).push(c), 0, after_target)
+        } else if run > 0 && (c == b'#' || (c == b':' && rest.len() > 0
+            && !matches!(rest.first(), 0 | b' ' | b'\t' | b'\r' | b'\n'))) {
+            remaining(rest, full.drop_last().push(c), 0, after_target)
+        } else if run > 0 && (c == b'\n'
+            || (c == b'\r' && rest.len() > 0 && rest[0] == b'\n')) {
+            let w = full.drop_last();
+            let tail = if c == b'\r' { rest.skip(1) } else { rest };
+            complete(w, after_target) + remaining(tail, Seq::empty(), 0, after_word(w, after_target))
+        } else if c == b' ' || c == b'\r' || c == b'\n' {
+            complete(full, after_target) + remaining(
+                rest, Seq::empty(), 0, c != b'\n' && after_word(full, after_target),
+            )
+        } else {
+            let tail = if c == b'$' && rest.len() > 0 && rest[0] == b'$' {
+                rest.skip(1)
+            } else {
+                rest
+            };
+            remaining(tail, full.push(c), 0, after_target)
+        }
+    }
+}
+
+spec fn paths(words: Seq<Vec<u8>>) -> Seq<Seq<u8>> {
+    words.map_values(|w: Vec<u8>| w@)
+}
+
+fn end_word(out: &mut Vec<Vec<u8>>, word: Vec<u8>, after_target: bool) -> (after: bool)
+    ensures
+        paths(final(out)@) == paths(old(out)@) + complete(word@, after_target),
+        after == after_word(word@, after_target),
+{
+    if word.is_empty() {
+        return after_target;
+    }
+    if after_target {
+        out.push(word);
+        assert(paths(out@) =~= paths(old(out)@) + seq![word@]);
+        true
+    } else {
+        word[word.len() - 1] == b':'
+    }
+}
+
+fn append_slashes(word: &mut Vec<u8>, count: usize)
+    requires
+        old(word).len() + count <= usize::MAX,
+    ensures
+        final(word)@ == old(word)@ + slashes(count as nat),
+{
+    word.resize(word.len() + count, b'\\');
+    assert(word@ =~= old(word)@ + slashes(count as nat));
+}
+
+/// The prerequisites decoded from a GCC/Clang `-MD` depfile, in order.
+///
+/// This describes the bytes. GCC can write `a\ b` for either the
+/// single name `a b` or the two names `a\` and `b`.
 ///
 /// Undoes the compilers' escaping: a space or tab preceded by 2N+1
 /// backslashes is N backslashes and that character, `\#` and `\:` are
@@ -201,75 +289,74 @@ pub fn msvc_deps_report(content: &[u8]) -> Vec<u8> {
 /// keeps the backslash of an escaped tab, every other byte is part of
 /// the path: GCC escapes a tab and Clang writes it as is, and neither
 /// separates words with one.
-fn depfile_prerequisites(content: &[u8]) -> Vec<Vec<u8>> {
+fn depfile_prerequisites(content: &[u8]) -> (prerequisites: Vec<Vec<u8>>)
+    ensures
+        paths(prerequisites@) == remaining(content@, Seq::empty(), 0, false),
+{
     let mut prerequisites = Vec::new();
-    let mut rule: Vec<Vec<u8>> = Vec::new();
+    let mut after_target = false;
     let mut word = Vec::new();
+    let mut run = 0;
     let mut i = 0;
-    while i < content.len() {
+    assert(content@.skip(0) =~= content@);
+    assert(paths(prerequisites@) =~= Seq::<Seq<u8>>::empty());
+    while i < content.len()
+        invariant
+            i <= content.len(),
+            word.len() + run <= i,
+            paths(prerequisites@)
+                + remaining(content@.skip(i as int), word@, run as nat, after_target)
+                == remaining(content@, Seq::empty(), 0, false),
+        decreases content.len() - i,
+    {
+        let ghost bytes = content@.skip(i as int);
+        let ghost start = word@;
+        let ghost n = run as nat;
         let byte = content[i];
         i += 1;
-        match byte {
-            b'\\' => {
-                let run = 1 + content[i..].iter().take_while(|&&b| b == b'\\').count();
-                i += run - 1;
-                let (kept, escaped) = match content.get(i) {
-                    Some(&c @ (b' ' | b'\t')) if run % 2 == 1 => (run / 2, Some(c)),
-                    Some(b'#') => (run - 1, Some(b'#')),
-                    Some(b':')
-                        if !matches!(
-                            content.get(i + 1),
-                            None | Some(0 | b' ' | b'\t' | b'\r' | b'\n')
-                        ) =>
-                    {
-                        (run - 1, Some(b':'))
-                    }
-                    Some(b'\n') => (run - 1, None),
-                    Some(b'\r') if content.get(i + 1) == Some(&b'\n') => {
-                        i += 1;
-                        (run - 1, None)
-                    }
-                    _ => (run, None),
-                };
-                word.extend(std::iter::repeat_n(b'\\', kept));
-                match escaped {
-                    Some(c) => {
-                        word.push(c);
-                        i += 1;
-                    }
-                    // A line continuation separates words.
-                    None if kept < run => {
-                        i += 1;
-                        rule.extend((!word.is_empty()).then(|| std::mem::take(&mut word)));
-                    }
-                    None => {}
-                }
-            }
-            b'$' if content.get(i) == Some(&b'$') => {
-                word.push(b'$');
-                i += 1;
-            }
-            b' ' | b'\r' | b'\n' => {
-                rule.extend((!word.is_empty()).then(|| std::mem::take(&mut word)));
-                if byte == b'\n' {
-                    end_rule(&mut rule, &mut prerequisites);
-                }
-            }
-            _ => word.push(byte),
+        assert(bytes.skip(1) =~= content@.skip(i as int));
+        if byte == b'\\' {
+            run += 1;
+            continue;
+        }
+
+        // NUL and EOF have the same effect on ':' and neither can
+        // finish a CRLF continuation or an escaped dollar.
+        let next = if i < content.len() { content[i] } else { 0 };
+        let quoted_space = matches!(byte, b' ' | b'\t') && run % 2 == 1;
+        let continued = run > 0 && (byte == b'\n' || (byte == b'\r' && next == b'\n'));
+        if run > 0 {
+            let kept = match byte {
+                _ if quoted_space => run / 2,
+                b'#' => run - 1,
+                b':' if !matches!(next, 0 | b' ' | b'\t' | b'\r' | b'\n') => run - 1,
+                _ if continued => run - 1,
+                _ => run,
+            };
+            append_slashes(&mut word, kept);
+            assert(start + slashes((n - 1) as nat) =~= (start + slashes(n)).drop_last());
+            run = 0;
+        } else {
+            assert(start + slashes(n) =~= start);
+        }
+        if (byte == b'$' && next == b'$') || (continued && byte == b'\r') {
+            i += 1;
+            assert(bytes.skip(1).skip(1) =~= content@.skip(i as int));
+        }
+        if matches!(byte, b' ' | b'\r' | b'\n') && !quoted_space {
+            let after = end_word(&mut prerequisites, word, after_target);
+            after_target = after && (byte != b'\n' || continued);
+            word = Vec::new();
+        } else {
+            word.push(byte);
         }
     }
-    rule.extend((!word.is_empty()).then_some(word));
-    end_rule(&mut rule, &mut prerequisites);
+    append_slashes(&mut word, run);
+    end_word(&mut prerequisites, word, after_target);
     prerequisites
 }
 
-/// Move the words of `rule` after its targets into `prerequisites`.
-fn end_rule(rule: &mut Vec<Vec<u8>>, prerequisites: &mut Vec<Vec<u8>>) {
-    if let Some(colon) = rule.iter().position(|word| word.ends_with(b":")) {
-        prerequisites.extend(rule.drain(colon + 1..));
-    }
-    rule.clear();
-}
+} // verus!
 
 #[cfg(test)]
 mod tests {
@@ -332,6 +419,14 @@ mod tests {
                 "/p/co:lon/h.h",
                 "C:\\src\\a.c",
             ]
+        );
+    }
+
+    #[test]
+    fn keeps_repeated_prerequisites_and_finishes_the_last_word_at_eof() {
+        assert_eq!(
+            parse("one two: a a\\\r\n b:\nno rule\nthree: x\\ y tail\\"),
+            ["a", "a", "b:", "x y", "tail\\"]
         );
     }
 
