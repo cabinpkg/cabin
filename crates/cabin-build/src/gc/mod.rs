@@ -54,6 +54,7 @@ use cabin_driver::{BuildAction, Dialect};
 use crate::clean::CleanError;
 use crate::graph::BuildGraph;
 
+#[cfg_attr(verus_only, verus::untrusted)]
 mod clock;
 mod lock;
 #[verus_verify]

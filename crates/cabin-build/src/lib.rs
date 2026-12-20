@@ -15,18 +15,23 @@
     clippy::default_trait_access
 )]
 
+#[cfg_attr(verus_only, verus::untrusted)]
 pub mod check;
 pub mod clean;
+#[cfg_attr(verus_only, verus::untrusted)]
 pub mod error;
 pub mod gc;
+#[cfg_attr(verus_only, verus::untrusted)]
 pub mod graph;
 pub mod layout;
 pub mod link_diagnostics;
 pub mod owner;
 pub mod planner;
+#[cfg_attr(verus_only, verus::untrusted)]
 pub mod standard_compat;
 #[cfg_attr(verus_only, verus::trusted)]
 mod trusted;
+#[cfg_attr(verus_only, verus::untrusted)]
 pub mod validate;
 
 // The toolchain-independent build IR and its dialect selector live in
