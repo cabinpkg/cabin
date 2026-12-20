@@ -589,7 +589,10 @@ fn create_dir_all(path: &Path) -> Result<(), ScaffoldError> {
     })
 }
 
-// Atomic writes replace the directory entry, even for a dangling link.
+// Verus has no specification for Path::symlink_metadata or its I/O result.
+// scaffold_preserves_dangling_symlinks checks that we inspect the entry
+// an atomic write would replace. We rely on NotFound indicating absence
+// and on the directory staying stable until the write.
 fn entry_exists(path: &Path) -> Result<bool, ScaffoldError> {
     match path.symlink_metadata() {
         Ok(_) => Ok(true),
