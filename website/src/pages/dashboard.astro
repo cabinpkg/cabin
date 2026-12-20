@@ -8,6 +8,7 @@ import AccountShell from "../components/account/AccountShell.astro";
 import BaseLayout from "../layouts/BaseLayout.astro";
 import Badge from "../components/ui/Badge.astro";
 import Card from "../components/ui/Card.astro";
+import { SCOPES_DOC_URL } from "../lib/constants";
 
 const barClass = "mt-3 h-1.5 overflow-hidden rounded-sm bg-night-lifted";
 const statClass = "mt-2 font-mono text-2xl text-ink";
@@ -59,7 +60,12 @@ const searchInputClass =
                     </div>
                 </Card>
                 <Card class="p-5">
-                    <p class="spec-label">Scope claims</p>
+                    <p class="spec-label">
+                        <a
+                            href={SCOPES_DOC_URL}
+                            class="underline! underline-offset-4 hover:text-steel-bright!"
+                        >Scope claims</a>
+                    </p>
                     <p class={statClass} data-usage-claims></p>
                     <p class={quotaClass} data-usage-claims-quota></p>
                     <div
