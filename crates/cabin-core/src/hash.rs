@@ -83,7 +83,14 @@ pub fn hash_reader<R: Read>(reader: R) -> std::io::Result<String> {
 /// Returns the first non-`Interrupted` [`std::io::Error`] encountered
 /// while reading `reader` or writing `writer`; interrupted reads and
 /// writes are retried.
-pub fn hash_copy<R: Read, W: Write>(mut reader: R, mut writer: W) -> std::io::Result<String> {
+pub fn hash_copy<R: Read, W: Write>(reader: R, writer: W) -> std::io::Result<String> {
+    Ok(hex_digest(&digest_copy(reader, writer)?))
+}
+
+pub(crate) fn digest_copy<R: Read, W: Write>(
+    mut reader: R,
+    mut writer: W,
+) -> std::io::Result<[u8; 32]> {
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -99,7 +106,7 @@ pub fn hash_copy<R: Read, W: Write>(mut reader: R, mut writer: W) -> std::io::Re
         hasher.update(&buf[..n]);
         writer.write_all(&buf[..n])?;
     }
-    Ok(hex_digest(&hasher.finalize()))
+    Ok(hasher.finalize().into())
 }
 
 #[cfg(test)]

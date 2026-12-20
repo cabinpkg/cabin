@@ -45,7 +45,7 @@ pub struct ChecksumError {
 /// [`Checksum::parse`] or by hashing bytes, so a value in hand is
 /// always well-formed; display, serialization, and [`Checksum::as_str`]
 /// all yield the identical prefixed string.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[verus_verify]
 pub struct Checksum(String);
 
@@ -75,7 +75,22 @@ pub open spec fn canonical(bytes: Seq<u8>) -> bool {
     &&& lower_hex(bytes.skip(7))
 }
 
+// The derived clone does not bring the source's type invariant into scope.
+impl Clone for Checksum {
+    fn clone(&self) -> (copy: Self)
+        ensures copy == *self,
+    {
+        proof { use_type_invariant(self); }
+        Self(self.0.clone())
+    }
+}
+
 impl Checksum {
+    #[verifier::type_invariant]
+    spec fn well_formed(&self) -> bool {
+        canonical(vstd::utf8::encode_utf8(self.spelling()))
+    }
+
     pub closed spec fn spelling(&self) -> Seq<char> {
         self.0@
     }
@@ -118,9 +133,70 @@ impl Checksum {
     /// serialization and display emit.
     #[must_use]
     pub fn as_str(&self) -> (value: &str)
-        ensures value@ == self.spelling(),
+        ensures
+            value@ == self.spelling(),
+            canonical(value.spec_bytes()),
     {
+        proof { use_type_invariant(self); }
         self.0.as_str()
+    }
+
+    fn from_digest(digest: [u8; 32]) -> (checksum: Self)
+        ensures
+            canonical(vstd::utf8::encode_utf8(checksum.spelling())),
+            crate::hash::encodes(vstd::utf8::encode_utf8(checksum.spelling()).skip(7), digest@),
+    {
+        let hex = crate::hash::hex_digest(&digest);
+        let mut value = CHECKSUM_PREFIX.to_owned();
+        value.push_str(&hex);
+        proof {
+            reveal_strlit("sha256:");
+            vstd::string::is_ascii_spec_bytes("sha256:");
+            vstd::utf8::encode_utf8_concat(CHECKSUM_PREFIX@, hex@);
+            let bytes = vstd::utf8::encode_utf8(value@);
+            assert(bytes.take(7) =~= CHECKSUM_PREFIX.spec_bytes());
+            assert(bytes.skip(7) =~= vstd::utf8::encode_utf8(hex@));
+        }
+        Self(value)
+    }
+
+    /// The 64-character lowercase hex digest without the algorithm
+    /// prefix - the form hashing comparisons and content-addressed
+    /// path leaves consume.
+    #[must_use]
+    pub fn hex(&self) -> (hex: &str)
+        ensures
+            hex.spec_bytes() == vstd::utf8::encode_utf8(self.spelling()).skip(7),
+            hex.spec_bytes().len() == 64,
+            lower_hex(hex.spec_bytes()),
+    {
+        let value = self.as_str();
+        proof {
+            reveal_strlit("sha256:");
+            vstd::string::is_ascii_spec_bytes("sha256:");
+            vstd::utf8::encode_utf8_valid_utf8(value@);
+            vstd::utf8::is_char_boundary_iff_is_leading_byte(value.spec_bytes(), 7);
+            assert(value.spec_bytes().skip(7)[0] == value.spec_bytes()[7]);
+        }
+        value.split_at(CHECKSUM_PREFIX.len()).1
+    }
+
+    /// The packaging-revision identifier this digest mints: its
+    /// leading [`crate::registry::PACKAGING_REVISION_HEX_LEN`] hex
+    /// characters, carried bare everywhere revisions appear.
+    #[must_use]
+    pub fn revision_id(&self) -> (id: &str)
+        ensures
+            id.spec_bytes() == vstd::utf8::encode_utf8(self.spelling()).skip(7).take(16),
+            id.spec_bytes().len() == 16,
+            lower_hex(id.spec_bytes()),
+    {
+        let hex = self.hex();
+        proof {
+            vstd::utf8::encode_utf8_valid_utf8(hex@);
+            vstd::utf8::is_char_boundary_iff_is_leading_byte(hex.spec_bytes(), 16);
+        }
+        hex.split_at(crate::registry::PACKAGING_REVISION_HEX_LEN).0
     }
 }
 
@@ -131,40 +207,16 @@ impl Checksum {
     #[must_use]
     pub fn of_bytes(bytes: &[u8]) -> Self {
         use sha2::Digest as _;
-        Self::from_hex(&crate::hash::hex_digest(&sha2::Sha256::digest(bytes)))
+        Self::from_digest(sha2::Sha256::digest(bytes).into())
     }
 
-    /// Stream `reader` through SHA-256 (the shared
-    /// [`crate::hash::hash_reader`] primitive).
+    /// Stream `reader` through SHA-256.
     ///
     /// # Errors
     /// Returns the [`std::io::Error`] propagated from reading
     /// `reader`; interrupted reads are retried, not errors.
     pub fn of_reader<R: std::io::Read>(reader: R) -> std::io::Result<Self> {
-        crate::hash::hash_reader(reader).map(|hex| Self::from_hex(&hex))
-    }
-
-    /// Wrap a digest freshly rendered by [`crate::hash`], which only
-    /// produces 64 lowercase hex characters.
-    fn from_hex(hex: &str) -> Self {
-        debug_assert_eq!(hex.len(), 64);
-        Self(format!("{CHECKSUM_PREFIX}{hex}"))
-    }
-
-    /// The 64-character lowercase hex digest without the algorithm
-    /// prefix - the form hashing comparisons and content-addressed
-    /// path leaves consume.
-    #[must_use]
-    pub fn hex(&self) -> &str {
-        &self.0[CHECKSUM_PREFIX.len()..]
-    }
-
-    /// The packaging-revision identifier this digest mints: its
-    /// leading [`crate::registry::PACKAGING_REVISION_HEX_LEN`] hex
-    /// characters, carried bare everywhere revisions appear.
-    #[must_use]
-    pub fn revision_id(&self) -> &str {
-        &self.hex()[..crate::registry::PACKAGING_REVISION_HEX_LEN]
+        crate::hash::digest_copy(reader, std::io::sink()).map(Self::from_digest)
     }
 }
 
@@ -251,12 +303,11 @@ mod tests {
         assert_eq!(Checksum::of_bytes(b"").hex(), empty);
         assert_eq!(Checksum::of_reader(Cursor::new(b"")).unwrap().hex(), empty);
 
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         let expected = Checksum::of_bytes(b"abc");
-        assert_eq!(
-            expected.as_str(),
-            "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-        );
+        assert_eq!(expected.as_str(), format!("sha256:{abc}"));
         assert_eq!(Checksum::of_reader(Cursor::new(b"abc")).unwrap(), expected);
+        assert_eq!(expected.revision_id(), &abc[..16]);
     }
 
     #[test]
