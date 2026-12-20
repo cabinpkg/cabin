@@ -201,24 +201,8 @@ fn render_with_inline_limit(
     check_stamp_runner: &Path,
     inline_limit: usize,
 ) -> Result<String, NinjaError> {
-    let (mut out, modules) = write_header(&graph.actions);
-
-    // Header-dependency discovery is dialect-specific: the GNU/Clang
-    // dialect pairs a Makefile `depfile` with `deps = gcc`; MSVC parses
-    // `cl /showIncludes` stdout with `deps = msvc` and an
-    // `msvc_deps_prefix`.
-    let deps = deps_lines(graph.dialect.ninja_deps());
     let check_command = check_command_line(check_stamp_runner)?;
-
-    out.push_str("rule c_compile\n");
-    out.push_str("  command = $command\n");
-    out.push_str(&deps);
-    out.push_str("  description = $description\n\n");
-
-    out.push_str("rule cxx_compile\n");
-    out.push_str("  command = $command\n");
-    out.push_str(&deps);
-    out.push_str("  description = $description\n\n");
+    let (mut out, modules, deps) = write_preamble(&graph.actions, graph.dialect.ninja_deps());
 
     out.push_str("rule c_check\n  command = ");
     out.push_str(&check_command);
@@ -299,15 +283,56 @@ fn render_with_inline_limit(
     Ok(out)
 }
 
+#[cfg(verus_only)]
+mod rules;
+
+verus! {
+
+fn write_preamble(actions: &[BuildAction], mode: NinjaDeps) -> (result: (String, bool, String))
+    ensures
+        result.1 == exists|i: int| 0 <= i < actions.len() && #[trigger] actions@[i] is Collate,
+        result.2@ == rules::deps_text(mode),
+        rules::supported(mode) ==> rules::preamble(result.0@, result.1, mode),
+{
+    let (mut out, modules) = write_header(actions);
+    let deps = deps_lines(mode);
+    let ghost header = out@;
+    out.push_str("rule c_compile\n");
+    out.push_str("  command = $command\n");
+    out.push_str(deps.as_str());
+    out.push_str("  description = $description\n\n");
+
+    out.push_str("rule cxx_compile\n");
+    out.push_str("  command = $command\n");
+    out.push_str(deps.as_str());
+    out.push_str("  description = $description\n\n");
+    proof {
+        if rules::supported(mode) {
+            rules::lemma_preamble(header, modules, mode, out@);
+        }
+    }
+    (out, modules, deps)
+}
+
 /// The `depfile` / `deps` (and, for MSVC, `msvc_deps_prefix`) lines a
 /// rule needs for header-dependency discovery in `deps` mode.
 /// Returned with trailing newlines, ready to splice into a rule body.
-fn deps_lines(deps: NinjaDeps) -> String {
+fn deps_lines(deps: NinjaDeps) -> (text: String)
+    ensures
+        text@ == rules::deps_text(deps),
+{
     match deps {
         NinjaDeps::Gcc => "  depfile = $depfile\n  deps = gcc\n".to_owned(),
-        NinjaDeps::Msvc { prefix } => format!("  deps = msvc\n  msvc_deps_prefix = {prefix}\n"),
+        NinjaDeps::Msvc { prefix } => {
+            let mut lines = "  deps = msvc\n  msvc_deps_prefix = ".to_owned();
+            lines.push_str(prefix);
+            lines.push('\n');
+            lines
+        },
     }
 }
+
+} // verus!
 
 /// The `command` line for a syntax-check rule.  A syntax-only compile
 /// produces no object, so the rule must run the compiler (`$checkcmd`)
