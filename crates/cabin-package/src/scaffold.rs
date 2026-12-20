@@ -1,4 +1,4 @@
-//! Scaffold a fresh single-package layout (manifest + minimal C++
+//! Scaffold a fresh single-package layout (manifest + minimal C or C++
 //! source tree) at a target directory.
 //!
 //! Used by both `cabin init` (initialize the current directory)
@@ -8,14 +8,16 @@
 //!
 //! The scaffold kind ([`ScaffoldKind::Binary`] /
 //! [`ScaffoldKind::Library`]) selects between an `executable`
-//! and a `library` target layout, and
-//! [`ScaffoldRequest::modules`] between headers and a C++ named
-//! module.
+//! and a `library` target layout. C++ is the default language.
+
+#[vstd::prelude::verus_verify]
+mod template;
 
 use std::path::{Path, PathBuf};
 
 use cabin_core::{PackageName, ValidationError};
 use cabin_fs::write_atomic;
+pub use template::BINARY_MAIN_CC_TEMPLATE;
 use thiserror::Error;
 
 /// Conventional manifest filename used by every Cabin command.
@@ -24,16 +26,6 @@ pub const MANIFEST_FILENAME: &str = "cabin.toml";
 /// Package name used when no `--name` is given and the target
 /// directory's final component is not a usable package name.
 pub const FALLBACK_PACKAGE_NAME: &str = "cabin-package";
-
-/// Minimal C++ executable body emitted alongside a binary-package
-/// manifest.
-pub const BINARY_MAIN_CC_TEMPLATE: &str = r#"#include <iostream>
-
-int main() {
-    std::cout << "Hello from Cabin\n";
-    return 0;
-}
-"#;
 
 /// Conventional `.gitignore` body emitted by `cabin new` and by
 /// `cabin init` when one does not already exist.  Cabin's default
@@ -93,6 +85,8 @@ pub struct ScaffoldRequest<'a> {
     /// Whether to write a `.gitignore` when one does not already
     /// exist. `cabin new` and `cabin init` both pass `true`.
     pub emit_gitignore: bool,
+    /// Generate C17 sources. Incompatible with `modules`.
+    pub c: bool,
     /// Whether the package's code is a C++ named module in
     /// `src/<package>.cppm` instead of a header and a source.
     pub modules: bool,
@@ -109,6 +103,7 @@ impl<'a> ScaffoldRequest<'a> {
             name_override: None,
             kind: ScaffoldKind::Binary,
             emit_gitignore: false,
+            c: false,
             modules: false,
         }
     }
@@ -132,6 +127,13 @@ impl<'a> ScaffoldRequest<'a> {
     #[must_use]
     pub fn with_gitignore(mut self, emit: bool) -> Self {
         self.emit_gitignore = emit;
+        self
+    }
+
+    /// Use C17 instead of the default C++17.
+    #[must_use]
+    pub fn with_c(mut self, c: bool) -> Self {
+        self.c = c;
         self
     }
 
@@ -159,6 +161,10 @@ pub struct ScaffoldReport {
 /// Errors produced while scaffolding a new package layout.
 #[derive(Debug, Error)]
 pub enum ScaffoldError {
+    /// Named modules require C++.
+    #[error("cannot scaffold a C++ module in C")]
+    ModulesInC,
+
     /// The explicit package name is not a valid package name.
     #[error(transparent)]
     InvalidName(#[from] ValidationError),
@@ -193,19 +199,21 @@ pub enum ScaffoldError {
 /// Pre-existing user files are never overwritten:
 /// - an existing `cabin.toml` is rejected with
 ///   [`ScaffoldError::ManifestAlreadyExists`];
-/// - an existing `src/main.cc`, public header, or implementation
+/// - an existing `src/main.c`, `src/main.cc`, public header, or implementation
 ///   source is preserved unchanged;
 /// - an existing `.gitignore` is preserved unchanged regardless
 ///   of `request.emit_gitignore`.
 ///
 /// # Errors
-/// Returns [`ScaffoldError::InvalidName`] or
+/// Returns [`ScaffoldError::ModulesInC`] for a C module request,
+/// [`ScaffoldError::InvalidName`] or
 /// [`ScaffoldError::ScopedName`] when the explicit package name is
 /// unusable, [`ScaffoldError::ManifestAlreadyExists`]
 /// when a `cabin.toml` is already present at the destination, and
 /// [`ScaffoldError::Io`] when creating directories or writing a
 /// generated file fails.
 pub fn scaffold(request: ScaffoldRequest<'_>) -> Result<ScaffoldReport, ScaffoldError> {
+    let template = template::select(request.c, request.modules).ok_or(ScaffoldError::ModulesInC)?;
     let name = match request.name_override {
         Some(name) => validate_package_name(name.to_owned())?,
         None => default_package_name_from_dir(request.dest_dir)?,
@@ -220,7 +228,7 @@ pub fn scaffold(request: ScaffoldRequest<'_>) -> Result<ScaffoldReport, Scaffold
 
     let mut files_created = Vec::new();
 
-    let manifest_body = render_manifest(name.as_str(), request.kind, request.modules);
+    let manifest_body = render(name.as_str(), request.kind, request.modules, &template);
     write_new_file(&manifest_path, manifest_body.as_bytes())?;
     files_created.push(manifest_path);
 
@@ -230,34 +238,36 @@ pub fn scaffold(request: ScaffoldRequest<'_>) -> Result<ScaffoldReport, Scaffold
     let stems = LibraryStems::from_package_name(name.as_str());
     match request.kind {
         ScaffoldKind::Binary => {
-            let main_cc = src_dir.join("main.cc");
-            if !entry_exists(&main_cc)? {
+            let main = src_dir.join(format!("main.{}", template.source_ext));
+            if !entry_exists(&main)? {
                 let body = if request.modules {
                     render_module_main(&stems)
                 } else {
-                    BINARY_MAIN_CC_TEMPLATE.to_owned()
+                    template.main.to_owned()
                 };
-                write_new_file(&main_cc, body.as_bytes())?;
-                files_created.push(main_cc);
+                write_new_file(&main, body.as_bytes())?;
+                files_created.push(main);
             }
         }
         // The module below is all of the library.
         ScaffoldKind::Library if request.modules => {}
         ScaffoldKind::Library => {
-            let include_root = request.dest_dir.join("include");
-            let include_pkg_dir = include_root.join(&stems.include_subdir);
+            let include_pkg_dir = request.dest_dir.join("include").join(name.as_str());
             create_dir_all(&include_pkg_dir)?;
 
-            let header_path = include_pkg_dir.join(&stems.header_filename);
+            let (signature, end) = template::declaration(template.language, &stems.namespace);
+            let header = format!("{name}.{}", template.header_ext);
+            let header_path = include_pkg_dir.join(&header);
             if !entry_exists(&header_path)? {
-                let header_body = render_library_header(&stems);
+                let header_body = render_library_header(&signature, &end);
                 write_new_file(&header_path, header_body.as_bytes())?;
                 files_created.push(header_path);
             }
 
-            let src_path = src_dir.join(&stems.source_filename);
+            let src_path = src_dir.join(format!("{name}.{}", template.source_ext));
             if !entry_exists(&src_path)? {
-                let source_body = render_library_source(&stems);
+                let include = format!("{name}/{header}");
+                let source_body = render_library_source(&include, &signature, &end);
                 write_new_file(&src_path, source_body.as_bytes())?;
                 files_created.push(src_path);
             }
@@ -287,14 +297,22 @@ pub fn scaffold(request: ScaffoldRequest<'_>) -> Result<ScaffoldReport, Scaffold
     })
 }
 
-/// Render the deterministic single-package manifest template for
+/// Render the deterministic single-package C++ manifest template for
 /// `name` and `kind`.  The template carries a `[package]` section
 /// with the supplied name plus a single target wired to the
 /// kind-appropriate source layout, which with `modules` holds a
 /// C++ named module.
 pub fn render_manifest(name: &str, kind: ScaffoldKind, modules: bool) -> String {
+    render(name, kind, modules, &template::cxx(modules))
+}
+
+// Verus checks the template selection. It does not specify the bytes
+// produced by format! or filesystem writes. The C and C++ CLI tests parse
+// and build the files to check that the manifest names the sources we write.
+fn render(name: &str, kind: ScaffoldKind, modules: bool, template: &template::Template) -> String {
+    let ext = template.source_ext;
     let (kind, sources, include_dirs) = match (kind, modules) {
-        (ScaffoldKind::Binary, false) => ("executable", r#""src/main.cc""#.to_owned(), ""),
+        (ScaffoldKind::Binary, false) => ("executable", format!(r#""src/main.{ext}""#), ""),
         (ScaffoldKind::Binary, true) => (
             "executable",
             format!(r#""src/main.cc", "src/{name}.cppm""#),
@@ -302,20 +320,17 @@ pub fn render_manifest(name: &str, kind: ScaffoldKind, modules: bool) -> String 
         ),
         (ScaffoldKind::Library, false) => (
             "library",
-            format!(r#""src/{name}.cc""#),
+            format!(r#""src/{name}.{ext}""#),
             "include-dirs = [\"include\"]\n",
         ),
         (ScaffoldKind::Library, true) => ("library", format!(r#""src/{name}.cppm""#), ""),
     };
-    // Cabin has no built-in standard defaults, so the generated
-    // manifests declare one explicitly for the C++ sources they ship:
-    // the oldest a module compiles as is C++20.
-    let standard = if modules { "c++20" } else { "c++17" };
+    let standard = template.standard;
     format!(
         r#"[package]
 name = "{name}"
 version = "0.1.0"
-cxx-standard = "{standard}"
+{standard}
 
 [target.{name}]
 type = "{kind}"
@@ -358,49 +373,30 @@ int main() {{
     )
 }
 
-fn render_library_header(stems: &LibraryStems) -> String {
+fn render_library_header(signature: &str, end: &str) -> String {
     format!(
         r"#pragma once
 
-namespace {ns} {{
-
-int add(int a, int b);
-
-}}  // namespace {ns}
-",
-        ns = stems.namespace,
+{signature};
+{end}"
     )
 }
 
-fn render_library_source(stems: &LibraryStems) -> String {
+fn render_library_source(include: &str, signature: &str, end: &str) -> String {
     format!(
         r#"#include "{include}"
 
-namespace {ns} {{
-
-int add(int a, int b) {{
+{signature} {{
     return a + b;
 }}
-
-}}  // namespace {ns}
-"#,
-        include = stems.header_include_path,
-        ns = stems.namespace,
+{end}"#
     )
 }
 
-/// Filename / identifier stems used by the library scaffold,
+/// Identifier stems used by the library scaffold,
 /// derived from the validated package name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LibraryStems {
-    /// Subdirectory under `include/` (matches the package name).
-    include_subdir: String,
-    /// Header filename: `<package_name>.hpp`.
-    header_filename: String,
-    /// Implementation filename: `<package_name>.cc`.
-    source_filename: String,
-    /// Include path used inside the implementation source.
-    header_include_path: String,
     /// Identifier for the C++ namespace declaration; see
     /// [`sanitize_identifier`].
     namespace: String,
@@ -418,10 +414,6 @@ impl LibraryStems {
             || matches!(namespace.as_str(), "module" | "import");
         Self {
             module: format!("{namespace}{}", if reserved { "_" } else { "" }),
-            include_subdir: name.to_owned(),
-            header_filename: format!("{name}.hpp"),
-            source_filename: format!("{name}.cc"),
-            header_include_path: format!("{name}/{name}.hpp"),
             namespace,
         }
     }

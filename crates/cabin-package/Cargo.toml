@@ -10,6 +10,9 @@ description = "Source-archive packaging and scaffolding for Cabin"
 [lib]
 name = "cabin_package"
 
+[package.metadata.verus]
+verify = true
+
 [dependencies]
 cabin-core = { workspace = true }
 cabin-fs = { workspace = true }
@@ -23,6 +26,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+vstd = { workspace = true }
 zip = { workspace = true }
 
 [dev-dependencies]

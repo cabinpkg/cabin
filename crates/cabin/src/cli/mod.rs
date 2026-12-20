@@ -519,6 +519,10 @@ pub(crate) struct InitArgs {
     #[arg(short = 'l', long, group = "init_scaffold_kind")]
     pub lib: bool,
 
+    /// Write the template in C17. Conflicts with `--modules`.
+    #[arg(long, conflicts_with = "modules")]
+    pub c: bool,
+
     /// Write the template's code as a C++20 named module.
     #[arg(long)]
     pub modules: bool,
@@ -545,6 +549,10 @@ pub(crate) struct NewArgs {
     /// Conflicts with `--bin`.
     #[arg(short = 'l', long, group = "new_scaffold_kind")]
     pub lib: bool,
+
+    /// Write the template in C17. Conflicts with `--modules`.
+    #[arg(long, conflicts_with = "modules")]
+    pub c: bool,
 
     /// Write the template's code as a C++20 named module.
     #[arg(long)]
