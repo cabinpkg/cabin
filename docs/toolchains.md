@@ -219,8 +219,10 @@ cabin build --target aarch64-unknown-linux-gnu \
   manifest's `[toolchain]` tables evaluated for the build machine, then the defaults.  `--cc`,
   `--cxx`, `--ar`, `CC`, `CXX`, `AR`, and config's `[toolchain]` choose the target's tools only.
   These units pass no `--target=`, so each build-machine compiler must already build for the build
-  machine (GCC's `-dumpmachine`, the others' banner): a cross compiler from an unconditional
-  `[toolchain]` table is an error naming `HOST_*`.  Both toolchains must take the same command-line
+  machine. Cabin compares `arch` and `os` with GCC's `-dumpmachine` or the other compilers'
+  banners. For targets that share an `arch` across byte orders, such as `powerpc64` and
+  `powerpc64le`, it also checks byte order. A cross compiler from an unconditional `[toolchain]`
+  table is an error naming `HOST_*`. Both toolchains must take the same command-line
   dialect, so an MSVC or clang-cl build machine
   with a GCC-style target, or the reverse, is an error, and an MSVC or clang-cl build for another
   machine cannot build them at all: both contexts would link against the one `LIB` environment.  `CFLAGS` and the other environment flags
@@ -238,9 +240,9 @@ cabin build --target aarch64-unknown-linux-gnu \
   dependencies build with the compilers' own default.  A build script's `pkg-config` line needs a
   [pkg-config for the target](system-dependencies.md#building-for-another-machine).
 
-Without `--target`, a compiler whose `--version` banner names another machine draws a warning:
-`cfg(...)` conditions still evaluate for the build machine, so pass `--target` to match them to the
-compiler.
+Without `--target`, a compiler whose `--version` banner names another machine draws a warning,
+including when only the byte order differs. `cfg(...)` conditions still evaluate for the build
+machine, so pass `--target` to match them to the compiler.
 
 ## Environment variables
 
