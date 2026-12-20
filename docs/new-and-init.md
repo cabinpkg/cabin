@@ -24,7 +24,7 @@ cabin run
 
 The executable uses `src/main.c`. For a library, run `cabin init --c --lib --name quick-math`
 in an existing directory. It creates `include/quick-math/quick-math.h` and `src/quick-math.c`.
-Include `<quick-math/quick-math.h>` to call `cabin_add_quick_math(1, 2)`.
+Include `<quick-math/quick-math.h>` from C or C++ to call `cabin_add_quick_math(1, 2)`.
 Both templates set `c-standard = "c17"`. Neither requires a C++ compiler.
 
 ## Binary scaffold (default)

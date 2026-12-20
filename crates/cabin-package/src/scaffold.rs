@@ -259,7 +259,7 @@ pub fn scaffold(request: ScaffoldRequest<'_>) -> Result<ScaffoldReport, Scaffold
             let header = format!("{name}.{}", template.header_ext);
             let header_path = include_pkg_dir.join(&header);
             if !entry_exists(&header_path)? {
-                let header_body = render_library_header(&signature, &end);
+                let header_body = render_library_header(template.header_linkage, &signature, &end);
                 write_new_file(&header_path, header_body.as_bytes())?;
                 files_created.push(header_path);
             }
@@ -373,11 +373,11 @@ int main() {{
     )
 }
 
-fn render_library_header(signature: &str, end: &str) -> String {
+fn render_library_header(linkage: &str, signature: &str, end: &str) -> String {
     format!(
         r"#pragma once
 
-{signature};
+{linkage}{signature};
 {end}"
     )
 }

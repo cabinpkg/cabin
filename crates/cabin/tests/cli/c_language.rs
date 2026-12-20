@@ -244,6 +244,46 @@ int main(void) { return cabin_add_atomic_fetch(1, 2) == 3 ? 0 : 1; }
 }
 
 #[test]
+fn scaffold_c_library_links_from_cpp() {
+    require_c_and_cxx_build_tools();
+    let root = TempDir::new().unwrap();
+    cabin()
+        .current_dir(root.path())
+        .args(["new", "--c", "--lib", "calc"])
+        .assert()
+        .success();
+    root.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "consumer"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[dependencies]
+calc = { path = "calc" }
+
+[target.consumer]
+type = "executable"
+sources = ["main.cc"]
+deps = ["calc"]
+"#,
+        )
+        .unwrap();
+    root.child("main.cc")
+        .write_str(
+            r#"#include <calc/calc.h>
+int main() { return cabin_add_calc(1, 2) == 3 ? 0 : 1; }
+"#,
+        )
+        .unwrap();
+    cabin()
+        .current_dir(root.path())
+        .arg("run")
+        .assert()
+        .success();
+}
+
+#[test]
 fn scaffold_c_rejects_modules_before_writing() {
     let dir = TempDir::new().unwrap();
     for args in [

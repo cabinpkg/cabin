@@ -21,11 +21,17 @@ int main() {
 }
 "#;
 
+pub(super) const C_LINKAGE: &str = r#"#ifdef __cplusplus
+extern "C"
+#endif
+"#;
+
 pub(super) struct Template {
     pub language: SourceLanguage,
     pub standard: &'static str,
     pub source_ext: &'static str,
     pub header_ext: &'static str,
+    pub header_linkage: &'static str,
     pub main: &'static str,
 }
 
@@ -35,6 +41,7 @@ pub(super) open spec fn is_cxx(t: Template, modules: bool) -> bool {
     &&& t.language == SourceLanguage::Cxx
     &&& t.main == BINARY_MAIN_CC_TEMPLATE
     &&& t.source_ext@ == "cc"@ && t.header_ext@ == "hpp"@
+    &&& t.header_linkage@.len() == 0
     &&& t.standard@ == if modules { r#"cxx-standard = "c++20""#@ } else { r#"cxx-standard = "c++17""#@ }
 }
 
@@ -46,6 +53,7 @@ pub(super) fn cxx(modules: bool) -> (t: Template)
         standard: if modules { r#"cxx-standard = "c++20""# } else { r#"cxx-standard = "c++17""# },
         source_ext: "cc",
         header_ext: "hpp",
+        header_linkage: "",
         main: BINARY_MAIN_CC_TEMPLATE,
     }
 }
@@ -55,7 +63,8 @@ pub(super) fn select(c: bool, modules: bool) -> (result: Option<Template>)
         result.is_none() == (c && modules),
         result matches Some(t) ==> if c {
             t.language == SourceLanguage::C && t.standard@ == r#"c-standard = "c17""#@ &&
-                t.source_ext@ == "c"@ && t.header_ext@ == "h"@ && t.main == BINARY_MAIN_C_TEMPLATE
+                t.source_ext@ == "c"@ && t.header_ext@ == "h"@ &&
+                t.header_linkage == C_LINKAGE && t.main == BINARY_MAIN_C_TEMPLATE
         } else {
             is_cxx(t, modules)
         },
@@ -68,6 +77,7 @@ pub(super) fn select(c: bool, modules: bool) -> (result: Option<Template>)
             standard: r#"c-standard = "c17""#,
             source_ext: "c",
             header_ext: "h",
+            header_linkage: C_LINKAGE,
             main: BINARY_MAIN_C_TEMPLATE,
         })
     } else {
