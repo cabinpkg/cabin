@@ -157,6 +157,9 @@ Each package gets these statically generated routes:
 All are pre-rendered at build time from the same catalog. The two detail
 pages share their markup through
 `src/components/package/PackageDetailView.astro` and link the viewer.
+Both show the exact dependency line for the displayed version. When the
+Clipboard API is available, Copy takes just that line, ready to paste
+under `[dependencies]` in `cabin.toml`.
 
 The viewer page carries the URL of the version's published archive on the
 registry's static archive host (`ARCHIVES_ORIGIN` in `src/lib/constants.ts`),

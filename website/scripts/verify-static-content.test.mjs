@@ -213,6 +213,17 @@ test("wrangler serves the built 404 page with a 404 status", async () => {
     assert.equal(parsed.assets.not_found_handling, "404-page");
 });
 
+test("a newline inside copied code cannot pass as a space", () => {
+    assert.deepEqual(
+        markedText(
+            '<pre data-line><code>"demo/util" =\n"=0.1.0"</code></pre>',
+            "data-line",
+            { preserveWhitespace: true },
+        ),
+        ['"demo/util" =\n"=0.1.0"'],
+    );
+});
+
 test("marked text is each visible marked element's collapsed text", () => {
     assert.deepEqual(
         markedText(
