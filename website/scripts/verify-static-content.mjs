@@ -337,26 +337,35 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
             }
             // Each page must carry its own package's install snippet,
             // not just any snippet, and link its own version's files.
+            const { getPackageArchiveUrl } = await import(
+                "../src/lib/packages.ts"
+            );
             const expectations = packages.flatMap(
                 ({ name, latest, versions }) => [
                     {
-                        segments: ["packages", ...name.split("/")],
-                        snippet: `"${name}" = "=${latest}"`,
-                        license: versions.find(
+                        name,
+                        record: versions.find(
                             ({ version }) => version === latest,
-                        )?.license,
-                        files: `/packages/${name}/${latest}/source`,
+                        ),
+                        isIndex: true,
                     },
-                    ...versions.map(({ version, license }) => ({
-                        segments: ["packages", ...name.split("/"), version],
-                        snippet: `"${name}" = "=${version}"`,
-                        license,
-                        files: `/packages/${name}/${version}/source`,
+                    ...versions.map((record) => ({
+                        name,
+                        record,
+                        isIndex: false,
                     })),
                 ],
             );
-            for (const { segments, snippet, license, files } of expectations) {
-                const relativePath = path.join(...segments, "index.html");
+            for (const { name, record, isIndex } of expectations) {
+                const { version, revision, license } = record;
+                const snippet = `"${name}" = "=${version}"`;
+                const versionHref = `/packages/${name}/${version}`;
+                const relativePath = path.join(
+                    "packages",
+                    name,
+                    isIndex ? "" : version,
+                    "index.html",
+                );
                 let detail;
                 try {
                     detail = await page(relativePath);
@@ -388,14 +397,36 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
                             true,
                     "ships the package's downloads hidden (JS reveals them)",
                 );
+                const revisions = markedText(detail.html, "data-revision");
                 detail.expect(
+                    revisions.length === 1 && revisions[0] === revision,
+                    "shows this version's packaging revision separately",
+                );
+                const linksTo = (text, href) =>
                     detail.content.links.some(
                         (link) =>
                             link.main &&
-                            link.href === files &&
-                            link.text.length > 0,
-                    ),
-                    "links this version's source viewer",
+                            link.text === text &&
+                            link.href === href,
+                    );
+                if (isIndex) {
+                    detail.expect(
+                        linksTo(`v${version}`, versionHref),
+                        "links the latest version number to its permalink",
+                    );
+                }
+                detail.expect(
+                    linksTo("Browse files", `${versionHref}/source`),
+                    "Browse files opens this version's source viewer",
+                );
+                const archive = getPackageArchiveUrl({
+                    name,
+                    version,
+                    revision,
+                });
+                detail.expect(
+                    linksTo("Package ZIP", archive),
+                    "Package ZIP downloads this version's archive",
                 );
             }
             // Each version's viewer is JS-only by design: it ships its

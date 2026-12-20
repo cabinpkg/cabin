@@ -149,8 +149,11 @@ no remote package API.
 
 Each package gets these statically generated routes:
 
-- `/packages/<group>/<name>` renders the latest version.
+- `/packages/<group>/<name>` renders the latest version. Follow the
+  version number for a permalink, even for a single-version package.
 - `/packages/<group>/<name>/<version>` renders that exact version.
+  Both detail pages show the packaging revision separately from the
+  version and link the same package ZIP the viewer reads.
 - `/packages/<group>/<name>/<version>/source` is that version's source
   viewer.
 

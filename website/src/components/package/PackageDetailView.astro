@@ -1,7 +1,9 @@
 ---
 import BaseLayout from "../../layouts/BaseLayout.astro";
 import {
+    getPackageArchiveUrl,
     getPackageSourceHref,
+    getPackageVersionHref,
     type PackageRecord,
     type PackageVersionListItem,
 } from "../../lib/packages";
@@ -34,31 +36,56 @@ const { pack, versions, currentVersion, title, description, canonicalPath } =
     canonicalPath={canonicalPath}
     contentClass="container-shell py-10"
 >
-    <section class="mb-8 flex items-center gap-3">
-        <IconTile name="cube" size="lg" />
-        <div>
-            <h1 class="text-3xl font-bold tracking-tight md:text-4xl">
-                {pack.name}
-            </h1>
-            <p class="mt-1 flex items-center gap-2 font-mono text-base text-ink-faint">
-                <Icon name="tag" class="h-4 w-4" />
-                v{pack.version}
-            </p>
+    <header class="mb-8 flex flex-wrap items-center gap-4">
+        <div class="flex min-w-0 flex-1 basis-80 items-start gap-3">
+            <IconTile name="cube" size="lg" class="shrink-0" />
+            <div class="min-w-0 wrap-anywhere">
+                <h1 class="text-3xl font-bold tracking-tight md:text-4xl">
+                    {pack.name}
+                </h1>
+                <div class="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm text-ink-muted">
+                    {
+                        currentVersion === null ? (
+                            <a
+                                href={getPackageVersionHref(pack.name, pack.version)}
+                                class="font-mono"
+                            >
+                                <span class="text-steel-bright underline underline-offset-4 hover:text-ink">v{pack.version}</span>
+                            </a>
+                        ) : (
+                            <span class="font-mono">v{pack.version}</span>
+                        )
+                    }
+                    <span>Packaging revision <code data-revision>{pack.revision}</code></span>
+                </div>
+            </div>
         </div>
-        <a
-            href={getPackageSourceHref(pack.name, pack.version)}
-            class="ml-auto flex items-center gap-2 text-sm font-medium text-steel hover:text-steel-bright"
-        >
-            <Icon name="code" class="h-4 w-4" />
-            Browse files
-        </a>
-    </section>
+        <div class="flex flex-wrap gap-x-5 gap-y-2 text-sm font-medium text-steel-bright">
+            <a
+                href={getPackageSourceHref(pack.name, pack.version)}
+                class="group flex items-center gap-2 py-2"
+            >
+                <Icon name="code" class="h-4 w-4" />
+                <span class="group-hover:underline">Browse files</span>
+            </a>
+            <a
+                href={getPackageArchiveUrl(pack)}
+                class="group flex items-center gap-2 py-2"
+            >
+                <Icon name="download" class="h-4 w-4" />
+                <span class="group-hover:underline">Package ZIP</span>
+            </a>
+        </div>
+    </header>
 
     <div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <div class="space-y-6 lg:col-span-2">
+        <div class="contents lg:col-span-2 lg:flex lg:flex-col lg:gap-6">
             <InstallSnippet package={pack} />
-            <PackageDependencies package={pack} />
-            <PackageFeatures package={pack} />
+            {/* On phones keep the license above long dependency lists. */}
+            <div class="row-start-3 space-y-6 empty:hidden">
+                <PackageDependencies package={pack} />
+                <PackageFeatures package={pack} />
+            </div>
         </div>
 
         <PackageMetaGrid

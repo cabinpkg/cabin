@@ -44,7 +44,7 @@ const referenceTitle = (reference: FeatureReference): string | undefined => {
                 <h2 class="text-xl font-bold">Features</h2>
             </div>
             <dl class="space-y-3">
-                <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 wrap-anywhere">
                     <dt class="font-mono text-sm font-semibold text-ink">
                         default
                     </dt>{" "}
@@ -66,7 +66,7 @@ const referenceTitle = (reference: FeatureReference): string | undefined => {
                     </dd>
                 </div>
                 {features.entries.map((feature) => (
-                    <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                    <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 wrap-anywhere">
                         <dt class="font-mono text-sm font-semibold text-ink">
                             {feature.name}
                         </dt>{" "}
