@@ -280,8 +280,9 @@ fn append_slashes(word: &mut Vec<u8>, count: usize)
 /// single name `a b` or the two names `a\` and `b`.
 ///
 /// Undoes the compilers' escaping: a space or tab preceded by 2N+1
-/// backslashes is N backslashes and that character, `\#` and `\:` are
-/// `#` and `:` (unless the `:` ends a target), and `$$` is `$`.  An
+/// backslashes is N backslashes and that character. `\#` is `#`, `$$` is
+/// `$`, and `\:` is `:` only before a byte other than NUL, space, tab,
+/// carriage return or newline. Otherwise the backslash stays. An
 /// unescaped space, carriage return, or newline and a backslash before a
 /// newline separate words, an unescaped newline ends a rule, and the
 /// words of a rule up to one ending in `:` are its targets.  Unlike
@@ -292,6 +293,7 @@ fn append_slashes(word: &mut Vec<u8>, count: usize)
 fn depfile_prerequisites(content: &[u8]) -> (prerequisites: Vec<Vec<u8>>)
     ensures
         paths(prerequisites@) == remaining(content@, Seq::empty(), 0, false),
+        grammar::recovers(content@, paths(prerequisites@)),
 {
     let mut prerequisites = Vec::new();
     let mut after_target = false;
@@ -353,10 +355,17 @@ fn depfile_prerequisites(content: &[u8]) -> (prerequisites: Vec<Vec<u8>>)
     }
     append_slashes(&mut word, run);
     end_word(&mut prerequisites, word, after_target);
+    proof {
+        grammar::lemma_recovers(content@);
+    }
     prerequisites
 }
 
 } // verus!
+
+#[cfg(verus_only)]
+#[cfg_attr(verus_only, verus::untrusted)]
+pub mod grammar;
 
 #[cfg(test)]
 mod tests {
