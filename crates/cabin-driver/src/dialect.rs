@@ -56,6 +56,18 @@ impl Dialect {
         }
     }
 
+    pub open spec fn accepted_assembly(self, compiler: &Utf8Path) -> Option<AssemblySyntax> {
+        if self is GnuLike {
+            Some(AssemblySyntax::Gnu)
+        } else if crate::trusted::file_stem(compiler) matches Some(stem)
+            && (stem == "cl"@ || stem == "CL"@ || stem == "Cl"@ || stem == "cL"@)
+        {
+            Some(AssemblySyntax::Masm)
+        } else {
+            None
+        }
+    }
+
     /// The dialect to assume for the host when compiler detection has
     /// not run or failed, as in `cabin tidy`: Windows defaults to MSVC,
     /// every other host to GCC/Clang, matching the default toolchain
@@ -144,32 +156,38 @@ impl Dialect {
     /// The assembly syntax accepted by the detected driver. MSVC installs
     /// `ml64.exe` beside `cl.exe`, but clang-cl does not.
     #[must_use]
+    #[verus_spec(syntax => ensures syntax == self.accepted_assembly(compiler))]
     pub fn assembly_syntax(self, compiler: &Utf8Path) -> Option<AssemblySyntax> {
         match self {
             Dialect::GnuLike => Some(AssemblySyntax::Gnu),
-            Dialect::Msvc
-                if compiler
-                    .file_stem()
-                    .is_some_and(|stem| stem.eq_ignore_ascii_case("cl")) =>
-            {
-                Some(AssemblySyntax::Masm)
-            }
-            Dialect::Msvc => None,
+            Dialect::Msvc => match compiler.file_stem() {
+                Some(s) if s == "cl" || s == "Cl" || s == "cL" || s == "CL" => {
+                    Some(AssemblySyntax::Masm)
+                }
+                _ => None,
+            },
         }
     }
 
     /// The assembler for `syntax` sources, if this driver supports it.
     #[must_use]
+    #[verus_spec(tool =>
+        ensures
+            tool.is_some() == (self.accepted_assembly(compiler) == Some(syntax)),
+            tool matches Some(path) ==> path == match syntax {
+                AssemblySyntax::Gnu => crate::trusted::owned(compiler),
+                AssemblySyntax::Masm => crate::trusted::sibling(compiler, "ml64.exe"@),
+            },
+    )]
     pub fn assembler(self, syntax: AssemblySyntax, compiler: &Utf8Path) -> Option<Utf8PathBuf> {
-        if self.assembly_syntax(compiler)? != syntax {
-            return None;
-        }
-        Some(match syntax {
-            AssemblySyntax::Gnu => compiler.to_path_buf(),
+        use AssemblySyntax::{Gnu, Masm};
+        match (self.assembly_syntax(compiler)?, syntax) {
+            (Gnu, Gnu) => Some(compiler.to_path_buf()),
             // shortcut: x64 MSVC only - an arm64 host needs `armasm64`
             // and its own argv once Cabin builds there.
-            AssemblySyntax::Masm => compiler.with_file_name("ml64.exe"),
-        })
+            (Masm, Masm) => Some(crate::trusted::with_file_name(compiler, "ml64.exe")),
+            _ => None,
+        }
     }
 
     /// How Ninja should discover what an assembly source includes, or
@@ -799,6 +817,23 @@ mod tests {
             CompilerKind::Unknown,
         ] {
             assert_eq!(Dialect::from_compiler_kind(kind), Dialect::GnuLike);
+        }
+    }
+
+    #[test]
+    fn masm_requires_the_cl_driver_beside_the_assembler() {
+        for spelling in ["cl", "Cl.exe", "CL.EXE", "cL"] {
+            let compiler = Utf8Path::new("bin").join(spelling);
+            assert_eq!(
+                Dialect::Msvc.assembler(AssemblySyntax::Masm, &compiler),
+                Some(Utf8Path::new("bin").join("ml64.exe"))
+            );
+        }
+        for name in ["clang-cl.exe", "cl.wrapper.exe", "clx.exe"] {
+            assert_eq!(
+                Dialect::Msvc.assembler(AssemblySyntax::Masm, Utf8Path::new(name)),
+                None
+            );
         }
     }
 
