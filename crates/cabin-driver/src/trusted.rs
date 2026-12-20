@@ -1,6 +1,5 @@
-//! What this crate's proofs assume of the code they do not check: the
-//! types and functions of `std`, `camino`, and `cabin-core` that the
-//! verified code uses.  Verus runs with `--no-cheating`, so an
+//! What the driver assumes of `std` and `camino`.
+//! Verus runs with `--no-cheating`, so an
 //! assumption anywhere else in the crate fails verification, and
 //! nothing here may refer to the rest of the crate.
 //!
@@ -14,7 +13,6 @@
 
 use std::cmp::Ordering;
 
-use cabin_core::Sysroot;
 use camino::{Utf8Path, Utf8PathBuf};
 use vstd::prelude::*;
 #[cfg(verus_only)]
@@ -89,30 +87,6 @@ pub fn leaf_string(path: &Utf8PathBuf) -> (text: String)
         text@ == leaf_text(*path),
 {
     path.file_name().unwrap_or(path.as_str()).to_owned()
-}
-
-/// Whether a sysroot is an Apple SDK.
-pub uninterp spec fn sysroot_apple(sysroot: Sysroot) -> bool;
-
-/// The text of the directory a sysroot names.
-pub uninterp spec fn sysroot_text(sysroot: Sysroot) -> Seq<char>;
-
-/// Whether `sysroot` is an Apple SDK.
-#[verifier::external_body]
-pub fn sysroot_is_apple(sysroot: &Sysroot) -> (apple: bool)
-    ensures
-        apple == sysroot_apple(*sysroot),
-{
-    sysroot.apple
-}
-
-/// The directory `sysroot` names, as a command-line word.
-#[verifier::external_body]
-pub fn sysroot_string(sysroot: &Sysroot) -> (text: String)
-    ensures
-        text@ == sysroot_text(*sysroot),
-{
-    sysroot.path.to_string()
 }
 
 /// What `==` answers for two paths.  It compares components, so two

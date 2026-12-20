@@ -24,12 +24,12 @@ use crate::action::{
 };
 use crate::dialect::Dialect;
 use crate::products::owned;
-use crate::trusted::{leaf_string, null_device_string, path_str, sysroot_is_apple, sysroot_string};
+use crate::trusted::{leaf_string, null_device_string, path_str};
 #[cfg(verus_only)]
 use crate::{
     action::CollateUnit,
     products::edge_outputs,
-    trusted::{leaf_text, null_device_text, path_text, same_path, sysroot_apple, sysroot_text},
+    trusted::{leaf_text, null_device_text, path_text, same_path},
 };
 #[cfg(verus_only)]
 use cabin_core::language_standard::{
@@ -490,10 +490,10 @@ pub open spec fn target_words(target: Option<String>, sysroot: Option<Sysroot>) 
         None => seq![],
     };
     let root = match sysroot {
-        Some(sysroot) => if sysroot_apple(sysroot) {
-            seq!["-isysroot"@, sysroot_text(sysroot)]
+        Some(sysroot) => if sysroot.apple {
+            seq!["-isysroot"@, path_text(sysroot.path)]
         } else {
-            seq!["--sysroot="@ + sysroot_text(sysroot)]
+            seq!["--sysroot="@ + path_text(sysroot.path)]
         },
         None => seq![],
     };
@@ -2222,12 +2222,12 @@ fn gnu_target_args(target: &Option<String>, sysroot: &Option<Sysroot>) -> (args:
         push_word(&mut args, prefixed("--target=", triple.as_str()));
     }
     match sysroot {
-        Some(sysroot) if sysroot_is_apple(sysroot) => {
+        Some(sysroot) if sysroot.apple => {
             push_word(&mut args, "-isysroot".to_owned());
-            push_word(&mut args, sysroot_string(sysroot));
+            push_word(&mut args, path_string(&sysroot.path));
         }
         Some(sysroot) => {
-            push_word(&mut args, prefixed("--sysroot=", sysroot_string(sysroot).as_str()));
+            push_word(&mut args, prefixed("--sysroot=", path_str(&sysroot.path)));
         }
         None => {}
     }
@@ -3590,6 +3590,9 @@ mod tests {
         let mut compile = cxx_compile(CompileMode::Object);
         compile.target.clone_from(&target);
         compile.sysroot.clone_from(&sysroot);
+        let mut c = compile.clone();
+        c.standard = LanguageStandard::C(CStandard::C11);
+        c.source.set_extension("c");
         let assemble = BuildAction::Assemble(AssembleAction {
             assembler: Utf8PathBuf::from("/usr/bin/clang"),
             target: target.clone(),
@@ -3616,7 +3619,12 @@ mod tests {
             frameworks: vec![],
             description: String::new(),
         });
-        for action in [BuildAction::Compile(compile), assemble, link] {
+        for action in [
+            BuildAction::Compile(c),
+            BuildAction::Compile(compile),
+            assemble,
+            link,
+        ] {
             let command = lower(Dialect::GnuLike, &action).command;
             assert_eq!(command[1], "--target=x86_64-apple-macos13", "{command:?}");
             assert_eq!(command[2..2 + spelled.len()], *spelled, "{command:?}");
