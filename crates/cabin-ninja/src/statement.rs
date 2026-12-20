@@ -3,6 +3,8 @@
 //! The Verus proof uses the Ninja parser in `crate::manifest_model`.
 //! For each `build` statement the parser expands every path back in its
 //! original list and gives each bound name its last supplied value.
+//! A supplied command takes precedence over the rule except for check
+//! and archive, whose rules wrap it.
 //!
 //! The proof covers the statements of a graph, one for each action in order, each of
 //! the edge [`cabin_driver::lower()`] gives that action or the
@@ -43,6 +45,8 @@ use crate::escape::{
 use crate::escape::{escape_path, escape_value};
 #[cfg(verus_only)]
 use crate::lexer_model::*;
+#[cfg(verus_only)]
+pub use crate::manifest_model::binds;
 #[cfg(verus_only)]
 use crate::manifest_model::*;
 use crate::trusted::{empty_path, show_includes, unlowerable};
@@ -1604,6 +1608,8 @@ proof fn lemma_variable_is_name(kind: LoweredActionKind, variable: Variable)
     ensures
         is_name(variable_text(kind, variable)),
         variable_text(kind, variable) != pipe_name(),
+        variable_text(kind, variable) == variable_text(kind, Variable::Command)
+            <==> variable is Command,
 {
     reveal_strlit("checkcmd");
     reveal_strlit("archivecmd");
@@ -1644,11 +1650,6 @@ pub open spec fn values_spellable(bindings: Seq<(Variable, String)>) -> bool {
 /// the rule can run it through a wrapper.
 pub open spec fn rule_wraps(kind: LoweredActionKind) -> bool {
     kind is SyntaxCheckC || kind is SyntaxCheckCpp || kind is ArchiveStaticLibrary
-}
-
-/// Whether one of the bindings has this name.
-pub open spec fn binds(bindings: Seq<(Seq<char>, Seq<Unit>)>, name: Seq<char>) -> bool {
-    exists|i: int| 0 <= i < bindings.len() && (#[trigger] bindings[i]).0 == name
 }
 
 /// Theorem: an edge whose rule wraps its command line binds no
@@ -1752,6 +1753,97 @@ proof fn lemma_resolved(action: LoweredAction, bindings: Seq<(Variable, String)>
     assert forall|file: spec_fn(Seq<char>) -> Seq<char>, name: Seq<char>|
         #[trigger] resolves(statement.bindings, supplied, file, name) by {
         lemma_resolution(supplied, file, name);
+    }
+}
+
+/// The last typed command supplies the command itself or the value
+/// passed to the rule's wrapper, even when that value is empty.
+pub open spec fn command_selected(
+    s: Statement, kind: LoweredActionKind, bindings: Seq<(Variable, String)>,
+) -> bool {
+    let commands = bindings.filter(|b: (Variable, String)| b.0 is Command);
+    commands.len() > 0 ==> {
+        &&& s.bindings.len() > 0
+        &&& forall|rules: Map<Seq<char>, Seq<Unit>>, file: spec_fn(Seq<char>) -> Seq<char>| {
+            let source = #[trigger] lookup_command(s, rules, file);
+            let value = commands.last().1@;
+            let env = edge_env(s.bindings, file);
+            if !rules.dom().contains(s.line.rule) {
+                source is None
+            } else {
+                match kind {
+                    LoweredActionKind::SyntaxCheckC | LoweredActionKind::SyntaxCheckCpp =>
+                        source == Some(CommandSource::Rule(rules[s.line.rule])) && env("checkcmd"@) == value,
+                    LoweredActionKind::ArchiveStaticLibrary =>
+                        source == Some(CommandSource::Rule(rules[s.line.rule])) && env("archivecmd"@) == value,
+                    _ => source == Some(CommandSource::Edge(value)),
+                }
+            }
+        }
+    }
+}
+
+proof fn lemma_command_value(
+    kind: LoweredActionKind, bindings: Seq<(Variable, String)>, file: spec_fn(Seq<char>) -> Seq<char>,
+)
+    ensures ({
+        let commands = bindings.filter(|b: (Variable, String)| b.0 is Command);
+        let name = variable_text(kind, Variable::Command);
+        let pairs = bound(named(kind, bindings));
+        commands.len() > 0 ==> binds(pairs, name)
+            && edge_env(pairs, file)(name) == commands.last().1@
+    }),
+    decreases bindings.len(),
+{
+    reveal(Seq::filter);
+    if bindings.len() > 0 {
+        let name = variable_text(kind, Variable::Command);
+        let pairs = bound(named(kind, bindings));
+        let before = bindings.drop_last();
+        let last = bindings.last();
+        assert(pairs.drop_last() =~= bound(named(kind, before)));
+        assert(pairs.last() == (variable_text(kind, last.0), units(last.1@, false)));
+        lemma_variable_is_name(kind, last.0);
+        if last.0 is Command {
+            lemma_eval_units(last.1@, false, file);
+            assert(pairs[pairs.len() - 1].0 == name);
+        } else {
+            lemma_command_value(kind, before, file);
+            if binds(pairs.drop_last(), name) {
+                let i = choose|i: int| 0 <= i < pairs.drop_last().len()
+                    && (#[trigger] pairs.drop_last()[i]).0 == name;
+                assert(pairs[i].0 == name);
+            }
+        }
+    }
+}
+
+proof fn lemma_command_selected(action: LoweredAction, bindings: Seq<(Variable, String)>)
+    ensures command_selected(statement_of(action, bindings), action.kind, bindings),
+{
+    let s = statement_of(action, bindings);
+    let kind = action.kind;
+    let commands = bindings.filter(|b: (Variable, String)| b.0 is Command);
+    if commands.len() > 0 {
+        assert(bindings.len() > 0) by { reveal(Seq::filter); }
+        if rule_wraps(kind) {
+            lemma_wrapped_command_stands(kind, bindings);
+        }
+        assert forall|rules: Map<Seq<char>, Seq<Unit>>, file: spec_fn(Seq<char>) -> Seq<char>| {
+            let source = #[trigger] lookup_command(s, rules, file);
+            let value = commands.last().1@;
+            let env = edge_env(s.bindings, file);
+            if !rules.dom().contains(s.line.rule) {
+                source is None
+            } else if rule_wraps(kind) {
+                source == Some(CommandSource::Rule(rules[s.line.rule]))
+                    && env(variable_text(kind, Variable::Command)) == value
+            } else {
+                source == Some(CommandSource::Edge(value))
+            }
+        } by {
+            lemma_command_value(kind, bindings, file);
+        }
     }
 }
 
@@ -1863,6 +1955,7 @@ proof fn lemma_names_bindable(kind: LoweredActionKind, bindings: Seq<(Variable, 
     }
 }
 
+#[verifier::spinoff_prover]
 proof fn lemma_statement_reads_at(
     action: LoweredAction,
     bindings: Seq<(Variable, String)>,
@@ -1968,6 +2061,7 @@ pub fn write_statement(
                 &&& values_spellable(bindings@)
                 &&& expanded(statement_of(*action, bindings@), *action)
                 &&& resolved(statement_of(*action, bindings@), named(action.kind, bindings@))
+                &&& command_selected(statement_of(*action, bindings@), action.kind, bindings@)
                 &&& final(out)@ == old(out)@ + statement_text(*action, bindings@)
                 &&& rule_wraps(action.kind) ==> !binds(
                     statement_of(*action, bindings@).bindings,
@@ -2016,6 +2110,7 @@ pub fn write_statement(
         assert(final(out)@ =~= old(out)@ + statement_text(*action, bindings@));
         lemma_paths_of(*action, bindings@);
         lemma_resolved(*action, bindings@);
+        lemma_command_selected(*action, bindings@);
         if action.outputs@.len() > 0 {
             lemma_statement_reads(*action, bindings@);
         }
@@ -2375,6 +2470,9 @@ pub fn write_statements<G, S, T, B>(
                 && (forall|i: int| 0 <= i < edges.len() ==> #[trigger] resolved(
                     statement_of(edges[i], bindings[i]), named(edges[i].kind, bindings[i]),
                 ))
+                && (forall|i: int| 0 <= i < edges.len() ==> #[trigger] command_selected(
+                    statement_of(edges[i], bindings[i]), edges[i].kind, bindings[i],
+                ))
                 && placements_written(actions@, edges)
                 && target_paths_written(actions@, edges)
                 && writes_apart(actions@, edges)
@@ -2473,6 +2571,11 @@ pub fn write_statements<G, S, T, B>(
             statement_of(edges[j], bindings[j]), named(edges[j].kind, bindings[j]),
         ) by {
             lemma_resolved(edges[j], bindings[j]);
+        }
+        assert forall|j: int| 0 <= j < edges.len() implies #[trigger] command_selected(
+            statement_of(edges[j], bindings[j]), edges[j].kind, bindings[j],
+        ) by {
+            lemma_command_selected(edges[j], bindings[j]);
         }
         assert forall|j: int| 0 <= j < edges.len() implies #[trigger] spelled(edges[j], bindings[j]) by {
             assert(edge_written(dialect, translate, bind, actions@[j], edges[j], bindings[j]));
@@ -2724,7 +2827,13 @@ mod tests {
         ];
         write_statement(&mut manifest, &action, &bindings).unwrap();
 
-        manifest.push_str("checkcmd = inherited\nrule c_check\n  command = stamp [$checkcmd]\n");
+        manifest.push_str(
+            r"command = file
+checkcmd = inherited
+rule c_check
+  command = stamp [$checkcmd]
+",
+        );
         let mut check = LoweredAction {
             kind: LoweredActionKind::SyntaxCheckC,
             outputs: paths(&["empty"]),
@@ -2737,6 +2846,10 @@ mod tests {
         ];
         write_statement(&mut manifest, &check, &overriding).unwrap();
         check.outputs = paths(&["inherited"]);
+        let description = [(Variable::Description, "CHECK".to_owned())];
+        write_statement(&mut manifest, &check, &description).unwrap();
+        // Without any local binding, the file scope itself is the edge scope.
+        check.outputs = paths(&["unbound"]);
         write_statement(&mut manifest, &check, &[]).unwrap();
 
         let dir = TempDir::new().unwrap();
@@ -2772,6 +2885,7 @@ mod tests {
         assert_eq!(ninja(&["commands", "o 1"]), [" run $it | x"]);
         assert_eq!(ninja(&["commands", "empty"]), ["stamp []"]);
         assert_eq!(ninja(&["commands", "inherited"]), ["stamp [inherited]"]);
+        assert_eq!(ninja(&["commands", "unbound"]), ["file"]);
         assert_eq!(
             ninja(&["targets", "all"]),
             [
@@ -2779,6 +2893,7 @@ mod tests {
                 "|o2: link_executable",
                 "empty: c_check",
                 "inherited: c_check",
+                "unbound: c_check",
             ]
         );
     }
