@@ -68,12 +68,12 @@ pub fn check_compiler_targets(
     cross: bool,
     runner: &dyn ToolRunner,
 ) -> Result<CompilerTargets, CompilerTargetError> {
-    let compilers: Vec<&ToolDetection<CompilerIdentity, CompilerCapabilities>> =
-        report.cxx.iter().chain(&report.cc).collect();
     let is_clang = |kind| matches!(kind, CompilerKind::Clang | CompilerKind::AppleClang);
     if !cross {
-        let warnings = compilers
+        let warnings = report
+            .cxx
             .iter()
+            .chain(&report.cc)
             .filter_map(|compiler| {
                 let actual = banner_target(&compiler.identity)?;
                 // The build machine's env is a guess (`gnu` on every Linux), so
@@ -105,26 +105,29 @@ pub fn check_compiler_targets(
             warnings: Vec::new(),
         });
     }
-    for compiler in compilers {
-        let name = compiler.path.to_string();
-        let actual = reported_target(compiler, runner)
-            .map_err(|source| CompilerTargetError::Probe {
-                compiler: name.clone(),
-                source,
-            })?
-            .ok_or_else(|| CompilerTargetError::Unknown {
-                compiler: name.clone(),
-            })?;
-        if !fixed_target_matches(&actual, platform) {
-            return Err(CompilerTargetError::Mismatch {
-                compiler: name,
-                actual: actual.target,
-                requested: platform.target.clone(),
-            });
-        }
-    }
+    check_fixed_compilers(
+        report,
+        platform,
+        |compiler| {
+            reported_target(compiler, runner)
+                .map_err(|source| CompilerTargetError::Probe {
+                    compiler: compiler.path.to_string(),
+                    source,
+                })?
+                .ok_or_else(|| CompilerTargetError::Unknown {
+                    compiler: compiler.path.to_string(),
+                })
+        },
+        |compiler, actual| CompilerTargetError::Mismatch {
+            compiler: compiler.path.to_string(),
+            actual,
+            requested: platform.target.clone(),
+        },
+    )?;
     Ok(CompilerTargets::default())
 }
+
+type Compiler = ToolDetection<CompilerIdentity, CompilerCapabilities>;
 
 verus! {
 
@@ -142,14 +145,70 @@ spec fn big_endian_spelling(triple: Seq<u8>) -> bool {
     ||| b"riscv32be"@.is_prefix_of(arch) || b"riscv64be"@.is_prefix_of(arch)
 }
 
-fn fixed_target_matches(actual: &TargetPlatform, requested: &TargetPlatform) -> (ok: bool)
+spec fn same_fixed_target(actual: TargetPlatform, requested: TargetPlatform) -> bool {
+    &&& actual.arch@ == requested.arch@
+    &&& actual.os@ == requested.os@
+    &&& actual.env@ != "unknown"@ && requested.env@ != "unknown"@ ==>
+        actual.env@ == requested.env@
+    &&& big_endian_spelling(vstd::utf8::encode_utf8(actual.target@))
+        == big_endian_spelling(vstd::utf8::encode_utf8(requested.target@))
+}
+
+#[verifier::prophetic]
+spec fn accepts<E, P: Fn(&Compiler) -> Result<TargetPlatform, E>>(
+    slot: Option<Compiler>, target: TargetPlatform, probe: P,
+) -> bool {
+    slot matches Some(c) ==> exists|actual: TargetPlatform|
+        #[trigger] probe.ensures((&c,), Ok(actual)) && same_fixed_target(actual, target)
+}
+
+#[verifier::prophetic]
+spec fn rejects<E, P, M>(
+    slot: Option<Compiler>, target: TargetPlatform, probe: P, mismatch: M, error: E,
+) -> bool where
+    P: Fn(&Compiler) -> Result<TargetPlatform, E>,
+    M: Fn(&Compiler, String) -> E,
+{
+    slot matches Some(c) && (probe.ensures((&c,), Err(error))
+        || exists|actual: TargetPlatform|
+            #[trigger] probe.ensures((&c,), Ok(actual)) && !same_fixed_target(actual, target)
+                && mismatch.ensures((&c, actual.target), error))
+}
+
+/// The probe supplies a parsed platform or a diagnostic for each compiler.
+/// Check the C++ compiler first and stop at the first failed probe or mismatch.
+fn check_fixed_compilers<E, P, M>(
+    report: &ToolchainDetectionReport, target: &TargetPlatform, probe: P, mismatch: M,
+) -> (r: Result<(), E>) where
+    P: Fn(&Compiler) -> Result<TargetPlatform, E> + Copy,
+    M: Fn(&Compiler, String) -> E + Copy,
+    requires
+        forall|c: &Compiler| probe.requires((c,)),
+        forall|c: &Compiler, name: String| mismatch.requires((c, name)),
     ensures
-        ok == (actual.arch@ == requested.arch@
-            && actual.os@ == requested.os@
-            && (actual.env@ != "unknown"@ && requested.env@ != "unknown"@ ==>
-                actual.env@ == requested.env@)
-            && big_endian_spelling(vstd::utf8::encode_utf8(actual.target@))
-                == big_endian_spelling(vstd::utf8::encode_utf8(requested.target@))),
+        r is Ok ==> accepts(report.cxx, *target, probe) && accepts(report.cc, *target, probe),
+        r matches Err(error) ==> rejects(report.cxx, *target, probe, mismatch, error)
+            || accepts(report.cxx, *target, probe) && rejects(report.cc, *target, probe, mismatch, error),
+{
+    let check = |slot: &Option<Compiler>| -> (answer: Result<(), E>)
+        ensures
+            answer is Ok ==> accepts(*slot, *target, probe),
+            answer matches Err(error) ==> rejects(*slot, *target, probe, mismatch, error),
+    {
+        if let Some(compiler) = slot {
+            let actual = probe(compiler)?;
+            if !fixed_target_matches(&actual, target) {
+                return Err(mismatch(compiler, actual.target));
+            }
+        }
+        Ok(())
+    };
+    check(&report.cxx)?;
+    check(&report.cc)
+}
+
+fn fixed_target_matches(actual: &TargetPlatform, requested: &TargetPlatform) -> (ok: bool)
+    ensures ok == same_fixed_target(*actual, *requested),
 {
     actual.same_machine(requested)
         && big_endian(&actual.target) == big_endian(&requested.target)
@@ -425,6 +484,23 @@ mod tests {
             &err,
             CompilerTargetError::Mismatch { actual, .. } if actual == "x86_64-linux-gnu",
             "{err}"
+        );
+    }
+
+    #[test]
+    fn cross_checks_c_even_when_cxx_matches() {
+        let report = report(
+            compiler(CompilerKind::Gcc, "/bin/g++", None),
+            Some(compiler(CompilerKind::Gcc, "/bin/gcc", None)),
+        );
+        let runner = FakeRunner::new()
+            .with("/bin/g++", &["-dumpmachine"], "aarch64-linux-gnu\n", "", 0)
+            .with("/bin/gcc", &["-dumpmachine"], "x86_64-linux-gnu\n", "", 0);
+        assert_matches!(
+            check_compiler_targets(&report, &linux_arm64(), true, &runner),
+            Err(CompilerTargetError::Mismatch { compiler, actual, requested })
+                if compiler == "/bin/gcc" && actual == "x86_64-linux-gnu"
+                    && requested == "aarch64-unknown-linux-gnu"
         );
     }
 

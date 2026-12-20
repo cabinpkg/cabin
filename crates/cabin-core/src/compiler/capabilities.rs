@@ -11,6 +11,7 @@ use crate::language_standard::{CStandard, CxxStandard};
 /// reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[vstd::prelude::verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub enum CapabilitySource {
     /// Inferred from a recognized compiler kind/version.
     Version,
@@ -38,6 +39,7 @@ impl CapabilitySource {
 /// One typed capability decision: whether the tool supports it,
 /// and where the answer came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[vstd::prelude::verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct Capability {
     pub supported: bool,
     pub source: CapabilitySource,
@@ -62,6 +64,7 @@ impl Capability {
 /// during detection so the planner can compare its required set
 /// against the resolved set without re-running parsing logic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[vstd::prelude::verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct CompilerCapabilities {
     /// Accepts GCC-style `-O<n>`, `-DNAME`, `-Idir`, `-c`, `-o`.
     pub gcc_style_flags: Capability,
@@ -80,6 +83,7 @@ pub struct CompilerCapabilities {
 
 /// Capability set for a static-library archiver.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[vstd::prelude::verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct ArchiverCapabilities {
     /// Accepts the `crs` mode flags (the planner's archive form).
     pub ar_crs: Capability,
