@@ -186,7 +186,7 @@ fn violation_diagnostic(
         (EdgeRequirement::Forbidden, RequirementOrigin::CrossLanguageDefault) => format!(
             "{consumer} -> `{}` implements no {lang} and declares no `{}`, so it cannot be \
              consumed from {lang}",
-            violation.chain.join("` -> `"),
+            violation.chain.join("` -> public dependency `"),
             interface_field(violation.language),
         ),
         // No single standard satisfies the composed requirements:
@@ -702,8 +702,14 @@ interface-cxx-standard = "c++20"
         let rendered = render_error(&violation, false);
         assert!(
             rendered.contains(
-                "-> `liba:liba` -> `libb:libb` implements no C and declares no `interface-c-standard`"
+                "-> `liba:liba` -> public dependency `libb:libb` implements no C and declares no \
+                 `interface-c-standard`, so it cannot be consumed from C"
             ),
+            "{rendered}"
+        );
+        assert_eq!(
+            rendered.matches("public dependency").count(),
+            1,
             "{rendered}"
         );
 
@@ -715,8 +721,8 @@ interface-cxx-standard = "c++20"
         let rendered = render_error(&violation, false);
         assert!(
             rendered.contains(
-                "implements no C and declares no `interface-c-standard`, so it cannot be \
-                 consumed from C"
+                "-> `cxxlib:cxxlib` implements no C and declares no `interface-c-standard`, so \
+                 it cannot be consumed from C"
             ),
             "expected the cross-language default wording in: {rendered}"
         );
