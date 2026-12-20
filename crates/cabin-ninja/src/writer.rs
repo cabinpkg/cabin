@@ -798,6 +798,9 @@ fn write_graph_statements<G, S, Q, R>(
         forall|args: &[String]| shell.requires((args,)),
         forall|collate: &CollateAction| request.requires((collate,)),
     ensures
+        graph.dialect is Msvc && host.0 && r is Ok ==> windows::emitted(
+            graph.actions@, host.1, final(out)@.skip(old(out)@.len() as int),
+        ),
         r is Ok ==> exists|edges: Seq<LoweredAction>, bindings: Seq<Seq<(Variable, String)>>| {
             &&& #[trigger] graph_edges(
                 graph.dialect, runner, host, shell, request, graph.actions@, edges, bindings,
@@ -808,12 +811,16 @@ fn write_graph_statements<G, S, Q, R>(
             &&& placements_written(graph.actions@, edges)
             &&& target_paths_written(graph.actions@, edges)
             &&& writes_apart(graph.actions@, edges)
+            &&& crate::statement::reads_as_statements(
+                final(out)@.skip(old(out)@.len() as int), edges, bindings,
+            )
             &&& final(out)@ == old(out)@ + statements_text(edges, bindings)
         },
         r matches Err(error) ==> exists|
             i: int, edges: Seq<LoweredAction>, bindings: Seq<Seq<(Variable, String)>>,
         | {
             &&& 0 <= i < graph.actions.len()
+            &&& graph.dialect is Msvc && host.0 ==> !windows::accepted(graph.actions@[i], host.1)
             &&& #[trigger] graph_edges(
                 graph.dialect, runner, host, shell, request, graph.actions@.take(i), edges, bindings,
             )
@@ -834,6 +841,12 @@ fn write_graph_statements<G, S, Q, R>(
     };
     let result = write_statements(out, dialect, &graph.actions, scope, translate, bind);
     proof {
+        if dialect is Msvc && host.0 {
+            windows::lemma_commands(
+                graph.actions@, out@.skip(old(out)@.len() as int), runner, host.1,
+                translate, bind, shell, request,
+            );
+        }
         assert forall|actions: Seq<BuildAction>, edges: Seq<LoweredAction>,
             bindings: Seq<Seq<(Variable, String)>>|
             #[trigger] written(dialect, translate, bind, actions, edges, bindings)
@@ -1257,6 +1270,9 @@ fn response_file_bindings(
 }
 
 } // verus!
+
+#[cfg(verus_only)]
+mod windows;
 
 /// Join an argv into the single command string Ninja will hand to the
 /// platform's process launcher for a `build.ninja` edge.
@@ -2069,6 +2085,59 @@ mod tests {
             NinjaError::UnquotableArgument(ref s) if s == "a\0b",
             "expected UnquotableArgument(a\\0b), got {err:?}"
         );
+    }
+
+    #[test]
+    fn ninja_reads_inline_cl_commands_at_the_byte_limit() {
+        use assert_fs::prelude::*;
+        use cabin_core::{CStandard, CxxStandard, LanguageStandard};
+
+        let compile = |standard, source: &str, object: &str| {
+            compile_with(|c| {
+                c.compiler = "C:/Program Files/VC/cl.exe".into();
+                c.standard = standard;
+                c.source = source.into();
+                c.object = object.into();
+                c.depfile = Some(format!("{object}.d").into());
+                c.arguments.extra_flags = vec!["/DNEW=$x".into(), String::new(), "/DNEW=$x".into()];
+            })
+        };
+        let graph = msvc_graph_with(vec![
+            compile(LanguageStandard::C(CStandard::C11), "src/$a one.c", "c.obj"),
+            compile(
+                LanguageStandard::Cxx(CxxStandard::Cxx17),
+                "src/$b two.cc",
+                "cpp.obj",
+            ),
+        ]);
+        let expected: Vec<_> = graph
+            .actions
+            .iter()
+            .map(|a| windows_join(&cabin_driver::lower(Dialect::Msvc, a).unwrap().command).unwrap())
+            .collect();
+        let limit = expected.iter().map(String::len).max().unwrap();
+
+        // Use the production rules and force Windows quoting on every host.
+        let mut manifest = render(&msvc_graph_with(Vec::new())).unwrap();
+        write_graph_statements(
+            &mut manifest,
+            &graph,
+            "cabin",
+            (true, limit),
+            || (),
+            shell_join,
+            |_| (String::new(), String::new()),
+        )
+        .unwrap();
+        let dir = assert_fs::TempDir::new().unwrap();
+        dir.child("build.ninja").write_str(&manifest).unwrap();
+        let ran = assert_cmd::Command::new("ninja")
+            .current_dir(dir.path())
+            .args(["-t", "commands", "c.obj", "cpp.obj"])
+            .assert()
+            .success();
+        let printed = std::str::from_utf8(&ran.get_output().stdout).unwrap();
+        assert_eq!(printed.lines().collect::<Vec<_>>(), expected);
     }
 
     // ---- Windows command-line quoting (C runtime argument rules). ----
