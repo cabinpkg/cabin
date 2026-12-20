@@ -10,6 +10,8 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::Command;
 
+use assert_fs::prelude::*;
+
 fn tool(dir: &Path, arguments: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_xtask-dist"))
         .args(arguments)
@@ -18,18 +20,34 @@ fn tool(dir: &Path, arguments: &[&str]) -> std::process::Output {
         .expect("the tool is runnable")
 }
 
-/// A tag build names the package after the tag, prints the archive
-/// path to stdout, and the archive holds exactly the staged trio under
-/// the package directory.
+fn documents(root: &assert_fs::TempDir) {
+    root.child("README.md").write_str("readme").unwrap();
+    root.child("LICENSE").write_str("license").unwrap();
+    root.child("crates/xtask-dist/THIRD-PARTY-NOTICES.txt")
+        .write_str("notices")
+        .unwrap();
+}
+
+/// A tag build prints the archive path and includes exactly the binary
+/// and its release documents under the package directory.
 #[test]
-fn a_tag_build_packages_the_staged_trio() {
+fn a_tag_build_packages_the_binary_and_notices() {
     let root = assert_fs::TempDir::new().unwrap();
     let release = root.path().join("target/triple/release");
     fs::create_dir_all(&release).unwrap();
     fs::write(release.join("cabin"), b"binary bytes").unwrap();
     fs::set_permissions(release.join("cabin"), fs::Permissions::from_mode(0o755)).unwrap();
-    fs::write(root.path().join("README.md"), b"readme").unwrap();
-    fs::write(root.path().join("LICENSE"), b"license").unwrap();
+    // macOS tar archives an extended attribute as an AppleDouble file.
+    #[cfg(target_os = "macos")]
+    assert!(
+        Command::new("xattr")
+            .args(["-w", "dev.cabin.test", "1"])
+            .arg(release.join("cabin"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    documents(&root);
 
     let run = tool(
         root.path(),
@@ -55,7 +73,14 @@ fn a_tag_build_packages_the_staged_trio() {
         "cabin-0.14.0-triple.tar.xz\n"
     );
 
-    let listing = Command::new("tar")
+    // Count AppleDouble entries too. macOS tar normally hides them.
+    let (tar, options): (&str, &[&str]) = if cfg!(target_os = "macos") {
+        ("bsdtar", &["--options", "tar:!mac-ext"])
+    } else {
+        ("tar", &[])
+    };
+    let listing = Command::new(tar)
+        .args(options)
         .args(["-tf", "cabin-0.14.0-triple.tar.xz"])
         .current_dir(root.path())
         .output()
@@ -70,8 +95,10 @@ fn a_tag_build_packages_the_staged_trio() {
         entries,
         [
             "cabin-0.14.0-triple/",
+            "cabin-0.14.0-triple/COPYRIGHT-library.html",
             "cabin-0.14.0-triple/LICENSE",
             "cabin-0.14.0-triple/README.md",
+            "cabin-0.14.0-triple/THIRD-PARTY-NOTICES.txt",
             "cabin-0.14.0-triple/cabin",
         ]
     );
@@ -94,7 +121,8 @@ fn a_tag_build_packages_the_staged_trio() {
 }
 
 /// `check` unpacks what `package` made and runs the binary inside it:
-/// one that reports the workspace version passes, any other fails.
+/// one that reports the workspace version passes, any other fails. So
+/// does an archive whose documents differ from the checkout's.
 #[test]
 fn check_runs_the_packaged_binary_and_compares_its_version() {
     let version = env!("CARGO_PKG_VERSION");
@@ -108,8 +136,7 @@ fn check_runs_the_packaged_binary_and_compares_its_version() {
         )
         .unwrap();
         fs::set_permissions(release.join("cabin"), fs::Permissions::from_mode(0o755)).unwrap();
-        fs::write(root.path().join("README.md"), b"readme").unwrap();
-        fs::write(root.path().join("LICENSE"), b"license").unwrap();
+        documents(&root);
         let package = tool(
             root.path(),
             &[
@@ -132,5 +159,14 @@ fn check_runs_the_packaged_binary_and_compares_its_version() {
         let stderr = String::from_utf8_lossy(&check.stderr);
         assert_eq!(check.status.success(), passes, "{prints}: {stderr}");
         assert_eq!(passes, !stderr.contains("not \"cabin "), "{stderr}");
+
+        root.child("LICENSE").write_str("changed").unwrap();
+        let check = tool(
+            root.path(),
+            &["check", archive.trim_end(), "--ref-name", "main"],
+        );
+        let stderr = String::from_utf8_lossy(&check.stderr);
+        assert!(!check.status.success());
+        assert!(stderr.contains("differs from LICENSE"), "{stderr}");
     }
 }

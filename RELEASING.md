@@ -32,6 +32,26 @@ cargo update --workspace --manifest-path fuzz/Cargo.toml
 rg 'x\.y\.z'  # must not show Cabin workspace version pins
 ```
 
+## Check binary notices
+
+Review `crates/xtask-dist/THIRD-PARTY-NOTICES.txt` against the locked CLI dependencies for each
+release target. Substitute its triple for `TARGET` in this command.
+
+```sh
+cargo tree --locked -p cabinpkg --target TARGET -e normal,no-proc-macro --format '{p} {f}'
+```
+
+Check the selected features, bundled native libraries, generated code and data in the exact
+sources. Preserve applicable notices and source links when updating versions or license choices.
+Use the same checkout and Rust toolchain for the build, packaging and archive check.
+`cargo dist-package` includes the toolchain's `COPYRIGHT-library.html`. `cargo dist-check` compares
+the unpacked documents with their originals. It cannot determine which notices a dependency needs.
+
+For Linux, review the vendored D-Bus terms before tagging. Check how direct downloads and
+unattended installs address the reasonable effort to obtain express assent described in section 9
+of the included Academic Free License 2.1. The archive tools and release workflow do not ask
+recipients for assent.
+
 ## Run all required checks
 
 Run `cargo ci` on the committed version-bump branch before merging. It checks changes relative to

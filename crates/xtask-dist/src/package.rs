@@ -15,13 +15,11 @@
 //!   4-character SHA yields `dev-` plus those four and an empty one
 //!   yields `dev-`.
 //! - **The binary and the documents are two separate copies.** A
-//!   missing binary ends the step before `README.md` and `LICENSE` are
-//!   looked at, while the documents' copy attempts *both* of its
-//!   sources and only then fails - a run that dies on a missing
-//!   `README.md` still leaves `LICENSE` staged. Each copy is named
-//!   after the source's last component.
-//! - **An existing package directory is accepted**, and missing parents
-//!   are created.
+//!   missing binary ends the step before the documents are looked at.
+//!   Once their paths are known, every document copy is attempted.
+//!   Each copy is named after the source's last component.
+//! - **An existing package directory of regular files is accepted**,
+//!   and missing parents are created.
 //! - **Single quotes are the only quoting around the package name in
 //!   the `Compress-Archive` command string,** so a version carrying a
 //!   `'` would break out of it. A tag name with a character outside
@@ -54,17 +52,36 @@
 //!   the archive has to carry.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
 const BINARY: &str = "cabin";
 const BINARY_WINDOWS: &str = "cabin.exe";
 
-const DOCUMENTS: [&str; 2] = ["README.md", "LICENSE"];
-
 const SHORT_SHA: usize = 12;
+
+/// Run from the same checkout and with the same Rust toolchain that
+/// built the binary. The rustc component ships the library notices.
+pub(crate) fn documents() -> Result<[PathBuf; 4]> {
+    let output = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .output()
+        .context("running rustc --print sysroot")?;
+    ensure!(
+        output.status.success(),
+        "rustc --print sysroot failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let sysroot = std::str::from_utf8(&output.stdout)?.trim_end();
+    Ok([
+        PathBuf::from("README.md"),
+        PathBuf::from("LICENSE"),
+        PathBuf::from("crates/xtask-dist/THIRD-PARTY-NOTICES.txt"),
+        Path::new(sysroot).join("share/doc/rust/COPYRIGHT-library.html"),
+    ])
+}
 
 /// Stage the release archive for one matrix row and print its path.
 ///
@@ -129,8 +146,9 @@ fn package(
     if let Err(error) = std::fs::create_dir_all(&directory) {
         bail!("cannot create {}: {error}", directory.display());
     }
-    copy_into(root, &directory, &[plan.binary.as_str()])?;
-    copy_into(root, &directory, &DOCUMENTS)?;
+    checked_file_count(&directory)?;
+    copy_into(root, &directory, &[PathBuf::from(plan.binary)])?;
+    copy_into(root, &directory, &documents()?)?;
 
     match archive(&plan.archiver) {
         Ok(true) => Ok(plan.package_path),
@@ -183,15 +201,35 @@ fn version(ref_name: &str, ref_type: &str, sha: &str) -> String {
     format!("dev-{short}")
 }
 
+/// Staging and unpacking must both use a real directory of regular files.
+/// Otherwise a local link can satisfy the check without shipping its target.
+/// The release job has exclusive use of these paths throughout the operation.
+pub(crate) fn checked_file_count(directory: &Path) -> Result<usize> {
+    ensure!(
+        directory.symlink_metadata()?.is_dir(),
+        "expected a package directory at {}",
+        directory.display()
+    );
+    let entries = std::fs::read_dir(directory)?.collect::<io::Result<Vec<_>>>()?;
+    for entry in &entries {
+        ensure!(
+            entry.file_type()?.is_file(),
+            "expected a regular file at {}",
+            entry.path().display()
+        );
+    }
+    Ok(entries.len())
+}
+
 /// Every source is attempted, each failure is reported, and the copy
 /// fails once if any did.
-fn copy_into(root: &Path, directory: &Path, sources: &[&str]) -> Result<()> {
+fn copy_into(root: &Path, directory: &Path, sources: &[PathBuf]) -> Result<()> {
     let failures: Vec<String> = sources
         .iter()
         .filter_map(|source| {
-            let name = Path::new(source).file_name().unwrap_or_default();
+            let name = source.file_name().unwrap_or_default();
             let error = std::fs::copy(root.join(source), directory.join(name)).err()?;
-            Some(format!("{source}: {error}"))
+            Some(format!("{}: {error}", source.display()))
         })
         .collect();
     if failures.is_empty() {
@@ -207,7 +245,11 @@ fn copy_into(root: &Path, directory: &Path, sources: &[&str]) -> Result<()> {
 /// The production archiver: a real child process, found on `PATH`,
 /// with its output inherited.
 fn spawn(argv: &[String]) -> io::Result<bool> {
-    Command::new(&argv[0])
+    let mut archiver = Command::new(&argv[0]);
+    // macOS tar otherwise adds AppleDouble files hidden by its own unpacker.
+    #[cfg(target_os = "macos")]
+    archiver.env("COPYFILE_DISABLE", "1");
+    archiver
         .args(&argv[1..])
         .status()
         .map(|status| status.success())
@@ -242,6 +284,9 @@ mod tests {
             .expect("the staged binary");
         root.child("README.md").write_str("readme").expect("README");
         root.child("LICENSE").write_str("license").expect("LICENSE");
+        root.child("crates/xtask-dist/THIRD-PARTY-NOTICES.txt")
+            .write_str("notices")
+            .expect("third-party notices");
         root
     }
 
@@ -352,7 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn staging_copies_the_binary_and_both_documents() {
+    fn staging_copies_the_binary_and_release_documents() {
         for windows in [false, true] {
             let root = checkout(windows);
             let path = package(
@@ -372,6 +417,8 @@ mod tests {
                 .assert("binary");
             staged.child("README.md").assert("readme");
             staged.child("LICENSE").assert("license");
+            staged.child("THIRD-PARTY-NOTICES.txt").assert("notices");
+            assert!(staged.child("COPYRIGHT-library.html").path().is_file());
         }
     }
 
@@ -399,6 +446,23 @@ mod tests {
             &mut archiver(Ok(true)),
         )
         .expect("a branch build");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn staging_never_copies_through_a_linked_package_directory() {
+        let root = checkout(false);
+        let outside = TempDir::new().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.child("cabin-0.17.0-triple").path())
+            .unwrap();
+        package(
+            root.path(),
+            &arguments("triple", "0.17.0", "tag", "abc"),
+            false,
+            &mut |_| panic!("should fail before archiving"),
+        )
+        .unwrap_err();
+        assert!(!outside.child("cabin").path().exists());
     }
 
     #[test]
@@ -439,8 +503,7 @@ mod tests {
 
     #[test]
     fn a_missing_readme_still_stages_the_license() {
-        // The documents are one copy over both sources: it reports the
-        // missing one and copies the other before failing.
+        // Report the missing document after attempting the other copies.
         let root = checkout(false);
         std::fs::remove_file(root.child("README.md").path()).expect("removing README");
         let error = package(

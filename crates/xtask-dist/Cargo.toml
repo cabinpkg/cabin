@@ -12,9 +12,13 @@ description = "Repository tool: release packaging and archive check for dist.yml
 # nothing to package.
 publish = false
 
+[package.metadata.verus]
+verify = true
+
 [dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true }
+vstd = { workspace = true }
 
 [dev-dependencies]
 assert_fs = { workspace = true }

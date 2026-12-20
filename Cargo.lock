@@ -3507,6 +3507,7 @@ dependencies = [
  "anyhow",
  "assert_fs",
  "clap",
+ "vstd",
 ]
 
 [[package]]
