@@ -238,56 +238,39 @@ fn library_and_app_builds_and_runs() {
 
 #[test]
 fn named_modules_build_run_and_check_across_packages() {
-    use cabin_core::{TargetPlatform, ToolchainSelection, ToolchainSettings};
-    use cabin_toolchain::{
-        ProcessRunner, ResolveInputs, detect_toolchain, module_support, resolve_toolchain,
-    };
-
     require_cxx_build_tools();
-    let selection = ToolchainSelection::default();
-    let settings = ToolchainSettings::default();
-    let platform = TargetPlatform::current();
-    // Try Cabin's default first. On Unix, c++ may be Apple Clang or
-    // an older GCC even when another installed compiler has a scanner.
-    let alternatives = ["clang++", "clang++-18", "g++", "g++-14", "g++-16"]
-        .into_iter()
-        .filter(|name| !cfg!(windows) && command_exists(name));
-    let mut candidates = std::iter::once(None).chain(alternatives.map(Some));
-    let Some(cxx) = candidates.find_map(|driver| {
-        let mut inputs = ResolveInputs::from_process(&selection, &settings, &platform);
-        inputs.env = Box::new(move |key| match key {
-            "PATH" => std::env::var_os(key),
-            "CXX" => driver.map(Into::into),
-            _ => None,
-        });
-        let tools = resolve_toolchain(&inputs).unwrap();
-        let report = detect_toolchain(&tools, &ProcessRunner).unwrap();
-        if let Err(reason) = module_support(&report) {
-            eprintln!("{}: {reason}", report.lead().path);
-            return None;
-        }
-        Some(report.lead().path.clone())
-    }) else {
-        assert!(
-            !cfg!(target_os = "linux") || std::env::var_os("GITHUB_ACTIONS").is_none(),
-            "Linux CI requires a compiler with named module support"
-        );
-        eprintln!("skipping: no compiler with named module support");
-        return;
-    };
     let dir = copy_example("named-modules");
-    eprintln!("building named modules with {cxx}");
+    // CI provisions LLVM Clang on Linux and macOS. Exercise Cabin's
+    // default compiler on Windows and on other local installations.
+    let required = cfg!(any(target_os = "linux", target_os = "macos"))
+        && std::env::var_os("GITHUB_ACTIONS").is_some();
+    let clang =
+        required || (cfg!(unix) && command_exists("clang++") && command_exists("clang-scan-deps"));
     let exec = |verb: &str| {
-        cabin()
-            .arg(verb)
-            .env("CXX", &cxx)
-            .current_dir(dir.path())
-            .assert()
-            .success()
+        let mut cmd = cabin();
+        cmd.arg(verb).current_dir(dir.path());
+        if clang {
+            cmd.args(["--cxx", "clang++"]);
+        }
+        cmd.assert()
     };
-    exec("build");
-    exec("run").stdout(predicates::str::contains("Hello, Cabin!"));
-    exec("check");
+    let check = exec("check");
+    if !required
+        && !check.get_output().status.success()
+        && stderr_with_wrapping_joined(&check).contains("C++modules,whichthistoolchaincannotbuild")
+    {
+        eprintln!(
+            "skipping: {}",
+            String::from_utf8_lossy(&check.get_output().stderr)
+        );
+        return;
+    }
+    check.success();
+    exec("build").success();
+    exec("run")
+        .success()
+        .stdout(predicates::str::contains("Hello, Cabin!"));
+    eprintln!("checked, built and ran the named module example");
 }
 
 #[test]

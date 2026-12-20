@@ -82,8 +82,9 @@ cargo test --test cabin_examples
 
 The tests copy each example into a temporary directory before building, so the source tree never
 accumulates build output.  Tests that compile real sources fail with a clear message when Ninja or
-a C/C++ compiler is missing.  The named module example skips a compiler that
-[cannot build modules](../docs/targets.md#c-modules).  The tests
+a C/C++ compiler is missing.  The named module example requires Ninja 1.11 or
+later. It skips a [compiler without module support](../docs/targets.md#c-modules)
+locally. Linux and macOS CI require LLVM Clang with its scanner. The tests
 for the examples consuming `cabin-ports/*` packages are `#[ignore]`d because they need outbound
 network.  They take the `ports/` directory of a checkout of the
 [`cabin-ports/ports`](https://github.com/cabin-ports/ports) commit that the repository-root

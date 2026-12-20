@@ -6,7 +6,9 @@ with `deps = ["greeter"]`. The library exports `greeting()` from `greeter.cppm`.
 
 Use a [compiler with named module support](../../docs/targets.md#c-modules) and Ninja
 1.11 or later. To [select a compiler](../../docs/toolchains.md#cli-surface), add
-`--cxx` to each command, for example `cabin run --cxx clang++` for LLVM Clang.
+`--cxx` to each command. For example, on a Mac with Homebrew LLVM installed in
+`/opt/homebrew`, use `cabin run --cxx /opt/homebrew/opt/llvm/bin/clang++`.
+The system `clang++` is Apple Clang and lacks the module scanner.
 From this directory, run
 
 ```sh
