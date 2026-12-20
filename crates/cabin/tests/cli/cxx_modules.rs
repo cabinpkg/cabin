@@ -438,3 +438,34 @@ fn collate_modules_shows_each_cause_once() {
         );
     }
 }
+
+#[test]
+fn named_modules_build_run_and_check_across_packages() {
+    require_cxx_build_tools();
+    let compilers = module_compilers();
+    if compilers.is_empty() {
+        eprintln!("skipping: no tested compiler supports named modules");
+        return;
+    }
+    for [cc, cxx] in compilers {
+        let dir = TempDir::new().unwrap();
+        dir.copy_from(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/named-modules"),
+            &["**"],
+        )
+        .unwrap();
+        let exec = |verb: &str| {
+            cabin()
+                .current_dir(dir.path())
+                .env("CC", cc)
+                .env("CXX", cxx)
+                .arg(verb)
+                .assert()
+                .success()
+        };
+        exec("check");
+        exec("build");
+        exec("run").stdout(predicate::str::contains("Hello, Cabin!"));
+        eprintln!("checked, built and ran the named module example with {cxx}");
+    }
+}

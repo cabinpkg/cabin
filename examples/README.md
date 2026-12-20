@@ -78,14 +78,16 @@ binary.  From the repository root:
 
 ```sh
 cargo test --test cabin_examples
+cargo test --test cli cxx_modules::named_modules_build_run_and_check_across_packages
 ```
+
+The second command tests the named module example with each compiler detected
+by the [module tests](../crates/cabin/tests/cli/cxx_modules.rs). It requires
+Ninja 1.11 or later and skips the example if no supported compiler is detected.
 
 The tests copy each example into a temporary directory before building, so the source tree never
 accumulates build output.  Tests that compile real sources fail with a clear message when Ninja or
-a C/C++ compiler is missing.  The named module example requires Ninja 1.11 or
-later. Its test tries Cabin's default C++ compiler first. On Unix it also tries
-`clang++` if the default lacks [module support](../docs/targets.md#c-modules).
-It skips the example only when none of those compilers support modules. The tests
+a C/C++ compiler is missing.  The tests
 for the examples consuming `cabin-ports/*` packages are `#[ignore]`d because they need outbound
 network.  They take the `ports/` directory of a checkout of the
 [`cabin-ports/ports`](https://github.com/cabin-ports/ports) commit that the repository-root

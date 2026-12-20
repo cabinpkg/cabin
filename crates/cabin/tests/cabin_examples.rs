@@ -237,43 +237,6 @@ fn library_and_app_builds_and_runs() {
 }
 
 #[test]
-fn named_modules_build_run_and_check_across_packages() {
-    require_cxx_build_tools();
-    let dir = copy_example("named-modules");
-    for cxx in [None, Some("clang++")] {
-        if let Some(cxx) = cxx
-            && (!cfg!(unix) || !command_exists(cxx))
-        {
-            continue;
-        }
-        let exec = |verb: &str| {
-            let mut cmd = cabin();
-            cmd.arg(verb).current_dir(dir.path());
-            if let Some(cxx) = cxx {
-                cmd.args(["--cxx", cxx]);
-            }
-            cmd.assert()
-        };
-        let check = exec("check");
-        if !check.get_output().status.success()
-            && stderr_with_wrapping_joined(&check)
-                .contains("C++modules,whichthistoolchaincannotbuild")
-        {
-            eprintln!("{}", String::from_utf8_lossy(&check.get_output().stderr));
-            continue;
-        }
-        check.success();
-        exec("build").success();
-        exec("run")
-            .success()
-            .stdout(predicates::str::contains("Hello, Cabin!"));
-        eprintln!("checked, built and ran the named module example");
-        return;
-    }
-    eprintln!("skipping: no tested compiler supports named modules");
-}
-
-#[test]
 fn header_only_lib_builds_and_runs() {
     require_cxx_build_tools();
     let dir = copy_example("header-only-lib");
