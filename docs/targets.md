@@ -117,7 +117,7 @@ Toolchains:
 | --- | --- |
 | LLVM Clang 16 or later, with its `clang-scan-deps` beside `clang++` or beside the file `clang++` links to | Built.  CI tests Clang 18 on Linux and Clang 20 on macOS. |
 | GCC 14 or later | Built.  CI tests GCC 14 on Linux. |
-| MSVC `cl.exe` 19.34 or later (Visual Studio 2022 17.4 or later) | Built on Windows with the compiler's `/scanDependencies` scanner. |
+| MSVC `cl.exe` 19.34 or later (Visual Studio 2022 17.4 or later) | Uses `/scanDependencies`. Tested with MSVC 19.52 on Windows x64 and ARM64. |
 | Apple Clang | Refused: Xcode ships no `clang-scan-deps`. |
 | `clang-cl` | Unsupported.  Use `cl.exe` on Windows. |
 
@@ -126,10 +126,10 @@ On Windows, prefer the [default MSVC toolchain](installation.md). Cabin must be 
 its version. MinGW-w64 GCC and the `clang++` driver take the same path as on Unix and are
 untested for modules on Windows.
 
-With `cl.exe`, set `cxx-standard = "c++20"`. Use `.ixx` or `.cppm` for a module interface and `.cppm` for an internal
-partition. Cabin writes a compiled interface (`.obj.ifc`) beside each provider's object in
-the selected build profile. The compiler's scan determines which interfaces a source needs,
-including partitions. Leave `/ifcOutput` and `/reference` to Cabin.
+With `cl.exe`, set `cxx-standard = "c++20"`. Use `.ixx` or `.cppm` for a module interface and
+`.cppm` for an internal partition. Cabin writes a compiled interface (`.obj.ifc`) beside each
+provider's object in the selected build profile. The compiler's scan determines which
+interfaces a source needs, including partitions. Leave `/ifcOutput` and `/reference` to Cabin.
 
 What else changes for a target whose sources are scanned:
 
@@ -551,7 +551,7 @@ Some compiles do without the header:
 
 - a source in `pch-exclude`;
 - a C++ module source (`.cppm` and the other module extensions), including internal partitions,
-  since nothing may come ahead of a module's declaration;
+  since forcing a header before the module source can make it ill-formed;
 - with GCC, every compile of a target that uses [C++ modules](#c-modules), since GCC reads no
   precompiled header in a compile with modules enabled.  With Clang and MSVC, a source that
   imports a module reads the precompiled header, and so does its scan;
