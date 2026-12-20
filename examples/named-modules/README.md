@@ -5,7 +5,9 @@ package with `path = "greeter"` and makes its library visible to the application
 with `deps = ["greeter"]`. The library exports `greeting()` from `greeter.cppm`.
 
 Use a [compiler with named module support](../../docs/targets.md#c-modules) and Ninja
-1.11 or later. From this directory, run
+1.11 or later. To [select a compiler](../../docs/toolchains.md#cli-surface), add
+`--cxx` to each command, for example `cabin run --cxx clang++` for LLVM Clang.
+From this directory, run
 
 ```sh
 cabin build

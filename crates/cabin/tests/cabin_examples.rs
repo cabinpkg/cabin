@@ -249,7 +249,7 @@ fn named_modules_build_run_and_check_across_packages() {
     let platform = TargetPlatform::current();
     // Try Cabin's default first. On Unix, c++ may be Apple Clang or
     // an older GCC even when another installed compiler has a scanner.
-    let alternatives = ["clang++", "clang++-18", "g++-14", "g++-16"]
+    let alternatives = ["clang++", "clang++-18", "g++", "g++-14", "g++-16"]
         .into_iter()
         .filter(|name| !cfg!(windows) && command_exists(name));
     let mut candidates = std::iter::once(None).chain(alternatives.map(Some));
@@ -268,6 +268,10 @@ fn named_modules_build_run_and_check_across_packages() {
         }
         Some(report.lead().path.clone())
     }) else {
+        assert!(
+            !cfg!(target_os = "linux") || std::env::var_os("GITHUB_ACTIONS").is_none(),
+            "Linux CI requires a compiler with named module support"
+        );
         eprintln!("skipping: no compiler with named module support");
         return;
     };
