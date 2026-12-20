@@ -212,7 +212,7 @@ pub fn scaffold(request: ScaffoldRequest<'_>) -> Result<ScaffoldReport, Scaffold
     };
 
     let manifest_path = request.dest_dir.join(MANIFEST_FILENAME);
-    if manifest_path.exists() {
+    if entry_exists(&manifest_path)? {
         return Err(ScaffoldError::ManifestAlreadyExists {
             path: manifest_path,
         });
@@ -231,7 +231,7 @@ pub fn scaffold(request: ScaffoldRequest<'_>) -> Result<ScaffoldReport, Scaffold
     match request.kind {
         ScaffoldKind::Binary => {
             let main_cc = src_dir.join("main.cc");
-            if !main_cc.exists() {
+            if !entry_exists(&main_cc)? {
                 let body = if request.modules {
                     render_module_main(&stems)
                 } else {
@@ -249,14 +249,14 @@ pub fn scaffold(request: ScaffoldRequest<'_>) -> Result<ScaffoldReport, Scaffold
             create_dir_all(&include_pkg_dir)?;
 
             let header_path = include_pkg_dir.join(&stems.header_filename);
-            if !header_path.exists() {
+            if !entry_exists(&header_path)? {
                 let header_body = render_library_header(&stems);
                 write_new_file(&header_path, header_body.as_bytes())?;
                 files_created.push(header_path);
             }
 
             let src_path = src_dir.join(&stems.source_filename);
-            if !src_path.exists() {
+            if !entry_exists(&src_path)? {
                 let source_body = render_library_source(&stems);
                 write_new_file(&src_path, source_body.as_bytes())?;
                 files_created.push(src_path);
@@ -266,7 +266,7 @@ pub fn scaffold(request: ScaffoldRequest<'_>) -> Result<ScaffoldReport, Scaffold
 
     if request.modules {
         let module_path = src_dir.join(format!("{name}.cppm"));
-        if !module_path.exists() {
+        if !entry_exists(&module_path)? {
             write_new_file(&module_path, render_module_source(&stems).as_bytes())?;
             files_created.push(module_path);
         }
@@ -274,7 +274,7 @@ pub fn scaffold(request: ScaffoldRequest<'_>) -> Result<ScaffoldReport, Scaffold
 
     if request.emit_gitignore {
         let gitignore_path = request.dest_dir.join(".gitignore");
-        if !gitignore_path.exists() {
+        if !entry_exists(&gitignore_path)? {
             write_new_file(&gitignore_path, GITIGNORE_TEMPLATE.as_bytes())?;
             files_created.push(gitignore_path);
         }
@@ -589,6 +589,21 @@ fn create_dir_all(path: &Path) -> Result<(), ScaffoldError> {
     })
 }
 
+// Verus has no specification for Path::symlink_metadata or its I/O result.
+// scaffold_preserves_dangling_symlinks checks that we inspect the entry
+// an atomic write would replace. We rely on NotFound indicating absence
+// and on the directory staying stable until the write.
+fn entry_exists(path: &Path) -> Result<bool, ScaffoldError> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(ScaffoldError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
 fn write_new_file(path: &Path, body: &[u8]) -> Result<(), ScaffoldError> {
     write_atomic(path, body).map_err(|source| ScaffoldError::Io {
         path: path.to_path_buf(),
@@ -805,6 +820,32 @@ mod tests {
             displayed.contains("cabin.toml already exists"),
             "unexpected error display: {displayed}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scaffold_preserves_dangling_symlinks() {
+        let dir = TempDir::new().unwrap();
+        let manifest = dir.child(MANIFEST_FILENAME);
+        manifest.symlink_to_file("missing").unwrap();
+        assert_matches!(
+            scaffold(binary_request(dir.path())),
+            Err(ScaffoldError::ManifestAlreadyExists { .. })
+        );
+        assert_eq!(manifest.read_link().unwrap(), Path::new("missing"));
+        dir.child("src").assert(predicate::path::missing());
+
+        let dir = TempDir::new().unwrap();
+        dir.child("src").create_dir_all().unwrap();
+        let links = [dir.child("src/main.cc"), dir.child(".gitignore")];
+        for link in &links {
+            link.symlink_to_file("missing").unwrap();
+        }
+        let report = scaffold(binary_request(dir.path()).with_gitignore(true)).unwrap();
+        assert_eq!(report.files_created, [dir.path().join(MANIFEST_FILENAME)]);
+        for link in links {
+            assert_eq!(link.read_link().unwrap(), Path::new("missing"));
+        }
     }
 
     #[test]
