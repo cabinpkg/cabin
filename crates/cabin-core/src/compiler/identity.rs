@@ -105,6 +105,7 @@ impl fmt::Display for CompilerKind {
 /// Recognized static-library archiver family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub enum ArchiverKind {
     /// GNU `ar` / BSD `ar`.  Accepts the `crs` mode flags Cabin
     /// emits today.
@@ -337,6 +338,7 @@ fn identity_json(
 
 /// Detected identity of a static-library archiver.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct ArchiverIdentity {
     pub kind: ArchiverKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]

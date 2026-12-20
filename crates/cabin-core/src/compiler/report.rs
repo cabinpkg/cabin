@@ -9,6 +9,7 @@ use super::identity::{ArchiverIdentity, CompilerIdentity};
 /// [`crate::ResolvedToolchain`].  The CLI threads it into the planner
 /// and the metadata view.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[vstd::prelude::verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct ToolchainDetectionReport {
     /// Optional because `ResolvedToolchain.cxx` is itself optional.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,6 +88,7 @@ impl ToolchainDetectionReport {
 /// [`crate::ResolvedToolchain`]; it is preserved here so error
 /// messages can mention the exact executable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[vstd::prelude::verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct ToolDetection<I, C> {
     pub path: camino::Utf8PathBuf,
     pub identity: I,
