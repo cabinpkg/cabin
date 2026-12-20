@@ -439,8 +439,9 @@ fn collate_modules_shows_each_cause_once() {
     }
 }
 
+/// Exercise the two packages in `examples/named-modules` with each module compiler.
 #[test]
-fn named_modules_build_run_and_check_across_packages() {
+fn named_modules_example() {
     require_cxx_build_tools();
     let compilers = module_compilers();
     if compilers.is_empty() {

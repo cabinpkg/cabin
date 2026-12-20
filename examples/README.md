@@ -78,12 +78,13 @@ binary.  From the repository root:
 
 ```sh
 cargo test --test cabin_examples
-cargo test --test cli cxx_modules::named_modules_build_run_and_check_across_packages
+cargo test --test cli cxx_modules:: -- --show-output
 ```
 
-The second command tests the named module example with each compiler detected
-by the [module tests](../crates/cabin/tests/cli/cxx_modules.rs). It requires
-Ninja 1.11 or later and skips the example if no supported compiler is detected.
+The second command runs the [module tests](../crates/cabin/tests/cli/cxx_modules.rs).
+They require Ninja 1.11 or later. Look for `checked, built and ran the named module example`
+for each compiler tested. A skip for lack of a supported compiler or `running 0 tests`
+(as on Windows builds without the module tests) means the example did not run.
 
 The tests copy each example into a temporary directory before building, so the source tree never
 accumulates build output.  Tests that compile real sources fail with a clear message when Ninja or
