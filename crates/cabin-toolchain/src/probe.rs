@@ -289,6 +289,7 @@ fn probe_in(
         compiler_wrapper: None,
         arguments: request.arguments.clone(),
         modules: None,
+        header_units: Vec::new(),
         pch: None,
         description: String::new(),
     };
@@ -448,6 +449,7 @@ mod tests {
                 pic: false,
                 dynamic_runtime: false,
                 zc_cplusplus: false,
+                enable_cxx_modules: false,
                 provider_flags: Vec::new(),
                 extra_flags: vec!["-Werror".to_owned()],
             },

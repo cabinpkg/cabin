@@ -42,6 +42,9 @@ pub enum BuildAction {
 pub enum CompileMode {
     /// Normal compile: emit the object file at [`CompileAction::object`].
     Object,
+    /// Write one Clang header unit to `object`. A system unit takes
+    /// a name for the compiler to find by angle-bracket lookup.
+    HeaderUnit { system: bool },
     /// Syntax/semantic check only (`cabin check`): emit no object.
     SyntaxOnly {
         /// Stamp file written on a successful check, in place of the
@@ -152,13 +155,13 @@ pub struct CompileAction {
     /// `-std=c…`; the MSVC lowering refuses the flag (`cl.exe` has
     /// no GNU dialect mode), which the planner records as a violation.
     pub gnu_extensions: bool,
-    /// Absolute path of the translation unit to compile.
+    /// Absolute input path or, for a system header unit, the lookup name.
     pub source: Utf8PathBuf,
-    /// Object file the normal build produces.  Retained even in
+    /// Object or header unit the normal build produces. Retained even in
     /// [`CompileMode::SyntaxOnly`] so the stamp lives beside it and
     /// the workspace-scope filter in `cabin check` can match on it.
     pub object: Utf8PathBuf,
-    /// Object vs. syntax-only.
+    /// What this invocation produces.
     pub mode: CompileMode,
     /// Header-dependency tracking file.  `Some` requests dependency
     /// discovery for this compile: the GNU/Clang lowering writes a
@@ -200,6 +203,8 @@ pub struct CompileAction {
     /// Set on a C++ compile whose target declares or imports C++
     /// modules.
     pub modules: Option<Box<ModuleCompile>>,
+    /// Compiled header units in direct import order, also read by a scan.
+    pub header_units: Vec<Utf8PathBuf>,
     /// Set on a compile its target's precompiled header prefixes.
     pub pch: Option<PchUse>,
     /// Human-readable description for build output (`CXX foo.o`,
@@ -591,6 +596,8 @@ pub struct CompileArguments {
     /// knows the switch; `clang-cl` defines the real value without it.
     /// MSVC dialect only.
     pub zc_cplusplus: bool,
+    /// Apple Clang needs `-fcxx-modules` to produce and read header units.
+    pub enable_cxx_modules: bool,
     /// Compile arguments system providers supply for the dependencies
     /// this source sees, verbatim.  Spelled ahead of the standard and
     /// profile flags, so the compile's own choices win over a

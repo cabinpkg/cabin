@@ -248,7 +248,7 @@ fn ensure_declared_sources_included(
     files: &[archive::PackageFile],
 ) -> Result<(), PackageError> {
     for target in &package.targets {
-        for source in target.declared_sources().chain(target.pch.headers()) {
+        for source in target.declared_inputs() {
             let entry = archive::source_entry(source);
             if !files
                 .iter()
@@ -732,29 +732,35 @@ sources = ["{source}"]
         }
     }
 
-    /// A precompiled header is part of the package's build, so it
-    /// ships as a source does.
+    /// Generated and system headers come from outside the archive.
     #[test]
-    fn staging_requires_the_precompiled_headers() {
+    fn staging_requires_precompiled_and_imported_headers() {
         let dir = TempDir::new().unwrap();
         dir.child("src/lib.c")
             .write_str("int demo(void) { return 0; }\n")
             .unwrap();
+        dir.child("src/unit.cc")
+            .write_str("import \"pch.h\";\n")
+            .unwrap();
         for header in ["src/pch.h", "build/pch.h"] {
             dir.child(header).write_str("#pragma once\n").unwrap();
         }
-        let stage = |header: &str| {
+        let stage = |header: &str, unit: &str| {
             dir.child("cabin.toml")
                 .write_str(&format!(
                     r#"[package]
 name = "demo"
 version = "0.1.0"
 c-standard = "c17"
+cxx-standard = "c++20"
 
 [target.demo]
 type = "library"
-sources = ["src/lib.c"]
+sources = ["src/lib.c", "src/unit.cc"]
 c-pch = "{header}"
+
+[target.demo.header-units]
+"src/unit.cc" = ["{unit}", "@out/generated.h", "@system/vector"]
 "#
                 ))
                 .unwrap();
@@ -765,13 +771,18 @@ c-pch = "{header}"
                 &cabin_core::WorkspaceDepRequirements::default(),
             )
         };
-        stage("src/pch.h").expect("an archived header stages");
-        match stage("build/pch.h") {
-            Err(PackageError::SourceMissing { target, path }) => {
-                assert_eq!(target, "demo");
-                assert_eq!(path, "build/pch.h");
+        stage("src/pch.h", "src/pch.h").expect("an archived header stages");
+        for missing in [
+            stage("build/pch.h", "src/pch.h"),
+            stage("src/pch.h", "build/pch.h"),
+        ] {
+            match missing {
+                Err(PackageError::SourceMissing { target, path }) => {
+                    assert_eq!(target, "demo");
+                    assert_eq!(path, "build/pch.h");
+                }
+                other => panic!("expected SourceMissing, got {other:?}"),
             }
-            other => panic!("expected SourceMissing, got {other:?}"),
         }
     }
 

@@ -2,11 +2,10 @@
 //! `cabin check`.  Each compile of a selected package becomes a
 //! syntax-only check that produces a stamp instead of an object, which
 //! `cabin-ninja` lowers via [`cabin_driver::lower()`] and renders
-//! through the `c_check` / `cxx_check` rules, except the compile of a
-//! source with a C++ module interface, which stays as it is.  What
-//! those compiles read stays too: the scans, collations and interface
-//! compiles of C++ modules, of whatever package, and the precompiled
-//! headers still read in binary form. A selected target without scans
+//! through the `c_check` / `cxx_check` rules. C++ module interfaces
+//! and header units still compile so importers can read them. Keep
+//! their scans and collations across package boundaries, and the
+//! precompiled headers still read in binary form. A selected target without scans
 //! still checks that its dependencies declare each module name once.
 
 use std::path::PathBuf;
@@ -166,15 +165,13 @@ proof fn lemma_kept_of_kept<T>(
     }
 }
 
-/// Whether `compile` is of a source with a module interface: the
-/// compile that writes the compiled interface its importers read, or
-/// the scan of that source.
+/// A compile that writes a header unit or named module interface,
+/// or the scan of a named interface.
 pub open spec fn of_interface(compile: CompileAction) -> bool {
-    compile.modules matches Some(modules) && modules.interface is Some
+    compile.mode is HeaderUnit || (compile.modules matches Some(modules) && modules.interface is Some)
 }
 
-/// Whether a check keeps `compile`, once wanted, as it is: it is of
-/// a source with a module interface, or it is a scan.
+/// A check keeps the original command for interfaces and scans.
 pub open spec fn stays(compile: CompileAction) -> bool {
     of_interface(compile) || compile.mode is Scan
 }
@@ -204,9 +201,8 @@ fn is_selected(object: &Utf8PathBuf, dirs: &[PathBuf]) -> (chosen: bool)
     false
 }
 
-/// Whether a check has something to run for `compile`, which is no
-/// precompile: its object is under a selected directory, or it is of
-/// a source with a module interface, of whatever package.
+/// A check keeps the selected packages' compiles and the interface
+/// producers and scans that their imports may need in other packages.
 pub open spec fn wanted_compile(compile: CompileAction, dirs: Seq<PathBuf>) -> bool {
     of_interface(compile) || selected(compile.object, dirs)
 }
@@ -308,7 +304,7 @@ fn check_compile(compile: CompileAction, dirs: &[PathBuf]) -> (kept: Option<
     // A check of a source that imports a module reads the module's
     // compiled interface, which only the real compile of its
     // source writes, whichever package it is in.
-    let interface = match &compile.modules {
+    let interface = matches!(compile.mode, CompileMode::HeaderUnit { .. }) || match &compile.modules {
         Some(modules) => modules.interface.is_some(),
         None => false,
     };
@@ -1372,8 +1368,8 @@ pub fn check_selected<'a, P, N, D>(
 /// Check translation units under the selected packages' build
 /// directories (`<build_dir>/<profile>/packages/<pkg>`). Ordinary
 /// compiles become [`CompileMode::SyntaxOnly`] checks with a stamp.
-/// Module interfaces still need real compiles, even in dependencies.
-/// A check never assembles, archives or links.
+/// Module interfaces still compile, even in dependencies, and so do the
+/// header units the planner kept. A check never assembles, archives or links.
 ///
 /// Lowering supplies the syntax-only flags. IDE tooling keeps the
 /// original object commands in `compile_commands`. A standard violation
@@ -1460,10 +1456,12 @@ mod tests {
                 pic: false,
                 dynamic_runtime: false,
                 zc_cplusplus: false,
+                enable_cxx_modules: false,
                 provider_flags: vec![],
                 extra_flags: vec![],
             },
             modules: None,
+            header_units: Vec::new(),
             pch: None,
             description: format!("CXX {object}"),
         })

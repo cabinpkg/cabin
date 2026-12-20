@@ -62,7 +62,9 @@ fn link_action(bg: &BuildGraph) -> &LinkAction {
 fn primary_output(action: &BuildAction) -> &Utf8Path {
     match action {
         BuildAction::Compile(c) => match &c.mode {
-            CompileMode::Object | CompileMode::Precompile(_) => &c.object,
+            CompileMode::Object | CompileMode::Precompile(_) | CompileMode::HeaderUnit { .. } => {
+                &c.object
+            }
             CompileMode::SyntaxOnly { stamp } => stamp,
             CompileMode::Scan { report, .. } => report,
         },
@@ -144,6 +146,7 @@ fn target(name: &str, kind: TargetKind, sources: &[&str], deps: &[&str]) -> Core
         instruction_sets: BTreeMap::new(),
         fp_contract: None,
         float_store: false,
+        header_units: BTreeMap::new(),
         pch: cabin_core::PrecompiledHeaders::default(),
     }
 }
@@ -174,6 +177,7 @@ fn target_with_includes(
         instruction_sets: BTreeMap::new(),
         fp_contract: None,
         float_store: false,
+        header_units: BTreeMap::new(),
         pch: cabin_core::PrecompiledHeaders::default(),
     }
 }
@@ -247,6 +251,7 @@ fn plan_request<'a>(
     PlanRequest {
         graph,
         toolchain: tc,
+        cxx_identity: None,
         build_flags: &EMPTY_BUILD_FLAGS,
         language_standards: &NO_LANGUAGE_STANDARDS,
         standard_flag_conflicts: &NO_FLAG_CONFLICTS,
@@ -636,6 +641,16 @@ fn default_selection_without_buildable_targets_errors() {
     assert_matches!(plan(&req), Err(BuildError::EmptySelectedPackages));
 }
 
+fn ccache() -> ResolvedCompilerWrapper {
+    ResolvedCompilerWrapper {
+        kind: cabin_core::CompilerWrapperKind::from_spec(&cabin_core::ToolSpec::parse("ccache")),
+        path: Utf8PathBuf::from("/usr/local/bin/ccache"),
+        spec: "ccache".into(),
+        source: cabin_core::CompilerWrapperSource::Cli,
+        identity: None,
+    }
+}
+
 #[test]
 fn compiler_wrapper_prefixes_only_the_ninja_command() {
     let package = Package::new(
@@ -652,13 +667,7 @@ fn compiler_wrapper_prefixes_only_the_ninja_command() {
     .unwrap();
     let graph = single_package_graph(package, "/abs/proj");
     let tc = toolchain();
-    let wrapper = ResolvedCompilerWrapper {
-        kind: cabin_core::CompilerWrapperKind::from_spec(&cabin_core::ToolSpec::parse("ccache")),
-        path: Utf8PathBuf::from("/usr/local/bin/ccache"),
-        spec: "ccache".into(),
-        source: cabin_core::CompilerWrapperSource::Cli,
-        identity: None,
-    };
+    let wrapper = ccache();
     let mut req = plan_request(&graph, &tc, "/abs/proj/build");
     req.compiler_wrapper = Some(&wrapper);
     let bg = plan(&req).unwrap();
@@ -705,13 +714,7 @@ fn compiler_wrapper_prefixes_c_compile_commands() {
     .unwrap();
     let graph = single_package_graph(package, "/abs/proj");
     let tc = toolchain_with_cc();
-    let wrapper = ResolvedCompilerWrapper {
-        kind: cabin_core::CompilerWrapperKind::from_spec(&cabin_core::ToolSpec::parse("ccache")),
-        path: Utf8PathBuf::from("/usr/local/bin/ccache"),
-        spec: "ccache".into(),
-        source: cabin_core::CompilerWrapperSource::Cli,
-        identity: None,
-    };
+    let wrapper = ccache();
     let mut req = plan_request(&graph, &tc, "/abs/proj/build");
     req.compiler_wrapper = Some(&wrapper);
     let bg = plan(&req).unwrap();
@@ -768,13 +771,7 @@ fn a_module_source_has_its_target_and_its_dependents_scanned() {
     hello.sources.push(Utf8PathBuf::from("src/helper.c"));
     hello.language.c_standard = language_for_sources(&["src/helper.c"]).c_standard;
     let tc = toolchain_with_cc();
-    let wrapper = ResolvedCompilerWrapper {
-        kind: cabin_core::CompilerWrapperKind::from_spec(&cabin_core::ToolSpec::parse("ccache")),
-        path: Utf8PathBuf::from("/usr/local/bin/ccache"),
-        spec: "ccache".into(),
-        source: cabin_core::CompilerWrapperSource::Cli,
-        identity: None,
-    };
+    let wrapper = ccache();
     let mut req = plan_request(&graph, &tc, "/abs/proj/build");
     req.compiler_wrapper = Some(&wrapper);
     req.modules = Ok(cabin_driver::ModuleSupport {
@@ -8141,6 +8138,122 @@ fn pch_graph() -> PackageGraph {
 
 fn pch_formats(format: cabin_driver::PchFormat) -> Vec<(SourceLanguage, cabin_driver::PchFormat)> {
     vec![(SourceLanguage::C, format), (SourceLanguage::Cxx, format)]
+}
+
+#[test]
+fn header_units_follow_source_flags_and_build_context_without_a_scanner() {
+    use cabin_core::{CompilerKind, CxxStandard, StandardDeclaration, parse_cxx_version_output};
+    let mut graph = pch_graph();
+    let words = &mut graph.packages[0].package.targets[0];
+    words.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx20));
+    for source in ["src/a.cc", "src/b.cc", "src/simd.cc"] {
+        words
+            .header_units
+            .insert(source.into(), vec!["src/value.h".into()]);
+    }
+    let mut tc = toolchain_with_cc();
+    tc.cxx.as_mut().unwrap().path = "/usr/bin/clang++".into();
+    let clang = parse_cxx_version_output("clang version 18.1.3");
+    for kind in [
+        CompilerKind::ClangCl,
+        CompilerKind::AppleClang,
+        CompilerKind::Gcc,
+        CompilerKind::Msvc,
+    ] {
+        let unsupported = cabin_core::CompilerIdentity {
+            kind,
+            ..clang.clone()
+        };
+        let mut req = plan_request(&graph, &tc, "/abs/build");
+        req.cxx_identity = Some(&unsupported);
+        assert_matches!(plan(&req), Err(BuildError::HeaderUnitsUnsupported { .. }));
+    }
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    let wrapper = ccache();
+    req.compiler_wrapper = Some(&wrapper);
+    req.cxx_identity = Some(&clang);
+    let planned = plan(&req).unwrap();
+    for action in compile_actions(&planned) {
+        let ordinary = action.source.ends_with("x.c") || action.source.ends_with("ex.cc");
+        assert_eq!(
+            action.compiler_wrapper.is_some(),
+            ordinary,
+            "{}",
+            action.source
+        );
+    }
+    let pcms = |bg: &BuildGraph| {
+        compile_actions(bg)
+            .into_iter()
+            .filter(|c| c.source.ends_with("value.h"))
+            .map(|c| c.object.clone())
+            .collect::<Vec<_>>()
+    };
+    let paths = pcms(&planned);
+    assert_eq!(paths.len(), 2);
+    assert_ne!(paths[0], paths[1]);
+    let edges = planned.actions.iter().map(lowered).collect::<Vec<_>>();
+    for (source, inputs) in [
+        ("a.cc", &paths[0..1]),
+        ("b.cc", &paths[0..1]),
+        ("simd.cc", &paths[1..2]),
+        ("x.c", &[]),
+        ("ex.cc", &[]),
+    ] {
+        let edge = edges
+            .iter()
+            .find(|edge| edge.inputs.iter().any(|p| p.ends_with(source)))
+            .unwrap();
+        assert_eq!(edge.implicit_inputs, inputs);
+    }
+    let BuildAction::Link(link) = planned.actions.last().unwrap() else {
+        panic!()
+    };
+    assert_eq!(link.inputs.len(), 5);
+    assert!(link.inputs.iter().all(|p| !paths.contains(p)));
+    let updated = parse_cxx_version_output("clang version 18.1.4");
+    req.cxx_identity = Some(&updated);
+    let upgraded = pcms(&plan(&req).unwrap());
+    assert_eq!(upgraded.len(), 2);
+    assert!(upgraded.iter().all(|p| !paths.contains(p)));
+    req.cxx_identity = Some(&clang);
+    req.build_context = true;
+    let host = pcms(&plan(&req).unwrap());
+    assert_eq!(host.len(), 2);
+    assert!(host.iter().all(|p| !paths.contains(p)));
+}
+
+#[test]
+fn targets_sharing_a_header_unit_must_agree_on_its_nested_imports() {
+    use cabin_core::{CxxStandard, StandardDeclaration, parse_cxx_version_output};
+    let app = |name: &str, source: &str| {
+        let mut app = target(name, TargetKind::Executable, &[source], &[]);
+        app.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx20));
+        app.header_units.insert(source.into(), vec!["a.h".into()]);
+        app.header_units.insert("a.h".into(), vec!["b.h".into()]);
+        app
+    };
+    let apps = vec![app("one", "one.cc"), app("two", "two.cc")];
+    let package = Package::new(pkg_name("apps"), version(), apps, vec![]).unwrap();
+    let mut graph = single_package_graph(package, "/abs/proj");
+    let tc = toolchain_with_cc();
+    let clang = parse_cxx_version_output("clang version 20.1.8");
+    let build = |graph: &PackageGraph| {
+        let mut req = plan_request(graph, &tc, "/abs/build");
+        req.cxx_identity = Some(&clang);
+        plan(&req)
+    };
+    let shared = build(&graph).unwrap();
+    assert_eq!(compile_actions(&shared).len(), 4);
+    let targets = &mut graph.packages[0].package.targets;
+    targets[1]
+        .header_units
+        .insert("b.h".into(), vec!["c.h".into()]);
+    assert_matches!(build(&graph), Err(BuildError::HeaderUnitConflict { path }) if path.ends_with("b.h"));
+    graph.packages[0].package.targets[1]
+        .defines
+        .push("CUSTOM".into());
+    assert_eq!(compile_actions(&build(&graph).unwrap()).len(), 7);
 }
 
 fn precompiles(bg: &BuildGraph) -> Vec<&CompileAction> {

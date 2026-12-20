@@ -522,7 +522,8 @@ pub struct BuildConfigurationInput<'a> {
     pub language: LanguageStandardsSummary,
     /// The package's targets, for the per-target settings the
     /// fingerprint covers (`interface-defines`, `instruction-sets`,
-    /// `fp-contract`, `float-store`, the precompiled headers).
+    /// `fp-contract`, `float-store`, `header-units`, the precompiled
+    /// headers).
     pub targets: &'a [crate::Target],
 }
 
@@ -715,8 +716,19 @@ fn compute_fingerprint(
 
 /// The sections that come from the targets: their interface definitions,
 /// their per-source instruction sets, their `fp-contract` and
-/// `float-store`, and their precompiled headers.
+/// `float-store`, their header imports, and their precompiled headers.
 fn hash_target_sections(hasher: &mut Sha256, targets: &[crate::Target]) {
+    for target in targets {
+        for (source, imports) in &target.header_units {
+            hash_section(
+                hasher,
+                "header-units",
+                [target.name.as_str(), source.as_str()]
+                    .into_iter()
+                    .chain(imports.iter().map(String::as_str)),
+            );
+        }
+    }
     hash_section(
         hasher,
         "interface-defines",
@@ -1473,6 +1485,7 @@ mod tests {
                 instruction_sets: BTreeMap::from([(Utf8PathBuf::from("src/sum_simd.c"), sets)]),
                 fp_contract: None,
                 float_store: false,
+                header_units: BTreeMap::new(),
                 pch: crate::PrecompiledHeaders::default(),
             };
             BuildConfiguration::resolve(BuildConfigurationInput {
@@ -1519,6 +1532,7 @@ mod tests {
                 instruction_sets: BTreeMap::new(),
                 fp_contract: None,
                 float_store: false,
+                header_units: BTreeMap::new(),
                 pch: crate::PrecompiledHeaders::default(),
             };
             BuildConfiguration::resolve(BuildConfigurationInput {
@@ -1568,6 +1582,7 @@ mod tests {
                 conditional_sources: Vec::new(),
                 conditional_interface_defines: Vec::new(),
                 instruction_sets: BTreeMap::new(),
+                header_units: BTreeMap::new(),
                 fp_contract,
                 float_store,
                 pch: crate::PrecompiledHeaders::default(),
@@ -1595,9 +1610,9 @@ mod tests {
     }
 
     #[test]
-    fn fingerprint_differs_when_precompiled_headers_change() {
+    fn fingerprint_differs_when_headers_or_their_importers_change() {
         use crate::{PrecompiledHeaders, TargetKind, TargetName};
-        let resolve = |pch: PrecompiledHeaders| {
+        let fingerprint = |pch: PrecompiledHeaders, header_units| {
             let target = crate::Target {
                 name: TargetName::new("app").unwrap(),
                 kind: TargetKind::Executable,
@@ -1614,6 +1629,7 @@ mod tests {
                 instruction_sets: BTreeMap::new(),
                 fp_contract: None,
                 float_store: false,
+                header_units,
                 pch,
             };
             BuildConfiguration::resolve(BuildConfigurationInput {
@@ -1629,6 +1645,21 @@ mod tests {
             .unwrap()
             .fingerprint
         };
+        let imports = |source: &str, headers: &[&str]| {
+            fingerprint(
+                PrecompiledHeaders::default(),
+                BTreeMap::from([(
+                    source.to_owned(),
+                    headers.iter().map(|s| (*s).to_owned()).collect(),
+                )]),
+            )
+        };
+        let resolve = |pch| fingerprint(pch, BTreeMap::new());
+        let first = imports("src/main.cc", &["a.h", "b.h"]);
+        assert_ne!(first, resolve(PrecompiledHeaders::default()));
+        assert_ne!(first, imports("src/other.cc", &["a.h", "b.h"]));
+        assert_ne!(first, imports("src/main.cc", &["a.h,b.h"]));
+        assert_ne!(first, imports("src/main.cc", &["b.h", "a.h"]));
         let header = PrecompiledHeaders {
             cxx: Some(Utf8PathBuf::from("pch.h")),
             ..PrecompiledHeaders::default()

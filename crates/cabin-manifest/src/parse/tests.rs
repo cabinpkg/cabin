@@ -4545,6 +4545,84 @@ fn instruction_sets_key_plain_and_conditional_sources() {
 }
 
 #[test]
+fn header_imports_name_cxx_sources_and_headers_inside_their_root() {
+    let base = r#"
+        [package]
+        name = "units"
+        version = "0.1.0"
+        c-standard = "c11"
+        cxx-standard = "c++20"
+        [target.app]
+        type = "executable"
+        sources = ["main.cc", "helper.c", "api.cppm"]
+        [target.'cfg(os = "linux")'.sources]
+        app = ["linux.cc"]
+        [target.app.header-units]
+        "linux.cc" = ["local.hpp"]
+        "local.hpp" = ["@out/nested/config.h", "@system/vector", "@systematic/tag"]
+    "#;
+    let package = parse_project(base);
+    let files: Vec<_> = package.targets[0]
+        .declared_inputs()
+        .map(camino::Utf8Path::as_str)
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "main.cc",
+            "helper.c",
+            "api.cppm",
+            "linux.cc",
+            "local.hpp",
+            "@systematic/tag"
+        ]
+    );
+    for key in ["missing.cc", "helper.c", "unused.hpp"] {
+        let err = parse_project_err(&format!(r#"{base}"{key}" = ["a.h"]"#));
+        assert_matches!(
+            err,
+            ManifestError::Validation(ValidationError::UnknownHeaderUnitImporter { path, .. })
+                if path == key
+        );
+    }
+    assert_matches!(
+        parse_project_err(&format!(r#"{base}"api.cppm" = ["a.h"]"#)),
+        ManifestError::Validation(ValidationError::HeaderUnitsInModuleInterface { path, .. })
+            if path == "api.cppm"
+    );
+    let prefixed = |exclude: &str| {
+        let keys = format!("[target.app]\ncxx-pch = \"pch.h\"\npch-exclude = [{exclude}]");
+        base.replace("[target.app]", &keys)
+    };
+    assert_matches!(
+        parse_project_err(&prefixed("\"main.cc\"")),
+        ManifestError::Validation(ValidationError::HeaderUnitsAfterPrecompiledHeader { path, .. })
+            if path == "linux.cc"
+    );
+    parse_project(&prefixed("\"linux.cc\""));
+    for header in [
+        "",
+        "/a.h",
+        "../a.h",
+        "C:/a.h",
+        "@out/../a.h",
+        "@out//a.h",
+        "@system/",
+        "@system/-",
+        "@system/@args",
+        "@system/../escape",
+        "@system//abs",
+    ] {
+        let err = parse_project_err(&format!(r#"{base}"main.cc" = ["{header}"]"#));
+        assert_matches!(
+            err,
+            ManifestError::Validation(ValidationError::InvalidHeaderUnitPath { path, .. })
+                if path == header
+        );
+    }
+}
+
+#[test]
 fn precompiled_header_keys_name_package_headers_and_declared_sources() {
     let base = r#"
             [package]

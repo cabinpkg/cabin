@@ -29,8 +29,12 @@ pass `-v` / `--verbose` to drop `-quiet` and see the driver's full progress outp
 
 `cabin tidy` neither runs [build scripts](build-scripts.md) nor applies what they reported: the
 compilation database lacks the include directories, definitions, and sources a script adds, so a
-source that includes a generated header fails to compile under `clang-tidy`.  A library that lists
-no source for the platform, in a package with a build script, is taken as one the script
+source that includes a generated header fails to compile under `clang-tidy`.  So does a source that
+imports a [header unit](targets.md#header-units) when a script gives it an include directory or a
+definition, directly or through a library it uses, since the build compiled the header with that
+setting.
+
+A library that lists no source for the platform, in a package with a build script, is taken as one the script
 [supplies](build-scripts.md#supplying-a-library): nothing of it is analyzed, and what depends on it
 is analyzed without the library's `include-dirs` and `interface-defines` and without what the
 script would report.  An executable, test, or example whose every source a build script generates
@@ -101,8 +105,9 @@ driver:
 - the file is written to `build/<profile>/compile_commands.json` using Cabin's existing build
   directory and per-profile layout - the same path `cabin build` produces;
 - the database is generated *without* invoking Ninja: tidy is read-only analysis and a build is
-  unnecessary, except for a target that uses [C++ modules](targets.md#c-modules), which is
-  checked only after a `cabin build`;
+  unnecessary for ordinary sources.  First build each target that uses
+  [C++ modules](targets.md#c-modules) or [header units](targets.md#header-units).  By default,
+  `cabin build` leaves out test and example targets, so use `cabin test` and `cabin run --example` for those;
 - each entry records its compile as an `arguments` array, one verbatim argument per element, so
   Clang tooling reads the same arguments on every host;
 - a source that reads its target's [precompiled header](targets.md#precompiled-headers) gets the

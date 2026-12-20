@@ -85,6 +85,7 @@ Some inputs require a build even during a check.
 
 - Cabin compiles [C++ module interfaces](targets.md#c-modules) to objects, including those in
   dependencies, so importers can read the compiled interfaces.
+- Cabin builds the [C++ header units](targets.md#header-units) the selected sources import.
 - Cabin normally reads a [precompiled header](targets.md#precompiled-headers) as text.  A source
   that needs the compiled form for modules keeps it.  Use `--no-pch` to omit the prefix header.
 - Cabin builds and runs the [build scripts](build-scripts.md) needed by the selected targets and
@@ -98,6 +99,8 @@ artifacts.  For editor tools such as clangd, `compile_commands.json` preserves t
 object compilation commands even for sources checked in syntax-only mode.  The database can differ
 between commands.  For example, if a project has build dependencies but no build scripts,
 `cabin build` includes compilation commands for those tools and `cabin check` omits them.
+The check also omits commands for skipped dependency implementations that import header units,
+since it does not build their private compiled headers.
 
 Each command writes the database for the targets it selects, so building one executable replaces
 a database that also covered the tests.  To keep a complete one for an editor, write it to a build

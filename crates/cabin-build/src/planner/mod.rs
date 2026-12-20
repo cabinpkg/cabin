@@ -18,6 +18,8 @@ use std::path::PathBuf;
 use vstd::prelude::verus_verify;
 
 mod build_dependencies;
+#[cfg_attr(verus_only, verus::untrusted)]
+mod header_units;
 mod lowering;
 #[cfg_attr(verus_only, verus::untrusted)]
 mod scopes;
@@ -209,6 +211,8 @@ pub struct PlanRequest<'a> {
     /// compiler).
     /// `toolchain.ar.path()` drives archive commands.
     pub toolchain: &'a ResolvedToolchain,
+    /// Header units need a known C++ driver even without a named-module scanner.
+    pub cxx_identity: Option<&'a cabin_core::CompilerIdentity>,
     /// Per-package resolved build flags.  Missing entries fall
     /// back to an empty [`ResolvedProfileFlags`]; the planner does
     /// not require every package to be present so consumers can
@@ -385,6 +389,7 @@ struct PreparedSource {
     language: SourceLanguage,
     importable: bool,
     instruction_sets: Vec<cabin_core::InstructionSet>,
+    header_units: Vec<String>,
     /// Named in `pch-exclude`.
     pch_excluded: bool,
     /// Its place among the target's sources.
@@ -427,8 +432,30 @@ struct PreparedAssembly {
 /// [`BuildError::InvalidSourcePath`], [`BuildError::EmptyTargetSources`],
 /// [`BuildError::MissingLanguageStandard`], [`BuildError::MissingCCompiler`],
 /// [`BuildError::MissingCxxCompiler`]).
-#[tracing::instrument(level = "info", skip_all, fields(actions = tracing::field::Empty))]
 pub fn plan(req: &PlanRequest<'_>) -> Result<BuildGraph, BuildError> {
+    plan_for(req, None)
+}
+
+/// Plan only the header imports of sources kept by the check rewrite.
+/// Returns `None` for a selected package index outside the graph.
+///
+/// # Errors
+/// The planning errors of [`plan`] for the requested check.
+pub fn plan_check(req: &PlanRequest<'_>) -> Result<Option<BuildGraph>, BuildError> {
+    let packages = req.selected_packages.unwrap_or(&req.graph.primary_packages);
+    let graph = plan_for(req, Some(packages))?;
+    let profile_dir = crate::layout::profile_dir(&req.build_dir, &req.profile.name);
+    Ok(crate::check::check_selected(
+        graph,
+        &req.graph.packages,
+        packages,
+        |pkg| &pkg.package.name,
+        |name| crate::layout::package_dir(&profile_dir, false, name),
+    ))
+}
+
+#[tracing::instrument(name = "plan", level = "info", skip_all, fields(actions = tracing::field::Empty))]
+fn plan_for(req: &PlanRequest<'_>, checking: Option<&[usize]>) -> Result<BuildGraph, BuildError> {
     let selected = select_targets(req)?;
     let resolved = resolve_dependencies(&selected, req)?;
     shadowing::reject_standard_header_shadowing(
@@ -436,7 +463,7 @@ pub fn plan(req: &PlanRequest<'_>) -> Result<BuildGraph, BuildError> {
         req.graph,
         req.build_script_outputs,
     )?;
-    let graph = emit_actions(&selected, resolved, req)?;
+    let graph = emit_actions(&selected, resolved, req, checking)?;
     tracing::Span::current().record("actions", graph.actions.len());
     Ok(graph)
 }
@@ -678,6 +705,7 @@ fn emit_actions(
     selected: &[TargetId],
     resolved: ResolvedTargets,
     req: &PlanRequest<'_>,
+    checking: Option<&[usize]>,
 ) -> Result<BuildGraph, BuildError> {
     let ResolvedTargets {
         resolved_deps,
@@ -864,6 +892,11 @@ fn emit_actions(
                         language,
                         importable,
                         instruction_sets,
+                        header_units: header_units::direct(
+                            generated,
+                            target.header_units.get(source.as_str()),
+                        )
+                        .to_vec(),
                         pch_excluded: !generated && target.pch.exclude.contains(source),
                         index,
                     });
@@ -1151,10 +1184,12 @@ fn emit_actions(
                     pic: pic.contains(tid),
                     dynamic_runtime,
                     zc_cplusplus: req.zc_cplusplus,
+                    enable_cxx_modules: false,
                     provider_flags: collected.args.clone(),
                     extra_flags,
                 },
                 modules: None,
+                header_units: Vec::new(),
                 pch: None,
                 description: format!("{} {}", dispatch.description_tag, ps.object),
             };
@@ -1166,6 +1201,18 @@ fn emit_actions(
                     path: ps.abs_source.clone(),
                     standard: standard.as_str(),
                 });
+            };
+            let skip_units = header_units::skipped(checking, tid.0, &ps.header_units);
+            let header_compiler = if skip_units {
+                None
+            } else {
+                header_units::request(standard, req.cxx_identity, &ps.header_units).map_err(
+                    |reason| BuildError::HeaderUnitsUnsupported {
+                        target: format_target_id(tid, req.graph),
+                        path: ps.abs_source.clone(),
+                        reason,
+                    },
+                )?
             };
             if let (Some(header), Some(formats)) = (target.pch.header(ps.language), &req.pch)
                 && !ps.pch_excluded
@@ -1267,6 +1314,40 @@ fn emit_actions(
                     });
                 }
             }
+            if let Some(compiler) = header_compiler {
+                let template = header_units::configuration(compile.clone(), compiler);
+                let dir = header_units::directory(
+                    &pkg_build_dir,
+                    compiler,
+                    &template,
+                    &pkg.package.targets,
+                );
+                let inputs = |imports: &[String]| {
+                    header_units::inputs(&dir, imports)
+                        .map_err(|path| BuildError::HeaderUnitPath { path })
+                };
+                header_units::consume(&mut compile, inputs(&ps.header_units)?, &template);
+                for header in
+                    header_units::reachable(&ps.abs_source, &ps.header_units, &target.header_units)?
+                {
+                    let nested = target
+                        .header_units
+                        .get(header)
+                        .map_or(&[][..], Vec::as_slice);
+                    let (root, name) = header_units::source(manifest_dir, &out_dir, header);
+                    let source =
+                        root.map_or_else(|| Utf8PathBuf::from(name), |base| base.join(name));
+                    header_units::attach(
+                        &mut actions,
+                        template.clone(),
+                        source,
+                        header_units::artifact(&dir, header),
+                        root.is_none(),
+                        inputs(nested)?,
+                    )
+                    .map_err(|path| BuildError::HeaderUnitConflict { path })?;
+                }
+            }
             let scan = if modular {
                 let support =
                     req.modules
@@ -1288,7 +1369,9 @@ fn emit_actions(
             } else {
                 None
             };
-            if !unsupported_objc {
+            // A skipped import has no PCM. Don't advertise a command
+            // missing its required arguments to editor tools.
+            if !unsupported_objc && !skip_units {
                 record_command(
                     &mut compile_commands,
                     profile_dir.to_path_buf(),
@@ -1838,6 +1921,7 @@ fn executable_of(script: &BuildScript) -> Target {
         instruction_sets: std::collections::BTreeMap::new(),
         fp_contract: None,
         float_store: false,
+        header_units: std::collections::BTreeMap::new(),
         pch: cabin_core::PrecompiledHeaders::default(),
     }
 }

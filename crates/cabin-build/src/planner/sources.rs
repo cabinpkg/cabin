@@ -419,7 +419,9 @@ pub(super) open spec fn scanned(
     })
     &&& scan.description@ == "SCAN "@ + path_text(compile.object)
     &&& same_arguments(scan.arguments, compile.arguments)
+    &&& scan.header_units@ == compile.header_units@
     &&& scan == (CompileAction {
+        header_units: scan.header_units,
         arguments: scan.arguments,
         clang_depfile: compile.clang_cl,
         module_response: scan.module_response,
@@ -434,19 +436,19 @@ pub(super) open spec fn scanned(
     })
 }
 
-/// GCC takes the text following a `?` in `-fmodule-mapper=` for
-/// something other than the file's name.
-fn has_question_mark(text: &str) -> (found: bool)
+/// GCC's `-fmodule-mapper=` reserves `?` and Clang's unnamed
+/// `-fmodule-file=` reserves `=`.
+pub(super) fn contains(text: &str, needle: char) -> (found: bool)
     ensures
-        found == text@.contains('?'),
+        found == text@.contains(needle),
 {
     for ch in iter: text.chars()
         invariant
             iter.seq() == text@,
-            forall|i: int| 0 <= i < iter.index() ==> text@[i] != '?',
+            forall|i: int| 0 <= i < iter.index() ==> text@[i] != needle,
     {
-        if ch == '?' {
-            assert(text@[iter.index() as int] == '?');
+        if ch == needle {
+            assert(text@[iter.index() as int] == needle);
             return true;
         }
     }
@@ -499,7 +501,7 @@ pub(super) fn prepare_scan(
 {
     let map = side_path(&compile.object, ".modmap");
     if matches!(support.format, cabin_driver::ModuleFormat::Gcc)
-        && has_question_mark(path_str(&compile.object)) {
+        && contains(path_str(&compile.object), '?') {
         return Err(map);
     }
     let interface = if importable {

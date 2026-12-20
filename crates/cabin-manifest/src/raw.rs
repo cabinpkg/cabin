@@ -411,6 +411,8 @@ pub(crate) struct RawTarget {
     pub(crate) fp_contract: Option<cabin_core::FpContract>,
     #[serde(default, rename = "float-store")]
     pub(crate) float_store: bool,
+    #[serde(default, rename = "header-units")]
+    pub(crate) header_units: std::collections::BTreeMap<String, Vec<String>>,
     #[serde(default, rename = "c-pch")]
     pub(crate) c_pch: Option<Utf8PathBuf>,
     #[serde(default, rename = "cxx-pch")]

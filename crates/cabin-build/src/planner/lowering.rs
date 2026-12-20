@@ -428,10 +428,20 @@ fn macro_value(define: &str) -> &str {
 ///
 /// A node's successors are walked in the order `successors` lists
 /// them, which the order of a link line's libraries follows.
-fn reverse_postorder<T: Copy + Eq + std::hash::Hash>(
+fn reverse_postorder<T: Copy + Eq + std::hash::Hash + std::fmt::Debug>(
     roots: impl IntoIterator<Item = T>,
     successors: &dyn Fn(T) -> Vec<T>,
 ) -> Vec<T> {
+    try_reverse_postorder(roots, successors)
+        .expect("the target and package graphs a link walks are acyclic")
+}
+
+/// A header import graph has no prior acyclicity check. Keep the
+/// original names along a cycle, repeating the start to show its last edge.
+pub(super) fn try_reverse_postorder<T: Copy + Eq + std::hash::Hash>(
+    roots: impl IntoIterator<Item = T>,
+    successors: &dyn Fn(T) -> Vec<T>,
+) -> Result<Vec<T>, Vec<T>> {
     let mut nodes = Vec::new();
     let mut index = HashMap::new();
     let mut intern = |node: T, nodes: &mut Vec<T>| {
@@ -453,9 +463,7 @@ fn reverse_postorder<T: Copy + Eq + std::hash::Hash>(
                 .collect(),
         );
     }
-    project_postorder(&nodes, &graph, &roots)
-        .expect("each successor and root is one of the nodes")
-        .expect("the target and package graphs a link walks are acyclic")
+    project_postorder(&nodes, &graph, &roots).expect("each successor and root is one of the nodes")
 }
 
 verus! {
@@ -496,35 +504,65 @@ fn project_nodes<T, F: FnMut(usize) -> T>(order: Vec<usize>, f: F) -> (items: Ve
     order.into_iter().map(f).collect()
 }
 
+spec fn projects_cycle<T>(
+    nodes: Seq<T>, graph: Seq<Vec<usize>>, cycle: Seq<usize>, items: Seq<T>,
+) -> bool {
+    &&& is_cycle(graph, cycle)
+    &&& cycle.no_duplicates()
+    &&& items.len() == cycle.len() + 1
+    &&& forall|p: int| 0 <= p < cycle.len() ==>
+        #[trigger] items[p] == nodes[cycle[p] as int]
+    &&& items.last() == items[0]
+}
+
 fn project_postorder<T: Copy>(
     nodes: &[T], graph: &[Vec<usize>], roots: &[usize],
-) -> (result: Option<Result<Vec<T>, Vec<usize>>>)
+) -> (result: Option<Result<Vec<T>, Vec<T>>>)
     ensures
         result is Some <==> nodes.len() == graph.len()
             && in_bounds(graph@) && roots_in_bounds(graph@, roots@),
         match result {
             Some(Ok(items)) => exists|post: Seq<usize>|
                 #[trigger] projects(nodes@, graph@, roots@, post, items@),
-            Some(Err(cycle)) => is_cycle(graph@, cycle@) && cycle@.no_duplicates(),
+            Some(Err(items)) => exists|cycle: Seq<usize>|
+                #[trigger] projects_cycle(nodes@, graph@, cycle, items@),
             None => true,
         },
 {
     if nodes.len() != graph.len() {
         return None;
     }
-    let mut order = match postorder_from(graph, roots)? {
-        Ok(order) => order,
-        Err(cycle) => return Some(Err(cycle)),
-    };
-    let ghost post = order@;
-    proof { lemma_reversed_order(graph@, post); }
-    order.reverse();
-    let items = project_nodes(order, |node: usize| -> (item: T)
+    let project = |node: usize| -> (item: T)
         requires node < nodes.len(),
         ensures item == nodes@[node as int],
     {
         nodes[node]
-    });
+    };
+    let mut order = match postorder_from(graph, roots)? {
+        Ok(order) => order,
+        Err(cycle) => {
+            let ghost path = cycle@;
+            assert forall|p: int| 0 <= p < path.len() implies
+                #[trigger] path[p] < nodes.len() by {
+                if p == path.len() - 1 {
+                    assert(path[p] == path.last());
+                } else {
+                    assert(is_edge(graph@, path[p], path[p + 1]));
+                }
+            }
+            let first = nodes[cycle[0]];
+            let mut items = project_nodes(cycle, project);
+            items.push(first);
+            assert(projects_cycle(nodes@, graph@, path, items@));
+            let result = Some(Err(items));
+            assert(result matches Some(Err(v)) && projects_cycle(nodes@, graph@, path, v@));
+            return result;
+        },
+    };
+    let ghost post = order@;
+    proof { lemma_reversed_order(graph@, post); }
+    order.reverse();
+    let items = project_nodes(order, project);
     assert(projects(nodes@, graph@, roots@, post, items@));
     let result = Some(Ok(items));
     assert(result matches Some(Ok(v)) && projects(nodes@, graph@, roots@, post, v@));

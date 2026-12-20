@@ -322,6 +322,29 @@ pub enum BuildError {
     )]
     ModulesUnsupported { target: String, reason: String },
 
+    #[error("`{path}` of `{target}` imports C++ header units. {reason}")]
+    HeaderUnitsUnsupported {
+        target: String,
+        path: Utf8PathBuf,
+        reason: &'static str,
+    },
+
+    #[error(
+        "Clang cannot load the header unit `{path}` because `=` separates a module name from its path. Choose a build directory and header name without `=`."
+    )]
+    HeaderUnitPath { path: Utf8PathBuf },
+
+    #[error("header unit dependency cycle for `{source_path}` ({}). Check `header-units`.", format_cycle(.cycle))]
+    HeaderUnitCycle {
+        source_path: Utf8PathBuf,
+        cycle: Vec<String>,
+    },
+
+    #[error(
+        "targets sharing the header unit `{path}` with the same compiler settings disagree on its imports. List the same direct imports for this header in each target's `header-units`."
+    )]
+    HeaderUnitConflict { path: Utf8PathBuf },
+
     #[error(
         "`{path}` of `{target}` is a C++ module source, which needs C++20 or later; the target compiles as {standard}"
     )]

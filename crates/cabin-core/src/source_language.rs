@@ -20,11 +20,10 @@
 //! separately: `.S` is [`AssemblySyntax::Gnu`], `.asm` is
 //! [`AssemblySyntax::Masm`].
 //!
-//! Headers (`.h`, `.hh`, `.hpp`) are not classified here - they
-//! are not compiled as standalone translation units.  Anything
-//! outside the table above returns `None` so callers can surface
-//! a clear "unrecognized source extension" diagnostic instead of
-//! silently picking the wrong compiler.
+//! Header units are declared explicitly, independently of a header's
+//! extension. Anything outside the table above returns `None` so
+//! callers can surface an "unrecognized source extension" diagnostic
+//! instead of silently picking the wrong compiler.
 
 use camino::Utf8Path;
 use vstd::prelude::*;

@@ -518,6 +518,8 @@ pub closed spec fn translation_needed(dialect: Dialect, action: BuildAction) -> 
             ||| split_path(c.compiler)
             ||| split_path(c.source)
             ||| split_path(c.object)
+            ||| exists|i: int| 0 <= i < c.header_units@.len()
+                && split_path(#[trigger] c.header_units@[i])
             ||| c.depfile matches Some(p) && split_path(p)
             ||| c.sysroot matches Some(root) && split_path(root.path)
             ||| c.mode matches CompileMode::SyntaxOnly { stamp } && split_path(stamp)
@@ -652,7 +654,7 @@ fn depfile_needs_translation(dialect: Dialect, action: &BuildAction) -> (transla
             let stamp = match &compile.mode {
                 CompileMode::SyntaxOnly { stamp: output }
                 | CompileMode::Scan { report: output, .. } => Some(output),
-                CompileMode::Object | CompileMode::Precompile(_) => None,
+                CompileMode::Object | CompileMode::Precompile(_) | CompileMode::HeaderUnit { .. } => None,
             };
             let pch = match (&compile.mode, &compile.pch) {
                 (CompileMode::Precompile(pch), _) | (_, Some(PchUse::Binary(pch))) => {
@@ -668,6 +670,7 @@ fn depfile_needs_translation(dialect: Dialect, action: &BuildAction) -> (transla
                 || matches!(stamp, Some(p) if path_splits(p))
                 || matches!(&compile.sysroot, Some(root) if path_splits(&root.path))
                 || include_splits(&compile.arguments.include_dirs)
+                || include_splits(&compile.header_units)
                 || include_splits(&compile.arguments.system_include_dirs)
                 || flag_splits(dialect, &compile.arguments.provider_flags)
                 || flag_splits(dialect, &compile.arguments.extra_flags)
@@ -1484,10 +1487,12 @@ mod tests {
                 pic: false,
                 dynamic_runtime: false,
                 zc_cplusplus: false,
+                enable_cxx_modules: false,
                 provider_flags: vec![],
                 extra_flags: vec![],
             },
             modules: None,
+            header_units: Vec::new(),
             pch: None,
             description: "CXX /abs/build/main.o".into(),
         })
@@ -1560,10 +1565,12 @@ mod tests {
                 pic: false,
                 dynamic_runtime: false,
                 zc_cplusplus: false,
+                enable_cxx_modules: false,
                 provider_flags: vec![],
                 extra_flags: vec![],
             },
             modules: None,
+            header_units: Vec::new(),
             pch: None,
             description: "CHECK /abs/build/main.o".into(),
         })

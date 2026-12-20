@@ -1416,23 +1416,12 @@ pub(crate) fn plan_target_context(
     check: bool,
     reported: &HashMap<(usize, String), cabin_build::BuildScriptOutput>,
 ) -> Result<cabin_build::BuildGraph> {
-    let plan_graph = super::plan(&target_request(prepared, selected, reported))?;
-    // `cabin check` reuses the build graph but rewrites it into a
-    // syntax-only check (no codegen, no link) scoped to the selected
-    // workspace packages' own translation units.
+    let request = target_request(prepared, selected, reported);
     if check {
-        let profile_dir =
-            cabin_build::layout::profile_dir(&prepared.build_dir, &prepared.profile.name);
-        cabin_build::check::check_selected(
-            plan_graph,
-            &prepared.graph.packages,
-            &prepared.resolved_selection.packages,
-            |pkg| &pkg.package.name,
-            |name| cabin_build::layout::package_dir(&profile_dir, false, name),
-        )
-        .context("selected package index outside the workspace graph")
+        cabin_build::planner::plan_check(&request)?
+            .context("selected package index outside the workspace graph")
     } else {
-        Ok(plan_graph)
+        Ok(super::plan(&request)?)
     }
 }
 
@@ -1445,6 +1434,11 @@ fn target_request<'a>(
     super::PlanRequest {
         graph: &prepared.graph,
         toolchain: &prepared.toolchain,
+        cxx_identity: prepared
+            .detection_report
+            .cxx
+            .as_ref()
+            .map(|cxx| &cxx.identity),
         build_flags: &prepared.prep.build_flags,
         language_standards: &prepared.language_standards,
         standard_flag_conflicts: &prepared.prep.standard_flag_conflicts,
@@ -1495,6 +1489,7 @@ pub(crate) fn plan_build_context(
     super::plan(&super::PlanRequest {
         graph: &prepared.graph,
         toolchain: &context.toolchain,
+        cxx_identity: context.detection_report.cxx.as_ref().map(|cxx| &cxx.identity),
         build_flags: &context.build_flags,
         language_standards: &prepared.language_standards,
         standard_flag_conflicts: &context.standard_flag_conflicts,

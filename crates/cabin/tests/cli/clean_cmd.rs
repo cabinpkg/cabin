@@ -301,6 +301,34 @@ fn clean_rejects_build_dir_that_contains_source_files() {
 }
 
 #[test]
+fn clean_protects_nested_header_units_outside_include_dirs() {
+    let dir = TempDir::new().unwrap();
+    write_hello_project(dir.path());
+    let manifest = VALID_MANIFEST.replace("c++17", "c++20");
+    dir.child("cabin.toml")
+        .write_str(&format!(
+            r#"{manifest}
+[target.hello.header-units]
+"src/main.cc" = ["src/value.h"]
+"src/value.h" = ["build/dev/input.h"]
+"#
+        ))
+        .unwrap();
+    claim_build_dir(&dir.path().join("build"), dir.path());
+    let header = dir.child("build/dev/input.h");
+    header.write_str("#define VALUE 42\n").unwrap();
+    for args in [&["clean"][..], &["clean", "--gc"]] {
+        cabin()
+            .current_dir(dir.path())
+            .args(args)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("input.h"));
+        header.assert("#define VALUE 42\n");
+    }
+}
+
+#[test]
 fn clean_rejects_workspace_root_as_build_dir() {
     let dir = TempDir::new().unwrap();
     write_hello_project(dir.path());

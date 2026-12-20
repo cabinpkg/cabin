@@ -34,6 +34,7 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
         instruction_sets,
         fp_contract,
         float_store,
+        header_units,
         c_pch,
         cxx_pch,
         pch_exclude,
@@ -131,6 +132,7 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
         instruction_sets,
         fp_contract,
         float_store,
+        header_units,
         pch,
     })
 }

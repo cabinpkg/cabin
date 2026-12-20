@@ -9,7 +9,7 @@ use cabin_build::gc::BuildDirLock;
 
 use super::*;
 
-fn write(dir: &Path, path: &str, body: &str) {
+pub(super) fn write(dir: &Path, path: &str, body: &str) {
     assert_fs::fixture::ChildPath::new(dir.join(path))
         .write_str(body)
         .unwrap();

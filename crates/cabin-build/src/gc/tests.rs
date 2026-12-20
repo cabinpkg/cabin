@@ -1156,10 +1156,12 @@ fn plan_products_lists_every_product_and_depfile() {
                 pic: false,
                 dynamic_runtime: false,
                 zc_cplusplus: false,
+                enable_cxx_modules: false,
                 provider_flags: vec![],
                 extra_flags: vec![],
             },
             modules,
+            header_units: Vec::new(),
             pch: None,
             description: String::new(),
         })

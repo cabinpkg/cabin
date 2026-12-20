@@ -72,7 +72,7 @@ impl PackageName {
         if value.chars().any(char::is_whitespace) {
             return Err(ValidationError::PackageNameContainsWhitespace(value));
         }
-        let (Some(scope), base) = package_parts(&value) else {
+        let (Some(scope), base) = split_at_slash(&value) else {
             if !is_valid_package_base_name(&value) {
                 return Err(ValidationError::InvalidPackageName(value));
             }
@@ -113,9 +113,8 @@ impl PackageName {
 
 verus! {
 
-/// Split the original UTF-8 spelling at its first slash. Validation
-/// checks the two parts, including any further slash in the base.
-fn package_parts(name: &str) -> (parts: (Option<&str>, &str))
+/// Split the original UTF-8 spelling at its first slash.
+fn split_at_slash(name: &str) -> (parts: (Option<&str>, &str))
     ensures
         match name.spec_bytes().index_of_first(b'/') {
             Some(i) => parts.0 matches Some(scope)
@@ -155,6 +154,72 @@ fn package_parts(name: &str) -> (parts: (Option<&str>, &str))
     (None, name)
 }
 
+/// Where to look for a header unit. A system header is a name the
+/// compiler resolves, never an absolute path saved in the manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderRoot {
+    Package,
+    Generated,
+    System,
+}
+
+/// Only a literal first component with a following slash selects
+/// the script output directory or the compiler's angle-bracket search.
+pub fn header_path(path: &str) -> (parts: (HeaderRoot, &str))
+    ensures
+        match path.spec_bytes().index_of_first(b'/') {
+            Some(i) => if path.spec_bytes().take(i) == "@out".spec_bytes() {
+                parts.0 is Generated && parts.1.spec_bytes() == path.spec_bytes().skip(i + 1)
+            } else if path.spec_bytes().take(i) == "@system".spec_bytes() {
+                parts.0 is System && parts.1.spec_bytes() == path.spec_bytes().skip(i + 1)
+            } else {
+                parts == (HeaderRoot::Package, path)
+            },
+            None => parts == (HeaderRoot::Package, path),
+        },
+{
+    let (dir, file) = split_at_slash(path);
+    match dir {
+        Some(dir) if dir.as_bytes() == "@out".as_bytes() => {
+            proof { assert(dir.spec_bytes() =~= "@out".spec_bytes()); }
+            (HeaderRoot::Generated, file)
+        },
+        Some(dir) if dir.as_bytes() == "@system".as_bytes() => {
+            proof { assert(dir.spec_bytes() =~= "@system".spec_bytes()); }
+            (HeaderRoot::System, file)
+        },
+        _ => (HeaderRoot::Package, path),
+    }
+}
+
+/// All names must pass the shared archive path check. A system name
+/// also reaches the driver as a bare argument, so exclude response
+/// files, switches and the standard-input marker.
+fn header_argument(root: HeaderRoot, name: &str, safe_path: bool) -> (valid: bool)
+    ensures
+        valid == (safe_path && (!(root is System) || (name.spec_bytes().len() > 0 &&
+            name.spec_bytes()[0] != b'@' && name.spec_bytes()[0] != b'-'))),
+{
+    let bytes = name.as_bytes();
+    safe_path && (!matches!(root, HeaderRoot::System) ||
+        (!bytes.is_empty() && bytes[0] != b'@' && bytes[0] != b'-'))
+}
+
+/// Packaging and clean use the original spelling of every package file.
+fn package_header(path: &str) -> (file: Option<&str>)
+    ensures
+        file == match path.spec_bytes().index_of_first(b'/') {
+            Some(i) if path.spec_bytes().take(i) == "@out".spec_bytes()
+                || path.spec_bytes().take(i) == "@system".spec_bytes() => None,
+            _ => Some(path),
+        },
+{
+    match header_path(path).0 {
+        HeaderRoot::Package => Some(path),
+        HeaderRoot::Generated | HeaderRoot::System => None,
+    }
+}
+
 impl PackageName {
     pub closed spec fn spelling(&self) -> Seq<char> {
         self.0@
@@ -191,7 +256,7 @@ impl PackageName {
                 None => scope is None,
             },
     {
-        package_parts(self.as_str()).0
+        split_at_slash(self.as_str()).0
     }
 
     /// The part after the slash, or the whole bare name.
@@ -202,7 +267,7 @@ impl PackageName {
                 None => base@ == self.spelling(),
             },
     {
-        package_parts(self.as_str()).1
+        split_at_slash(self.as_str()).1
     }
 
     pub fn is_scoped(&self) -> (scoped: bool)
@@ -461,6 +526,127 @@ pub fn validate_links_identity(value: &str) -> Result<(), ValidationError> {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
     {
         return Err(ValidationError::InvalidLinksValue(value.to_owned()));
+    }
+    Ok(())
+}
+
+verus! {
+
+/// Why a `header-units` key cannot import headers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImporterFault {
+    Unknown,
+    /// Clang refuses to load two compiled forms of one header. A compiled
+    /// interface records the one it read, which its importers would load
+    /// beside their own or another interface's.
+    Interface,
+    /// Clang cannot import a header after reading its text, which is what
+    /// a check and the compilation database do with a precompiled header.
+    Prefixed,
+}
+
+/// The source list includes conditional sources on every platform.
+/// Header-to-header edges use the same keys as the source-to-header edges.
+/// `interface` and `prefixed` describe `key` as a source.
+fn importer_fault(
+    kind: TargetKind,
+    key: &str,
+    interface: bool,
+    prefixed: bool,
+    sources: &[(&str, Option<crate::SourceLanguage>)],
+    headers: &[&str],
+) -> (fault: Option<ImporterFault>)
+    ensures
+        fault == if kind is HeaderOnly {
+            Some(ImporterFault::Unknown)
+        } else if exists|i: int| 0 <= i < sources@.len() && #[trigger] sources@[i].0@ == key@
+            && sources@[i].1 == Some(crate::SourceLanguage::Cxx) {
+            if interface {
+                Some(ImporterFault::Interface)
+            } else if prefixed {
+                Some(ImporterFault::Prefixed)
+            } else {
+                None
+            }
+        } else if exists|i: int| 0 <= i < headers@.len() && #[trigger] headers@[i]@ == key@ {
+            None
+        } else {
+            Some(ImporterFault::Unknown)
+        },
+{
+    if kind.is_header_only() {
+        return Some(ImporterFault::Unknown);
+    }
+    for (source, language) in row: sources
+        invariant
+            !(kind is HeaderOnly),
+            forall|i: int| 0 <= i < row.index() ==>
+                #[trigger] sources@[i].0@ != key@ ||
+                    sources@[i].1 != Some(crate::SourceLanguage::Cxx),
+    {
+        if *source == key && matches!(language, Some(crate::SourceLanguage::Cxx)) {
+            assert(sources@[row.index() as int].0@ == key@);
+            return if interface {
+                Some(ImporterFault::Interface)
+            } else if prefixed {
+                Some(ImporterFault::Prefixed)
+            } else {
+                None
+            };
+        }
+    }
+    if headers.contains(&key) {
+        None
+    } else {
+        Some(ImporterFault::Unknown)
+    }
+}
+
+} // verus!
+
+fn validate_header_units(target: &Target) -> Result<(), ValidationError> {
+    if target.header_units.is_empty() {
+        return Ok(());
+    }
+    let sources: Vec<_> = target
+        .declared_sources()
+        .map(|path| (path.as_str(), crate::classify_source(path)))
+        .collect();
+    let headers: Vec<_> = target
+        .header_units
+        .values()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    for path in &headers {
+        let (root, name) = header_path(path);
+        if !header_argument(root, name, crate::upstream::is_safe_archive_path(name)) {
+            return Err(ValidationError::InvalidHeaderUnitPath {
+                target: target.name.as_str().to_owned(),
+                path: (*path).to_owned(),
+            });
+        }
+    }
+    for key in target.header_units.keys() {
+        let path = camino::Utf8Path::new(key);
+        let interface = crate::is_module_source(path);
+        let prefixed = target.pch.cxx.is_some() && !target.pch.exclude.contains(path);
+        if let Some(fault) =
+            importer_fault(target.kind, key, interface, prefixed, &sources, &headers)
+        {
+            let (target, path) = (target.name.as_str().to_owned(), key.clone());
+            return Err(match fault {
+                ImporterFault::Unknown => {
+                    ValidationError::UnknownHeaderUnitImporter { target, path }
+                }
+                ImporterFault::Interface => {
+                    ValidationError::HeaderUnitsInModuleInterface { target, path }
+                }
+                ImporterFault::Prefixed => {
+                    ValidationError::HeaderUnitsAfterPrecompiledHeader { target, path }
+                }
+            });
+        }
     }
     Ok(())
 }
@@ -1014,6 +1200,10 @@ pub struct Target {
     /// compiles.
     #[serde(default, skip_serializing_if = "is_false")]
     pub float_store: bool,
+    /// Direct C++ header imports by source or importing header.
+    /// See [`header_path`] for package, generated and system names.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub header_units: BTreeMap<String, Vec<String>>,
     /// The headers the target's sources compile after, precompiled
     /// (`c-pch`, `cxx-pch`, `pch-exclude`).
     #[serde(default, skip_serializing_if = "PrecompiledHeaders::is_empty")]
@@ -1485,6 +1675,20 @@ impl Target {
             .chain(self.conditional_sources.iter().flat_map(|c| &c.sources))
     }
 
+    /// Files the source tree must supply and a clean must protect.
+    pub fn declared_inputs(&self) -> impl Iterator<Item = &camino::Utf8Path> {
+        self.declared_sources()
+            .chain(self.pch.headers())
+            .map(Utf8PathBuf::as_path)
+            .chain(
+                self.header_units
+                    .values()
+                    .flatten()
+                    .filter_map(|path| package_header(path))
+                    .map(camino::Utf8Path::new),
+            )
+    }
+
     /// The sources the target compiles on `platform`.
     pub fn sources_for<'a>(
         &'a self,
@@ -1923,6 +2127,11 @@ impl Package {
     /// component;
     /// [`ValidationError::InstructionSetsForUnknownSource`] for an
     /// `instruction-sets` key that is not a declared C or C++ source;
+    /// [`ValidationError::InvalidHeaderUnitPath`],
+    /// [`ValidationError::UnknownHeaderUnitImporter`],
+    /// [`ValidationError::HeaderUnitsInModuleInterface`] or
+    /// [`ValidationError::HeaderUnitsAfterPrecompiledHeader`] for an
+    /// invalid path or importer in `header-units`;
     /// [`ValidationError::InvalidLinksValue`],
     /// [`ValidationError::LinksOnNonLibraryTarget`], or
     /// [`ValidationError::DuplicateTargetLinks`] for an invalid,
@@ -2086,6 +2295,7 @@ impl Package {
                 });
             }
             validate_target_include_dirs(target)?;
+            validate_header_units(target)?;
             if let Some(path) = target.instruction_sets.keys().find(|path| {
                 crate::classify_source(path).is_none()
                     || !target
@@ -2218,6 +2428,7 @@ mod tests {
             instruction_sets: BTreeMap::new(),
             fp_contract: None,
             float_store: false,
+            header_units: BTreeMap::new(),
             pch: crate::PrecompiledHeaders::default(),
         }
     }
