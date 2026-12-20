@@ -11,14 +11,14 @@ Require cabin
 Require bat
 
 Set Shell "zsh"
-Set FontSize 32
-Set FontFamily "FiraCode Nerd Font"
-Set Width 1920
-Set Height 1080
-Set Padding 20
-Set Margin 20
-Set MarginFill "#000000"
-Set BorderRadius 20
+Set Theme "TokyoNight"
+Set FontSize 34
+Set LetterSpacing 0
+Set FontFamily "FiraCode Nerd Font,Menlo,monospace"
+Set Width 1600
+Set Height 900
+Set Padding 24
+Set TypingSpeed 45ms
 # Each Wait below returns once the prompt is back, or fails the
 # recording after the timeout.
 Set WaitPattern /❯\s*$/
@@ -28,17 +28,17 @@ Hide
 Type 'source "$DEMO_RC" && clear' Enter Wait
 Show
 
-Type "cabin version" Sleep 500ms Enter Wait Sleep 1s
-Type "cd workspace-basic" Sleep 500ms Enter Wait Sleep 1s
+Type "cabin version" Sleep 350ms Enter Wait Sleep 1s
+Type "cd workspace-basic" Sleep 350ms Enter Wait Sleep 700ms
 
-Type "bat --paging=never packages/cli/cabin.toml" Sleep 500ms Enter Wait Sleep 3s
+# VHS starts demo.txt at the terminal's first line. Clear before each
+# screenful so the output checked by cargo demo-record never scrolls.
+Ctrl+L Sleep 300ms
+Type "bat --paging=never packages/cli/cabin.toml" Sleep 350ms Enter Wait Sleep 3s
 
-# Clearing between screenfuls keeps the terminal from scrolling: VHS's
-# text capture, which `cargo demo-record` checks, reads the terminal
-# from its first line, not the visible screen.
-Ctrl+L Sleep 500ms
-Type "bat --paging=never packages/cli/src/main.cc" Sleep 500ms Enter Wait Sleep 3s
+Ctrl+L Sleep 300ms
+Type "bat --paging=never packages/cli/src/main.cc" Sleep 350ms Enter Wait Sleep 2500ms
 
-Ctrl+L Sleep 500ms
-Type "cabin run -p cli" Sleep 500ms Enter Wait Sleep 2s
-Type "cabin tree -p cli" Sleep 500ms Enter Wait Sleep 3s
+Ctrl+L Sleep 300ms
+Type "cabin run -p cli" Sleep 350ms Enter Wait Sleep 1500ms
+Type "cabin tree -p cli" Sleep 350ms Enter Wait Sleep 2500ms
