@@ -4,7 +4,8 @@
 // check keeps /api/ out of the markup; this one proves the markup that
 // remains is worth rendering - a script-less homepage, docs page,
 // search page, package page, and 404 each keep their core content, and
-// JS-only sections ship `hidden` instead of as empty shells.
+// JS-only sections ship `hidden` instead of as empty shells. Check the
+// dashboard's scope help when signed in and when signed out.
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,27 +22,45 @@ import { parse } from "parse5";
 // never visits - the tag-set entry is what keeps templates excluded if
 // a `.content` visit is ever added.
 const INVISIBLE_TAGS = new Set(["head", "script", "style", "template"]);
+const SHELL_PANELS = new Set([
+    "data-shell-loading",
+    "data-shell-error",
+    "data-shell-signed-out",
+    "data-shell-content",
+]);
 
 function attribute(node, name) {
     return node.attrs?.find((entry) => entry.name === name)?.value;
 }
 
-// Parsed as a script-less browser parses it (scriptingEnabled: false),
+// By default, parse as a script-less browser (scriptingEnabled: false),
 // so <noscript> children are real elements: their text and links count
 // as visible - they render exactly when scripts do not - and `hidden`
 // works inside them. `mainText` is the <main> subtree only: the
 // header/footer chrome alone is a few hundred characters on every
 // page, so any floor over whole-page text would pass on an empty
 // client-rendered shell.
-export function visibleContent(html) {
+// With revealPanel, report only links within the selected account panel.
+// A link in the shared header cannot replace a link within the panel.
+export function visibleContent(
+    html,
+    { revealPanel, scriptingEnabled = Boolean(revealPanel) } = {},
+) {
+    const mainIds = new Set();
     const headings = [];
     const links = [];
     const textParts = [];
     const mainParts = [];
-    const walk = (node, intoHeading, intoLink, inMain) => {
+    let section;
+    const walk = (node, intoHeading, intoLink, inMain, inShell, inPanel) => {
+        const panel =
+            inShell && node.attrs?.find(({ name }) => SHELL_PANELS.has(name));
         if (
             INVISIBLE_TAGS.has(node.tagName) ||
-            attribute(node, "hidden") !== undefined
+            (scriptingEnabled && node.tagName === "noscript") ||
+            (panel
+                ? panel.name !== revealPanel
+                : attribute(node, "hidden") !== undefined)
         ) {
             return;
         }
@@ -58,26 +77,48 @@ export function visibleContent(html) {
         // <main>, so callers can require a usable content link - not a
         // bare `<a href>` shell, and not one the shared chrome happens
         // to provide.
-        const href = node.tagName === "a" ? attribute(node, "href") : undefined;
+        const selected = inPanel || Boolean(panel);
+        const href =
+            node.tagName === "a" && (!revealPanel || selected)
+                ? attribute(node, "href")
+                : undefined;
         const linkText = href === undefined ? intoLink : [];
         const heading = node.tagName === "h1" ? [] : intoHeading;
         const within = inMain || node.tagName === "main";
+        // The session probe can only reveal descendants of the account shell.
+        const shell =
+            inShell ||
+            (revealPanel &&
+                attribute(node, "data-account-shell") !== undefined);
+        const id = attribute(node, "id");
+        // The registry guide groups its topics under second-level headings.
+        if (within && (node.tagName === "h1" || node.tagName === "h2")) {
+            section = id;
+        }
+        if (within && id) {
+            mainIds.add(id);
+        }
         for (const child of node.childNodes ?? []) {
-            walk(child, heading, linkText, within);
+            walk(child, heading, linkText, within, shell, selected);
         }
         if (node.tagName === "h1") {
             headings.push({ text: heading.join(""), main: within });
         }
         if (href !== undefined) {
-            links.push({ href, text: linkText.join(""), main: within });
+            const link = { href, text: linkText.join(""), main: within };
+            if (within && section) {
+                link.section = section;
+            }
+            links.push(link);
         }
     };
-    walk(parse(html, { scriptingEnabled: false }), undefined, undefined, false);
+    walk(parse(html, { scriptingEnabled }), undefined, undefined, false);
     const normalize = (raw) => raw.replace(/\s+/g, " ").trim();
     const normalized = (entry) => ({ ...entry, text: normalize(entry.text) });
     return {
         text: normalize(textParts.join(" ")),
         mainText: normalize(mainParts.join(" ")),
+        mainIds,
         headings: headings.map(normalized),
         links: links.map(normalized),
     };
@@ -143,12 +184,12 @@ const MIN_VISIBLE_TEXT = 200;
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const distDirectory = path.resolve(process.env.SITE_DIST ?? "dist");
     const failures = [];
-    const page = async (relativePath) => {
+    const page = async (relativePath, options) => {
         const html = await readFile(
             path.join(distDirectory, relativePath),
             "utf8",
         );
-        const content = visibleContent(html);
+        const content = visibleContent(html, options);
         const expect = (condition, requirement) => {
             if (!condition) {
                 failures.push(`${relativePath}: ${requirement}`);
@@ -171,6 +212,60 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
             shipsHidden(home.html, "data-registry-stats") === true,
             "ships the registry stats band hidden (JS reveals it)",
         );
+    }
+    {
+        const dashboard = await page("dashboard/index.html");
+        // Check the public destination independently of the link builder.
+        const scopeHelp = "/docs/remote-registry/#scopes";
+        for (const state of ["signed-out", "content"]) {
+            const revealPanel = `data-shell-${state}`;
+            dashboard.expect(
+                shipsHidden(dashboard.html, revealPanel) === true,
+                `hides the ${state} panel until the session check`,
+            );
+            const { links } = visibleContent(dashboard.html, { revealPanel });
+            dashboard.expect(
+                links.some(
+                    (link) => link.main && link.href === scopeHelp && link.text,
+                ),
+                `offers a readable scope help link in the ${state} state`,
+            );
+        }
+        const ownership =
+            "https://cabinpkg.com/policies#scopes-and-package-ownership";
+        for (const href of [scopeHelp, ownership]) {
+            const { pathname, hash } = new URL(href, "https://cabinpkg.com");
+            const relativePath = path.join(pathname, "index.html");
+            let target;
+            try {
+                target = await page(relativePath, { scriptingEnabled: true });
+            } catch {
+                failures.push(`${relativePath}: page missing from the build`);
+                continue;
+            }
+            target.expect(
+                target.content.mainIds.has(hash.slice(1)),
+                `unresolved section link -> ${href}`,
+            );
+            if (href === scopeHelp) {
+                const { links, mainIds } = target.content;
+                const onward = links.filter(
+                    (link) => link.section === hash.slice(1),
+                );
+                target.expect(
+                    onward.some((link) => link.href === ownership && link.text),
+                    "links to the scope ownership policy",
+                );
+                for (const { href: next } of onward) {
+                    if (next.startsWith("#")) {
+                        target.expect(
+                            mainIds.has(decodeURIComponent(next.slice(1))),
+                            `unresolved section link -> ${next}`,
+                        );
+                    }
+                }
+            }
+        }
     }
     {
         const docs = await page("docs/index.html");
@@ -394,12 +489,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
 
     if (failures.length > 0) {
-        console.error("Public pages losing their script-less content:");
+        console.error("Static content check failed:");
         for (const failure of failures) {
             console.error(`- ${failure}`);
         }
         process.exit(1);
     }
 
-    console.log("Public pages keep meaningful static content without JS.");
+    console.log(
+        "Public pages keep script-less content and the dashboard offers scope help.",
+    );
 }

@@ -109,6 +109,9 @@ itself holds no sessions and no secrets.
 - The pages ship labeled as private alpha, and sign-in is restricted to
   an allowlist of maintainer accounts while the registry is in private
   alpha; every sign-in affordance says so.
+- `npm run verify:static` follows the dashboard's [scope help](../docs/remote-registry.md#scopes)
+  link for both signed-in and signed-out readers. It checks the generated
+  section, its local links and the link to the ownership policy.
 - Without the registry routes mounted (or with the registry down), the
   account pages render their signed-out/error states and the rest of the
   site is unaffected; `npm run verify:progressive` enforces at build time

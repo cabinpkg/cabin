@@ -18,6 +18,7 @@ export const DOCS_HIGHLIGHT_PARAM = "highlight";
 
 export const DOCS_URL = "/docs/";
 export const INSTALL_DOC_URL = "/docs/installation/";
+export const SCOPES_DOC_URL = "/docs/remote-registry/#scopes";
 
 // The registry's static archive host: the public source viewer
 // range-reads a version's published archive there, anonymously.

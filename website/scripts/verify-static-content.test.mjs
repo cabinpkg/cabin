@@ -10,6 +10,69 @@ import {
     visibleContent,
 } from "./verify-static-content.mjs";
 
+test("fragment targets must be present in visible page content", () => {
+    const { mainIds } = visibleContent(
+        `
+        <nav id="menu"></nav>
+        <main>
+            <h2 id="help">Guide</h2>
+            <div hidden><h2 id="draft">Draft</h2></div>
+            <template><h2 id="unused">Unused</h2></template>
+            <noscript><h2 id="fallback">Fallback</h2></noscript>
+        </main>`,
+        { scriptingEnabled: true },
+    );
+    assert.deepEqual([...mainIds], ["help"]);
+});
+
+test("links in adjacent sections cannot substitute for a help link", () => {
+    const { links } = visibleContent(`<main>
+        <a href="#access">Intro</a>
+        <h2 id="help">Guide</h2>
+        <a href="#access">Download</a>
+        <h2>Other</h2>
+        <a href="#access">Other</a>
+    </main>`);
+    assert.deepEqual(
+        links
+            .filter((link) => link.section === "help")
+            .map((link) => link.text),
+        ["Download"],
+    );
+});
+
+test("dashboard links must be readable in the active session state", () => {
+    const html = `<main data-account-shell>
+        <header><a href="/guide">Shared help</a></header>
+        <div data-shell-loading><a href="/wait">Checking</a></div>
+        <div data-shell-error hidden><a href="/retry">Retry</a></div>
+        <div data-shell-signed-out hidden><a href="/guide"><span>Help</span></a></div>
+        <div data-shell-content hidden>
+            <a href="/guide"><span hidden>Hidden</span><noscript>Fallback</noscript></a>
+            <a href="/other" hidden>Invisible</a>
+            <noscript><a href="/other">Requires scripting off</a></noscript>
+        </div>
+    </main>`;
+    assert.deepEqual(visibleContent(html).links, [
+        { href: "/guide", text: "Shared help", main: true },
+        { href: "/wait", text: "Checking", main: true },
+    ]);
+    assert.deepEqual(
+        visibleContent(html, { revealPanel: "data-shell-signed-out" }).links,
+        [{ href: "/guide", text: "Help", main: true }],
+    );
+    assert.deepEqual(
+        visibleContent(html, { revealPanel: "data-shell-content" }).links,
+        [{ href: "/guide", text: "", main: true }],
+    );
+    assert.deepEqual(
+        visibleContent(html.replace(" data-account-shell", ""), {
+            revealPanel: "data-shell-content",
+        }).links,
+        [],
+    );
+});
+
 test("visible text keeps prose and noscript, drops never-rendered subtrees", () => {
     const { text } = visibleContent(
         "<head><title>Tab title</title><style>.a{}</style></head>" +

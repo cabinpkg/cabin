@@ -1127,10 +1127,14 @@ a repeated `DELETE` idempotent - the same contract as the
 
 ## Scopes
 
+On a registry with public reads you can [download packages](#read-routes) without claiming
+or joining a scope.  During the hosted registry's [private alpha](#authentication),
+anonymous downloads are unavailable and only the maintainer can sign in to claim a scope.
+
 On the hosted registry, publishing and yanking a `<scope>/<name>` package require the token's
 account to be a member of `<scope>`; every member may publish and yank every package in it.  The
-[Usage Policy](https://cabinpkg.com/policies) sets who may claim a scope and how disputes and
-package takeovers are handled.
+[Usage Policy](https://cabinpkg.com/policies#scopes-and-package-ownership) sets who may claim
+a scope and how disputes and package takeovers are handled.
 
 An account claims a scope by opening `https://cabinpkg.com/api/auth/claim/<scope>`, which runs its
 own GitHub authorization and returns to the dashboard with `?claim=granted` or `?claim=denied`.  The

@@ -9,6 +9,7 @@
 import Icon from "../Icon.astro";
 import {
     ACCOUNT_URLS,
+    SCOPES_DOC_URL,
     SIGNIN_GITHUB_REASON,
     SIGNIN_RESTRICTION,
 } from "../../lib/constants";
@@ -58,7 +59,11 @@ const { title } = Astro.props;
                 Sign in with GitHub to see this page.
             </p>
             <p class="mx-auto mb-2 max-w-xl text-ink-muted">
-                {SIGNIN_GITHUB_REASON}
+                {SIGNIN_GITHUB_REASON}{" "}
+                <a
+                    href={SCOPES_DOC_URL}
+                    class="underline! underline-offset-4 hover:text-steel-bright!"
+                >How scope claims work</a>
             </p>
             <p class="mx-auto mb-8 max-w-xl text-ink-muted">
                 {SIGNIN_RESTRICTION}
