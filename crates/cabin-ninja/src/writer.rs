@@ -29,7 +29,15 @@ use crate::join::windows_join;
 pub use crate::statement::TOOLCHAIN_STAMP;
 use crate::statement::{Variable, write_default, write_header, write_statements};
 #[cfg(verus_only)]
-use crate::statement::{named, variable_text};
+use crate::statement::{
+    described, edge_refused, edge_spellable, edge_written, named, placements_written, resolved,
+    shown, spelled, statement_of, statements_text, target_paths_written, values_spellable,
+    variable_text, writes_apart, written,
+};
+#[cfg(verus_only)]
+use cabin_driver::Unlowerable;
+#[cfg(verus_only)]
+use cabin_driver::lower::{lowerable, lowers_with_description, refuses};
 
 /// The `msvc_deps_prefix` of a compile whose depfile `cabin depfile`
 /// reports: it prints each dependency as a line of this prefix and the
@@ -271,26 +279,17 @@ fn render_with_inline_limit(
     out.push_str("  description = $description\n\n");
 
     let runner = check_stamp_runner.to_string_lossy();
-    write_statements(
+    write_graph_statements(
         &mut out,
-        graph.dialect,
-        &graph.actions,
+        graph,
+        &runner,
+        (cfg!(windows), inline_limit),
         || tracing::trace_span!("lower").entered(),
-        |action| depfile_needs_translation(graph.dialect, action),
-        |build_action, action, translate| {
-            host_bindings(
-                build_action,
-                action,
-                graph.dialect,
-                (&runner, translate),
-                (cfg!(windows), inline_limit),
-                shell_join,
-                |collate| {
-                    (
-                        collate.dyndep.with_extension("rsp").into_string(),
-                        crate::collate::request(collate),
-                    )
-                },
+        shell_join,
+        |collate| {
+            (
+                collate.dyndep.with_extension("rsp").into_string(),
+                crate::collate::request(collate),
             )
         },
     )?;
@@ -722,6 +721,135 @@ spec fn launch<Q: Fn(&[String]) -> Result<String, NinjaError>>(
 
 spec fn dyndep_output(path: Utf8PathBuf) -> bool {
     !crate::escape::has_bad(path_text(path)) && !crate::escape::has_pipe(path_text(path))
+}
+
+/// A statement read back with the command bindings chosen for this
+/// action's actual depfile mode, host and inline command limit.
+#[verifier::prophetic]
+spec fn graph_edge<Q, R>(
+    dialect: Dialect, runner: &str, host: (bool, usize), shell: Q, request: R,
+    action: BuildAction, edge: LoweredAction, bindings: Seq<(Variable, String)>,
+) -> bool where
+    Q: Fn(&[String]) -> Result<String, NinjaError>,
+    R: Fn(&CollateAction) -> (String, String),
+{
+    let translated = translation_needed(dialect, action);
+    let form = shown(action, translated);
+    &&& lowerable(dialect, form)
+    &&& lowers_with_description(dialect, form, edge)
+    &&& exists|values: Vec<(Variable, String)>|
+        #[trigger] host_bindings.ensures(
+            (&form, &edge, dialect, (runner, translated), host, shell, request), Ok(values),
+        ) && values@ == bindings
+    &&& spelled(edge, bindings)
+}
+
+#[verifier::prophetic]
+spec fn graph_edges<Q, R>(
+    dialect: Dialect, runner: &str, host: (bool, usize), shell: Q, request: R,
+    actions: Seq<BuildAction>, edges: Seq<LoweredAction>, bindings: Seq<Seq<(Variable, String)>>,
+) -> bool where
+    Q: Fn(&[String]) -> Result<String, NinjaError>,
+    R: Fn(&CollateAction) -> (String, String),
+{
+    &&& edges.len() == actions.len()
+    &&& bindings.len() == actions.len()
+    &&& forall|i: int| 0 <= i < actions.len() ==> #[trigger] graph_edge(
+        dialect, runner, host, shell, request, actions[i], edges[i], bindings[i],
+    )
+}
+
+#[verifier::prophetic]
+spec fn graph_refusal<Q, R>(
+    dialect: Dialect, runner: &str, host: (bool, usize), shell: Q, request: R,
+    action: BuildAction, error: NinjaError,
+) -> bool where
+    Q: Fn(&[String]) -> Result<String, NinjaError>,
+    R: Fn(&CollateAction) -> (String, String),
+{
+    let translated = translation_needed(dialect, action);
+    let form = shown(action, translated);
+    if lowerable(dialect, form) {
+        exists|edge: LoweredAction| {
+            let args = (&form, &edge, dialect, (runner, translated), host, shell, request);
+            &&& #[trigger] lowers_with_description(dialect, form, edge)
+            &&& host_bindings.ensures(args, Err(error))
+                || exists|values: Vec<(Variable, String)>|
+                    #[trigger] host_bindings.ensures(args, Ok(values))
+                        && (!edge_spellable(edge) || !values_spellable(values@))
+        }
+    } else {
+        form matches BuildAction::Compile(compile)
+            && exists|reason: Unlowerable| #[trigger] refuses(reason, dialect, compile)
+    }
+}
+
+/// The tracing scope, POSIX shell quoter and collation encoder must
+/// accept every input. Only the last two supply bytes to the writer.
+fn write_graph_statements<G, S, Q, R>(
+    out: &mut String, graph: &BuildGraph, runner: &str, host: (bool, usize),
+    scope: S, shell: Q, request: R,
+) -> (r: Result<(), NinjaError>) where
+    S: Fn() -> G,
+    Q: Fn(&[String]) -> Result<String, NinjaError> + Copy,
+    R: Fn(&CollateAction) -> (String, String) + Copy,
+    requires
+        scope.requires(()),
+        forall|args: &[String]| shell.requires((args,)),
+        forall|collate: &CollateAction| request.requires((collate,)),
+    ensures
+        r is Ok ==> exists|edges: Seq<LoweredAction>, bindings: Seq<Seq<(Variable, String)>>| {
+            &&& #[trigger] graph_edges(
+                graph.dialect, runner, host, shell, request, graph.actions@, edges, bindings,
+            )
+            &&& forall|i: int| 0 <= i < edges.len() ==> #[trigger] resolved(
+                statement_of(edges[i], bindings[i]), named(edges[i].kind, bindings[i]),
+            )
+            &&& placements_written(graph.actions@, edges)
+            &&& target_paths_written(graph.actions@, edges)
+            &&& writes_apart(graph.actions@, edges)
+            &&& final(out)@ == old(out)@ + statements_text(edges, bindings)
+        },
+        r matches Err(error) ==> exists|
+            i: int, edges: Seq<LoweredAction>, bindings: Seq<Seq<(Variable, String)>>,
+        | {
+            &&& 0 <= i < graph.actions.len()
+            &&& #[trigger] graph_edges(
+                graph.dialect, runner, host, shell, request, graph.actions@.take(i), edges, bindings,
+            )
+            &&& graph_refusal(graph.dialect, runner, host, shell, request, graph.actions@[i], error)
+        },
+{
+    let dialect = graph.dialect;
+    let translate = |action: &BuildAction| -> (t: bool)
+        ensures t == translation_needed(dialect, *action),
+    {
+        depfile_needs_translation(dialect, action)
+    };
+    let bind = |action: &BuildAction, edge: &LoweredAction, t: bool|
+        -> (result: Result<Vec<(Variable, String)>, NinjaError>)
+        ensures host_bindings.ensures((action, edge, dialect, (runner, t), host, shell, request), result),
+    {
+        host_bindings(action, edge, dialect, (runner, t), host, shell, request)
+    };
+    let result = write_statements(out, dialect, &graph.actions, scope, translate, bind);
+    proof {
+        assert forall|actions: Seq<BuildAction>, edges: Seq<LoweredAction>,
+            bindings: Seq<Seq<(Variable, String)>>|
+            #[trigger] written(dialect, translate, bind, actions, edges, bindings)
+                && described(dialect, actions, edges) implies
+            graph_edges(dialect, runner, host, shell, request, actions, edges, bindings) by {
+            assert forall|i: int| 0 <= i < actions.len() implies #[trigger] graph_edge(
+                dialect, runner, host, shell, request, actions[i], edges[i], bindings[i],
+            ) by {
+                assert(edge_written(dialect, translate, bind, actions[i], edges[i], bindings[i]));
+            }
+        }
+        assert forall|action: BuildAction, error: NinjaError|
+            #[trigger] edge_refused(dialect, translate, bind, action, error) implies
+            graph_refusal(dialect, runner, host, shell, request, action, error) by {}
+    }
+    result
 }
 
 /// Ninja launches every invocation on the host, including the short

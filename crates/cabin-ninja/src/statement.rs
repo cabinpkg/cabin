@@ -2169,6 +2169,10 @@ pub open spec fn edge_written<T, B>(
             &&& #[trigger] bind.ensures((&shown(action, translated), &edge, translated), Ok(values))
             &&& values@ == bindings
         }
+    &&& spelled(edge, bindings)
+}
+
+pub open spec fn spelled(edge: LoweredAction, bindings: Seq<(Variable, String)>) -> bool {
     &&& edge_spellable(edge)
     &&& expanded(statement_of(edge, bindings), edge)
     &&& values_spellable(bindings)
