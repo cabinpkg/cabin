@@ -233,7 +233,7 @@ proof fn lemma_spelling_starts(s: Seq<char>, behind: Seq<char>)
     lemma_reads_back(s, true);
 }
 
-proof fn lemma_eat_space(behind: Seq<char>)
+pub(crate) proof fn lemma_eat_space(behind: Seq<char>)
     ensures
         eat_whitespace(seq![' '] + behind) == 1 + eat_whitespace(behind),
 {
@@ -443,7 +443,7 @@ proof fn lemma_token_pipe2(tail: Seq<char>)
     lemma_eat_space(tail);
 }
 
-proof fn lemma_token_newline(rest: Seq<char>)
+pub(crate) proof fn lemma_token_newline(rest: Seq<char>)
     ensures
         token(seq!['\n'] + rest) == Some((Token::Newline, 1nat)),
 {
@@ -456,26 +456,26 @@ pub open spec fn is_name(name: Seq<char>) -> bool {
     &&& forall|i: int| 0 <= i < name.len() ==> is_name_char(#[trigger] name[i], true)
 }
 
-proof fn lemma_run_name(name: Seq<char>, tail: Seq<char>, i: nat)
+pub(crate) proof fn lemma_run_name(name: Seq<char>, tail: Seq<char>, i: nat, dots: bool)
     requires
-        forall|k: int| 0 <= k < name.len() ==> is_name_char(#[trigger] name[k], true),
+        forall|k: int| i <= k < name.len() ==> is_name_char(#[trigger] name[k], dots),
         i <= name.len(),
         tail.len() > 0,
-        !is_name_char(tail[0], true),
+        !is_name_char(tail[0], dots),
     ensures
-        run(name + tail, i, |c: char| is_name_char(c, true)) == name.len() - i,
+        run(name + tail, i, |c: char| is_name_char(c, dots)) == name.len() - i,
     decreases name.len() - i,
 {
     let text = name + tail;
     if i < name.len() {
         assert(text[i as int] == name[i as int]);
-        lemma_run_name(name, tail, i + 1);
+        lemma_run_name(name, tail, i + 1, dots);
     } else {
         assert(text[i as int] == tail[0]);
     }
 }
 
-proof fn lemma_read_ident(name: Seq<char>, tail: Seq<char>)
+pub(crate) proof fn lemma_read_ident(name: Seq<char>, tail: Seq<char>)
     requires
         is_name(name),
         tail.len() > 0,
@@ -484,7 +484,7 @@ proof fn lemma_read_ident(name: Seq<char>, tail: Seq<char>)
         read_ident(name + tail) == Some((name, name.len() + eat_whitespace(tail))),
 {
     let text = name + tail;
-    lemma_run_name(name, tail, 0);
+    lemma_run_name(name, tail, 0, true);
     assert(text.subrange(0, name.len() as int) =~= name);
     assert(text.skip(name.len() as int) =~= tail);
 }
@@ -1264,23 +1264,25 @@ proof fn lemma_bindings_front(bindings: Seq<(Seq<char>, Seq<char>)>)
     }
 }
 
-/// The parser reads a binding's line behind its indent as the binding.
-proof fn lemma_read_let(name: Seq<char>, value: Seq<char>, rest: Seq<char>)
+/// Both edge values and unevaluated rule expressions follow the same
+/// assignment syntax. The RHS reader supplies the pieces through the LF.
+pub(crate) proof fn lemma_read_assignment(
+    name: Seq<char>, spelling: Seq<char>, pieces: Seq<Unit>, rest: Seq<char>,
+)
     requires
         is_name(name),
-        !has_bad(value),
+        eat_whitespace(seq![' '] + (spelling + (seq!['\n'] + rest))) == 1,
+        read(spelling + (seq!['\n'] + rest), false) == (Read::Done {
+            units: pieces, consumed: spelling.len() + 1,
+        }),
     ensures
-        read_let(name + seq![' ', '=', ' '] + esc(value, false) + seq!['\n'] + rest) == Some(
-            (name, units(value, false), name.len() + 3 + esc(value, false).len() + 1),
-        ),
+        read_let(name + seq![' ', '=', ' '] + spelling + seq!['\n'] + rest)
+            == Some((name, pieces, name.len() + spelling.len() + 4)),
 {
-    hide(esc);
-    hide(units);
     hide(read);
     hide(read_ident);
     hide(eat_whitespace);
     hide(is_name);
-    let spelling = esc(value, false);
     let end = seq!['\n'] + rest;
     let from_value = spelling + end;
     let from_equals = seq!['=', ' '] + from_value;
@@ -1291,11 +1293,24 @@ proof fn lemma_read_let(name: Seq<char>, value: Seq<char>, rest: Seq<char>)
     lemma_eat_solid(from_equals);
     let a = (name.len() + 1) as nat;
     assert(input.skip(a as int) =~= from_equals);
-    lemma_reads_back(value, false);
-    lemma_read_ends(spelling, value, false, end);
     lemma_no_spaces(from_equals);
     assert(from_equals.skip(1) =~= seq![' '] + from_value);
     assert(input.skip((a + 2) as int) =~= from_value);
+}
+
+/// The parser reads a binding's line behind its indent as the binding.
+proof fn lemma_read_let(name: Seq<char>, value: Seq<char>, rest: Seq<char>)
+    requires
+        is_name(name),
+        !has_bad(value),
+    ensures
+        read_let(name + seq![' ', '=', ' '] + esc(value, false) + seq!['\n'] + rest) == Some(
+            (name, units(value, false), name.len() + 3 + esc(value, false).len() + 1),
+        ),
+{
+    lemma_reads_back(value, false);
+    lemma_read_ends(esc(value, false), value, false, seq!['\n'] + rest);
+    lemma_read_assignment(name, esc(value, false), units(value, false), rest);
 }
 
 /// The version decision and the file binding that `expanded` and
@@ -1415,7 +1430,7 @@ pub(crate) fn write_header(actions: &[BuildAction]) -> (result: (String, bool))
 }
 
 /// A binding's line is an indent and what `ParseLet` reads.
-proof fn lemma_token_indent(name: Seq<char>, tail: Seq<char>)
+pub(crate) proof fn lemma_token_indent(name: Seq<char>, tail: Seq<char>)
     requires
         is_name(name),
     ensures
@@ -1472,7 +1487,7 @@ proof fn lemma_bound_front(bindings: Seq<(Seq<char>, Seq<char>)>)
 }
 
 /// At the newline of an empty line the bindings end.
-proof fn lemma_read_no_bindings(rest: Seq<char>)
+pub(crate) proof fn lemma_read_no_bindings(rest: Seq<char>)
     requires
         rest.len() > 0,
         rest[0] == '\n',
