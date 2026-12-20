@@ -316,6 +316,28 @@ pub open spec fn read_statement(input: Seq<char>) -> Option<(Statement, nat)> {
     }
 }
 
+/// Read a run of Cabin's `build` statements, consuming the blank line
+/// after each one. Return the untouched suffix for the next parser.
+pub open spec fn read_statements(input: Seq<char>, count: nat) -> Option<(Seq<Statement>, Seq<char>)>
+    decreases count,
+{
+    if count == 0 {
+        Some((seq![], input))
+    } else {
+        match read_statements(input, (count - 1) as nat) {
+            Some((prev, rest)) if rest.len() >= 6 && rest.take(6) == "build "@ => {
+                match read_statement(rest.skip(6)) {
+                    Some((s, n)) if 6 + n < rest.len() && rest[6 + n as int] == '\n' => {
+                        Some((prev.push(s), rest.skip(7 + n as int)))
+                    },
+                    _ => None,
+                }
+            },
+            _ => None,
+        }
+    }
+}
+
 /// `ParseDefault` from behind the `default` token through the newline
 /// that ends the statement: each target as its pieces, and the
 /// characters consumed.  A statement with no target is an error.
