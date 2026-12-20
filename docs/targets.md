@@ -550,8 +550,8 @@ build script itself, and a library a build script supplies as `external`, compil
 Some compiles do without the header:
 
 - a source in `pch-exclude`;
-- a C++ module interface unit (`.cppm` and the other module extensions), since nothing may come
-  ahead of a module's declaration;
+- a C++ module source (`.cppm` and the other module extensions), including internal partitions,
+  since nothing may come ahead of a module's declaration;
 - with GCC, every compile of a target that uses [C++ modules](#c-modules), since GCC reads no
   precompiled header in a compile with modules enabled.  With Clang and MSVC, a source that
   imports a module reads the precompiled header, and so does its scan;

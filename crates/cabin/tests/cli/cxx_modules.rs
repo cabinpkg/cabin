@@ -53,6 +53,27 @@ fn msvc_modules() -> bool {
     supported
 }
 
+fn module_cabin(cxx: &str) -> Command {
+    let mut cmd = cabin();
+    // The hosted ARM64 environment activates an x64 compiler. Exercise
+    // native discovery there and on x64, leaving local toolsets alone.
+    if cxx == "cl" && std::env::var_os("GITHUB_ACTIONS").is_some() {
+        let path = std::env::var_os("PATH").unwrap();
+        let dirs = std::env::split_paths(&path).filter(|p| !p.join("cl.exe").is_file());
+        cmd.env("PATH", std::env::join_paths(dirs).unwrap())
+            .env_remove("INCLUDE")
+            .env_remove("LIB")
+            .env_remove("VCINSTALLDIR")
+            .env_remove("VSCMD_ARG_TGT_ARCH");
+    }
+    cmd
+}
+
+fn compile_commands(build: &Path) -> Vec<serde_json::Value> {
+    let db = fs::read(build.join("dev/compile_commands.json")).unwrap();
+    serde_json::from_slice(&db).unwrap()
+}
+
 fn write(dir: &Path, path: &str, body: &str) {
     assert_fs::fixture::ChildPath::new(dir.join(path))
         .write_str(body)
@@ -156,7 +177,7 @@ fn modules_build_rebuild_and_check_across_packages() {
         let dir = tmp.path().join("mod ules");
         write_project(&dir);
         let cabin_in = |build_dir: &str, args: &[&str]| {
-            cabin()
+            module_cabin(cxx)
                 .args(args)
                 .args(["--build-dir", build_dir])
                 .env("CC", cc)
@@ -168,6 +189,11 @@ fn modules_build_rebuild_and_check_across_packages() {
         cabin_in("build", &["run", "-j", "4"])
             .success()
             .stdout(predicate::str::ends_with("\n42 2\n").normalize());
+        let commands = compile_commands(&dir.join("greet/build"));
+        eprintln!(
+            "cross-package module compiler: {}",
+            commands[0]["arguments"][0]
+        );
         cabin_in("build", &["-v", "build"])
             .success()
             .stdout(predicate::str::contains("ninja: no work to do."));
@@ -201,10 +227,7 @@ fn modules_build_rebuild_and_check_across_packages() {
 #[cfg(windows)]
 #[test]
 fn msvc_rescans_imports_and_builds_internal_partitions() {
-    // The CI images have a discoverable toolset. Locally, keep the
-    // developer's environment so the probe and build select the same cl.
-    let discover = std::env::var_os("GITHUB_ACTIONS").is_some();
-    if !discover && !msvc_modules() {
+    if std::env::var_os("GITHUB_ACTIONS").is_none() && !msvc_modules() {
         eprintln!("skipping: no supported MSVC toolset");
         return;
     }
@@ -259,20 +282,9 @@ import missing;
 int main() { std::printf("%d\n", answer()); }
 "#,
     );
-    let path = std::env::var_os("PATH").unwrap();
-    let path =
-        std::env::join_paths(std::env::split_paths(&path).filter(|p| !p.join("cl.exe").is_file()))
-            .unwrap();
     let app = |args: &[&str]| {
-        let mut cmd = cabin();
-        if discover {
-            cmd.env("PATH", &path)
-                .env_remove("INCLUDE")
-                .env_remove("LIB")
-                .env_remove("VCINSTALLDIR")
-                .env_remove("VSCMD_ARG_TGT_ARCH");
-        }
-        cmd.current_dir(dir)
+        module_cabin("cl")
+            .current_dir(dir)
             .args(args)
             .args(["--build-dir", "my build"])
             .assert()
@@ -281,8 +293,7 @@ int main() { std::printf("%d\n", answer()); }
     app(&["run", "-j", "4"])
         .success()
         .stdout(predicate::str::ends_with("\n1\n").normalize());
-    let db = fs::read(dir.join("my build/dev/compile_commands.json")).unwrap();
-    let commands: Vec<serde_json::Value> = serde_json::from_slice(&db).unwrap();
+    let commands = compile_commands(&dir.join("my build"));
     assert_eq!(commands.len(), 4);
     for command in &commands {
         let object = command["output"].as_str().unwrap();
@@ -524,10 +535,8 @@ int main(void) {
     }
 }
 
-/// A precompiled header serves a source that imports a module with
-/// Clang and MSVC, and none with GCC, which reads none in a compile that uses
-/// modules and which Cabin reports; neither falls back to the header
-/// as text, and the program runs the same with `--no-pch`.
+/// The forced header must select the same import in the scan and
+/// compile. GCC and `--no-pch` both leave the header out.
 #[test]
 fn a_precompiled_header_serves_module_importers_where_the_compiler_can() {
     require_cxx_build_tools();
@@ -544,7 +553,7 @@ cxx-standard = "c++20"
 
 [target.app]
 type = "executable"
-sources = ["src/answer.cppm", "src/main.cc"]
+sources = ["src/answer.cppm", "src/prefixed.cppm", "src/main.cc"]
 cxx-pch = "src/pch.h"
 "#,
         );
@@ -560,15 +569,19 @@ cxx-pch = "src/pch.h"
         );
         write(
             dir,
+            "src/prefixed.cppm",
+            "export module prefixed;\nexport int answer() { return 43; }\n",
+        );
+        write(
+            dir,
             "src/main.cc",
             r#"#include <cstdio>
-import answer;
 #ifdef PCH_FIRST
-const int prefixed = 1;
+import prefixed;
 #else
-const int prefixed = 0;
+import answer;
 #endif
-int main() { std::printf("%d %d\n", answer(), prefixed); }
+int main() { std::printf("%d\n", answer()); }
 "#,
         );
         let gcc = cc.starts_with("gcc");
@@ -583,7 +596,7 @@ int main() { std::printf("%d %d\n", answer(), prefixed); }
                 .assert()
                 .success()
         };
-        let expected = if gcc { "42 0\n" } else { "42 1\n" };
+        let expected = if gcc { "\n42\n" } else { "\n43\n" };
         let output = run(&[]).stdout(predicate::str::ends_with(expected).normalize());
         let stderr = String::from_utf8_lossy(&output.get_output().stderr).into_owned();
         assert_eq!(
@@ -591,7 +604,7 @@ int main() { std::printf("%d %d\n", answer(), prefixed); }
             gcc,
             "{cc}: {stderr}"
         );
-        run(&["--no-pch"]).stdout(predicate::str::ends_with("42 0\n").normalize());
+        run(&["--no-pch"]).stdout(predicate::str::ends_with("\n42\n").normalize());
     }
 }
 
