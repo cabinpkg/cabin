@@ -23,6 +23,7 @@ User-facing runnable Cabin example projects, one per subdirectory.  Each example
 | [`hello-c/`](hello-c) | Smallest useful C project: one `executable` target with a `.c` source. |
 | [`hello-cpp/`](hello-cpp) | Smallest useful C++ project: one `executable` target with a `.cc` source. |
 | [`library-and-app/`](library-and-app) | A library target consumed by an executable target in the same package, with `include-dirs` propagation. |
+| [`named-modules/`](named-modules) | A C++20 application that imports a named module from a local path dependency. |
 | [`library-with-tests/`](library-with-tests) | A library plus two `test` targets, run with `cabin test`.  The example to read for unit testing. |
 | [`header-only-lib/`](header-only-lib) | Authoring a `header-only` target (include-dirs, nothing compiled) consumed by an executable in the same package. |
 | [`workspace-basic/`](workspace-basic) | A virtual workspace root with two members (`util` library, `cli` executable depending on `util` via a path dependency). |
@@ -81,7 +82,8 @@ cargo test --test cabin_examples
 
 The tests copy each example into a temporary directory before building, so the source tree never
 accumulates build output.  Tests that compile real sources fail with a clear message when Ninja or
-a C/C++ compiler is missing.  The tests
+a C/C++ compiler is missing.  The named module example skips a compiler that
+[cannot build modules](../docs/targets.md#c-modules).  The tests
 for the examples consuming `cabin-ports/*` packages are `#[ignore]`d because they need outbound
 network.  They take the `ports/` directory of a checkout of the
 [`cabin-ports/ports`](https://github.com/cabin-ports/ports) commit that the repository-root
