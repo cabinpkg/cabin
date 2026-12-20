@@ -1,7 +1,11 @@
 use std::path::Path;
 
 use cabin_build::BuildGraph;
+use cabin_driver::path_str;
+#[cfg(verus_only)]
+use cabin_driver::path_text;
 use serde::Serialize;
+use vstd::prelude::*;
 
 use crate::error::NinjaError;
 use crate::writer::write_if_changed;
@@ -42,26 +46,53 @@ pub fn write_compile_commands(path: &Path, graph: &BuildGraph) -> Result<bool, N
 /// entries.
 #[tracing::instrument(level = "debug", skip_all)]
 pub fn render_compile_commands(graph: &BuildGraph) -> Result<String, NinjaError> {
-    let mut entries: Vec<Entry<'_>> = Vec::with_capacity(graph.compile_commands.len());
-    for cc in &graph.compile_commands {
-        entries.push(Entry {
-            directory: cc.directory.as_str(),
-            file: cc.file.as_str(),
-            arguments: &cc.arguments,
-            output: cc.output.as_str(),
-        });
-    }
-    let json = serde_json::to_string_pretty(&entries)?;
-    Ok(json)
+    Ok(serde_json::to_string_pretty(&entries(graph))?)
 }
 
 #[derive(Serialize)]
+#[verus_verify(external_derive(Serialize))]
 struct Entry<'a> {
     directory: &'a str,
     file: &'a str,
     arguments: &'a [String],
     output: &'a str,
 }
+
+verus! {
+
+spec fn represents(entry: Entry, command: cabin_build::CompileCommand) -> bool {
+    &&& entry.directory@ == path_text(command.directory)
+    &&& entry.file@ == path_text(command.file)
+    &&& entry.arguments@ == command.arguments@
+    &&& entry.output@ == path_text(command.output)
+}
+
+/// Preserve every invocation in order, including distinct outputs for
+/// the same source. Serde serializes these fields and the argument array.
+fn entries(graph: &BuildGraph) -> (out: Vec<Entry<'_>>)
+    ensures
+        out.len() == graph.compile_commands.len(),
+        forall|i: int| 0 <= i < out.len() ==>
+            represents(#[trigger] out@[i], graph.compile_commands@[i]),
+{
+    let mut entries: Vec<Entry<'_>> = Vec::with_capacity(graph.compile_commands.len());
+    for cc in iter: &graph.compile_commands
+        invariant
+            entries.len() == iter.index(),
+            forall|i: int| 0 <= i < entries.len() ==>
+                represents(#[trigger] entries@[i], graph.compile_commands@[i]),
+    {
+        entries.push(Entry {
+            directory: path_str(&cc.directory),
+            file: path_str(&cc.file),
+            arguments: &cc.arguments,
+            output: path_str(&cc.output),
+        });
+    }
+    entries
+}
+
+} // verus!
 
 #[cfg(test)]
 mod tests {
@@ -107,6 +138,30 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&body).expect("must be valid JSON");
         let arr = value.as_array().expect("top level must be an array");
         assert_eq!(arr.len(), 1);
+    }
+
+    #[test]
+    fn keeps_multiple_commands_for_a_source_in_graph_order() {
+        let mut graph = graph_with_single_compile();
+        for output in ["one.o", "two.o"] {
+            graph.compile_commands.push(CompileCommand {
+                directory: "build".into(),
+                file: "helper file.c".into(),
+                arguments: ["cc", "-I.", "-I.", "-c", "helper file.c", "-o", output]
+                    .map(String::from)
+                    .into(),
+                output: output.into(),
+            });
+        }
+        let body = render_compile_commands(&graph).unwrap();
+        let entries: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        assert_eq!(entries.len(), graph.compile_commands.len());
+        for (entry, command) in entries.iter().zip(&graph.compile_commands) {
+            assert_eq!(entry["directory"], command.directory.as_str());
+            assert_eq!(entry["file"], command.file.as_str());
+            assert_eq!(entry["arguments"], serde_json::json!(command.arguments));
+            assert_eq!(entry["output"], command.output.as_str());
+        }
     }
 
     #[test]
