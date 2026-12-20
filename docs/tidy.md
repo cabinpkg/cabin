@@ -110,7 +110,8 @@ driver:
   precompiled it; `cabin tidy --no-pch` analyzes each source without it.
 
 To analyze C++ modules, [set `CXX`](toolchains.md#environment-variables) to the same
-LLVM Clang release as `clang-tidy` for both `cabin build` and `cabin tidy`. With MSVC,
+LLVM Clang release as `clang-tidy` for both `cabin build` and `cabin tidy`. This also
+applies when using `clang-cl` on Windows. With `cl.exe`,
 Cabin names the target that needs modules and stops before writing the database
 because `clang-tidy` cannot read MSVC compiled module interfaces.
 

@@ -504,12 +504,16 @@ impl PreparedWorkspace {
             &self.detection_report,
             target_standards,
         )?;
+        cabin_toolchain::validate_module_scanner(&self.detection_report, &graph.actions)
+            .map_err(anyhow::Error::msg)?;
         if let Some((context, standards)) = context_standards {
             cabin_build::validate_toolchain_standards(
                 &context.toolchain,
                 &context.detection_report,
                 &standards,
             )?;
+            cabin_toolchain::validate_module_scanner(&context.detection_report, &graph.actions)
+                .map_err(anyhow::Error::msg)?;
         }
         Ok(())
     }

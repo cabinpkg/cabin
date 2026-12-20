@@ -12,7 +12,8 @@ pub(super) fn parse_gnu_version(lines: &[&str]) -> Option<CompilerVersion> {
         .next_back()
 }
 
-pub(super) fn parse_llvm_version(lines: &[&str]) -> Option<CompilerVersion> {
+/// Read the LLVM version shared by tools such as llvm-ar and clang-scan-deps.
+pub fn parse_llvm_version(lines: &[&str]) -> Option<CompilerVersion> {
     // llvm-ar emits multi-line output; somewhere is e.g.
     // "LLVM version 17.0.6"
     for line in lines {

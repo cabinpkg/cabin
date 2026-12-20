@@ -689,11 +689,15 @@ precompiled headers, [module scans](targets.md#c-modules) and checks.  A compile
 that reads a module map keeps it on the command line
 alongside the response file for the remaining arguments (`cl @main.obj.modmap @main.obj.d`).
 Cabin can use the reserved `.d` path because `cl.exe` reports headers through `/showIncludes`.
-MSVC cannot expand a response file inside another one.  A scan needs no map.  If your flags
-already include an `@file`, Cabin keeps the command inline to preserve argument order, so it
-must fit the Windows command-line limit.  Cabin does not track changes inside a user-supplied
-response file.  Run `cabin clean` after editing one.  Wrapped compiles and other compilers
-keep their arguments inline.
+MSVC cannot expand a response file inside another one.  A scan needs no map.
+
+On Windows, `clang-cl` uses the same threshold for module scans and for compiles and checks
+of scanned sources.  It uses a separate `.rsp` file because the scanner writes a `.d` file.
+Wrapped compiles, other `clang-cl` compiles and other compilers keep their arguments inline.
+
+If your compile flags already include an `@file`, Cabin keeps the command inline to preserve
+argument order, so it must fit the Windows command-line limit.  Cabin does not track changes
+inside a user-supplied response file.  Run `cabin clean` after editing one.
 
 ## Package + index metadata
 
@@ -773,6 +777,11 @@ the example packages that need no outbound network on a `windows-2025-vs2026` ru
   one of the paths the depfile is spelled from would send it through `cabin depfile`, which would
   rerun every compile that includes a Windows SDK header.  `compile_commands.json` records
   `/showIncludes` either way, which clang-tidy drops.
+  A [C++ module](targets.md#c-modules) scan always writes a depfile because
+  `clang-scan-deps` does not print `/showIncludes` output.  Where a path sends that
+  depfile through `cabin depfile`, the scan of a source that includes a Windows SDK or
+  MSVC header reruns on every build.  Install the scanner from the same LLVM release as
+  `clang-cl`.  An ordinary build needs no scanner.
 - **MSVC version is validated.** Cabin checks every requested language standard against the detected
   `cl` version before the build - `/std:c++17` needs `cl` 19.11 (VS2017 15.3), `/std:c++20` needs
   `cl` 19.29 (VS2019 16.11), `/std:c11` / `/std:c17` need `cl` 19.28 (VS2019 16.8), and standards

@@ -1102,6 +1102,7 @@ fn emit_actions(
                 mode: CompileMode::Object,
                 depfile: Some(depfile),
                 clang_depfile: false,
+                module_response: None,
                 clang_cl: req.clang_cl.contains(&ps.language),
                 compiler: dispatch.driver.clone(),
                 target: req.clang_target.clone(),
@@ -1267,8 +1268,7 @@ fn emit_actions(
             // wrapper keeps `/showIncludes` too, which its cache hit
             // replays: a hit need not write the depfile, and Ninja reads
             // a missing depfile as no dependencies.
-            compile.clang_depfile =
-                req.clang_cl.contains(&ps.language) && req.compiler_wrapper.is_none();
+            compile.clang_depfile = sources::clang_depfile(&compile);
             places[ps.index] = Place::At {
                 action: sources::target_actions(&actions, first_action).len(),
                 input: objects.len(),

@@ -2141,10 +2141,11 @@ pub fn write_statement(
 /// The action the writer lowers for `action`.  Through `cabin depfile`
 /// (`translate`), a `clang-cl` compile that includes a Windows SDK
 /// header would rerun on every build; `/showIncludes` keeps it
-/// incremental, though blind to that header.
+/// incremental, though blind to that header. The scanner cannot print
+/// includes and must keep its depfile even on the translated path.
 pub open spec fn shown(action: BuildAction, translate: bool) -> BuildAction {
     match action {
-        BuildAction::Compile(compile) => if compile.clang_depfile && translate {
+        BuildAction::Compile(compile) => if compile.clang_depfile && translate && !(compile.mode is Scan) {
             BuildAction::Compile(CompileAction { clang_depfile: false, ..compile })
         } else {
             action
@@ -2523,7 +2524,8 @@ pub fn write_statements<G, S, T, B>(
         let translated = translate(&actions[i]);
         let show_includes_form;
         let action = match &actions[i] {
-            BuildAction::Compile(compile) if compile.clang_depfile && translated => {
+            BuildAction::Compile(compile) if compile.clang_depfile && translated
+                && !matches!(compile.mode, cabin_driver::CompileMode::Scan { .. }) => {
                 show_includes_form = BuildAction::Compile(show_includes(compile));
                 &show_includes_form
             },

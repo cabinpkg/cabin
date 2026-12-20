@@ -119,7 +119,7 @@ Toolchains:
 | GCC 14 or later | Built.  CI tests GCC 14 on Linux. |
 | MSVC `cl.exe` 19.34 or later (Visual Studio 2022 17.4 or later) | Uses `/scanDependencies`. Tested with MSVC 19.52 on Windows x64 and ARM64. |
 | Apple Clang | Refused: Xcode ships no `clang-scan-deps`. |
-| `clang-cl` | Unsupported.  Use `cl.exe` on Windows. |
+| `clang-cl` 20 or later on Windows | Requires the same LLVM release of `clang-scan-deps` beside the driver. |
 
 A refusal is a planning error that names the target and the reason before anything compiles.
 On Windows, prefer the [default MSVC toolchain](installation.md). Cabin must be able to read
@@ -132,6 +132,11 @@ reserves `.ixx` for interfaces and rejects an internal partition in that file wi
 Cabin writes a compiled interface (`.obj.ifc`) beside each provider's object in the selected
 build profile. The compiler's scan identifies internal partitions and determines which
 interfaces a source needs. Leave `/ifcOutput` and `/reference` to Cabin.
+
+With [`clang-cl`](toolchains.md#windows--msvc), set `cxx-standard = "c++20"`.
+Use `.cppm` or `.ixx` for interfaces and partitions. Cabin checks the scanner version
+before building and writes Clang's compiled interfaces (`.obj.pcm`) beside the objects.
+Use the same compiler for every package that shares these interfaces.
 
 What else changes for a target whose sources are scanned:
 

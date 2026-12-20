@@ -150,6 +150,7 @@ jobs:
         env:
           RUST_BACKTRACE: "1"
           REQUIRE_NATIVE_MSVC_MODULES: ${{ runner.os == 'Windows' }}
+          REQUIRE_CLANG_CL_MODULES: ${{ runner.os == 'Windows' }}
 
   # The fuzz workspace on its own pinned nightly (fuzz/README.md).
   # `build-and-test-required` gates on it too.

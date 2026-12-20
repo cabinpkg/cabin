@@ -281,6 +281,7 @@ fn probe_in(
         mode: CompileMode::Object,
         depfile: None,
         clang_depfile: false,
+        module_response: None,
         clang_cl: toolchain.clang_cl,
         compiler: toolchain.compiler.to_owned(),
         target: toolchain.target.map(str::to_owned),

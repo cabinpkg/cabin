@@ -73,7 +73,7 @@ fn object(dir: &Path, source: &str) -> PathBuf {
 
 /// Advance the build directory's clock by `days` active days on which
 /// nothing was used, as if other projects' builds had shared it.
-fn pass_active_days(dir: &Path, days: u64) {
+pub(super) fn pass_active_days(dir: &Path, days: u64) {
     let today = cabin_build::gc::today();
     for day in 1..=days {
         cabin_build::gc::record_use(

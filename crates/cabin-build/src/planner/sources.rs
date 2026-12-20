@@ -337,6 +337,22 @@ pub(super) open spec fn same_arguments(
     }) == b
 }
 
+/// Scanned compiles drop the wrapper even when the project requested one.
+pub(super) fn clang_depfile(compile: &CompileAction) -> (writes: bool)
+    ensures writes == (compile.clang_cl && compile.compiler_wrapper is None),
+{
+    compile.clang_cl && compile.compiler_wrapper.is_none()
+}
+
+pub(super) open spec fn reserved(
+    action: CompileAction, output: Utf8PathBuf,
+) -> bool {
+    match action.module_response {
+        Some(path) => action.clang_cl && path_text(path) == path_text(output) + ".rsp"@,
+        None => !action.clang_cl,
+    }
+}
+
 /// The scan reports on this compile, and the collator writes its map
 /// and names the same object and optional interface in the dyndep file.
 pub(super) open spec fn scanned(
@@ -345,7 +361,10 @@ pub(super) open spec fn scanned(
     modules: ModuleCompile, depfile: Utf8PathBuf, report: Utf8PathBuf,
     support: cabin_driver::ModuleSupport,
 ) -> bool {
+    &&& reserved(compile, original.object)
+    &&& reserved(scan, report)
     &&& compile == (CompileAction {
+        module_response: compile.module_response,
         modules: Some(Box::new(modules)),
         compiler_wrapper: None,
         ..original
@@ -361,6 +380,8 @@ pub(super) open spec fn scanned(
     &&& same_arguments(scan.arguments, compile.arguments)
     &&& scan == (CompileAction {
         arguments: scan.arguments,
+        clang_depfile: compile.clang_cl,
+        module_response: scan.module_response,
         depfile: Some(depfile),
         mode: CompileMode::Scan { report, scanner: support.scanner },
         description: scan.description,
@@ -425,7 +446,8 @@ pub(super) fn prepare_scan(
                     &&& match modules.interface {
                         None => !importable,
                         Some(path) => importable && path_text(path) == object + match support.format {
-                            cabin_driver::ModuleFormat::Clang => ".pcm"@,
+                            cabin_driver::ModuleFormat::Clang | cabin_driver::ModuleFormat::ClangCl =>
+                                ".pcm"@,
                             cabin_driver::ModuleFormat::Gcc => ".gcm"@,
                             cabin_driver::ModuleFormat::Msvc => ".ifc"@,
                         },
@@ -469,11 +491,19 @@ pub(super) fn module_scan(
         interface: modules.interface.clone(),
     });
     compile.modules = Some(Box::new(modules));
+    compile.module_response = if compile.clang_cl {
+        Some(side_path(&compile.object, ".rsp"))
+    } else {
+        None
+    };
     // A compiler cache keyed on flags and headers can miss a changed module interface.
     compile.compiler_wrapper = None;
     let mut description = "SCAN ".to_owned();
     description.push_str(path_str(&compile.object));
     CompileAction {
+        // clang-scan-deps does not print /showIncludes.
+        clang_depfile: compile.clang_cl,
+        module_response: if compile.clang_cl { Some(side_path(&report, ".rsp")) } else { None },
         depfile: Some(depfile),
         mode: CompileMode::Scan { report, scanner: support.scanner.clone() },
         description,

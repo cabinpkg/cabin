@@ -12,6 +12,7 @@ mod gcc;
 mod msvc;
 
 use super::identity::{ArchiverIdentity, ArchiverKind, CompilerIdentity, CompilerKind};
+pub use ar::parse_llvm_version;
 
 /// Pure parser for compiler `--version` output.
 ///
