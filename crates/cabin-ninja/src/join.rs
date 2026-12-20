@@ -66,6 +66,66 @@ pub open spec fn command_splits_to(line: Seq<char>, args: Seq<Seq<char>>) -> boo
     }
 }
 
+proof fn lemma_same_arguments(line: Seq<char>, a: Seq<Seq<char>>, b: Seq<Seq<char>>)
+    requires
+        splits_to(line, a),
+        splits_to(line, b),
+    ensures a == b,
+    decreases a.len(),
+{
+    if a.len() > 1 {
+        let used = read(line).1;
+        lemma_same_arguments(line.skip((used + 1) as int), a.skip(1), b.skip(1));
+    }
+    if a.len() > 0 {
+        assert(a =~= seq![a[0]] + a.skip(1));
+        assert(b =~= seq![b[0]] + b.skip(1));
+    }
+}
+
+/// Ending the program token earlier would put its delimiter inside
+/// the other spelling of the name.
+proof fn lemma_name_length(line: Seq<char>, a: Seq<Seq<char>>, b: Seq<Seq<char>>)
+    requires
+        command_splits_to(line, a),
+        command_splits_to(line, b),
+    ensures a[0].len() >= b[0].len(),
+{
+    let n = a[0].len() as int;
+    if n < b[0].len() {
+        if line[0] == '"' {
+            assert(line.take(n + 2)[n + 1] == '"');
+            assert(line.take(b[0].len() + 2int)[n + 1] == b[0][n]);
+            assert(b[0].contains('"'));
+        } else {
+            assert(line[n] == ' ');
+            assert(b[0][n] == line[n]);
+            assert(b[0].contains(' '));
+        }
+    }
+}
+
+proof fn lemma_same_command(line: Seq<char>, a: Seq<Seq<char>>, b: Seq<Seq<char>>)
+    requires
+        command_splits_to(line, a),
+        command_splits_to(line, b),
+    ensures a == b,
+{
+    lemma_name_length(line, a, b);
+    lemma_name_length(line, b, a);
+    let end = a[0].len() + if line[0] == '"' { 2int } else { 0int };
+    if line[0] == '"' {
+        let prefix = line.take(end);
+        assert(prefix.subrange(1, end - 1) =~= a[0]);
+        assert(prefix.subrange(1, end - 1) =~= b[0]);
+    }
+    if a.len() > 1 {
+        lemma_same_arguments(line.skip(end + 1), a.skip(1), b.skip(1));
+    }
+    assert(a =~= seq![a[0]] + a.skip(1));
+    assert(b =~= seq![b[0]] + b.skip(1));
+}
+
 proof fn lemma_slashes(k: nat, c: char)
     requires bad(c),
     ensures !rep('\\', k).contains(c),
@@ -226,7 +286,8 @@ fn contains_nul(arg: &str) -> (nul: bool)
 /// each argument, one space between them.  That line splits back into
 /// the arguments, in order, under the model's rules for arguments
 /// (`splits_to`). With a program satisfying `program_name` it also
-/// splits back under the separate first-token rule (`command_splits_to`).
+/// has exactly one reading under the separate first-token rule
+/// (`command_splits_to`), down to the order and multiplicity of arguments.
 /// The line has a CR or LF exactly when an argument does.
 pub fn windows_join(args: &[String]) -> (r: Result<String, NinjaError>)
     ensures
@@ -240,6 +301,9 @@ pub fn windows_join(args: &[String]) -> (r: Result<String, NinjaError>)
                     0 <= i < args@.len() && has_bad((#[trigger] args@[i])@))
                 &&& args@.len() > 0 && program_name(args@[0]@)
                     ==> command_splits_to(out@, arg_texts(args@))
+                &&& args@.len() > 0 && program_name(args@[0]@)
+                    ==> forall|actual: Seq<Seq<char>>| #[trigger] command_splits_to(out@, actual)
+                        ==> actual == arg_texts(args@)
             },
             Err(_) => exists|i: int| 0 <= i < args@.len() && has_nul((#[trigger] args@[i])@),
         },
@@ -278,6 +342,10 @@ pub fn windows_join(args: &[String]) -> (r: Result<String, NinjaError>)
             0 <= j < args@.len() && has_bad((#[trigger] args@[j])@)));
         if words.len() > 0 && program_name(words[0]) {
             lemma_command(line@, words);
+            assert forall|actual: Seq<Seq<char>>| #[trigger] command_splits_to(line@, actual)
+                implies actual == words by {
+                lemma_same_command(line@, words, actual);
+            }
         }
     }
     Ok(line)
