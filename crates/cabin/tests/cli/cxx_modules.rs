@@ -24,7 +24,58 @@ fn module_compilers() -> Vec<[&'static str; 2]> {
         command_exists(cc) && which::which(cxx).is_ok_and(beside_cxx) && new_enough()
     };
     let found = KNOWN.into_iter().filter(usable);
-    found.map(|[cc, cxx, _]| [cc, cxx]).collect()
+    let mut compilers: Vec<_> = found.map(|[cc, cxx, _]| [cc, cxx]).collect();
+    if cfg!(windows) && msvc_modules() {
+        compilers.insert(0, ["cl", "cl"]);
+    }
+    eprintln!("named module compilers: {compilers:?}");
+    compilers
+}
+
+fn native_msvc_required() -> bool {
+    std::env::var("REQUIRE_NATIVE_MSVC_MODULES").as_deref() == Ok("true")
+}
+
+fn msvc_modules() -> bool {
+    // The required run must build with Cabin's discovery even when the
+    // developer shell has a different cl on PATH.
+    native_msvc_required()
+        || which::which("cl")
+            .ok()
+            .or_else(|| cabin_toolchain::msvc_tool_path("cl"))
+            .as_deref()
+            .is_some_and(msvc_module_toolset)
+}
+
+fn msvc_module_toolset(cl: &Path) -> bool {
+    let output = Command::new(cl).arg("--version").output().unwrap();
+    let banner = String::from_utf8_lossy(&output.stderr);
+    eprintln!("{banner}");
+    let compiler = cabin_core::parse_cxx_version_output(&banner);
+    compiler.kind == cabin_core::CompilerKind::Msvc
+        && compiler
+            .version
+            .is_some_and(|v| (v.major, v.minor) >= (19, Some(34)))
+}
+
+fn module_cabin(cxx: &str) -> Command {
+    let mut cmd = cabin();
+    // An activated developer shell can target x64 even on ARM64.
+    if cxx == "cl" && native_msvc_required() {
+        let path = std::env::var_os("PATH").unwrap();
+        let dirs = std::env::split_paths(&path).filter(|p| !p.join("cl.exe").is_file());
+        cmd.env("PATH", std::env::join_paths(dirs).unwrap())
+            .env_remove("INCLUDE")
+            .env_remove("LIB")
+            .env_remove("VCINSTALLDIR")
+            .env_remove("VSCMD_ARG_TGT_ARCH");
+    }
+    cmd
+}
+
+fn compile_commands(build: &Path) -> Vec<serde_json::Value> {
+    let db = fs::read(build.join("dev/compile_commands.json")).unwrap();
+    serde_json::from_slice(&db).unwrap()
 }
 
 fn write(dir: &Path, path: &str, body: &str) {
@@ -91,7 +142,7 @@ export std::string greet();
     write(
         dir,
         "greet/src/part.cppm",
-        "export module greet:part;\nexport inline int part() { return 2; }\n",
+        "export module greet:part;\nexport consteval int part() { return 2; }\n",
     );
     write(
         dir,
@@ -121,7 +172,7 @@ fn modules_build_rebuild_and_check_across_packages() {
     require_cxx_build_tools();
     let compilers = module_compilers();
     if compilers.is_empty() {
-        eprintln!("skipping: no LLVM Clang with clang-scan-deps and no GCC 14 or later on PATH");
+        eprintln!("skipping: no compiler with named module support");
         return;
     }
     for [cc, cxx] in compilers {
@@ -130,7 +181,7 @@ fn modules_build_rebuild_and_check_across_packages() {
         let dir = tmp.path().join("mod ules");
         write_project(&dir);
         let cabin_in = |build_dir: &str, args: &[&str]| {
-            cabin()
+            module_cabin(cxx)
                 .args(args)
                 .args(["--build-dir", build_dir])
                 .env("CC", cc)
@@ -139,23 +190,29 @@ fn modules_build_rebuild_and_check_across_packages() {
                 .assert()
         };
 
-        cabin_in("build", &["run"])
+        cabin_in("build", &["run", "-j", "4"])
             .success()
-            .stdout(predicate::str::ends_with("\n42 2\n"));
+            .stdout(predicate::str::ends_with("\n42 2\n").normalize());
+        let commands = compile_commands(&dir.join("greet/build"));
+        let compiler = &commands[0]["arguments"][0];
+        eprintln!("cross-package module compiler: {compiler}");
+        if cxx == "cl" {
+            assert!(msvc_module_toolset(Path::new(compiler.as_str().unwrap())));
+        }
         cabin_in("build", &["-v", "build"])
             .success()
             .stdout(predicate::str::contains("ninja: no work to do."));
 
-        // `part` is inline, so only a recompile of what imports it
-        // changes what the program prints.
+        // Both callers evaluate `part` at compile time. Relinking with
+        // a new object alone cannot make either result change.
         write(
             &dir,
             "greet/src/part.cppm",
-            "export module greet:part;\nexport inline int part() { return 3; }\n",
+            "export module greet:part;\nexport consteval int part() { return 3; }\n",
         );
         cabin_in("build", &["run"])
             .success()
-            .stdout(predicate::str::ends_with("\n43 3\n"));
+            .stdout(predicate::str::ends_with("\n43 3\n").normalize());
 
         cabin_in("checked", &["check"]).success();
         write(
@@ -170,6 +227,188 @@ fn modules_build_rebuild_and_check_across_packages() {
     }
 }
 
+/// A header alone can change the required IFC. Force a command longer
+/// than CreateProcess accepts so a nested response file loses the map.
+#[cfg(windows)]
+#[test]
+fn msvc_rescans_imports_and_builds_internal_partitions() {
+    if !msvc_modules() {
+        eprintln!("skipping: no supported MSVC toolset");
+        return;
+    }
+    require_c_and_cxx_build_tools();
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let padding = "x".repeat(100);
+    let mut defines = vec![r#"CABIN_LABEL="my build\\app""#.to_owned()];
+    defines.extend((1..640).map(|i| format!("PAD{i}={padding}")));
+    let manifest = |defines: &[String]| {
+        format!(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+c-standard = "c17"
+cxx-standard = "c++20"
+
+[target.app]
+type = "executable"
+sources = [
+    "src/choice.ixx", "src/api.ixx", "src/detail.cppm",
+    "src/choice.ixx.obj+.rsp/café.cppm", "src/café.cc", "src/main.cc", "src/value.c",
+]
+cxx-pch = "src/pch.h"
+defines = {defines:?}
+"#
+        )
+    };
+    write(dir, "cabin.toml", &manifest(&defines));
+    write(dir, "src/pch.h", "#pragma once\n#include <cstdio>\n");
+    write(dir, "src/value.c", "int offset(void) { return 10; }\n");
+    write(
+        dir,
+        "src/choice.ixx",
+        "export module choice;\nexport import :api;\n",
+    );
+    write(
+        dir,
+        "src/api.ixx",
+        "export module choice:api;\nimport :detail;\nexport int answer() { return value(); }\n",
+    );
+    write(
+        dir,
+        "src/detail.cppm",
+        "module choice:detail;\nint value() { return 1; }\n",
+    );
+    // Appending +.rsp to the first object's path would overwrite a directory.
+    write(
+        dir,
+        "src/choice.ixx.obj+.rsp/café.cppm",
+        "export module other;\nexport int answer();\n",
+    );
+    write(
+        dir,
+        "src/café.cc",
+        "module other;\nint answer() { return 2; }\n",
+    );
+    write(
+        dir,
+        "src/main.cc",
+        r#"#include "select.h"
+#if SELECT == 1 && defined(PAD639)
+import choice;
+#elif SELECT == 2
+import other;
+#else
+import missing;
+#endif
+extern "C" int offset(void);
+int main() { std::printf("%s %d\n", CABIN_LABEL, answer() + offset()); }
+"#,
+    );
+    let app = |args: &[&str]| {
+        module_cabin("cl")
+            .current_dir(dir)
+            .args(args)
+            .args(["--build-dir", "my build"])
+            .assert()
+    };
+    write(dir, "src/select.h", "#define SELECT 1\n");
+    let tidy = app(&["tidy"]).failure();
+    let stderr = stderr_with_wrapping_joined(&tidy);
+    let reason = "clang-tidy cannot read MSVC compiled module interfaces";
+    assert!(
+        stderr.contains("`app:app`") && stderr.contains(&reason.replace(' ', "")),
+        "{stderr}"
+    );
+    assert!(!dir.join("my build/dev/compile_commands.json").exists());
+
+    app(&["check"]).success();
+    app(&["run", "-j", "4"])
+        .success()
+        .stdout(predicate::str::ends_with("\nmy build\\app 11\n").normalize());
+    let commands = compile_commands(&dir.join("my build"));
+    assert_eq!(commands.len(), 7);
+    for command in &commands {
+        let object = command["output"].as_str().unwrap();
+        let args = command["arguments"].as_array().unwrap();
+        assert!(Path::new(object).is_file() && object.ends_with(".obj"));
+        let source = command["file"].as_str().unwrap();
+        if source.ends_with("value.c") {
+            assert!(!Path::new(&format!("{object}.ddi")).exists());
+            assert!(!Path::new(&format!("{object}.modmap")).exists());
+            continue;
+        }
+        let map = format!("@{object}.modmap");
+        assert!(args.iter().any(|arg| arg == map.as_str()));
+        let report = fs::read(format!("{object}.ddi")).unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&report).unwrap();
+        eprintln!("{} {} {report}", std::env::consts::ARCH, args[0]);
+        let provides = &report["rules"][0]["provides"][0];
+        if source.ends_with("choice.ixx") {
+            assert_eq!(provides["logical-name"], "choice");
+            assert_eq!(
+                report["rules"][0]["requires"][0]["logical-name"],
+                "choice:api"
+            );
+        } else if source.ends_with("api.ixx") {
+            assert_eq!(provides["logical-name"], "choice:api");
+            assert_eq!(provides["is-interface"], true);
+            assert_eq!(
+                report["rules"][0]["requires"][0]["logical-name"],
+                "choice:detail"
+            );
+        } else if source.ends_with("detail.cppm") {
+            assert_eq!(provides["logical-name"], "choice:detail");
+            assert_eq!(provides["is-interface"], false);
+        } else if source.ends_with("café.cc") {
+            assert_eq!(report["rules"][0]["requires"][0]["logical-name"], "other");
+        } else if source.ends_with("main.cc") {
+            assert_eq!(report["rules"][0]["requires"][0]["logical-name"], "choice");
+        }
+        assert_eq!(
+            Path::new(&format!("{object}.ifc")).is_file(),
+            !source.ends_with(".cc")
+        );
+    }
+    app(&["-v", "build"])
+        .success()
+        .stdout(predicate::str::contains("ninja: no work to do."));
+    write(dir, "src/select.h", "#define SELECT 2\n");
+    app(&["run"])
+        .success()
+        .stdout(predicate::str::ends_with("\nmy build\\app 12\n").normalize());
+    app(&["check"]).success();
+    write(dir, "src/select.h", "#define SELECT 3\n");
+    app(&["build"])
+        .failure()
+        .stdout(predicate::str::contains("imports the module `missing`"));
+
+    // Between Cabin's 24 KiB threshold and the Windows limit, keep the
+    // user's response file inline. Both scan and compile need PAD639.
+    write(dir, "my options.rsp", "/DPAD639\n");
+    let flags = format!("@{}", dir.join("my options.rsp").display());
+    let shorter = manifest(&defines[..230]);
+    write(
+        dir,
+        "cabin.toml",
+        &format!("{shorter}\n[profile]\ncxxflags = [{flags:?}]\n"),
+    );
+    write(dir, "src/select.h", "#define SELECT 1\n");
+    app(&["run"])
+        .success()
+        .stdout(predicate::str::ends_with("\nmy build\\app 11\n").normalize());
+    // The compiler need not report the user's response file as an input.
+    write(dir, "my options.rsp", "/DPAD318_EXTRA\n");
+    app(&["clean"]).success();
+    for command in commands {
+        let object = command["output"].as_str().unwrap();
+        assert!(!Path::new(&format!("{object}.ifc")).exists());
+    }
+    app(&["build"])
+        .failure()
+        .stdout(predicate::str::contains("imports the module `missing`"));
+}
+
 /// What `cabin new --modules` writes builds as it is: a program that
 /// imports its module, and a library that is one.
 #[test]
@@ -177,13 +416,13 @@ fn module_scaffolds_build() {
     require_cxx_build_tools();
     let compilers = module_compilers();
     if compilers.is_empty() {
-        eprintln!("skipping: no LLVM Clang with clang-scan-deps and no GCC 14 or later on PATH");
+        eprintln!("skipping: no compiler with named module support");
         return;
     }
     for [cc, cxx] in compilers {
         let dir = TempDir::new().unwrap();
         let cabin_in = |package: &str, args: &[&str]| {
-            let mut cmd = cabin();
+            let mut cmd = module_cabin(cxx);
             cmd.args(args).env("CC", cc).env("CXX", cxx);
             cmd.current_dir(dir.path().join(package)).assert()
         };
@@ -210,7 +449,7 @@ fn a_module_of_a_private_dependency_is_not_importable() {
             "greet/src/main.cc",
             &MAIN.replace("import greet;", "import greet;\nimport base;"),
         );
-        cabin()
+        module_cabin(cxx)
             .arg("build")
             .env("CC", cc)
             .env("CXX", cxx)
@@ -316,7 +555,7 @@ int main(void) {
 "#,
         );
         let cabin_app = |args: &[&str]| {
-            cabin()
+            module_cabin(cxx)
                 .args(args)
                 .arg("--index-path")
                 .arg(&registry)
@@ -328,7 +567,7 @@ int main(void) {
                 .assert()
                 .success()
         };
-        cabin_app(&["run"]).stdout(predicate::str::ends_with("\n43\n"));
+        cabin_app(&["run"]).stdout(predicate::str::ends_with("\n43\n").normalize());
         // The build script's program is a run of Ninja of its own, and
         // the script runs outside of both.
         let unchanged = cabin_app(&["-v", "build"]);
@@ -343,10 +582,8 @@ int main(void) {
     }
 }
 
-/// A precompiled header serves a source that imports a module with
-/// Clang, and none with GCC, which reads none in a compile that uses
-/// modules and which Cabin reports; neither falls back to the header
-/// as text, and the program runs the same with `--no-pch`.
+/// The forced header must select the same import in the scan and
+/// compile. GCC and `--no-pch` both leave the header out.
 #[test]
 fn a_precompiled_header_serves_module_importers_where_the_compiler_can() {
     require_cxx_build_tools();
@@ -363,7 +600,7 @@ cxx-standard = "c++20"
 
 [target.app]
 type = "executable"
-sources = ["src/answer.cppm", "src/main.cc"]
+sources = ["src/answer.cppm", "src/prefixed.cppm", "src/main.cc"]
 cxx-pch = "src/pch.h"
 "#,
         );
@@ -379,20 +616,24 @@ cxx-pch = "src/pch.h"
         );
         write(
             dir,
+            "src/prefixed.cppm",
+            "export module prefixed;\nexport int answer() { return 43; }\n",
+        );
+        write(
+            dir,
             "src/main.cc",
             r#"#include <cstdio>
-import answer;
 #ifdef PCH_FIRST
-const int prefixed = 1;
+import prefixed;
 #else
-const int prefixed = 0;
+import answer;
 #endif
-int main() { std::printf("%d %d\n", answer(), prefixed); }
+int main() { std::printf("%d\n", answer()); }
 "#,
         );
         let gcc = cc.starts_with("gcc");
         let run = |args: &[&str]| {
-            cabin()
+            module_cabin(cxx)
                 .arg("run")
                 .args(args)
                 .args(["--build-dir", "build"])
@@ -402,15 +643,15 @@ int main() { std::printf("%d %d\n", answer(), prefixed); }
                 .assert()
                 .success()
         };
-        let expected = if gcc { "42 0\n" } else { "42 1\n" };
-        let output = run(&[]).stdout(predicate::str::ends_with(expected));
+        let expected = if gcc { "\n42\n" } else { "\n43\n" };
+        let output = run(&[]).stdout(predicate::str::ends_with(expected).normalize());
         let stderr = String::from_utf8_lossy(&output.get_output().stderr).into_owned();
         assert_eq!(
             stderr.contains("which no compile reads"),
             gcc,
             "{cc}: {stderr}"
         );
-        run(&["--no-pch"]).stdout(predicate::str::ends_with("42 0\n"));
+        run(&["--no-pch"]).stdout(predicate::str::ends_with("\n42\n").normalize());
     }
 }
 

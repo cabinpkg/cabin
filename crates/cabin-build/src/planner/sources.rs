@@ -427,6 +427,7 @@ pub(super) fn prepare_scan(
                         Some(path) => importable && path_text(path) == object + match support.format {
                             cabin_driver::ModuleFormat::Clang => ".pcm"@,
                             cabin_driver::ModuleFormat::Gcc => ".gcm"@,
+                            cabin_driver::ModuleFormat::Msvc => ".ifc"@,
                         },
                     }
                 },

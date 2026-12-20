@@ -109,6 +109,11 @@ driver:
   header itself ahead of it (`-include`, `/FI`), which clang-tidy can read whatever compiler
   precompiled it; `cabin tidy --no-pch` analyzes each source without it.
 
+To analyze C++ modules, [set `CXX`](toolchains.md#environment-variables) to the same
+LLVM Clang release as `clang-tidy` for both `cabin build` and `cabin tidy`. With MSVC,
+Cabin names the target that needs modules and stops before writing the database
+because `clang-tidy` cannot read MSVC compiled module interfaces.
+
 The build directory is chosen as for `cabin build` ([`[paths] build-dir`](config.md#paths)).
 
 ## Choosing the tidy driver executable

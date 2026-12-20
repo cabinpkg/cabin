@@ -9,10 +9,10 @@
 //! [`crate::lower()`] without this IR changing.
 
 use camino::{Utf8Path, Utf8PathBuf};
-#[cfg(verus_only)]
-use vstd::prelude::View;
-use vstd::prelude::{verus_spec, verus_verify};
+use vstd::prelude::*;
 
+#[cfg(verus_only)]
+use crate::argv_model::quoted;
 use cabin_core::{InstructionSet, LanguageStandard, OptLevel, Sysroot};
 
 /// A single semantic build step.
@@ -245,6 +245,7 @@ pub struct ModuleSupport {
 pub enum ModuleFormat {
     Clang,
     Gcc,
+    Msvc,
 }
 
 #[verus_verify]
@@ -255,12 +256,14 @@ impl ModuleFormat {
         ensures name@ == match self {
             Self::Clang => "clang"@,
             Self::Gcc => "gcc"@,
+            Self::Msvc => "msvc"@,
         },
     )]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Clang => "clang",
             Self::Gcc => "gcc",
+            Self::Msvc => "msvc",
         }
     }
 
@@ -271,6 +274,8 @@ impl ModuleFormat {
             Some(Self::Clang)
         } else if name@ == "gcc"@ {
             Some(Self::Gcc)
+        } else if name@ == "msvc"@ {
+            Some(Self::Msvc)
         } else {
             None
         },
@@ -280,6 +285,8 @@ impl ModuleFormat {
             Some(Self::Clang)
         } else if name == Self::Gcc.as_str() {
             Some(Self::Gcc)
+        } else if name == Self::Msvc.as_str() {
+            Some(Self::Msvc)
         } else {
             None
         }
@@ -291,12 +298,14 @@ impl ModuleFormat {
         ensures suffix@ == match self {
             Self::Clang => ".pcm"@,
             Self::Gcc => ".gcm"@,
+            Self::Msvc => ".ifc"@,
         },
     )]
     pub const fn interface_suffix(self) -> &'static str {
         match self {
             Self::Clang => ".pcm",
             Self::Gcc => ".gcm",
+            Self::Msvc => ".ifc",
         }
     }
 }
@@ -308,45 +317,152 @@ impl ModuleFormat {
     pub fn interface_path(self, object: &Utf8Path) -> Utf8PathBuf {
         Utf8PathBuf::from(format!("{object}{}", self.interface_suffix()))
     }
+}
 
-    /// The content of the file a compile reads its module files from
-    /// ([`ModuleCompile::map`]): the interface it `declares`, by
-    /// module name, and those of every module it `imports`, the ones
-    /// they import in turn included.
+verus! {
+
+pub open spec fn clang_escape(c: char) -> Seq<char> {
+    if c == '\\' || c == '"' { seq!['\\', c] } else { seq![c] }
+}
+
+pub open spec fn clang_argument(arg: Seq<char>) -> Seq<char> {
+    seq!['"'] + arg.flat_map(|c| clang_escape(c)) + seq!['"', '\n']
+}
+
+// Both Clang's GNU driver and the Windows compilation database reader
+// keep a double-quoted argument whole, even with spaces in a path.
+fn clang_map_arg(arg: &str, out: &mut String)
+    ensures final(out)@ == old(out)@ + clang_argument(arg@),
+{
+    out.push('"');
+    for c in chars: arg.chars()
+        invariant
+            chars.seq() == arg@,
+            out@ == old(out)@ + seq!['"']
+                + arg@.take(chars.index() as int).flat_map(|ch| clang_escape(ch)),
+    {
+        proof {
+            arg@.lemma_flat_map_take_append(|ch| clang_escape(ch), chars.index() as int);
+            assert(c == arg@[chars.index() as int]);
+        }
+        if c == '\\' || c == '"' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    assert(arg@.take(arg@.len() as int) =~= arg@);
+    out.push('"');
+    out.push('\n');
+}
+
+pub open spec fn map_header(
+    format: ModuleFormat, declares: Option<(&str, &str)>, internal: bool,
+) -> Seq<char> {
+    let header = if format is Msvc { "\u{feff}"@ } else { seq![] };
+    header + match declares {
+        None => seq![],
+        Some((name, path)) => match format {
+            ModuleFormat::Clang => clang_argument("-fmodule-output="@ + path@),
+            ModuleFormat::Gcc => name@ + seq![' '] + path@ + seq!['\n'],
+            ModuleFormat::Msvc => (if internal { "/internalPartition "@ } else { "/interface "@ })
+                + "/ifcOutput "@ + quoted(path@) + seq!['\n'],
+        },
+    }
+}
+
+pub open spec fn map_import(format: ModuleFormat, import: (&str, &str)) -> Seq<char> {
+    let arg = import.0@ + seq!['='] + import.1@;
+    match format {
+        ModuleFormat::Clang => clang_argument("-fmodule-file="@ + arg),
+        ModuleFormat::Gcc => import.0@ + seq![' '] + import.1@ + seq!['\n'],
+        ModuleFormat::Msvc => "/reference "@ + quoted(arg) + seq!['\n'],
+    }
+}
+
+impl ModuleFormat {
+    /// The module file the source declares, followed by every direct and
+    /// transitive import. P1689 marks internal partitions as non-interfaces.
+    ///
+    /// Verus checks the file contents. The Windows test
+    /// `msvc_rescans_imports_and_builds_internal_partitions` checks that
+    /// cl reads each line as Windows arguments in a UTF-8 file with a BOM.
     #[must_use]
-    pub fn map(self, declares: Option<(&str, &Utf8Path)>, imports: &[(&str, &Utf8Path)]) -> String {
-        let mut out = String::new();
-        match self {
-            // A response file.  Clang's GNU driver reads it with POSIX
-            // quoting on every host, and Clang's tools that expand the
-            // compile database's response files read it with Windows
-            // quoting on a Windows host.  Both keep a double-quoted
-            // argument whole; the second would split one at a space
-            // that only a backslash guards.
-            Self::Clang => {
-                let mut argument = |argument: String| {
-                    out.push('"');
-                    out.push_str(&argument.replace('\\', "\\\\").replace('"', "\\\""));
-                    out.push_str("\"\n");
-                };
-                if let Some((_, interface)) = declares {
-                    argument(format!("-fmodule-output={interface}"));
+    pub fn map(
+        self,
+        declares: Option<(&str, &str)>,
+        internal_partition: bool,
+        imports: &[(&str, &str)],
+    ) -> (out: String)
+        ensures
+            out@ == map_header(self, declares, internal_partition)
+                + imports@.flat_map(|import| map_import(self, import)),
+    {
+        let mut out = match self {
+            Self::Msvc => crate::Dialect::Msvc.response_file_header().to_owned(),
+            _ => String::new(),
+        };
+        if let Some((name, path)) = declares {
+            match self {
+                Self::Clang => {
+                    let mut arg = "-fmodule-output=".to_owned();
+                    arg.push_str(path);
+                    clang_map_arg(&arg, &mut out);
                 }
-                for (name, interface) in imports {
-                    argument(format!("-fmodule-file={name}={interface}"));
+                Self::Gcc => {
+                    out.push_str(name);
+                    out.push(' ');
+                    out.push_str(path);
+                    out.push('\n');
                 }
-            }
-            // A module mapper file: a module name, then the rest of
-            // the line is its interface.
-            Self::Gcc => {
-                for (name, interface) in declares.iter().chain(imports) {
-                    out.extend([name, " ", interface.as_str(), "\n"]);
+                Self::Msvc => {
+                    out.push_str(if internal_partition { "/internalPartition " } else { "/interface " });
+                    out.push_str("/ifcOutput ");
+                    crate::windows_quote_arg(path, &mut out);
+                    out.push('\n');
                 }
             }
         }
+        assert(out@ =~= map_header(self, declares, internal_partition));
+        for import in refs: imports
+            invariant
+                out@ == map_header(self, declares, internal_partition)
+                    + imports@.take(refs.index()).flat_map(|item| map_import(self, item)),
+        {
+            proof {
+                imports@.lemma_flat_map_take_append(|item| map_import(self, item), refs.index());
+            }
+            let ghost before = out@;
+            let mut arg = match self {
+                Self::Clang => "-fmodule-file=".to_owned(),
+                _ => String::new(),
+            };
+            arg.push_str(import.0);
+            arg.push(if matches!(self, Self::Gcc) { ' ' } else { '=' });
+            arg.push_str(import.1);
+            match self {
+                Self::Clang => {
+                    assert(arg@ =~= "-fmodule-file="@ + (import.0@ + seq!['='] + import.1@));
+                    clang_map_arg(&arg, &mut out);
+                }
+                Self::Gcc => {
+                    out.push_str(&arg);
+                    out.push('\n');
+                }
+                Self::Msvc => {
+                    assert(arg@ =~= import.0@ + seq!['='] + import.1@);
+                    out.push_str("/reference ");
+                    crate::windows_quote_arg(&arg, &mut out);
+                    out.push('\n');
+                }
+            }
+            assert(out@ =~= before + map_import(self, *import));
+        }
+        assert(imports@.take(imports@.len() as int) =~= imports@);
         out
     }
 }
+
+} // verus!
 
 /// Collate the scans of one target's C++ sources
 /// ([`CompileMode::Scan`]).

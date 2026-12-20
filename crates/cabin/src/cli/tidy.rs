@@ -317,7 +317,8 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
             .as_ref()
             .map_or_default(cabin_build::clang_cl_languages),
         modules: match &detection_report {
-            Some(report) => cabin_toolchain::module_support(report),
+            Some(report) => cabin_toolchain::module_support(report)
+                .and_then(cabin_toolchain::tidy_module_support),
             None => Err("Cabin does not know its C++ compiler".to_owned()),
         },
         pch: (!args.no_pch).then(|| {

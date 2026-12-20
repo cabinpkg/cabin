@@ -13,8 +13,10 @@ use camino::Utf8PathBuf;
 use vstd::prelude::*;
 
 #[cfg(test)]
-use cabin_core::{CStandard, CxxStandard};
-use cabin_core::{InstructionSet, LanguageStandard, OptLevel, SourceLanguage, Sysroot};
+use cabin_core::CStandard;
+use cabin_core::{
+    CxxStandard, InstructionSet, LanguageStandard, OptLevel, SourceLanguage, Sysroot,
+};
 
 use crate::action::{
     ArchiveAction, AssembleAction, BuildAction, CollateAction, CompileAction, CompileMode,
@@ -107,8 +109,8 @@ pub enum Unlowerable {
     /// GCC reads a precompiled header through a stub, and the compile
     /// names none.
     GccPchWithoutStub,
-    /// Cabin scans for C++ modules only with GCC and Clang.
-    MsvcScan,
+    /// The driver cannot lower this module configuration.
+    ModuleDialect,
     /// The standard has no stable `/std:` flag.
     MsvcStandard,
     /// `cl` has no GNU dialect mode.
@@ -121,7 +123,7 @@ impl std::fmt::Display for Unlowerable {
             Self::GccPchWithoutStub => {
                 "GCC reads a precompiled header through a stub, and the compile names none"
             }
-            Self::MsvcScan => "Cabin scans for C++ modules only with GCC and Clang",
+            Self::ModuleDialect => "the driver does not support this module configuration",
             Self::MsvcStandard => "the standard has no stable `/std:` flag",
             Self::MsvcGnuExtensions => "the MSVC dialect has no GNU extensions mode",
         })
@@ -689,21 +691,35 @@ pub open spec fn pch_lowerable(pch: PchUse) -> bool {
     }
 }
 
-/// The compiles `dialect` has a command line for: the precompiled
-/// header is one the planner lowers, and on the MSVC dialect the
-/// compile is not a scan (GCC and Clang scan), its standard has a
-/// `/std:` flag, and it asks for no GNU extensions.
+/// Only cl scans and reads IFCs, and it runs its own scanner.
+pub open spec fn module_dialect(dialect: Dialect, compile: CompileAction) -> bool {
+    match compile.modules {
+        None => !(dialect is Msvc && compile.mode is Scan),
+        Some(m) => match dialect {
+            Dialect::GnuLike => !(m.format is Msvc),
+            Dialect::Msvc => {
+                &&& m.format is Msvc
+                &&& !compile.clang_cl && !compile.clang_depfile
+                &&& compile.standard matches LanguageStandard::Cxx(level)
+                    && (level is Cxx20 || level is Cxx23 || level is Cxx26)
+                &&& compile.mode matches CompileMode::Scan { scanner, .. } ==> scanner is None
+            },
+        },
+    }
+}
+
+/// The compiles `dialect` has a command line for.
 pub open spec fn compile_lowerable(dialect: Dialect, compile: CompileAction) -> bool {
     &&& compile.pch matches Some(pch) ==> pch_lowerable(pch)
-    &&& dialect is Msvc ==> !(compile.mode is Scan) && msvc_has_std(compile.standard)
-        && !compile.gnu_extensions
+    &&& module_dialect(dialect, compile)
+    &&& dialect is Msvc ==> msvc_has_std(compile.standard) && !compile.gnu_extensions
 }
 
 /// Whether `reason` is true of `compile` in `dialect`.
 pub open spec fn refuses(reason: Unlowerable, dialect: Dialect, compile: CompileAction) -> bool {
     match reason {
         Unlowerable::GccPchWithoutStub => compile.pch matches Some(pch) && !pch_lowerable(pch),
-        Unlowerable::MsvcScan => dialect is Msvc && compile.mode is Scan,
+        Unlowerable::ModuleDialect => !module_dialect(dialect, compile),
         Unlowerable::MsvcStandard => dialect is Msvc && !msvc_has_std(compile.standard),
         Unlowerable::MsvcGnuExtensions => dialect is Msvc && compile.gnu_extensions,
     }
@@ -799,6 +815,7 @@ pub open spec fn gnu_compile_module_words(compile: CompileAction) -> Seq<Seq<cha
     match compile.modules {
         None => seq![],
         Some(modules) => match modules.format {
+            ModuleFormat::Msvc => seq![],
             ModuleFormat::Clang => (if modules.interface is Some {
                 seq!["-x"@, "c++-module"@]
             } else {
@@ -888,11 +905,19 @@ pub open spec fn msvc_opt_text(opt: OptLevel) -> Seq<char> {
     }
 }
 
-/// An MSVC compile's driver, `/nologo`, `/utf-8`, `/bigobj`, provider
-/// flags, standard, optimization level and profile flags.
+/// Keep the module response file beside the compiler so a long
+/// command can put the remaining arguments in a second response file.
+pub open spec fn msvc_driver_words(compile: CompileAction) -> Seq<Seq<char>> {
+    seq![path_text(compile.compiler)] + match compile.modules {
+        Some(m) if !(compile.mode is Scan) => seq!["@"@ + path_text(m.map)],
+        _ => seq![],
+    }
+}
+
+/// An MSVC compile's driver, standard, optimization level and profile flags.
 pub open spec fn msvc_compile_head_words(compile: CompileAction) -> Seq<Seq<char>> {
     let args = compile.arguments;
-    seq![path_text(compile.compiler), "/nologo"@, "/utf-8"@, "/bigobj"@] + words(
+    msvc_driver_words(compile) + seq!["/nologo"@, "/utf-8"@, "/bigobj"@] + words(
         args.provider_flags@,
     ) + seq![msvc_std_text(compile.standard)] + flag_if(
         language_of(compile.standard) is Cxx,
@@ -948,13 +973,17 @@ pub open spec fn msvc_precompile_words(compile: CompileAction) -> Seq<Seq<char>>
 pub open spec fn msvc_compile_mode_words(compile: CompileAction) -> Seq<Seq<char>> {
     let source = msvc_source_text(language_of(compile.standard)) + path_text(compile.source);
     match compile.mode {
-        CompileMode::Object | CompileMode::Precompile(_) => seq![
-            "/c"@,
-            source,
-            "/Fo"@ + path_text(compile.object),
-        ],
+        CompileMode::Object | CompileMode::Precompile(_) => seq!["/c"@] + (if
+            compile.modules matches Some(m) && m.interface is Some {
+            seq!["/TP"@, path_text(compile.source)]
+        } else {
+            seq![source]
+        }) + seq!["/Fo"@ + path_text(compile.object)],
         CompileMode::SyntaxOnly { .. } => seq![source, "/Zs"@],
-        CompileMode::Scan { .. } => seq![],
+        CompileMode::Scan { report, .. } => seq![
+            "/TP"@, path_text(compile.source), "/Fo"@ + path_text(compile.object),
+            "/scanDependencies"@, path_text(report),
+        ],
     }
 }
 
@@ -1004,6 +1033,21 @@ pub open spec fn command_tool(action: BuildAction) -> Option<Utf8PathBuf> {
         BuildAction::Link(link) => Some(link.linker),
         BuildAction::Assemble(assemble) => Some(assemble.assembler),
         _ => None,
+    }
+}
+
+/// The words that must remain on the command line when the remaining
+/// arguments go in a response file. An empty prefix keeps the command inline.
+pub open spec fn response_prefix(
+    dialect: Dialect, action: BuildAction, windows_host: bool,
+) -> Seq<Seq<char>> {
+    match action {
+        BuildAction::Archive(a) => seq![path_text(a.archiver)],
+        BuildAction::Link(l) => seq![path_text(l.linker)],
+        BuildAction::Compile(c) if windows_host && dialect is Msvc
+            && !c.clang_cl && !c.clang_depfile && compile_front_words(c).len() == 0 =>
+            msvc_driver_words(c),
+        _ => seq![],
     }
 }
 
@@ -1357,8 +1401,8 @@ pub proof fn lemma_msvc_compile_depfile(compile: CompileAction)
 
 /// An object or a precompiled header is the first output of the
 /// edge and its name ends the command: `-o <object>` on GNU/Clang,
-/// the one word `/Fo<object>` on MSVC.  GCC's scan names its report,
-/// the first output of its edge, as `-fdeps-file=<report>`.
+/// the one word `/Fo<object>` on MSVC. GCC and MSVC name the scan
+/// report on the command line and as the first output of the edge.
 pub proof fn lemma_compile_output(dialect: Dialect, compile: CompileAction)
     requires
         compile_lowerable(dialect, compile),
@@ -1376,6 +1420,13 @@ pub proof fn lemma_compile_output(dialect: Dialect, compile: CompileAction)
                 ),
             }
         },
+        (dialect is Msvc && compile.mode is Scan) ==> {
+            &&& edge_outputs(BuildAction::Compile(compile))[0] == scan_report(compile.mode)
+            &&& has_suffix(
+                compile_command_words(dialect, compile),
+                seq!["/scanDependencies"@, path_text(scan_report(compile.mode))],
+            )
+        },
         (dialect is GnuLike && compile.mode is Scan && gcc_modules(compile)) ==> {
             &&& edge_outputs(BuildAction::Compile(compile))[0] == scan_report(compile.mode)
             &&& has_run(
@@ -1384,6 +1435,8 @@ pub proof fn lemma_compile_output(dialect: Dialect, compile: CompileAction)
             )
         },
 {
+    hide(gnu_compile_head_words);
+    hide(msvc_compile_head_words);
     let before = match dialect {
         Dialect::GnuLike => gnu_compile_head_words(compile) + gnu_compile_dep_words(compile)
             + gnu_compile_include_words(compile) + pch_option_words(dialect, compile.pch)
@@ -1405,10 +1458,13 @@ pub proof fn lemma_compile_output(dialect: Dialect, compile: CompileAction)
             },
             Dialect::Msvc => {
                 let run = seq!["/Fo"@ + path_text(compile.object)];
-                lemma_command_suffix(dialect, compile, before + seq!["/c"@, mode[1]], run);
+                lemma_command_suffix(dialect, compile, before + mode.take(mode.len() - 1), run);
             },
         },
-        CompileMode::Scan { report, .. } => if dialect is GnuLike && gcc_modules(compile) {
+        CompileMode::Scan { report, .. } => if dialect is Msvc {
+            let run = seq!["/scanDependencies"@, path_text(report)];
+            lemma_command_suffix(dialect, compile, before + mode.take(3), run);
+        } else if gcc_modules(compile) {
             let run = seq!["-fdeps-file="@ + path_text(report)];
             lemma_command_run(dialect, compile, before + mode.take(2), run, mode.skip(3));
         },
@@ -1538,7 +1594,7 @@ pub proof fn lemma_msvc_syntax_only_stamp(compile: CompileAction)
 }
 
 /// The source is a word of the command, or the `/Tp<source>` or
-/// `/Tc<source>` word on the MSVC dialect, where a scan has none.
+/// `/Tc<source>` word on the MSVC dialect.
 #[verifier::spinoff_prover]
 pub proof fn lemma_compile_source(dialect: Dialect, compile: CompileAction)
     requires
@@ -1549,9 +1605,14 @@ pub proof fn lemma_compile_source(dialect: Dialect, compile: CompileAction)
             Dialect::GnuLike => compile_command_words(dialect, compile).contains(
                 path_text(compile.source),
             ),
-            Dialect::Msvc => compile_command_words(dialect, compile).contains(
-                msvc_source_text(language_of(compile.standard)) + path_text(compile.source),
-            ),
+            Dialect::Msvc => if compile.mode is Scan || (!(compile.mode is SyntaxOnly)
+                && (compile.modules matches Some(m) && m.interface is Some)) {
+                has_run(compile_command_words(dialect, compile), seq!["/TP"@, path_text(compile.source)])
+            } else {
+                compile_command_words(dialect, compile).contains(
+                    msvc_source_text(language_of(compile.standard)) + path_text(compile.source),
+                )
+            },
         },
 {
     hide(gnu_compile_head_words);
@@ -1588,16 +1649,23 @@ pub proof fn lemma_compile_source(dialect: Dialect, compile: CompileAction)
             let pre = argv.take(argv.len() - mode.len());
             assert(msvc_compile_words(compile) =~= pre + mode + seq![]);
             lemma_command_run(dialect, compile, pre, mode, seq![]);
-            let word = msvc_source_text(language_of(compile.standard)) + path_text(compile.source);
-            let i: int = if compile.mode is SyntaxOnly { 0 } else { 1 };
-            assert(mode[i] == word);
-            lemma_run_contains(compile_command_words(dialect, compile), mode, word);
+            if compile.mode is Scan || (!(compile.mode is SyntaxOnly)
+                && (compile.modules matches Some(m) && m.interface is Some)) {
+                let i: int = if compile.mode is Scan { 0 } else { 1 };
+                let run = seq!["/TP"@, path_text(compile.source)];
+                lemma_command_run(dialect, compile, pre + mode.take(i), run, mode.skip(i + 2));
+            } else {
+                let word = msvc_source_text(language_of(compile.standard)) + path_text(compile.source);
+                let i: int = if compile.mode is SyntaxOnly { 0 } else { 1 };
+                assert(mode[i] == word);
+                lemma_run_contains(compile_command_words(dialect, compile), mode, word);
+            }
         },
     }
 }
 
 /// The module map and the binary precompiled header the command
-/// names are the implicit inputs of its edge: Clang's `@<map>`,
+/// names are the implicit inputs of its edge: Clang and MSVC's `@<map>`,
 /// GCC's `-fmodule-mapper=<map>`, Clang's `-include-pch <artifact>`
 /// and MSVC's `/Fp<artifact>`.  GCC's command names the stub,
 /// `-include <stub>`, and the edge lists the artifact; that the
@@ -1606,13 +1674,13 @@ pub proof fn lemma_compile_inputs(dialect: Dialect, compile: CompileAction)
     requires
         compile_lowerable(dialect, compile),
     ensures
-        (dialect is GnuLike && !(compile.mode is Scan)) ==> (compile.modules matches Some(modules)
+        !(compile.mode is Scan) ==> (compile.modules matches Some(modules)
             ==> {
             &&& edge_implicit_inputs(BuildAction::Compile(compile)).contains(modules.map)
             &&& has_run(
                 compile_command_words(dialect, compile),
                 match modules.format {
-                    ModuleFormat::Clang => seq!["@"@ + path_text(modules.map)],
+                    ModuleFormat::Clang | ModuleFormat::Msvc => seq!["@"@ + path_text(modules.map)],
                     ModuleFormat::Gcc => seq!["-fmodule-mapper="@ + path_text(modules.map)],
                 },
             )
@@ -1641,9 +1709,14 @@ pub proof fn lemma_compile_inputs(dialect: Dialect, compile: CompileAction)
     let extra = words(compile.arguments.extra_flags@);
     let module = gnu_compile_module_words(compile);
     if let Some(modules) = compile.modules {
-        if dialect is GnuLike && !(compile.mode is Scan) {
+        if dialect is Msvc && !(compile.mode is Scan) {
+            let run = seq!["@"@ + path_text(modules.map)];
+            lemma_run_at(msvc_compile_words(compile), 1, run);
+            lemma_command_has_run(dialect, compile, run);
+            assert(imp[0] == modules.map);
+        } else if !(compile.mode is Scan) {
             let run = match modules.format {
-                ModuleFormat::Clang => seq!["@"@ + path_text(modules.map)],
+                ModuleFormat::Clang | ModuleFormat::Msvc => seq!["@"@ + path_text(modules.map)],
                 ModuleFormat::Gcc => seq!["-fmodule-mapper="@ + path_text(modules.map)],
             };
             assert(has_run(module, run)) by {
@@ -1651,6 +1724,7 @@ pub proof fn lemma_compile_inputs(dialect: Dialect, compile: CompileAction)
                 let at = match modules.format {
                     ModuleFormat::Clang => (if modules.interface is Some { 2int } else { 0 }),
                     ModuleFormat::Gcc => 3int,
+                    ModuleFormat::Msvc => 0int,
                 };
                 lemma_run_at(module, at, run);
             }
@@ -1917,9 +1991,9 @@ pub proof fn lemma_msvc_compile_standard(compile: CompileAction)
     let provider = words(args.provider_flags@);
     let std = seq![msvc_std_text(compile.standard)];
     let run = provider + std;
-    let a = seq![path_text(compile.compiler), "/nologo"@, "/utf-8"@, "/bigobj"@];
+    let a = msvc_driver_words(compile) + seq!["/nologo"@, "/utf-8"@, "/bigobj"@];
     let p = a + provider + std;
-    assert(p.subrange(4, 4 + run.len() as int) =~= run);
+    assert(p.subrange(a.len() as int, a.len() + run.len() as int) =~= run);
     let h1 = p + flag_if(language_of(compile.standard) is Cxx, "/EHsc"@);
     lemma_run_right(p, flag_if(language_of(compile.standard) is Cxx, "/EHsc"@), run);
     let zc = flag_if(language_of(compile.standard) is Cxx && args.zc_cplusplus, "/Zc:__cplusplus"@);
@@ -2584,6 +2658,7 @@ fn gnu_compile_modules(compile: &CompileAction) -> (command: Vec<String>)
     let mut command = Vec::new();
     if let Some(modules) = &compile.modules {
         match modules.format {
+            ModuleFormat::Msvc => {}
             ModuleFormat::Clang => {
                 if modules.interface.is_some() {
                     push_word(&mut command, "-x".to_owned());
@@ -2634,7 +2709,7 @@ fn gnu_compile_mode(compile: &CompileAction) -> (command: Vec<String>)
     let gcc_modules = match &compile.modules {
         Some(modules) => match modules.format {
             ModuleFormat::Gcc => true,
-            ModuleFormat::Clang => false,
+            ModuleFormat::Clang | ModuleFormat::Msvc => false,
         },
         None => false,
     };
@@ -2733,6 +2808,57 @@ fn msvc_opt_flag(opt: OptLevel) -> (flag: String)
     }
 }
 
+fn msvc_driver(compile: &CompileAction) -> (command: Vec<String>)
+    ensures
+        words(command@) =~= msvc_driver_words(*compile),
+{
+    let mut command = Vec::new();
+    push_word(&mut command, path_string(&compile.compiler));
+    match &compile.modules {
+        Some(m) if !matches!(compile.mode, CompileMode::Scan { .. }) => {
+            push_word(&mut command, prefixed("@", path_str(&m.map)));
+        }
+        _ => {}
+    }
+    command
+}
+
+/// Keep `cl @map` together. The compiler accepts multiple response
+/// files on its command line, but cannot expand one inside another.
+/// Callers put only the command tail after this prefix in the file.
+#[must_use]
+pub fn response_file_prefix(
+    dialect: Dialect, action: &BuildAction, windows_host: bool,
+) -> (prefix: Vec<String>)
+    ensures
+        words(prefix@) == response_prefix(dialect, *action, windows_host),
+        prefix@.len() <= command_spec(dialect, *action).len(),
+        command_spec(dialect, *action).take(prefix@.len() as int) == words(prefix@),
+{
+    hide(msvc_driver_words);
+    hide(msvc_compile_mode_words);
+    let prefix = match action {
+        BuildAction::Archive(a) => vec![path_string(&a.archiver)],
+        BuildAction::Link(l) => vec![path_string(&l.linker)],
+        BuildAction::Compile(c) if windows_host && matches!(dialect, Dialect::Msvc)
+            && !c.clang_cl && !c.clang_depfile => match &c.mode {
+                CompileMode::Scan { scanner: Some(_), .. } => Vec::new(),
+                CompileMode::Scan { .. } => msvc_driver(c),
+                _ if c.compiler_wrapper.is_none() => msvc_driver(c),
+                _ => Vec::new(),
+            },
+        _ => Vec::new(),
+    };
+    proof {
+        if *action is Archive || *action is Link {
+            lemma_command_tool(dialect, *action);
+        }
+        assert(words(prefix@) =~= response_prefix(dialect, *action, windows_host));
+        assert(command_spec(dialect, *action).take(prefix@.len() as int) =~= words(prefix@));
+    }
+    prefix
+}
+
 /// What an MSVC compile says before its dependency block: the driver,
 /// `/nologo`, `/utf-8`, `/bigobj`, provider flags, standard, and profile.
 fn msvc_compile_head(compile: &CompileAction) -> (command: Vec<String>)
@@ -2741,9 +2867,9 @@ fn msvc_compile_head(compile: &CompileAction) -> (command: Vec<String>)
     ensures
         words(command@) =~= msvc_compile_head_words(*compile),
 {
+    hide(msvc_driver_words);
     let args = &compile.arguments;
-    let mut command = Vec::new();
-    push_word(&mut command, path_string(&compile.compiler));
+    let mut command = msvc_driver(compile);
     push_word(&mut command, "/nologo".to_owned());
     // GCC and Clang interpret source files as UTF-8 by default, while
     // `cl` falls back to the machine's active code page unless told
@@ -2841,8 +2967,6 @@ fn msvc_compile_includes(compile: &CompileAction) -> (command: Vec<String>)
 
 /// The source and what the mode does with it, at the end of an MSVC compile.
 fn msvc_compile_mode(compile: &CompileAction) -> (command: Vec<String>)
-    requires
-        !(compile.mode is Scan),
     ensures
         words(command@) =~= msvc_compile_mode_words(*compile),
 {
@@ -2854,15 +2978,24 @@ fn msvc_compile_mode(compile: &CompileAction) -> (command: Vec<String>)
     match &compile.mode {
         CompileMode::Object | CompileMode::Precompile(_) => {
             push_word(&mut command, "/c".to_owned());
-            push_word(&mut command, source);
+            if matches!(&compile.modules, Some(m) if m.interface.is_some()) {
+                push_word(&mut command, "/TP".to_owned());
+                push_word(&mut command, path_string(&compile.source));
+            } else {
+                push_word(&mut command, source);
+            }
             push_word(&mut command, prefixed("/Fo", path_string(&compile.object).as_str()));
         }
         CompileMode::SyntaxOnly { .. } => {
             push_word(&mut command, source);
             push_word(&mut command, "/Zs".to_owned());
         }
-        CompileMode::Scan { .. } => {
-            unreachable!("the planner scans for C++ modules only with GCC and Clang")
+        CompileMode::Scan { report, .. } => {
+            push_word(&mut command, "/TP".to_owned());
+            push_word(&mut command, path_string(&compile.source));
+            push_word(&mut command, prefixed("/Fo", path_str(&compile.object)));
+            push_word(&mut command, "/scanDependencies".to_owned());
+            push_word(&mut command, path_string(report));
         }
     }
     command
@@ -2872,8 +3005,8 @@ fn msvc_compile_mode(compile: &CompileAction) -> (command: Vec<String>)
 /// plus `/nologo`, `/utf-8`, `/bigobj`, and `/EHsc` and
 /// [`crate::CompileArguments::zc_cplusplus`] (C++ only).  `/Z7` embeds
 /// debug info in each object, so parallel compiles never contend on a
-/// shared PDB.  The mode-specific tail is `/c /Tp<src> /Fo<obj>` or
-/// `/Tp<src> /Zs`, with `/Tc` for C.
+/// shared PDB. Scans and interface compiles force C++ with `/TP` even
+/// for extensions the compiler does not recognize.
 fn compile_argv_msvc(compile: &CompileAction) -> (command: Vec<String>)
     requires
         compile_lowerable(Dialect::Msvc, *compile),
@@ -2910,19 +3043,27 @@ fn compile_refusal(dialect: Dialect, compile: &CompileAction) -> (refusal: Optio
             PchFormat::Clang | PchFormat::Msvc => {},
         }
     }
-    match dialect {
-        Dialect::GnuLike => None,
-        Dialect::Msvc => match &compile.mode {
-            CompileMode::Scan { .. } => Some(Unlowerable::MsvcScan),
-            _ => if compile.standard.msvc_spelling().is_none() {
-                Some(Unlowerable::MsvcStandard)
-            } else if compile.gnu_extensions {
-                Some(Unlowerable::MsvcGnuExtensions)
-            } else {
-                None
-            },
-        },
+    if matches!(&compile.modules, Some(m)
+        if matches!(dialect, Dialect::Msvc) != matches!(m.format, ModuleFormat::Msvc)) {
+        return Some(Unlowerable::ModuleDialect);
     }
+    if matches!(dialect, Dialect::Msvc) {
+        if compile.modules.is_some() && (compile.clang_cl || compile.clang_depfile
+            || !matches!(compile.standard, LanguageStandard::Cxx(level) if level >= CxxStandard::Cxx20)) {
+            return Some(Unlowerable::ModuleDialect);
+        }
+        if matches!(&compile.mode, CompileMode::Scan { scanner, .. }
+            if compile.modules.is_none() || scanner.is_some()) {
+            return Some(Unlowerable::ModuleDialect);
+        }
+        if compile.standard.msvc_spelling().is_none() {
+            return Some(Unlowerable::MsvcStandard);
+        }
+        if compile.gnu_extensions {
+            return Some(Unlowerable::MsvcGnuExtensions);
+        }
+    }
+    None
 }
 
 /// Build the unwrapped compiler argv for a compile action in
@@ -3292,19 +3433,19 @@ mod tests {
     /// Clang, and a line per module for GCC.
     #[test]
     fn a_module_map_is_spelled_for_its_compiler() {
-        let own = Utf8Path::new("/b d/greet.pcm");
-        let part = Utf8Path::new(r#"/b/a"\part.pcm"#);
+        let own = "/b d/greet.pcm";
+        let part = r#"/b/a"\part.pcm"#;
         let declares = Some(("greet", own));
         let imports = [("greet:part", part)];
         assert_eq!(
-            ModuleFormat::Clang.map(declares, &imports),
+            ModuleFormat::Clang.map(declares, false, &imports),
             "\"-fmodule-output=/b d/greet.pcm\"\n\"-fmodule-file=greet:part=/b/a\\\"\\\\part.pcm\"\n"
         );
         assert_eq!(
-            ModuleFormat::Gcc.map(declares, &imports),
+            ModuleFormat::Gcc.map(declares, false, &imports),
             "greet /b d/greet.pcm\ngreet:part /b/a\"\\part.pcm\n"
         );
-        assert_eq!(ModuleFormat::Clang.map(None, &[]), "");
+        assert_eq!(ModuleFormat::Clang.map(None, false, &[]), "");
     }
 
     #[test]
@@ -3983,6 +4124,91 @@ mod tests {
     }
 
     #[test]
+    fn cl_scans_with_the_compile_flags_but_only_the_compile_reads_the_map() {
+        let mut unit = msvc_cxx_compile(CompileMode::Object);
+        unit.standard = LanguageStandard::Cxx(CxxStandard::Cxx20);
+        unit.source = "C:/src/my lib.cppm".into();
+        unit.modules = Some(Box::new(crate::ModuleCompile {
+            format: ModuleFormat::Msvc,
+            interface: Some("C:/build/main.obj.ifc".into()),
+            map: "C:/build/main.obj.modmap".into(),
+            dyndep: "C:/build/app+modules.dd".into(),
+        }));
+        let compile = BuildAction::Compile(unit.clone());
+        let edge = lower(Dialect::Msvc, &compile);
+        assert_eq!(
+            super::response_file_prefix(Dialect::Msvc, &compile, true),
+            edge.command[..2]
+        );
+        assert!(super::response_file_prefix(Dialect::Msvc, &compile, false).is_empty());
+        assert_eq!(edge.command[1], "@C:/build/main.obj.modmap");
+        assert_eq!(edge.implicit_inputs, ["C:/build/main.obj.modmap"]);
+        assert_eq!(
+            tail_from(&edge.command, "/c"),
+            ["/c", "/TP", "C:/src/my lib.cppm", "/FoC:/build/main.obj"]
+        );
+        assert_eq!(
+            compile.products_for(Dialect::Msvc, false)[1].as_str(),
+            "C:/build/main.obj.ifc"
+        );
+
+        unit.mode = CompileMode::Scan {
+            report: "C:/build/main.obj.ddi".into(),
+            scanner: None,
+        };
+        let action = BuildAction::Compile(unit.clone());
+        let scan = lower(Dialect::Msvc, &action);
+        assert_eq!(
+            super::response_file_prefix(Dialect::Msvc, &action, true),
+            ["cl.exe"]
+        );
+        assert!(scan.command.contains(&"/showIncludes".to_owned()));
+        assert_eq!(
+            scan.command[1..scan.command.len() - 5],
+            edge.command[2..edge.command.len() - 4]
+        );
+        assert_eq!(
+            tail_from(&scan.command, "/TP"),
+            [
+                "/TP",
+                "C:/src/my lib.cppm",
+                "/FoC:/build/main.obj",
+                "/scanDependencies",
+                "C:/build/main.obj.ddi"
+            ]
+        );
+        assert_eq!(scan.outputs, ["C:/build/main.obj.ddi"]);
+        assert!(scan.depfile.is_none() && scan.stdout.is_none() && scan.implicit_inputs.is_empty());
+        unit.standard = LanguageStandard::Cxx(CxxStandard::Cxx17);
+        assert_eq!(
+            super::compile_argv(Dialect::Msvc, &unit),
+            Err(Unlowerable::ModuleDialect)
+        );
+        unit.standard = LanguageStandard::Cxx(CxxStandard::Cxx20);
+        unit.clang_cl = true;
+        assert_eq!(
+            super::compile_argv(Dialect::Msvc, &unit),
+            Err(Unlowerable::ModuleDialect)
+        );
+    }
+
+    #[test]
+    fn only_direct_cl_compiles_move_arguments_to_a_windows_response_file() {
+        let prefix = |c| super::response_file_prefix(Dialect::Msvc, &BuildAction::Compile(c), true);
+        let mut c = msvc_cxx_compile(CompileMode::Object);
+        c.standard = LanguageStandard::C(CStandard::C17);
+        assert_eq!(prefix(c.clone()), ["cl.exe"]);
+        c.compiler_wrapper = Some("sccache.exe".into());
+        assert!(prefix(c).is_empty());
+
+        let mut cpp = msvc_cxx_compile(CompileMode::Object);
+        assert_eq!(prefix(cpp.clone()), ["cl.exe"]);
+        cpp.clang_cl = true;
+        cpp.compiler = "clang-cl.exe".into();
+        assert!(prefix(cpp).is_empty());
+    }
+
+    #[test]
     fn msvc_object_mode_lowers_to_cl_argv_without_depfile() {
         let lowered = lower(
             Dialect::Msvc,
@@ -4109,7 +4335,12 @@ mod tests {
         let mut generate = msvc_cxx_compile(CompileMode::Precompile(Box::new(pch.clone())));
         generate.source = Utf8PathBuf::from("C:/build/pch.cpp");
         generate.object = Utf8PathBuf::from("C:/build/pch.obj");
-        let lowered = lower(Dialect::Msvc, &BuildAction::Compile(generate));
+        let action = BuildAction::Compile(generate);
+        assert_eq!(
+            super::response_file_prefix(Dialect::Msvc, &action, true),
+            ["cl.exe"]
+        );
+        let lowered = lower(Dialect::Msvc, &action);
         assert_eq!(
             lowered.outputs,
             vec![Utf8PathBuf::from("C:/build/pch.obj"), pch.artifact.clone()]
@@ -4528,7 +4759,7 @@ mod tests {
         gnu.gnu_extensions = true;
         for (dialect, compile, reason) in [
             (Dialect::GnuLike, no_stub, Unlowerable::GccPchWithoutStub),
-            (Dialect::Msvc, scan, Unlowerable::MsvcScan),
+            (Dialect::Msvc, scan, Unlowerable::ModuleDialect),
             (Dialect::Msvc, standard, Unlowerable::MsvcStandard),
             (Dialect::Msvc, gnu, Unlowerable::MsvcGnuExtensions),
         ] {

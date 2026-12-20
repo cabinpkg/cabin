@@ -2546,8 +2546,6 @@ mod test_targets;
 #[path = "cli/c_language.rs"]
 mod c_language;
 
-// On Windows Cabin builds C++ modules with no compiler CI tests it with.
-#[cfg(unix)]
 #[path = "cli/cxx_modules.rs"]
 mod cxx_modules;
 
