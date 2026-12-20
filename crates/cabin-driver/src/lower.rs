@@ -22,22 +22,19 @@ use crate::action::{
 };
 use crate::dialect::Dialect;
 use crate::products::owned;
-use crate::trusted::{
-    leaf_string, null_device_string, opt_flag_string, path_str, sysroot_is_apple, sysroot_string,
-};
+use crate::trusted::{leaf_string, null_device_string, path_str, sysroot_is_apple, sysroot_string};
 #[cfg(verus_only)]
 use crate::{
     action::CollateUnit,
     products::edge_outputs,
-    trusted::{
-        leaf_text, null_device_text, opt_flag_text, path_text, same_path, sysroot_apple,
-        sysroot_text,
-    },
+    trusted::{leaf_text, null_device_text, path_text, same_path, sysroot_apple, sysroot_text},
 };
 #[cfg(verus_only)]
 use cabin_core::language_standard::{
     iso_std_text, language_of, lemma_iso_prefix, msvc_has_std, msvc_std_text,
 };
+#[cfg(verus_only)]
+use cabin_core::profile::opt_level_spellings;
 #[cfg(verus_only)]
 use vstd::string::StringSliceAdditionalSpecFns;
 #[cfg(test)]
@@ -762,8 +759,10 @@ pub open spec fn gnu_compile_head_words(compile: CompileAction) -> Seq<Seq<char>
     let args = compile.arguments;
     seq![path_text(compile.compiler)] + target_words(compile.target, compile.sysroot) + words(
         args.provider_flags@,
-    ) + seq![gnu_std_text(compile.standard, compile.gnu_extensions), opt_flag_text(args.opt_level)]
-        + flag_if(args.debug_info, "-g"@) + flag_if(args.pic, "-fPIC"@) + flag_if(
+    ) + seq![
+        gnu_std_text(compile.standard, compile.gnu_extensions),
+        opt_level_spellings(args.opt_level).1,
+    ] + flag_if(args.debug_info, "-g"@) + flag_if(args.pic, "-fPIC"@) + flag_if(
         args.define_ndebug,
         "-DNDEBUG"@,
     )
@@ -1555,6 +1554,7 @@ pub proof fn lemma_compile_source(dialect: Dialect, compile: CompileAction)
             ),
         },
 {
+    hide(gnu_compile_head_words);
     hide(msvc_compile_head_words);
     hide(msvc_compile_include_words);
     hide(pch_option_words);
@@ -1737,12 +1737,21 @@ pub proof fn lemma_compile_inputs(dialect: Dialect, compile: CompileAction)
 /// compile are one run of the command's words, in the action's order,
 /// duplicates kept: every define, then every `-I`, then every
 /// `-isystem`, so every `-I` comes before every `-isystem`.  The
-/// provider flags come right before the standard flag, and the
-/// `extra_flags` right after the precompiled header's flags, ahead of
-/// the modules and the source.
+/// provider flags precede the standard flag and the profile's optimization
+/// flag. The `extra_flags` follow the precompiled header's flags, ahead of
+/// the modules and the source, and can override the optimization level.
 #[verifier::spinoff_prover]
 pub proof fn lemma_gnu_compile_order(compile: CompileAction)
     ensures
+        {
+            let command = compile_command_words(Dialect::GnuLike, compile);
+            let i = compile_front_words(compile).len() as int + 1
+                + target_words(compile.target, compile.sysroot).len()
+                + compile.arguments.provider_flags@.len();
+            &&& i + 1 < command.len()
+            &&& command[i] == gnu_std_text(compile.standard, compile.gnu_extensions)
+            &&& command[i + 1] == opt_level_spellings(compile.arguments.opt_level).1
+        },
         has_run(
             compile_command_words(Dialect::GnuLike, compile),
             wrapped("-D"@, words(compile.arguments.defines@), ""@) + grouped(
@@ -2501,7 +2510,7 @@ fn gnu_compile_head(compile: &CompileAction) -> (command: Vec<String>)
     push_all(&mut command, gnu_target_args(&compile.target, &compile.sysroot));
     push_all(&mut command, args.provider_flags.clone());
     push_word(&mut command, gnu_std_string(compile.standard, compile.gnu_extensions));
-    push_word(&mut command, opt_flag_string(args.opt_level));
+    push_word(&mut command, args.opt_level.as_flag().to_owned());
     if args.debug_info {
         push_word(&mut command, "-g".to_owned());
     }
@@ -3743,7 +3752,17 @@ mod tests {
             (OptLevel::S, "-Os"),
             (OptLevel::Z, "-Oz"),
         ] {
-            assert_eq!(opt_flag_string(opt), flag);
+            for (standard, std_flag) in [
+                (c(CStandard::C11), "-std=c11"),
+                (cxx(CxxStandard::Cxx17), "-std=c++17"),
+            ] {
+                let mut compile = cxx_compile(CompileMode::Object);
+                compile.standard = standard;
+                compile.arguments.opt_level = opt;
+                compile.arguments.provider_flags = strs(&["-pthread"]);
+                let argv = compile_argv(Dialect::GnuLike, &compile);
+                assert_eq!(argv[1..4], ["-pthread", std_flag, flag]);
+            }
         }
         for (isa, flag) in [
             (Isa::Sse2, "-msse2"),

@@ -14,25 +14,13 @@
 
 use std::cmp::Ordering;
 
-use cabin_core::{OptLevel, Sysroot};
+use cabin_core::Sysroot;
 use camino::Utf8PathBuf;
 use vstd::prelude::*;
 #[cfg(verus_only)]
 use vstd::utf8::encode_utf8;
 
 verus! {
-
-/// The text [`opt_flag_string`] returns.
-pub uninterp spec fn opt_flag_text(opt: OptLevel) -> Seq<char>;
-
-/// The GCC / Clang `-O` flag of an optimization level.
-#[verifier::external_body]
-pub fn opt_flag_string(opt: OptLevel) -> (text: String)
-    ensures
-        text@ == opt_flag_text(opt),
-{
-    opt.as_flag().to_owned()
-}
 
 /// The text [`null_device_string`] returns.
 pub uninterp spec fn null_device_text() -> Seq<char>;
