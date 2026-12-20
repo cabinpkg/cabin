@@ -112,7 +112,7 @@ pub enum Unlowerable {
     /// GCC reads a precompiled header through a stub, and the compile
     /// names none.
     GccPchWithoutStub,
-    /// The module compiler or scanner does not match the driver.
+    /// The driver cannot lower this module configuration.
     ModuleDialect,
     /// The standard has no stable `/std:` flag.
     MsvcStandard,
@@ -126,7 +126,7 @@ impl std::fmt::Display for Unlowerable {
             Self::GccPchWithoutStub => {
                 "GCC reads a precompiled header through a stub, and the compile names none"
             }
-            Self::ModuleDialect => "the module compiler or scanner does not match the driver",
+            Self::ModuleDialect => "the driver does not support this module configuration",
             Self::MsvcStandard => "the standard has no stable `/std:` flag",
             Self::MsvcGnuExtensions => "the MSVC dialect has no GNU extensions mode",
         })

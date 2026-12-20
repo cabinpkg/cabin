@@ -382,6 +382,10 @@ pub open spec fn map_import(format: ModuleFormat, import: (&str, &str)) -> Seq<c
 impl ModuleFormat {
     /// The module file the source declares, followed by every direct and
     /// transitive import. P1689 marks internal partitions as non-interfaces.
+    ///
+    /// Verus checks the file contents. The Windows test
+    /// `msvc_rescans_imports_and_builds_internal_partitions` checks that
+    /// cl reads each line as Windows arguments in a UTF-8 file with a BOM.
     #[must_use]
     pub fn map(
         self,

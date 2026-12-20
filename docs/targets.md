@@ -126,10 +126,10 @@ On Windows, prefer the [default MSVC toolchain](installation.md). Cabin must be 
 its version. MinGW-w64 GCC and the `clang++` driver take the same path as on Unix and are
 untested for modules on Windows.
 
-With `cl.exe`, set `cxx-standard = "c++20"`. Use `.ixx` or `.cppm` for a module interface and
-`.cppm` for an internal partition. Cabin writes a compiled interface (`.obj.ifc`) beside each
-provider's object in the selected build profile. The compiler's scan determines which
-interfaces a source needs, including partitions. Leave `/ifcOutput` and `/reference` to Cabin.
+With `cl.exe`, set `cxx-standard = "c++20"`. Use `.ixx` or `.cppm` for interfaces and partitions.
+Cabin writes a compiled interface (`.obj.ifc`) beside each provider's object in the selected
+build profile. The compiler's scan identifies internal partitions and determines which
+interfaces a source needs. Leave `/ifcOutput` and `/reference` to Cabin.
 
 What else changes for a target whose sources are scanned:
 
@@ -143,8 +143,9 @@ What else changes for a target whose sources are scanned:
   dependencies, which its archive holds nothing of.
 - `compile_commands.json` names a module map that the build writes for each compile
   (`@<object>.modmap` with Clang and MSVC, `-fmodule-mapper=<object>.modmap` with GCC).
-  [`cabin tidy`](tidy.md) therefore checks such a target only after a `cabin build` with
-  a Clang whose compiled interfaces `clang-tidy` reads, which means the same LLVM release.
+  Before [`cabin tidy`](tidy.md), run `cabin build` with the same LLVM Clang release as
+  `clang-tidy`. Cabin does not support using MSVC compiled interfaces with `clang-tidy` or
+  `clangd`.
 
 ### Assembly sources
 

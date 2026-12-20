@@ -37,24 +37,25 @@ fn native_msvc_required() -> bool {
 }
 
 fn msvc_modules() -> bool {
-    let cl = which::which("cl")
-        .ok()
-        .or_else(|| cabin_toolchain::msvc_tool_path("cl"));
-    let supported = cl.is_some_and(|cl| {
-        let output = Command::new(cl).arg("--version").output().unwrap();
-        let banner = String::from_utf8_lossy(&output.stderr);
-        eprintln!("{banner}");
-        let compiler = cabin_core::parse_cxx_version_output(&banner);
-        compiler.kind == cabin_core::CompilerKind::Msvc
-            && compiler
-                .version
-                .is_some_and(|v| (v.major, v.minor) >= (19, Some(34)))
-    });
-    assert!(
-        supported || !native_msvc_required(),
-        "native MSVC module tests require cl 19.34 or later"
-    );
-    supported
+    // The required run must build with Cabin's discovery even when the
+    // developer shell has a different cl on PATH.
+    native_msvc_required()
+        || which::which("cl")
+            .ok()
+            .or_else(|| cabin_toolchain::msvc_tool_path("cl"))
+            .as_deref()
+            .is_some_and(msvc_module_toolset)
+}
+
+fn msvc_module_toolset(cl: &Path) -> bool {
+    let output = Command::new(cl).arg("--version").output().unwrap();
+    let banner = String::from_utf8_lossy(&output.stderr);
+    eprintln!("{banner}");
+    let compiler = cabin_core::parse_cxx_version_output(&banner);
+    compiler.kind == cabin_core::CompilerKind::Msvc
+        && compiler
+            .version
+            .is_some_and(|v| (v.major, v.minor) >= (19, Some(34)))
 }
 
 fn module_cabin(cxx: &str) -> Command {
@@ -193,10 +194,11 @@ fn modules_build_rebuild_and_check_across_packages() {
             .success()
             .stdout(predicate::str::ends_with("\n42 2\n").normalize());
         let commands = compile_commands(&dir.join("greet/build"));
-        eprintln!(
-            "cross-package module compiler: {}",
-            commands[0]["arguments"][0]
-        );
+        let compiler = &commands[0]["arguments"][0];
+        eprintln!("cross-package module compiler: {compiler}");
+        if cxx == "cl" {
+            assert!(msvc_module_toolset(Path::new(compiler.as_str().unwrap())));
+        }
         cabin_in("build", &["-v", "build"])
             .success()
             .stdout(predicate::str::contains("ninja: no work to do."));
@@ -250,7 +252,10 @@ cxx-standard = "c++20"
 
 [target.app]
 type = "executable"
-sources = ["src/choice.ixx", "src/detail.cppm", "src/choice.ixx.obj+.rsp/other.cppm", "src/café.cc", "src/main.cc", "src/value.c"]
+sources = [
+    "src/choice.ixx", "src/detail.cppm", "src/constant.ixx",
+    "src/choice.ixx.obj+.rsp/café.cppm", "src/café.cc", "src/main.cc", "src/value.c",
+]
 cxx-pch = "src/pch.h"
 defines = {defines:?}
 "#
@@ -261,8 +266,13 @@ defines = {defines:?}
     write(dir, "src/value.c", "int offset(void) { return 10; }\n");
     write(
         dir,
+        "src/constant.ixx",
+        "module choice:constant;\nint one() { return 1; }\n",
+    );
+    write(
+        dir,
         "src/detail.cppm",
-        "module choice:detail;\nint value() { return 1; }\n",
+        "module choice:detail;\nimport :constant;\nint value() { return one(); }\n",
     );
     write(
         dir,
@@ -272,7 +282,7 @@ defines = {defines:?}
     // Appending +.rsp to the first object's path would overwrite a directory.
     write(
         dir,
-        "src/choice.ixx.obj+.rsp/other.cppm",
+        "src/choice.ixx.obj+.rsp/café.cppm",
         "export module other;\nexport int answer();\n",
     );
     write(
@@ -308,7 +318,7 @@ int main() { std::printf("%s %d\n", CABIN_LABEL, answer() + offset()); }
         .success()
         .stdout(predicate::str::ends_with("\nmy build\\app 11\n").normalize());
     let commands = compile_commands(&dir.join("my build"));
-    assert_eq!(commands.len(), 6);
+    assert_eq!(commands.len(), 7);
     for command in &commands {
         let object = command["output"].as_str().unwrap();
         let args = command["arguments"].as_array().unwrap();
@@ -333,6 +343,13 @@ int main() { std::printf("%s %d\n", CABIN_LABEL, answer() + offset()); }
             );
         } else if source.ends_with("detail.cppm") {
             assert_eq!(provides["logical-name"], "choice:detail");
+            assert_eq!(provides["is-interface"], false);
+            assert_eq!(
+                report["rules"][0]["requires"][0]["logical-name"],
+                "choice:constant"
+            );
+        } else if source.ends_with("constant.ixx") {
+            assert_eq!(provides["logical-name"], "choice:constant");
             assert_eq!(provides["is-interface"], false);
         } else if source.ends_with("café.cc") {
             assert_eq!(report["rules"][0]["requires"][0]["logical-name"], "other");
@@ -396,7 +413,7 @@ fn module_scaffolds_build() {
     for [cc, cxx] in compilers {
         let dir = TempDir::new().unwrap();
         let cabin_in = |package: &str, args: &[&str]| {
-            let mut cmd = cabin();
+            let mut cmd = module_cabin(cxx);
             cmd.args(args).env("CC", cc).env("CXX", cxx);
             cmd.current_dir(dir.path().join(package)).assert()
         };
@@ -423,7 +440,7 @@ fn a_module_of_a_private_dependency_is_not_importable() {
             "greet/src/main.cc",
             &MAIN.replace("import greet;", "import greet;\nimport base;"),
         );
-        cabin()
+        module_cabin(cxx)
             .arg("build")
             .env("CC", cc)
             .env("CXX", cxx)
@@ -529,7 +546,7 @@ int main(void) {
 "#,
         );
         let cabin_app = |args: &[&str]| {
-            cabin()
+            module_cabin(cxx)
                 .args(args)
                 .arg("--index-path")
                 .arg(&registry)
@@ -607,7 +624,7 @@ int main() { std::printf("%d\n", answer()); }
         );
         let gcc = cc.starts_with("gcc");
         let run = |args: &[&str]| {
-            cabin()
+            module_cabin(cxx)
                 .arg("run")
                 .args(args)
                 .args(["--build-dir", "build"])
