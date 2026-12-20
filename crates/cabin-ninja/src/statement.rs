@@ -2144,6 +2144,61 @@ pub open spec fn statements_text(
     }
 }
 
+pub open spec fn statements_of(
+    edges: Seq<LoweredAction>, bindings: Seq<Seq<(Variable, String)>>,
+) -> Seq<Statement> {
+    Seq::new(edges.len(), |i: int| statement_of(edges[i], bindings[i]))
+}
+
+pub open spec fn reads_as_statements(
+    text: Seq<char>, edges: Seq<LoweredAction>, bindings: Seq<Seq<(Variable, String)>>,
+) -> bool {
+    forall|rest: Seq<char>| #[trigger] read_statements(text + rest, edges.len())
+        == Some((statements_of(edges, bindings), rest))
+}
+
+proof fn lemma_statements_read(
+    edges: Seq<LoweredAction>, bindings: Seq<Seq<(Variable, String)>>,
+)
+    requires
+        edges.len() == bindings.len(),
+        forall|i: int| 0 <= i < edges.len() ==> #[trigger] spelled(edges[i], bindings[i]),
+    ensures
+        reads_as_statements(statements_text(edges, bindings), edges, bindings),
+    decreases edges.len(),
+{
+    hide(read_statement);
+    hide(statement_of);
+    if edges.len() == 0 {
+        assert(statements_of(edges, bindings) =~= seq![]);
+        return;
+    }
+    let prev = edges.drop_last();
+    let values = bindings.drop_last();
+    assert forall|i: int| 0 <= i < prev.len() implies #[trigger] spelled(prev[i], values[i]) by {
+        assert(spelled(edges[i], bindings[i]));
+    }
+    lemma_statements_read(prev, values);
+    let prefix = statements_text(prev, values);
+    let line = statement_text(edges.last(), bindings.last());
+    let last = statement_of(edges.last(), bindings.last());
+    let text = statements_text(edges, bindings);
+    assert(spelled(edges.last(), bindings.last()));
+    reveal_strlit("build");
+    assert(line.len() > 6 && line.last() == '\n');
+    assert(statements_of(edges, bindings) =~= statements_of(prev, values).push(last));
+    assert forall|rest: Seq<char>| #[trigger] read_statements(text + rest, edges.len())
+        == Some((statements_of(edges, bindings), rest)) by {
+        let tail = line + rest;
+        assert(text + rest =~= prefix + tail);
+        assert(read_statements(prefix + tail, prev.len()) == Some((statements_of(prev, values), tail)));
+        assert(tail.take(6) =~= line.take(6));
+        assert(tail.skip(6) =~= line.skip(6) + rest);
+        assert(read_statement(line.skip(6) + rest) == Some((last, (line.len() - 7) as nat)));
+        assert(tail.skip(line.len() as int) =~= rest);
+    }
+}
+
 /// Whether `edge`, with `bindings`, is what the writer writes for
 /// `action`: for an answer of `translate`, the edge that the form of
 /// the action [`shown`] gives lowers to, with the bindings `bind`
@@ -2324,6 +2379,7 @@ pub fn write_statements<G, S, T, B>(
                 && target_paths_written(actions@, edges)
                 && writes_apart(actions@, edges)
                 && described(dialect, actions@, edges)
+                && reads_as_statements(final(out)@.skip(old(out)@.len() as int), edges, bindings)
                 && final(out)@ == old(out)@ + statements_text(edges, bindings),
         r matches Err(error) ==> exists|
             i: int, edges: Seq<LoweredAction>, bindings: Seq<Seq<(Variable, String)>>,
@@ -2418,6 +2474,11 @@ pub fn write_statements<G, S, T, B>(
         ) by {
             lemma_resolved(edges[j], bindings[j]);
         }
+        assert forall|j: int| 0 <= j < edges.len() implies #[trigger] spelled(edges[j], bindings[j]) by {
+            assert(edge_written(dialect, translate, bind, actions@[j], edges[j], bindings[j]));
+        }
+        lemma_statements_read(edges, bindings);
+        assert(out@.skip(old(out)@.len() as int) =~= statements_text(edges, bindings));
         lemma_placements_written(dialect, translate, bind, actions@, edges, bindings);
         lemma_target_paths_written(actions@, edges);
         lemma_writes_apart(dialect, translate, bind, actions@, edges, bindings);
