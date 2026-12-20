@@ -462,13 +462,18 @@ fn a_module_of_a_private_dependency_is_not_importable() {
     }
 }
 
-/// A program imports a module of a library it gets from a registry
-/// and one whose interface its build script writes, and a second
-/// build finds nothing to do.
+/// Publish builds the archive. With the original sources gone, a
+/// fresh consumer imports the library's module and one its build
+/// script writes, and a second build finds nothing to do.
 #[test]
 fn modules_of_a_registry_package_and_a_build_script_are_imported() {
     require_c_and_cxx_build_tools();
-    for [cc, cxx] in module_compilers() {
+    let compilers = module_compilers();
+    if compilers.is_empty() {
+        eprintln!("skipping: no compiler with named module support");
+        return;
+    }
+    for [cc, cxx] in compilers {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path();
         write(
@@ -495,18 +500,48 @@ sources = ["src/greet.cppm", "src/part.cppm", "src/impl.cc"]
             "greet/src/part.cppm",
             "export module greet:part;\nexport inline int part() { return 2; }\n",
         );
+        let registry = dir.join("registry");
+        let isolated = |home: &str| {
+            let mut cmd = module_cabin(cxx);
+            cmd.env("CC", cc)
+                .env("CXX", cxx)
+                .env("CABIN_NET_OFFLINE", "true")
+                .env("CABIN_CACHE_HOME", dir.join(home));
+            cmd
+        };
+        let publish = || {
+            isolated("publish-home")
+                .args(["publish", "--registry-dir"])
+                .arg(&registry)
+                .current_dir(dir.join("greet"))
+                .assert()
+        };
+        // An unbuildable implementation must fail archive verification.
+        let implementation = "greet/src/impl.cc";
         write(
             dir,
-            "greet/src/impl.cc",
+            implementation,
+            "module greet;\nint answer() { return missing(); }\n",
+        );
+        let failed = publish().failure();
+        let stderr = String::from_utf8_lossy(&failed.get_output().stderr);
+        assert!(
+            crate::standard_compat::flat_contains(
+                &stderr,
+                "failed to verify `acme/greet 0.1.0` by building its packaged archive"
+            ),
+            "{stderr}"
+        );
+        assert!(!registry.exists());
+        write(
+            dir,
+            implementation,
             "module greet;\nint answer() { return 40; }\n",
         );
-        let registry = dir.join("registry");
-        cabin()
-            .args(["publish", "--no-verify", "--registry-dir"])
-            .arg(&registry)
-            .current_dir(dir.join("greet"))
-            .assert()
-            .success();
+        publish()
+            .success()
+            .stdout(predicate::str::contains("Verifying acme/greet 0.1.0"));
+        fs::remove_dir_all(dir.join("greet")).unwrap();
 
         write(
             dir,
@@ -555,14 +590,12 @@ int main(void) {
 "#,
         );
         let cabin_app = |args: &[&str]| {
-            module_cabin(cxx)
+            isolated("consumer-home")
                 .args(args)
                 .arg("--index-path")
                 .arg(&registry)
                 .arg("--cache-dir")
                 .arg(dir.join("cache"))
-                .env("CC", cc)
-                .env("CXX", cxx)
                 .current_dir(dir.join("app"))
                 .assert()
                 .success()
@@ -579,6 +612,9 @@ int main(void) {
                 && !unchanged.contains("Running build script"),
             "{cc}: {unchanged}"
         );
+        // Check without reusing the interfaces from the run.
+        cabin_app(&["check", "--build-dir", "checked"]);
+        cabin_app(&["build", "--build-dir", "checked"]);
     }
 }
 
