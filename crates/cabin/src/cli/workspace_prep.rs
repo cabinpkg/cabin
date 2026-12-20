@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use anyhow::Result;
-use cabin_workspace::PackageGraph;
+use cabin_workspace::{PackageGraph, PackageSelection, PatchedPackageSource};
 
 /// The loaded workspace plus the inputs every consumer needs
 /// alongside it.
@@ -22,6 +22,40 @@ pub(crate) struct WorkspacePrep {
     /// requirements once it knows which packages are included.
     pub active_patches: cabin_workspace::ActivePatchSet,
     pub graph: PackageGraph,
+}
+
+/// The initial graph omits dev edges. Reload it before resolution so
+/// normal dependencies of a dev path package also reach the resolver.
+///
+/// Verus checks which primary indices activate dev edges. It cannot
+/// check the filesystem loader. We rely on the selection indexing this
+/// graph and the reload binding those names to the same packages, as
+/// exercised by the offline dev-path replay in `vendor_offline`.
+pub(crate) fn probe_workspace(
+    manifest_path: &Path,
+    graph: PackageGraph,
+    selection: &PackageSelection,
+    patches: &[PatchedPackageSource],
+    include_dev: bool,
+) -> Result<(PackageGraph, BTreeSet<String>)> {
+    let selected = cabin_workspace::resolve_package_selection(&graph, selection)?;
+    let Some(primaries) = cabin_workspace::selection::dev_primaries(&selected, include_dev) else {
+        return Ok((graph, BTreeSet::new()));
+    };
+    let dev_for = primaries
+        .iter()
+        .map(|i| graph.packages[*i].package.name.as_str().to_owned())
+        .collect();
+    let probe = cabin_workspace::load_workspace_with_options(
+        manifest_path,
+        &cabin_workspace::WorkspaceLoadOptions {
+            registry: &[],
+            patches,
+            registry_policy: cabin_workspace::RegistryPolicy::StrictFor(&BTreeSet::new()),
+            include_dev_for: &dev_for,
+        },
+    )?;
+    Ok((probe, dev_for))
 }
 
 /// Load the workspace with its `[patch]` table applied.

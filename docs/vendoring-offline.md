@@ -13,9 +13,13 @@ cabin build  --offline --index-path ./vendor   # build with no network
 cabin fetch  --offline --index-path ./vendor   # populate the cache offline
 ```
 
-`cabin test --offline --index-path ./vendor` can use the vendored registry only when the selected
-tests do not require additional registry packages from `[dev-dependencies]`; the vendor sweep
-follows the same selection policy as `cabin build` and does not include dev-only dependencies.
+On main, use `--include-dev` to prepare for offline tests from a local index.  Use the same
+package and feature selection for both commands.  Cabin 0.18.0 lacks this flag.
+
+```sh
+cabin vendor --include-dev --index-path ./index
+cabin test --offline --locked --index-path ./vendor
+```
 
 ## What `cabin vendor` produces
 
@@ -77,9 +81,11 @@ cabin vendor --no-default-features
 cabin vendor --no-patches
 ```
 
-Only the packages reachable from the resolved selection are vendored.  A workspace member you did
-not pick is ignored.  `cabin vendor` matches the `cabin build` policy: dev dependencies are *not*
-vendored unless they are in the selection's build closure.
+By default, `cabin vendor` follows the normal and build dependencies of the selected packages,
+as `cabin build` does.  `--include-dev` also follows those packages' `[dev-dependencies]`, as
+[`cabin test`](testing.md) does.  For example, if a local test helper depends on a registry
+library, Cabin vendors the library.  Keep the helper on disk.  Cabin skips the helper's own
+dev dependencies and unrelated workspace members unless you select those packages too.
 
 ## Locked, frozen, and offline semantics
 
@@ -150,12 +156,6 @@ Vendored builds preserve every C/C++ contract documented in `docs/toolchains.md`
 Because vendoring re-uses the existing artifact pipeline, every input of the
 [build-configuration fingerprint](toolchains.md#build-configuration-fingerprint) applies to vendor
 builds unchanged.
-
-## Scope
-
-`cabin vendor` operates on the registry-package closure of the resolved selection.  Local path
-dependencies are not copied into the vendor directory, and the command mirrors `cabin build`'s
-closure policy (dev dependencies are not swept).
 
 ## Direct `ninja` invocation
 

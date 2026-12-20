@@ -245,6 +245,188 @@ fn vendor_then_offline_build_links_against_the_vendored_dependency() {
     assert!(exe.is_file(), "offline build must link the executable");
 }
 
+fn local_vendor(root: &Path, cache: &str) -> Command {
+    let mut cmd = cabin();
+    cmd.current_dir(root)
+        .args(["vendor", "--offline", "--index-path", "./index"])
+        .args(["--cache-dir", cache]);
+    cmd
+}
+
+#[test]
+fn include_dev_replays_a_selected_test_through_a_dev_path_offline() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let index = stage_fmt_index(dir.path());
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[workspace]
+members = ["app", "sibling"]
+default-members = ["app"]
+"#,
+        )
+        .unwrap();
+    dir.child("app/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+c-standard = "c17"
+
+[dev-dependencies]
+harness = { path = "../harness" }
+
+[target.check]
+type = "test"
+sources = ["check.c"]
+deps = ["harness"]
+"#,
+        )
+        .unwrap();
+    dir.child("app/check.c")
+        .write_str(
+            r"int answer(void);
+int main(void) { return answer() == 42 ? 0 : 1; }
+",
+        )
+        .unwrap();
+    // Only the harness needs fmt. Neither its dev dependency nor the
+    // unselected member's dependencies exist in this fixture.
+    dir.child("harness/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "harness"
+version = "0.1.0"
+cxx-standard = "c++17"
+interface-c-standard = "c17"
+
+[dependencies]
+fmt = "=10.2.1"
+
+[dev-dependencies]
+devonly = "1"
+
+[target.harness]
+type = "library"
+sources = ["wrapper.cc"]
+deps = ["fmt"]
+"#,
+        )
+        .unwrap();
+    dir.child("harness/wrapper.cc")
+        .write_str(
+            r#"#include "fmt.h"
+extern "C" int answer() { return fmt_value(); }
+"#,
+        )
+        .unwrap();
+    dir.child("sibling/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "sibling"
+version = "0.1.0"
+c-standard = "c17"
+
+[dependencies]
+unrelated = "1"
+
+[dev-dependencies]
+missing = { path = "../missing" }
+
+[target.sibling]
+type = "executable"
+sources = ["main.c"]
+"#,
+        )
+        .unwrap();
+    dir.child("sibling/main.c")
+        .write_str("int main(void) { return 0; }\n")
+        .unwrap();
+
+    local_vendor(dir.path(), "stage").assert().success();
+    dir.child("vendor/packages/fmt.json")
+        .assert(predicate::path::missing());
+    let lock = dir.child("cabin.lock");
+    lock.assert(predicate::path::missing());
+
+    // Selecting both primaries must activate the second one's dev path too.
+    local_vendor(dir.path(), "stage")
+        .args(["--include-dev", "--workspace"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(r#"local dependency "missing""#));
+
+    local_vendor(dir.path(), "stage")
+        .arg("--include-dev")
+        .assert()
+        .success();
+    dir.child("vendor/packages/fmt.json")
+        .assert(predicate::path::is_file());
+    let before = fs::read(&lock).unwrap();
+    let stamp = pin_mtime(lock.path());
+    fs::remove_dir_all(index).unwrap();
+    cabin()
+        .current_dir(dir.path())
+        .env(cabin_env::CABIN_CACHE_DIR, dir.child("cold").path())
+        .args(["test", "--offline", "--locked", "--index-path", "./vendor"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("test app:check ... ok"));
+    assert_eq!(fs::read(&lock).unwrap(), before);
+    assert_eq!(fs::metadata(&lock).unwrap().modified().unwrap(), stamp);
+}
+
+#[test]
+fn include_dev_applies_lock_and_cache_policies_to_direct_dev_dependencies() {
+    let dir = TempDir::new().unwrap();
+    stage_fmt_index(dir.path());
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[dev-dependencies]
+fmt = "=10.2.1"
+
+[target.check]
+type = "test"
+sources = ["check.cc"]
+deps = ["fmt"]
+"#,
+        )
+        .unwrap();
+    dir.child("check.cc")
+        .write_str("int main() { return 0; }\n")
+        .unwrap();
+
+    let vendor = |cache| {
+        let mut cmd = local_vendor(dir.path(), cache);
+        cmd.arg("--include-dev");
+        cmd
+    };
+    vendor("stage")
+        .arg("--locked")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("does not exist"));
+    let lock = dir.child("cabin.lock");
+    lock.assert(predicate::path::missing());
+    vendor("stage").assert().success();
+    dir.child("vendor/packages/fmt.json")
+        .assert(predicate::path::is_file());
+    let stamp = pin_mtime(lock.path());
+    vendor("cold")
+        .arg("--frozen")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not cached"));
+    vendor("cold").arg("--locked").assert().success();
+    vendor("cold").arg("--frozen").assert().success();
+    assert_eq!(fs::metadata(&lock).unwrap().modified().unwrap(), stamp);
+}
+
 #[test]
 fn offline_rejects_index_url() {
     let dir = TempDir::new().unwrap();

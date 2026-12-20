@@ -636,54 +636,23 @@ pub(crate) fn prepare_workspace_with(
     };
     let resolved_cache_dir = super::config::resolve_cache_dir(args.cache_dir, &effective_config);
 
-    // Only the *selected closure* drives the index requirement: an
-    // unrelated workspace member's versioned dep must not make
-    // `cabin build -p <selected>` need an index when the selection
-    // itself has no versioned deps.
-    let initial_resolved_selection =
-        cabin_workspace::resolve_package_selection(&initial_graph, &workspace_selection)?;
+    let patched_sources = active_patches.workspace_sources();
+    let (probe_graph, dev_for) = super::workspace_prep::probe_workspace(
+        &manifest_path,
+        initial_graph,
+        &workspace_selection,
+        &patched_sources,
+        include_dev,
+    )?;
     let initial_request =
         super::build_selection_request(args.features, args.all_features, args.no_default_features);
-    let dev_for: BTreeSet<String> = match args.dev {
-        DevActivation::Disabled => BTreeSet::new(),
-        DevActivation::SelectedPrimaries => initial_resolved_selection
-            .packages
-            .iter()
-            .map(|i| initial_graph.packages[*i].package.name.as_str().to_owned())
-            .collect(),
-    };
-    let patched_sources = active_patches.workspace_sources();
-
-    // `initial_graph` is loaded without dev edges, so a closure
-    // walk over it cannot reach packages that only become
-    // reachable through a dev edge - and their *normal* versioned
-    // deps would silently miss the resolver.  Under dev
-    // activation, re-load a pre-resolution dev-aware skeleton (no
-    // registry yet, tolerant policies) and drive the versioned-dep
-    // detection and the artifact pipeline from it, so e.g. a dev
-    // path dep's own registry dependency resolves and fetches like
-    // any other.
-    let dev_probe: Option<cabin_workspace::PackageGraph> = if include_dev {
-        Some(cabin_workspace::load_workspace_with_options(
-            &manifest_path,
-            &cabin_workspace::WorkspaceLoadOptions {
-                registry: &[],
-                patches: &patched_sources,
-                registry_policy: cabin_workspace::RegistryPolicy::StrictFor(&BTreeSet::new()),
-                include_dev_for: &dev_for,
-            },
-        )?)
-    } else {
-        None
-    };
-    let probe_graph = dev_probe.as_ref().unwrap_or(&initial_graph);
 
     // The seed checks local-vs-local links claims - activated patch
     // forks' included - here too: the `!has_versioned` arm below
     // never reaches the artifact pipeline, so a local-only
     // workspace would otherwise skip the uniqueness check entirely.
     let seed = super::seed::ResolutionSeed::compute(&super::seed::SeedInputs {
-        graph: probe_graph,
+        graph: &probe_graph,
         selection: &workspace_selection,
         request: &initial_request,
         patched_names: &patched_names,
@@ -707,7 +676,7 @@ pub(crate) fn prepare_workspace_with(
             )?;
             let pipeline = super::run_artifact_pipeline(&super::ArtifactPipelineRequest {
                 manifest_path: &manifest_path,
-                initial_graph: probe_graph,
+                initial_graph: &probe_graph,
                 index_source: &inputs.index_source,
                 index_user_chosen: inputs.index_user_chosen,
                 policy: if args.install && !args.locked {
@@ -811,7 +780,7 @@ pub(crate) fn prepare_workspace_with(
             cabin_workspace::resolve_package_selection(&dev_aware_skeleton, &workspace_selection)?;
         dev_aware_selection.closure_package_names(&dev_aware_skeleton)
     } else {
-        initial_resolved_selection.closure_package_names(&initial_graph)
+        seed.resolved_selection.closure_package_names(&probe_graph)
     };
     // The closure also follows optional path edges no feature enables;
     // resolution fetched none of those packages' registry dependencies.
@@ -888,7 +857,7 @@ pub(crate) fn prepare_workspace_with(
     // must be selected, even if the index listed it as mandatory.
     if has_versioned {
         for features in [&seed.features, &seed.build_features] {
-            selected_edges.extend(features.enabled_optional_edges(probe_graph, None));
+            selected_edges.extend(features.enabled_optional_edges(&probe_graph, None));
         }
         if let Some((package, kind, dependency)) = feature_resolution
             .enabled_optional_edges(&graph, Some(&platform))

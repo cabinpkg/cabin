@@ -16,17 +16,14 @@
 //! cabin build --offline --index-path ./vendor
 //! ```
 //!
-//! `cabin test --offline --index-path ./vendor` is valid only
-//! when the selected tests do not introduce additional
-//! registry-backed dev dependencies; `cabin vendor` currently
-//! mirrors the ordinary build closure.
+//! Use `cabin vendor --include-dev` before testing offline to
+//! include the selected packages' dev dependencies.
 //!
 //! This module is orchestration only.  Resolution lives in
 //! `cabin-resolver`, the artifact pipeline lives in `cabin`'s
 //! existing `run_artifact_pipeline` helper, and the deterministic
 //! write is owned by `cabin-vendor`.
 
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
@@ -91,6 +88,10 @@ pub(crate) struct VendorArgs {
     #[command(flatten)]
     pub workspace_selection: WorkspaceSelectionArgs,
 
+    /// Include dev dependencies of the selected packages, as for `cabin test`.
+    #[arg(long)]
+    pub include_dev: bool,
+
     /// Enable named features for the selected packages.
     #[arg(long, value_name = "FEATURES")]
     pub features: Vec<String>,
@@ -139,7 +140,13 @@ pub(crate) fn vendor(
     let workspace_selection = build_workspace_selection(&args.workspace_selection);
     let selection_request =
         build_selection_request(&args.features, args.all_features, args.no_default_features);
-    let dev_for: BTreeSet<String> = BTreeSet::new();
+    let (initial_graph, dev_for) = super::workspace_prep::probe_workspace(
+        &manifest_path,
+        initial_graph,
+        &workspace_selection,
+        &active_patches.workspace_sources(),
+        args.include_dev,
+    )?;
     let seed = ResolutionSeed::compute(&SeedInputs {
         graph: &initial_graph,
         selection: &workspace_selection,
