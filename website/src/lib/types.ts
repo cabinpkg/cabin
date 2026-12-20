@@ -25,7 +25,7 @@ export interface PackageUpstream {
 export interface PackageListItem {
     name: string;
     version: string;
-    href: string | null;
+    href: string;
 }
 
 export type PackageSearchIndexItem = PackageListItem;

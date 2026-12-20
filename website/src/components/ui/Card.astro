@@ -10,14 +10,12 @@ interface Props {
     href?: string | null;
     interactive?: boolean;
     class?: string;
-    ariaLabel?: string;
 }
 
 const {
     href,
     interactive = Boolean(href),
     class: className = "",
-    ariaLabel,
 } = Astro.props;
 
 const classes = joinClasses(
@@ -31,11 +29,11 @@ const classes = joinClasses(
 
 {
     href ? (
-        <a href={href} aria-label={ariaLabel} class={classes}>
+        <a href={href} class={classes}>
             <slot />
         </a>
     ) : (
-        <article class={classes} aria-label={ariaLabel}>
+        <article class={classes}>
             <slot />
         </article>
     )

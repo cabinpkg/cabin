@@ -11,6 +11,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { DEFAULT_SEARCH_PER_PAGE } from "../src/lib/constants.ts";
 
 // npm's own entry point, so the steps below spawn without a shell on
 // every platform (npm is a cmd shim on Windows).
@@ -24,7 +25,22 @@ const run = (args, env = {}) =>
         env: { ...process.env, ...env },
     });
 
-const catalog = await readFile("fixtures/catalog.json");
+// Exercise the script-free links beyond the first page in the normal gate.
+const fixture = JSON.parse(await readFile("fixtures/catalog.json", "utf8"));
+for (let i = fixture.packages.length; i <= DEFAULT_SEARCH_PER_PAGE; i++) {
+    fixture.packages.push({
+        name: `sample/item-${String(i).padStart(2, "0")}`,
+        latest: "1.0.0",
+        versions: [
+            {
+                version: "1.0.0",
+                revision: "0123456789abcdef",
+                dependencies: {},
+            },
+        ],
+    });
+}
+const catalog = JSON.stringify(fixture);
 const states = {
     available: {
         source: "fixture",

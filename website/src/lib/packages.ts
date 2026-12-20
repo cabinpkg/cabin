@@ -48,7 +48,7 @@ export function getPackageSearchIndex(): PackageSearchIndexItem[] {
     return getCatalog().packages.map((pack) => ({
         name: pack.name,
         version: pack.latest.version,
-        href: getPackageHrefOrNull(pack.name),
+        href: getPackageHref(pack.name),
     }));
 }
 
@@ -141,12 +141,4 @@ function getPackageRouteParts(packageName: string): PackageRouteParts | null {
         group: parts[0],
         name: parts[1],
     };
-}
-
-function getPackageHrefOrNull(packageName: string): string | null {
-    try {
-        return getPackageHref(packageName);
-    } catch {
-        return null;
-    }
 }

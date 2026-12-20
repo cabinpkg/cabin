@@ -20,7 +20,8 @@ pre-rendered, `/packages.json` is generated for client-side search, and
 
 `npm run build:fixtures`, the CI build, needs no network: it builds the site
 once per catalog state from `fixtures/catalog.json` into `dist-fixtures/` and
-verifies each. It never writes `dist/`.
+verifies each, adding packages until they spill onto a second search page. It
+never writes `dist/`.
 
 ### Development
 
@@ -141,9 +142,14 @@ itself holds no sessions and no secrets.
 ### Static search
 
 `/search` is a static page. In the browser it reads `q`, `page`, and `perPage`
-from the URL, fetches `/packages.json`, searches the package index with Fuse.js,
-and renders pagination links by updating the query string. The browser calls
-no remote package API.
+from the URL, fetches `/packages.json`, searches package names and latest
+versions with Fuse.js, and renders pagination links by updating the query
+string. The browser calls no remote package API.
+
+Every package is also linked in the page itself: the first page of cards, then
+a "More packages" list. Readers without JavaScript browse that list, and it
+stays in place while the index loads or when it fails to load, in which case
+submitting the search again retries.
 
 ### Package detail routes
 
@@ -175,10 +181,3 @@ copied into this project. A `docs` content collection (`src/content.config.ts`)
 loads them, `src/pages/docs/[...slug].astro` renders each page, and
 `src/lib/docsNav.ts` holds the sidebar nav. `npm run build` runs
 `npm run verify:docs-links`, which fails the build on a broken internal docs link.
-
-### Known limitation
-
-Package detail routes use `/packages/<group>/<name>`, matching Cabin's
-two-segment package naming. Packages with names that do not
-fit exactly one slash are included in `/packages.json` but do not get a generated
-detail page; the search UI renders them as non-clickable cards.

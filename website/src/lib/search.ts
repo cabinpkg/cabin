@@ -1,14 +1,25 @@
-import { clamp } from "./clamp";
+import { clamp } from "./clamp.ts";
 import {
     DEFAULT_SEARCH_PAGE,
     DEFAULT_SEARCH_PER_PAGE,
     SEARCH_PATH,
-} from "./constants";
+} from "./constants.ts";
 
 export interface SearchState {
     query: string;
     page: number;
     perPage: number;
+}
+
+// Retrying the same search keeps its page. A new term starts on page one.
+export function withSearchQuery(
+    state: SearchState,
+    value: string,
+): SearchState {
+    const query = value.trim();
+    return query === state.query
+        ? state
+        : { ...state, query, page: DEFAULT_SEARCH_PAGE };
 }
 
 export interface PaginationResult<T> {
@@ -19,6 +30,17 @@ export interface PaginationResult<T> {
     totalPages: number;
     first: number;
     last: number;
+}
+
+// Static hosts serve the same HTML for every page query. Keep the rest
+// of the catalog reachable while the browser loads the search index.
+export function browsePackages<T>(packages: T[]) {
+    const first = paginateItems(
+        packages,
+        DEFAULT_SEARCH_PAGE,
+        DEFAULT_SEARCH_PER_PAGE,
+    );
+    return { ...first, remaining: packages.slice(first.last) };
 }
 
 export function parseSearchParams(params: URLSearchParams): SearchState {
@@ -91,11 +113,11 @@ export function getSearchCountLabel(
             : "No packages are published yet.";
     }
 
-    return `Showing ${pagination.first}-${pagination.last} of ${pagination.total} packages`;
-}
+    if (pagination.first === 1 && pagination.last === pagination.total) {
+        return pagination.total === 1
+            ? "1 package"
+            : `${pagination.total} packages`;
+    }
 
-export function getEmptySearchMessage(query: string): string {
-    return query
-        ? `Try a shorter or different search term.`
-        : "No packages are published yet.";
+    return `Showing ${pagination.first}–${pagination.last} of ${pagination.total} packages`;
 }
