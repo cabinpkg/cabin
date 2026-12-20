@@ -1437,6 +1437,8 @@ pub proof fn lemma_compile_output(dialect: Dialect, compile: CompileAction)
             )
         },
 {
+    hide(gnu_compile_head_words);
+    hide(msvc_compile_head_words);
     let before = match dialect {
         Dialect::GnuLike => gnu_compile_head_words(compile) + gnu_compile_dep_words(compile)
             + gnu_compile_include_words(compile) + pch_option_words(dialect, compile.pch)
