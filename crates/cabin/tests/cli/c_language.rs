@@ -175,6 +175,152 @@ pub(crate) fn c_only_path() -> TempDir {
     bin
 }
 
+#[test]
+fn scaffold_c17_binary_and_library_run_with_a_c_compiler() {
+    use cabin_core::{CStandard, StandardDeclaration};
+
+    require_c_and_cxx_build_tools();
+    let root = TempDir::new().unwrap();
+    let app = root.child("hello");
+    cabin()
+        .current_dir(root.path())
+        .args(["new", "--c", "hello"])
+        .assert()
+        .success();
+    let lib = root.child("atomic-fetch");
+    lib.create_dir_all().unwrap();
+    cabin()
+        .current_dir(lib.path())
+        .args(["init", "--c", "--lib"])
+        .assert()
+        .success();
+
+    for dir in [&app, &lib] {
+        let manifest = fs::read_to_string(dir.child("cabin.toml")).unwrap();
+        let pkg = cabin_manifest::parse_manifest_str(&manifest)
+            .unwrap()
+            .package
+            .unwrap();
+        assert_eq!(
+            pkg.language.c_standard,
+            Some(StandardDeclaration::Declared(CStandard::C17))
+        );
+        assert_eq!(pkg.language.cxx_standard, None);
+    }
+    #[cfg(unix)]
+    let bin = c_only_path();
+    let run = |dir: &Path| {
+        let mut cmd = cabin();
+        #[cfg(unix)]
+        cmd.env("PATH", bin.path());
+        cmd.current_dir(dir).arg("run").assert().success()
+    };
+    app.child("src/main.c").assert(predicate::path::is_file());
+    run(app.path()).stdout(predicate::str::contains("Hello from Cabin"));
+
+    // Require the generated public header and the definition in the archive.
+    let manifest = lib.child("cabin.toml");
+    let mut body = fs::read_to_string(&manifest).unwrap();
+    body.push_str(
+        r#"
+[target.consumer]
+type = "executable"
+sources = ["consumer.c"]
+deps = ["atomic-fetch"]
+"#,
+    );
+    manifest.write_str(&body).unwrap();
+    lib.child("consumer.c")
+        .write_str(
+            r#"#ifndef __STDC_NO_ATOMICS__
+#include <stdatomic.h>
+#endif
+#include <atomic-fetch/atomic-fetch.h>
+int main(void) { return cabin_add_atomic_fetch(1, 2) == 3 ? 0 : 1; }
+"#,
+        )
+        .unwrap();
+    run(lib.path());
+}
+
+#[test]
+fn scaffold_c_library_links_from_cpp() {
+    require_c_and_cxx_build_tools();
+    let root = TempDir::new().unwrap();
+    cabin()
+        .current_dir(root.path())
+        .args(["new", "--c", "--lib", "calc"])
+        .assert()
+        .success();
+    root.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "consumer"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[dependencies]
+calc = { path = "calc" }
+
+[target.consumer]
+type = "executable"
+sources = ["main.cc"]
+deps = ["calc"]
+"#,
+        )
+        .unwrap();
+    root.child("main.cc")
+        .write_str(
+            r#"#include <calc/calc.h>
+int main() { return cabin_add_calc(1, 2) == 3 ? 0 : 1; }
+"#,
+        )
+        .unwrap();
+    cabin()
+        .current_dir(root.path())
+        .arg("run")
+        .assert()
+        .success();
+}
+
+#[test]
+fn scaffold_c_rejects_modules_before_writing() {
+    let dir = TempDir::new().unwrap();
+    for args in [
+        &["new", "hello", "--c", "--modules"][..],
+        &["init", "--modules", "--c", "--lib"],
+    ] {
+        cabin()
+            .current_dir(dir.path())
+            .args(args)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("--c").and(predicate::str::contains("--modules")));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn scaffold_c_preserves_user_files() {
+    for (kind, files) in [
+        ("--bin", &["src/main.c", ".gitignore"][..]),
+        ("--lib", &["include/demo/demo.h", "src/demo.c"]),
+    ] {
+        let dir = TempDir::new().unwrap();
+        for path in files {
+            dir.child(path).write_str("keep me").unwrap();
+        }
+        cabin()
+            .current_dir(dir.path())
+            .args(["init", "--c", kind, "--name", "demo"])
+            .assert()
+            .success();
+        for path in files {
+            dir.child(path).assert("keep me");
+        }
+    }
+}
+
 /// A C-only project builds and runs on such a `PATH`.
 #[cfg(unix)]
 #[test]

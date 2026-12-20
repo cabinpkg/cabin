@@ -39,6 +39,7 @@ pub(super) fn init(args: &InitArgs, reporter: Reporter) -> Result<()> {
     let request = scaffold::ScaffoldRequest::new(&cwd)
         .with_name(args.name.as_deref())
         .with_kind(kind)
+        .with_c(args.c)
         .with_modules(args.modules)
         .with_gitignore(true);
     let report = scaffold::scaffold(request)?;
@@ -76,6 +77,7 @@ pub(super) fn new(args: &NewArgs, reporter: Reporter) -> Result<()> {
     let request = scaffold::ScaffoldRequest::new(&target)
         .with_name(args.name.as_deref())
         .with_kind(kind)
+        .with_c(args.c)
         .with_modules(args.modules)
         .with_gitignore(true);
     match scaffold::scaffold(request) {

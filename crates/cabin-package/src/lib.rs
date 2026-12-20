@@ -10,10 +10,9 @@
 //!   A package that declares `[package.upstream]` is archived as a
 //!   recipe instead: its manifest, its declared patches and its root
 //!   build script, and none of its source tree.
-//! - `cabin init` and `cabin new`: a minimal `cabin.toml` plus a
-//!   binary or library C++ source tree are generated at a target
-//!   directory through the shared [`scaffold`] entry point so both CLI
-//!   surfaces produce byte-identical layouts.
+//! - `cabin init` and `cabin new` share the [`scaffold`] entry point to
+//!   generate identical manifests and sources for a C or C++ binary or
+//!   library.
 //!
 //! Crate boundaries:
 //! - this crate must not mutate any registry, run the resolver,
