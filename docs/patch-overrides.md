@@ -185,10 +185,25 @@ provenance = "user-config"
 ```
 
 Old lockfiles without these arrays remain valid (the parser treats the missing fields as empty).
-Under `--locked`, if the recorded arrays differ from the active policy, the resolver errors with
-`--locked cannot be used because active patch / source-replacement policy differs from <lockfile>;
-re-run without --locked, or run cabin update when nothing is left to resolve, to refresh the
-record`.
+When preparing dependencies with `--locked` or `--frozen`, Cabin rejects a lockfile whose
+arrays differ from the active policy.  To refresh it, omit both flags and keep the same policy.
+Include the required packages and features.  Run `cabin resolve` for regular dependencies.
+For example, if a locked install needs an optional dependency enabled by `ssl`, use
+`cabin resolve --features ssl` to keep its lockfile entry.  To keep dev dependencies that
+`cabin resolve` would omit, run `cabin test` for tests or `cabin build --example <name>`
+for an example.
+
+These commands leave the lockfile alone if the selected packages and features have no
+versioned dependencies left to resolve.  If `--no-default-features` disabled the only
+versioned dependency, omit that option on the command that includes it.
+
+[`cabin update`](lockfile.md#cabin-update) refreshes only the policy when its own selection
+has no versioned dependencies left to resolve.  It enables default features and may change
+locked versions whenever it has dependencies to resolve.
+
+[`cabin install --path`](installing-programs.md#the-lockfile) never writes the lockfile and
+ignores project configuration files.  For a locked install, refresh the lockfile without any
+patches or source replacements from those files.
 
 ## Metadata view
 
