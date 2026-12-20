@@ -25,6 +25,8 @@ mod lowering;
 mod scopes;
 #[cfg_attr(verus_only, verus::untrusted)]
 mod sources;
+#[vstd::prelude::verus_verify]
+mod std_module;
 
 pub use build_dependencies::{
     BuildScriptInputs, build_script_inputs, select_build_dependency_targets,
@@ -320,6 +322,16 @@ pub struct PlanRequest<'a> {
     /// How the C++ compiler builds C++ modules, or why it cannot.
     /// Read only when a planned target declares or imports one.
     pub modules: Result<cabin_driver::ModuleSupport, String>,
+    /// Discover the installed standard module for compiles with the given
+    /// [`cabin_driver::std_module::settings`] in Ninja's working directory.
+    /// Read only when a planned target enables `import-std`.
+    pub std_module: fn(
+        cabin_driver::ModuleFormat,
+        &CompileAction,
+        &camino::Utf8Path,
+    ) -> Result<cabin_driver::std_module::StdModule, String>,
+    /// Does this C++ compile select the library used by the standard module?
+    pub std_runtime: fn(cabin_driver::ModuleFormat, &[String], &camino::Utf8Path) -> bool,
     /// How each language's compiler precompiles a header
     /// ([`crate::pch_formats`]); `None` under `--no-pch`, when no
     /// compile reads one or names one.
@@ -729,6 +741,32 @@ fn emit_actions(
     // The file a dependent's link takes for each target, which for a
     // Windows shared library is its import library.
     let mut output_for_target: HashMap<TargetId, Utf8PathBuf> = HashMap::new();
+    let mut std_providers = Vec::new();
+    let module_format = req.modules.as_ref().ok().map(|support| support.format);
+    let uses_std = topo
+        .iter()
+        .any(|tid| lookup_target(tid, req.graph).is_ok_and(|target| target.language.import_std));
+    // Tool discovery and the working directory are fixed for this plan,
+    // so each distinct C++ command needs one probe.
+    let mut std_modules: HashMap<Vec<String>, cabin_driver::std_module::StdModule> = HashMap::new();
+    let mut runtimes: HashMap<Vec<String>, bool> = HashMap::new();
+    // Each static library with a C++ command behind its objects.
+    let mut library_commands: Vec<(Utf8PathBuf, Vec<String>)> = Vec::new();
+    let mut compatible_runtime = |needed: &[std_module::Request],
+                                  own: &[Vec<String>],
+                                  libraries: &[(Utf8PathBuf, Vec<String>)],
+                                  libs: &[Utf8PathBuf]| {
+        needed.is_empty()
+            || module_format.is_some_and(|format| {
+                own.iter()
+                    .chain(std_module::library_commands(libraries, libs))
+                    .all(|command| {
+                        *runtimes
+                            .entry(command.clone())
+                            .or_insert_with_key(|argv| (req.std_runtime)(format, argv, profile_dir))
+                    })
+            })
+    };
     let mut shared_libraries: HashMap<TargetId, Vec<Utf8PathBuf>> = HashMap::new();
     let mut plugins: HashMap<TargetId, Vec<(String, Utf8PathBuf)>> = HashMap::new();
     // Per-target source-language manifest, including transitive
@@ -925,6 +963,7 @@ fn emit_actions(
         let object = module
             .or(prepared.first())
             .map_or_else(|| &assembly[0].object, |source| &source.object);
+        let first_violation = standard_violations.len();
         let collected = collect_interface(
             tid,
             &target.include_dirs,
@@ -1026,7 +1065,7 @@ fn emit_actions(
             cabin_core::GnuExtensions::On => true,
             cabin_core::GnuExtensions::IfAvailable => req.dialect == Dialect::GnuLike,
         };
-        let module_dependencies: Vec<(Utf8PathBuf, bool)> =
+        let mut module_dependencies: Vec<(Utf8PathBuf, bool)> =
             dependencies_of(tid, &resolved_deps, req)
                 .into_iter()
                 .filter_map(|dep| {
@@ -1041,6 +1080,13 @@ fn emit_actions(
                 .join(crate::layout::OBJECT_DIR)
                 .join(format!("{}+{file}", target.name))
         };
+        let unsupported = |reason: &str| BuildError::ModulesUnsupported {
+            target: format_target_id(tid, req.graph),
+            reason: reason.to_owned(),
+        };
+        let support = || req.modules.as_ref().map_err(|e| unsupported(e));
+        let mut std_object: Option<Utf8PathBuf> = None;
+        let mut commands: Vec<Vec<String>> = Vec::new();
         let mut units: Vec<CollateUnit> = Vec::new();
         let mut objects: Vec<Utf8PathBuf> = Vec::with_capacity(prepared.len());
         // Each set of compile flags the target's compiles of a language
@@ -1193,6 +1239,57 @@ fn emit_actions(
                 pch: None,
                 description: format!("{} {}", dispatch.description_tag, ps.object),
             };
+            if uses_std && ps.language == SourceLanguage::Cxx {
+                if std_module::request(target.language.import_std, standard, std_object.is_some())
+                    .map_err(unsupported)?
+                {
+                    std_module::validate(&standard_violations[first_violation..], &ps.object)?;
+                    let support = req.modules.as_ref().map_err(|_| {
+                        unsupported(
+                            "`import std;` needs LLVM Clang 18.1.2 or later (not Apple Clang) with \
+                             matching libc++ and `clang-scan-deps` installed beside the compiler",
+                        )
+                    })?;
+                    let shared = cabin_driver::std_module::settings(
+                        compile.clone(),
+                        req.dialect == Dialect::GnuLike && !windows,
+                    );
+                    let command = cabin_driver::lower::gnu_probe_argv(&shared);
+                    let provider = if let Some(known) = std_modules.get(&command) {
+                        known.clone()
+                    } else {
+                        let found = (req.std_module)(support.format, &shared, profile_dir)
+                            .map_err(|e| unsupported(&e))?;
+                        std_modules.insert(command, found.clone());
+                        found
+                    };
+                    let object = crate::layout::std_module_object(
+                        profile_dir,
+                        req.build_context,
+                        req.dialect,
+                        &provider.identity,
+                    );
+                    let action = cabin_driver::std_module::compile(
+                        provider,
+                        shared,
+                        object.clone(),
+                        depfile_path(&object),
+                    );
+                    std_module::attach(
+                        &mut actions,
+                        &mut module_dependencies,
+                        support,
+                        action,
+                        cabin_driver::lower::module_standard(standard, gnu_extensions),
+                    )
+                    .map_err(|path| BuildError::ModuleMapPath { path })?;
+                    std_object = Some(object);
+                }
+                let command = cabin_driver::lower::gnu_probe_argv(&compile);
+                if !commands.contains(&command) {
+                    commands.push(command);
+                }
+            }
             let importable = ps.importable;
             let Some(modular) = sources::needs_scan(standard, ps, module, &module_dependencies)
             else {
@@ -1349,18 +1446,11 @@ fn emit_actions(
                 }
             }
             let scan = if modular {
-                let support =
-                    req.modules
-                        .as_ref()
-                        .map_err(|reason| BuildError::ModulesUnsupported {
-                            target: format_target_id(tid, req.graph),
-                            reason: reason.clone(),
-                        })?;
                 Some(
                     sources::prepare_scan(
                         &mut compile,
                         &mut units,
-                        support,
+                        support()?,
                         importable,
                         collated("modules.dd"),
                     )
@@ -1427,10 +1517,10 @@ fn emit_actions(
         // With nothing to scan, a target still collates what two
         // dependencies declare: only that reports a module name both
         // of them declare.
+        let mut collation = None;
         let needed = !units.is_empty() || module_dependencies.len() > 1;
         if let (true, Ok(support)) = (needed, &req.modules) {
-            let standard = cabin_core::effective_cxx(&pkg_standards, target)
-                .map_or("", |effective| effective.standard.as_str());
+            collation = Some(actions.len());
             let table = collated("modules.json");
             let dyndep = collated("modules.dd");
             let name = format_target_id(tid, req.graph);
@@ -1448,11 +1538,15 @@ fn emit_actions(
             );
             actions.push(BuildAction::Collate(CollateAction {
                 format: support.format,
-                standard: if gnu_extensions {
-                    standard.replacen("c++", "gnu++", 1)
-                } else {
-                    standard.to_owned()
-                },
+                standard: cabin_core::effective_cxx(&pkg_standards, target).map_or_else(
+                    String::new,
+                    |effective| {
+                        cabin_driver::lower::module_standard(
+                            LanguageStandard::Cxx(effective.standard),
+                            gnu_extensions,
+                        )
+                    },
+                ),
                 dependencies: module_dependencies,
                 dyndep,
                 table,
@@ -1511,10 +1605,14 @@ fn emit_actions(
         let mut languages_here = linked_through.clone();
         languages_here.extend(prepared.iter().map(|p| p.language));
 
+        let collation = collation.map(|index| &actions[index]);
         match target.kind {
             TargetKind::Library => {
                 let lib_path =
                     pkg_build_dir.join(req.dialect.static_library_name(target.name.as_str()));
+                let needed = std_module::requests(std_object, &[], &std_providers, collation);
+                std_module::archive(&mut std_providers, &lib_path, needed);
+                library_commands.extend(commands.into_iter().map(|c| (lib_path.clone(), c)));
                 let archive = ArchiveAction {
                     archiver: req.toolchain.ar.path().to_path_buf(),
                     windows_rsp_quoting: req.archiver_windows_rsp_quoting,
@@ -1581,6 +1679,27 @@ fn emit_actions(
                     &output_for_target,
                     !apple,
                 ));
+                let needed =
+                    std_module::requests(std_object, &lib_paths, &std_providers, collation);
+                let compatible =
+                    compatible_runtime(&needed, &commands, &library_commands, &lib_paths);
+                let chosen = std_module::link(
+                    &mut objects,
+                    &needed,
+                    module_format,
+                    &mut link_arguments,
+                    compatible,
+                );
+                let linked_std = chosen.unwrap_or_else(|reason| {
+                    standard_violations.push(StandardViolation {
+                        object: exe_path.clone(),
+                        error: PlannedStandardError::StdModuleLink {
+                            target: format_target_id(tid, req.graph),
+                            reason,
+                        },
+                    });
+                    None
+                });
                 let (link_libs, frameworks) = collect_link_names(
                     tid,
                     script.map(|script| &script.flags),
@@ -1665,6 +1784,13 @@ fn emit_actions(
                 // link takes a plugin.
                 let import_library = link.import_library().filter(|_| !plugin);
                 let linked_as = import_library.unwrap_or(&exe_path).clone();
+                std_module::shared(
+                    &mut std_providers,
+                    target.kind,
+                    module.is_some(),
+                    collation,
+                    linked_std,
+                );
                 sources::finish_link(&mut actions, link, lib_paths);
                 output_for_target.insert(tid.clone(), linked_as);
                 // In the order of `deps`, which the manifest keeps.
@@ -1764,7 +1890,7 @@ fn emit_actions(
             let links_cxx = target_languages
                 .get(tid)
                 .is_some_and(|languages| languages.contains(&SourceLanguage::Cxx));
-            let export = library_export(
+            let mut export = library_export(
                 tid,
                 &resolved_deps,
                 req,
@@ -1772,6 +1898,27 @@ fn emit_actions(
                 &module_tables,
                 links_cxx,
             )?;
+            let needed = std_module::requests(None, &export.libraries, &std_providers, None);
+            let compatible = compatible_runtime(&needed, &[], &library_commands, &export.libraries);
+            let companion = std_module::companion(&needed, compatible).map_err(|reason| {
+                BuildError::PlannedStandard(PlannedStandardError::StdModuleLink {
+                    target: format_target_id(tid, req.graph),
+                    reason,
+                })
+            })?;
+            if let Some(object) = companion {
+                // '+' is outside the target-name grammar. Share the first
+                // archive across all selected exports using this provider.
+                let name = req.dialect.static_library_name(&format!("{}+std", tid.1));
+                let output = object.with_file_name(name);
+                export.libraries.push(std_module::install_archive(
+                    &mut actions,
+                    object,
+                    output,
+                    req.toolchain.ar.path().to_path_buf(),
+                    req.archiver_windows_rsp_quoting,
+                ));
+            }
             for file in &export.libraries {
                 if !default_outputs.contains(file) {
                     default_outputs.push(file.clone());

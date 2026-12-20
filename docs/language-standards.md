@@ -299,7 +299,9 @@ A target's effective `gnu-extensions` contributes a line only when `true` or `"i
 the default moves nothing.  The two values contribute the same line, because they lower to the
 same command on every dialect where `true` builds; on the MSVC dialect `"if-available"` still moves
 the fingerprint away from `false`, which lowers the same, because the fingerprint hashes the
-requested tools rather than the compiler detected for them.
+requested tools rather than the compiler detected for them. Enabling
+[`import-std`](targets.md#importing-the-standard-library) also adds a line
+for that target. The installed library's paths stay out of the fingerprint.
 
 ## Metadata
 
@@ -329,7 +331,8 @@ reports no entry at all - there is no built-in default.  A workspace-inherited v
 standards alike.  `interface_*` keys appear only on `library` / `shared-library` / `header-only` targets; their
 `requirement` is the `{ min, max }` pair (an explicit `"none"` reports as the string `"none"`),
 with `max` present exactly when the requirement is bounded.  `gnu_extensions` is the target's
-effective value as declared - `true` or `"if-available"` - and is omitted when `false`.  The block
+effective value as declared - `true` or `"if-available"` - and is omitted when `false`.
+`import_std` appears only on targets that enable it. The block
 is deterministic and additive to the stable metadata contract.
 
 `cabin package` / `cabin publish` preserve manifest-declared standard fields in the canonical

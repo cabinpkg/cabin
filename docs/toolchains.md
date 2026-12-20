@@ -531,11 +531,20 @@ A compiler or linker that cannot start, crashes, is killed, or runs past the 60-
 an error, not a *no*; a probe program that crashes is a *no*.  A probe builds in a fresh directory beneath the build's and removes it, and nothing is
 cached, so every probe asks the current toolchain.
 
-One command path probes today.  When `cabin build`, `run`, or `test` fails with a configured sysroot
+When `cabin build`, `run`, or `test` fails with a configured sysroot
 (`--sysroot` or `[sysroot]`), Cabin builds a minimal program with each link driver of the plan and
 the flags of one of its compiles, and adds a `help:` naming the sysroot when the program compiles
-but does not link, or does not compile.  A build that succeeds, a detected Apple SDK, and every
-other command run no probe.
+but does not link, or does not compile. A build that succeeds or uses a detected Apple SDK
+skips this link probe.
+
+When planning a target that enables [`import-std`](targets.md#importing-the-standard-library),
+Cabin asks the C++ driver to preprocess `<version>` with the target's settings and locate
+the selected library's module metadata. Cabin compares the macros from `<version>` with
+and without the module's extra include directories. Use headers and module sources from
+the same installation. Matching macros alone cannot tell whether those directories
+override other headers such as `<vector>`. Cabin also asks the compiler which headers
+the module uses, so adding a header earlier in the search path can rebuild `std` even
+when the old header hasn't changed.
 
 ## Build configuration fingerprint
 
@@ -551,7 +560,7 @@ folds in:
 | target                   | the `--target` triple; absent for a build-machine build                                 |
 | sysroot                  | the `--sysroot` or `[sysroot]` value as written; absent for none or a detected Apple SDK |
 | build-flags              | `defines`, `include-dirs`, `cflags`, `cxxflags`, `ldflags`, `link-libs`, `frameworks`, plus language-neutral compile args from the environment |
-| language-standards       | The effective C / C++ standards (package level plus every target, implementation and interface values).  Provenance labels are excluded - only the values move the fingerprint. |
+| language-standards       | The effective C / C++ standards (package level plus every target, implementation and interface values), GNU extension mode and each target's `import-std` setting. Only the values affect the fingerprint. |
 | interface-defines        | Every target's `interface-defines` entries and each [platform-conditional](targets.md#platform-conditional-interface-defines) entry with its condition, as declared |
 | instruction-sets         | Every target's per-source [`instruction-sets`](targets.md#per-source-instruction-sets), as declared |
 | fp-contract              | Every target's [`fp-contract`](targets.md#floating-point-contraction) setting |

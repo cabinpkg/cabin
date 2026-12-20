@@ -75,7 +75,8 @@ pub enum CollateError {
     },
 
     #[error(
-        "`{source_file}` imports the module `{module}`, which neither `{target}` nor a target it depends on declares"
+        "`{source_file}` imports the module `{module}`, which neither `{target}` nor a target it depends on declares{}",
+        import_hint(.module)
     )]
     NotDeclared {
         source_file: String,
@@ -106,6 +107,16 @@ pub enum CollateError {
 
     #[error("the modules of `{target}` import each other in a cycle: {cycle}")]
     Cycle { target: String, cycle: String },
+
+    #[error(
+        "the installed standard module source `{source_file}` declares `{module}`, expected `std`"
+    )]
+    WrongStd { source_file: String, module: String },
+
+    #[error(
+        "`{target}` imports incompatible `std` modules, directly or through a named module. Use the same compiler flags for their providers"
+    )]
+    IncompatibleStd { target: String },
 }
 
 /// What a collation is asked: a [`CollateAction`], as the build file
@@ -977,6 +988,39 @@ fn read_inputs<E, S: Fn(&str) -> Result<Scan, E>, T: Fn(&str) -> Result<Table, E
     }
 }
 
+spec fn checked_std_name(target: Seq<char>, scanned: Seq<Scanned>, wrong: Option<(&str, &str)>) -> bool {
+    match wrong {
+        None => forall|i: int| 0 <= i < scanned.len() && target == "std"@
+            && (#[trigger] scanned[i]).declares is Some ==> scanned[i].declares.unwrap().0@ == "std"@,
+        Some((source, name)) => target == "std"@ && name@ != "std"@
+            && exists|i: int| 0 <= i < scanned.len()
+                && (#[trigger] scanned[i]).unit.source@ == source@
+                && scanned[i].declares is Some && scanned[i].declares.unwrap().0@ == name@,
+    }
+}
+
+/// The planner names user targets `package:target` and the single
+/// installed provider `std`. Only its scan can confirm the metadata.
+fn wrong_std<'a>(target: &str, scanned: &'a [Scanned]) -> (wrong: Option<(&'a str, &'a str)>)
+    ensures checked_std_name(target@, scanned@, wrong),
+{
+    if target == "std" {
+        for unit in iter: scanned
+            invariant
+                target@ == "std"@,
+                forall|i: int| 0 <= i < iter.index() && (#[trigger] scanned@[i]).declares is Some
+                    ==> scanned@[i].declares.unwrap().0@ == "std"@,
+        {
+            let Some((name, _)) = &unit.declares else { continue; };
+            if name.as_str() != "std" {
+                assert(scanned@[iter.index()].unit.source@ == unit.unit.source@);
+                return Some((unit.unit.source.as_str(), name.as_str()));
+            }
+        }
+    }
+    None
+}
+
 } // verus!
 
 /// Collate the scans the request file at `request` names.  Every
@@ -1083,10 +1127,100 @@ enum Refusal<'a> {
     StandardMismatch(&'a Table),
 }
 
+fn import_hint(module: &str) -> (hint: &'static str)
+    ensures hint@ == if module@ == "std"@ {
+        "; with LLVM Clang and libc++, set `import-std = true` on the importing target"@
+    } else { ""@ },
+{
+    if module == "std" {
+        "; with LLVM Clang and libc++, set `import-std = true` on the importing target"
+    } else {
+        ""
+    }
+}
+
 struct Issue<'a> {
     source: &'a str,
     module: &'a str,
     refusal: Refusal<'a>,
+}
+
+/// A private `std` interface can occur in a dependency's nested reads
+/// without a corresponding declaration in this target's tables. Local
+/// declarations have their own row in the same collation.
+spec fn agrees_with(import: Import, path: Option<Seq<char>>) -> bool {
+    &&& import.module@ == "std"@ ==> path == Some(import.interface@)
+    &&& import.declared matches Declared::There(table)
+        ==> (named_value(table, "std"@) matches Some(p) ==> path == Some(p@))
+}
+
+spec fn agrees(rows: Seq<Vec<Import>>, path: Option<Seq<char>>) -> bool {
+    forall|i: int, k: int| 0 <= i < rows.len() && 0 <= k < rows[i]@.len()
+        ==> agrees_with(#[trigger] rows[i]@[k], path)
+}
+
+spec fn one_std(rows: Seq<Vec<Import>>) -> bool {
+    exists|path: Option<Seq<char>>| #[trigger] agrees(rows, path)
+}
+
+/// Do not let the order of imports decide which interface survives
+/// in the compiler map and dyndep file.
+fn compatible_std(rows: &[Vec<Import>]) -> (ok: bool)
+    ensures tables_sound(rows@) ==> ok == one_std(rows@),
+{
+    let name = "std".to_owned();
+    let mut first: Option<&str> = None;
+    let ghost mut selected: Option<Seq<char>> = None;
+    for row in outer: rows
+        invariant
+            name@ == "std"@,
+            tables_sound(rows@) ==> {
+                &&& selected == match first { Some(p) => Some(p@), None => None }
+                &&& forall|p: Option<Seq<char>>| #[trigger] agrees(rows@, p) && selected is Some ==> p == selected
+                &&& forall|i: int, k: int| 0 <= i < outer.index() && 0 <= k < rows@[i]@.len()
+                    ==> agrees_with(#[trigger] rows@[i]@[k], selected)
+            },
+    {
+        for import in inner: row
+            invariant
+                name@ == "std"@,
+                0 <= outer.index() < rows@.len(),
+                *row == rows@[outer.index()],
+                tables_sound(rows@) ==> {
+                    &&& selected == match first { Some(p) => Some(p@), None => None }
+                    &&& forall|p: Option<Seq<char>>| #[trigger] agrees(rows@, p) && selected is Some ==> p == selected
+                    &&& forall|i: int, k: int| 0 <= i < outer.index() && 0 <= k < rows@[i]@.len()
+                        ==> agrees_with(#[trigger] rows@[i]@[k], selected)
+                    &&& forall|k: int| 0 <= k < inner.index()
+                        ==> agrees_with(#[trigger] row@[k], selected)
+                },
+        {
+            assert(*import == rows@[outer.index()]@[inner.index()]);
+            let nested = if let Declared::There(table) = import.declared {
+                proof { lemma_text_order(); }
+                assert(tables_sound(rows@) ==> btree_map_inv(table));
+                lookup(table, &name)
+            } else {
+                None
+            };
+            let path = match (import.module == "std", nested) {
+                (true, Some(p)) if p.as_str() != import.interface => return false,
+                (true, _) => import.interface,
+                (false, Some(p)) => p.as_str(),
+                (false, None) => continue,
+            };
+            if let Some(old) = first {
+                if old != path {
+                    return false;
+                }
+            } else {
+                proof { selected = Some(path@); }
+                first = Some(path);
+            }
+        }
+    }
+    assert(tables_sound(rows@) ==> agrees(rows@, selected));
+    true
 }
 
 impl<'a> Collation<'a, '_> {
@@ -1273,19 +1407,26 @@ impl<'a> Collation<'a, '_> {
         &&& dependency_index(&local.own, tables, tables.len() as int, self.theirs)
     }
 
-    spec fn accounts_for(&self, answer: Result<ReadMaps, Failure<Issue>>) -> bool {
+    spec fn accounts_for(&self, answer: Result<ReadMaps, ReadFailure>) -> bool {
         exists|imports: Seq<Vec<Import>>, issues: Seq<Option<Issue>>|
             #[trigger] self.scanned_inputs(imports, issues)
-            && tables_sound(imports) && resolved(imports, issues, answer)
+            && tables_sound(imports) && match answer {
+                Ok(maps) => one_std(imports) && resolved(imports, issues, Ok(maps)),
+                Err(ReadFailure::Resolve(e)) => resolved(imports, issues, Err(e)),
+                Err(ReadFailure::IncompatibleStd) => !one_std(imports)
+                    && exists|maps: ReadMaps| #[trigger] resolved(imports, issues, Ok(maps)),
+                _ => false,
+            }
     }
 
     /// Each successful lookup of a local declaration identifies a
     /// scanned source. Every such source contributes exactly one row.
-    fn reads(&self) -> (answer: Result<ReadMaps, Failure<Issue<'a>>>)
+    fn reads(&self) -> (answer: Result<ReadMaps, ReadFailure<'a>>)
         ensures
             self.sound() ==> self.accounts_for(answer),
+            answer matches Err(e) ==> (e is Resolve || e is IncompatibleStd),
             answer matches Ok(maps) ==> maps@.len() == self.scanned@.len(),
-            answer matches Err(Failure::Cycle(c)) ==> forall|i: int|
+            answer matches Err(ReadFailure::Resolve(Failure::Cycle(c))) ==> forall|i: int|
                 0 <= i < c@.len() ==> #[trigger] c@[i] < self.scanned@.len(),
     {
         let mut imports: Vec<Vec<Import>> = Vec::with_capacity(self.scanned.len());
@@ -1318,13 +1459,24 @@ impl<'a> Collation<'a, '_> {
         // Exact interfaces (named) additionally rely on the planner supplying
         // every declaring dependency's table, written for this plan. A stale
         // nested entry need not name the interface of its declaration.
-        resolve(&imports, issues).expect("one row per source and valid local indices")
+        let ghost diagnostics = issues@;
+        match resolve(&imports, issues).expect("one row per source and valid local indices") {
+            Ok(maps) if compatible_std(&imports) => Ok(maps),
+            Ok(_maps) => {
+                assert(resolved(imports@, diagnostics, Ok(_maps)));
+                assert(exists|maps: ReadMaps| #[trigger] resolved(imports@, diagnostics, Ok(maps)));
+                Err(ReadFailure::IncompatibleStd)
+            },
+            Err(e) => Err(ReadFailure::Resolve(e)),
+        }
     }
 }
 
 enum ReadFailure<'a> {
     Duplicate((&'a String, &'a str, &'a str)),
     Resolve(Failure<Issue<'a>>),
+    IncompatibleStd,
+    WrongStd(&'a str, &'a str),
 }
 
 spec fn valid_imports(tables: Seq<(Table, bool)>) -> bool {
@@ -1337,18 +1489,19 @@ spec fn answers(
     request: &Request, local: &Local, tables: Seq<(Table, bool)>,
     answer: Result<ReadMaps, ReadFailure>,
 ) -> bool {
-    valid_tables(&local.own, tables) ==> match answer {
+    &&& checked_std_name(request.target@, local.scanned@, match answer {
+        Err(ReadFailure::WrongStd(source, name)) => Some((source, name)),
+        _ => None,
+    })
+    &&& valid_tables(&local.own, tables) ==> match answer {
+        Err(ReadFailure::WrongStd(..)) => true,
         Err(ReadFailure::Duplicate(error)) =>
             exists|target: &str| #[trigger] target@ == request.target@
                 && first_duplicate(target, &local.own, tables, error),
         _ => exists|c: Collation| #[trigger] c.for_inputs(request, local, tables)
             && (local_sound(&local.own, local.scanned@) && valid_imports(tables) ==> {
                 &&& c.sound()
-                &&& match answer {
-                    Ok(maps) => c.accounts_for(Ok(maps)),
-                    Err(ReadFailure::Resolve(e)) => c.accounts_for(Err(e)),
-                    _ => false,
-                }
+                &&& c.accounts_for(answer)
             }),
     }
 }
@@ -1364,6 +1517,9 @@ fn module_reads<'a>(
             0 <= i < c@.len() ==> #[trigger] c@[i] < local.scanned@.len(),
         answers(request, local, tables@, answer),
 {
+    if let Some((source, name)) = wrong_std(request.target.as_str(), &local.scanned) {
+        return Err(ReadFailure::WrongStd(source, name));
+    }
     let theirs = match index_dependencies(request.target.as_str(), &local.own, tables) {
         Ok(providers) => providers,
         Err(error) => return Err(ReadFailure::Duplicate(error)),
@@ -1388,10 +1544,7 @@ fn module_reads<'a>(
             }
         }
     }
-    match collation.reads() {
-        Ok(maps) => Ok(maps),
-        Err(error) => Err(ReadFailure::Resolve(error)),
-    }
+    collation.reads()
 }
 
 spec fn in_bounds(error: ReadFailure, scanned: Seq<Scanned>) -> bool {
@@ -1472,6 +1625,17 @@ fn request_reads<
 impl ReadFailure<'_> {
     fn diagnostic(self, request: &Request, scanned: &[Scanned<'_>]) -> CollateError {
         let error = match self {
+            Self::WrongStd(source_file, module) => {
+                return CollateError::WrongStd {
+                    source_file: source_file.to_owned(),
+                    module: module.to_owned(),
+                };
+            }
+            Self::IncompatibleStd => {
+                return CollateError::IncompatibleStd {
+                    target: request.target.clone(),
+                };
+            }
             Self::Duplicate((module, first, second)) => {
                 return CollateError::DeclaredTwice {
                     module: module.clone(),
@@ -1830,6 +1994,77 @@ build /greet/plain.cc.o: dyndep
 build /app/main.cc.o: dyndep | /base/base.cppm.o.pcm /greet/greet.cppm.o.pcm /greet/part.cppm.o.pcm
 "
         );
+    }
+
+    #[test]
+    fn undeclared_std_advice_identifies_supported_toolchains() {
+        let dir = TempDir::new().unwrap();
+        let mut action = target(&dir, "app", &[("main.cc", None, &["std"])], &[]);
+        for format in [ModuleFormat::Clang, ModuleFormat::Gcc, ModuleFormat::Msvc] {
+            action.format = format;
+            let error = collate(&dir, &action).unwrap_err().to_string();
+            assert!(error.contains("LLVM Clang and libc++"), "{error}");
+            assert!(error.contains("import-std = true"), "{error}");
+        }
+    }
+
+    #[test]
+    fn private_std_reads_must_agree_with_direct_and_other_private_reads() {
+        let dir = TempDir::new().unwrap();
+        for (vendor, lib) in [("a", "one"), ("b", "two")] {
+            let mut provider = target(&dir, vendor, &[("std.cppm", Some("std"), &[])], &[]);
+            provider.target = "std".to_owned();
+            collate(&dir, &provider).unwrap();
+            let library = target(
+                &dir,
+                lib,
+                &[("lib.cppm", Some(lib), &["std"])],
+                &[(vendor, true)],
+            );
+            collate(&dir, &library).unwrap();
+        }
+        let app = |imports: &[&str], deps: &[(&str, bool)]| {
+            let action = target(&dir, "app", &[("main.cc", None, imports)], deps);
+            collate(&dir, &action)
+        };
+        let both = [("one", true), ("two", true)];
+        assert!(
+            app(&["std"], &both)
+                .unwrap_err()
+                .to_string()
+                .contains("import-std = true")
+        );
+        assert!(matches!(
+            app(&["one", "two", "std"], &both),
+            Err(CollateError::NotDeclared { .. })
+        ));
+        let cycle = target(
+            &dir,
+            "cycle",
+            &[("self.cppm", Some("self"), &["one", "two", "self"])],
+            &both,
+        );
+        assert!(matches!(
+            collate(&dir, &cycle),
+            Err(CollateError::Cycle { .. })
+        ));
+        assert!(matches!(
+            app(&["one", "two"], &both),
+            Err(CollateError::IncompatibleStd { .. })
+        ));
+        for imports in [["std", "one"], ["one", "std"]] {
+            assert!(matches!(
+                app(&imports, &[("one", true), ("b", true)]),
+                Err(CollateError::IncompatibleStd { .. })
+            ));
+            app(&imports, &[("one", true), ("a", true)]).unwrap();
+        }
+        let nested = BTreeMap::from([("std".to_owned(), "b.pcm".to_owned())]);
+        assert!(!compatible_std(&[vec![Import {
+            module: "std",
+            interface: "a.pcm",
+            declared: Declared::There(&nested),
+        }]]));
     }
 
     /// What a collation would not change it does not write, so Ninja

@@ -49,6 +49,7 @@ pub trait ToolRunner: Sync {
 
 /// Captured output of one [`ToolRunner::run`] invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[vstd::prelude::verus_verify]
 pub struct RunOutput {
     pub status: i32,
     pub stdout: String,
@@ -126,9 +127,19 @@ fn run_process_with_timeout(
 
 /// Run `command`, whose program is `path`, and capture its output.
 pub(crate) fn run_command_with_timeout(
+    command: Command,
+    path: &Path,
+    timeout: Duration,
+) -> Result<RunOutput, RunError> {
+    // A probe must never wait for user input.
+    run_command_with_stdin(command, path, timeout, Stdio::null())
+}
+
+pub(crate) fn run_command_with_stdin(
     mut command: Command,
     path: &Path,
     timeout: Duration,
+    stdin: Stdio,
 ) -> Result<RunOutput, RunError> {
     let child = SharedChild::spawn(
         command
@@ -137,9 +148,7 @@ pub(crate) fn run_command_with_timeout(
             // binary can never read them from its environment.
             .env_remove(cabin_env::CABIN_REGISTRY_TOKEN)
             .env_remove(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN)
-            // A null stdin keeps a tool that reads stdin from waiting
-            // for user input.
-            .stdin(Stdio::null())
+            .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped()),
     )

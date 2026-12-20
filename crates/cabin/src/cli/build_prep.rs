@@ -1360,7 +1360,7 @@ pub(crate) fn build_prepared(
         &prepared.ninja_request(&plan_graph, jobs, reporter),
         locks,
     )?;
-    // The time a command reports covers the build scripts' steps too.
+    // Include any build scripts and module probes run under the build lock.
     if stepped {
         built.elapsed = started.elapsed();
     }
@@ -1467,6 +1467,8 @@ fn target_request<'a>(
         clang_cl: cabin_build::clang_cl_languages(&prepared.detection_report),
         gcc: cabin_build::gcc_languages(&prepared.detection_report),
         modules: cabin_toolchain::module_support(&prepared.detection_report),
+        std_module: cabin_toolchain::standard_module,
+        std_runtime: cabin_toolchain::standard_runtime,
         pch: (!prepared.no_pch).then(|| cabin_build::pch_formats(&prepared.detection_report)),
         enabled_features: Some(&prepared.enabled_features),
         enabled_optional_deps: Some(&prepared.enabled_optional_deps),
@@ -1528,6 +1530,8 @@ pub(crate) fn plan_build_context(
         clang_cl: cabin_build::clang_cl_languages(&context.detection_report),
         gcc: cabin_build::gcc_languages(&context.detection_report),
         modules: cabin_toolchain::module_support(&context.detection_report),
+        std_module: cabin_toolchain::standard_module,
+        std_runtime: cabin_toolchain::standard_runtime,
         pch: (!prepared.no_pch).then(|| cabin_build::pch_formats(&context.detection_report)),
         enabled_features: Some(&context.enabled_features),
         enabled_optional_deps: Some(&context.enabled_optional_deps),

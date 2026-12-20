@@ -273,6 +273,8 @@ fn plan_request<'a>(
         clang_cl: Vec::new(),
         gcc: Vec::new(),
         modules: Err("the test names none".to_owned()),
+        std_module: |_, _, _| panic!("the project did not request std"),
+        std_runtime: |_, _, _| panic!("the project did not link std"),
         pch: None,
         enabled_features: None,
         enabled_optional_deps: None,
@@ -728,6 +730,171 @@ fn compiler_wrapper_prefixes_c_compile_commands() {
     assert_eq!(compile.command[1], "/usr/bin/cc");
 }
 
+#[test]
+fn import_std_scans_only_cxx_and_separates_the_two_build_contexts() {
+    use cabin_core::{Checksum, CxxStandard, StandardDeclaration};
+    use cabin_driver::{ModuleFormat, ModuleSupport, std_module::StdModule};
+
+    let mut app = target("app", TargetKind::Executable, &["helper.c", "main.cc"], &[]);
+    app.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx23));
+    let package = Package::new(pkg_name("app"), version(), vec![app], vec![]).unwrap();
+    let mut graph = single_package_graph(package, "/abs/proj");
+    let tc = toolchain_with_cc();
+    let plain = plan(&plan_request(&graph, &tc, "/abs/proj/build")).unwrap();
+    assert!(compile_actions(&plain).iter().all(|c| c.modules.is_none()));
+
+    graph.packages[0].package.targets[0].language.import_std = true;
+    let mut req = plan_request(&graph, &tc, "/abs/proj/build");
+    req.modules = Err("no scanner".to_owned());
+    let missing = plan(&req).unwrap_err().to_string();
+    assert!(missing.contains("libc++") && missing.contains("clang-scan-deps"));
+    req.modules = Ok(ModuleSupport {
+        format: ModuleFormat::Clang,
+        scanner: Some("/llvm/bin/clang-scan-deps".into()),
+        scan_compiler: None,
+    });
+    req.clang_target = Some(req.platform.target.clone());
+    req.std_runtime = |_, _, _| true;
+    req.std_module = |format, compile, directory| {
+        assert_eq!(directory, "/abs/proj/build/dev");
+        assert_eq!(format, ModuleFormat::Clang);
+        assert!(compile.source.ends_with("main.cc"));
+        assert_eq!(compile.target.as_deref(), Some("x86_64-unknown-linux-gnu"));
+        Ok(StdModule {
+            identity: Checksum::of_bytes(b"toolchain"),
+            source: "/llvm/std.cppm".into(),
+            system_include_dirs: vec!["/llvm".into()],
+        })
+    };
+    let provider = |bg: BuildGraph| {
+        let compiles = compile_actions(&bg);
+        let object = |file: &str| {
+            compiles
+                .iter()
+                .find(|c| c.source.ends_with(file) && matches!(c.mode, CompileMode::Object))
+                .unwrap()
+        };
+        let user = object("main.cc");
+        assert!(object("helper.c").modules.is_none());
+        assert!(user.modules.is_some());
+        assert!(user.arguments.system_include_dirs.is_empty());
+        let std = object("std.cppm");
+        assert!(
+            std.arguments
+                .extra_flags
+                .windows(2)
+                .any(|pair| pair == ["-isystem", "/llvm"])
+        );
+        assert_eq!(std.target, user.target);
+        assert_eq!(std.standard, user.standard);
+        let link = link_action(&bg);
+        assert!(link.inputs.contains(&std.object));
+        assert!(link.arguments.iter().any(|arg| arg == "-stdlib=libc++"));
+        std.object.clone()
+    };
+    let target = provider(plan(&req).unwrap());
+    req.build_context = true;
+    assert_ne!(target, provider(plan(&req).unwrap()));
+
+    let mut same = graph.clone();
+    let mut other = same.packages[0].package.targets[0].clone();
+    other.name = target_name("other");
+    same.packages[0].package.targets.push(other);
+    req.graph = &same;
+    let shared = plan(&req).unwrap();
+    let writers = compile_actions(&shared);
+    let mut pair = writers.iter().filter(|c| c.source.ends_with("std.cppm"));
+    let (scan, object) = (pair.next().unwrap(), pair.next().unwrap());
+    assert!(pair.next().is_none());
+    let CompileMode::Scan { report, .. } = &scan.mode else {
+        panic!("missing provider scan")
+    };
+    let modules = object.modules.as_ref().unwrap();
+    let mut tables = shared.actions.iter().filter_map(|action| match action {
+        BuildAction::Collate(c) if c.target == "std" => Some(c),
+        _ => None,
+    });
+    let table = tables.next().unwrap();
+    assert!(tables.next().is_none());
+    assert_eq!(table.dyndep, modules.dyndep);
+    assert_eq!(table.units.len(), 1);
+    assert_eq!(&table.units[0].scan, report);
+    assert_eq!(table.units[0].map, modules.map);
+    assert_eq!(table.units[0].output, object.object);
+}
+
+/// Private settings of one target must not give a link two providers.
+#[test]
+fn import_std_ignores_settings_that_a_module_need_not_share() {
+    let mut graph = module_graph(cabin_core::CxxStandard::Cxx23);
+    let targets = &mut graph.packages[0].package.targets;
+    targets[0].kind = TargetKind::SharedLibrary;
+    targets[0].include_dirs = vec!["include".into()];
+    targets[0].defines = vec!["GREET=1".to_owned(), "_LIBCPP_X=1".to_owned()];
+    targets[1].defines = vec!["_LIBCPP_X=1".to_owned()];
+    targets[1].instruction_sets = [("src/main.cc".into(), vec![cabin_core::InstructionSet::Avx2])]
+        .into_iter()
+        .collect();
+    targets[1].fp_contract = Some(cabin_core::FpContract::Off);
+    targets[2].language = targets[1].language;
+    targets[2].defines = vec!["ALONE=1".to_owned()];
+    for target in targets {
+        target.language.import_std = true;
+    }
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, "/abs/proj/build");
+    req.modules = Ok(cabin_driver::ModuleSupport {
+        format: cabin_driver::ModuleFormat::Clang,
+        scanner: Some("/llvm/bin/clang-scan-deps".into()),
+        scan_compiler: None,
+    });
+    req.std_module = |_, compile, _| {
+        let command = cabin_driver::lower::gnu_probe_argv(compile).join(" ");
+        Ok(cabin_driver::std_module::StdModule {
+            identity: cabin_core::Checksum::of_bytes(command.as_bytes()),
+            source: "/llvm/std.cppm".into(),
+            system_include_dirs: vec![],
+        })
+    };
+    // The runtime check sees each source's own command: a header that its
+    // flags name can depend on its private settings.
+    req.std_runtime = |_, command, _| {
+        let own = ["-DGREET=1", "-mavx2", "-DALONE=1"];
+        command.iter().any(|word| own.contains(&word.as_str()))
+    };
+    let bg = plan(&req).unwrap();
+    crate::validate_planned_standards(&bg).unwrap();
+    let compiles = compile_actions(&bg);
+    let objects = |file: &str| -> Vec<_> {
+        compiles
+            .iter()
+            .filter(|c| c.source.ends_with(file) && matches!(c.mode, CompileMode::Object))
+            .map(|c| &c.arguments)
+            .collect()
+    };
+    // The linked pair shares one. The program without the macro needs its own.
+    let providers = objects("std.cppm");
+    assert_eq!(providers.len(), 2);
+    assert!(
+        providers
+            .iter()
+            .all(|std| std.pic && std.include_dirs.is_empty())
+    );
+    assert!(
+        providers
+            .iter()
+            .all(|std| std.instruction_sets.is_empty() && std.fp_contract.is_none())
+    );
+    let mut defines: Vec<_> = providers.iter().map(|std| std.defines.join(" ")).collect();
+    defines.sort();
+    assert_eq!(defines, ["", "_LIBCPP_X=1"]);
+    // The importers keep what is theirs.
+    let greet = objects("greet.cppm")[0];
+    assert!(greet.pic && greet.defines.len() == 2 && greet.include_dirs.len() == 1);
+    let main = objects("main.cc")[0];
+    assert!(!main.pic && !main.instruction_sets.is_empty() && main.fp_contract.is_some());
+}
+
 /// `multi` with a library that declares a module, a program that
 /// depends on it, and a program that does not, the first two as
 /// `standard`.
@@ -1100,7 +1267,7 @@ fn a_module_source_is_refused_where_it_cannot_be_built() {
     req.modules = Err("it is too old".to_owned());
     assert_eq!(
         plan(&req).unwrap_err().to_string(),
-        "`multi:greet` declares or imports C++ modules, which this toolchain cannot build: it is too old"
+        "`multi:greet` uses C++ modules, which this build does not support: it is too old"
     );
 
     let graph = module_graph(cabin_core::CxxStandard::Cxx17);
@@ -2438,6 +2605,23 @@ fn check_prunes_a_dependency_definition_conflict() {
     let bg = plan(&req).unwrap();
     let checked = crate::into_check_graph(bg, &[PathBuf::from("/abs/build/dev/packages/top")]);
     crate::validate_planned_standards(&checked).unwrap_err();
+
+    // The private provider keeps the C++ mode of an otherwise
+    // pruned dependency even without a user-authored module.
+    let mid = &mut graph.packages[2].package.targets[0];
+    mid.sources[1] = "src/use.cc".into();
+    mid.language.import_std = true;
+    let a = &mut graph.packages[0].package.targets[0];
+    a.interface_defines.clear();
+    a.language.cxx_standard = Some(cabin_core::StandardDeclaration::Declared(
+        cabin_core::CxxStandard::Cxx23,
+    ));
+    assert_matches!(
+        plan(&plan_request(&graph, &tc, "/abs/build")),
+        Err(BuildError::PlannedStandard(
+            PlannedStandardError::IncompatibleLanguageStandard(error)
+        )) if error.consumer == "mid:mid" && error.language == "C++"
+    );
 
     // Nor does a check gate on a selected target's assembly, which it
     // never assembles.

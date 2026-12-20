@@ -660,18 +660,45 @@ pub(crate) struct Locks {
     build_dir: cabin_build::gc::BuildDirLock,
 }
 
+/// Relative search paths in a module probe must resolve exactly as they
+/// do under Ninja, even on the first build of an empty output tree.
+pub(super) fn lock_for_probes(
+    graph: &cabin_workspace::PackageGraph,
+    root: &std::path::Path,
+    profile: &std::path::Path,
+    reporter: Reporter,
+) -> anyhow::Result<Option<Locks>> {
+    let settings = graph
+        .packages
+        .iter()
+        .flat_map(|p| &p.package.targets)
+        .map(|t| &t.language);
+    cabin_toolchain::needs_module_probe(settings)
+        .then(|| lock_directories(graph, root, profile, reporter))
+        .transpose()
+}
+
+pub(super) fn lock_directories(
+    graph: &cabin_workspace::PackageGraph,
+    root: &std::path::Path,
+    profile: &std::path::Path,
+    reporter: Reporter,
+) -> anyhow::Result<Locks> {
+    let build_dir = crate::cli::gc::lock_shared(root, &graph.root_dir, reporter)?;
+    Ok(Locks {
+        _tree: crate::cli::gc::lock_tree(profile, reporter)?,
+        build_dir,
+    })
+}
+
 /// Lock the build directory and the profile directory `req` builds in.
 ///
 /// # Errors
 /// What [`crate::cli::gc::lock_shared`] and
 /// [`crate::cli::gc::lock_tree`] return.
 pub(crate) fn lock(req: &NinjaInvocationRequest<'_>) -> anyhow::Result<Locks> {
-    let build_dir = crate::cli::gc::lock_shared(req.build_root, &req.graph.root_dir, req.reporter)?;
     let profile_build_root = cabin_build::layout::profile_dir(req.build_dir, &req.profile.name);
-    Ok(Locks {
-        _tree: crate::cli::gc::lock_tree(&profile_build_root, req.reporter)?,
-        build_dir,
-    })
+    lock_directories(req.graph, req.build_root, &profile_build_root, req.reporter)
 }
 
 /// Write `build.ninja` + `compile_commands.json` for the planned graph

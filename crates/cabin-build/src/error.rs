@@ -317,9 +317,7 @@ pub enum BuildError {
     )]
     UnrecognizedSourceExtension { target: String, path: Utf8PathBuf },
 
-    #[error(
-        "`{target}` declares or imports C++ modules, which this toolchain cannot build: {reason}"
-    )]
+    #[error("`{target}` uses C++ modules, which this build does not support: {reason}")]
     ModulesUnsupported { target: String, reason: String },
 
     #[error("`{path}` of `{target}` imports C++ header units. {reason}")]
@@ -400,7 +398,7 @@ pub enum BuildError {
     PlannedStandard(#[from] PlannedStandardError),
 }
 
-/// A problem the planner records against one planned compile
+/// A problem the planner records against one planned action
 /// ([`crate::StandardViolation`]) instead of failing at once, so the
 /// `cabin check` rewrite can drop those of pruned compiles.
 /// `validate_planned_standards` surfaces the first survivor as
@@ -434,6 +432,13 @@ pub enum PlannedStandardError {
         path: Utf8PathBuf,
         syntax: &'static str,
         needs: &'static str,
+    },
+
+    /// Only a link combines objects and chooses the C++ runtime.
+    #[error("cannot link target {target:?}: {reason}")]
+    StdModuleLink {
+        target: String,
+        reason: &'static str,
     },
 
     /// A consuming target's effective implementation standard falls
@@ -506,6 +511,10 @@ impl Clone for PlannedStandardError {
                 path: path.clone(),
                 syntax,
                 needs,
+            },
+            Self::StdModuleLink { target, reason } => Self::StdModuleLink {
+                target: target.clone(),
+                reason,
             },
             Self::IncompatibleLanguageStandard(error) => {
                 Self::IncompatibleLanguageStandard(error.clone())

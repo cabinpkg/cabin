@@ -495,7 +495,7 @@ impl ModuleFormat {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[verus_verify]
 pub struct CollateAction {
-    /// The target, as diagnostics name it (`package:target`).
+    /// The target (`package:target`) or the toolchain's private `std` provider.
     pub target: String,
     /// The compiler family the sources compile with.
     pub format: ModuleFormat,

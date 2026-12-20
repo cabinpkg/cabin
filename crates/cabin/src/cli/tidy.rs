@@ -283,6 +283,8 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
         .collect();
     let supplied = cabin_build::libraries_left_to_build_scripts(&graph, &scripted, &platform);
 
+    let profile_build_root = cabin_build::layout::profile_dir(&build_dir, &profile.name);
+    let locks = super::ninja::lock_for_probes(&graph, &build_dir, &profile_build_root, reporter)?;
     let plan_graph = plan(&PlanRequest {
         graph: &graph,
         toolchain: &toolchain,
@@ -338,6 +340,8 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
                 .and_then(cabin_toolchain::tidy_module_support),
             None => Err("Cabin does not know its C++ compiler".to_owned()),
         },
+        std_module: cabin_toolchain::standard_module,
+        std_runtime: cabin_toolchain::standard_runtime,
         pch: (!args.no_pch).then(|| {
             detection_report
                 .as_ref()
@@ -350,21 +354,14 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
         standard_compat: false,
         export: false,
     })?;
-    // `cabin tidy` skips the fail-hard toolchain validation, so it
-    // must surface planner-recorded MSVC standard violations itself -
-    // a violating compile is omitted from the compile database and
-    // must never be dropped silently.
-    cabin_build::validate_planned_standards(&plan_graph)?;
+    cabin_build::validate_compile_standards(&plan_graph)?;
 
-    // The compile database is an output of the build directory, so tidy
-    // claims the directory as a build does.
-    let _lock = crate::cli::gc::lock_shared(&build_dir, &graph.root_dir, reporter)?;
-    // The compile database lands where a native `cabin build` of this
-    // profile writes its own, the directory `clang-tidy -p` reads.
-    let profile_build_root = cabin_build::layout::profile_dir(&build_dir, &profile.name);
     // Held until clang-tidy exits: a build of this profile meanwhile would
     // replace the compile database clang-tidy reads.
-    let _tree = crate::cli::gc::lock_tree(&profile_build_root, reporter)?;
+    let _locks = match locks {
+        Some(locks) => locks,
+        None => super::ninja::lock_directories(&graph, &build_dir, &profile_build_root, reporter)?,
+    };
     let compile_db_path = profile_build_root.join("compile_commands.json");
     cabin_ninja::write_compile_commands(&compile_db_path, &plan_graph)?;
 

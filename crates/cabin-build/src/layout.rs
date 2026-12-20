@@ -12,6 +12,7 @@
 //! <profile-dir>/.cabin-build.lock            the tree's lock (crate::gc::BuildDirLock)
 //! <profile-dir>/packages/<pkg>/              the target context's units
 //! <profile-dir>/build-machine/packages/<pkg>/   the build context's units
+//! <profile-dir>/[build-machine/].std/<digest>/  the context's standard module
 //! .../packages/<pkg>/.build-script/          a build script and what it generates
 //! ```
 //!
@@ -24,13 +25,16 @@
 
 use std::path::{Path, PathBuf};
 
-use cabin_core::{PackageName, ProfileName, TargetPlatform};
+use cabin_core::{Checksum, PackageName, ProfileName, TargetPlatform};
+use camino::{Utf8Path, Utf8PathBuf};
+use vstd::prelude::*;
 
 /// The build-directory entry holding one directory per `--target` triple.
 pub const TARGETS_DIR: &str = ".targets";
 
 /// The directory under a profile directory that holds the build
 /// context's units.
+#[verus_verify]
 pub const BUILD_CONTEXT_DIR: &str = "build-machine";
 
 /// Objects and precompiled headers live here. This can also be a
@@ -80,15 +84,38 @@ pub fn profile_dir(platform_dir: &Path, profile: &ProfileName) -> PathBuf {
     platform_dir.join(profile.as_str())
 }
 
+verus! {
+
+fn context_dir(build_context: bool) -> (component: &'static str)
+    ensures component@ == if build_context { BUILD_CONTEXT_DIR@ } else { ""@ },
+{
+    if build_context { BUILD_CONTEXT_DIR } else { "" }
+}
+
+} // verus!
+
+/// The two contexts share a profile and may append their plans.
+/// Only the digest of the configured toolchain names the provider.
+pub(crate) fn std_module_object(
+    profile_dir: &Utf8Path,
+    build_context: bool,
+    dialect: cabin_driver::Dialect,
+    identity: &Checksum,
+) -> Utf8PathBuf {
+    profile_dir
+        .join(context_dir(build_context))
+        .join(".std")
+        .join(identity.hex())
+        .join(format!("std.{}", dialect.object_extension()))
+}
+
 /// One package's output directory in a profile directory, in the target
 /// context or the build context.  A scoped package nests as
 /// `packages/<scope>/<name>`; the full name is never one path component.
 pub fn package_dir(profile_dir: &Path, build_context: bool, package: &PackageName) -> PathBuf {
-    let packages = if build_context {
-        profile_dir.join(BUILD_CONTEXT_DIR).join("packages")
-    } else {
-        profile_dir.join("packages")
-    };
+    let packages = profile_dir
+        .join(context_dir(build_context))
+        .join("packages");
     package
         .path_components()
         .fold(packages, |dir, component| dir.join(component))

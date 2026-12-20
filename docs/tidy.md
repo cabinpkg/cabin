@@ -106,7 +106,8 @@ driver:
   directory and per-profile layout - the same path `cabin build` produces;
 - the database is generated *without* invoking Ninja: tidy is read-only analysis and a build is
   unnecessary for ordinary sources.  First build each target that uses
-  [C++ modules](targets.md#c-modules) or [header units](targets.md#header-units).  By default,
+  [C++ modules](targets.md#c-modules), `import std;` included, or
+  [header units](targets.md#header-units).  By default,
   `cabin build` leaves out test and example targets, so use `cabin test` and `cabin run --example` for those;
 - each entry records its compile as an `arguments` array, one verbatim argument per element, so
   Clang tooling reads the same arguments on every host;
@@ -122,6 +123,9 @@ LLVM Clang release as `clang-tidy` for both `cabin build` and `cabin tidy`. This
 applies when using `clang-cl` on Windows. With `cl.exe`,
 Cabin names the target that needs modules and stops before writing the database
 because `clang-tidy` cannot read MSVC compiled module interfaces.
+
+Strict checks can also report the library's own sources behind `import std;`. Leave them out in
+`.clang-tidy` with `ExcludeHeaderFilterRegex: '/libc\+\+/v1/'`.
 
 The build directory is chosen as for `cabin build` ([`[paths] build-dir`](config.md#paths)).
 

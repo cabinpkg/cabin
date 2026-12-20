@@ -16,6 +16,7 @@ pub mod ninja;
 mod path_search;
 pub mod probe;
 pub mod resolve;
+mod std_module;
 pub mod sysroot;
 pub mod target;
 pub mod wrapper;
@@ -35,6 +36,7 @@ pub use probe::{
 pub use resolve::{
     ConfigToolEntry, ConfigToolchainLayer, Inputs as ResolveInputs, resolve_toolchain,
 };
+pub use std_module::{needs_module_probe, standard_module, standard_runtime};
 pub use sysroot::{
     SysrootDialectError, build_script_toolchain, detect_toolchain_and_apple_sdk, explicit_sysroot,
 };

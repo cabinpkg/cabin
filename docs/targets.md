@@ -96,10 +96,10 @@ source with a module extension must declare a module or a partition (`export mod
 A unit that implements a module (`module greet;`) and a source that only imports keep an ordinary
 C++ extension.  A module source needs `cxx-standard` `c++20` or later.
 
-When a target has a module source, or depends on a target that has one, directly or through other
-targets (a [plugin](#plugins) aside), Cabin has the compiler scan each of that target's C++20-or-later sources for the modules it
-declares and imports, and compiles them in the order the imports need.  A build with no module
-source runs no scan and is unchanged.
+Cabin asks the compiler to scan a target's C++20-or-later sources when the target has a module
+source, depends on one directly or transitively (a [plugin](#plugins) aside), or enables
+[`import-std`](#importing-the-standard-library). The scan identifies module declarations and
+imports so Cabin can compile sources in dependency order. Other builds run no scan.
 
 - **What a source may import.**  The modules of its own target, and those of the targets whose
   headers it may include: the target's `deps`, and what those pass on through
@@ -115,12 +115,13 @@ source runs no scan and is unchanged.
   refuse a compiled module interface built as another.  The other flags that compilers require to
   agree, such as `-fno-exceptions`, are not checked by Cabin; the compiler reports them.
 - **Other imports.**  For `import "config.h";` or `import <config.h>;`, see
-  [Header units](#header-units).  Cabin does not build the standard library modules
-  `std` and `std.compat`.
+  [Header units](#header-units).  For `import std;`, see
+  [Importing the standard library](#importing-the-standard-library).  Cabin does not build
+  `std.compat`.
 - **Installing modules.**  [`cabin install --lib`](installing-programs.md#using-installed-c-modules)
   installs public interface sources for CMake to compile in the consuming build.
 
-Toolchains:
+#### Toolchains for user-defined modules
 
 | C++ compiler | C++ modules |
 | --- | --- |
@@ -162,6 +163,92 @@ What else changes for a target whose sources are scanned:
   [`cabin tidy`](tidy.md#compile-database-generation) requires a prior build with the
   same LLVM Clang release as `clang-tidy`. Neither `clang-tidy` nor `clangd` can use MSVC
   compiled module interfaces.
+
+#### Importing the standard library
+
+Set `import-std = true` on each target that uses `import std;`. The setting
+asks Cabin to scan for imports even when the target has no module interface.
+For example, this package needs just `cabin.toml` and `main.cc`.
+
+```toml
+[package]
+name = "answer"
+version = "0.1.0"
+cxx-standard = "c++23"
+
+[target.answer]
+type = "executable"
+sources = ["main.cc"]
+import-std = true
+```
+
+```cpp
+import std;
+
+int main() {
+    std::vector<int> values{40, 2};
+    std::printf("%d\n", std::accumulate(values.begin(), values.end(), 0));
+}
+```
+
+The `std` module is standard in C++23 and later. You can also use it in C++20
+as a library extension. Cabin keeps the target's language mode. Use Ninja 1.11
+or later and an installation that includes the standard library's headers,
+module sources and module metadata (version 1, revision 1).
+
+- **LLVM Clang 18.1.2 or later with [libc++](https://libcxx.llvm.org/Modules.html)**
+  needs `clang-scan-deps` and libc++ from the same LLVM release. If Clang
+  defaults to libstdc++, select libc++ explicitly, for example with
+  `CXX=clang++ CXXFLAGS=-stdlib=libc++ cabin run`. Cabin selects libc++ at
+  link time too. With the same target and sysroot flags, either
+  `clang++ -print-file-name=libc++.modules.json` or
+  `clang++ -print-file-name=c++/libc++.modules.json` must print an absolute
+  path to the installed metadata.
+
+Cabin refuses `import-std` with GCC, MSVC, `clang-cl` and Apple Clang, even
+where it supports [user-defined modules](#toolchains-for-user-defined-modules).
+
+Cabin builds `std` inside the profile's build directory, position-independent
+where [shared libraries](#position-independent-code) need it. Targets that
+import `std` and link together must use the same C++ mode, the same compiler
+flags other than warnings, and the same macros with a leading underscore, such
+as `_LIBCPP_HARDENING_MODE`, which can configure the library. The same rule
+applies to archives installed together for one library and to imports through a
+user module, even across a shared library boundary. Linked targets can differ in
+`include-dirs`, warning flags, [instruction sets](#per-source-instruction-sets),
+[floating-point settings](#floating-point-settings) and every other macro, because `std` compiles
+without those. To build against a libc++ that the compiler does not find itself,
+name it in compiler flags rather than in `include-dirs`.
+
+Cabin plans links before scanning. If a shared library exposes a module, Cabin
+reserves its C++ runtime for targets that can import it (a visible dependency
+and a scanned source in the same C++ mode), even if they only call its C API.
+
+Relative paths in raw compiler flags resolve from the profile's build directory. Prefer
+absolute paths when sharing flags across profiles.
+
+All C++ objects in the same link need the same standard library, including
+ordinary sources in static dependencies. Put shared flags in the workspace
+root's [named profile](profiles.md), for example
+`cxxflags = ["-stdlib=libc++"]` under `[profile.dev]` for a dev build.
+[Environment flags](environment-variables.md) such as `CPPFLAGS` and
+`CXXFLAGS` apply only to primary packages.
+
+`std` also compiles after a header named by an `-include` flag, but without the
+target's `include-dirs`. Name that header by its absolute path and let it only
+define macros. Use [`cxx-pch`](#precompiled-headers) for one that declares
+anything or includes other headers.
+
+A library that imports `std` can be installed unless a
+[public module interface](installing-programs.md#using-installed-c-modules) imports it, because
+the consumer's build would have to provide `std`. Move that import to an implementation unit.
+A public module interface in such a library also cannot depend on compiler flags like
+`-stdlib=libc++`, so the library is installable only where the compiler already uses libc++.
+For static libraries, use the
+[installed link metadata](installing-programs.md#finding-the-library-from-cmake-and-pkg-config)
+to include the companion `+std` archive once. Link with the matching C++ runtime.
+For a whole-archive link with pkg-config, request the top-level library with
+`--static --libs`. Naming its dependencies again can repeat the companion archive.
 
 ### Assembly sources
 
@@ -428,6 +515,8 @@ Common fields:
 - [`header-units`](#header-units) lists the headers each C++ source or header imports.
 - `c-pch`, `cxx-pch`, `pch-exclude`: a header the target's C or C++ sources compile after,
   precompiled, and the sources that do without it; see [Precompiled headers](#precompiled-headers).
+- `import-std` enables the toolchain's [`std` module](#importing-the-standard-library) for this
+  target's C++ sources.
 
 Cross-package deps must reach the consumer through a `[dependencies]` edge.  `[dev-dependencies]`
 are never linked into ordinary targets; the dev-only kinds (`test`, `example`) may additionally
@@ -667,6 +756,9 @@ Two kinds of source cannot import header units, because of how Clang loads them:
   interface's global module fragment.  Its importers can still import the same header.
 - A source that compiles after a [precompiled header](#precompiled-headers).  Clang can fail to
   import a header whose text it has already read.  List the source in `pch-exclude`.
+
+A source can use header units together with `import std;`.  A header in this table cannot itself
+import `std` or another named module, so write `#include` there.
 
 For the same reason, put imports of header units before the `#include`s in a source.  An
 `#include` of another header can bring in the same text: `#include <string>` before
