@@ -19,7 +19,9 @@ use vstd::prelude::verus_verify;
 
 mod build_dependencies;
 mod lowering;
+#[cfg_attr(verus_only, verus::untrusted)]
 mod scopes;
+#[cfg_attr(verus_only, verus::untrusted)]
 mod sources;
 
 pub use build_dependencies::{
