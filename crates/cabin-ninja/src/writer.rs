@@ -201,7 +201,7 @@ fn render_with_inline_limit(
     check_stamp_runner: &Path,
     inline_limit: usize,
 ) -> Result<String, NinjaError> {
-    let check_command = check_command_line(check_stamp_runner)?;
+    let (check_command, archive_command) = rule_commands(check_stamp_runner, graph.dialect)?;
     let (mut out, modules, deps) = write_preamble(&graph.actions, graph.dialect.ninja_deps());
 
     out.push_str("rule c_check\n  command = ");
@@ -252,7 +252,7 @@ fn render_with_inline_limit(
     };
 
     out.push_str("rule cxx_archive\n  command = ");
-    out.push_str(&archive_command_line(check_stamp_runner, graph.dialect)?);
+    out.push_str(&archive_command);
     out.push('\n');
     out.push_str(input_lines);
     out.push_str("  description = $description\n\n");
@@ -334,50 +334,50 @@ fn deps_lines(deps: NinjaDeps) -> (text: String)
 
 } // verus!
 
-/// The `command` line for a syntax-check rule.  A syntax-only compile
-/// produces no object, so the rule must run the compiler (`$checkcmd`)
-/// and, on success, stamp `$out` to record it for Ninja's
-/// incrementality.
-///
-/// Rather than chain `compiler && stamp` through a shell - which differs
-/// per host (`&&` + `touch` under POSIX `/bin/sh`, `cmd /c "… && type
-/// nul"` under Windows `CreateProcess`) and forces shell-metacharacter
-/// escaping the per-edge `$checkcmd` quoting cannot provide - Cabin runs
-/// the compiler through its own `cabin stamp <stamp> -- <argv…>` witness
-/// writer.  That spawns the compiler directly (no shell), and writes the
-/// stamp only on a zero exit.
-///
-/// Only the `cabin` runner token is quoted, using the same platform-aware
-/// quoting (`command_line`: POSIX `/bin/sh` vs Windows `CreateProcess`)
-/// every other edge command uses, then `$`-escaped for Ninja.  A runner
-/// path containing `$` is therefore single-quoted by `shlex` so POSIX
-/// `/bin/sh` does not expand it. `$out` and `$checkcmd` stay raw so Ninja
-/// expands them as the edge's stamp output and per-edge compiler argv.
-fn check_command_line(runner: &Path) -> Result<String, NinjaError> {
-    Ok(format!("{} stamp $out -- $checkcmd", runner_token(runner)?))
-}
-
-/// The `command` line for the archive rule.  An archiver that updates
-/// the library in place runs through the shell-free `cabin recreate
-/// $out -- $archivecmd`, which removes `$out` first.
-fn archive_command_line(runner: &Path, dialect: Dialect) -> Result<String, NinjaError> {
-    if dialect.archive_updates_in_place() {
-        Ok(format!(
-            "{} recreate $out -- $archivecmd",
-            runner_token(runner)?
-        ))
-    } else {
-        Ok("$archivecmd".to_owned())
-    }
-}
-
-/// The `cabin` runner path as one host-quoted, Ninja-escaped token.
-fn runner_token(runner: &Path) -> Result<String, NinjaError> {
-    let runner_str = runner.to_string_lossy().into_owned();
-    escape_value(&command_line(std::slice::from_ref(&runner_str))?)
+/// Host-quote Cabin as a single token before escaping it for Ninja. The
+/// output and command references must remain available to Ninja.
+fn rule_commands(runner: &Path, dialect: Dialect) -> Result<(String, String), NinjaError> {
+    let runner = runner.to_string_lossy().into_owned();
+    wrapped_commands(&command_line(&[runner])?, dialect)
 }
 
 verus! {
+
+/// `stamp` writes the syntax check's output only on success. `recreate`
+/// removes the old archive before an in-place update can keep stale members.
+/// Both run the edge command directly, without shell-specific chaining.
+fn wrapped_commands(quoted: &str, dialect: Dialect) -> (r: Result<(String, String), NinjaError>)
+    ensures
+        match r {
+            Ok((check, archive)) => {
+                &&& !crate::escape::has_bad(quoted@)
+                &&& check@ == crate::escape::esc(quoted@, false) + " stamp $out -- $checkcmd"@
+                &&& archive@ == if dialect == Dialect::GnuLike {
+                    crate::escape::esc(quoted@, false) + " recreate $out -- $archivecmd"@
+                } else {
+                    "$archivecmd"@
+                }
+                &&& quoted@.len() > 0 ==> rules::commands(quoted@, dialect, check@, archive@)
+            },
+            Err(_) => crate::escape::has_bad(quoted@),
+        },
+{
+    let mut check = escape_value(quoted)?;
+    let archive = if dialect.archive_updates_in_place() {
+        let mut command = check.clone();
+        command.push_str(" recreate $out -- $archivecmd");
+        command
+    } else {
+        "$archivecmd".to_owned()
+    };
+    check.push_str(" stamp $out -- $checkcmd");
+    proof {
+        if quoted@.len() > 0 {
+            rules::lemma_commands(quoted@, dialect, check@, archive@);
+        }
+    }
+    Ok((check, archive))
+}
 
 spec fn has_delimiter(text: Seq<char>) -> bool {
     let bytes = vstd::utf8::encode_utf8(text);
@@ -1754,19 +1754,63 @@ mod tests {
     }
 
     #[test]
-    fn check_runner_path_is_shell_quoted_and_ninja_escaped() {
-        // Adversarial runner path: a `$` plus a space.  Inside double
-        // quotes POSIX `/bin/sh` would expand `$h`.
-        let line = check_command_line(Path::new("/tmp/ca$h dir/cabin")).unwrap();
-        assert!(line.ends_with(" stamp $out -- $checkcmd"), "{line}");
-        // The runner path's literal `$` is doubled for Ninja (Ninja then
-        // hands a single `$` to the shell) - never a bare `$` that Ninja
-        // would read as a variable reference.
-        assert!(line.contains("ca$$h"), "{line}");
-        // POSIX: `shlex` single-quotes the whole token so `/bin/sh`
-        // performs no `$` / backtick expansion on it.
-        #[cfg(unix)]
-        assert!(line.starts_with("'/tmp/ca$$h dir/cabin'"), "{line}");
+    fn ninja_expands_the_check_and_archive_commands() {
+        use assert_fs::prelude::*;
+
+        let path = Path::new("/tmp/ca$h dir/cabin");
+        let token = if cfg!(windows) {
+            r#""/tmp/ca$h dir/cabin""#
+        } else {
+            "'/tmp/ca$h dir/cabin'"
+        };
+        for dialect in [Dialect::GnuLike, Dialect::Msvc] {
+            let mut graph = graph_with(vec![], vec![]);
+            graph.dialect = dialect;
+            let mut manifest = render_build_ninja(&graph, path).unwrap();
+            // The runner's '$' is literal. Only the rule's references expand.
+            manifest.push_str(
+                r"
+h = wrong
+build c.ok: c_check
+  checkcmd = cc -fsyntax-only a.c
+build cpp.ok: cxx_check
+  checkcmd = c++ -fsyntax-only b.cc
+build lib: cxx_archive
+  archivecmd = pack lib a.o
+",
+            );
+            let dir = assert_fs::TempDir::new().unwrap();
+            dir.child("build.ninja").write_str(&manifest).unwrap();
+            let ran = assert_cmd::Command::new("ninja")
+                .current_dir(dir.path())
+                .args(["-t", "commands", "c.ok", "cpp.ok", "lib"])
+                .assert()
+                .success();
+            let printed = std::str::from_utf8(&ran.get_output().stdout).unwrap();
+            assert_eq!(
+                printed.lines().collect::<Vec<_>>(),
+                [
+                    format!("{token} stamp c.ok -- cc -fsyntax-only a.c"),
+                    format!("{token} stamp cpp.ok -- c++ -fsyntax-only b.cc"),
+                    match dialect {
+                        Dialect::GnuLike => format!("{token} recreate lib -- pack lib a.o"),
+                        Dialect::Msvc => "pack lib a.o".to_owned(),
+                    },
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_line_breaks_in_the_rule_runner() {
+        for runner in ["ca\nbin", "ca\rbin"] {
+            for dialect in [Dialect::GnuLike, Dialect::Msvc] {
+                assert!(matches!(
+                    rule_commands(Path::new(runner), dialect),
+                    Err(NinjaError::ValueHasNewline(_))
+                ));
+            }
+        }
     }
 
     #[test]

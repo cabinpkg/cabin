@@ -132,7 +132,7 @@ pub open spec fn text_of(unit: Unit, env: spec_fn(Seq<char>) -> Seq<char>) -> Se
     }
 }
 
-proof fn lemma_eval_one(unit: Unit, env: spec_fn(Seq<char>) -> Seq<char>)
+pub(crate) proof fn lemma_eval_one(unit: Unit, env: spec_fn(Seq<char>) -> Seq<char>)
     ensures
         eval(seq![unit], env) == text_of(unit, env),
 {
@@ -142,7 +142,7 @@ proof fn lemma_eval_one(unit: Unit, env: spec_fn(Seq<char>) -> Seq<char>)
     assert(text_of(unit, env) + Seq::<char>::empty() =~= text_of(unit, env));
 }
 
-proof fn lemma_eval_add(a: Seq<Unit>, b: Seq<Unit>, env: spec_fn(Seq<char>) -> Seq<char>)
+pub(crate) proof fn lemma_eval_add(a: Seq<Unit>, b: Seq<Unit>, env: spec_fn(Seq<char>) -> Seq<char>)
     ensures
         eval(a + b, env) == eval(a, env) + eval(b, env),
     decreases a.len(),
