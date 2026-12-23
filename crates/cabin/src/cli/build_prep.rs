@@ -899,7 +899,8 @@ pub(crate) fn prepare_workspace_with(
         ))?;
     }
 
-    let build_root = super::config::resolve_build_dir(args.build_dir, &effective_config)?;
+    let build_root =
+        super::config::resolve_build_dir(args.build_dir, &effective_config, &graph.root_dir)?;
     let build_dir = cabin_build::layout::platform_dir(&build_root, args.toolchain.target.as_ref());
 
     let toolchain_selection = super::toolchain_selection_from_args(args.toolchain)?;

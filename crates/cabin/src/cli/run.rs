@@ -37,8 +37,8 @@ pub(crate) struct RunArgs {
 
     /// Build output directory.  Same precedence rules as
     /// `cabin build`: `--build-dir` > `CABIN_BUILD_DIR` >
-    /// `[paths] build-dir` config setting > built-in default
-    /// `build`.
+    /// `[paths] build-dir` config setting > `build` in the
+    /// workspace root.
     #[arg(long, value_name = "PATH")]
     pub build_dir: Option<PathBuf>,
 

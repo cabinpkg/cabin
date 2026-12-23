@@ -44,7 +44,7 @@ pub(crate) struct TestArgs {
     /// Directory for build outputs (build.ninja, object files,
     /// linked test executables).  Precedence: `--build-dir` >
     /// `CABIN_BUILD_DIR` > `[paths] build-dir` config setting >
-    /// built-in default `build`.
+    /// `build` in the workspace root.
     #[arg(long, value_name = "PATH")]
     pub build_dir: Option<PathBuf>,
 

@@ -10,7 +10,7 @@ sets on a child process (`cabin run` / `cabin test`).
 | `CABIN_CONFIG` | unset | Path to one explicit config file.  Disables the normal config-discovery walk. |
 | `CABIN_CONFIG_HOME` | platform user config home with `cabin` suffix | Override for the per-user config home.  Used verbatim (no extra `cabin` segment).  When unset, Cabin resolves the user config home via the [`etcetera`](https://crates.io/crates/etcetera) crate (`$XDG_CONFIG_HOME/cabin` / `$HOME/.config/cabin` on Linux and macOS, `%APPDATA%\cabin` on Windows). |
 | `CABIN_NO_CONFIG` | unset | When truthy, no config files load at all |
-| `CABIN_BUILD_DIR` | `build` | Build output directory |
+| `CABIN_BUILD_DIR` | `build` in the workspace root | Build output directory.  A relative value is taken against the current directory. |
 | `CABIN_CACHE_DIR` | unset | Artifact cache directory for this invocation.  Wins over `CABIN_CACHE_HOME` and the platform fallback. |
 | `CABIN_CACHE_HOME` | platform user cache home with `cabin` suffix | Per-user cache home (the directory the global cache lives under).  Used verbatim (no extra `cabin` segment).  When unset, Cabin resolves the user cache home via the `etcetera` crate (`$XDG_CACHE_HOME/cabin` / `$HOME/.cache/cabin` on Linux and macOS, `%LOCALAPPDATA%\cabin` on Windows). |
 | `CABIN_NET_OFFLINE` | unset | Forbid network access this invocation |

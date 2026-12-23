@@ -584,10 +584,10 @@ fn a_named_package_loads_alone_below_a_root_that_does_not_list_it() {
 }
 
 #[test]
-fn a_package_builds_from_its_source_directory() {
+fn the_default_build_directory_is_in_the_workspace_root() {
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
+    dir.child("hello/cabin.toml")
         .write_str(
             r#"[package]
 name = "hello"
@@ -605,15 +605,40 @@ sources = ["src/main.cc"]
 "#,
         )
         .unwrap();
-    dir.child("src/main.c")
+    dir.child("hello/src/main.c")
         .write_str("int main(void) { return 0; }\n")
         .unwrap();
-    dir.child("src/main.cc").write_str(HELLO_MAIN_CC).unwrap();
-    cabin()
-        .current_dir(dir.path().join("src"))
-        .args(["build", "--build-dir", "../build"])
-        .assert()
-        .success();
+    dir.child("hello/src/main.cc")
+        .write_str(HELLO_MAIN_CC)
+        .unwrap();
+    let in_src = |command: &str| {
+        cabin()
+            .current_dir(dir.path().join("hello/src"))
+            .arg(command)
+            .assert()
+            .success();
+    };
+
+    // A package alone is its own root.
+    in_src("build");
+    dir.child("hello/build/dev")
+        .assert(predicate::path::is_dir());
+    in_src("clean");
+    dir.child("hello/build/dev")
+        .assert(predicate::path::missing());
+
+    dir.child("cabin.toml")
+        .write_str("[workspace]\nmembers = [\"hello\"]\n")
+        .unwrap();
+    in_src("build");
+    dir.child("build/dev").assert(predicate::path::is_dir());
+    dir.child("hello/build/dev")
+        .assert(predicate::path::missing());
+    in_src("clean");
+    dir.child("build/dev").assert(predicate::path::missing());
+
+    dir.child("hello/src/build")
+        .assert(predicate::path::missing());
 }
 
 /// With no `--manifest-path`, root discovery still finds the

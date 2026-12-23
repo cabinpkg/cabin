@@ -686,14 +686,15 @@ Cabin lays test / example executables out the same way as ordinary `executable` 
 <build-dir>/<profile>/packages/<pkg>/<target>
 ```
 
-`<build-dir>` defaults to `build/`; `<profile>` is the resolved profile name (`dev` by default,
+`<build-dir>` defaults to `build/` in the workspace root, or beside the manifest of a package loaded
+without a workspace; `<profile>` is the resolved profile name (`dev` by default,
 `release` for `--release`, or any custom profile declared in `[profile.<name>]`).  A `--target
 <triple>` build puts the same tree under `<build-dir>/.targets/<triple>/`.
 
 Every command that writes, reads, or skips the build directory (`build`, `check`, `run`, `test`,
-`clean`, `fmt`, `tidy`) resolves it the same way: a relative `--build-dir` or `CABIN_BUILD_DIR`,
-and the default `build`, against the current directory, and a relative `[paths] build-dir`
-against its config file's directory.  On Linux and macOS, a `<build-dir>` spelled with `..` is
+`clean`, `fmt`, `tidy`) resolves it the same way: a relative `--build-dir` or `CABIN_BUILD_DIR`
+against the current directory, and a relative `[paths] build-dir` against its config file's
+directory.  On Linux and macOS, a `<build-dir>` spelled with `..` is
 then resolved through its last `..` to a physical path, following symlinks, without creating
 anything: Ninja removes `..` without consulting the filesystem, so a spelling such as `link/../build`, where `link` is a symlink, would otherwise name
 one directory to Ninja and another to the compiler.  Windows removes `..` the same way Ninja does.

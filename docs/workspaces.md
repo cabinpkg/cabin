@@ -152,7 +152,9 @@ package's own directory or pass `--manifest-path`.
 
 When these rules refuse a manifest, pass `--manifest-path` to say which one is meant.  A workspace
 root loads as that workspace.  A member loads its workspace, as from the member's directory.  Any
-other package, including one below a root that these rules refuse, loads alone.
+other package, including one below a root that these rules refuse, loads alone.  Symbolic links in
+the path are resolved first, so a member that is a link to a directory outside the workspace loads
+alone too; select it with `--package` from the workspace.
 
 Discovery never touches the network and never crosses unusual filesystem boundaries (it stops at the
 filesystem root).

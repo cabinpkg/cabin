@@ -53,7 +53,7 @@ pub(crate) struct TidyArgs {
     /// Build output directory for the generated compile database.
     /// Same precedence rules as `cabin build`: `--build-dir` >
     /// `CABIN_BUILD_DIR` > `[paths] build-dir` config setting >
-    /// built-in default `build`.
+    /// `build` in the workspace root.
     #[arg(long, value_name = "PATH")]
     pub build_dir: Option<PathBuf>,
 
@@ -166,7 +166,11 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
     // Match `cabin build` / `cabin fmt`'s build-directory
     // resolution so the walker excludes whatever
     // directory `cabin build` would have written into.
-    let build_dir = super::config::resolve_build_dir(args.build_dir.as_deref(), &effective_config)?;
+    let build_dir = super::config::resolve_build_dir(
+        args.build_dir.as_deref(),
+        &effective_config,
+        &graph.root_dir,
+    )?;
 
     let cwd = std::env::current_dir().context("failed to determine current directory")?;
     let absolute_excludes: Vec<PathBuf> =
