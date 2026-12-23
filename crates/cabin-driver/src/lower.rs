@@ -24,12 +24,12 @@ use crate::action::{
 };
 use crate::dialect::Dialect;
 use crate::products::owned;
-use crate::trusted::{leaf_string, null_device_string, path_str};
+use crate::trusted::{leaf_string, path_str};
 #[cfg(verus_only)]
 use crate::{
     action::CollateUnit,
     products::edge_outputs,
-    trusted::{leaf_text, null_device_text, path_text, same_path},
+    trusted::{leaf_text, path_text, same_path},
 };
 #[cfg(verus_only)]
 use cabin_core::language_standard::{
@@ -39,7 +39,7 @@ use cabin_core::language_standard::{
 use cabin_core::profile::opt_level_spellings;
 #[cfg(verus_only)]
 use vstd::string::StringSliceAdditionalSpecFns;
-#[cfg(test)]
+#[verus_verify]
 const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 
 /// A fully-lowered action: the backend artifact the Ninja writer
@@ -807,6 +807,11 @@ pub open spec fn gnu_compile_include_words(compile: CompileAction) -> Seq<Seq<ch
         + grouped(seq!["-isystem"@], texts(args.system_include_dirs@)) + isa_words(
         args.instruction_sets@,
     )
+}
+
+/// The compiler runs on the host, even for a cross build.
+pub open spec fn null_device_text() -> Seq<char> {
+    if cfg!(windows) { "NUL"@ } else { "/dev/null"@ }
 }
 
 /// What a GNU compile says of its modules, ahead of the source.
@@ -2685,10 +2690,7 @@ fn gnu_compile_modules(compile: &CompileAction) -> (command: Vec<String>)
                     // its spaces.
                     if compile.depfile.is_some() {
                         push_word(&mut command, "-fdeps-format=p1689r5".to_owned());
-                        push_word(
-                            &mut command,
-                            prefixed("-fdeps-file=", null_device_string().as_str()),
-                        );
+                        push_word(&mut command, prefixed("-fdeps-file=", NULL_DEVICE));
                         push_word(
                             &mut command,
                             prefixed("-fdeps-target=", path_string(&compile.object).as_str()),
@@ -2727,7 +2729,7 @@ fn gnu_compile_mode(compile: &CompileAction) -> (command: Vec<String>)
             );
             push_word(&mut command, "-fdeps-format=p1689r5".to_owned());
             push_word(&mut command, "-o".to_owned());
-            push_word(&mut command, null_device_string());
+            push_word(&mut command, NULL_DEVICE.to_owned());
         }
         // `clang-scan-deps` reads the compile it reports on.
         CompileMode::Object | CompileMode::Scan { .. } => {
@@ -3341,7 +3343,11 @@ mod tests {
                 "c++",
                 "-fmodule-mapper=/abs/build/main.o.modmap",
                 "-fdeps-format=p1689r5",
-                &format!("-fdeps-file={NULL_DEVICE}"),
+                if cfg!(windows) {
+                    "-fdeps-file=NUL"
+                } else {
+                    "-fdeps-file=/dev/null"
+                },
                 "-fdeps-target=/abs/build/main.o",
                 "-c",
                 "/abs/src/greet.cppm",
@@ -3413,7 +3419,7 @@ mod tests {
         assert_eq!(gcc.command[0], "/usr/bin/g++");
         assert_eq!(tail_from(&gcc.command, "-MD")[..5], depfile);
         assert_eq!(
-            tail_from(&gcc.command, "-Wall")[..9],
+            tail_from(&gcc.command, "-Wall"),
             [
                 "-Wall",
                 "-fmodules-ts",
@@ -3424,6 +3430,8 @@ mod tests {
                 "-fdeps-file=/abs/build/main.o.ddi",
                 "-fdeps-target=/abs/build/main.o",
                 "-fdeps-format=p1689r5",
+                "-o",
+                if cfg!(windows) { "NUL" } else { "/dev/null" }
             ]
         );
     }

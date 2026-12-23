@@ -20,18 +20,6 @@ use vstd::utf8::encode_utf8;
 
 verus! {
 
-/// The text [`null_device_string`] returns.
-pub uninterp spec fn null_device_text() -> Seq<char>;
-
-/// The path of the host's null device.
-#[verifier::external_body]
-pub fn null_device_string() -> (text: String)
-    ensures
-        text@ == null_device_text(),
-{
-    (if cfg!(windows) { "NUL" } else { "/dev/null" }).to_owned()
-}
-
 /// The stem and owned copy are fixed by the same immutable Camino path.
 /// These observations use the host's path components, as does the sibling
 /// formed by replacing the last name with the supplied file name.
