@@ -118,7 +118,7 @@ fn run_workflow(
 /// Stage the package at `manifest_path` the way every publish
 /// workflow does, and hold the result to the publish gates: a scoped
 /// name, scoped registry dependency keys, a license, and
-/// `[package.upstream]` only in the `cabin-ports` scope.
+/// `[package.upstream]` exactly in the `cabin-ports` scope.
 /// `output_dir`, when given, stays out of the archive.  Nothing is
 /// linted, and no registry is read or written, so the candidate can be
 /// verified before either.
@@ -235,13 +235,13 @@ pub fn require_license(
     Ok(())
 }
 
-/// The publish gate for recipes, fired beside [`require_scoped_name`]
-/// in every publish workflow: only a package of the `cabin-ports` scope
-/// may declare `[package.upstream]`, which publishes it as the recipe
-/// for the upstream archive it pins.  The scope is matched whole.  This
-/// authorizes nothing: the hosted registry holds the same rule against
-/// whoever uploads (`api/src/publish.rs`).  Local staging via `cabin
-/// package` stays ungated.
+/// The publish gate for foundation ports, fired beside
+/// [`require_scoped_name`] in every publish workflow: only a package of
+/// the `cabin-ports` scope may declare `[package.upstream]`, which
+/// publishes it as the recipe for the upstream archive it pins.  The
+/// scope is matched whole.  This authorizes nothing: the hosted registry
+/// holds the same rule against whoever uploads (`api/src/publish.rs`).
+/// Local staging via `cabin package` stays ungated.
 ///
 /// # Errors
 /// Returns [`PublishError::UpstreamOutsidePorts`] when another package
