@@ -159,11 +159,10 @@ pub const MAX_EMPTY_FILES: usize = 16;
 pub const MAX_PATCH_BYTES: usize = 1024 * 1024;
 
 /// Caps on one copy step's `fill` table: keys, key bytes, and string
-/// value bytes.  Sized so the tables of [`MAX_COPY_STEPS`] steps at the
-/// caps fit the registry's 1 MiB metadata frame with room to spare:
-/// JSON escapes a control byte in six, so one entry of the indented
-/// canonical document renders in about 850 bytes at most, and 16 * 64
-/// of them in 850 KiB.  The longest
+/// value bytes.  The registry's 256 KiB metadata frame holds the tables
+/// of [`MAX_COPY_STEPS`] steps at these caps when no byte needs a JSON
+/// escape (about 230 KiB in the indented canonical document); escaped
+/// text counts at its rendered length against that frame.  The longest
 /// value a foundation port's configured header needs is about 30 bytes.
 pub const MAX_FILL_KEYS: usize = 64;
 pub const MAX_FILL_KEY_BYTES: usize = 64;

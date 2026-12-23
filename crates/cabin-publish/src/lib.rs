@@ -44,8 +44,8 @@ pub use error::PublishError;
 pub use lints::{LintFinding, LintSeverity, manifest_findings, patch_release_findings};
 pub use record::{Built, CiRun, VerificationRecord, VerifiedPackage, record_key, tree_digest};
 pub use registry::{
-    RegistryPublishReport, RegistryPublishWorkflow, dry_run_against_file_registry,
-    publish_staged_to_file_registry, publish_to_file_registry, require_license,
-    require_scoped_dependency_names, require_scoped_name, require_upstream_in_ports_scope,
-    stage_for_publish, staged_lint_warnings, write_candidate,
+    MAX_DEPENDENCIES, MAX_METADATA_BYTES, RegistryPublishReport, RegistryPublishWorkflow,
+    dry_run_against_file_registry, publish_staged_to_file_registry, publish_to_file_registry,
+    require_license, require_metadata_limits, require_scoped_dependency_names, require_scoped_name,
+    require_upstream_in_ports_scope, stage_for_publish, staged_lint_warnings, write_candidate,
 };

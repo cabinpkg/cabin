@@ -470,13 +470,18 @@ that already names a different upload cannot start another one (`409`), and neit
 an upload that was rejected or has expired, for as long as the registry remembers it - publish
 again as a new upload.
 
+`cabin publish` refuses a metadata document over the size and dependency-count limits below
+before it builds or uploads anything, with `--dry-run` and `--registry-dir` too.
+
 Server-side behavior is part of the contract:
 
 - **Validation.**  The server validates the framing (the whole body is capped at 64 MiB and the
-  metadata frame at 1 MiB, both refused before anything is hashed or parsed), parses the metadata under the index schema
+  metadata frame at 256 KiB, both refused before anything is hashed or parsed), refuses metadata that nests arrays
+  and objects more than 16 levels deep, parses the metadata under the index schema
   (an unknown top-level key is refused, the `system-dependencies` an older Cabin wrote among them,
   and so are `schema` values other than `1` - a document the
-  [verifier](#the-verifiers-checks) cannot judge must never enter the pending queue), requires
+  [verifier](#the-verifiers-checks) cannot judge must never enter the pending queue; the document and its `source`,
+  `upstream`, and copy-step blocks must be JSON objects, and each dependency table holds at most 256 entries), requires
   the URL's `<scope>/<name>` / `<version>` segments to match the metadata (the metadata's `name` field carries the full `<scope>/<name>` string), requires every key of the
   metadata's `dependencies`, `dev-dependencies`, and `build-dependencies` maps to be a canonical `<scope>/<name>`
   name, neither part a Windows device name, requires the `source` type to be `"archive"` or `"recipe"`

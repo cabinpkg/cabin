@@ -14,9 +14,17 @@ use serde::Deserialize;
 pub const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 /// Cap on the metadata frame.  A canonical `cabin package` document is a
-/// few KiB even for a dependency-heavy package; 1 MiB leaves ample
-/// headroom and stays under D1's 2,000,000-byte row/string limit.
-pub const MAX_METADATA_BYTES: usize = 1024 * 1024;
+/// few KiB even for a dependency-heavy package.  Mirror of the client's
+/// `cabin_publish::MAX_METADATA_BYTES`.
+pub const MAX_METADATA_BYTES: usize = 256 * 1024;
+
+/// Cap on how deeply the document nests arrays and objects, its own
+/// object counting as one.  A canonical document nests six levels.
+pub const MAX_METADATA_DEPTH: usize = 16;
+
+/// Cap on the keys of each dependency table.  Mirror of the client's
+/// `cabin_publish::MAX_DEPENDENCIES`.
+pub const MAX_DEPENDENCIES: usize = 256;
 
 /// A decoded publish body frame:
 /// `[u32 LE metadata_len][metadata][u32 LE archive_len][archive]`.
@@ -58,7 +66,9 @@ fn split_frame(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
 }
 
 pub const BODY_TOO_LARGE: &str = "request body exceeds the 64 MiB limit";
-pub const METADATA_TOO_LARGE: &str = "metadata frame exceeds the 1 MiB limit";
+pub const METADATA_TOO_LARGE: &str = "metadata frame exceeds the 256 KiB limit";
+pub const METADATA_TOO_DEEP: &str = "metadata nests arrays and objects more than 16 levels deep";
+pub const TOO_MANY_DEPENDENCIES: &str = "a dependency table declares more than 256 dependencies";
 pub const BAD_FRAMING: &str = "malformed publish body framing";
 pub const METADATA_NOT_JSON: &str = "metadata is not valid JSON";
 pub const METADATA_NOT_CANONICAL: &str =
@@ -485,8 +495,9 @@ pub fn source_path(scope: &str, name: &str, version: &str, revision: &str) -> St
 /// Validates the metadata frame against the request URL's `scope` /
 /// `name` / `version` segments and the archive's computed
 /// `revision` (its digest's leading hex prefix - the caller hashes
-/// the archive first), in the documented order: parse (unknown
-/// fields rejected), schema, a non-blank `license`, URL identity (the document's `name` is the
+/// the archive first), in the documented order: nesting depth, every
+/// structured block an object, parse (unknown fields rejected), schema,
+/// a non-blank `license`, URL identity (the document's `name` is the
 /// full `<scope>/<name>`, and the archive path its `source` block
 /// implies embeds the scope twice - directory and filename - plus the
 /// packaging revision), scope and
@@ -509,6 +520,13 @@ pub fn validate_metadata(
     revision: &str,
     metadata: &[u8],
 ) -> Result<VersionMetadata, &'static str> {
+    if nests_deeper_than(metadata, MAX_METADATA_DEPTH) {
+        return Err(METADATA_TOO_DEEP);
+    }
+    // A frame that is not JSON passes, for the parse below to report.
+    if serde_json::from_slice(metadata).is_ok_and(|document| !blocks_are_objects(&document)) {
+        return Err(METADATA_NOT_CANONICAL);
+    }
     let parsed: VersionMetadata = match serde_json::from_slice(metadata) {
         Ok(parsed) => parsed,
         Err(err) if err.is_syntax() || err.is_eof() => return Err(METADATA_NOT_JSON),
@@ -582,6 +600,9 @@ pub fn validate_metadata(
         &parsed.dev_dependencies,
         &parsed.build_dependencies,
     ] {
+        if map.len() > MAX_DEPENDENCIES {
+            return Err(TOO_MANY_DEPENDENCIES);
+        }
         for key in map.keys() {
             let scoped = key.split_once('/').is_some_and(|(scope, name)| {
                 crate::routes::is_valid_scope(scope)
@@ -607,6 +628,39 @@ pub fn validate_metadata(
         return Err(YANKED_AT_PUBLISH);
     }
     Ok(parsed)
+}
+
+/// Whether `json` opens more than `limit` arrays and objects inside one
+/// another, read off the bytes without building anything.
+fn nests_deeper_than(json: &[u8], limit: usize) -> bool {
+    let (mut depth, mut in_string, mut escaped) = (0_usize, false, false);
+    for &byte in json {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' if in_string => escaped = true,
+            b'"' => in_string = !in_string,
+            b'{' | b'[' if !in_string => depth += 1,
+            b'}' | b']' if !in_string => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth > limit {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the document and each block [`VersionMetadata`] types as a
+/// struct is a JSON object, the one spelling the format has.
+fn blocks_are_objects(document: &serde_json::Value) -> bool {
+    let upstream = &document["upstream"];
+    document.is_object()
+        && document["source"].is_object()
+        && (upstream.is_null()
+            || upstream.is_object()
+                && upstream["copy"]
+                    .as_array()
+                    .is_none_or(|steps| steps.iter().all(serde_json::Value::is_object)))
 }
 
 /// Mirror of the client's `cabin_core::TargetName` grammar, pinned by
@@ -809,6 +863,77 @@ mod tests {
   }}
 }}"#
         )
+    }
+
+    #[test]
+    fn validate_metadata_bounds_depth_and_dependency_count() {
+        let check = |member: &str| {
+            let body = metadata_json("fmtlib", "fmt", "10.2.1").replace(
+                "\"dependencies\": {},",
+                &format!("\"dependencies\": {{}},\n  {member},"),
+            );
+            validate_metadata("fmtlib", "fmt", "10.2.1", REV, body.as_bytes()).map(|_| ())
+        };
+        // The document's own object is the first level.
+        let nested = |depth: usize| {
+            format!(
+                r#""features": {}{}"#,
+                "[".repeat(depth - 1),
+                "]".repeat(depth - 1)
+            )
+        };
+        assert_eq!(check(&nested(MAX_METADATA_DEPTH)), Ok(()));
+        assert_eq!(
+            check(&nested(MAX_METADATA_DEPTH + 1)),
+            Err(METADATA_TOO_DEEP)
+        );
+        // Brackets in a string are text.
+        assert_eq!(
+            check(&format!(r#""features": "\\\"{}""#, "[{".repeat(20))),
+            Ok(())
+        );
+
+        let table = |count: usize| {
+            let entries: Vec<_> = (0..count).map(|i| format!(r#""a/p{i}": "1""#)).collect();
+            format!(r#""build-dependencies": {{{}}}"#, entries.join(","))
+        };
+        assert_eq!(check(&table(MAX_DEPENDENCIES)), Ok(()));
+        assert_eq!(
+            check(&table(MAX_DEPENDENCIES + 1)),
+            Err(TOO_MANY_DEPENDENCIES)
+        );
+    }
+
+    #[test]
+    fn validate_metadata_reads_blocks_from_objects_only() {
+        let object = |document| blocks_are_objects(&document);
+        assert!(object(serde_json::json!({ "source": {} })));
+        assert!(object(serde_json::json!({
+            "source": {}, "upstream": { "copy": [{}] }
+        })));
+        assert!(!object(serde_json::json!([{ "source": {} }])));
+        assert!(!object(serde_json::json!({ "source": [] })));
+        assert!(!object(serde_json::json!({ "source": {}, "upstream": [] })));
+        assert!(!object(serde_json::json!({
+            "source": {}, "upstream": { "copy": [[]] }
+        })));
+
+        // And publish holds the frame to it: `source` as its three wire
+        // members in order.
+        let document = metadata_json("fmtlib", "fmt", "10.2.1");
+        let source = format!(
+            r#"["archive", "{}", "zip"]"#,
+            source_path("fmtlib", "fmt", "10.2.1", REV)
+        );
+        let start = document
+            .find("\"source\"")
+            .expect("fixture has a source block");
+        let body = format!("{}\"source\": {source}\n}}", &document[..start]);
+        serde_json::from_str::<VersionMetadata>(&body).expect("the array spelling decodes");
+        assert_eq!(
+            validate_metadata("fmtlib", "fmt", "10.2.1", REV, body.as_bytes()).map(|_| ()),
+            Err(METADATA_NOT_CANONICAL)
+        );
     }
 
     #[test]
