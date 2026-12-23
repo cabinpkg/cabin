@@ -326,6 +326,11 @@ the files back.  When the command itself is interrupted, run it again; when it t
 of the package's first installation as in the way, add `--force`.  A directory in the way is never
 replaced.
 
+The root may be a link, as `~/.cabin` can be, but no link below it is followed: a command that
+would write or remove a file through one, such as a linked `<root>/bin` or `<root>/.cabin-install`,
+stops and names the link. Replace the link with the directory it leads to. A link where Cabin
+installed a file counts as a change to that file.
+
 On Windows, a running program's file cannot be overwritten or deleted.  Cabin moves it aside, and
 deletes it during a later `cabin install` or `cabin uninstall` once the program has exited.
 
