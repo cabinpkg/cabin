@@ -19,6 +19,9 @@
 //! test a port through, and [`record`] is what a verification leaves
 //! for an upload that does not verify.
 //!
+//! [`order`] decides the order a `--keep-going` verification takes the
+//! packages of a batch in, and which of them each one waits for.
+//!
 //! Crate boundaries:
 //! - this crate must not implement HTTP / sparse / OCI publish; its
 //!   only network access is [`upstream`]'s pinned-archive download
@@ -34,6 +37,8 @@ pub mod consumer;
 pub mod dry_run;
 pub mod error;
 pub mod lints;
+#[vstd::prelude::verus_verify]
+pub mod order;
 pub mod record;
 pub mod registry;
 pub mod upstream;
