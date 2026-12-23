@@ -364,7 +364,6 @@ fn depfile_prerequisites(content: &[u8]) -> (prerequisites: Vec<Vec<u8>>)
 } // verus!
 
 #[cfg(verus_only)]
-#[cfg_attr(verus_only, verus::untrusted)]
 pub mod grammar;
 
 #[cfg(test)]

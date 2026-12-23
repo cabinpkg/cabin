@@ -11,8 +11,10 @@
 //! Ninja-specific concerns (rule layout, escaping, depfile wiring) live
 //! here.  The build planner stays Ninja-agnostic.
 
+#[cfg_attr(verus_only, verus::untrusted)]
 mod collate;
 pub mod compile_commands;
+#[cfg_attr(verus_only, verus::untrusted)]
 pub mod depfile;
 #[cfg_attr(verus_only, verus::trusted)]
 pub mod error;
@@ -21,8 +23,10 @@ mod escape;
 #[vstd::prelude::verus_verify]
 mod join;
 #[cfg(verus_only)]
+#[cfg_attr(verus_only, verus::untrusted)]
 mod lexer_model;
 #[cfg(verus_only)]
+#[cfg_attr(verus_only, verus::untrusted)]
 mod manifest_model;
 #[vstd::prelude::verus_verify]
 mod reads;
@@ -30,6 +34,7 @@ mod reads;
 mod statement;
 #[cfg_attr(verus_only, verus::trusted)]
 mod trusted;
+#[cfg_attr(verus_only, verus::untrusted)]
 pub mod writer;
 
 pub use collate::{CollateError, collate_modules};
