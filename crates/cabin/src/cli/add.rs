@@ -31,8 +31,13 @@ pub(crate) struct AddArgs {
 
     /// Add the entry to `[dev-dependencies]` instead of
     /// `[dependencies]`.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "build")]
     pub dev: bool,
+
+    /// Add the entry to `[build-dependencies]` instead of
+    /// `[dependencies]`.
+    #[arg(long)]
+    pub build: bool,
 
     /// Features to enable on the dependency.  Repeatable and/or
     /// comma-separated (`--features a,b`).  An entry that stays a
@@ -86,11 +91,7 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
         );
     }
 
-    let table = if args.dev {
-        DepTable::Dev
-    } else {
-        DepTable::Normal
-    };
+    let table = DepTable::from_flags(args.dev, args.build);
     let features = split_features(&args.features);
 
     let (dep, status) = if let Some(path) = &args.path {
@@ -130,11 +131,13 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
     // Declaring the dependency does not link it: in Cabin each target's
     // `deps` list is what pulls a dependency in.  Remind the
     // user of that follow-up step (mirrors the linker-error diagnostic
-    // in `cabin-build`).
-    reporter.note(format_args!(
-        "`[{table_label}]` makes `{name}` available; add `{name}` to a target's `deps` to link \
-         it, e.g. `deps = [\"{name}\"]`"
-    ));
+    // in `cabin-build`).  No target can link a build dependency.
+    if table.links_to_targets() {
+        reporter.note(format_args!(
+            "`[{table_label}]` makes `{name}` available; add `{name}` to a target's `deps` to \
+             link it, e.g. `deps = [\"{name}\"]`"
+        ));
+    }
     Ok(())
 }
 

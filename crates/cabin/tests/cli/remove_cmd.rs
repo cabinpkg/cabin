@@ -104,6 +104,32 @@ version = "0.1.0"
 }
 
 #[test]
+fn remove_from_build_dependencies() {
+    let package = r#"[package]
+name = "demo"
+version = "0.1.0"
+
+[dependencies]
+"example/embed" = "^1"
+"#;
+    let (_dir, manifest) = manifest_with(&format!(
+        r#"{package}
+[build-dependencies]
+"example/embed" = {{ version = "^1", targets = ["embed"] }}
+"#
+    ));
+    cabin()
+        .args(["remove", "example/embed", "--build", "--manifest-path"])
+        .arg(&manifest)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Removing example/embed from build-dependencies",
+        ));
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), package);
+}
+
+#[test]
 fn remove_missing_dependency_fails_with_cargo_wording() {
     let (_dir, manifest) = manifest_with(MANIFEST_WITH_DEPS);
     cabin()

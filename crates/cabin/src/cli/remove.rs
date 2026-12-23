@@ -1,7 +1,7 @@
 //! `cabin remove` - remove a dependency from a `cabin.toml` manifest.
 //!
-//! Deletes a `[dependencies]` (or, with `--dev`, `[dev-dependencies]`)
-//! entry by name, leaving the rest of the manifest - comments,
+//! Deletes a `[dependencies]` (or, with `--dev` / `--build`,
+//! `[dev-dependencies]` / `[build-dependencies]`) entry by name, leaving the rest of the manifest - comments,
 //! ordering, unrelated tables - untouched.  If the table becomes empty
 //! it is removed too, matching `cargo remove`.
 
@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 use clap::Args;
 
-use cabin_manifest::edit::{self, DepTable};
+use cabin_manifest::edit;
 
 use crate::cli::term_verbosity::Reporter;
 
@@ -21,8 +21,12 @@ pub(crate) struct RemoveArgs {
     pub dep: String,
 
     /// Remove from `[dev-dependencies]` instead of `[dependencies]`.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "build")]
     pub dev: bool,
+
+    /// Remove from `[build-dependencies]` instead of `[dependencies]`.
+    #[arg(long)]
+    pub build: bool,
 
     /// Path to the cabin.toml manifest.  Defaults to the current
     /// package's manifest.
@@ -44,11 +48,7 @@ pub(crate) fn remove(args: &RemoveArgs, reporter: Reporter) -> Result<()> {
     )?;
     let mut doc = super::manifest_edit::read_document(&manifest_path)?;
 
-    let table = if args.dev {
-        DepTable::Dev
-    } else {
-        DepTable::Normal
-    };
+    let table = edit::DepTable::from_flags(args.dev, args.build);
     let table_label = table.header();
 
     if !edit::remove_dependency(&mut doc, table, &args.dep) {

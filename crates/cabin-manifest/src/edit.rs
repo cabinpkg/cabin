@@ -1,8 +1,8 @@
 //! Format-preserving editing of `cabin.toml` dependency tables.
 //!
 //! `cabin add` / `cabin remove` need to insert and delete
-//! `[dependencies]` / `[dev-dependencies]` entries without disturbing
-//! the rest of the manifest.  The serde-based parser in the crate's
+//! `[dependencies]`, `[dev-dependencies]`, and `[build-dependencies]`
+//! entries without disturbing the rest of the manifest.  The serde-based parser in the crate's
 //! `parse` module is lossy (it discards comments, ordering, and
 //! whitespace), so this module wraps [`toml_edit`]'s document model
 //! instead, which round-trips formatting and comments.
@@ -72,11 +72,14 @@ pub enum EditError {
 
 /// Which dependency table an edit targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verus_verify]
 pub enum DepTable {
     /// `[dependencies]`.
     Normal,
     /// `[dev-dependencies]`.
     Dev,
+    /// `[build-dependencies]`.
+    Build,
 }
 
 impl DepTable {
@@ -86,9 +89,44 @@ impl DepTable {
         match self {
             DepTable::Normal => "dependencies",
             DepTable::Dev => "dev-dependencies",
+            DepTable::Build => "build-dependencies",
         }
     }
 }
+
+verus! {
+
+impl DepTable {
+    /// The table the `--dev` and `--build` flags name.  A caller passes
+    /// one of them at most.
+    #[must_use]
+    pub fn from_flags(dev: bool, build: bool) -> (table: Self)
+        ensures
+            !dev && !build ==> table is Normal,
+            dev && !build ==> table is Dev,
+            build && !dev ==> table is Build,
+    {
+        if dev {
+            Self::Dev
+        } else if build {
+            Self::Build
+        } else {
+            Self::Normal
+        }
+    }
+
+    /// Whether a target's `deps` can name what this table declares.
+    /// Build dependencies reach build scripts only.
+    #[must_use]
+    pub fn links_to_targets(self) -> (links: bool)
+        ensures
+            links == !(self is Build),
+    {
+        !matches!(self, Self::Build)
+    }
+}
+
+} // verus!
 
 /// A dependency to insert or update via [`upsert_dependency`].
 ///
@@ -452,9 +490,9 @@ fn dependency_value(dep: &NewDependency) -> Value {
     Value::InlineTable(table)
 }
 
-/// Update an existing entry.  `cabin add` cannot spell `optional` or
-/// `ignore-interface-standard`, so an entry rebuilt from `dep` alone
-/// would silently lose them.
+/// Update an existing entry.  `cabin add` cannot spell `optional`,
+/// `ignore-interface-standard`, or `targets`, so an entry rebuilt from
+/// `dep` alone would silently lose them.
 fn update_dependency(entry: &mut Item, dep: &NewDependency) {
     if let Some(fields) = entry.as_table_like_mut() {
         set_fields(fields, dep);
