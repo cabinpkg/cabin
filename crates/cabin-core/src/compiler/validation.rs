@@ -56,7 +56,7 @@ pub enum ToolDetectionError {
     UnknownArchiverRequiresArCompatible { spec: String },
 
     #[error(
-        "selected {language} compiler `{spec}` ({kind} {version}) cannot honor `fp-contract = \"off\"`: before version 19.30 (Visual Studio 2022 17.0) its default `/fp:precise` may contract floating-point operations, and no switch short of `/fp:strict` stops it",
+        "selected {language} compiler `{spec}` ({kind} {version}) cannot honor `fp-contract = \"off\"`: before version 19.30 (Visual Studio 2022 17.0) its default `/fp:precise` may contract floating-point operations; use version 19.30 or later",
         language = language.human_label()
     )]
     LacksFpContractOff {

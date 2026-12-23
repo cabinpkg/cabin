@@ -534,13 +534,14 @@ each compiler keeps its own default, which may contract.
 | `cl.exe` | none |
 
 `cl.exe` gets no flag because from version 19.30 (Visual Studio 2022 17.0) its default `/fp:precise`
-contracts nothing; an older `cl` may contract, and only `/fp:strict` stops it, so a build that
-compiles such a target with a `cl` it detects as older than 19.30 is refused, naming that version.
-The flag comes right after the instruction-set flags and before a local package's `cflags` or
-`cxxflags`, so a flag there that allows contraction overrides the setting: `-ffp-contract=fast` with
-GCC or Clang, `-ffast-math` with Clang, `/fp:fast` or `/fp:contract` with `cl.exe`.  `clang-cl`
-reads every `/clang:` option after its others, so there only a `/clang:` option, such as
-`/clang:-ffp-contract=fast`, does.
+contracts nothing; an older `cl` may contract, so a build that compiles such a target with a `cl` it
+detects as older than 19.30 is refused, naming that version.  The flag comes right after the
+instruction-set flags and before the flags a build adds: a local package's `cflags` or `cxxflags`,
+those of the workspace root's [`[profile.<name>]`](profiles.md) table, which reach registry packages
+too, and [`CPPFLAGS`, `CFLAGS` and `CXXFLAGS`](environment-variables.md) from the environment.  One
+of these that allows contraction therefore overrides the setting: `-ffp-contract=fast` with GCC or
+Clang, `-ffast-math` with Clang, `/fp:fast` or `/fp:contract` with `cl.exe`.  With `clang-cl` a
+plain `/fp:` switch does not, while `/clang:-ffp-contract=fast` does.
 
 The setting is the target's own: its consumers' compiles, and a build script's compile, keep their
 own.  A header's inline function or template is compiled by every target that includes it, each
