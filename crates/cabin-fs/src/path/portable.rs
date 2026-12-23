@@ -1,11 +1,17 @@
-//! Which file names, and paths of them, mean the same file on every
-//! platform.
+//! Which file names, and paths of them, a package or source tree may use.
 
 use vstd::prelude::*;
 #[cfg(verus_only)]
-use vstd::std_specs::char::{is_ascii_control, to_ascii_uppercase};
+use vstd::{
+    std_specs::char::{is_ascii_control, to_ascii_uppercase},
+    utf8::encode_utf8,
+};
 
-use super::PortabilityViolation;
+use super::{
+    PortabilityViolation, is_generated_short_name, is_git_dir_name, is_precompiled_header_name,
+};
+#[cfg(verus_only)]
+use super::{generated_short_name, git_dir_name, precompiled_header_name};
 
 verus! {
 
@@ -20,11 +26,20 @@ pub open spec fn violates(name: Seq<char>, rule: PortabilityViolation) -> bool {
         PortabilityViolation::TrailingSpace => name.len() > 0 && name.last() == ' ',
         PortabilityViolation::LeadingSpace => name.len() > 0 && name[0] == ' ',
         PortabilityViolation::WindowsDeviceName => names_device(stem(name)),
+        PortabilityViolation::IgnorableCodePoint => exists|i: int| 0 <= i < name.len() && ignorable(#[trigger] name[i]),
+        PortabilityViolation::GitDirectory => git_dir_name(encode_utf8(name)),
+        PortabilityViolation::PrecompiledHeader => precompiled_header_name(encode_utf8(name)),
+        PortabilityViolation::WindowsShortName => generated_short_name(name),
     }
 }
 
 pub open spec fn windows_forbids(c: char) -> bool {
     c == '<' || c == '>' || c == '"' || c == '|' || c == '?' || c == '*'
+}
+
+/// HFS+ ignores this code point when it compares names.
+pub open spec fn ignorable(c: char) -> bool {
+    '\u{200c}' <= c <= '\u{200f}' || '\u{202a}' <= c <= '\u{202e}' || '\u{206a}' <= c <= '\u{206f}' || c == '\u{feff}'
 }
 
 /// The rule this character breaks wherever it stands.
@@ -37,6 +52,8 @@ pub open spec fn broken_by(c: char) -> Option<PortabilityViolation> {
         Some(PortabilityViolation::ControlCharacter)
     } else if windows_forbids(c) {
         Some(PortabilityViolation::WindowsForbiddenCharacter)
+    } else if ignorable(c) {
+        Some(PortabilityViolation::IgnorableCodePoint)
     } else {
         None
     }
@@ -52,7 +69,13 @@ pub open spec fn reported(name: Seq<char>, rule: PortabilityViolation) -> bool {
         PortabilityViolation::TrailingSpace => plain(name),
         PortabilityViolation::LeadingSpace => plain(name) && !violates(name, PortabilityViolation::TrailingDot)
             && !violates(name, PortabilityViolation::TrailingSpace),
-        PortabilityViolation::WindowsDeviceName => forall|other: PortabilityViolation|
+        PortabilityViolation::WindowsDeviceName => ends_plain(name),
+        PortabilityViolation::GitDirectory => ends_plain(name)
+            && !violates(name, PortabilityViolation::WindowsDeviceName),
+        PortabilityViolation::PrecompiledHeader => ends_plain(name)
+            && !violates(name, PortabilityViolation::WindowsDeviceName)
+            && !violates(name, PortabilityViolation::GitDirectory),
+        PortabilityViolation::WindowsShortName => forall|other: PortabilityViolation|
             other != rule ==> !#[trigger] violates(name, other),
         _ => exists|i: int| 0 <= i < name.len() && broken_by(#[trigger] name[i]) == Some(rule) && plain(name.take(i)),
     }
@@ -61,6 +84,14 @@ pub open spec fn reported(name: Seq<char>, rule: PortabilityViolation) -> bool {
 /// No character of `name` breaks a rule by itself.
 pub open spec fn plain(name: Seq<char>) -> bool {
     forall|i: int| 0 <= i < name.len() ==> broken_by(#[trigger] name[i]) is None
+}
+
+/// [`plain`], and neither end of `name` breaks a rule.
+pub open spec fn ends_plain(name: Seq<char>) -> bool {
+    &&& plain(name)
+    &&& !violates(name, PortabilityViolation::TrailingDot)
+    &&& !violates(name, PortabilityViolation::TrailingSpace)
+    &&& !violates(name, PortabilityViolation::LeadingSpace)
 }
 
 /// The text before the first dot, without the spaces at its end: what
@@ -156,8 +187,9 @@ fn is_device(stem: &[char]) -> (device: bool)
             && matches!(stem[3], '1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}')
 }
 
-/// Returns the way `component` names a different file across the
-/// platforms Cabin targets, or `None` when it is portable.
+/// Returns why `component` is not allowed in a package or source tree:
+/// it names a different file across the platforms Cabin targets, or a
+/// file a tool treats as its own.  `None` when it is allowed.
 ///
 /// `component` must be a single path segment (no `/` separators): the
 /// caller has already split the relative path.  This judges only
@@ -179,7 +211,7 @@ pub fn component_portability(component: &str) -> (violation: Option<PortabilityV
         invariant
             seen.seq() == component@,
             forall|i: int| 0 <= i < seen.index() ==> (#[trigger] component@[i]) != '\\' && component@[i] != ':'
-                && !is_ascii_control(component@[i]) && !windows_forbids(component@[i]),
+                && !is_ascii_control(component@[i]) && !windows_forbids(component@[i]) && !ignorable(component@[i]),
             first == if seen.index() == 0 { None } else { Some(component@[0]) },
             last == if seen.index() == 0 { None } else { Some(component@[seen.index() - 1]) },
             stem.len() <= seen.index(),
@@ -202,6 +234,10 @@ pub fn component_portability(component: &str) -> (violation: Option<PortabilityV
         if matches!(ch, '<' | '>' | '"' | '|' | '?' | '*') {
             assert(windows_forbids(component@[seen.index()]));
             return Some(PortabilityViolation::WindowsForbiddenCharacter);
+        }
+        if matches!(ch, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}') {
+            assert(ignorable(component@[seen.index()]));
+            return Some(PortabilityViolation::IgnorableCodePoint);
         }
         if first.is_none() {
             first = Some(ch);
@@ -244,6 +280,16 @@ pub fn component_portability(component: &str) -> (violation: Option<PortabilityV
     assert(stem@ == upper(crate::path::portable::stem(component@)));
     if is_device(&stem) {
         return Some(PortabilityViolation::WindowsDeviceName);
+    }
+    // Before the short-name form, which `git~1` also has.
+    if is_git_dir_name(component) {
+        return Some(PortabilityViolation::GitDirectory);
+    }
+    if is_precompiled_header_name(component) {
+        return Some(PortabilityViolation::PrecompiledHeader);
+    }
+    if is_generated_short_name(component) {
+        return Some(PortabilityViolation::WindowsShortName);
     }
     None
 }

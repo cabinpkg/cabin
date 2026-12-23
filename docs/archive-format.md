@@ -70,9 +70,10 @@ A name is rejected when it:
 - exceeds the path-length limit (see [Size limits](#size-limits)) - `path_too_long`.
 
 The remaining name rules are the **portability set**: names that one platform's filesystem
-would alias to a different file, route to a device, or refuse to create.  `cabin package`
-refuses to pack such a name, a verifier rejects it, and Cabin's extractor refuses to extract it,
-all under the same rules.  A name is `invalid_path` when any component:
+would alias to a different file, route to a device, or refuse to create, and names a tool
+treats as its own.  `cabin package`
+refuses to pack such a name (a `.git` or `git~1` entry it leaves out instead), a verifier rejects
+it, and Cabin's extractor refuses to extract it, all under the same rules.  A name is `invalid_path` when any component:
 
 - contains a `:` (drive or NTFS alternate-data-stream separator);
 - contains a control character (`U+0000`-`U+001F`, NUL included, or `U+007F`)
@@ -82,7 +83,17 @@ all under the same rules.  A name is `invalid_path` when any component:
 - is a reserved Windows device name - `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`,
   `LPT1`-`LPT9`, the superscript forms `COM¹`-`COM³` and `LPT¹`-`LPT³`, and the
   console names `CONIN$` and `CONOUT$` - matched case-insensitively against the
-  text before the first `.`, less trailing spaces, so with or without an extension.
+  text before the first `.`, less trailing spaces, so with or without an extension;
+- contains a code point that HFS+ ignores when it compares names (`U+200C`-`U+200F`,
+  `U+202A`-`U+202E`, `U+206A`-`U+206F`, `U+FEFF`);
+- is `.git`, or its short name `git~1`, in any ASCII letter case (`.gitignore`, `.github`,
+  and `.gitmodules` are allowed);
+- has a last extension that, spaces and non-ASCII characters aside, starts with `gch` in any ASCII letter case, the name
+  of a precompiled header (`a.h.gch`, and `a.h.gchx` or `a.h.g ch` through their short name;
+  `a.gch.h` is allowed);
+- has the form of a generated 8.3 short name, which FAT and NTFS volumes may give a file as a
+  second name: at most eight characters before the first `.`, ending in `~` and digits, then
+  optionally a `.` and at most three more characters (`cabin~1.tom`).
 
 `\` is rejected in the first list rather than here because it also changes traversal
 semantics.
@@ -271,7 +282,7 @@ The container profile defines these codes:
 | `forbidden_entry_type` | a non-regular entry type (symlink, directory attribute, device, ...) |
 | `absolute_path` | an absolute entry name |
 | `path_traversal` | a `..` component |
-| `invalid_path` | a name that is empty, non-UTF-8, `\`-bearing, has an empty or `.` component, is a directory marker, or violates the portability set (`colon`, `control character`, `windows-forbidden character`, `trailing dot`, `trailing space`, `leading space`, `windows device name`) |
+| `invalid_path` | a name that is empty, non-UTF-8, `\`-bearing, has an empty or `.` component, is a directory marker, or violates the portability set (`colon`, `control character`, `windows-forbidden character`, `trailing dot`, `trailing space`, `leading space`, `windows device name`, `ignorable code point`, `git directory name`, `precompiled header name`, `windows short name`) |
 | `duplicate_path` | the same name (raw bytes) twice |
 | `case_conflict` | two names equal after canonical decomposition, case folding and NFC normalization, including the file-as-parent-directory form |
 | `path_conflict` | a regular file used as another entry's parent directory (exact-name form) |

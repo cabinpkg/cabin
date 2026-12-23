@@ -325,7 +325,7 @@ fn profile_name_problem(name: &str) -> Option<&'static str> {
         PortabilityViolation::WindowsDeviceName => Some(
             "profile names must not be a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, or `LPT1`-`LPT9`, in any letter case and with or without an extension), which Windows cannot use as a build directory",
         ),
-        // The character check above rules out every other violation.
+        // Of the rest, the character checks above leave the name rules.
         other => Some(other.detail()),
     }
 }

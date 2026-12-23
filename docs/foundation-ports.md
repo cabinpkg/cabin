@@ -123,7 +123,9 @@ verifier run the pipeline:
    both formats.  An entry whose path, or a directory above it, differs from an earlier entry's
    only by case or Unicode normalization (the paths are equal once case-folded, which also
    equates `ß` with `ss`, and normalized to NFC) is skipped: the first spelling is the one extracted, whether or not the host's filesystem
-   tells the two apart.
+   tells the two apart.  An entry at or below `.git`, `git~1`, or a name whose last extension starts with `gch` (in any
+   letter case) is left out as well: a submodule marker or a stray build product in a release is
+   not source.
 4. Apply the declared `[[package.upstream.copy]]` steps, placing prebuilt files under their
    build-time names inside the extracted tree, or a template filled from a step's `fill` table.
    Paths are matched by their exact spelling on every host: `from` names a file of the tree, and
