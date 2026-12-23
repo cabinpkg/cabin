@@ -1,6 +1,5 @@
 @import "tailwindcss";
-/* Self-hosted fonts (CSP: font-src 'self'). The site is set in its namesake
-   typeface — Cabin — with IBM Plex Mono for code, labels, and metadata. */
+/* Self-hosted interface fonts. Long documents use local fonts below. */
 @import "@fontsource-variable/cabin";
 @import "@fontsource/ibm-plex-mono/400.css";
 @import "@fontsource/ibm-plex-mono/500.css";
@@ -14,11 +13,12 @@
    blue, sitting between C's silver-blue and C++'s azure) and pine
    (success/positive). No gradients, no glass, no glow. */
 @theme {
-    --font-sans:
-        "Cabin Variable", "Avenir Next", "Segoe UI", ui-sans-serif, sans-serif;
-    --font-mono:
-        "IBM Plex Mono", "SFMono-Regular", "Cascadia Code", "Liberation Mono",
-        monospace;
+    --local-sans: "Avenir Next", "Segoe UI", system-ui, sans-serif;
+    --local-mono:
+        ui-monospace, "SFMono-Regular", Menlo, Consolas, "Cascadia Code",
+        "Liberation Mono", monospace;
+    --font-sans: "Cabin Variable", var(--local-sans);
+    --font-mono: "IBM Plex Mono", var(--local-mono);
 
     /* Surfaces, darkest to lightest. */
     --color-night: #10151b;
@@ -71,11 +71,6 @@ body {
 
 * {
     box-sizing: border-box;
-}
-
-a {
-    color: inherit;
-    text-decoration: none;
 }
 
 button,
@@ -249,6 +244,7 @@ input {
 .prose {
     --tw-prose-invert-body: var(--color-ink-soft);
     --tw-prose-invert-headings: var(--color-ink);
+    --tw-prose-invert-links: var(--color-steel-bright);
     --tw-prose-invert-lead: var(--color-ink-muted);
     --tw-prose-invert-bold: var(--color-ink);
     --tw-prose-invert-counters: var(--color-ink-faint);
@@ -261,6 +257,18 @@ input {
     --tw-prose-invert-pre-bg: var(--color-night-raised);
     --tw-prose-invert-th-borders: var(--color-line-strong);
     --tw-prose-invert-td-borders: var(--color-line);
+
+    /* Use local fonts throughout docs and policy text. A late webfont swap can
+       reflow a long document and move a linked heading out of view. */
+    overflow-wrap: break-word;
+    font-family: var(--local-sans);
+}
+.prose h1,
+.prose h1 strong {
+    font-weight: 700;
+}
+.prose :is(code, pre, samp) {
+    font-family: var(--local-mono);
 }
 
 /* Shiki inlines its theme background on each <pre>; pin it to the surface
