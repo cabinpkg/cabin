@@ -196,7 +196,9 @@ fill = { VERSION = "1.2.3", HAVE_UNISTD_H = true, HAVE_WINDOWS_H = false }
 ```
 
 Keys are C identifiers (`[A-Za-z_][A-Za-z0-9_]*`) of at most 64 bytes, values are booleans or
-strings of at most 128 bytes without NUL, and a step takes 1 to 64 keys.  The template has three
+strings of at most 128 bytes without NUL, and a step takes 1 to 64 keys.  `cabin publish` also
+holds the package's whole metadata document, these tables included, to
+[256 KiB](remote-registry.md#publish).  The template has three
 forms, filled to CMake's output bytes:
 
 | Template | Value | Result |

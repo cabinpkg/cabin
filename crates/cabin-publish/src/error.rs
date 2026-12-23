@@ -75,6 +75,26 @@ using identifiers exactly as listed at https://spdx.org/licenses/ (local-only bu
     )]
     UpstreamOutsidePorts { name: String, manifest_path: String },
 
+    /// A dependency table has more entries than a registry accepts
+    /// (see [`crate::require_metadata_limits`]).
+    #[error(
+        "[{table}] in {manifest_path} declares {count} registry dependencies; a published package may declare at most {max} per table",
+        max = crate::MAX_DEPENDENCIES
+    )]
+    TooManyDependencies {
+        table: &'static str,
+        count: usize,
+        manifest_path: String,
+    },
+
+    /// The canonical metadata document is larger than a registry
+    /// accepts (see [`crate::require_metadata_limits`]).
+    #[error(
+        "the package metadata of {manifest_path} is {bytes} bytes; a registry accepts at most {max} (features, profiles, dependencies, and upstream copy tables are what it carries)",
+        max = crate::MAX_METADATA_BYTES
+    )]
+    MetadataTooLarge { bytes: usize, manifest_path: String },
+
     /// A library of a port has an interface in `language`, but the
     /// consumer test that tests it from that language does not exist
     /// (see [`crate::generated_consumer`]).

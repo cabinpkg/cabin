@@ -118,8 +118,9 @@ fn run_workflow(
 
 /// Stage the package at `manifest_path` the way every publish
 /// workflow does, and hold the result to the publish gates: a scoped
-/// name, scoped registry dependency keys, a license, and
-/// `[package.upstream]` exactly in the `cabin-ports` scope.
+/// name, scoped registry dependency keys, a license,
+/// `[package.upstream]` exactly in the `cabin-ports` scope, and a
+/// metadata document within the registry's size limits.
 /// `output_dir`, when given, stays out of the archive.  Nothing is
 /// linted, and no registry is read or written, so the candidate can be
 /// verified before either.
@@ -143,6 +144,7 @@ pub fn stage_for_publish(
     require_scoped_dependency_names(&staged.metadata, manifest_path)?;
     require_license(&staged.metadata, manifest_path)?;
     require_upstream_in_ports_scope(&staged.name, &staged.metadata, manifest_path)?;
+    require_metadata_limits(&staged.metadata, manifest_path)?;
     Ok(staged)
 }
 
@@ -230,6 +232,49 @@ pub fn require_license(
 ) -> Result<(), PublishError> {
     if metadata.license.is_none() {
         return Err(PublishError::MissingLicense {
+            manifest_path: manifest_path.display().to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// The hosted registry's cap on the metadata document it is sent
+/// (`api/src/publish.rs` mirrors it).
+pub const MAX_METADATA_BYTES: usize = 256 * 1024;
+
+/// The hosted registry's cap on the keys of each dependency table
+/// (`api/src/publish.rs` mirrors it).
+pub const MAX_DEPENDENCIES: usize = 256;
+
+/// The publish gate for the document's size, fired in
+/// [`stage_for_publish`]: what a registry would refuse is refused
+/// before anything is built or uploaded.
+///
+/// # Errors
+/// Returns [`PublishError::TooManyDependencies`] or
+/// [`PublishError::MetadataTooLarge`], or [`PublishError::Package`]
+/// when the document cannot be rendered.
+pub fn require_metadata_limits(
+    metadata: &cabin_package::metadata::PackageMetadata,
+    manifest_path: &Path,
+) -> Result<(), PublishError> {
+    for (table, count) in [
+        ("dependencies", metadata.dependencies.len()),
+        ("dev-dependencies", metadata.dev_dependencies.len()),
+        ("build-dependencies", metadata.build_dependencies.len()),
+    ] {
+        if count > MAX_DEPENDENCIES {
+            return Err(PublishError::TooManyDependencies {
+                table,
+                count,
+                manifest_path: manifest_path.display().to_string(),
+            });
+        }
+    }
+    let bytes = cabin_package::metadata::render_canonical_json(metadata)?.len();
+    if bytes > MAX_METADATA_BYTES {
+        return Err(PublishError::MetadataTooLarge {
+            bytes,
             manifest_path: manifest_path.display().to_string(),
         });
     }
@@ -511,6 +556,35 @@ version = "10.2.1"
         registry
             .child("config.json")
             .assert(predicates::path::missing());
+    }
+
+    /// Staging refuses a document over the registry's size limits.
+    #[test]
+    fn staging_refuses_metadata_over_the_registry_limits() {
+        let dir = TempDir::new().unwrap();
+        let manifest = dir.child("cabin.toml");
+        let stage = |tables: &str| {
+            manifest
+                .write_str(&format!(
+                    "[package]\nname = \"acme/demo\"\nversion = \"1.0.0\"\nlicense = \"MIT\"\n{tables}"
+                ))
+                .unwrap();
+            let workspace = cabin_core::WorkspaceDepRequirements::default();
+            stage_for_publish(manifest.path(), None, None, &workspace)
+        };
+        let lines: Vec<String> = (0..=MAX_DEPENDENCIES)
+            .map(|i| format!("\"acme/p{i}\" = \"1\"\n"))
+            .collect();
+        let dependencies = lines.concat();
+        assert_matches!(
+            stage(&format!("[dependencies]\n{dependencies}")),
+            Err(PublishError::TooManyDependencies { .. })
+        );
+        let feature = "f".repeat(MAX_METADATA_BYTES);
+        assert_matches!(
+            stage(&format!("[features]\n{feature} = []\n")),
+            Err(PublishError::MetadataTooLarge { .. })
+        );
     }
 
     /// The registry dependency maps key on canonical scoped names:
