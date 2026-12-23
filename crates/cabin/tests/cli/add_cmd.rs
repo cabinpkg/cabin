@@ -58,6 +58,79 @@ fn add_dev_targets_dev_dependencies() {
     );
 }
 
+/// `--build` edits only `[build-dependencies]`, keeps the `targets` an
+/// entry builds, and does not suggest linking the dependency.
+#[test]
+fn add_build_targets_build_dependencies() {
+    let dir = package_dir();
+    dir.child("cabin.toml")
+        .write_str(&format!(
+            r#"{PACKAGE_MANIFEST}
+[dependencies]
+gen = {{ path = "gen" }}
+
+[build-dependencies]
+gen = {{ path = "old", targets = ["gen"] }} # writes the tables
+"#
+        ))
+        .unwrap();
+    dir.child("gen/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "gen"
+version = "0.1.0"
+"#,
+        )
+        .unwrap();
+    let manifest = dir.path().join("cabin.toml");
+    for _ in 0..2 {
+        for (args, added) in [
+            (["add", "--build", "--path", "gen"], "gen (local)"),
+            (
+                [
+                    "add",
+                    "--build",
+                    "example/embed@^1",
+                    "--no-default-features",
+                ],
+                "example/embed@^1",
+            ),
+        ] {
+            cabin()
+                .current_dir(dir.path())
+                .args(args)
+                .assert()
+                .success()
+                .stdout(format!("      Adding {added} to build-dependencies\n"));
+        }
+        assert_eq!(
+            fs::read_to_string(&manifest).unwrap(),
+            format!(
+                r#"{PACKAGE_MANIFEST}
+[dependencies]
+gen = {{ path = "gen" }}
+
+[build-dependencies]
+"example/embed" = {{ version = "^1", default-features = false }}
+gen = {{ path = "gen", targets = ["gen"] }} # writes the tables
+"#
+            )
+        );
+    }
+}
+
+#[test]
+fn add_and_remove_take_one_dependency_kind() {
+    for args in [&["add", "example/embed@^1"], &["remove", "example/embed"]] {
+        cabin()
+            .args(args)
+            .args(["--dev", "--build"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("cannot be used with '--build'"));
+    }
+}
+
 #[test]
 fn add_with_features_and_no_default_features() {
     let dir = package_dir();
