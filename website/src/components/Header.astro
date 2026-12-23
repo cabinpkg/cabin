@@ -32,7 +32,7 @@ const searchLabel = isDocs ? "Search documentation" : "Search packages";
 
 <header class="sticky top-0 z-50 border-b border-line bg-night">
     <nav
-        class="mx-auto flex h-[70px] w-full max-w-screen-2xl items-center gap-4 px-4 sm:px-6"
+        class="mx-auto flex w-full max-w-screen-2xl flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 sm:px-6 md:h-[70px] md:flex-nowrap md:py-0"
         aria-label="Main navigation"
     >
         <a href="/" class="shrink-0" aria-label="Cabin home">
@@ -42,7 +42,8 @@ const searchLabel = isDocs ? "Search documentation" : "Search packages";
         <form
             action={searchAction}
             method="get"
-            class="min-w-0 flex-1 sm:px-6"
+            role="search"
+            class="order-last w-full min-w-0 md:order-none md:flex-1 lg:px-6"
             data-search-mode={searchMode}
             data-typeahead={typeahead ? "on" : "off"}
         >
@@ -60,20 +61,20 @@ const searchLabel = isDocs ? "Search documentation" : "Search packages";
                         name="q"
                         type="search"
                         placeholder={searchPlaceholder}
-                        class="w-full bg-transparent font-mono text-sm text-ink placeholder:text-ink-faint focus:outline-none"
+                        class="w-full min-w-0 bg-transparent font-mono text-sm text-ink placeholder:text-ink-muted focus:outline-none"
                     />
                 </div>
                 <ul
                     id="site-search-suggestions"
                     role="listbox"
                     hidden
-                    class="absolute inset-x-0 top-full z-40 mt-2 max-h-80 overflow-y-auto rounded-sm border border-line-strong bg-night-raised py-2 shadow-lg shadow-black/50"
+                    class="absolute inset-x-0 top-full z-40 mt-2 max-h-[min(20rem,50dvh)] overflow-y-auto rounded-sm border border-line-strong bg-night-raised py-2 shadow-lg shadow-black/50"
                 >
                 </ul>
             </div>
         </form>
 
-        <div class="hidden items-center gap-2 sm:flex">
+        <div class="ml-auto hidden items-center gap-2 sm:flex md:ml-0">
             <Button href={NAV_LINKS.docs.href} variant="ghost">
                 <Icon name="book" class="h-4 w-4" />
                 {NAV_LINKS.docs.label}
@@ -92,7 +93,7 @@ const searchLabel = isDocs ? "Search documentation" : "Search packages";
         {/* The static default is signed-out; account-nav.ts swaps in the
             signed-in link when the session probe says so, and leaves this
             untouched without JS or with the registry unreachable. */}
-        <div class="flex shrink-0 items-center" data-account-nav>
+        <div class="ml-auto flex shrink-0 items-center sm:ml-0" data-account-nav>
             <span data-account-signed-out>
                 {/* prefetch opt-out: the sign-in link is the Worker's
                     stateful OAuth route (mints the state cookie), never a
@@ -136,7 +137,7 @@ const searchLabel = isDocs ? "Search documentation" : "Search packages";
                             hidden
                         />
                     </span>
-                    <span data-account-login></span>
+                    <span class="max-w-32 truncate lg:max-w-48" data-account-login></span>
                     <Icon name="chevron-down" class="h-3.5 w-3.5 text-ink-faint" />
                 </Button>
                 <div

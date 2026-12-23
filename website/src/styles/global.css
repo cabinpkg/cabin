@@ -54,6 +54,13 @@ html {
     color-scheme: dark;
 }
 
+/* Below md, search occupies a second row in the sticky header. */
+@media (width < 48rem) {
+    html {
+        scroll-padding-top: 112px;
+    }
+}
+
 body {
     min-height: 100vh;
     margin: 0;

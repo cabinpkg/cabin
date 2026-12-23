@@ -56,8 +56,9 @@ function initHeaderTypeahead() {
         firstOptionSelectionMode: "none",
     });
     let cache: Promise<SuggestFn> | null = null;
-    let pendingQuery = "";
     let started = false;
+    let dismissed = false;
+    let shownQuery = "";
 
     function suggest(): Promise<SuggestFn> {
         if (cache === null) {
@@ -116,7 +117,7 @@ function initHeaderTypeahead() {
 
         if (suggestion.meta) {
             const metaLine = document.createElement("span");
-            metaLine.className = "block truncate text-xs text-ink-faint";
+            metaLine.className = "block truncate text-sm text-ink-muted";
             metaLine.textContent = suggestion.meta;
             link.appendChild(metaLine);
         }
@@ -127,7 +128,6 @@ function initHeaderTypeahead() {
 
     async function update() {
         const query = input.value.trim();
-        pendingQuery = query;
 
         if (query === "") {
             list.replaceChildren();
@@ -143,7 +143,13 @@ function initHeaderTypeahead() {
             return;
         }
 
-        if (pendingQuery !== query) {
+        if (
+            dismissed ||
+            input.value.trim() !== query ||
+            document.activeElement !== input ||
+            // Rebuilding the same list would drop the selected option.
+            (!list.hidden && shownQuery === query)
+        ) {
             return;
         }
 
@@ -155,29 +161,39 @@ function initHeaderTypeahead() {
             return;
         }
 
+        combobox.clearSelection();
         list.replaceChildren(
             ...suggestions.map((suggestion, index) =>
                 createOption(suggestion, index),
             ),
         );
+        shownQuery = query;
         show();
     }
 
-    input.addEventListener("input", debounce(update, INPUT_DEBOUNCE_MS));
-
-    input.addEventListener("focus", () => {
-        if (input.value.trim() !== "" && list.children.length > 0) {
-            show();
-        }
+    const schedule = debounce(update, INPUT_DEBOUNCE_MS);
+    input.addEventListener("input", () => {
+        dismissed = false;
+        schedule();
     });
+    input.addEventListener("focus", () => {
+        dismissed = false;
+        void update();
+    });
+    if (document.activeElement === input) void update();
 
     input.addEventListener("blur", () => {
-        window.setTimeout(hide, BLUR_HIDE_DELAY_MS);
+        window.setTimeout(() => {
+            if (document.activeElement !== input) {
+                hide();
+            }
+        }, BLUR_HIDE_DELAY_MS);
     });
 
     input.addEventListener("keydown", (event) => {
-        if (event.key === "Escape" && !list.hidden) {
-            event.preventDefault();
+        if (event.key === "Escape") {
+            if (!list.hidden) event.preventDefault();
+            dismissed = true;
             hide();
         }
     });
@@ -211,7 +227,7 @@ async function loadPackageSuggest(): Promise<SuggestFn> {
         search.suggestions(query, limit).map((pack) => ({
             href: pack.href,
             title: pack.name,
-            meta: pack.version ? `v${pack.version}` : "",
+            meta: `v${pack.version}`,
         }));
 }
 
