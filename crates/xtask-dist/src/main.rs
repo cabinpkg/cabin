@@ -17,10 +17,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Stage the release binary, README.md and LICENSE, archive them,
-    /// and print the archive's path (`cargo dist-package`).
+    /// Archive the binary, README, license and third-party notices and
+    /// print the archive's path (`cargo dist-package`).
     Package(PackageArgs),
-    /// Unpack a packaged archive and run the binary inside it
+    /// Unpack the archive, check its documents and run the binary
     /// (`cargo dist-check`).
     Check(CheckArgs),
 }

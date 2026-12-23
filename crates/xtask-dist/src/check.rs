@@ -1,11 +1,13 @@
 //! The packaged archive, unpacked and run (`cargo dist-check`): what the
-//! release attests and publishes must hold a binary that starts on its
-//! own target and reports the workspace version, which a tag must equal.
+//! release attests and publishes must include the release documents
+//! and a binary that reports the workspace version on its own target.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail, ensure};
+use vstd::prelude::*;
 
 /// The workspace version this tool was built from - the one `cabin` was
 /// built from in the same run.
@@ -15,8 +17,9 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 ///
 /// # Errors
 ///
-/// A tag that is not the workspace version, an archive that does not
-/// unpack, or a binary that does not run and print `cabin <version>`.
+/// A tag that is not the workspace version, an archive that fails to
+/// unpack or match the release documents, or a binary that does not
+/// run and print `cabin <version>`.
 pub fn run(archive: &Path, ref_name: &str, ref_type: &str) -> Result<()> {
     if ref_type == "tag" {
         ensure!(
@@ -47,9 +50,9 @@ pub fn run(archive: &Path, ref_name: &str, ref_type: &str) -> Result<()> {
         .with_context(|| format!("running {}", argv[0]))?;
     ensure!(status.success(), "{} failed to unpack {name}", argv[0]);
 
-    let binary = unpacked
-        .join(package)
-        .join(if windows { "cabin.exe" } else { "cabin" });
+    let directory = unpacked.join(package);
+    check_documents(&directory, &crate::package::documents()?)?;
+    let binary = directory.join(if windows { "cabin.exe" } else { "cabin" });
     let output = Command::new(&binary)
         .arg("--version")
         .output()
@@ -69,6 +72,45 @@ pub fn run(archive: &Path, ref_name: &str, ref_type: &str) -> Result<()> {
     );
     println!("{}: {printed}", binary.display());
     Ok(())
+}
+
+/// Compare the unpacked copies against the original checkout and
+/// toolchain, independent of the packager's staging directory.
+fn check_documents(directory: &Path, sources: &[PathBuf]) -> Result<()> {
+    let entries = crate::package::checked_file_count(directory)?;
+    for source in sources {
+        let path = directory.join(source.file_name().context("missing document name")?);
+        let expected = fs::read(source).with_context(|| format!("reading {}", source.display()))?;
+        let actual = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        ensure!(
+            document_matches(&expected, &actual),
+            "{} is empty or differs from {}",
+            path.display(),
+            source.display()
+        );
+    }
+    // A reused staging directory can also leave unrelated files in the archive.
+    ensure!(
+        has_only_release_files(entries, sources.len()),
+        "unexpected contents in {}",
+        directory.display()
+    );
+    Ok(())
+}
+
+#[verus_spec(ok =>
+    ensures ok == (expected@.len() > 0 && actual@ =~= expected@),
+)]
+fn document_matches(expected: &[u8], actual: &[u8]) -> bool {
+    !expected.is_empty() && actual == expected
+}
+
+/// The documents have distinct names and the binary is checked separately.
+#[verus_spec(ok =>
+    ensures ok == (entries as int == documents as int + 1),
+)]
+fn has_only_release_files(entries: usize, documents: usize) -> bool {
+    entries > 0 && entries - 1 == documents
 }
 
 /// The packager's archivers, reversed: `tar` on Unix and PowerShell's
@@ -99,7 +141,45 @@ fn unpack_argv(archive: &Path, into: &Path, windows: bool) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use assert_fs::prelude::*;
+
     use super::*;
+
+    #[test]
+    fn unpacked_documents_must_be_present_nonempty_and_unchanged() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let source = root.child("NOTICE");
+        let directory = root.child("unpacked");
+        directory.child("cabin").write_str("binary").unwrap();
+        let copy = directory.child("NOTICE");
+        let sources = [source.path().to_owned()];
+        let check = || check_documents(directory.path(), &sources);
+
+        source.write_str("").unwrap();
+        copy.write_str("").unwrap();
+        assert!(check().is_err());
+        source.write_str("notice").unwrap();
+        copy.write_str("modified").unwrap();
+        assert!(check().is_err());
+        copy.write_str("notice").unwrap();
+        check().unwrap();
+        directory.child("stale").write_str("extra").unwrap();
+        assert!(check().is_err());
+        fs::remove_file(copy.path()).unwrap();
+        assert!(check().unwrap_err().to_string().contains("NOTICE"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_to_the_original_is_not_a_packaged_copy() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let source = root.child("NOTICE");
+        source.write_str("notice").unwrap();
+        let directory = root.child("unpacked");
+        directory.child("cabin").write_str("binary").unwrap();
+        std::os::unix::fs::symlink(source.path(), directory.child("NOTICE").path()).unwrap();
+        assert!(check_documents(directory.path(), &[source.path().to_owned()]).is_err());
+    }
 
     #[test]
     fn a_tag_other_than_the_workspace_version_is_refused_before_unpacking() {
