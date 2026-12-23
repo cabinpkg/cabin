@@ -392,6 +392,28 @@ fn a_staging_dry_run_reads_dependencies_from_the_configured_index() {
         .arg(app.join("cabin.toml"))
         .assert()
         .success();
+
+    // A workspace member reads the root's configuration, not a file of
+    // its own.
+    for (file, contents) in [
+        ("cabin.toml", "[workspace]\nmembers = [\"app\"]\n"),
+        (
+            ".cabin/config.toml",
+            "[registry]\nindex-path = \"../index\"\n",
+        ),
+        (
+            "app/.cabin/config.toml",
+            "[registry]\nindex-path = \"missing\"\n",
+        ),
+    ] {
+        dir.child(file).write_str(contents).unwrap();
+    }
+    cabin_with_config()
+        .current_dir(dir.path())
+        .env("CABIN_CACHE_DIR", dir.path().join("cache"))
+        .args(["publish", "--dry-run", "--package", "acme/app"])
+        .assert()
+        .success();
 }
 
 /// The package built is the one staged, whatever the archive's own
