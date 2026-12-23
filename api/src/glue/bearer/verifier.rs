@@ -280,8 +280,7 @@ pub(super) async fn verdict_authn(
         .batch(vec![
             db.prepare(sql::CONSUME_OIDC_JTI)
                 .bind(&[claims.jti.as_str().into(), js_int(claims.verifiable_until)])?,
-            db.prepare(sql::PRUNE_EXPIRED_OIDC_JTIS)
-                .bind(&[js_int(now_secs)])?,
+            db.prepare(sql::PRUNE_EXPIRED_OIDC_JTIS),
         ])
         .await?;
     let consumed = results
@@ -290,7 +289,7 @@ pub(super) async fn verdict_authn(
         .and_then(|meta| meta.changes)
         .unwrap_or(0);
     if consumed == 0 {
-        return refused("replayed jti");
+        return refused("replayed jti or closed window");
     }
     Ok(true)
 }

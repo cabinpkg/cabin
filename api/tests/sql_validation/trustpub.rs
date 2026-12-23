@@ -44,7 +44,10 @@ fn the_verifier_heartbeat_moves_with_a_stored_mint_only() {
         batch(
             &conn,
             vec![
-                (sql::CONSUME_OIDC_JTI, vec![text(jti), Value::Integer(1)]),
+                (
+                    sql::CONSUME_OIDC_JTI,
+                    vec![text(jti), Value::Integer(4_000_000_000)],
+                ),
                 (
                     sql::INSERT_TRUSTPUB_VERIFY_TOKEN,
                     vec![
