@@ -1,10 +1,15 @@
-//! Ninja's two leading compile rules, before any check or response rules.
+//! How Ninja reads compile rules and the check and archive commands.
 //! Unlike an edge binding, a rule binding keeps its variable references.
 
 use super::*;
-use crate::escape::{esc, has_bad, lemma_read_ends, lemma_reads_back, pipe_name, units};
+use crate::escape::{
+    after, esc, has_bad, lemma_eval_add, lemma_eval_one, lemma_eval_units, lemma_read_ends,
+    lemma_reads_back, pipe_name, units,
+};
 use crate::lexer_model::*;
-use crate::manifest_model::{Token, assign, read_bindings, read_header, read_ident, token};
+use crate::manifest_model::{
+    Token, assign, read_bindings, read_header, read_ident, read_let, token,
+};
 use crate::statement::{
     header, is_name, lemma_eat_space, lemma_read_assignment, lemma_read_ident,
     lemma_read_no_bindings, lemma_run_name, lemma_token_indent, lemma_token_newline,
@@ -93,15 +98,18 @@ pub(super) open spec fn deps_text(mode: NinjaDeps) -> Seq<char> {
     }
 }
 
-/// A simple reference consumes just the unbraced name before the LF.
+/// A simple reference consumes just the unbraced name before a space or LF.
 proof fn lemma_reference(name: Seq<char>, end: Seq<char>)
     requires
         name.len() > 0,
         forall|i: int| 0 <= i < name.len() ==> is_name_char(#[trigger] name[i], false),
-        end.len() > 0, end[0] == '\n',
+        end.len() > 0, end[0] == '\n' || end[0] == ' ',
     ensures
         eat_whitespace(seq![' '] + (seq!['$'] + name + end)) == 1,
-        read(seq!['$'] + name + end, false) == (Read::Done {
+        read(seq!['$'] + name + end, false) == after(
+            seq![Unit::Var(name)], name.len() + 1, read(end, false),
+        ),
+        end[0] == '\n' ==> read(seq!['$'] + name + end, false) == (Read::Done {
             units: seq![Unit::Var(name)], consumed: name.len() + 2,
         }),
 {
@@ -114,8 +122,10 @@ proof fn lemma_reference(name: Seq<char>, end: Seq<char>)
     assert(text.subrange(1, word.len() as int) =~= name);
     assert(text.skip(word.len() as int) =~= end);
     assert(step(text, false) == Step::Emit(Unit::Var(name), word.len()));
-    assert(read(end, false) == Read::Done { units: seq![], consumed: 1 });
-    assert(seq![Unit::Var(name)] + Seq::<Unit>::empty() =~= seq![Unit::Var(name)]);
+    if end[0] == '\n' {
+        assert(read(end, false) == Read::Done { units: seq![], consumed: 1 });
+        assert(seq![Unit::Var(name)] + Seq::<Unit>::empty() =~= seq![Unit::Var(name)]);
+    }
     lemma_eat_space(text);
 }
 
@@ -162,13 +172,17 @@ proof fn lemma_key(key: Seq<char>)
     requires
         key == "command"@ || key == "depfile"@ || key == "deps"@
             || key == "msvc_deps_prefix"@ || key == "description"@
-            || key == "c_compile"@ || key == "cxx_compile"@,
+            || key == "c_compile"@ || key == "cxx_compile"@
+            || key == "out"@ || key == "checkcmd"@ || key == "archivecmd"@,
     ensures
         is_name(key),
         forall|i: int| 0 <= i < key.len() ==> is_name_char(#[trigger] key[i], false),
 {
     reveal_strlit("command");
     reveal_strlit("depfile");
+    reveal_strlit("out");
+    reveal_strlit("checkcmd");
+    reveal_strlit("archivecmd");
     reveal_strlit("deps");
     reveal_strlit("msvc_deps_prefix");
     reveal_strlit("description");
@@ -177,9 +191,25 @@ proof fn lemma_key(key: Seq<char>)
     assert forall|i: int| 0 <= i < key.len() implies is_name_char(#[trigger] key[i], false) by {}
 }
 
+/// A value without `$` or a leading space is its own spelling.
+proof fn lemma_plain(s: Seq<char>)
+    requires
+        forall|i: int| 0 <= i < s.len() ==> (#[trigger] s[i]) != '$',
+        s.len() > 0 ==> s[0] != ' ',
+    ensures
+        esc(s, false) == s,
+    decreases s.len(),
+{
+    if s.len() > 0 {
+        lemma_plain(s.drop_last());
+    }
+    assert(esc(s, false) =~= s);
+}
+
 proof fn lemma_literal(s: Seq<char>)
     requires
-        s == "gcc"@ || s == "msvc"@ || s == "Note: including file:"@,
+        s == "gcc"@ || s == "msvc"@ || s == "Note: including file:"@
+            || s == "stamp "@ || s == "recreate "@ || s == "-- "@,
     ensures
         !has_bad(s),
         esc(s, false) == s,
@@ -187,7 +217,10 @@ proof fn lemma_literal(s: Seq<char>)
     reveal_strlit("gcc");
     reveal_strlit("msvc");
     reveal_strlit("Note: including file:");
-    assert(esc(s, false) =~= s) by { reveal_with_fuel(esc, 22); }
+    reveal_strlit("stamp ");
+    reveal_strlit("recreate ");
+    reveal_strlit("-- ");
+    lemma_plain(s);
 }
 
 spec fn body(mode: NinjaDeps) -> Seq<char> {
@@ -327,6 +360,200 @@ pub(super) proof fn lemma_preamble(h: Seq<char>, modules: bool, mode: NinjaDeps,
         assert((text + rest).skip(h.len() as int) =~= first);
         lemma_rule(c, mode, second);
         lemma_rule(cxx, mode, rest);
+    }
+}
+
+/// Each rule keeps its references until expansion. The caller supplies
+/// the spelling of $out and the effective per-edge command in the same
+/// environment. A quoted runner token is nonempty, even for an empty word.
+pub(super) open spec fn commands(
+    runner: Seq<char>, dialect: Dialect, check: Seq<char>, archive: Seq<char>,
+) -> bool {
+    &&& expands(check, |env: Env|
+        runner + " stamp "@ + env("out"@) + " -- "@ + env("checkcmd"@))
+    &&& expands(archive, |env: Env| if dialect == Dialect::GnuLike {
+        runner + " recreate "@ + env("out"@) + " -- "@ + env("archivecmd"@)
+    } else {
+        env("archivecmd"@)
+    })
+}
+
+pub(super) open spec fn expands(text: Seq<char>, expected: spec_fn(Env) -> Seq<char>) -> bool {
+    forall|rest: Seq<char>| {
+        let parsed = #[trigger] read_let("command = "@ + text + seq!['\n'] + rest);
+        match parsed {
+            Some((key, parts, n)) => key == "command"@ && n == "command = "@.len() + text.len() + 1
+                && forall|env: Env| #[trigger] eval(parts, env) == expected(env),
+            None => false,
+        }
+    }
+}
+
+proof fn lemma_expands(text: Seq<char>, parts: Seq<Unit>, expected: spec_fn(Env) -> Seq<char>)
+    requires
+        forall|rest: Seq<char>| {
+            &&& #[trigger] eat_whitespace(seq![' '] + (text + (seq!['\n'] + rest))) == 1
+            &&& #[trigger] read(text + (seq!['\n'] + rest), false)
+                == (Read::Done { units: parts, consumed: text.len() + 1 })
+        },
+        forall|env: Env| #[trigger] eval(parts, env) == expected(env),
+    ensures
+        expands(text, expected),
+{
+    hide(read);
+    reveal_strlit("command = ");
+    reveal_strlit("command");
+    lemma_key("command"@);
+    assert("command = "@ =~= "command"@ + seq![' ', '=', ' ']);
+    assert forall|rest: Seq<char>|
+        #[trigger] read_let("command = "@ + text + seq!['\n'] + rest)
+            == Some(("command"@, parts, "command = "@.len() + text.len() + 1)) by {
+        lemma_read_assignment("command"@, text, parts, rest);
+    }
+}
+
+spec fn spaced(s: Seq<char>) -> Seq<Unit> {
+    seq![Unit::Lit(' ')] + units(s, false)
+}
+
+/// The first space is inside the value, past the whitespace skip after '='.
+proof fn lemma_spaced(s: Seq<char>, rest: Seq<char>)
+    requires
+        s == "stamp "@ || s == "recreate "@ || s == "-- "@,
+    ensures
+        read(seq![' '] + s + rest, false) == after(spaced(s), s.len() + 1, read(rest, false)),
+{
+    lemma_literal(s);
+    lemma_reads_back(s, false);
+    let text = seq![' '] + s + rest;
+    assert(text.skip(1) =~= s + rest);
+    assert(read(s + rest, false) == after(units(s, false), s.len(), read(rest, false)));
+    if let Read::Done { units: tail, .. } = read(rest, false) {
+        assert(seq![Unit::Lit(' ')] + (units(s, false) + tail) =~= spaced(s) + tail);
+    }
+}
+
+proof fn lemma_eval_spaced(s: Seq<char>, env: Env)
+    ensures
+        eval(spaced(s), env) == seq![' '] + s,
+{
+    lemma_eval_one(Unit::Lit(' '), env);
+    lemma_eval_units(s, false, env);
+    lemma_eval_add(seq![Unit::Lit(' ')], units(s, false), env);
+}
+
+proof fn lemma_wrapped(runner: Seq<char>, verb: Seq<char>, payload: Seq<char>)
+    requires
+        runner.len() > 0, !has_bad(runner),
+        verb == "stamp "@ || verb == "recreate "@,
+        payload == "checkcmd"@ || payload == "archivecmd"@,
+    ensures
+        expands(
+            esc(runner, false) + seq![' '] + verb + "$out -- $"@ + payload,
+            |env: Env| runner + seq![' '] + verb + env("out"@) + " -- "@ + env(payload),
+        ),
+{
+    hide(esc);
+    hide(units);
+    hide(read);
+    hide(eval);
+    reveal_strlit("$out -- $");
+    reveal_strlit("out");
+    reveal_strlit(" -- ");
+    reveal_strlit("-- ");
+    let text = esc(runner, false) + seq![' '] + verb + "$out -- $"@ + payload;
+    let out = seq![Unit::Var("out"@)];
+    let cmd = seq![Unit::Var(payload)];
+    let a = units(runner, false) + spaced(verb);
+    let parts = a + out + spaced("-- "@) + cmd;
+    lemma_key(payload);
+    lemma_key("out"@);
+    lemma_reads_back(runner, false);
+    assert("$out -- $"@ =~= seq!['$'] + "out"@ + seq![' '] + "-- "@ + seq!['$']);
+    assert forall|rest: Seq<char>| {
+        &&& #[trigger] eat_whitespace(seq![' '] + (text + (seq!['\n'] + rest))) == 1
+        &&& #[trigger] read(text + (seq!['\n'] + rest), false)
+            == (Read::Done { units: parts, consumed: text.len() + 1 })
+    } by {
+        let end = seq!['\n'] + rest;
+        let last = seq!['$'] + payload + end;
+        let sep = seq![' '] + "-- "@ + last;
+        let args = seq!['$'] + "out"@ + sep;
+        let tail = seq![' '] + verb + args;
+        lemma_reference(payload, end);
+        lemma_spaced("-- "@, last);
+        lemma_reference("out"@, sep);
+        lemma_spaced(verb, args);
+        assert(text + end =~= esc(runner, false) + tail);
+        lemma_eat_space(text + end);
+        assert(parts =~= units(runner, false) + (spaced(verb) + (out + (spaced("-- "@) + cmd))));
+    }
+    assert forall|env: Env| #[trigger] eval(parts, env)
+        == runner + seq![' '] + verb + env("out"@) + " -- "@ + env(payload) by {
+        lemma_eval_spaced(verb, env);
+        lemma_eval_spaced("-- "@, env);
+        lemma_eval_one(Unit::Var("out"@), env);
+        lemma_eval_one(Unit::Var(payload), env);
+        lemma_eval_add(units(runner, false), spaced(verb), env);
+        lemma_eval_add(a, out, env);
+        lemma_eval_add(a + out, spaced("-- "@), env);
+        lemma_eval_add(a + out + spaced("-- "@), cmd, env);
+        assert(" -- "@ =~= seq![' '] + "-- "@);
+        assert(runner + (seq![' '] + verb) =~= runner + seq![' '] + verb);
+    }
+    lemma_expands(text, parts, |env: Env|
+        runner + seq![' '] + verb + env("out"@) + " -- "@ + env(payload));
+}
+
+pub(super) proof fn lemma_commands(
+    runner: Seq<char>, dialect: Dialect, check: Seq<char>, archive: Seq<char>,
+)
+    requires
+        runner.len() > 0, !has_bad(runner),
+        check == esc(runner, false) + " stamp $out -- $checkcmd"@,
+        archive == if dialect == Dialect::GnuLike {
+            esc(runner, false) + " recreate $out -- $archivecmd"@
+        } else {
+            "$archivecmd"@
+        },
+    ensures
+        commands(runner, dialect, check, archive),
+{
+    hide(esc);
+    hide(read);
+    reveal_strlit(" stamp $out -- $checkcmd");
+    reveal_strlit(" recreate $out -- $archivecmd");
+    reveal_strlit(" stamp ");
+    reveal_strlit(" recreate ");
+    reveal_strlit("stamp ");
+    reveal_strlit("recreate ");
+    reveal_strlit("$out -- $");
+    reveal_strlit("checkcmd");
+    reveal_strlit("archivecmd");
+    reveal_strlit("$archivecmd");
+    let head = esc(runner, false);
+    assert(check =~= head + seq![' '] + "stamp "@ + "$out -- $"@ + "checkcmd"@);
+    assert(runner + " stamp "@ =~= runner + seq![' '] + "stamp "@);
+    lemma_wrapped(runner, "stamp "@, "checkcmd"@);
+    if dialect == Dialect::GnuLike {
+        assert(archive =~= head + seq![' '] + "recreate "@ + "$out -- $"@ + "archivecmd"@);
+        assert(runner + " recreate "@ =~= runner + seq![' '] + "recreate "@);
+        lemma_wrapped(runner, "recreate "@, "archivecmd"@);
+    } else {
+        lemma_key("archivecmd"@);
+        assert(archive =~= seq!['$'] + "archivecmd"@);
+        let parts = seq![Unit::Var("archivecmd"@)];
+        assert forall|rest: Seq<char>| {
+            &&& #[trigger] eat_whitespace(seq![' '] + (archive + (seq!['\n'] + rest))) == 1
+            &&& #[trigger] read(archive + (seq!['\n'] + rest), false)
+                == (Read::Done { units: parts, consumed: archive.len() + 1 })
+        } by {
+            lemma_reference("archivecmd"@, seq!['\n'] + rest);
+        }
+        assert forall|env: Env| #[trigger] eval(parts, env) == env("archivecmd"@) by {
+            lemma_eval_one(Unit::Var("archivecmd"@), env);
+        }
+        lemma_expands(archive, parts, |env: Env| env("archivecmd"@));
     }
 }
 

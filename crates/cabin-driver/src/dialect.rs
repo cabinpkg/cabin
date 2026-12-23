@@ -207,6 +207,7 @@ impl Dialect {
     /// of a source removed or renamed since; `lib /OUT:` always writes the
     /// library from scratch.
     #[must_use]
+    #[verus_spec(updates => ensures updates == (self == Dialect::GnuLike))]
     pub fn archive_updates_in_place(self) -> bool {
         matches!(self, Dialect::GnuLike)
     }
