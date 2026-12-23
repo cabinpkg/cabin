@@ -48,9 +48,14 @@ use vstd::std_specs::btree::btree_set_inv;
 /// combinators.  Equality and ordering are structural, so
 /// identical expressions always compare equal regardless of
 /// whitespace or quote style in the original source.
-// The recursive Debug and PartialEq derives traverse the AST through Box and Vec.
+// These recursive derives traverse the AST through Box and Vec.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[verus_verify(external_derive(Debug), external_derive(PartialEq))]
+#[verus_verify(
+    external_derive(Debug),
+    external_derive(PartialEq),
+    external_derive(PartialOrd),
+    external_derive(Ord)
+)]
 pub enum Condition {
     /// `key = "value"`.  The key is restricted to the
     /// [`ConditionKey`] set; the value is a free-form ASCII
