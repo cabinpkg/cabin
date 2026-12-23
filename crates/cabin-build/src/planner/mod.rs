@@ -1137,6 +1137,7 @@ fn emit_actions(
                     system_include_dirs: system_include_dirs.clone(),
                     defines: defines.clone(),
                     instruction_sets: ps.instruction_sets.clone(),
+                    fp_contract: target.fp_contract,
                     pic: pic.contains(tid),
                     dynamic_runtime,
                     zc_cplusplus: req.zc_cplusplus,
@@ -1825,6 +1826,7 @@ fn executable_of(script: &BuildScript) -> Target {
         conditional_sources: Vec::new(),
         conditional_interface_defines: Vec::new(),
         instruction_sets: std::collections::BTreeMap::new(),
+        fp_contract: None,
         pch: cabin_core::PrecompiledHeaders::default(),
     }
 }

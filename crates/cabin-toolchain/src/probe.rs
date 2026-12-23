@@ -443,6 +443,7 @@ mod tests {
                 system_include_dirs: Vec::new(),
                 defines: Vec::new(),
                 instruction_sets: Vec::new(),
+                fp_contract: None,
                 pic: false,
                 dynamic_runtime: false,
                 zc_cplusplus: false,

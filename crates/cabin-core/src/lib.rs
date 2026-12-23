@@ -59,7 +59,7 @@ pub use compiler::{
     derive_ar_capabilities, derive_cxx_capabilities, parse_ar_version_output,
     parse_cxx_version_output, standard_support_detail, validate_ar_for_backend,
     validate_c_standards, validate_cc_for_backend, validate_cxx_for_backend,
-    validate_cxx_standards,
+    validate_cxx_standards, validate_fp_contract_off,
 };
 pub use compiler_wrapper::{
     CompilerWrapperIdentity, CompilerWrapperKind, CompilerWrapperParseError,
@@ -91,8 +91,8 @@ pub use language_standard::{
 pub use license::{LicenseError, LicenseExpression};
 pub use model::{
     ConditionalInterfaceDefines, ConditionalSources, Dependency, DependencyKind, DependencySource,
-    InstructionSet, Package, PackageConfigInput, PackageName, PrecompiledHeaders, Target,
-    TargetDep, TargetKind, TargetName, WorkspaceDepRequirements, is_path_safe_name,
+    FpContract, InstructionSet, Package, PackageConfigInput, PackageName, PrecompiledHeaders,
+    Target, TargetDep, TargetKind, TargetName, WorkspaceDepRequirements, is_path_safe_name,
     is_valid_interface_define, is_valid_package_base_name, is_valid_package_scope,
     validate_links_identity,
 };

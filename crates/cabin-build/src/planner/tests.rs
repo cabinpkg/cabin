@@ -142,6 +142,7 @@ fn target(name: &str, kind: TargetKind, sources: &[&str], deps: &[&str]) -> Core
         conditional_sources: Vec::new(),
         conditional_interface_defines: Vec::new(),
         instruction_sets: BTreeMap::new(),
+        fp_contract: None,
         pch: cabin_core::PrecompiledHeaders::default(),
     }
 }
@@ -170,6 +171,7 @@ fn target_with_includes(
         conditional_sources: Vec::new(),
         conditional_interface_defines: Vec::new(),
         instruction_sets: BTreeMap::new(),
+        fp_contract: None,
         pch: cabin_core::PrecompiledHeaders::default(),
     }
 }
@@ -3555,6 +3557,179 @@ fn instruction_sets_reach_their_source_only() {
     let bg = plan_instruction_sets("x86_64", Dialect::Msvc, &[SourceLanguage::Cxx]);
     assert_eq!(words(&bg, "sum_avx2.c."), ["/arch:AVX2"]);
     assert_eq!(words(&bg, "sum_avx2.cc"), ["-mavx2"]);
+}
+
+/// `gemm`, with `fp-contract = "off"`, compiles C and C++ sources, one
+/// only on Unix and one its build script generates, after a
+/// precompiled C++ header; `app` links it.
+fn plan_fp_contract(dialect: Dialect) -> BuildGraph {
+    let mut gemm = target(
+        "gemm",
+        TargetKind::Library,
+        &["src/gemm.c", "src/gemm.cc"],
+        &[],
+    );
+    gemm.conditional_sources
+        .push(cabin_core::ConditionalSources {
+            condition: cabin_core::Condition::parse_cfg(r#"cfg(family = "unix")"#).unwrap(),
+            sources: vec![Utf8PathBuf::from("src/gemm_unix.c")],
+        });
+    gemm.pch.cxx = Some(Utf8PathBuf::from("src/pch.h"));
+    gemm.fp_contract = Some(cabin_core::FpContract::Off);
+    let app = target("app", TargetKind::Executable, &["src/main.cc"], &["gemm"]);
+    let package = Package::new(pkg_name("demo"), version(), vec![gemm, app], Vec::new()).unwrap();
+    let graph = single_package_graph(package, "/abs/demo");
+    let outputs = HashMap::from([(
+        (0, "gemm".to_owned()),
+        BuildScriptOutput {
+            sources: vec![Utf8PathBuf::from("kernel.c")],
+            ..Default::default()
+        },
+    )]);
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.dialect = dialect;
+    req.build_script_outputs = &outputs;
+    req.pch = Some(vec![(
+        SourceLanguage::Cxx,
+        match dialect {
+            Dialect::GnuLike => PchFormat::Clang,
+            Dialect::Msvc => PchFormat::Msvc,
+        },
+    )]);
+    plan(&req).unwrap()
+}
+
+/// `fp-contract` reaches every C and C++ compile of its own target,
+/// a precompile included, and no compile of a target that links it.
+#[test]
+fn fp_contract_reaches_its_targets_compiles_only() {
+    let off = |bg: &BuildGraph, marker: &str| {
+        let setting = compile_for(bg, marker).arguments.fp_contract;
+        setting == Some(cabin_core::FpContract::Off)
+    };
+    for dialect in [Dialect::GnuLike, Dialect::Msvc] {
+        let bg = plan_fp_contract(dialect);
+        for marker in [
+            "/gemm.c.",
+            "/gemm.cc.",
+            "/gemm_unix.c.",
+            "/kernel.c.",
+            "cxx-pch",
+        ] {
+            assert!(off(&bg, marker), "{dialect:?} {marker}");
+        }
+        assert!(!off(&bg, "/main.cc."));
+    }
+}
+
+/// The languages validation holds to `fp-contract` are those of the
+/// compiles the final graph keeps: a check of `app` compiles nothing
+/// of `gemm`.
+#[test]
+fn fp_contract_requests_follow_the_compiles_a_check_keeps() {
+    let mut gemm = target(
+        "gemm",
+        TargetKind::Library,
+        &["src/gemm.c", "src/gemm.cc"],
+        &[],
+    );
+    gemm.fp_contract = Some(cabin_core::FpContract::Off);
+    let gemm = Package::new(pkg_name("gemm"), version(), vec![gemm], Vec::new()).unwrap();
+    let graph_for = |app_fp_contract| {
+        let mut app = target(
+            "app",
+            TargetKind::Executable,
+            &["src/main.cc"],
+            &["gemm:gemm"],
+        );
+        app.fp_contract = app_fp_contract;
+        let app = Package::new(
+            pkg_name("app"),
+            version(),
+            vec![app],
+            vec![dep("gemm", "../gemm")],
+        )
+        .unwrap();
+        graph_with(
+            vec![
+                make_pkg("gemm", "/abs/gemm", gemm.clone(), vec![]),
+                make_pkg("app", "/abs/app", app, vec![0]),
+            ],
+            vec![1],
+            Some(1),
+        )
+    };
+    let tc = toolchain_with_cc();
+    let requested = |app_fp_contract, check: bool| {
+        let graph = graph_for(app_fp_contract);
+        let mut bg = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap();
+        if check {
+            bg = crate::into_check_graph(bg, &[PathBuf::from("/abs/build/dev/packages/app")]);
+        }
+        crate::requested_standards_of(&bg).fp_contract_off
+    };
+    let both = [SourceLanguage::C, SourceLanguage::Cxx];
+    assert_eq!(requested(None, false), both);
+    assert!(requested(None, true).is_empty());
+    let off = Some(cabin_core::FpContract::Off);
+    assert_eq!(requested(off, false), both);
+    assert_eq!(requested(off, true), [SourceLanguage::Cxx]);
+}
+
+/// A C++ module's scan and its compile read the setting alike.
+#[test]
+fn fp_contract_reaches_a_module_scan() {
+    let mut graph = module_graph(cabin_core::CxxStandard::Cxx20);
+    graph.packages[0].package.targets[0].fp_contract = Some(cabin_core::FpContract::Off);
+    let tc = toolchain();
+    let mut req = plan_request(&graph, &tc, "/abs/proj/build");
+    req.modules = Ok(cabin_driver::ModuleSupport {
+        format: cabin_driver::ModuleFormat::Clang,
+        scanner: Some(Utf8PathBuf::from("/usr/bin/clang-scan-deps")),
+        scan_compiler: None,
+    });
+    let bg = plan(&req).unwrap();
+    let greet: Vec<_> = compile_actions(&bg)
+        .into_iter()
+        .filter(|compile| {
+            compile
+                .object
+                .as_str()
+                .replace('\\', "/")
+                .contains("/greet/")
+        })
+        .collect();
+    assert_eq!(greet.len(), 4, "{greet:?}");
+    assert!(
+        greet
+            .iter()
+            .all(|compile| compile.arguments.fp_contract == Some(cabin_core::FpContract::Off))
+    );
+    let hello = compile_for(&bg, "/hello/src/main.cc.o");
+    assert_eq!(hello.arguments.fp_contract, None);
+}
+
+/// A build script compiles as no target of its package does.
+#[test]
+fn fp_contract_skips_a_build_script() {
+    let mut app = target("app", TargetKind::Executable, &["src/main.c"], &[]);
+    app.fp_contract = Some(cabin_core::FpContract::Off);
+    let app = Package::new(pkg_name("app"), version(), vec![app], Vec::new()).unwrap();
+    let graph = graph_with(
+        vec![make_pkg("app", "/abs/app", app, vec![])],
+        vec![0],
+        Some(0),
+    );
+    let scripts = [build_script(0, "build.c", &[])];
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.build_context = true;
+    req.selected_packages = Some(&[]);
+    req.build_scripts = &scripts;
+    let bg = plan(&req).unwrap();
+    let script = compile_for(&bg, "/.build-script/");
+    assert_eq!(script.arguments.fp_contract, None);
 }
 
 /// A `clang-cl` compile writes its own depfile, unless a compiler

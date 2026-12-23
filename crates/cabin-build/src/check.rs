@@ -1455,6 +1455,7 @@ mod tests {
                 system_include_dirs: vec![],
                 defines: vec![],
                 instruction_sets: vec![],
+                fp_contract: None,
                 pic: false,
                 dynamic_runtime: false,
                 zc_cplusplus: false,

@@ -11,16 +11,25 @@
 use std::collections::{BTreeSet, HashMap};
 use std::hash::BuildHasher;
 
-use cabin_core::{
-    ArchiverKind, CStandard, CxxStandard, ResolvedLanguageStandards, ResolvedToolchain,
-    SourceLanguage, ToolKind, ToolchainDetectionReport, classify_source, effective_c,
-    effective_cxx, validate_ar_for_backend, validate_c_standards, validate_cc_for_backend,
-    validate_cxx_for_backend, validate_cxx_standards,
-};
 #[cfg(verus_only)]
-use cabin_driver::conflict::{all_products, conflict, key};
+use cabin_core::language_standard::{language_of, lemma_c_levels_are_a_chain};
+use cabin_core::{
+    ArchiverKind, CStandard, CxxStandard, FpContract, LanguageStandard, ResolvedLanguageStandards,
+    ResolvedToolchain, SourceLanguage, ToolKind, ToolchainDetectionReport, classify_source,
+    effective_c, effective_cxx, validate_ar_for_backend, validate_c_standards,
+    validate_cc_for_backend, validate_cxx_for_backend, validate_cxx_standards,
+    validate_fp_contract_off,
+};
+use cabin_driver::BuildAction;
+#[cfg(verus_only)]
+use cabin_driver::{
+    conflict::{all_products, conflict, key},
+    lower::fp_contract_off,
+};
 use cabin_workspace::PackageGraph;
 use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::{laws_cmp::obeys_cmp, std_specs::btree::btree_set_inv};
 
 use crate::error::BuildError;
 
@@ -37,9 +46,14 @@ use crate::error::BuildError;
 /// value is needed *before* planning (the MSVC `/external:I`
 /// fallback decision).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[verus_verify(external_derive(Default))]
 pub struct RequestedStandards {
     pub c: BTreeSet<CStandard>,
     pub cxx: BTreeSet<CxxStandard>,
+    /// The languages with a compile whose target sets
+    /// `fp-contract = "off"`.  Only [`requested_standards_of`] fills
+    /// it.
+    pub fp_contract_off: Vec<SourceLanguage>,
 }
 
 impl RequestedStandards {
@@ -51,28 +65,79 @@ impl RequestedStandards {
     }
 }
 
+verus! {
+
+/// Whether `action` is a compile of `language` whose target sets
+/// `fp-contract = "off"`.
+pub open spec fn compiles_fp_contract_off(action: BuildAction, language: SourceLanguage) -> bool {
+    action matches BuildAction::Compile(compile) && fp_contract_off(compile.arguments)
+        && language_of(compile.standard) == language
+}
+
 /// The exact standards a planned build requests: every compile
 /// action in the graph contributes its typed standard.  This is the
 /// set [`validate_toolchain_standards`] takes.
 #[must_use]
-pub fn requested_standards_of(graph: &crate::BuildGraph) -> RequestedStandards {
-    use cabin_core::LanguageStandard;
-    use cabin_driver::BuildAction;
-    let mut out = RequestedStandards::default();
-    for action in &graph.actions {
+pub fn requested_standards_of(graph: &crate::BuildGraph) -> (requested: RequestedStandards)
+    ensures
+        forall|language: SourceLanguage| #[trigger]
+            requested.fp_contract_off@.contains(language) <==> exists|i: int|
+                0 <= i < graph.actions@.len() && #[trigger] compiles_fp_contract_off(
+                    graph.actions@[i],
+                    language,
+                ),
+        // `validate_toolchain_standards` checks the C compiler only
+        // when a C standard is requested.
+        requested.fp_contract_off@.contains(SourceLanguage::C) ==> !requested.c@.is_empty(),
+{
+    let mut c = BTreeSet::new();
+    let mut cxx = BTreeSet::new();
+    let mut fp_contract_off = Vec::new();
+    proof {
+        lemma_c_levels_are_a_chain();
+    }
+    for action in iter: &graph.actions
+        invariant
+            iter.seq() == graph.actions@.as_ref(),
+            obeys_cmp::<CStandard>(),
+            btree_set_inv(&c),
+            forall|language: SourceLanguage| #[trigger]
+                fp_contract_off@.contains(language) <==> exists|i: int|
+                    0 <= i < iter.index() && #[trigger] compiles_fp_contract_off(
+                        graph.actions@[i],
+                        language,
+                    ),
+            fp_contract_off@.contains(SourceLanguage::C) ==> !c@.is_empty(),
+    {
         if let BuildAction::Compile(compile) = action {
             match compile.standard {
                 LanguageStandard::C(standard) => {
-                    out.c.insert(standard);
-                }
+                    c.insert(standard);
+                },
                 LanguageStandard::Cxx(standard) => {
-                    out.cxx.insert(standard);
-                }
+                    cxx.insert(standard);
+                },
             }
+            let language = compile.standard.language();
+            let ghost before = fp_contract_off@;
+            if matches!(compile.arguments.fp_contract, Some(FpContract::Off))
+                && !fp_contract_off.contains(&language) {
+                fp_contract_off.push(language);
+            }
+            proof {
+                let next = graph.actions@[iter.index() as int];
+                assert forall|l: SourceLanguage| #[trigger]
+                    fp_contract_off@.contains(l) == (before.contains(l)
+                        || compiles_fp_contract_off(next, l)) by {
+                    vstd::seq_lib::lemma_seq_contains_after_push(before, language, l);
+                }
+            };
         }
     }
-    out
+    RequestedStandards { c, cxx, fp_contract_off }
 }
+
+} // verus!
 
 /// Pre-plan approximation of [`requested_standards_of`]: walk every
 /// selected package's targets and classify each declared source.
@@ -203,7 +268,8 @@ pub fn validate_toolchain_for_backend(
 /// # Errors
 /// Returns [`BuildError::UnsupportedToolchain`] wrapping the first
 /// failing check ([`cabin_core::ToolDetectionError::CxxLacksStandard`],
-/// [`cabin_core::ToolDetectionError::CLacksStandard`], or a C
+/// [`cabin_core::ToolDetectionError::CLacksStandard`],
+/// [`cabin_core::ToolDetectionError::LacksFpContractOff`], or a C
 /// backend-shape error) and [`BuildError::MixedToolchainDialects`]
 /// when a C compile exists but the C compiler's dialect differs
 /// from the C++ compiler's.
@@ -212,8 +278,12 @@ pub fn validate_toolchain_standards(
     report: &ToolchainDetectionReport,
     requested: &RequestedStandards,
 ) -> Result<(), BuildError> {
+    // `fp-contract` first: its floor is above every `/std:` one.
     if let (Some(cxx_tool), Some(cxx)) = (toolchain.cxx.as_ref(), report.cxx.as_ref()) {
-        validate_cxx_standards(&cxx_tool.spec.display(), &cxx.identity, &requested.cxx)?;
+        let cxx_spec = cxx_tool.spec.display();
+        let off = &requested.fp_contract_off;
+        validate_fp_contract_off(&cxx_spec, &cxx.identity, SourceLanguage::Cxx, off)?;
+        validate_cxx_standards(&cxx_spec, &cxx.identity, &requested.cxx)?;
     }
     // The C compiler is only validated when a C compile was
     // planned.  The resolver fills the optional `cc` slot from the
@@ -241,6 +311,8 @@ pub fn validate_toolchain_standards(
                 ),
             });
         }
+        let off = &requested.fp_contract_off;
+        validate_fp_contract_off(&cc_spec, &cc_detection.identity, SourceLanguage::C, off)?;
         validate_c_standards(&cc_spec, &cc_detection.identity, &requested.c)?;
     }
     Ok(())
@@ -435,6 +507,7 @@ mod tests {
         RequestedStandards {
             c: c.iter().copied().collect(),
             cxx: cxx.iter().copied().collect(),
+            fp_contract_off: Vec::new(),
         }
     }
 
@@ -761,6 +834,7 @@ mod tests {
                 conditional_sources: Vec::new(),
                 conditional_interface_defines: Vec::new(),
                 instruction_sets: std::collections::BTreeMap::new(),
+                fp_contract: None,
                 pch: cabin_core::PrecompiledHeaders::default(),
             };
             let package = Package::new(
@@ -840,6 +914,7 @@ mod tests {
             conditional_sources: Vec::new(),
             conditional_interface_defines: Vec::new(),
             instruction_sets: std::collections::BTreeMap::new(),
+            fp_contract: None,
             pch: cabin_core::PrecompiledHeaders::default(),
         };
         let package = Package::new(
@@ -919,5 +994,91 @@ mod tests {
             err.to_string().contains("c++23"),
             "expected the offending standard to be named, got: {err}"
         );
+    }
+
+    /// Before 19.30 `cl`'s default `/fp:precise` may contract, so a
+    /// compile with `fp-contract = "off"` is refused; the C and the
+    /// C++ compiler are each held to it for their own compiles.
+    #[test]
+    fn fp_contract_off_needs_cl_19_30() {
+        let identity = |kind, version: &str| CompilerIdentity {
+            kind,
+            version: CompilerVersion::parse(version),
+            target: None,
+            raw_version_line: format!("version {version}"),
+        };
+        let check_with = |requested: RequestedStandards, cc: CompilerIdentity, cxx| {
+            let mut toolchain = make_toolchain("cl.exe", "lib.exe");
+            toolchain.cc = Some(ResolvedTool {
+                kind: ToolKind::CCompiler,
+                path: Utf8PathBuf::from("/bin/cl.exe"),
+                spec: ToolSpec::Name("cl.exe".into()),
+                source: ToolSource::Default,
+            });
+            let lib = ArchiverIdentity {
+                kind: ArchiverKind::Lib,
+                version: None,
+                raw_version_line: "Microsoft Library Manager".into(),
+            };
+            let mut report = report_for(cxx, lib);
+            report.cc = Some(ToolDetection {
+                path: Utf8PathBuf::from("/bin/cl.exe"),
+                capabilities: derive_cxx_capabilities(&cc),
+                identity: cc,
+            });
+            validate_toolchain_standards(&toolchain, &report, &requested)
+        };
+        let check = |language, cc, cxx| {
+            let mut requested = requested_defaults(true);
+            requested.fp_contract_off.push(language);
+            check_with(requested, cc, cxx)
+        };
+        let old = || identity(CompilerKind::Msvc, "19.29.30133");
+        let new = || identity(CompilerKind::Msvc, "19.30.30705");
+        for (language, label) in [(SourceLanguage::C, "C"), (SourceLanguage::Cxx, "C++")] {
+            let (cc, cxx) = match language {
+                SourceLanguage::C => (old(), new()),
+                SourceLanguage::Cxx => (new(), old()),
+            };
+            let err = check(language, cc.clone(), cxx.clone()).unwrap_err();
+            assert_matches!(err, BuildError::UnsupportedToolchain(_), "{err}");
+            let message = err.to_string();
+            for part in [
+                &format!("selected {label} compiler `cl.exe`"),
+                "fp-contract = \"off\"",
+                "19.29.30133",
+                "19.30",
+            ] {
+                assert!(message.contains(part), "{part}: {message}");
+            }
+            // The other language's compiler is not held to it.
+            let other = match language {
+                SourceLanguage::C => SourceLanguage::Cxx,
+                SourceLanguage::Cxx => SourceLanguage::C,
+            };
+            check(other, cc, cxx).unwrap();
+            check(language, new(), new()).unwrap();
+            // `clang-cl` takes a flag; an unparsed `cl` version passes,
+            // as it does the `/std:` checks.
+            let clang_cl = || identity(CompilerKind::ClangCl, "13.0.0");
+            check(language, clang_cl(), clang_cl()).unwrap();
+            check(
+                language,
+                identity(CompilerKind::Msvc, ""),
+                identity(CompilerKind::Msvc, ""),
+            )
+            .unwrap();
+        }
+        // A `cl` too old for a `/std:` too names the higher floor.
+        let older = || identity(CompilerKind::Msvc, "19.27.29112");
+        for (language, cc, cxx) in [
+            (SourceLanguage::C, older(), new()),
+            (SourceLanguage::Cxx, new(), older()),
+        ] {
+            let mut requested = requested(&[CStandard::C11], &[CxxStandard::Cxx20]);
+            requested.fp_contract_off.push(language);
+            let err = check_with(requested, cc, cxx).unwrap_err();
+            assert!(err.to_string().contains("19.30"), "{err}");
+        }
     }
 }

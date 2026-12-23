@@ -1,7 +1,8 @@
 use crate::error::ManifestError;
 use crate::raw::{RawDependency, RawStandardField, RawTarget};
 use cabin_core::{
-    Condition, ConditionalInterfaceDefines, ConditionalSources, Target, TargetKind, TargetName,
+    Condition, ConditionalInterfaceDefines, ConditionalSources, FpContract, Target, TargetKind,
+    TargetName,
 };
 #[cfg(verus_only)]
 use cabin_core::{
@@ -30,6 +31,7 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
         gnu_extensions,
         links,
         instruction_sets,
+        fp_contract,
         c_pch,
         cxx_pch,
         pch_exclude,
@@ -51,6 +53,9 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
     }
     if kind.is_header_only() && !pch.is_empty() {
         return Err(ManifestError::HeaderOnlyDeclaresPch { target: name });
+    }
+    if !takes_fp_contract(kind, fp_contract) {
+        return Err(ManifestError::HeaderOnlyDeclaresFpContract { target: name });
     }
     check_interface_defines(&name, &interface_defines)?;
 
@@ -118,6 +123,7 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
         conditional_sources: Vec::new(),
         conditional_interface_defines: Vec::new(),
         instruction_sets,
+        fp_contract,
         pch,
     })
 }
@@ -140,6 +146,14 @@ fn check_interface_defines(target: &str, list: &[String]) -> Result<(), Manifest
 }
 
 verus! {
+
+/// A `header-only` target compiles nothing the setting could reach.
+fn takes_fp_contract(kind: TargetKind, fp_contract: Option<FpContract>) -> (taken: bool)
+    ensures
+        taken == (fp_contract is Some ==> !(kind is HeaderOnly)),
+{
+    fp_contract.is_none() || !kind.is_header_only()
+}
 
 proof fn lemma_append(
     rows: Seq<ConditionalSources>, start: int, row: ConditionalSources, p: TargetPlatform,
