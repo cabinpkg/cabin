@@ -11,7 +11,8 @@ Require cabin
 Require bat
 
 Set Shell "zsh"
-Set Theme "TokyoNight"
+# Lowercase: "TokyoNight" is a separate theme with a dim foreground.
+Set Theme "tokyonight"
 Set FontSize 34
 Set LetterSpacing 0
 Set FontFamily "FiraCode Nerd Font,Menlo,monospace"
