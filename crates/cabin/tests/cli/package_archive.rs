@@ -744,3 +744,42 @@ fn init_io_errors_show_each_cause_once() {
     let stderr = stderr_with_wrapping_joined(&assertion);
     assert_eq!(stderr.matches("(oserror").count(), 1, "{stderr}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_default_dist_is_used_only_when_named() {
+    let dir = TempDir::new().unwrap();
+    let elsewhere = dir.path().join("elsewhere");
+    let package = dir.path().join("package");
+    fs::create_dir_all(&elsewhere).unwrap();
+    write_scoped_package(&package);
+    // With an `include` list the archive walk never reaches `dist`.
+    let manifest = fs::read_to_string(package.join("cabin.toml")).unwrap();
+    fs::write(
+        package.join("cabin.toml"),
+        manifest.replace(
+            "license = \"MIT\"\n",
+            "license = \"MIT\"\ninclude = [\"include\", \"src\"]\n",
+        ),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&elsewhere, package.join("dist")).unwrap();
+
+    for args in [&["package"][..], &["publish", "--dry-run", "--no-verify"]] {
+        cabin()
+            .args(args)
+            .current_dir(&package)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("the default output directory"));
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0, "{args:?}");
+    }
+
+    // Named, the link is the user's choice.
+    cabin()
+        .args(["package", "--output-dir", "dist"])
+        .current_dir(&package)
+        .assert()
+        .success();
+    assert!(elsewhere.join("acme-fmt-10.2.1.zip").is_file());
+}

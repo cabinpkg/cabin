@@ -1032,9 +1032,10 @@ pub(crate) struct PackageArgs {
     #[arg(long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
-    /// Directory for the generated archive and metadata.
-    #[arg(long, default_value = "dist")]
-    pub output_dir: PathBuf,
+    /// Directory for the generated archive and metadata.  Defaults to
+    /// `dist/`, which must not be a symlink.
+    #[arg(long, value_name = "PATH")]
+    pub output_dir: Option<PathBuf>,
 
     /// Output format. `human` is a readable summary; `json` produces
     /// a machine-parseable document.  Defaults to `human`.
@@ -1069,8 +1070,8 @@ pub(crate) struct PublishArgs {
     pub manifest_path_file: Option<PathBuf>,
 
     /// Directory for the dry-run's archive and metadata when
-    /// `--registry-dir` is not given.  Defaults to `dist/`.  Mutually
-    /// exclusive with `--registry-dir`.
+    /// `--registry-dir` is not given.  Defaults to `dist/`, which must
+    /// not be a symlink.  Mutually exclusive with `--registry-dir`.
     #[arg(long, value_name = "PATH")]
     pub output_dir: Option<PathBuf>,
 
