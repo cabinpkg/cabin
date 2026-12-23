@@ -12,7 +12,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use anyhow::Result;
-use cabin_workspace::{PackageGraph, PackageSelection, PatchedPackageSource};
+use cabin_workspace::selection::{PackageSelection, SelectionMode};
+use cabin_workspace::{PackageGraph, PatchedPackageSource};
 
 /// The loaded workspace plus the inputs every consumer needs
 /// alongside it.
@@ -22,6 +23,25 @@ pub(crate) struct WorkspacePrep {
     /// requirements once it knows which packages are included.
     pub active_patches: cabin_workspace::ActivePatchSet,
     pub graph: PackageGraph,
+}
+
+impl WorkspacePrep {
+    /// Reload the graph with the path dependencies of tests, which are
+    /// local packages too.
+    ///
+    /// # Errors
+    /// Returns the loader's failures and leaves the graph as it was.
+    /// Most commands run while such a dependency does not load; until it
+    /// does, what the others depend on by path is not known to be local.
+    pub(crate) fn load_dev_paths(&mut self, manifest_path: &Path) -> Result<()> {
+        let all = PackageSelection {
+            mode: SelectionMode::WholeWorkspace,
+            exclude: Vec::new(),
+        };
+        let patches = self.active_patches.workspace_sources();
+        (self.graph, _) = probe_workspace(manifest_path, self.graph.clone(), &all, &patches, true)?;
+        Ok(())
+    }
 }
 
 /// The initial graph omits dev edges. Reload it before resolution so

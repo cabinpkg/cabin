@@ -168,9 +168,10 @@ impl DepTable {
 
 /// A dependency to insert or update via [`upsert_dependency`].
 ///
-/// The combination of fields determines the rendered form: a bare
-/// version string (`name = "^1"`) when only [`version`] is set,
-/// otherwise an inline table (`name = { version = "^1", features = [...] }`).
+/// It has one source: [`version`], `path`, or `workspace`.  The
+/// combination of fields determines the rendered form: a bare version
+/// string (`name = "^1"`) when only [`version`] is set, otherwise an
+/// inline table (`name = { version = "^1", features = [...] }`).
 ///
 /// [`version`]: NewDependency::version
 #[derive(Debug, Clone, Default)]
@@ -182,9 +183,12 @@ pub struct NewDependency {
     pub version: Option<String>,
     /// Emit `path = "..."` (local path dependency).
     pub path: Option<String>,
+    /// Emit `workspace = true` (the workspace's shared source).
+    pub workspace: bool,
     /// Features to enable on the dependency (`features = [...]`).  An
-    /// existing entry of the same kind, registry or path, keeps the
-    /// features it lists and gains the ones it lacks.
+    /// existing entry that keeps its kind of source (registry, path,
+    /// workspace) keeps the features it lists and gains the ones it
+    /// lacks.
     pub features: Vec<String>,
     /// `Some(false)` writes `default-features = false`; `Some(true)`
     /// removes the key, since enabled is the default; `None` leaves an
@@ -680,8 +684,7 @@ fn substitute_dependency_markers_in(
 
 /// Build the rendered value (bare string or inline table) for `dep`.
 fn dependency_value(dep: &NewDependency) -> Value {
-    let needs_table =
-        dep.path.is_some() || !dep.features.is_empty() || dep.default_features == Some(false);
+    let needs_table = !dep.features.is_empty() || dep.default_features == Some(false);
     if !needs_table && let Some(version) = &dep.version {
         return Value::from(version.as_str());
     }
@@ -689,6 +692,37 @@ fn dependency_value(dep: &NewDependency) -> Value {
     let mut table = toml_edit::InlineTable::new();
     set_fields(&mut table, dep);
     Value::InlineTable(table)
+}
+
+/// The source `doc` already gives the dependency `name`: in `table`,
+/// else in another table, `[target.'cfg(..)']` ones last.  Only the
+/// source fields of the result are set.
+///
+/// That order and what counts as a source are read off the `toml_edit`
+/// document, which Verus has no model of;
+/// `another_table_lends_a_dependency_its_source` covers them.
+pub fn declared_source(doc: &DocumentMut, table: DepTable, name: &str) -> Option<NewDependency> {
+    let order = [table, DepTable::Normal, DepTable::Dev, DepTable::Build];
+    let targets = doc.get("target").and_then(Item::as_table_like);
+    let targets = targets.into_iter().flat_map(toml_edit::TableLike::iter);
+    std::iter::once(doc.as_table() as &dyn toml_edit::TableLike)
+        .chain(targets.filter_map(|(_, item)| item.as_table_like()))
+        .flat_map(|tables| order.map(|table| tables.get(table.header())))
+        .filter_map(|entries| entries?.as_table_like()?.get(name))
+        .map(|entry| {
+            let field = |key| entry.get(key).and_then(Item::as_str).map(str::to_owned);
+            NewDependency {
+                name: name.to_owned(),
+                version: entry
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| field("version")),
+                path: field("path"),
+                workspace: entry.get("workspace").and_then(Item::as_bool) == Some(true),
+                ..NewDependency::default()
+            }
+        })
+        .find(|dep| dep.version.is_some() || dep.path.is_some() || dep.workspace)
 }
 
 /// Update an existing entry.  `cabin add` cannot spell `optional`,
@@ -717,13 +751,18 @@ fn update_dependency(entry: &mut Item, dep: &NewDependency) {
 /// from the `toml_edit` table is outside Verus's model and covered by
 /// `another_kind_of_source_takes_the_named_features_alone`.
 fn set_fields(fields: &mut dyn toml_edit::TableLike, dep: &NewDependency) {
-    let inherited = fields
-        .remove("workspace")
-        .is_some_and(|marker| marker.as_bool() == Some(true));
-    let same_kind = same_kind(inherited, fields.contains_key("path"), dep.path.is_some());
-    for (key, source) in [("path", &dep.path), ("version", &dep.version)] {
+    let inherited = fields.get("workspace").and_then(Item::as_bool) == Some(true);
+    let same_kind = same_kind(
+        (inherited, fields.contains_key("path")),
+        (dep.workspace, dep.path.is_some()),
+    );
+    for (key, source) in [
+        ("path", dep.path.as_deref().map(Value::from)),
+        ("version", dep.version.as_deref().map(Value::from)),
+        ("workspace", dep.workspace.then(|| Value::from(true))),
+    ] {
         match source {
-            Some(source) => set(fields, key, Value::from(source.as_str())),
+            Some(source) => set(fields, key, source),
             None => drop(fields.remove(key)),
         }
     }
@@ -750,15 +789,14 @@ fn set_fields(fields: &mut dyn toml_edit::TableLike, dep: &NewDependency) {
 
 verus! {
 
-/// Whether an entry that was `inherited` from the workspace, or named a
-/// path, or neither (a registry version), keeps that kind of source
-/// when it next names a path or a registry version.
-fn same_kind(inherited: bool, had_path: bool, has_path: bool) -> (same: bool)
+/// Whether an entry keeps its kind of source.  Each side is whether it
+/// is inherited from the workspace, and whether it is a path; neither
+/// means a registry version.
+fn same_kind(had: (bool, bool), has: (bool, bool)) -> (same: bool)
     ensures
-        inherited ==> !same,
-        !inherited ==> same == (had_path == has_path),
+        same == (had == has),
 {
-    !inherited && had_path == has_path
+    had.0 == has.0 && had.1 == has.1
 }
 
 /// Append each of `wanted` that `names` lacks, once, in order.
@@ -1043,6 +1081,51 @@ zlib = "^2" # the system copy is too old
 "#
             )
         );
+    }
+
+    #[test]
+    fn another_table_lends_a_dependency_its_source() {
+        let doc = parse_document(
+            r#"[target.'cfg(windows)'.dependencies]
+a = "5"
+only-here = "5"
+
+[dependencies]
+a = { version = "1", features = ["f"], optional = true }
+b = { path = "../b" }
+no-source = { features = ["f"] }
+
+[dev-dependencies]
+a = "2"
+c = { workspace = true, features = ["f"] }
+
+[build-dependencies]
+a = "3"
+b = "3"
+"#,
+        )
+        .unwrap();
+        for (name, table, source) in [
+            ("a", DepTable::Normal, Some("version 1")),
+            ("a", DepTable::Dev, Some("version 2")),
+            ("a", DepTable::Build, Some("version 3")),
+            ("b", DepTable::Dev, Some("path ../b")),
+            ("c", DepTable::Normal, Some("workspace")),
+            ("only-here", DepTable::Build, Some("version 5")),
+            ("no-source", DepTable::Normal, None),
+            ("none", DepTable::Normal, None),
+        ] {
+            let found = declared_source(&doc, table, name).map(|dep| {
+                assert!(dep.features.is_empty() && dep.default_features.is_none());
+                match (dep.version, dep.path, dep.workspace) {
+                    (Some(req), None, false) => format!("version {req}"),
+                    (None, Some(path), false) => format!("path {path}"),
+                    (None, None, true) => "workspace".to_owned(),
+                    other => panic!("{other:?}"),
+                }
+            });
+            assert_eq!(found.as_deref(), source, "{name} for {table:?}");
+        }
     }
 
     #[test]

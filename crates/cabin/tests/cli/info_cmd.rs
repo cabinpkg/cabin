@@ -5,7 +5,7 @@ use super::*;
 
 /// A file registry holding `example/mathlib` in `versions`, each a
 /// version, whether it is yanked, and more members of its entry.
-fn registry(versions: &[(&str, bool, &str)]) -> TempDir {
+pub(crate) fn registry(versions: &[(&str, bool, &str)]) -> TempDir {
     let dir = TempDir::new().expect("tempdir");
     dir.child("config.json")
         .write_str(

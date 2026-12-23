@@ -462,9 +462,9 @@ version = "0.0.0"
         &NewDependency {
             name: name.to_owned(),
             version: Some(requirement.unwrap_or("*").to_owned()),
-            path: None,
             features: crate::cli::add::split_features(&args.features),
             default_features: args.no_default_features.then_some(false),
+            ..NewDependency::default()
         },
     )?;
     crate::cli::manifest_edit::write_document(&dir.join("cabin.toml"), &doc)?;

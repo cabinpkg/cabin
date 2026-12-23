@@ -1,8 +1,9 @@
 //! `cabin add` - add a dependency to a `cabin.toml` manifest.
 //!
-//! Supports two dependency kinds: registry dependencies
-//! (`<scope>/<name>@<REQ>`) and local path dependencies
-//! (`--path <dir>`).
+//! Writes registry dependencies (`<scope>/<name>@<REQ>`), local path
+//! dependencies (`--path <dir>`), and for a name alone the source found
+//! for it.  Only such a name that nothing local has is looked up in the
+//! index.
 //! The manifest is edited format-preservingly via
 //! [`cabin_manifest::edit`].
 
@@ -12,6 +13,7 @@ use anyhow::{Context, Result, bail};
 use clap::Args;
 use semver::VersionReq;
 
+use cabin_core::{DEFAULT_FEATURE_KEY, Features, PackageName};
 use cabin_manifest::edit::{self, DepTable, NewDependency};
 
 use crate::cli::term_verbosity::Reporter;
@@ -19,8 +21,10 @@ use crate::cli::term_verbosity::Reporter;
 #[derive(Debug, Args)]
 pub(crate) struct AddArgs {
     /// Dependency to add.  A registry dependency is
-    /// `<scope>/<name>@<REQ>` (both parts required).  With `--path`,
-    /// the name is omitted and taken from the depended-on package.
+    /// `<scope>/<name>@<REQ>`.  Without `@<REQ>`, the source is the one
+    /// this manifest or its workspace already gives the name, else the
+    /// newest release in the index.  With `--path`, the name is omitted
+    /// and taken from the depended-on package.
     #[arg(value_name = "DEP")]
     pub dep: Option<String>,
 
@@ -40,8 +44,9 @@ pub(crate) struct AddArgs {
     pub build: bool,
 
     /// Features to enable on the dependency.  Repeatable and/or
-    /// comma-separated (`--features a,b`).  An entry that stays a
-    /// registry or a path dependency keeps the features it lists.
+    /// comma-separated (`--features a,b`).  An entry that keeps its
+    /// kind of source (registry, path, workspace) keeps the features
+    /// it lists.
     #[arg(short = 'F', long, value_name = "FEATURES")]
     pub features: Vec<String>,
 
@@ -55,6 +60,22 @@ pub(crate) struct AddArgs {
     #[arg(long, conflicts_with = "no_default_features")]
     pub default_features: bool,
 
+    /// Path to a directory containing the local JSON package index
+    /// to look a release up in.  Overrides the `[registry]` config
+    /// setting and the default registry.
+    #[arg(long, value_name = "PATH")]
+    pub index_path: Option<PathBuf>,
+
+    /// Sparse HTTP index URL to look a release up in.  Mutually
+    /// exclusive with `--index-path`.
+    #[arg(long, value_name = "URL")]
+    pub index_url: Option<String>,
+
+    /// Forbid network access: a release can be looked up only in a
+    /// local index.
+    #[arg(long)]
+    pub offline: bool,
+
     /// Path to the cabin.toml manifest.  Defaults to the current
     /// package's manifest.
     #[arg(short = 'm', long, value_name = "PATH")]
@@ -65,16 +86,6 @@ pub(crate) struct AddArgs {
     /// default is the package of the current directory.
     #[command(flatten)]
     pub workspace_selection: super::WorkspaceSelectionArgs,
-}
-
-/// The version detail rendered in the `Adding …` status line.
-enum AddStatus {
-    /// A registry dependency's declared requirement:
-    /// `Adding fmtlib/fmt@^10 …`.  No registry is queried, so there
-    /// is no concrete version to report.
-    Requirement(String),
-    /// A local path dependency: `Adding mylib (local) …`.
-    Local,
 }
 
 pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
@@ -94,17 +105,38 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
     let table = DepTable::from_flags(args.dev, args.build);
     let features = split_features(&args.features);
 
-    let (dep, status) = if let Some(path) = &args.path {
+    let mut dep = if let Some(path) = &args.path {
         if args.dep.is_some() {
             bail!(
                 "do not pass a dependency name with `--path`; the name is taken from the package \
                  at that path (Cabin does not support renamed dependencies)"
             );
         }
-        build_path_dependency(path, &manifest_path, features, args)?
+        build_path_dependency(path, &manifest_path, &features)?
     } else {
-        build_registry_dependency(args, features)?
+        let spec = args
+            .dep
+            .as_deref()
+            .context("`cabin add` requires a dependency, e.g. `cabin add fmtlib/fmt@^10`")?;
+        let (name, req) = split_dep_spec(spec);
+        let name = PackageName::new(name)
+            .map_err(|err| anyhow::anyhow!("invalid package name `{name}`: {err}"))?;
+        if let Some(req) = req {
+            require_scope(&name)?;
+            parse_req(name.as_str(), req)?;
+            NewDependency {
+                name: name.as_str().to_owned(),
+                version: Some(req.to_owned()),
+                ..NewDependency::default()
+            }
+        } else if let Some(source) = edit::declared_source(&doc, table, name.as_str()) {
+            source
+        } else {
+            find_source(&name, &manifest_path, &features, args, reporter)?
+        }
     };
+    dep.features = features;
+    dep.default_features = default_features(args);
 
     // No two packages of one graph share a name, so an entry under the
     // package's own name fails once something follows it, whatever source
@@ -120,14 +152,12 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
 
     let table_label = table.header();
     let name = &dep.name;
-    match status {
-        AddStatus::Requirement(req) => {
-            reporter.status("Adding", format_args!("{name}@{req} to {table_label}"));
-        }
-        AddStatus::Local => {
-            reporter.status("Adding", format_args!("{name} (local) to {table_label}"));
-        }
-    }
+    let source = match &dep.version {
+        Some(req) => format!("@{req}"),
+        None if dep.workspace => " (workspace)".to_owned(),
+        None => " (local)".to_owned(),
+    };
+    reporter.status("Adding", format_args!("{name}{source} to {table_label}"));
     // Declaring the dependency does not link it: in Cabin each target's
     // `deps` list is what pulls a dependency in.  Remind the
     // user of that follow-up step (mirrors the linker-error diagnostic
@@ -141,48 +171,121 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
     Ok(())
 }
 
-/// Resolve a registry dependency (`<scope>/<name>@<REQ>`).  Registry
-/// packages are always scoped, so a bare name fails with that
-/// explanation instead of a lookup: `cabin add` never queries a
-/// registry, which is also why the requirement must be explicit -
-/// there is no "latest version" to default to (use `@*` for a
-/// deliberately unconstrained requirement).
-fn build_registry_dependency(
+/// The source of a dependency that is named alone and that the edited
+/// manifest does not declare: the workspace's shared one, the local
+/// package of that name, else the newest release in the index.
+///
+/// The order rests on what the manifests, the workspace and the index
+/// hold, which Verus has no model of;
+/// `add_reuses_the_source_the_workspace_gives_a_name` covers it, and
+/// `add_writes_the_newest_release_of_the_index` that a patched name is
+/// still looked up.
+fn find_source(
+    name: &PackageName,
+    manifest_path: &Path,
+    features: &[String],
     args: &AddArgs,
-    features: Vec<String>,
-) -> Result<(NewDependency, AddStatus)> {
-    let spec = args
-        .dep
-        .as_deref()
-        .context("`cabin add` requires a dependency, e.g. `cabin add fmtlib/fmt@^10`")?;
-    let (name, req) = split_dep_spec(spec);
-    let name = cabin_core::PackageName::new(name)
-        .map_err(|err| anyhow::anyhow!("invalid package name `{name}`: {err}"))?;
+    reporter: Reporter,
+) -> Result<NewDependency> {
+    let root_manifest = super::resolve_invocation_manifest(args.manifest_path.as_deref())?;
+    let root = super::manifest_edit::read_document(&root_manifest)?;
+    let shared = root.get("workspace").and_then(|w| w.get("dependencies"));
+    if shared.is_some_and(|shared| shared.get(name.as_str()).is_some()) {
+        return Ok(NewDependency {
+            name: name.as_str().to_owned(),
+            workspace: true,
+            ..NewDependency::default()
+        });
+    }
+
+    let mut workspace = super::workspace_prep::load_workspace_and_patches(&root_manifest, false)?;
+    if workspace.graph.index_of(name.as_str()).is_none() {
+        // An index may have another package under the name of a local one.
+        workspace.load_dev_paths(&root_manifest).map_err(|err| {
+            anyhow::anyhow!(
+                "failed to tell whether `{0}` is a local package: {err:#}; `cabin add {0}@<REQ>` \
+                 needs no lookup",
+                name.as_str()
+            )
+        })?;
+    }
+    // Only `[patch]` puts a package here that stands in for a release.
+    let local = workspace.graph.index_of(name.as_str());
+    if let Some(local) = local.filter(|_| workspace.active_patches.get(name).is_none()) {
+        let local = &workspace.graph.packages[local];
+        check_features(name, features, &local.package.features)?;
+        return path_dependency(name, &local.manifest_dir, manifest_path);
+    }
+
+    require_scope(name)?;
+    let (index, entry) = super::resolve::read_index_entry(
+        name,
+        args.index_path.as_deref(),
+        args.index_url.as_deref(),
+        crate::cli::config::effective_offline(args.offline)?,
+        &workspace.effective_config,
+        reporter,
+    )
+    .with_context(|| {
+        format!(
+            "failed to look up a version of `{0}`; `cabin add {0}@<REQ>` needs no lookup",
+            name.as_str()
+        )
+    })?;
+    let name = name.as_str();
+    let entry = entry.with_context(|| format!("`{name}` is not in {index}"))?;
+    let (version, meta) = entry
+        .latest()
+        .with_context(|| format!("{index} has no version of `{name}` that is not yanked"))?;
+    check_features(&entry.name, features, &meta.features)?;
+    Ok(NewDependency {
+        name: name.to_owned(),
+        version: Some(version.to_string()),
+        ..NewDependency::default()
+    })
+}
+
+/// Registry packages are always scoped, so a bare name fails with that
+/// explanation instead of a lookup.
+fn require_scope(name: &PackageName) -> Result<()> {
     if !name.is_scoped() {
         bail!(
-            "registry packages are named `<scope>/<name>` (e.g. `fmtlib/fmt`), but `{name}` is a \
+            "registry packages are named `<scope>/<name>` (e.g. `fmtlib/fmt`), but `{}` is a \
              bare name; pass the package's full scoped name, or use \
              `cabin add --path <dir>` for a local package",
-            name = name.as_str()
+            name.as_str()
         );
     }
-    let Some(req_str) = req else {
-        bail!(
-            "specify a version requirement for the registry dependency, e.g. `cabin add {name}@^1` \
-             (`cabin add` does not query the registry for the newest version)",
-            name = name.as_str()
-        );
-    };
-    parse_req(name.as_str(), req_str)?;
+    Ok(())
+}
 
-    let dep = NewDependency {
-        name: name.as_str().to_owned(),
-        version: Some(req_str.to_owned()),
-        path: None,
-        features,
-        default_features: default_features(args),
+/// Refuse a feature the package at hand does not declare; `default`
+/// always exists.  The names are map keys, on which Verus cannot run
+/// this search; `add_writes_the_newest_release_of_the_index` and
+/// `add_reuses_the_source_the_workspace_gives_a_name` cover it.
+fn check_features(name: &PackageName, wanted: &[String], declared: &Features) -> Result<()> {
+    let quoted = |names: Vec<&String>| {
+        let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+        names.join(", ")
     };
-    Ok((dep, AddStatus::Requirement(req_str.to_owned())))
+    let declared = &declared.features;
+    let unknown: Vec<&String> = wanted
+        .iter()
+        .filter(|name| *name != DEFAULT_FEATURE_KEY && !declared.contains_key(*name))
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    let has = if declared.is_empty() {
+        "no features".to_owned()
+    } else {
+        quoted(declared.keys().collect())
+    };
+    bail!(
+        "`{}` has no feature {}; it has {has}",
+        name.as_str(),
+        quoted(unknown)
+    );
 }
 
 /// Resolve a `--path` dependency.  The dependency key is always the
@@ -193,9 +296,8 @@ fn build_registry_dependency(
 fn build_path_dependency(
     path: &Path,
     manifest_path: &Path,
-    features: Vec<String>,
-    args: &AddArgs,
-) -> Result<(NewDependency, AddStatus)> {
+    features: &[String],
+) -> Result<NewDependency> {
     let dep_manifest = path.join(super::MANIFEST_FILENAME);
     let parsed = cabin_manifest::load_manifest(&dep_manifest)
         .with_context(|| format!("failed to read the package at {}", dep_manifest.display()))?;
@@ -206,20 +308,23 @@ fn build_path_dependency(
         )
     })?;
 
+    check_features(&package.name, features, &package.features)?;
+    path_dependency(&package.name, path, manifest_path)
+}
+
+/// The entry for the package `name` in the directory `path`.
+fn path_dependency(name: &PackageName, path: &Path, manifest_path: &Path) -> Result<NewDependency> {
     let path = relative_to_manifest(path, manifest_path)
-        .with_context(|| format!("failed to resolve --path `{}`", path.display()))?;
+        .with_context(|| format!("failed to resolve `{}`", path.display()))?;
     let path = path
         .to_str()
-        .with_context(|| format!("--path `{}` must be valid UTF-8", path.display()))?
+        .with_context(|| format!("the path `{}` must be valid UTF-8", path.display()))?
         .replace(MAIN_SEPARATOR, "/");
-    let dep = NewDependency {
-        name: package.name.as_str().to_owned(),
-        version: None,
+    Ok(NewDependency {
+        name: name.as_str().to_owned(),
         path: Some(path),
-        features,
-        default_features: default_features(args),
-    };
-    Ok((dep, AddStatus::Local))
+        ..NewDependency::default()
+    })
 }
 
 /// The directory `path` names from the current directory, as the
@@ -251,7 +356,7 @@ fn relative_to_manifest(path: &Path, manifest_path: &Path) -> std::io::Result<Pa
 /// requirement.
 pub(super) fn split_dep_spec(spec: &str) -> (&str, Option<&str>) {
     match spec.split_once('@') {
-        Some((name, req)) => (name, Some(req)),
+        Some((name, req)) => (name.trim(), Some(req.trim())),
         None => (spec, None),
     }
 }
