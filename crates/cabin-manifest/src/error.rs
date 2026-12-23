@@ -92,7 +92,7 @@ pub enum ManifestError {
     WorkspaceDependencyHasOtherSource { name: String },
 
     #[error(
-        "dependency {name:?} sets `workspace = false`; either remove the field or pick a `path` or `version` source"
+        "dependency {name:?} sets `workspace = false`; remove the field, and give the dependency a `path` or `version` if it has neither"
     )]
     WorkspaceDependencyExplicitlyDisabled { name: String },
 
