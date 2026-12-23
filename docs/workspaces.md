@@ -55,9 +55,9 @@ fmt = { workspace = true }
   directories at its own level.  `**` is an error.  In a directory name that contains one of these
   characters, write it as a class, such as `v[[]1]` for `v[1]`.
 - Excluded paths are removed from the candidate set before any member is loaded.  An exclude pattern
-  that does not drop at least one member is reported as `unused exclude pattern`.
-- `default-members` entries must resolve to declared members.  Unknown entries produce ``workspace
-  default member `libs/missing` is not listed in workspace.members``.
+  that does not drop at least one member is an error.
+- `default-members` entries are member directories, without globs.  An entry that is not a member, or
+  that `exclude` removes, is an error.
 - Duplicate member paths are deduplicated deterministically; the resulting member order is sorted.
 - Two workspace members may not share a `[package].name`.
 - Nested workspaces are rejected.  The loader rejects the case where a member directory's
@@ -183,7 +183,7 @@ The same flag bundle applies to `cabin build`, `cabin metadata`, `cabin resolve`
   silently doing the wrong thing.
 - Unknown package names (whether selected or excluded) produce `package 'foo' is not a member of
   this workspace; available members: alpha, beta, gamma`.
-- `--default-members` requires a non-empty `[workspace.default-members]`, and a selection that
+- `--default-members` requires a non-empty `default-members` array, and a selection that
   `--exclude` leaves empty is an error.
 
 ### Per-command notes

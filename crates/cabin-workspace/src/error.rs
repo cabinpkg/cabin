@@ -159,7 +159,9 @@ pub enum WorkspaceError {
         source: cabin_core::InterfaceStandardContradiction,
     },
 
-    #[error("workspace default member `{member}` is not listed in workspace.members")]
+    #[error(
+        "workspace default member `{member}` is not a workspace member; name a member's directory, without a glob, that `members` includes and `exclude` does not remove"
+    )]
     DefaultMemberNotInMembers { member: String },
 
     #[error(
