@@ -2835,7 +2835,13 @@ pub fn response_file_prefix(
         prefix@.len() <= command_spec(dialect, *action).len(),
         command_spec(dialect, *action).take(prefix@.len() as int) == words(prefix@),
 {
+    // The compile prefix is independent of GNU flags and the MSVC command tail.
+    hide(gnu_compile_words);
     hide(msvc_driver_words);
+    hide(msvc_compile_dep_words);
+    hide(msvc_compile_include_words);
+    hide(pch_option_words);
+    hide(msvc_precompile_words);
     hide(msvc_compile_mode_words);
     let prefix = match action {
         BuildAction::Archive(a) => vec![path_string(&a.archiver)],
