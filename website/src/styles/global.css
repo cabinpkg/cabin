@@ -88,11 +88,14 @@ input {
     outline-offset: 3px;
 }
 
-.container-shell {
-    width: 100%;
-    max-width: 76rem;
-    margin-inline: auto;
-    padding-inline: 1.5rem;
+@layer components {
+    .container-shell {
+        width: 100%;
+        max-width: 76rem;
+        margin-inline: auto;
+        padding-inline: 1.5rem;
+        overflow-wrap: break-word;
+    }
 }
 
 /* Small monospace section label, spec-sheet style. */
