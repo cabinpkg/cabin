@@ -650,6 +650,168 @@ fn provided<'a>(req: &PlanRequest<'a>, tid: &TargetId) -> Option<&'a SystemTarge
     reported.map(|reported| &reported.provided)
 }
 
+verus! {
+
+/// `-flto`, or `-flto=` with a value such as `auto` or `thin`.
+pub open spec fn lto_on(flag: Seq<char>) -> bool {
+    ||| flag == seq!['-', 'f', 'l', 't', 'o']
+    ||| flag.len() >= 6 && flag.take(6) == seq!['-', 'f', 'l', 't', 'o', '=']
+}
+
+pub open spec fn lto_off(flag: Seq<char>) -> bool {
+    flag == seq!['-', 'f', 'n', 'o', '-', 'l', 't', 'o']
+}
+
+/// The last of `flags` that turns link-time optimization on or off
+/// turns it on.
+pub open spec fn list_asks_for_lto(flags: Seq<String>) -> bool {
+    exists|i: int|
+        0 <= i < flags.len() && lto_on(#[trigger] flags[i]@) && forall|j: int|
+            i < j < flags.len() ==> !lto_off(#[trigger] flags[j]@)
+}
+
+pub open spec fn profile_asks_for_lto(flags: cabin_core::ResolvedProfileFlags) -> bool {
+    ||| list_asks_for_lto(flags.extra_compile_args@)
+    ||| list_asks_for_lto(flags.cflags@)
+    ||| list_asks_for_lto(flags.cxxflags@)
+    ||| list_asks_for_lto(flags.ldflags@)
+}
+
+fn is_lto_on(flag: &str) -> (on: bool)
+    ensures
+        on == lto_on(flag@),
+{
+    let len = flag.unicode_len();
+    if len < 5 {
+        return false;
+    }
+    let on = flag.get_char(0) == '-' && flag.get_char(1) == 'f' && flag.get_char(2) == 'l'
+        && flag.get_char(3) == 't' && flag.get_char(4) == 'o' && (len == 5 || flag.get_char(5)
+        == '=');
+    proof {
+        if on {
+            if len == 5 {
+                assert(flag@ =~= seq!['-', 'f', 'l', 't', 'o']);
+            } else {
+                assert(flag@.take(6) =~= seq!['-', 'f', 'l', 't', 'o', '=']);
+            }
+        }
+        if len >= 6 && flag@.take(6) == seq!['-', 'f', 'l', 't', 'o', '='] {
+            assert(flag@.take(6)[0] == '-' && flag@.take(6)[1] == 'f' && flag@.take(6)[2] == 'l');
+            assert(flag@.take(6)[3] == 't' && flag@.take(6)[4] == 'o' && flag@.take(6)[5] == '=');
+        }
+    }
+    on
+}
+
+fn is_lto_off(flag: &str) -> (off: bool)
+    ensures
+        off == lto_off(flag@),
+{
+    if flag.unicode_len() != 8 {
+        return false;
+    }
+    let off = flag.get_char(0) == '-' && flag.get_char(1) == 'f' && flag.get_char(2) == 'n'
+        && flag.get_char(3) == 'o' && flag.get_char(4) == '-' && flag.get_char(5) == 'l'
+        && flag.get_char(6) == 't' && flag.get_char(7) == 'o';
+    proof {
+        if off {
+            assert(flag@ =~= seq!['-', 'f', 'n', 'o', '-', 'l', 't', 'o']);
+        }
+    }
+    off
+}
+
+fn asks_for_lto(flags: &[String]) -> (asks: bool)
+    ensures
+        asks == list_asks_for_lto(flags@),
+{
+    let mut i = flags.len();
+    while i > 0
+        invariant
+            i <= flags.len(),
+            forall|j: int|
+                i <= j < flags.len() ==> !lto_on(#[trigger] flags@[j]@) && !lto_off(flags@[j]@),
+        decreases i,
+    {
+        i -= 1;
+        let flag = flags[i].as_str();
+        if is_lto_on(flag) {
+            return true;
+        }
+        if is_lto_off(flag) {
+            proof {
+                assert forall|k: int|
+                    0 <= k < flags@.len() && lto_on(#[trigger] flags@[k]@) implies exists|j: int|
+                    k < j < flags@.len() && lto_off(#[trigger] flags@[j]@) by {
+                    assert(k < i);
+                    assert(lto_off(flags@[i as int]@));
+                }
+            }
+            return false;
+        }
+    }
+    false
+}
+
+/// Whether one of the flag lists of `flags` asks for link-time
+/// optimization.
+fn flags_ask_for_lto(flags: &cabin_core::ResolvedProfileFlags) -> (asks: bool)
+    ensures
+        asks == profile_asks_for_lto(*flags),
+{
+    asks_for_lto(flags.extra_compile_args.as_slice()) || asks_for_lto(flags.cflags.as_slice())
+        || asks_for_lto(flags.cxxflags.as_slice()) || asks_for_lto(flags.ldflags.as_slice())
+}
+
+/// The arguments of a link.  A GNU link uses link-time optimization
+/// only when a flag asks for it.
+pub(super) fn with_lto_default(
+    dialect: Dialect,
+    lto: bool,
+    arguments: Vec<String>,
+) -> (out: Vec<String>)
+    ensures
+        dialect == Dialect::GnuLike && !lto ==> {
+            &&& out@.len() == arguments@.len() + 1
+            &&& out@.last()@ == "-fno-lto"@
+            &&& out@.drop_last() == arguments@
+        },
+        !(dialect == Dialect::GnuLike && !lto) ==> out@ == arguments@,
+{
+    let mut out = arguments;
+    if matches!(dialect, Dialect::GnuLike) && !lto {
+        // Last, so that it also stands against what precedes it.
+        out.push("-fno-lto".to_owned());
+        proof {
+            assert(out@.drop_last() =~= arguments@);
+        };
+    }
+    out
+}
+
+} // verus!
+
+/// Whether the profile and environment flags of a link's packages ask
+/// for link-time optimization: `own`, the flags of `start`'s package
+/// (for a build script, the script's), or those of a package the link
+/// closure reaches.
+///
+/// Not verified: the closure and the lookups are glue over
+/// [`link_closure`].  What each package's flags ask is
+/// `profile_asks_for_lto`.
+pub(super) fn link_asks_for_lto(
+    start: &TargetId,
+    own: Option<&cabin_core::ResolvedProfileFlags>,
+    resolved: &HashMap<TargetId, Vec<TargetDepEdge>>,
+    req: &PlanRequest<'_>,
+) -> bool {
+    let closure = link_closure(start, resolved, req);
+    own.into_iter()
+        .chain(closure.iter().filter_map(|tid| req.build_flags.get(&tid.0)))
+        .any(flags_ask_for_lto)
+}
+
 /// The link arguments of the system-supplied targets the link of
 /// `start` reaches, dependents before dependencies, each target's in
 /// its provider's order.  They follow the archives.  A system library

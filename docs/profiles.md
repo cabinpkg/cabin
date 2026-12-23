@@ -151,6 +151,10 @@ ldflags = ["-flto"]
 The overlay table alone would parse, but `cabin build --profile release-lto` would fail without the
 `[profile.release-lto]` definition.
 
+Cabin passes `-fno-lto` to a GNU or Clang link unless a profile or environment flag asks for
+link-time optimization (`-flto` or `-flto=...`).  A library built as LTO-only objects needs that
+flag, except LLVM bitcode with a linker that reads it itself (LLD, ld64).
+
 These are invalid because an overlay is not a profile definition:
 
 ```toml

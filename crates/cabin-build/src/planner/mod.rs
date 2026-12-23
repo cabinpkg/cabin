@@ -40,8 +40,8 @@ mod tests;
 use self::lowering::{
     collect_interface, collect_link_libs, collect_link_names, collect_system_link_args,
     compile_dispatch, dependencies_of, depfile_path, is_plugin, kind_of, library_export,
-    link_closure, loaded_libraries, object_path, promote_dir, record_command,
-    resolve_target_dep_edge, topo_sort_targets,
+    link_asks_for_lto, link_closure, loaded_libraries, object_path, promote_dir, record_command,
+    resolve_target_dep_edge, topo_sort_targets, with_lto_default,
 };
 use self::sources::{Place, SourceKind, check_manifest_sources, classify};
 #[cfg(verus_only)]
@@ -1767,6 +1767,8 @@ fn emit_actions(
                     });
                     None
                 });
+                let lto = link_asks_for_lto(tid, pkg_flags, &resolved_deps, req);
+                let link_arguments = with_lto_default(req.dialect, lto, link_arguments);
                 let (link_libs, frameworks) = collect_link_names(
                     tid,
                     script.map(|script| &script.flags),
