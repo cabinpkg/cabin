@@ -37,7 +37,7 @@
 //!   re-extract, and re-verify the checksum recorded by the
 //!   plan.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -50,7 +50,8 @@ use thiserror::Error;
 
 /// Filename of the deterministic vendor-summary file written
 /// alongside the file-registry layout.  It records the
-/// `(name, version, checksum, source)` set the invocation wrote.
+/// `(name, version, checksum, source)` set the invocation wrote, and
+/// after a failed one also what is left to write or remove.
 pub(crate) const VENDOR_SUMMARY_FILENAME: &str = "cabin-vendor.json";
 
 /// Schema version of [`VendorSummary`].
@@ -224,12 +225,13 @@ pub struct VendorOutcomeEntry {
 /// in place after a re-verification pass; a checksum mismatch
 /// at the destination is surfaced as a hard error so the user
 /// can decide whether to delete the vendor directory and
-/// re-run.
+/// re-run.  Files the previous run's summary recorded and `plan`
+/// no longer holds are removed; anything else there is left alone.
 ///
 /// # Errors
 /// Returns a [`VendorError`]: `Io` when the vendor directory or
 /// its subdirectories cannot be created/canonicalized or a file
-/// cannot be written, `Registry` when the file registry cannot
+/// cannot be written or removed, `Registry` when the file registry cannot
 /// be opened/initialized or its index cannot be rendered,
 /// `ChecksumMismatch` when a copied source
 /// archive's SHA-256 differs from the plan's checksum,
@@ -290,8 +292,20 @@ pub fn materialize(
         by_name.entry(entry.name.clone()).or_default().push(entry);
     }
 
+    let summary = summary_entries(&registry, plan);
+    let dropped = dropped_since_last_run(&vendor_dir, &registry, plan)?;
+    // Until this run finishes, the summary also names what it is about
+    // to remove, so the run after an interrupted one can clean up.
+    write_summary(
+        &vendor_dir,
+        summary
+            .iter()
+            .chain(dropped.iter().map(|(entry, _)| entry))
+            .cloned()
+            .collect(),
+    )?;
+
     let mut outcomes: Vec<VendorOutcomeEntry> = Vec::with_capacity(plan.len());
-    let mut summary_entries: Vec<VendorSummaryEntry> = Vec::with_capacity(plan.len());
 
     for (name, entries) in &by_name {
         let mut version_entries: BTreeMap<String, serde_json::Value> = BTreeMap::new();
@@ -329,13 +343,6 @@ pub fn materialize(
             )?;
             version_entries.insert(entry.version.to_string(), version_value);
 
-            summary_entries.push(VendorSummaryEntry {
-                name: entry.name.as_str().to_owned(),
-                version: entry.version.to_string(),
-                checksum: entry.checksum.clone(),
-                source: artifact_relative.clone(),
-            });
-
             outcomes.push(VendorOutcomeEntry {
                 // Reuse the group key: every entry in this group has
                 // `entry.name == *name` by construction.
@@ -362,26 +369,98 @@ pub fn materialize(
         write_if_changed(&vendor_dir, &target, body.as_bytes())?;
     }
 
-    // The summary lists every vendored
-    // `(name, version, checksum, source)` in the same
-    // sorted order the plan iterator guarantees.
-    let summary = VendorSummary {
-        schema: VENDOR_SUMMARY_SCHEMA,
-        entries: summary_entries,
-    };
-    let mut summary_body = serde_json::to_string_pretty(&summary).map_err(VendorError::Json)?;
-    summary_body.push('\n');
-    write_if_changed(
-        &vendor_dir,
-        &vendor_dir.join(VENDOR_SUMMARY_FILENAME),
-        summary_body.as_bytes(),
-    )?;
+    for path in dropped.iter().flat_map(|(_, paths)| paths) {
+        remove_file(&vendor_dir, path)?;
+    }
+    write_summary(&vendor_dir, summary)?;
 
     Ok(VendorReport {
         vendor_dir,
         written: outcomes,
         frozen: options.frozen,
     })
+}
+
+/// Every vendored `(name, version, checksum, source)` in the sorted
+/// order the plan iterator guarantees.
+fn summary_entries(registry: &FileRegistry, plan: &VendorPlan) -> Vec<VendorSummaryEntry> {
+    plan.iter()
+        .map(|entry| VendorSummaryEntry {
+            name: entry.name.as_str().to_owned(),
+            version: entry.version.to_string(),
+            checksum: entry.checksum.clone(),
+            source: registry.relative_source_path(
+                &entry.name,
+                &entry.version,
+                entry.checksum.revision_id(),
+            ),
+        })
+        .collect()
+}
+
+/// The entries of the previous run's summary that name a file `plan`
+/// does not write, each with those files.  Removing them makes the
+/// directory follow the lockfile rather than the runs before.  Without a
+/// readable summary there is nothing to remove.
+///
+/// The summary comes with the checkout, so each path is built from its
+/// parsed name, version, and checksum, never from its `source`.
+fn dropped_since_last_run(
+    vendor_dir: &Path,
+    registry: &FileRegistry,
+    plan: &VendorPlan,
+) -> Result<Vec<(VendorSummaryEntry, Vec<PathBuf>)>, VendorError> {
+    let files = |name: &PackageName, version: &semver::Version, checksum: &cabin_core::Checksum| {
+        [
+            registry.artifact_path(name, version, checksum.revision_id()),
+            registry.package_index_path(name),
+        ]
+    };
+    let planned: BTreeSet<PathBuf> = plan
+        .iter()
+        .flat_map(|entry| files(&entry.name, &entry.version, &entry.checksum))
+        .collect();
+    let path = vendor_dir.join(VENDOR_SUMMARY_FILENAME);
+    refuse_symlinks_below(vendor_dir, &path)?;
+    let previous = fs::read(&path)
+        .ok()
+        .and_then(|body| serde_json::from_slice::<VendorSummary>(&body).ok());
+    Ok(previous
+        .into_iter()
+        .flat_map(|summary| summary.entries)
+        .filter_map(|entry| {
+            let name = PackageName::new(entry.name.clone()).ok()?;
+            let version = semver::Version::parse(&entry.version).ok()?;
+            let mut paths = files(&name, &version, &entry.checksum).to_vec();
+            paths.retain(|path| !planned.contains(path));
+            (!paths.is_empty()).then_some((entry, paths))
+        })
+        .collect())
+}
+
+fn write_summary(vendor_dir: &Path, entries: Vec<VendorSummaryEntry>) -> Result<(), VendorError> {
+    let summary = VendorSummary {
+        schema: VENDOR_SUMMARY_SCHEMA,
+        entries,
+    };
+    let mut body = serde_json::to_string_pretty(&summary).map_err(VendorError::Json)?;
+    body.push('\n');
+    write_if_changed(
+        vendor_dir,
+        &vendor_dir.join(VENDOR_SUMMARY_FILENAME),
+        body.as_bytes(),
+    )
+}
+
+fn remove_file(vendor_dir: &Path, path: &Path) -> Result<(), VendorError> {
+    refuse_symlinks_below(vendor_dir, path)?;
+    match fs::remove_file(path) {
+        Err(source) if source.kind() != std::io::ErrorKind::NotFound => Err(VendorError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+        _ => Ok(()),
+    }
 }
 
 /// Stable serialized summary of one vendor invocation.
@@ -1147,6 +1226,138 @@ mod tests {
             }
             other => panic!("expected StaleArtifact, got {other:?}"),
         }
+    }
+
+    /// A run that fails part way has recorded what it was writing, so
+    /// going back to the old selection removes it.
+    #[test]
+    fn materialize_removes_what_a_failed_run_left() {
+        let cache = assert_fs::TempDir::new().unwrap();
+        let vendor = assert_fs::TempDir::new().unwrap();
+        let tree = || -> Vec<(PathBuf, Vec<u8>)> {
+            let mut files = Vec::new();
+            let mut dirs = vec![vendor.path().to_path_buf()];
+            while let Some(dir) = dirs.pop() {
+                for item in fs::read_dir(dir).unwrap() {
+                    let path = item.unwrap().path();
+                    if path.is_dir() {
+                        dirs.push(path);
+                    } else {
+                        let body = fs::read(&path).unwrap();
+                        files.push((path, body));
+                    }
+                }
+            }
+            files.sort();
+            files
+        };
+        let (a1, c1) = write_archive(&cache, "fmt", "10.1.0", b"old");
+        let (a2, c2) = write_archive(&cache, "fmt", "10.2.1", b"new");
+        let (a3, c3) = write_archive(&cache, "log", "1.0.0", b"added");
+        let old = VendorPlan::new(vec![entry("fmt", "10.1.0", a1, &c1)]).unwrap();
+        materialize(&old, vendor.path(), &VendorOptions::default()).unwrap();
+        let before = tree();
+
+        let missing = cache.path().join("missing.zip");
+        let failing = VendorPlan::new(vec![
+            entry("fmt", "10.2.1", a2, &c2),
+            entry("log", "1.0.0", a3, &c3),
+            entry("spdlog", "1.13.0", missing, &c3),
+        ])
+        .unwrap();
+        materialize(&failing, vendor.path(), &VendorOptions::default()).unwrap_err();
+        assert!(vendor.child("packages/log.json").path().is_file());
+
+        materialize(&old, vendor.path(), &VendorOptions::default()).unwrap();
+        assert_eq!(tree(), before);
+    }
+
+    /// A dropped file behind a symlink is refused, not removed through it.
+    #[cfg(unix)]
+    #[test]
+    fn materialize_removes_nothing_through_a_symlink() {
+        let cache = assert_fs::TempDir::new().unwrap();
+        let vendor = assert_fs::TempDir::new().unwrap();
+        let outside = assert_fs::TempDir::new().unwrap();
+        let (archive, checksum) = write_archive(&cache, "acme/log", "1.0.0", b"zip");
+        let plan = VendorPlan::new(vec![entry("acme/log", "1.0.0", archive, &checksum)]).unwrap();
+        materialize(&plan, vendor.path(), &VendorOptions::default()).unwrap();
+        let dir = vendor.child("archives/acme/log");
+        let target = outside.child("log");
+        fs::rename(dir.path(), target.path()).unwrap();
+        std::os::unix::fs::symlink(target.path(), dir.path()).unwrap();
+
+        let err = materialize(
+            &VendorPlan::default(),
+            vendor.path(),
+            &VendorOptions::default(),
+        )
+        .unwrap_err();
+        assert_matches!(err, VendorError::SymlinkInVendorDir { .. });
+        assert_eq!(fs::read_dir(target.path()).unwrap().count(), 1);
+    }
+
+    /// A second run leaves what the first one recorded only where the
+    /// new plan still holds it.  Everything else in the directory,
+    /// and any path a planted summary names itself, stays.
+    #[test]
+    fn materialize_removes_what_only_the_previous_run_vendored() {
+        let cache = assert_fs::TempDir::new().unwrap();
+        let root = assert_fs::TempDir::new().unwrap();
+        let vendor = root.child("vendor");
+        let (a1, c1) = write_archive(&cache, "fmt", "10.1.0", b"old");
+        let (a2, c2) = write_archive(&cache, "fmt", "10.2.1", b"new");
+        let (a3, c3) = write_archive(&cache, "log", "1.0.0", b"kept");
+        let (a4, c4) = write_archive(&cache, "spdlog", "1.13.0", b"dropped");
+        let (old_fmt, new_fmt, log, spdlog) = (rev(&c1), rev(&c2), rev(&c3), rev(&c4));
+        let first = VendorPlan::new(vec![
+            entry("fmt", "10.1.0", a1, &c1),
+            entry("log", "1.0.0", a3.clone(), &c3),
+            entry("spdlog", "1.13.0", a4, &c4),
+        ])
+        .unwrap();
+        materialize(&first, vendor.path(), &VendorOptions::default()).unwrap();
+        for old in [
+            format!("archives/fmt/fmt-10.1.0-{old_fmt}.zip"),
+            format!("archives/spdlog/spdlog-1.13.0-{spdlog}.zip"),
+            "packages/spdlog.json".to_owned(),
+        ] {
+            assert!(vendor.child(old).path().is_file());
+        }
+
+        root.child("victim").write_str("mine").unwrap();
+        vendor.child("NOTES").write_str("mine").unwrap();
+        vendor.child("packages/other.json").write_str("{}").unwrap();
+        let summary = vendor.child(VENDOR_SUMMARY_FILENAME);
+        let mut planted: serde_json::Value =
+            serde_json::from_slice(&fs::read(summary.path()).unwrap()).unwrap();
+        planted["entries"][0]["source"] = "../victim".into();
+        let mut escaping = planted["entries"][0].clone();
+        escaping["name"] = "../victim".into();
+        planted["entries"].as_array_mut().unwrap().push(escaping);
+        summary.write_str(&planted.to_string()).unwrap();
+
+        let second = VendorPlan::new(vec![
+            entry("fmt", "10.2.1", a2, &c2),
+            entry("log", "1.0.0", a3, &c3),
+        ])
+        .unwrap();
+        materialize(&second, vendor.path(), &VendorOptions::default()).unwrap();
+
+        let files = |dir: &str| -> Vec<String> {
+            let mut names: Vec<String> = fs::read_dir(vendor.child(dir).path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(files("packages"), ["fmt.json", "log.json", "other.json"]);
+        assert_eq!(files("archives/fmt"), [format!("fmt-10.2.1-{new_fmt}.zip")]);
+        assert_eq!(files("archives/log"), [format!("log-1.0.0-{log}.zip")]);
+        assert!(files("archives/spdlog").is_empty());
+        assert!(vendor.child("NOTES").path().is_file());
+        assert!(root.child("victim").path().is_file());
     }
 
     /// A checkout-planted file at the old predictable staging name is
