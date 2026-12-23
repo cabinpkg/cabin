@@ -1105,8 +1105,9 @@ pub(crate) struct PublishArgs {
     pub skip_existing: bool,
 
     /// Do not build the packaged archive before publishing it.  Every
-    /// other publish requirement still applies.  A port, whose consumer
-    /// tests are its verification, cannot skip it.
+    /// other publish requirement still applies.  A package that declares
+    /// `[package.upstream]`, whose consumer tests are its verification,
+    /// cannot skip it.
     #[arg(long)]
     pub no_verify: bool,
 
@@ -1142,7 +1143,8 @@ pub(crate) struct PublishArgs {
     /// Upload without verifying, after checking that this record,
     /// written by `--dry-run --record` in the same GitHub Actions run,
     /// lists every package exactly as this invocation stages it.  A
-    /// port is uploaded to a remote registry only this way.
+    /// package that declares `[package.upstream]` is uploaded to a
+    /// remote registry only this way.
     #[arg(
         long,
         value_name = "PATH",

@@ -76,8 +76,8 @@ pub const METADATA_NOT_CANONICAL: &str =
 pub const UNSUPPORTED_SCHEMA: &str = "unsupported metadata schema";
 pub const IDENTITY_MISMATCH: &str =
     "metadata name, version, or source path does not match the request URL";
-pub const PORT_RECIPE_MISMATCH: &str = "a cabin-ports package declares upstream and is published as a recipe; \
-     no other package declares upstream or is a recipe";
+pub const RECIPE_MISMATCH: &str = "a package is a recipe exactly when it declares upstream, and only a \
+     cabin-ports package may be one";
 pub const INVALID_NAME: &str = "invalid package name";
 pub const RESERVED_NAME: &str = "package name is reserved";
 /// The deterministic anti-typosquat reject (`docs/remote-registry.md`,
@@ -557,8 +557,8 @@ pub fn validate_metadata(
     // and what declares `upstream` is a recipe, as the verifier
     // derives from the archived manifest.
     let recipe = parsed.source.kind == "recipe";
-    if recipe != (url_scope == PORTS_SCOPE) || recipe != parsed.upstream.is_some() {
-        return Err(PORT_RECIPE_MISMATCH);
+    if (recipe && url_scope != PORTS_SCOPE) || recipe != parsed.upstream.is_some() {
+        return Err(RECIPE_MISMATCH);
     }
     if !is_valid_publish_name(url_scope, url_name) {
         return Err(INVALID_NAME);
@@ -1213,10 +1213,10 @@ mod tests {
 
     const UPSTREAM_SHA: &str = "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23";
 
-    /// A package of the ports scope declares `upstream` and is a
-    /// recipe; no other package does either.
+    /// A recipe is what declares `upstream`, and only the ports scope
+    /// publishes one; any scope publishes an ordinary source archive.
     #[test]
-    fn a_recipe_is_what_a_port_publishes_and_nothing_else_does() {
+    fn a_recipe_declares_upstream_and_belongs_to_the_ports_scope() {
         let upstream = format!(
             r#""upstream": {{
     "url": "https://example.com/fmt-1.0.0.tar.gz",
@@ -1245,18 +1245,19 @@ mod tests {
             validate_metadata(scope, "fmt", "1.0.0", REV, body.as_bytes()).map(|_| ())
         };
         assert_eq!(admit("cabin-ports", &upstream, "recipe"), Ok(()));
-        assert_eq!(admit("fmtlib", "", "archive"), Ok(()));
+        for scope in ["cabin-ports", "fmtlib"] {
+            assert_eq!(admit(scope, "", "archive"), Ok(()));
+        }
         for (scope, upstream, kind) in [
             ("fmtlib", upstream.as_str(), "recipe"),
             ("fmtlib", "", "recipe"),
             ("cabin-ports", "", "recipe"),
             ("cabin-ports", upstream.as_str(), "archive"),
-            ("cabin-ports", "", "archive"),
             ("fmtlib", upstream.as_str(), "archive"),
         ] {
             assert_eq!(
                 admit(scope, upstream, kind),
-                Err(PORT_RECIPE_MISMATCH),
+                Err(RECIPE_MISMATCH),
                 "{scope} {kind} {upstream}"
             );
         }

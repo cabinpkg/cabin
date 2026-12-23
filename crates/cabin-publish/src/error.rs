@@ -56,15 +56,6 @@ using identifiers exactly as listed at https://spdx.org/licenses/ (local-only bu
     )]
     MissingLicense { manifest_path: String },
 
-    /// A `cabin-ports` package declares no `[package.upstream]` (see
-    /// [`crate::require_upstream_in_ports_scope`]).  Raised beside
-    /// [`PublishError::BarePackageName`], before any registry or
-    /// network work.
-    #[error(
-        "packages of the `cabin-ports` scope are foundation ports, published as the recipe for a pinned upstream archive, but `{name}` in {manifest_path} declares no `[package.upstream]`; declare the archive the port builds from, or publish the package under your own scope"
-    )]
-    PortWithoutUpstream { name: String, manifest_path: String },
-
     /// A package outside the `cabin-ports` scope declares
     /// `[package.upstream]` (see
     /// [`crate::require_upstream_in_ports_scope`]).  Raised beside

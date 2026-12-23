@@ -2553,9 +2553,9 @@ fn publish_rejects_a_package_without_a_license_before_any_connection() {
 }
 
 /// `[package.upstream]` belongs to the `cabin-ports` scope: `cabin
-/// publish` refuses a package of another scope that declares it, and
-/// a `cabin-ports` package that does not, before credentials or any
-/// connection, to a remote registry and to a file registry alike.
+/// publish` refuses a package of another scope that declares it before
+/// credentials or any connection, to a remote registry and to a file
+/// registry alike.
 #[test]
 fn publish_holds_upstream_to_the_ports_scope_before_any_connection() {
     let dir = TempDir::new().unwrap();
@@ -2574,42 +2574,35 @@ checksum = "sha256:9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72d
 format = "tar.gz"
 "#
     );
-    let port = plain.replace("acme/demo", "cabin-ports/demo");
-    assert_ne!(port, plain, "the fixture is named `acme/demo`");
-
-    for (body, expected) in [
-        (&outside, "`acme/demo` in"),
-        (&port, "declares no `[package.upstream]`"),
-    ] {
-        std::fs::write(&manifest, body).unwrap();
-        let remote = cabin()
-            .args([
-                "-Z",
-                "remote-registry",
-                "publish",
-                "--no-verify",
-                "--index-url",
-            ])
-            .arg(&url)
-            .args(["--manifest-path"])
-            .arg(&manifest)
-            .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
-            .assert()
-            .failure();
-        let file = cabin()
-            .args(["publish", "--no-verify", "--manifest-path"])
-            .arg(&manifest)
-            .arg("--registry-dir")
-            .arg(dir.path().join("registry"))
-            .assert()
-            .failure();
-        for assertion in [remote, file] {
-            let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-            assert!(
-                flat_contains(&stderr, "`cabin-ports` scope") && flat_contains(&stderr, expected),
-                "expected the ports-scope diagnostic in: {stderr}"
-            );
-        }
+    std::fs::write(&manifest, outside).unwrap();
+    let remote = cabin()
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--index-url",
+        ])
+        .arg(&url)
+        .args(["--manifest-path"])
+        .arg(&manifest)
+        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
+        .assert()
+        .failure();
+    let file = cabin()
+        .args(["publish", "--no-verify", "--manifest-path"])
+        .arg(&manifest)
+        .arg("--registry-dir")
+        .arg(dir.path().join("registry"))
+        .assert()
+        .failure();
+    for assertion in [remote, file] {
+        let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
+        assert!(
+            flat_contains(&stderr, "`cabin-ports` scope")
+                && flat_contains(&stderr, "`acme/demo` in"),
+            "expected the ports-scope diagnostic in: {stderr}"
+        );
     }
 
     match listener.accept() {

@@ -213,6 +213,31 @@ impl PackageName {
         }
         self.scope().is_some()
     }
+
+    /// Whether the `[package.upstream]` rule lets this package be
+    /// published: only the `cabin-ports` scope, matched whole, may
+    /// declare the table, and no scope has to.
+    pub fn upstream_permitted(&self, declared: bool) -> (permitted: bool)
+        ensures
+            permitted == (declared ==> {
+                let bytes = vstd::utf8::encode_utf8(self.spelling());
+                bytes.index_of_first(b'/') matches Some(i)
+                    && vstd::utf8::decode_utf8(bytes.take(i)) == "cabin-ports"@
+            }),
+    {
+        if !declared {
+            return true;
+        }
+        match self.scope() {
+            Some(scope) => {
+                proof {
+                    vstd::utf8::encode_utf8_decode_utf8(scope@);
+                }
+                scope == "cabin-ports"
+            },
+            None => false,
+        }
+    }
 }
 
 } // verus!

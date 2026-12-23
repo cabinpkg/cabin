@@ -69,9 +69,8 @@ pub struct RegistryPublishReport {
 /// [`PublishError::InvalidDependencyName`] for an unscoped package
 /// name or registry dependency key,
 /// [`PublishError::MissingLicense`] when the manifest declares no
-/// license, [`PublishError::PortWithoutUpstream`] or
-/// [`PublishError::UpstreamOutsidePorts`] when the scope and
-/// `[package.upstream]` disagree,
+/// license, [`PublishError::UpstreamOutsidePorts`] when a package
+/// outside the `cabin-ports` scope declares `[package.upstream]`,
 /// [`PublishError::StandardCompatibility`] when a PL1 lint rejects
 /// the package, or [`PublishError::Registry`] when reading the PL3
 /// baseline or the registry write fails - the latter propagated from
@@ -282,39 +281,28 @@ pub fn require_metadata_limits(
 }
 
 /// The publish gate for foundation ports, fired beside
-/// [`require_scoped_name`] in every publish workflow: a package of the
-/// `cabin-ports` scope is published as the recipe for the upstream
-/// archive it pins, so it declares `[package.upstream]`, and no other
-/// package does.  The scope is matched whole.  This selects how the
-/// package is published and authorizes nothing: the hosted registry
+/// [`require_scoped_name`] in every publish workflow: only a package of
+/// the `cabin-ports` scope may declare `[package.upstream]`, which
+/// publishes it as the recipe for the upstream archive it pins.  The
+/// scope is matched whole.  This authorizes nothing: the hosted registry
 /// holds the same rule against whoever uploads (`api/src/publish.rs`).
 /// Local staging via `cabin package` stays ungated.
 ///
 /// # Errors
-/// Returns [`PublishError::PortWithoutUpstream`] or
-/// [`PublishError::UpstreamOutsidePorts`] for the two mismatches.
+/// Returns [`PublishError::UpstreamOutsidePorts`] when another package
+/// declares the table.
 pub fn require_upstream_in_ports_scope(
     name: &cabin_core::PackageName,
     metadata: &cabin_package::metadata::PackageMetadata,
     manifest_path: &Path,
 ) -> Result<(), PublishError> {
-    let port = name.scope() == Some("cabin-ports");
-    if port == metadata.upstream.is_some() {
-        return Ok(());
+    if !name.upstream_permitted(metadata.upstream.is_some()) {
+        return Err(PublishError::UpstreamOutsidePorts {
+            name: name.as_str().to_owned(),
+            manifest_path: manifest_path.display().to_string(),
+        });
     }
-    let name = name.as_str().to_owned();
-    let manifest_path = manifest_path.display().to_string();
-    Err(if port {
-        PublishError::PortWithoutUpstream {
-            name,
-            manifest_path,
-        }
-    } else {
-        PublishError::UpstreamOutsidePorts {
-            name,
-            manifest_path,
-        }
-    })
+    Ok(())
 }
 
 /// The publish gate for bare dependency keys, fired beside
