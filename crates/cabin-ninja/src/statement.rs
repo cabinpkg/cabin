@@ -1055,6 +1055,78 @@ fn rule_name(kind: LoweredActionKind) -> (name: &'static str)
     }
 }
 
+/// `error` is of the kind `path` gives. The path that a
+/// [`NinjaError::PathHasNewline`] carries is not stated.
+pub open spec fn path_refused(path: Seq<char>, error: NinjaError) -> bool {
+    !spellable(path) && if path.len() == 0 {
+        error is EmptyPath
+    } else {
+        error is PathHasNewline
+    }
+}
+
+/// The first of `paths` that has no spelling decides the kind of `error`.
+pub open spec fn paths_refused(paths: Seq<Seq<char>>, error: NinjaError) -> bool {
+    exists|i: int|
+        0 <= i < paths.len() && path_refused(#[trigger] paths[i], error) && all_spellable(paths.take(i))
+}
+
+/// The paths of the edge's line, in the order they are written.
+pub open spec fn line_paths(action: LoweredAction) -> Seq<Seq<char>> {
+    texts(action.outputs@) + texts(action.inputs@) + texts(action.implicit_inputs@) + dyndep_texts(action)
+}
+
+/// `error` holds the first value of `bindings` that has no spelling.
+pub open spec fn values_refused(bindings: Seq<(Variable, String)>, error: NinjaError) -> bool {
+    exists|i: int| {
+        &&& 0 <= i < bindings.len()
+        &&& has_bad((#[trigger] bindings[i]).1@)
+        &&& values_spellable(bindings.take(i))
+        &&& error matches NinjaError::ValueHasNewline(value) && value@ == bindings[i].1@
+    }
+}
+
+/// The first path of the line that has no spelling decides the kind of
+/// `error`. When every path has one, `error` holds the first value
+/// without.
+pub open spec fn statement_refused(
+    action: LoweredAction,
+    bindings: Seq<(Variable, String)>,
+    error: NinjaError,
+) -> bool {
+    if edge_spellable(action) {
+        values_refused(bindings, error)
+    } else {
+        paths_refused(line_paths(action), error)
+    }
+}
+
+/// The first bad path of a part is the first of the whole when all
+/// before that part are fine.
+proof fn lemma_part_refused(before: Seq<Seq<char>>, part: Seq<Seq<char>>, after: Seq<Seq<char>>)
+    requires
+        all_spellable(before),
+    ensures
+        forall|error: NinjaError| #[trigger] paths_refused(part, error) ==> !all_spellable(part)
+            && paths_refused(before + part + after, error),
+{
+    let all = before + part + after;
+    assert forall|error: NinjaError| #[trigger] paths_refused(part, error) implies !all_spellable(part)
+        && paths_refused(all, error) by {
+        let i = choose|i: int|
+            0 <= i < part.len() && path_refused(#[trigger] part[i], error) && all_spellable(part.take(i));
+        let at = before.len() + i;
+        assert(all[at] == part[i]);
+        assert forall|j: int| 0 <= j < at implies spellable(#[trigger] all.take(at)[j]) by {
+            if j < before.len() {
+                assert(all.take(at)[j] == before[j]);
+            } else {
+                assert(all.take(at)[j] == part.take(i)[j - before.len()]);
+            }
+        }
+    }
+}
+
 /// The spelling of a path in a `build` statement.
 ///
 /// # Errors
@@ -1063,11 +1135,7 @@ fn spell_path(path: &Utf8PathBuf) -> (r: Result<String, NinjaError>)
     ensures
         match r {
             Ok(spelling) => spellable(path_text(*path)) && spelling@ == esc(path_text(*path), true),
-            Err(error) => !spellable(path_text(*path)) && (if path_text(*path).len() == 0 {
-                error is EmptyPath
-            } else {
-                error is PathHasNewline
-            }),
+            Err(error) => path_refused(path_text(*path), error),
         },
 {
     let text = path_str(path);
@@ -1084,7 +1152,7 @@ fn write_spaced(out: &mut String, paths: &[Utf8PathBuf]) -> (r: Result<(), Ninja
             Ok(()) => all_spellable(texts(paths@)) && final(out)@ == old(out)@ + spaced(
                 texts(paths@),
             ),
-            Err(_) => !all_spellable(texts(paths@)),
+            Err(error) => paths_refused(texts(paths@), error),
         },
 {
     let mut i = 0;
@@ -1163,18 +1231,33 @@ pub fn write_build_line(out: &mut String, action: &LoweredAction) -> (r: Result<
                 &&& action.outputs@.len() > 0 ==> build_text(*action).take(6) =~= "build "@
                     && reads_as(build_text(*action).skip(6), build_line_of(*action))
             },
-            Err(_) => !edge_spellable(*action),
+            Err(error) => !edge_spellable(*action) && paths_refused(line_paths(*action), error),
         },
 {
     let ghost start = out@;
+    let ghost (outputs, inputs, implicit, dyndep) = (
+        texts(action.outputs@), texts(action.inputs@), texts(action.implicit_inputs@), dyndep_texts(*action),
+    );
+    proof {
+        let none = Seq::<Seq<char>>::empty();
+        lemma_part_refused(none, outputs, inputs + implicit + dyndep);
+        assert(none + outputs + (inputs + implicit + dyndep) =~= line_paths(*action));
+    }
     out.push_str("build");
     write_spaced(out, &action.outputs)?;
     out.push_str(": ");
     out.push_str(rule_name(action.kind));
+    proof {
+        lemma_part_refused(outputs, inputs, implicit + dyndep);
+        assert(outputs + inputs + (implicit + dyndep) =~= line_paths(*action));
+    }
     write_spaced(out, &action.inputs)?;
     // Relative to the build root Ninja runs in (`-C`).
     out.push_str(" | ");
     out.push_str(TOOLCHAIN_STAMP);
+    proof {
+        lemma_part_refused(outputs + inputs, implicit, dyndep);
+    }
     write_spaced(out, &action.implicit_inputs)?;
     let ghost head = out@;
     // Ninja reads a dyndep file once the edge that writes it has run,
@@ -1184,7 +1267,13 @@ pub fn write_build_line(out: &mut String, action: &LoweredAction) -> (r: Result<
             Ok(spelling) => spelling,
             Err(error) => {
                 proof {
-                    assert(dyndep_texts(*action)[0] == path_text(*dyndep));
+                    let path = dyndep_texts(*action);
+                    let none = Seq::<Seq<char>>::empty();
+                    assert(path[0] == path_text(*dyndep));
+                    assert(path.take(0) =~= none);
+                    assert(paths_refused(path, error));
+                    lemma_part_refused(outputs + inputs + implicit, path, none);
+                    assert(outputs + inputs + implicit + path + none =~= line_paths(*action));
                 }
                 return Err(error);
             },
@@ -2045,7 +2134,7 @@ fn write_binding(out: &mut String, name: &str, value: &str) -> (r: Result<(), Ni
     ensures
         match r {
             Ok(()) => !has_bad(value@) && final(out)@ == old(out)@ + binding_text(name@, value@),
-            Err(_) => has_bad(value@),
+            Err(error) => error matches NinjaError::ValueHasNewline(bad) && bad@ == value@ && has_bad(value@),
         },
 {
     let spelling = escape_value(value)?;
@@ -2092,7 +2181,7 @@ pub fn write_statement(
                     statement_of(*action, bindings@),
                 )
             },
-            Err(_) => !edge_spellable(*action) || !values_spellable(bindings@),
+            Err(error) => statement_refused(*action, bindings@, error),
         },
 {
     write_build_line(out, action)?;
@@ -2101,6 +2190,7 @@ pub fn write_statement(
     while i < bindings.len()
         invariant
             i <= bindings.len(),
+            edge_spellable(*action),
             values_spellable(bindings@.take(i as int)),
             out@ == line + bindings_text(named(action.kind, bindings@.take(i as int))),
         decreases bindings.len() - i,
@@ -2109,6 +2199,10 @@ pub fn write_statement(
         match write_binding(out, variable_name(action.kind, binding.0), binding.1.as_str()) {
             Ok(()) => {},
             Err(error) => {
+                proof {
+                    assert(has_bad(bindings@[i as int].1@));
+                    assert(values_refused(bindings@, error));
+                }
                 return Err(error);
             },
         }
@@ -2227,7 +2321,7 @@ pub fn write_default(out: &mut String, paths: &[Utf8PathBuf]) -> (r: Result<(), 
                 &&& final(out)@ == old(out)@ + default_text(texts(paths@))
                 &&& paths.len() > 0 ==> expanded_defaults(texts(paths@))
             },
-            Err(_) => !all_spellable(texts(paths@)),
+            Err(error) => paths_refused(texts(paths@), error),
         },
 {
     if paths.is_empty() {
@@ -2354,8 +2448,7 @@ pub open spec fn spelled(edge: LoweredAction, bindings: Seq<(Variable, String)>)
 /// One action can stop emission only at lowering, binding or spelling.
 /// A lowering error names a reason that applies to the compile. More
 /// than one may apply. A binding error must satisfy the callback's
-/// contract. A spelling refusal requires an unspellable path or value,
-/// but nothing is said of which error it carries.
+/// contract. A spelling error is the one [`statement_refused`] states.
 #[verifier::prophetic]
 pub open spec fn edge_refused<T, B>(
     dialect: Dialect,
@@ -2376,7 +2469,7 @@ pub open spec fn edge_refused<T, B>(
                 &&& bind.ensures((&form, &edge, translated), Err(error))
                     || exists|values: Vec<(Variable, String)>|
                         #[trigger] bind.ensures((&form, &edge, translated), Ok(values))
-                            && (!edge_spellable(edge) || !values_spellable(values@))
+                            && statement_refused(edge, values@, error)
             }
         } else {
             (form, error) matches (BuildAction::Compile(compile), NinjaError::Unlowerable(reason))
