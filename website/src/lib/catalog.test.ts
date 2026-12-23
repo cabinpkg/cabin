@@ -33,6 +33,12 @@ test("the committed fixture parses in the registry's order", () => {
             "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz",
         checksum: `sha256:${"9".repeat(64)}`,
     });
+    assert.deepEqual(packages[1].versions[0].links, [
+        { kind: "repository", url: "https://github.com/madler/zlib" },
+        { kind: "homepage", url: "https://zlib.net/" },
+        { kind: "documentation", url: "https://zlib.net/manual.html" },
+    ]);
+    assert.deepEqual(packages[0].versions[0].links, []);
     assert.equal(packages[0].versions[0].upstream, null);
     assert.equal(packages[1].versions[0].revision, "3a1b2c3d4e5f6a7b");
     assert.equal(packages[1].versions[0].license, "Zlib");
@@ -116,6 +122,21 @@ test("a document outside the catalog contract fails the build", () => {
                                     checksum: "sha256:0",
                                 },
                             },
+                        ],
+                    },
+                ],
+            },
+        ],
+        [
+            "a non-https link",
+            {
+                schema: 1,
+                packages: [
+                    {
+                        name: "a/b",
+                        latest: "1.0.0",
+                        versions: [
+                            { ...version, homepage: "javascript:alert(1)" },
                         ],
                     },
                 ],

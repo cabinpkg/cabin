@@ -182,6 +182,8 @@ Each package gets these statically generated routes:
 All are pre-rendered at build time from the same catalog. The two detail
 pages share their markup through
 `src/components/package/PackageDetailView.astro` and link the viewer.
+Both link the repository, home page and documentation which that version
+declares in its [catalog fields](../docs/manifest.md#catalog-fields).
 Both show the exact dependency line for the displayed version. When the
 Clipboard API is available, Copy takes just that line, ready to paste
 under `[dependencies]` in `cabin.toml`.
