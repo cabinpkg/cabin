@@ -423,7 +423,7 @@ each at its current revision:
 Packages appear in bytewise name order, each one's versions in descending SemVer precedence.
 `latest` is the greatest version without a pre-release tag, the one a `*` requirement selects, or
 the greatest pre-release when a package has nothing else.  Each version carries its served
-packaging `revision` and, when its stored index entry has them, that entry's `dependencies`,
+packaging `revision` and, when its stored index entry has them, that entry's `dependencies`, `build-dependencies`,
 `dev-dependencies`, `features`, and `license` verbatim, plus the `url` and `checksum`
 of its `upstream` block; nothing else of the entry.  The route is admitted like the package documents: during the private alpha an
 anonymous request gets the uniform private-alpha `401`.
