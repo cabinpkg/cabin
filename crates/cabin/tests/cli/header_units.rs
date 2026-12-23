@@ -65,7 +65,17 @@ fn compilers() -> Vec<PathBuf> {
 }
 
 fn run(dir: &Path, driver: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
-    cabin()
+    let mut cabin = cabin();
+    // Started through Homebrew's `opt` link, clang-tidy 20 misses the
+    // configuration file that names the SDK, and without an SDK it sets a
+    // module option that the compiler left off.
+    #[cfg(target_os = "macos")]
+    if args[0] == "tidy" {
+        let sdk = Command::new("xcrun").arg("--show-sdk-path").output();
+        let sdk = String::from_utf8(sdk.unwrap().stdout).unwrap();
+        cabin.env("SDKROOT", sdk.trim());
+    }
+    cabin
         .current_dir(dir)
         .env("CXX", driver)
         .env(

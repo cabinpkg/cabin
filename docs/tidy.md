@@ -110,6 +110,9 @@ driver:
   `cabin build` leaves out test and example targets, so use `cabin test` and `cabin run --example` for those;
 - each entry records its compile as an `arguments` array, one verbatim argument per element, so
   Clang tooling reads the same arguments on every host;
+- on macOS, `clang-tidy` may not find the SDK that the compiler found by itself.  It then misses
+  system headers or reports a configuration mismatch for a module file.  Set `SDKROOT` to the SDK
+  the compiler uses, which `clang++ -v` shows after `-isysroot` when it compiles a file;
 - a source that reads its target's [precompiled header](targets.md#precompiled-headers) gets the
   header itself ahead of it (`-include`, `/FI`), which clang-tidy can read whatever compiler
   precompiled it; `cabin tidy --no-pch` analyzes each source without it.
