@@ -61,6 +61,8 @@ struct YankBody {
 /// exactly like one the user is not a member of), the upload id
 /// (`400`), and - for a version with no revisions yet - the upload
 /// allowances that are already spent (`429`, before the body is read).
+/// A body longer than any that frames an archive within the class cap is
+/// `413` whatever it holds ([`publish::body_limit`]).
 /// It is followed - for a new operation only, never for bytes already
 /// recorded - by the archive-size cap (`413`), the `-`/`_` twin-name
 /// reject for new packages (`400`), the per-user quota checks (`403`),
@@ -145,8 +147,9 @@ pub(super) async fn publish_response(
     if let Some(refused) = preflight.spent_refusal(db).await? {
         return Ok(refused);
     }
-    let Some(body) = bounded_body(req, publish::MAX_BODY_BYTES).await? else {
-        return error_response(400, publish::BODY_TOO_LARGE);
+    let body_limit = publish::body_limit(quotas.max_archive_bytes);
+    let Some(body) = bounded_body(req, body_limit).await? else {
+        return denial_response(env, &quota::ARCHIVE_TOO_LARGE, None);
     };
     let frame = match publish::decode_frame(&body) {
         Ok(frame) => frame,

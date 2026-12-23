@@ -26,6 +26,17 @@ pub const MAX_METADATA_DEPTH: usize = 16;
 /// `cabin_publish::MAX_DEPENDENCIES`.
 pub const MAX_DEPENDENCIES: usize = 256;
 
+/// The longest body whose metadata frame and archive both fit their
+/// caps, `max_archive_bytes` being the publisher's class cap.  The whole
+/// body is held in memory, so nothing longer is read.
+#[must_use]
+pub fn body_limit(max_archive_bytes: u64) -> usize {
+    usize::try_from(max_archive_bytes)
+        .unwrap_or(usize::MAX)
+        .saturating_add(2 * size_of::<u32>() + MAX_METADATA_BYTES)
+        .min(MAX_BODY_BYTES)
+}
+
 /// A decoded publish body frame:
 /// `[u32 LE metadata_len][metadata][u32 LE archive_len][archive]`.
 #[derive(Debug, PartialEq, Eq)]
@@ -971,6 +982,14 @@ mod tests {
         // A body one byte over the cap; the frame lengths are irrelevant.
         let body = vec![0u8; MAX_BODY_BYTES + 1];
         assert_eq!(decode_frame(&body), Err(BODY_TOO_LARGE));
+    }
+
+    #[test]
+    fn body_limit_is_the_longest_admissible_frame() {
+        let cap = 16 * 1024 * 1024;
+        let longest = frame(&vec![b'{'; MAX_METADATA_BYTES], &vec![0; cap]);
+        assert_eq!(body_limit(cap as u64), longest.len());
+        assert_eq!(body_limit(u64::MAX), MAX_BODY_BYTES);
     }
 
     #[test]
