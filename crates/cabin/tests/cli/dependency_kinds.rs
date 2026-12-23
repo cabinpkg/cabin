@@ -44,6 +44,39 @@ fn metadata_lists_every_dependency_kind_with_explicit_kind_field() {
 }
 
 #[test]
+fn metadata_reports_interface_standard_overrides_per_dependency_kind() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+c-standard = "c11"
+cxx-standard = "c++17"
+
+[dependencies]
+"demo/codec" = { version = "^1", ignore-interface-standard = true }
+"demo/text" = "^2"
+
+[dev-dependencies]
+"demo/codec" = { version = "^1", ignore-interface-standard = false }
+"demo/text" = { version = "^2", ignore-interface-standard = true }
+"#,
+        )
+        .unwrap();
+    let value = run_metadata(&dir.path().join("cabin.toml"));
+    let app = package_in(&value, "app");
+    let field = "ignore_interface_standard";
+    for (name, enabled, default) in [
+        ("demo/codec", "normal", "dev"),
+        ("demo/text", "dev", "normal"),
+    ] {
+        assert_eq!(dep_entry(app, name, enabled)[field], true);
+        assert!(dep_entry(app, name, default).get(field).is_none());
+    }
+}
+
+#[test]
 fn metadata_dependency_listing_is_sorted_by_kind_then_name() {
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")

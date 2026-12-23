@@ -39,6 +39,11 @@ their JSON output shares schema fragments with metadata where appropriate (for e
 explain build-config <pkg>` emits exactly the same build-configuration shape that appears under
 a package's `configuration` key in metadata).
 
+To find dependencies that declare an [interface standard override](manifest.md#ignore-interface-standard),
+look for `"ignore_interface_standard": true` in `packages[].dependencies[]`.  The field is omitted
+when false or unset.  Check `dependency_kind` as well as the name.  The same dependency can have
+different settings for normal use and for tests.
+
 ## `cabin tree`
 
 ```
