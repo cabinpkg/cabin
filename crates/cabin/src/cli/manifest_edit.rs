@@ -14,6 +14,11 @@ use cabin_manifest::edit::{self, DocumentMut};
 /// picks, else the current package's.  That is the package whose
 /// manifest `manifest_path` names, or the nearest one from the current
 /// directory up to the workspace root.
+///
+/// The choice rests on which files exist and on what the manifest loader
+/// reads, which Verus has no model of, and assumes that discovery
+/// returned the workspace root's manifest.
+/// `add_and_remove_edit_the_current_workspace_package` covers it.
 pub(crate) fn selected_manifest(
     manifest_path: Option<&Path>,
     selection: &super::WorkspaceSelectionArgs,
