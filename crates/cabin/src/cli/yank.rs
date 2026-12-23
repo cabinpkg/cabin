@@ -3,8 +3,8 @@
 //!
 //! Yanking only flips the `yanked` marker in the per-package index
 //! document: the version disappears from *new* resolution (the
-//! resolver already skips yanked versions), but the archive stays
-//! downloadable so existing lockfiles keep building.  The registry
+//! resolver skips a yanked version no lockfile pins), but the archive
+//! stays downloadable so existing lockfiles keep building.  The registry
 //! resolves from `--index-url`, else the `[registry] index-url`
 //! config setting - never the default registry: a mutation must not
 //! target a registry the user did not name.  The request goes to the

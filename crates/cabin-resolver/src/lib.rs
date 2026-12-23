@@ -13,7 +13,8 @@
 //! * `provider` - the `PubGrub` `DependencyProvider`
 //!   implementation, candidate selection, and dependency-edge
 //!   filtering.
-//! * `locked` - shared locked-version metadata validation.
+//! * `locked` - shared locked-version metadata validation and the
+//!   yank rule.
 //! * `explanation` - `PubGrub` no-solution → Cabin
 //!   `ResolveError::Conflict` conversion.
 //! * `output` - `PubGrub` `SelectedDependencies` →
@@ -363,7 +364,7 @@ pub fn detect_links_collision(claims: &[LinksClaim]) -> Result<(), ResolveError>
 ///
 /// `Allow` is the newest-first selection standards never touch, so the
 /// diff never reports a newer version `Allow` also passed over (out of
-/// range, unsolvable dependencies, yanked): such a version never
+/// range, unsolvable dependencies, yanked and not pinned): it never
 /// appears in the `Allow` solution.  The diff is not exact, though.
 /// `Allow` may pick a newer version only because it chose a different
 /// parent ([`admissible_under`] drops those rows).  Conversely, a hold
@@ -1155,22 +1156,66 @@ mod tests {
         );
     }
 
+    /// A yank stops new selections, not a lockfile that pins the
+    /// version already: a direct pin and a transitive one both stay,
+    /// even with no other version left, until an update re-chooses.
     #[test]
-    fn locked_mode_fails_when_locked_version_yanked() {
-        let index = build_index(vec![entry(
-            "fmt",
-            vec![("10.2.1", vec![], true), ("10.1.0", vec![], false)],
-        )]);
-        let input = input_with_locked(
-            vec![("fmt", "*")],
-            vec![("fmt", "10.2.1")],
-            ResolveMode::Locked,
+    fn a_yank_leaves_a_locked_version_in_place() {
+        let mut index = build_index(vec![
+            entry(
+                "fmt",
+                vec![("10.2.1", vec![], true), ("10.1.0", vec![], false)],
+            ),
+            entry("spdlog", vec![("1.0.0", vec![("log", "^1")], true)]),
+            entry(
+                "log",
+                vec![("1.5.0", vec![], true), ("1.4.0", vec![], false)],
+            ),
+        ]);
+        let mut input = input_with_locked(
+            vec![("fmt", "*"), ("spdlog", "*")],
+            vec![("fmt", "10.2.1"), ("spdlog", "1.0.0"), ("log", "1.5.0")],
+            ResolveMode::PreferLocked,
         );
-        let err = resolve(&input, &index).unwrap_err();
+        let versions = |input: &ResolveInput, index: &PackageIndex| -> Vec<String> {
+            let out = resolve(input, index).unwrap();
+            ["fmt", "log", "spdlog"]
+                .iter()
+                .filter_map(|name| out.packages.iter().find(|p| p.name.as_str() == *name))
+                .map(|p| p.version.to_string())
+                .collect()
+        };
+        for mode in [ResolveMode::PreferLocked, ResolveMode::Locked] {
+            input.mode = mode;
+            assert_eq!(versions(&input, &index), ["10.2.1", "1.5.0", "1.0.0"]);
+        }
+
+        input.mode = ResolveMode::UpdatePackage(pkg_name("fmt"));
+        assert_eq!(versions(&input, &index), ["10.1.0", "1.5.0", "1.0.0"]);
+
+        input.mode = ResolveMode::UpdateAll;
         assert_matches!(
-            err,
-            ResolveError::LockedVersionYanked { name, version }
-                if name == "fmt" && version == "10.2.1"
+            resolve(&input, &index).unwrap_err(),
+            ResolveError::AllMatchingVersionsYanked(name) if name == "spdlog"
+        );
+
+        // A pin outside the requirement does not make the version a
+        // candidate again.
+        input.mode = ResolveMode::PreferLocked;
+        input
+            .root_dependencies
+            .insert(pkg_name("fmt"), req("<10.2"));
+        index
+            .packages
+            .get_mut(&pkg_name("fmt"))
+            .unwrap()
+            .versions
+            .get_mut(&version("10.1.0"))
+            .unwrap()
+            .yanked = true;
+        assert_matches!(
+            resolve(&input, &index).unwrap_err(),
+            ResolveError::AllMatchingVersionsYanked(name) if name == "fmt"
         );
     }
 
@@ -1332,11 +1377,11 @@ mod tests {
     fn prefer_locked_fails_on_a_pin_the_index_no_longer_lists() {
         let mut index = build_index(vec![entry(
             "fmt",
-            vec![("10.2.1", vec![], true), ("10.2.2", vec![], false)],
+            vec![("10.2.1", vec![], false), ("10.2.2", vec![], false)],
         )]);
         inject_revisions(&mut index, "fmt", &[REV_A]);
         let mut input = input_with_locked(
-            vec![("fmt", "*")],
+            vec![("fmt", ">=10.2.2")],
             vec![("fmt", "10.2.1")],
             ResolveMode::PreferLocked,
         );

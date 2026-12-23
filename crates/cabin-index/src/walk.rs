@@ -16,7 +16,8 @@ use crate::model::IndexEntry;
 /// newly reached, in sorted order, and returns their entries in that
 /// order, so a caller can fetch a wave concurrently.  Every non-yanked
 /// version's edges are followed, because resolution may select any of
-/// them; a yanked version is never selected, so its edges are not.
+/// them; a yanked version is selected only when the lockfile pins it,
+/// and resolution then requests its dependencies.
 /// Optional edges are left for resolution to request once a feature
 /// enables one.  `fetch` returns `None` for a package the index does
 /// not have, which is recorded as an entry without versions: whether a

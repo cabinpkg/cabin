@@ -64,8 +64,8 @@ pub struct VersionMetadata {
     /// lists any.  Still read, since an index document that carries
     /// the key holds the package's other versions too.
     pub system_dependencies: Vec<String>,
-    /// Whether this version has been yanked.  Yanked versions are
-    /// excluded from resolver candidate sets.
+    /// Whether this version has been yanked.  The resolver selects a
+    /// yanked version only when the lockfile already pins it.
     pub yanked: bool,
     /// The current packaging revision's id: the entry the registry
     /// serves when no lockfile pins another revision.  `None` for

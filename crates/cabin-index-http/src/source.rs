@@ -1563,8 +1563,9 @@ mod tests {
     }
 
     /// A yanked release's dependencies are not prefetched: the
-    /// resolver can never select the yanked version, so its (possibly
-    /// dead) dependency edges must not 404 the walk.
+    /// resolver selects such a version only when the lockfile pins it,
+    /// and requests its dependencies then, so its (possibly dead)
+    /// edges must not 404 the walk.
     #[test]
     fn load_package_index_skips_dependencies_of_yanked_versions() {
         const CONFIG: &str = r#"{

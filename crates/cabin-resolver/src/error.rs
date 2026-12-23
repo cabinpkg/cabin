@@ -103,13 +103,6 @@ pub enum ResolveError {
     )]
     LockedVersionMissing { name: String, version: String },
 
-    #[error("locked package {name:?} {version} is yanked")]
-    #[diagnostic(
-        code(cabin::resolver::error),
-        help("run `cabin update` to pick a non-yanked replacement")
-    )]
-    LockedVersionYanked { name: String, version: String },
-
     #[error(
         "locked version of {name:?} ({version}) does not satisfy the current constraint(s): {}",
         format_constraints(.constraints)

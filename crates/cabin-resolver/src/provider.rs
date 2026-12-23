@@ -49,7 +49,7 @@ use semver::{Version, VersionReq};
 
 use crate::error::{ResolveError, ResolverConstraint};
 use crate::input::{LockedVersion, ResolveInput, ResolveMode};
-use crate::locked::validate_locked_metadata;
+use crate::locked::{selectable, validate_locked_metadata};
 use crate::range::req_to_range;
 
 /// A `PubGrub` package.  Feature requests are solver packages of
@@ -673,8 +673,9 @@ impl Provider<'_> {
     /// lockfile entry when it qualifies and otherwise applying the
     /// [`StandardTier`] ordering.
     ///
-    /// The admissible set - non-yanked, pre-release-filtered versions
-    /// in `range` - is computed identically under both
+    /// The admissible set - pre-release-filtered versions in `range`,
+    /// without the yanked ones the lockfile does not pin - is computed
+    /// identically under both
     /// [`IncompatibleStandards`] values, and this method returns
     /// `None` in exactly the same cases (an empty admissible set), so
     /// standards never change solvability: `Fallback` only reorders
@@ -690,10 +691,15 @@ impl Provider<'_> {
         range: &Ranges<Version>,
         feature: Option<&str>,
     ) -> Option<Version> {
+        let locked = self.locked.get(package).map(|pin| &pin.version);
         let mut candidates: Vec<&Version> = entry
             .versions
             .iter()
-            .filter(|(v, meta)| range.contains(*v) && !meta.yanked && declares(meta, feature))
+            .filter(|(v, meta)| {
+                range.contains(*v)
+                    && selectable(meta.yanked, locked == Some(*v))
+                    && declares(meta, feature)
+            })
             .map(|(v, _)| v)
             .collect();
         if candidates.is_empty() {
@@ -709,10 +715,10 @@ impl Provider<'_> {
         // version that still qualifies is kept regardless of standards,
         // and never counts as a hold-back - metadata alone never churns
         // a lockfile.
-        if let Some(locked) = self.locked.get(package)
-            && candidates.contains(&&locked.version)
+        if let Some(locked) = locked
+            && candidates.contains(&locked)
         {
-            return Some(locked.version.clone());
+            return Some(locked.clone());
         }
 
         if self.input.incompatible_standards == IncompatibleStandards::Allow {

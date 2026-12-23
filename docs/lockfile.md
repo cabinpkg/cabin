@@ -194,8 +194,9 @@ revision id is its digest's first 16 hex characters.
 - Outside `cabin update`, a pinned revision or version the index no longer lists is an error naming
   `cabin update`, never a re-pin: published revisions are never removed (a version is only ever
   yanked), so a missing pin means the run is reading a different or tampered index, and adopting
-  its bytes takes the deliberate `cabin update`.  A pin the index still lists can move where
-  resolution moves it, as a yank does; `--locked` refuses every move.
+  its bytes takes the deliberate `cabin update`.  A pin the index still lists moves only when a
+  requirement or a requested feature in the resolved graph rules it out; `--locked` refuses every
+  move.
 - `--locked`, `--frozen`, `--offline`, and a vendored index all reproduce the pinned revision
   exactly, including a revision that has since been superseded: published revisions stay fetchable.
   A pin no revision in the index carries is an error naming both the pinned and the current
@@ -226,7 +227,7 @@ the usual remedies.  A selection the resolver re-resolved past a stale pin carri
 ### `cabin resolve`
 
 Default mode.  Reads `cabin.lock` if it exists.  Resolves with the locked versions as preferences
-(newest compatible if the locked version no longer satisfies or is yanked; a locked version the
+(newest compatible if the locked version no longer satisfies; a locked version the
 index no longer lists fails, see [packaging revisions](#packaging-revisions)).  Writes the new lockfile if it
 differs from the existing one.  In a workspace, a run that selects only some members rewrites the
 entries its closure resolves and keeps every other entry verbatim; only a selection covering every
@@ -240,7 +241,7 @@ Reads `cabin.lock` and requires it to be current:
 
 - fails if the lockfile does not exist;
 - restricts each candidate set during resolution to the locked version, so any deviation surfaces a
-  precise error (missing package, missing version, yanked, constraint violation, checksum mismatch);
+  precise error (missing package, missing version, constraint violation, checksum mismatch);
 - never writes the lockfile.
 
 With no versioned dependency left to resolve, it compares only the
@@ -283,9 +284,11 @@ parent alone can leave the transitive version and checksum pinned.
 
 ## Yanked versions
 
-The resolver always excludes yanked candidates in `PreferLocked` / `UpdateAll` / `UpdatePackage`.
-In `Locked` mode (`--locked` / `--frozen`), if the locked version is yanked, the resolver fails with
-a clear error so the user is forced to run `cabin update`.
+A yank stops new selections of a version.  A lockfile that already pins it keeps resolving,
+fetching, and building it, with or without `--locked`.
+
+`cabin update` chooses again without the pin, so it moves to a version that is not yanked, and fails
+when no such version matches.  `cabin update --package <name>` does so for that package alone.
 
 ## Pre-release versions
 
