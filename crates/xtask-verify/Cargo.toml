@@ -17,6 +17,7 @@ guarded-modules = [
   "cabin-build/gc/stamp",
   "cabin-build/planner/lowering/names",
   "cabin-driver/conflict",
+  "cabin-feature/closure",
   "cabin-ninja/escape",
   "cabin-ninja/join",
   "cabin-ninja/reads",

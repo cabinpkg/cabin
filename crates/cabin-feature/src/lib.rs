@@ -13,7 +13,7 @@
 //!   `<dep>/<feature>` requests from `[features]`).
 //!
 //! Resolution is deterministic (fixed iteration order, FIFO
-//! fixed-point worklist) and never touches the network.  It only
+//! fixed-point worklist, `closure`) and never touches the network.  It only
 //! operates on the typed package graph that `cabin-workspace`
 //! already loaded.
 //!
@@ -27,13 +27,17 @@
     clippy::default_trait_access
 )]
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+#[vstd::prelude::verus_verify]
+mod closure;
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cabin_core::{
     DEFAULT_FEATURE_KEY, DependencyKind, DependencySource, FeatureEntry, InvalidFeatureEntryKind,
     PackageName, TargetPlatform,
 };
-use cabin_workspace::{PackageGraph, WorkspacePackage};
+use cabin_workspace::PackageGraph;
 use thiserror::Error;
 
 /// What the user (typically through CLI flags) is asking for on
@@ -224,7 +228,6 @@ pub enum FeatureResolverError {
 pub enum FeatureRequestSource {
     Root,
     LocalImplication { from_feature: String },
-    DependencyEdge { from_package: String },
 }
 
 impl std::fmt::Display for FeatureRequestSource {
@@ -233,9 +236,6 @@ impl std::fmt::Display for FeatureRequestSource {
             FeatureRequestSource::Root => f.write_str("root request"),
             FeatureRequestSource::LocalImplication { from_feature } => {
                 write!(f, "feature {from_feature:?}")
-            }
-            FeatureRequestSource::DependencyEdge { from_package } => {
-                write!(f, "dependency edge from package {from_package:?}")
             }
         }
     }
@@ -285,49 +285,42 @@ pub fn resolve_features(
     platform: Option<&TargetPlatform>,
     dev_active_for: &BTreeSet<String>,
 ) -> Result<FeatureResolution, FeatureResolverError> {
-    let mut state = ResolverState::new(graph, platform, dev_active_for);
+    let resolver = Resolver::new(graph, platform, dev_active_for, false);
 
     // Seed: every selected root is *included* and receives the
-    // root request.  `IncludePackage` triggers expansion of its
-    // non-optional package-dep edges (which carry `features` /
+    // root request.  Being included expands its non-optional
+    // package-dep edges (which carry `features` /
     // `default-features` requests), so this seed alone is enough
     // to set up the whole closure.
+    let mut seeds = Vec::new();
     for &root in selected_roots {
-        state
-            .work
-            .push_back(WorkItem::IncludePackage { package: root });
-        let pkg = &graph.packages[root];
-        let package = &pkg.package;
-        let declared = &package.features;
+        seeds.push(Ok(resolver.number(Fact::Included { package: root })));
+        let package = &graph.packages[root].package;
+        let declared = &package.features.features;
+        let mut enable =
+            |name: &str| seeds.push(resolver.feature(root, name, FeatureRequestSource::Root));
 
         if request.include_defaults {
             // Even when the package has no `default` group declared
             // we record `default` so consumers see a uniform shape.
-            state.queue_feature(
-                root,
-                DEFAULT_FEATURE_KEY.to_owned(),
-                FeatureRequestSource::Root,
-            );
+            enable(DEFAULT_FEATURE_KEY);
         }
         if request.all_features {
-            for name in declared.features.keys() {
-                state.queue_feature(root, name.clone(), FeatureRequestSource::Root);
+            for name in declared.keys() {
+                enable(name);
             }
         }
         for name in &request.explicit_features {
-            if !declared.features.contains_key(name) && name != DEFAULT_FEATURE_KEY {
+            if !declared.contains_key(name) && name != DEFAULT_FEATURE_KEY {
                 return Err(FeatureResolverError::UnknownRootFeature {
                     package: package.name.as_str().to_owned(),
                     feature: name.clone(),
                 });
             }
-            state.queue_feature(root, name.clone(), FeatureRequestSource::Root);
+            enable(name);
         }
     }
-
-    state.drain(graph)?;
-
-    Ok(state.finalize())
+    resolver.resolve(seeds, BTreeMap::new())
 }
 
 /// Feature resolution over patch-fork islands: roots the ordinary
@@ -397,8 +390,10 @@ pub fn resolve_build_context_features(
     target_platform: Option<&TargetPlatform>,
     build_machine: Option<&TargetPlatform>,
 ) -> Result<FeatureResolution, FeatureResolverError> {
-    let mut state = ResolverState::new(graph, build_machine, &BTreeSet::new());
-    state.build_context = true;
+    let no_dev = BTreeSet::new();
+    let resolver = Resolver::new(graph, build_machine, &no_dev, true);
+    let mut seeds = Vec::new();
+    let mut versioned_requests = BTreeMap::new();
     for &package in &target.included {
         let manifest = &graph.packages[package].package;
         let enabled = target.for_package(package);
@@ -429,177 +424,234 @@ pub fn resolve_build_context_features(
                     .filter(|(dep, _)| dep == declared.name.as_str())
                     .map(|(_, feature)| feature.clone()),
             );
-            state.expand_declared_edge(graph, package, &declared)?;
+            resolver.expand_edge(package, &declared, &mut seeds, &mut versioned_requests)?;
         }
     }
-    state.drain(graph)?;
-    Ok(state.finalize())
+    resolver.resolve(seeds, versioned_requests)
 }
 
-#[derive(Debug)]
-struct ResolverState {
-    per_package: BTreeMap<usize, ResolvedPackageFeatures>,
-    /// Packages whose non-optional resolvable-kind edges have
-    /// been expanded.  The same package never produces those
-    /// requests twice, regardless of how many features get
-    /// enabled on it.
-    included: BTreeSet<usize>,
-    /// Tracks dependency edges already expanded (per declared
-    /// kind) so we do not re-emit `default-features` /
-    /// `features = [...]` requests on every fixed-point
-    /// iteration.
-    edges_expanded: BTreeSet<(usize, usize, DependencyKind)>,
-    versioned_requests: BTreeMap<PackageName, BTreeSet<String>>,
-    work: VecDeque<WorkItem>,
+/// One thing a resolution can derive.  What follows from it depends on
+/// nothing else the resolution derived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Fact<'a> {
+    Included {
+        package: usize,
+    },
+    Feature {
+        package: usize,
+        feature: &'a str,
+    },
+    OptionalDep {
+        package: usize,
+        dep_name: &'a str,
+    },
+    /// The request of a `<dep>/<feature>` entry of an enabled feature.
+    DepFeature {
+        package: usize,
+        entry: &'a str,
+    },
+}
+
+type Steps = Vec<closure::Step<FeatureResolverError>>;
+type VersionedRequests = BTreeMap<PackageName, BTreeSet<String>>;
+
+struct Resolver<'a> {
+    graph: &'a PackageGraph,
     /// Evaluation context for `[target.'cfg(...)']` filtering;
     /// `None` admits every declaration.
-    platform: Option<TargetPlatform>,
+    platform: Option<&'a TargetPlatform>,
     /// Names of packages whose `[dev-dependencies]` are activated
     /// for this invocation.  Mirrors the workspace loader's
     /// `include_dev_for` policy.
-    dev_active_for: BTreeSet<String>,
+    dev_active_for: &'a BTreeSet<String>,
     /// Whether this pass resolves the build context, where build
     /// edges participate in place of dev edges.
     build_context: bool,
+    /// Every fact the graph's packages can give, sorted: a fact's
+    /// number is its position.
+    facts: Vec<Fact<'a>>,
 }
 
-#[derive(Debug)]
-enum WorkItem {
-    /// Mark a package as included in resolution and expand its
-    /// non-optional package-dep edges (queuing `default-features`
-    /// and per-edge feature requests onto each target).
-    IncludePackage {
+impl<'a> Resolver<'a> {
+    fn new(
+        graph: &'a PackageGraph,
+        platform: Option<&'a TargetPlatform>,
+        dev_active_for: &'a BTreeSet<String>,
+        build_context: bool,
+    ) -> Self {
+        let mut facts = BTreeSet::new();
+        for (package, pkg) in graph.packages.iter().enumerate() {
+            let feature = DEFAULT_FEATURE_KEY;
+            facts.insert(Fact::Included { package });
+            facts.insert(Fact::Feature { package, feature });
+            for (feature, entries) in &pkg.package.features.features {
+                facts.insert(Fact::Feature { package, feature });
+                facts.extend(
+                    entries
+                        .iter()
+                        .map(|entry| Fact::DepFeature { package, entry }),
+                );
+            }
+            for declared in pkg.package.dependencies.iter().filter(|dep| dep.optional) {
+                let dep_name = declared.name.as_str();
+                facts.insert(Fact::OptionalDep { package, dep_name });
+            }
+        }
+        Self {
+            graph,
+            platform,
+            dev_active_for,
+            build_context,
+            facts: facts.into_iter().collect(),
+        }
+    }
+
+    fn number(&self, fact: Fact<'_>) -> usize {
+        self.facts
+            .binary_search(&fact)
+            .expect("the graph's packages give the fact")
+    }
+
+    /// Enable `feature`, or fail on an undeclared one when its turn
+    /// comes.
+    fn feature(
+        &self,
         package: usize,
-    },
-    EnableFeature {
-        package: usize,
-        feature: String,
+        feature: &str,
         source: FeatureRequestSource,
-    },
-    EnableOptionalDep {
-        package: usize,
-        dep_name: String,
-    },
-    DepFeatureRequest {
-        from_package: usize,
-        dep_name: String,
-        feature: String,
-    },
-}
+    ) -> closure::Step<FeatureResolverError> {
+        self.facts
+            .binary_search(&Fact::Feature { package, feature })
+            .map_err(|_| FeatureResolverError::UnknownFeature {
+                package: self.name(package).to_owned(),
+                feature: feature.to_owned(),
+                referrer: source,
+            })
+    }
 
-impl ResolverState {
+    fn name(&self, package: usize) -> &'a str {
+        self.graph.packages[package].package.name.as_str()
+    }
+
     /// Whether a declared dependency participates in feature
     /// resolution: `Normal` always, `Dev` only when the owning
     /// package is in `dev_active_for`, `Build` only in the
     /// build-context pass.
-    fn dep_participates(&self, pkg: &WorkspacePackage, declared: &cabin_core::Dependency) -> bool {
+    fn dep_participates(&self, package: usize, declared: &cabin_core::Dependency) -> bool {
         match declared.kind {
             DependencyKind::Normal => true,
-            DependencyKind::Dev => self.dev_active_for.contains(pkg.package.name.as_str()),
+            DependencyKind::Dev => self.dev_active_for.contains(self.name(package)),
             DependencyKind::Build => self.build_context,
         }
     }
 
     fn on_platform(&self, declared: &cabin_core::Dependency) -> bool {
         self.platform
-            .as_ref()
             .is_none_or(|platform| declared.matches_platform(platform))
     }
 
-    fn new(
-        graph: &PackageGraph,
-        platform: Option<&TargetPlatform>,
-        dev_active_for: &BTreeSet<String>,
-    ) -> Self {
-        let per_package: BTreeMap<usize, ResolvedPackageFeatures> = (0..graph.packages.len())
-            .map(|i| (i, ResolvedPackageFeatures::default()))
-            .collect();
-        Self {
-            per_package,
+    /// Derive everything `seeds` lead to.  `versioned_requests` holds
+    /// what the seeds themselves request of registry dependencies.
+    fn resolve(
+        &self,
+        seeds: Steps,
+        versioned_requests: VersionedRequests,
+    ) -> Result<FeatureResolution, FeatureResolverError> {
+        let versioned_requests = RefCell::new(versioned_requests);
+        let follow =
+            |number: usize| self.follow(self.facts[number], &mut versioned_requests.borrow_mut());
+        let held = closure::closure(self.facts.len(), seeds, follow)
+            .expect("every step names a numbered fact")?;
+
+        let packages = 0..self.graph.packages.len();
+        let mut resolution = FeatureResolution {
+            per_package: packages
+                .map(|p| (p, ResolvedPackageFeatures::default()))
+                .collect(),
             included: BTreeSet::new(),
-            edges_expanded: BTreeSet::new(),
-            versioned_requests: BTreeMap::new(),
-            work: VecDeque::new(),
-            platform: platform.cloned(),
-            dev_active_for: dev_active_for.clone(),
-            build_context: false,
+            versioned_requests: versioned_requests.into_inner(),
+        };
+        let facts = self.facts.iter().zip(held);
+        for (&fact, _) in facts.filter(|&(_, held)| held) {
+            let (package, feature, dep_name) = match fact {
+                Fact::Included { package } => {
+                    resolution.included.insert(package);
+                    continue;
+                }
+                Fact::Feature { package, feature } => (package, Some(feature), None),
+                Fact::OptionalDep { package, dep_name } => (package, None, Some(dep_name)),
+                Fact::DepFeature { .. } => continue,
+            };
+            let resolved = resolution.per_package.entry(package).or_default();
+            resolved.enabled_features.extend(feature.map(str::to_owned));
+            resolved
+                .enabled_optional_deps
+                .extend(dep_name.map(str::to_owned));
         }
+        Ok(resolution)
     }
 
-    fn queue_feature(&mut self, package: usize, feature: String, source: FeatureRequestSource) {
-        self.work.push_back(WorkItem::EnableFeature {
-            package,
-            feature,
-            source,
-        });
+    /// What `fact` leads to, and into `versioned` what it requests of
+    /// registry dependencies the graph holds no package for.
+    fn follow(
+        &self,
+        fact: Fact<'a>,
+        versioned: &mut VersionedRequests,
+    ) -> Result<Steps, FeatureResolverError> {
+        let mut steps = Vec::new();
+        match fact {
+            // Every non-optional participating edge, so the target
+            // package receives the per-edge `default-features` /
+            // `features = [...]` requests and is included itself.
+            Fact::Included { package } => {
+                for declared in &self.graph.packages[package].package.dependencies {
+                    if self.dep_participates(package, declared)
+                        && !declared.optional
+                        && self.on_platform(declared)
+                    {
+                        let name = declared.name.as_str();
+                        self.expand_name(package, name, false, &mut steps, versioned)?;
+                    }
+                }
+            }
+            Fact::OptionalDep { package, dep_name } => {
+                self.expand_name(package, dep_name, true, &mut steps, versioned)?;
+            }
+            Fact::Feature { package, feature } => {
+                self.follow_feature(package, feature, &mut steps)?;
+            }
+            Fact::DepFeature { package, entry } => {
+                self.follow_dep_feature(package, entry, &mut steps, versioned)?;
+            }
+        }
+        Ok(steps)
     }
 
-    fn pop(&mut self) -> Option<WorkItem> {
-        self.work.pop_front()
-    }
-
-    fn apply_feature(
-        &mut self,
-        graph: &PackageGraph,
+    fn follow_feature(
+        &self,
         package: usize,
-        feature: &str,
-        source: FeatureRequestSource,
+        feature: &'a str,
+        steps: &mut Steps,
     ) -> Result<(), FeatureResolverError> {
-        let pkg = &graph.packages[package];
-        let manifest = &pkg.package;
-        let features = &manifest.features;
+        let implied = || FeatureRequestSource::LocalImplication {
+            from_feature: feature.to_owned(),
+        };
+        let features = &self.graph.packages[package].package.features;
 
         // The reserved `default` key expands to the package's
         // declared default features.
         if feature == DEFAULT_FEATURE_KEY {
-            for name in &features.default {
-                self.queue_feature(
-                    package,
-                    name.clone(),
-                    FeatureRequestSource::LocalImplication {
-                        from_feature: DEFAULT_FEATURE_KEY.to_owned(),
-                    },
-                );
-            }
-            // Record so consumers can see that defaults flowed through.
-            self.per_package
-                .entry(package)
-                .or_default()
-                .enabled_features
-                .insert(DEFAULT_FEATURE_KEY.to_owned());
+            steps.extend(
+                (features.default.iter()).map(|name| self.feature(package, name, implied())),
+            );
             return Ok(());
         }
 
-        if !features.features.contains_key(feature) {
-            return Err(FeatureResolverError::UnknownFeature {
-                package: manifest.name.as_str().to_owned(),
-                feature: feature.to_owned(),
-                referrer: source,
-            });
-        }
-        let resolved = self.per_package.entry(package).or_default();
-        if !resolved.enabled_features.insert(feature.to_owned()) {
-            return Ok(());
-        }
-
-        let entries = features
-            .features
-            .get(feature)
-            .expect("checked above")
-            .clone();
-        for raw in entries {
-            let entry = FeatureEntry::parse(&raw)
-                .map_err(|kind| map_invalid_entry(manifest.name.as_str(), feature, &raw, kind))?;
+        for raw in &features.features[feature] {
+            let entry = FeatureEntry::parse(raw)
+                .map_err(|kind| map_invalid_entry(self.name(package), feature, raw, kind))?;
             match entry {
-                FeatureEntry::Local(local) => {
-                    self.queue_feature(
-                        package,
-                        local,
-                        FeatureRequestSource::LocalImplication {
-                            from_feature: feature.to_owned(),
-                        },
-                    );
-                }
+                FeatureEntry::Local(local) => steps.push(self.feature(package, &local, implied())),
                 FeatureEntry::OptionalDep(dep_name) => {
                     // When inactive on the evaluated platform, a
                     // `dep:foo` entry is a silent no-op.  When active,
@@ -607,44 +659,36 @@ impl ResolverState {
                     // this platform or another: dependency resolution
                     // judges a registry package the same way, for
                     // every platform at once.
-                    let named = self.named_deps(pkg, feature, &dep_name)?;
+                    let named = self.named_deps(package, feature, &dep_name)?;
                     if named
                         .iter()
                         .any(|dep| dep.optional && self.on_platform(dep))
                     {
-                        self.work
-                            .push_back(WorkItem::EnableOptionalDep { package, dep_name });
+                        let dep_name = &dep_name;
+                        steps.push(Ok(self.number(Fact::OptionalDep { package, dep_name })));
                     } else if named.iter().any(|dep| self.on_platform(dep))
                         && !named.iter().any(|dep| dep.optional)
                     {
                         return Err(FeatureResolverError::DepIsNotOptional {
-                            package: manifest.name.as_str().to_owned(),
+                            package: self.name(package).to_owned(),
                             feature: feature.to_owned(),
                             dependency: dep_name,
                         });
                     }
                 }
-                FeatureEntry::DepFeature {
-                    dep,
-                    feature: requested_feature,
-                } => {
-                    let mut named = self.named_deps(pkg, feature, &dep)?;
+                FeatureEntry::DepFeature { dep, .. } => {
+                    let mut named = self.named_deps(package, feature, &dep)?;
                     named.retain(|dep| self.on_platform(dep));
                     if named.iter().any(|dep| dep.optional) {
-                        self.work.push_back(WorkItem::EnableOptionalDep {
-                            package,
-                            dep_name: dep.clone(),
-                        });
+                        let dep_name = &dep;
+                        steps.push(Ok(self.number(Fact::OptionalDep { package, dep_name })));
                     }
                     // A build declaration has no edge outside the build
                     // context: `resolve_build_context_features` applies
                     // the request to it.
-                    if named.iter().any(|dep| self.dep_participates(pkg, dep)) {
-                        self.work.push_back(WorkItem::DepFeatureRequest {
-                            from_package: package,
-                            dep_name: dep,
-                            feature: requested_feature,
-                        });
+                    if named.iter().any(|dep| self.dep_participates(package, dep)) {
+                        let entry = raw;
+                        steps.push(Ok(self.number(Fact::DepFeature { package, entry })));
                     }
                 }
             }
@@ -652,216 +696,131 @@ impl ResolverState {
         Ok(())
     }
 
-    fn apply_include_package(
-        &mut self,
-        graph: &PackageGraph,
-        package: usize,
-    ) -> Result<(), FeatureResolverError> {
-        if !self.included.insert(package) {
-            return Ok(());
-        }
-        let pkg = &graph.packages[package];
-        // Expand every non-optional participating edge so the
-        // target package receives the per-edge `default-features`
-        // / `features = [...]` requests (and inherits its own
-        // included status through the queued `IncludePackage`).
-        for declared in &pkg.package.dependencies {
-            if !self.dep_participates(pkg, declared) {
-                continue;
-            }
-            if declared.optional {
-                continue;
-            }
-            if !self.on_platform(declared) {
-                continue;
-            }
-            self.expand_edge_for_dep(graph, package, declared.name.as_str())?;
-        }
-        Ok(())
-    }
-
-    fn apply_optional_dep(
-        &mut self,
-        graph: &PackageGraph,
-        package: usize,
-        dep_name: &str,
-    ) -> Result<(), FeatureResolverError> {
-        let resolved = self.per_package.entry(package).or_default();
-        if !resolved.enabled_optional_deps.insert(dep_name.to_owned()) {
-            return Ok(());
-        }
-        // `edges_expanded` skips any declaration of `dep_name`
-        // already expanded, e.g. a non-optional one.
-        self.expand_edge_for_dep(graph, package, dep_name)
-    }
-
-    fn apply_dep_feature_request(
-        &mut self,
-        graph: &PackageGraph,
+    fn follow_dep_feature(
+        &self,
         from_package: usize,
-        dep_name: &str,
-        feature: &str,
+        entry: &str,
+        steps: &mut Steps,
+        versioned: &mut VersionedRequests,
     ) -> Result<(), FeatureResolverError> {
-        // An optional dep is already enabled here: `apply_feature`
-        // queues `EnableOptionalDep` ahead of every request on one,
-        // and the worklist drains FIFO.
-        let pkg = &graph.packages[from_package];
-        let dep_entry = pkg
-            .package
-            .dependencies
-            .iter()
-            .find(|dep| {
-                dep.name.as_str() == dep_name
-                    && self.dep_participates(pkg, dep)
-                    && self.on_platform(dep)
+        let Ok(FeatureEntry::DepFeature { dep, feature }) = FeatureEntry::parse(entry) else {
+            unreachable!("only a `<dep>/<feature>` entry leads here");
+        };
+        let pkg = &self.graph.packages[from_package];
+        let declared = (pkg.package.dependencies.iter())
+            .find(|declared| {
+                declared.name.as_str() == dep
+                    && self.dep_participates(from_package, declared)
+                    && self.on_platform(declared)
             })
-            .expect("queued only for an active declaration");
-        let Some(edge) = pkg.deps.iter().find(|e| {
-            graph.packages[e.index].package.name.as_str() == dep_name && e.kind == dep_entry.kind
-        }) else {
+            .expect("the entry names an active declaration");
+        let Some(target) = self.target(from_package, declared) else {
             // A registry dependency not materialized yet: registry
             // resolution validates and applies the request.
-            if matches!(dep_entry.source, DependencySource::Version(_)) {
-                self.versioned_requests
-                    .entry(dep_entry.name.clone())
-                    .or_default()
-                    .insert(feature.to_owned());
+            if matches!(declared.source, DependencySource::Version(_)) {
+                let requests = versioned.entry(declared.name.clone()).or_default();
+                requests.insert(feature);
             }
             return Ok(());
         };
-        let target_idx = edge.index;
-        let target_pkg = &graph.packages[target_idx];
-        if feature != DEFAULT_FEATURE_KEY
-            && !target_pkg.package.features.features.contains_key(feature)
-        {
-            return Err(FeatureResolverError::DepFeatureRequestUnknown {
-                package: pkg.package.name.as_str().to_owned(),
-                dependency: dep_name.to_owned(),
-                feature: feature.to_owned(),
-            });
-        }
-        self.queue_feature(
-            target_idx,
-            feature.to_owned(),
-            FeatureRequestSource::DependencyEdge {
-                from_package: pkg.package.name.as_str().to_owned(),
-            },
-        );
+        steps.push(Ok(self.requested(
+            from_package,
+            declared,
+            target,
+            &feature,
+        )?));
         Ok(())
     }
 
-    /// Once a dependency is *included* (non-optional, or newly
-    /// enabled optional), expand each active declaration of it.  One
-    /// name may also be declared optional under another kind; that
-    /// declaration stays out until enabled.
-    fn expand_edge_for_dep(
-        &mut self,
-        graph: &PackageGraph,
+    /// The graph's package behind a declaration, when it holds one.
+    fn target(&self, from_package: usize, declared: &cabin_core::Dependency) -> Option<usize> {
+        let mut deps = self.graph.packages[from_package].deps.iter();
+        deps.find(|edge| {
+            edge.kind == declared.kind
+                && self.graph.packages[edge.index].package.name == declared.name
+        })
+        .map(|edge| edge.index)
+    }
+
+    /// `feature`, as an edge requests it of the package `target`.
+    fn requested(
+        &self,
+        from_package: usize,
+        declared: &cabin_core::Dependency,
+        target: usize,
+        feature: &str,
+    ) -> Result<usize, FeatureResolverError> {
+        let package = target;
+        self.facts
+            .binary_search(&Fact::Feature { package, feature })
+            .map_err(|_| FeatureResolverError::DepFeatureRequestUnknown {
+                package: self.name(from_package).to_owned(),
+                dependency: declared.name.as_str().to_owned(),
+                feature: feature.to_owned(),
+            })
+    }
+
+    /// Expand each active declaration of a dependency, an optional one
+    /// only when `enabled`.  One name may also be declared optional
+    /// under another kind; that declaration stays out until enabled.
+    fn expand_name(
+        &self,
         from_package: usize,
         dep_name: &str,
+        enabled: bool,
+        steps: &mut Steps,
+        versioned: &mut VersionedRequests,
     ) -> Result<(), FeatureResolverError> {
-        let pkg = &graph.packages[from_package];
-        let enabled = self
-            .per_package
-            .get(&from_package)
-            .is_some_and(|r| r.enabled_optional_deps.contains(dep_name));
-        for declared in &pkg.package.dependencies {
+        for declared in &self.graph.packages[from_package].package.dependencies {
             if declared.name.as_str() == dep_name
-                && self.dep_participates(pkg, declared)
+                && self.dep_participates(from_package, declared)
                 && self.on_platform(declared)
                 && (!declared.optional || enabled)
             {
-                self.expand_declared_edge(graph, from_package, declared)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Drain the worklist to a fixed point.
-    fn drain(&mut self, graph: &PackageGraph) -> Result<(), FeatureResolverError> {
-        while let Some(work) = self.pop() {
-            match work {
-                WorkItem::IncludePackage { package } => {
-                    self.apply_include_package(graph, package)?;
-                }
-                WorkItem::EnableFeature {
-                    package,
-                    feature,
-                    source,
-                } => self.apply_feature(graph, package, &feature, source)?,
-                WorkItem::EnableOptionalDep { package, dep_name } => {
-                    self.apply_optional_dep(graph, package, &dep_name)?;
-                }
-                WorkItem::DepFeatureRequest {
-                    from_package,
-                    dep_name,
-                    feature,
-                } => self.apply_dep_feature_request(graph, from_package, &dep_name, &feature)?,
+                self.expand_edge(from_package, declared, steps, versioned)?;
             }
         }
         Ok(())
     }
 
     /// Include the package one declaration reaches and apply its
-    /// `default-features` and `features = [...]` requests, idempotent
-    /// via `edges_expanded`.  The requests are queued for this edge
-    /// directly: a [`WorkItem::DepFeatureRequest`] looks its dependency
+    /// `default-features` and `features = [...]` requests.  They go to
+    /// this edge directly: a [`Fact::DepFeature`] looks its dependency
     /// up by name, which could pick another kind's declaration, and
     /// would evaluate a seeded build edge's condition against the build
     /// machine instead of the declaring unit's platform.
-    fn expand_declared_edge(
-        &mut self,
-        graph: &PackageGraph,
+    fn expand_edge(
+        &self,
         from_package: usize,
         declared: &cabin_core::Dependency,
+        steps: &mut Steps,
+        versioned: &mut VersionedRequests,
     ) -> Result<(), FeatureResolverError> {
-        let pkg = &graph.packages[from_package];
-        let Some(edge) = pkg.deps.iter().find(|e| {
-            e.kind == declared.kind && graph.packages[e.index].package.name == declared.name
-        }) else {
+        let default = (declared.default_features).then_some(DEFAULT_FEATURE_KEY);
+        let features = default
+            .into_iter()
+            .chain(declared.features.iter().map(String::as_str));
+        let Some(package) = self.target(from_package, declared) else {
             if matches!(declared.source, DependencySource::Version(_)) {
-                let requests = self
-                    .versioned_requests
-                    .entry(declared.name.clone())
-                    .or_default();
-                if declared.default_features {
-                    requests.insert(DEFAULT_FEATURE_KEY.to_owned());
-                }
-                requests.extend(declared.features.iter().cloned());
+                let requests = versioned.entry(declared.name.clone()).or_default();
+                requests.extend(features.map(str::to_owned));
             }
             return Ok(());
         };
-        if !self
-            .edges_expanded
-            .insert((from_package, edge.index, declared.kind))
-        {
-            return Ok(());
-        }
-        self.work.push_back(WorkItem::IncludePackage {
-            package: edge.index,
-        });
-        let source = || FeatureRequestSource::DependencyEdge {
-            from_package: pkg.package.name.as_str().to_owned(),
-        };
-        if declared.default_features {
-            self.queue_feature(edge.index, DEFAULT_FEATURE_KEY.to_owned(), source());
-        }
-        let declared_features = &graph.packages[edge.index].package.features.features;
-        for feature in &declared.features {
-            if feature != DEFAULT_FEATURE_KEY && !declared_features.contains_key(feature) {
-                return Err(FeatureResolverError::DepFeatureRequestUnknown {
-                    package: pkg.package.name.as_str().to_owned(),
-                    dependency: declared.name.as_str().to_owned(),
-                    feature: feature.clone(),
-                });
-            }
-            self.queue_feature(edge.index, feature.clone(), source());
+        steps.push(Ok(self.number(Fact::Included { package })));
+        for feature in features {
+            steps.push(Ok(self.requested(
+                from_package,
+                declared,
+                package,
+                feature,
+            )?));
         }
         Ok(())
     }
 
     /// The declarations of `dep_name` that a `[features]` entry of
-    /// `pkg` names, whatever their platform: those of a participating
+    /// `package` names, whatever their platform: those of a participating
     /// kind, and build declarations, which
     /// [`resolve_build_context_features`] seeds from this pass's
     /// result.  Where a `cfg(...)` the evaluated platform fails gates
@@ -870,37 +829,26 @@ impl ResolverState {
     ///
     /// `Err(UnknownDependency)` when no such declaration names
     /// `dep_name`.
-    fn named_deps<'a>(
+    fn named_deps(
         &self,
-        pkg: &'a WorkspacePackage,
+        package: usize,
         referring_feature: &str,
         dep_name: &str,
     ) -> Result<Vec<&'a cabin_core::Dependency>, FeatureResolverError> {
-        let declared: Vec<_> = pkg
-            .package
-            .dependencies
-            .iter()
+        let declared: Vec<_> = (self.graph.packages[package].package.dependencies.iter())
             .filter(|dep| {
                 dep.name.as_str() == dep_name
-                    && (dep.kind == DependencyKind::Build || self.dep_participates(pkg, dep))
+                    && (dep.kind == DependencyKind::Build || self.dep_participates(package, dep))
             })
             .collect();
         if declared.is_empty() {
             return Err(FeatureResolverError::UnknownDependency {
-                package: pkg.package.name.as_str().to_owned(),
+                package: self.name(package).to_owned(),
                 feature: referring_feature.to_owned(),
                 dependency: dep_name.to_owned(),
             });
         }
         Ok(declared)
-    }
-
-    fn finalize(self) -> FeatureResolution {
-        FeatureResolution {
-            per_package: self.per_package,
-            included: self.included,
-            versioned_requests: self.versioned_requests,
-        }
     }
 }
 
