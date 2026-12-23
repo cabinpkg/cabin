@@ -40,6 +40,35 @@ pub fn write_atomic(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::R
     Ok(())
 }
 
+/// The first symlink (on Windows, a junction too) among the existing
+/// components of `path` below `root`, so a caller can refuse to create,
+/// read, or write through one.  `root` itself is not examined, and the
+/// walk ends at the first component that does not exist, so `path` must
+/// not hold `..`.
+///
+/// Outside Verus: the answer is what `symlink_metadata` says, which has
+/// no specification.
+///
+/// # Errors
+/// [`io::ErrorKind::InvalidInput`] when `path` does not start with
+/// `root`, and any other error reading a component.
+pub fn first_symlink_below(root: &Path, path: &Path) -> io::Result<Option<PathBuf>> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        current.push(component);
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => return Ok(Some(current)),
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => break,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(None)
+}
+
 /// Resolve `path` to Cabin's canonical spelling: the real,
 /// symlink-resolved absolute path, without the Windows `\\?\` verbatim
 /// prefix that [`std::fs::canonicalize`] prepends wherever the path can
@@ -286,6 +315,22 @@ mod tests {
         assert!(resolve("dangling/../build").is_err());
         assert!(!root.join("a/b/new").exists() && !root.join("a/new").exists());
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn first_symlink_below_finds_links_under_the_root_only() {
+        let tmp = TempDir::new().unwrap();
+        let real = mkdir(tmp.path().join("real"));
+        let root = tmp.path().join("root");
+        std::os::unix::fs::symlink(&real, &root).unwrap();
+        mkdir(root.join("plain"));
+        std::os::unix::fs::symlink(tmp.path().join("gone"), root.join("plain/link")).unwrap();
+        let find = |path: &str| first_symlink_below(&root, &root.join(path)).unwrap();
+        assert_eq!(find("plain/missing/deeper"), None);
+        assert_eq!(find("plain/link/deeper"), Some(root.join("plain/link")));
+        assert!(first_symlink_below(&root, &real).is_err());
+    }
+
     #[test]
     fn write_atomic_creates_destination_file() {
         let dir = TempDir::new().unwrap();

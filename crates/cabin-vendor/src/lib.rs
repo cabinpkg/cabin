@@ -603,27 +603,14 @@ fn write_if_changed(vendor_dir: &Path, path: &Path, body: &[u8]) -> Result<(), V
 /// the tree.  `vendor_dir` itself is already canonicalized;
 /// [`materialize`] decides whether its root may be a symlink.
 fn refuse_symlinks_below(vendor_dir: &Path, path: &Path) -> Result<(), VendorError> {
-    let relative = path
-        .strip_prefix(vendor_dir)
-        .expect("vendor write paths are built under the vendor directory");
-    let mut current = vendor_dir.to_path_buf();
-    for component in relative.components() {
-        current.push(component);
-        match fs::symlink_metadata(&current) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(VendorError::SymlinkInVendorDir { path: current });
-            }
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(source) => {
-                return Err(VendorError::Io {
-                    path: current,
-                    source,
-                });
-            }
-        }
+    match cabin_fs::first_symlink_below(vendor_dir, path) {
+        Ok(None) => Ok(()),
+        Ok(Some(link)) => Err(VendorError::SymlinkInVendorDir { path: link }),
+        Err(source) => Err(VendorError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
     }
-    Ok(())
 }
 
 fn file_sha256(path: &Path) -> Result<String, VendorError> {

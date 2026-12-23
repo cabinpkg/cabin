@@ -368,3 +368,136 @@ fn a_version_1_record_is_read() {
         [("a".to_owned(), vec!["bin/tool".to_owned()])]
     );
 }
+
+#[test]
+fn a_record_naming_a_path_no_package_may_own_is_refused() {
+    let dir = TempDir::new().unwrap();
+    let root = Root::new(dir.path().join("root"));
+    let files = [built(&dir, "tool", "contents")];
+    root.install(package("a"), &files, false, never_waits)
+        .unwrap();
+    // The hash in the record matches this file's.
+    let outside = dir.child("outside");
+    outside.write_str("contents").unwrap();
+    let record = fs::read_to_string(root.record()).unwrap();
+    fs::write(root.record(), record.replace("bin/tool", "../outside")).unwrap();
+
+    let refused = root.uninstall("a", &[], never_waits).unwrap_err();
+    assert_matches!(refused, Error::Record { .. }, "{refused}");
+    let refused = root
+        .install(package("a"), &[], false, never_waits)
+        .unwrap_err();
+    assert_matches!(refused, Error::Record { .. }, "{refused}");
+    outside.assert("contents");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_below_the_root_is_not_followed() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new().unwrap();
+    let elsewhere = dir.child("elsewhere");
+    elsewhere.child("tmp/kept").write_str("contents").unwrap();
+    let file = |name: &str| (name.to_owned(), built(&dir, "tool", "contents").1);
+
+    // At a directory of package files, however deep.
+    for (link, name) in [("bin", "bin/tool"), ("include/a", "include/a/b/c.h")] {
+        let root = Root::new(dir.path().join(name.replace('/', "-")));
+        let at = root.dir().join(link);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        symlink(elsewhere.path(), &at).unwrap();
+        let refused = root
+            .install(package("a"), &[file(name)], true, never_waits)
+            .unwrap_err();
+        assert_matches!(refused, Error::LinkInRoot(found) if found == at);
+
+        // And where an installed file's directory became one.
+        fs::remove_file(&at).unwrap();
+        root.install(package("a"), &[file(name)], false, never_waits)
+            .unwrap();
+        fs::rename(&at, at.with_extension("moved")).unwrap();
+        symlink(at.with_extension("moved"), &at).unwrap();
+        let refused = root.uninstall("a", &[], never_waits).unwrap_err();
+        assert_matches!(refused, Error::LinkInRoot(found) if found == at);
+        assert!(root.dir().join(name).exists());
+    }
+
+    // At Cabin's own directory and what it opens there.
+    for link in [
+        ".cabin-install",
+        ".cabin-install/lock",
+        ".cabin-install/tmp",
+    ] {
+        let root = Root::new(dir.path().join(link.replace('/', "-")));
+        let at = root.dir().join(link);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        symlink(elsewhere.path(), &at).unwrap();
+        let refused = root
+            .install(package("a"), &[file("bin/tool")], false, never_waits)
+            .unwrap_err();
+        assert_matches!(refused, Error::LinkInRoot(found) if found == at);
+    }
+    elsewhere.child("tmp/kept").assert("contents");
+    assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 1);
+
+    // The root itself is the user's to choose.
+    let link = dir.path().join("root-link");
+    fs::create_dir(dir.path().join("real")).unwrap();
+    symlink(dir.path().join("real"), &link).unwrap();
+    let root = Root::new(link);
+    root.install(package("a"), &[file("bin/tool")], false, never_waits)
+        .unwrap();
+    root.uninstall("a", &[], never_waits).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_an_installed_file_s_place_counts_as_a_change() {
+    let dir = TempDir::new().unwrap();
+    let root = Root::new(dir.path().join("root"));
+    let files = [built(&dir, "tool", "contents")];
+    root.install(package("a"), &files, false, never_waits)
+        .unwrap();
+    // The same bytes, but not the file Cabin put there.
+    fs::remove_file(root.bin().join("tool")).unwrap();
+    std::os::unix::fs::symlink(&files[0].1, root.bin().join("tool")).unwrap();
+    let refused = root.uninstall("a", &[], never_waits).unwrap_err();
+    assert_matches!(refused, Error::Modified(_), "{refused}");
+}
+
+#[test]
+fn a_record_that_spells_a_path_another_way_is_refused() {
+    let dir = TempDir::new().unwrap();
+    let root = Root::new(dir.path().join("root"));
+    let files = [built(&dir, "tool", "contents")];
+    root.install(package("a"), &files, false, never_waits)
+        .unwrap();
+    let record = fs::read_to_string(root.record()).unwrap();
+    for spelling in ["bin/tool/", "bin//tool", "bin/./tool"] {
+        fs::write(root.record(), record.replace("bin/tool", spelling)).unwrap();
+        let refused = root.uninstall("a", &[], never_waits).unwrap_err();
+        assert_matches!(refused, Error::Record { .. }, "{spelling}: {refused}");
+    }
+}
+
+#[test]
+fn a_directory_in_an_installed_file_s_place_stays_whatever_is_recorded() {
+    let dir = TempDir::new().unwrap();
+    let root = Root::new(dir.path().join("root"));
+    let files = [built(&dir, "tool", "contents")];
+    root.install(package("a"), &files, false, never_waits)
+        .unwrap();
+    let sha256 = root.packages().unwrap()[0].files[0].sha256.clone();
+    let record = fs::read_to_string(root.record()).unwrap();
+    fs::write(root.record(), record.replace(&sha256, "")).unwrap();
+    fs::remove_file(root.bin().join("tool")).unwrap();
+    let kept = dir.child("root/bin/tool/kept");
+    kept.write_str("contents").unwrap();
+
+    let refused = root.uninstall("a", &[], never_waits).unwrap_err();
+    assert_matches!(refused, Error::Modified(_), "{refused}");
+    let done = root.install(package("a"), &[], false, never_waits).unwrap();
+    assert_eq!(done.left, ["bin/tool"]);
+    kept.assert("contents");
+}

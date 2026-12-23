@@ -16,6 +16,11 @@
 //! Nothing but the record is synced, so a power loss can undo a change
 //! the record already holds.
 //!
+//! The root may be a link, which the user named; no link below it is
+//! followed on the way to a file that is written, moved, or removed.
+//! The record is read as input: every path in it must be one a package
+//! may own.
+//!
 //! What to build is the caller's, as are the files an executable
 //! comes with; [`library::files`] picks those of a library, and
 //! [`metadata::files`] describes it to other build systems.
@@ -157,6 +162,11 @@ pub enum Error {
     )]
     Link(PathBuf),
     #[error(
+        "{} is a link, which Cabin does not follow below an install root; put what it leads to in its place",
+        .0.display()
+    )]
+    LinkInRoot(PathBuf),
+    #[error(
         "`{library}` cannot be installed: neither a CMake package nor a pkg-config file can hold `{value}`"
     )]
     Unheld { library: String, value: String },
@@ -251,6 +261,13 @@ impl Root {
                 });
             }
         }
+        let mut owned = record.packages.iter().flat_map(|p| &p.files);
+        if let Some(file) = owned.find(|f| !inside(&f.path)) {
+            return Err(Error::Record {
+                path,
+                reason: Error::Outside(file.path.clone()).to_string(),
+            });
+        }
         Ok(record.packages)
     }
 
@@ -326,6 +343,7 @@ impl Root {
                 });
             }
         }
+        self.refuse_links_to(files, &earlier)?;
         let mut done = Installed::default();
         let mut taken = Vec::new();
         for (name, _) in files {
@@ -371,13 +389,13 @@ impl Root {
             if files.iter().any(|(name, _)| *name == stale.path) {
                 continue;
             }
-            match installed_sha256(&dir.join(&stale.path))? {
-                Some(hash) if hash != stale.sha256 => done.left.push(stale.path.clone()),
-                Some(_) => {
+            match state_of(&dir.join(&stale.path), &stale.sha256)? {
+                State::Changed => done.left.push(stale.path.clone()),
+                State::Unchanged => {
                     out.push(&stale.path);
                     done.removed.push(stale.path.clone());
                 }
-                None => {}
+                State::Gone => {}
             }
         }
 
@@ -439,14 +457,15 @@ impl Root {
         let (gone, kept): (Vec<InstalledFile>, Vec<InstalledFile>) = std::mem::take(owned)
             .into_iter()
             .partition(|f| files.is_empty() || files.contains(&f.path));
+        self.refuse_links_to(&[], &gone)?;
         let mut out = Vec::new();
         let mut changed = Vec::new();
         for file in &gone {
             let path = dir.join(&file.path);
-            match installed_sha256(&path)? {
-                Some(hash) if hash != file.sha256 => changed.push(path),
-                Some(_) => out.push(file.path.as_str()),
-                None => {}
+            match state_of(&path, &file.sha256)? {
+                State::Changed => changed.push(path),
+                State::Unchanged => out.push(file.path.as_str()),
+                State::Gone => {}
             }
         }
         if !changed.is_empty() {
@@ -464,11 +483,41 @@ impl Root {
         Ok(gone.into_iter().map(|f| f.path).collect())
     }
 
+    /// Refuse a link at any directory between the root and each of the
+    /// files to install and the files a package owns.
+    fn refuse_links_to(
+        &self,
+        files: &[(String, PathBuf)],
+        owned: &[InstalledFile],
+    ) -> Result<(), Error> {
+        let names = files.iter().map(|(name, _)| name);
+        for name in names.chain(owned.iter().map(|file| &file.path)) {
+            let parent = Path::new(name).parent().unwrap_or(Path::new(""));
+            self.refuse_links(&self.dir.join(parent))?;
+        }
+        Ok(())
+    }
+
+    /// Refuse a link at any component of `path` below the root.
+    fn refuse_links(&self, path: &Path) -> Result<(), Error> {
+        match cabin_fs::first_symlink_below(&self.dir, path) {
+            Ok(None) => Ok(()),
+            Ok(Some(link)) => Err(Error::LinkInRoot(link)),
+            // Nothing is below a file, which a change may move away.
+            Err(err) if err.kind() == io::ErrorKind::NotADirectory => Ok(()),
+            Err(source) => Err(Error::Io {
+                path: path.to_owned(),
+                source,
+            }),
+        }
+    }
+
     /// Held until the returned file is dropped.
     fn lock(&self, on_wait: impl FnOnce()) -> Result<File, Error> {
         let state = self.state();
-        io_at(&state, fs::create_dir_all(&state))?;
         let path = state.join("lock");
+        self.refuse_links(&path)?;
+        io_at(&state, fs::create_dir_all(&state))?;
         let file = io_at(
             &path,
             OpenOptions::new()
@@ -492,6 +541,7 @@ impl Root {
     /// A new, empty directory for one change's files.
     fn tmp(&self) -> Result<PathBuf, Error> {
         let tmp = self.state().join("tmp");
+        self.refuse_links(&tmp)?;
         io_at(&tmp, fs::create_dir_all(&tmp))?;
         // A directory an earlier change left cannot be reused: on
         // Windows it may hold a replaced executable that still runs.
@@ -515,14 +565,22 @@ impl Root {
 }
 
 /// Whether `path` names a file a package may own: one below the root's
-/// `bin`, `lib`, or `include`.  Nothing else in the root is a
-/// package's, Cabin's own directory under any spelling least of all.
-fn inside(path: &str) -> bool {
-    let path = Path::new(path);
+/// `bin`, `lib`, or `include`, spelled with one `/` between components
+/// and nothing else.  Nothing else in the root is a package's, Cabin's
+/// own directory under any spelling least of all.
+fn inside(name: &str) -> bool {
+    let path = Path::new(name);
+    // The name must be spelled as its components, so that what is
+    // checked is what is opened.
+    let spelled: Vec<_> = path
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect();
     let mut components = path.components();
     let top = components.next().and_then(|top| top.as_os_str().to_str());
     matches!(top, Some("bin" | "lib" | "include"))
         && components.next().is_some()
+        && spelled.join("/") == name
         && cabin_fs::path::is_safe_relative_path(path)
 }
 
@@ -603,11 +661,24 @@ fn sha256(path: &Path) -> io::Result<String> {
     File::open(path).and_then(cabin_core::hash::hash_reader)
 }
 
-/// The SHA-256 of the file at `path`, or `None` when nothing is there.
-fn installed_sha256(path: &Path) -> Result<Option<String>, Error> {
+/// What is where Cabin installed a file.
+enum State {
+    Gone,
+    Unchanged,
+    Changed,
+}
+
+/// Compare what is at `path` with the file whose SHA-256 is `recorded`.
+/// Cabin installs regular files, so anything else has changed, whatever
+/// is recorded, and is not read.
+fn state_of(path: &Path, recorded: &str) -> Result<State, Error> {
+    if path.symlink_metadata().is_ok_and(|at| !at.is_file()) {
+        return Ok(State::Changed);
+    }
     match sha256(path) {
-        Ok(hash) => Ok(Some(hash)),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Ok(hash) if hash == recorded => Ok(State::Unchanged),
+        Ok(_) => Ok(State::Changed),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(State::Gone),
         Err(source) => Err(Error::Io {
             path: path.to_owned(),
             source,
