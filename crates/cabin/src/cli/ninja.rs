@@ -113,6 +113,19 @@ pub(crate) fn msvc_overlay(
     }
 }
 
+/// The lines of `reader`, without their line endings.  One that is not
+/// UTF-8, such as a compiler quoting a source in another encoding, is
+/// decoded with replacement characters, and the lines after it still
+/// come.
+fn lossy_lines(reader: impl std::io::BufRead) -> impl Iterator<Item = String> {
+    reader.split(b'\n').map_while(Result::ok).map(|mut line| {
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        String::from_utf8_lossy(&line).into_owned()
+    })
+}
+
 /// A relayed line as the terminal gets it: its control characters
 /// escaped.  With `color`, which is what `CLICOLOR_FORCE` asks of
 /// Ninja, color sequences (`ESC [`, digits and semicolons, `m`) pass
@@ -160,7 +173,7 @@ fn terminal_line(line: &str, color: bool) -> String {
 /// action's own stdout/stderr onto its stdout stream).  What they
 /// quote can come from any source or manifest of the build, so every
 /// line reaches the terminal as [`terminal_line`] spells it; the
-/// returned [`NinjaRun`] holds it as Ninja wrote it.
+/// returned [`NinjaRun`] holds it decoded by [`lossy_lines`].
 ///
 /// Verbose mode (`-v` / `-vv`) keeps every line; the `Compiling`
 /// banners still print, interleaved with Ninja's output.
@@ -172,7 +185,7 @@ pub(crate) fn run_ninja(
     graph: &cabin_workspace::PackageGraph,
     plan_graph: &cabin_build::BuildGraph,
 ) -> std::io::Result<NinjaRun> {
-    use std::io::{BufRead, BufReader, Write as _};
+    use std::io::{BufReader, Write as _};
     use std::process::Stdio;
 
     let keep_ninja_chatter = reporter.verbosity().shows_verbose();
@@ -207,7 +220,7 @@ pub(crate) fn run_ninja(
         let mut sink = reporter.err();
         std::thread::spawn(move || {
             let mut captured = String::new();
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            for line in lossy_lines(BufReader::new(stderr)) {
                 let _ = writeln!(sink, "{}", terminal_line(&line, color));
                 captured.push_str(&line);
                 captured.push('\n');
@@ -219,7 +232,7 @@ pub(crate) fn run_ninja(
     let mut captured_stdout = String::new();
     if let Some(stdout) = child.stdout.take() {
         let mut sink = reporter.out();
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        for line in lossy_lines(BufReader::new(stdout)) {
             captured_stdout.push_str(&line);
             captured_stdout.push('\n');
             if let Some(path) = ninja_progress_path(&line) {
@@ -971,6 +984,12 @@ fn write_and_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_that_is_not_utf8_does_not_end_the_relay() {
+        let lines: Vec<_> = lossy_lines(&b"a\r\n\xff\nb"[..]).collect();
+        assert_eq!(lines, ["a", "\u{fffd}", "b"]);
+    }
 
     #[test]
     fn a_relayed_line_passes_only_color_and_only_when_asked() {
