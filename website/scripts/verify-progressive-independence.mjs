@@ -2,15 +2,16 @@
 // account pages, which exist to talk to the registry) must render from
 // static HTML that never depends on the registry API - no link, form
 // action, or embedded resource pointing under /api/. Prose is exempt
-// (the docs document the API), and so is the header's sign-in link: a
-// navigation the visitor chooses, which no page needs in order to
-// render. The check covers markup, not page
-// scripts: the header's auth enhancer is an external script that only
-// upgrades the page when the registry answers.
+// (the docs document the API), and so are navigations the visitor chooses,
+// which no page needs in order to render: the header's sign-in link, and
+// https:// links, whose address may be a publisher's. The check covers
+// markup, not page scripts: the header's auth enhancer is an external
+// script that only upgrades the page when the registry answers.
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "parse5";
+import { SITE_URL } from "../src/lib/constants.ts";
 import { findHtmlFiles } from "./lib/find-html-files.mjs";
 
 // The account pages, and only they, may reference the API. Exact
@@ -24,7 +25,8 @@ function isAccountPage(relativePath) {
 }
 
 // A functional reference is an href/src/action/formaction attribute (of a
-// real element) whose value points under /api/. The document is parsed
+// real element) that resolves to this site's /api/. A package may be named
+// `api`, so its own pages do not count. The document is parsed
 // with a spec-compliant HTML parser, so escaped prose, code samples, and
 // comments never register - only actual markup does. Parsing runs with
 // scriptingEnabled: false - the script-less browser's view - because
@@ -34,17 +36,26 @@ const TARGET_ATTRIBUTES = new Set(["href", "src", "action", "formaction"]);
 // ACCOUNT_URLS.signIn (src/lib/constants.ts).
 const SIGN_IN_HREF = "/api/auth/login";
 
+function isApiUrl(value) {
+    const url = URL.parse(value, SITE_URL);
+    return (
+        url?.hostname === new URL(SITE_URL).hostname &&
+        url.pathname.startsWith("/api/")
+    );
+}
+
 export function apiReferences(html) {
     const references = [];
     const walk = (node) => {
         for (const attribute of node.attrs ?? []) {
             if (
                 TARGET_ATTRIBUTES.has(attribute.name) &&
-                attribute.value.includes("/api/") &&
+                isApiUrl(attribute.value) &&
                 !(
                     node.nodeName === "a" &&
                     attribute.name === "href" &&
-                    attribute.value === SIGN_IN_HREF
+                    (attribute.value === SIGN_IN_HREF ||
+                        attribute.value.startsWith("https://"))
                 )
             ) {
                 references.push(`${attribute.name}=${attribute.value}`);
