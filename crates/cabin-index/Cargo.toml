@@ -12,6 +12,7 @@ name = "cabin_index"
 
 [dependencies]
 cabin-core = { workspace = true }
+cabin-fs = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

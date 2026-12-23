@@ -123,6 +123,15 @@ pub enum IndexError {
         value: String,
     },
 
+    #[error(
+        "`source.path` of package {package:?} version {version} names a network location or a device: {path:?}; a local index names local or relative paths"
+    )]
+    NetworkSourcePath {
+        package: String,
+        version: String,
+        path: String,
+    },
+
     #[error("missing `source.path` for package {package:?} version {version}")]
     MissingSourcePath { package: String, version: String },
 

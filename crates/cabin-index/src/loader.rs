@@ -708,6 +708,13 @@ fn parse_source_location(
 
     let location = match context {
         SourceContext::LocalDir(parent_dir) => {
+            if cabin_fs::path::refused_project_path(&path) {
+                return Err(IndexError::NetworkSourcePath {
+                    package: package.to_owned(),
+                    version: version.to_owned(),
+                    path,
+                });
+            }
             let raw_path = PathBuf::from(&path);
             let resolved = if raw_path.is_absolute() {
                 raw_path
@@ -950,6 +957,22 @@ mod tests {
             .map(|name| PackageName::new(*name).unwrap())
             .collect();
         FileIndex::open(dir)?.load_package_index(&roots, &BTreeSet::new())
+    }
+
+    /// A local index names no network location on Windows.
+    #[test]
+    fn a_network_source_path_in_a_local_index_is_refused_on_windows() {
+        let raw = RawSourceArtifact {
+            kind: "archive".to_owned(),
+            path: "//server/share/a.zip".to_owned(),
+            format: "zip".to_owned(),
+        };
+        let context = SourceContext::LocalDir(Path::new("/registry/packages"));
+        let refused = matches!(
+            parse_source_location(raw, "acme/a", "1.0.0", &context),
+            Err(IndexError::NetworkSourcePath { .. })
+        );
+        assert_eq!(refused, cfg!(windows));
     }
 
     /// A schema-2 revision's own `resolution` loads under the

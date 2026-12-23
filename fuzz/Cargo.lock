@@ -123,6 +123,7 @@ name = "cabinpkg-manifest"
 version = "0.18.0"
 dependencies = [
  "cabinpkg-core",
+ "cabinpkg-fs",
  "camino",
  "miette",
  "semver",

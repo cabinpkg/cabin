@@ -322,6 +322,13 @@ Only the user config, or the `CABIN_CONFIG` file when that is set, can hold `[tr
 project cannot trust itself; a workspace or package `.cabin/config.toml` with the table fails every
 command that reads it.  Entries and the workspace root are compared after resolving symlinks.
 
+On Windows, a project's files may not name a network location or a device, and neither may the
+`source.path` of a local index, however the index was chosen: a path that begins with two
+separators, such as `//server/share` or `\\?\UNC\server\share`, or with `\??\`, is refused before
+anything opens it, trusted or not.  A relative path still works in a project or an index that itself
+lives on a share.  The user config, the command line, and the environment may name a share, but
+`cabin add --path` refuses a package that the manifest could reach only by naming one.
+
 ### `[upstream]`
 
 Checksum-addressed mirrors of the upstream archives that recipes pin

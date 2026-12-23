@@ -69,6 +69,9 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
         });
     }
     check_interface_defines(&name, &interface_defines)?;
+    for source in &sources {
+        super::profile::local_path(source.as_str())?;
+    }
 
     // `{ workspace = true }` is a `[package]`-level opt-in; a
     // target-level marker has no workspace tier to inherit from.
@@ -422,6 +425,9 @@ pub(super) fn parse_conditional_target_entry(
                 source: Box::new(err),
             }
         })?;
+    for source in typed.sources.values().flatten() {
+        super::profile::local_path(source.as_str())?;
+    }
     let (profile, named_profiles) = parse_conditional_profile(raw_target_name, typed.profile)?;
     Ok(RawConditionalTarget {
         condition,

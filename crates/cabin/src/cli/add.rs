@@ -321,6 +321,9 @@ fn path_dependency(name: &PackageName, path: &Path, manifest_path: &Path) -> Res
         .to_str()
         .with_context(|| format!("the path `{}` must be valid UTF-8", path.display()))?
         .replace(MAIN_SEPARATOR, "/");
+    if cabin_fs::path::refused_project_path(&path) {
+        return Err(cabin_manifest::ManifestError::NetworkPath(path).into());
+    }
     Ok(NewDependency {
         name: name.as_str().to_owned(),
         path: Some(path),

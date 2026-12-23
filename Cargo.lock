@@ -420,6 +420,7 @@ dependencies = [
  "assert_fs",
  "cabinpkg-core",
  "cabinpkg-env",
+ "cabinpkg-fs",
  "camino",
  "etcetera",
  "serde",
@@ -548,6 +549,7 @@ version = "0.18.0"
 dependencies = [
  "assert_fs",
  "cabinpkg-core",
+ "cabinpkg-fs",
  "semver",
  "serde",
  "serde_json",
@@ -611,6 +613,7 @@ name = "cabinpkg-manifest"
 version = "0.18.0"
 dependencies = [
  "cabinpkg-core",
+ "cabinpkg-fs",
  "camino",
  "miette",
  "semver",

@@ -67,6 +67,15 @@ pub enum ConfigError {
     )]
     TrustOutsideUserConfig { path: PathBuf },
 
+    /// A workspace or package config file that is not also the user
+    /// config file declared a path on the network or a device, on
+    /// Windows.
+    #[error(
+        "config file `{path}` names `{value}`, a network location or a device; a project's config may name only local or relative paths",
+        path = path.display(),
+    )]
+    NetworkPath { path: PathBuf, value: String },
+
     /// A config-layer boolean env var (e.g. `CABIN_NO_CONFIG`)
     /// carried a value outside the documented truthy / falsy
     /// spellings.  Silently ignoring the value would load config
