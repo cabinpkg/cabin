@@ -1118,6 +1118,37 @@ fn parses_all_supported_target_kinds() {
 }
 
 #[test]
+fn manifest_size_is_limited() {
+    let mut manifest = MINIMAL.to_owned();
+    manifest.push_str(&"\n".repeat(crate::MAX_MANIFEST_BYTES - manifest.len()));
+    assert!(parse_manifest_str(&manifest).is_ok());
+    manifest.push('\n');
+    assert_matches!(
+        parse_manifest_str(&manifest),
+        Err(ManifestError::TooLarge { .. })
+    );
+}
+
+#[test]
+fn repeated_condition_text_is_limited() {
+    use std::fmt::Write as _;
+    // A condition of about 64 KiB: 16 entries fit in 1 MiB, 17 do not.
+    let condition = format!(r#"os = "{}""#, "a".repeat(65_000));
+    let manifest = |entries: usize| {
+        let mut manifest = format!("{MINIMAL}\n[target.'cfg({condition})'.dependencies]\n");
+        for index in 0..entries {
+            writeln!(manifest, "dep{index} = \"1\"").unwrap();
+        }
+        manifest
+    };
+    assert!(parse_manifest_str(&manifest(16)).is_ok());
+    assert_matches!(
+        parse_manifest_str(&manifest(17)),
+        Err(ManifestError::RepeatedConditionsTooLarge { .. })
+    );
+}
+
+#[test]
 fn empty_manifest_errors() {
     let err = parse_manifest_str("").unwrap_err();
     assert_matches!(err, ManifestError::EmptyManifest);

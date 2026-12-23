@@ -620,6 +620,12 @@ dependencies are recorded in `cabin.lock` next to the manifest - see
 
 The parser and downstream tools reject manifests when:
 
+- `cabin.toml` is larger than 1 MiB (1048576 bytes), either as written or as `cabin package`
+  rewrites it for the archive (`cabin::manifest::too_large`)
+- the `[target.'cfg(...)']` tables repeat more than 1048576 bytes of condition text, counting each
+  table's condition (as Cabin prints it) once for every dependency, `sources` or
+  `interface-defines` target, profile, and `toolchain` table under it
+  (`cabin::manifest::conditions_too_large`)
 - the manifest contains neither `[package]` nor `[workspace]`
 - `[package].name` / `[package].version` is missing or invalid
 - a package name or dependency key is outside the package-name grammar (the diagnostic suggests the

@@ -7,6 +7,7 @@ use cabin_core::condition::{mentions, platform_only};
 use cabin_core::{Dependency, DependencyKind, Package, PackageName};
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::Path;
 use vstd::prelude::*;
 
@@ -27,6 +28,126 @@ use self::target::{
     RawConditionalTarget, attach_conditional_lists, is_cfg_expression,
     parse_conditional_target_entry, parse_target_table, target_from_raw,
 };
+
+verus! {
+
+/// The longest `cabin.toml` this crate parses.
+pub const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
+
+/// The most condition text the entries under `[target.'cfg(...)']`
+/// tables may repeat: the parsed package holds one copy of a table's
+/// condition per entry.
+const MAX_REPEATED_CONDITION_BYTES: usize = 1024 * 1024;
+
+fn manifest_size_allowed(len: usize) -> (allowed: bool)
+    ensures allowed == (len <= MAX_MANIFEST_BYTES),
+{
+    len <= MAX_MANIFEST_BYTES
+}
+
+/// Sum of `condition length * entries` over `(length, entries)` pairs.
+spec fn repeated_bytes(tables: Seq<(usize, usize)>) -> nat
+    decreases tables.len(),
+{
+    if tables.len() == 0 {
+        0
+    } else {
+        repeated_bytes(tables.drop_last()) + (tables.last().0 * tables.last().1) as nat
+    }
+}
+
+proof fn lemma_repeated_bytes_prefix(tables: Seq<(usize, usize)>, n: int)
+    requires 0 <= n <= tables.len(),
+    ensures repeated_bytes(tables.take(n)) <= repeated_bytes(tables),
+    decreases tables.len(),
+{
+    if n == tables.len() {
+        assert(tables.take(n) =~= tables);
+    } else {
+        lemma_repeated_bytes_prefix(tables.drop_last(), n);
+        assert(tables.drop_last().take(n) =~= tables.take(n));
+    }
+}
+
+fn repeated_conditions_allowed(tables: &[(usize, usize)]) -> (allowed: bool)
+    ensures allowed == (repeated_bytes(tables@) <= MAX_REPEATED_CONDITION_BYTES),
+{
+    let mut left = MAX_REPEATED_CONDITION_BYTES;
+    for table in iter: tables
+        invariant left + repeated_bytes(tables@.take(iter.index())) == MAX_REPEATED_CONDITION_BYTES,
+    {
+        proof {
+            let i = iter.index();
+            assert(tables@.take(i + 1).drop_last() =~= tables@.take(i));
+            lemma_repeated_bytes_prefix(tables@, i + 1);
+        }
+        assert(table.0 * table.1 >= 0) by (nonlinear_arith);
+        match table.0.checked_mul(table.1) {
+            Some(bytes) if bytes <= left => left -= bytes,
+            _ => return false,
+        }
+    }
+    assert(tables@.take(tables@.len() as int) =~= tables@);
+    true
+}
+
+} // verus!
+
+/// [`repeated_conditions_allowed`] over the parsed tables, before
+/// anything copies a condition.  Unverified: the length is that of the
+/// condition's `Display` text.
+fn check_repeated_conditions(
+    conditional_targets: &[RawConditionalTarget],
+) -> Result<(), ManifestError> {
+    let tables: Vec<(usize, usize)> = conditional_targets
+        .iter()
+        .map(|table| {
+            // No `..`: a new table has to be counted here.
+            let RawConditionalTarget {
+                condition,
+                deps,
+                dev_deps,
+                build_deps,
+                toolchain,
+                profile,
+                named_profiles,
+                sources,
+                interface_defines,
+            } = table;
+            let entries = deps.len()
+                + dev_deps.len()
+                + build_deps.len()
+                + sources.len()
+                + interface_defines.len()
+                + named_profiles.len()
+                + usize::from(profile.is_some())
+                + usize::from(toolchain.is_some());
+            (condition.to_string().len(), entries)
+        })
+        .collect();
+    if repeated_conditions_allowed(&tables) {
+        Ok(())
+    } else {
+        Err(ManifestError::RepeatedConditionsTooLarge {
+            limit: MAX_REPEATED_CONDITION_BYTES,
+        })
+    }
+}
+
+/// Reject a `cabin.toml` of `len` bytes that [`parse_manifest_str`]
+/// would not parse.
+///
+/// # Errors
+/// [`ManifestError::TooLarge`] for more than [`MAX_MANIFEST_BYTES`].
+pub fn check_manifest_size(len: usize) -> Result<(), ManifestError> {
+    if manifest_size_allowed(len) {
+        Ok(())
+    } else {
+        Err(ManifestError::TooLarge {
+            limit: MAX_MANIFEST_BYTES,
+        })
+    }
+}
 
 /// A `cabin.toml` after parsing.
 ///
@@ -117,7 +238,9 @@ pub struct WorkspaceTable {
 /// Read and parse `cabin.toml` from `path`.
 ///
 /// # Errors
-/// Returns [`ManifestError::Io`] when `path` cannot be read.  TOML
+/// Returns [`ManifestError::Io`] when `path` cannot be read, and
+/// [`ManifestError::TooLarge`] for a file over [`MAX_MANIFEST_BYTES`],
+/// of which no more than one byte past the limit is read.  TOML
 /// syntax/deserialization failures are returned as
 /// [`ManifestError::TomlAt`] (the source-annotated form of
 /// [`ManifestError::Toml`]); all other validation failures from
@@ -125,10 +248,20 @@ pub struct WorkspaceTable {
 #[tracing::instrument(level = "debug", skip_all)]
 pub fn load_manifest(path: impl AsRef<Path>) -> Result<ParsedManifest, ManifestError> {
     let path = path.as_ref();
-    let text = std::fs::read_to_string(path).map_err(|source| ManifestError::Io {
+    let io_error = |source| ManifestError::Io {
         path: path.to_path_buf(),
         source,
-    })?;
+    };
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| {
+            file.take(MAX_MANIFEST_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(io_error)?;
+    check_manifest_size(bytes.len())?;
+    let text = String::from_utf8(bytes)
+        .map_err(|source| io_error(std::io::Error::new(std::io::ErrorKind::InvalidData, source)))?;
     parse_manifest_str(&text).map_err(|err| match err {
         ManifestError::Toml(source) => ManifestError::TomlAt(Box::new(
             crate::error::ManifestParseError::from_toml(path.to_path_buf(), text, source),
@@ -140,7 +273,8 @@ pub fn load_manifest(path: impl AsRef<Path>) -> Result<ParsedManifest, ManifestE
 /// Parse the contents of a `cabin.toml` from an in-memory string.
 ///
 /// # Errors
-/// Returns [`ManifestError::Toml`] when `input` is not valid TOML
+/// Returns [`ManifestError::TooLarge`] for more than
+/// [`MAX_MANIFEST_BYTES`], [`ManifestError::Toml`] when `input` is not valid TOML
 /// or fails deserialization into the raw manifest schema, and
 /// propagates the validation variants of [`ManifestError`] raised
 /// while converting the raw manifest (e.g.
@@ -148,6 +282,7 @@ pub fn load_manifest(path: impl AsRef<Path>) -> Result<ParsedManifest, ManifestE
 /// `[workspace]` is present, plus the dependency, target, profile,
 /// toolchain, and patch validation errors).
 pub fn parse_manifest_str(input: &str) -> Result<ParsedManifest, ManifestError> {
+    check_manifest_size(input.len())?;
     let raw: RawManifest = toml::from_str(input)?;
     parsed_from_raw(raw)
 }
@@ -246,6 +381,7 @@ fn parsed_from_raw(raw: RawManifest) -> Result<ParsedManifest, ManifestError> {
     // capture conditional toolchain settings, and a pure workspace
     // root never reaches `project_from_raw`.
     reject_unsupported_target_conditions(&conditional_targets)?;
+    check_repeated_conditions(&conditional_targets)?;
 
     let toolchain_settings = cabin_core::ToolchainSettings {
         general: toolchain_decl,
