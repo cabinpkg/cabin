@@ -7,6 +7,9 @@ name: Changes
 # required checks must always report (.github/AGENTS.md), so the
 # callers' required contexts are always() aggregates that fail closed
 # on a failed gate.
+#
+# In a merge group `rust` also reads `false` when the pull request's own
+# run already passed on the same files: see `tested` below.
 on:
   workflow_call:
     # One output per .github/path-filters.yml filter, plus
@@ -44,7 +47,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      rust: ${{ steps.filter.outputs.rust }}
+      rust: ${{ steps.tested.outputs.identical == 'true' && 'false' || steps.filter.outputs.rust }}
       toml: ${{ steps.filter.outputs.toml }}
       fuzz: ${{ steps.filter.outputs.fuzz }}
       website: ${{ steps.filter.outputs.website }}
@@ -63,9 +66,19 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      # A pull request changes what its test merge adds to its base. Read
+      # from the commit under test: GitHub's file list follows a later
+      # retarget and stops at 3000 files, and `tested` below relies on
+      # `rust` reading `false` only when the base already held its files.
+      - name: Find the test merge's base
+        id: base
+        if: github.event_name == 'pull_request'
+        run: echo "commit=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
       - uses: dorny/paths-filter@v4.0.3
         id: filter
         with:
+          token: ""
+          base: ${{ steps.base.outputs.commit }}
           filters: .github/path-filters.yml
           predicate-quantifier: some-with-excludes
       # Inline, not from the file, so an edit to the lists reaches
@@ -73,6 +86,38 @@ jobs:
       - uses: dorny/paths-filter@v4.0.3
         id: filter-file
         with:
+          token: ""
+          base: ${{ steps.base.outputs.commit }}
           filters: |
             changed:
               - ".github/path-filters.yml"
+
+      # Compares this group with the merge commit that the newest passing
+      # run of the calling workflow for the pull request tested, which
+      # GitHub records. On identical files the group's Rust jobs would
+      # repeat that run. The filter lists cannot decide it: they say what
+      # a change must trigger, not all that the jobs read. So every file
+      # counts but two trees no Rust job builds or runs. One test searches
+      # their Markdown for a retired name, but no change to them runs it.
+      # Two kinds of run do not count. One whose base is not on main, as
+      # when stacked on another branch, skipped what that base held. A
+      # fork's may restore a cache that an earlier commit of the pull
+      # request saved. When the step fails, the filter's answer stands.
+      # The output is a word, for a missing one equals '0'.
+      - name: Compare with what the pull request's run tested
+        id: tested
+        if: github.event_name == 'merge_group' && steps.filter.outputs.rust == 'true'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          number=${HEAD_REF##*/pr-}
+          workflow=${GITHUB_WORKFLOW_REF%%@*}
+          head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/${number%%-*}" --jq .head.sha)
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/${workflow##*/}/runs?event=pull_request&status=success&head_sha=$head&per_page=1" --jq '.workflow_runs[0] | select(.head_repository.full_name == .repository.full_name) | .referenced_workflows[] | select(.path | contains("/.github/workflows/changes.yml@")) | .sha')
+          git fetch --quiet --no-tags origin "$commit"
+          git merge-base --is-ancestor "$commit^1" HEAD
+          git diff --stat --exit-code "$commit" HEAD -- . ':!docs' ':!website'
+          echo "identical=true" >> "$GITHUB_OUTPUT"

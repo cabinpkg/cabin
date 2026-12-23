@@ -25,6 +25,11 @@ their cargo aliases or established external tools directly.
   merge-group run reports its required contexts without analyzing), and
   path-filtered final-state checks in advisory workflows with no
   `merge_group` run (zizmor).
+- A merge group skips the Rust jobs when the pull request's own Rust run
+  passed on the same files, `docs/` and `website/` aside (`changes.yml`).
+  A job gated on `rust` must therefore not build or run anything from
+  those two trees, nor check something in a merge group that its pull
+  request run did not.
 - Keep each job-level component dependency list only in
   `.github/path-filters.yml`. Keep it coarse, except the crate-scoped
   lists `cargo workflow-filter-coverage` checks, and end it with the consuming
