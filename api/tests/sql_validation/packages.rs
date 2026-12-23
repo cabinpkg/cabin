@@ -352,8 +352,32 @@ fn catalog_rows_are_the_current_revisions_of_unyanked_verified_versions() {
     );
 }
 
-/// The reverse-dependency walk's semantics - the verified-only
-/// filter, the runtime-map-only `json_each` path, and the exact
+/// The statement's work does not grow with the keys a stored map
+/// declares.
+#[test]
+fn reverse_dependencies_cost_is_independent_of_the_dependency_count() {
+    let steps = |count: usize| {
+        let conn = migrated_connection();
+        seed_search_corpus(&conn);
+        let map: Vec<String> = (0..count).map(|i| format!(r#""a/p{i}":"1""#)).collect();
+        conn.execute(
+            "UPDATE revisions SET metadata_json = ?1",
+            [format!(r#"{{"dependencies":{{{}}}}}"#, map.join(","))],
+        )
+        .expect("widen every dependency map");
+        let mut statement = conn
+            .prepare(sql::REVERSE_DEPENDENCIES)
+            .expect("prepare reverse dependencies");
+        let mut rows = statement.query(["alpha/target"]).expect("run");
+        while rows.next().expect("row").is_some() {}
+        drop(rows);
+        statement.get_status(rusqlite::StatementStatus::VmStep)
+    };
+    assert_eq!(steps(1), steps(200));
+}
+
+/// The reverse-dependency lookup's semantics - the verified-only
+/// filter, the runtime-map-only JSON path, and the exact
 /// canonical-key match - are invisible to `prepare`, so they are
 /// executed here.
 #[test]
