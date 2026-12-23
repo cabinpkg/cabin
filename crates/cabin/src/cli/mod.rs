@@ -1119,8 +1119,15 @@ pub(crate) struct PublishArgs {
     #[arg(long)]
     pub no_verify: bool,
 
-    /// Kill a port's consumer test still running after this many
-    /// seconds, which refuses the publish.
+    /// Verify each package by running the consumer tests in this
+    /// directory, relative to the directory of its manifest, instead of
+    /// only building it.  A package that declares `[package.upstream]`
+    /// is always verified this way, by default with its `tests`.
+    #[arg(long, value_name = "PATH", conflicts_with = "no_verify")]
+    pub consumer_tests: Option<PathBuf>,
+
+    /// Kill a consumer test still running after this many seconds,
+    /// which refuses the publish.
     #[arg(long, value_name = "SECONDS")]
     pub test_timeout: Option<std::num::NonZeroU64>,
 

@@ -256,7 +256,7 @@ rebuilds it from its recipe, as a consumer's build does, and runs its consumer t
 default, and the consumer packages under `tests/` that apply to the build machine, which is how
 a non-default feature, or the port as a
 [build dependency](dependency-kinds.md#build-dependencies), is checked
-([Port consumer tests](package-format.md#port-consumer-tests)).  Packaging copies only the
+([Consumer tests](package-format.md#consumer-tests)).  Packaging copies only the
 manifest, its declared patches, and its build script, so `tests/` is never published: editing a
 test changes no archive bytes.
 
