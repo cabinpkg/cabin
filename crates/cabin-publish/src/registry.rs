@@ -118,7 +118,7 @@ fn run_workflow(
 /// Stage the package at `manifest_path` the way every publish
 /// workflow does, and hold the result to the publish gates: a scoped
 /// name, scoped registry dependency keys, a license,
-/// `[package.upstream]` exactly in the `cabin-ports` scope, and a
+/// `[package.upstream]` only in the `cabin-ports` scope, and a
 /// metadata document within the registry's size limits.
 /// `output_dir`, when given, stays out of the archive.  Nothing is
 /// linted, and no registry is read or written, so the candidate can be
