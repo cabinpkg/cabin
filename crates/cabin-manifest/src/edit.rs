@@ -18,7 +18,7 @@
 
 use cabin_core::FeatureEntry;
 use thiserror::Error;
-use toml_edit::{Array, Item, RawString, Table, TableLike, Value};
+use toml_edit::{Array, Item, RawString, Table, Value};
 use vstd::prelude::*;
 
 pub use toml_edit::DocumentMut;
@@ -298,7 +298,7 @@ pub struct Declaration {
 /// Every dependency `doc` declares.
 pub fn declarations(doc: &DocumentMut) -> Vec<Declaration> {
     let mut found = Vec::new();
-    let mut scan = |under: &str, tables: &dyn TableLike| {
+    let mut scan = |under: &str, tables: &dyn toml_edit::TableLike| {
         for table in [DepTable::Normal, DepTable::Dev, DepTable::Build] {
             let header = table.header();
             if let Some(entries) = tables.get(header).and_then(Item::as_table_like) {
