@@ -36,6 +36,7 @@ use anyhow::{Context, Result, bail};
 use cabin_build::ManifestTargetSelector;
 use cabin_core::{DependencyKind, TargetKind};
 use cabin_package::StagedPackage;
+use cabin_publish::order::{Member, plan};
 use cabin_publish::{Built, GENERATED_CONSUMER};
 use camino::Utf8Path;
 
@@ -113,7 +114,7 @@ fn note(built: &mut Built, prepared: &PreparedWorkspace, package: &str, port: bo
 /// each consumer test of a port.
 ///
 /// With `keep_going`, a package that fails is reported and the others
-/// go on in [`dependency_order`], each waiting for the packages before
+/// go on in the order of [`plan`], each waiting for the packages before
 /// it whose names it needs, and the first that waits for none still
 /// under way starting next; a package that depends on a name the batch
 /// failed to verify, any version of it, is skipped.
@@ -183,24 +184,18 @@ pub(super) fn verify(
         })
     };
     let workers = workers(batch.len())?;
-    let order = if keep_going {
-        dependency_order(batch)
+    let (order, waits) = if keep_going {
+        let members: Vec<_> = batch
+            .iter()
+            .map(|(staged, _, _)| Member {
+                name: staged.name.as_str(),
+                needs: needs(staged).collect(),
+            })
+            .collect();
+        plan(&members)
     } else {
-        (0..batch.len()).collect()
+        ((0..batch.len()).collect(), vec![Vec::new(); batch.len()])
     };
-    // The earlier positions of `order` each one waits for.
-    let waits: Vec<Vec<usize>> = order
-        .iter()
-        .enumerate()
-        .map(|(position, &number)| {
-            let needed: BTreeSet<&str> = needs(batch[number].0).collect();
-            (0..position)
-                .filter(|&earlier| {
-                    keep_going && needed.contains(batch[order[earlier]].0.name.as_str())
-                })
-                .collect()
-        })
-        .collect();
     let queue = Mutex::new(Queue {
         left: (0..order.len()).collect(),
         outcomes: order.iter().map(|_| None).collect(),
@@ -506,7 +501,7 @@ enum Outcome {
 
 /// The packages left to verify and what became of the others, by their
 /// positions in `order`: the batch's own, or with `keep_going` its
-/// [`dependency_order`].
+/// order [`plan`] gives.
 struct Queue {
     left: Vec<usize>,
     outcomes: Vec<Option<Outcome>>,
@@ -586,31 +581,6 @@ fn needs(staged: &StagedPackage) -> impl Iterator<Item = &str> {
         .iter()
         .filter(|dependency| dependency.kind != DependencyKind::Dev)
         .map(|dependency| dependency.name.as_str())
-}
-
-/// The positions of `batch`, each package after every package of the
-/// batch whose name it [`needs`], so a skip is known before its build;
-/// otherwise, and where a cycle leaves no such order, the batch's own.
-fn dependency_order(batch: &[(&StagedPackage, &Path, Option<ResolvedIndexSource>)]) -> Vec<usize> {
-    let mut waiting = BTreeMap::<&str, usize>::new();
-    for (staged, _, _) in batch {
-        *waiting.entry(staged.name.as_str()).or_default() += 1;
-    }
-    let mut left: Vec<usize> = (0..batch.len()).collect();
-    let mut order = Vec::with_capacity(batch.len());
-    while !left.is_empty() {
-        let ready = left.iter().position(|&number| {
-            let own = batch[number].0.name.as_str();
-            needs(batch[number].0)
-                .all(|name| name == own || waiting.get(name).is_none_or(|count| *count == 0))
-        });
-        let number = left.remove(ready.unwrap_or(0));
-        if let Some(count) = waiting.get_mut(batch[number].0.name.as_str()) {
-            *count -= 1;
-        }
-        order.push(number);
-    }
-    order
 }
 
 fn build(
