@@ -1319,6 +1319,17 @@ fn only_one_process_holds_the_lock_exclusively() {
     assert!(!waited);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_link_at_the_lock_path_is_not_followed() {
+    let fx = Fixture::new();
+    let target = fx.tmp.path().join("target");
+    std::fs::create_dir_all(fx.build_dir()).unwrap();
+    std::os::unix::fs::symlink(&target, fx.build_dir().join(LOCK_FILENAME)).unwrap();
+    BuildDirLock::exclusive(&fx.build_dir(), || {}).unwrap_err();
+    assert!(!target.exists());
+}
+
 fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut out = BTreeMap::new();
     let mut stack = vec![dir.to_path_buf()];

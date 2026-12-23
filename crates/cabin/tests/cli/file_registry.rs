@@ -737,8 +737,8 @@ fn fetch_cache_io_error_shows_its_cause_once() {
     let checksum = version["revisions"][revision]["checksum"].as_str().unwrap();
     let hex = checksum.strip_prefix("sha256:").unwrap();
     let cache = dir.path().join("cache");
-    // A directory where the archive's lock file belongs cannot be opened as
-    // a file on any platform.
+    // A directory where the archive's lock file belongs is refused on every
+    // platform.
     fs::create_dir_all(cache.join(format!("archives/sha256/{hex}.zip.lock"))).unwrap();
 
     let assertion = cabin()
@@ -751,7 +751,7 @@ fn fetch_cache_io_error_shows_its_cause_once() {
         .assert()
         .failure();
     let stderr = stderr_with_wrapping_joined(&assertion);
-    assert_eq!(stderr.matches("(oserror").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("isnotaregularfile").count(), 1, "{stderr}");
 }
 
 #[test]

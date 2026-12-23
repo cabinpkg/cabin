@@ -1,7 +1,7 @@
 //! The build-directory lock shared by every command that uses build
 //! outputs.
 
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
 
 use super::GcError;
@@ -39,7 +39,8 @@ impl BuildDirLock {
     ///
     /// # Errors
     /// [`GcError::Io`] when the directory or lock file cannot be
-    /// created, opened, or locked.
+    /// created, opened, or locked, or the lock path holds something
+    /// other than a regular file.
     pub fn shared(build_dir: &Path, on_wait: impl FnOnce()) -> Result<Self, GcError> {
         Self::acquire(build_dir, false, on_wait)
     }
@@ -60,12 +61,7 @@ impl BuildDirLock {
             source,
         };
         fs::create_dir_all(build_dir).map_err(io_err)?;
-        let file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .map_err(io_err)?;
+        let file = cabin_fs::open_lock_file(&path).map_err(io_err)?;
         let attempt = if exclusive {
             file.try_lock()
         } else {
