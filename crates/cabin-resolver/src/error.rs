@@ -67,6 +67,17 @@ pub enum ResolveError {
     #[diagnostic(code(cabin::resolver::error))]
     MetadataNeeded(BTreeSet<PackageName>),
 
+    #[error(
+        "resolving {package:?} needs more than {limit} separate version intervals: published pre-releases that a requirement rejects split its range, and every requirer and requested feature keeps a copy"
+    )]
+    #[diagnostic(
+        code(cabin::resolver::error),
+        help(
+            "request fewer features of the package, or name a pre-release range that the published pre-releases fall in"
+        )
+    )]
+    TooManySplitRanges { package: String, limit: usize },
+
     #[error("all matching versions of {0:?} are yanked")]
     #[diagnostic(
         code(cabin::resolver::error),

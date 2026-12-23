@@ -834,6 +834,104 @@ mod tests {
         assert_eq!(baseline, with_standards);
     }
 
+    /// An index entry for `lib` whose releases and pre-releases are
+    /// `versions`.
+    fn split_entry(versions: &[&str]) -> IndexEntry {
+        entry(
+            "lib",
+            versions.iter().map(|v| (*v, vec![], false)).collect(),
+        )
+    }
+
+    #[test]
+    fn neighboring_rejected_pre_releases_make_one_hole() {
+        let index = build_index(vec![split_entry(&[
+            "1.0.0", "1.0.1-a", "1.0.1-b", "1.0.1-c", "1.0.1", "1.0.2-a",
+        ])]);
+        let input = make_input(vec![]);
+        let requirement = req("^1");
+        let range = without_rejected_prereleases(
+            &input,
+            &index,
+            &pkg_name("lib"),
+            &requirement,
+            crate::range::req_to_range(&requirement).unwrap(),
+        );
+        assert_eq!(range.iter().count(), 3, "{range}");
+        for (v, kept) in [
+            ("1.0.0", true),
+            ("1.0.1-a", false),
+            ("1.0.1-b", false),
+            ("1.0.1-c", false),
+            ("1.0.1", true),
+            ("1.0.2-a", false),
+        ] {
+            assert_eq!(range.contains(&version(v)), kept, "{v}");
+        }
+    }
+
+    #[test]
+    fn split_ranges_are_limited_across_a_solve() {
+        use pubgrub::DependencyProvider as _;
+        let mut app = entry("app-dep", vec![("1.0.0", vec![("lib", "^1")], false)]);
+        app.versions
+            .get_mut(&version("1.0.0"))
+            .unwrap()
+            .dependencies
+            .get_mut(&pkg_name("lib"))
+            .unwrap()
+            .features = vec!["a".to_owned(), "b".to_owned()];
+        // Three intervals for each node that requires `lib`.
+        let index = build_index(vec![
+            app,
+            split_entry(&["1.0.0", "1.0.1-a", "1.0.1", "1.0.2-a"]),
+        ]);
+        let input = make_input(vec![]);
+        let provider = Provider::new(&input, &index, BTreeMap::new(), Vec::new());
+        let node = Node::Package(pkg_name("app-dep"));
+        // Two features and the package: six intervals past the first.
+        provider.intervals_left.set(6);
+        assert!(provider.get_dependencies(&node, &version("1.0.0")).is_ok());
+        assert!(matches!(
+            provider.get_dependencies(&node, &version("1.0.0")),
+            Err(ResolveError::TooManySplitRanges { .. })
+        ));
+    }
+
+    #[test]
+    fn split_ranges_of_root_features_are_limited() {
+        use pubgrub::DependencyProvider as _;
+        let index = build_index(vec![split_entry(&["1.0.0", "1.0.1-a", "1.0.1", "1.0.2-a"])]);
+        let mut input = make_input(vec![("lib", "^1")]);
+        input.root_features.insert(
+            pkg_name("lib"),
+            ["a", "b"].map(str::to_owned).into_iter().collect(),
+        );
+        let requirement = req("^1");
+        let range = without_rejected_prereleases(
+            &input,
+            &index,
+            &pkg_name("lib"),
+            &requirement,
+            crate::range::req_to_range(&requirement).unwrap(),
+        );
+        let provider = Provider::new(
+            &input,
+            &index,
+            BTreeMap::new(),
+            vec![(pkg_name("lib"), range)],
+        );
+        let root = Node::Root(pkg_name("app"));
+        // The package and two features: six intervals past the first.
+        provider.intervals_left.set(6);
+        assert!(provider.get_dependencies(&root, &version("0.1.0")).is_ok());
+        provider.intervals_left.set(5);
+        assert!(matches!(
+            provider.get_dependencies(&root, &version("0.1.0")),
+            Err(ResolveError::TooManySplitRanges { .. })
+        ));
+    }
+
     #[test]
     fn resolves_transitive_dependency() {
         let index = build_index(vec![

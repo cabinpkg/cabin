@@ -32,8 +32,9 @@
 //! original [`ResolveError`].
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Bound;
@@ -165,6 +166,12 @@ impl From<ResolveError> for EdgeError {
     }
 }
 
+/// The most intervals, past the first of each range, that one solve
+/// puts into its constraints.  Each requirer and requested feature
+/// keeps its own copy of a range, so without a bound their number
+/// multiplies with the pre-releases that split it.
+const MAX_SPLIT_INTERVALS: usize = 1_000_000;
+
 /// Dependency constraints under construction.  A node required twice
 /// (a package edge and a feature entry naming the same dependency)
 /// keeps the intersection of its ranges.
@@ -174,10 +181,10 @@ struct Constraints(BTreeMap<Node, Ranges<Version>>);
 impl Constraints {
     fn require(&mut self, node: Node, range: Ranges<Version>) {
         match self.0.entry(node) {
-            std::collections::btree_map::Entry::Vacant(slot) => {
+            Entry::Vacant(slot) => {
                 slot.insert(range);
             }
-            std::collections::btree_map::Entry::Occupied(mut slot) => {
+            Entry::Occupied(mut slot) => {
                 let merged = slot.get().intersection(&range);
                 slot.insert(merged);
             }
@@ -195,6 +202,8 @@ pub(crate) struct Provider<'a> {
     /// The names a lazily loaded index has not fetched that the solve
     /// reached, all reported when it stops for one of them.
     pub(crate) unfetched: RefCell<BTreeSet<PackageName>>,
+    /// What is left of [`MAX_SPLIT_INTERVALS`].
+    pub(crate) intervals_left: Cell<usize>,
 }
 
 impl<'a> Provider<'a> {
@@ -210,6 +219,7 @@ impl<'a> Provider<'a> {
             root_dependencies,
             locked,
             unfetched: RefCell::default(),
+            intervals_left: Cell::new(MAX_SPLIT_INTERVALS),
         }
     }
 
@@ -310,8 +320,35 @@ impl<'a> Provider<'a> {
         Ok(())
     }
 
+    /// [`Constraints::require`] for a dependency edge's range, charged
+    /// against [`MAX_SPLIT_INTERVALS`].
+    fn require_range(
+        &self,
+        deps: &mut Constraints,
+        node: Node,
+        range: &Ranges<Version>,
+    ) -> Result<(), ResolveError> {
+        // Requiring the same range again stores nothing new.
+        if deps.0.get(&node) == Some(range) {
+            return Ok(());
+        }
+        let split = range.iter().count().saturating_sub(1);
+        let left = self
+            .intervals_left
+            .get()
+            .checked_sub(split)
+            .ok_or_else(|| ResolveError::TooManySplitRanges {
+                package: node.package_name().as_str().to_owned(),
+                limit: MAX_SPLIT_INTERVALS,
+            })?;
+        self.intervals_left.set(left);
+        deps.require(node, range.clone());
+        Ok(())
+    }
+
     /// Require one active dependency edge of `parent@version`: the
-    /// package itself plus the features the edge requests.
+    /// package itself plus the features the edge requests.  Returns the
+    /// edge's range.
     fn require_edge(
         &self,
         deps: &mut Constraints,
@@ -320,7 +357,7 @@ impl<'a> Provider<'a> {
         meta: &VersionMetadata,
         dep_name: &PackageName,
         dep: &IndexPackageDependency,
-    ) -> Result<(), EdgeError> {
+    ) -> Result<Ranges<Version>, EdgeError> {
         self.check_locked_edge(parent, dep_name, dep)?;
         if let Some(local) = self.input.local_packages.get(dep_name)
             && let Some(local_version) = local.versions.keys().find(|v| !v.pre.is_empty())
@@ -348,19 +385,21 @@ impl<'a> Provider<'a> {
         }
         let range = edge_range(self.input, self.index, parent, version, dep_name, dep)?;
         if dep.default_features && self.declares_default_features(dep_name, &range)? {
-            deps.require(
+            self.require_range(
+                deps,
                 Node::Feature(dep_name.clone(), DEFAULT_FEATURE_KEY.to_owned()),
-                range.clone(),
-            );
+                &range,
+            )?;
         }
         for feature in &dep.features {
-            deps.require(
+            self.require_range(
+                deps,
                 Node::Feature(dep_name.clone(), feature.clone()),
-                range.clone(),
-            );
+                &range,
+            )?;
         }
-        deps.require(Node::Package(dep_name.clone()), range);
-        Ok(())
+        self.require_range(deps, Node::Package(dep_name.clone()), &range)?;
+        Ok(range)
     }
 
     fn constraints(&self, node: &Node, version: &Version) -> Result<Constraints, EdgeError> {
@@ -368,7 +407,7 @@ impl<'a> Provider<'a> {
         let (name, feature) = match node {
             Node::Root(_) => {
                 for (name, range) in &self.root_dependencies {
-                    deps.require(Node::Package(name.clone()), range.clone());
+                    self.require_range(&mut deps, Node::Package(name.clone()), range)?;
                 }
                 for (name, features) in &self.input.root_features {
                     let range = self
@@ -376,14 +415,15 @@ impl<'a> Provider<'a> {
                         .iter()
                         .find(|(dep, _)| dep == name)
                         .map_or_else(Ranges::full, |(_, range)| range.clone());
-                    deps.require(Node::Package(name.clone()), range.clone());
+                    self.require_range(&mut deps, Node::Package(name.clone()), &range)?;
                     for feature in features {
                         if feature == DEFAULT_FEATURE_KEY
                             && !self.declares_default_features(name, &range)?
                         {
                             continue;
                         }
-                        deps.require(Node::Feature(name.clone(), feature.clone()), range.clone());
+                        let node = Node::Feature(name.clone(), feature.clone());
+                        self.require_range(&mut deps, node, &range)?;
                     }
                 }
                 return Ok(deps);
@@ -411,19 +451,36 @@ impl<'a> Provider<'a> {
             return Ok(deps);
         };
 
+        self.require_feature(&mut deps, name, version, meta, feature)?;
+        Ok(deps)
+    }
+
+    /// Require what `feature` of `name@version` enables, besides that
+    /// version of the package.
+    fn require_feature(
+        &self,
+        deps: &mut Constraints,
+        name: &PackageName,
+        version: &Version,
+        meta: &VersionMetadata,
+        feature: &str,
+    ) -> Result<(), EdgeError> {
         let exact = Ranges::singleton(version.clone());
         deps.require(Node::Package(name.clone()), exact.clone());
         if feature == DEFAULT_FEATURE_KEY {
             for implied in &meta.features.default {
                 deps.require(Node::Feature(name.clone(), implied.clone()), exact.clone());
             }
-            return Ok(deps);
+            return Ok(());
         }
         let Some(entries) = meta.features.features.get(feature) else {
             return Err(EdgeError::Unavailable(format!(
                 "{name} {version} does not declare feature {feature:?}"
             )));
         };
+        // The range of each dependency whose edge an earlier entry
+        // handled: entries naming it again reuse it.
+        let mut edges: BTreeMap<&PackageName, Ranges<Version>> = BTreeMap::new();
         for raw in entries {
             let entry = FeatureEntry::parse(raw).map_err(|kind| {
                 EdgeError::Unavailable(format!(
@@ -442,24 +499,29 @@ impl<'a> Provider<'a> {
                             "{name} {version} feature {feature:?} enables {dep_name}, which is not optional"
                         )));
                     }
-                    self.require_edge(&mut deps, name, version, meta, dep_name, &dep)?;
+                    if let Entry::Vacant(slot) = edges.entry(dep_name) {
+                        slot.insert(self.require_edge(deps, name, version, meta, dep_name, &dep)?);
+                    }
                 }
                 FeatureEntry::DepFeature {
                     dep: dep_name,
                     feature: requested,
                 } => {
                     let (dep_name, dep) = declared_dep(name, version, feature, meta, &dep_name)?;
-                    if dep.optional {
-                        self.require_edge(&mut deps, name, version, meta, dep_name, &dep)?;
-                    } else {
-                        self.check_locked_edge(name, dep_name, &dep)?;
-                    }
-                    let range = edge_range(self.input, self.index, name, version, dep_name, &dep)?;
-                    deps.require(Node::Feature(dep_name.clone(), requested), range);
+                    let range = match edges.entry(dep_name) {
+                        Entry::Occupied(slot) => slot.into_mut(),
+                        Entry::Vacant(slot) => slot.insert(if dep.optional {
+                            self.require_edge(deps, name, version, meta, dep_name, &dep)?
+                        } else {
+                            self.check_locked_edge(name, dep_name, &dep)?;
+                            edge_range(self.input, self.index, name, version, dep_name, &dep)?
+                        }),
+                    };
+                    self.require_range(deps, Node::Feature(dep_name.clone(), requested), range)?;
                 }
             }
         }
-        Ok(deps)
+        Ok(())
     }
 }
 
@@ -508,21 +570,35 @@ pub(crate) fn without_rejected_prereleases(
     let Ok(Some(entry)) = lookup(input, index, name) else {
         return range;
     };
-    let holes: Vec<&Version> = entry
-        .versions
-        .keys()
-        .filter(|v| !v.pre.is_empty() && range.contains(v) && !req.matches(v))
-        .collect();
+    // One hole `[first, last]` for each run of rejected pre-releases
+    // that are neighbors among the published versions.  Only a
+    // published version can be selected, so the unpublished ones a hole
+    // also covers do not matter.
+    let mut holes: Vec<(&Version, &Version)> = Vec::new();
+    let mut in_run = false;
+    for v in entry.versions.keys() {
+        let rejected = !v.pre.is_empty() && range.contains(v) && !req.matches(v);
+        if rejected {
+            match holes.last_mut() {
+                Some(hole) if in_run => hole.1 = v,
+                _ => holes.push((v, v)),
+            }
+        }
+        in_run = rejected;
+    }
     if holes.is_empty() {
         return range;
     }
     // The complement of the holes, built in one pass from the sorted
-    // keys: `(<h1)`, `(h1, h2)`, ..., `(>hn)`.
-    let lower = std::iter::once(Bound::Unbounded)
-        .chain(holes.iter().map(|v| Bound::Excluded((*v).clone())));
+    // keys: `(<first1)`, `(last1, first2)`, ..., `(>lastn)`.
+    let lower = std::iter::once(Bound::Unbounded).chain(
+        holes
+            .iter()
+            .map(|(_, last)| Bound::Excluded((*last).clone())),
+    );
     let upper = holes
         .iter()
-        .map(|v| Bound::Excluded((*v).clone()))
+        .map(|(first, _)| Bound::Excluded((*first).clone()))
         .chain(std::iter::once(Bound::Unbounded));
     range.intersection(&lower.zip(upper).collect())
 }

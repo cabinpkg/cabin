@@ -318,6 +318,10 @@ per-variant `help` text.  Locked-mode errors remain specific so users can tell w
 lockfile, fix constraints, or investigate a checksum mismatch; conflict failures embed a
 human-readable explanation derived from PubGrub's reporter output.
 
+Pre-releases that a requirement rejects split its version range.  A resolution stops with an error
+when the dependency edges and requested features of one solve would hold more than 1,000,000 such
+extra intervals.
+
 ## Limitations
 
 The following are **not** part of the current lockfile contract:
