@@ -312,6 +312,32 @@ pub(crate) fn github_id_allowed(env: &Env, id: i64) -> worker::Result<bool> {
     Ok(allowed_ids(env)?.contains(&id))
 }
 
+/// Pre-credential admission for the public surfaces that spend work
+/// before any credential is read - the trusted-publishing exchange, the
+/// verdict PATCH, the session mint, and the OAuth callback's code
+/// exchange: one per-client-IP budget from the `OIDC_LIMITER` ratelimit
+/// binding (`wrangler.jsonc`), spent before the body, the JWT, or any
+/// JWKS access is touched, so unauthenticated traffic cannot buy
+/// verification work - in particular the unknown-kid JWKS refetch
+/// (`trustpub::verify`) - or outbound GitHub calls beyond the budget. A
+/// missing binding or a limiter error refuses too: the gate is
+/// load-bearing for the JWKS refetch contract, so it fails closed
+/// (`cargo check-deploy` requires the binding, so a healthy deploy never
+/// takes that path).
+pub(crate) async fn oidc_admitted(req: &Request, env: &Env) -> worker::Result<bool> {
+    // Cloudflare stamps `CF-Connecting-IP` on every edge request (see
+    // `quota::artifact_read_fairness`); a request without it - only
+    // reachable off the edge, e.g. `wrangler dev` - shares one bucket.
+    let key = req.headers().get("cf-connecting-ip")?.unwrap_or_default();
+    Ok(match env.rate_limiter("OIDC_LIMITER") {
+        Ok(limiter) => limiter
+            .limit(key)
+            .await
+            .is_ok_and(|outcome| outcome.success),
+        Err(_) => false,
+    })
+}
+
 #[derive(Deserialize)]
 pub(crate) struct CountRecord {
     pub(crate) n: i64,

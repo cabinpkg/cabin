@@ -1,6 +1,6 @@
 //! The OIDC admission control: the global cache-bypass budget on
 //! unknown-kid JWKS refetches, then the per-client-IP gate on the two
-//! public OIDC endpoints and the session mint
+//! public OIDC endpoints, the session mint and the OAuth callback
 //! (`api/wrangler.jsonc`, the ratelimit bindings).  Deliberately
 //! the run's LAST leg: every local request shares one admission bucket
 //! (no `CF-Connecting-IP` off the edge), so the exhaustion burst would
@@ -15,6 +15,7 @@ use anyhow::{Result, bail};
 
 use crate::context::{Base, Smoke};
 use crate::legs::anonymous::{SESSION_TOKENS_PATH, TRUSTPUB_TOKENS_PATH, uniform_401_with};
+use crate::legs::claims::{callback_refuses, start};
 use crate::step;
 use crate::text::{capture, grep_lines, text};
 
@@ -172,5 +173,14 @@ fn exhaustion(smoke: &mut Smoke) -> Result<()> {
     if grep_lines(&text(&smoke.headers), "retry-after:").is_empty() {
         bail!("the session mint 429 carries no Retry-After");
     }
+    // The OAuth callback, same bucket: a sign-in the mock would grant is
+    // denied before its code is exchanged.
+    let (cookie, state) = start(smoke, "/api/auth/login", &[])?;
+    callback_refuses(
+        smoke,
+        &cookie,
+        &format!("code=smoke&state={state}"),
+        "/login/denied/",
+    )?;
     Ok(())
 }

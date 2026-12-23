@@ -231,7 +231,11 @@ fn unmatched_state(smoke: &mut Smoke) -> Result<()> {
 
 /// Starts a flow: its sealed state cookie and the authorize redirect's
 /// state.
-fn start(smoke: &mut Smoke, path: &str, headers: &[(String, String)]) -> Result<(String, String)> {
+pub(crate) fn start(
+    smoke: &mut Smoke,
+    path: &str,
+    headers: &[(String, String)],
+) -> Result<(String, String)> {
     let url = smoke.url(Base::Web, path);
     smoke.http("GET", &url, headers, None)?;
     let block = text(&smoke.headers).into_owned();
@@ -246,7 +250,12 @@ fn start(smoke: &mut Smoke, path: &str, headers: &[(String, String)]) -> Result<
     Ok((cookie, state))
 }
 
-fn callback_refuses(smoke: &mut Smoke, cookie: &str, query: &str, expected: &str) -> Result<()> {
+pub(crate) fn callback_refuses(
+    smoke: &mut Smoke,
+    cookie: &str,
+    query: &str,
+    expected: &str,
+) -> Result<()> {
     let url = smoke.url(Base::Web, &format!("/api/auth/callback?{query}"));
     let headers = vec![("Cookie".to_owned(), format!("cabin_oauth_state={cookie}"))];
     smoke.http("GET", &url, &headers, None)?;

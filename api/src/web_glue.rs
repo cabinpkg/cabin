@@ -18,7 +18,9 @@ use worker::{
     Response, console_error, console_log,
 };
 
-use crate::glue::{changed_rows, github_id_allowed, js_int, non_negative, now_iso8601};
+use crate::glue::{
+    changed_rows, github_id_allowed, js_int, non_negative, now_iso8601, oidc_admitted,
+};
 use crate::routes::{
     CLAIM_DENIED_REDIRECT, CLAIM_GRANTED_REDIRECT, LOGIN_DENIED_ACCOUNT_AGE_PREFIX,
     LOGIN_DENIED_REDIRECT, POST_LOGIN_REDIRECT, SessionRoute, StatsRoute, WebRoute,
@@ -410,6 +412,15 @@ async fn callback(req: &Request, env: &Env, db: &D1Database) -> worker::Result<R
         return denied(&[clear_state]);
     };
     let code = code.filter(|_| state_param.as_deref() == Some(expected_state.as_str()));
+    // The code exchange is an outbound call under the OAuth client
+    // secret, so it is admitted like the other pre-credential work.
+    if code.is_some() && !oidc_admitted(req, env).await? {
+        console_log!("sign-in refused: the client is over its admission budget");
+        return match flow {
+            session::Flow::Login => denied(&[clear_state]),
+            session::Flow::Claim { .. } => claim_denied(&[clear_state]),
+        };
+    }
     match (flow, code) {
         (session::Flow::Login, Some(code)) => sign_in(env, db, &secret, &code, clear_state).await,
         (session::Flow::Claim { scope }, Some(code)) => {
