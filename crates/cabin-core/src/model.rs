@@ -1574,7 +1574,8 @@ impl WorkspaceDepRequirements {
 #[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub enum DependencySource {
     /// Local path dependency.  The path is interpreted relative to the
-    /// manifest directory of the package that declared the dependency.
+    /// manifest directory of the package that declared the dependency;
+    /// one that comes from `[workspace.dependencies]` is absolute.
     #[serde(rename = "path")]
     Path(Utf8PathBuf),
     /// Versioned registry dependency.  The requirement is matched against

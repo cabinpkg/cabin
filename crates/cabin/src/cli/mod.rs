@@ -1590,8 +1590,10 @@ fn select_single_package_manifest(
     // them through `semver::VersionReq`.
     let mut workspace_dep_requirements = cabin_core::WorkspaceDepRequirements::default();
     if let Some(workspace) = &parsed.workspace {
-        for (name, requirement) in &workspace.dependencies {
-            workspace_dep_requirements.insert(name.clone(), requirement.clone());
+        for (name, dep) in &workspace.dependencies {
+            if let Some(requirement) = &dep.requirement {
+                workspace_dep_requirements.insert(name.to_string(), requirement.clone());
+            }
         }
     }
     if selection.package.len() != 1 || selection.workspace || selection.default_members {

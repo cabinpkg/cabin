@@ -192,6 +192,140 @@ int main(void) { printf("%s %s\n", greeting(), VALUE); return 0; }
     }
 }
 
+/// `lib`, declared once at the workspace root, is a library of the
+/// programs `c-app` and `cxx-app`, which sit at different depths, and,
+/// with a feature of its own, of `c-app`'s build script.
+#[test]
+fn a_shared_path_serves_programs_and_a_build_script_with_separate_features() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[workspace]
+members = ["c-app", "tools/cxx-app"]
+
+[workspace.dependencies]
+lib = { path = "shared/lib" }
+"#,
+        )
+        .unwrap();
+    dir.child("shared/lib/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "lib"
+version = "0.1.0"
+c-standard = "c11"
+
+[features]
+loud = []
+
+[target.lib]
+type = "library"
+sources = ["src/lib.c"]
+include-dirs = ["include"]
+
+[target.'cfg(feature = "loud")'.profile]
+defines = ["LOUD"]
+"#,
+        )
+        .unwrap();
+    dir.child("shared/lib/include/lib.h")
+        .write_str(
+            r#"#ifdef __cplusplus
+extern "C"
+#endif
+const char *greeting(void);
+"#,
+        )
+        .unwrap();
+    dir.child("shared/lib/src/lib.c")
+        .write_str(
+            r#"#include <lib.h>
+#ifdef LOUD
+const char *greeting(void) { return "HELLO"; }
+#else
+const char *greeting(void) { return "hello"; }
+#endif
+"#,
+        )
+        .unwrap();
+    dir.child("c-app/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "c-app"
+version = "0.1.0"
+c-standard = "c11"
+
+[dependencies]
+lib.workspace = true
+
+[build-dependencies]
+lib = { workspace = true, features = ["loud"], targets = ["lib"] }
+
+[target.app]
+type = "executable"
+sources = ["src/main.c"]
+deps = ["lib"]
+"#,
+        )
+        .unwrap();
+    dir.child("c-app/build.c")
+        .write_str(&format!(
+            "#include <lib.h>\n{}",
+            header_script("greeting()", "")
+        ))
+        .unwrap();
+    dir.child("c-app/src/main.c")
+        .write_str(
+            r#"#include <stdio.h>
+#include <lib.h>
+#include "generated.h"
+int main(void) { printf("%s %s\n", VALUE, greeting()); return 0; }
+"#,
+        )
+        .unwrap();
+    dir.child("tools/cxx-app/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "cxx-app"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[dependencies]
+lib = { workspace = true }
+
+[target.cxx-app]
+type = "executable"
+sources = ["src/main.cc"]
+deps = ["lib"]
+"#,
+        )
+        .unwrap();
+    dir.child("tools/cxx-app/src/main.cc")
+        .write_str(
+            r#"#include <iostream>
+#include <lib.h>
+int main() { std::cout << "c++ " << greeting() << "\n"; }
+"#,
+        )
+        .unwrap();
+    let run = |cwd: &str, package: &str| {
+        printed(
+            &cabin_in(
+                &dir.path().join(cwd),
+                &["run", "-p", package, "--build-dir"],
+            )
+            .arg(dir.path().join("build"))
+            .assert()
+            .success(),
+        )
+    };
+    let output = run("c-app", "c-app");
+    assert!(output.contains("HELLO hello\n"), "{output}");
+    let output = run(".", "cxx-app");
+    assert!(output.contains("c++ hello\n"), "{output}");
+}
+
 /// An optional build dependency is built, and its executable offered
 /// to the build script, only when a feature enables it, in the context
 /// that feature is on: `app` enables `gen` for its own script, and its

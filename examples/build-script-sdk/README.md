@@ -20,6 +20,9 @@ build.  The version it asks of the system (1.2.11 or newer) is not the package's
 (1.3.1, the sources it carries).  For an SDK directory it reads the version from `zlib.h`, and
 does not check that the library file beside it is that version.
 
+The workspace root declares where zlib is once, under `[workspace.dependencies]`, and each member
+that uses it says `zlib = { workspace = true }`.
+
 Dependents name the target `zlib:z` either way, and a program links one zlib: when any package
 in a build asks for `vendored`, every dependent gets the vendored library.  `app` and `appxx`
 pass the choice on with a feature of their own, `vendored = ["zlib/vendored"]`.

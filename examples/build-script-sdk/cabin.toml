@@ -1,3 +1,8 @@
 [workspace]
 members = ["packages/*"]
 default-members = ["packages/app"]
+
+# Three members use zlib.  The path is relative to this file, wherever
+# the member that names it with `workspace = true` sits.
+[workspace.dependencies]
+zlib = { path = "packages/zlib" }

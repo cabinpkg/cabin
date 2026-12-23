@@ -10,7 +10,7 @@ Cabin workspaces support:
 - **`[workspace.exclude]`** to drop unwanted directories;
 - **`[workspace.default-members]`** to pick a subset for the no-flag default;
 - **`[workspace.dependencies]`** plus `dep = { workspace = true }` for shared dependency
-  requirements;
+  requirements and local paths;
 - **workspace standard defaults** - shared language-standard values on `[workspace]` that members
   opt into per field with `<field> = { workspace = true }`;
 - **root discovery from member directories** so commands invoked anywhere under the workspace find
@@ -64,13 +64,14 @@ fmt = { workspace = true }
   regardless of whether the outer claims the inner as a member (see "Workspace root discovery"
   below).
 - `dep = { workspace = true }` in a member's `[dependencies]`, `[dev-dependencies]`, or
-  `[build-dependencies]` takes its requirement from `[workspace.dependencies]`.  See
+  `[build-dependencies]` takes its requirement or local path from `[workspace.dependencies]`.  See
   [Workspace dependency inheritance](dependency-kinds.md#workspace-dependency-inheritance).
 - `workspace = true` cannot be combined with `path = "..."` or `version = "..."`; pick exactly one
   source.
 - Published members are self-contained: `cabin package` rewrites `{ workspace = true }` entries in
   the archived `cabin.toml` to the workspace table's literal requirement strings, so a consumer
-  never re-resolves them against its own workspace.  See [`package-format.md`](package-format.md).
+  never re-resolves them against its own workspace.  An entry that is a local path is refused, as a
+  path the member writes itself is.  See [`package-format.md`](package-format.md).
 
 ### Workspace standard defaults
 

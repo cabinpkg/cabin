@@ -96,6 +96,11 @@ pub enum ManifestError {
     )]
     WorkspaceDependencyExplicitlyDisabled { name: String },
 
+    /// Not a `#[source]`: the CLI renders the innermost diagnostic of
+    /// a chain alone, which would drop the table's name.
+    #[error("invalid [workspace.dependencies] entry: {0}")]
+    InvalidWorkspaceDependency(Box<ManifestError>),
+
     #[error("invalid version requirement {requirement:?} for dependency {name:?}: {source}")]
     InvalidDependencyRequirement {
         name: String,

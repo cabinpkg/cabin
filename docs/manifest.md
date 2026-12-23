@@ -492,9 +492,9 @@ The workspace table accepts these additional fields, all optional:
   `members`;
 - `default-members` - the subset of members commands operate on when no package-selection flags are
   passed at the workspace root;
-- `[workspace.dependencies]` - shared version requirements that a member's `[dependencies]`,
-  `[dev-dependencies]`, and `[build-dependencies]` entries reference with `dep = { workspace = true
-  }`;
+- `[workspace.dependencies]` - shared version requirements and local paths that a member's
+  `[dependencies]`, `[dev-dependencies]`, and `[build-dependencies]` entries reference with `dep = {
+  workspace = true }`;
 - `c-standard` - shared C implementation-standard default (literal value only) that member packages
   opt into per field with `c-standard = { workspace = true }`;
 - `cxx-standard` - shared C++ implementation-standard default (same opt-in form);

@@ -176,8 +176,11 @@ Before archive bytes are written, the packager validates:
   scoped `<scope>/<name>` with exactly one `/`.  Bare names stage locally but cannot be published -
   `cabin publish` (including `--dry-run`) rejects them with a diagnostic showing the `name = "..."`
   line to change;
-- no declared dependency uses `path = "..."`.  Path dependencies are not publishable and produce
-  `cannot package path dependency `foo`; path dependencies are not publishable`;
+- no declared dependency uses `path = "..."`, itself or through `{ workspace = true }`.  Path
+  dependencies are not publishable and produce `cannot package path dependency `foo`; path
+  dependencies are not publishable`;
+- when the package is itself a workspace root, no `[workspace.dependencies]` path leads outside the
+  package, whether or not the package uses the entry: the archived `cabin.toml` keeps that table;
 - no declared dependency uses `{ workspace = true }` without workspace context.  A workspace member
   is packaged as resolved within its workspace, so the inherited requirement is baked into the
   canonical metadata and the archived `cabin.toml` is normalized: `{ workspace = true }` dependency

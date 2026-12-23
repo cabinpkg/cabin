@@ -1563,6 +1563,51 @@ fn parses_workspace_with_root_project() {
 }
 
 #[test]
+fn workspace_dependencies_name_a_requirement_or_a_path() {
+    let workspace = |entry: &str| {
+        parse_manifest_str(&format!(
+            "[workspace]\nmembers = []\n\n[workspace.dependencies]\n{entry}\n"
+        ))
+        .map(|parsed| {
+            let mut entries = parsed.workspace.unwrap().dependencies.into_iter();
+            let entry = entries.next().unwrap();
+            assert_eq!(entries.next(), None);
+            entry
+        })
+        .map_err(|err| match err {
+            ManifestError::InvalidWorkspaceDependency(source) => *source,
+            other => panic!("{other:?}"),
+        })
+    };
+    for entry in [r#"lib = "1.2""#, r#"lib = { version = "1.2" }"#] {
+        let (name, dep) = workspace(entry).unwrap();
+        assert_eq!(name.as_str(), "lib");
+        assert_eq!(
+            dep.source,
+            DependencySource::Version(semver::VersionReq::parse("^1.2").unwrap())
+        );
+        assert_eq!(dep.requirement.as_deref(), Some("1.2"));
+    }
+    let (_, dep) = workspace(r#"lib = { path = "components/lib" }"#).unwrap();
+    assert_eq!(dep.source, DependencySource::Path("components/lib".into()));
+    assert_eq!(dep.requirement, None);
+
+    assert_matches!(
+        workspace(r#"lib = { path = "lib", version = "1" }"#).unwrap_err(),
+        ManifestError::DependencyHasPathAndVersion { .. }
+    );
+    assert_matches!(
+        workspace("lib = {}").unwrap_err(),
+        ManifestError::DependencyMissingSource { .. }
+    );
+    // Reported whether or not a member uses the entry.
+    assert_matches!(
+        workspace(r#"lib = "one""#).unwrap_err(),
+        ManifestError::InvalidDependencyRequirement { .. }
+    );
+}
+
+#[test]
 fn invalid_workspace_members_errors() {
     let manifest = r#"
             [workspace]

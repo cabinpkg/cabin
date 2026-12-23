@@ -1,5 +1,6 @@
+use super::WorkspaceDependency;
 use crate::error::ManifestError;
-use crate::raw::{RawDependency, RawDependencyTable};
+use crate::raw::{RawDependency, RawDependencyTable, RawWorkspaceDependencyTable};
 use cabin_core::{
     Condition, Dependency, DependencyKind, DependencySource, PackageName, TargetName,
 };
@@ -127,41 +128,61 @@ fn ordinary_dep_from_table(
             .collect::<Result<_, _>>()?,
     };
 
-    // `workspace = false` is an explicit-disable error, distinct
-    // from an absent field.
-    let resolved_source = match (path, version, workspace) {
-        (Some(_), Some(_), _) => {
-            return Err(ManifestError::DependencyHasPathAndVersion {
-                name: name.to_owned(),
-            });
-        }
-        (Some(_), _, Some(true)) | (_, Some(_), Some(true)) => {
-            return Err(ManifestError::WorkspaceDependencyHasOtherSource {
-                name: name.to_owned(),
-            });
-        }
-        (Some(path), None, _) => DependencySource::Path(Utf8PathBuf::from(path)),
-        (None, Some(req), _) => DependencySource::Version(parse_version_req(name, &req)?),
-        (None, None, Some(true)) => DependencySource::Workspace,
-        (None, None, Some(false)) => {
-            return Err(ManifestError::WorkspaceDependencyExplicitlyDisabled {
-                name: name.to_owned(),
-            });
-        }
-        (None, None, None) => {
-            return Err(ManifestError::DependencyMissingSource {
-                name: name.to_owned(),
-            });
-        }
-    };
     Ok(ResolvedDep {
-        source: resolved_source,
+        source: dependency_source(name, path, version.as_deref(), workspace)?,
         optional: optional_flag,
         features: features_vec,
         default_features: default_features_flag,
         ignore_interface_standard: ignore_interface_standard.unwrap_or(false),
         targets,
     })
+}
+
+/// The one source a dependency table names.
+fn dependency_source(
+    name: &str,
+    path: Option<String>,
+    version: Option<&str>,
+    workspace: Option<bool>,
+) -> Result<DependencySource, ManifestError> {
+    // `workspace = false` is an explicit-disable error, distinct
+    // from an absent field.
+    match (path, version, workspace) {
+        (Some(_), Some(_), _) => Err(ManifestError::DependencyHasPathAndVersion {
+            name: name.to_owned(),
+        }),
+        (Some(_), _, Some(true)) | (_, Some(_), Some(true)) => {
+            Err(ManifestError::WorkspaceDependencyHasOtherSource {
+                name: name.to_owned(),
+            })
+        }
+        (Some(path), None, _) => Ok(DependencySource::Path(Utf8PathBuf::from(path))),
+        (None, Some(req), _) => Ok(DependencySource::Version(parse_version_req(name, req)?)),
+        (None, None, Some(true)) => Ok(DependencySource::Workspace),
+        (None, None, Some(false)) => Err(ManifestError::WorkspaceDependencyExplicitlyDisabled {
+            name: name.to_owned(),
+        }),
+        (None, None, None) => Err(ManifestError::DependencyMissingSource {
+            name: name.to_owned(),
+        }),
+    }
+}
+
+/// Parse one `[workspace.dependencies]` entry.
+pub(super) fn workspace_dependency_from_raw(
+    name: String,
+    raw: RawDependency<RawWorkspaceDependencyTable>,
+) -> Result<(PackageName, WorkspaceDependency), ManifestError> {
+    let (path, requirement) = match raw {
+        RawDependency::String(requirement) => (None, Some(requirement)),
+        RawDependency::Table(table) => (table.path, table.version),
+    };
+    let source = dependency_source(&name, path, requirement.as_deref(), None)?;
+    let dependency = WorkspaceDependency {
+        source,
+        requirement,
+    };
+    Ok((PackageName::new(name)?, dependency))
 }
 
 pub(super) fn parse_version_req(

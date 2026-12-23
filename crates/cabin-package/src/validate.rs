@@ -57,7 +57,9 @@ pub fn load_and_validate(manifest_path: &Path) -> Result<ValidatedPackage, Packa
 /// Returns a [`PackageError`]: [`PackageError::Manifest`] if the
 /// manifest fails to load, [`PackageError::WorkspaceRootHasNoProject`]
 /// when no override is given and the manifest has no `[package]`
-/// table, [`PackageError::Io`] if canonicalizing the manifest path
+/// table, [`PackageError::SharedPathOutsidePackage`] for a workspace
+/// root whose `[workspace.dependencies]` has a path that leads outside
+/// it, [`PackageError::Io`] if canonicalizing the manifest path
 /// fails, and [`PackageError::ManifestPathHasNoParent`] if it has no
 /// parent directory.  Validation additionally yields every error of
 /// [`validate_publishable`].
@@ -70,6 +72,17 @@ pub fn load_and_validate_with_project(
             path: manifest_path.to_path_buf(),
             source: Box::new(source),
         })?;
+    // The archive of a package that is also a workspace root keeps the
+    // `[workspace]` table.
+    for (name, dep) in parsed.workspace.iter().flat_map(|w| &w.dependencies) {
+        if let DependencySource::Path(path) = &dep.source
+            && ensure_within_root(path.as_std_path()).is_err()
+        {
+            return Err(PackageError::SharedPathOutsidePackage {
+                name: name.as_str().to_owned(),
+            });
+        }
+    }
     let manifest_has_workspace_markers = parsed.package.as_ref().is_some_and(|p| {
         p.language.workspace_marker_field().is_some()
             || p.dependencies

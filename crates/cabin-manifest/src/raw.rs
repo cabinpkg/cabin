@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::marker::PhantomData;
 
 use camino::Utf8PathBuf;
 
@@ -416,12 +417,13 @@ pub(crate) struct RawTarget {
 
 /// One row of `[dependencies]`, `[dev-dependencies]`, or
 /// `[build-dependencies]`, unconditional or under
-/// `[target.'cfg(...)']`.  The value is either a bare string (a
-/// version requirement) or a `RawDependencyTable`.
+/// `[target.'cfg(...)']`, or of `[workspace.dependencies]` with the
+/// keys of [`RawWorkspaceDependencyTable`].  The value is either a
+/// bare string (a version requirement) or a table.
 #[derive(Debug, Clone)]
-pub(crate) enum RawDependency {
+pub(crate) enum RawDependency<T = RawDependencyTable> {
     String(String),
-    Table(RawDependencyTable),
+    Table(T),
 }
 
 // Hand-rolled Deserialize so a table-shaped value reports the
@@ -430,15 +432,15 @@ pub(crate) enum RawDependency {
 // `#[serde(untagged)]` derive collapses every failure to
 // "data did not match any variant", which hides the offending
 // field name from the diagnostic.
-impl<'de> Deserialize<'de> for RawDependency {
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for RawDependency<T> {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
-        struct RawDependencyVisitor;
+        struct RawDependencyVisitor<T>(PhantomData<T>);
 
-        impl<'de> Visitor<'de> for RawDependencyVisitor {
-            type Value = RawDependency;
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for RawDependencyVisitor<T> {
+            type Value = RawDependency<T>;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("a version requirement string or a dependency table")
@@ -462,12 +464,11 @@ impl<'de> Deserialize<'de> for RawDependency {
             where
                 M: MapAccess<'de>,
             {
-                RawDependencyTable::deserialize(MapAccessDeserializer::new(map))
-                    .map(RawDependency::Table)
+                T::deserialize(MapAccessDeserializer::new(map)).map(RawDependency::Table)
             }
         }
 
-        deserializer.deserialize_any(RawDependencyVisitor)
+        deserializer.deserialize_any(RawDependencyVisitor(PhantomData))
     }
 }
 
@@ -509,6 +510,18 @@ pub(crate) struct RawDependencyTable {
     /// targets.
     #[serde(default)]
     pub(crate) targets: Option<Vec<String>>,
+}
+
+/// The table form of a `[workspace.dependencies]` entry: where the
+/// dependency comes from.  How a member uses it (`optional`,
+/// `targets`, ...) is the member's to say.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawWorkspaceDependencyTable {
+    #[serde(default)]
+    pub(crate) path: Option<String>,
+    #[serde(default)]
+    pub(crate) version: Option<String>,
 }
 
 /// One language-standard field value in `[package]`,
@@ -626,7 +639,7 @@ pub(crate) struct RawWorkspace {
     pub(crate) default_members: Vec<String>,
     /// Shared `[workspace.dependencies]`, for every dependency kind.
     #[serde(default)]
-    pub(crate) dependencies: BTreeMap<String, String>,
+    pub(crate) dependencies: BTreeMap<String, RawDependency<RawWorkspaceDependencyTable>>,
     /// `[workspace]`-level language-standard defaults members opt
     /// into per field with `<field> = { workspace = true }`.  The
     /// marker form is not accepted here; the implementation fields

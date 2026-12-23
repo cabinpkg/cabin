@@ -1197,6 +1197,180 @@ gtest = { workspace = true }
     );
 }
 
+/// A workspace whose members sit at two depths and use one library
+/// outside `members`, from `[dependencies]`, `[dev-dependencies]`, and
+/// `[build-dependencies]`.  `entry` spells the member entry for a
+/// member that is `depth` directories below the root.
+fn write_shared_path_workspace(dir: &TempDir, root_table: &str, entry: impl Fn(usize) -> String) {
+    dir.child("cabin.toml")
+        .write_str(&format!(
+            r#"[workspace]
+members = ["near", "far/deep"]
+
+{root_table}
+
+[package]
+name = "root"
+version = "0.1.0"
+
+[dependencies]
+{}
+"#,
+            entry(0)
+        ))
+        .unwrap();
+    for (member, depth, sections) in [
+        ("near", 1, ["dependencies", "build-dependencies"]),
+        ("far/deep", 2, ["dependencies", "dev-dependencies"]),
+    ] {
+        let entry = entry(depth);
+        let name = member.replace('/', "-");
+        let sections = sections.map(|section| format!("[{section}]\n{entry}\n"));
+        let manifest = format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n{}",
+            sections.concat()
+        );
+        dir.child(member)
+            .child("cabin.toml")
+            .write_str(&manifest)
+            .unwrap();
+    }
+    dir.child("shared libs/mathlib/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "mathlib"
+version = "0.1.0"
+"#,
+        )
+        .unwrap();
+}
+
+/// Every edge of the graph as names, plus each package's directory
+/// under the root.
+fn graph_shape(dir: &TempDir) -> (Vec<String>, Vec<PathBuf>) {
+    let dev_for = BTreeSet::from(["far-deep".to_owned()]);
+    let graph = load_workspace_with_options(
+        dir.path().join("cabin.toml"),
+        &WorkspaceLoadOptions {
+            registry: &[],
+            patches: &[],
+            registry_policy: RegistryPolicy::Strict,
+            include_dev_for: &dev_for,
+        },
+    )
+    .unwrap();
+    let edges = graph
+        .packages
+        .iter()
+        .flat_map(|package| {
+            package.deps.iter().map(|edge| {
+                let to = &graph.packages[edge.index].package.name;
+                format!("{} -{}-> {to}", package.package.name, edge.kind)
+            })
+        })
+        .collect();
+    let dirs = graph
+        .packages
+        .iter()
+        .map(|package| {
+            package
+                .manifest_dir
+                .strip_prefix(&graph.root_dir)
+                .unwrap()
+                .to_path_buf()
+        })
+        .collect();
+    (edges, dirs)
+}
+
+#[test]
+fn shared_path_is_relative_to_the_workspace_root_from_any_depth() {
+    let shared = TempDir::new().unwrap();
+    write_shared_path_workspace(
+        &shared,
+        r#"[workspace.dependencies]
+mathlib = { path = "shared libs/mathlib" }"#,
+        |_| "mathlib = { workspace = true }".to_owned(),
+    );
+    let literal = TempDir::new().unwrap();
+    write_shared_path_workspace(&literal, "", |depth| {
+        format!(
+            r#"mathlib = {{ path = "{}shared libs/mathlib" }}"#,
+            "../".repeat(depth)
+        )
+    });
+    let (edges, dirs) = graph_shape(&shared);
+    assert_eq!(edges.len(), 5, "{edges:?}");
+    assert_eq!(dirs.len(), 4, "one package however many use it: {dirs:?}");
+    assert_eq!((edges, dirs), graph_shape(&literal));
+}
+
+#[test]
+fn shared_path_reports_the_directory_under_the_root() {
+    let dir = TempDir::new().unwrap();
+    let manifest = |shared: &str| {
+        format!(
+            r#"[workspace]
+members = ["packages/app"]
+
+[workspace.dependencies]
+mathlib = {{ path = "{shared}" }}
+unused = {{ path = "never/loaded" }}
+"#
+        )
+    };
+    let member = dir.child("packages/app/cabin.toml");
+    let app = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n";
+    // An entry no member uses is not looked up.
+    dir.child("cabin.toml")
+        .write_str(&manifest("components/mathlib"))
+        .unwrap();
+    member.write_str(app).unwrap();
+    load_workspace(dir.path().join("cabin.toml")).unwrap();
+
+    member
+        .write_str(&format!(
+            "{app}\n[dependencies]\nmathlib = {{ workspace = true }}\n"
+        ))
+        .unwrap();
+    let err = load_workspace(dir.path().join("cabin.toml")).unwrap_err();
+    match err {
+        WorkspaceError::LocalDependencyManifestMissing { dep_name, expected } => {
+            assert_eq!(dep_name, "mathlib");
+            let root = canonicalize(dir.path()).unwrap();
+            assert_eq!(
+                expected.strip_prefix(root).unwrap(),
+                Path::new("components/mathlib/cabin.toml")
+            );
+        }
+        other => panic!("expected LocalDependencyManifestMissing, got {other:?}"),
+    }
+
+    // The key must name the package found there.
+    dir.child("components/mathlib/cabin.toml")
+        .write_str("[package]\nname = \"other\"\nversion = \"0.1.0\"\n")
+        .unwrap();
+    let err = load_workspace(dir.path().join("cabin.toml")).unwrap_err();
+    assert_matches!(
+        err,
+        WorkspaceError::DependencyNameMismatch { ref dep_name, ref actual_name, .. }
+            if dep_name == "mathlib" && actual_name == "other"
+    );
+
+    // A shared path that leads back to the member that uses it is a
+    // cycle.
+    dir.child("cabin.toml")
+        .write_str(&manifest("packages/app").replace("mathlib", "app"))
+        .unwrap();
+    member
+        .write_str(&format!(
+            "{app}\n[dependencies]\napp = {{ workspace = true }}\n"
+        ))
+        .unwrap();
+    let err = load_workspace(dir.path().join("cabin.toml")).unwrap_err();
+    assert_matches!(err, WorkspaceError::PackageDependencyCycle(_));
+}
+
 #[test]
 fn dev_path_dependency_is_not_loaded_into_graph() {
     // Dev path-deps are declaration-only: they appear on

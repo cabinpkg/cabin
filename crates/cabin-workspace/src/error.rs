@@ -175,15 +175,6 @@ pub enum WorkspaceError {
     NestedWorkspace { path: PathBuf },
 
     #[error(
-        "workspace dependency `{name}` declared under [workspace.dependencies] is not a valid version requirement: {source}"
-    )]
-    InvalidWorkspaceDependency {
-        name: String,
-        #[source]
-        source: Box<cabin_manifest::ManifestError>,
-    },
-
-    #[error(
         "package `{name}` is not a member of this workspace; available members: {}",
         members.join(", ")
     )]

@@ -2,6 +2,7 @@ use crate::error::WorkspaceError;
 use crate::graph::{DependencyEdge, PackageGraph, PackageKind, WorkspacePackage};
 use cabin_core::{DependencyKind, DependencySource, PackageName};
 use cabin_manifest::ParsedManifest;
+use camino::Utf8Path;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -12,8 +13,7 @@ mod topo;
 
 pub(crate) use self::members::{WorkspaceMembers, expand_workspace_members};
 use self::members::{
-    parse_workspace_dep_source, resolve_workspace_dependencies, resolve_workspace_standards,
-    validate_workspace_pattern,
+    resolve_workspace_dependencies, resolve_workspace_standards, validate_workspace_pattern,
 };
 use self::topo::topo_sort;
 
@@ -300,7 +300,7 @@ struct WorkspaceRootScan {
     primary_manifest_paths: Vec<PathBuf>,
     excluded_member_paths: Vec<PathBuf>,
     default_members: Vec<String>,
-    workspace_deps: BTreeMap<String, DependencySource>,
+    workspace_deps: BTreeMap<PackageName, DependencySource>,
     workspace_standards: cabin_core::WorkspaceStandardDefaults,
 }
 
@@ -321,7 +321,7 @@ fn scan_workspace_root(
     let mut default_members: Vec<String> = Vec::new();
     // Each entry stores only the `DependencySource`; the inheriting
     // dependency supplies its kind.
-    let mut workspace_deps: BTreeMap<String, DependencySource> = BTreeMap::new();
+    let mut workspace_deps: BTreeMap<PackageName, DependencySource> = BTreeMap::new();
     // `[workspace]`-level standard defaults that members opt into
     // per field with `<field> = { workspace = true }`.  Literal
     // values only; absent fields stay `None` so an opt-in without a
@@ -342,8 +342,21 @@ fn scan_workspace_root(
         excluded_member_paths = excluded;
         default_members.clone_from(&workspace.default_members);
         workspace_standards = workspace.standards;
-        for (name, req) in &workspace.dependencies {
-            workspace_deps.insert(name.clone(), parse_workspace_dep_source(name, req)?);
+        for (name, dep) in &workspace.dependencies {
+            let source = match &dep.source {
+                // An absolute path replaces the base it is joined to,
+                // so the directory of the member that uses it, which
+                // `resolve_dep_manifest_path` joins, does not apply.
+                DependencySource::Path(path) => {
+                    let root = Utf8Path::from_path(root_dir).ok_or_else(|| WorkspaceError::Io {
+                        path: root_dir.to_path_buf(),
+                        source: std::io::Error::other("workspace root path is not valid UTF-8"),
+                    })?;
+                    DependencySource::Path(root.join(path))
+                }
+                source => source.clone(),
+            };
+            workspace_deps.insert(name.clone(), source);
         }
     }
     Ok(WorkspaceRootScan {
