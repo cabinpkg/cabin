@@ -1,5 +1,7 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Cursor, Write};
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
@@ -126,7 +128,8 @@ fn collect(
     include: Option<&[Utf8PathBuf]>,
 ) -> Result<Vec<PackageFile>, PackageError> {
     let mut out = Vec::new();
-    walk(root, root, exclude_dir, include, &mut out)?;
+    let include = include.map(IncludeSet::new);
+    walk(root, root, exclude_dir, include.as_ref(), &mut out)?;
     out.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
     reject_case_conflicts(&out)?;
     Ok(out)
@@ -247,11 +250,16 @@ pub fn ensure_include_matched(
     files: &[PackageFile],
     include: &[Utf8PathBuf],
 ) -> Result<(), PackageError> {
-    match include.iter().find(|entry| {
-        !files
-            .iter()
-            .any(|file| below(&file.rel_path, entry.as_str()))
-    }) {
+    let mut unmatched: BTreeSet<&str> = include.iter().map(|entry| entry.as_str()).collect();
+    for file in files {
+        for path in at_or_above(&file.rel_path) {
+            unmatched.remove(path);
+        }
+    }
+    match include
+        .iter()
+        .find(|entry| unmatched.contains(entry.as_str()))
+    {
         Some(entry) => Err(PackageError::IncludeMatchedNothing(entry.to_string())),
         None => Ok(()),
     }
@@ -330,28 +338,54 @@ fn zip_write_error(source: zip::result::ZipError) -> PackageError {
     PackageError::ArchiveWrite(std::io::Error::other(source))
 }
 
-/// Whether `path` is `base` or lies below it, by whole components.
-fn below(path: &str, base: &str) -> bool {
-    path.strip_prefix(base)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+/// `path` and each directory above it: the spellings an `include`
+/// entry holding `path` can have.
+fn at_or_above(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/')
+        .map(|(slash, _)| &path[..slash])
+        .chain(std::iter::once(path))
+}
+
+/// The `include` entries, ordered so that a lookup does not walk the
+/// list.  Unverified: `vstd` specifies neither `str::match_indices`
+/// nor `BTreeSet::range`.
+pub(crate) struct IncludeSet<'a>(BTreeSet<&'a str>);
+
+impl<'a> IncludeSet<'a> {
+    pub(crate) fn new(include: &'a [Utf8PathBuf]) -> Self {
+        Self(include.iter().map(|entry| entry.as_str()).collect())
+    }
+
+    /// Whether `path` is at or below an entry, by whole components.
+    fn covers(&self, path: &str) -> bool {
+        at_or_above(path).any(|path| self.0.contains(path))
+    }
+
+    /// Whether an entry lies below the directory `dir`.
+    fn reaches_below(&self, dir: &str) -> bool {
+        let prefix = format!("{dir}/");
+        self.0
+            .range::<str, _>((Bound::Included(prefix.as_str()), Bound::Unbounded))
+            .next()
+            .is_some_and(|entry| entry.starts_with(&prefix))
+    }
 }
 
 /// Whether the walk keeps `rel` under `include`: the root
 /// manifest, the root build script, anything at or below a listed
 /// path, and a directory on the way down to one.
-pub(crate) fn included(rel: &str, is_dir: bool, include: &[Utf8PathBuf]) -> bool {
+pub(crate) fn included(rel: &str, is_dir: bool, include: &IncludeSet) -> bool {
     rel == ROOT_MANIFEST_NAME
         || (!is_dir && BUILD_SCRIPT_NAMES.contains(&rel))
-        || include
-            .iter()
-            .any(|entry| below(rel, entry.as_str()) || (is_dir && below(entry.as_str(), rel)))
+        || include.covers(rel)
+        || (is_dir && include.reaches_below(rel))
 }
 
 fn walk(
     root: &Path,
     dir: &Path,
     exclude_dir: Option<&Path>,
-    include: Option<&[Utf8PathBuf]>,
+    include: Option<&IncludeSet>,
     out: &mut Vec<PackageFile>,
 ) -> Result<(), PackageError> {
     let read = fs::read_dir(dir).map_err(|source| PackageError::Io {
@@ -375,11 +409,7 @@ fn walk(
         let Some(name) = name_os.to_str() else {
             // No `include` entry can name a non-UTF-8 component, so the
             // entry refuses the package only inside a listed directory.
-            if include.is_none_or(|include| {
-                include
-                    .iter()
-                    .any(|entry| below(&rel_str(root, dir), entry.as_str()))
-            }) {
+            if include.is_none_or(|include| include.covers(&rel_str(root, dir))) {
                 return Err(PackageError::NonUtf8Path { path });
             }
             continue;
@@ -551,7 +581,8 @@ mod tests {
 
         // A directory of the name is an unlisted directory like any
         // other: the walk does not enter it.
-        assert!(!included("build.c", true, &[Utf8PathBuf::from("src")]));
+        let include = [Utf8PathBuf::from("src")];
+        assert!(!included("build.c", true, &IncludeSet::new(&include)));
     }
 
     /// A non-UTF-8 name outside every listed path is skipped like any
@@ -586,6 +617,29 @@ mod tests {
         let files = collect_package_files(dir.path(), None, &include).unwrap();
         let err = ensure_include_matched(&files, &include).unwrap_err();
         assert_matches!(&err, PackageError::IncludeMatchedNothing(entry) if entry == "Include");
+    }
+
+    /// Names that sort on both sides of `src/`, a repeated entry, and
+    /// the order in which an unmatched entry is reported.
+    #[test]
+    fn include_lookups_match_whole_components_in_list_order() {
+        let entries = ["src-gen", "src/a/b", "src0", "x/y", "src/a/b"].map(Utf8PathBuf::from);
+        let include = IncludeSet::new(&entries);
+        for dir in ["src", "src/a", "src/a/b", "src/a/b/c", "x"] {
+            assert!(included(dir, true, &include), "{dir}");
+        }
+        for dir in ["sr", "src/a/b0", "src1", "x/y0"] {
+            assert!(!included(dir, true, &include), "{dir}");
+        }
+        assert!(included("x/y/z", false, &include));
+        assert!(!included("src", false, &include));
+
+        let files = ["src/a/b/c.h", "src0"].map(|rel| PackageFile {
+            rel_path: rel.to_owned(),
+            abs_path: rel.into(),
+        });
+        let err = ensure_include_matched(&files, &entries).unwrap_err();
+        assert_matches!(&err, PackageError::IncludeMatchedNothing(entry) if entry == "src-gen");
     }
 
     #[test]

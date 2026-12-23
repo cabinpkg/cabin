@@ -30,6 +30,7 @@ pub mod metadata;
 pub mod scaffold;
 pub mod validate;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use cabin_core::PackageName;
@@ -167,8 +168,9 @@ pub fn stage_with_project(
             // The tree rebuilt from the recipe is cut to `include`,
             // which then has to keep the patches.
             let include = &validated.package.include;
+            let listed = archive::IncludeSet::new(include);
             if let Some(patch) = upstream.patches().iter().find(|patch| {
-                !include.is_empty() && !archive::included(patch.as_str(), false, include)
+                !include.is_empty() && !archive::included(patch.as_str(), false, &listed)
             }) {
                 return Err(PackageError::UpstreamPatchMissing {
                     path: patch.as_str().to_owned(),
@@ -247,12 +249,13 @@ fn ensure_declared_sources_included(
     package: &cabin_core::Package,
     files: &[archive::PackageFile],
 ) -> Result<(), PackageError> {
+    let collected: HashSet<&str> = files.iter().map(|file| file.rel_path.as_str()).collect();
     for target in &package.targets {
         for source in target.declared_inputs() {
             let entry = archive::source_entry(source);
-            if !files
-                .iter()
-                .any(|file| entry.as_deref() == Some(file.rel_path.as_str()))
+            if !entry
+                .as_deref()
+                .is_some_and(|entry| collected.contains(entry))
             {
                 return Err(PackageError::SourceMissing {
                     target: target.name.to_string(),
