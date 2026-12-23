@@ -16,6 +16,7 @@
 //! the `{ workspace = true }` marker shapes it rewrites must stay in
 //! step with the marker shapes the parser accepts.
 
+use cabin_core::FeatureEntry;
 use thiserror::Error;
 use toml_edit::{Array, Item, Key, RawString, Table, Value};
 use vstd::prelude::*;
@@ -94,6 +95,19 @@ impl DepTable {
     }
 }
 
+/// What a manifest says about a dependency besides declaring it.
+#[derive(Clone, Copy)]
+#[verus_verify]
+enum Use {
+    /// `dep:x` of a feature.
+    Enable,
+    /// `x/feature` of a feature.
+    Request,
+    /// `x` or `x:target` in the `deps` of a target; `dev_only` when that
+    /// is a test or an example.
+    Link { dev_only: bool },
+}
+
 verus! {
 
 impl DepTable {
@@ -123,6 +137,30 @@ impl DepTable {
             links == !(self is Build),
     {
         !matches!(self, Self::Build)
+    }
+
+    /// Whether `used` works with a declaration in this table alone.
+    ///
+    /// Features resolve for a plain build, where no dev dependency
+    /// counts, and `dep:x` needs an optional one.  Dev dependencies
+    /// link into tests and examples only, build dependencies nowhere.
+    fn serves(self, optional: bool, used: Use) -> (serves: bool)
+        ensures
+            serves == match used {
+                Use::Enable => optional && !(self is Dev),
+                Use::Request => !(self is Dev),
+                Use::Link { dev_only } => self is Normal || (self is Dev && dev_only),
+            },
+    {
+        match used {
+            Use::Enable => optional && !matches!(self, Self::Dev),
+            Use::Request => !matches!(self, Self::Dev),
+            Use::Link { dev_only } => match self {
+                Self::Normal => true,
+                Self::Dev => dev_only,
+                Self::Build => false,
+            },
+        }
     }
 }
 
@@ -245,6 +283,150 @@ pub fn remove_dependency(doc: &mut DocumentMut, table: DepTable, name: &str) -> 
         doc.remove(header);
     }
     removed
+}
+
+/// One entry of a dependency table.
+pub struct Declaration {
+    /// The header of its table, such as `dependencies` or
+    /// `target.'cfg(family = "unix")'.dev-dependencies`.
+    pub place: String,
+    pub name: String,
+    table: DepTable,
+    optional: bool,
+}
+
+/// Every dependency `doc` declares.
+pub fn declarations(doc: &DocumentMut) -> Vec<Declaration> {
+    let mut found = Vec::new();
+    let mut scan = |under: &str, tables: &dyn toml_edit::TableLike| {
+        for table in [DepTable::Normal, DepTable::Dev, DepTable::Build] {
+            let header = table.header();
+            if let Some(entries) = tables.get(header).and_then(Item::as_table_like) {
+                found.extend(entries.iter().map(|(name, entry)| Declaration {
+                    place: format!("{under}{header}"),
+                    name: name.to_owned(),
+                    table,
+                    optional: entry.get("optional").and_then(Item::as_bool) == Some(true),
+                }));
+            }
+        }
+    };
+    scan("", doc.as_table());
+    if let Some(targets) = doc.get("target").and_then(Item::as_table_like) {
+        for (key, item) in targets.iter() {
+            if let Some(tables) = item.as_table_like() {
+                scan(&format!("target.'{key}'."), tables);
+            }
+        }
+    }
+    found
+}
+
+/// Remove what `[features]` entries and target `deps` say about the
+/// dependency `name` where no declaration left in `doc` serves it.
+/// Returns the lists that changed, such as `features.simd` or
+/// `target.app.deps`; an emptied list stays, so the feature still exists.
+///
+/// In `deps`, `name` alone means this package's target of that name when
+/// there is one, and `name:target` this package when it is called `name`:
+/// neither is a use of the dependency.
+///
+/// Verus proves which declaration serves which use
+/// (`DepTable::serves`).  Finding both in the document, telling a use
+/// from the name of a target or of the package, and placing the comments
+/// around a removed entry read `toml_edit`'s tree, which it has no model
+/// of; the tests below that call this function cover them.
+pub fn remove_dependency_uses(doc: &mut DocumentMut, name: &str) -> Vec<String> {
+    let mut declared = declarations(doc);
+    declared.retain(|declaration| declaration.name == name);
+    let works = |used: Use| declared.iter().any(|it| it.table.serves(it.optional, used));
+    let is_target = doc.get("target").is_some_and(|t| t.get(name).is_some());
+    let package = doc.get("package").and_then(|p| p.get("name"));
+    let is_package = package.and_then(Item::as_str) == Some(name);
+
+    let mut changed = Vec::new();
+    if let Some(features) = doc.get_mut("features").and_then(Item::as_table_like_mut) {
+        for (feature, list) in features.iter_mut() {
+            let keep = |entry: &str| match FeatureEntry::parse(entry) {
+                Ok(FeatureEntry::OptionalDep(dep)) if dep == name => works(Use::Enable),
+                Ok(FeatureEntry::DepFeature { dep, .. }) if dep == name => works(Use::Request),
+                _ => true,
+            };
+            if retain_named(list, &keep) {
+                changed.push(format!("features.{feature}"));
+            }
+        }
+    }
+    if let Some(targets) = doc.get_mut("target").and_then(Item::as_table_like_mut) {
+        for (target, item) in targets.iter_mut() {
+            let kind = item.get("type").and_then(Item::as_str);
+            let dev_only = matches!(kind, Some("test" | "example"));
+            let keep = |reference: &str| {
+                let other = match reference.split_once(':') {
+                    Some((package, _)) => package != name || is_package,
+                    None => reference != name || is_target,
+                };
+                other || works(Use::Link { dev_only })
+            };
+            let list = item.as_table_like_mut().and_then(|t| t.get_mut("deps"));
+            if list.is_some_and(|list| retain_named(list, &keep)) {
+                changed.push(format!("target.{target}.deps"));
+            }
+        }
+    }
+    changed
+}
+
+/// Remove the entries of a list of names, or of tables with a `name`,
+/// that `keep` refuses.  Returns whether there were any.
+fn retain_named(list: &mut Item, keep: &dyn Fn(&str) -> bool) -> bool {
+    if let Item::ArrayOfTables(tables) = list {
+        let before = tables.len();
+        tables.retain(|table| table.get("name").and_then(Item::as_str).is_none_or(keep));
+        return tables.len() < before;
+    }
+    let Some(list) = list.as_array_mut() else {
+        return false;
+    };
+    let before = list.len();
+    let mut index = 0;
+    while let Some(entry) = list.get(index) {
+        let in_table = || entry.as_inline_table()?.get("name")?.as_str();
+        if entry.as_str().or_else(in_table).is_none_or(keep) {
+            index += 1;
+        } else {
+            remove_with_comments(list, index);
+        }
+    }
+    list.len() < before
+}
+
+/// Remove one element, the comments above it and the one that ends its
+/// line.  TOML has the latter after the comma, so in front of the next
+/// element, and the one that ends the previous line in front of this.
+fn remove_with_comments(list: &mut Array, index: usize) {
+    let text = |raw: Option<&RawString>| raw.and_then(RawString::as_str).unwrap_or("").to_owned();
+    let removed = list.remove(index);
+    let before = text(removed.decor().prefix());
+    let previous_line = before.split_once('\n').map_or("", |(line, _)| line);
+    if let Some(next) = list.get_mut(index) {
+        let decor = next.decor_mut();
+        let after = text(decor.prefix());
+        decor.set_prefix(match after.find('\n') {
+            Some(end) => format!("{previous_line}{}", &after[end..]),
+            None => before,
+        });
+        return;
+    }
+    let mut after = text(Some(list.trailing()));
+    if !list.trailing_comma() {
+        after.insert_str(0, &text(removed.decor().suffix()));
+    }
+    list.set_trailing(match after.find('\n') {
+        Some(end) => format!("{previous_line}{}", &after[end..]),
+        None if previous_line.trim().is_empty() => after,
+        None => format!("{previous_line}\n{after}"),
+    });
 }
 
 /// Replace `{ workspace = true }` markers with workspace-resolved
@@ -1772,5 +1954,153 @@ cxx-standard = "c++20"
 fmt = "0.2"
 "#
         );
+    }
+
+    fn without_uses(manifest: &str, name: &str) -> (Vec<String>, String) {
+        let mut doc: DocumentMut = manifest.parse().unwrap();
+        let places = remove_dependency_uses(&mut doc, name);
+        (places, doc.to_string())
+    }
+
+    /// A use stays only where a declaration that is left makes it work:
+    /// the resolver and the planner refuse the rest.
+    #[test]
+    fn uses_stay_with_a_declaration_that_serves_them() {
+        let uses = r#"
+[features]
+enable = ["dep:x"]
+request = ["x/f"]
+
+[target.app]
+type = "executable"
+deps = ["x"]
+
+[target.check]
+type = "test"
+deps = ["x:lib"]
+
+[target.demo]
+type = "example"
+deps = [{ name = "x", public = true }]
+"#;
+        let all = [
+            "features.enable",
+            "features.request",
+            "target.app.deps",
+            "target.check.deps",
+            "target.demo.deps",
+        ];
+        for (declared, dropped) in [
+            ("", &all[..]),
+            ("[dependencies]\nx = '1'", &all[..1]),
+            (
+                "[dependencies]\nx = { version = '1', optional = true }",
+                &[],
+            ),
+            ("[target.'cfg(windows)'.dependencies]\nx = '1'", &all[..1]),
+            ("[dev-dependencies]\nx = '1'", &all[..3]),
+            (
+                "[build-dependencies]\nx = '1'",
+                &[all[0], all[2], all[3], all[4]],
+            ),
+            (
+                "[build-dependencies]\nx = { version = '1', optional = true }",
+                &all[2..],
+            ),
+            // `x:lib` is a target of this package, and `x` one of its own.
+            ("[package]\nname = 'x'", &[all[0], all[1], all[2], all[4]]),
+            ("[target.x]\ntype = 'library'", &[all[0], all[1], all[3]]),
+        ] {
+            let (places, _) = without_uses(&format!("{declared}\n{uses}"), "x");
+            assert_eq!(places, dropped, "{declared}");
+        }
+    }
+
+    #[test]
+    fn uses_in_arrays_of_tables_go_too() {
+        let (places, left) = without_uses(
+            r#"[[target.app.deps]]
+name = "x"
+
+[[target.app.deps]]
+name = "y"
+public = true
+"#,
+            "x",
+        );
+        assert_eq!(places, ["target.app.deps"]);
+        assert_eq!(
+            left.trim_start(),
+            r#"[[target.app.deps]]
+name = "y"
+public = true
+"#
+        );
+    }
+
+    /// A comment goes with the entry whose line it ends or precedes, and
+    /// every other entry keeps its own.
+    #[test]
+    fn removing_a_use_keeps_the_comments_and_layout_of_the_rest() {
+        for (before, after) in [
+            (r#"["x"]"#, "[]"),
+            (r#"["x", "y"]"#, r#"["y"]"#),
+            (r#"[ "y", "x" ]"#, r#"[ "y" ]"#),
+            (r#"["y", "x", "z"]"#, r#"["y", "z"]"#),
+            (
+                r#"[
+    "y", # about y
+    # about x
+    "x", # about x
+    "x:lib", # about x
+    # about z
+    "z"
+]"#,
+                r#"[
+    "y", # about y
+    # about z
+    "z"
+]"#,
+            ),
+            (
+                r#"[ # list
+    "x", # about x
+    "y",
+]"#,
+                r#"[ # list
+    "y",
+]"#,
+            ),
+            (
+                r#"[
+    "y", # about y
+    "x" # about x
+]"#,
+                r#"[
+    "y" # about y
+]"#,
+            ),
+            (
+                r#"[
+    "y", # about y
+    "x"]"#,
+                r#"[
+    "y" # about y
+]"#,
+            ),
+            (
+                r#"[
+    "y",
+    "x",
+]"#,
+                r#"[
+    "y",
+]"#,
+            ),
+        ] {
+            let manifest = |list: &str| format!("[target.app]\ndeps = {list}\n");
+            let (_, left) = without_uses(&manifest(before), "x");
+            assert_eq!(left, manifest(after));
+        }
     }
 }
