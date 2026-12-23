@@ -186,7 +186,7 @@ pin before use, so a stale or corrupt entry is a miss, never a substitution.
 - Not a private metadata dialect.  A port's provenance is the `[package.upstream]` table of the
   manifest reference ([`manifest.md`](manifest.md#packageupstream)), which the hosted registry's
   external verifier checks against the pinned upstream archive.  `cabin publish` and the hosted
-  registry accept the table from the `cabin-ports` scope alone, and require it there.
+  registry accept the table from the `cabin-ports` scope alone.
 - Not a submission queue.  New foundation ports require a curated review.
 - Not a vehicle for binary distribution.  Only source archives are supported.
 - Not a license clearance.  A port's `license` is a best effort that no review certifies

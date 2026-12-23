@@ -27,11 +27,11 @@
 > [`[package] license`](manifest.md#license) before any connection, and the registry rejects an
 > upload whose metadata lacks one.
 
-> **`[package.upstream]` belongs to the `cabin-ports` scope.** A package of that scope is a
-> [foundation port](foundation-ports.md), published as the recipe for the upstream archive it pins,
-> so it declares [`[package.upstream]`](manifest.md#packageupstream), and no package of another
-> scope does.  `cabin publish` rejects either mismatch before any connection, and the registry
-> rejects it in an upload.
+> **`[package.upstream]` belongs to the `cabin-ports` scope.** Only a package of that scope may
+> declare [`[package.upstream]`](manifest.md#packageupstream), which publishes it as the
+> [recipe](artifacts.md#recipes) for the upstream archive it pins; without the table it is an
+> ordinary source package, like any other.  `cabin publish` rejects the table from another scope
+> before any connection, and the registry rejects it in an upload.
 
 This is the authoritative contract for Cabin's remote registry protocol: what the `cabin` client
 sends and expects, and so what a compatible registry server must implement.  Accounts, token
@@ -480,8 +480,8 @@ Server-side behavior is part of the contract:
   the URL's `<scope>/<name>` / `<version>` segments to match the metadata (the metadata's `name` field carries the full `<scope>/<name>` string), requires every key of the
   metadata's `dependencies`, `dev-dependencies`, and `build-dependencies` maps to be a canonical `<scope>/<name>`
   name, neither part a Windows device name, requires the `source` type to be `"archive"` or `"recipe"`
-  and holds that a package of the `cabin-ports` scope declares `upstream` and is a
-  [recipe](artifacts.md#recipes), and that no other package declares `upstream` or is a recipe, requires a declared `build-script` to be `"build.c"` or `"build.cpp"`, requires a declared `upstream` provenance block to pass a lexical mirror of the
+  and holds that a package is a [recipe](artifacts.md#recipes) exactly when it declares `upstream`,
+  and that only a package of the `cabin-ports` scope is one, requires a declared `build-script` to be `"build.c"` or `"build.cpp"`, requires a declared `upstream` provenance block to pass a lexical mirror of the
   manifest's provenance rules (credential-free HTTPS URL, `sha256:`-prefixed 64-hex `checksum`,
   `"tar.gz"` / `"zip"` format, single-component `strip-prefix`, non-escaping copy paths, copy
   `fill` tables within their key and value bounds and in key order, non-escaping `patches`
