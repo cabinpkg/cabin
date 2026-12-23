@@ -443,10 +443,10 @@ thread = ["src/pthread/thread.cc"]
 ```
 
 The build compiles the target's `sources` plus the list of every matching table, in manifest
-order.  Predicates may test only the platform keys (`os`, `arch`, `family`, `env`, `abi`, `target`;
-see [the `cfg` grammar](target-dependencies.md#supported-cfg-grammar)), because a target's sources
-must not depend on its features or the detected compiler.  A table that names an unknown target, or
-a `header-only` one, is a manifest error.
+order.  Predicates may test only the platform keys (`os`, `arch`, `family`, `env`, `abi`, `endian`,
+`target`; see [the `cfg` grammar](target-dependencies.md#supported-cfg-grammar)), because a target's
+sources must not depend on its features or the detected compiler.  A table that names an unknown
+target, or a `header-only` one, is a manifest error.
 
 Only the build selects by platform.  Everything else treats every conditional list as declared:
 `cabin package` archives the files, the registry verifier requires them, and the language-standard

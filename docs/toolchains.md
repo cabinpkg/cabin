@@ -179,11 +179,11 @@ cabin build --target aarch64-unknown-linux-gnu \
   --cc aarch64-linux-gnu-gcc --cxx aarch64-linux-gnu-g++
 ```
 
-- **Platform.**  `cfg(...)` conditions evaluate for the triple's `os`, `arch`, `family`, `env`, and
-  `abi` (see [the evaluation context](target-dependencies.md#evaluation-context)); `cabin metadata
-  --target <triple>` reports them under `target_platform`.  A triple with an operating system Cabin
-  does not recognize, or with characters other than ASCII letters, digits, `-`, `_`, and `.`, is a
-  usage error.  `--target` never selects a manifest target.
+- **Platform.**  `cfg(...)` conditions evaluate for the triple's `os`, `arch`, `family`, `env`,
+  `abi`, and `endian` (see [the evaluation context](target-dependencies.md#evaluation-context));
+  `cabin metadata --target <triple>` reports them under `target_platform`.  A triple with an
+  operating system Cabin does not recognize, or with characters other than ASCII letters, digits,
+  `-`, `_`, and `.`, is a usage error.  `--target` never selects a manifest target.
 - **Compilers.**  Clang and Apple Clang build any triple: every compile, assemble, and link command
   passes `--target=<triple>` right after the driver.  GCC, MSVC, and clang-cl build one fixed
   target, which must name the triple's machine (same `arch`, byte order, and `os`, and the same
