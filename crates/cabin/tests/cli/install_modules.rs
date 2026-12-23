@@ -73,6 +73,8 @@ fn cmake(dir: &TempDir, cxx: &str, generator: &str, build: &str) -> Command {
     cmd.current_dir(dir.path())
         .args(["-S", ".", "-B", build, "-G", generator])
         .arg(format!("-DCMAKE_PREFIX_PATH={}", prefix.display()))
+        // GNU ld leaves the space in the prefix unescaped in its depfile.
+        .arg("-DCMAKE_LINK_DEPENDS_USE_LINKER=OFF")
         .env_remove("CXXFLAGS")
         .env_remove("LDFLAGS")
         .env("CXX", which::which(cxx).unwrap());

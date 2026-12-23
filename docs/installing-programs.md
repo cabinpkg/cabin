@@ -225,6 +225,8 @@ What the files do not say:
   again has to quote them.
 - freedesktop's `pkg-config` splits the paths of a root whose path holds a space; pkgconf does not.
   CMake splits them at a `;`, as it does those of the packages it writes itself.
+- GNU `ld` leaves such a space unescaped in the dependency file it writes for CMake, which then
+  links again on every build.  Configure with `-DCMAKE_LINK_DEPENDS_USE_LINKER=OFF` to avoid that.
 
 Cabin resolves [package dependencies](manifest.md#dependencies) from `cabin.toml` and plans
 its own targets.  It does not search for CMake packages.  To use a
