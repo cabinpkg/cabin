@@ -2486,6 +2486,8 @@ mod build_dependencies;
 
 #[path = "cli/build_scripts.rs"]
 mod build_scripts;
+#[path = "cli/info_cmd.rs"]
+mod info_cmd;
 #[path = "cli/install.rs"]
 mod install;
 #[path = "cli/sdk_package.rs"]

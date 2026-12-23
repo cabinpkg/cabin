@@ -1,6 +1,6 @@
 use super::*;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 /// Tiny static HTTP server backed by `tiny_http`.  Serves files
@@ -9,6 +9,7 @@ pub(crate) struct TestServer {
     server: Arc<tiny_http::Server>,
     thread: Option<JoinHandle<()>>,
     url: String,
+    requests: Arc<Mutex<Vec<String>>>,
 }
 
 impl TestServer {
@@ -18,12 +19,15 @@ impl TestServer {
         let addr = server.server_addr().to_ip().expect("loopback addr");
         let url = format!("http://{addr}");
         let server_for_thread = Arc::clone(&server);
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&requests);
         let thread = std::thread::spawn(move || {
             loop {
                 let Ok(req) = server_for_thread.recv() else {
                     break;
                 };
                 let raw_url = req.url().to_string();
+                seen.lock().unwrap().push(raw_url.clone());
                 let path = raw_url
                     .split('?')
                     .next()
@@ -53,11 +57,17 @@ impl TestServer {
             server,
             thread: Some(thread),
             url,
+            requests,
         }
     }
 
     pub(crate) fn url(&self) -> &str {
         &self.url
+    }
+
+    /// The URL of every request so far, in order.
+    pub(crate) fn requests(&self) -> Vec<String> {
+        self.requests.lock().unwrap().clone()
     }
 }
 

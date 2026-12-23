@@ -1216,6 +1216,36 @@ fn open_index_for_pipeline(
     }
 }
 
+/// Read `name`'s entry from the index that commands given these flags
+/// resolve against, `None` when the index lacks the package, and say
+/// which index that was.  No other package is read.
+pub(crate) fn read_index_entry(
+    name: &PackageName,
+    index_path: Option<&Path>,
+    index_url: Option<&str>,
+    offline: bool,
+    config: &cabin_config::EffectiveConfig,
+    reporter: Reporter,
+) -> Result<(cabin_core::SourceLocator, Option<cabin_index::IndexEntry>)> {
+    use crate::cli::config;
+    let source = config::resolve_index_source(index_path, index_url, config)?;
+    config::enforce_offline_index_source(offline, source.as_ref())?;
+    let (index, user_chosen) = match &source {
+        Some(source) => {
+            let (resolved, user_chosen) =
+                config::resolve_index_locator(source, config, offline, false)?;
+            (resolved.resolved, user_chosen)
+        }
+        None => (
+            config::default_index_locator(offline, false, config, false)?,
+            false,
+        ),
+    };
+    let (metadata, _) = open_index_for_pipeline(&index, user_chosen, false, None, reporter)?;
+    let entry = metadata.read(std::slice::from_ref(name))?.pop().flatten();
+    Ok((index, entry))
+}
+
 /// Open a local directory index, resolving the user-supplied path
 /// first so error messages name the absolute location.  Shared by the
 /// resolve pipeline and the fetch / build pipeline so the two paths
