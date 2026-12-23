@@ -341,8 +341,12 @@ profile named like a triple keeps a tree of its own.  `.cabin-gc` and `.cabin-bu
 [unused-output collection](#unused-build-outputs); `.cabin-workspace` names the
 [workspace the directory serves](#build-directory-ownership).
 
-`cabin clean` refuses, even with `--dry-run`, when the build directory or a directory between it and
-something it would remove is a symlink, since a link could point the removal outside the build
+`cabin clean` refuses a build directory that is, or holds, your home directory, the workspace root,
+or a package root, and one that holds or lies within a declared source, precompiled header, or
+include directory.
+
+`cabin clean` also refuses, even with `--dry-run`, when the build directory or a directory between
+it and something it would remove is a symlink, since a link could point the removal outside the build
 directory.
 
 To remove only selected members' outputs, use `cabin clean -p <name>`,
