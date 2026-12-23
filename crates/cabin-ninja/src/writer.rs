@@ -32,11 +32,9 @@ use crate::statement::{Variable, write_default, write_header, write_statements};
 #[cfg(verus_only)]
 use crate::statement::{
     described, edge_refused, edge_spellable, edge_written, named, placements_written, resolved,
-    shown, spelled, statement_of, statements_text, target_paths_written, values_spellable,
-    variable_text, writes_apart, written,
+    shown, spelled, statement_of, statement_refused, statements_text, target_paths_written,
+    values_spellable, variable_text, writes_apart, written,
 };
-#[cfg(verus_only)]
-use cabin_driver::Unlowerable;
 #[cfg(verus_only)]
 use cabin_driver::lower::{lowerable, lowers_with_description, refuses};
 
@@ -822,11 +820,11 @@ spec fn graph_refusal<Q, R>(
             &&& host_bindings.ensures(args, Err(error))
                 || exists|values: Vec<(Variable, String)>|
                     #[trigger] host_bindings.ensures(args, Ok(values))
-                        && (!edge_spellable(edge) || !values_spellable(values@))
+                        && statement_refused(edge, values@, error)
         }
     } else {
-        form matches BuildAction::Compile(compile)
-            && exists|reason: Unlowerable| #[trigger] refuses(reason, dialect, compile)
+        (form, error) matches (BuildAction::Compile(compile), NinjaError::Unlowerable(reason))
+            && refuses(reason, dialect, compile)
     }
 }
 
