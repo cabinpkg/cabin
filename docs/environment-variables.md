@@ -72,6 +72,10 @@ $ CABIN_TERM_COLOR=sometimes cabin build
 error: invalid CABIN_TERM_COLOR value 'sometimes'; expected one of: auto, always, never
 ```
 
+What Cabin relays from Ninja and the compiler during a build has its control characters escaped
+(ESC prints as `\u{1b}`), since it quotes source files and manifests.  When `CLICOLOR_FORCE` is set
+and not `0`, color sequences pass, and a line that holds one ends with a color reset.
+
 Machine-readable output (`cabin metadata --format json`, `cabin tree --format json`, etc.) is always
 emitted without color regardless of the selected mode, so piping into `jq` stays deterministic.
 
