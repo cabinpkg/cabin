@@ -34,6 +34,12 @@ pub enum PackageError {
     )]
     SharedPathOutsidePackage { name: String },
 
+    #[error(
+        "cannot package {}: a package's manifest is the `cabin.toml` at its root; pass --manifest-path for that file",
+        path.display()
+    )]
+    ManifestNotAtRoot { path: PathBuf },
+
     #[error("manifest path {} has no parent directory", path.display())]
     ManifestPathHasNoParent { path: PathBuf },
 

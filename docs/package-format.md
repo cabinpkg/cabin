@@ -172,6 +172,7 @@ Before archive bytes are written, the packager validates:
 - the manifest parses;
 - the manifest contains a `[package]` table - workspace-only roots are rejected with `cannot package
   workspace root without a [package] section; pass --manifest-path for a package`;
+- `--manifest-path` resolves to a file named `cabin.toml`, the manifest the archive carries;
 - the package name follows the [package name grammar](manifest.md#package): a bare `name` or a
   scoped `<scope>/<name>` with exactly one `/`.  Bare names stage locally but cannot be published -
   `cabin publish` (including `--dry-run`) rejects them with a diagnostic showing the `name = "..."`
