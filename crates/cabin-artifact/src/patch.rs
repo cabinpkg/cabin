@@ -52,6 +52,7 @@
 //! verifier map [`PatchError`] variants to rejection verdicts while
 //! keeping [`PatchError::Io`] an operational (stay-pending) error.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -181,6 +182,7 @@ fn apply_with_budget(
     work: &mut u64,
 ) -> Result<(), PatchError> {
     let mut entry_count = 0usize;
+    let mut folds = Folds::default();
     for patch in patches {
         let entries = parse_patch(patch.name, patch.bytes)?;
         // Counted before anything is applied, so an over-cap
@@ -194,7 +196,7 @@ fn apply_with_budget(
             });
         }
         for entry in &entries {
-            apply_file_entry(root, patch.name, entry, work)?;
+            apply_file_entry(root, patch.name, entry, work, &mut folds)?;
         }
     }
     Ok(())
@@ -933,6 +935,7 @@ fn apply_file_entry(
     patch: &str,
     entry: &FileEntry<'_>,
     work: &mut u64,
+    folds: &mut Folds,
 ) -> Result<(), PatchError> {
     let target = root.join(Path::new(&entry.path));
     match entry.op {
@@ -940,7 +943,7 @@ fn apply_file_entry(
             // The tree holds no symlinks (extraction skips them), so
             // `create_would_conflict`'s per-component scan is sufficient.
             let conflict =
-                create_would_conflict(root, &entry.path).map_err(|source| PatchError::Io {
+                create_conflicts(root, &entry.path, folds).map_err(|source| PatchError::Io {
                     path: target.clone(),
                     source,
                 })?;
@@ -1161,12 +1164,10 @@ pub fn path_is_case_exact(root: &Path, rel: &str) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Case-fold a directory-entry name for collision comparison, or
-/// `None` for a non-UTF-8 name (which cannot collide with a validated
-/// UTF-8 path component under any folding).
-fn case_fold(name: &std::ffi::OsStr) -> Option<String> {
-    name.to_str().map(fold_for_collision)
-}
+/// The collision folds of the directory-entry names compared so far.
+/// A fold depends on the name alone, and applying patches compares
+/// every creation with every name beside it, so each is folded once.
+type Folds = HashMap<String, String>;
 
 /// The collision key: the package archive's case-conflict fold.  Its
 /// normalization step matters on macOS, whose filesystems resolve
@@ -1198,6 +1199,10 @@ fn fold_for_collision(name: &str) -> String {
 /// path cannot be inspected - an operational fault, never a "no
 /// conflict" and never a deterministic conflict.
 pub fn create_would_conflict(root: &Path, rel: &str) -> io::Result<bool> {
+    create_conflicts(root, rel, &mut Folds::default())
+}
+
+fn create_conflicts(root: &Path, rel: &str, folds: &mut Folds) -> io::Result<bool> {
     let mut current = root.to_path_buf();
     let components: Vec<&str> = rel.split('/').collect();
     for (index, component) in components.iter().enumerate() {
@@ -1210,8 +1215,16 @@ pub fn create_would_conflict(root: &Path, rel: &str) -> io::Result<bool> {
                 exact = true;
                 break;
             }
-            if case_fold(&name).is_some_and(|existing| existing == folded_component) {
-                case_collision = true;
+            // A non-UTF-8 name cannot collide with a validated UTF-8
+            // component under any folding.
+            if let Some(name) = name.to_str() {
+                let folded = match folds.get(name) {
+                    Some(folded) => folded,
+                    None => folds
+                        .entry(name.to_owned())
+                        .or_insert_with(|| fold_for_collision(name)),
+                };
+                case_collision |= *folded == folded_component;
             }
         }
         if exact {
