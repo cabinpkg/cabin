@@ -475,8 +475,9 @@ before it builds or uploads anything, with `--dry-run` and `--registry-dir` too.
 
 Server-side behavior is part of the contract:
 
-- **Validation.**  The server validates the framing (the whole body is capped at 64 MiB and the
-  metadata frame at 256 KiB, both refused before anything is hashed or parsed), refuses metadata that nests arrays
+- **Validation.**  The server validates the framing (the whole body is capped at the publisher's per-archive
+  size limit plus the metadata frame and length fields, a longer one being the `413` below whatever
+  it holds, and the metadata frame at 256 KiB, both refused before anything is hashed or parsed), refuses metadata that nests arrays
   and objects more than 16 levels deep, parses the metadata under the index schema
   (an unknown top-level key is refused, the `system-dependencies` an older Cabin wrote among them,
   and so are `schema` values other than `1` - a document the
@@ -1208,7 +1209,7 @@ registry serves to others.
 | `403` | Valid token, but the scope the route requires is missing; on publish and yank, the token's user is not a member of the route's `<scope>` (or the token is confined to a different scope), answered with one byte-identical refusal whether or not the scope exists and before the request body or the version is consulted; or a per-user quota refusal, distinguished by the envelope's [`code`](#error-envelope) field; or, on the hosted registry, a valid token or proven GitHub identity whose account the private alpha does not admit (code `registry_private_alpha`), on every route except the [trusted-publishing](#trusted-publishing) exchange, which keeps its uniform `401`. |
 | `404` | Request for an unknown package, version, or revision - including revisions that are not [served](#verification-lifecycle), which are indistinguishable from unknown ones: only a pending revision answers a token with the `verify` scope. |
 | `409` | Publish of different bytes for a version with a live revision and no `new-revision` opt-in; a `skip-existing` publish of a version the registry holds (code `version_exists`); a revision-id collision between two different archives; a revival that lost a race or whose timestamp is not later than the rejected revision's; a new upload under a `Cabin-Upload-Id` that already names a different upload, or whose upload was rejected or has expired; an upload the registry released before its archive was stored (retry it under the same id); or a conflicting [verdict](#admin-api-scope-verify). |
-| `413` | The uploaded archive exceeds the per-archive size limit (envelope code `archive_too_large`). |
+| `413` | The uploaded archive exceeds the per-archive size limit, or the publish body is longer than any that frames an archive within it (envelope code `archive_too_large`). |
 | `429` | A rate limit: the publish token bucket is empty, or the per-client admission budget of the [trusted-publishing](#trusted-publishing) exchange, the verdict route, and the [login-session](#login-sessions) mint is spent (both code `rate_limited`); or the caller's daily allowance of registry-side archive reads is spent (code `read_rate_limited`); or a scope's daily limit of un-yanks is reached (code `scope_rate_limited`).  Carries `Retry-After` (seconds) saying when the limit resets.  A publish is also refused while an upload allowance is spent: `daily_upload_limit_exceeded` carries `Retry-After` up to the next UTC midnight; `pending_limit_exceeded` carries none, because it clears as those uploads are verified or rejected. |
 | `503` | The registry is protecting its own infrastructure budget (the hosted service blocks itself before provider limits or real spend are reached): its service-wide breaker tripped, or its per-request cost governor refused - or could not be reached - for the specific resource the request needed.  Writes refuse first; archive downloads refuse when the registry's read allowance for fresh storage reads is exhausted (recently downloaded archives can keep serving from the registry's edge cache through that), or service-wide when the registry's operator has paused reads outright.  Carries `Retry-After` (seconds) and the envelope code `registry_over_budget`.  The refusal is operator-side and temporary, so it is a `503` rather than a `402`: nothing the caller can pay clears it, and `503` has explicit `Retry-After` semantics where `402` has none. |
 
@@ -1236,7 +1237,7 @@ before.  The defined codes:
 | `scope_rate_limited` | `429` | A daily limit of [un-yanks](#yank) in the scope - the account's, or the scope's for all its accounts - or the scope's daily limit of member additions is reached; `Retry-After` reaches the next UTC day.  Yanks and removals are never limited. |
 | `daily_upload_limit_exceeded` | `429` | A daily upload allowance is spent: the caller's, or the registry's shared one.  The error also carries `limit_kind` (`user_bytes`, `user_count`, `shared_bytes`, or `shared_count`), `limit`, `used`, and `reset_at`, the next UTC midnight, which `Retry-After` counts down to. |
 | `pending_limit_exceeded` | `429` | Too many of the caller's uploads await verification.  The error also carries `limit` and `used`, and no `Retry-After`: the limit clears as those uploads are verified or rejected. |
-| `archive_too_large` | `413` | The archive exceeds the per-archive size limit. |
+| `archive_too_large` | `413` | The archive exceeds the per-archive size limit, or the publish body is longer than any that frames an archive within it. |
 | `version_exists` | `409` | A `skip-existing` publish of a version the registry holds; the request wrote nothing. |
 | `quota_storage` | `403` | The publish would exceed the total stored-bytes quota. |
 | `quota_packages_daily` | `403` | The daily new-package quota is exhausted. |

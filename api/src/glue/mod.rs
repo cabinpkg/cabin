@@ -106,24 +106,27 @@ async fn handle(
 /// Reads at most `limit` request-body bytes without asking the runtime to
 /// materialize the complete body. The declared length is an early refusal;
 /// the streaming count is authoritative for chunked or dishonest requests,
-/// and a body it refuses is still drained rather than abandoned.
+/// and a body either one refuses is still drained rather than abandoned.
 pub(crate) async fn bounded_body(
     req: &mut Request,
     limit: usize,
 ) -> worker::Result<Option<Vec<u8>>> {
-    if let Some(length) = req.headers().get("content-length")?
-        && length
+    let declared_over = req.headers().get("content-length")?.is_some_and(|length| {
+        length
             .parse::<u64>()
             .is_ok_and(|length| usize::try_from(length).map_or(true, |length| length > limit))
-    {
-        return Ok(None);
-    }
+    });
     if req.inner().body().is_none() {
-        return Ok(Some(Vec::new()));
+        return Ok((!declared_over).then(Vec::new));
     }
 
     let mut body = Vec::new();
     let mut stream = req.stream()?;
+    if declared_over {
+        // Drained as below, so the client gets to read the refusal.
+        while let Some(Ok(_)) = stream.next().await {}
+        return Ok(None);
+    }
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
         if chunk.len() > limit.saturating_sub(body.len()) {
