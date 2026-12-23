@@ -49,14 +49,14 @@ pub(crate) struct AddArgs {
     #[arg(long, conflicts_with = "no_default_features")]
     pub default_features: bool,
 
-    /// Path to the cabin.toml manifest.  Defaults to the manifest
-    /// discovered from the current directory.
+    /// Path to the cabin.toml manifest.  Defaults to the current
+    /// package's manifest.
     #[arg(long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
-    /// Workspace package-selection flags.  Inside a workspace, pass a
-    /// single `--package <name>` to choose which member's manifest to
-    /// edit.
+    /// Workspace package-selection flags.  Inside a workspace, a single
+    /// `--package <name>` chooses which member's manifest to edit; the
+    /// default is the package of the current directory.
     #[command(flatten)]
     pub workspace_selection: super::WorkspaceSelectionArgs,
 }
@@ -72,10 +72,11 @@ enum AddStatus {
 }
 
 pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
-    let invocation = super::resolve_invocation_manifest(args.manifest_path.as_deref())?;
-    let manifest_path =
-        super::select_single_package_manifest(&invocation, &args.workspace_selection, "add")?
-            .manifest_path;
+    let manifest_path = super::manifest_edit::selected_manifest(
+        args.manifest_path.as_deref(),
+        &args.workspace_selection,
+        "add",
+    )?;
     let mut doc = super::manifest_edit::read_document(&manifest_path)?;
     if doc.get("package").is_none() {
         bail!(

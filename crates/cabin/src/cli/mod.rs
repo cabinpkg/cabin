@@ -947,6 +947,16 @@ pub(crate) struct WorkspaceSelectionArgs {
     pub exclude: Vec<String>,
 }
 
+impl WorkspaceSelectionArgs {
+    /// Whether no flag was given.
+    pub(crate) fn is_empty(&self) -> bool {
+        !self.workspace
+            && !self.default_members
+            && self.package.is_empty()
+            && self.exclude.is_empty()
+    }
+}
+
 #[derive(Debug, Args)]
 pub(crate) struct FetchArgs {
     /// Path to the cabin.toml manifest.
@@ -1555,11 +1565,7 @@ fn select_single_package_manifest(
     let parsed = cabin_manifest::load_manifest(invocation)
         .with_context(|| format!("failed to load manifest at {}", invocation.display()))?;
     if parsed.workspace.is_none() {
-        if selection.workspace
-            || selection.default_members
-            || !selection.package.is_empty()
-            || !selection.exclude.is_empty()
-        {
+        if !selection.is_empty() {
             bail!(
                 "workspace package-selection flags are not valid for `cabin {command}` against a non-workspace manifest"
             );
