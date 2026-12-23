@@ -152,7 +152,7 @@ pub(super) open spec fn allowed(c: CompileAction) -> Option<(CxxStandard, (&'sta
     match (c.modules, c.standard) {
         (Some(m), LanguageStandard::Cxx(s)) if !c.clang_cl && c.pch.is_none()
             && c.arguments.instruction_sets@.len() == 0
-            && c.arguments.provider_flags@.len() == 0
+            && cabin_build::layout::only_empty_header(c.arguments.provider_flags@)
             && c.arguments.extra_flags@.len() == 0 => {
                 if m.format is Gcc { Some((s, ("GNU", 14u8))) }
                 else if m.format is Clang { Some((s, ("Clang", 16u8))) }
@@ -170,7 +170,7 @@ fn settings(c: &CompileAction)
     match (&c.modules, c.standard) {
         (Some(m), LanguageStandard::Cxx(s)) if !c.clang_cl && c.pch.is_none()
             && c.arguments.instruction_sets.is_empty()
-            && c.arguments.provider_flags.is_empty()
+            && cabin_build::layout::names_only_empty_header(&c.arguments.provider_flags)
             && c.arguments.extra_flags.is_empty() => {
                 if matches!(m.format, cabin_build::ModuleFormat::Gcc) {
                     Some((s, ("GNU", 14)))

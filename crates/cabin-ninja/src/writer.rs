@@ -3,6 +3,7 @@ use std::io::Read as _;
 use std::path::Path;
 
 use cabin_build::BuildGraph;
+use cabin_build::layout::EMPTY_HEADER;
 use cabin_driver::{
     BuildAction, CollateAction, CompileMode, Dialect, LoweredAction, NinjaDeps, PchUse,
 };
@@ -143,7 +144,21 @@ pub fn write_build_ninja(
         &path.with_file_name(TOOLCHAIN_STAMP),
         toolchain_identity.as_bytes(),
     )?;
+    write_empty_header(path, graph.dialect)?;
     Ok(changed)
+}
+
+/// Make the [`EMPTY_HEADER`] beside `file` an empty regular file, which
+/// a GNU compile reads.  One that already is stays untouched, so no
+/// compile runs again, and a link there is replaced, not followed.
+pub(crate) fn write_empty_header(file: &Path, dialect: Dialect) -> Result<(), NinjaError> {
+    let path = file.with_file_name(EMPTY_HEADER);
+    let kept = std::fs::symlink_metadata(&path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() == 0);
+    if dialect == Dialect::GnuLike && !kept {
+        write_atomic(&path, b"").map_err(|source| NinjaError::Io { path, source })?;
+    }
+    Ok(())
 }
 
 /// Atomically replace `path` with `body` unless it already holds exactly

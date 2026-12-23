@@ -329,3 +329,127 @@ int main(void) {
     // 40 alone if `added.cc` compiled without the header.
     assert!(stdout.ends_with("\n42\n"), "{stdout}");
 }
+
+/// GCC reads `c.h.gch` in place of `c.h` when that is the first file a
+/// compile reads.  A compile of Cabin's reads an empty header of its
+/// own first, so it reads the text.  GCC only: Clang looks for no
+/// `.gch` this way.
+#[cfg(unix)]
+#[test]
+fn a_hand_made_gch_beside_a_header_is_not_used() {
+    require_c_and_cxx_build_tools();
+    let gcc = compilers()
+        .into_iter()
+        .flatten()
+        .filter(|[cc, _]| cc.starts_with("gcc"));
+    for [cc, cxx] in gcc {
+        let dir = TempDir::new().unwrap();
+        write(
+            dir.path(),
+            "cabin.toml",
+            r#"[package]
+name = "app"
+version = "0.1.0"
+c-standard = "c11"
+cxx-standard = "c++17"
+
+[target.in-c]
+type = "executable"
+sources = ["src/main.c"]
+include-dirs = ["include"]
+
+[target.in-cxx]
+type = "executable"
+sources = ["src/main.cc"]
+include-dirs = ["include"]
+"#,
+        );
+        write(
+            dir.path(),
+            "src/main.c",
+            r#"#include "c.h"
+#include <stdio.h>
+int main(void) { printf("%d\n", VALUE); return 0; }
+"#,
+        );
+        write(
+            dir.path(),
+            "src/main.cc",
+            r#"#include "cxx.h"
+#include <cstdio>
+int main() { std::printf("%d\n", VALUE); return 0; }
+"#,
+        );
+        // The `.gch` says 2, and the header beside it then says 1.
+        for (compiler, std, language, header) in [
+            (cc, "-std=c11", "c-header", "include/c.h"),
+            (cxx, "-std=c++17", "c++-header", "include/cxx.h"),
+        ] {
+            write(dir.path(), header, "#define VALUE 2\n");
+            let status = std::process::Command::new(compiler)
+                .args(["-g", "-O0", std, "-x", language, header, "-o"])
+                .arg(format!("{header}.gch"))
+                .current_dir(dir.path())
+                .status()
+                .unwrap();
+            assert!(status.success(), "{compiler}");
+            write(dir.path(), header, "#define VALUE 1\n");
+        }
+        for target in ["in-c", "in-cxx"] {
+            cabin()
+                .args(["run", "--bin", target])
+                .env("CC", cc)
+                .env("CXX", cxx)
+                .current_dir(dir.path())
+                .assert()
+                .success()
+                .stdout(predicate::str::ends_with("1\n"));
+        }
+    }
+}
+
+/// The query for GCC's search directories reads no `.gch` either.
+/// `-H` names each one that GCC considers.
+#[cfg(unix)]
+#[test]
+fn the_search_directory_query_reads_no_gch() {
+    use cabin_toolchain::{ProbeRunner, ProcessRunner, RunError, RunOutput};
+
+    struct Recorder(std::cell::RefCell<String>);
+    impl ProbeRunner for Recorder {
+        fn run_in(
+            &self,
+            argv: &[String],
+            env: &[(std::ffi::OsString, std::ffi::OsString)],
+            dir: &Path,
+        ) -> Result<RunOutput, RunError> {
+            let output = ProcessRunner.run_in(argv, env, dir)?;
+            self.0.borrow_mut().push_str(&output.stderr);
+            Ok(output)
+        }
+    }
+
+    let gcc = compilers()
+        .into_iter()
+        .flatten()
+        .filter(|[cc, _]| cc.starts_with("gcc"));
+    for [_, cxx] in gcc {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "include/first.h", "#define VALUE 1\n");
+        let include = dir.path().join("include").to_str().unwrap().to_owned();
+        let status = std::process::Command::new(cxx)
+            .args(["-x", "c++-header", "first.h", "-o", "first.h.gch"])
+            .current_dir(&include)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{cxx}");
+
+        let command =
+            [cxx, "-H", "-I", &include, "-include", "first.h"].map(|word: &str| word.to_owned());
+        let recorder = Recorder(std::cell::RefCell::default());
+        let dirs = cabin_toolchain::gcc_include_dirs(&command, dir.path(), &recorder);
+        assert!(dirs.iter().any(|dir| *dir == include), "{dirs:?}");
+        let said = recorder.0.into_inner();
+        assert!(!said.contains(".gch"), "{cxx}: {said}");
+    }
+}

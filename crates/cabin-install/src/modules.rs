@@ -125,7 +125,10 @@ fn check_depfile(
     depfile: &Path,
     classify: impl Fn(&Path) -> Result<Input, Error>,
 ) -> Result<(), Error> {
-    let dependencies = io_at(depfile, cabin_ninja::depfile::read_prerequisites(depfile))?;
+    let mut dependencies = io_at(depfile, cabin_ninja::depfile::read_prerequisites(depfile))?;
+    // Cabin's own option names this empty file, and no input of the package
+    // is listed by a bare name.
+    dependencies.retain(|dependency| dependency != cabin_build::layout::EMPTY_HEADER.as_bytes());
     let mut observed = Vec::with_capacity(dependencies.len());
     for dependency in &dependencies {
         let text = std::str::from_utf8(dependency)

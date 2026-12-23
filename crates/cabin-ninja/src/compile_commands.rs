@@ -8,7 +8,7 @@ use serde::Serialize;
 use vstd::prelude::*;
 
 use crate::error::NinjaError;
-use crate::writer::write_if_changed;
+use crate::writer::{write_empty_header, write_if_changed};
 
 /// Write a Clang JSON Compilation Database describing every C/C++ compile in
 /// `graph` to `path`, and return whether the file changed.
@@ -31,7 +31,9 @@ use crate::writer::write_if_changed;
 #[tracing::instrument(level = "info", skip_all)]
 pub fn write_compile_commands(path: &Path, graph: &BuildGraph) -> Result<bool, NinjaError> {
     let body = render_compile_commands(graph)?;
-    write_if_changed(path, body.as_bytes())
+    let changed = write_if_changed(path, body.as_bytes())?;
+    write_empty_header(path, graph.dialect)?;
+    Ok(changed)
 }
 
 /// Render the compilation database as a UTF-8 JSON string.  Pulled out so

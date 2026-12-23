@@ -23,14 +23,16 @@ use crate::{ProbeRunner, ProcessRunner, ToolRunner};
 /// The absolute directories where GCC searches for `<...>` headers under
 /// the settings in `command`, in order and as GCC spells them. It runs in
 /// `dir`, where flags such as `-save-temps` make it write files. None if it
-/// does not run, which the compiles themselves report.
+/// does not run, which the compiles themselves report. It only
+/// preprocesses, which on its own reads no precompiled header;
+/// `-save-temps` makes GCC consider them again.
 pub fn gcc_include_dirs(
     command: &[String],
     dir: &Path,
     runner: &dyn ProbeRunner,
 ) -> Vec<Utf8PathBuf> {
     let mut argv = command.to_vec();
-    argv.extend(["-fsyntax-only", "-v", "-x", "c++", "-"].map(str::to_owned));
+    argv.extend(["-E", "-v", "-x", "c++", "-"].map(str::to_owned));
     // GCC translates the heading of the list.
     let env = [("LC_ALL".into(), "C".into())];
     let Ok(output) = runner.run_in(&argv, &env, dir) else {

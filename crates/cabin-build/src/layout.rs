@@ -48,6 +48,15 @@ pub const OBJECT_DIR: &str = "obj";
 /// output is named like it.
 pub const BUILD_SCRIPT_DIR: &str = ".build-script";
 
+/// The empty file of a profile directory whose macros a GNU compile
+/// takes ahead of everything else (`-imacros`) when it uses no
+/// precompiled header of Cabin's.  GCC reads a `.gch` in place of the
+/// first file it includes only, so such a compile reads none.  Compiles
+/// name it bare, from the profile directory they run in: Clang cannot
+/// spell a path that holds `"` there.
+#[verus_verify]
+pub const EMPTY_HEADER: &str = ".cabin-empty.h";
+
 /// The entry of a package's output directory holding one directory per
 /// shared library the package builds, named after the target.  A
 /// program finds a shared library by searching directories for its
@@ -85,6 +94,21 @@ pub fn profile_dir(platform_dir: &Path, profile: &ProfileName) -> PathBuf {
 }
 
 verus! {
+
+/// `arguments` are none, or only the option that names [`EMPTY_HEADER`].
+pub open spec fn only_empty_header(arguments: Seq<String>) -> bool {
+    arguments.len() == 0 || (arguments.len() == 2 && arguments[0]@ == "-imacros"@
+        && arguments[1]@ == EMPTY_HEADER@)
+}
+
+/// Whether nothing but Cabin itself put provider arguments on a compile.
+pub fn names_only_empty_header(arguments: &[String]) -> (only: bool)
+    ensures
+        only == only_empty_header(arguments@),
+{
+    arguments.is_empty() || (arguments.len() == 2 && arguments[0].as_str() == "-imacros"
+        && arguments[1].as_str() == EMPTY_HEADER)
+}
 
 fn context_dir(build_context: bool) -> (component: &'static str)
     ensures component@ == if build_context { BUILD_CONTEXT_DIR@ } else { ""@ },
