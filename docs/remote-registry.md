@@ -659,8 +659,9 @@ Client-side behavior:
   only connections it opens are the reads of the build that verifies a package with registry
   dependencies, and the downloads of the upstream archives that ports pin; those of the
   invocation's ports are made before any build with
-  [`--fetch-first`](package-format.md#publish-verification).  In a batch,
-  every dry-run mode lints each member against the
+  [`--fetch-first`](package-format.md#publish-verification).  Without `--registry-dir`, a dry run
+  skips the [patch-release check](language-standards.md#publish-checks).  With it, a batch lints
+  each member against the
   registry as it stands - to the lints, members of one invocation are invisible to each other
   (a dry run writes nothing), so the in-batch lint baseline above and an in-batch bytes conflict
   surface only on the real publish; the verifying build does see them.  A staging batch shares its one `--output-dir`: distinct names can
