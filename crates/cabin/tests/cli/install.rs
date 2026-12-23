@@ -3,6 +3,10 @@ use std::process::{Command as StdCommand, Stdio};
 
 use super::*;
 
+#[cfg(unix)]
+#[path = "install_modules.rs"]
+mod modules;
+
 /// `cabin install --path <package> --root <root>`.
 fn install(package: &Path, root: &Path) -> Command {
     let mut cmd = cabin();

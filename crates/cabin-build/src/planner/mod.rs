@@ -696,7 +696,7 @@ fn emit_actions(
     let mut target_languages: HashMap<TargetId, BTreeSet<SourceLanguage>> = HashMap::new();
     // The table of its modules each target that declares any has its
     // collation write, for its dependents' collations.
-    let mut module_tables: HashMap<TargetId, Utf8PathBuf> = HashMap::new();
+    let mut module_tables: HashMap<TargetId, crate::ModuleExport> = HashMap::new();
 
     let windows = req.platform.os == "windows";
     // An object linked into a shared library or a plugin must be
@@ -985,7 +985,7 @@ fn emit_actions(
                 .into_iter()
                 .filter_map(|dep| {
                     let visible = collected.visible.contains(dep);
-                    Some((module_tables.get(dep)?.clone(), visible))
+                    Some((module_tables.get(dep)?.table.clone(), visible))
                 })
                 .collect();
         // `+` is outside the target-name grammar, so no object
@@ -1315,10 +1315,20 @@ fn emit_actions(
             let standard = cabin_core::effective_cxx(&pkg_standards, target)
                 .map_or("", |effective| effective.standard.as_str());
             let table = collated("modules.json");
-            if module.is_some() {
-                module_tables.insert(tid.clone(), table.clone());
-            }
+            let dyndep = collated("modules.dd");
             let name = format_target_id(tid, req.graph);
+            lowering::record_provider(
+                &mut module_tables,
+                tid.clone(),
+                module,
+                crate::ModuleExport {
+                    target: name.clone(),
+                    table: table.clone(),
+                    dyndep: dyndep.clone(),
+                    source_root: manifest_dir.to_owned(),
+                    generated_root: out_dir.clone(),
+                },
+            );
             actions.push(BuildAction::Collate(CollateAction {
                 format: support.format,
                 standard: if gnu_extensions {
@@ -1327,7 +1337,7 @@ fn emit_actions(
                     standard.to_owned()
                 },
                 dependencies: module_dependencies,
-                dyndep: collated("modules.dd"),
+                dyndep,
                 table,
                 description: format!("MODULES {name}"),
                 target: name,

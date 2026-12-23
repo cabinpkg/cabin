@@ -13,6 +13,7 @@ use cabin_build::LibraryExport;
 use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::Error;
+use crate::modules::{Interface, links, requirements};
 
 /// The longest line a generated pkg-config file holds.  Some
 /// pkg-config programs do not read a longer line as one; this is half
@@ -21,18 +22,34 @@ const MAX_PC_LINE_BYTES: usize = 32 * 1024;
 
 /// One library an installation holds: its target's name and what the
 /// build exports of it.
+#[vstd::prelude::verus_verify]
 pub struct Library<'a> {
-    pub name: &'a str,
-    pub export: &'a LibraryExport,
+    pub(crate) name: &'a str,
+    pub(crate) export: &'a LibraryExport,
+    pub(crate) modules: Vec<Interface>,
+    pub(crate) includes: Vec<String>,
 }
 
-impl Library<'_> {
+impl<'a> Library<'a> {
+    #[must_use]
+    pub(crate) fn new(name: &'a str, export: &'a LibraryExport) -> Self {
+        Self {
+            name,
+            export,
+            modules: Vec::new(),
+            includes: Vec::new(),
+        }
+    }
+
     /// The library's own file and the files a link names after it.
-    fn files(&self) -> (Option<&Utf8Path>, Vec<&Utf8Path>) {
-        let libraries = self.export.libraries.iter();
-        let mut files: Vec<&Utf8Path> = libraries.map(Utf8PathBuf::as_path).collect();
-        let own = self.export.own_file.then(|| files.remove(0));
-        (own, files)
+    fn files(
+        &self,
+        files: &[links::File<'_>],
+        targets: usize,
+    ) -> (Option<&Utf8Path>, impl ExactSizeIterator<Item = &Utf8Path>) {
+        let paths = self.export.libraries.iter().map(|p| p.as_str()).collect();
+        let (own, rest) = links::split(files, targets, self.export.own_file, paths);
+        (own.map(Utf8Path::new), rest.into_iter().map(Utf8Path::new))
     }
 
     /// The values a manifest gave, which the formats below hold as one
@@ -72,6 +89,7 @@ pub fn files(
     headers: bool,
 ) -> Result<Vec<(String, String)>, Error> {
     let package = package.base_name();
+    let headers = requirements::flat_headers(libraries, headers);
     let mut files = Vec::new();
     for library in libraries {
         library.check()?;
@@ -121,20 +139,63 @@ fn cmake_list<S: AsRef<str>>(values: impl IntoIterator<Item = S>) -> String {
     list
 }
 
-/// The standards a library's headers need, as compile features:
-/// `c_std_90` is C89, and `cxx_std_17` is `c++17`.
-fn cmake_features(export: &LibraryExport) -> Vec<String> {
+/// The consumer and the BMI builds share headers and language requirements.
+/// Source-specific definitions belong only to the BMI build.
+fn compile_properties(
+    properties: &mut Vec<(&'static str, String)>,
+    target: &str,
+    library: &Library<'_>,
+    modules: Option<&[Interface]>,
+    headers: bool,
+) {
+    let export = library.export;
+    if headers || !library.includes.is_empty() {
+        let includes = library
+            .includes
+            .iter()
+            .map(String::as_str)
+            .chain(headers.then_some("include"));
+        properties.extend(requirements::consumer_properties(
+            target,
+            "INTERFACE_INCLUDE_DIRECTORIES",
+            "_CABIN_CONSUMER_INCLUDES",
+            cmake_includes(includes),
+            modules,
+        ));
+    }
+    if !export.defines.is_empty() {
+        properties.extend(requirements::consumer_properties(
+            target,
+            "INTERFACE_COMPILE_DEFINITIONS",
+            "_CABIN_CONSUMER_DEFINITIONS",
+            cmake_list(&export.defines),
+            modules,
+        ));
+    }
+    // `c_std_90` is C89, and `cxx_std_17` is `c++17`.
     let c = export.c_standard.map(|c| match c {
         cabin_core::CStandard::C89 => "c_std_90".to_owned(),
         c => format!("c_std_{}", &c.as_str()[1..]),
     });
-    let cxx = export.cxx_standard;
+    let cxx = requirements::standard(export.cxx_standard, modules.unwrap_or_default());
     let cxx = cxx.map(|cxx| format!("cxx_std_{}", &cxx.as_str()[3..]));
-    c.into_iter().chain(cxx).collect()
+    if c.is_some() || cxx.is_some() {
+        let features = cmake_list(c.into_iter().chain(cxx));
+        if modules.is_some() {
+            properties.push(("IMPORTED_CXX_MODULES_COMPILE_FEATURES", features.clone()));
+        }
+        properties.push(("INTERFACE_COMPILE_FEATURES", features));
+    }
 }
 
 /// One imported target of a `<package>Config.cmake`.
-fn cmake_target(config: &mut String, target: &str, kind: &str, properties: &[(&str, String)]) {
+fn cmake_target(
+    config: &mut String,
+    target: &str,
+    kind: &str,
+    properties: &[(&str, String)],
+    modules: Option<&[Interface]>,
+) {
     let _ = writeln!(
         config,
         "\nif(NOT TARGET {target})\n  add_library({target} {kind} IMPORTED)\n  \
@@ -143,7 +204,137 @@ fn cmake_target(config: &mut String, target: &str, kind: &str, properties: &[(&s
     for (property, value) in properties {
         let _ = writeln!(config, "    {property} {value}");
     }
-    config.push_str("  )\nendif()\n");
+    config.push_str("  )\n");
+    if let Some(modules) = modules {
+        cmake_modules(config, target, modules);
+    }
+    config.push_str("endif()\n");
+}
+
+fn cmake_includes<'a>(dirs: impl Iterator<Item = &'a str>) -> String {
+    let paths = dirs
+        .map(|dir| format!("${{_cabin_root}}/{dir}"))
+        .collect::<Vec<_>>();
+    format!("\"{}\"", paths.join(";"))
+}
+
+/// An imported file set lets `CMake` compile just the BMI for each
+/// consuming configuration. The object is already in the library.
+fn cmake_modules(config: &mut String, target: &str, modules: &[Interface]) {
+    let _ = writeln!(
+        config,
+        "  target_sources({target} INTERFACE FILE_SET CXX_MODULES\n    BASE_DIRS \"${{_cabin_root}}/lib/cabin/modules\" FILES"
+    );
+    for module in modules {
+        let _ = writeln!(config, "    \"${{_cabin_root}}/{}\"", module.path);
+    }
+    let _ = writeln!(
+        config,
+        "  )\n  set_property(TARGET {target} PROPERTY PROJECT_LABEL {target})\n  \
+         set_property(TARGET {target} PROPERTY IMPORTED_CXX_MODULES_NOCONFIG"
+    );
+    for module in modules {
+        let _ = writeln!(
+            config,
+            "    \"{}=${{_cabin_root}}/{}\"",
+            module.name, module.path
+        );
+    }
+    config.push_str("  )\n");
+    for module in modules {
+        let _ = writeln!(
+            config,
+            "  set_source_files_properties(\"${{_cabin_root}}/{}\" PROPERTIES COMPILE_OPTIONS {})",
+            module.path,
+            cmake_list(&module.options)
+        );
+        if !module.includes.is_empty() {
+            let _ = writeln!(
+                config,
+                "  set_source_files_properties(\"${{_cabin_root}}/{}\" PROPERTIES INCLUDE_DIRECTORIES {})",
+                module.path,
+                cmake_includes(module.includes.iter().map(String::as_str))
+            );
+        }
+    }
+}
+
+fn cmake_module_tools(config: &mut String, package: &str, (id, version): (&str, u8)) {
+    let _ = writeln!(
+        config,
+        r#"if(CMAKE_VERSION VERSION_LESS 3.28 OR NOT CMAKE_GENERATOR MATCHES "^Ninja( Multi-Config)?$"
+   OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "{id}" OR CMAKE_CXX_COMPILER_VERSION VERSION_LESS {version}
+   OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC"
+   OR (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS))
+  set({package}_FOUND FALSE)
+  set({package}_NOT_FOUND_MESSAGE "{package} exports C++ modules. Use CMake 3.28 or newer, Ninja or Ninja Multi-Config, and {id} C++ {version} or newer with module scanning enabled. Clang requires clang-scan-deps.")
+  return()
+endif()
+cmake_policy(GET CMP0155 _cabin_scan)
+if((DEFINED CMAKE_CXX_SCAN_FOR_MODULES AND NOT CMAKE_CXX_SCAN_FOR_MODULES)
+   OR (NOT CMAKE_CXX_SCAN_FOR_MODULES AND NOT _cabin_scan STREQUAL "NEW"))
+  set({package}_FOUND FALSE)
+  set({package}_NOT_FOUND_MESSAGE "Enable C++ module scanning with cmake_minimum_required(VERSION 3.28) or CMAKE_CXX_SCAN_FOR_MODULES=ON.")
+  return()
+endif()
+unset(_cabin_scan)"#
+    );
+}
+
+fn in_root(file: &Utf8Path) -> String {
+    let placed = crate::library::placed(file);
+    format!(
+        "${{_cabin_root}}/{}",
+        cmake_list([placed]).trim_matches('"')
+    )
+}
+
+fn file_properties(
+    own: Option<&Utf8Path>,
+    loaded: Option<&Utf8Path>,
+    links_cxx: bool,
+    modular_package: bool,
+) -> (&'static str, Vec<(&'static str, String)>) {
+    let (location_property, mut properties) = requirements::initial_properties(modular_package);
+    let kind = match (own, loaded) {
+        (Some(own), Some(loaded)) => {
+            properties.push((location_property, format!("\"{}\"", in_root(loaded))));
+            // Windows links an import library and loads the DLL.
+            if loaded != own {
+                properties.push(("IMPORTED_IMPLIB", format!("\"{}\"", in_root(own))));
+            }
+            "SHARED"
+        }
+        (Some(own), None) => {
+            properties.push((location_property, format!("\"{}\"", in_root(own))));
+            let language = if links_cxx { "CXX" } else { "C" };
+            properties.push((
+                "IMPORTED_LINK_INTERFACE_LANGUAGES",
+                format!("\"{language}\""),
+            ));
+            "STATIC"
+        }
+        (None, _) => "INTERFACE",
+    };
+    (kind, properties)
+}
+
+/// A module target can share a file even with an ordinary library
+/// target. Keep each target's link order and language requirements.
+fn link_files<'a>(libraries: &[Library<'a>]) -> Vec<links::File<'a>> {
+    let mut paths = Vec::new();
+    for (target, lib) in libraries.iter().enumerate() {
+        let modular = requirements::configuration(&lib.modules).is_some();
+        for file in &lib.export.libraries {
+            paths.push(links::File {
+                path: file.as_str(),
+                target,
+                modular,
+                links_cxx: lib.export.links_cxx,
+            });
+        }
+    }
+    paths
 }
 
 /// `<package>Config.cmake`: one imported target `<package>::<name>`
@@ -164,77 +355,68 @@ fn cmake_config(package: &str, libraries: &[Library<'_>], headers: bool) -> Stri
              endif()\n"
         );
     }
+    let compiler = requirements::compiler(libraries);
+    let paths = if let Some(compiler) = compiler {
+        cmake_module_tools(&mut config, package, compiler);
+        link_files(libraries)
+    } else {
+        Vec::new()
+    };
     // `lib/cmake/<package>/` is three directories below the root.
     config.push_str(
         "get_filename_component(_cabin_root \"${CMAKE_CURRENT_LIST_DIR}/../../..\" ABSOLUTE)\n",
     );
-    // Each file where the installation holds it.
-    let in_root = |file: &Utf8Path| {
-        let placed = crate::library::placed(file);
-        format!(
-            "${{_cabin_root}}/{}",
-            cmake_list([placed]).trim_matches('"')
-        )
-    };
-    for library in libraries {
+    for (index, library) in libraries.iter().enumerate() {
         let export = library.export;
         let target = format!("{package}::{}", library.name);
-        let (own, rest) = library.files();
-        // The file a program loads, of a shared library.
+        let (own, rest) = library.files(&paths, libraries.len());
+        let modules = requirements::configuration(&library.modules);
+        let common = |id: usize| format!("{package}::+link{id}");
         let loaded = export.shared_libraries.first().filter(|_| export.shared);
-        // A shared library is built in a directory of its own, on
-        // Windows with its import library.
-        let shared = |file: &&Utf8Path| {
-            let dirs = export.shared_libraries.iter().map(|shared| shared.parent());
-            dirs.into_iter().any(|dir| dir == file.parent())
-        };
-        let mut properties = Vec::new();
-        let kind = match (own, loaded) {
-            (Some(own), Some(loaded)) => {
-                properties.push(("IMPORTED_LOCATION", format!("\"{}\"", in_root(loaded))));
-                // Windows links an import library and loads the DLL.
-                if loaded != own {
-                    properties.push(("IMPORTED_IMPLIB", format!("\"{}\"", in_root(own))));
+        let (kind, mut properties) = file_properties(
+            own,
+            loaded.map(Utf8PathBuf::as_path),
+            export.links_cxx,
+            compiler.is_some(),
+        );
+        compile_properties(&mut properties, &target, library, modules, headers);
+        // Only an imported static library tells CMake the link language.
+        // For other targets, use their first separate archive. `+` is in no Cabin name.
+        let mut pending = export.links_cxx && kind != "STATIC";
+        let mut files = Vec::with_capacity(rest.len());
+        for file in rest {
+            // A shared library has its own directory, on Windows
+            // alongside its import library.
+            let loaded = export
+                .shared_libraries
+                .iter()
+                .find(|shared| shared.parent() == file.parent())
+                .map(Utf8PathBuf::as_path);
+            let link = links::link(
+                &paths,
+                file.as_str(),
+                index,
+                libraries.len(),
+                loaded.is_some(),
+                &mut pending,
+            );
+            files.push(match link {
+                links::Link::Path => in_root(file),
+                links::Link::Reuse(id) => common(id),
+                links::Link::Declare { id, cxx, after } => {
+                    let name = id.map_or_else(|| format!("{target}+cxx"), common);
+                    let (kind, mut properties) =
+                        file_properties(Some(file), loaded, cxx, compiler.is_some());
+                    if !after.is_empty() {
+                        properties.push((
+                            "INTERFACE_LINK_LIBRARIES",
+                            cmake_list(after.into_iter().map(common)),
+                        ));
+                    }
+                    cmake_target(&mut config, &name, kind, &properties, None);
+                    name
                 }
-                "SHARED"
-            }
-            (Some(own), None) => {
-                properties.push(("IMPORTED_LOCATION", format!("\"{}\"", in_root(own))));
-                let language = if export.links_cxx { "CXX" } else { "C" };
-                properties.push((
-                    "IMPORTED_LINK_INTERFACE_LANGUAGES",
-                    format!("\"{language}\""),
-                ));
-                "STATIC"
-            }
-            (None, _) => "INTERFACE",
-        };
-        if headers {
-            properties.push((
-                "INTERFACE_INCLUDE_DIRECTORIES",
-                "\"${_cabin_root}/include\"".to_owned(),
-            ));
-        }
-        if !export.defines.is_empty() {
-            properties.push(("INTERFACE_COMPILE_DEFINITIONS", cmake_list(&export.defines)));
-        }
-        let features = cmake_features(export);
-        if !features.is_empty() {
-            properties.push(("INTERFACE_COMPILE_FEATURES", cmake_list(features)));
-        }
-        let mut files: Vec<String> = rest.iter().map(|file| in_root(file)).collect();
-        // Only an imported static library tells CMake the language of
-        // a link.  For a library that is not one, the first archive its
-        // link names says it, as a target of its own where the link
-        // names that archive.  `+` is in no Cabin target's name.
-        let archive = rest.iter().position(|file| !shared(file));
-        if let (true, Some(archive)) = (export.links_cxx && kind != "STATIC", archive) {
-            let carrier = format!("{target}+cxx");
-            let location = format!("\"{}\"", files[archive]);
-            let language = ("IMPORTED_LINK_INTERFACE_LANGUAGES", "\"CXX\"".to_owned());
-            let properties = [("IMPORTED_LOCATION", location), language];
-            cmake_target(&mut config, &carrier, "STATIC", &properties);
-            files[archive] = carrier;
+            });
         }
         let frameworks = export.frameworks.iter();
         let links: Vec<String> = files
@@ -249,7 +431,7 @@ fn cmake_config(package: &str, libraries: &[Library<'_>], headers: bool) -> Stri
                 format!("\"{}\"", links.join(";")),
             ));
         }
-        cmake_target(&mut config, &target, kind, &properties);
+        cmake_target(&mut config, &target, kind, &properties, modules);
     }
     config.push_str("\nunset(_cabin_root)\n");
     config
@@ -323,20 +505,21 @@ fn pkg_config(
     headers: bool,
 ) -> String {
     let export = library.export;
-    let (own, rest) = library.files();
+    let (own, rest) = library.files(&[], 1);
     let in_lib = |file: &Utf8Path| {
         let name = file.file_name().expect("a library has a file name");
         format!("${{libdir}}/{}", pc_argument(name))
     };
     let defines = export.defines.iter();
-    let cflags: Vec<String> = headers
-        .then(|| "-I${includedir}".to_owned())
-        .into_iter()
+    let cflags: Vec<String> = library
+        .includes
+        .iter()
+        .map(|dir| format!("-I${{prefix}}/{}", pc_argument(dir)))
+        .chain(headers.then(|| "-I${includedir}".to_owned()))
         .chain(defines.map(|define| pc_argument(&format!("-D{define}"))))
         .collect();
     let frameworks = export.frameworks.iter();
     let private: Vec<String> = rest
-        .into_iter()
         .map(in_lib)
         .chain(
             export
@@ -380,6 +563,7 @@ mod tests {
     fn export() -> LibraryExport {
         LibraryExport {
             own_file: true,
+            modules: Vec::new(),
             libraries: vec!["/b/libgreet.a".into(), "/b/dep/libbase.a".into()],
             include_dirs: Vec::new(),
             defines: vec!["GREETING=\"hi; you\"".to_owned(), "PLAIN".to_owned()],
@@ -396,7 +580,7 @@ mod tests {
     fn written(name: &str, export: &LibraryExport) -> Vec<(String, String)> {
         let package = cabin_core::PackageName::new("acme/greet").unwrap();
         let version = semver::Version::parse("1.2.3-rc.1").unwrap();
-        files(&package, &version, &[Library { name, export }], true).unwrap()
+        files(&package, &version, &[Library::new(name, export)], true).unwrap()
     }
 
     /// A manifest's values are data in both files, whatever they hold.
@@ -462,11 +646,7 @@ mod tests {
         let package = cabin_core::PackageName::new("greet").unwrap();
         let version = semver::Version::new(1, 0, 0);
         let written = |export: &LibraryExport| {
-            let library = Library {
-                name: "greet",
-                export,
-            };
-            files(&package, &version, &[library], true)
+            files(&package, &version, &[Library::new("greet", export)], true)
         };
         let refused = |export: &LibraryExport| match written(export) {
             Err(Error::LineTooLong { field, .. }) => field,
@@ -532,10 +712,7 @@ mod tests {
         export.own_file = false;
         let package = cabin_core::PackageName::new("greet").unwrap();
         let version = semver::Version::new(1, 0, 0);
-        let library = Library {
-            name: "greet",
-            export: &export,
-        };
+        let library = Library::new("greet", &export);
         let files = files(&package, &version, &[library], false).unwrap();
         assert!(!files[0].1.contains("-I"), "{}", files[0].1);
         let cmake = &files[1].1;
@@ -623,10 +800,7 @@ mod tests {
             export.defines = vec![define.to_owned()];
             let package = cabin_core::PackageName::new("greet").unwrap();
             let version = semver::Version::new(1, 0, 0);
-            let library = Library {
-                name: "greet",
-                export: &export,
-            };
+            let library = Library::new("greet", &export);
             let err = files(&package, &version, &[library], true).unwrap_err();
             assert!(err.to_string().contains("cannot be installed"), "{err}");
         }

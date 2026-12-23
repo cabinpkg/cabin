@@ -1,7 +1,11 @@
 use camino::Utf8PathBuf;
-use vstd::prelude::verus_verify;
+#[cfg(verus_only)]
+use vstd::prelude::*;
+use vstd::prelude::{verus, verus_verify};
 
-use cabin_driver::{BuildAction, Dialect};
+#[cfg(verus_only)]
+use cabin_driver::path_text;
+use cabin_driver::{BuildAction, CompileAction, CompileMode, Dialect, path_str};
 
 use crate::PlannedStandardError;
 use crate::standard_compat::StandardCompatViolation;
@@ -101,6 +105,63 @@ pub struct PchNote {
     pub reason: &'static str,
 }
 
+/// The collation for one visible provider and the two roots from
+/// which its planned sources may come. Names are known only after a scan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
+pub struct ModuleExport {
+    pub target: String,
+    pub table: Utf8PathBuf,
+    pub dyndep: Utf8PathBuf,
+    pub source_root: Utf8PathBuf,
+    pub generated_root: Utf8PathBuf,
+}
+
+verus! {
+
+impl ModuleExport {
+    pub open spec fn provides(&self, c: CompileAction, interface: Seq<char>) -> bool {
+        &&& c.mode is Scan
+        &&& c.modules matches Some(m)
+            && path_text(m.dyndep) == path_text(self.dyndep)
+            && (m.interface matches Some(path) && path_text(path) == interface)
+    }
+
+    /// Recover a planned source from its compiled interface. A table
+    /// names a BMI, never a path to install. The plan gives each
+    /// provider its own dyndep file and each compile its own BMI.
+    #[must_use]
+    pub fn scan<'a>(&self, actions: &'a [BuildAction], interface: &str)
+        -> (found: Option<(&'a CompileAction, &'a Utf8PathBuf)>)
+        ensures match found {
+            Some((c, path)) => actions@.contains(BuildAction::Compile(*c))
+                && self.provides(*c, interface@)
+                && (c.mode matches CompileMode::Scan { report, .. } && report == *path),
+            None => forall|i: int| 0 <= i < actions.len() ==>
+                !(#[trigger] actions@[i] matches BuildAction::Compile(c)
+                    && self.provides(c, interface@)),
+        },
+    {
+        for action in rows: actions
+            invariant forall|i: int| 0 <= i < rows.index() ==>
+                !(#[trigger] actions@[i] matches BuildAction::Compile(c)
+                    && self.provides(c, interface@)),
+        {
+            let BuildAction::Compile(c) = action else { continue };
+            let CompileMode::Scan { report: path, .. } = &c.mode else { continue };
+            if matches!(&c.modules, Some(m) if path_str(&m.dyndep) == path_str(&self.dyndep)
+                && matches!(&m.interface, Some(bmi) if path_str(bmi) == interface))
+            {
+                assert(actions@[rows.index() as int] == BuildAction::Compile(*c));
+                return Some((c, path));
+            }
+        }
+        None
+    }
+}
+
+} // verus!
+
 /// What a build outside this one needs to use a library target: what
 /// a target with that one dependency compiles and links with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,6 +171,8 @@ pub struct LibraryExport {
     /// for a `header-only` target), then those of every library it
     /// depends on.
     pub libraries: Vec<Utf8PathBuf>,
+    /// The modules a dependent can import, excluding private link inputs.
+    pub modules: Vec<ModuleExport>,
     /// The include directories its dependents compile with: its own
     /// and those its public dependencies pass on.
     pub include_dirs: Vec<Utf8PathBuf>,

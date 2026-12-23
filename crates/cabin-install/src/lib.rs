@@ -17,8 +17,9 @@
 //! the record already holds.
 //!
 //! What to build is the caller's, as are the files an executable
-//! comes with; [`library::files`] picks those of a library, and
-//! [`metadata::files`] describes it to other build systems.
+//! comes with. [`library::files`] selects libraries and headers,
+//! [`modules::collect`] resolves the public module sources, and
+//! [`metadata::files`] describes the result to other build systems.
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -30,6 +31,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod library;
 pub mod metadata;
+pub mod modules;
 #[cfg(test)]
 mod tests;
 
@@ -164,6 +166,10 @@ pub enum Error {
         "`{library}` cannot be installed: the `{field}` line of its pkg-config file would be longer than 32 KiB, which pkg-config does not read as one line"
     )]
     LineTooLong { library: String, field: String },
+    #[error("cannot install C++ module `{name}`: {reason}")]
+    Module { name: String, reason: String },
+    #[error(transparent)]
+    Collation(#[from] cabin_ninja::CollateError),
     #[error("{} is not named in UTF-8", .0.display())]
     NotUtf8(PathBuf),
     #[error("{} and {} would both be installed as `{to}`", first.display(), second.display())]

@@ -1,6 +1,7 @@
 #[verus_verify]
 mod names;
 
+use crate::ModuleExport;
 use crate::error::BuildError;
 use crate::{CompileCommand, LibraryExport, PlannedStandardError, StandardViolation};
 use cabin_core::{ResolvedToolchain, SourceLanguage, Target, TargetKind, macro_name};
@@ -17,6 +18,8 @@ use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::std_specs::hash::{hash_map_get_ensures, hash_map_insert_ensures};
 
 use super::{
     PlanRequest, SystemTargetInterface, TargetDepEdge, TargetId, find_target, format_target_id,
@@ -684,21 +687,98 @@ pub(super) fn collect_link_libs(
         .collect()
 }
 
+verus! {
+
+/// An importer also has a collation, but only a target with a module
+/// source provides a table to dependents. The map has the same key and
+/// hasher assumptions as `visible_providers` below.
+pub(super) fn record_provider(
+    tables: &mut HashMap<TargetId, ModuleExport>, id: TargetId,
+    module: Option<&super::PreparedSource>, provider: ModuleExport,
+)
+    ensures if module.is_some() {
+        exists|previous| #[trigger] hash_map_insert_ensures(
+            old(tables), final(tables), id, provider, previous,
+        )
+    } else { *final(tables) == *old(tables) },
+{
+    if module.is_some() {
+        let _previous = tables.insert(id, provider);
+        assert(hash_map_insert_ensures(old(tables), tables, id, provider, _previous));
+    }
+}
+
+/// As with `HashMap::get`, interpreting the rows as lookups assumes
+/// lawful hashing and equality of (package index, target name), the
+/// identity borrow, a valid default hasher and a well-formed map.
+spec fn visible_providers<'a>(
+    visible: Seq<TargetId>, tables: &HashMap<TargetId, ModuleExport>,
+    rows: Seq<Option<&'a ModuleExport>>, modules: Seq<&'a ModuleExport>,
+) -> bool {
+    &&& rows.len() == visible.len()
+    &&& forall|i: int| 0 <= i < rows.len() ==>
+        #[trigger] hash_map_get_ensures(tables, &visible[i], rows[i])
+    &&& modules == rows.filter_map(|row: Option<&ModuleExport>| row)
+}
+
+/// Take tables in the order of the visible interface. A private
+/// link edge alone never puts a target on this list.
+fn visible_modules<'a>(
+    visible: &[TargetId], tables: &'a HashMap<TargetId, ModuleExport>,
+) -> (modules: Vec<&'a ModuleExport>)
+    ensures exists|rows: Seq<Option<&'a ModuleExport>>|
+        #[trigger] visible_providers(visible@, tables, rows, modules@),
+{
+    let mut modules = Vec::new();
+    let ghost mut rows = Seq::<Option<&ModuleExport>>::empty();
+    for id in ids: visible
+        invariant
+            visible_providers(visible@.take(ids.index() as int), tables, rows, modules@),
+    {
+        let row = tables.get(id);
+        let ghost old_modules = modules@;
+        if let Some(provider) = row {
+            modules.push(provider);
+            assert(modules@ =~= old_modules + seq![provider]);
+        }
+        proof {
+            let before = rows;
+            rows = rows.push(row);
+            let i = ids.index() as int;
+            assert(rows.drop_last() =~= before);
+            assert(rows.last() == row);
+            assert(visible@[i] == *id);
+            assert forall|j: int| 0 <= j <= i implies
+                #[trigger] hash_map_get_ensures(tables, &visible@[j], rows[j]) by {
+                if j < i {
+                    assert(hash_map_get_ensures(tables, &visible@.take(i)[j], before[j]));
+                }
+            }
+            assert(modules@ == rows.filter_map(|r: Option<&ModuleExport>| r));
+            assert(visible_providers(visible@.take(i + 1), tables, rows, modules@));
+        };
+    }
+    assert(visible@.take(visible.len() as int) =~= visible@);
+    assert(visible_providers(visible@, tables, rows, modules@));
+    modules
+}
+
+} // verus!
+
 /// What a build outside this one needs to use the library `tid`.  A
 /// target whose one dependency is `tid` stands in for that build, so
 /// the export is what Cabin's own dependents of `tid` get.
 ///
 /// # Errors
 ///
-/// When that includes a library a build script supplies, or a module
-/// (`module_tables` has the targets that declare one): an installation
-/// copies neither.
+/// When that includes a library a build script supplies or a conflict
+/// a dependent would have to resolve.
 pub(super) fn library_export(
     tid: &TargetId,
     resolved: &HashMap<TargetId, Vec<TargetDepEdge>>,
     req: &PlanRequest<'_>,
     output_for_target: &HashMap<TargetId, Utf8PathBuf>,
-    module_tables: &HashMap<TargetId, Utf8PathBuf>,
+    module_tables: &HashMap<TargetId, ModuleExport>,
     links_cxx: bool,
 ) -> Result<LibraryExport, BuildError> {
     // No manifest names a target with a space, and an error names this one.
@@ -736,13 +816,7 @@ pub(super) fn library_export(
             });
         }
     }
-    let declares = |tid: &&TargetId| module_tables.contains_key(*tid);
-    if let Some(modules) = interface.visible.iter().find(declares) {
-        return Err(BuildError::ExportOfModules {
-            target: named(tid),
-            modules: named(modules),
-        });
-    }
+    let modules = visible_modules(&interface.visible, module_tables);
     let (mut c_standard, mut cxx_standard) = (None, None);
     for seen in &interface.visible {
         let package = &req.graph.packages[seen.0].package;
@@ -765,6 +839,7 @@ pub(super) fn library_export(
     let (link_libs, frameworks) = collect_link_names(&dependent, None, &resolved, req, apple);
     Ok(LibraryExport {
         libraries: collect_link_libs(&dependent, &resolved, req, output_for_target),
+        modules: modules.into_iter().cloned().collect(),
         include_dirs: interface.user.into_iter().chain(interface.system).collect(),
         defines: interface.defines,
         link_libs,

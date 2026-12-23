@@ -756,17 +756,29 @@ spec fn dyndep_output(path: Utf8PathBuf) -> bool {
     !crate::escape::has_bad(path_text(path)) && !crate::escape::has_pipe(path_text(path))
 }
 
+/// An installation reads interface scan prerequisites after Ninja exits.
+/// The translated runner reports them on stdout and keeps the original
+/// depfile, even when an unexpected delimiter would force a fallback.
+spec fn translate_edge(graph: &BuildGraph, action: BuildAction) -> bool {
+    ||| translation_needed(graph.dialect, action)
+    ||| !graph.exports@.is_empty() && graph.dialect is GnuLike
+        && (action matches BuildAction::Compile(c) && c.mode is Scan
+            && !c.clang_depfile && c.depfile.is_some()
+            && (c.modules matches Some(m) && m.interface.is_some()))
+}
+
 /// A statement read back with the command bindings chosen for this
 /// action's actual depfile mode, host and inline command limit.
 #[verifier::prophetic]
 spec fn graph_edge<Q, R>(
-    dialect: Dialect, runner: &str, host: (bool, usize), shell: Q, request: R,
+    graph: &BuildGraph, runner: &str, host: (bool, usize), shell: Q, request: R,
     action: BuildAction, edge: LoweredAction, bindings: Seq<(Variable, String)>,
 ) -> bool where
     Q: Fn(&[String]) -> Result<String, NinjaError>,
     R: Fn(&CollateAction) -> (String, String),
 {
-    let translated = translation_needed(dialect, action);
+    let dialect = graph.dialect;
+    let translated = translate_edge(graph, action);
     let form = shown(action, translated);
     &&& lowerable(dialect, form)
     &&& lowers_with_description(dialect, form, edge)
@@ -779,7 +791,7 @@ spec fn graph_edge<Q, R>(
 
 #[verifier::prophetic]
 spec fn graph_edges<Q, R>(
-    dialect: Dialect, runner: &str, host: (bool, usize), shell: Q, request: R,
+    graph: &BuildGraph, runner: &str, host: (bool, usize), shell: Q, request: R,
     actions: Seq<BuildAction>, edges: Seq<LoweredAction>, bindings: Seq<Seq<(Variable, String)>>,
 ) -> bool where
     Q: Fn(&[String]) -> Result<String, NinjaError>,
@@ -788,19 +800,20 @@ spec fn graph_edges<Q, R>(
     &&& edges.len() == actions.len()
     &&& bindings.len() == actions.len()
     &&& forall|i: int| 0 <= i < actions.len() ==> #[trigger] graph_edge(
-        dialect, runner, host, shell, request, actions[i], edges[i], bindings[i],
+        graph, runner, host, shell, request, actions[i], edges[i], bindings[i],
     )
 }
 
 #[verifier::prophetic]
 spec fn graph_refusal<Q, R>(
-    dialect: Dialect, runner: &str, host: (bool, usize), shell: Q, request: R,
+    graph: &BuildGraph, runner: &str, host: (bool, usize), shell: Q, request: R,
     action: BuildAction, error: NinjaError,
 ) -> bool where
     Q: Fn(&[String]) -> Result<String, NinjaError>,
     R: Fn(&CollateAction) -> (String, String),
 {
-    let translated = translation_needed(dialect, action);
+    let dialect = graph.dialect;
+    let translated = translate_edge(graph, action);
     let form = shown(action, translated);
     if lowerable(dialect, form) {
         exists|edge: LoweredAction| {
@@ -836,7 +849,7 @@ fn write_graph_statements<G, S, Q, R>(
         ),
         r is Ok ==> exists|edges: Seq<LoweredAction>, bindings: Seq<Seq<(Variable, String)>>| {
             &&& #[trigger] graph_edges(
-                graph.dialect, runner, host, shell, request, graph.actions@, edges, bindings,
+                graph, runner, host, shell, request, graph.actions@, edges, bindings,
             )
             &&& forall|i: int| 0 <= i < edges.len() ==> #[trigger] resolved(
                 statement_of(edges[i], bindings[i]), named(edges[i].kind, bindings[i]),
@@ -855,16 +868,22 @@ fn write_graph_statements<G, S, Q, R>(
             &&& 0 <= i < graph.actions.len()
             &&& graph.dialect is Msvc && host.0 ==> !windows::accepted(graph.actions@[i], host.1)
             &&& #[trigger] graph_edges(
-                graph.dialect, runner, host, shell, request, graph.actions@.take(i), edges, bindings,
+                graph, runner, host, shell, request, graph.actions@.take(i), edges, bindings,
             )
-            &&& graph_refusal(graph.dialect, runner, host, shell, request, graph.actions@[i], error)
+            &&& graph_refusal(graph, runner, host, shell, request, graph.actions@[i], error)
         },
 {
     let dialect = graph.dialect;
     let translate = |action: &BuildAction| -> (t: bool)
-        ensures t == translation_needed(dialect, *action),
+        ensures
+            t == translate_edge(graph, *action),
+            shown(*action, t) == shown(*action, translation_needed(dialect, *action)),
     {
         depfile_needs_translation(dialect, action)
+            || (!graph.exports.is_empty() && matches!(dialect, Dialect::GnuLike)
+                && matches!(action, BuildAction::Compile(c) if matches!(c.mode, CompileMode::Scan { .. })
+                    && !c.clang_depfile && c.depfile.is_some()
+                    && matches!(&c.modules, Some(m) if m.interface.is_some())))
     };
     let bind = |action: &BuildAction, edge: &LoweredAction, t: bool|
         -> (result: Result<Vec<(Variable, String)>, NinjaError>)
@@ -884,16 +903,16 @@ fn write_graph_statements<G, S, Q, R>(
             bindings: Seq<Seq<(Variable, String)>>|
             #[trigger] written(dialect, translate, bind, actions, edges, bindings)
                 && described(dialect, actions, edges) implies
-            graph_edges(dialect, runner, host, shell, request, actions, edges, bindings) by {
+            graph_edges(graph, runner, host, shell, request, actions, edges, bindings) by {
             assert forall|i: int| 0 <= i < actions.len() implies #[trigger] graph_edge(
-                dialect, runner, host, shell, request, actions[i], edges[i], bindings[i],
+                graph, runner, host, shell, request, actions[i], edges[i], bindings[i],
             ) by {
                 assert(edge_written(dialect, translate, bind, actions[i], edges[i], bindings[i]));
             }
         }
         assert forall|action: BuildAction, error: NinjaError|
             #[trigger] edge_refused(dialect, translate, bind, action, error) implies
-            graph_refusal(dialect, runner, host, shell, request, action, error) by {}
+            graph_refusal(graph, runner, host, shell, request, action, error) by {}
     }
     result
 }

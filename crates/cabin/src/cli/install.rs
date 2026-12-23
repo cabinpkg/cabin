@@ -51,7 +51,8 @@ pub(crate) struct InstallArgs {
     /// Install the named `library`, `shared-library`, or `header-only`
     /// target for builds outside Cabin: its file and those of the
     /// libraries it depends on into `lib` (a DLL into `bin`), and its
-    /// headers into `include`.  Repeat the flag to install several.
+    /// headers into `include`. `CMake` rebuilds public C++ modules from
+    /// the installed sources. Repeat the flag to install several.
     /// Without `--bin`, no executable is installed.
     #[arg(long = "lib", value_name = "NAME")]
     pub lib: Vec<String>,
@@ -128,18 +129,20 @@ pub(crate) fn install(
         .prefix("cabin-install-")
         .tempdir()
         .context("failed to create a temporary build directory")?;
+    // One spelling, so the files a build writes match the build directory.
+    let scratch_dir = cabin_fs::canonicalize(scratch.path())?;
     // The registry package to install, when one is named.  Its
     // features ride on the edge to it.
     let registry = args
         .package
         .as_deref()
-        .map(|spec| write_dependent(scratch.path(), spec, args))
+        .map(|spec| write_dependent(&scratch_dir, spec, args))
         .transpose()?;
     let (manifest_path, selected, build_dir, features) = if registry.is_some() {
         (
-            scratch.path().join("cabin.toml"),
+            scratch_dir.join("cabin.toml"),
             DEPENDENT.to_owned(),
-            scratch.path().join("build"),
+            scratch_dir.join("build"),
             &[][..],
         )
     } else {
@@ -162,7 +165,7 @@ pub(crate) fn install(
         (
             manifest_path,
             package.name.as_str().to_owned(),
-            scratch.path().to_owned(),
+            scratch_dir.clone(),
             &args.features[..],
         )
     };
@@ -249,22 +252,22 @@ pub(crate) fn install(
         built_libraries.extend_from_slice(loaded);
         shared.extend(loaded);
     }
-    let exported: Vec<_> = libraries
+    let exports: Vec<_> = libraries
         .iter()
         .map(|library| {
             let export = plan_graph.exports.get(&(name.to_owned(), library.clone()));
-            cabin_install::metadata::Library {
-                name: library,
-                export: export.expect("the plan exports each selected library"),
-            }
+            (
+                library.as_str(),
+                export.expect("the plan exports each selected library"),
+            )
         })
         .collect();
     let mut include_dirs = Vec::new();
-    for library in &exported {
-        built_libraries.extend_from_slice(&library.export.libraries);
-        built_libraries.extend_from_slice(&library.export.shared_libraries);
-        shared.extend(&library.export.shared_libraries);
-        include_dirs.extend_from_slice(&library.export.include_dirs);
+    for (_, export) in &exports {
+        built_libraries.extend_from_slice(&export.libraries);
+        built_libraries.extend_from_slice(&export.shared_libraries);
+        shared.extend(&export.shared_libraries);
+        include_dirs.extend_from_slice(&export.include_dirs);
     }
     // The shared libraries those load when they run that are not such
     // targets, so that nothing copies them.
@@ -297,10 +300,17 @@ pub(crate) fn install(
             runtime_libraries.insert(library.clone());
         }
     }
-    files.extend(cabin_install::library::files(
-        &built_libraries,
-        &include_dirs,
-    )?);
+    let mut installed = cabin_install::library::files(&built_libraries, &include_dirs)?;
+    let roots = prepared
+        .graph
+        .packages
+        .iter()
+        .map(|p| (p.manifest_dir.as_path(), format!("deps/{}", p.package.name)))
+        .chain([(build_dir.as_path(), "build".to_owned())])
+        .collect::<Vec<_>>();
+    let exported =
+        cabin_install::modules::collect(exports, &plan_graph.actions, &roots, &mut installed)?;
+    files.extend(installed.paths);
     let headers = files.iter().any(|(path, _)| path.starts_with("include/"));
     let metadata = cabin_install::metadata::files(
         &package.package.name,
@@ -398,7 +408,8 @@ fn list(root: &Root) -> Result<()> {
         for file in &package.files {
             // An executable by its name, as `--bin` takes it.
             let shown = file.path.strip_prefix("bin/").unwrap_or(&file.path);
-            if !shown.starts_with("include/") {
+            let interface = cabin_core::is_module_source(camino::Utf8Path::new(shown));
+            if cabin_install::modules::listed(shown, interface) {
                 println!("    {}", cabin_core::escape_control_chars(shown));
             }
         }
