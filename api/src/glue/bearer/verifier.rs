@@ -59,15 +59,15 @@ pub(super) async fn admin_versions_response(
         .results()?;
     let mut versions = Vec::with_capacity(records.len());
     for record in records {
-        let Ok(metadata) = serde_json::from_str::<serde_json::Value>(&record.metadata_json) else {
+        let metadata = verify::listed_metadata(&record.metadata_json);
+        if metadata.is_null() {
             console_error!(
-                "stored metadata for {}/{}@{} is not valid JSON",
+                "stored metadata for {}/{}@{} cannot be listed",
                 record.scope,
                 record.name,
                 record.version
             );
-            return error_response(500, error::INTERNAL);
-        };
+        }
         versions.push(serde_json::json!({
             "name": format!("{}/{}", record.scope, record.name),
             "version": record.version,

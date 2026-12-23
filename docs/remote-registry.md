@@ -745,7 +745,8 @@ Lists **revisions** by status (`pending`, `verified`, or `rejected`; anything el
 single JSON object, `{"versions":[...]}`.  Each entry carries `name`, `version`, `revision`,
 `checksum` (the canonical `sha256:<64 lowercase hex>` value, exactly as stored), the
 publisher's registry-native user id as `published_by`,
-`published_at`, and the stored canonical metadata document as `metadata`.  Deterministic:
+`published_at`, and the stored canonical metadata document as `metadata` (`null` for a stored
+document that is not a JSON object the listing can carry).  Deterministic:
 ordered by name, then version, then revision.  A `pending` listing leaves out an upload whose
 archive is not stored yet.
 
