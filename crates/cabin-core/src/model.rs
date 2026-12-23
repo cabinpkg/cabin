@@ -1210,6 +1210,53 @@ pub struct ConditionalInterfaceDefines {
     pub defines: Vec<String>,
 }
 
+verus! {
+
+/// The macro each entry of `defines` names.
+spec fn macro_keys(defines: Seq<&String>) -> Seq<Seq<char>> {
+    defines.map_values(|d: &String| crate::build_flags::macro_key(d@))
+}
+
+/// Keep the first position of a macro, with its most recent definition.
+fn apply_interface_define<'a>(defines: &mut Vec<&'a String>, define: &'a String)
+    ensures
+        final(defines)@ == match macro_keys(old(defines)@).index_of_first(
+            crate::build_flags::macro_key(define@),
+        ) {
+            Some(i) => old(defines)@.update(i, define),
+            None => old(defines)@.push(define),
+        },
+{
+    let name = crate::macro_name(define);
+    let ghost keys = macro_keys(defines@);
+    let mut i = 0;
+    while i < defines.len()
+        invariant
+            i <= defines.len(),
+            defines@ == old(defines)@,
+            keys == macro_keys(defines@),
+            name@ == crate::build_flags::macro_key(define@),
+            forall|j: int| 0 <= j < i ==> #[trigger] keys[j] != name@,
+        decreases defines.len() - i,
+    {
+        if crate::macro_name(defines[i]) == name {
+            proof {
+                assert(keys[i as int] == name@);
+                keys.index_of_first_ensures(name@);
+            }
+            defines[i] = define;
+            return;
+        }
+        i += 1;
+    }
+    proof {
+        keys.index_of_first_ensures(name@);
+    }
+    defines.push(define);
+}
+
+} // verus!
+
 impl Target {
     /// The interface definitions the target's consumers compile with on
     /// `platform`: `interface_defines`, then each matching conditional
@@ -1222,11 +1269,7 @@ impl Target {
             .flat_map(|c| &c.defines);
         let mut defines: Vec<&String> = self.interface_defines.iter().collect();
         for define in matching {
-            let name = crate::macro_name(define);
-            match defines.iter_mut().find(|d| crate::macro_name(d) == name) {
-                Some(earlier) => *earlier = define,
-                None => defines.push(define),
-            }
+            apply_interface_define(&mut defines, define);
         }
         defines
     }
@@ -2108,7 +2151,7 @@ mod tests {
     #[test]
     fn interface_defines_for_layers_matching_lists_later_wins() {
         let mut t = target("lib", TargetKind::HeaderOnly, &[]);
-        t.interface_defines = vec!["API".into(), "LEVEL=1".into()];
+        t.interface_defines = vec!["API".into(), "LEVEL_MAX=(1<<5)".into(), "LEVEL=1".into()];
         for (condition, defines) in [
             (r#"cfg(os = "windows")"#, ["WIN32", "LEVEL=2"]),
             (r#"cfg(not(os = "linux"))"#, ["LEVEL", "NOT_LINUX"]),
@@ -2129,9 +2172,15 @@ mod tests {
                 .cloned()
                 .collect::<Vec<_>>()
         };
-        assert_eq!(on("linux"), ["API", "LEVEL=1"]);
-        assert_eq!(on("windows"), ["API", "LEVEL", "WIN32", "NOT_LINUX"]);
-        assert_eq!(on("macos"), ["API", "LEVEL", "NOT_LINUX"]);
+        assert_eq!(on("linux"), ["API", "LEVEL_MAX=(1<<5)", "LEVEL=1"]);
+        assert_eq!(
+            on("windows"),
+            ["API", "LEVEL_MAX=(1<<5)", "LEVEL", "WIN32", "NOT_LINUX"]
+        );
+        assert_eq!(
+            on("macos"),
+            ["API", "LEVEL_MAX=(1<<5)", "LEVEL", "NOT_LINUX"]
+        );
     }
 
     #[test]
