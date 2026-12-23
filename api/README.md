@@ -469,8 +469,22 @@ next pass clears it). Check the job's health in the dashboard:
 Cloudflare disables a job that cannot deliver for a day, and an apply
 of `infra/core` enables it again. A file the pass cannot count gets an
 error row and is not read again; once the cause is fixed, and while the
-file is younger than 14 days, delete its row and a later pass counts it:
-`DELETE FROM processed_log_files WHERE key = '<key>' AND status = 'error'`.
+file is younger than 14 days, delete its row and the progress row, and a
+later pass counts it:
+
+```sql
+DELETE FROM processed_log_files WHERE key = '<key>' AND status = 'error';
+DELETE FROM meta WHERE key = 'download_log_progress';
+```
+
+Counted files stay in the bucket for their 14 days. Each pass lists only
+the files past the key in the progress row, which an unread file or an
+error row holds back. A listing that stops before the bucket's end passes
+an error row, and the alert can then clear while that file is still not
+counted: `SELECT key FROM processed_log_files WHERE status = 'error'`
+names every such file. Deleting the progress row is safe at any time: the
+row of each file, not this key, keeps it from being counted twice, and
+the next passes list the bucket from its start.
 
 #### Quota tallies
 

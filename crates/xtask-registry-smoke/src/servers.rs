@@ -149,7 +149,7 @@ pub(crate) fn stored_document(key: &str, work: &Path) -> Result<Option<Vec<u8>>>
 
 /// A missing object is wrangler's non-zero exit; its streams are
 /// dropped because several callers expect exactly that.
-fn stored_object(object: &str, work: &Path) -> Result<Option<Vec<u8>>> {
+pub(crate) fn stored_object(object: &str, work: &Path) -> Result<Option<Vec<u8>>> {
     let out = work.join("stored-object.zip");
     let file = out.to_str().context("the work directory is not UTF-8")?;
     let got = wrangler(&["r2", "object", "get", object, "--file", file, "--local"])

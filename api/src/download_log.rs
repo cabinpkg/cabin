@@ -18,7 +18,10 @@
 //! `ClientRequestURI`, `ClientRequestUserAgent`, `EdgeResponseStatus`
 //! and `EdgeStartTimestamp`; a record without one fails its file. A
 //! second job writing the same requests counts them twice. Each file
-//! needs a key of its own: a key that has a row is not read again.
+//! needs a key of its own: a key that has a row is not read again. The
+//! keys have to sort by when their batches start, as Logpush's own
+//! names under a `{DATE}` path do: a pass lists only past the key the
+//! last one got to ([`progress`]).
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -180,6 +183,13 @@ pub const PAYLOAD_BYTES: usize = 1_000_000;
 /// a row is never read again, however late R2 deletes it.
 pub const READ_WINDOW_MS: u64 = 14 * 86_400_000;
 
+/// How late a file may arrive after the time its key starts with.
+/// Cloudflare retries a batch it could not deliver, and disables the job
+/// after 24 hours without a delivery; this is half as long again. How
+/// long it retries one batch while others arrive is not documented: a
+/// file that comes later than this is not counted.
+pub const LATE_MS: u64 = 36 * 3_600_000;
+
 /// How long a file may wait unread before it is a WARNING.
 pub const UNREAD_WARNING_MS: u64 = 2 * 3_600_000;
 
@@ -203,9 +213,9 @@ pub const SILENT_CRITICAL_MS: u64 = 12 * 3_600_000;
 /// stopped before the bucket's end, past which files go unseen, the
 /// newest among them. A file is unresolved until it is counted, and
 /// CRITICAL once it is within [`EXPIRY_CRITICAL_MS`] of the end of its
-/// [`READ_WINDOW_MS`], or past it. A bucket with no new file for
-/// [`SILENT_WARNING_MS`] means the logs stopped coming; with none at
-/// all, they have not come for its whole lifetime.
+/// [`READ_WINDOW_MS`], or past it. No new file for
+/// [`SILENT_WARNING_MS`] means the logs stopped coming; a listing
+/// starts at least [`LATE_MS`] back, so one of no file means it too.
 #[must_use]
 pub fn backlog_alert(
     now_ms: u64,
@@ -230,9 +240,7 @@ pub fn backlog_alert(
         (false, Some(uploaded)) => now_ms.saturating_sub(uploaded),
     };
     let mut parts = Vec::new();
-    if newest.is_none() && !cut {
-        parts.push("the bucket holds none".to_owned());
-    } else if silent_ms > SILENT_CRITICAL_MS {
+    if silent_ms > SILENT_CRITICAL_MS {
         parts.push("none new for over 12 hours".to_owned());
     } else if silent_ms > SILENT_WARNING_MS {
         parts.push("none new for over an hour".to_owned());
@@ -277,6 +285,54 @@ pub fn records(held: i64, firing: Option<&(u8, String)>, whole: bool) -> bool {
 #[must_use]
 pub fn is_destination_check(key: &str) -> bool {
     key.rsplit('/').next() == Some("test.txt.gz")
+}
+
+/// What the registry has done with a listed file, from its row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// It has no row.
+    Unread,
+    /// Its row is an error.
+    Uncountable,
+    /// Its downloads are added.
+    Counted,
+}
+
+/// The key the next pass lists after: the last of `listed`, the log
+/// files in the order of their keys, that no pass has to list again.
+/// `None` leaves it where it is.
+///
+/// A key starts with the time its batch does (`{DATE}/<start>_<end>_…`),
+/// so a file that is still to come sorts past the keys of [`LATE_MS`]
+/// ago, and no key past those is passed. Nor is an unread file, nor one
+/// that cannot be counted, whose alert and recount need it listed;
+/// except that a listing that is `full`, stopped by its length, passes
+/// the latter, or the files after it would stay unseen as long as R2
+/// keeps it.
+///
+/// This only spares a pass from listing what is done. The file's own row
+/// is what keeps it from being counted twice, so a key that is lost or
+/// lowered costs a longer listing and nothing else.
+pub fn progress<'a>(
+    listed: impl Iterator<Item = (&'a str, State)>,
+    now_ms: u64,
+    full: bool,
+) -> Option<&'a str> {
+    let settled_ms = now_ms.saturating_sub(LATE_MS);
+    let (year, month, day) = civil_from_days(settled_ms / 86_400_000);
+    let hour = settled_ms / 3_600_000 % 24;
+    let end = format!("{year:04}{month:02}{day:02}/{year:04}{month:02}{day:02}T{hour:02}");
+    listed
+        .take_while(|&(key, state)| {
+            key < end.as_str()
+                && match state {
+                    State::Unread => false,
+                    State::Uncountable => full,
+                    State::Counted => true,
+                }
+        })
+        .last()
+        .map(|(key, _)| key)
 }
 
 /// Whether a file uploaded at `uploaded_ms` is read at `now_ms`.
@@ -835,7 +891,7 @@ mod tests {
         );
         assert_eq!(
             backlog_alert(now, &[], &[], None, false),
-            critical("the bucket holds none")
+            critical("none new for over 12 hours")
         );
         assert_eq!(
             backlog_alert(
@@ -863,6 +919,43 @@ mod tests {
         assert!(records(1, critical.as_ref(), false));
         assert!(records(2, warning.as_ref(), true));
         assert!(records(2, None, true));
+    }
+
+    /// 2027-01-05T12:30Z, so that the files of 2027-01-04T00 and later
+    /// may still be joined by a late one.
+    #[test]
+    fn progress_stops_at_what_a_pass_has_to_list_again() {
+        use State::{Counted, Uncountable, Unread};
+        const NOW_MS: u64 = 1_799_152_200_000;
+        const KEYS: [&str; 4] = [
+            "20270102/20270102T235900Z_20270103T000000Z_a.log.gz",
+            "20270103/20270103T120000Z_20270103T120100Z_b.log.gz",
+            "20270103/20270103T235959Z_20270104T000100Z_c.log.gz",
+            "20270104/20270104T000000Z_20270104T000100Z_d.log.gz",
+        ];
+        let after = |states: [State; 4], full| progress(KEYS.into_iter().zip(states), NOW_MS, full);
+
+        // Everything is settled: up to the files that may be late.
+        assert_eq!(after([Counted; 4], false), Some(KEYS[2]));
+        // A file to read holds it, however the listing ended.
+        for full in [false, true] {
+            assert_eq!(
+                after([Counted, Unread, Counted, Counted], full),
+                Some(KEYS[0])
+            );
+            assert_eq!(after([Unread, Counted, Counted, Counted], full), None);
+        }
+        // So does one that cannot be counted, but not past the point
+        // where the files after it would go unseen.
+        let error = [Counted, Uncountable, Counted, Counted];
+        assert_eq!(after(error, false), Some(KEYS[0]));
+        assert_eq!(after(error, true), Some(KEYS[2]));
+        // A listing cut before the recent files goes on from its end.
+        assert_eq!(
+            progress([(KEYS[0], Counted)].into_iter(), NOW_MS, true),
+            Some(KEYS[0])
+        );
+        assert_eq!(progress(std::iter::empty(), NOW_MS, false), None);
     }
 
     #[test]

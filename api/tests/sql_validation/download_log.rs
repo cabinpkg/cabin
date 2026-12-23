@@ -279,16 +279,11 @@ fn a_refused_file_adds_nothing_until_its_row_is_deleted() {
             r#"Text("20270105/b.log.gz") | Text("done")"#
         ]
     );
-    // The keys asked about that have a row, and no other.
+    // The keys of the range that have a row, both ends included.
     assert_eq!(refuse("20270105/d.log.gz"), 1);
-    let asked = json!([
-        "20270105/a.log.gz",
-        "20270105/b.log.gz",
-        "20270105/c.log.gz"
-    ]);
     let mut settled = conn.prepare(sql::SETTLED_LOG_FILES).expect("prepare");
     let settled: Vec<String> = settled
-        .query_map([asked.to_string()], |row| row.get(0))
+        .query_map(["20270105/a.log.gz", "20270105/b.log.gz"], |row| row.get(0))
         .expect("query")
         .collect::<Result<_, _>>()
         .expect("keys");
