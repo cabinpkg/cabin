@@ -157,8 +157,8 @@ pub const CABIN_GITHUB_OAUTH_URL: &str = "CABIN_GITHUB_OAUTH_URL";
 /// GitHub Actions' own "am I running under Actions" marker, always
 /// `true` there.  Not a `CABIN_*` variable: the runner sets it, Cabin
 /// only reads it - to decide whether the trusted-publishing
-/// auto-exchange applies and to emit `::add-mask::` workflow commands
-/// for the secrets that exchange handles.
+/// auto-exchange applies and whether a publish verification record
+/// names a CI run.
 pub const GITHUB_ACTIONS: &str = "GITHUB_ACTIONS";
 
 /// The `<owner>/<repo>` of a GitHub Actions run, which a publish

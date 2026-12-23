@@ -611,7 +611,8 @@ impl std::fmt::Debug for RegistryApi {
 /// registry's deliberately uniform `401`, and
 /// [`RegistryApiError::ServerError`] when a success response carries
 /// no parseable minted token; URL hygiene and the shared protocol
-/// mappings otherwise.
+/// mappings otherwise.  No error carries the registry's envelope
+/// detail.
 pub fn exchange_trusted_publishing(api_url: &str, jwt: &str) -> Result<Token, RegistryApiError> {
     /// Serde shape of the exchange success body; `expires_at` is
     /// deliberately ignored - the token's server-side lifetime needs
@@ -627,7 +628,17 @@ pub fn exchange_trusted_publishing(api_url: &str, jwt: &str) -> Result<Token, Re
     let request = api
         .request("PUT", &url)
         .set("Content-Type", "application/json");
-    let (status, response) = api.send_minted(request.send_string(&body), trustpub_refused)?;
+    // The body carries the JWT and an error envelope's detail is the
+    // registry's own text, which could repeat it: drop the detail.
+    let (status, response) = api
+        .send_minted(request.send_string(&body), trustpub_refused)
+        .map_err(|err| match err {
+            RegistryApiError::ServerError { status, .. } => RegistryApiError::ServerError {
+                status,
+                detail: None,
+            },
+            other => other,
+        })?;
     if status != 200 {
         return Err(RegistryApiError::ServerError {
             status,
@@ -2662,6 +2673,17 @@ mod tests {
             !message.contains("cabin login"),
             "misleading advice: {message}"
         );
+    }
+
+    /// The JWT in the request is a secret, so an error renders none of
+    /// the registry's own text.
+    #[test]
+    fn exchange_trusted_publishing_never_surfaces_registry_chosen_text() {
+        let jwt = "header.payload.signature";
+        let mock = MockApi::respond_with(500, format!(r#"{{"errors":[{{"detail":"{jwt}"}}]}}"#));
+        let err = exchange_trusted_publishing(&mock.url, jwt).unwrap_err();
+        assert_matches!(err, RegistryApiError::ServerError { status: 500, .. });
+        assert!(!err.to_string().contains(jwt), "{err}");
     }
 
     /// A minted token the client cannot parse is a
