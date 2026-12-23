@@ -853,7 +853,13 @@ pub open spec fn null_device_text() -> Seq<char> {
     if cfg!(windows) { "NUL"@ } else { "/dev/null"@ }
 }
 
-/// What a GNU compile says of its named modules, ahead of the source.
+/// What a GNU compile says of its modules, ahead of the source.
+pub open spec fn gnu_compile_module_words(compile: CompileAction) -> Seq<Seq<char>> {
+    gnu_named_module_words(compile) + flag_if(compile.arguments.enable_cxx_modules, "-fcxx-modules"@)
+        + wrapped("-fmodule-file="@, texts(compile.header_units@), ""@)
+}
+
+/// What a GNU compile says of its named modules.
 pub open spec fn gnu_named_module_words(compile: CompileAction) -> Seq<Seq<char>> {
     let scan = compile.mode is Scan;
     match compile.modules {
@@ -884,11 +890,6 @@ pub open spec fn gnu_named_module_words(compile: CompileAction) -> Seq<Seq<char>
             }),
         },
     }
-}
-
-pub open spec fn gnu_compile_module_words(compile: CompileAction) -> Seq<Seq<char>> {
-    gnu_named_module_words(compile) + flag_if(compile.arguments.enable_cxx_modules, "-fcxx-modules"@)
-        + wrapped("-fmodule-file="@, texts(compile.header_units@), ""@)
 }
 
 /// The source and what the mode does with it, at the end of a GNU
