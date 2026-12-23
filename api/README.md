@@ -228,6 +228,8 @@ While `WEBSITE_DEPLOY_HOOK` is set, the cron rebuilds a website whose
 catalog is behind (three times per catalog, then it only logs), a
 rollback included: delete the secret to keep a website rollback.
 
+`VERIFIER_APP_PRIVATE_KEY` belongs to the GitHub App below.
+
 The GitHub OAuth app has the homepage `https://cabinpkg.com` and one
 callback, `https://cabinpkg.com/api/auth/callback`, with wildcard
 matching off. `wrangler.jsonc` holds its client id, the account id and
@@ -412,10 +414,13 @@ node_modules/.bin/wrangler d1 execute DB --remote --command \
 
 #### Verification
 
-`registry-verify` verifies the pending versions every five minutes and
-on dispatch (`gh workflow run registry-verify.yml`). GitHub's schedule
-is best-effort, so the `verification` alert, not the workflow's history,
-is what notices a stalled verifier. A version whose name resembles
+`registry-verify` verifies the pending versions on a five-minute schedule
+and on dispatch (`gh workflow run registry-verify.yml`). GitHub's
+schedule is best-effort and starts it far less often than that, so the
+cron dispatches it too ("The verifier's GitHub App"). A dispatch only asks
+for a run: only a verdict changes a version's status, and the
+`verification` alert, not the workflow's history, is what notices a
+stalled verifier. A version whose name resembles
 another's is left pending for the operator: dispatch the workflow with
 its `resolve` input, and `resolution` `reject` with a `reason` to refuse
 the name. Only the workflow's own OIDC identity can deliver a verdict:
@@ -434,6 +439,59 @@ default.
 `CLAIM_SKELETON_EXEMPT_SCOPES` lets one exact scope past the claim
 flow's confusability check: set it just before the legitimate claimant
 claims, and empty it afterwards.
+
+#### The verifier's GitHub App
+
+While stored uploads are pending, each cron pass dispatches the workflow
+`VERIFIER_WORKFLOW_FILENAME` of `VERIFIER_REPOSITORY` at
+`VERIFIER_GIT_REF`, at most three times while the pending uploads stay the
+same; after that they are left to the schedule. The pass signs in as a
+GitHub App with an installation token narrowed to that repository and to
+`actions: write`, which it keeps for that one dispatch.
+
+GitHub has no narrower permission. Whoever holds the App's private key can
+start, cancel, re-run and disable every workflow of the repository, and
+start this one with its `resolve` input, which waives a name advisory. If
+the key leaks, delete it in the App's settings.
+
+To set it up:
+
+1. Create a GitHub App owned by `cabinpkg`, with the one repository
+   permission Actions: Read and write, and no webhook. Install it on
+   `cabinpkg/cabin` only.
+2. Generate a private key. GitHub downloads it as PKCS#1
+   (`BEGIN RSA PRIVATE KEY`), which the Worker cannot import; convert it
+   once:
+
+   ```sh
+   openssl pkcs8 -topk8 -nocrypt -in app.private-key.pem -out app.pkcs8.pem
+   ```
+
+3. Put the App's id and the installation's id (the number that ends the
+   installation's settings URL) into `VERIFIER_APP_ID` and
+   `VERIFIER_APP_INSTALLATION_ID` in `wrangler.jsonc`, and deploy.
+4. From `api/`, put the key, then delete both files:
+
+   ```sh
+   node_modules/.bin/wrangler secret put VERIFIER_APP_PRIVATE_KEY < app.pkcs8.pem
+   ```
+
+The dispatch is off while the secret or either id is missing. To rotate the
+key, generate a second one in the App's settings, convert and put it, and
+only then delete the old one there. Deleting the secret turns the
+dispatch off.
+
+A dispatch that fails logs a `verifier dispatch:` line
+(`node_modules/.bin/wrangler tail`) with the step and GitHub's status,
+does not count, and is tried again by the next pass; a disabled workflow
+fails this way. The `verification` alert says when the cron last started
+the verifier, or that it has not, and when the verifier last obtained a
+token: a start with no later token means the run did not get that far, so
+read the workflow's runs.
+
+The dispatch shares the workflow's concurrency group, so while a run is
+in progress it replaces a queued one, a queued `resolve` included: check
+that an operator dispatch ran, and dispatch it again if it was cancelled.
 
 #### Notifications
 

@@ -111,7 +111,8 @@ statements! {
     /// longer than `?3`; each is NULL when there is none.
     /// `last_completed_job` is the newest completion, and
     /// `verifier_seen_at` when the verifier last exchanged its identity
-    /// for a token. `?2` and `?3` are `SQLite` time modifiers
+    /// for a token, and `verifier_dispatch` what the cron last recorded
+    /// of its dispatches (`crate::verifier_dispatch::META_KEY`). `?2` and `?3` are `SQLite` time modifiers
     /// (`crate::verify::STALE_PENDING`, `crate::publication::STALL`).
     /// Each part reads one partial index, named because the registry
     /// never runs ANALYZE.
@@ -130,5 +131,15 @@ statements! {
           AND created_at < strftime('%Y-%m-%dT%H:%M:%fZ', ?1, ?3)) AS stalled_job, \
          (SELECT MAX(completed_at) FROM publication_jobs INDEXED BY publication_jobs_completed \
           WHERE completed_at IS NOT NULL) AS last_completed_job, \
-         (SELECT value FROM meta WHERE key = 'verifier_seen_at') AS verifier_seen_at";
+         (SELECT value FROM meta WHERE key = 'verifier_seen_at') AS verifier_seen_at, \
+         (SELECT value FROM meta WHERE key = 'verifier_dispatch') AS verifier_dispatch";
+
+    /// The stored revisions awaiting a verdict
+    /// (`crate::verifier_dispatch::Pending`); reservations have no
+    /// `stored_at` and are not counted.
+    PENDING_FINGERPRINT =
+        "SELECT COUNT(stored_at) AS count, MIN(stored_at) AS oldest, \
+         MAX(stored_at) AS newest \
+         FROM revisions INDEXED BY revisions_pending_stored \
+         WHERE verification = 'pending'";
 }

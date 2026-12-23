@@ -25,7 +25,7 @@ use crate::{display, key_value, output, registry_dir, repo_root, results, step, 
 const SERVICE_STATE: &str = "
   SELECT key, value FROM meta WHERE key IN
     ('service_mode', 'service_mode_reason', 'launched', 'verifier_seen_at',
-     'alerts_checked_at', 'notifications_sent_at', 'downloads_cutoff',
+     'verifier_dispatch', 'alerts_checked_at', 'notifications_sent_at', 'downloads_cutoff',
      'analytics_workers_requests', 'analytics_r2_class_a',
      'analytics_r2_class_b', 'analytics_d1_rows_read')
   UNION ALL

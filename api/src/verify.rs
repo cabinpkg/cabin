@@ -238,11 +238,14 @@ pub const STALE_PENDING: &str = "-1 hour";
 /// revisions pending for over an hour mean the verifier is not keeping
 /// up (or not running), and an unreadable count must alert rather than
 /// pass as healthy. The time of the verifier's last token tells one
-/// that has not run since from one that runs and leaves them pending.
+/// that has not run since from one that runs and leaves them pending,
+/// and the time the cron last dispatched it tells a run that was never
+/// asked for from one that was and obtained no token.
 pub fn stale_pending_alert(
     stale_pending: Option<u64>,
     oldest_pending: Option<&str>,
     verifier_seen_at: Option<&str>,
+    dispatched_at: Option<&str>,
 ) -> Option<String> {
     let count = match stale_pending {
         Some(0) => return None,
@@ -255,8 +258,12 @@ pub fn stale_pending_alert(
         || "the verifier has obtained no token".to_owned(),
         |at| format!("the verifier last obtained a token at {at}"),
     );
+    let dispatch = dispatched_at.map_or_else(
+        || "the cron has not started it".to_owned(),
+        |at| format!("the cron last started it at {at}"),
+    );
     Some(format!(
-        "{count} revision(s) have been pending verification for over an hour{oldest}; {verifier}"
+        "{count} revision(s) have been pending verification for over an hour{oldest}; {verifier}; {dispatch}"
     ))
 }
 
@@ -467,21 +474,26 @@ mod tests {
 
     #[test]
     fn stale_pending_alerts_on_counts_and_on_unreadable_data() {
-        assert_eq!(stale_pending_alert(Some(0), Some("T1"), Some("T2")), None);
         assert_eq!(
-            stale_pending_alert(Some(3), Some("T1"), Some("T2")).as_deref(),
+            stale_pending_alert(Some(0), Some("T1"), Some("T2"), Some("T3")),
+            None
+        );
+        assert_eq!(
+            stale_pending_alert(Some(3), Some("T1"), Some("T2"), Some("T3")).as_deref(),
             Some(
                 "3 revision(s) have been pending verification for over an hour, \
-                 the oldest since T1; the verifier last obtained a token at T2"
+                 the oldest since T1; the verifier last obtained a token at T2; \
+                 the cron last started it at T3"
             )
         );
         assert_eq!(
-            stale_pending_alert(Some(1), Some("T1"), None).as_deref(),
+            stale_pending_alert(Some(1), Some("T1"), None, None).as_deref(),
             Some(
                 "1 revision(s) have been pending verification for over an hour, \
-                 the oldest since T1; the verifier has obtained no token"
+                 the oldest since T1; the verifier has obtained no token; \
+                 the cron has not started it"
             )
         );
-        assert!(stale_pending_alert(None, None, None).is_some());
+        assert!(stale_pending_alert(None, None, None, None).is_some());
     }
 }

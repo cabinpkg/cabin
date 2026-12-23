@@ -35,6 +35,7 @@ pub mod telemetry;
 pub mod trustpub;
 pub mod upload;
 pub mod user_api;
+pub mod verifier_dispatch;
 pub mod verify;
 
 #[cfg(test)]

@@ -179,6 +179,7 @@ pub fn run(smoke: &mut Smoke, inputs: &mut FinaleInputs<'_>) -> Result<()> {
     crate::legs::download_logs::run(smoke, inputs.scope, inputs.name, inputs.work)?;
     zip_profile(smoke, inputs)?;
     driver_pass(smoke, inputs)?;
+    crate::legs::verifier_dispatch::run(smoke)?;
     let fixtures = governor_fixtures(smoke, inputs)?;
     tiny_pools(smoke, inputs, &fixtures)?;
     admin_governor(smoke)?;

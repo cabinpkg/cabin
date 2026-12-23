@@ -13,7 +13,8 @@ use crate::governor::OpPool;
 use crate::governor_client::{self, Gate};
 use crate::routes::Route;
 use crate::{
-    alerts, analytics, auth, breaker, notifications, publication, quota, sql, upload, verify,
+    alerts, analytics, auth, breaker, notifications, publication, quota, sql, upload,
+    verifier_dispatch, verify,
 };
 
 use super::{
@@ -437,6 +438,10 @@ async fn report_alerts(
         health.map(|health| non_negative(health.stale_pending)),
         health.and_then(|health| health.oldest_pending.as_deref()),
         health.and_then(|health| health.verifier_seen_at.as_deref()),
+        health
+            .and_then(|health| health.verifier_dispatch.as_deref())
+            .and_then(verifier_dispatch::last_dispatched)
+            .as_deref(),
     );
     let mut statements = vec![
         observe(
@@ -744,6 +749,7 @@ struct Health {
     stalled_job: Option<String>,
     last_completed_job: Option<String>,
     verifier_seen_at: Option<String>,
+    verifier_dispatch: Option<String>,
 }
 
 /// The pipeline's health as of now. The cutoffs are rendered by
