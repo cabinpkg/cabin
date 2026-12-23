@@ -16,7 +16,7 @@ mod target;
 mod tests;
 
 use self::build::compiler_wrapper_request_from_raw;
-use self::dependency::package_dependency_from_raw;
+use self::dependency::{package_dependency_from_raw, workspace_dependency_from_raw};
 use self::profile::{
     build_flags_decl_from_raw_ref, features_from_raw, patch_settings_from_raw, profiles_from_raw,
     toolchain_decl_from_raw_ref,
@@ -97,18 +97,27 @@ pub struct WorkspaceTable {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub default_members: Vec<String>,
-    /// Shared `[workspace.dependencies]` requirements that members
-    /// may opt into via `dep = { workspace = true }`; the section the
-    /// member writes that in decides the dependency kind.  Stored as
-    /// the original requirement strings; `cabin-workspace` parses them
-    /// at member load time.
+    /// Shared `[workspace.dependencies]` entries that members may opt
+    /// into via `dep = { workspace = true }`; the section the member
+    /// writes that in decides the dependency kind.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub dependencies: BTreeMap<String, String>,
+    pub dependencies: BTreeMap<PackageName, WorkspaceDependency>,
     /// Shared `[workspace]`-level language-standard defaults that
     /// members opt into per field with
     /// `<field> = { workspace = true }` on `[package]`.
     #[serde(skip_serializing_if = "cabin_core::WorkspaceStandardDefaults::is_empty")]
     pub standards: cabin_core::WorkspaceStandardDefaults,
+}
+
+/// One `[workspace.dependencies]` entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WorkspaceDependency {
+    /// A version requirement, or a path relative to the workspace
+    /// root.  Never [`cabin_core::DependencySource::Workspace`].
+    pub source: cabin_core::DependencySource,
+    /// The version requirement as the manifest spells it, which
+    /// `source` does not keep.  `None` for a path.
+    pub requirement: Option<String>,
 }
 
 /// Read and parse `cabin.toml` from `path`.
@@ -839,7 +848,12 @@ fn workspace_table_from_raw(
         members: raw.members,
         exclude: raw.exclude,
         default_members: raw.default_members,
-        dependencies: raw.dependencies,
+        dependencies: raw
+            .dependencies
+            .into_iter()
+            .map(|(name, dep)| workspace_dependency_from_raw(name, dep))
+            .collect::<Result<_, _>>()
+            .map_err(|source| ManifestError::InvalidWorkspaceDependency(Box::new(source)))?,
         standards,
     })
 }

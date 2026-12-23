@@ -29,6 +29,11 @@ pub enum PackageError {
     #[error("cannot package path dependency `{name}`; path dependencies are not publishable")]
     PathDependencyNotPublishable { name: String },
 
+    #[error(
+        "cannot package this workspace root: the path of `{name}` in [workspace.dependencies] leads outside the package, and the archive would contain it"
+    )]
+    SharedPathOutsidePackage { name: String },
+
     #[error("manifest path {} has no parent directory", path.display())]
     ManifestPathHasNoParent { path: PathBuf },
 

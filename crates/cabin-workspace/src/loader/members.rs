@@ -1,6 +1,7 @@
 use crate::error::WorkspaceError;
 use cabin_core::{
-    DependencySource, LanguageStandardSettings, StandardDeclaration, WorkspaceStandardDefaults,
+    DependencySource, LanguageStandardSettings, PackageName, StandardDeclaration,
+    WorkspaceStandardDefaults,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -100,13 +101,13 @@ pub(crate) fn expand_workspace_members(
 /// naming the section that made it.
 pub(super) fn resolve_workspace_dependencies(
     mut package: cabin_core::Package,
-    workspace_deps: &BTreeMap<String, DependencySource>,
+    workspace_deps: &BTreeMap<PackageName, DependencySource>,
 ) -> Result<cabin_core::Package, WorkspaceError> {
     for dep in &mut package.dependencies {
         if !matches!(dep.source, DependencySource::Workspace) {
             continue;
         }
-        let resolved = workspace_deps.get(dep.name.as_str()).ok_or_else(|| {
+        let resolved = workspace_deps.get(&dep.name).ok_or_else(|| {
             WorkspaceError::UnresolvedWorkspaceDependency {
                 dep_name: dep.name.as_str().to_owned(),
                 parent: package.name.as_str().to_owned(),
@@ -216,42 +217,6 @@ fn inherit_standards(
 }
 
 } // verus!
-
-/// Parse a `[workspace.dependencies]` value into a
-/// `DependencySource`.  Uses the existing manifest-side parser so
-/// requirement-string handling stays a single source of truth.
-pub(super) fn parse_workspace_dep_source(
-    name: &str,
-    req: &str,
-) -> Result<DependencySource, WorkspaceError> {
-    // The key is always quoted: a scoped name (`fmtlib/fmt`) is not a
-    // legal bare TOML key, and the package-name grammar excludes quotes
-    // and backslashes, so plain quoting is enough.
-    let manifest = format!(
-        r#"[package]
-name = "workspace"
-version = "0.0.0"
-[dependencies]
-"{name}" = "{}"
-"#,
-        req.replace('"', "\\\""),
-    );
-    let parsed = cabin_manifest::parse_manifest_str(&manifest).map_err(|source| {
-        WorkspaceError::InvalidWorkspaceDependency {
-            name: name.to_owned(),
-            source: Box::new(source),
-        }
-    })?;
-    let package = parsed
-        .package
-        .expect("inline manifest always has [package]");
-    let dep = package
-        .dependencies
-        .into_iter()
-        .next()
-        .expect("inline manifest declared exactly one dependency");
-    Ok(dep.source)
-}
 
 /// Reject workspace patterns that escape the workspace
 /// root or that use absolute paths.  Applied to every `members`,

@@ -110,6 +110,95 @@ fmt = ">=10 <11""#,
     }
 }
 
+/// A shared path is still a path: whichever section uses it, and
+/// however the marker is spelled, packaging refuses the member as it
+/// refuses the literal, and writes nothing.
+#[test]
+fn a_shared_path_dependency_is_not_packaged() {
+    for (section, entry) in [
+        ("dependencies", "util = { workspace = true }"),
+        ("dev-dependencies", "util.workspace = true"),
+        ("build-dependencies", "util = { workspace = true }"),
+    ] {
+        let ws = TempDir::new().unwrap();
+        write_workspace_root(
+            ws.path(),
+            r#"[workspace.dependencies]
+util = { path = "packages/util" }"#,
+        );
+        write_member(ws.path(), "util", "");
+        write_member(ws.path(), "app", &format!("[{section}]\n{entry}"));
+        let dist = ws.path().join("dist");
+        cabin()
+            .args(["package", "--manifest-path"])
+            .arg(ws.path().join("cabin.toml"))
+            .args(["--package", "app", "--output-dir"])
+            .arg(&dist)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(
+                "cannot package path dependency `util`",
+            ));
+        assert!(!dist.exists(), "{section}");
+    }
+}
+
+/// The archive of a root package holds its `[workspace]` table, so a
+/// shared path that says anything about the machine is refused, used
+/// or not.
+#[test]
+fn a_root_package_with_a_shared_path_outside_it_is_not_packaged() {
+    let ws = TempDir::new().unwrap();
+    let dist = ws.path().join("dist");
+    let package = |path: &str| {
+        ws.child("cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "root"
+version = "0.1.0"
+
+[workspace]
+members = []
+
+[workspace.dependencies]
+util = {{ path = '{path}' }}
+"#
+            ))
+            .unwrap();
+        cabin()
+            .args(["package", "--manifest-path"])
+            .arg(ws.path().join("cabin.toml"))
+            .args(["--package", "root", "--output-dir"])
+            .arg(&dist)
+            .assert()
+    };
+    let absolute = ws.path().join("util");
+    for path in [absolute.to_str().unwrap(), "../util"] {
+        package(path).failure().stderr(predicate::str::contains(
+            "`util` in [workspace.dependencies]",
+        ));
+        assert!(!dist.exists(), "{path}");
+    }
+    package("util").success();
+}
+
+/// A bad shared entry is reported with its table even from a member
+/// that does not mention it.
+#[test]
+fn a_bad_shared_entry_is_reported_with_its_table() {
+    let ws = TempDir::new().unwrap();
+    write_workspace_root(ws.path(), "[workspace.dependencies]\nutil = \"one\"");
+    write_member(ws.path(), "app", "");
+    cabin()
+        .current_dir(ws.path().join("packages/app"))
+        .arg("metadata")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "invalid [workspace.dependencies] entry: invalid version requirement \"one\"",
+        ));
+}
+
 #[test]
 fn published_member_with_workspace_dep_resolves_at_foreign_consumer() {
     require_cxx_build_tools();

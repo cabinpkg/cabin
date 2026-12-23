@@ -121,7 +121,7 @@ include.
 
 ## Workspace dependency inheritance
 
-A `[workspace]` root declares shared requirements in one table, `[workspace.dependencies]`:
+A `[workspace]` root declares shared dependencies in one table, `[workspace.dependencies]`:
 
 ```toml
 [workspace]
@@ -131,10 +131,15 @@ members = ["packages/*"]
 fmt = ">=10"
 gtest = "^1.14"
 gen = "^1"
+mathlib = { path = "components/mathlib" }
 ```
 
-A member opts into a shared requirement with `{ workspace = true }`.  The section it writes the entry
-in decides the kind, so one shared requirement can serve several sections:
+An entry is a version requirement, as a string or as `{ version = "..." }`, or a local package, as
+`{ path = "..." }`.  The path is relative to the workspace root, whichever member uses it; a path a
+member writes itself is relative to that member.
+
+A member opts into a shared dependency with `{ workspace = true }`.  The section it writes the entry
+in decides the kind, so one shared entry can serve several sections:
 
 ```toml
 [package]
@@ -144,6 +149,7 @@ version = "0.1.0"
 [dependencies]
 fmt = { workspace = true }
 gen = { workspace = true }
+mathlib = { workspace = true }
 
 [dev-dependencies]
 gtest = { workspace = true }
@@ -151,6 +157,10 @@ gtest = { workspace = true }
 [build-dependencies]
 gen = { workspace = true }
 ```
+
+How a member uses the dependency stays in the member's entry: `features`, `default-features`,
+`optional`, `ignore-interface-standard`, and, on build dependencies, `targets` go next to
+`workspace = true`, and the shared entry accepts none of them.
 
 A section that needs another requirement for a shared name writes it (`gen = "^1.2"`) instead of the
 marker.  One version still has to satisfy every requirement a command resolves for that name (see
