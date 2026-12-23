@@ -108,10 +108,13 @@ Zip archives - the registry package format, and some foundation-port upstreams -
 rules, including the header-size and duplicate checks and the whole-stream ratio cap above, which
 bounds the total decompressed size of all entries together on top of the per-entry caps.  The symlink and
 special-file rejections apply to zip exactly as to tar, driven by the Unix mode field of the
-central-directory record; an entry without mode bits is a directory or a regular file by its name.  Zip metadata is read from bytes the archive really
-contains rather than from a compressed stream that can amplify, so its memory cost is bounded by the
-archive file size — which is itself capped at the aggregate limit, since the central directory
-cannot exceed the file.
+central-directory record; an entry without mode bits is a directory or a regular file by its name.  No two entries may share file data, so the compressed
+bytes decompressed never exceed the archive.  A zip reader holds its central directory in memory, at
+many times its size on disk, so reading it is limited to 10 MiB; the archive file itself is capped at
+the aggregate limit.
+A zip with a ZIP64 end record is refused: nothing within the entry and size caps needs one.
+So is one whose last end record is incomplete or does not directly follow its central directory;
+the last end-record signature in the file counts, one inside the archive comment included.
 
 The "whole decompressed stream" cap and the framing/metadata budget apply to the bytes the tar
 reader actually pulls.  A valid tar ends at its terminator, and the reader stops there, so content

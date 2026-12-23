@@ -31,6 +31,13 @@ const S_IFDIR: u32 = 0o040_000; // directory
 /// user's disk; the aggregate cap bounds total damage to ~1 GiB.
 const MAX_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
 
+/// Maximum bytes the zip parser may read to locate and parse a
+/// central directory.  It builds a value per extra field, so it holds
+/// many times those bytes in memory.  A record at the path cap with
+/// its usual extra fields is under 512 bytes, about 5 MiB over the
+/// whole entry cap.
+const MAX_ZIP_DIRECTORY_BYTES: u64 = 10 * 1024 * 1024;
+
 /// Maximum decompressed bytes the whole gzip stream may produce per
 /// compressed byte (see [`ExtractLimits::stream_cap`]).  Source
 /// archives gzip at single-digit ratios; 32x leaves wide margin for
@@ -78,6 +85,7 @@ struct ExtractLimits {
     max_total_bytes: u64,
     max_entries: usize,
     max_path_bytes: usize,
+    max_zip_directory_bytes: u64,
     ratio: u64,
     ratio_floor_bytes: u64,
 }
@@ -89,6 +97,7 @@ impl Default for ExtractLimits {
             max_total_bytes: MAX_TOTAL_BYTES,
             max_entries: MAX_ENTRIES,
             max_path_bytes: MAX_PATH_BYTES,
+            max_zip_directory_bytes: MAX_ZIP_DIRECTORY_BYTES,
             ratio: MAX_DECOMPRESSION_RATIO,
             ratio_floor_bytes: RATIO_FLOOR_BYTES,
         }
@@ -221,6 +230,34 @@ impl<R: Read> Read for CappedReader<R> {
     }
 }
 
+/// The archive as the zip parser reads it: at most `remaining` bytes,
+/// which the extractor lifts once the central directory is parsed.
+struct DirectoryReader {
+    inner: File,
+    remaining: Rc<Cell<u64>>,
+    exceeded: Rc<Cell<bool>>,
+}
+
+impl Read for DirectoryReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.remaining.get();
+        if remaining == 0 && !buf.is_empty() {
+            self.exceeded.set(true);
+            return Err(io::Error::other("zip central directory cap exceeded"));
+        }
+        let allowed = usize::try_from(remaining.min(buf.len() as u64)).unwrap_or(buf.len());
+        let read = self.inner.read(&mut buf[..allowed])?;
+        self.remaining.set(remaining - read as u64);
+        Ok(read)
+    }
+}
+
+impl io::Seek for DirectoryReader {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
 /// Options accepted by [`safe_extract_tar_gz`] and
 /// [`safe_extract_zip`].
 ///
@@ -283,10 +320,9 @@ pub struct SafeExtractOptions<'a> {
 ///
 /// There is no separate whole-stream cap: zip decompresses per
 /// entry, so those per-entry caps already bound every decompressed
-/// byte, and zip metadata is read from bytes the archive really
-/// contains (names are `u16`-bounded, the count is bounded by the
-/// end-of-central-directory pre-check), so it cannot be amplified
-/// the way a gzip-compressed tar metadata record can.
+/// byte.  No two entries may share file data, which bounds the
+/// compressed input read by the archive's size, and the bytes read to
+/// parse the central directory have their own cap.
 ///
 /// # Errors
 /// Mirrors [`safe_extract_tar_gz`]: [`ArtifactError::Io`] when
@@ -298,9 +334,14 @@ pub struct SafeExtractOptions<'a> {
 /// `ArchiveEntryTooLarge` / `ArchiveTooLarge` /
 /// `ArchiveTooManyEntries` / `MissingStripPrefix` rejections;
 /// additionally [`ArtifactError::ArchiveFileTooLarge`] when the
-/// archive file itself exceeds the aggregate cap and
+/// archive file itself exceeds the aggregate cap,
+/// [`ArtifactError::ArchiveDirectoryTooLarge`] when the central
+/// directory is over its cap, [`ArtifactError::ArchiveZip64`] for a
+/// ZIP64 end record,
 /// [`ArtifactError::ArchiveDuplicateNames`] when two central-directory
-/// records share a name.
+/// records share a name, and
+/// [`ArtifactError::ArchiveOverlappingEntries`] when two share file
+/// data.
 pub fn safe_extract_zip(
     archive: &Path,
     dest: &Path,
@@ -329,35 +370,16 @@ fn safe_extract_zip_with_limits(
     let max_total_bytes = limits
         .stream_cap(compressed_size)
         .min(limits.max_total_bytes);
-    // Cap the archive file itself.  `zip::ZipArchive::new` parses the
-    // whole central directory into memory before any per-entry check
-    // below can reject it, and each record can carry ~64 KiB of name,
-    // extra, and comment fields; that memory is bounded by the file
-    // size (the central directory cannot exceed the file), so bounding
-    // the file bounds the metadata.  Unlike a decompression bomb this
-    // is not amplified - the archive is already downloaded and its
-    // SHA-256 verified before extraction - so the aggregate ceiling is
-    // a generous bound rather than a tight one.
+    // Cap the archive file itself: it is already downloaded and its
+    // SHA-256 verified, so the aggregate ceiling is a generous bound.
+    // It does not bound the parser's memory; `DirectoryReader` does.
     if compressed_size > limits.max_total_bytes {
         return Err(ArtifactError::ArchiveFileTooLarge {
             size: compressed_size,
             limit: limits.max_total_bytes,
         });
     }
-    // Refuse an over-cap entry count from the end-of-central-directory
-    // record *before* the parser materializes per-entry metadata, so a
-    // crafted zip with an enormous entry count is rejected without
-    // paying memory or CPU proportional to that count.  Best-effort:
-    // when no EOCD is found the full parser below surfaces the
-    // canonical error for the malformed archive.
-    let declared_entries = zip_eocd_entry_count(&mut f);
-    if let Some(count) = declared_entries
-        && count > limits.max_entries as u64
-    {
-        return Err(ArtifactError::ArchiveTooManyEntries {
-            limit: limits.max_entries,
-        });
-    }
+    check_zip_end_record(&mut f, archive, limits.max_entries)?;
     f.seek(io::SeekFrom::Start(0))
         .map_err(|source| ArtifactError::Io {
             path: archive.to_path_buf(),
@@ -367,11 +389,24 @@ fn safe_extract_zip_with_limits(
         path: archive.to_path_buf(),
         detail: source.to_string(),
     };
-    let mut zip = zip::ZipArchive::new(f).map_err(extract_err)?;
+    let remaining = Rc::new(Cell::new(limits.max_zip_directory_bytes));
+    let exceeded = Rc::new(Cell::new(false));
+    let parsed = zip::ZipArchive::new(DirectoryReader {
+        inner: f,
+        remaining: Rc::clone(&remaining),
+        exceeded: Rc::clone(&exceeded),
+    });
+    // Checked even when parsing succeeded: the parser may step past a
+    // failed read and settle on another reading of the archive.
+    if exceeded.get() {
+        return Err(ArtifactError::ArchiveDirectoryTooLarge {
+            limit: limits.max_zip_directory_bytes,
+        });
+    }
+    let mut zip = parsed.map_err(extract_err)?;
+    remaining.set(u64::MAX);
 
-    // Authoritative re-check on the parsed directory: the EOCD scan
-    // above is a fast-fail heuristic and a hostile archive could
-    // understate its count there.
+    // Authoritative re-check on the parsed directory.
     if zip.len() > limits.max_entries {
         return Err(ArtifactError::ArchiveTooManyEntries {
             limit: limits.max_entries,
@@ -384,6 +419,12 @@ fn safe_extract_zip_with_limits(
     // extracted.  Published registry package archives extract here.
     if zip.has_duplicate_names() {
         return Err(ArtifactError::ArchiveDuplicateNames);
+    }
+    // Every entry inflates its own range of the file, so records that
+    // share one repeat its work without crossing a byte cap.  Sorts
+    // the ranges, after the entry cap above.
+    if zip.has_overlapping_files().map_err(extract_err)? {
+        return Err(ArtifactError::ArchiveOverlappingEntries);
     }
     let mut total_bytes: u64 = 0;
     let mut saw_prefix = false;
@@ -504,49 +545,72 @@ fn write_zip_entry<R: Read>(
     Ok(())
 }
 
-/// Best-effort read of the entry count recorded in a zip's
-/// end-of-central-directory record, without materializing any
-/// central-directory metadata.  The EOCD lives within `22 + 65535`
-/// bytes of EOF (fixed record plus maximum comment); scan that tail
-/// backwards for the signature and read the 16-bit total-entry field.
-/// A `0xFFFF` count is the ZIP64 marker, which means the archive holds
-/// at least 65535 entries - report it as `u64::MAX` so any real cap
-/// rejects it without needing ZIP64 parsing.  Returns `None` when no
-/// EOCD is found; the caller falls through to the full parser, which
-/// surfaces the canonical error for a malformed archive.
-fn zip_eocd_entry_count(f: &mut File) -> Option<u64> {
-    const EOCD_SIG: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
-    const EOCD_LEN: u64 = 22;
-    const MAX_COMMENT: u64 = 65_535;
-    let len = f.metadata().ok()?.len();
-    if len < EOCD_LEN {
-        return None;
+/// Refuse, before the parser runs, a zip whose end record is not one
+/// it settles on at once.  The parser tries the last record signature
+/// first, and returns with it, whether or not the directory parses,
+/// when the directory ends at the record; otherwise it searches for
+/// other readings, in time and memory the caps do not bound.  A ZIP64
+/// record would declare a 64-bit entry count that the parser reserves
+/// room for, and nothing within the caps needs one.
+fn check_zip_end_record(
+    f: &mut File,
+    archive: &Path,
+    max_entries: usize,
+) -> Result<(), ArtifactError> {
+    // Wider than the parser's search, so both see the same last record.
+    const WINDOW: u64 = 128 * 1024;
+    let io_error = |source| ArtifactError::Io {
+        path: archive.to_path_buf(),
+        source,
+    };
+    let refused = |detail: &str| ArtifactError::Extract {
+        path: archive.to_path_buf(),
+        detail: detail.to_owned(),
+    };
+    let len = f.seek(io::SeekFrom::End(0)).map_err(io_error)?;
+    let tail_start = len.saturating_sub(WINDOW);
+    f.seek(io::SeekFrom::Start(tail_start)).map_err(io_error)?;
+    let mut tail = Vec::new();
+    f.by_ref()
+        .take(WINDOW)
+        .read_to_end(&mut tail)
+        .map_err(io_error)?;
+    let at = tail
+        .windows(4)
+        .rposition(|w| w == b"PK\x05\x06")
+        .ok_or_else(|| refused("it has no end record"))?;
+    let Some((record, rest)) = tail[at..].split_first_chunk::<22>() else {
+        return Err(refused("its end record is cut short"));
+    };
+    let u16_at = |i: usize| u16::from_le_bytes([record[i], record[i + 1]]);
+    let u32_at = |i: usize| u64::from(u16_at(i)) | u64::from(u16_at(i + 2)) << 16;
+    if rest.len() < usize::from(u16_at(20)) {
+        return Err(refused("its end record is cut short"));
     }
-    let tail_len = len.min(EOCD_LEN + MAX_COMMENT);
-    f.seek(io::SeekFrom::Start(len - tail_len)).ok()?;
-    let mut tail = vec![0u8; usize::try_from(tail_len).ok()?];
-    f.read_exact(&mut tail).ok()?;
-    // Scan candidates from EOF backwards, but only trust one whose
-    // declared comment length reaches exactly EOF: the archive
-    // comment *follows* the real record, so a stray signature inside
-    // the comment sits nearer EOF than the real EOCD and would
-    // otherwise supply arbitrary comment bytes as the entry count.
-    let mut search_end = tail.len();
-    while let Some(pos) = tail[..search_end].windows(4).rposition(|w| w == EOCD_SIG) {
-        if let Some(cl) = tail.get(pos + 20..pos + 22) {
-            let comment_len = usize::from(u16::from_le_bytes([cl[0], cl[1]]));
-            if pos + 22 + comment_len == tail.len() {
-                let total = &tail[pos + 10..pos + 12];
-                let count = u64::from(u16::from_le_bytes([total[0], total[1]]));
-                return Some(if count == 0xFFFF { u64::MAX } else { count });
-            }
-        }
-        if pos == 0 {
-            break;
-        }
-        search_end = pos;
+    if at >= 20 && tail[at - 20..].starts_with(b"PK\x06\x07") {
+        return Err(ArtifactError::ArchiveZip64);
     }
-    None
+    if u16_at(4) != 0 || u16_at(6) != 0 || u16_at(8) != u16_at(10) {
+        return Err(refused("it spans several disks"));
+    }
+    let count = usize::from(u16_at(10));
+    if count > max_entries {
+        return Err(ArtifactError::ArchiveTooManyEntries { limit: max_entries });
+    }
+    let misplaced = || refused("its central directory does not end at its end record");
+    let start = (tail_start + at as u64)
+        .checked_sub(u32_at(12))
+        .filter(|start| *start >= u32_at(16))
+        .ok_or_else(misplaced)?;
+    if count > 0 {
+        let mut signature = [0; 4];
+        f.seek(io::SeekFrom::Start(start)).map_err(io_error)?;
+        f.read_exact(&mut signature).map_err(io_error)?;
+        if signature != *b"PK\x01\x02" {
+            return Err(misplaced());
+        }
+    }
+    Ok(())
 }
 
 /// The names of the file entries of a zip this module has extracted,
@@ -2295,12 +2359,9 @@ version = "10.2.1"
     }
 
     #[test]
-    fn zip_comment_containing_fake_eocd_does_not_defeat_extraction() {
-        // A valid archive whose *comment* embeds an EOCD signature
-        // claiming an enormous entry count: the pre-parse scan must
-        // reject that candidate (its zero comment-length field does
-        // not reach EOF) and find the real record, so the archive
-        // extracts normally instead of being falsely refused.
+    fn zip_rejects_a_comment_holding_an_end_record_signature() {
+        // The last end-record signature counts, one in the comment
+        // included: here it declares more entries than the cap.
         let dir = TempDir::new().unwrap();
         let archive = dir.child("commented.zip");
         let f = File::create(archive.path()).unwrap();
@@ -2320,8 +2381,8 @@ version = "10.2.1"
 
         let dest = dir.child("out");
         dest.create_dir_all().unwrap();
-        safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default()).unwrap();
-        dest.child("ok.txt").assert(predicate::path::is_file());
+        let result = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default());
+        assert_matches!(result, Err(ArtifactError::ArchiveTooManyEntries { .. }));
     }
 
     /// CRC-32 (IEEE) of `data`, so hand-built zip entries pass the
@@ -2409,16 +2470,201 @@ version = "10.2.1"
         for (entry, offset) in entries.iter().zip(&offsets) {
             push_central_header(&mut out, entry, *offset);
         }
-        let cd_size = out.len() - cd_start;
-        u32le(&mut out, 0x0605_4b50); // EOCD signature
-        u16le(&mut out, 0); // disk number
-        u16le(&mut out, 0); // disk with CD
-        u16le(&mut out, entries.len()); // entries this disk
-        u16le(&mut out, entries.len()); // total entries
-        u32len(&mut out, cd_size);
-        u32len(&mut out, cd_start);
-        u16le(&mut out, 0); // comment length
+        push_end_record(&mut out, entries.len(), cd_start);
         out
+    }
+
+    fn push_end_record(out: &mut Vec<u8>, entries: usize, cd_start: usize) {
+        let cd_size = out.len() - cd_start;
+        u32le(out, 0x0605_4b50); // EOCD signature
+        u16le(out, 0); // disk number
+        u16le(out, 0); // disk with CD
+        u16le(out, entries); // entries this disk
+        u16le(out, entries); // total entries
+        u32len(out, cd_size);
+        u32len(out, cd_start);
+        u16le(out, 0); // comment length
+    }
+
+    #[test]
+    fn zip_rejects_records_that_share_file_data() {
+        let entry = |name| RawEntry {
+            name,
+            data: b"shared",
+            uncompressed: 6,
+        };
+        let entries = [entry("a.c"), entry("b.c")];
+        // One local record, two central records naming it.
+        let mut bytes = Vec::new();
+        let offset = push_local_header(&mut bytes, &entries[0]);
+        let cd_start = bytes.len();
+        for entry in &entries {
+            push_central_header(&mut bytes, entry, offset);
+        }
+        push_end_record(&mut bytes, entries.len(), cd_start);
+
+        let dir = TempDir::new().unwrap();
+        let archive = dir.child("shared.zip");
+        fs::write(archive.path(), bytes).unwrap();
+        let dest = dir.child("out");
+        dest.create_dir_all().unwrap();
+        let err = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default())
+            .unwrap_err();
+        assert_matches!(err, ArtifactError::ArchiveOverlappingEntries);
+    }
+
+    #[test]
+    fn zip_central_directory_reads_are_capped_but_file_bodies_are_not() {
+        let dir = TempDir::new().unwrap();
+        let limits = ExtractLimits {
+            max_zip_directory_bytes: 4096,
+            ..ExtractLimits::default()
+        };
+        let extract = |archive: &Path, out: &str| {
+            let dest = dir.child(out);
+            dest.create_dir_all().unwrap();
+            safe_extract_zip_with_limits(
+                archive,
+                dest.path(),
+                limits,
+                SafeExtractOptions::default(),
+            )
+        };
+
+        // A short directory behind a body many times the cap.
+        let body = vec![b'x'; 64 * 1024];
+        let large = dir.child("large.zip");
+        let entry = RawEntry {
+            name: "a.c",
+            data: &body,
+            uncompressed: 64 * 1024,
+        };
+        fs::write(large.path(), raw_zip(&[entry])).unwrap();
+        extract(large.path(), "large").unwrap();
+
+        let names: Vec<String> = (0..100).map(|i| format!("{i}.c")).collect();
+        let entries: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "")).collect();
+        let many = dir.child("many.zip");
+        make_zip(many.path(), &entries);
+        assert_matches!(
+            extract(many.path(), "many"),
+            Err(ArtifactError::ArchiveDirectoryTooLarge { limit: 4096 })
+        );
+    }
+
+    #[test]
+    fn zip_rejects_an_end_record_its_directory_does_not_end_at() {
+        let mut bytes = raw_zip(&[RawEntry {
+            name: "a.c",
+            data: b"x",
+            uncompressed: 1,
+        }]);
+        // The same record again, so the directory ends one record
+        // before the last one.
+        let record = bytes[bytes.len() - 22..].to_vec();
+        bytes.extend_from_slice(&record);
+
+        let dir = TempDir::new().unwrap();
+        let archive = dir.child("two.zip");
+        fs::write(archive.path(), bytes).unwrap();
+        let dest = dir.child("out");
+        dest.create_dir_all().unwrap();
+        let result = safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default());
+        assert_matches!(
+            result,
+            Err(ArtifactError::Extract { detail, .. }) if detail.contains("does not end")
+        );
+    }
+
+    #[test]
+    fn zip_extracts_with_a_comment_prepended_bytes_or_a_zip_inside() {
+        let entry = |name, data| RawEntry {
+            name,
+            data,
+            uncompressed: 1,
+        };
+        let plain = raw_zip(&[entry("a.c", b"x")]);
+        let mut commented = plain.clone();
+        commented.truncate(commented.len() - 2);
+        u16le(&mut commented, 7);
+        commented.extend_from_slice(b"comment");
+        let prepended = [&b"#!/bin/sh\n"[..], &plain].concat();
+        let nested = raw_zip(&[RawEntry {
+            name: "inner.zip",
+            data: &plain,
+            uncompressed: u32::try_from(plain.len()).unwrap(),
+        }]);
+
+        let dir = TempDir::new().unwrap();
+        for (case, bytes) in [commented, prepended, nested].into_iter().enumerate() {
+            let archive = dir.child(format!("{case}.zip"));
+            fs::write(archive.path(), bytes).unwrap();
+            let dest = dir.child(format!("out{case}"));
+            dest.create_dir_all().unwrap();
+            safe_extract_zip(archive.path(), dest.path(), SafeExtractOptions::default()).unwrap();
+        }
+    }
+
+    #[test]
+    fn zip_rejects_a_zip64_end_record() {
+        let body = vec![b'x'; 8 * 1024];
+        let entry = RawEntry {
+            name: "a.c",
+            data: &body,
+            uncompressed: 8 * 1024,
+        };
+        // The total covers the file with 65 550 bytes behind it.
+        let limits = small_limits(64 * 1024, 128 * 1024, 4);
+        let dir = TempDir::new().unwrap();
+        // The count the archive holds, then one over the entry cap;
+        // the 16-bit count stays 1.  The last cases have bytes behind
+        // the end record.
+        for (case, count, trailing) in [(0, 1_u64, 0), (1, 150, 0), (2, 1, 4), (3, 1, 65_550)] {
+            let mut bytes = Vec::new();
+            let offset = push_local_header(&mut bytes, &entry);
+            let cd_start = bytes.len();
+            push_central_header(&mut bytes, &entry, offset);
+            let zip64_start = bytes.len();
+            u32le(&mut bytes, 0x0606_4b50); // ZIP64 end record
+            bytes.extend_from_slice(&44_u64.to_le_bytes()); // size of the rest
+            u16le(&mut bytes, 45); // version made by
+            u16le(&mut bytes, 45); // version needed
+            u32le(&mut bytes, 0); // disk number
+            u32le(&mut bytes, 0); // disk with CD
+            for value in [
+                count,
+                count,
+                (zip64_start - cd_start) as u64,
+                cd_start as u64,
+            ] {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            u32le(&mut bytes, 0x0706_4b50); // ZIP64 locator
+            u32le(&mut bytes, 0); // disk with the record
+            bytes.extend_from_slice(&(zip64_start as u64).to_le_bytes());
+            u32le(&mut bytes, 1); // total disks
+            u32le(&mut bytes, 0x0605_4b50); // EOCD signature
+            u16le(&mut bytes, 0); // disk number
+            u16le(&mut bytes, 0); // disk with CD
+            u16le(&mut bytes, 1); // entries this disk
+            u16le(&mut bytes, 1); // total entries
+            u32len(&mut bytes, zip64_start - cd_start);
+            u32le(&mut bytes, u32::MAX); // offset: see the ZIP64 record
+            u16le(&mut bytes, 0); // comment length
+            bytes.resize(bytes.len() + trailing, 0);
+
+            let archive = dir.child(format!("{case}.zip"));
+            fs::write(archive.path(), bytes).unwrap();
+            let dest = dir.child(format!("out{case}"));
+            dest.create_dir_all().unwrap();
+            let result = safe_extract_zip_with_limits(
+                archive.path(),
+                dest.path(),
+                limits,
+                SafeExtractOptions::default(),
+            );
+            assert_matches!(result, Err(ArtifactError::ArchiveZip64), "case {case}");
+        }
     }
 
     #[test]

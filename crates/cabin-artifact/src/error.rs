@@ -91,6 +91,17 @@ pub enum ArtifactError {
     )]
     ArchiveDuplicateNames,
 
+    #[error("refusing to extract archive: two central-directory entries share file data")]
+    ArchiveOverlappingEntries,
+
+    #[error("refusing to extract archive: it has a ZIP64 end record")]
+    ArchiveZip64,
+
+    #[error(
+        "refusing to extract archive: reading its zip central directory takes more than {limit} bytes"
+    )]
+    ArchiveDirectoryTooLarge { limit: u64 },
+
     #[error(
         "refusing to extract archive entry `{}`: decompressed size exceeds the {limit}-byte per-entry limit (potential decompression bomb)",
         escape(path)
