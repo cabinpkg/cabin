@@ -116,6 +116,12 @@ pub enum PackageError {
     TooManyFiles { count: usize },
 
     #[error(
+        "the package has {count} directories; a package archive holds at most {}",
+        crate::archive::MAX_ENTRIES
+    )]
+    TooManyDirectories { count: usize },
+
+    #[error(
         "refusing to package `{path}`: its path is {} bytes long; a package archive path holds at most {}",
         path.len(),
         crate::archive::MAX_PATH_BYTES

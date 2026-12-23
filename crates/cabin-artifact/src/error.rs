@@ -118,6 +118,9 @@ pub enum ArtifactError {
     )]
     ArchiveTooManyEntries { limit: usize },
 
+    #[error("refusing to extract archive: its entries make more than {limit} directories")]
+    ArchiveTooManyDirectories { limit: usize },
+
     #[error("source archive for `{name} {version}` does not contain cabin.toml at its root")]
     MissingArchiveManifest { name: String, version: String },
 

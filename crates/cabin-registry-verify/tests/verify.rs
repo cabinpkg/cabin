@@ -748,6 +748,23 @@ fn entry_flood_is_rejected() {
 }
 
 #[test]
+fn directory_flood_is_rejected() {
+    // Two entries, five directories.
+    let dir = TempDir::new().unwrap();
+    let entries = [
+        Entry::deflated("a/b/c/f", b"x"),
+        Entry::deflated("d/e/f", b"x"),
+    ];
+    let (archive, pending) = hostile_pending(&dir, &assemble(&entries));
+    let limits = Limits {
+        max_entries: 4,
+        ..Limits::default()
+    };
+    let verdict = inspect(&archive, &pending, &limits, None).unwrap();
+    assert_eq!(verdict, Verdict::Rejected(vec![Reason::TooManyEntries]));
+}
+
+#[test]
 fn decompression_bomb_is_rejected() {
     // A tiny deflate body that declares a 64 MiB uncompressed size,
     // well over the ratio floor (~24 MiB for the default entry cap):

@@ -13,7 +13,8 @@ const VERIFY_RATIO_CAP: &str = "VERIFY_RATIO_CAP";
 /// `VERIFY_ABS_CAP_BYTES`: absolute decompressed-total cap in
 /// bytes.
 const VERIFY_ABS_CAP_BYTES: &str = "VERIFY_ABS_CAP_BYTES";
-/// `VERIFY_MAX_ENTRIES`: zip entry count cap.
+/// `VERIFY_MAX_ENTRIES`: zip entry count cap, and separately the cap on
+/// the directories their names make.
 const VERIFY_MAX_ENTRIES: &str = "VERIFY_MAX_ENTRIES";
 /// `VERIFY_MAX_PATH_LEN`: per-entry path length cap in bytes.
 const VERIFY_MAX_PATH_LEN: &str = "VERIFY_MAX_PATH_LEN";

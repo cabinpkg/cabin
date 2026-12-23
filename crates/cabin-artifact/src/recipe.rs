@@ -17,7 +17,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use cabin_core::{Package, UpstreamProvenance};
-use cabin_package::archive::BUILD_SCRIPT_NAMES;
+use cabin_package::archive::{BUILD_SCRIPT_NAMES, MAX_ENTRIES};
 use camino::Utf8Path;
 use thiserror::Error;
 
@@ -57,6 +57,9 @@ pub enum RecipeError {
 
     #[error(transparent)]
     Package(#[from] cabin_package::PackageError),
+
+    #[error("the rebuilt source tree has more than {MAX_ENTRIES} directories")]
+    TooManyDirectories,
 
     #[error("failed to access {}", path.display())]
     Io {
@@ -213,6 +216,15 @@ impl Recipe {
             fs::copy(self.dir.join(path), &to).map_err(|source| io_error(&to, source))?;
         }
 
+        // Extraction capped the upstream directories; the copy steps,
+        // empty files and patches can add to them.  This may come after
+        // them: the caps on declared files and on patch entries (1,024
+        // of at most 256 bytes each) bound what those steps create, and
+        // [`Self::rebuild`] removes a refused tree.
+        if directories(tree).map_err(|source| io_error(tree, source))? > MAX_ENTRIES {
+            return Err(RecipeError::TooManyDirectories);
+        }
+
         let files = cabin_package::package_files(&self.package, tree, None)?;
         fs::create_dir_all(dest).map_err(|source| io_error(dest, source))?;
         for file in files {
@@ -243,6 +255,22 @@ fn io_error(path: &Path, source: io::Error) -> RecipeError {
         path: path.to_path_buf(),
         source,
     }
+}
+
+/// The number of directories below `root`, which holds no symlinks.
+fn directories(root: &Path) -> io::Result<usize> {
+    let mut pending = vec![root.to_path_buf()];
+    let mut found = 0;
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                found += 1;
+                pending.push(entry.path());
+            }
+        }
+    }
+    Ok(found)
 }
 
 fn create_parent(path: &Path) -> Result<(), RecipeError> {
@@ -461,6 +489,34 @@ include-dirs = ["include"]
                 "{name}: {result:?}"
             );
         }
+    }
+
+    /// The cap covers what a recipe adds on top of the upstream tree:
+    /// here 81 upstream chains of 122 directories stay under it, and
+    /// the 121 of an empty file's chain pass it.
+    #[test]
+    fn a_tree_over_the_directory_cap_is_refused() {
+        let dir = TempDir::new().unwrap();
+        let archive = dir.path().join("lib.tar.gz");
+        let deep = "/d".repeat(121);
+        let names: Vec<String> = (0..81).map(|i| format!("{i}{deep}/f")).collect();
+        let mut files: Vec<(&str, &str)> = UPSTREAM.to_vec();
+        files.extend(names.iter().map(|name| (name.as_str(), "")));
+        let checksum = upstream_archive(&archive, &files);
+        let added = format!("x{}/f", "/d".repeat(120));
+        let recipe = dir.child("recipe");
+        recipe
+            .child("cabin.toml")
+            .write_str(&manifest(&checksum, "").replace(
+                "strip-prefix = \"lib-1.0\"\n",
+                &format!("strip-prefix = \"lib-1.0\"\nempty-files = [\"{added}\"]\n"),
+            ))
+            .unwrap();
+
+        let result = Recipe::load(recipe.path())
+            .unwrap()
+            .rebuild(&archive, &dir.path().join("tree"));
+        assert_matches!(result, Err(RecipeError::TooManyDirectories));
     }
 
     /// The checks packaging runs hold for the rebuilt tree: here a

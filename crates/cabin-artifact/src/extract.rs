@@ -517,7 +517,7 @@ fn write_zip_entry<R: Read>(
         return Ok(());
     }
     let is_dir = entry.is_dir();
-    tree.claim(&target, dest, is_dir, &display)?;
+    tree.claim(&target, dest, is_dir, &display, limits.max_entries)?;
 
     if is_dir {
         fs::create_dir_all(&target).map_err(|source| ArtifactError::Io {
@@ -667,7 +667,8 @@ pub(crate) fn extract_zip(archive: &Path, dest: &Path) -> Result<(), ArtifactErr
 ///   tar entry type (symlinks, hard links, char/block devices, fifos,
 ///   sparse, etc.) is rejected;
 /// - cap per-entry decompressed bytes, aggregate decompressed
-///   bytes, and total entry count so a decompression-bomb archive
+///   bytes, total entry count, and the directories the entry paths
+///   make so a decompression-bomb archive
 ///   (small compressed payload, huge decompressed output) cannot
 ///   fill the user's disk;
 /// - cap the decompressed byte stream as a whole at a multiple of
@@ -869,6 +870,7 @@ fn extract_tar_entries<R: Read>(
             dest,
             entry_kind == tar::EntryType::Directory,
             &display,
+            limits.max_entries,
         )?;
         write_entry(
             &mut entry,
@@ -976,6 +978,7 @@ impl TargetTree {
         dest: &Path,
         is_dir: bool,
         display: &str,
+        max_dirs: usize,
     ) -> Result<(), ArtifactError> {
         let conflict = |at: &Path| ArtifactError::ConflictingArchiveEntry {
             path: display.to_owned(),
@@ -1001,13 +1004,15 @@ impl TargetTree {
                 return Err(conflict(target));
             }
             self.dirs.insert(target.to_path_buf());
-            return Ok(());
-        }
-        if self.dirs.contains(target) {
+        } else if self.dirs.contains(target) {
             return Err(conflict(target));
-        }
-        if !self.files.insert(target.to_path_buf()) {
+        } else if !self.files.insert(target.to_path_buf()) {
             return Err(ArtifactError::DuplicateArchiveEntry(display.to_owned()));
+        }
+        // Checked before the entry is written, so no directory past the
+        // cap is created.
+        if self.dirs.len() > max_dirs {
+            return Err(ArtifactError::ArchiveTooManyDirectories { limit: max_dirs });
         }
         Ok(())
     }
@@ -2605,6 +2610,40 @@ version = "10.2.1"
         u32len(out, cd_size);
         u32len(out, cd_start);
         u16le(out, 0); // comment length
+    }
+
+    #[test]
+    fn directories_implied_by_paths_are_capped_in_both_formats() {
+        // Three entries, five directories.
+        let entries = [("a/b/f", "x"), ("a/c/f", "x"), ("d/e/f", "x")];
+        let dir = TempDir::new().unwrap();
+        let tar = dir.child("deep.tar.gz");
+        make_archive(tar.path(), &entries);
+        let zip = dir.child("deep.zip");
+        make_zip(zip.path(), &entries);
+        for max in [5, 4] {
+            let limits = small_limits(1024, 1024, max);
+            let options = SafeExtractOptions::default();
+            let tar_dest = dir.child(format!("tar{max}"));
+            let zip_dest = dir.child(format!("zip{max}"));
+            tar_dest.create_dir_all().unwrap();
+            zip_dest.create_dir_all().unwrap();
+            let results = [
+                safe_extract_tar_gz_with_limits(tar.path(), tar_dest.path(), limits, options),
+                safe_extract_zip_with_limits(zip.path(), zip_dest.path(), limits, options),
+            ];
+            for (result, dest) in results.into_iter().zip([tar_dest, zip_dest]) {
+                if max == 5 {
+                    result.unwrap();
+                } else {
+                    assert_matches!(
+                        result,
+                        Err(ArtifactError::ArchiveTooManyDirectories { limit: 4 })
+                    );
+                    dest.child("d").assert(predicate::path::missing());
+                }
+            }
+        }
     }
 
     #[test]
