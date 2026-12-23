@@ -30,6 +30,9 @@
     // README.md, "Alerts"),
     // and optionally WEBSITE_DEPLOY_HOOK (the website's Workers Builds
     // deploy hook, POSTed when its package pages fall behind the catalog).
+    // Also optional: VERIFIER_APP_PRIVATE_KEY (the verifier's GitHub App
+    // key, PKCS#8; the cron then starts the verifier, README.md, "The
+    // verifier's GitHub App").
     // CACHE_PURGE_TOKEN (the zone's Cache Purge) is required from the
     // deploy that adds INDEX_ORIGIN to `vars` (src/glue/publication.rs).
     // GITHUB_CLIENT_ID is a public OAuth identifier and lives in `vars`.
@@ -102,6 +105,14 @@
         "VERIFIER_REPOSITORY_ID": "119684778",
         "VERIFIER_WORKFLOW_FILENAME": "registry-verify.yml",
         "VERIFIER_GIT_REF": "refs/heads/main",
+        // The GitHub App the cron starts that workflow as, installed
+        // on this repository only, and the repository's name (the
+        // dispatch URL; VERIFIER_REPOSITORY_ID narrows the token). The
+        // ids are public; empty until the App exists, which keeps the
+        // dispatch off.
+        "VERIFIER_APP_ID": "",
+        "VERIFIER_APP_INSTALLATION_ID": "",
+        "VERIFIER_REPOSITORY": "cabinpkg/cabin",
         // The operator identity backing the verifier arm's mint, by
         // its immutable numeric GitHub account id (26405363 =
         // ken-matsui). The baseline migration seeds this identity, so

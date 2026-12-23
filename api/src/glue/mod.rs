@@ -11,6 +11,7 @@ mod cron;
 mod download_log;
 mod publication;
 mod read;
+mod verifier_dispatch;
 
 use std::cell::Cell;
 
@@ -33,6 +34,7 @@ use cron::{
 use download_log::count_downloads;
 use publication::{place_archives, publish_documents};
 use read::handle_registry;
+use verifier_dispatch::dispatch_verifier;
 
 /// Mutation JSON is tiny. This shared cap covers the bearer and session
 /// planes; publish passes its larger protocol limit to [`bounded_body`].
@@ -447,9 +449,9 @@ const BREAKER_CRON: &str = "*/15 * * * *";
 /// budgets, persist the resulting service mode - failed analytics
 /// queries leave their metric unset, which can escalate but never
 /// unblock writes, [`breaker::next_mode`]), then the upload lifecycle
-/// pass, the archive placement pass, the publish pass, the website
-/// catalog refresh, the download-log pass, and the account
-/// notifications.
+/// pass, the archive placement pass, the publish pass, the verifier
+/// dispatch, the website catalog refresh, the download-log pass, and the
+/// account notifications.
 /// A schedule no job is registered for runs nothing.
 #[event(scheduled)]
 pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
@@ -467,6 +469,7 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
             settle_uploads(&env, &db).await;
             place_archives(&env, &db).await;
             publish_documents(&env, &db).await;
+            dispatch_verifier(&env, &db).await;
             refresh_website(&env, &db).await;
             count_downloads(&env, &db).await;
             // Last: a mail service that stalls holds up nothing else.

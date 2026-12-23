@@ -28,6 +28,26 @@ const mintJwt = (overrides) => {
   const signature = crypto.sign("sha256", Buffer.from(signing), privateKey).toString("base64url");
   return `${signing}.${signature}`;
 };
+// The verifier's GitHub App, with a keypair of this run's own:
+// GET /__app/key hands the Worker's half to the harness for .dev.vars,
+// and the token endpoint takes only a JWT that verifies against the
+// other. GET /__app/dispatches counts what the dispatch endpoint
+// accepted and refused; POST /__app/refuse makes it refuse until
+// POST /__app/accept.
+const app = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+const dispatches = { accepted: 0, refused: 0 };
+let refusing = false;
+const isAppJwt = (authorization) => {
+  const [header, claims, signature] = (authorization || "").replace(/^Bearer /, "").split(".");
+  if (!signature) return false;
+  const decode = (part) => JSON.parse(Buffer.from(part, "base64url"));
+  const now = Math.floor(Date.now() / 1000);
+  const { iss, iat, exp } = decode(claims);
+  return decode(header).alg === "RS256"
+    && crypto.verify("sha256", Buffer.from(`${header}.${claims}`), app.publicKey,
+      Buffer.from(signature, "base64url"))
+    && iss === "4242" && iat <= now && exp > now && exp - iat <= 600;
+};
 const api = {
   "/user": { id: 0, login: "Smoke" },
   "/users/smoke": { id: 0, login: "smoke", type: "User" },
@@ -155,6 +175,42 @@ http.createServer((req, res) => {
     }
     emails = mode;
     res.end("{}");
+  } else if (req.method === "GET" && req.url === "/__app/key") {
+    res.end(JSON.stringify({ pem: app.privateKey.export({ format: "pem", type: "pkcs8" }) }));
+  } else if (req.method === "GET" && req.url === "/__app/dispatches") {
+    res.end(JSON.stringify(dispatches));
+  } else if (req.method === "POST" && (req.url === "/__app/refuse" || req.url === "/__app/accept")) {
+    refusing = req.url === "/__app/refuse";
+    res.end("{}");
+  } else if (req.method === "POST" && req.url === "/app/installations/515151/access_tokens") {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      const narrowed = JSON.stringify({ repository_ids: [119684778], permissions: { actions: "write" } });
+      if (!req.headers["user-agent"] || !isAppJwt(req.headers.authorization) || body !== narrowed) {
+        res.statusCode = 401;
+        res.end(JSON.stringify({ message: "Bad credentials" }));
+        return;
+      }
+      res.statusCode = 201;
+      res.end(JSON.stringify({ token: "ghs_smoke_installation" }));
+    });
+  } else if (req.method === "POST"
+    && req.url === "/repos/cabinpkg/cabin/actions/workflows/registry-verify.yml/dispatches") {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      const authorized = req.headers.authorization === "Bearer ghs_smoke_installation";
+      if (refusing || !authorized || body !== JSON.stringify({ ref: "main" })) {
+        dispatches.refused += 1;
+        res.statusCode = 500;
+        res.end(JSON.stringify({ message: "Server Error" }));
+        return;
+      }
+      dispatches.accepted += 1;
+      res.statusCode = 204;
+      res.end();
+    });
   } else if (req.method === "POST" && (req.url === "/__purge/fail" || req.url === "/__purge/ok")) {
     purgeFails = req.url === "/__purge/fail";
     res.end("{}");

@@ -14,6 +14,7 @@ pub mod publish;
 pub mod revisions;
 pub mod session;
 pub mod signin;
+pub mod verifier_dispatch;
 
 /// D1 and the Worker must see the same UTC day from the first fixture
 /// insert through the last daily limit check. Allow five minutes.

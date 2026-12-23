@@ -368,7 +368,7 @@ fn github_oauth_base(env: &Env) -> String {
         .map_or_else(|_| "https://github.com".to_owned(), |var| var.to_string())
 }
 
-fn github_api_base(env: &Env) -> String {
+pub(crate) fn github_api_base(env: &Env) -> String {
     env.var("GITHUB_API_BASE").map_or_else(
         |_| "https://api.github.com".to_owned(),
         |var| var.to_string(),

@@ -26,6 +26,7 @@ mod publication;
 mod quota;
 mod scopes;
 mod trustpub;
+mod verifier_dispatch;
 
 use cabin_api_worker::sql;
 

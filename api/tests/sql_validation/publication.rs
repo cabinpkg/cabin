@@ -356,7 +356,7 @@ fn health(conn: &Connection, now: &str) -> String {
         sql::PIPELINE_HEALTH,
         rusqlite::params![now, verify::STALE_PENDING, publication::STALL],
         |row| {
-            (0..6)
+            (0..7)
                 .map(|column| row.get::<_, Value>(column).map(|cell| format!("{cell:?}")))
                 .collect::<Result<Vec<_>, _>>()
         },
@@ -377,20 +377,20 @@ fn the_health_read_names_what_has_waited_too_long() {
     let at_now = r#"Text("2026-07-16T00:00:00.000Z")"#;
     assert_eq!(
         health(&conn, "2026-07-15T01:00:00.000Z"),
-        format!("Integer(0) | {stored} | Null | Null | Null | Null")
+        format!("Integer(0) | {stored} | Null | Null | Null | Null | Null")
     );
     assert_eq!(
         health(&conn, "2026-07-15T01:00:00.001Z"),
-        format!("Integer(1) | {stored} | Null | Null | Null | Null")
+        format!("Integer(1) | {stored} | Null | Null | Null | Null | Null")
     );
 
     // Verified at `NOW`, not placed.
     verify_beta(&conn);
-    let healthy = "Integer(0) | Null | Null | Null | Null | Null";
+    let healthy = "Integer(0) | Null | Null | Null | Null | Null | Null";
     assert_eq!(health(&conn, "2026-07-16T00:45:00.000Z"), healthy);
     assert_eq!(
         health(&conn, "2026-07-16T00:45:00.001Z"),
-        format!("Integer(0) | Null | {at_now} | Null | Null | Null")
+        format!("Integer(0) | Null | {at_now} | Null | Null | Null | Null")
     );
 
     // Placed, which records a change at `NOW`.
@@ -408,13 +408,13 @@ fn the_health_read_names_what_has_waited_too_long() {
     assert_eq!(health(&conn, "2026-07-16T00:45:00.000Z"), healthy);
     assert_eq!(
         health(&conn, "2026-07-16T00:45:00.001Z"),
-        format!("Integer(0) | Null | Null | {at_now} | Null | Null")
+        format!("Integer(0) | Null | Null | {at_now} | Null | Null | Null")
     );
 
     assert_eq!(complete(&conn, "beta", 1.0, NOW), 1);
     assert_eq!(
         health(&conn, "2036-07-16T00:00:00.000Z"),
-        format!("Integer(0) | Null | Null | Null | {at_now} | Null")
+        format!("Integer(0) | Null | Null | Null | {at_now} | Null | Null")
     );
 
     // Of several, the open change named is the oldest and the
@@ -429,6 +429,6 @@ fn the_health_read_names_what_has_waited_too_long() {
     .expect("more jobs");
     assert_eq!(
         health(&conn, "2036-07-16T00:00:00.000Z"),
-        r#"Integer(0) | Null | Null | Text("2026-07-16T00:10:00.000Z") | Text("2026-07-16T00:40:00.000Z") | Null"#
+        r#"Integer(0) | Null | Null | Text("2026-07-16T00:10:00.000Z") | Text("2026-07-16T00:40:00.000Z") | Null | Null"#
     );
 }

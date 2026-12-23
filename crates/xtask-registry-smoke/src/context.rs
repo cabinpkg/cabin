@@ -197,6 +197,41 @@ impl Smoke {
             .with_context(|| format!("no urls in the purge answer: {answer}"))
     }
 
+    /// The workflow dispatches the mock has accepted and refused
+    /// (`/__app/dispatches`).
+    ///
+    /// # Errors
+    ///
+    /// If the mock cannot answer or answers an unexpected shape.
+    pub fn dispatches(&mut self) -> Result<(u64, u64)> {
+        let url = format!("{}/__app/dispatches", self.github_base);
+        let status = self.http("GET", &url, &[], None)?;
+        if status != 200 {
+            bail!("the GitHub mock refused the dispatch counts: {status}");
+        }
+        let counted: serde_json::Value =
+            serde_json::from_slice(&self.body).context("parse the dispatch counts")?;
+        counted["accepted"]
+            .as_u64()
+            .zip(counted["refused"].as_u64())
+            .with_context(|| format!("no counts in the dispatch answer: {counted}"))
+    }
+
+    /// Makes the mock's dispatch endpoint refuse (`refuse`) or accept
+    /// (`accept`) from here on.
+    ///
+    /// # Errors
+    ///
+    /// If the mock does not take the change.
+    pub fn answer_dispatches(&mut self, state: &str) -> Result<()> {
+        let url = format!("{}/__app/{state}", self.github_base);
+        let status = self.http("POST", &url, &[], None)?;
+        if status != 200 {
+            bail!("the GitHub mock refused to {state} dispatches: {status}");
+        }
+        Ok(())
+    }
+
     /// Makes the mock's purge API report failure (`fail`) or accept
     /// again (`ok`).
     ///

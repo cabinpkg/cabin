@@ -415,6 +415,7 @@ impl DevServers {
         // Every `?` from here drops `servers`, which is the teardown.
         servers.start_github_mock(mock_dir)?;
         servers.write_dev_vars()?;
+        servers.append_dev_vars(&app_dev_vars(&ports.github)?)?;
         write_web_worker(servers.web_worker.path())?;
         servers.refuse_stale_ports()?;
         servers
@@ -675,6 +676,27 @@ impl Drop for DevServers {
         // over whatever comes next.
         xtask_ci::teardown_restore_done();
     }
+}
+
+/// The verifier's GitHub App, as the mock plays it: ids the deployed
+/// vars leave empty, and the key the mock generated for this run
+/// (`/__app/key`). With these set, every cron pass of the run that
+/// finds an upload pending dispatches to the mock.
+fn app_dev_vars(github_port: &str) -> Result<String> {
+    let url = format!("http://127.0.0.1:{github_port}/__app/key");
+    let body = ureq::get(&url)
+        .call()
+        .context("read the mock's App key")?
+        .into_string()
+        .context("read the mock's App key")?;
+    let key: Value = serde_json::from_str(&body).context("parse the mock's App key")?;
+    let pem = key["pem"].as_str().context("no key in the mock's answer")?;
+    Ok(format!(
+        r#"VERIFIER_APP_ID="4242"
+VERIFIER_APP_INSTALLATION_ID="515151"
+VERIFIER_APP_PRIVATE_KEY="{pem}"
+"#
+    ))
 }
 
 fn render_dev_vars(ports: &Ports) -> String {
