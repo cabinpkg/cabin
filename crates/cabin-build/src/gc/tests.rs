@@ -1137,6 +1137,7 @@ fn plan_products_lists_every_product_and_depfile() {
             mode,
             depfile: Some(depfile.into()),
             clang_depfile: false,
+            module_response: None,
             clang_cl: false,
             compiler: "cc".into(),
             target: None,

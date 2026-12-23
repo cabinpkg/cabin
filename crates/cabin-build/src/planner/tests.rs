@@ -3512,6 +3512,24 @@ fn clang_cl_compiles_write_a_depfile_unless_wrapped() {
     req.compiler_wrapper = Some(&wrapper);
     let bg = plan(&req).unwrap();
     assert!(!compile_for(&bg, "b.cc").clang_depfile);
+
+    let graph = module_graph(CxxStandard::Cxx20);
+    let mut req = plan_request(&graph, &tc, "/abs/proj/build");
+    req.dialect = Dialect::Msvc;
+    req.clang_cl = vec![SourceLanguage::Cxx];
+    req.compiler_wrapper = Some(&wrapper);
+    req.modules = Ok(cabin_driver::ModuleSupport {
+        format: cabin_driver::ModuleFormat::ClangCl,
+        scanner: Some("/opt/llvm/clang-scan-deps.exe".into()),
+        scan_compiler: None,
+    });
+    let bg = plan(&req).unwrap();
+    let unit = compile_for(&bg, "greet.cppm");
+    assert!(unit.compiler_wrapper.is_none() && unit.clang_depfile);
+    assert!(unit.module_response.is_some());
+    let plain = compile_for(&bg, "alone.cc");
+    assert!(plain.compiler_wrapper.is_some() && !plain.clang_depfile);
+    assert!(plain.module_response.is_none());
 }
 
 /// A `cl` that takes `/Zc:__cplusplus` gets it on its C++ compiles and

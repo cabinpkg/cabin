@@ -171,6 +171,9 @@ pub struct CompileAction {
     /// `Microsoft Visual Studio`, as the Windows SDK's and MSVC's do.
     /// Ignored by the GNU/Clang dialect, which always writes one.
     pub clang_depfile: bool,
+    /// Separate response path reserved for a clang-cl module command.
+    /// Unlike cl, the scanner writes the depfile even on long commands.
+    pub module_response: Option<Utf8PathBuf>,
     /// On the MSVC dialect, whether the compiler is `clang-cl` rather
     /// than `cl`, which spell [`CompileArguments::instruction_sets`]
     /// differently.  Unlike [`Self::clang_depfile`], which the planner
@@ -238,12 +241,13 @@ pub struct ModuleSupport {
     pub scan_compiler: Option<Utf8PathBuf>,
 }
 
-/// The compiler family whose compiled module interfaces a build reads
-/// and writes.  No two families read each other's.
+/// The interface and module map format a compiler reads. Both LLVM
+/// drivers use PCMs, but consume different response file quoting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[verus_verify]
 pub enum ModuleFormat {
     Clang,
+    ClangCl,
     Gcc,
     Msvc,
 }
@@ -255,6 +259,7 @@ impl ModuleFormat {
     #[verus_spec(name =>
         ensures name@ == match self {
             Self::Clang => "clang"@,
+            Self::ClangCl => "clang-cl"@,
             Self::Gcc => "gcc"@,
             Self::Msvc => "msvc"@,
         },
@@ -262,6 +267,7 @@ impl ModuleFormat {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Clang => "clang",
+            Self::ClangCl => "clang-cl",
             Self::Gcc => "gcc",
             Self::Msvc => "msvc",
         }
@@ -272,6 +278,8 @@ impl ModuleFormat {
     #[verus_spec(format =>
         ensures format == if name@ == "clang"@ {
             Some(Self::Clang)
+        } else if name@ == "clang-cl"@ {
+            Some(Self::ClangCl)
         } else if name@ == "gcc"@ {
             Some(Self::Gcc)
         } else if name@ == "msvc"@ {
@@ -283,6 +291,8 @@ impl ModuleFormat {
     pub fn from_name(name: &str) -> Option<Self> {
         if name == Self::Clang.as_str() {
             Some(Self::Clang)
+        } else if name == Self::ClangCl.as_str() {
+            Some(Self::ClangCl)
         } else if name == Self::Gcc.as_str() {
             Some(Self::Gcc)
         } else if name == Self::Msvc.as_str() {
@@ -296,14 +306,14 @@ impl ModuleFormat {
     #[must_use]
     #[verus_spec(suffix =>
         ensures suffix@ == match self {
-            Self::Clang => ".pcm"@,
+            Self::Clang | Self::ClangCl => ".pcm"@,
             Self::Gcc => ".gcm"@,
             Self::Msvc => ".ifc"@,
         },
     )]
     pub const fn interface_suffix(self) -> &'static str {
         match self {
-            Self::Clang => ".pcm",
+            Self::Clang | Self::ClangCl => ".pcm",
             Self::Gcc => ".gcm",
             Self::Msvc => ".ifc",
         }
@@ -329,11 +339,20 @@ pub open spec fn clang_argument(arg: Seq<char>) -> Seq<char> {
     seq!['"'] + arg.flat_map(|c| clang_escape(c)) + seq!['"', '\n']
 }
 
-// Both Clang's GNU driver and the Windows compilation database reader
-// keep a double-quoted argument whole, even with spaces in a path.
-fn clang_map_arg(arg: &str, out: &mut String)
-    ensures final(out)@ == old(out)@ + clang_argument(arg@),
+// clang-cl uses Windows rules even for the module map. A doubled
+// backslash in the middle of a path would survive as two separators.
+fn clang_map_arg(arg: &str, out: &mut String, cl: bool)
+    ensures final(out)@ == old(out)@ + if cl {
+        quoted(arg@) + seq!['\n']
+    } else {
+        clang_argument(arg@)
+    },
 {
+    if cl {
+        crate::windows_quote_arg(arg, out);
+        out.push('\n');
+        return;
+    }
     out.push('"');
     for c in chars: arg.chars()
         invariant
@@ -363,6 +382,7 @@ pub open spec fn map_header(
         None => seq![],
         Some((name, path)) => match format {
             ModuleFormat::Clang => clang_argument("-fmodule-output="@ + path@),
+            ModuleFormat::ClangCl => quoted("-fmodule-output="@ + path@) + seq!['\n'],
             ModuleFormat::Gcc => name@ + seq![' '] + path@ + seq!['\n'],
             ModuleFormat::Msvc => (if internal { "/internalPartition "@ } else { "/interface "@ })
                 + "/ifcOutput "@ + quoted(path@) + seq!['\n'],
@@ -374,6 +394,7 @@ pub open spec fn map_import(format: ModuleFormat, import: (&str, &str)) -> Seq<c
     let arg = import.0@ + seq!['='] + import.1@;
     match format {
         ModuleFormat::Clang => clang_argument("-fmodule-file="@ + arg),
+        ModuleFormat::ClangCl => quoted("-fmodule-file="@ + arg) + seq!['\n'],
         ModuleFormat::Gcc => import.0@ + seq![' '] + import.1@ + seq!['\n'],
         ModuleFormat::Msvc => "/reference "@ + quoted(arg) + seq!['\n'],
     }
@@ -403,10 +424,10 @@ impl ModuleFormat {
         };
         if let Some((name, path)) = declares {
             match self {
-                Self::Clang => {
+                Self::Clang | Self::ClangCl => {
                     let mut arg = "-fmodule-output=".to_owned();
                     arg.push_str(path);
-                    clang_map_arg(&arg, &mut out);
+                    clang_map_arg(&arg, &mut out, matches!(self, Self::ClangCl));
                 }
                 Self::Gcc => {
                     out.push_str(name);
@@ -433,16 +454,16 @@ impl ModuleFormat {
             }
             let ghost before = out@;
             let mut arg = match self {
-                Self::Clang => "-fmodule-file=".to_owned(),
+                Self::Clang | Self::ClangCl => "-fmodule-file=".to_owned(),
                 _ => String::new(),
             };
             arg.push_str(import.0);
             arg.push(if matches!(self, Self::Gcc) { ' ' } else { '=' });
             arg.push_str(import.1);
             match self {
-                Self::Clang => {
+                Self::Clang | Self::ClangCl => {
                     assert(arg@ =~= "-fmodule-file="@ + (import.0@ + seq!['='] + import.1@));
-                    clang_map_arg(&arg, &mut out);
+                    clang_map_arg(&arg, &mut out, matches!(self, Self::ClangCl));
                 }
                 Self::Gcc => {
                     out.push_str(&arg);

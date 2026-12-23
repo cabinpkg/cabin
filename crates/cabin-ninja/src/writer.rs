@@ -630,7 +630,8 @@ pub fn action_products(dialect: Dialect, action: &BuildAction) -> (files: Vec<&U
         }),
 {
     let fallback = matches!(dialect, Dialect::Msvc)
-        && matches!(action, BuildAction::Compile(c) if c.clang_depfile)
+        && matches!(action, BuildAction::Compile(c)
+            if c.clang_depfile && !matches!(c.mode, CompileMode::Scan { .. }))
         && depfile_needs_translation(dialect, action);
     action.products_for(dialect, fallback)
 }
@@ -679,7 +680,7 @@ fn through(runner: &str, verb: &str, file: &Utf8PathBuf, argv: Vec<String>) -> (
 
 /// Capture only the scanner's stdout. The outer runner must report
 /// dependencies to Ninja, outside the captured stream.
-spec fn runner_words(edge: LoweredAction, runner: Seq<char>, translate: bool) -> Seq<Seq<char>> {
+spec fn runner_prefix(edge: LoweredAction, runner: Seq<char>, translate: bool) -> Seq<Seq<char>> {
     let deps = match edge.depfile {
         Some(path) => seq![runner, if translate { "depfile"@ } else { "gcc-depfile"@ },
             path_text(path), "--"@],
@@ -689,13 +690,19 @@ spec fn runner_words(edge: LoweredAction, runner: Seq<char>, translate: bool) ->
         Some(path) => seq![runner, "capture"@, path_text(path), "--"@],
         None => seq![],
     };
-    deps + capture + words(edge.command@)
+    deps + capture
 }
 
-fn runner_argv(edge: &LoweredAction, runner: &str, translate: bool) -> (out: Vec<String>)
-    ensures words(out@) == runner_words(*edge, runner@, translate),
+spec fn runner_words(edge: LoweredAction, runner: Seq<char>, translate: bool) -> Seq<Seq<char>> {
+    runner_prefix(edge, runner, translate) + words(edge.command@)
+}
+
+fn runner_argv(edge: &LoweredAction, runner: &str, translate: bool, command: Vec<String>) -> (out: Vec<String>)
+    ensures
+        words(out@) == runner_prefix(*edge, runner@, translate) + words(command@),
+        edge.stdout is None && edge.depfile is None ==> out@ == command@,
 {
-    let mut argv = edge.command.clone();
+    let mut argv = command;
     if let Some(file) = &edge.stdout {
         argv = through(runner, "capture", file, argv);
     }
@@ -735,7 +742,8 @@ spec fn launch<Q: Fn(&[String]) -> Result<String, NinjaError>>(
             exists|rsp: ResponseCommand, actual: &[String], printed: Result<String, NinjaError>| {
                 &&& #[trigger] uses_response(action, edge, dialect, windows, rsp)
                 &&& #[trigger] quote.ensures((actual,), printed)
-                &&& actual@ == rsp.argv@
+                &&& words(actual@) == argv.take(argv.len() - edge.command@.len()) + words(rsp.argv@)
+                &&& edge.stdout is None && edge.depfile is None ==> actual@ == rsp.argv@
                 &&& bound_command(edge, dialect, translate, printed, rsp.bindings@, result)
             }
         } else {
@@ -978,13 +986,21 @@ fn edge_bindings<
             vec![(Variable::Rspfile, path), (Variable::RspfileContent, body)],
         )
     } else {
-        (runner_argv(action, runner, translate_depfile), Vec::new())
+        (runner_argv(action, runner, translate_depfile, action.command.clone()), Vec::new())
     };
     let mut command_value = command_line(&argv)?;
     if let Some(rsp) = response_command(
         build_action, action, dialect, windows, &command_value, inline_limit,
     ) {
-        command_value = command_line(&rsp.argv)?;
+        // The runner still has to capture the scan and process the
+        // depfile when clang-cl reads its arguments from a file.
+        let short = runner_argv(action, runner, translate_depfile, rsp.argv);
+        proof {
+            let full = runner_words(*action, runner@, translate_depfile);
+            assert(full.take(full.len() - action.command@.len())
+                =~= runner_prefix(*action, runner@, translate_depfile));
+        }
+        command_value = command_line(&short)?;
         response_file = rsp.bindings;
     }
     Ok(command_bindings(
@@ -1090,8 +1106,8 @@ spec fn can_use_response(
 }
 
 /// The tool and any module map stay on the command line. Only the tail
-/// moves to the response file. A compile uses its reserved depfile path
-/// only when the compiler writes no depfile.
+/// moves to the response file. clang-cl reserves its own path because
+/// its scanner, unlike cl, writes a depfile.
 spec fn uses_response(
     action: BuildAction, edge: LoweredAction, dialect: Dialect, windows_host: bool,
     rsp: ResponseCommand,
@@ -1106,6 +1122,8 @@ spec fn uses_response(
     &&& words(edge.command@).take(n) == prefix
     &&& rsp.bindings@.len() > 0
     &&& match action {
+        BuildAction::Compile(c) if c.clang_cl =>
+            c.module_response matches Some(reserved) && path@ == path_text(reserved),
         BuildAction::Compile(c) => {
             &&& edge.depfile is None
             &&& c.depfile matches Some(reserved) && path@ == path_text(reserved)
@@ -1150,7 +1168,9 @@ fn response_command(
         }
         // Source directory names can end in `+.rsp`. cl uses /showIncludes,
         // leaving the plan's conflict-checked depfile path free.
-        path_str(c.depfile.as_ref()?).to_owned()
+        let depfile = c.depfile.as_ref()?;
+        let reserved = if c.clang_cl { c.module_response.as_ref()? } else { depfile };
+        path_str(reserved).to_owned()
     } else {
         // `+` is outside the target-name grammar.
         let mut path = path_str(&edge.outputs[0]).to_owned();
@@ -1362,6 +1382,7 @@ mod tests {
             mode: CompileMode::Object,
             depfile: Some(Utf8PathBuf::from("/abs/build/main.o.d")),
             clang_depfile: false,
+            module_response: None,
             clang_cl: false,
             compiler: Utf8PathBuf::from("/usr/bin/g++"),
             target: None,
@@ -1434,6 +1455,7 @@ mod tests {
             },
             depfile: Some(Utf8PathBuf::from("/abs/build/main.o.d")),
             clang_depfile: false,
+            module_response: None,
             clang_cl: false,
             compiler: Utf8PathBuf::from("/usr/bin/g++"),
             target: None,
@@ -2590,6 +2612,90 @@ mod tests {
             )),
             "{body}"
         );
+    }
+
+    #[test]
+    fn long_clang_cl_scans_keep_capture_and_the_real_depfile() {
+        let report = "C:/my build/m.obj.ddi";
+        let depfile = "C:/my build/m.obj.ddi.d";
+        let response = "C:/my build/m.obj.ddi.rsp";
+        let scanner = "C:/llvm/bin/clang-scan-deps.exe";
+        let driver = "C:/llvm/bin/clang-cl.exe";
+        let action = compile_with(|c| {
+            c.compiler = driver.into();
+            c.clang_cl = true;
+            c.clang_depfile = true;
+            c.module_response = Some(response.into());
+            c.standard = cabin_core::LanguageStandard::Cxx(cabin_core::CxxStandard::Cxx20);
+            c.source = "C:/my src/m.ixx".into();
+            c.object = "C:/my build/m.obj".into();
+            c.depfile = Some(depfile.into());
+            c.mode = CompileMode::Scan {
+                scanner: Some(scanner.into()),
+                report: report.into(),
+            };
+            c.modules = Some(Box::new(cabin_driver::ModuleCompile {
+                format: cabin_driver::ModuleFormat::ClangCl,
+                map: "C:/my build/m.obj.modmap".into(),
+                interface: Some("C:/my build/m.obj.pcm".into()),
+                dyndep: "C:/my build/app+modules.dd".into(),
+            }));
+        });
+        let edge = cabin_driver::lower(Dialect::Msvc, &action).unwrap();
+        assert_eq!(edge.outputs, [report]);
+        for path in [depfile, response] {
+            assert!(action.products().iter().any(|p| p.as_str() == path));
+        }
+        for (translate, verb) in [(false, "gcc-depfile"), (true, "depfile")] {
+            let values = edge_bindings(
+                &action,
+                &edge,
+                Dialect::Msvc,
+                ("cabin", translate),
+                (true, 0),
+                windows_join,
+                |_| unreachable!(),
+            )
+            .unwrap();
+            let expected = [
+                "cabin",
+                verb,
+                depfile,
+                "--",
+                "cabin",
+                "capture",
+                report,
+                "--",
+                scanner,
+                "-format=p1689",
+                "--",
+                driver,
+                &format!("@{response}"),
+            ]
+            .map(String::from);
+            let short = windows_join(&expected).unwrap();
+            assert!(
+                values
+                    .iter()
+                    .any(|(v, s)| matches!(v, Variable::Command) && *s == short)
+            );
+            assert!(
+                values
+                    .iter()
+                    .any(|(v, s)| matches!(v, Variable::Rspfile) && s == response)
+            );
+            let body = format!(
+                "\u{feff}{}",
+                cabin_driver::join_args(true, &edge.command[4..])
+            );
+            assert!(
+                values
+                    .iter()
+                    .any(|(v, s)| matches!(v, Variable::RspfileContent) && *s == body)
+            );
+            assert!(body.contains("-xc++-module") && body.contains("/clang:-MQ"));
+            assert!(!body.contains("/scanDependencies") && !body.contains(".modmap"));
+        }
     }
 
     #[test]

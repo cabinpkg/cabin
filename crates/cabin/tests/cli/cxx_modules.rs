@@ -58,10 +58,10 @@ fn msvc_module_toolset(cl: &Path) -> bool {
             .is_some_and(|v| (v.major, v.minor) >= (19, Some(34)))
 }
 
-fn module_cabin(cxx: &str) -> Command {
+pub(super) fn module_cabin(cxx: &str) -> Command {
     let mut cmd = cabin();
     // An activated developer shell can target x64 even on ARM64.
-    if cxx == "cl" && native_msvc_required() {
+    if matches!(cxx, "cl" | "clang-cl") && native_msvc_required() {
         let path = std::env::var_os("PATH").unwrap();
         let dirs = std::env::split_paths(&path).filter(|p| !p.join("cl.exe").is_file());
         cmd.env("PATH", std::env::join_paths(dirs).unwrap())
@@ -73,12 +73,12 @@ fn module_cabin(cxx: &str) -> Command {
     cmd
 }
 
-fn compile_commands(build: &Path) -> Vec<serde_json::Value> {
+pub(super) fn compile_commands(build: &Path) -> Vec<serde_json::Value> {
     let db = fs::read(build.join("dev/compile_commands.json")).unwrap();
     serde_json::from_slice(&db).unwrap()
 }
 
-fn write(dir: &Path, path: &str, body: &str) {
+pub(super) fn write(dir: &Path, path: &str, body: &str) {
     assert_fs::fixture::ChildPath::new(dir.join(path))
         .write_str(body)
         .unwrap();
@@ -88,7 +88,7 @@ fn write(dir: &Path, path: &str, body: &str) {
 /// library of the module `greet`, a partition of it, a unit that
 /// implements it and imports `base`, and a source without modules,
 /// beside the program `app` that imports `greet`.
-fn write_project(dir: &Path) {
+pub(super) fn write_packages(dir: &Path) {
     write(
         dir,
         "base/cabin.toml",
@@ -129,6 +129,11 @@ sources = ["src/main.cc"]
 deps = ["greet"]
 "#,
     );
+    write(dir, "greet/src/plain.cc", "int plain() { return 0; }\n");
+}
+
+fn write_project(dir: &Path) {
+    write_packages(dir);
     write(
         dir,
         "greet/src/greet.cppm",
@@ -154,7 +159,6 @@ import base;
 std::string greet() { return std::to_string(base() + part()); }
 ",
     );
-    write(dir, "greet/src/plain.cc", "int plain() { return 0; }\n");
     write(dir, "greet/src/main.cc", MAIN);
 }
 

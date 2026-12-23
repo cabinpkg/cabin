@@ -98,9 +98,12 @@ pub open spec fn written_beside(action: BuildAction) -> Seq<Utf8PathBuf> {
     }
 }
 
-/// Planned paths, including any reserved depfile.
+/// Planned paths, including a reserved depfile or response file.
 pub open spec fn products(action: BuildAction) -> Seq<Utf8PathBuf> {
-    edge_outputs(action) + optional(depfile(action)) + written_beside(action)
+    edge_outputs(action) + optional(depfile(action)) + written_beside(action) + match action {
+        BuildAction::Compile(c) => optional(c.module_response),
+        _ => seq![],
+    }
 }
 
 impl BuildAction {
@@ -167,7 +170,12 @@ impl BuildAction {
         ensures
             paths(files@) == products(*self),
     {
-        self.products_for(Dialect::GnuLike, false)
+        let mut files = self.products_for(Dialect::GnuLike, false);
+        if let BuildAction::Compile(crate::CompileAction { module_response: Some(path), .. }) = self {
+            files.push(path);
+        }
+        assert(paths(files@) =~= products(*self));
+        files
     }
 
     /// Outputs, actual depfile and side writes with Cabin's own flags.

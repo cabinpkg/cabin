@@ -2548,6 +2548,8 @@ mod test_targets;
 #[path = "cli/c_language.rs"]
 mod c_language;
 
+#[path = "cli/clang_cl_modules.rs"]
+mod clang_cl_modules;
 #[path = "cli/cxx_modules.rs"]
 mod cxx_modules;
 

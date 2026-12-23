@@ -1,18 +1,21 @@
 //! Whether, and how, a detected C++ compiler builds C++ modules.
 
 use camino::{Utf8Path, Utf8PathBuf};
-use vstd::prelude::verus;
-#[cfg(verus_only)]
-use vstd::prelude::{FnWithRequiresEnsures, SpecOrd, View};
+use vstd::prelude::*;
 
 use cabin_core::{CompilerIdentity, CompilerKind, CompilerVersion, ToolchainDetectionReport};
-use cabin_driver::{ModuleFormat, ModuleSupport};
+#[cfg(verus_only)]
+use cabin_driver::path_text;
+use cabin_driver::{BuildAction, CompileMode, ModuleFormat, ModuleSupport, path_str};
+
+use crate::{ProcessRunner, ToolRunner};
 
 /// How `report`'s C++ compiler builds C++ modules, or the reason it
 /// cannot, which completes "this toolchain cannot build C++ modules:".
 ///
 /// Cabin supports P1689 scans with Clang 16 or newer and its separate
-/// `clang-scan-deps` program, GCC 14 or newer and MSVC 19.34 or newer.
+/// `clang-scan-deps` program, clang-cl 20 or newer with a matching
+/// scanner, GCC 14 or newer and MSVC 19.34 or newer.
 /// Only Clang and GCC accept an unknown version.
 ///
 /// # Errors
@@ -56,14 +59,132 @@ pub fn module_support(report: &ToolchainDetectionReport) -> Result<ModuleSupport
             "Apple Clang comes without `clang-scan-deps`, which finds the modules a source imports; use LLVM's Clang or GCC"
                 .to_owned(),
         ),
-        CompilerKind::Msvc | CompilerKind::ClangCl => {
+        CompilerKind::ClangCl => clang_cl_support(&cxx.identity, clang_cl_scan_deps(&cxx.path))
+            .map_err(|reason| format!("{reason} (compiler `{}`)", cxx.path)),
+        CompilerKind::Msvc => {
             msvc_support(&cxx.identity, CompilerVersion::to_display_string)
         }
         CompilerKind::Unknown => Err("Cabin does not know its C++ compiler".to_owned()),
     }
 }
 
+/// Check the version of the scanner actually used by clang-cl.
+///
+/// # Errors
+/// The scanner failed or its LLVM release differs from the driver's.
+pub fn validate_module_scanner(
+    report: &ToolchainDetectionReport,
+    actions: &[BuildAction],
+) -> Result<(), String> {
+    let Some(cxx) = &report.cxx else {
+        return Ok(());
+    };
+    let Some(scanner) = scanner_for(actions, &cxx.path) else {
+        return Ok(());
+    };
+    let version = cxx
+        .identity
+        .version
+        .as_ref()
+        .ok_or_else(|| "Cabin could not read the clang-cl version".to_owned())?;
+    check_scanner(&ProcessRunner, scanner, version)
+}
+
+fn check_scanner(
+    runner: &dyn ToolRunner,
+    scanner: &Utf8Path,
+    version: &CompilerVersion,
+) -> Result<(), String> {
+    let output = runner
+        .run(scanner.as_std_path(), &["--version"])
+        .map_err(|e| format!("cannot check `{scanner}` for clang-cl {version}: {e}"))?;
+    let banner = output.combined();
+    let detected = cabin_core::compiler::parse_llvm_version(&banner.lines().collect::<Vec<_>>());
+    if matching_release(version, output.status, detected.as_ref()) {
+        Ok(())
+    } else {
+        let found = detected.map_or_else(|| "unknown".to_owned(), |v| v.to_string());
+        Err(format!(
+            "clang-cl {version} needs a matching clang-scan-deps, but `{scanner}` reported {found} (exit status {})",
+            output.status,
+        ))
+    }
+}
+
 verus! {
+
+/// The caller passes a clang-cl identity. Keep the invoked name.
+/// Resolving a clang-cl symlink to clang makes the scanner parse MSVC
+/// arguments in GNU mode.
+fn clang_cl_support(
+    compiler: &CompilerIdentity, scanner: Option<Utf8PathBuf>,
+) -> (support: Result<ModuleSupport, &'static str>)
+    ensures
+        if compiler.version matches Some(v) && v.major >= 20 {
+            match scanner {
+                Some(path) => support == Ok(ModuleSupport {
+                    format: ModuleFormat::ClangCl, scanner: Some(path), scan_compiler: None,
+                }),
+                None => support matches Err(s) && s@ ==
+                    "clang-cl needs clang-scan-deps beside the compiler"@,
+            }
+        } else {
+            support matches Err(s) && s@ == "C++ modules require clang-cl 20 or later"@
+        },
+{
+    if !matches!(&compiler.version, Some(v) if v.major >= 20) {
+        return Err("C++ modules require clang-cl 20 or later");
+    }
+    let Some(path) = scanner else {
+        return Err("clang-cl needs clang-scan-deps beside the compiler");
+    };
+    Ok(ModuleSupport { format: ModuleFormat::ClangCl, scanner: Some(path), scan_compiler: None })
+}
+
+spec fn scans_with(action: BuildAction, compiler: Utf8PathBuf, path: Utf8PathBuf) -> bool {
+    action matches BuildAction::Compile(c) && c.clang_cl
+        && path_text(c.compiler) == path_text(compiler)
+        && (c.mode matches CompileMode::Scan { scanner: Some(file), .. } && file == path)
+}
+
+/// A plan can contain both build-machine and target compilers. Only
+/// probe the scanner used by this driver, once, after check pruning.
+fn scanner_for<'a>(
+    actions: &'a [BuildAction], compiler: &Utf8PathBuf,
+) -> (scanner: Option<&'a Utf8PathBuf>)
+    ensures
+        match scanner {
+            Some(path) => exists|i: int| 0 <= i < actions@.len()
+                && scans_with(#[trigger] actions@[i], *compiler, *path),
+            None => forall|i: int, path: Utf8PathBuf| #![trigger scans_with(actions@[i], *compiler, path)]
+                0 <= i < actions@.len() ==> !scans_with(actions@[i], *compiler, path),
+        },
+{
+    for action in iter: actions
+        invariant
+            forall|j: int, path: Utf8PathBuf| #![trigger scans_with(actions@[j], *compiler, path)]
+                0 <= j < iter.index() ==> !scans_with(actions@[j], *compiler, path),
+    {
+        let BuildAction::Compile(c) = action else { continue };
+        let CompileMode::Scan { scanner: Some(file), .. } = &c.mode else { continue };
+        if c.clang_cl && path_str(&c.compiler) == path_str(compiler) {
+            assert(scans_with(actions@[iter.index()], *compiler, *file));
+            return Some(file);
+        }
+    }
+    None
+}
+
+fn matching_release(
+    compiler: &CompilerVersion, status: i32, scanner: Option<&CompilerVersion>,
+) -> (valid: bool)
+    ensures
+        valid == (status == 0 && (scanner matches Some(v)
+            && v.major == compiler.major && v.minor == compiler.minor && v.patch == compiler.patch)),
+{
+    status == 0 && matches!(scanner, Some(v) if
+        v.major == compiler.major && v.minor == compiler.minor && v.patch == compiler.patch)
+}
 
 /// Filter [`module_support`] for the compile database that `cabin tidy` generates.
 ///
@@ -85,6 +206,8 @@ pub fn tidy_module_support(support: ModuleSupport) -> (result: Result<ModuleSupp
     }
 }
 
+/// The caller passes an MSVC identity.
+///
 /// VS 17.3 could put `is-interface` on the scan rule. Cabin needs it
 /// on the provider to identify internal partitions, so it uses the
 /// same minimum as [CMake].
@@ -98,13 +221,11 @@ fn msvc_support<F: Fn(&CompilerVersion) -> String>(
 ) -> (result: Result<ModuleSupport, String>)
     requires forall|v: &CompilerVersion| display.requires((v,)),
     ensures
-        result is Ok <==> compiler.kind is Msvc && (compiler.version matches Some(v)
+        result is Ok <==> (compiler.version matches Some(v)
             && (v.major > 19 || (v.major == 19 && (v.minor matches Some(m) && m >= 34)))),
         result matches Ok(s) ==> s.format is Msvc && s.scanner is None && s.scan_compiler is None,
         result matches Err(message) ==> {
-            let reason = if !(compiler.kind is Msvc) {
-                "Cabin does not support C++ modules with clang-cl"@
-            } else if compiler.version is None {
+            let reason = if compiler.version is None {
                 "Cabin could not read the MSVC version. C++ modules require MSVC 19.34 or later"@
             } else {
                 "C++ modules require MSVC 19.34 (Visual Studio 2022 17.4) or later"@
@@ -116,9 +237,7 @@ fn msvc_support<F: Fn(&CompilerVersion) -> String>(
             }
         },
 {
-    let reason = if !matches!(compiler.kind, CompilerKind::Msvc) {
-        "Cabin does not support C++ modules with clang-cl"
-    } else if let Some(v) = &compiler.version {
+    let reason = if let Some(v) = &compiler.version {
         if v.major > 19 || (v.major == 19 && matches!(v.minor, Some(m) if m >= 34)) {
             return Ok(ModuleSupport { format: ModuleFormat::Msvc, scanner: None, scan_compiler: None });
         }
@@ -144,18 +263,32 @@ fn msvc_support<F: Fn(&CompilerVersion) -> String>(
 /// links its compilers into a shared `bin` keeps the rest of the
 /// release.
 fn clang_scan_deps(compiler: &Utf8Path) -> Option<Utf8PathBuf> {
-    let file = compiler.file_name()?;
-    let (stem, exe) = file
-        .strip_suffix(".exe")
-        .map_or((file, ""), |stem| (stem, ".exe"));
+    let (stem, exe) = split_exe(compiler.file_name()?);
     let version = stem
         .rsplit_once("clang++")
         .or_else(|| stem.rsplit_once("clang"))
         .map_or("", |(_, version)| version);
+    find_scanner(compiler, version, exe)
+}
+
+// Match the basename accepted by detect::invoked_as_clang_cl without
+// folding the case of a GNU driver's version suffix on Unix.
+fn clang_cl_scan_deps(compiler: &Utf8Path) -> Option<Utf8PathBuf> {
+    let file = compiler.file_name()?.to_ascii_lowercase();
+    let (stem, exe) = split_exe(&file);
+    find_scanner(compiler, stem.strip_prefix("clang-cl")?, exe)
+}
+
+fn split_exe(file: &str) -> (&str, &str) {
+    file.strip_suffix(".exe")
+        .map_or((file, ""), |stem| (stem, ".exe"))
+}
+
+fn find_scanner(compiler: &Utf8Path, version: &str, exe: &str) -> Option<Utf8PathBuf> {
     let beside = compiler.with_file_name(format!("clang-scan-deps{version}{exe}"));
     let linked = compiler
         .canonicalize_utf8()
-        .map(|real| real.with_file_name(format!("clang-scan-deps{exe}")));
+        .map(|path| path.with_file_name(format!("clang-scan-deps{exe}")));
     std::iter::once(beside)
         .chain(linked)
         .find(|scanner| scanner.is_file())
@@ -192,11 +325,7 @@ mod tests {
         assert_eq!(support(&cl).unwrap().format, ModuleFormat::Msvc);
         assert!(support(&cl).and_then(tidy_module_support).is_err());
         cl.kind = CompilerKind::ClangCl;
-        assert!(
-            support(&cl)
-                .unwrap_err()
-                .ends_with("clang-cl (detected 19.34.31937)")
-        );
+        assert!(support(&cl).unwrap_err().contains("clang-cl 20"));
         cl.kind = CompilerKind::Msvc;
         cl.version.as_mut().unwrap().minor = Some(33);
         let old = support(&cl).unwrap_err();
@@ -206,6 +335,47 @@ mod tests {
         assert!(
             unknown.contains("could not read the MSVC version") && !unknown.contains("detected")
         );
+    }
+
+    #[test]
+    fn clang_cl_keeps_its_driver_mode_and_needs_the_same_llvm_release() {
+        let mut compiler = cabin_core::parse_cxx_version_output("clang version 20.1.8");
+        compiler.kind = CompilerKind::ClangCl;
+        let scanner = Utf8PathBuf::from("LLVM/bin/clang-scan-deps.exe");
+        let modules = clang_cl_support(&compiler, Some(scanner.clone())).unwrap();
+        assert_eq!(modules.format, ModuleFormat::ClangCl);
+        assert_eq!(modules.scanner.as_ref(), Some(&scanner));
+        assert!(modules.scan_compiler.is_none());
+        assert!(tidy_module_support(modules).is_ok());
+        assert!(clang_cl_support(&compiler, None).is_err());
+        let version = compiler.version.as_ref().unwrap();
+        let runner = crate::detect::test_support::FakeRunner::new();
+        assert!(check_scanner(&runner, &scanner, version).is_err());
+        for (text, status, expected) in [
+            ("LLVM version 20.1.8", 0, true),
+            ("LLVM version 20.1.8", 1, false),
+            ("LLVM version 20.1.7", 0, false),
+            ("LLVM version 21.1.8", 0, false),
+            ("unknown", 0, false),
+        ] {
+            let runner = crate::detect::test_support::FakeRunner::new().with(
+                scanner.as_std_path(),
+                &["--version"],
+                "clang-scan-deps\n",
+                text,
+                status,
+            );
+            let checked = check_scanner(&runner, &scanner, version);
+            assert_eq!(checked.is_ok(), expected);
+            if let Err(reason) = checked {
+                assert!(
+                    reason.contains("clang-cl 20.1.8") && reason.contains(scanner.as_str()),
+                    "{reason}"
+                );
+            }
+        }
+        compiler.version = None;
+        assert!(clang_cl_support(&compiler, Some(scanner)).is_err());
     }
 
     /// The scanner is found beside the compiler under the compiler's
@@ -222,6 +392,16 @@ mod tests {
             Some(utf8("bin/clang-scan-deps-18"))
         );
         assert_eq!(clang_scan_deps(&utf8("llvm/clang++")), None);
+        dir.child("bin/clang-scan-deps-20.exe").touch().unwrap();
+        assert_eq!(
+            clang_cl_scan_deps(&utf8("bin/CLANG-CL-20.EXE")),
+            Some(utf8("bin/clang-scan-deps-20.exe"))
+        );
+        dir.child("bin/clang-scan-deps-RC").touch().unwrap();
+        assert_eq!(
+            clang_scan_deps(&utf8("bin/clang++-RC")),
+            Some(utf8("bin/clang-scan-deps-RC"))
+        );
 
         dir.child("llvm/clang-scan-deps").touch().unwrap();
         #[cfg(unix)]
