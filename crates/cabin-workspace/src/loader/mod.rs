@@ -294,19 +294,19 @@ fn load_workspace_inner(
 /// Workspace-root facts collected before the load loop runs: the
 /// primary manifest set (root package plus expanded members), the
 /// excluded member paths, the raw `default-members` entries, the
-/// parsed shared `[workspace.<kind>-dependencies]` tables, and the
+/// parsed shared `[workspace.dependencies]` table, and the
 /// `[workspace]`-level language-standard defaults.
 struct WorkspaceRootScan {
     primary_manifest_paths: Vec<PathBuf>,
     excluded_member_paths: Vec<PathBuf>,
     default_members: Vec<String>,
-    workspace_deps: BTreeMap<DependencyKind, BTreeMap<String, DependencySource>>,
+    workspace_deps: BTreeMap<String, DependencySource>,
     workspace_standards: cabin_core::WorkspaceStandardDefaults,
 }
 
 /// Seed the primary-package set from the root manifest and, when a
 /// `[workspace]` table is present, expand member globs (rejecting
-/// nested workspaces) and parse the shared dependency tables.
+/// nested workspaces) and parse the shared dependency table.
 fn scan_workspace_root(
     root_manifest: &ParsedManifest,
     root_dir: &Path,
@@ -319,12 +319,9 @@ fn scan_workspace_root(
     }
 
     let mut default_members: Vec<String> = Vec::new();
-    // Keyed by kind: a `dep = { workspace = true }` resolves against
-    // the `[workspace.<kind>-dependencies]` table of its own kind.
     // Each entry stores only the `DependencySource`; the inheriting
     // dependency supplies its kind.
-    let mut workspace_deps: BTreeMap<DependencyKind, BTreeMap<String, DependencySource>> =
-        BTreeMap::new();
+    let mut workspace_deps: BTreeMap<String, DependencySource> = BTreeMap::new();
     // `[workspace]`-level standard defaults that members opt into
     // per field with `<field> = { workspace = true }`.  Literal
     // values only; absent fields stay `None` so an opt-in without a
@@ -345,18 +342,8 @@ fn scan_workspace_root(
         excluded_member_paths = excluded;
         default_members.clone_from(&workspace.default_members);
         workspace_standards = workspace.standards;
-        for (kind, table) in [
-            (DependencyKind::Normal, &workspace.dependencies),
-            (DependencyKind::Dev, &workspace.dev_dependencies),
-            (DependencyKind::Build, &workspace.build_dependencies),
-        ] {
-            if table.is_empty() {
-                continue;
-            }
-            let entry = workspace_deps.entry(kind).or_default();
-            for (name, req) in table {
-                entry.insert(name.clone(), parse_workspace_dep_source(name, req)?);
-            }
+        for (name, req) in &workspace.dependencies {
+            workspace_deps.insert(name.clone(), parse_workspace_dep_source(name, req)?);
         }
     }
     Ok(WorkspaceRootScan {

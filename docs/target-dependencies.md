@@ -62,7 +62,7 @@ selectable profile.  Full protocol in [`profiles.md`](profiles.md) and
 [`toolchains.md`](toolchains.md).
 
 `workspace = true` is **not** allowed inside a conditional table.  Workspace inheritance only flows
-through the unconditional `[workspace.<kind>-dependencies]` tables; mixing the two would allow a
+through the unconditional `[workspace.dependencies]` table; mixing the two would allow a
 single workspace key to silently mean different things on different hosts.  Use a workspace dep
 without a condition, or declare the dep directly inside the conditional table.
 

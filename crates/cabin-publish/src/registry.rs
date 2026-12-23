@@ -21,7 +21,7 @@ pub struct RegistryPublishWorkflow<'a> {
     /// the package metadata is written.  Standalone callers leave
     /// it as `None`.
     pub resolved_project: Option<cabin_core::Package>,
-    /// Raw `[workspace.<kind>-dependencies]` strings for archive
+    /// Raw `[workspace.dependencies]` strings for archive
     /// normalization.  Standalone callers pass the empty default.
     pub workspace_dep_requirements: cabin_core::WorkspaceDepRequirements,
     /// The `--new-revision` opt-in, threaded to the file-registry

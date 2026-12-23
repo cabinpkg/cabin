@@ -72,8 +72,8 @@ Read-side and write-side `CABIN_*` env vars mirror Cargo's `CARGO_*` shape (see
 ### Workspace inheritance
 
 Cabin adopts Cargo's per-field `{ workspace = true }` opt-in for shared workspace values: `dep = {
-workspace = true }` against `[workspace.dependencies]` / `[workspace.dev-dependencies]`, and the
-four language-standard fields (`c-standard`, `cxx-standard`, `interface-c-standard`,
+workspace = true }` against `[workspace.dependencies]` from each of the three dependency tables, and
+the four language-standard fields (`c-standard`, `cxx-standard`, `interface-c-standard`,
 `interface-cxx-standard`) against literals declared directly on `[workspace]`.  Cabin hosts the
 shared standard values on the `[workspace]` table itself rather than a Cargo-style
 `[workspace.package]` subtable.  A non-member local path dependency loaded inside a workspace

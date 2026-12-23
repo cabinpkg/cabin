@@ -1,7 +1,6 @@
 use crate::error::WorkspaceError;
 use cabin_core::{
-    DependencyKind, DependencySource, LanguageStandardSettings, StandardDeclaration,
-    WorkspaceStandardDefaults,
+    DependencySource, LanguageStandardSettings, StandardDeclaration, WorkspaceStandardDefaults,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -95,27 +94,25 @@ pub(crate) fn expand_workspace_members(
 }
 
 /// Resolve every `DependencySource::Workspace` entry on
-/// `package` by looking it up in the workspace table that matches
-/// each entry's [`DependencyKind`].  Returns a `Package` whose
-/// dependencies are entirely `Path` or `Version`.  References that
-/// have no matching workspace entry are surfaced as a clear
-/// kind-aware error.
+/// `package` by looking it up in `[workspace.dependencies]`.
+/// Returns a `Package` whose dependencies are entirely `Path` or
+/// `Version`.  A reference that has no workspace entry is an error
+/// naming the section that made it.
 pub(super) fn resolve_workspace_dependencies(
     mut package: cabin_core::Package,
-    workspace_deps: &BTreeMap<DependencyKind, BTreeMap<String, DependencySource>>,
+    workspace_deps: &BTreeMap<String, DependencySource>,
 ) -> Result<cabin_core::Package, WorkspaceError> {
     for dep in &mut package.dependencies {
         if !matches!(dep.source, DependencySource::Workspace) {
             continue;
         }
-        let table = workspace_deps.get(&dep.kind);
-        let resolved = table
-            .and_then(|t| t.get(dep.name.as_str()))
-            .ok_or_else(|| WorkspaceError::UnresolvedWorkspaceDependency {
+        let resolved = workspace_deps.get(dep.name.as_str()).ok_or_else(|| {
+            WorkspaceError::UnresolvedWorkspaceDependency {
                 dep_name: dep.name.as_str().to_owned(),
                 parent: package.name.as_str().to_owned(),
                 kind: dep.kind,
-            })?;
+            }
+        })?;
         dep.source = resolved.clone();
     }
     Ok(package)
@@ -220,7 +217,7 @@ fn inherit_standards(
 
 } // verus!
 
-/// Parse a `[workspace.<kind>-dependencies]` value into a
+/// Parse a `[workspace.dependencies]` value into a
 /// `DependencySource`.  Uses the existing manifest-side parser so
 /// requirement-string handling stays a single source of truth.
 pub(super) fn parse_workspace_dep_source(

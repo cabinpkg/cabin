@@ -181,12 +181,11 @@ Before archive bytes are written, the packager validates:
 - no declared dependency uses `{ workspace = true }` without workspace context.  A workspace member
   is packaged as resolved within its workspace, so the inherited requirement is baked into the
   canonical metadata and the archived `cabin.toml` is normalized: `{ workspace = true }` dependency
-  entries are rewritten to the literal requirement string from the matching
-  `[workspace.<kind>-dependencies]` table, in the workspace root's original spelling.  A marker-only
-  entry collapses to the bare-string form (`fmt = ">=10 <11"`); sibling keys such as `features` are
-  preserved.  A standalone `cabin package --manifest-path <member>/cabin.toml` (no workspace
-  context) errors with `dependency 'foo' uses workspace = true, but package metadata was generated
-  without workspace resolution`;
+  entries are rewritten to the literal requirement string from `[workspace.dependencies]`, in the
+  workspace root's original spelling.  A marker-only entry collapses to the bare-string form
+  (`fmt = ">=10 <11"`); sibling keys such as `features` are preserved.  A standalone `cabin package
+  --manifest-path <member>/cabin.toml` (no workspace context) errors with `dependency 'foo' uses
+  workspace = true, but package metadata was generated without workspace resolution`;
 - no `[package]`-level standard field uses `{ workspace = true }` without workspace context.  With
   workspace context, the inherited value is baked into the canonical metadata and the marker-bearing
   standard fields in the archived `cabin.toml` are rewritten to their resolved literals (see

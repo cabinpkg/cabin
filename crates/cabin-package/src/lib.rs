@@ -119,7 +119,7 @@ pub struct StagedPackage {
 /// which writes the archive into the registry, not the source tree).
 ///
 /// `workspace_dep_requirements` carries the workspace root's raw
-/// `[workspace.<kind>-dependencies]` strings so dependency
+/// `[workspace.dependencies]` strings so dependency
 /// `{ workspace = true }` markers in the on-disk manifest can be
 /// rewritten to the author's original requirement spelling.
 /// Standalone callers pass the empty default.
@@ -1126,11 +1126,7 @@ sources = ["src/main.cc"]
         let dir = TempDir::new().unwrap();
         write_dep_marker_package(&dir);
         let mut reqs = cabin_core::WorkspaceDepRequirements::default();
-        reqs.insert(
-            cabin_core::DependencyKind::Normal,
-            "fmt".to_owned(),
-            ">=10 <11".to_owned(),
-        );
+        reqs.insert("fmt".to_owned(), ">=10 <11".to_owned());
         let staged = stage_with_project(
             &dir.path().join("cabin.toml"),
             Some(dep_marker_override(&dir)),

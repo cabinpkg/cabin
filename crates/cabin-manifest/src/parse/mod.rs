@@ -97,28 +97,13 @@ pub struct WorkspaceTable {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub default_members: Vec<String>,
-    /// Shared `[workspace.dependencies]` (normal-kind) requirements
-    /// that members may opt into via `dep = { workspace = true }`
-    /// inside `[dependencies]`.  Stored as the original requirement
-    /// strings; `cabin-workspace` parses them at member load time.
+    /// Shared `[workspace.dependencies]` requirements that members
+    /// may opt into via `dep = { workspace = true }`; the section the
+    /// member writes that in decides the dependency kind.  Stored as
+    /// the original requirement strings; `cabin-workspace` parses them
+    /// at member load time.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependencies: BTreeMap<String, String>,
-    /// Shared `[workspace.dev-dependencies]`.  Members opt in via
-    /// `dep = { workspace = true }` inside `[dev-dependencies]`.
-    #[serde(
-        default,
-        rename = "dev-dependencies",
-        skip_serializing_if = "BTreeMap::is_empty"
-    )]
-    pub dev_dependencies: BTreeMap<String, String>,
-    /// Shared `[workspace.build-dependencies]`.  Members opt in via
-    /// `dep = { workspace = true }` inside `[build-dependencies]`.
-    #[serde(
-        default,
-        rename = "build-dependencies",
-        skip_serializing_if = "BTreeMap::is_empty"
-    )]
-    pub build_dependencies: BTreeMap<String, String>,
     /// Shared `[workspace]`-level language-standard defaults that
     /// members opt into per field with
     /// `<field> = { workspace = true }` on `[package]`.
@@ -855,8 +840,6 @@ fn workspace_table_from_raw(
         exclude: raw.exclude,
         default_members: raw.default_members,
         dependencies: raw.dependencies,
-        dev_dependencies: raw.dev_dependencies,
-        build_dependencies: raw.build_dependencies,
         standards,
     })
 }

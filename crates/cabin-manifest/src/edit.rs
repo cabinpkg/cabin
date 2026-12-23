@@ -43,9 +43,9 @@ pub enum EditError {
         field: &'static str,
     },
     /// A `{ workspace = true }` dependency marker had no matching
-    /// requirement in the workspace tables.  Indicates the package
+    /// requirement in the workspace table.  Indicates the package
     /// was staged without the workspace root's
-    /// `[workspace.<kind>-dependencies]` strings.
+    /// `[workspace.dependencies]` strings.
     #[error(
         "dependency `{name}` uses `workspace = true` but no workspace requirement was provided"
     )]
@@ -351,11 +351,7 @@ fn substitute_dependency_markers_in(
     requirements: &cabin_core::WorkspaceDepRequirements,
 ) -> Result<bool, EditError> {
     let mut changed = false;
-    for (header, kind) in [
-        ("dependencies", cabin_core::DependencyKind::Normal),
-        ("build-dependencies", cabin_core::DependencyKind::Build),
-        ("dev-dependencies", cabin_core::DependencyKind::Dev),
-    ] {
+    for header in ["dependencies", "build-dependencies", "dev-dependencies"] {
         let Some(table) = doc.get_mut(header).and_then(Item::as_table_like_mut) else {
             continue;
         };
@@ -365,7 +361,7 @@ fn substitute_dependency_markers_in(
             .map(|(key, _)| key.to_owned())
             .collect();
         for key in marker_keys {
-            let Some(requirement) = requirements.requirement(kind, &key) else {
+            let Some(requirement) = requirements.requirement(&key) else {
                 return Err(EditError::MissingWorkspaceDependency { name: key });
             };
             // Inspect first, then mutate: the re-insert branch
@@ -1134,12 +1130,10 @@ cxx-standard = "c++20"
         );
     }
 
-    fn dep_requirements(
-        entries: &[(cabin_core::DependencyKind, &str, &str)],
-    ) -> cabin_core::WorkspaceDepRequirements {
+    fn dep_requirements(entries: &[(&str, &str)]) -> cabin_core::WorkspaceDepRequirements {
         let mut out = cabin_core::WorkspaceDepRequirements::default();
-        for (kind, name, req) in entries {
-            out.insert(*kind, (*name).to_owned(), (*req).to_owned());
+        for (name, req) in entries {
+            out.insert((*name).to_owned(), (*req).to_owned());
         }
         out
     }
@@ -1153,7 +1147,7 @@ version = "0.1.0"
 [dependencies]
 fmt = { workspace = true }
 "#;
-        let reqs = dep_requirements(&[(cabin_core::DependencyKind::Normal, "fmt", "0.2")]);
+        let reqs = dep_requirements(&[("fmt", "0.2")]);
         let out = normalize_workspace_markers(
             text,
             &cabin_core::LanguageStandardSettings::default(),
@@ -1192,7 +1186,7 @@ version = "0.1.0"
 [dependencies]
 fmt = { workspace = true, features = ["color"] }
 "#;
-        let reqs = dep_requirements(&[(cabin_core::DependencyKind::Normal, "fmt", ">=10 <11")]);
+        let reqs = dep_requirements(&[("fmt", ">=10 <11")]);
         let out = normalize_workspace_markers(
             text,
             &cabin_core::LanguageStandardSettings::default(),
@@ -1210,36 +1204,51 @@ fmt = { workspace = true, features = ["color"] }
     }
 
     #[test]
-    fn normalize_dev_dependency_lookup_is_kind_specific() {
+    fn normalize_rewrites_one_requirement_in_every_dependency_table() {
         let text = r#"[package]
 name = "app"
 version = "0.1.0"
 
+[dependencies]
+gen = { workspace = true }
+
+[build-dependencies]
+gen = { workspace = true, targets = ["gen"] }
+
 [dev-dependencies]
+gen = "^1.2"
 gtest = { workspace = true }
 "#;
-        let wrong_kind = dep_requirements(&[(cabin_core::DependencyKind::Normal, "gtest", "^1")]);
-        let err = normalize_workspace_markers(
-            text,
-            &cabin_core::LanguageStandardSettings::default(),
-            &wrong_kind,
-        )
-        .unwrap_err();
-        assert_matches!(err, EditError::MissingWorkspaceDependency { ref name } if name == "gtest");
-        let right_kind = dep_requirements(&[(cabin_core::DependencyKind::Dev, "gtest", "^1")]);
+        let reqs = dep_requirements(&[("gen", "^1"), ("gtest", "^1.14")]);
         let out = normalize_workspace_markers(
             text,
             &cabin_core::LanguageStandardSettings::default(),
-            &right_kind,
+            &reqs,
         )
         .unwrap()
         .unwrap();
-        assert!(out.contains("gtest = \"^1\""), "got: {out}");
+        assert_eq!(
+            out,
+            r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+gen = "^1"
+
+[build-dependencies]
+gen = { version = "^1", targets = ["gen"] }
+
+[dev-dependencies]
+gen = "^1.2"
+gtest = "^1.14"
+"#
+        );
     }
 
     #[test]
     fn normalize_handles_dotted_and_header_table_dep_marker_spellings() {
-        let reqs = dep_requirements(&[(cabin_core::DependencyKind::Normal, "fmt", "0.2")]);
+        let reqs = dep_requirements(&[("fmt", "0.2")]);
         for text in [
             r#"[package]
 name = "app"
@@ -1286,7 +1295,7 @@ workspace = true
 name = "app"
 version = "0.1.0"
 "#;
-        let reqs = dep_requirements(&[(cabin_core::DependencyKind::Normal, "fmt", "0.2")]);
+        let reqs = dep_requirements(&[("fmt", "0.2")]);
         let out = normalize_workspace_markers(
             text,
             &cabin_core::LanguageStandardSettings::default(),
@@ -1317,7 +1326,7 @@ version = "0.1.0"
 [dependencies]
 fmt = { version = "1", workspace = false }
 "#;
-        let reqs = dep_requirements(&[(cabin_core::DependencyKind::Normal, "fmt", "0.2")]);
+        let reqs = dep_requirements(&[("fmt", "0.2")]);
         assert_eq!(
             normalize_workspace_markers(
                 text,
@@ -1345,7 +1354,7 @@ fmt = { workspace = true }
             )),
             ..Default::default()
         };
-        let reqs = dep_requirements(&[(cabin_core::DependencyKind::Normal, "fmt", "0.2")]);
+        let reqs = dep_requirements(&[("fmt", "0.2")]);
         let out = normalize_workspace_markers(text, &resolved, &reqs)
             .unwrap()
             .unwrap();
