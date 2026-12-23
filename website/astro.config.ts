@@ -4,6 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "astro/config";
 import rehypeAutolinkHeadings from "rehype-autolink-headings";
 import rehypeSlug from "rehype-slug";
+import { addAssetNotices, noticesFile } from "./src/lib/assetNotices";
 import { SITE_URL } from "./src/lib/constants";
 import { remarkDocsLinks } from "./src/lib/remark-docs-links";
 
@@ -18,7 +19,15 @@ const proxyToProduction = {
 export default defineConfig({
     site: SITE_URL,
     output: "static",
-    integrations: [sitemap()],
+    integrations: [
+        sitemap(),
+        {
+            name: "asset-notices",
+            hooks: {
+                "astro:build:done": ({ dir }) => addAssetNotices(dir),
+            },
+        },
+    ],
     // Prefetch in-site links (on hover/tap) so docs page-to-page navigation
     // feels instant. Uses <link rel="prefetch"> with a same-origin fetch
     // fallback, and the prefetch runtime is bundled as an external script —
@@ -70,6 +79,12 @@ export default defineConfig({
             // enhancer) are emitted as external files and the strict CSP
             // (`script-src 'self'`, no inline scripts) holds.
             assetsInlineLimit: 0,
+            license: { fileName: noticesFile },
+            rolldownOptions: {
+                output: {
+                    postBanner: `/*! See /${noticesFile} for third-party notices. */`,
+                },
+            },
         },
         // Dev-server-only (`astro dev`; Vite server options never reach the
         // static build): forward the registry routes mounted on the website

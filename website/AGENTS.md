@@ -66,7 +66,7 @@ directory.
   `npm run lint`, `npm test`, and `npm run build:fixtures`.
 - `npm run build:fixtures` runs type checking, then the Astro build and
   `npm run verify` once per catalog state. The verify scripts check the
-  generated output for CSP, docs links, progressive independence, and
-  meaningful script-less content, with package-page expectations taken from
-  the catalog the build read. `npm run build`, the deploy build, does the same
+  generated output for CSP, docs links, progressive independence,
+  meaningful script-less content, and third-party notice links, with
+  package-page expectations taken from the catalog the build read. `npm run build`, the deploy build, does the same
   for the live catalog into `dist/`.
