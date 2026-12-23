@@ -1,0 +1,42 @@
+name: macOS
+
+# Not a required check. rust.yml's macOS leg is paused while GitHub's
+# hosted macOS runners are short of capacity, so main's tests run there
+# once a day: https://github.com/orgs/community/discussions/211885
+# Delete this file when that leg resumes.
+on:
+  schedule:
+    # GitHub starts these runs hours late. This time aims at the early UTC
+    # hours, when its macOS runners are easiest to get.
+    - cron: "11 18 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
+        with:
+          cache: false
+          rustflags: ""
+      # llvm@20 ships preinstalled, but keg-only.
+      - name: Put the preinstalled LLVM tools on the path
+        run: echo "$(brew --prefix llvm@20)/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: cargo check --workspace --all-targets --locked --verbose
+      - name: Run Tests
+        run: cargo test --workspace --all-targets --all-features --locked --no-fail-fast --verbose -- --show-output
+        env:
+          RUST_BACKTRACE: "1"
