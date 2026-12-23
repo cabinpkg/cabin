@@ -3,7 +3,7 @@
 //! margin under every extraction cap.
 //!
 //! This runs on every platform CI builds (the workspace test job is
-//! a matrix over Linux, macOS, and Windows), which is what covers the
+//! a matrix over them), which is what covers the
 //! platform-specific half of extraction: Windows resolves `..`,
 //! drive prefixes, and `\` differently from POSIX, so the path rules
 //! must hold on both.

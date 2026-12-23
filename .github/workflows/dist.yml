@@ -47,12 +47,9 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
 
-          - target: aarch64-apple-darwin
-            runner: macos-26
-
           - target: aarch64-pc-windows-msvc
             runner: windows-11-vs2026-arm
-    steps:
+    steps: &build
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
@@ -91,6 +88,18 @@ jobs:
           path: ${{ env.PACKAGE_PATH }}
           archive: false
           if-no-files-found: error
+
+  # A release needs this binary too. Pull requests and merge groups skip
+  # it while GitHub's hosted macOS runners are short of capacity:
+  # https://github.com/orgs/community/discussions/211885
+  # To resume there, move the target back into `binaries`.
+  binaries-macos:
+    if: github.ref_type == 'tag'
+    runs-on: macos-26
+    strategy:
+      matrix:
+        target: [aarch64-apple-darwin]
+    steps: *build
 
   # Branch protection pins this instead of `binaries`, whose skip on
   # a cancelled run or a failed gate would read green. `always()`,
