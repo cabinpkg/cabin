@@ -117,7 +117,12 @@ jobs:
         os:
           - ubuntu-24.04
           - ubuntu-24.04-arm
-          - macos-26
+          # GitHub cancels a job that waits 15 minutes for a macOS runner,
+          # and in the queue that ejects the entry. Its arm64 pool runs
+          # short, the Intel one is another. The pull request's run needs
+          # arm64, which Cabin ships; the group's repeats the suite on the
+          # merged tree, and no macOS code here depends on the architecture.
+          - ${{ github.event_name == 'merge_group' && 'macos-26-intel' || 'macos-26' }}
           - windows-2025-vs2026
           - windows-11-vs2026-arm
 
