@@ -19,7 +19,6 @@ use cabin_driver::join_args;
 use crate::error::NinjaError;
 #[cfg(verus_only)]
 use crate::escape::{bad, has_bad};
-use crate::trusted::unquotable_argument;
 
 verus! {
 
@@ -277,7 +276,7 @@ fn contains_nul(arg: &str) -> (nul: bool)
 /// quoting Ninja needs on Windows, where it launches commands with no
 /// shell.
 ///
-/// Returns [`NinjaError::UnquotableArgument`] for an argument
+/// Returns [`NinjaError::UnquotableArgument`] for the first argument
 /// containing a NUL byte (which cannot appear in a Windows command
 /// line), matching `shell_join`'s contract.
 ///
@@ -305,7 +304,13 @@ pub fn windows_join(args: &[String]) -> (r: Result<String, NinjaError>)
                     ==> forall|actual: Seq<Seq<char>>| #[trigger] command_splits_to(out@, actual)
                         ==> actual == arg_texts(args@)
             },
-            Err(_) => exists|i: int| 0 <= i < args@.len() && has_nul((#[trigger] args@[i])@),
+            Err(error) => error matches NinjaError::UnquotableArgument(arg)
+                && exists|i: int| {
+                    &&& 0 <= i < args@.len()
+                    &&& has_nul((#[trigger] args@[i])@)
+                    &&& arg@ == args@[i]@
+                    &&& forall|j: int| 0 <= j < i ==> !has_nul(#[trigger] args@[j]@)
+                },
         },
 {
     let mut i = 0;
@@ -316,7 +321,7 @@ pub fn windows_join(args: &[String]) -> (r: Result<String, NinjaError>)
         decreases args.len() - i,
     {
         if contains_nul(&args[i]) {
-            return Err(unquotable_argument(&args[i]));
+            return Err(NinjaError::UnquotableArgument(args[i].clone()));
         }
         i += 1;
     }
@@ -352,3 +357,16 @@ pub fn windows_join(args: &[String]) -> (r: Result<String, NinjaError>)
 }
 
 } // verus!
+
+#[cfg(test)]
+mod tests {
+    use std::assert_matches;
+
+    use super::*;
+
+    #[test]
+    fn reports_the_first_argument_with_a_nul() {
+        let args = ["cl", "", "src/one\0.c", "two\0.cpp"].map(String::from);
+        assert_matches!(windows_join(&args), Err(NinjaError::UnquotableArgument(arg)) if arg == args[2]);
+    }
+}

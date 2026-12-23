@@ -1,10 +1,16 @@
 use std::path::PathBuf;
 
 use thiserror::Error;
+use vstd::prelude::*;
 
 /// Errors produced while serializing a [`cabin_build::BuildGraph`] as Ninja
 /// or as `compile_commands.json`.
 #[derive(Debug, Error)]
+#[verus_verify(
+    external_derive(Display),
+    external_derive(Error),
+    external_derive(From)
+)]
 pub enum NinjaError {
     #[error("failed to write {path}", path = path.display())]
     Io {
