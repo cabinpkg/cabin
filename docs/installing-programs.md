@@ -159,6 +159,8 @@ What the files do not say:
 - A define, `link-libs` name, or framework name that holds `$`, `\`, `[`, `]`, `#`, or a control
   character, or ends in a space, stops the installation, since the two files cannot both hold it
   as data.
+- Defines and link names that would make a line of a pkg-config file longer than 32 KiB stop the
+  installation, since pkg-config does not read such a line as one.
 - pkgconf prints a `(` or `)` of a define as it is, so a Makefile that hands the flags to a shell
   again has to quote them.
 - freedesktop's `pkg-config` splits the paths of a root whose path holds a space; pkgconf does not.

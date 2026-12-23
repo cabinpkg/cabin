@@ -160,6 +160,10 @@ pub enum Error {
         "`{library}` cannot be installed: neither a CMake package nor a pkg-config file can hold `{value}`"
     )]
     Unheld { library: String, value: String },
+    #[error(
+        "`{library}` cannot be installed: the `{field}` line of its pkg-config file would be longer than 32 KiB, which pkg-config does not read as one line"
+    )]
+    LineTooLong { library: String, field: String },
     #[error("{} is not named in UTF-8", .0.display())]
     NotUtf8(PathBuf),
     #[error("{} and {} would both be installed as `{to}`", first.display(), second.display())]
