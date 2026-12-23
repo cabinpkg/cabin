@@ -153,9 +153,13 @@ itself holds no sessions and no secrets.
 ### Static search
 
 `/search` is a static page. In the browser it reads `q`, `page`, and `perPage`
-from the URL, fetches `/packages.json`, searches package names and latest
-versions with Fuse.js, and renders pagination links by updating the query
-string. The browser calls no remote package API.
+from the URL, fetches `/packages.json`, and renders pagination links by updating
+the query string. The browser calls no remote package API.
+
+Results and header suggestions list packages whose name or latest version
+matches first, using Fuse.js. Packages whose name, description and keywords
+together contain every search term follow. The description and keywords are the
+latest version's [catalog fields](../docs/manifest.md#catalog-fields).
 
 Every package is also linked in the page itself: the first page of cards, then
 a "More packages" list. Readers without JavaScript browse that list, and it
@@ -170,7 +174,8 @@ Each package gets these statically generated routes:
   version number for a permalink, even for a single-version package.
 - `/packages/<group>/<name>/<version>` renders that exact version.
   Both detail pages show the packaging revision separately from the
-  version and link the same package ZIP the viewer reads.
+  version and link the same package ZIP the viewer reads. They show the
+  description and keywords that version declares.
 - `/packages/<group>/<name>/<version>/source` is that version's source
   viewer.
 

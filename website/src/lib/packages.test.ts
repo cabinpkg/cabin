@@ -16,6 +16,8 @@ function record(version: string): PackageRecord {
         manifest: { dependencies: [], features: null },
         upstream: null,
         license: null,
+        description: null,
+        keywords: [],
     };
 }
 

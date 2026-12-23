@@ -19,6 +19,9 @@ export function createPackageSearch(
     packages: PackageListItem[],
 ): PackageSearch {
     const fuse = new Fuse(packages, SEARCH_OPTIONS);
+    const texts = packages.map(({ name, description, keywords }) =>
+        [name, description, ...keywords].join(" ").toLowerCase(),
+    );
 
     function search(query: string): PackageListItem[] {
         const normalizedQuery = query.trim();
@@ -26,7 +29,18 @@ export function createPackageSearch(
             return packages;
         }
 
-        return fuse.search(normalizedQuery).map((result) => result.item);
+        // Fuzzy name and version hits come first.  Descriptions match only
+        // literally: fuzzy matching finds "zlib" in every "library".
+        const hits = new Set(
+            fuse.search(normalizedQuery).map((result) => result.item),
+        );
+        const terms = normalizedQuery.toLowerCase().split(/\s+/);
+        for (const [index, text] of texts.entries()) {
+            if (terms.every((term) => text.includes(term))) {
+                hits.add(packages[index]);
+            }
+        }
+        return [...hits];
     }
 
     function suggestions(query: string, limit: number): PackageListItem[] {

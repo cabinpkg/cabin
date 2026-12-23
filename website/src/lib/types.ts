@@ -11,6 +11,9 @@ export interface PackageRecord {
     upstream: PackageUpstream | null;
     // The SPDX license expression, when the version declares one.
     license: string | null;
+    // One line of plain text, when the version declares one.
+    description: string | null;
+    keywords: string[];
 }
 
 // Declared provenance for a package built from an upstream release: the
@@ -26,6 +29,8 @@ export interface PackageListItem {
     name: string;
     version: string;
     href: string;
+    description: string | null;
+    keywords: string[];
 }
 
 export type PackageSearchIndexItem = PackageListItem;

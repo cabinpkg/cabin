@@ -28,6 +28,16 @@ const { package: item } = Astro.props;
                     v<span data-result-version>{item?.version}</span>
                 </p>
             </div>
+            {(!item || item.description) && (
+                <p class="mt-1 line-clamp-2 text-ink-soft" data-result-description>
+                    {item?.description}
+                </p>
+            )}
+            {(!item || item.keywords.length > 0) && (
+                <p class="mt-2 font-mono text-sm text-ink-muted" data-result-keywords>
+                    {item?.keywords.join(", ")}
+                </p>
+            )}
         </div>
     </div>
 </Card>

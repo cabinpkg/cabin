@@ -175,10 +175,16 @@ function createPackageCard(pack: PackageListItem): Node {
     }
 
     card.href = pack.href;
-    const name = card.querySelector("[data-result-name]");
-    const version = card.querySelector("[data-result-version]");
-    if (name) name.textContent = pack.name;
-    if (version) version.textContent = pack.version;
+    for (const [field, text] of [
+        ["name", pack.name],
+        ["version", pack.version],
+        ["description", pack.description],
+        ["keywords", pack.keywords.join(", ")],
+    ]) {
+        const element = card.querySelector(`[data-result-${field}]`);
+        if (text) element?.replaceChildren(text);
+        else element?.remove();
+    }
 
     return card;
 }

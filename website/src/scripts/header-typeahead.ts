@@ -227,7 +227,9 @@ async function loadPackageSuggest(): Promise<SuggestFn> {
         search.suggestions(query, limit).map((pack) => ({
             href: pack.href,
             title: pack.name,
-            meta: `v${pack.version}`,
+            meta: [`v${pack.version}`, pack.description]
+                .filter(Boolean)
+                .join(" · "),
         }));
 }
 

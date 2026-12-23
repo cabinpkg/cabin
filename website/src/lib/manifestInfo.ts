@@ -202,7 +202,7 @@ function optional(value: unknown, type: "boolean" | "string"): boolean {
     return value === undefined || typeof value === type;
 }
 
-function isStringList(value: unknown): value is string[] {
+export function isStringList(value: unknown): value is string[] {
     return (
         Array.isArray(value) &&
         value.every((entry) => typeof entry === "string")
