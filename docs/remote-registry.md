@@ -1168,7 +1168,8 @@ named by numeric GitHub id and must be an account the registry already knows, an
 additions stop at a daily limit (code `scope_rate_limited`).  The caller's session and ownership must
 still stand when an addition or removal is written.  Membership is registry data:
 authorization never asks GitHub again, so a later change on GitHub, such as losing an
-organization's admin role, changes no membership.
+organization's admin role, changes no membership.  The dashboard lists the packages an account
+created only in scopes it is still a member of.
 
 ## Notification address
 

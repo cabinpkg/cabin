@@ -874,3 +874,20 @@ fn a_yank_needs_a_live_token_and_a_membership() {
         assert_eq!(changed, 0, "{lapse}");
     }
 }
+
+/// The session listing holds the packages a user created in the scopes
+/// it is a member of: user 2 created `alpha/pkg` and `beta/pkg`, and is
+/// a member of `alpha` only.
+#[test]
+fn the_user_listing_is_of_current_memberships_only() {
+    let conn = migrated_connection();
+    seed_scope_collision(&conn);
+    let listed = rows(
+        &conn,
+        &format!(
+            "SELECT scope FROM ({})",
+            sql::LIST_USER_PACKAGES.replace("?1", "2")
+        ),
+    );
+    assert_eq!(listed, [r#"Text("alpha")"#]);
+}

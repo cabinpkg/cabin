@@ -850,11 +850,12 @@ struct PackageVersionRecord {
     is_current: i64,
 }
 
-/// `GET /api/v1/user/packages`: the packages the user created, every
-/// version's verification and yanked state included. Each package is
-/// listed under its canonical `<scope>/<name>` name. The ORDER BY keeps
-/// the payload deterministic and the rows grouped by name for
-/// [`user_api::packages_json`]; versions run newest first.
+/// `GET /api/v1/user/packages`: the packages the user created in scopes
+/// it is still a member of, every version's verification and yanked
+/// state included. Each package is listed under its canonical
+/// `<scope>/<name>` name. The ORDER BY keeps the payload deterministic
+/// and the rows grouped by name for [`user_api::packages_json`];
+/// versions run newest first.
 async fn list_packages(db: &D1Database, user_id: i64) -> worker::Result<Response> {
     let records: Vec<PackageVersionRecord> = db
         .prepare(sql::LIST_USER_PACKAGES)
