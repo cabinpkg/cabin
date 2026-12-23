@@ -1063,9 +1063,8 @@ pub(crate) struct PublishArgs {
     /// back to the `[registry] index-url` config setting.  Requires
     /// `-Z remote-registry`; the staged archive and metadata are
     /// uploaded to the API origin the registry's `config.json`
-    /// declares.  Combines with `--dry-run` (which reads the registry
-    /// and writes nothing to it); `--output-dir` then names the
-    /// staging directory.
+    /// declares.  Combines with `--dry-run` (which writes nothing to
+    /// the registry); `--output-dir` then names the staging directory.
     #[arg(long, value_name = "URL", conflicts_with = "registry_dir")]
     pub index_url: Option<String>,
 
