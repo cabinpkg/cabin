@@ -34,6 +34,20 @@ pub enum EditError {
         /// The offending table header.
         table: &'static str,
     },
+    /// A conditional table already declares the dependency.  Per kind,
+    /// a package declares a name once, whatever the conditions.
+    #[error(
+        "`{name}` is already declared in `[target.'{condition}'.{table}]`, and `[{table}]` cannot \
+         declare it again; edit that entry"
+    )]
+    DeclaredConditionally {
+        /// The dependency's name.
+        name: String,
+        /// The condition of the table that declares it.
+        condition: String,
+        /// The header of the table the edit was for.
+        table: &'static str,
+    },
     /// A `{ workspace = true }` standard marker had no resolved
     /// value to substitute.  Indicates the package was staged
     /// without being loaded through `cabin-workspace`.
@@ -118,13 +132,31 @@ pub fn parse_document(text: &str) -> Result<DocumentMut, EditError> {
 ///
 /// # Errors
 /// Returns [`EditError::NotATable`] when the target table header is
-/// present but does not hold a table.
+/// present but does not hold a table, and
+/// [`EditError::DeclaredConditionally`] when a `[target.'cfg(..)']` table
+/// of the same kind has the name.  Looking for that reads the `toml_edit`
+/// document, which Verus has no model of;
+/// `upsert_refuses_a_name_that_a_conditional_table_declares` covers it.
 pub fn upsert_dependency(
     doc: &mut DocumentMut,
     table: DepTable,
     dep: &NewDependency,
 ) -> Result<(), EditError> {
     let header = table.header();
+    let targets = doc.get("target").and_then(Item::as_table_like);
+    for (condition, tables) in targets.into_iter().flat_map(|targets| targets.iter()) {
+        if tables
+            .get(header)
+            .and_then(|it| it.get(&dep.name))
+            .is_some()
+        {
+            return Err(EditError::DeclaredConditionally {
+                name: dep.name.clone(),
+                condition: condition.to_owned(),
+                table: header,
+            });
+        }
+    }
     if doc.get(header).is_none() {
         // A freshly created table renders its header flush against the
         // preceding line; a blank-line prefix matches the spacing cabin
@@ -835,6 +867,34 @@ version = "0.1.0"
             },
             "expected NotATable, got {err:?}"
         );
+    }
+
+    /// The parser refuses a second declaration of one kind, whatever its
+    /// condition, so writing one would leave a manifest nothing loads.
+    #[test]
+    fn upsert_refuses_a_name_that_a_conditional_table_declares() {
+        for text in [
+            r#"[target.'cfg(windows)'.dependencies]
+"example/a" = "1"
+"#,
+            r#"[target.'cfg(windows)']
+dependencies = { "example/a" = "1" }
+"#,
+        ] {
+            let mut doc = parse_document(text).unwrap();
+            let dep = registry_dep("example/a", "^2");
+            let err = upsert_dependency(&mut doc, DepTable::Normal, &dep).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "`example/a` is already declared in `[target.'cfg(windows)'.dependencies]`, and \
+                 `[dependencies]` cannot declare it again; edit that entry"
+            );
+            assert_eq!(doc.to_string(), text);
+
+            // Each kind of dependency declares it on its own.
+            upsert_dependency(&mut doc, DepTable::Dev, &dep).unwrap();
+            assert!(doc.to_string().contains("[dev-dependencies]"));
+        }
     }
 
     #[test]
