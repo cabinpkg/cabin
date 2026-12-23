@@ -12,6 +12,12 @@ interface Props {
 }
 
 const { package: pack, versions, currentVersion } = Astro.props;
+
+const linkRows = {
+    repository: { label: "Repository", icon: "code" },
+    homepage: { label: "Home page", icon: "home" },
+    documentation: { label: "Documentation", icon: "book" },
+} as const;
 ---
 
 <aside class="contents lg:flex lg:flex-col lg:gap-6">
@@ -75,6 +81,34 @@ const { package: pack, versions, currentVersion } = Astro.props;
             </div>
         </dl>
     </Card>
+
+    {
+        pack.links.length > 0 && (
+            <Card class="p-6">
+                <h2 class="mb-4 text-lg font-bold">Links</h2>
+                <dl class="space-y-4">
+                    {pack.links.map(({ kind, url }) => (
+                        <div>
+                            <dt class="mb-1 flex items-center gap-2 text-ink-muted">
+                                <Icon name={linkRows[kind].icon} class="h-4 w-4" />
+                                {linkRows[kind].label}
+                            </dt>
+                            <dd class="wrap-anywhere text-sm">
+                                <a
+                                    href={url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    class="font-medium text-steel hover:text-steel-bright"
+                                >
+                                    {url}
+                                </a>
+                            </dd>
+                        </div>
+                    ))}
+                </dl>
+            </Card>
+        )
+    }
 
     <div data-package-downloads data-package={pack.name} hidden>
         <Card class="p-6">

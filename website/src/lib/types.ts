@@ -8,9 +8,16 @@ export interface PackageRecord {
     revision: string;
     // Dependency and feature declarations (src/lib/manifestInfo.ts).
     manifest: PackageManifestInfo;
+    links: PackageLink[];
     upstream: PackageUpstream | null;
     // The SPDX license expression, when the version declares one.
     license: string | null;
+}
+
+export interface PackageLink {
+    // The catalog field that declares it.
+    kind: "repository" | "homepage" | "documentation";
+    url: string;
 }
 
 // Declared provenance for a package built from an upstream release: the

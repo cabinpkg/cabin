@@ -447,6 +447,17 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
                     linksTo("Package ZIP", archive),
                     "Package ZIP downloads this version's archive",
                 );
+                for (const field of [
+                    "repository",
+                    "homepage",
+                    "documentation",
+                ]) {
+                    const url = record[field];
+                    detail.expect(
+                        url === undefined || linksTo(url, url),
+                        `links this version's ${field}`,
+                    );
+                }
             }
             // Each version's viewer is JS-only by design: it ships its
             // frame hidden, and a script-less visitor keeps the way

@@ -109,6 +109,7 @@ function packageRecord(name: string, entry: unknown): PackageRecord {
         version: entry.version,
         revision: entry.revision,
         manifest: versionManifestInfo(entry, context),
+        links: links(entry, context),
         upstream: upstream(entry.upstream, context),
         license: license(entry.license, context),
     };
@@ -135,10 +136,31 @@ function upstream(value: unknown, context: string): PackageUpstream | null {
     ) {
         throw new Error(`Malformed upstream block in ${context}.`);
     }
-    // Rendered as a link, so only an https URL may become an href; the
-    // registry already refuses anything else at publish.
-    if (new URL(value.url).protocol !== "https:") {
-        throw new Error(`The upstream URL of ${context} is not https.`);
+    return {
+        archiveUrl: httpsUrl(value.url, "upstream", context),
+        checksum: value.checksum,
+    };
+}
+
+function links(
+    entry: Record<string, unknown>,
+    context: string,
+): PackageRecord["links"] {
+    return (["repository", "homepage", "documentation"] as const).flatMap(
+        (kind) => {
+            const url = entry[kind];
+            return url === undefined
+                ? []
+                : [{ kind, url: httpsUrl(url, kind, context) }];
+        },
+    );
+}
+
+// Rendered as a link, so only an https URL may become an href; the
+// registry already refuses anything else at publish.
+function httpsUrl(value: unknown, what: string, context: string): string {
+    if (typeof value !== "string" || new URL(value).protocol !== "https:") {
+        throw new Error(`The ${what} URL of ${context} is not https.`);
     }
-    return { archiveUrl: value.url, checksum: value.checksum };
+    return value;
 }
