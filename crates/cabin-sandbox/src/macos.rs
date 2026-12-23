@@ -17,7 +17,10 @@
 //! outside the sandbox (where each file it has open or mapped lies, and
 //! the command line and environment it was started with, among it), and
 //! what reaches outside it: shared memory and semaphores,
-//! launchd jobs, Apple events, `open`, and every Mach service but
+//! launchd jobs, Apple events, `open`, devices opened through `IOKit`
+//! (neither a file nor a Mach service is in between; `iokit*` leaves out
+//! `iokit-open-service`, without which the driver's own code still answers
+//! the request), and every Mach service but
 //! logging, notifications, and user lookup (daemons such as the
 //! keychain's or the DNS resolver would otherwise act on the program's
 //! behalf).  It then re-allows the granted paths, the metadata alone
@@ -169,6 +172,8 @@ fn profile(
 (deny ipc-posix-shm*)
 (deny ipc-posix-sem*)
 (deny ipc-sysv*)
+(deny iokit*)
+(deny iokit-open-service)
 (deny signal)
 (allow signal (target same-sandbox))
 (deny mach-priv-task-port)
