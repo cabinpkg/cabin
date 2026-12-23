@@ -200,6 +200,9 @@ mod enforced {
                 };
                 report(verb, errno(rc.min(0)));
             }
+            // Open a connection to the driver of the `IOKit` class `arg`.
+            #[cfg(target_os = "macos")]
+            "driver" => report(verb, open_driver(arg)),
             // Attach the System V segment `arg`.
             #[cfg(unix)]
             "shm" => {
@@ -779,6 +782,56 @@ mod enforced {
         match errno(rc) {
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => Ok(()),
             result => result,
+        }
+    }
+
+    /// Open a user client of the driver of the class `class` and close
+    /// it again, asking nothing of it.
+    #[cfg(target_os = "macos")]
+    fn open_driver(class: &str) -> std::io::Result<()> {
+        type Matching = unsafe extern "C" fn(*const libc::c_char) -> *mut libc::c_void;
+        type Find = unsafe extern "C" fn(u32, *mut libc::c_void) -> u32;
+        type Open = unsafe extern "C" fn(u32, u32, u32, *mut u32) -> i32;
+        type Close = unsafe extern "C" fn(u32) -> i32;
+        unsafe extern "C" {
+            static mach_task_self_: libc::mach_port_t;
+        }
+        /// `kIOReturnNotPermitted`.
+        const NOT_PERMITTED: i32 = 0xe000_02e2_u32.cast_signed();
+        // Loaded here, not linked: linking `IOKit` loads CoreFoundation
+        // into every probe, which adds to its environment.
+        let path = c"/System/Library/Frameworks/IOKit.framework/IOKit";
+        // SAFETY: valid C string.
+        let iokit = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW) };
+        assert!(!iokit.is_null());
+        let symbol = |name: &std::ffi::CStr| {
+            // SAFETY: a loaded library and a valid C string.
+            let found = unsafe { libc::dlsym(iokit, name.as_ptr()) };
+            assert!(!found.is_null(), "{name:?}");
+            found
+        };
+        let class = std::ffi::CString::new(class).unwrap();
+        let mut connection = 0;
+        // SAFETY: each symbol has its `IOKitLib.h` signature; the C string
+        // and out-pointer are valid; 0 is the default main port, and the
+        // lookup consumes the matching dictionary.
+        unsafe {
+            let matching =
+                std::mem::transmute::<*mut libc::c_void, Matching>(symbol(c"IOServiceMatching"));
+            let find = std::mem::transmute::<*mut libc::c_void, Find>(symbol(
+                c"IOServiceGetMatchingService",
+            ));
+            let open = std::mem::transmute::<*mut libc::c_void, Open>(symbol(c"IOServiceOpen"));
+            let close = std::mem::transmute::<*mut libc::c_void, Close>(symbol(c"IOServiceClose"));
+            let service = find(0, matching(class.as_ptr()));
+            match open(service, mach_task_self_, 0, &raw mut connection) {
+                0 => {
+                    close(connection);
+                    Ok(())
+                }
+                NOT_PERMITTED => Err(std::io::ErrorKind::PermissionDenied.into()),
+                status => Err(std::io::Error::other(format!("IOServiceOpen: {status:#x}"))),
+            }
         }
     }
 
@@ -2041,6 +2094,31 @@ mod enforced {
                     "{action}"
                 );
             }
+        }
+    }
+
+    /// Every Mac has both drivers.  The power management root opens to any
+    /// user.  The platform expert turns every caller away with another
+    /// error, so `PermissionDenied` means it was not asked.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn drivers_are_not_opened() {
+        for (class, unconfined) in [
+            ("IOPMrootDomain", "ok"),
+            ("IOPlatformExpertDevice", "Other"),
+        ] {
+            let action = format!("driver:{class}");
+            let control = probe_command(&action).output().unwrap();
+            let control = String::from_utf8_lossy(&control.stdout).into_owned();
+            assert!(
+                control.contains(&format!("driver: {unconfined}")),
+                "{action} unconfined: {control}"
+            );
+            assert_eq!(
+                confine(&action, &[], &[]).unwrap().outcome("driver"),
+                "PermissionDenied",
+                "{action}"
+            );
         }
     }
 
