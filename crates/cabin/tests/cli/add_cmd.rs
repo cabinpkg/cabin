@@ -163,7 +163,7 @@ version = "0.1.0"
     let manifest = dir.path().join("packages/app/cabin.toml");
     let before = fs::read_to_string(&manifest).unwrap();
 
-    let mut cases = vec![
+    let cases = [
         (".", "packages/greet", "../greet"),
         ("packages/app", "../greet", "../greet"),
         ("packages/app/src", "../../greet/.", "../greet"),
@@ -175,7 +175,7 @@ version = "0.1.0"
     #[cfg(unix)]
     let absolute = elsewhere.path().join("ws/packages/greet");
     #[cfg(unix)]
-    {
+    let cases = {
         use std::os::unix::fs::symlink;
         symlink(dir.path(), elsewhere.path().join("ws")).unwrap();
         symlink(
@@ -184,9 +184,12 @@ version = "0.1.0"
         )
         .unwrap();
         symlink(elsewhere.path(), dir.path().join("vendor")).unwrap();
-        cases.push((".", "vendor/greet", "../../vendor/greet"));
-        cases.push((".", absolute.to_str().unwrap(), "../greet"));
-    }
+        let links = [
+            (".", "vendor/greet", "../../vendor/greet"),
+            (".", absolute.to_str().unwrap(), "../greet"),
+        ];
+        [&cases[..], &links].concat()
+    };
     for (cwd, path, written) in cases {
         fs::write(&manifest, &before).unwrap();
         cabin()
