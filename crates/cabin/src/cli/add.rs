@@ -35,7 +35,8 @@ pub(crate) struct AddArgs {
     pub dev: bool,
 
     /// Features to enable on the dependency.  Repeatable and/or
-    /// comma-separated (`--features a,b`).
+    /// comma-separated (`--features a,b`).  An entry that stays a
+    /// registry or a path dependency keeps the features it lists.
     #[arg(long, value_name = "FEATURES")]
     pub features: Vec<String>,
 
