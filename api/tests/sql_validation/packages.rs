@@ -891,3 +891,59 @@ fn the_user_listing_is_of_current_memberships_only() {
     );
     assert_eq!(listed, [r#"Text("alpha")"#]);
 }
+
+/// Reading a package's served revisions costs work linear in its
+/// revision rows.
+#[test]
+fn served_revision_reads_grow_linearly_with_the_revisions() {
+    let steps = |count: u32, versions: bool, ties: bool| {
+        let conn = migrated_connection();
+        conn.execute_batch(
+            "INSERT INTO users (id, created_at) VALUES (2, '2026-07-18T00:00:00.000Z');
+             INSERT INTO scopes (name, proof_provider, proof_account_id, claimed_at)
+               VALUES ('alpha', 'github', '1', '2026-07-18T00:00:00.000Z');
+             INSERT INTO packages (scope, name, created_at, created_by)
+               VALUES ('alpha', 'pkg', '2026-07-18T00:00:00.000Z', 2);",
+        )
+        .expect("seed the package");
+        for i in 0..count {
+            let version = format!("1.0.{}", if versions { i } else { 0 });
+            let revision = format!("{i:016x}");
+            let published_at = format!("2026-07-18T{:06}", if ties { 0 } else { i });
+            conn.execute(
+                "INSERT OR IGNORE INTO versions (scope, name, version) \
+                 VALUES ('alpha', 'pkg', ?1)",
+                [&version],
+            )
+            .expect("seed the version");
+            conn.execute(
+                "INSERT INTO revisions (scope, name, version, revision, checksum, \
+                 metadata_json, published_at, archive_size, published_by, verification, \
+                 archived_at) \
+                 VALUES ('alpha', 'pkg', ?1, ?2, ?2, '{}', ?3, 1, 2, 'verified', \
+                         '2026-07-19T00:00:00.000Z')",
+                rusqlite::params![version, revision, published_at],
+            )
+            .expect("seed the revision");
+        }
+        let mut statement = conn
+            .prepare(sql::CURRENT_REVISIONS_BY_PACKAGE)
+            .expect("prepare the package read");
+        let mut rows = statement.query(["alpha", "pkg"]).expect("run");
+        let mut served = 0;
+        while rows.next().expect("row").is_some() {
+            served += 1;
+        }
+        drop(rows);
+        assert_eq!(served, if versions { count } else { 1 });
+        statement.get_status(rusqlite::StatementStatus::VmStep)
+    };
+    for (versions, ties) in [(false, false), (false, true), (true, false)] {
+        let [small, medium, large] = [100, 200, 300].map(|count| steps(count, versions, ties));
+        // Equal increments, with slack far below one more pass.
+        assert!(
+            large - medium <= (medium - small) * 11 / 10,
+            "{versions} {ties}: {small} {medium} {large}"
+        );
+    }
+}
