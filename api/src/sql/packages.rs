@@ -194,18 +194,20 @@ statements! {
          AND archived_at IS NOT NULL";
 
     /// The verified versions whose stored `dependencies` map contains
-    /// the canonical `<scope>/<name>` key in `?1`: a `json_each` walk
-    /// over every verified row's `metadata_json` per call. That full
-    /// scan is acceptable: at current scale it sits well inside the D1
-    /// budget the breaker watches (`d1_rows_read_day`), and the upgrade
-    /// path - a publish-maintained dependents table, the crates.io
-    /// approach - is to be taken only if that metric warns, not
-    /// preemptively. Dependent packages are visible by construction: a
-    /// verified matching version is itself the dependent's visibility.
+    /// the canonical `<scope>/<name>` key in `?1`: a keyed lookup in
+    /// every verified row's `metadata_json` per call. A scalar lookup
+    /// keeps rows read independent of the map's size. `?1` goes into a
+    /// quoted path label, so it holds neither `"` nor `\`, which the
+    /// route grammars guarantee. That full scan is acceptable: at
+    /// current scale it sits well inside the D1 budget the breaker
+    /// watches (`d1_rows_read_day`), and the upgrade path - a
+    /// publish-maintained dependents table, the crates.io approach - is
+    /// to be taken only if that metric warns, not preemptively.
+    /// Dependent packages are visible by construction: a verified
+    /// matching version is itself the dependent's visibility.
     REVERSE_DEPENDENCIES =
         "SELECT scope, name, version, published_at FROM current_revisions \
-         WHERE EXISTS (SELECT 1 FROM json_each(current_revisions.metadata_json, \
-                       '$.dependencies') WHERE json_each.key = ?1)";
+         WHERE json_type(metadata_json, '$.dependencies.\"' || ?1 || '\"') IS NOT NULL";
 
     /// The session packages listing: every *revision* of every package
     /// the user created, deterministically ordered, each with its
