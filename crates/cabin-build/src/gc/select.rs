@@ -385,11 +385,40 @@ fn by_age(ages: &[u64], picked: Vec<usize>) -> (sorted: Vec<usize>)
     sorted
 }
 
+/// Every stamp is within the age limit, even before grouping aliases.
+/// A stamp ahead of the clock is still fresh.
+pub open spec fn all_recent(e: Seq<(&str, u64)>, now: u64, max_age: u64) -> bool {
+    forall|i: int| 0 <= i < e.len() ==> now <= (#[trigger] e[i]).1 as int + max_age
+}
+
+/// A size limit always needs file sizes. Without one, only an old
+/// stamp can make file identity matter to collection.
+pub fn needs_metadata(
+    e: &[(&str, u64)], now: u64, max_age: u64, budget: Option<u64>,
+) -> (needed: bool)
+    ensures
+        needed == (budget is Some || !all_recent(e@, now, max_age)),
+{
+    if budget.is_some() {
+        return true;
+    }
+    for entry in seen: e
+        invariant
+            forall|i: int| 0 <= i < seen.index() ==> now <= (#[trigger] e@[i]).1 as int + max_age,
+    {
+        if now.saturating_sub(entry.1) > max_age {
+            return true;
+        }
+    }
+    false
+}
+
 /// The age of every entry's file, and the positions unused for more than
 /// `max_age` days, in removal order.  Nothing selected shares a file with
 /// a use within `max_age`.
 pub fn unused(e: &[(&str, u64)], now: u64, max_age: u64) -> (res: (Vec<u64>, Vec<usize>))
     ensures
+        all_recent(e@, now, max_age) ==> res.1.len() == 0,
         res.0.len() == e.len(),
         forall|i: int| 0 <= i < e.len() ==> #[trigger] res.0[i] == file_age(e@, now, i),
         forall|k: int| 0 <= k < res.1.len() ==> #[trigger] res.1[k] < e.len(),
@@ -451,6 +480,11 @@ pub fn unused(e: &[(&str, u64)], now: u64, max_age: u64) -> (res: (Vec<u64>, Vec
             sorted[q],
         ) by {
             assert(before(ages@, sorted[p], sorted[q]) == Ordering::Less);
+        }
+        if all_recent(e@, now, max_age) && sorted.len() > 0 {
+            let j = sorted[0] as int;
+            assert(same_file(e@, j, j));
+            assert(ago(e@, now, j) > max_age);
         }
     }
     (ages, sorted)

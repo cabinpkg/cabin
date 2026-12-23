@@ -533,11 +533,7 @@ pub fn collect(req: &CollectRequest<'_>) -> Result<CollectReport, GcError> {
     let mut links = Vec::new();
     #[cfg(unix)]
     let mut repeated = BTreeSet::new();
-    if req.policy.max_size.is_some()
-        || entries
-            .iter()
-            .any(|&(_, day)| state.index.saturating_sub(day) > max_age)
-    {
+    if select::needs_metadata(&entries, state.index, max_age, req.policy.max_size) {
         // A new spelling can connect two groups, one by case and one
         // by file identity (including short names on mounted volumes).
         let mut folded = BTreeMap::new();
