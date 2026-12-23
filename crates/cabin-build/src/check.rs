@@ -1489,6 +1489,7 @@ mod tests {
             arguments: vec![],
             link_libs: vec![],
             frameworks: vec![],
+            rerun_stamp: None,
             description: format!("LINK {exe}"),
         })
     }

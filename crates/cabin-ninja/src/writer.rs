@@ -1419,6 +1419,7 @@ mod tests {
             arguments: vec![],
             link_libs: vec![],
             frameworks: vec![],
+            rerun_stamp: None,
             description: "LINK /abs/build/hello".into(),
         })
     }
@@ -2730,6 +2731,7 @@ mod tests {
             arguments: vec!["/DEBUG".into()],
             link_libs: vec!["ws2_32".into()],
             frameworks: vec![],
+            rerun_stamp: None,
             description: "LINK C:/b/$app.exe".into(),
         });
         let body = render_with_inline_limit(

@@ -16,6 +16,7 @@
 //! so after such a compaction they compile once more.
 
 use anyhow::{Context as _, Result};
+use cabin_build::BuildScriptOutput;
 use camino::{Utf8Path, Utf8PathBuf};
 
 use super::build_prep::{
@@ -243,6 +244,7 @@ pub(crate) fn run(
                     )
                 })?;
             }
+            report.insert(script.name().to_owned(), BuildScriptOutput::default());
             outputs[usize::from(script.build_context)].extend(
                 report
                     .into_iter()

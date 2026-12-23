@@ -181,6 +181,8 @@ predicate does not match, so `--profile static` does not receive the flag.
 
 Cabin passes `ldflags` verbatim to the selected compiler driver's link command.  The build succeeds
 only if that driver supports `-static` and static versions of every required library are available.
+A file they name, such as a linker script, needs a build script that
+[watches it](build-scripts.md#a-file-the-linker-reads).
 
 ### `link-libs`
 

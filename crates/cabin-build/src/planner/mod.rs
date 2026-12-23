@@ -128,17 +128,24 @@ pub struct BuildScript {
     pub flags: ResolvedProfileFlags,
 }
 
+/// [`BuildScript::name`] of the script preparing units of the build
+/// context, or of the target context.
+#[must_use]
+pub fn script_name(build_context: bool) -> &'static str {
+    if build_context {
+        "build script (build machine)"
+    } else {
+        "build script"
+    }
+}
+
 impl BuildScript {
     /// What names the script beside its package: in
     /// [`BuildGraph::target_outputs`], where its executable is, and in
     /// diagnostics.  The space keeps it apart from every target name.
     #[must_use]
     pub fn name(&self) -> &'static str {
-        if self.build_context {
-            "build script (build machine)"
-        } else {
-            "build script"
-        }
+        script_name(self.build_context)
     }
 
     /// The entry of [`crate::layout::BUILD_SCRIPT_DIR`], in the package's
@@ -223,7 +230,9 @@ pub struct PlanRequest<'a> {
     /// (`build_context`) has any: a script runs on the build machine.
     pub build_scripts: &'a [BuildScript],
     /// What the build scripts that have run reported for this plan's
-    /// context, keyed by `graph.packages` index and target name.
+    /// context, keyed by `graph.packages` index and target name.  Each
+    /// that has run also has an entry under its own name
+    /// ([`script_name`]).
     pub build_script_outputs: &'a HashMap<(usize, String), BuildScriptOutput>,
     /// Absolute [`crate::layout::platform_dir`] of the target context's
     /// platform, which a build-context plan shares; the profile's
@@ -1513,6 +1522,10 @@ fn emit_actions(
                     }
                 }
                 let rpath = dirs;
+                let script_ran = req
+                    .build_script_outputs
+                    .contains_key(&(tid.0, script_name(req.build_context).to_owned()));
+                let follows = lowering::link_follows_script(ldflags, script.is_some(), script_ran);
                 let link = LinkAction {
                     linker: driver_path.to_path_buf(),
                     target: req.clang_target.clone(),
@@ -1525,6 +1538,8 @@ fn emit_actions(
                     arguments: link_arguments,
                     link_libs,
                     frameworks,
+                    rerun_stamp: follows
+                        .then(|| script_dir.join(crate::layout::BUILD_SCRIPT_STAMP)),
                     description: format!("LINK {exe_path}"),
                 };
                 // A dependent's link takes the import library, and no

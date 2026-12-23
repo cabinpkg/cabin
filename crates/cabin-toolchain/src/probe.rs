@@ -314,6 +314,7 @@ fn probe_in(
         arguments: request.link_flags.clone(),
         link_libs: request.link_libs.clone(),
         frameworks: Vec::new(),
+        rerun_stamp: None,
         description: String::new(),
     });
     let argv = cabin_driver::lower(toolchain.dialect, &link)?.command;

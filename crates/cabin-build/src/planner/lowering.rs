@@ -457,6 +457,18 @@ fn reverse_postorder<T: Copy + Eq + std::hash::Hash>(
 
 verus! {
 
+/// Whether a link of a package runs again whenever the package's build
+/// script has.  `ldflags` can name a file Cabin does not see, such as a
+/// linker script, so a link that takes any does.  `of_script`, the link
+/// of the script itself, comes before the run and never waits for it.
+pub(super) fn link_follows_script(
+    ldflags: &[String], of_script: bool, script_ran: bool,
+) -> (follows: bool)
+    ensures follows == (ldflags@.len() > 0 && !of_script && script_ran),
+{
+    !ldflags.is_empty() && !of_script && script_ran
+}
+
 /// Keep the identity at each position of the reverse postorder. The
 /// graph's indices distinguish nodes even if their values coincide.
 spec fn projects<T>(

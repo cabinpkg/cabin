@@ -699,6 +699,10 @@ pub struct LinkAction {
     /// `-framework <name>` after `link_libs`.  The planner fills it
     /// only for Apple platforms, which MSVC never targets.
     pub frameworks: Vec<String>,
+    /// A file written anew whenever this link has to run again though
+    /// nothing its command names has changed.  The command does not name
+    /// it.
+    pub rerun_stamp: Option<Utf8PathBuf>,
     /// Human-readable description (`LINK app`).
     pub description: String,
 }
