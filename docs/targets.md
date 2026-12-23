@@ -602,8 +602,8 @@ enumeration; they reach the build graph in three ways:
 
 - `cabin test` selects every `test` target in the selected packages, or only the named ones when
   `--test <NAME>` is given, builds the chosen test executables, and runs them;
-- `cabin build` and `cabin check` take the ones `--test <NAME>` and `--example <NAME>` name, and
-  `cabin run --example <NAME>` builds and runs one example;
+- `cabin build` and `cabin check` take the ones `--test <NAME>` and `--example <NAME>` name, or
+  every one with `--all-targets`, and `cabin run --example <NAME>` builds and runs one example;
 - any `test` or `example` target may appear in another target's `target.<X>.deps`, in which case it
   is pulled into the build closure as a transitive dependency.
 
@@ -614,6 +614,13 @@ each flag may be repeated, and they combine.  `--lib` names a `library`, `shared
 `--exclude`), every package declaring it builds it, and a name that no selected package declares
 with that kind is an error.  On `cabin test`, `--test <NAME>` selects individual `test` targets the same way (see
 [`testing.md`](testing.md)).
+
+`--all-targets` on `cabin build` and `cabin check` selects every target of the selected packages,
+tests and examples included, and takes precedence over the flags that name targets.  It selects no
+further packages: combine it with `--workspace` for every member.  It enables no features either,
+though the dev dependencies it activates can request some, as under `cabin test`.  A target whose
+`required-features` are off is still skipped, and when that leaves no target, the command fails and
+names the missing features.  Tests are built, not run.
 
 This keeps `cabin build` predictable: a package can ship tests and examples without forcing every
 consumer's CI to build them.

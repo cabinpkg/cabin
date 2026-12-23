@@ -213,9 +213,9 @@ Only dev-only target kinds (`test`, `example`) may list dev dependencies in `dep
 
 `cabin build` continues to ignore `[dev-dependencies]`, so ordinary production builds remain
 unaffected; only a `cabin build`, `cabin check`, or `cabin run` that names a test or an example
-(`--test <NAME>`, `--example <NAME>`) activates them, as `cabin test` does.  Dev-dep activation
-never propagates: a transitive package's own `[dev-dependencies]`
-stay declaration-only even under `cabin test`.
+(`--test <NAME>`, `--example <NAME>`), or a build or check with `--all-targets`, activates them, as
+`cabin test` does.  Dev-dep activation never propagates: a transitive package's own
+`[dev-dependencies]` stay declaration-only even under `cabin test`.
 
 ## Lockfile behavior
 
@@ -229,7 +229,8 @@ stay declaration-only even under `cabin test`.
 
 Because `cabin test` includes `[dev-dependencies]` in resolution, projects that have never run
 `cabin test` may need one un-`--locked` invocation to add dev-deps to the lockfile.  The same holds
-for a `cabin build`, `cabin check`, or `cabin run` that names a test or an example.
+for a `cabin build`, `cabin check`, or `cabin run` that names a test or an example, and for
+`--all-targets`.
 
 ## What `cabin test` is *not*
 
