@@ -890,14 +890,15 @@ fn relative_to(build_dir: &Path, product: &Utf8Path) -> Option<String> {
 }
 
 /// Whether every `/`-separated name in `rel` is one plain path
-/// component on this platform.  Windows parses `C:x` as a drive prefix,
-/// and pushing one replaces the whole path.
+/// component on this platform, with no separator of its own.  Windows
+/// parses `C:x` as a drive prefix, and pushing one replaces the whole
+/// path.
 fn is_valid_relative(rel: &str) -> bool {
     rel.split('/').all(|name| {
         let mut components = Path::new(name).components();
         matches!(
             (components.next(), components.next()),
-            (Some(Component::Normal(_)), None)
+            (Some(Component::Normal(part)), None) if part == name
         )
     })
 }
