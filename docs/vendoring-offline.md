@@ -13,8 +13,17 @@ cabin build  --offline --index-path ./vendor   # build with no network
 cabin fetch  --offline --index-path ./vendor   # populate the cache offline
 ```
 
-On main, use `--include-dev` to prepare for offline tests from a local index.  Use the same
-package and feature selection for both commands.  Cabin 0.18.0 lacks this flag.
+`cabin vendor` reads the same [index sources](package-index.md#index-sources) as `cabin fetch`:
+`--index-path`, `--index-url`, the `[registry]` config setting, or else the
+[default registry](remote-registry.md#the-default-registry).  Vendoring from a URL is on main;
+Cabin 0.18.0 vendors only from a local index.
+
+```sh
+cabin vendor --locked --index-url https://index.example.com
+```
+
+On main, use `--include-dev` to prepare for offline tests.  Use the same package and feature
+selection for both commands.  Cabin 0.18.0 lacks this flag.
 
 ```sh
 cabin vendor --include-dev --index-path ./index
@@ -61,8 +70,14 @@ current revision only, so each vendored entry takes `license` from the vendored 
 `cabin.toml`, and a superseded revision's entry carries no `upstream`: a recipe is rebuilt from
 the pin in its own manifest.
 
+The metadata written for each package comes from the index document that resolution read, so a
+package published while `cabin vendor` runs cannot mix into the directory.  Vendoring the same
+lockfile from a registry's directory and from its URL writes the same files.
+
 Every archive is re-verified against the checksum recorded in the source index; a checksum mismatch
-surfaces as an explicit error and never overwrites the destination.
+surfaces as an explicit error and never overwrites the destination.  The vendor directory is
+written only after every archive has been fetched and verified, so a failed download leaves it as
+it was.
 
 A [recipe](artifacts.md#recipes) is vendored unchanged, together with the upstream archive its
 manifest pins, which is held to that pin in the same way.  A build that reads the vendor directory
@@ -91,26 +106,23 @@ dev dependencies and unrelated workspace members unless you select those package
 
 | Flag         | Lockfile       | Artifact cache | Vendor directory          | Network / HTTP index source |
 | ------------ | -------------- | -------------- | ------------------------- | --------------------------- |
-| (default)    | written        | populated      | written                   | HTTP index rejected; upstream archives only |
-| `--locked`   | required, kept | populated      | written                   | HTTP index rejected; upstream archives only |
+| (default)    | written        | populated      | written                   | allowed                     |
+| `--locked`   | required, kept | populated      | written                   | allowed                     |
 | `--frozen`   | required, kept | not populated  | written (explicit output) | not used; HTTP index rejected |
 | `--offline`  | written        | populated      | written                   | **forbidden** |
 
 `--locked` and `--frozen` require a lockfile
 [when `cabin resolve --locked` requires one](lockfile.md#cabin-resolve---locked).
 
-"Upstream archives only" is the one download a local index leaves: the upstream archive a
-[recipe](artifacts.md#recipes) pins, when neither the artifact cache nor the index directory holds
-it.  `--frozen` and `--offline` never download it, so with either flag `cabin vendor` fails for a
-recipe whose upstream archive is in neither place - under `--frozen`, in the cache.
+A local index leaves one download: the upstream archive a [recipe](artifacts.md#recipes) pins, when
+neither the artifact cache nor the index directory holds it.  `--frozen` and `--offline` never
+download it, so with either flag `cabin vendor` fails for a recipe whose upstream archive is in
+neither place - under `--frozen`, in the cache.
 
-`cabin vendor` reads per-package metadata from a local file-registry index so the documents it
-copies into the vendor directory are byte-stable.  The rule applies to the index source left after
-`[source-replacement]`: `--index-path`, `[registry] index-path`, or a `[registry] index-url` that a
-`[source-replacement]` entry maps to a local `index-path` all vendor.  When the replacement chain
-ends at an HTTP URL, `cabin vendor` refuses before any network attempt; it never vendors from an
-HTTP index.  Under `--offline` a configured `index-url` is refused before replacement applies, as
-for every other command, so pass the local index with `--index-path` instead.
+The network rules apply to the index source left after `[source-replacement]`, and a URL they
+refuse is refused before any request.  Under `--offline` a configured `index-url` is refused even
+when a replacement maps it to a local `index-path`, as for every other command, so pass the local
+index with `--index-path` instead.
 
 `cabin vendor --frozen` is the documented "rebuild a vendor directory from the existing artifact
 cache without touching the lockfile or refreshing the cache" flow.  The vendor directory is the
@@ -179,8 +191,7 @@ environment policy.
 | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | `--offline forbids network access, but the resolved index source is the URL …` | A `[registry] index-url` config setting is active.                         | Pass `--index-path <vendor-dir>` or remove the URL setting from the active config.        |
 | `--offline forbids network access, but no index source is configured, so versioned dependencies would resolve through the default registry …` | Nothing names an index, so the default hosted registry applies.            | Pass `--index-path <vendor-dir>` (a `cabin vendor` output) and re-run.                     |
-| `cabin vendor requires a local index source …`                                 | The index source left after `[source-replacement]` is a URL.                | Pass `--index-path`, map the URL to a local `index-path` with `[source-replacement]`, or fix the offending entry. |
+| `cannot use --index-url with --frozen …`                                        | The index source left after `[source-replacement]` is a URL.                | Pass `--index-path`, or use `--locked` to keep the lockfile and allow the network.        |
 | `vendor directory already contains <path> with checksum sha256:… which does not match …` | A previous run left a stale archive on disk.                               | Delete the file the message names and re-run. |
 | `refusing to vendor through symlink <path> inside the vendor directory …`       | A symlink inside the vendor directory, or a default `vendor/` that is itself a symlink (for example one a checkout shipped). | Remove the symlink and re-run.  To vendor into a symlinked directory on purpose, name it with `--vendor-dir`. |
 | `checksum mismatch while vendoring …`                                           | The artifact in the cache no longer matches the index's recorded checksum. | Clear the cache (`--cache-dir <new-dir>`) or refresh the index, then re-run `cabin vendor`. |
-| `vendoring requires the source index to expose <name>'s metadata at …`          | The local `--index-path` is missing per-package metadata.                  | Re-publish the package with `cabin publish --registry-dir <dir>` so the file appears.       |

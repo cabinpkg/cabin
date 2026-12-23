@@ -583,82 +583,153 @@ sources = ["src/lib.cc"]
     );
 }
 
-/// Vendor's local-index rule applies to the `[source-replacement]`
-/// chain's terminal source: a configured `index-url` replaced by a
-/// local index vendors, one left alone or replaced by another URL is
-/// refused, and `--offline` still refuses the configured URL before
-/// replacement - all without a request to either URL.
+/// `cabin vendor` reads the index left after `[source-replacement]`,
+/// a URL or a directory, from whichever kind the config names.  Under
+/// `--offline` or `--frozen` a URL is refused before any request, on
+/// either side of the replacement.
 #[test]
-fn vendor_requires_a_local_terminal_after_source_replacement() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    let server = std::sync::Arc::new(
-        tiny_http::Server::http("127.0.0.1:0").expect("bind tiny_http on loopback"),
-    );
-    let url = format!(
-        "http://{}",
-        server.server_addr().to_ip().expect("loopback addr")
-    );
-    let hits = std::sync::Arc::new(AtomicUsize::new(0));
-    let server_for_thread = std::sync::Arc::clone(&server);
-    let hits_for_thread = std::sync::Arc::clone(&hits);
-    let thread = std::thread::spawn(move || {
-        while let Ok(req) = server_for_thread.recv() {
-            hits_for_thread.fetch_add(1, Ordering::SeqCst);
-            let _ = req.respond(tiny_http::Response::empty(404));
-        }
-    });
-
+fn vendor_follows_source_replacement_to_either_kind_of_index() {
     let dir = TempDir::new().unwrap();
-    stage_fmt_index(dir.path());
-    stage_consumer_project(&dir.path().join("proj"));
+    let index = stage_fmt_index(dir.path());
+    let proj = dir.path().join("proj");
+    stage_consumer_project(&proj);
+    let server = crate::sparse_http::TestServer::serve(index);
+    let url = server.url();
     // `../index` resolves against the config file's directory.
     let home = dir.path().join("home");
-    let vendor = |config: &str, offline: bool| {
+    let vendor = |config: &str, flags: &[&str]| {
         assert_fs::fixture::ChildPath::new(home.join("config.toml"))
-            .write_str(&format!(
-                r#"[registry]
-index-url = "{url}/index"
-
-[source-replacement]
-{config}
-"#
-            ))
+            .write_str(config)
             .unwrap();
-        let mut cmd = cabin_with_config();
-        cmd.arg("vendor");
-        if offline {
-            cmd.arg("--offline");
-        }
-        cmd.arg("--manifest-path")
-            .arg(dir.path().join("proj/cabin.toml"))
+        let _ = fs::remove_dir_all(proj.join("vendor"));
+        cabin_with_config()
+            .arg("vendor")
+            .args(flags)
+            .arg("--manifest-path")
+            .arg(proj.join("cabin.toml"))
             .arg("--cache-dir")
             .arg(dir.path().join("cache"))
             .env("CABIN_CONFIG_HOME", &home)
             .assert()
     };
-    let to_local = format!("\"{url}/index\" = {{ index-path = \"../index\" }}");
-    vendor("", false)
-        .failure()
-        .stderr(predicate::str::contains(format!(
-            "the resolved index source is the URL `{url}/index`"
-        )));
-    vendor(&to_local, false).success();
-    assert!(dir.path().join("proj/vendor/packages/fmt.json").is_file());
-    vendor(&to_local, true)
-        .failure()
-        .stderr(predicate::str::contains("--offline forbids network access"));
-    vendor(
-        &format!("\"{url}/index\" = {{ index-url = \"{url}/mirror\" }}"),
-        false,
+    let vendored = || proj.join("vendor/packages/fmt.json").is_file();
+    let direct = format!("[registry]\nindex-url = \"{url}\"\n");
+    let to_local =
+        format!("{direct}[source-replacement]\n\"{url}\" = {{ index-path = \"../index\" }}\n");
+    // Replacement keys match as written, so this path is absolute.
+    let elsewhere = dir.path().join("elsewhere");
+    let to_url = format!(
+        r"[registry]
+index-path = '{0}'
+[source-replacement]
+'{0}' = {{ index-url = '{url}' }}
+",
+        elsewhere.display()
+    );
+
+    vendor(&to_local, &[]).success();
+    assert!(vendored());
+    for (config, flag, reason) in [
+        (&direct, "--offline", "--offline forbids network access"),
+        (&to_local, "--offline", "--offline forbids network access"),
+        (&to_url, "--offline", "`[source-replacement]` redirected"),
+        (&direct, "--frozen", "with --frozen"),
+        (&to_url, "--frozen", "with --frozen"),
+    ] {
+        vendor(config, &[flag])
+            .failure()
+            .stderr(predicate::str::contains(reason));
+        assert!(!vendored());
+    }
+    assert!(server.requests().is_empty(), "{:?}", server.requests());
+
+    fs::remove_dir_all(dir.path().join("cache")).unwrap();
+    for config in [&direct, &to_url] {
+        vendor(config, &[]).success();
+        assert!(vendored());
+    }
+    assert!(!server.requests().is_empty());
+}
+
+/// A vendor directory written over sparse HTTP is all a cold machine
+/// needs: with the registry gone and an empty cache, a locked offline
+/// build and test run from it.  The closure takes a dependency only a
+/// feature enables, whose document is read after the first solve, and
+/// the C++ test's own dev dependency.
+#[test]
+fn an_http_vendor_replays_a_build_and_a_test_with_the_registry_gone() {
+    use crate::optional_dependencies_and_features::{publish_c_lib, write_registry_feature_chain};
+
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    publish_c_lib(
+        dir.path(),
+        "devonly",
+        r#"
+[target.devonly]
+type = "library"
+sources = ["src/devonly.c"]
+include-dirs = ["include"]
+c-standard = "c11""#,
+        "int devonly_value(void) { return 7; }\n",
+    );
+    let manifest = write_registry_feature_chain(
+        dir.path(),
+        r#""acme/bbb" = { version = "^1", features = ["withc"] }"#,
+        r#"
+[dev-dependencies]
+"acme/devonly" = "^1"
+
+[target.check]
+type = "test"
+sources = ["src/check.cc"]
+cxx-standard = "c++17"
+deps = ["acme/aaa", "acme/devonly"]
+"#,
+    );
+    fs::write(
+        dir.path().join("app/src/check.cc"),
+        r#"extern "C" {
+#include "aaa.h"
+#include "devonly.h"
+}
+int main() { return aaa_value() == devonly_value() ? 0 : 1; }
+"#,
     )
-    .failure()
-    .stderr(predicate::str::contains(format!(
-        "`[source-replacement]` redirected the index to the URL `{url}/mirror`"
-    )));
-    assert_eq!(hits.load(Ordering::SeqCst), 0, "no request to either URL");
-    server.unblock();
-    let _ = thread.join();
+    .unwrap();
+
+    let registry = dir.path().join("registry");
+    let vendor = dir.path().join("vendor");
+    let server = crate::sparse_http::TestServer::serve(registry.clone());
+    cabin()
+        .args(["vendor", "--include-dev", "--index-url", server.url()])
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--cache-dir")
+        .arg(dir.path().join("stage"))
+        .arg("--vendor-dir")
+        .arg(&vendor)
+        .assert()
+        .success();
+    let lockfile = dir.path().join("app/cabin.lock");
+    let locked = fs::read(&lockfile).unwrap();
+    drop(server);
+    fs::remove_dir_all(registry).unwrap();
+
+    for command in ["build", "test"] {
+        cabin()
+            .args([command, "--locked", "--offline", "--manifest-path"])
+            .arg(&manifest)
+            .arg("--index-path")
+            .arg(&vendor)
+            .arg("--cache-dir")
+            .arg(dir.path().join(format!("{command}-cache")))
+            .arg("--build-dir")
+            .arg(dir.path().join(format!("{command}-build")))
+            .assert()
+            .success();
+    }
+    assert_eq!(fs::read(&lockfile).unwrap(), locked);
 }
 
 /// `config.json` may name any packages directory: a registry that

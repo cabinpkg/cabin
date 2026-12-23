@@ -273,7 +273,7 @@ fmt = ">=10"
 /// Publish a C library `acme/<short>` from `root/src-<short>` into the
 /// `root/registry` file registry.  `extra` lands after `[package]`;
 /// `body` is the library's single source file.
-fn publish_c_lib(root: &Path, short: &str, extra: &str, body: &str) {
+pub(crate) fn publish_c_lib(root: &Path, short: &str, extra: &str, body: &str) {
     let pkg_root = root.join(format!("src-{short}"));
     assert_fs::fixture::ChildPath::new(pkg_root.join("cabin.toml"))
         .write_str(&format!(
@@ -305,7 +305,11 @@ license = "MIT"
 /// is what enables bbb's optional `acme/ccc`.  `aaa_edge` is aaa's
 /// declaration of `acme/bbb`.  `app` depends on aaa and checks the
 /// value ccc returns; `app_extra` is appended to its manifest.
-fn write_registry_feature_chain(root: &Path, aaa_edge: &str, app_extra: &str) -> PathBuf {
+pub(crate) fn write_registry_feature_chain(
+    root: &Path,
+    aaa_edge: &str,
+    app_extra: &str,
+) -> PathBuf {
     publish_c_lib(
         root,
         "ccc",

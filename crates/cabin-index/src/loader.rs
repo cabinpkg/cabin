@@ -72,6 +72,7 @@ impl std::fmt::Debug for SourceContext<'_> {
 pub struct FileIndex {
     root: PathBuf,
     packages_dir: PathBuf,
+    keep_documents: bool,
 }
 
 impl FileIndex {
@@ -101,7 +102,15 @@ impl FileIndex {
         Ok(Self {
             root: path.to_path_buf(),
             packages_dir,
+            keep_documents: false,
         })
+    }
+
+    /// Whether each entry read keeps its [`IndexEntry::document`].
+    #[must_use]
+    pub fn keep_documents(mut self, keep: bool) -> Self {
+        self.keep_documents = keep;
+        self
     }
 
     /// The directory the index was opened at.
@@ -112,8 +121,7 @@ impl FileIndex {
 
     /// Where `name`'s document lives: `<name>.json` or
     /// `<scope>/<name>.json` under the packages directory.
-    #[must_use]
-    pub fn package_path(&self, name: &PackageName) -> PathBuf {
+    fn package_path(&self, name: &PackageName) -> PathBuf {
         let mut path = self.packages_dir.clone();
         path.extend(name.scope());
         path.push(format!("{}.json", name.base_name()));
@@ -137,7 +145,7 @@ impl FileIndex {
         if scope.is_none() && base == "config" && self.packages_dir == self.root {
             return Ok(None);
         }
-        match load_package_file(&self.package_path(name), scope) {
+        match load_package_file(&self.package_path(name), scope, self.keep_documents) {
             Err(IndexError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
                 Ok(None)
             }
@@ -220,7 +228,11 @@ fn load_registry_config(root: &Path) -> Result<PathBuf, IndexError> {
     Ok(root.join(raw.packages))
 }
 
-fn load_package_file(path: &Path, scope: Option<&str>) -> Result<IndexEntry, IndexError> {
+fn load_package_file(
+    path: &Path,
+    scope: Option<&str>,
+    keep_document: bool,
+) -> Result<IndexEntry, IndexError> {
     let body = std::fs::read_to_string(path).map_err(|source| IndexError::Io {
         path: path.to_path_buf(),
         source,
@@ -243,12 +255,14 @@ fn load_package_file(path: &Path, scope: Option<&str>) -> Result<IndexEntry, Ind
     let parent_dir = path
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    parse_package_entry(
+    let mut entry = parse_package_entry(
         &body,
         Some(&hint),
         &SourceContext::LocalDir(&parent_dir),
         Some(path),
-    )
+    )?;
+    entry.document = keep_document.then_some(body);
+    Ok(entry)
 }
 
 /// Parse one `<name>.json` package-index document.
@@ -389,6 +403,7 @@ pub fn parse_package_entry(
     Ok(IndexEntry {
         name: package_name,
         versions,
+        document: None,
     })
 }
 

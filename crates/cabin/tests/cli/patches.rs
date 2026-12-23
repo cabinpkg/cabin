@@ -1226,55 +1226,6 @@ fmt = "10.2.1"
 }
 
 #[test]
-fn vendor_rejects_index_path_redirected_to_url_via_source_replacement() {
-    // `cabin vendor` requires a local index source, but a
-    // `[source-replacement]` path → URL rewrite would bypass
-    // the pre-check the same way it bypassed `--offline`.
-    // The post-replacement vendor check must refuse the URL
-    // terminal and blame source-replacement.
-    let parent = TempDir::new().unwrap();
-    let root = parent.path().join("app");
-    write_root_manifest(
-        &root,
-        r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
-fmt = "10.2.1"
-"#,
-    );
-    write_workspace_config(
-        &root,
-        r#"[source-replacement]
-"./mirror" = { index-url = "https://example.com/index" }
-"#,
-    );
-    let user_home = TempDir::new().unwrap();
-    assert_fs::fixture::ChildPath::new(user_home.path().join("config.toml"))
-        .write_str(&trust_table(&root))
-        .unwrap();
-    let assertion = cabin_with_config()
-        .args(["vendor", "--manifest-path"])
-        .arg(root.join("cabin.toml"))
-        .args(["--index-path", "./mirror"])
-        .arg("--vendor-dir")
-        .arg(root.join("vendor"))
-        .env("CABIN_CONFIG_HOME", user_home.path())
-        .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
-    assert!(
-        stderr.contains("source-replacement"),
-        "expected source-replacement blame, got: {stderr}"
-    );
-    assert!(
-        stderr.contains("cabin vendor"),
-        "diagnostic should mention `cabin vendor`, got: {stderr}"
-    );
-}
-
-#[test]
 fn metadata_succeeds_when_only_inactive_dep_mismatches_patch_version() {
     // The only `fmt` edge is a dev dependency (`>=99`) the 0.1.0
     // fork cannot satisfy.  Dev dependencies are inactive for a
@@ -1403,7 +1354,7 @@ spdlog = ">=1.13.0 <2.0.0"
 "#,
     );
     let assertion = cabin()
-        .args(["vendor", "--manifest-path"])
+        .args(["vendor", "--offline", "--manifest-path"])
         .arg(root.join("cabin.toml"))
         .arg("--vendor-dir")
         .arg(parent.path().join("vendor"))
@@ -1411,7 +1362,7 @@ spdlog = ">=1.13.0 <2.0.0"
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(
-        stderr.contains("versioned dependencies require --index-path"),
+        stderr.contains("no index source is configured"),
         "patched manifest's registry deps should require an index: {stderr}"
     );
 }

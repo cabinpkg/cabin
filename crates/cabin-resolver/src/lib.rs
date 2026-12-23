@@ -709,6 +709,7 @@ mod tests {
         IndexEntry {
             name: pkg_name(name),
             versions: vmap,
+            document: None,
         }
     }
 
@@ -1325,6 +1326,7 @@ mod tests {
         IndexEntry {
             name: pkg_name(name),
             versions: vmap,
+            document: None,
         }
     }
 
@@ -1846,6 +1848,7 @@ mod tests {
         IndexEntry {
             name: pkg_name(name),
             versions: vmap,
+            document: None,
         }
     }
 
@@ -3334,6 +3337,7 @@ mod tests {
                 .into_iter()
                 .map(|(ver, meta)| (version(ver), meta))
                 .collect(),
+            document: None,
         }
     }
 

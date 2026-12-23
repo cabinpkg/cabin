@@ -278,8 +278,9 @@ default registry `https://registry.cabinpkg.com` would require network fetches; 
 `--index-path <dir>` (e.g. a `cabin vendor` output)
 ```
 
-Vendoring / offline workflows are separate and still require a local index; they do not make
-frozen HTTP index URLs usable.
+To run frozen from a hosted registry, [vendor](vendoring-offline.md) from its URL first, then pass
+the vendor directory as `--index-path` with the same artifact cache.  With an empty cache, use
+`--locked --offline` instead: it fills the cache from the vendor directory.
 
 ## Limitations
 

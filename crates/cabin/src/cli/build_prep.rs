@@ -676,7 +676,6 @@ pub(crate) fn prepare_workspace_with(
                 args.locked,
                 args.frozen,
                 args.no_patches,
-                false,
             )?;
             let pipeline = super::run_artifact_pipeline(&super::ArtifactPipelineRequest {
                 manifest_path: &manifest_path,
@@ -689,7 +688,7 @@ pub(crate) fn prepare_workspace_with(
                     inputs.policy
                 },
                 offline,
-                upstream_archives: false,
+                vendor: false,
                 upstream_mirrors: effective_config
                     .upstream_mirrors
                     .as_ref()

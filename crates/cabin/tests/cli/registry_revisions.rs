@@ -497,6 +497,106 @@ fn a_respin_that_adds_a_dependency_leaves_old_pins_on_their_graph() {
     );
 }
 
+/// Every file below `root` with its bytes, keyed by relative path.
+fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                let relative = path.strip_prefix(root).unwrap().to_path_buf();
+                files.insert(relative, fs::read(path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+/// Vendoring over sparse HTTP writes what vendoring the same registry
+/// from disk writes: the pinned revision's bytes, graph, and license,
+/// though the served document's current revision changed all three.
+/// Each document is read once, so nothing in the vendor directory can
+/// come from a later state of the registry than the resolution.
+#[test]
+fn vendor_over_http_matches_a_local_vendor_of_the_pinned_revision() {
+    let dir = TempDir::new().unwrap();
+    let registry = dir.path().join("registry");
+    let pkg = dir.path().join("pkg");
+    publish_b(&dir.path().join("b"), &registry);
+    publish_fmt(&pkg, &registry, "1", false);
+    let (first_rev, _) = fmt_revisions(&registry);
+    let manifest = write_consumer(&dir.path().join("consumer"));
+    let lockfile = manifest.parent().unwrap().join("cabin.lock");
+    cabin()
+        .args(["resolve", "--manifest-path"])
+        .arg(&manifest)
+        .arg("--index-path")
+        .arg(&registry)
+        .assert()
+        .success();
+    let locked = fs::read(&lockfile).unwrap();
+
+    publish_fmt_with(&pkg, &registry, "2", true, r#""acme/b" = "1""#);
+    let document = registry.join("packages/fmtlib/fmt.json");
+    let mut respun: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&document).unwrap()).unwrap();
+    respun["versions"]["10.2.1"]["license"] = "Apache-2.0".into();
+    fs::write(&document, respun.to_string()).unwrap();
+
+    let server = crate::sparse_http::TestServer::serve(registry.clone());
+    let vendor = |flag: &str, index: &std::ffi::OsStr, name: &str, cache: &str| {
+        cabin()
+            .args(["vendor", "--locked", "--manifest-path"])
+            .arg(&manifest)
+            .arg(flag)
+            .arg(index)
+            .arg("--cache-dir")
+            .arg(dir.path().join(cache))
+            .arg("--vendor-dir")
+            .arg(dir.path().join(name))
+            .assert()
+    };
+    vendor("--index-path", registry.as_os_str(), "local", "cache-1").success();
+    vendor("--index-url", server.url().as_ref(), "http", "cache-2").success();
+    let local = tree(&dir.path().join("local"));
+    let http = tree(&dir.path().join("http"));
+    assert_eq!(
+        server.requests(),
+        [
+            "/config.json".to_owned(),
+            "/packages/fmtlib/fmt.json".to_owned(),
+            // The current revision's dependency, read before the pin
+            // selects the revision without it.
+            "/packages/acme/b.json".to_owned(),
+            format!("/archives/fmtlib/fmt/fmtlib-fmt-10.2.1-{first_rev}.zip"),
+        ]
+    );
+    assert_eq!(http, local);
+    assert_eq!(fs::read(&lockfile).unwrap(), locked);
+
+    let (current, all) = fmt_revisions(&dir.path().join("http"));
+    assert_eq!((current, all), (first_rev.clone(), vec![first_rev]));
+    let vendored: serde_json::Value =
+        serde_json::from_slice(&http[Path::new("packages/fmtlib/fmt.json")]).unwrap();
+    let entry = &vendored["versions"]["10.2.1"];
+    assert_eq!(entry["license"], "MIT");
+    assert_eq!(entry["dependencies"], serde_json::json!({}));
+
+    // A download that fails verification leaves no vendor directory.
+    let archive = format!(
+        "archives/fmtlib/fmt/fmtlib-fmt-10.2.1-{}.zip",
+        fmt_revisions(&dir.path().join("http")).0
+    );
+    fs::write(registry.join(archive), "damaged").unwrap();
+    vendor("--index-url", server.url().as_ref(), "failed", "cache-3")
+        .failure()
+        .stderr(predicate::str::contains("checksum mismatch"));
+    assert!(!dir.path().join("failed").exists());
+}
+
 /// A pin moves only through `cabin update`.  An index that serves the
 /// locked version with other bytes - another registry the run was
 /// pointed at, or a tampered one - fails the ordinary run and leaves

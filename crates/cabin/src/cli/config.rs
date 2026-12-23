@@ -379,26 +379,6 @@ pub(crate) fn enforce_offline_post_replacement(
     );
 }
 
-/// Vendor's local-index rule, checked on the replacement chain's
-/// terminal source - before any request - since vendoring copies
-/// per-package metadata off disk.  A configured URL that
-/// `[source-replacement]` maps to a local index therefore vendors.
-pub(crate) fn enforce_vendor_local_index_post_replacement(
-    resolution: &cabin_core::SourceReplacementResolution,
-) -> Result<()> {
-    let cabin_core::SourceLocator::IndexUrl { url } = &resolution.resolved else {
-        return Ok(());
-    };
-    if resolution.hops.is_empty() {
-        bail!(
-            "`cabin vendor` requires a local index source so per-package metadata can be copied verbatim into the vendor directory, but the resolved index source is the URL `{url}`; pass `--index-path <dir>`, or map the URL to a local `index-path` with `[source-replacement]`"
-        );
-    }
-    bail!(
-        "`cabin vendor` requires a local index source, but `[source-replacement]` redirected the index to the URL `{url}`; point the offending source-replacement entry at a local `index-path`"
-    );
-}
-
 /// Locate a resolved index source after source-replacement, enforce
 /// the post-replacement offline rule, and report whether the final
 /// origin is [user-chosen](index_origin_user_chosen).
@@ -439,14 +419,13 @@ pub(crate) struct PipelineInputs {
 /// else [`crate::cli::user_cache_dir`]), convert the source to a
 /// [`cabin_core::SourceLocator`],
 /// apply source-replacement, and enforce the post-replacement
-/// offline rule (and, for `vendor`, the local-index rule).  A `None`
-/// source falls back to the default hosted registry via
+/// offline rule.  A `None` source falls back to the default hosted registry via
 /// [`default_index_locator`].
 ///
 /// Callers keep their own `resolve_index_source` /
 /// `enforce_offline_index_source` / `resolve_cache_dir` preamble
 /// (which runs unconditionally, before the has-versioned gate).
-#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
+#[allow(clippy::fn_params_excessive_bools)]
 pub(crate) fn resolve_pipeline_inputs(
     index_source: Option<&ResolvedIndexSource>,
     effective_config: &EffectiveConfig,
@@ -455,7 +434,6 @@ pub(crate) fn resolve_pipeline_inputs(
     locked: bool,
     frozen: bool,
     no_patches: bool,
-    vendor_local_index: bool,
 ) -> Result<PipelineInputs> {
     let policy = crate::cli::LockPolicy::from_flags(locked, frozen);
     let cache_dir = match resolved_cache_dir {
@@ -466,9 +444,6 @@ pub(crate) fn resolve_pipeline_inputs(
         Some(source) => {
             let (resolved_locator, user_chosen) =
                 resolve_index_locator(source, effective_config, offline, no_patches)?;
-            if vendor_local_index {
-                enforce_vendor_local_index_post_replacement(&resolved_locator)?;
-            }
             (resolved_locator.resolved, user_chosen)
         }
         // The default hosted registry passes the override gate on
@@ -1003,13 +978,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn enforce_vendor_local_index_post_replacement_allows_path_terminal() {
-        let resolution = path_resolution("./mirror");
-        enforce_vendor_local_index_post_replacement(&resolution)
-            .expect("path terminal is acceptable for vendor");
-    }
-
     fn cfg_with_cache_dir(value: &str, source: ConfigSource) -> EffectiveConfig {
         let mut cfg = EffectiveConfig::default();
         cfg.paths.cache_dir = Some(EffectivePathSetting {
@@ -1107,27 +1075,6 @@ mod tests {
             .expect("config value should resolve");
         assert_eq!(path, PathBuf::from("/base").join("config-cache"));
         assert_eq!(source, ConfigValueSource::WorkspaceConfig);
-    }
-
-    #[test]
-    fn enforce_vendor_local_index_post_replacement_rejects_url_after_replacement() {
-        let resolution = url_resolution_with_hops(
-            "https://example.com/idx",
-            vec![SourceLocator::IndexPath {
-                path: Utf8PathBuf::from("./mirror"),
-            }],
-        );
-        let err = enforce_vendor_local_index_post_replacement(&resolution)
-            .expect_err("vendor must reject URL terminals");
-        let message = err.to_string();
-        assert!(
-            message.contains("source-replacement"),
-            "message must blame source-replacement, got: {message}"
-        );
-        assert!(
-            message.contains("cabin vendor"),
-            "message must reference `cabin vendor`, got: {message}"
-        );
     }
 
     /// Lists every current `ConfigSource` variant; nothing forces a

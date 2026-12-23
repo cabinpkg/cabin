@@ -1076,8 +1076,8 @@ int main(void) { puts(lib_made()); return 0; }
 /// package, in each context with that context's features, with the
 /// library and the executable of its registry build dependencies:
 /// from a file registry, again with no network and the lockfile
-/// fixed, from a vendored copy, and from an HTTP registry into an
-/// empty cache.  `include` does not list the script, which is archived
+/// fixed, from an HTTP registry's vendored copy, and from that
+/// registry into an empty cache.  `include` does not list the script, which is archived
 /// regardless.
 #[test]
 fn a_published_packages_build_script_runs_for_its_dependents() {
@@ -1120,13 +1120,13 @@ fn a_published_packages_build_script_runs_for_its_dependents() {
         "cache",
     );
 
+    let server = super::sparse_http::TestServer::serve(registry);
     let vendor = dir.path().join("vendor");
-    cabin_in(&app, &["vendor", "--vendor-dir"])
+    cabin_in(&app, &["vendor", "--locked", "--vendor-dir"])
         .arg(&vendor)
-        .arg("--index-path")
-        .arg(&registry)
+        .args(["--index-url", server.url()])
         .arg("--cache-dir")
-        .arg(dir.path().join("cache"))
+        .arg(dir.path().join("stage-cache"))
         .assert()
         .success();
     run(
@@ -1142,7 +1142,6 @@ fn a_published_packages_build_script_runs_for_its_dependents() {
     );
 
     fs::remove_file(app.join("cabin.lock")).unwrap();
-    let server = super::sparse_http::TestServer::serve(registry);
     run(
         &["--build-dir", "http", "--index-url"],
         server.url().as_ref(),

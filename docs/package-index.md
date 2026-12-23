@@ -14,8 +14,9 @@ use the same source records after URL resolution.
 
 ## Index sources
 
-`cabin resolve / fetch / build / update` reaches the package index through one of two flags.  They
-are mutually exclusive - passing both fails with `use either --index-path or --index-url, not both`.
+`cabin resolve / fetch / vendor / build / update` reaches the package index through one of two
+flags.  They are mutually exclusive - passing both fails with `use either --index-path or
+--index-url, not both`.
 
 | Flag | Backend | Section |
 | --- | --- | --- |

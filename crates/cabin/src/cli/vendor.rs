@@ -5,7 +5,9 @@
 //! (workspace load → patch / source-replacement → resolver →
 //! fetch into the artifact cache), then asks `cabin-vendor` to
 //! materialize a deterministic file-registry directory at
-//! `--vendor-dir`.
+//! `--vendor-dir`.  The package metadata written there comes from
+//! the documents resolution read, whether from a local index or an
+//! HTTP one.
 //!
 //! The output is a Cabin file registry whose layout the rest of
 //! the read path already understands.  To consume it offline,
@@ -26,10 +28,9 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::Args;
 
-use cabin_artifact::FetchedPackage;
 use cabin_vendor::{
     DEFAULT_VENDOR_DIRNAME, VendorEntry, VendorOptions, VendorPlan, VendorUpstream,
     materialize as vendor_materialize,
@@ -37,7 +38,7 @@ use cabin_vendor::{
 
 use crate::cli::seed::{ResolutionSeed, SeedInputs};
 use crate::cli::{
-    ArtifactPipelineRequest, LockPolicy, WorkspaceSelectionArgs, absolutise,
+    ArtifactPipeline, ArtifactPipelineRequest, LockPolicy, WorkspaceSelectionArgs, absolutise,
     build_selection_request, build_workspace_selection, enforce_locked_patch_state,
     resolve_invocation_manifest, run_artifact_pipeline,
 };
@@ -57,13 +58,16 @@ pub(crate) struct VendorArgs {
     #[arg(long, value_name = "PATH")]
     pub vendor_dir: Option<PathBuf>,
 
-    /// Path to a directory containing the local JSON package
-    /// index.  Required when the manifest declares any versioned
-    /// dependencies. `cabin vendor` reads per-package metadata
-    /// directly off disk to build a byte-stable vendor directory,
-    /// so the index source must be local.
+    /// Path to a directory containing the local JSON package index.
+    /// Overrides the `[registry]` config setting and the default
+    /// registry.  Mutually exclusive with `--index-url`.
     #[arg(long, value_name = "PATH")]
     pub index_path: Option<PathBuf>,
+
+    /// Sparse HTTP index URL to read package metadata from.
+    /// Mutually exclusive with `--index-path`.
+    #[arg(long, value_name = "URL")]
+    pub index_url: Option<String>,
 
     /// Override the default artifact cache directory.
     #[arg(long, value_name = "PATH")]
@@ -79,8 +83,10 @@ pub(crate) struct VendorArgs {
     #[arg(long)]
     pub frozen: bool,
 
-    /// Forbid network access. A local index can populate the artifact
-    /// cache unless `--frozen` is also set.
+    /// Forbid network access.  Cabin refuses to use an HTTP index
+    /// URL (`--index-url`, a `[registry] index-url` config setting,
+    /// or the default registry).  A local index can populate the
+    /// artifact cache unless `--frozen` is also set.
     #[arg(long)]
     pub offline: bool,
 
@@ -186,26 +192,20 @@ pub(crate) fn vendor(
 
     let resolved_index_source = crate::cli::config::resolve_index_source(
         args.index_path.as_deref(),
-        None,
+        args.index_url.as_deref(),
         &effective_config,
     )?;
     crate::cli::config::enforce_offline_index_source(offline, resolved_index_source.as_ref())?;
     let resolved_cache_dir =
         crate::cli::config::resolve_cache_dir(args.cache_dir.as_deref(), &effective_config);
-    let Some(index_source) = resolved_index_source.as_ref() else {
-        bail!(
-            "versioned dependencies require --index-path or a `[registry] index-path` config setting"
-        );
-    };
     let inputs = crate::cli::config::resolve_pipeline_inputs(
-        Some(index_source),
+        resolved_index_source.as_ref(),
         &effective_config,
         resolved_cache_dir.as_ref(),
         offline,
         args.locked,
         args.frozen,
         args.no_patches,
-        true,
     )?;
 
     let pipeline = run_artifact_pipeline(&ArtifactPipelineRequest {
@@ -215,7 +215,7 @@ pub(crate) fn vendor(
         index_user_chosen: inputs.index_user_chosen,
         policy: inputs.policy,
         offline,
-        upstream_archives: true,
+        vendor: true,
         upstream_mirrors: effective_config
             .upstream_mirrors
             .as_ref()
@@ -234,17 +234,7 @@ pub(crate) fn vendor(
         candidates: None,
     })?;
 
-    // `resolve_pipeline_inputs` already rejected a URL left by
-    // source replacement (`enforce_vendor_local_index_post_replacement`),
-    // so the `IndexUrl` arm is unreachable.
-    let index_dir = match &inputs.index_source {
-        cabin_core::SourceLocator::IndexPath { path } => path.as_std_path().to_path_buf(),
-        cabin_core::SourceLocator::IndexUrl { .. } => bail!(
-            "`cabin vendor` requires a local index source so per-package metadata can be copied verbatim into the vendor directory"
-        ),
-    };
-
-    let plan = build_vendor_plan(&pipeline.fetched, &index_dir)?;
+    let plan = build_vendor_plan(&pipeline)?;
     let report = vendor_materialize(
         &plan,
         &vendor_dir,
@@ -279,54 +269,20 @@ fn vendor_error(err: cabin_vendor::VendorError) -> anyhow::Error {
     }
 }
 
-/// Build a [`VendorPlan`] from the pipeline's fetched packages
-/// plus the source index's per-package JSON files.  The function
-/// reads each package's document once, from wherever the index's
-/// layout places it ([`cabin_index::FileIndex`]), picks the
-/// resolved version's entry, and pairs it with the verified
-/// archive in the cache.
-fn build_vendor_plan(
-    fetched: &[FetchedPackage],
-    index_dir: &std::path::Path,
-) -> Result<VendorPlan> {
-    let index = cabin_index::FileIndex::open(index_dir)?;
-    let mut entries: Vec<VendorEntry> = Vec::with_capacity(fetched.len());
-    // Cache index reads so a workspace that resolves multiple
-    // versions of the same name does not re-parse the same file.
-    let mut by_name: std::collections::BTreeMap<String, serde_json::Value> =
-        std::collections::BTreeMap::new();
-    for pkg in fetched {
-        let name = pkg.name.as_str().to_owned();
-        let parsed = if let Some(v) = by_name.get(&name) {
-            v.clone()
-        } else {
-            let path = index.package_path(&pkg.name);
-            let body = std::fs::read_to_string(&path).with_context(|| {
-                format!(
-                    "vendoring requires the source index to expose `{name}`'s metadata at `{}`",
-                    path.display()
-                )
-            })?;
-            let parsed: serde_json::Value = serde_json::from_str(&body)
-                .with_context(|| format!("failed to parse {}", path.display()))?;
-            by_name.insert(name.clone(), parsed.clone());
-            parsed
-        };
-        let version_entry = parsed
-            .get("versions")
-            .and_then(|v| v.get(pkg.version.to_string()))
-            .cloned()
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "source index has no `{name}` version `{}` to vendor; the index file may be stale",
-                    pkg.version
-                )
-            })?;
+/// Build a [`VendorPlan`] that pairs each fetched package's verified
+/// archive in the cache with its version's entry in the index document
+/// the pipeline resolved it from.
+fn build_vendor_plan(pipeline: &ArtifactPipeline) -> Result<VendorPlan> {
+    let mut entries: Vec<VendorEntry> = Vec::with_capacity(pipeline.fetched.len());
+    for pkg in &pipeline.fetched {
+        let mut document: serde_json::Value = serde_json::from_str(&pipeline.documents[&pkg.name])
+            .with_context(|| format!("failed to parse the index entry of `{}`", pkg.name))?;
         // Publishing refuses a package without a license, so only a
         // hand-made registry can hold such an archive.
         let license = pkg.license.clone().ok_or_else(|| {
             anyhow::anyhow!(
-                "cannot vendor `{name} {}`: its archived manifest declares no `[package] license`",
+                "cannot vendor `{} {}`: its archived manifest declares no `[package] license`",
+                pkg.name,
                 pkg.version
             )
         })?;
@@ -335,7 +291,7 @@ fn build_vendor_plan(
             version: pkg.version.clone(),
             checksum: pkg.checksum.clone(),
             archive_source: pkg.archive_path.clone(),
-            index_entry: version_entry,
+            index_entry: document["versions"][pkg.version.to_string()].take(),
             upstream: pkg
                 .upstream_archive
                 .as_ref()

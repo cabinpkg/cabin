@@ -410,7 +410,6 @@ pub(super) fn fetch(args: &FetchArgs, reporter: Reporter) -> Result<()> {
         args.locked,
         args.frozen,
         args.no_patches,
-        false,
     )?;
 
     let pipeline = run_artifact_pipeline(&ArtifactPipelineRequest {
@@ -420,7 +419,7 @@ pub(super) fn fetch(args: &FetchArgs, reporter: Reporter) -> Result<()> {
         index_user_chosen: inputs.index_user_chosen,
         policy: inputs.policy,
         offline,
-        upstream_archives: false,
+        vendor: false,
         upstream_mirrors: effective_config
             .upstream_mirrors
             .as_ref()
@@ -912,9 +911,9 @@ pub(crate) struct ArtifactPipelineRequest<'a> {
     /// local index, so this only withholds the download of the
     /// upstream archive a recipe pins.
     pub(crate) offline: bool,
-    /// Whether the fetch also keeps and reports the upstream archive of
-    /// every recipe, which `cabin vendor` copies.
-    pub(crate) upstream_archives: bool,
+    /// Whether the run also keeps what `cabin vendor` copies: every
+    /// recipe's upstream archive, and [`ArtifactPipeline::documents`].
+    pub(crate) vendor: bool,
     /// `[upstream] mirrors` from config, asked for an upstream archive
     /// before its URL.
     pub(crate) upstream_mirrors: &'a [String],
@@ -975,6 +974,9 @@ pub(crate) struct ArtifactPipeline {
     /// for the packaging revision fetched.  A registry package's
     /// script runs only when it is listed here.
     pub(crate) build_scripts: BTreeMap<PackageName, &'static str>,
+    /// The index document of every package resolution read, exactly as
+    /// it was read.  Empty unless [`ArtifactPipelineRequest::vendor`].
+    pub(crate) documents: BTreeMap<PackageName, String>,
 }
 
 impl ArtifactPipeline {
@@ -1025,6 +1027,7 @@ pub(crate) fn run_artifact_pipeline(
             activated_patches: seed.patched_deps.activated.clone(),
             selected_edges: BTreeSet::new(),
             build_scripts: BTreeMap::new(),
+            documents: BTreeMap::new(),
         });
     }
     let lockfile_path = lockfile_path_for(manifest_path);
@@ -1056,6 +1059,7 @@ pub(crate) fn run_artifact_pipeline(
         request.index_source,
         request.index_user_chosen,
         request.policy.frozen(),
+        request.vendor,
         request.candidates.and_then(|candidates| candidates.token),
         request.reporter,
     )?;
@@ -1140,7 +1144,7 @@ pub(crate) fn run_artifact_pipeline(
         &cache,
         FetchOptions {
             frozen: request.policy.frozen(),
-            upstream_archives: request.upstream_archives,
+            upstream_archives: request.vendor,
         },
     )?;
     // `resolve_with_lazy_index` gave every version the lockfile keeps
@@ -1185,22 +1189,31 @@ pub(crate) fn run_artifact_pipeline(
             }
             _ => BTreeSet::new(),
         },
+        documents: index
+            .packages
+            .into_iter()
+            .filter_map(|(name, entry)| Some((name, entry.document?)))
+            .collect(),
     })
 }
 
 /// Open `index_source` for an artifact-pipeline run: the metadata
 /// source the resolver reads and the [`IndexAccess`] the fetch plan
-/// uses.  `--frozen` refuses an HTTP index.
+/// uses.  `--frozen` refuses an HTTP index.  `keep_documents` keeps
+/// each package document read beside its parsed entry.
 fn open_index_for_pipeline(
     index_source: &cabin_core::SourceLocator,
     index_user_chosen: bool,
     frozen: bool,
+    keep_documents: bool,
     token: Option<&cabin_credentials::Token>,
     reporter: Reporter,
 ) -> Result<(MetadataSource, IndexAccess)> {
     match index_source {
         cabin_core::SourceLocator::IndexPath { path } => Ok((
-            MetadataSource::File(open_local_index(path.as_std_path())?),
+            MetadataSource::File(
+                open_local_index(path.as_std_path())?.keep_documents(keep_documents),
+            ),
             IndexAccess::Local,
         )),
         cabin_core::SourceLocator::IndexUrl { url } => {
@@ -1209,7 +1222,7 @@ fn open_index_for_pipeline(
             }
             let (http_index, client) = open_http_index(url, index_user_chosen, token, reporter)?;
             Ok((
-                MetadataSource::Http(Box::new(http_index)),
+                MetadataSource::Http(Box::new(http_index.keep_documents(keep_documents))),
                 IndexAccess::Http(client),
             ))
         }
@@ -1241,7 +1254,7 @@ pub(crate) fn read_index_entry(
             false,
         ),
     };
-    let (metadata, _) = open_index_for_pipeline(&index, user_chosen, false, None, reporter)?;
+    let (metadata, _) = open_index_for_pipeline(&index, user_chosen, false, false, None, reporter)?;
     let entry = metadata.read(std::slice::from_ref(name))?.pop().flatten();
     Ok((index, entry))
 }

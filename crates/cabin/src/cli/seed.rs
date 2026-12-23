@@ -423,6 +423,7 @@ pub(crate) fn local_packages(graph: &PackageGraph) -> BTreeMap<PackageName, Inde
                 IndexEntry {
                     name: package.name.clone(),
                     versions: BTreeMap::from([(package.version.clone(), meta)]),
+                    document: None,
                 },
             )
         })
