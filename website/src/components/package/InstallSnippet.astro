@@ -1,6 +1,7 @@
 ---
 import type { PackageRecord } from "../../lib/packages";
 import Icon from "../Icon.astro";
+import Button from "../ui/Button.astro";
 import Card from "../ui/Card.astro";
 import CodeBlock from "../ui/CodeBlock.astro";
 
@@ -11,14 +12,29 @@ interface Props {
 const { package: pack } = Astro.props;
 // Scoped registry names contain "/", so the dependency key must be quoted to
 // stay a single TOML key.
-const installSnippet = `[dependencies]\n"${pack.name}" = "=${pack.version}"`;
+const requirement = `"${pack.name}" = "=${pack.version}"`;
 ---
 
-<Card class="p-6">
-    <div class="mb-4 flex items-center gap-2">
-        <Icon name="download" class="h-5 w-5 text-pine" />
-        <h2 class="text-xl font-bold">Installation</h2>
+<Card class="p-4 sm:p-6">
+    <div class="mb-3 flex flex-wrap items-center gap-2">
+        <Icon name="download" class="hidden h-5 w-5 text-pine sm:block" />
+        <h2 class="text-xl font-bold">Add to project</h2>
+        <Button
+            variant="ghost"
+            class="ml-auto"
+            ariaLabel="Copy dependency"
+            data-copy-dependency
+            hidden
+        >Copy</Button>
     </div>
-    <p class="mb-3 leading-7 text-ink-muted">Add this to your <code class="rounded-sm bg-night-lifted px-1.5 py-0.5 font-mono text-sm text-ink">cabin.toml</code>:</p>
-    <CodeBlock code={installSnippet} />
+    <p class="mb-3 leading-7 text-ink-muted">
+        Add this line under <code class="text-ink">[dependencies]</code> in{" "}
+        <code class="text-ink">cabin.toml</code>.
+    </p>
+    <div data-dependency-line>
+        <CodeBlock code={requirement} class="select-all whitespace-pre-wrap wrap-anywhere" />
+    </div>
+    <p role="status" data-copy-status class="mt-2 text-sm text-steel-bright"></p>
 </Card>
+
+<script src="../../scripts/copy-dependency.ts"></script>

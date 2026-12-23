@@ -146,8 +146,8 @@ export function shipsHidden(html, marker) {
 }
 
 // The visible text of each outermost element carrying `marker`,
-// whitespace collapsed as a browser renders it.
-export function markedText(html, marker) {
+// collapsing whitespace for prose but preserving it for copied code.
+export function markedText(html, marker, { preserveWhitespace = false } = {}) {
     const found = [];
     // `into` collects the text of the marked element the walk is inside.
     const walk = (node, into) => {
@@ -168,7 +168,8 @@ export function markedText(html, marker) {
             walk(child, parts);
         }
         if (marked) {
-            found.push(parts.join("").replace(/\s+/g, " ").trim());
+            const text = parts.join("").trim();
+            found.push(preserveWhitespace ? text : text.replace(/\s+/g, " "));
         }
     };
     walk(parse(html, { scriptingEnabled: false }), undefined);
@@ -366,10 +367,22 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
                     );
                     continue;
                 }
+                const lines = markedText(detail.html, "data-dependency-line", {
+                    preserveWhitespace: true,
+                });
                 detail.expect(
                     detail.content.mainText.includes("[dependencies]") &&
-                        detail.content.mainText.includes(snippet),
-                    "carries this package's install snippet in static text",
+                        lines.length === 1 &&
+                        lines[0] === snippet,
+                    "offers just this version's dependency line for copying",
+                );
+                detail.expect(
+                    shipsHidden(detail.html, "data-copy-dependency") === true,
+                    "keeps the copy button hidden until the clipboard is available",
+                );
+                detail.expect(
+                    markedText(detail.html, "data-copy-status").length === 1,
+                    "has a status region for copy feedback",
                 );
                 // One row holding exactly this version's license (page text
                 // collapses whitespace, which an SPDX expression may carry),
