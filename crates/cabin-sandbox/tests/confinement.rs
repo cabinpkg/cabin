@@ -162,6 +162,44 @@ mod enforced {
                 let id = unsafe { libc::syscall(libc::SYS_keyctl, 0, -4, 1) };
                 report(verb, errno(if id < 0 { -1 } else { 0 }));
             }
+            // Read a limit of the process `arg`, 0 for the caller.
+            #[cfg(target_os = "linux")]
+            "prlimit" => {
+                // SAFETY: nothing is set, and the structure is filled in.
+                let rc = unsafe {
+                    libc::prlimit(
+                        arg.parse().unwrap(),
+                        libc::RLIMIT_NOFILE,
+                        std::ptr::null(),
+                        &mut std::mem::zeroed(),
+                    )
+                };
+                report(verb, errno(rc));
+            }
+            // Ask to be told which files are used in the directory `arg`.
+            #[cfg(target_os = "linux")]
+            "inotify" | "fanotify" => {
+                let path = std::ffi::CString::new(arg).unwrap();
+                // SAFETY: valid C string; the exit closes the descriptor.
+                let rc = unsafe {
+                    if verb == "inotify" {
+                        let fd = libc::inotify_init1(libc::IN_CLOEXEC);
+                        libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_OPEN)
+                    } else {
+                        match libc::fanotify_init(libc::FAN_REPORT_DFID_NAME, 0) {
+                            -1 => -1,
+                            fd => libc::fanotify_mark(
+                                fd,
+                                libc::FAN_MARK_ADD,
+                                libc::FAN_CREATE,
+                                libc::AT_FDCWD,
+                                path.as_ptr(),
+                            ),
+                        }
+                    }
+                };
+                report(verb, errno(rc.min(0)));
+            }
             // Attach the System V segment `arg`.
             #[cfg(unix)]
             "shm" => {
@@ -1956,6 +1994,53 @@ mod enforced {
                 "PermissionDenied",
                 "{action}"
             );
+        }
+    }
+
+    /// Process 0 is the caller, which `getrlimit` and `setrlimit` name.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn other_processes_resource_limits_are_out_of_reach() {
+        let other = format!("prlimit:{}", std::process::id());
+        let unconfined = probe_command(&other).output().unwrap();
+        assert!(
+            String::from_utf8_lossy(&unconfined.stdout).contains("prlimit: ok"),
+            "{other} unconfined"
+        );
+        assert_eq!(
+            confine(&other, &[], &[]).unwrap().outcome("prlimit"),
+            "PermissionDenied"
+        );
+        assert_eq!(
+            confine("prlimit:0", &[], &[]).unwrap().outcome("prlimit"),
+            "ok"
+        );
+    }
+
+    /// A watch opens nothing, so Landlock lets it through, and its events
+    /// name the files used in the directory.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_directory_is_not_watched() {
+        let dir = TempDir::new().unwrap();
+        for verb in ["inotify", "fanotify"] {
+            let action = format!("{verb}:{}", arg(dir.path()));
+            let unconfined = probe_command(&action).output().unwrap();
+            let control =
+                String::from_utf8_lossy(&unconfined.stdout).contains(&format!("{verb}: ok"));
+            // fanotify needs privilege before Linux 5.13 and under Docker's
+            // default filter, and some file systems refuse the mark.
+            if verb == "fanotify" && !control {
+                continue;
+            }
+            assert!(control, "{action} unconfined");
+            for read in [&[][..], &[dir.path()]] {
+                assert_eq!(
+                    confine(&action, read, &[]).unwrap().outcome(verb),
+                    "PermissionDenied",
+                    "{action}"
+                );
+            }
         }
     }
 
