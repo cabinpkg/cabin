@@ -43,8 +43,8 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 |---|---|---|
 | `-p`, `--package <name>` | Workspace package selection | identical |
 | `--workspace` / `--exclude <name>` | Workspace-wide selection | identical |
-| `--manifest-path <path>` | Manifest discovery | identical |
-| `--features <names>` | Enable named features | identical |
+| `--manifest-path <path>` | Manifest discovery | identical; the short form `-m` is for `cabin add` and `cabin remove` only |
+| `--features <names>` | Enable named features | identical; the short form `-F` is for `cabin add` only |
 | `--all-features` / `--no-default-features` | Feature selection | identical |
 | `--release` | Compatibility alias for `--profile release` | identical |
 | `--profile <name>` | Build profile | identical |
