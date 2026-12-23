@@ -814,6 +814,7 @@ dependencies = [
  "cabinpkg-fs",
  "cabinpkg-manifest",
  "camino",
+ "globset",
  "miette",
  "semver",
  "thiserror",

@@ -82,7 +82,7 @@ pub struct WorkspaceTable {
     /// Member patterns as written in the manifest.  Resolution against the
     /// filesystem (including glob expansion) is `cabin-workspace`'s job.
     pub members: Vec<String>,
-    /// Paths or `pattern/*` globs that are *not* workspace
+    /// Paths or globs that are *not* workspace
     /// members even when `members` would otherwise match them.
     /// Filesystem resolution lives in `cabin-workspace`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

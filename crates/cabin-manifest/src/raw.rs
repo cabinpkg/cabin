@@ -628,7 +628,7 @@ impl<'de> Deserialize<'de> for RawStandardField {
 pub(crate) struct RawWorkspace {
     #[serde(default)]
     pub(crate) members: Vec<String>,
-    /// Paths or `pattern/*` globs that are *not* workspace
+    /// Paths or globs that are *not* workspace
     /// members even when matched by `members`.
     #[serde(default)]
     pub(crate) exclude: Vec<String>,

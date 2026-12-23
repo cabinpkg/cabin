@@ -100,7 +100,7 @@ pub enum WorkspaceError {
     WorkspaceMemberMissing { pattern: String, root: PathBuf },
 
     #[error(
-        "workspace member pattern {pattern:?} is not supported; only exact paths and a single trailing '*' (for example: 'packages/*') are supported"
+        "workspace member pattern {pattern:?} is not supported; each component is a directory name or a glob of '*', '?' and '[...]' (for example: 'packages/*')"
     )]
     UnsupportedWorkspacePattern { pattern: String },
 

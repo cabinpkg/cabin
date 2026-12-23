@@ -16,6 +16,7 @@ cabin-core = { workspace = true }
 cabin-fs = { workspace = true }
 cabin-manifest = { workspace = true }
 camino = { workspace = true }
+globset = { workspace = true }
 miette = { workspace = true, features = ["derive"] }
 semver = { workspace = true }
 thiserror = { workspace = true }
