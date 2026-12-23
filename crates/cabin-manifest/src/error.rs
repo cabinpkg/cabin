@@ -228,11 +228,6 @@ pub enum ManifestError {
         source: Box<toml::de::Error>,
     },
 
-    #[error(
-        "dependency {name:?} uses workspace = true inside `[target.cfg({condition})]`; workspace inheritance is not currently supported under target-conditional tables — declare the dependency unconditionally and gate its use with features instead"
-    )]
-    WorkspaceInsideConditionalTarget { name: String, condition: String },
-
     #[error(transparent)]
     Validation(#[from] ValidationError),
 

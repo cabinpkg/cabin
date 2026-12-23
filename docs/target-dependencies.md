@@ -61,10 +61,10 @@ resolved inheritance chain to contain `<name>`; it is a flag overlay and does no
 selectable profile.  Full protocol in [`profiles.md`](profiles.md) and
 [`toolchains.md`](toolchains.md).
 
-`workspace = true` is **not** allowed inside a conditional table.  Workspace inheritance only flows
-through the unconditional `[workspace.dependencies]` table; mixing the two would allow a
-single workspace key to silently mean different things on different hosts.  Use a workspace dep
-without a condition, or declare the dep directly inside the conditional table.
+An entry of a conditional dependency table may take its requirement or local path from the workspace
+with `{ workspace = true }`, as an unconditional one does.  The condition stays with the member:
+`[workspace.dependencies]` itself holds no conditions.  See
+[Workspace dependency inheritance](dependency-kinds.md#workspace-dependency-inheritance).
 
 ## Supported `cfg` grammar
 
@@ -289,5 +289,3 @@ conditional table in `cabin.toml`.
 - For an unknown key such as `host_endian`, Cabin lists the supported keys.
 - For an unquoted value such as `cfg(os = linux)`, put the value in double quotes, as in
   `cfg(os = "linux")`.
-- For `workspace = true` inside a conditional table, Cabin also names the dependency. Declare it
-  directly in that table or [inherit it unconditionally](#manifest-syntax).

@@ -717,7 +717,7 @@ fn resolve_dep_manifest_path(
             return Err(WorkspaceError::UnresolvedWorkspaceDependency {
                 dep_name: dep.name.as_str().to_owned(),
                 parent: parent_name.to_owned(),
-                kind: dep.kind,
+                table: dep.kind.manifest_table(dep.condition.as_ref()),
             });
         }
     };

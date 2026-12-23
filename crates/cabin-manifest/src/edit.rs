@@ -432,9 +432,9 @@ fn remove_with_comments(list: &mut Array, index: usize) {
 /// Replace `{ workspace = true }` markers with workspace-resolved
 /// values: standard-field markers on `[package]` become the
 /// resolved literal standards from `resolved_language`, and
-/// dependency markers in `[dependencies]` / `[dev-dependencies]`
-/// become the workspace root's original requirement strings from
-/// `dep_requirements` (the author's spelling - the parsed
+/// dependency markers in every dependency table, conditional ones
+/// included, become the workspace root's original requirement strings
+/// from `dep_requirements` (the author's spelling - the parsed
 /// `semver::VersionReq` would respell `"0.2"` as `"^0.2"`).
 ///
 /// All three marker spellings the parser accepts are rewritten: the
@@ -639,17 +639,39 @@ fn swap_workspace_for_version(table: &mut toml_edit::InlineTable, requirement: &
 }
 
 /// The dependency pass of [`normalize_workspace_markers`]: rewrite
-/// `{ workspace = true }` dependency markers in `[dependencies]` /
-/// `[build-dependencies]` / `[dev-dependencies]` to the workspace
-/// requirement strings.
+/// `{ workspace = true }` dependency markers to the workspace
+/// requirement strings, in the document's own dependency tables and
+/// in those of each `[target.'cfg(...)']`.
 /// Returns whether the document changed.
+///
+/// Finding those tables reads the `toml_edit` document, which Verus has
+/// no model of; `packaged_member_with_workspace_dep_matches_literal_twin`
+/// covers it.
 fn substitute_dependency_markers_in(
     doc: &mut DocumentMut,
     requirements: &cabin_core::WorkspaceDepRequirements,
 ) -> Result<bool, EditError> {
+    let mut changed = substitute_markers_under(doc.as_table_mut(), requirements)?;
+    // A named target has no dependency table, so nothing in one matches.
+    if let Some(targets) = doc.get_mut("target").and_then(Item::as_table_like_mut) {
+        for (_, target) in targets.iter_mut() {
+            if let Some(target) = target.as_table_like_mut() {
+                changed |= substitute_markers_under(target, requirements)?;
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// Rewrite the markers of the dependency tables directly under
+/// `parent`.  Returns whether anything changed.
+fn substitute_markers_under(
+    parent: &mut dyn toml_edit::TableLike,
+    requirements: &cabin_core::WorkspaceDepRequirements,
+) -> Result<bool, EditError> {
     let mut changed = false;
     for header in ["dependencies", "build-dependencies", "dev-dependencies"] {
-        let Some(table) = doc.get_mut(header).and_then(Item::as_table_like_mut) else {
+        let Some(table) = parent.get_mut(header).and_then(Item::as_table_like_mut) else {
             continue;
         };
         let marker_keys: Vec<String> = table
