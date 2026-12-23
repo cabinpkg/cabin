@@ -71,9 +71,10 @@ a copy of the harness's tree, and collects every `cabin.toml` under
 ([`examples/README.md`](../examples/README.md#running-every-examples-tests-through-cargo)).
 `dicts/` holds the libFuzzer dictionaries.
 
-The fuzz crate has its own `Cargo.lock`; Dependabot updates it
-separately from the root lockfile, so shared dependencies (`zip`, `toml`,
-the deflate backend, ...) can drift from the versions Cabin ships.
+The fuzz crate has its own `Cargo.lock`. Dependabot's grouped updates
+cover it together with the root lockfile, but shared dependencies
+(`zip`, `toml`, the deflate backend, ...) can still drift from the
+versions Cabin ships.
 
 ## OSS-Fuzz
 
