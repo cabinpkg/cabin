@@ -1,31 +1,33 @@
 ---
 import type { PackageListItem } from "../../lib/types";
-import PackageCardContent from "./PackageCardContent.astro";
+import Icon from "../Icon.astro";
+import Card from "../ui/Card.astro";
 
 interface Props {
+    // Omitted only for the search result template.
     package?: PackageListItem;
-    templateId?: string;
-    templateLinkable?: boolean;
 }
 
-const {
-    package: item,
-    templateId,
-    templateLinkable = true,
-} = Astro.props;
-const templatePackage: PackageListItem = item ?? {
-    name: "",
-    version: "",
-    href: templateLinkable ? "#" : null,
-};
+const { package: item } = Astro.props;
 ---
 
-{
-    templateId ? (
-        <template id={templateId}>
-            <PackageCardContent package={templatePackage} />
-        </template>
-    ) : (
-        <PackageCardContent package={item} />
-    )
-}
+<Card href={item?.href ?? "#"} class="group block p-4 sm:p-5">
+    <div class="flex items-start gap-3">
+        <div class="icon-surface">
+            <Icon name="cube" class="h-5 w-5" />
+        </div>
+        <div class="min-w-0 flex-1 wrap-anywhere">
+            <div class="flex flex-wrap items-baseline gap-x-3">
+                <h2
+                    class="text-xl font-bold text-ink transition group-hover:text-steel-bright"
+                    data-result-name
+                >
+                    {item?.name}
+                </h2>
+                <p class="font-mono text-sm text-ink-muted">
+                    v<span data-result-version>{item?.version}</span>
+                </p>
+            </div>
+        </div>
+    </div>
+</Card>

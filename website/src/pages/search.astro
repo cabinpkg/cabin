@@ -2,25 +2,13 @@
 import IconTile from "../components/IconTile.astro";
 import SearchResults from "../components/SearchResults.astro";
 import BaseLayout from "../layouts/BaseLayout.astro";
-import {
-    DEFAULT_SEARCH_PAGE,
-    DEFAULT_SEARCH_PER_PAGE,
-    REGISTRY_PRIVATE_ALPHA,
-} from "../lib/constants";
+import { REGISTRY_PRIVATE_ALPHA } from "../lib/constants";
 import { getCatalog, getPackageSearchIndex } from "../lib/packages";
-import {
-    getSearchCountLabel,
-    getSearchTitle,
-    paginateItems,
-} from "../lib/search";
+import { browsePackages, getSearchCountLabel, getSearchTitle } from "../lib/search";
 
 const available = getCatalog().provenance.state === "available";
 const packages = getPackageSearchIndex();
-const initialPagination = paginateItems(
-    packages,
-    DEFAULT_SEARCH_PAGE,
-    DEFAULT_SEARCH_PER_PAGE,
-);
+const initialPagination = browsePackages(packages);
 ---
 
 <BaseLayout
@@ -31,17 +19,18 @@ const initialPagination = paginateItems(
 >
     <section class="mb-8">
         <div class="flex items-start gap-4">
-            <IconTile name="search" size="lg" />
-            <div>
+            <IconTile name="search" size="lg" class="shrink-0" />
+            <div class="min-w-0 wrap-anywhere">
                 <h1
                     id="search-title"
+                    tabindex="-1"
                     class="text-3xl font-bold tracking-tight md:text-4xl"
                 >
                     {getSearchTitle("")}
                 </h1>
                 {
                     available ? (
-                        <p id="result-count" class="mt-2 text-ink-muted">
+                        <p id="result-count" role="status" class="mt-2 text-ink-muted">
                             {getSearchCountLabel(initialPagination, "")}
                         </p>
                     ) : (
@@ -54,5 +43,10 @@ const initialPagination = paginateItems(
         </div>
     </section>
 
-    {available && <SearchResults pagination={initialPagination} />}
+    {available && packages.length > 0 && (
+        <SearchResults
+            first={initialPagination.items}
+            remaining={initialPagination.remaining}
+        />
+    )}
 </BaseLayout>

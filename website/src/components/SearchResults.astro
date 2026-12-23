@@ -3,51 +3,64 @@
 // (scripts/search.ts).  A component, so the page renders it - script
 // included - only while the catalog is available.
 import type { PackageSearchIndexItem } from "../lib/types";
-import { getEmptySearchMessage, type PaginationResult } from "../lib/search";
+import { SEARCH_PATH } from "../lib/constants";
 import Icon from "./Icon.astro";
 import PackageCard from "./package/PackageCard.astro";
-import Pagination from "./ui/Pagination.astro";
 
 interface Props {
-    pagination: PaginationResult<PackageSearchIndexItem>;
+    first: PackageSearchIndexItem[];
+    remaining: PackageSearchIndexItem[];
 }
 
-const { pagination: initialPagination } = Astro.props;
+const { first, remaining } = Astro.props;
 ---
 
 <section
     id="empty-state"
-    class:list={[
-        "rounded-md border border-line bg-night-raised px-6 py-16 text-center",
-        initialPagination.total > 0 && "hidden",
-    ]}
-    aria-live="polite"
+    class="rounded-md border border-line bg-night-raised px-6 py-12 text-center"
+    hidden
 >
     <div class="mb-6 flex justify-center text-ink-faint">
         <Icon name="box" class="h-16 w-16" />
     </div>
-    <h2 class="mb-3 text-2xl font-bold tracking-tight">No packages found</h2>
-    <p id="empty-message" class="text-lg text-ink-muted">
-        {getEmptySearchMessage("")}
+    <p class="mb-3 text-lg text-ink-muted">
+        Try a shorter search term or a different package name.
     </p>
+    <a href={SEARCH_PATH} class="underline! underline-offset-4">Browse all packages</a>
 </section>
 
-<section id="results" class="space-y-4" aria-live="polite">
-    {initialPagination.items.map((pack) => <PackageCard package={pack} />)}
+<noscript>
+    <p class="mb-4 text-ink-muted">
+        Search needs JavaScript. Browse the packages below.
+    </p>
+</noscript>
+
+<section id="results" class="space-y-3">
+    {first.map((pack) => <PackageCard package={pack} />)}
+    {remaining.length > 0 && (
+        <details class="rounded-sm border border-line p-4">
+            <summary class="cursor-pointer">More packages</summary>
+            <ul class="mt-4 space-y-2 wrap-anywhere">
+                {remaining.map(({ href, name, version }) => (
+                    <li>
+                        <a href={href}>
+                            <span class="underline underline-offset-4">{name}</span>
+                            <span class="ml-2 font-mono text-sm text-ink-muted">v{version}</span>
+                        </a>
+                    </li>
+                ))}
+            </ul>
+        </details>
+    )}
 </section>
 
-<Pagination
+<nav
     id="pagination"
-    query=""
-    page={initialPagination.page}
-    perPage={initialPagination.perPage}
-    totalPages={initialPagination.totalPages}
-/>
+    aria-label="Package result pages"
+    class="mt-8 flex flex-wrap justify-center gap-2"
+    hidden
+></nav>
 
-<PackageCard templateId="package-card-template" />
-<PackageCard
-    templateId="package-card-template-static"
-    templateLinkable={false}
-/>
+<template id="package-card-template"><PackageCard /></template>
 
 <script src="../scripts/search.ts"></script>

@@ -1,11 +1,9 @@
 import Fuse, { type IFuseOptions } from "fuse.js";
 import type { PackageListItem } from "./types";
 
-export type LinkablePackageListItem = PackageListItem & { href: string };
-
 export interface PackageSearch {
     search(query: string): PackageListItem[];
-    suggestions(query: string, limit: number): LinkablePackageListItem[];
+    suggestions(query: string, limit: number): PackageListItem[];
 }
 
 const SEARCH_OPTIONS = {
@@ -31,22 +29,13 @@ export function createPackageSearch(
         return fuse.search(normalizedQuery).map((result) => result.item);
     }
 
-    function suggestions(
-        query: string,
-        limit: number,
-    ): LinkablePackageListItem[] {
+    function suggestions(query: string, limit: number): PackageListItem[] {
         if (limit <= 0) {
             return [];
         }
 
-        return search(query).filter(isLinkablePackage).slice(0, limit);
+        return search(query).slice(0, limit);
     }
 
     return { search, suggestions };
-}
-
-function isLinkablePackage(
-    pack: PackageListItem,
-): pack is LinkablePackageListItem {
-    return pack.href !== null;
 }

@@ -1,6 +1,6 @@
-import { clamp } from "./clamp";
-import { DEFAULT_SEARCH_PER_PAGE } from "./constants";
-import { createSearchUrl } from "./search";
+import { clamp } from "./clamp.ts";
+import { DEFAULT_SEARCH_PER_PAGE } from "./constants.ts";
+import { createSearchUrl } from "./search.ts";
 
 export type PaginationItem =
     | {

@@ -1,16 +1,21 @@
-import { SEARCH_PATH, SITE_NAME } from "../lib/constants";
+import {
+    DEFAULT_SEARCH_PAGE,
+    DEFAULT_SEARCH_PER_PAGE,
+    SEARCH_PATH,
+    SITE_NAME,
+} from "../lib/constants";
 import { debounce } from "../lib/debounce";
 import { fetchPackageIndex } from "../lib/packageIndex";
-import { createPackageSearch } from "../lib/packageSearch";
+import { createPackageSearch, type PackageSearch } from "../lib/packageSearch";
 import { getPaginationItems, type PaginationItem } from "../lib/pagination";
 import {
     createSearchUrl,
-    getEmptySearchMessage,
     getSearchCountLabel,
     getSearchTitle,
     paginateItems,
     parseSearchParams,
     type SearchState,
+    withSearchQuery,
 } from "../lib/search";
 import type { PackageListItem } from "../lib/types";
 
@@ -19,7 +24,7 @@ const INPUT_DEBOUNCE_MS = 200;
 let state: SearchState = parseSearchParams(
     new URLSearchParams(window.location.search),
 );
-let packageSearch = createPackageSearch([]);
+let packageSearch: PackageSearch;
 
 const input = document.getElementById("site-search");
 const form = input?.closest("form") ?? null;
@@ -27,54 +32,74 @@ const title = document.getElementById("search-title");
 const count = document.getElementById("result-count");
 const results = document.getElementById("results");
 const emptyState = document.getElementById("empty-state");
-const emptyMessage = document.getElementById("empty-message");
 const pagination = document.getElementById("pagination");
-const linkCardTemplate = document.getElementById("package-card-template");
-const staticCardTemplate = document.getElementById(
-    "package-card-template-static",
-);
+const cardTemplate = document.getElementById("package-card-template");
 
 if (input instanceof HTMLInputElement) {
-    input.value = state.query;
-    input.addEventListener("input", debounce(handleInput, INPUT_DEBOUNCE_MS));
+    // Preserve edits made before the script arrived, including a cleared field.
+    input.defaultValue = state.query;
 }
+// The native GET also handles submission while loading and retry after failure.
+form?.addEventListener("formdata", ({ formData }) => {
+    const next = currentSearch();
+    if (next.page > DEFAULT_SEARCH_PAGE)
+        formData.set("page", String(next.page));
+    if (next.perPage !== DEFAULT_SEARCH_PER_PAGE) {
+        formData.set("perPage", String(next.perPage));
+    }
+});
 
-// This script is only loaded on /search.  On non-search pages the header
-// search stays a plain GET form that submits to /search?q=...
-if (form instanceof HTMLFormElement) {
-    form.addEventListener("submit", (event) => {
-        event.preventDefault();
-    });
+if (count) {
+    count.textContent = "Loading package search…";
 }
-
-if (pagination) {
-    pagination.addEventListener("click", handlePaginationClick);
-}
-
-updateTitle(state.query);
 
 fetchPackageIndex()
     .then((packages) => {
         packageSearch = createPackageSearch(packages);
-        renderSearch();
-    })
-    .catch((error: Error) => {
-        results?.replaceChildren();
-        pagination?.classList.add("hidden");
-        if (count) {
-            count.textContent = "Unable to load package index.";
+        input?.addEventListener(
+            "input",
+            debounce(handleInput, INPUT_DEBOUNCE_MS),
+        );
+        input?.addEventListener("keydown", (event) => {
+            // Finish replacing results before focus moves to a link.
+            if (event.key === "Tab") handleInput();
+        });
+        form?.addEventListener("submit", (event) => {
+            event.preventDefault();
+            applyState(currentSearch());
+        });
+        pagination?.addEventListener("click", handlePaginationClick);
+        // A slow response can arrive while someone is already browsing.
+        if (
+            results?.contains(document.activeElement) ||
+            (results?.querySelector("details[open]") &&
+                currentSearch() === state)
+        ) {
+            if (count)
+                count.textContent =
+                    "Browse all packages below or submit a search.";
+        } else {
+            applyState(currentSearch());
         }
-        if (emptyState && emptyMessage) {
-            emptyState.classList.remove("hidden");
-            emptyMessage.textContent = `Loading the package index failed: ${error.message}`;
+    })
+    .catch(() => {
+        // Keep the static list and the GET form for a retry.
+        if (count) {
+            count.textContent =
+                "Search is unavailable. Browse below or submit your search again.";
         }
     });
 
+function currentSearch() {
+    return input instanceof HTMLInputElement
+        ? withSearchQuery(state, input.value)
+        : state;
+}
+
 function handleInput() {
-    if (!(input instanceof HTMLInputElement)) {
-        return;
-    }
-    applyState({ ...state, query: input.value.trim(), page: 1 });
+    // A pending edit must not replace an unchanged, focused fallback list.
+    const next = currentSearch();
+    if (next !== state) applyState(next);
 }
 
 function handlePaginationClick(event: MouseEvent) {
@@ -101,13 +126,13 @@ function handlePaginationClick(event: MouseEvent) {
     }
     event.preventDefault();
     applyState(parseSearchParams(url.searchParams));
+    title?.focus();
 }
 
 function applyState(next: SearchState) {
-    state = next;
-    history.replaceState(null, "", createSearchUrl(state));
-    if (input instanceof HTMLInputElement && input.value !== state.query) {
-        input.value = state.query;
+    if (next !== state) {
+        state = next;
+        history.replaceState(null, "", createSearchUrl(state));
     }
     updateTitle(state.query);
     renderSearch();
@@ -123,9 +148,8 @@ function renderSearch() {
 
     results?.replaceChildren(...paged.items.map(createPackageCard));
 
-    if (emptyState && emptyMessage) {
-        emptyState.classList.toggle("hidden", paged.total > 0);
-        emptyMessage.textContent = getEmptySearchMessage(state.query);
+    if (emptyState) {
+        emptyState.hidden = paged.total > 0 || !state.query;
     }
 
     renderPagination(paged.page, paged.totalPages);
@@ -140,36 +164,23 @@ function updateTitle(query: string) {
 }
 
 function createPackageCard(pack: PackageListItem): Node {
-    const template = pack.href === null ? staticCardTemplate : linkCardTemplate;
-
-    if (!(template instanceof HTMLTemplateElement)) {
+    if (!(cardTemplate instanceof HTMLTemplateElement)) {
         return document.createTextNode("");
     }
 
-    const card = template.content.firstElementChild?.cloneNode(true);
+    const card = cardTemplate.content.firstElementChild?.cloneNode(true);
 
-    if (!(card instanceof HTMLElement)) {
+    if (!(card instanceof HTMLAnchorElement)) {
         return document.createTextNode("");
     }
 
-    if (pack.href !== null) {
-        if (card instanceof HTMLAnchorElement) {
-            card.href = pack.href;
-        }
-        card.setAttribute("aria-label", `View ${pack.name}`);
-    }
-
-    setField(card, "name", pack.name);
-    setField(card, "version", pack.version);
+    card.href = pack.href;
+    const name = card.querySelector("[data-result-name]");
+    const version = card.querySelector("[data-result-version]");
+    if (name) name.textContent = pack.name;
+    if (version) version.textContent = pack.version;
 
     return card;
-}
-
-function setField(parent: Element, field: string, value: string) {
-    const element = parent.querySelector(`[data-package-field="${field}"]`);
-    if (element) {
-        element.textContent = value;
-    }
 }
 
 function renderPagination(currentPage: number, totalPages: number) {
@@ -178,7 +189,7 @@ function renderPagination(currentPage: number, totalPages: number) {
     }
 
     pagination.replaceChildren();
-    pagination.classList.toggle("hidden", totalPages <= 1);
+    pagination.hidden = totalPages <= 1;
 
     if (totalPages <= 1) {
         return;

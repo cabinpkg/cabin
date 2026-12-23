@@ -306,18 +306,24 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         );
         if (provenance.state === "available") {
             const { packages } = JSON.parse(await catalogInput("catalog.json"));
-            // The first page of packages is server-rendered; script-less
-            // visitors still get browsable package links - in <main> and
+            // Script-less visitors can reach every package, in <main> and
             // with link text, so neither a chrome link nor a bare
             // `<a href>` shell counts.
             search.expect(
-                packages.length === 0 || packageLinks.length > 0,
-                "server-renders at least one usable /packages/ link",
+                packageLinks.length === packages.length &&
+                    packages.every(
+                        ({ name, latest }, i) =>
+                            packageLinks[i].href === `/packages/${name}` &&
+                            packageLinks[i].text.includes(name) &&
+                            packageLinks[i].text.includes(`v${latest}`),
+                    ),
+                "links every package in catalog order with its name and latest version",
             );
             // scripts/search.ts re-paginates into this element, even
             // when the static render has a single page.
             search.expect(
-                search.html.includes('id="pagination"'),
+                packages.length === 0 ||
+                    search.html.includes('id="pagination"'),
                 "ships the #pagination element the search script fills",
             );
             // The search index lists each package at its latest version,
