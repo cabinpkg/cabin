@@ -1905,11 +1905,11 @@ cxx-standard = { workspace = true }
     )
     .unwrap_err();
     match err {
-        WorkspaceError::ExternalPackageDeclaresWorkspaceStandard { package, field, .. } => {
+        WorkspaceError::ExternalPackageDeclaresWorkspaceField { package, field, .. } => {
             assert_eq!(package, "fmt");
             assert_eq!(field, "cxx-standard");
         }
-        other => panic!("expected ExternalPackageDeclaresWorkspaceStandard, got {other:?}"),
+        other => panic!("expected ExternalPackageDeclaresWorkspaceField, got {other:?}"),
     }
 }
 
@@ -2305,5 +2305,67 @@ version = "1.0.0"
             assert_eq!(parent, "app");
         }
         other => panic!("expected UnresolvedRegistryDependency, got {other:?}"),
+    }
+}
+
+#[test]
+fn package_fields_are_inherited_only_where_asked() {
+    let dir = TempDir::new().unwrap();
+    let load = |shared: &str, member: &str| {
+        dir.child("cabin.toml")
+            .write_str(&format!(
+                "[workspace]\nmembers = [\"app\"]\n[workspace.package]\n{shared}\n"
+            ))
+            .unwrap();
+        dir.child("app/cabin.toml")
+            .write_str(&format!("[package]\nname = \"app\"\n{member}\n"))
+            .unwrap();
+        load_workspace(dir.path().join("cabin.toml")).map(|graph| {
+            let app = &graph.packages[0].package;
+            assert_eq!(app.workspace_marker_field(), None);
+            (
+                app.version.to_string(),
+                app.license
+                    .as_ref()
+                    .map(|license| license.as_str().to_owned()),
+                app.display.repository.clone(),
+            )
+        })
+    };
+    let url = "https://example.org/code";
+    let shared = format!("version = \"1.2.3\"\nlicense = \"MIT\"\nrepository = \"{url}\"");
+    assert_eq!(
+        load(
+            &shared,
+            "version.workspace = true\nlicense.workspace = true\nrepository.workspace = true"
+        )
+        .unwrap(),
+        (
+            "1.2.3".to_owned(),
+            Some("MIT".to_owned()),
+            Some(url.to_owned())
+        )
+    );
+    assert_eq!(
+        load(&shared, "version = \"0.1.0\"").unwrap(),
+        ("0.1.0".to_owned(), None, None)
+    );
+    for (shared, member, missing) in [
+        ("license = \"MIT\"", "version.workspace = true", "version"),
+        (
+            "version = \"1.2.3\"",
+            "version.workspace = true\nlicense.workspace = true",
+            "license",
+        ),
+        (
+            "version = \"1.2.3\"",
+            "version.workspace = true\nrepository.workspace = true",
+            "repository",
+        ),
+    ] {
+        assert_matches!(
+            load(shared, member).unwrap_err(),
+            WorkspaceError::UnresolvedWorkspacePackageField { field, .. } if field == missing
+        );
     }
 }

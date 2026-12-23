@@ -1193,6 +1193,15 @@ pub(crate) fn validate_extracted(
             name: name.as_str().to_owned(),
             version: version.to_string(),
         })?;
+    // An inherited version is a placeholder, so this comes before the
+    // comparison.
+    if let Some(field) = package.workspace_marker_field() {
+        return Err(ArtifactError::ManifestInheritsField {
+            name: name.as_str().to_owned(),
+            version: version.to_string(),
+            field,
+        });
+    }
     if package.name != *name || package.version != *version {
         return Err(ArtifactError::ManifestMismatch {
             name: name.as_str().to_owned(),
@@ -2651,5 +2660,27 @@ version = "10.1.0"
             .unwrap();
         let err = validate_extracted(dir.path(), &pkg("fmt"), &ver("10.2.1")).unwrap_err();
         assert_matches!(err, ArtifactError::ManifestMismatch { .. });
+    }
+
+    #[test]
+    fn validate_extracted_rejects_an_inherited_field() {
+        let dir = TempDir::new().unwrap();
+        for (fields, inherited) in [
+            ("version.workspace = true", "version"),
+            ("version = \"10.2.1\"\nlicense.workspace = true", "license"),
+            (
+                "version = \"10.2.1\"\nrepository.workspace = true",
+                "repository",
+            ),
+        ] {
+            dir.child("cabin.toml")
+                .write_str(&format!("[package]\nname = \"fmt\"\n{fields}\n"))
+                .unwrap();
+            let err = validate_extracted(dir.path(), &pkg("fmt"), &ver("10.2.1")).unwrap_err();
+            assert_matches!(
+                err,
+                ArtifactError::ManifestInheritsField { field, .. } if field == inherited
+            );
+        }
     }
 }

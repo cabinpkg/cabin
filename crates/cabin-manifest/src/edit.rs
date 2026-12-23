@@ -50,11 +50,11 @@ pub enum EditError {
         /// The header of the table the edit was for.
         table: &'static str,
     },
-    /// A `{ workspace = true }` standard marker had no resolved
+    /// A `{ workspace = true }` `[package]` marker had no resolved
     /// value to substitute.  Indicates the package was staged
     /// without being loaded through `cabin-workspace`.
     #[error("`{field}` uses `workspace = true` but no resolved workspace value was provided")]
-    MissingResolvedStandard {
+    MissingResolvedField {
         /// The marker-bearing `[package]` field.
         field: &'static str,
     },
@@ -434,8 +434,8 @@ fn remove_with_comments(list: &mut Array, index: usize) {
 }
 
 /// Replace `{ workspace = true }` markers with workspace-resolved
-/// values: standard-field markers on `[package]` become the
-/// resolved literal standards from `resolved_language`, and
+/// values: field markers on `[package]` become the literal values
+/// of `resolved`, and
 /// dependency markers in every dependency table, conditional ones
 /// included, become the workspace root's original requirement strings
 /// from `dep_requirements` (the author's spelling - the parsed
@@ -458,10 +458,10 @@ fn remove_with_comments(list: &mut Array, index: usize) {
 /// a published package is self-contained (Cargo's
 /// normalized-manifest approach, scoped to the marker fields).
 ///
-/// `resolved_language` must be the loader-resolved settings: an
+/// `resolved` must be the loader-resolved package: an
 /// unresolved marker in it is an invariant violation
 /// (debug-asserted by the `*_standard_value()` accessors, surfacing
-/// as [`EditError::MissingResolvedStandard`] in release builds).
+/// as [`EditError::MissingResolvedField`] in release builds).
 /// Likewise every dependency marker must have a matching entry in
 /// `dep_requirements`.
 ///
@@ -470,54 +470,70 @@ fn remove_with_comments(list: &mut Array, index: usize) {
 ///
 /// # Errors
 /// Returns [`EditError::Parse`] when `text` is not valid TOML,
-/// [`EditError::MissingResolvedStandard`] when a standard marker
-/// has no resolved value in `resolved_language`, and
+/// [`EditError::MissingResolvedField`] when a `[package]`
+/// marker has no value in `resolved`, and
 /// [`EditError::MissingWorkspaceDependency`] when a dependency
 /// marker has no requirement in `dep_requirements`.
 pub fn normalize_workspace_markers(
     text: &str,
-    resolved_language: &cabin_core::LanguageStandardSettings,
+    resolved: &cabin_core::Package,
     dep_requirements: &cabin_core::WorkspaceDepRequirements,
 ) -> Result<Option<String>, EditError> {
     let mut doc = parse_document(text)?;
-    let standards_changed = substitute_standard_markers_in(&mut doc, *resolved_language)?;
+    let package_changed = substitute_package_markers_in(&mut doc, resolved)?;
     let deps_changed = substitute_dependency_markers_in(&mut doc, dep_requirements)?;
-    Ok((standards_changed || deps_changed).then(|| doc.to_string()))
+    Ok((package_changed || deps_changed).then(|| doc.to_string()))
 }
 
-/// The standard-field pass of [`normalize_workspace_markers`]:
-/// rewrite `{ workspace = true }` standard markers on `[package]`
-/// to the resolved literal values.  Returns whether the document
-/// changed.
-fn substitute_standard_markers_in(
+/// The `[package]` pass of [`normalize_workspace_markers`]: rewrite its
+/// `{ workspace = true }` markers to the resolved literal values.
+/// Returns whether the document changed.
+///
+/// Finding the markers reads the `toml_edit` document, which Verus has
+/// no model of; `packaged_member_with_shared_package_fields_matches_literal_twin`
+/// covers it.
+fn substitute_package_markers_in(
     doc: &mut DocumentMut,
-    resolved: cabin_core::LanguageStandardSettings,
+    resolved: &cabin_core::Package,
 ) -> Result<bool, EditError> {
     let Some(package) = doc.get_mut("package").and_then(Item::as_table_like_mut) else {
         return Ok(false);
     };
-    let fields: [(&'static str, Option<toml_edit::Value>); 4] = [
+    let language = &resolved.language;
+    let fields: [(&'static str, Option<toml_edit::Value>); 7] = [
+        ("version", Some(resolved.version.to_string().into())),
+        (
+            "license",
+            resolved
+                .license
+                .as_ref()
+                .map(|license| license.as_str().into()),
+        ),
+        (
+            "repository",
+            resolved.repository_spelling.as_deref().map(Into::into),
+        ),
         (
             "c-standard",
-            resolved
+            language
                 .c_standard_value()
                 .map(|standard| toml_edit::Value::from(standard.as_str())),
         ),
         (
             "cxx-standard",
-            resolved
+            language
                 .cxx_standard_value()
                 .map(|standard| toml_edit::Value::from(standard.as_str())),
         ),
         (
             "interface-c-standard",
-            resolved
+            language
                 .interface_c_standard_value()
                 .map(|req| interface_value(req, cabin_core::CStandard::as_str)),
         ),
         (
             "interface-cxx-standard",
-            resolved
+            language
                 .interface_cxx_standard_value()
                 .map(|req| interface_value(req, cabin_core::CxxStandard::as_str)),
         ),
@@ -534,7 +550,7 @@ fn substitute_standard_markers_in(
             continue;
         }
         let Some(value) = literal else {
-            return Err(EditError::MissingResolvedStandard { field: key });
+            return Err(EditError::MissingResolvedField { field: key });
         };
         replace_marker(package, key, value);
         changed = true;
@@ -577,8 +593,9 @@ fn is_workspace_dep_marker(item: &Item) -> bool {
 ///
 /// Every choice here and in [`rename_workspace_to_version`] is about
 /// `toml_edit`'s nodes and the text around them, which Verus has no
-/// model of; `normalize_keeps_the_place_and_comments_of_a_marker`
-/// covers them.
+/// model of; `normalize_keeps_the_place_and_comments_of_a_marker` and
+/// `normalize_handles_dotted_and_header_table_dep_marker_spellings`
+/// cover them.
 fn replace_marker(table: &mut dyn toml_edit::TableLike, key: &str, mut value: Value) {
     let Some(item) = table.get_mut(key) else {
         return;
@@ -1478,7 +1495,7 @@ sources = ["src/core.cc"]
         };
         let out = normalize_workspace_markers(
             text,
-            &resolved,
+            &package_with(resolved),
             &cabin_core::WorkspaceDepRequirements::default(),
         )
         .unwrap()
@@ -1492,7 +1509,7 @@ sources = ["src/core.cc"]
         assert_eq!(
             normalize_workspace_markers(
                 &out,
-                &resolved,
+                &package_with(resolved),
                 &cabin_core::WorkspaceDepRequirements::default()
             )
             .unwrap(),
@@ -1529,7 +1546,7 @@ sources = ["src/core.cc"]
         };
         let out = normalize_workspace_markers(
             text,
-            &resolved,
+            &package_with(resolved),
             &cabin_core::WorkspaceDepRequirements::default(),
         )
         .unwrap()
@@ -1567,7 +1584,7 @@ workspace = true
         };
         let out = normalize_workspace_markers(
             text,
-            &resolved,
+            &package_with(resolved),
             &cabin_core::WorkspaceDepRequirements::default(),
         )
         .unwrap()
@@ -1600,7 +1617,7 @@ cxx-standard = { workspace = true }
         assert_eq!(
             normalize_workspace_markers(
                 inline,
-                &resolved,
+                &package_with(resolved),
                 &cabin_core::WorkspaceDepRequirements::default()
             )
             .unwrap()
@@ -1623,7 +1640,7 @@ workspace = true
         assert_eq!(
             normalize_workspace_markers(
                 header,
-                &resolved,
+                &package_with(resolved),
                 &cabin_core::WorkspaceDepRequirements::default()
             )
             .unwrap()
@@ -1647,7 +1664,7 @@ cxx-standard = "c++20"
         };
         let out = normalize_workspace_markers(
             text,
-            &resolved,
+            &package_with(resolved),
             &cabin_core::WorkspaceDepRequirements::default(),
         )
         .unwrap()
@@ -1677,7 +1694,7 @@ cxx-standard.workspace = true
         };
         let out = normalize_workspace_markers(
             text,
-            &resolved,
+            &package_with(resolved),
             &cabin_core::WorkspaceDepRequirements::default(),
         )
         .unwrap()
@@ -1703,7 +1720,7 @@ cxx-standard = "c++20"
         assert_eq!(
             normalize_workspace_markers(
                 text,
-                &resolved,
+                &package_with(resolved),
                 &cabin_core::WorkspaceDepRequirements::default()
             )
             .unwrap(),
@@ -1721,13 +1738,13 @@ cxx-standard = { workspace = true }
         let resolved = cabin_core::LanguageStandardSettings::default();
         let err = normalize_workspace_markers(
             text,
-            &resolved,
+            &package_with(resolved),
             &cabin_core::WorkspaceDepRequirements::default(),
         )
         .unwrap_err();
         assert_matches!(
             err,
-            EditError::MissingResolvedStandard {
+            EditError::MissingResolvedField {
                 field: "cxx-standard"
             }
         );
@@ -1743,12 +1760,20 @@ cxx-standard = "c++20"
         assert_eq!(
             normalize_workspace_markers(
                 text,
-                &resolved,
+                &package_with(resolved),
                 &cabin_core::WorkspaceDepRequirements::default()
             )
             .unwrap(),
             None
         );
+    }
+
+    fn package_with(language: cabin_core::LanguageStandardSettings) -> cabin_core::Package {
+        crate::parse_manifest_str("[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
+            .unwrap()
+            .package
+            .unwrap()
+            .with_language(language)
     }
 
     fn dep_requirements(entries: &[(&str, &str)]) -> cabin_core::WorkspaceDepRequirements {
@@ -1771,7 +1796,7 @@ fmt = { workspace = true }
         let reqs = dep_requirements(&[("fmt", "0.2")]);
         let out = normalize_workspace_markers(
             text,
-            &cabin_core::LanguageStandardSettings::default(),
+            &package_with(cabin_core::LanguageStandardSettings::default()),
             &reqs,
         )
         .unwrap()
@@ -1790,7 +1815,7 @@ fmt = "0.2"
         assert_eq!(
             normalize_workspace_markers(
                 &out,
-                &cabin_core::LanguageStandardSettings::default(),
+                &package_with(cabin_core::LanguageStandardSettings::default()),
                 &reqs
             )
             .unwrap(),
@@ -1810,7 +1835,7 @@ fmt = { workspace = true, features = ["color"] }
         let reqs = dep_requirements(&[("fmt", ">=10 <11")]);
         let out = normalize_workspace_markers(
             text,
-            &cabin_core::LanguageStandardSettings::default(),
+            &package_with(cabin_core::LanguageStandardSettings::default()),
             &reqs,
         )
         .unwrap()
@@ -1886,7 +1911,7 @@ features = ["tls"]
         let reqs = dep_requirements(
             &["fmt", "zlib", "png", "jpeg", "curl", "ssl"].map(|name| (name, "1")),
         );
-        let out = normalize_workspace_markers(text, &resolved, &reqs)
+        let out = normalize_workspace_markers(text, &package_with(resolved), &reqs)
             .unwrap()
             .unwrap();
         assert_eq!(out, literal);
@@ -1911,7 +1936,7 @@ gtest = { workspace = true }
         let reqs = dep_requirements(&[("gen", "^1"), ("gtest", "^1.14")]);
         let out = normalize_workspace_markers(
             text,
-            &cabin_core::LanguageStandardSettings::default(),
+            &package_with(cabin_core::LanguageStandardSettings::default()),
             &reqs,
         )
         .unwrap()
@@ -1956,7 +1981,7 @@ workspace = true
         ] {
             let out = normalize_workspace_markers(
                 text,
-                &cabin_core::LanguageStandardSettings::default(),
+                &package_with(cabin_core::LanguageStandardSettings::default()),
                 &reqs,
             )
             .unwrap()
@@ -1987,7 +2012,7 @@ version = "0.1.0"
         let reqs = dep_requirements(&[("fmt", "0.2")]);
         let out = normalize_workspace_markers(
             text,
-            &cabin_core::LanguageStandardSettings::default(),
+            &package_with(cabin_core::LanguageStandardSettings::default()),
             &reqs,
         )
         .unwrap()
@@ -2021,7 +2046,7 @@ fmt = { workspace = true }
             ..Default::default()
         };
         let reqs = dep_requirements(&[("fmt", "0.2")]);
-        let out = normalize_workspace_markers(text, &resolved, &reqs)
+        let out = normalize_workspace_markers(text, &package_with(resolved), &reqs)
             .unwrap()
             .unwrap();
         assert_eq!(

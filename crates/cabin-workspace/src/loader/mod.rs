@@ -14,7 +14,8 @@ mod topo;
 
 pub(crate) use self::members::{WorkspaceMembers, expand_workspace_members};
 use self::members::{
-    resolve_workspace_dependencies, resolve_workspace_standards, validate_workspace_pattern,
+    resolve_workspace_dependencies, resolve_workspace_package, resolve_workspace_standards,
+    validate_workspace_pattern,
 };
 use self::topo::topo_sort;
 
@@ -184,6 +185,7 @@ fn load_workspace_inner(
         default_members: workspace_default_members,
         workspace_deps,
         workspace_standards,
+        workspace_package,
     } = scan_workspace_root(&root_manifest, &root_dir, &manifest_path)?;
 
     let registry_lookup = build_registry_lookup(registry, patches)?;
@@ -219,13 +221,14 @@ fn load_workspace_inner(
             .to_path_buf();
 
         // Registry-materialized manifests never reach the workspace
-        // rewrites: their markers (dependency or standard field) are
+        // rewrites: their markers (dependency or `[package]` field) are
         // rejected defensively first.
         reject_external_workspace_markers(&package, &manifest_path, &registry_lookup)?;
 
         let package = resolve_workspace_dependencies(package, &workspace_deps)?;
 
         let package = resolve_workspace_standards(package, workspace_standards, &manifest_path)?;
+        let package = resolve_workspace_package(package, &workspace_package, &manifest_path)?;
 
         // With every declaration resolved, reject a target whose
         // implementation standard lies outside its interface range
@@ -303,6 +306,7 @@ struct WorkspaceRootScan {
     default_members: Vec<String>,
     workspace_deps: BTreeMap<PackageName, DependencySource>,
     workspace_standards: cabin_core::WorkspaceStandardDefaults,
+    workspace_package: cabin_core::WorkspacePackage,
 }
 
 /// Seed the primary-package set from the root manifest and, when a
@@ -328,6 +332,7 @@ fn scan_workspace_root(
     // values only; absent fields stay `None` so an opt-in without a
     // matching declaration fails at resolution time.
     let mut workspace_standards = cabin_core::WorkspaceStandardDefaults::default();
+    let mut workspace_package = cabin_core::WorkspacePackage::default();
 
     let mut excluded_member_paths: Vec<PathBuf> = Vec::new();
     if let Some(workspace) = &root_manifest.workspace {
@@ -343,6 +348,7 @@ fn scan_workspace_root(
         excluded_member_paths = excluded;
         default_members.clone_from(&workspace.default_members);
         workspace_standards = workspace.standards;
+        workspace_package.clone_from(&workspace.package);
         for (name, dep) in &workspace.dependencies {
             let source = match &dep.source {
                 // An absolute path replaces the base it is joined to,
@@ -366,6 +372,7 @@ fn scan_workspace_root(
         default_members,
         workspace_deps,
         workspace_standards,
+        workspace_package,
     })
 }
 
@@ -541,10 +548,10 @@ fn validate_registry_pin(
     Ok(())
 }
 
-/// Reject `{ workspace = true }` markers - standard fields and
+/// Reject `{ workspace = true }` markers - `[package]` fields and
 /// dependency sources alike - on manifests that were materialized
 /// from a registry archive.  Their
-/// standards and dependency requirements must be self-contained
+/// fields and dependency requirements must be self-contained
 /// literal values - resolving a marker against the *consuming*
 /// workspace's `[workspace]` tables would silently let an external
 /// package's compile standard or dependency source be chosen by the
@@ -564,8 +571,8 @@ fn reject_external_workspace_markers(
     if !registry.is_registry(manifest_path) {
         return Ok(());
     }
-    if let Some(field) = package.language.workspace_marker_field() {
-        return Err(WorkspaceError::ExternalPackageDeclaresWorkspaceStandard {
+    if let Some(field) = package.workspace_marker_field() {
+        return Err(WorkspaceError::ExternalPackageDeclaresWorkspaceField {
             package: package.name.as_str().to_owned(),
             field,
             path: manifest_path.to_path_buf(),

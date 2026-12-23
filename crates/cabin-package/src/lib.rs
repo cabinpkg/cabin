@@ -136,7 +136,7 @@ pub struct StagedPackage {
 /// [`PackageError::SourceMissing`] for a target source a source
 /// archive would not contain or [`PackageError::MissingDisplayFile`]
 /// for an absent README or license file. When the on-disk manifest carries
-/// `{ workspace = true }` markers - standard fields or dependency
+/// `{ workspace = true }` markers - `[package]` fields or dependency
 /// entries - rewriting them into the resolved literals yields
 /// [`PackageError::Io`] if the manifest cannot be re-read,
 /// [`PackageError::ManifestNormalization`] if the rewrite fails
@@ -303,7 +303,7 @@ fn ensure_declared_patches_included(
     Ok(())
 }
 
-/// Normalize `{ workspace = true }` markers - standard fields and
+/// Normalize `{ workspace = true }` markers - `[package]` fields and
 /// dependency entries - into the resolved literals so the archived
 /// manifest is self-contained (the registry build honors the
 /// extracted manifest).  Returns `None` when the manifest carries no
@@ -321,7 +321,7 @@ fn resolve_manifest_substitute(
             source,
         })?;
     let rewritten =
-        cabin_manifest::edit::normalize_workspace_markers(&text, &validated.package.language, reqs)
+        cabin_manifest::edit::normalize_workspace_markers(&text, &validated.package, reqs)
             .map_err(|source| PackageError::ManifestNormalization {
                 path: validated.manifest_path.clone(),
                 source: Box::new(source),
@@ -1045,7 +1045,7 @@ sources = ["src/main.cc"]
         .unwrap_err();
         assert_matches!(
             err,
-            PackageError::UnresolvedWorkspaceStandard {
+            PackageError::UnresolvedWorkspaceField {
                 field: "cxx-standard"
             }
         );

@@ -1877,6 +1877,69 @@ pub struct Package {
     /// upstream archive instead.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub include: Vec<Utf8PathBuf>,
+    /// Which fields the manifest leaves to `[workspace.package]`.
+    /// `cabin-workspace::load_workspace` fills them in and clears
+    /// this.
+    #[serde(skip)]
+    pub inherited: InheritedPackageFields,
+    /// How `[workspace.package]` spells a `repository` this package
+    /// takes from it, where [`Self::display`] has the normalized URL.
+    /// The archived manifest gets this spelling, as it keeps the one of
+    /// a package that declares the URL itself.
+    #[serde(skip)]
+    pub repository_spelling: Option<String>,
+}
+
+/// The `[package]` fields written `<field> = { workspace = true }`.
+/// While one is set, the matching [`Package`] field is a placeholder.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[verus_verify]
+pub struct InheritedPackageFields {
+    pub version: bool,
+    pub license: bool,
+    pub repository: bool,
+}
+
+verus! {
+
+fn marker_field(
+    inherited: InheritedPackageFields,
+    language: &LanguageStandardSettings,
+) -> (field: Option<&'static str>)
+    ensures
+        field is Some <==> inherited.version || inherited.license || inherited.repository
+            || language.has_marker(),
+        inherited.version ==> field == Some("version"),
+        !inherited.version && inherited.license ==> field == Some("license"),
+        !inherited.version && !inherited.license && inherited.repository
+            ==> field == Some("repository"),
+{
+    if inherited.version {
+        Some("version")
+    } else if inherited.license {
+        Some("license")
+    } else if inherited.repository {
+        Some("repository")
+    } else {
+        language.workspace_marker_field()
+    }
+}
+
+} // verus!
+
+/// The workspace root's `[workspace.package]` values.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct WorkspacePackage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<semver::Version>,
+    /// The normalized URL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    /// `repository` as the manifest spells it.
+    #[serde(skip)]
+    pub repository_spelling: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license: Option<crate::LicenseExpression>,
 }
 
 fn is_empty_features(f: &Features) -> bool {
@@ -1960,7 +2023,23 @@ impl Package {
             license: None,
             display: crate::PackageDisplay::default(),
             include: Vec::new(),
+            inherited: InheritedPackageFields::default(),
+            repository_spelling: None,
         })
+    }
+
+    /// The first `[package]` field still waiting for its workspace
+    /// value, if any.
+    #[must_use]
+    pub fn workspace_marker_field(&self) -> Option<&'static str> {
+        marker_field(self.inherited, &self.language)
+    }
+
+    /// Record which fields the manifest leaves to the workspace.
+    #[must_use]
+    pub fn with_inherited(mut self, inherited: InheritedPackageFields) -> Self {
+        self.inherited = inherited;
+        self
     }
 
     /// Attach manifest-declared `[profile.*]` definitions to this

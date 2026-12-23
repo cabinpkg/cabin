@@ -227,7 +227,7 @@ pub(crate) struct RawProfile {
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawPackage {
     pub(crate) name: String,
-    pub(crate) version: String,
+    pub(crate) version: RawInheritable,
     /// `[package]`-level language standard defaults, validated by the
     /// parser.  Each field accepts a literal standard string or the
     /// `{ workspace = true }` marker that opts into the matching
@@ -255,7 +255,7 @@ pub(crate) struct RawPackage {
     /// SPDX license expression, validated into a
     /// `cabin_core::LicenseExpression` by the parser.
     #[serde(default)]
-    pub(crate) license: Option<String>,
+    pub(crate) license: Option<RawInheritable>,
     /// Archive allowlist; each entry is checked with
     /// `cabin_core::upstream::is_safe_archive_path` by the parser.
     #[serde(default)]
@@ -263,7 +263,7 @@ pub(crate) struct RawPackage {
     #[serde(default)]
     pub(crate) description: Option<String>,
     #[serde(default)]
-    pub(crate) repository: Option<String>,
+    pub(crate) repository: Option<RawInheritable>,
     #[serde(default)]
     pub(crate) homepage: Option<String>,
     #[serde(default)]
@@ -627,9 +627,78 @@ impl<'de> Deserialize<'de> for RawStandardField {
     }
 }
 
+/// A string `[package]` field, or `{ workspace = true }` to take the
+/// `[workspace.package]` value.
+#[derive(Debug)]
+#[verus_verify]
+pub(crate) enum RawInheritable {
+    Value(String),
+    Workspace,
+}
+
+// Hand-rolled for the same reason as [`RawStandardField`].
+impl<'de> Deserialize<'de> for RawInheritable {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct RawInheritableVisitor;
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Marker {
+            workspace: bool,
+        }
+
+        impl<'de> Visitor<'de> for RawInheritableVisitor {
+            type Value = RawInheritable;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a string or `{ workspace = true }`")
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(RawInheritable::Value(v.to_owned()))
+            }
+
+            fn visit_map<M>(self, map: M) -> Result<Self::Value, M::Error>
+            where
+                M: MapAccess<'de>,
+            {
+                let marker = Marker::deserialize(MapAccessDeserializer::new(map))?;
+                if marker.workspace {
+                    Ok(RawInheritable::Workspace)
+                } else {
+                    Err(serde::de::Error::custom("`workspace` cannot be false"))
+                }
+            }
+        }
+
+        deserializer.deserialize_any(RawInheritableVisitor)
+    }
+}
+
+/// The `[workspace.package]` table: values that `[package]` fields
+/// take with `{ workspace = true }`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawWorkspacePackage {
+    #[serde(default)]
+    pub(crate) version: Option<String>,
+    #[serde(default)]
+    pub(crate) license: Option<String>,
+    #[serde(default)]
+    pub(crate) repository: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawWorkspace {
+    #[serde(default)]
+    pub(crate) package: RawWorkspacePackage,
     #[serde(default)]
     pub(crate) members: Vec<String>,
     /// Paths or globs that are *not* workspace

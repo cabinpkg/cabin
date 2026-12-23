@@ -6,7 +6,7 @@ or a pure workspace root (`[workspace]` only).
 
 Use the `members`, `exclude` and `default-members` arrays in `[workspace]` to choose which
 directories belong to the workspace and which packages commands select by default. Members
-can opt into shared language standards, and into shared
+can opt into shared language standards, [package fields](#workspace-package-fields), and
 [dependency requirements and local paths](dependency-kinds.md#workspace-dependency-inheritance).
 Cabin can [find the root](#workspace-root-discovery) from a member directory, where you can
 use the same [package-selection flags](#package-selection-flags) as at the root.
@@ -97,6 +97,35 @@ cxx-standard = { workspace = true }
 - The workspace root's own `[package]` may opt into the root's `[workspace]` values.
 - See [`language-standards.md`](language-standards.md) for the full semantics: precedence, the
   escape-hatch conflict rule, interface enforcement, and publish-time archive normalization.
+
+### Workspace package fields
+
+`[workspace.package]` holds a `version`, a `license`, and a `repository` that the packages of a
+workspace can share:
+
+```toml
+# Workspace root
+[workspace.package]
+version = "1.2.0"
+license = "MIT"
+repository = "https://example.org/code"
+```
+
+```toml
+# packages/core/cabin.toml
+[package]
+name = "core"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+```
+
+- A package, the root's own included, takes a field only where it says `workspace = true`;
+  `{ workspace = true }` means the same.  A package that says nothing inherits nothing.
+- If `[workspace.package]` does not declare the field, Cabin reports an error naming the package and
+  the field.
+- `cabin package` writes the values into the archived `cabin.toml`.
+- A [patched package](patch-overrides.md#patch-validation) must declare its own `version`.
 
 ## Workspace root discovery
 

@@ -19,7 +19,7 @@ pub struct ValidatedPackage {
     /// enumeration.
     pub package_root: PathBuf,
     /// Whether the on-disk manifest carries `{ workspace = true }`
-    /// markers - standard fields or dependency entries - that
+    /// markers - `[package]` fields or dependency entries - that
     /// archive staging rewrites to resolved literals so the
     /// published manifest is self-contained.
     pub manifest_has_workspace_markers: bool,
@@ -88,7 +88,7 @@ pub fn load_and_validate_with_project(
         }
     }
     let manifest_has_workspace_markers = parsed.package.as_ref().is_some_and(|p| {
-        p.language.workspace_marker_field().is_some()
+        p.workspace_marker_field().is_some()
             || p.dependencies
                 .iter()
                 .any(|dep| matches!(dep.source, cabin_core::DependencySource::Workspace))
@@ -139,7 +139,7 @@ pub fn load_and_validate_with_project(
 ///
 /// Returns the [`PackageError`] naming the violated rule: version
 /// build metadata, `[patch]` table, path / unresolved
-/// workspace dependency, unresolved workspace standard marker,
+/// workspace dependency, unresolved workspace `[package]` marker,
 /// interface-standard contradiction, or a target source path
 /// escaping the package root.
 pub fn validate_publishable(package: &Package) -> Result<(), PackageError> {
@@ -186,8 +186,8 @@ pub fn validate_publishable(package: &Package) -> Result<(), PackageError> {
 
     // A marker on the effective package means it was loaded without
     // workspace resolution (mirrors UnresolvedWorkspaceDependency).
-    if let Some(field) = package.language.workspace_marker_field() {
-        return Err(PackageError::UnresolvedWorkspaceStandard { field });
+    if let Some(field) = package.workspace_marker_field() {
+        return Err(PackageError::UnresolvedWorkspaceField { field });
     }
 
     // Workspace loads reject interface/implementation contradictions

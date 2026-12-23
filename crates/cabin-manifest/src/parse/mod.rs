@@ -1,5 +1,7 @@
 use crate::error::ManifestError;
-use crate::raw::{RawDependency, RawManifest, RawPackage, RawStandardField, RawTarget};
+use crate::raw::{
+    RawDependency, RawInheritable, RawManifest, RawPackage, RawStandardField, RawTarget,
+};
 #[cfg(verus_only)]
 use cabin_core::condition::{mentions, platform_only};
 use cabin_core::{Dependency, DependencyKind, Package, PackageName};
@@ -107,6 +109,9 @@ pub struct WorkspaceTable {
     /// `<field> = { workspace = true }` on `[package]`.
     #[serde(skip_serializing_if = "cabin_core::WorkspaceStandardDefaults::is_empty")]
     pub standards: cabin_core::WorkspaceStandardDefaults,
+    /// Shared `[workspace.package]` values that a member's `[package]`
+    /// takes per field with `<field> = { workspace = true }`.
+    pub package: cabin_core::WorkspacePackage,
 }
 
 /// One `[workspace.dependencies]` entry.
@@ -546,11 +551,14 @@ fn project_from_raw(input: ProjectFromRawInput) -> Result<Package, ManifestError
     } = package;
 
     let package_name = PackageName::new(name)?;
-    let parsed_version =
-        semver::Version::parse(&version).map_err(|source| ManifestError::Version {
-            value: version,
-            source,
-        })?;
+    let mut inherited = cabin_core::InheritedPackageFields::default();
+    let parsed_version = match version {
+        RawInheritable::Value(version) => parse_package_version("package", version)?,
+        RawInheritable::Workspace => {
+            inherited.version = true;
+            semver::Version::new(0, 0, 0)
+        }
+    };
     let language = language_settings_from_raw(
         c_standard.as_ref(),
         cxx_standard.as_ref(),
@@ -601,10 +609,10 @@ fn project_from_raw(input: ProjectFromRawInput) -> Result<Package, ManifestError
         conditional: conditional_build_flags,
     };
     let upstream_model = upstream_from_raw(upstream)?;
-    let license = license
-        .map(cabin_core::LicenseExpression::new)
-        .transpose()
-        .map_err(|source| ManifestError::License { source })?;
+    let license = own_value(license, &mut inherited.license)
+        .map(|license| parse_license("package", license))
+        .transpose()?;
+    let repository = own_value(repository, &mut inherited.repository);
     // The same canonical relative spelling archive entries use, so an
     // entry compares against walked paths byte for byte.
     if let Some(value) = include
@@ -641,7 +649,47 @@ fn project_from_raw(input: ProjectFromRawInput) -> Result<Package, ManifestError
     .with_upstream(upstream_model)
     .with_license(license)
     .with_display(display)
+    .with_inherited(inherited)
     .with_include(include.into_iter().map(camino::Utf8PathBuf::from).collect()))
+}
+
+/// The value `[package]` gives a field itself.  `inherited` records
+/// that the field is left to the workspace.
+#[verus_spec(value =>
+    ensures
+        value == match field {
+            Some(RawInheritable::Value(own)) => Some(own),
+            _ => None,
+        },
+        *final(inherited) == (*old(inherited) || field == Some(RawInheritable::Workspace)),
+)]
+fn own_value(field: Option<RawInheritable>, inherited: &mut bool) -> Option<String> {
+    match field? {
+        RawInheritable::Value(value) => Some(value),
+        RawInheritable::Workspace => {
+            *inherited = true;
+            None
+        }
+    }
+}
+
+fn parse_package_version(
+    table: &'static str,
+    value: String,
+) -> Result<semver::Version, ManifestError> {
+    semver::Version::parse(&value).map_err(|source| ManifestError::Version {
+        table,
+        value,
+        source,
+    })
+}
+
+fn parse_license(
+    table: &'static str,
+    value: String,
+) -> Result<cabin_core::LicenseExpression, ManifestError> {
+    cabin_core::LicenseExpression::new(value)
+        .map_err(|source| ManifestError::License { table, source })
 }
 
 /// Validate an optional `[package.upstream]` table into the typed
@@ -873,6 +921,22 @@ fn workspace_table_from_raw(
             .collect::<Result<_, _>>()
             .map_err(|source| ManifestError::InvalidWorkspaceDependency(Box::new(source)))?,
         standards,
+        package: cabin_core::WorkspacePackage {
+            version: (raw.package.version)
+                .map(|version| parse_package_version("workspace.package", version))
+                .transpose()?,
+            license: (raw.package.license)
+                .map(|license| parse_license("workspace.package", license))
+                .transpose()?,
+            repository_spelling: raw.package.repository.clone(),
+            repository: cabin_core::PackageDisplay {
+                repository: raw.package.repository,
+                ..Default::default()
+            }
+            .checked()
+            .map_err(|_| ManifestError::WorkspaceRepository)?
+            .repository,
+        },
     })
 }
 

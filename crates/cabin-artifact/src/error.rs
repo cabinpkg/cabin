@@ -121,6 +121,15 @@ pub enum ArtifactError {
     },
 
     #[error(
+        "source archive for `{name} {version}` sets `{field} = {{ workspace = true }}`; a published manifest must declare its own values"
+    )]
+    ManifestInheritsField {
+        name: String,
+        version: String,
+        field: &'static str,
+    },
+
+    #[error(
         "cannot fetch artifact for `{name} {version}` because --frozen was specified and the artifact is not cached"
     )]
     FrozenCacheMiss { name: String, version: String },

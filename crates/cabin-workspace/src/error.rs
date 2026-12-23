@@ -148,6 +148,16 @@ pub enum WorkspaceError {
         path: PathBuf,
     },
 
+    #[error(
+        "package `{package}` at {path} sets `{field} = {{ workspace = true }}`, but the workspace root does not declare `{field}` under `[workspace.package]`",
+        path = path.display()
+    )]
+    UnresolvedWorkspacePackageField {
+        package: String,
+        field: &'static str,
+        path: PathBuf,
+    },
+
     /// A target's implementation standard lies outside its declared
     /// interface range (below the minimum or above the maximum).
     #[error("invalid manifest at {path}: {source}", path = path.display())]
@@ -279,10 +289,10 @@ pub enum WorkspaceError {
     },
 
     #[error(
-        "registry package `{package}` at {path} sets `{field} = {{ workspace = true }}`, but registry package manifests must declare literal standard values",
+        "registry package `{package}` at {path} sets `{field} = {{ workspace = true }}`, but registry package manifests must declare literal values",
         path = path.display()
     )]
-    ExternalPackageDeclaresWorkspaceStandard {
+    ExternalPackageDeclaresWorkspaceField {
         package: String,
         field: &'static str,
         path: PathBuf,
