@@ -130,7 +130,7 @@ find-msvc-tools = "0.1"
 ureq = { version = "2", default-features = false, features = ["tls"] }
 url = "2"
 # The Verus release `cargo verify` pins (crates/xtask-verify).
-vstd = "=0.0.0-2026-12-13-1030"
+vstd = "=0.0.0-2026-12-06-0432"
 windows-sys = "0.101"
 # Cloudflare's Rules-language engine, unpublished since 0.6.1 (2019).
 wirefilter-engine = { git = "https://github.com/cloudflare/wirefilter", rev = "8273d21f28c6948f480e2eabd8a1ab29f1049907", default-features = false }
