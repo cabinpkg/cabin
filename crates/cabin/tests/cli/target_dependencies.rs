@@ -48,6 +48,12 @@ spdlog = "^1"
     // The view always reports the resolved host platform.
     let target_platform = &value["target_platform"];
     assert_eq!(target_platform["os"].as_str().unwrap(), host_os_value());
+    let endian = if cfg!(target_endian = "big") {
+        "big"
+    } else {
+        "little"
+    };
+    assert_eq!(target_platform["endian"], endian);
     let deps = value["packages"][0]["dependencies"].as_array().unwrap();
     let fmt = deps.iter().find(|d| d["name"] == "fmt").unwrap();
     assert_eq!(fmt["active"].as_bool(), Some(true));
@@ -86,6 +92,44 @@ spdlog = "^1"
     let active = |name: &str| deps.iter().find(|d| d["name"] == name).unwrap()["active"].clone();
     assert_eq!(active("fmt"), true);
     assert_eq!(active("spdlog"), false);
+}
+
+#[test]
+fn a_flag_table_follows_the_target_triples_byte_order() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+
+[target.'cfg(endian = "big")'.profile]
+defines = ["WORDS_BIGENDIAN=1"]
+
+[target.'cfg(endian = "little")'.profile]
+defines = ["WORDS_LITTLEENDIAN=1"]
+"#,
+        )
+        .unwrap();
+    // `arch` is `powerpc64` for both triples.
+    for (triple, endian, define) in [
+        ("powerpc64-unknown-linux-gnu", "big", "WORDS_BIGENDIAN=1"),
+        (
+            "powerpc64le-unknown-linux-gnu",
+            "little",
+            "WORDS_LITTLEENDIAN=1",
+        ),
+    ] {
+        let value = run_json(
+            cabin()
+                .args(["metadata", "--target", triple, "--manifest-path"])
+                .arg(dir.path().join("cabin.toml")),
+        );
+        assert_eq!(value["target_platform"]["arch"], "powerpc64");
+        assert_eq!(value["target_platform"]["endian"], endian);
+        let flags = &value["toolchain"]["build_flags_per_package"]["app"];
+        assert_eq!(flags["defines"], serde_json::json!([define]), "{flags}");
+    }
 }
 
 /// `app`, built for the platform a command builds for, and its build

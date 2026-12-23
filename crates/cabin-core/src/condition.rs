@@ -15,7 +15,7 @@
 //! side-effect-free.
 //!
 //! The platform keys - `os`, `arch`, `family`, `env`, `abi`,
-//! `target` - are listed by the [`ConditionKey`] enum.
+//! `endian`, `target` - are listed by the [`ConditionKey`] enum.
 //! `feature = "..."` evaluates against the owning package's
 //! enabled-feature set, and the compiler keys - `cc`, `cxx`,
 //! `cc_version`, `cxx_version` - evaluate against the *detected*
@@ -40,6 +40,8 @@ use vstd::laws_cmp::obeys_cmp;
 use vstd::prelude::*;
 #[cfg(verus_only)]
 use vstd::std_specs::btree::btree_set_inv;
+#[cfg(verus_only)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 /// Typed AST for a `cfg(...)` target condition.
 ///
@@ -281,11 +283,12 @@ pub open spec fn field(key: ConditionKey, p: TargetPlatform) -> Seq<char> {
         ConditionKey::Family => p.family@,
         ConditionKey::Env => p.env@,
         ConditionKey::Abi => p.abi@,
+        ConditionKey::Endian => p.endian@,
         ConditionKey::Target => p.target@,
     }
 }
 
-/// Truth of a platform-only `cfg` on the six supplied values.
+/// Truth of a platform-only `cfg` on the seven supplied values.
 pub open spec fn applies(c: Condition, p: TargetPlatform) -> bool
     recommends
         platform_only(c),
@@ -641,6 +644,8 @@ pub enum ConditionKey {
     Env,
     /// Application binary interface flavor (`eabi`, …).
     Abi,
+    /// Byte order (`big`, `little`).
+    Endian,
     /// The triple [`TargetPlatform::from_triple`] was given, or
     /// `<arch>-<family>-<os>` for [`TargetPlatform::current`].
     Target,
@@ -654,6 +659,7 @@ impl ConditionKey {
             ConditionKey::Family => "family",
             ConditionKey::Env => "env",
             ConditionKey::Abi => "abi",
+            ConditionKey::Endian => "endian",
             ConditionKey::Target => "target",
         }
     }
@@ -666,6 +672,7 @@ impl ConditionKey {
             ConditionKey::Family => platform.family.as_str(),
             ConditionKey::Env => platform.env.as_str(),
             ConditionKey::Abi => platform.abi.as_str(),
+            ConditionKey::Endian => platform.endian.as_str(),
             ConditionKey::Target => platform.target.as_str(),
         }
     }
@@ -681,6 +688,7 @@ impl FromStr for ConditionKey {
             "family" => Ok(ConditionKey::Family),
             "env" => Ok(ConditionKey::Env),
             "abi" => Ok(ConditionKey::Abi),
+            "endian" => Ok(ConditionKey::Endian),
             "target" => Ok(ConditionKey::Target),
             _ => Err(()),
         }
@@ -688,7 +696,7 @@ impl FromStr for ConditionKey {
 }
 
 /// Normalized description of a host/target platform (os, arch,
-/// family, env, abi, target) - one input to
+/// family, env, abi, endian, target) - one input to
 /// [`Condition::evaluate`], not the evaluation context itself
 /// (see [`ConditionContext`]).  Each field is a stable,
 /// normalized lowercase string; unknown values flow through as
@@ -702,6 +710,7 @@ pub struct TargetPlatform {
     pub family: String,
     pub env: String,
     pub abi: String,
+    pub endian: String,
     pub target: String,
 }
 
@@ -715,6 +724,12 @@ impl TargetPlatform {
         let family = normalize_family(std::env::consts::FAMILY, &os);
         let env = normalize_env(&os);
         let abi = "unknown".to_owned();
+        let endian = if cfg!(target_endian = "big") {
+            "big"
+        } else {
+            "little"
+        }
+        .to_owned();
         let target = format!("{arch}-{family}-{os}");
         Self {
             os,
@@ -722,6 +737,7 @@ impl TargetPlatform {
             family,
             env,
             abi,
+            endian,
             target,
         }
     }
@@ -813,6 +829,7 @@ impl TargetPlatform {
         };
         Ok(Self {
             os: os.to_owned(),
+            endian: triple_endian(triple, &arch).to_owned(),
             arch,
             family,
             env: env.to_owned(),
@@ -846,6 +863,120 @@ impl TargetPlatform {
                 || (self.os == "windows" && self.arch == "x86" && build_machine.arch == "x86_64"))
     }
 }
+
+verus! {
+
+/// Byte order in the architecture component, before the first dash.
+/// Only spellings normalized to a common arch need distinguishing.
+pub open spec fn big_endian_spelling(triple: Seq<u8>, bare_b: bool) -> bool {
+    let arch = match triple.index_of_first(b'-') {
+        Some(i) => triple.take(i),
+        None => triple,
+    };
+    ||| arch =~= b"powerpc64"@ || arch =~= b"ppc64"@
+    ||| arch =~= b"mips"@ || arch =~= b"mips64"@
+    ||| (b"armv"@.is_prefix_of(arch) || b"thumbv"@.is_prefix_of(arch))
+        && (if bare_b { arch.last() == b'b' } else { b"eb"@.is_suffix_of(arch) })
+    ||| b"riscv32be"@.is_prefix_of(arch) || b"riscv64be"@.is_prefix_of(arch)
+}
+
+/// Whether a triple spells the big-endian half of an architecture
+/// whose two byte orders share one `arch`, which `same_machine`
+/// therefore cannot tell apart: `powerpc64` is `ppc64` and `ppc64le`,
+/// `mips` is `mips` and `mipsel`, `mips64` is `mips64` and `mips64el`,
+/// `arm` is `armv7` and `armv7eb` or `armv7b`, `riscv64` is `riscv64`
+/// and `riscv64be`.
+pub fn big_endian(triple: &str, bare_b: bool) -> (big: bool)
+    ensures big == big_endian_spelling(triple.spec_bytes(), bare_b),
+{
+    let bytes = triple.as_bytes();
+    let dash = bytes.iter().position(|b: &u8| -> (yes: bool)
+        ensures yes == (*b == b'-'),
+    { *b == b'-' });
+    proof {
+        bytes@.index_of_first_ensures(b'-');
+    }
+    let arch = match dash {
+        Some(i) => {
+            assert(bytes@.contains(b'-'));
+            bytes.split_at(i).0
+        },
+        None => bytes,
+    };
+    arch == b"powerpc64" || arch == b"ppc64" || arch == b"mips" || arch == b"mips64"
+        || ((arch.starts_with(b"armv") || arch.starts_with(b"thumbv"))
+            && if bare_b { arch.last() == Some(&b'b') } else { arch.ends_with(b"eb") })
+        || arch.starts_with(b"riscv32be")
+        || arch.starts_with(b"riscv64be")
+}
+
+/// Architectures with one byte order, big.
+spec fn big_endian_arch(arch: Seq<char>) -> bool {
+    ||| arch == "aarch64_be"@ || arch == "armeb"@ || arch == "armebv7r"@
+    ||| arch == "hppa"@ || arch == "hppa2.0"@ || arch == "m68k"@
+    ||| arch == "mips64r6"@ || arch == "mipsisa32r6"@ || arch == "mipsisa64r6"@
+    ||| arch == "powerpc"@ || arch == "ppc"@
+    ||| arch == "s390"@ || arch == "s390x"@
+    ||| arch == "sparc"@ || arch == "sparc64"@ || arch == "sparcv9"@
+}
+
+/// Architectures that are little-endian unless the triple spells the
+/// big-endian half.
+spec fn little_endian_arch(arch: Seq<char>) -> bool {
+    ||| arch == "aarch64"@ || arch == "alpha"@ || arch == "arm"@ || arch == "arm64ec"@
+    ||| arch == "avr"@ || arch == "csky"@ || arch == "hexagon"@
+    ||| arch == "i786"@ || arch == "ia64"@
+    ||| arch == "loongarch32"@ || arch == "loongarch64"@
+    ||| arch == "mips"@ || arch == "mips64"@ || arch == "mips64r6el"@
+    ||| arch == "mipsisa32r6el"@ || arch == "mipsisa64r6el"@
+    ||| arch == "msp430"@ || arch == "powerpc64"@ || arch == "powerpcle"@
+    ||| arch == "riscv32"@ || arch == "riscv64"@
+    ||| arch == "wasm32"@ || arch == "wasm64"@
+    ||| arch == "x86"@ || arch == "x86_64"@ || arch == "x86_64h"@
+}
+
+/// The `endian` key for `triple`, whose `arch` key is `arch`.  It is
+/// `unknown` for a name the compilers read differently - GCC builds
+/// `armv7b` big-endian on Linux and FreeBSD, LLVM little-endian - and
+/// for an architecture whose order the triple does not settle.
+fn triple_endian(triple: &str, arch: &str) -> (endian: &'static str)
+    ensures
+        endian@ == if big_endian_spelling(triple.spec_bytes(), false) || big_endian_arch(arch@) {
+            "big"@
+        } else if little_endian_arch(arch@) && !big_endian_spelling(triple.spec_bytes(), true) {
+            "little"@
+        } else {
+            "unknown"@
+        },
+{
+    if big_endian(triple, false)
+        || arch == "aarch64_be" || arch == "armeb" || arch == "armebv7r"
+        || arch == "hppa" || arch == "hppa2.0" || arch == "m68k"
+        || arch == "mips64r6" || arch == "mipsisa32r6" || arch == "mipsisa64r6"
+        || arch == "powerpc" || arch == "ppc"
+        || arch == "s390" || arch == "s390x"
+        || arch == "sparc" || arch == "sparc64" || arch == "sparcv9"
+    {
+        "big"
+    } else if !big_endian(triple, true)
+        && (arch == "aarch64" || arch == "alpha" || arch == "arm" || arch == "arm64ec"
+            || arch == "avr" || arch == "csky" || arch == "hexagon"
+            || arch == "i786" || arch == "ia64"
+            || arch == "loongarch32" || arch == "loongarch64"
+            || arch == "mips" || arch == "mips64" || arch == "mips64r6el"
+            || arch == "mipsisa32r6el" || arch == "mipsisa64r6el"
+            || arch == "msp430" || arch == "powerpc64" || arch == "powerpcle"
+            || arch == "riscv32" || arch == "riscv64"
+            || arch == "wasm32" || arch == "wasm64"
+            || arch == "x86" || arch == "x86_64" || arch == "x86_64h")
+    {
+        "little"
+    } else {
+        "unknown"
+    }
+}
+
+} // verus!
 
 /// Why Cabin rejects a target triple.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -1075,7 +1206,7 @@ pub enum ConditionParseError {
     UnbalancedParens(String),
 
     #[error(
-        "unsupported target cfg key {key:?}; supported keys are os, arch, family, env, abi, target, cc, cxx, cc_version, cxx_version, and feature"
+        "unsupported target cfg key {key:?}; supported keys are os, arch, family, env, abi, endian, target, cc, cxx, cc_version, cxx_version, and feature"
     )]
     UnsupportedKey { key: String },
 
@@ -1494,6 +1625,106 @@ mod tests {
     }
 
     #[test]
+    fn a_triple_names_its_byte_order() {
+        for (order, triples) in [
+            (
+                "big",
+                &[
+                    "s390x-unknown-linux-gnu",
+                    "s390-ibm-linux-gnu",
+                    "powerpc64-unknown-linux-gnu",
+                    "ppc64-redhat-linux",
+                    "powerpc-unknown-freebsd",
+                    "ppc-linux-gnu",
+                    "sparc-unknown-linux-gnu",
+                    "sparc64-unknown-netbsd",
+                    "sparcv9-unknown-linux-gnu",
+                    "m68k-linux-gnu",
+                    "hppa-linux-gnu",
+                    "hppa2.0-unknown-linux-gnu",
+                    "aarch64_be-unknown-linux-gnu",
+                    "mips-linux-gnu",
+                    "mips64-linux-gnuabi64",
+                    "mips64r6-unknown-linux-gnu",
+                    "mipsisa32r6-linux-gnu",
+                    "mipsisa64r6-linux-gnuabi64",
+                    "armeb-unknown-linux-gnueabi",
+                    "armebv7r-none-eabi",
+                    "armv7eb-unknown-linux-gnueabi",
+                    "thumbv7eb-none-eabi",
+                    "riscv32be-unknown-elf",
+                    "riscv64be-unknown-linux-gnu",
+                ][..],
+            ),
+            (
+                "little",
+                &[
+                    "x86_64-unknown-linux-gnu",
+                    "i686-w64-mingw32",
+                    "i786-pc-linux-gnu",
+                    "x86_64h-apple-darwin",
+                    "arm64-apple-ios17.0-simulator",
+                    "arm64ec-pc-windows-msvc",
+                    "aarch64-linux-android21",
+                    "arm-none-eabi",
+                    "armv7-unknown-linux-gnueabihf",
+                    "thumbv7em-none-eabihf",
+                    "powerpc64le-linux-gnu",
+                    "ppc64le-redhat-linux",
+                    "powerpcle-unknown-linux-gnu",
+                    "mipsel-linux-gnu",
+                    "mips64el-linux-gnuabi64",
+                    "mips64r6el-unknown-linux-gnu",
+                    "mipsisa32r6el-linux-gnu",
+                    "mipsisa64r6el-linux-gnuabi64",
+                    "riscv32-unknown-elf",
+                    "riscv64gc-unknown-linux-gnu",
+                    "loongarch32-unknown-linux-gnu",
+                    "loongarch64-linux-gnu",
+                    "alpha-linux-gnu",
+                    "ia64-linux-gnu",
+                    "hexagon-unknown-linux-musl",
+                    "csky-unknown-linux-gnuabiv2",
+                    "avr-none-elf",
+                    "msp430-none-elf",
+                    "wasm32-wasi",
+                    "wasm64-wasi",
+                ][..],
+            ),
+            (
+                "unknown",
+                &[
+                    // GCC on Linux and LLVM read `armv7b` differently.
+                    "armv7b-unknown-linux-gnueabi",
+                    "thumbv7b-unknown-linux-gnueabi",
+                    "sh4-linux-gnu",
+                    "xtensa-esp32-elf",
+                ][..],
+            ),
+        ] {
+            for triple in triples {
+                let platform = TargetPlatform::from_triple(triple).unwrap();
+                assert_eq!(platform.endian, order, "{triple}");
+                let ctx = ConditionContext::platform_only(&platform);
+                for value in ["big", "little", "unknown"] {
+                    let cond = Condition::parse_cfg(&format!("cfg(endian = {value:?})")).unwrap();
+                    assert_eq!(cond.evaluate(&ctx), value == order, "{triple} {value}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_build_machine_has_its_own_byte_order() {
+        let order = if u16::from_ne_bytes([1, 0]) == 1 {
+            "little"
+        } else {
+            "big"
+        };
+        assert_eq!(TargetPlatform::current().endian, order);
+    }
+
+    #[test]
     fn triples_windows_or_case_folding_would_alias_are_rejected() {
         for (bad, reason) in [
             ("X86_64-unknown-linux-gnu", "uppercase"),
@@ -1759,6 +1990,7 @@ mod tests {
             family: "unix".into(),
             env: "gnu".into(),
             abi: "unknown".into(),
+            endian: "little".into(),
             target: "x86_64-unix-linux".into(),
         }
     }
@@ -1770,6 +2002,7 @@ mod tests {
             family: "unix".into(),
             env: "apple".into(),
             abi: "unknown".into(),
+            endian: "little".into(),
             target: "aarch64-unix-macos".into(),
         }
     }
@@ -1794,6 +2027,7 @@ mod tests {
             (r#"cfg(family = "unix")"#, ConditionKey::Family),
             (r#"cfg(env = "gnu")"#, ConditionKey::Env),
             (r#"cfg(abi = "eabi")"#, ConditionKey::Abi),
+            (r#"cfg(endian = "big")"#, ConditionKey::Endian),
             (
                 r#"cfg(target = "x86_64-unknown-linux-gnu")"#,
                 ConditionKey::Target,
@@ -2000,7 +2234,7 @@ mod tests {
             r#"all(feature = "simd", arch = "x86_64")"#,
             r#"all(os = "linux", arch = "x86_64")"#,
             r#"any(os = "macos", os = "linux")"#,
-            r#"not(os = "windows")"#,
+            r#"not(endian = "little")"#,
             r#"all(any(os = "linux", os = "macos"), not(arch = "wasm32"))"#,
             r#"cxx = "clang""#,
             r#"cc = "gcc""#,
@@ -2023,7 +2257,9 @@ mod tests {
     #[test]
     fn current_target_platform_is_internally_consistent() {
         let p = TargetPlatform::current();
-        for v in [&p.os, &p.arch, &p.family, &p.env, &p.abi, &p.target] {
+        for v in [
+            &p.os, &p.arch, &p.family, &p.env, &p.abi, &p.endian, &p.target,
+        ] {
             assert!(!v.is_empty());
             assert!(v.chars().all(|c| !c.is_ascii_uppercase()));
         }

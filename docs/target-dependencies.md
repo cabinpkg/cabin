@@ -96,14 +96,25 @@ The supported keys are fixed:
 | `family` | `std::env::consts::FAMILY`                                     | `"unix"`, `"windows"`                 |
 | `env`    | mapped from the host OS (`"unknown"` for an unsupported OS)    | `"gnu"`, `"apple"`, `"msvc"`, `"unknown"` |
 | `abi`    | always `"unknown"` (the host ABI is not detected today)        | `"unknown"`                           |
+| `endian` | the byte order Cabin itself runs with                          | `"big"`, `"little"`                   |
 | `target` | constructed as `arch-family-os` (not a standard target triple) | `"x86_64-unix-linux"`, `"aarch64-unix-macos"` |
 
-The table describes the build machine.  Under `--target <triple>` the six values come from the
+The table describes the build machine.  Under `--target <triple>` the seven values come from the
 triple instead: `arch` and `os` from its components (`arm64` reads as `"aarch64"`, `darwin` as
 `"macos"`), `env` and `abi` from its environment component (`gnueabihf` reads as `"gnu"` plus
-`"eabihf"`), and `target` is the triple as given.
+`"eabihf"`), `endian` from its architecture component, and `target` is the triple as given.
 
-Those six are the **platform** keys.  Five additional keys are recognized for flag tables only:
+`endian` tells apart the byte orders that share one `arch`: `powerpc64` is the `arch` of both
+`powerpc64-unknown-linux-gnu` (`"big"`) and `powerpc64le-unknown-linux-gnu` (`"little"`).  It
+follows the target, not the flags: `-mbig-endian` or `-EB` in a compiler's flags does not change it.
+
+Cabin does not guess a byte order.  `endian` is `"unknown"` for a triple whose architecture name
+does not settle it, or that Cabin does not know: `armv7b`, for example, is big-endian to GCC on
+Linux and little-endian to Clang (write `armv7eb`, which is `"big"` to both).  Neither
+`endian = "big"` nor `endian = "little"` then holds, so test for the order a setting needs, not for
+the absence of the other one.
+
+Those seven are the **platform** keys.  Five additional keys are recognized for flag tables only:
 
 | Key           | Source                                              | Examples            |
 | ------------- | --------------------------------------------------- | ------------------- |
@@ -259,7 +270,7 @@ An older lockfile can lack the dependencies gated to other platforms; see
 `cabin metadata` reports two new pieces of information:
 
 - a top-level `target_platform` block listing the platform the command builds for (`os`, `arch`,
-  `family`, `env`, `abi`, `target`);
+  `family`, `env`, `abi`, `endian`, `target`);
 - per-dependency `target` (when present) and `active` flags so consumers can decide whether to
   surface or filter inactive declarations without re-evaluating the predicate.  `active` is
   evaluated for the platform the declaring package builds for (see

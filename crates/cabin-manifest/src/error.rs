@@ -131,7 +131,7 @@ pub enum ManifestError {
     },
 
     #[error(
-        "`[target.{condition:?}.{table}]` may only test the platform (`os`, `arch`, `family`, `env`, `abi`, `target`); a target's {table} must not depend on features or the detected compiler"
+        "`[target.{condition:?}.{table}]` may only test the platform (`os`, `arch`, `family`, `env`, `abi`, `endian`, `target`); a target's {table} must not depend on features or the detected compiler"
     )]
     ConditionalSourcesNotPlatformOnly {
         condition: String,

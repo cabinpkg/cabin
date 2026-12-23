@@ -79,6 +79,7 @@ struct TargetPlatformView {
     family: String,
     env: String,
     abi: String,
+    endian: String,
     target: String,
 }
 
@@ -90,6 +91,7 @@ impl TargetPlatformView {
             family: platform.family.clone(),
             env: platform.env.clone(),
             abi: platform.abi.clone(),
+            endian: platform.endian.clone(),
             target: platform.target.clone(),
         }
     }

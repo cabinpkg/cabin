@@ -1276,6 +1276,13 @@ mod tests {
             Err(IndexError::FeatureConditionedDependency { dep, condition, .. })
                 if dep == "tool" && condition == target
         );
+
+        // An entry that tests a platform key this Cabin lacks is refused.
+        parse(r#"endian = "big""#).unwrap();
+        assert_matches!(
+            parse(r#"host_endian = "big""#),
+            Err(IndexError::Json { .. })
+        );
     }
 
     #[test]
