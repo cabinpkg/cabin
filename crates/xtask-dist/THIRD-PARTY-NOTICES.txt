@@ -127,7 +127,7 @@ https://crates.io/crates/subtle/2.6.1  BSD-3-Clause
 https://crates.io/crates/supports-color/3.0.2  Apache-2.0
 https://crates.io/crates/supports-hyperlinks/3.2.0  Apache-2.0
 https://crates.io/crates/supports-unicode/3.0.0  Apache-2.0
-https://crates.io/crates/tar/0.4.46  Apache-2.0
+https://crates.io/crates/tar/0.4.47  Apache-2.0
 https://crates.io/crates/tempfile/3.27.0  Apache-2.0
 https://crates.io/crates/termcolor/1.4.1  MIT
 https://crates.io/crates/terminal_size/0.4.4  Apache-2.0
@@ -144,7 +144,7 @@ https://crates.io/crates/tracing/0.1.44  MIT
 https://crates.io/crates/tracing-chrome/0.7.2  MIT
 https://crates.io/crates/tracing-core/0.1.36  MIT
 https://crates.io/crates/tracing-log/0.2.0  MIT
-https://crates.io/crates/tracing-subscriber/0.3.23  MIT
+https://crates.io/crates/tracing-subscriber/0.3.24  MIT
 https://crates.io/crates/typed-path/0.13.0  Apache-2.0
 https://crates.io/crates/typenum/1.20.0  Apache-2.0
 https://crates.io/crates/unicode-linebreak/0.1.5  Apache-2.0
@@ -158,8 +158,8 @@ https://crates.io/crates/utf8_iter/1.0.4  Apache-2.0
 https://crates.io/crates/utf8parse/0.2.2  Apache-2.0
 https://crates.io/crates/uuid/1.29.0  Apache-2.0
 https://crates.io/crates/version-ranges/0.1.3  MPL-2.0
-https://crates.io/crates/verus_builtin/0.0.0-2026-11-22-0344  MIT
-https://crates.io/crates/vstd/0.0.0-2026-12-06-0432  MIT
+https://crates.io/crates/verus_builtin/0.0.0-2026-12-13-1030  MIT
+https://crates.io/crates/vstd/0.0.0-2026-12-13-1030  MIT
 https://crates.io/crates/vte/0.14.1  Apache-2.0
 https://crates.io/crates/walkdir/2.5.0  MIT
 https://crates.io/crates/webpki-roots/0.26.11  CDLA-Permissive-2.0
@@ -1140,7 +1140,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-tracing 0.1.44, tracing-core 0.1.36, tracing-log 0.2.0, tracing-subscriber 0.3.23
+tracing 0.1.44, tracing-core 0.1.36, tracing-log 0.2.0, tracing-subscriber 0.3.24
 ---------------------------------------------------------------------------------
 
 Copyright (c) 2019 Tokio Contributors
@@ -1201,7 +1201,7 @@ Copyright 2015-2021 Brian Smith.
 // ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-verus_builtin 0.0.0-2026-11-22-0344, vstd 0.0.0-2026-12-06-0432
+verus_builtin 0.0.0-2026-12-13-1030, vstd 0.0.0-2026-12-13-1030
 ---------------------------------------------------------------
 
 Dafny portions of vstd
