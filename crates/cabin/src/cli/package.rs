@@ -197,9 +197,11 @@ pub(super) fn publish(
         "publishing"
     };
     let mut batch = Vec::new();
+    let mut root_manifests = Vec::new();
     for selected in selections {
         let SinglePackage {
             manifest_path,
+            root_manifest,
             resolved_project,
             workspace_dep_requirements,
         } = selected;
@@ -214,6 +216,7 @@ pub(super) fn publish(
         )
         .with_context(|| format!("{label} {}", manifest_path.display()))?;
         batch.push((staged, manifest_path));
+        root_manifests.push(root_manifest);
     }
     // Verification resolves a version to its last candidate revision.
     let mut versions = std::collections::BTreeSet::new();
@@ -251,7 +254,7 @@ pub(super) fn publish(
         }
     }
     let dependency_source =
-        |manifest_path: &Path| -> Result<Option<crate::cli::config::ResolvedIndexSource>> {
+        |root_manifest: &Path| -> Result<Option<crate::cli::config::ResolvedIndexSource>> {
             Ok(match &target {
                 // A registry this publish creates has nothing to read.
                 PublishTarget::FileRegistry { dir, .. } => dir
@@ -261,7 +264,7 @@ pub(super) fn publish(
                     .transpose()?,
                 PublishTarget::Staging(_) => Some(build_index_source(
                     args.index_url.as_deref(),
-                    manifest_path,
+                    root_manifest,
                 )?),
                 PublishTarget::Remote(index) => Some(crate::cli::config::ResolvedIndexSource {
                     kind: crate::cli::config::IndexSourceKind::Url(index.url.clone()),
@@ -272,11 +275,11 @@ pub(super) fn publish(
         };
     let mut record = std::collections::BTreeMap::new();
     if let Some((path, verified)) = &verified {
-        for (staged, manifest_path) in &batch {
+        for ((staged, manifest_path), root_manifest) in batch.iter().zip(&root_manifests) {
             let package = verified_package(
                 staged,
                 manifest_path,
-                dependency_source(manifest_path)?.as_ref(),
+                dependency_source(root_manifest)?.as_ref(),
             )?;
             verified
                 .vouch_for(ci.as_ref(), &cabin_publish::record_key(staged), &package)
@@ -303,8 +306,8 @@ pub(super) fn publish(
             _ => None,
         };
         let mut candidates = Vec::new();
-        for (staged, manifest_path) in &batch {
-            let dependencies = dependency_source(manifest_path)?;
+        for ((staged, manifest_path), root_manifest) in batch.iter().zip(&root_manifests) {
+            let dependencies = dependency_source(root_manifest)?;
             // What the verification starts from, which the code it runs
             // could change.
             if args.record.is_some() {
@@ -438,12 +441,12 @@ fn ci_run() -> Result<Option<cabin_publish::CiRun>> {
 /// the effective source is absent or a local path.
 fn effective_publish_index_url(
     cli_index_url: Option<&str>,
-    manifest_path: &Path,
+    root_manifest: &Path,
 ) -> Result<Option<crate::cli::login::EffectiveRegistryIndex>> {
     let config = if cli_index_url.is_some() {
         cabin_config::EffectiveConfig::default()
     } else {
-        crate::cli::config::load_effective_config_for_manifest(manifest_path)?
+        crate::cli::config::load_effective_config_for_manifest(root_manifest)?
     };
     let Some(source) = crate::cli::config::resolve_index_source(None, cli_index_url, &config)?
     else {
@@ -465,19 +468,19 @@ fn effective_publish_index_url(
     }
 }
 
-/// The index a build of the package at `manifest_path` reads its
-/// registry dependencies from, which a dry-run that names no registry
+/// The index a build under the configuration beside `root_manifest`
+/// reads registry dependencies from, which a dry-run that names no registry
 /// verifies against: `--index-url` (which skips config discovery, as
 /// it does for a publish), else the configured source, else the
 /// default registry, with `[source-replacement]` applied.
 fn build_index_source(
     cli_index_url: Option<&str>,
-    manifest_path: &Path,
+    root_manifest: &Path,
 ) -> Result<crate::cli::config::ResolvedIndexSource> {
     let config = if cli_index_url.is_some() {
         cabin_config::EffectiveConfig::default()
     } else {
-        crate::cli::config::load_effective_config_for_manifest(manifest_path)?
+        crate::cli::config::load_effective_config_for_manifest(root_manifest)?
     };
     // Offline rules are the build's to apply, once it knows whether
     // the package has a registry dependency to read at all.
@@ -535,12 +538,17 @@ fn effective_batch_index_url(
     selections: &[SinglePackage],
 ) -> Result<Option<crate::cli::login::EffectiveRegistryIndex>> {
     if cli_index_url.is_some() {
-        return effective_publish_index_url(cli_index_url, &selections[0].manifest_path);
+        return effective_publish_index_url(cli_index_url, &selections[0].root_manifest);
     }
     let mut remote: Option<(&Path, crate::cli::login::EffectiveRegistryIndex)> = None;
     let mut unresolved: Option<&Path> = None;
-    for SinglePackage { manifest_path, .. } in selections {
-        match effective_publish_index_url(None, manifest_path)? {
+    for SinglePackage {
+        manifest_path,
+        root_manifest,
+        ..
+    } in selections
+    {
+        match effective_publish_index_url(None, root_manifest)? {
             Some(index) => match &mut remote {
                 None => remote = Some((manifest_path, index)),
                 Some((first_path, first)) => {

@@ -4966,6 +4966,41 @@ fn a_batch_disagreeing_on_the_registry_fails_before_any_network() {
     );
 }
 
+/// A member's own `.cabin/config.toml` is ignored, so it cannot move a
+/// publish away from the registry its workspace root configures.
+#[test]
+fn a_workspace_member_publishes_where_the_root_configures() {
+    let dir = TempDir::new().unwrap();
+    write_scoped_publishable_package(&dir.path().join("demo"));
+    dir.child("cabin.toml")
+        .write_str("[workspace]\nmembers = [\"demo\"]\n")
+        .unwrap();
+    let (root, member) = dead_loopback_url_pair();
+    for (package, url) in [("", &root), ("demo", &member)] {
+        dir.child(package)
+            .child(".cabin/config.toml")
+            .write_str(&format!("[registry]\nindex-url = \"{url}\"\n"))
+            .unwrap();
+    }
+    dir.child("config-home/config.toml")
+        .write_str(&trust_table(dir.path()))
+        .unwrap();
+
+    let assertion = cabin()
+        .current_dir(dir.path())
+        .args(["-Z", "remote-registry", "publish", "--no-verify"])
+        .args(["--package", "acme/demo"])
+        .env_remove("CABIN_NO_CONFIG")
+        .env("CABIN_CONFIG_HOME", dir.path().join("config-home"))
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
+    assert!(
+        flat_contains(&stderr, &root) && !flat_contains(&stderr, &member),
+        "expected only the root's registry in: {stderr}"
+    );
+}
+
 /// Without `-Z remote-registry` a disagreeing batch answers the
 /// standard experimental-feature error, not the agreement refusal:
 /// config-supplied HTTP indexes without the feature always fail with

@@ -1530,6 +1530,10 @@ pub(crate) fn enabled_optional_deps_by_package(
 /// workspace loader has substituted the inherited requirement.
 struct SinglePackage {
     manifest_path: PathBuf,
+    /// The manifest whose `.cabin/config.toml` applies: the workspace
+    /// root's for a member that `--package` selects, else the
+    /// package's own.
+    root_manifest: PathBuf,
     /// `None` for a standalone manifest path: `cabin-package`'s own
     /// validator decides what to do with any unresolved workspace
     /// dep it sees.  For a workspace member, `cabin-workspace` has
@@ -1567,6 +1571,7 @@ fn select_single_package_manifest(
         }
         return Ok(SinglePackage {
             manifest_path: invocation.to_path_buf(),
+            root_manifest: invocation.to_path_buf(),
             resolved_project: None,
             workspace_dep_requirements: cabin_core::WorkspaceDepRequirements::default(),
         });
@@ -1602,6 +1607,7 @@ fn select_single_package_manifest(
     }
     Ok(SinglePackage {
         manifest_path: graph.packages[idx].manifest_path.clone(),
+        root_manifest: invocation.to_path_buf(),
         resolved_project: Some(graph.packages[idx].package.clone()),
         workspace_dep_requirements,
     })
