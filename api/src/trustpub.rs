@@ -614,7 +614,9 @@ mod tests {
     use std::sync::OnceLock;
     use std::task::{Context, Poll, Waker};
 
-    const NOW: i64 = 1_700_000_000;
+    /// Far ahead of any real clock: the jti ledger's statements judge
+    /// a window by the database's own.
+    const NOW: i64 = 4_000_000_000;
     const KID_A: &str = "key-a";
     const KID_B: &str = "key-b";
 
@@ -1491,7 +1493,7 @@ mod tests {
                 config.quota_class
             ],
         )?;
-        tx.execute(sql::PRUNE_EXPIRED_OIDC_JTIS, [NOW])?;
+        tx.execute(sql::PRUNE_EXPIRED_OIDC_JTIS, [])?;
         tx.execute(sql::PRUNE_EXPIRED_SHORT_LIVED_TOKENS, [created_at])?;
         tx.commit()?;
         Ok((consumed, minted))
@@ -1802,7 +1804,7 @@ mod tests {
     /// The glue's verdict-authn transaction: the once-only jti consume
     /// with the lazy prune alongside, nothing else - the endpoint mints
     /// nothing. Returns the consumed count.
-    fn verdict_authn_batch(conn: &rusqlite::Connection, claims: &GithubClaims, now: i64) -> usize {
+    fn verdict_authn_batch(conn: &rusqlite::Connection, claims: &GithubClaims) -> usize {
         let tx = conn.unchecked_transaction().expect("open the batch");
         let consumed = tx
             .execute(
@@ -1810,7 +1812,7 @@ mod tests {
                 rusqlite::params![claims.jti, claims.verifiable_until],
             )
             .expect("consume the jti");
-        tx.execute(sql::PRUNE_EXPIRED_OIDC_JTIS, [now])
+        tx.execute(sql::PRUNE_EXPIRED_OIDC_JTIS, [])
             .expect("prune expired jtis");
         tx.commit().expect("commit the batch");
         consumed
@@ -1835,8 +1837,8 @@ mod tests {
 
         // Verdict first: the replay refusal, then the exchange's mint
         // guard sees the same consumed row.
-        assert_eq!(verdict_authn_batch(&conn, &claims, NOW), 1);
-        assert_eq!(verdict_authn_batch(&conn, &claims, NOW), 0);
+        assert_eq!(verdict_authn_batch(&conn, &claims), 1);
+        assert_eq!(verdict_authn_batch(&conn, &claims), 0);
         let hash = auth::token_hash(&auth::format_trustpub_token(&[9; 32]));
         let (consumed, minted) = exchange_batch(
             &conn,
@@ -1866,6 +1868,15 @@ mod tests {
         )
         .expect("the batch commits");
         assert_eq!((consumed, minted), (1, 1));
-        assert_eq!(verdict_authn_batch(&conn, &exchanged, NOW), 0);
+        assert_eq!(verdict_authn_batch(&conn, &exchanged), 0);
+    }
+
+    /// A jti whose window has closed is not consumed.
+    #[test]
+    fn a_jti_is_not_consumed_once_its_window_has_closed() {
+        let conn = migrated_connection();
+        let mut claims = parsed_claims();
+        claims.verifiable_until = 1;
+        assert_eq!(verdict_authn_batch(&conn, &claims), 0);
     }
 }

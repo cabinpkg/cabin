@@ -750,15 +750,15 @@ fn expiry_pruning_is_boundary_inclusive() {
     assert_eq!(survivors, ["tok-ses-live", "tok-tp-live"]);
 
     // The jti prune: expires_at is the END of the verifier's acceptance
-    // window, so a row at exactly now protects nothing and goes; a
-    // later one stays.
+    // window, so a row the database's clock has reached protects
+    // nothing and goes; a later one stays.
     conn.execute_batch(
         "INSERT INTO oidc_used_jtis (jti, expires_at) VALUES ('jti-dead', 100), \
-                                                                 ('jti-live', 101);",
+                                                                 ('jti-live', 4000000000);",
     )
     .expect("seed jtis");
     let pruned = conn
-        .execute(sql::PRUNE_EXPIRED_OIDC_JTIS, [100])
+        .execute(sql::PRUNE_EXPIRED_OIDC_JTIS, [])
         .expect("prune jtis");
     assert_eq!(pruned, 1);
     let survivor: String = conn

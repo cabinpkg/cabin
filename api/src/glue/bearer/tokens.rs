@@ -143,7 +143,6 @@ pub(super) async fn trustpub_exchange_response(
             env,
             db,
             &claims,
-            now_secs,
             backing.user_id,
             &pins.workflow_filename,
             ExchangeMint::Verify,
@@ -191,7 +190,6 @@ pub(super) async fn trustpub_exchange_response(
         env,
         db,
         &claims,
-        now_secs,
         owner.user_id,
         &config.workflow_filename,
         ExchangeMint::Publish {
@@ -225,7 +223,6 @@ async fn exchange_mint(
     env: &Env,
     db: &D1Database,
     claims: &trustpub::GithubClaims,
-    now_secs: i64,
     user_id: i64,
     workflow_filename: &str,
     mint: ExchangeMint<'_>,
@@ -269,8 +266,7 @@ async fn exchange_mint(
         );
     }
     statements.extend([
-        db.prepare(sql::PRUNE_EXPIRED_OIDC_JTIS)
-            .bind(&[js_int(now_secs)])?,
+        db.prepare(sql::PRUNE_EXPIRED_OIDC_JTIS),
         db.prepare(sql::PRUNE_EXPIRED_SHORT_LIVED_TOKENS)
             .bind(&[created_at.as_str().into()])?,
     ]);
@@ -283,7 +279,7 @@ async fn exchange_mint(
             .unwrap_or(0)
     };
     if changed(0) == 0 {
-        console_log!("trustpub exchange refused: replayed jti");
+        console_log!("trustpub exchange refused: replayed jti or closed window");
         return Ok((unauthorized(env)?, None));
     }
     if changed(1) == 0 {
