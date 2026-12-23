@@ -382,10 +382,22 @@ fn finalize(target: &mut ResolvedProfileFlags) {
 
 verus! {
 
+pub open spec fn macro_key(define: Seq<char>) -> Seq<char> {
+    let bytes = vstd::utf8::encode_utf8(define);
+    let first = |c: u8| match bytes.index_of_first(c) {
+        Some(i) => i,
+        None => bytes.len() as int,
+    };
+    let eq = first(b'=');
+    let paren = first(b'(');
+    vstd::utf8::decode_utf8(bytes.take(if eq < paren { eq } else { paren }))
+}
+
 /// The macro a `-D` entry defines: everything before its `=`, or
 /// before the parameter list of a function-like `NAME(args)=body`.
 pub fn macro_name(define: &str) -> (name: &str)
     ensures
+        name@ == macro_key(define@),
         name.spec_bytes().is_prefix_of(define.spec_bytes()),
         forall|i: int| 0 <= i < name.spec_bytes().len() ==>
             #[trigger] name.spec_bytes()[i] != b'=' && name.spec_bytes()[i] != b'(',
@@ -405,8 +417,21 @@ pub fn macro_name(define: &str) -> (name: &str)
                 vstd::utf8::encode_utf8_valid_utf8(define@);
                 vstd::utf8::is_char_boundary_iff_is_leading_byte(bytes@, i as int);
             }
-            return define.split_at(i).0;
+            let name = define.split_at(i).0;
+            proof {
+                bytes@.index_of_first_ensures(b'=');
+                bytes@.index_of_first_ensures(b'(');
+                assert(bytes@.contains(*byte));
+                vstd::utf8::encode_utf8_decode_utf8(name@);
+            }
+            return name;
         }
+    }
+    proof {
+        bytes@.index_of_first_ensures(b'=');
+        bytes@.index_of_first_ensures(b'(');
+        assert(bytes@.take(bytes.len() as int) =~= bytes@);
+        vstd::utf8::encode_utf8_decode_utf8(define@);
     }
     define
 }
