@@ -5,6 +5,15 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Only tests and examples link dev-dependencies, so a command needs
+/// them when it names one or selects every target.
+pub fn needs_dev(all_targets: bool, tests: &[String], examples: &[String]) -> (needed: bool)
+    ensures
+        needed == (all_targets || tests@.len() > 0 || examples@.len() > 0),
+{
+    all_targets || !tests.is_empty() || !examples.is_empty()
+}
+
 /// Return the primary indices for a dev-aware reload, or keep the ordinary graph.
 pub fn dev_primaries(selection: &ResolvedSelection, include_dev: bool) -> (roots: Option<&[usize]>)
     ensures

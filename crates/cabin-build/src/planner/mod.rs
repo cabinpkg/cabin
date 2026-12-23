@@ -2170,10 +2170,27 @@ fn selector_gate(
     (!missing.is_empty()).then(|| (format!("{package}:{}", sel.name), missing))
 }
 
+/// The targets of every kind in the selected packages whose
+/// `required-features` are enabled, and those left out, as
+/// [`filter_gated_targets`] returns them.
+#[allow(clippy::implicit_hasher)]
+pub fn select_all_targets(
+    graph: &PackageGraph,
+    selected_packages: &[usize],
+    enabled_features: &HashMap<usize, BTreeSet<String>>,
+) -> (Vec<ManifestTargetSelector>, Vec<(String, Vec<String>)>) {
+    let mut selected = TargetKind::all()
+        .iter()
+        .flat_map(|&kind| select_targets_of_kind(graph, Some(selected_packages), kind))
+        .collect();
+    let gated = filter_gated_targets(&mut selected, graph, enabled_features);
+    (selected, gated)
+}
+
 /// Package-qualified selectors for every target of `kind` in the
 /// selected packages (the primary set when `None`), in package
 /// order, then each package's target order.  `cabin test`
-/// enumerates its test targets with it, `cabin tidy` every kind.
+/// enumerates its test targets with it.
 pub fn select_targets_of_kind(
     graph: &PackageGraph,
     selected_packages: Option<&[usize]>,

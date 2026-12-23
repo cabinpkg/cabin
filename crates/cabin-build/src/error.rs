@@ -216,6 +216,12 @@ pub enum BuildError {
     },
 
     #[error(
+        "every target in the selected packages requires features that are not enabled ({}). Enable them with `--features <name>`. In a workspace, select the package with `-p <package>`",
+        format_gated_targets(.gated)
+    )]
+    AllTargetsRequireFeatures { gated: Vec<(String, Vec<String>)> },
+
+    #[error(
         "every C/C++ target in the selected packages requires features that are not enabled ({}). `cabin tidy` analyzes the default feature set. Add the features to `[features].default` to include those targets",
         format_gated_targets(.gated)
     )]

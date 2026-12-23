@@ -16,7 +16,7 @@ use crate::graph::PackageGraph;
 
 #[verus_verify]
 mod dev;
-pub use dev::dev_primaries;
+pub use dev::{dev_primaries, needs_dev};
 
 /// Selection mode the user requested.
 #[derive(Debug, Clone, PartialEq, Eq)]

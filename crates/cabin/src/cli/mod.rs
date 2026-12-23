@@ -753,9 +753,9 @@ pub(crate) struct BuildArgs {
     /// Build only the named `library`, `shared-library`, `plugin`,
     /// or `header-only` target.
     /// `--lib`, `--bin`, `--test`, and `--example` may each be
-    /// passed multiple times and combined; without any of them,
-    /// every library and executable of the selected packages is
-    /// built.
+    /// passed multiple times and combined; without any of them or
+    /// `--all-targets`, every library and executable of the
+    /// selected packages is built.
     #[arg(long = "lib", value_name = "NAME")]
     pub lib: Vec<String>,
 
@@ -772,6 +772,14 @@ pub(crate) struct BuildArgs {
     /// packages' dev-dependencies active.
     #[arg(long = "example", value_name = "NAME")]
     pub example: Vec<String>,
+
+    /// Build every target of the selected packages, tests and
+    /// examples included, with the packages' dev-dependencies
+    /// active.  Targets whose `required-features` are off are
+    /// skipped.  Takes precedence over `--lib`, `--bin`, `--test`,
+    /// and `--example`.
+    #[arg(long)]
+    pub all_targets: bool,
 
     /// Workspace package-selection flags.
     #[command(flatten)]

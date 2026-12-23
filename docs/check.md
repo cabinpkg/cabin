@@ -71,7 +71,8 @@ cabin check --jobs 8
 Without a package selection flag, `cabin check` uses the
 [workspace defaults](workspaces.md#default-behavior-with-no-flags).  It checks the same
 [targets](targets.md#default-build-vs-explicit-selection) that `cabin build` selects.  Use
-`--lib`, `--bin`, `--test`, or `--example` to name particular targets.
+`--lib`, `--bin`, `--test`, or `--example` to name particular targets, or `--all-targets` to check
+tests and examples too.
 
 ## What gets checked
 
@@ -96,6 +97,25 @@ artifacts.  For editor tools such as clangd, `compile_commands.json` preserves t
 object compilation commands even for sources checked in syntax-only mode.  The database can differ
 between commands.  For example, if a project has build dependencies but no build scripts,
 `cabin build` includes compilation commands for those tools and `cabin check` omits them.
+
+Each command writes the database for the targets it selects, so building one executable replaces
+a database that also covered the tests.  To keep a complete one for an editor, write it to a build
+directory of its own and point the editor there:
+
+```text
+cabin build --workspace --all-targets
+cabin check --workspace --all-targets --build-dir build/ide
+```
+
+The database is `build/ide/dev/compile_commands.json`.  Later builds in `build` leave it alone, and
+`cabin clean` removes it.  Run the second command again after adding or removing a source or a
+target.
+
+- The first command matters only in a fresh checkout: Cabin
+  [refuses](profiles.md#build-directory-ownership) a `build` directory that already holds
+  subdirectories when it first builds there.
+- Keep the directory inside `build`: `cabin package` archives a differently named one in the
+  package's root.
 
 ## Toolchain support
 

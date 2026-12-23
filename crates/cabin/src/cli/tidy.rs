@@ -23,7 +23,7 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, bail};
 use clap::Args;
 
-use cabin_build::{ManifestTargetSelector, PlanRequest, plan, select_targets_of_kind};
+use cabin_build::{PlanRequest, plan, select_all_targets};
 use cabin_core::{DependencySource, SelectionRequest, TargetKind, TargetPlatform, Verbosity};
 use cabin_tidy::{
     ExitStatusKind, TidyMode, TidyReport, TidyRequest, TidyVerbosity, resolve_tidy_executable,
@@ -246,13 +246,8 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
     // enumeration skips them: tidy analyzes what would build under
     // the default feature set.
     let enabled_features = crate::cli::enabled_features_by_package(&feature_resolution);
-    let mut tidy_selectors: Vec<ManifestTargetSelector> = TargetKind::all()
-        .iter()
-        .copied()
-        .flat_map(|kind| select_targets_of_kind(&graph, Some(&resolved_selection.packages), kind))
-        .collect();
-    let gated =
-        cabin_build::planner::filter_gated_targets(&mut tidy_selectors, &graph, &enabled_features);
+    let (tidy_selectors, gated) =
+        select_all_targets(&graph, &resolved_selection.packages, &enabled_features);
     // Every target gated off is a dead end, not a clean pass: an
     // empty explicit selection would plan an empty compile database
     // and end in a misleading "no C/C++ source files" success.

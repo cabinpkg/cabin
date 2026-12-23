@@ -1,4 +1,5 @@
-use cabin_build::ManifestTargetSelector;
+use anyhow::bail;
+use cabin_build::{BuildError, ManifestTargetSelector};
 use cabin_core::TargetKind;
 
 use super::{BuildArgs, Reporter, Result, profile_descriptor};
@@ -39,11 +40,14 @@ pub(super) fn build(
             release: args.release,
             workspace_selection: &args.workspace_selection,
             toolchain: &args.toolchain,
-            // A named test or example may depend on dev-dependencies.
-            dev: if args.test.is_empty() && args.example.is_empty() {
-                DevActivation::Disabled
-            } else {
+            dev: if cabin_workspace::selection::needs_dev(
+                args.all_targets,
+                &args.test,
+                &args.example,
+            ) {
                 DevActivation::SelectedPrimaries
+            } else {
+                DevActivation::Disabled
             },
             build_context: !matches!(mode, BuildMode::Check),
             install: false,
@@ -74,7 +78,7 @@ pub(super) fn build(
     let jobs = crate::cli::config::resolve_build_jobs(args.jobs, &prepared.effective_config)?;
     let (_, built) = build_prepared(
         &prepared,
-        named_targets(args, &prepared)?,
+        selected_targets(args, &prepared)?,
         matches!(mode, BuildMode::Check),
         color,
         jobs,
@@ -94,12 +98,28 @@ pub(super) fn build(
     Ok(())
 }
 
-/// The targets `--lib`, `--bin`, `--test`, and `--example` name, or
-/// `None`, the default selection, when none of them is given.
-fn named_targets(
+/// The targets `--all-targets` enumerates, or those `--lib`, `--bin`,
+/// `--test`, and `--example` name, or `None`, the default selection,
+/// when none of them is given.
+fn selected_targets(
     args: &BuildArgs,
     prepared: &PreparedWorkspace,
 ) -> Result<Option<Vec<ManifestTargetSelector>>> {
+    if args.all_targets {
+        let (selected, gated) = cabin_build::select_all_targets(
+            &prepared.graph,
+            &prepared.resolved_selection.packages,
+            &prepared.enabled_features,
+        );
+        if !selected.is_empty() {
+            return Ok(Some(selected));
+        }
+        bail!(if gated.is_empty() {
+            BuildError::EmptySelectedPackages
+        } else {
+            BuildError::AllTargetsRequireFeatures { gated }
+        });
+    }
     let flags: [(&str, &[TargetKind], &[String]); 4] = [
         (
             "--lib",

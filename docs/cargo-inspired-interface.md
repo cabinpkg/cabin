@@ -54,6 +54,7 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 | `--test <name>` | Run only the named `test` target(s) (`cabin test`), or build or check them (`cabin build` / `cabin check`); repeatable | matches Cargo's `--test` |
 | `--example <name>` | Pick an `example` to run (`cabin run`), or the examples to build or check (`cabin build` / `cabin check`; repeatable) | matches Cargo's `--example` |
 | `--lib <name>` | Build or check only the named `library` / `shared-library` / `plugin` / `header-only` target(s) (`cabin build` / `cabin check`; repeatable), or install a `library` / `shared-library` / `header-only` target with its headers (`cabin install`) | Cargo's `--lib` takes no name: a Cargo package has one library, a Cabin package any number |
+| `--all-targets` | Build or check every target of the selected packages, tests and examples included (`cabin build` / `cabin check`) | matches Cargo's `--all-targets`, but fails when `required-features` leave no target, where Cargo warns |
 | `--color <when>` | Terminal-color choice (`auto` / `always` / `never`) | identical wording; Cabin's env-var spelling is `CABIN_TERM_COLOR` |
 | `-v`, `--verbose` | Increase Cabin's status output volume; specify twice for very verbose output | identical |
 | `-q`, `--quiet` | Suppress Cabin-owned status messages (errors are unaffected) | identical |
@@ -113,12 +114,13 @@ Selection works through three other surfaces:
 - **`cabin build`** builds every default-buildable target (`library`, `shared-library`, `plugin`,
   `header-only`, `executable`) in the selected packages.  Dev-only kinds (`test`, `example`) are
   excluded from this default.  **`--lib <name>`**, **`--bin <name>`**, **`--test <name>`**, and
-  **`--example <name>`** (each repeatable, and combinable) build only the named targets instead;
-  `cabin check` takes the same flags.
+  **`--example <name>`** (each repeatable, and combinable) build only the named targets instead,
+  and **`--all-targets`** builds every kind; `cabin check` takes the same flags.
 
 Each explicit-kind selector uses a distinct flag name (`--lib`, `--bin`, `--test`, `--example`),
 keeping `--target` for the platform triple.  A name is looked up in the selected packages, and a
-command given `--test` or `--example` activates their `[dev-dependencies]`, as `cabin test` does.
+command given `--test`, `--example`, or `--all-targets` activates their `[dev-dependencies]`, as
+`cabin test` does.
 
 Targets may declare `required-features` - the same feature-gating knob Cargo puts on `[[bin]]` /
 `[[test]]` sections.  Enumeration skips a gated target; explicitly selecting one without its

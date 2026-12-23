@@ -1,7 +1,7 @@
-//! Naming targets on the command line: `cabin run --example`, and
-//! `--lib` / `--bin` / `--test` / `--example` on `cabin build` and
-//! `cabin check`.  A named test or example gets the selected
-//! packages' dev-dependencies.
+//! Choosing targets on the command line: `cabin run --example`, and
+//! `--lib` / `--bin` / `--test` / `--example` / `--all-targets` on
+//! `cabin build` and `cabin check`.  A selected test or example gets
+//! the selected packages' dev-dependencies.
 
 use super::*;
 
@@ -180,4 +180,183 @@ fn build_refuses_a_name_of_another_kind() {
         .stderr(predicate::str::contains(
             "--lib `tool` matched a target of kind `executable`; expected `library` or `shared-library` or `plugin` or `header-only`",
         ));
+}
+
+/// `left`, in C and the workspace's default member, and `right`, in
+/// C++, name their targets alike.  Each source is named for its
+/// package and its target.
+fn write_twin_members(root: &Path) {
+    let file = |path: &str, text: &str| {
+        assert_fs::fixture::ChildPath::new(root.join(path))
+            .write_str(text)
+            .unwrap();
+    };
+    file(
+        "cabin.toml",
+        r#"[workspace]
+members = ["left", "right"]
+default-members = ["left"]
+"#,
+    );
+    for (package, ext) in [("left", "c"), ("right", "cc")] {
+        file(
+            &format!("{package}/cabin.toml"),
+            &format!(
+                r#"[package]
+name = "{package}"
+version = "0.1.0"
+c-standard = "c11"
+cxx-standard = "c++17"
+
+[features]
+extra = []
+
+[target.core]
+type = "library"
+sources = ["{package}_core.{ext}"]
+
+[target.unit]
+type = "test"
+sources = ["{package}_unit.{ext}"]
+deps = ["core"]
+
+[target.demo]
+type = "example"
+sources = ["{package}_demo.{ext}"]
+deps = ["core"]
+
+[target.gated]
+type = "test"
+sources = ["{package}_gated.{ext}"]
+required-features = ["extra"]
+"#
+            ),
+        );
+        file(
+            &format!("{package}/{package}_core.{ext}"),
+            "int core_answer(void) { return 42; }\n",
+        );
+        for target in ["unit", "demo", "gated"] {
+            file(
+                &format!("{package}/{package}_{target}.{ext}"),
+                "int main(void) { return 0; }\n",
+            );
+        }
+    }
+}
+
+/// The file names in the compilation database the command wrote.
+fn database_sources(build_dir: &Path) -> Vec<String> {
+    let text = fs::read_to_string(build_dir.join("dev/compile_commands.json")).unwrap();
+    let database: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let mut names: Vec<String> = database
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            let file = Path::new(entry["file"].as_str().unwrap());
+            file.file_name().unwrap().to_str().unwrap().to_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn all_targets_covers_the_enabled_targets_of_the_selected_packages() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    write_twin_members(dir.path());
+    let left: &[&str] = &["left_core.c", "left_demo.c", "left_unit.c"];
+    let right: &[&str] = &["right_core.cc", "right_demo.cc", "right_unit.cc"];
+    let both = &[left, right].concat();
+    for (args, expected) in [
+        (&[][..], &["left_core.c"][..]),
+        (&["--all-targets"], left),
+        (&["--all-targets", "--workspace"], both),
+        (&["--all-targets", "-p", "right"], right),
+        (
+            &["--all-targets", "--workspace", "--exclude", "left"],
+            right,
+        ),
+        (
+            &["--all-targets", "--all-features"],
+            &["left_core.c", "left_demo.c", "left_gated.c", "left_unit.c"],
+        ),
+    ] {
+        let build_dir = dir.path().join("build-ide");
+        cabin()
+            .current_dir(dir.path())
+            .arg("check")
+            .args(args)
+            .arg("--build-dir")
+            .arg(&build_dir)
+            .assert()
+            .success();
+        assert_eq!(database_sources(&build_dir), expected, "{args:?}");
+    }
+}
+
+/// `--all-targets` wins over a named target, as in Cargo.
+#[test]
+fn all_targets_builds_tests_and_examples_with_dev_dependencies() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let manifest = write_app(dir.path());
+    cabin_in(&dir, "check", &manifest)
+        .arg("--all-targets")
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("broken.c"));
+
+    fs::write(
+        dir.path().join("app/src/broken.c"),
+        "int main(void) { return 0; }\n",
+    )
+    .unwrap();
+    cabin_in(&dir, "build", &manifest)
+        .args(["--all-targets", "--bin", "tool"])
+        .assert()
+        .success();
+    for target in ["tool", "other", "app_test", "demo", "broken"] {
+        let built = dir.path().join("build/dev/packages/app");
+        assert!(built.join(host_exe(target)).exists(), "`{target}`");
+    }
+}
+
+#[test]
+fn all_targets_with_every_target_gated_names_the_missing_features() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "demo"
+version = "0.1.0"
+c-standard = "c11"
+
+[features]
+tls = []
+
+[target.tls]
+type = "library"
+sources = ["tls.c"]
+required-features = ["tls"]
+
+[target.tls_test]
+type = "test"
+sources = ["tls.c"]
+required-features = ["tls"]
+"#,
+        )
+        .unwrap();
+    cabin_in(&dir, "check", &dir.path().join("cabin.toml"))
+        .arg("--all-targets")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(r#"`demo:tls` requires ["tls"]"#))
+        .stderr(predicate::str::contains(
+            r#"`demo:tls_test` requires ["tls"]"#,
+        ))
+        .stderr(predicate::str::contains("--features"));
 }
