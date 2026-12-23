@@ -32,6 +32,20 @@ pub struct IndexEntry {
     pub versions: BTreeMap<semver::Version, VersionMetadata>,
 }
 
+impl IndexEntry {
+    /// The version the registry's catalog calls `latest`: the greatest
+    /// one without a pre-release tag, which a `*` requirement selects,
+    /// or the greatest pre-release when there is nothing else.  Yanked
+    /// versions do not count, so `None` means every version is yanked.
+    #[must_use]
+    pub fn latest(&self) -> Option<(&semver::Version, &VersionMetadata)> {
+        self.versions
+            .iter()
+            .filter(|(_, meta)| !meta.yanked)
+            .max_by_key(|(version, _)| (version.pre.is_empty(), *version))
+    }
+}
+
 /// Metadata recorded for one version of a package.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VersionMetadata {

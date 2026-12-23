@@ -20,6 +20,7 @@ pub(crate) mod explain;
 pub(crate) mod fetch_output;
 pub(crate) mod fmt;
 pub(crate) mod gc;
+pub(crate) mod info;
 pub(crate) mod install;
 pub(crate) mod login;
 pub(crate) mod metadata;
@@ -327,6 +328,13 @@ pub(crate) enum Command {
     /// Deletes the named `[dependencies]` (or `[dev-dependencies]`,
     /// with `--dev`) entry, leaving the rest of the manifest intact.
     Remove(crate::cli::remove::RemoveArgs),
+    /// Show a package's version, license, libraries, and features.
+    ///
+    /// Looks for the package in the workspace, then for the version
+    /// `cabin.lock` selects, then for the newest release in the
+    /// registry.  Nothing but the registry's entry for the package is
+    /// downloaded.
+    Info(crate::cli::info::InfoArgs),
     /// Output workspace metadata as JSON.
     ///
     /// Prints the loaded workspace graph, selected build
@@ -1335,6 +1343,7 @@ pub(crate) fn run(
         Command::Remove(args) => {
             crate::cli::remove::remove(&args, reporter).map(|()| ExitCode::SUCCESS)
         }
+        Command::Info(args) => crate::cli::info::info(&args, reporter).map(|()| ExitCode::SUCCESS),
         Command::Metadata(args) => {
             crate::cli::metadata::metadata(&args, reporter).map(|()| ExitCode::SUCCESS)
         }

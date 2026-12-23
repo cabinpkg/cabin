@@ -21,6 +21,9 @@ package/source`) reflect the workspace closure (workspace members + local-path e
 active `[patch]` overrides.  Registry packages appear in `cabin metadata` through the lockfile
 section only; they are not turned into tree nodes and their dependency edges are not walked.
 
+[`cabin info`](#cabin-info) is the exception: it shows one package, and reads its registry entry when
+the package is not a local one.
+
 ## When to use which
 
 | Want to... | Use |
@@ -33,6 +36,7 @@ section only; they are not turned into tree nodes and their dependency edges are
 | See a target's kind, language, and deps | `cabin explain target <name>` |
 | See whether a feature is enabled and what it implies | `cabin explain feature <package>/<feature>` |
 | See the resolved build configuration for a package | `cabin explain build-config <name>` |
+| See a package's license, libraries, and features before depending on it | `cabin info <scope>/<name>` |
 
 `cabin metadata` is the contract for tooling.  `cabin tree` and `cabin explain` are layered on top:
 their JSON output shares schema fragments with metadata where appropriate (for example, `cabin
@@ -150,6 +154,38 @@ configuration describes.
 The JSON shape wraps the per-package `configuration` document under a top-level
 `{"kind": "build-config", "package", "configuration": ...}` envelope so the inner shape matches what
 `cabin metadata` already emits per package.
+
+## `cabin info`
+
+```
+$ cabin info example/mathlib
+example/mathlib
+version: 1.2.3 (locked, latest 1.10.0, from https://registry.cabinpkg.com)
+license: MIT
+libraries:
+  mathlib (interface-cxx-standard: c++17 or newer)
+features:
+  default = [simd]
+  simd = []
+```
+
+`cabin info` prints one version of one package, the first of these that exists:
+
+1. A local package of that name: a workspace member, a path dependency, or the fork a `[patch]`
+   puts in its place.  No index is read.
+2. The version `cabin.lock` selects.
+3. The newest release: the greatest version without a pre-release tag, or the greatest pre-release
+   when the package has nothing else.  Yanked versions are passed over.
+
+`cabin info <scope>/<name>@<version>` prints that version instead, even a yanked one.  The version may
+leave out its last parts: `@1.2` is the newest 1.2.z that is not yanked, or the newest one when all of
+them are.  `--index-path` or `--index-url` asks that index even about a local `<scope>/<name>`.
+
+Outside a package only the last one applies.  The index is the one
+[resolution uses](remote-registry.md#the-default-registry), under the same `[source-replacement]` and
+`--offline` rules, and only the package's own entry is read: no archive is downloaded.  A line whose
+value the entry does not record is left out.  `libraries` names the targets a consumer can link,
+with the language standards their headers ask for.
 
 ## Interactions with the rest of the toolchain
 

@@ -28,6 +28,7 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 | `cabin update` | `cargo update` | Re-resolves, refreshes lockfile |
 | `cabin metadata` | `cargo metadata` | Deterministic JSON state |
 | `cabin tree` | `cargo tree` | Resolved dependency tree |
+| [`cabin info`](metadata-tree-explain.md#cabin-info) | `cargo info` | Shows a package's version, license, libraries, and features from its manifest or registry entry, without downloading the archive |
 | `cabin explain` | (no direct analogue) | Typed answers about the resolved graph |
 | `cabin vendor` | `cargo vendor` | File-registry materialization |
 | `cabin package` | `cargo package` | Source-archive + canonical metadata |
