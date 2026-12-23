@@ -174,7 +174,7 @@ pub fn assert_package_round_trips(spec: &[u8]) -> bool {
         &root.join("cabin.toml"),
         None,
         None,
-        &cabin_core::WorkspaceDepRequirements::default(),
+        &cabin_core::WorkspaceDependencies::new(),
     ) else {
         return false;
     };

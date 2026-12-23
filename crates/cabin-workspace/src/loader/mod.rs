@@ -4,7 +4,7 @@ use crate::reorder::reorder;
 use cabin_core::{DependencyKind, DependencySource, PackageName};
 use cabin_manifest::ParsedManifest;
 use camino::Utf8Path;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 mod members;
@@ -304,7 +304,7 @@ struct WorkspaceRootScan {
     primary_manifest_paths: Vec<PathBuf>,
     excluded_member_paths: Vec<PathBuf>,
     default_members: Vec<String>,
-    workspace_deps: BTreeMap<PackageName, DependencySource>,
+    workspace_deps: cabin_core::WorkspaceDependencies,
     workspace_standards: cabin_core::WorkspaceStandardDefaults,
     workspace_package: cabin_core::WorkspacePackage,
 }
@@ -324,9 +324,7 @@ fn scan_workspace_root(
     }
 
     let mut default_members: Vec<String> = Vec::new();
-    // Each entry stores only the `DependencySource`; the inheriting
-    // dependency supplies its kind.
-    let mut workspace_deps: BTreeMap<PackageName, DependencySource> = BTreeMap::new();
+    let mut workspace_deps = cabin_core::WorkspaceDependencies::new();
     // `[workspace]`-level standard defaults that members opt into
     // per field with `<field> = { workspace = true }`.  Literal
     // values only; absent fields stay `None` so an opt-in without a
@@ -349,21 +347,18 @@ fn scan_workspace_root(
         default_members.clone_from(&workspace.default_members);
         workspace_standards = workspace.standards;
         workspace_package.clone_from(&workspace.package);
-        for (name, dep) in &workspace.dependencies {
-            let source = match &dep.source {
-                // An absolute path replaces the base it is joined to,
-                // so the directory of the member that uses it, which
-                // `resolve_dep_manifest_path` joins, does not apply.
-                DependencySource::Path(path) => {
-                    let root = Utf8Path::from_path(root_dir).ok_or_else(|| WorkspaceError::Io {
-                        path: root_dir.to_path_buf(),
-                        source: std::io::Error::other("workspace root path is not valid UTF-8"),
-                    })?;
-                    DependencySource::Path(root.join(path))
-                }
-                source => source.clone(),
-            };
-            workspace_deps.insert(name.clone(), source);
+        workspace_deps.clone_from(&workspace.dependencies);
+        for dep in workspace_deps.values_mut() {
+            // An absolute path replaces the base it is joined to, so
+            // the directory of the member that uses it, which
+            // `resolve_dep_manifest_path` joins, does not apply.
+            if let DependencySource::Path(path) = &mut dep.source {
+                let root = Utf8Path::from_path(root_dir).ok_or_else(|| WorkspaceError::Io {
+                    path: root_dir.to_path_buf(),
+                    source: std::io::Error::other("workspace root path is not valid UTF-8"),
+                })?;
+                *path = root.join(&*path);
+            }
         }
     }
     Ok(WorkspaceRootScan {
@@ -581,7 +576,7 @@ fn reject_external_workspace_markers(
     if let Some(dep) = package
         .dependencies
         .iter()
-        .find(|dep| matches!(dep.source, DependencySource::Workspace))
+        .find(|dep| matches!(dep.source, DependencySource::Workspace { .. }))
     {
         return Err(WorkspaceError::ExternalPackageDeclaresWorkspaceDependency {
             package: package.name.as_str().to_owned(),
@@ -649,7 +644,7 @@ fn resolve_dep_paths(
                         path: manifest_path.to_path_buf(),
                     });
                 }
-                DependencySource::Version(_) | DependencySource::Workspace => {}
+                DependencySource::Version(_) | DependencySource::Workspace { .. } => {}
             }
         }
         let Some(canonical) =
@@ -718,7 +713,7 @@ fn resolve_dep_manifest_path(
                 });
             }
         }
-        DependencySource::Workspace => {
+        DependencySource::Workspace { .. } => {
             // Unreachable from the load loop:
             // `resolve_workspace_dependencies` has already replaced
             // every `Workspace` source or failed with this same error.

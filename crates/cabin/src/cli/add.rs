@@ -56,7 +56,8 @@ pub(crate) struct AddArgs {
     pub no_default_features: bool,
 
     /// Enable the dependency's default features again by removing an
-    /// existing `default-features = false`.
+    /// existing `default-features = false`, or by writing `true` where
+    /// the entry inherits from the workspace.
     #[arg(long, conflicts_with = "no_default_features")]
     pub default_features: bool,
 

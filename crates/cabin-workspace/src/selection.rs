@@ -349,7 +349,7 @@ where
     }
     match &dep.source {
         DependencySource::Version(req) => Some(req),
-        DependencySource::Path(_) | DependencySource::Workspace => None,
+        DependencySource::Path(_) | DependencySource::Workspace { .. } => None,
     }
 }
 

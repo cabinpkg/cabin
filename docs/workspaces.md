@@ -7,7 +7,7 @@ or a pure workspace root (`[workspace]` only).
 Use the `members`, `exclude` and `default-members` arrays in `[workspace]` to choose which
 directories belong to the workspace and which packages commands select by default. Members
 can opt into shared language standards, [package fields](#workspace-package-fields), and
-[dependency requirements and local paths](dependency-kinds.md#workspace-dependency-inheritance).
+[dependency requirements, local paths and features](dependency-kinds.md#workspace-dependency-inheritance).
 Cabin can [find the root](#workspace-root-discovery) from a member directory, where you can
 use the same [package-selection flags](#package-selection-flags) as at the root.
 
@@ -58,7 +58,7 @@ fmt = { workspace = true }
   below).
 - `dep = { workspace = true }` in a member's `[dependencies]`, `[dev-dependencies]`, or
   `[build-dependencies]`, or in their `[target.'cfg(...)'.*]` forms, takes its requirement or local
-  path from `[workspace.dependencies]`.  See
+  path, and any shared features, from `[workspace.dependencies]`.  See
   [Workspace dependency inheritance](dependency-kinds.md#workspace-dependency-inheritance).
 - `workspace = true` cannot be combined with `path = "..."` or `version = "..."`; pick exactly one
   source.  `workspace = false` is an error; leave the field out.

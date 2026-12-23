@@ -354,7 +354,7 @@ pub fn write_registry(registry: &Path, staging: &Path) -> Result<()> {
                     manifest_path: &dir.join("cabin.toml"),
                     registry_dir: registry,
                     resolved_project: None,
-                    workspace_dep_requirements: cabin_core::WorkspaceDepRequirements::default(),
+                    workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
                     new_revision: false,
                 })
                 .with_context(|| format!("publishing {} 1.{minor}.0", family.name(index)))?;

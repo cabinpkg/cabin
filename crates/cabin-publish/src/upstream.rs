@@ -199,7 +199,7 @@ pub fn stage_committed_package(
         manifest_path: &manifest_path,
         registry_dir,
         resolved_project: None,
-        workspace_dep_requirements: cabin_core::WorkspaceDepRequirements::default(),
+        workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
         // Every caller stages into a fresh registry, so every publish
         // is a first revision.
         new_revision: false,

@@ -1636,6 +1636,10 @@ fn workspace_dependencies_name_a_requirement_or_a_path() {
         workspace("lib = {}").unwrap_err(),
         ManifestError::DependencyMissingSource { .. }
     );
+    assert_matches!(
+        workspace(r#"lib = { version = "1", features = [""] }"#).unwrap_err(),
+        ManifestError::EmptyDependencyFeatureName { .. }
+    );
     // Reported whether or not a member uses the entry.
     assert_matches!(
         workspace(r#"lib = "one""#).unwrap_err(),
@@ -2693,7 +2697,7 @@ fn target_cfg_workspace_marker_keeps_its_condition() {
     let [dep] = package.dependencies.as_slice() else {
         panic!("{:?}", package.dependencies);
     };
-    assert_eq!(dep.source, DependencySource::Workspace);
+    assert_matches!(dep.source, DependencySource::Workspace { .. });
     assert_eq!(dep.kind, DependencyKind::Build);
     assert_eq!(
         dep.condition.as_ref().map(ToString::to_string).as_deref(),
@@ -3414,10 +3418,10 @@ fn workspace_dependency_kind_is_preserved() {
     );
     let deps = deps_of_kind(&package, DependencyKind::Normal);
     assert_eq!(deps.len(), 1);
-    assert_eq!(deps[0].source, DependencySource::Workspace);
+    assert_matches!(deps[0].source, DependencySource::Workspace { .. });
     let deps = deps_of_kind(&package, DependencyKind::Dev);
     assert_eq!(deps.len(), 1);
-    assert_eq!(deps[0].source, DependencySource::Workspace);
+    assert_matches!(deps[0].source, DependencySource::Workspace { .. });
 }
 
 // ---------------------------------------------------------------

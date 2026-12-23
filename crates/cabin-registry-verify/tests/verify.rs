@@ -220,7 +220,7 @@ links = "demo-native"
         dir.child("pkg/cabin.toml").path(),
         None,
         None,
-        &cabin_core::WorkspaceDepRequirements::default(),
+        &cabin_core::WorkspaceDependencies::new(),
     )
     .unwrap()
 }
@@ -444,7 +444,7 @@ sources = ["src/lib.cc"]
         dir.child("pkg/cabin.toml").path(),
         None,
         None,
-        &cabin_core::WorkspaceDepRequirements::default(),
+        &cabin_core::WorkspaceDependencies::new(),
     )
     .unwrap();
     let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
@@ -481,7 +481,7 @@ version = "1.2.3"
         dir.child("pkg/cabin.toml").path(),
         None,
         None,
-        &cabin_core::WorkspaceDepRequirements::default(),
+        &cabin_core::WorkspaceDependencies::new(),
     )
     .unwrap();
     let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
@@ -513,7 +513,7 @@ sources = ["src/../lib.cc"]
         dir.child("pkg/cabin.toml").path(),
         None,
         None,
-        &cabin_core::WorkspaceDepRequirements::default(),
+        &cabin_core::WorkspaceDependencies::new(),
     )
     .unwrap();
     let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
@@ -1497,7 +1497,7 @@ interface-cxx-standard = "c++17"
         dir.child("pkg/cabin.toml").path(),
         None,
         None,
-        &cabin_core::WorkspaceDepRequirements::default(),
+        &cabin_core::WorkspaceDependencies::new(),
     )
     .unwrap()
 }
@@ -1565,7 +1565,7 @@ interface-cxx-standard = "c++17"
         dir.child("pkg/cabin.toml").path(),
         None,
         None,
-        &cabin_core::WorkspaceDepRequirements::default(),
+        &cabin_core::WorkspaceDependencies::new(),
     )
     .unwrap();
     let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
@@ -1633,7 +1633,7 @@ interface-cxx-standard = "c++17"
         dir.child("pkg/cabin.toml").path(),
         None,
         None,
-        &cabin_core::WorkspaceDepRequirements::default(),
+        &cabin_core::WorkspaceDependencies::new(),
     )
     .unwrap();
     let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
@@ -1861,7 +1861,7 @@ interface-cxx-standard = "c++17"
         dir.child("pkg/cabin.toml").path(),
         None,
         None,
-        &cabin_core::WorkspaceDepRequirements::default(),
+        &cabin_core::WorkspaceDependencies::new(),
     )
     .unwrap();
     let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
@@ -1927,7 +1927,7 @@ fn upstream_empty_files_verify_only_as_new_paths() {
             dir.child("pkg/cabin.toml").path(),
             None,
             None,
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         )
         .unwrap();
         assert_eq!(
@@ -2002,7 +2002,7 @@ interface-cxx-standard = "c++17"
         dir.child("pkg/cabin.toml").path(),
         None,
         None,
-        &cabin_core::WorkspaceDepRequirements::default(),
+        &cabin_core::WorkspaceDependencies::new(),
     )
     .unwrap()
 }

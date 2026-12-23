@@ -15,9 +15,9 @@ pub struct DryRunRequest<'a> {
     /// `RegistryPublishWorkflow`.  Standalone callers leave it
     /// `None`.
     pub resolved_project: Option<cabin_core::Package>,
-    /// Raw `[workspace.dependencies]` strings for archive
+    /// The `[workspace.dependencies]` entries, for archive
     /// normalization.  Standalone callers pass the empty default.
-    pub workspace_dep_requirements: cabin_core::WorkspaceDepRequirements,
+    pub workspace_dependencies: cabin_core::WorkspaceDependencies,
 }
 
 /// Result of a publish dry run.
@@ -75,7 +75,7 @@ pub fn dry_run(request: DryRunRequest<'_>) -> Result<DryRunReport, PublishError>
         request.manifest_path,
         request.resolved_project,
         Some(request.output_dir),
-        &request.workspace_dep_requirements,
+        &request.workspace_dependencies,
     )?;
     write_dry_run(&staged, request.output_dir)
 }
@@ -134,7 +134,7 @@ license = "MIT"
             manifest_path: manifest.path(),
             output_dir: out.path(),
             resolved_project: None,
-            workspace_dep_requirements: cabin_core::WorkspaceDepRequirements::default(),
+            workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
         })
         .unwrap();
         assert_eq!(report.name.as_str(), "fmtlib/fmt");
@@ -163,14 +163,14 @@ license = "MIT"
             manifest_path: manifest.path(),
             output_dir: out.path(),
             resolved_project: None,
-            workspace_dep_requirements: cabin_core::WorkspaceDepRequirements::default(),
+            workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
         })
         .unwrap();
         let second = dry_run(DryRunRequest {
             manifest_path: manifest.path(),
             output_dir: out.path(),
             resolved_project: None,
-            workspace_dep_requirements: cabin_core::WorkspaceDepRequirements::default(),
+            workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
         })
         .unwrap();
         assert_eq!(first.checksum, second.checksum);
@@ -196,7 +196,7 @@ version = "10.2.1"
             manifest_path: manifest.path(),
             output_dir: out.path(),
             resolved_project: None,
-            workspace_dep_requirements: cabin_core::WorkspaceDepRequirements::default(),
+            workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
         })
         .unwrap_err();
         match &err {
@@ -232,7 +232,7 @@ license-file = "LICENSE"
             manifest_path: manifest.path(),
             output_dir: out.path(),
             resolved_project: None,
-            workspace_dep_requirements: cabin_core::WorkspaceDepRequirements::default(),
+            workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
         })
         .unwrap_err();
         assert_matches!(
@@ -269,7 +269,7 @@ license = "MIT"
                 manifest_path: manifest.path(),
                 output_dir: dir.child("dist").path(),
                 resolved_project: None,
-                workspace_dep_requirements: cabin_core::WorkspaceDepRequirements::default(),
+                workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
             })
             .map(|report| report.name.as_str().to_owned())
         };
@@ -308,7 +308,7 @@ zlib = "^1.3"
             manifest_path: manifest.path(),
             output_dir: out.path(),
             resolved_project: None,
-            workspace_dep_requirements: cabin_core::WorkspaceDepRequirements::default(),
+            workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
         })
         .unwrap_err();
         match &err {

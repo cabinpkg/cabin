@@ -186,8 +186,9 @@ Before archive bytes are written, the packager validates:
   is packaged as resolved within its workspace, so the inherited requirement is baked into the
   canonical metadata and the archived `cabin.toml` is normalized: `{ workspace = true }` dependency
   entries are rewritten to the literal requirement string from `[workspace.dependencies]`, in the
-  workspace root's original spelling.  A marker-only entry collapses to the bare-string form
-  (`fmt = ">=10 <11"`); sibling keys such as `features` are preserved.  For a package outside any
+  workspace root's original spelling.  Sibling keys such as `features` are preserved, and the
+  `features` and `default-features` of the shared entry are written out.  An entry left with only a
+  requirement collapses to the bare-string form (`fmt = ">=10 <11"`).  For a package outside any
   workspace, `cabin package` errors with `dependency 'foo' uses workspace = true, but package metadata
   was generated without workspace resolution`;
 - no `[package]` field uses `{ workspace = true }` without workspace context.  With workspace
@@ -219,7 +220,9 @@ Before archive bytes are written, the packager validates:
 
 The two workspace-marker rewrites above (dependency entries and `[package]` fields) are the only
 case where an archived `cabin.toml` differs from the on-disk bytes; packaging a workspace-inheriting
-member produces an archive byte-identical to a literal-declaring twin.
+member produces an archive byte-identical to a literal-declaring twin.  The rewrite ends lines with
+LF and writes a shared [standard alias](language-standards.md#accepted-values) as the standard it
+stands for (`c90` as `c89`).
 
 Symlink / hard-link / unsupported file-type errors are raised later, during archive enumeration:
 

@@ -1,8 +1,8 @@
-use super::WorkspaceDependency;
 use crate::error::ManifestError;
 use crate::raw::{RawDependency, RawDependencyTable, RawWorkspaceDependencyTable};
 use cabin_core::{
     Condition, Dependency, DependencyKind, DependencySource, PackageName, TargetName,
+    WorkspaceDependency,
 };
 use camino::Utf8PathBuf;
 use std::collections::BTreeSet;
@@ -94,12 +94,7 @@ fn ordinary_dep_from_table(
     }
 
     let features_vec = features.unwrap_or_default();
-    if features_vec.iter().any(String::is_empty) {
-        return Err(ManifestError::EmptyDependencyFeatureName {
-            name: name.to_owned(),
-        });
-    }
-    let default_features_flag = default_features.unwrap_or(true);
+    check_feature_names(name, &features_vec)?;
 
     let targets = match targets {
         None => BTreeSet::new(),
@@ -121,13 +116,22 @@ fn ordinary_dep_from_table(
     };
 
     Ok(ResolvedDep {
-        source: dependency_source(name, path, version.as_deref(), workspace)?,
+        source: dependency_source(name, path, version.as_deref(), workspace, default_features)?,
         optional: optional_flag,
         features: features_vec,
-        default_features: default_features_flag,
+        default_features: default_features.unwrap_or(true),
         ignore_interface_standard: ignore_interface_standard.unwrap_or(false),
         targets,
     })
+}
+
+fn check_feature_names(dependency: &str, features: &[String]) -> Result<(), ManifestError> {
+    if features.iter().any(String::is_empty) {
+        return Err(ManifestError::EmptyDependencyFeatureName {
+            name: dependency.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// The one source a dependency table names.
@@ -136,6 +140,7 @@ fn dependency_source(
     path: Option<String>,
     version: Option<&str>,
     workspace: Option<bool>,
+    default_features: Option<bool>,
 ) -> Result<DependencySource, ManifestError> {
     if let Some(issue) = source_issue(path.is_some(), version.is_some(), workspace) {
         let name = name.to_owned();
@@ -153,7 +158,7 @@ fn dependency_source(
     Ok(match (path, version) {
         (Some(path), _) => DependencySource::Path(Utf8PathBuf::from(path)),
         (None, Some(req)) => DependencySource::Version(parse_version_req(name, req)?),
-        (None, None) => DependencySource::Workspace,
+        (None, None) => DependencySource::Workspace { default_features },
     })
 }
 
@@ -202,14 +207,20 @@ pub(super) fn workspace_dependency_from_raw(
     name: String,
     raw: RawDependency<RawWorkspaceDependencyTable>,
 ) -> Result<(PackageName, WorkspaceDependency), ManifestError> {
-    let (path, requirement) = match raw {
-        RawDependency::String(requirement) => (None, Some(requirement)),
-        RawDependency::Table(table) => (table.path, table.version),
+    let table = match raw {
+        RawDependency::String(requirement) => RawWorkspaceDependencyTable {
+            version: Some(requirement),
+            ..Default::default()
+        },
+        RawDependency::Table(table) => table,
     };
-    let source = dependency_source(&name, path, requirement.as_deref(), None)?;
+    check_feature_names(&name, &table.features)?;
+    let source = dependency_source(&name, table.path, table.version.as_deref(), None, None)?;
     let dependency = WorkspaceDependency {
         source,
-        requirement,
+        requirement: table.version,
+        features: table.features,
+        default_features: table.default_features.unwrap_or(true),
     };
     Ok((PackageName::new(name)?, dependency))
 }

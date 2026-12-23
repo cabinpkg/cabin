@@ -118,8 +118,8 @@ pub struct StagedPackage {
 /// disables the exclusion (used by `cabin-publish`'s registry path,
 /// which writes the archive into the registry, not the source tree).
 ///
-/// `workspace_dep_requirements` carries the workspace root's raw
-/// `[workspace.dependencies]` strings so dependency
+/// `workspace_dependencies` carries the workspace root's
+/// `[workspace.dependencies]` so dependency
 /// `{ workspace = true }` markers in the on-disk manifest can be
 /// rewritten to the author's original requirement spelling.
 /// Standalone callers pass the empty default.
@@ -141,7 +141,7 @@ pub struct StagedPackage {
 /// [`PackageError::Io`] if the manifest cannot be re-read,
 /// [`PackageError::ManifestNormalization`] if the rewrite fails
 /// (including a dependency marker with no matching entry in
-/// `workspace_dep_requirements`), and
+/// `workspace_dependencies`), and
 /// [`PackageError::ManifestNormalizationIncomplete`] if the rewrite
 /// finds nothing to substitute.
 #[tracing::instrument(name = "stage_package", level = "info", skip_all)]
@@ -149,7 +149,7 @@ pub fn stage_with_project(
     manifest_path: &Path,
     project_override: Option<cabin_core::Package>,
     output_dir: Option<&Path>,
-    workspace_dep_requirements: &cabin_core::WorkspaceDepRequirements,
+    workspace_dependencies: &cabin_core::WorkspaceDependencies,
 ) -> Result<StagedPackage, PackageError> {
     let validated = validate::load_and_validate_with_project(manifest_path, project_override)?;
     let staging_exclude = match output_dir {
@@ -194,7 +194,7 @@ pub fn stage_with_project(
             field,
             path: path.clone(),
         })?;
-    let manifest_substitute = resolve_manifest_substitute(&validated, workspace_dep_requirements)?;
+    let manifest_substitute = resolve_manifest_substitute(&validated, workspace_dependencies)?;
 
     let archive_bytes = archive::build_zip(&files, manifest_substitute.as_deref())?;
     let checksum = cabin_core::Checksum::of_bytes(&archive_bytes);
@@ -310,7 +310,7 @@ fn ensure_declared_patches_included(
 /// workspace markers and thus needs no substitution.
 fn resolve_manifest_substitute(
     validated: &validate::ValidatedPackage,
-    reqs: &cabin_core::WorkspaceDepRequirements,
+    reqs: &cabin_core::WorkspaceDependencies,
 ) -> Result<Option<Vec<u8>>, PackageError> {
     if !validated.manifest_has_workspace_markers {
         return Ok(None);
@@ -412,8 +412,8 @@ fn lexically_normalize(path: &Path) -> PathBuf {
 /// when packaging a workspace member so any `{ workspace = true }`
 /// deps the member declared are resolved against
 /// `[workspace.dependencies]` before metadata is written.
-/// `workspace_dep_requirements` carries the workspace root's raw
-/// requirement strings for the archived-manifest rewrite - see
+/// `workspace_dependencies` carries the workspace root's shared
+/// entries for the archived-manifest rewrite - see
 /// [`stage_with_project`].  Standalone callers pass the empty
 /// default.
 ///
@@ -421,7 +421,7 @@ fn lexically_normalize(path: &Path) -> PathBuf {
 /// Propagates every [`PackageError`] from [`stage_with_project`]
 /// (including [`PackageError::ManifestNormalization`] when a
 /// dependency marker has no matching entry in
-/// `workspace_dep_requirements`) and metadata rendering
+/// `workspace_dependencies`) and metadata rendering
 /// ([`metadata::render_canonical_json`], which yields
 /// [`PackageError::Metadata`]).  Returns [`PackageError::Io`]
 /// when `output_dir` cannot be created or written, and
@@ -430,13 +430,13 @@ fn lexically_normalize(path: &Path) -> PathBuf {
 pub fn package_with_project(
     request: PackageRequest<'_>,
     project_override: Option<cabin_core::Package>,
-    workspace_dep_requirements: &cabin_core::WorkspaceDepRequirements,
+    workspace_dependencies: &cabin_core::WorkspaceDependencies,
 ) -> Result<PackagedArtifact, PackageError> {
     let staged = stage_with_project(
         request.manifest_path,
         project_override,
         Some(request.output_dir),
-        workspace_dep_requirements,
+        workspace_dependencies,
     )?;
     write_staged(&staged, request.output_dir)
 }
@@ -655,7 +655,7 @@ sources = ["src/lib.c"]
                 &dir.path().join("cabin.toml"),
                 None,
                 None,
-                &cabin_core::WorkspaceDepRequirements::default(),
+                &cabin_core::WorkspaceDependencies::new(),
             )
         };
         let vendor = "LICENSES/vendor.txt";
@@ -718,7 +718,7 @@ sources = ["{source}"]
                     &dir.path().join("cabin.toml"),
                     None,
                     None,
-                    &cabin_core::WorkspaceDepRequirements::default(),
+                    &cabin_core::WorkspaceDependencies::new(),
                 )
             };
             stage(&format!("./src/lib.{ext}")).expect("an archived source stages");
@@ -768,7 +768,7 @@ c-pch = "{header}"
                 &dir.path().join("cabin.toml"),
                 None,
                 None,
-                &cabin_core::WorkspaceDepRequirements::default(),
+                &cabin_core::WorkspaceDependencies::new(),
             )
         };
         stage("src/pch.h", "src/pch.h").expect("an archived header stages");
@@ -814,7 +814,7 @@ demo = ["src/win32.c"]
             &dir.path().join("cabin.toml"),
             None,
             None,
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         ) {
             Err(PackageError::SourceMissing { target, path }) => {
                 assert_eq!(target, "demo");
@@ -844,7 +844,7 @@ demo = ["src/win32.c"]
             &dir.path().join("cabin.toml"),
             None,
             None,
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         )
         .unwrap();
         let zip = zip::ZipArchive::new(std::io::Cursor::new(&staged.archive_bytes)).unwrap();
@@ -872,7 +872,7 @@ demo = ["src/win32.c"]
             &dir.path().join("cabin.toml"),
             None,
             None,
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         )
         .unwrap_err();
         assert_matches!(
@@ -890,7 +890,7 @@ demo = ["src/win32.c"]
             &dir.path().join("cabin.toml"),
             None,
             None,
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         )
         .unwrap();
         let upstream = staged.metadata.upstream.as_ref().expect("upstream carried");
@@ -905,7 +905,7 @@ demo = ["src/win32.c"]
             &dir.path().join("cabin.toml"),
             None,
             None,
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         )
         .expect_err("a declared patch missing from the tree must fail staging");
         match err {
@@ -931,7 +931,7 @@ demo = ["src/win32.c"]
                 &dir.path().join("cabin.toml"),
                 None,
                 None,
-                &cabin_core::WorkspaceDepRequirements::default(),
+                &cabin_core::WorkspaceDependencies::new(),
             )
         };
         assert!(stage(r#"include = ["src", "patches"]"#).is_ok());
@@ -965,7 +965,7 @@ readme = "README""#
             &dir.path().join("cabin.toml"),
             None,
             None,
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         )
         .expect_err("an over-cap patch must fail staging");
         match err {
@@ -993,7 +993,7 @@ readme = "README""#
             &dir.path().join("cabin.toml"),
             None,
             Some(dir.path()),
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         )
         .expect_err("output_dir == package_root must be rejected");
         match err {
@@ -1013,7 +1013,7 @@ readme = "README""#
             &dir.path().join("cabin.toml"),
             None,
             Some(output_dir.path()),
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         )
         .unwrap();
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(staged.archive_bytes)).unwrap();
@@ -1051,7 +1051,7 @@ sources = ["src/main.cc"]
             &dir.path().join("cabin.toml"),
             None,
             None,
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         )
         .unwrap_err();
         assert_matches!(
@@ -1092,7 +1092,7 @@ sources = ["src/main.cc"]
             &dir.path().join("cabin.toml"),
             Some(package),
             None,
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         )
         .unwrap();
 
@@ -1143,7 +1143,7 @@ sources = ["src/main.cc"]
             &dir.path().join("cabin.toml"),
             Some(package),
             None,
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         )
         .unwrap_err();
         assert_matches!(err, PackageError::ManifestNormalization { .. });
@@ -1192,7 +1192,7 @@ sources = ["src/main.cc"]
             &dir.path().join("cabin.toml"),
             Some(resolved_override()),
             None,
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         )
         .unwrap();
 
@@ -1219,7 +1219,7 @@ sources = ["src/main.cc"]
             &dir.path().join("cabin.toml"),
             Some(resolved_override()),
             None,
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         )
         .unwrap();
         assert_eq!(staged.archive_bytes, restaged.archive_bytes);
@@ -1229,13 +1229,18 @@ sources = ["src/main.cc"]
     fn staged_archive_normalizes_workspace_dep_markers() {
         let dir = TempDir::new().unwrap();
         write_dep_marker_package(&dir);
-        let mut reqs = cabin_core::WorkspaceDepRequirements::default();
-        reqs.insert("fmt".to_owned(), ">=10 <11".to_owned());
+        let shared = cabin_manifest::parse_manifest_str(
+            "[workspace]\nmembers = []\n[workspace.dependencies]\nfmt = \">=10 <11\"\n",
+        )
+        .unwrap()
+        .workspace
+        .unwrap()
+        .dependencies;
         let staged = stage_with_project(
             &dir.path().join("cabin.toml"),
             Some(dep_marker_override(&dir)),
             None,
-            &reqs,
+            &shared,
         )
         .unwrap();
         let manifest_text = archived_manifest_text(&staged);
@@ -1249,7 +1254,7 @@ sources = ["src/main.cc"]
             &dir.path().join("cabin.toml"),
             Some(dep_marker_override(&dir)),
             None,
-            &reqs,
+            &shared,
         )
         .unwrap();
         assert_eq!(staged.archive_bytes, restaged.archive_bytes);
@@ -1265,7 +1270,7 @@ sources = ["src/main.cc"]
             &dir.path().join("cabin.toml"),
             Some(dep_marker_override(&dir)),
             None,
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         )
         .unwrap_err();
         match err {
@@ -1290,7 +1295,7 @@ sources = ["src/main.cc"]
             &dir.path().join("cabin.toml"),
             None,
             Some(out.path()),
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         )
         .unwrap();
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(staged.archive_bytes)).unwrap();

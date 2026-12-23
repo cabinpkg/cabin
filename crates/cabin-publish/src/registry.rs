@@ -21,9 +21,9 @@ pub struct RegistryPublishWorkflow<'a> {
     /// the package metadata is written.  Standalone callers leave
     /// it as `None`.
     pub resolved_project: Option<cabin_core::Package>,
-    /// Raw `[workspace.dependencies]` strings for archive
+    /// The `[workspace.dependencies]` entries, for archive
     /// normalization.  Standalone callers pass the empty default.
-    pub workspace_dep_requirements: cabin_core::WorkspaceDepRequirements,
+    pub workspace_dependencies: cabin_core::WorkspaceDependencies,
     /// The `--new-revision` opt-in, threaded to the file-registry
     /// writer: allow changed bytes for an already-published version
     /// to land as a new packaging revision.
@@ -105,7 +105,7 @@ fn run_workflow(
         workflow.manifest_path,
         workflow.resolved_project,
         None,
-        &workflow.workspace_dep_requirements,
+        &workflow.workspace_dependencies,
     )?;
     publish_staged_to_file_registry(
         staged,
@@ -131,13 +131,13 @@ pub fn stage_for_publish(
     manifest_path: &Path,
     resolved_project: Option<cabin_core::Package>,
     output_dir: Option<&Path>,
-    workspace_dep_requirements: &cabin_core::WorkspaceDepRequirements,
+    workspace_dependencies: &cabin_core::WorkspaceDependencies,
 ) -> Result<StagedPackage, PublishError> {
     let staged = stage_with_project(
         manifest_path,
         resolved_project,
         output_dir,
-        workspace_dep_requirements,
+        workspace_dependencies,
     )?;
     require_scoped_name(&staged.name, manifest_path)?;
     require_scoped_dependency_names(&staged.metadata, manifest_path)?;
@@ -428,7 +428,7 @@ license = "MIT"
             manifest_path: manifest.path(),
             registry_dir: registry.path(),
             resolved_project: None,
-            workspace_dep_requirements: cabin_core::WorkspaceDepRequirements::default(),
+            workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
             new_revision: false,
         })
         .unwrap();
@@ -467,7 +467,7 @@ license = "MIT"
             manifest_path: manifest.path(),
             registry_dir: registry.path(),
             resolved_project: None,
-            workspace_dep_requirements: cabin_core::WorkspaceDepRequirements::default(),
+            workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
             new_revision: false,
         })
         .unwrap();
@@ -498,7 +498,7 @@ version = "10.2.1"
             manifest_path: manifest.path(),
             registry_dir: registry.path(),
             resolved_project: None,
-            workspace_dep_requirements: cabin_core::WorkspaceDepRequirements::default(),
+            workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
             new_revision: false,
         };
         let err = publish_to_file_registry(workflow()).unwrap_err();
@@ -529,7 +529,7 @@ version = "10.2.1"
             manifest_path: manifest.path(),
             registry_dir: registry.path(),
             resolved_project: None,
-            workspace_dep_requirements: cabin_core::WorkspaceDepRequirements::default(),
+            workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
             new_revision: false,
         };
         let err = publish_to_file_registry(workflow()).unwrap_err();
@@ -557,7 +557,7 @@ version = "10.2.1"
                     "[package]\nname = \"acme/demo\"\nversion = \"1.0.0\"\nlicense = \"MIT\"\n{tables}"
                 ))
                 .unwrap();
-            let workspace = cabin_core::WorkspaceDepRequirements::default();
+            let workspace = cabin_core::WorkspaceDependencies::new();
             stage_for_publish(manifest.path(), None, None, &workspace)
         };
         let lines: Vec<String> = (0..=MAX_DEPENDENCIES)
@@ -589,7 +589,7 @@ version = "10.2.1"
                 manifest_path: manifest.path(),
                 registry_dir: registry.path(),
                 resolved_project: None,
-                workspace_dep_requirements: cabin_core::WorkspaceDepRequirements::default(),
+                workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
                 new_revision: false,
             }
         };

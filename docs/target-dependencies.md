@@ -61,9 +61,9 @@ resolved inheritance chain to contain `<name>`; it is a flag overlay and does no
 selectable profile.  Full protocol in [`profiles.md`](profiles.md) and
 [`toolchains.md`](toolchains.md).
 
-An entry of a conditional dependency table may take its requirement or local path from the workspace
-with `{ workspace = true }`, as an unconditional one does.  The condition stays with the member:
-`[workspace.dependencies]` itself holds no conditions.  See
+An entry of a conditional dependency table may take its requirement or local path, and shared
+features, from the workspace with `{ workspace = true }`, as an unconditional one does.  The
+condition stays with the member: `[workspace.dependencies]` itself holds no conditions.  See
 [Workspace dependency inheritance](dependency-kinds.md#workspace-dependency-inheritance).
 
 ## Supported `cfg` grammar
