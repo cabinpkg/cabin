@@ -770,6 +770,31 @@ fn unknown_local_feature_in_chain_errors_clearly() {
     assert_matches!(err, FeatureResolverError::UnknownFeature { .. });
 }
 
+/// `a` asks for a feature nothing declares, which fails when its turn
+/// comes: after `b`, whose own broken entry is reported before `c`'s.
+#[test]
+fn a_queued_error_waits_for_its_turn() {
+    let mut root = make_project("root", vec![], empty_features());
+    root.features = features(
+        &["a", "b", "c"],
+        &[
+            ("a", &["missing"]),
+            ("b", &["dep:nowhere"]),
+            ("c", &["dep:nowhere"]),
+        ],
+    );
+    let graph = make_graph(vec![(root, vec![])]);
+    let err = resolve_features(
+        &graph,
+        &[0],
+        &RootFeatureRequest::default(),
+        None,
+        &no_dev(),
+    )
+    .unwrap_err();
+    assert_matches!(err, FeatureResolverError::UnknownDependency { feature, .. } if feature == "b");
+}
+
 #[test]
 fn deterministic_output_for_identical_inputs() {
     let dep = make_project(
