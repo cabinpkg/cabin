@@ -22,7 +22,7 @@ function wireMenu(nav: HTMLElement): void {
     button.addEventListener("click", () => {
         setOpen(button.getAttribute("aria-expanded") !== "true");
     });
-    document.addEventListener("click", (event) => {
+    const closeOutside = (event: Event) => {
         if (
             !menu.hidden &&
             event.target instanceof Node &&
@@ -30,7 +30,9 @@ function wireMenu(nav: HTMLElement): void {
         ) {
             setOpen(false);
         }
-    });
+    };
+    document.addEventListener("click", closeOutside);
+    document.addEventListener("focusin", closeOutside);
     document.addEventListener("keydown", (event) => {
         if (event.key === "Escape" && !menu.hidden) {
             setOpen(false);
