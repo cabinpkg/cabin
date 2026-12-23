@@ -618,6 +618,10 @@ greet = { path = "../greet" }
 
 `cabin build` works; no resolver involvement is needed.
 
+`cabin add --path <dir>` writes such an entry.  It reads `<dir>` from the current directory, like any
+other path argument, and stores it relative to the manifest it edits: at the root of a workspace that
+holds both packages, `cabin add -p app --path greet` writes the line shown here.
+
 ## Example - mixed
 
 ```toml
