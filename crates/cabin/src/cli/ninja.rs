@@ -999,7 +999,6 @@ mod tests {
             standard_violations: Vec::new(),
             standard_compat_violations: Vec::new(),
             pch_notes: Vec::new(),
-            fp_contract_off: std::collections::BTreeSet::new(),
         }
     }
 

@@ -15,7 +15,7 @@ use vstd::prelude::*;
 #[cfg(test)]
 use cabin_core::CStandard;
 use cabin_core::{
-    CxxStandard, InstructionSet, LanguageStandard, OptLevel, SourceLanguage, Sysroot,
+    CxxStandard, FpContract, InstructionSet, LanguageStandard, OptLevel, SourceLanguage, Sysroot,
 };
 
 use crate::action::{
@@ -27,7 +27,7 @@ use crate::products::owned;
 use crate::trusted::{leaf_string, null_device_string, path_str};
 #[cfg(verus_only)]
 use crate::{
-    action::CollateUnit,
+    action::{CollateUnit, CompileArguments},
     products::edge_outputs,
     trusted::{leaf_text, null_device_text, path_text, same_path},
 };
@@ -799,6 +799,11 @@ pub open spec fn gnu_compile_dep_words(compile: CompileAction) -> Seq<Seq<char>>
     }
 }
 
+/// Whether the compile's target sets `fp-contract = "off"`.
+pub open spec fn fp_contract_off(args: CompileArguments) -> bool {
+    args.fp_contract matches Some(FpContract::Off)
+}
+
 /// A GNU compile's defines, include directories, system include
 /// directories, instruction sets and floating-point contraction.
 pub open spec fn gnu_compile_include_words(compile: CompileAction) -> Seq<Seq<char>> {
@@ -806,7 +811,7 @@ pub open spec fn gnu_compile_include_words(compile: CompileAction) -> Seq<Seq<ch
     wrapped("-D"@, words(args.defines@), ""@) + grouped(seq!["-I"@], texts(args.include_dirs@))
         + grouped(seq!["-isystem"@], texts(args.system_include_dirs@)) + isa_words(
         args.instruction_sets@,
-    ) + flag_if(args.fp_contract_off, "-ffp-contract=off"@)
+    ) + flag_if(fp_contract_off(args), "-ffp-contract=off"@)
 }
 
 /// What a GNU compile says of its modules, ahead of the source.
@@ -954,7 +959,7 @@ pub open spec fn msvc_compile_include_words(compile: CompileAction) -> Seq<Seq<c
         seq!["/external:I"@],
         texts(args.system_include_dirs@),
     ) + msvc_isa_words(compile) + flag_if(
-        compile.clang_cl && args.fp_contract_off,
+        compile.clang_cl && fp_contract_off(args),
         "/clang:-ffp-contract=off"@,
     )
 }
@@ -1619,6 +1624,10 @@ pub proof fn lemma_compile_source(dialect: Dialect, compile: CompileAction)
         },
 {
     hide(gnu_compile_head_words);
+    hide(gnu_compile_include_words);
+    hide(gnu_compile_dep_words);
+    hide(msvc_compile_dep_words);
+    hide(gnu_compile_module_words);
     hide(msvc_compile_head_words);
     hide(msvc_compile_include_words);
     hide(pch_option_words);
@@ -1894,7 +1903,7 @@ pub proof fn lemma_gnu_compile_fp_contract(compile: CompileAction)
         has_run(
             compile_command_words(Dialect::GnuLike, compile),
             isa_words(compile.arguments.instruction_sets@) + flag_if(
-                compile.arguments.fp_contract_off,
+                fp_contract_off(compile.arguments),
                 "-ffp-contract=off"@,
             ) + pch_option_words(Dialect::GnuLike, compile.pch) + words(
                 compile.arguments.extra_flags@,
@@ -1912,7 +1921,7 @@ pub proof fn lemma_gnu_compile_fp_contract(compile: CompileAction)
         texts(args.include_dirs@),
     ) + grouped(seq!["-isystem"@], texts(args.system_include_dirs@));
     let pre = gnu_compile_head_words(compile) + gnu_compile_dep_words(compile) + dirs;
-    let run = isa_words(args.instruction_sets@) + flag_if(args.fp_contract_off, "-ffp-contract=off"@)
+    let run = isa_words(args.instruction_sets@) + flag_if(fp_contract_off(args), "-ffp-contract=off"@)
         + pch_option_words(Dialect::GnuLike, compile.pch) + words(args.extra_flags@);
     let post = gnu_compile_module_words(compile) + gnu_compile_mode_words(compile);
     lemma_command_run(Dialect::GnuLike, compile, pre, run, post);
@@ -1942,7 +1951,7 @@ pub proof fn lemma_msvc_compile_order(compile: CompileAction)
     );
     let pre = msvc_compile_head_words(compile) + msvc_compile_dep_words(compile);
     let post = msvc_isa_words(compile) + flag_if(
-        compile.clang_cl && args.fp_contract_off,
+        compile.clang_cl && fp_contract_off(args),
         "/clang:-ffp-contract=off"@,
     ) + pch_option_words(Dialect::Msvc, compile.pch) + msvc_precompile_words(compile) + words(
         args.extra_flags@,
@@ -1958,7 +1967,7 @@ pub proof fn lemma_msvc_compile_fp_contract(compile: CompileAction)
         has_run(
             compile_command_words(Dialect::Msvc, compile),
             msvc_isa_words(compile) + flag_if(
-                compile.clang_cl && compile.arguments.fp_contract_off,
+                compile.clang_cl && fp_contract_off(compile.arguments),
                 "/clang:-ffp-contract=off"@,
             ) + pch_option_words(Dialect::Msvc, compile.pch) + msvc_precompile_words(compile)
                 + words(compile.arguments.extra_flags@),
@@ -1979,7 +1988,7 @@ pub proof fn lemma_msvc_compile_fp_contract(compile: CompileAction)
     );
     let pre = msvc_compile_head_words(compile) + msvc_compile_dep_words(compile) + dirs;
     let run = msvc_isa_words(compile) + flag_if(
-        compile.clang_cl && args.fp_contract_off,
+        compile.clang_cl && fp_contract_off(args),
         "/clang:-ffp-contract=off"@,
     ) + pch_option_words(Dialect::Msvc, compile.pch) + msvc_precompile_words(compile) + words(
         args.extra_flags@,
@@ -2721,7 +2730,7 @@ fn gnu_compile_includes(compile: &CompileAction) -> (command: Vec<String>)
     // last keeps argv order aligned with the actual search order.
     push_grouped(&mut command, "-isystem", &path_words(&args.system_include_dirs));
     push_all(&mut command, isa_flags(&args.instruction_sets));
-    if args.fp_contract_off {
+    if matches!(args.fp_contract, Some(FpContract::Off)) {
         push_word(&mut command, "-ffp-contract=off".to_owned());
     }
     command
@@ -3044,7 +3053,7 @@ fn msvc_compile_includes(compile: &CompileAction) -> (command: Vec<String>)
     }
     // `/fp:` has no switch for it, so `clang-cl` takes Clang's; `cl.exe`
     // from 19.30 contracts nothing by default.
-    if compile.clang_cl && args.fp_contract_off {
+    if compile.clang_cl && matches!(args.fp_contract, Some(FpContract::Off)) {
         push_word(&mut command, "/clang:-ffp-contract=off".to_owned());
     }
     command
@@ -3349,7 +3358,7 @@ mod tests {
                 system_include_dirs: vec![Utf8PathBuf::from("/abs/dep/include")],
                 defines: strs(&["FOO=1"]),
                 instruction_sets: vec![],
-                fp_contract_off: false,
+                fp_contract: None,
                 pic: false,
                 dynamic_runtime: false,
                 zc_cplusplus: false,
@@ -3653,7 +3662,7 @@ mod tests {
         let mut compile = cxx_compile(CompileMode::Object);
         compile.arguments.instruction_sets = vec![cabin_core::InstructionSet::Avx2];
         // `cl.exe` gets no flag.
-        compile.arguments.fp_contract_off = true;
+        compile.arguments.fp_contract = Some(FpContract::Off);
         let argv = compile_argv(Dialect::Msvc, &compile);
         let at = argv.iter().position(|arg| arg == "/arch:AVX2").unwrap();
         assert_eq!(argv[at + 1], "-Wall", "{argv:?}");
@@ -3662,13 +3671,13 @@ mod tests {
             (Dialect::GnuLike, "-ffp-contract=off"),
             (Dialect::Msvc, "/clang:-ffp-contract=off"),
         ] {
-            compile.arguments.fp_contract_off = false;
+            compile.arguments.fp_contract = None;
             let argv = compile_argv(dialect, &compile);
             assert!(
                 !argv.iter().any(|arg| arg.contains("fp-contract")),
                 "{argv:?}"
             );
-            compile.arguments.fp_contract_off = true;
+            compile.arguments.fp_contract = Some(FpContract::Off);
             let argv = compile_argv(dialect, &compile);
             let at = argv.iter().position(|arg| arg == "-mavx2").unwrap();
             // Before the escape-hatch flags.
@@ -4233,7 +4242,7 @@ mod tests {
                 system_include_dirs: vec![Utf8PathBuf::from("C:/dep/include")],
                 defines: strs(&["FOO=1"]),
                 instruction_sets: vec![],
-                fp_contract_off: false,
+                fp_contract: None,
                 pic: false,
                 dynamic_runtime: false,
                 zc_cplusplus: true,

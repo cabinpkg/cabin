@@ -13,7 +13,7 @@ use vstd::prelude::*;
 
 #[cfg(verus_only)]
 use crate::argv_model::quoted;
-use cabin_core::{InstructionSet, LanguageStandard, OptLevel, Sysroot};
+use cabin_core::{FpContract, InstructionSet, LanguageStandard, OptLevel, Sysroot};
 
 /// A single semantic build step.
 ///
@@ -545,12 +545,12 @@ pub struct CompileArguments {
     /// and by `cl.exe` as one `/arch:AVX2` or `/arch:AVX` for the
     /// highest of the two the list names, or nothing for SSE alone.
     pub instruction_sets: Vec<InstructionSet>,
-    /// Compile without contracting floating-point operations
-    /// (`fp-contract = "off"`).  Spelled `-ffp-contract=off`, and
+    /// The target's `fp-contract` setting; `off` compiles without
+    /// contracting floating-point operations.  Spelled `-ffp-contract=off`, and
     /// `/clang:-ffp-contract=off` by `clang-cl`; `cl.exe` takes no
     /// flag, as its `/fp:precise` default contracts nothing from 19.30,
     /// the version validation holds it to.
-    pub fp_contract_off: bool,
+    pub fp_contract: Option<FpContract>,
     /// Compile position-independent code (`-fPIC`), as an object
     /// linked into a shared library needs.  The planner sets it only
     /// for the GNU/Clang dialect off Windows, where all code is

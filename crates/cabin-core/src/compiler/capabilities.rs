@@ -1,6 +1,7 @@
 //! Capability model and capability derivation from tool identity.
 
 use serde::{Deserialize, Serialize};
+use vstd::prelude::*;
 
 use super::identity::{
     ArchiverIdentity, ArchiverKind, CompilerIdentity, CompilerKind, CompilerVersion,
@@ -45,13 +46,16 @@ pub struct Capability {
     pub source: CapabilitySource,
 }
 
+#[verus_verify]
 impl Capability {
+    #[verus_spec(capability => ensures capability == (Self { supported: true, source }))]
     pub fn supported_from(source: CapabilitySource) -> Self {
         Self {
             supported: true,
             source,
         }
     }
+    #[verus_spec(capability => ensures capability == (Self { supported: false, source }))]
     pub fn unsupported_from(source: CapabilitySource) -> Self {
         Self {
             supported: false,
@@ -91,23 +95,56 @@ pub struct ArchiverCapabilities {
     pub static_library_output: Capability,
 }
 
+verus! {
+
+/// Whether `version` is `major.minor` or later. One that names no
+/// minor version counts as its `.0`.
+pub open spec fn at_least(version: CompilerVersion, major: u32, minor: u32) -> bool {
+    ||| version.major > major
+    ||| version.major == major && version.minor.unwrap_or(0) >= minor
+}
+
+/// Whether a compile by `identity` contracts no floating-point
+/// operation once a target says `fp-contract = "off"`: only a `cl`
+/// known to be older than 19.30 cannot help it.
+pub open spec fn honors_fp_contract_off(identity: CompilerIdentity) -> bool {
+    identity.kind is Msvc && identity.version is Some ==> at_least(
+        identity.version.unwrap(),
+        19,
+        30,
+    )
+}
+
+} // verus!
+
 /// Decide a version-gated capability for a recognized compiler whose
 /// minimum supporting version is `(min_major, min_minor)`.  A parsed
 /// version at or above the threshold is `supported`; below it,
 /// `unsupported`.  An unparsed version (`None`) is `supported` as an
 /// assumed default - a recognized compiler always reports a version,
 /// so a parse miss must not reject an otherwise-modern compiler.
+#[verus_spec(capability =>
+    ensures
+        capability.supported == match version {
+            Some(version) => at_least(*version, min_major, min_minor),
+            None => true,
+        },
+        capability.source is AssumedDefault == version is None,
+        capability.source is Version == version is Some,
+)]
 pub(super) fn version_gated_capability(
     version: Option<&CompilerVersion>,
     min_major: u32,
     min_minor: u32,
 ) -> Capability {
-    match version.map(|v| (v.major, v.minor.unwrap_or(0))) {
-        Some((major, minor)) if major > min_major || (major == min_major && minor >= min_minor) => {
-            Capability::supported_from(CapabilitySource::Version)
-        }
-        Some(_) => Capability::unsupported_from(CapabilitySource::Version),
-        None => Capability::supported_from(CapabilitySource::AssumedDefault),
+    let Some(version) = version else {
+        return Capability::supported_from(CapabilitySource::AssumedDefault);
+    };
+    let minor = version.minor.unwrap_or(0);
+    if version.major > min_major || (version.major == min_major && minor >= min_minor) {
+        Capability::supported_from(CapabilitySource::Version)
+    } else {
+        Capability::unsupported_from(CapabilitySource::Version)
     }
 }
 
@@ -158,6 +195,7 @@ pub fn derive_cxx_capabilities(identity: &CompilerIdentity) -> CompilerCapabilit
 /// Clangs take a flag for it; `cl` takes none, and its default
 /// `/fp:precise` contracts nothing from 19.30 (Visual Studio 2022
 /// 17.0) on.  An unparsed version fails open, as for the standards.
+#[verus_spec(capability => ensures capability.supported == honors_fp_contract_off(*identity))]
 pub(crate) fn fp_contract_off_capability(identity: &CompilerIdentity) -> Capability {
     match identity.kind {
         CompilerKind::Msvc => version_gated_capability(identity.version.as_ref(), 19, 30),

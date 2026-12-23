@@ -3511,11 +3511,12 @@ fn plan_fp_contract(dialect: Dialect) -> BuildGraph {
 
 /// `fp-contract` reaches every C and C++ compile of its own target,
 /// a precompile included, and no compile of a target that links it.
-/// The graph names those compiles' objects, which a `cl.exe` that takes
-/// no flag must honor the setting for by its version.
 #[test]
 fn fp_contract_reaches_its_targets_compiles_only() {
-    let off = |bg: &BuildGraph, marker: &str| compile_for(bg, marker).arguments.fp_contract_off;
+    let off = |bg: &BuildGraph, marker: &str| {
+        let setting = compile_for(bg, marker).arguments.fp_contract;
+        setting == Some(cabin_core::FpContract::Off)
+    };
     for dialect in [Dialect::GnuLike, Dialect::Msvc] {
         let bg = plan_fp_contract(dialect);
         for marker in [
@@ -3528,19 +3529,6 @@ fn fp_contract_reaches_its_targets_compiles_only() {
             assert!(off(&bg, marker), "{dialect:?} {marker}");
         }
         assert!(!off(&bg, "/main.cc."));
-        let named: BTreeSet<&str> = bg
-            .fp_contract_off
-            .iter()
-            .map(|object| object.as_str())
-            .collect();
-        let objects: BTreeSet<&str> = compile_actions(&bg)
-            .into_iter()
-            .filter(|compile| {
-                compile.mode == CompileMode::Object && compile.arguments.fp_contract_off
-            })
-            .map(|compile| compile.object.as_str())
-            .collect();
-        assert_eq!(named, objects, "{dialect:?}");
     }
 }
 
@@ -3590,12 +3578,12 @@ fn fp_contract_requests_follow_the_compiles_a_check_keeps() {
         }
         crate::requested_standards_of(&bg).fp_contract_off
     };
-    let both = BTreeSet::from([SourceLanguage::C, SourceLanguage::Cxx]);
+    let both = [SourceLanguage::C, SourceLanguage::Cxx];
     assert_eq!(requested(None, false), both);
     assert!(requested(None, true).is_empty());
     let off = Some(cabin_core::FpContract::Off);
     assert_eq!(requested(off, false), both);
-    assert_eq!(requested(off, true), BTreeSet::from([SourceLanguage::Cxx]));
+    assert_eq!(requested(off, true), [SourceLanguage::Cxx]);
 }
 
 /// A C++ module's scan and its compile read the setting alike.
@@ -3625,13 +3613,10 @@ fn fp_contract_reaches_a_module_scan() {
     assert!(
         greet
             .iter()
-            .all(|compile| compile.arguments.fp_contract_off)
+            .all(|compile| compile.arguments.fp_contract == Some(cabin_core::FpContract::Off))
     );
-    assert!(
-        !compile_for(&bg, "/hello/src/main.cc.o")
-            .arguments
-            .fp_contract_off
-    );
+    let hello = compile_for(&bg, "/hello/src/main.cc.o");
+    assert_eq!(hello.arguments.fp_contract, None);
 }
 
 /// A build script compiles as no target of its package does.
@@ -3652,12 +3637,8 @@ fn fp_contract_skips_a_build_script() {
     req.selected_packages = Some(&[]);
     req.build_scripts = &scripts;
     let bg = plan(&req).unwrap();
-    assert!(
-        !compile_for(&bg, "/.build-script/")
-            .arguments
-            .fp_contract_off
-    );
-    assert!(bg.fp_contract_off.is_empty());
+    let script = compile_for(&bg, "/.build-script/");
+    assert_eq!(script.arguments.fp_contract, None);
 }
 
 /// A `clang-cl` compile writes its own depfile, unless a compiler

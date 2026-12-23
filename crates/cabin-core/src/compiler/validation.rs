@@ -3,8 +3,10 @@
 use std::collections::BTreeSet;
 
 use thiserror::Error;
-use vstd::prelude::verus_verify;
+use vstd::prelude::*;
 
+#[cfg(verus_only)]
+use super::capabilities::honors_fp_contract_off;
 use super::capabilities::{
     c_standard_capability, cxx_standard_capability, fp_contract_off_capability,
     standard_support_detail,
@@ -54,12 +56,13 @@ pub enum ToolDetectionError {
     UnknownArchiverRequiresArCompatible { spec: String },
 
     #[error(
-        "selected {language} compiler `{spec}` ({kind} {version}) cannot honor `fp-contract = \"off\"`: before version 19.30 (Visual Studio 2022 17.0) its default `/fp:precise` may contract floating-point operations, and no switch short of `/fp:strict` stops it"
+        "selected {language} compiler `{spec}` ({kind} {version}) cannot honor `fp-contract = \"off\"`: before version 19.30 (Visual Studio 2022 17.0) its default `/fp:precise` may contract floating-point operations, and no switch short of `/fp:strict` stops it",
+        language = language.human_label()
     )]
     LacksFpContractOff {
         spec: String,
         kind: CompilerKind,
-        language: &'static str,
+        language: SourceLanguage,
         version: CompilerVersion,
     },
 }
@@ -142,24 +145,35 @@ pub fn validate_c_standards(
 }
 
 /// Validate that the compiler of `language`'s compiles honors
-/// `fp-contract = "off"`.  Only `cl` takes no flag for it, and from
-/// 19.30 on its default `/fp:precise` contracts nothing.  An unparsed
-/// version passes, as it passes the `/std:` checks.
+/// `fp-contract = "off"`, when `requested` has the language.  Only `cl`
+/// takes no flag for it, and from 19.30 on its default `/fp:precise`
+/// contracts nothing.  An unparsed version passes, as it passes the
+/// `/std:` checks.
 ///
 /// # Errors
 /// Returns [`ToolDetectionError::LacksFpContractOff`] for a `cl` older
 /// than 19.30.
+#[verus_spec(result =>
+    ensures
+        result is Err == (requested@.contains(language) && !honors_fp_contract_off(*identity)),
+        result matches Err(error) ==> error matches ToolDetectionError::LacksFpContractOff {
+            spec, kind, language: refused, ..
+        } && spec@ == spec_display@ && kind == identity.kind && refused == language,
+)]
 pub fn validate_fp_contract_off(
     spec_display: &str,
     identity: &CompilerIdentity,
     language: SourceLanguage,
+    requested: &[SourceLanguage],
 ) -> Result<(), ToolDetectionError> {
     match &identity.version {
-        Some(version) if !fp_contract_off_capability(identity).supported => {
+        Some(version)
+            if requested.contains(&language) && !fp_contract_off_capability(identity).supported =>
+        {
             Err(ToolDetectionError::LacksFpContractOff {
                 spec: spec_display.to_owned(),
                 kind: identity.kind,
-                language: language.human_label(),
+                language,
                 version: version.clone(),
             })
         }

@@ -11,16 +11,25 @@
 use std::collections::{BTreeSet, HashMap};
 use std::hash::BuildHasher;
 
-use cabin_core::{
-    ArchiverKind, CStandard, CxxStandard, ResolvedLanguageStandards, ResolvedToolchain,
-    SourceLanguage, ToolKind, ToolchainDetectionReport, classify_source, effective_c,
-    effective_cxx, validate_ar_for_backend, validate_c_standards, validate_cc_for_backend,
-    validate_cxx_for_backend, validate_cxx_standards, validate_fp_contract_off,
-};
 #[cfg(verus_only)]
-use cabin_driver::conflict::{all_products, conflict, key};
+use cabin_core::language_standard::{language_of, lemma_c_levels_are_a_chain};
+use cabin_core::{
+    ArchiverKind, CStandard, CxxStandard, FpContract, LanguageStandard, ResolvedLanguageStandards,
+    ResolvedToolchain, SourceLanguage, ToolKind, ToolchainDetectionReport, classify_source,
+    effective_c, effective_cxx, validate_ar_for_backend, validate_c_standards,
+    validate_cc_for_backend, validate_cxx_for_backend, validate_cxx_standards,
+    validate_fp_contract_off,
+};
+use cabin_driver::BuildAction;
+#[cfg(verus_only)]
+use cabin_driver::{
+    conflict::{all_products, conflict, key},
+    lower::fp_contract_off,
+};
 use cabin_workspace::PackageGraph;
 use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::{laws_cmp::obeys_cmp, std_specs::btree::btree_set_inv};
 
 use crate::error::BuildError;
 
@@ -37,13 +46,14 @@ use crate::error::BuildError;
 /// value is needed *before* planning (the MSVC `/external:I`
 /// fallback decision).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[verus_verify(external_derive(Default))]
 pub struct RequestedStandards {
     pub c: BTreeSet<CStandard>,
     pub cxx: BTreeSet<CxxStandard>,
     /// The languages with a compile whose target sets
     /// `fp-contract = "off"`.  Only [`requested_standards_of`] fills
     /// it.
-    pub fp_contract_off: BTreeSet<SourceLanguage>,
+    pub fp_contract_off: Vec<SourceLanguage>,
 }
 
 impl RequestedStandards {
@@ -55,31 +65,79 @@ impl RequestedStandards {
     }
 }
 
+verus! {
+
+/// Whether `action` is a compile of `language` whose target sets
+/// `fp-contract = "off"`.
+pub open spec fn compiles_fp_contract_off(action: BuildAction, language: SourceLanguage) -> bool {
+    action matches BuildAction::Compile(compile) && fp_contract_off(compile.arguments)
+        && language_of(compile.standard) == language
+}
+
 /// The exact standards a planned build requests: every compile
 /// action in the graph contributes its typed standard.  This is the
 /// set [`validate_toolchain_standards`] takes.
 #[must_use]
-pub fn requested_standards_of(graph: &crate::BuildGraph) -> RequestedStandards {
-    use cabin_core::LanguageStandard;
-    use cabin_driver::BuildAction;
-    let mut out = RequestedStandards::default();
-    for action in &graph.actions {
+pub fn requested_standards_of(graph: &crate::BuildGraph) -> (requested: RequestedStandards)
+    ensures
+        forall|language: SourceLanguage| #[trigger]
+            requested.fp_contract_off@.contains(language) <==> exists|i: int|
+                0 <= i < graph.actions@.len() && #[trigger] compiles_fp_contract_off(
+                    graph.actions@[i],
+                    language,
+                ),
+        // `validate_toolchain_standards` checks the C compiler only
+        // when a C standard is requested.
+        requested.fp_contract_off@.contains(SourceLanguage::C) ==> !requested.c@.is_empty(),
+{
+    let mut c = BTreeSet::new();
+    let mut cxx = BTreeSet::new();
+    let mut fp_contract_off = Vec::new();
+    proof {
+        lemma_c_levels_are_a_chain();
+    }
+    for action in iter: &graph.actions
+        invariant
+            iter.seq() == graph.actions@.as_ref(),
+            obeys_cmp::<CStandard>(),
+            btree_set_inv(&c),
+            forall|language: SourceLanguage| #[trigger]
+                fp_contract_off@.contains(language) <==> exists|i: int|
+                    0 <= i < iter.index() && #[trigger] compiles_fp_contract_off(
+                        graph.actions@[i],
+                        language,
+                    ),
+            fp_contract_off@.contains(SourceLanguage::C) ==> !c@.is_empty(),
+    {
         if let BuildAction::Compile(compile) = action {
             match compile.standard {
                 LanguageStandard::C(standard) => {
-                    out.c.insert(standard);
-                }
+                    c.insert(standard);
+                },
                 LanguageStandard::Cxx(standard) => {
-                    out.cxx.insert(standard);
+                    cxx.insert(standard);
+                },
+            }
+            let language = compile.standard.language();
+            let ghost before = fp_contract_off@;
+            if matches!(compile.arguments.fp_contract, Some(FpContract::Off))
+                && !fp_contract_off.contains(&language) {
+                fp_contract_off.push(language);
+            }
+            proof {
+                let next = graph.actions@[iter.index() as int];
+                assert forall|l: SourceLanguage| #[trigger]
+                    fp_contract_off@.contains(l) == (before.contains(l)
+                        || compiles_fp_contract_off(next, l)) by {
+                    vstd::seq_lib::lemma_seq_contains_after_push(before, language, l);
                 }
-            }
-            if graph.fp_contract_off.contains(&compile.object) {
-                out.fp_contract_off.insert(compile.standard.language());
-            }
+            };
         }
     }
-    out
+    RequestedStandards { c, cxx, fp_contract_off }
 }
+
+} // verus!
 
 /// Pre-plan approximation of [`requested_standards_of`]: walk every
 /// selected package's targets and classify each declared source.
@@ -222,10 +280,10 @@ pub fn validate_toolchain_standards(
 ) -> Result<(), BuildError> {
     // `fp-contract` first: its floor is above every `/std:` one.
     if let (Some(cxx_tool), Some(cxx)) = (toolchain.cxx.as_ref(), report.cxx.as_ref()) {
-        if requested.fp_contract_off.contains(&SourceLanguage::Cxx) {
-            validate_fp_contract_off(&cxx_tool.spec.display(), &cxx.identity, SourceLanguage::Cxx)?;
-        }
-        validate_cxx_standards(&cxx_tool.spec.display(), &cxx.identity, &requested.cxx)?;
+        let cxx_spec = cxx_tool.spec.display();
+        let off = &requested.fp_contract_off;
+        validate_fp_contract_off(&cxx_spec, &cxx.identity, SourceLanguage::Cxx, off)?;
+        validate_cxx_standards(&cxx_spec, &cxx.identity, &requested.cxx)?;
     }
     // The C compiler is only validated when a C compile was
     // planned.  The resolver fills the optional `cc` slot from the
@@ -253,9 +311,8 @@ pub fn validate_toolchain_standards(
                 ),
             });
         }
-        if requested.fp_contract_off.contains(&SourceLanguage::C) {
-            validate_fp_contract_off(&cc_spec, &cc_detection.identity, SourceLanguage::C)?;
-        }
+        let off = &requested.fp_contract_off;
+        validate_fp_contract_off(&cc_spec, &cc_detection.identity, SourceLanguage::C, off)?;
         validate_c_standards(&cc_spec, &cc_detection.identity, &requested.c)?;
     }
     Ok(())
@@ -450,7 +507,7 @@ mod tests {
         RequestedStandards {
             c: c.iter().copied().collect(),
             cxx: cxx.iter().copied().collect(),
-            fp_contract_off: BTreeSet::new(),
+            fp_contract_off: Vec::new(),
         }
     }
 
@@ -973,7 +1030,7 @@ mod tests {
         };
         let check = |language, cc, cxx| {
             let mut requested = requested_defaults(true);
-            requested.fp_contract_off.insert(language);
+            requested.fp_contract_off.push(language);
             check_with(requested, cc, cxx)
         };
         let old = || identity(CompilerKind::Msvc, "19.29.30133");
@@ -1019,7 +1076,7 @@ mod tests {
             (SourceLanguage::Cxx, new(), older()),
         ] {
             let mut requested = requested(&[CStandard::C11], &[CxxStandard::Cxx20]);
-            requested.fp_contract_off.insert(language);
+            requested.fp_contract_off.push(language);
             let err = check_with(requested, cc, cxx).unwrap_err();
             assert!(err.to_string().contains("19.30"), "{err}");
         }

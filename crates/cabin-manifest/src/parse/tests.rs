@@ -4636,6 +4636,33 @@ fn fp_contract_off_is_the_only_accepted_value() {
     );
 }
 
+/// The setting is a target's: no package, profile or conditional table
+/// takes it.
+#[test]
+fn fp_contract_outside_a_target_is_an_unknown_field() {
+    for table in [
+        "",
+        "[profile.release]",
+        "[target.'cfg(family = \"unix\")']",
+        "[target.'cfg(family = \"unix\")'.profile]",
+    ] {
+        let err = parse_project_err(&format!(
+            r#"
+                [package]
+                name = "blas"
+                version = "0.1.0"
+                {table}
+                fp-contract = "off"
+            "#
+        ));
+        let message = err.to_string();
+        assert!(
+            message.contains("unknown field `fp-contract`"),
+            "{table}: {message}"
+        );
+    }
+}
+
 fn manifest_with_license(license: &str) -> String {
     format!(
         r#"

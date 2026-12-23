@@ -1092,10 +1092,24 @@ impl InstructionSet {
 /// A target's `fp-contract` setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
+#[verus_verify(external_derive(Serialize))]
 pub enum FpContract {
     /// Never fuse a multiply and an add (or other operations) into one
     /// contracted operation such as an FMA instruction.
     Off,
+}
+
+#[verus_verify]
+impl FpContract {
+    /// The setting the manifest spells `value`: `off` is the only one.
+    #[verus_spec(setting => ensures setting == if value@ == "off"@ { Some(Self::Off) } else { None })]
+    fn named(value: &str) -> Option<Self> {
+        if value == "off" {
+            Some(Self::Off)
+        } else {
+            None
+        }
+    }
 }
 
 // By hand, so a value of the wrong type also names the accepted one.
@@ -1108,10 +1122,7 @@ impl<'de> Deserialize<'de> for FpContract {
                 f.write_str("`off`")
             }
             fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<FpContract, E> {
-                match value {
-                    "off" => Ok(FpContract::Off),
-                    other => Err(E::unknown_variant(other, &["off"])),
-                }
+                FpContract::named(value).ok_or_else(|| E::unknown_variant(value, &["off"]))
             }
         }
         deserializer.deserialize_str(FpContractVisitor)
