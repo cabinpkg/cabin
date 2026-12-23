@@ -171,7 +171,7 @@ Each version's metadata:
 | `dependencies` | no | `{}` | Map each package name to a [version requirement](manifest.md) as in `cabin.toml`, or to an object with a required `version` field.  The object also accepts `optional`, `features`, `default-features`, and `target`.  Write `target` as the inner [platform condition](target-dependencies.md) without the `cfg(...)` wrapper. |
 | `build-dependencies` | no | `{}` | The version's [build dependencies](dependency-kinds.md#build-dependencies), in the encoding of `dependencies`.  They resolve with `dependencies` into one lockfile.  A Cabin older than this field rejects a package document that carries it. |
 | `build-script` | no | none | The [build script](build-scripts.md) the version's archive holds in its root: `"build.c"` or `"build.cpp"`, and no other value.  A build runs a registry package's script only when this field declares it.  A Cabin older than this field rejects a package document that carries it. |
-| `yanked` | no | `false` | When `true`, the resolver excludes this version from candidate sets. |
+| `yanked` | no | `false` | When `true`, the resolver selects this version only for a lockfile that [already pins it](lockfile.md#yanked-versions). |
 | `revision` | no | `null` | The version's **current** packaging revision: the one a fetch uses when no lockfile pins another.  Must name a key of `revisions`. |
 | `revisions` | no | `{}` | Every fetchable packaging revision of this version, keyed by revision id.  See [Packaging revisions](#packaging-revisions). |
 | `features` | no | omitted | Declared `[features]`, validated like a manifest's table.  Resolution selects a version for a feature request only when this table declares the feature; an entry that omits the field loads and declares only an empty `default`. |
@@ -377,8 +377,9 @@ Yanking is version-level: it covers every revision of the version at once.
 }
 ```
 
-`cabin resolve` will pick `10.1.0` from this index.  If every matching version is yanked, the
-resolver returns "all matching versions of `fmt` are yanked".  Neither entry here carries
+Without a lockfile, `cabin resolve` will pick `10.1.0` from this index.  If every matching version is
+yanked and [no lockfile pins one](lockfile.md#yanked-versions), the resolver returns "all matching
+versions of `fmt` are yanked".  Neither entry here carries
 `revision` / `revisions`, so both are resolver-only: this fixture exercises candidate selection and
 cannot be fetched.
 

@@ -18,9 +18,13 @@ pubgrub = { workspace = true }
 semver = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+vstd = { workspace = true }
 
 [dev-dependencies]
 miette = { workspace = true, features = ["fancy"] }
 
 [lints]
 workspace = true
+
+[package.metadata.verus]
+verify = true

@@ -602,8 +602,8 @@ cxx-standard = "c++17"
 }
 
 /// The pinned revision is checked even when the run would select
-/// another version: an index that drops it and yanks the locked version
-/// would otherwise move the pin to bytes of its choosing.
+/// another version: an index that drops it could otherwise move the pin
+/// to bytes of its choosing.
 #[test]
 fn an_index_without_the_pinned_revision_fails_even_when_resolution_moves_on() {
     let dir = TempDir::new().unwrap();
@@ -611,15 +611,13 @@ fn an_index_without_the_pinned_revision_fails_even_when_resolution_moves_on() {
     let other = dir.path().join("other");
     publish_fmt(&dir.path().join("pkg"), &trusted, "1", false);
     publish_fmt(&dir.path().join("pkg"), &other, "888", false);
-    // `other` yanks its own 10.2.1 and offers the same bytes as 10.2.2.
+    // `other` offers the bytes of its own 10.2.1 as 10.2.2 too.
     let document = other.join("packages/fmtlib/fmt.json");
     let mut body: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&document).unwrap()).unwrap();
     let versions = body["versions"].as_object_mut().unwrap();
-    let mut newer = versions["10.2.1"].clone();
-    newer["yanked"] = serde_json::Value::Bool(false);
+    let newer = versions["10.2.1"].clone();
     versions.insert("10.2.2".to_owned(), newer);
-    versions["10.2.1"]["yanked"] = serde_json::Value::Bool(true);
     fs::write(&document, body.to_string()).unwrap();
     let consumer = dir.child("consumer/cabin.toml");
     consumer
@@ -643,6 +641,10 @@ cxx-standard = "c++17"
         .success();
     let lockfile = dir.path().join("consumer/cabin.lock");
     let before = fs::read_to_string(&lockfile).unwrap();
+    let raised = fs::read_to_string(consumer.path())
+        .unwrap()
+        .replace("^10.2", "^10.2.2");
+    consumer.write_str(&raised).unwrap();
 
     for command in ["resolve", "fetch"] {
         cabin()
@@ -657,4 +659,58 @@ cxx-standard = "c++17"
             ));
         assert_eq!(fs::read_to_string(&lockfile).unwrap(), before);
     }
+}
+
+/// A yank stops new selections of a version.  A lockfile that already
+/// pins it keeps fetching the version and its dependencies, with and
+/// without `--locked`, from a cold cache; `cabin update` chooses again.
+#[test]
+fn a_yanked_version_stays_locked_until_an_update() {
+    let dir = TempDir::new().unwrap();
+    let registry = dir.path().join("registry");
+    publish_b(&dir.path().join("b"), &registry);
+    publish_fmt_with(
+        &dir.path().join("pkg"),
+        &registry,
+        "1",
+        false,
+        r#""acme/b" = "1""#,
+    );
+    let manifest = write_consumer(&dir.path().join("consumer"));
+    let lockfile = manifest.parent().unwrap().join("cabin.lock");
+    let run = |command: &str, flags: &[&str], cache: &str| {
+        let mut cmd = cabin();
+        cmd.arg(command).args(flags).arg("--manifest-path");
+        cmd.arg(&manifest).arg("--index-path").arg(&registry);
+        cmd.arg("--cache-dir").arg(dir.path().join(cache));
+        cmd.assert()
+    };
+    run("fetch", &[], "cache").success();
+    let before = fs::read_to_string(&lockfile).unwrap();
+
+    for document in ["packages/fmtlib/fmt.json", "packages/acme/b.json"] {
+        let document = registry.join(document);
+        let mut body: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&document).unwrap()).unwrap();
+        for entry in body["versions"].as_object_mut().unwrap().values_mut() {
+            entry["yanked"] = serde_json::Value::Bool(true);
+        }
+        fs::write(&document, body.to_string()).unwrap();
+    }
+
+    run("fetch", &["--locked"], "cache-locked").success();
+    run("fetch", &[], "cache-plain").success();
+    assert_eq!(fs::read_to_string(&lockfile).unwrap(), before);
+
+    cabin()
+        .args(["update", "--manifest-path"])
+        .arg(&manifest)
+        .arg("--index-path")
+        .arg(&registry)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "all matching versions of \"fmtlib/fmt\" are yanked",
+        ));
+    assert_eq!(fs::read_to_string(&lockfile).unwrap(), before);
 }

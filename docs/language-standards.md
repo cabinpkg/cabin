@@ -453,7 +453,7 @@ the minimum effective implementation standard declared across workspace member t
 candidate version's requirement is the intersection of every row of its index
 [`standards`](package-index.md#standard-metadata) table, so a stricter target the workspace never
 links can still hold a version back.  A locked version that still satisfies the version requirement
-and is not yanked is kept regardless of standards.  When no version in range is compatible, the
+is kept regardless of standards.  When no version in range is compatible, the
 newest is selected and the report names its unmet requirement.
 Preference is an ordering heuristic, never a hard constraint - it never introduces a resolution
 failure `allow` would not also produce, and the always-on build-time enforcement (and the

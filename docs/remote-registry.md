@@ -977,7 +977,8 @@ What yanking means - matching the resolver behavior in
 [`package-index.md`](package-index.md#yanked-version):
 
 - A yanked version is excluded from **new** resolution: `cabin resolve` skips it when picking
-  candidates, and if every matching version is yanked, resolution fails.
+  candidates, and if every matching version is yanked and
+  [no lockfile pins one](lockfile.md#yanked-versions), resolution fails.
 - Every revision's artifact stays downloadable: existing lockfiles that already pin the yanked
   version keep building.  Yanking never mutates or deletes an archive - published bytes stay
   immutable.

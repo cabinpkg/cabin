@@ -26,7 +26,7 @@ use semver::{Version, VersionReq};
 
 use crate::error::{ResolveError, ResolverConstraint};
 use crate::input::{LockedVersion, ResolveInput, ResolveMode};
-use crate::locked::validate_locked_metadata;
+use crate::locked::{selectable, validate_locked_metadata};
 use crate::provider::lookup;
 
 /// Apply the [`ResolveMode`] visibility rules to the
@@ -67,7 +67,11 @@ pub(crate) fn preflight_root_dependencies(
             continue;
         }
 
-        check_root_candidates(&input.root_name, name, entry, req)?;
+        // A local package is never pinned by the lockfile.
+        let pinned = locked
+            .get(name)
+            .filter(|_| !input.local_packages.contains_key(name));
+        check_root_candidates(&input.root_name, name, entry, req, pinned)?;
     }
 
     for (name, features) in &input.root_features {
@@ -95,7 +99,7 @@ pub(crate) fn preflight_root_dependencies(
 }
 
 /// Run every `Locked`-mode check for a single root dependency:
-/// the shared metadata checks (missing / yanked / checksum) of
+/// the shared metadata checks (missing / checksum) of
 /// [`validate_locked_metadata`], then the constraint check against
 /// the root's [`VersionReq`].  The provider checks every transitive
 /// edge the same way before `PubGrub` sees its range.
@@ -120,22 +124,23 @@ fn validate_locked_root_dependency(
     Ok(())
 }
 
-/// Confirm `req` matches at least one non-yanked version of
-/// `entry`.  Reports the precise variant the user can act on:
-/// `NoMatchingVersion` if every version is out of range,
-/// `AllMatchingVersionsYanked` if every matching version is
-/// yanked.
+/// Confirm `req` matches at least one version of `entry` that is not
+/// yanked or that `locked` pins.  Reports the precise variant the
+/// user can act on: `NoMatchingVersion` if every version is out of
+/// range, `AllMatchingVersionsYanked` if every matching version is
+/// yanked and none is pinned.
 fn check_root_candidates(
     root_name: &PackageName,
     name: &PackageName,
     entry: &IndexEntry,
     req: &VersionReq,
+    locked: Option<&LockedVersion>,
 ) -> Result<(), ResolveError> {
-    let matching: Vec<&Version> = entry
+    let matching: Vec<(&Version, bool)> = entry
         .versions
         .iter()
         .filter(|(v, _)| req.matches(v))
-        .map(|(v, _)| v)
+        .map(|(v, meta)| (v, meta.yanked))
         .collect();
     if matching.is_empty() {
         return Err(ResolveError::NoMatchingVersion {
@@ -148,7 +153,7 @@ fn check_root_candidates(
     }
     if !matching
         .iter()
-        .any(|v| !entry.versions.get(v).is_some_and(|m| m.yanked))
+        .any(|(v, yanked)| selectable(*yanked, locked.is_some_and(|pin| pin.version == **v)))
     {
         return Err(ResolveError::AllMatchingVersionsYanked(
             name.as_str().to_owned(),

@@ -1,31 +1,41 @@
 //! Helpers shared by the root preflight and the transitive
 //! `choose_version` path when validating a lockfile-pinned
-//! candidate: [`validate_locked_metadata`], the missing / yanked /
-//! checksum check both call sites need to run in the same order
-//! before the constraint check, and [`check_locked_pin_listed`], its
+//! candidate: [`validate_locked_metadata`], the missing / checksum
+//! check both call sites need to run in the same order before the
+//! constraint check, and [`check_locked_pin_listed`], its
 //! missing / checksum part that every mode keeping pins runs over the
 //! solution.
 
 use cabin_core::PackageName;
 use cabin_index::{IndexEntry, VersionMetadata};
+use vstd::prelude::*;
 
 use crate::error::ResolveError;
 use crate::input::LockedVersion;
 
-/// Run the missing / yanked / checksum checks for a locked
-/// candidate, in that order.
+verus! {
+
+/// Whether resolution may select a version.  A yank stops new
+/// selections, never a lockfile that already pins the version.
+/// `pinned` must reflect the resolve mode: an update drops the pin.
+pub(crate) fn selectable(yanked: bool, pinned: bool) -> (selectable: bool)
+    ensures
+        !yanked ==> selectable,
+        yanked ==> selectable == pinned,
+{
+    !yanked || pinned
+}
+
+} // verus!
+
+/// Run the missing / checksum checks for a locked candidate, in that
+/// order.  Being pinned, it is [`selectable`] whether yanked or not.
 pub(crate) fn validate_locked_metadata(
     name: &PackageName,
     locked: &LockedVersion,
     entry: &IndexEntry,
 ) -> Result<(), ResolveError> {
     let meta = locked_metadata(name, locked, entry)?;
-    if meta.yanked {
-        return Err(ResolveError::LockedVersionYanked {
-            name: name.as_str().to_owned(),
-            version: locked.version.to_string(),
-        });
-    }
     check_locked_revision(name, locked, meta)?;
     // A checksum-free lockfile record cannot name a revision of a
     // version that has them: falling back to the current revision

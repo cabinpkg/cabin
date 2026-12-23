@@ -706,6 +706,7 @@ dependencies = [
  "semver",
  "thiserror",
  "tracing",
+ "vstd",
 ]
 
 [[package]]
