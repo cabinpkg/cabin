@@ -95,6 +95,61 @@ fn clean_project_tidies_successfully() {
         .stdout(predicate::str::contains("Checked 1 file"));
 }
 
+/// A test may use a dev dependency, so tidy activates those of the
+/// selected package, but not those of the packages they name.
+#[test]
+fn tidy_analyses_a_test_that_uses_a_dev_dependency() {
+    let dir = TempDir::new().unwrap();
+    for (path, contents) in [
+        (
+            "app/cabin.toml",
+            r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[dev-dependencies]
+helper = { path = "../helper" }
+
+[target.unit]
+type = "test"
+sources = ["unit.cc"]
+deps = ["helper"]
+"#,
+        ),
+        ("app/unit.cc", "int main() { return 0; }\n"),
+        (
+            "helper/cabin.toml",
+            r#"[package]
+name = "helper"
+version = "0.1.0"
+cxx-standard = "c++17"
+
+[dev-dependencies]
+absent = { path = "../absent" }
+
+[target.helper]
+type = "library"
+sources = ["helper.cc"]
+include-dirs = ["include"]
+"#,
+        ),
+        ("helper/helper.cc", "int helper() { return 0; }\n"),
+        ("helper/include/helper.h", "int helper();\n"),
+    ] {
+        dir.child(path).write_str(contents).unwrap();
+    }
+
+    cabin_with_fake_tidy()
+        .current_dir(dir.path().join("app"))
+        .arg("tidy")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Checked 1 file"));
+    let db = fs::read_to_string(dir.path().join("app/build/dev/compile_commands.json")).unwrap();
+    assert!(normalize(&db).contains("helper/include"), "{db}");
+}
+
 /// `cabin tidy` must analyze `test` and `example` sources, plus
 /// default-buildable ones. `cabin fmt` already formats
 /// those files; tidy must match its surface.

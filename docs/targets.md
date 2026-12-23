@@ -412,9 +412,9 @@ Common fields:
 
 Cross-package deps must reach the consumer through a `[dependencies]` edge.  `[dev-dependencies]`
 are never linked into ordinary targets; the dev-only kinds (`test`, `example`) may additionally
-reference the owning package's `[dev-dependencies]`, which `cabin test`, and a `cabin build`,
-`cabin check`, or `cabin run` that names a test or an example, activate for the selected packages
-(see [`testing.md`](testing.md)).  An ordinary target referencing a dev dependency - or a dev-only
+reference the owning package's `[dev-dependencies]`, which `cabin test`, `cabin tidy`, and a
+`cabin build`, `cabin check`, or `cabin run` that names a test or an example, activate for the
+selected packages (see [`testing.md`](testing.md)).  An ordinary target referencing a dev dependency - or a dev-only
 target referencing one outside that activation - fails with a diagnostic naming the
 `[dev-dependencies]` policy.
 
@@ -644,9 +644,9 @@ writes anything (see [target names](manifest.md#targetname)).
 | `[dependencies]`     | included      | included     |
 | `[dev-dependencies]`   | declaration-only | included for selected packages |
 
-`cabin test` activates the selected packages' `[dev-dependencies]` as real graph edges, and so does
-a `cabin build`, `cabin check`, or `cabin run` that names a test or an example.  The activation
-never propagates: a transitive dep's own dev-deps stay declaration-only.  Any other `cabin build`
+`cabin test` activates the selected packages' `[dev-dependencies]` as real graph edges, and so do
+`cabin tidy` and a `cabin build`, `cabin check`, or `cabin run` that names a test or an example.
+The activation never propagates: a transitive dep's own dev-deps stay declaration-only.  Any other `cabin build`
 ignores all dev-deps, so ordinary builds are unaffected.
 
 ## Packaging behavior
