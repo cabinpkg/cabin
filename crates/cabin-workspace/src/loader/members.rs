@@ -3,7 +3,7 @@ use cabin_core::{
     DependencySource, LanguageStandardSettings, StandardDeclaration, WorkspaceStandardDefaults,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use vstd::prelude::*;
 
 use super::canonicalize;
@@ -257,6 +257,10 @@ version = "0.0.0"
 /// root or that use absolute paths.  Applied to every `members`,
 /// `exclude`, and `default-members` entry so an unsafe pattern
 /// fails fast with a clear error before any filesystem walk.
+///
+/// The rule rests on how [`std::path`] splits a pattern on each
+/// platform, which Verus has no model of.  The `member_pattern_with_*`
+/// tests cover it.
 pub(super) fn validate_workspace_pattern(
     field: &'static str,
     pattern: &str,
@@ -266,83 +270,142 @@ pub(super) fn validate_workspace_pattern(
             pattern: pattern.to_owned(),
         });
     }
-    let p = std::path::Path::new(pattern);
-    if p.is_absolute() {
+    // Each component is pushed on its own, and on Windows one such as
+    // `C:` would then replace the path, wherever it stands.
+    let escapes = |component: Component| {
+        component == Component::ParentDir
+            || matches!(
+                Path::new(component.as_os_str()).components().next(),
+                Some(Component::Prefix(_) | Component::RootDir)
+            )
+    };
+    if Path::new(pattern).components().any(escapes) {
         return Err(WorkspaceError::WorkspacePatternEscapesRoot {
             field,
             pattern: pattern.to_owned(),
         });
     }
-    for component in p.components() {
-        if matches!(
-            component,
-            std::path::Component::ParentDir | std::path::Component::Prefix(_)
-        ) {
-            return Err(WorkspaceError::WorkspacePatternEscapesRoot {
-                field,
-                pattern: pattern.to_owned(),
-            });
-        }
-    }
     Ok(())
 }
 
+verus! {
+
+/// What one component of a member pattern stands for.
+enum PatternComponent {
+    Name,
+    Glob,
+    Unsupported,
+}
+
+spec fn glob_char(ch: char) -> bool {
+    ch == '*' || ch == '?' || ch == '['
+}
+
+/// `**`, or the braces that `globset` would read as alternatives.
+spec fn unsupported_at(name: Seq<char>, i: int) -> bool {
+    name[i] == '{' || name[i] == '}' || (i > 0 && name[i - 1] == '*' && name[i] == '*')
+}
+
+/// Braces mean something only beside a glob character, so a directory
+/// can still have them in its name.
+fn classify_component(name: &str) -> (kind: PatternComponent)
+    ensures
+        ({
+            let glob = exists|i: int| 0 <= i < name@.len() && glob_char(#[trigger] name@[i]);
+            let unsupported = exists|i: int|
+                0 <= i < name@.len() && #[trigger] unsupported_at(name@, i);
+            kind == if !glob {
+                PatternComponent::Name
+            } else if unsupported {
+                PatternComponent::Unsupported
+            } else {
+                PatternComponent::Glob
+            }
+        }),
+{
+    let mut glob = false;
+    let mut unsupported = false;
+    let mut after_star = false;
+    for ch in iter: name.chars()
+        invariant
+            iter.seq() == name@,
+            glob == exists|i: int| 0 <= i < iter.index() && glob_char(#[trigger] name@[i]),
+            unsupported == exists|i: int|
+                0 <= i < iter.index() && #[trigger] unsupported_at(name@, i),
+            after_star == (iter.index() > 0 && name@[iter.index() - 1] == '*'),
+    {
+        let ghost at = iter.index() as int;
+        assert(name@[at] == ch);
+        assert(unsupported_at(name@, at) == (ch == '{' || ch == '}' || (after_star && ch == '*')));
+        glob = glob || matches!(ch, '*' | '?' | '[');
+        unsupported = unsupported || matches!(ch, '{' | '}') || (after_star && ch == '*');
+        after_star = ch == '*';
+    }
+    if !glob {
+        PatternComponent::Name
+    } else if unsupported {
+        PatternComponent::Unsupported
+    } else {
+        PatternComponent::Glob
+    }
+}
+
+}
+
 /// Resolve a `[workspace.members]` or `[workspace.exclude]` pattern
-/// to a sorted list of candidate paths.  The supported syntaxes are:
+/// to a sorted list of candidate paths.  Each component of the pattern
+/// is a name, or a glob of `*`, `?` and `[...]` that stands for the
+/// matching directories at its level.  `**` is refused, because it
+/// would take in every package vendored or generated below a member.
 ///
-/// - exact relative path (`tools/hello`)
-/// - single-`*` glob in the final component (`packages/*`)
+/// A glob that matches nothing expands to nothing.  The caller requires
+/// each member pattern to hit a manifest and each exclude pattern to
+/// hit at least one declared member.
 ///
-/// A glob whose prefix directory is missing expands to nothing.  The
-/// caller requires each member pattern to hit a manifest and each
-/// exclude pattern to hit at least one declared member.
+/// Listing directories and matching with [`globset`] have no Verus
+/// model; `member_globs_match_one_level_per_component` covers them.
 fn expand_pattern(
     workspace_dir: &Path,
     pattern: &str,
     field: &'static str,
 ) -> Result<Vec<PathBuf>, WorkspaceError> {
     validate_workspace_pattern(field, pattern)?;
-
-    if !pattern.contains('*') {
-        return Ok(vec![workspace_dir.join(pattern)]);
-    }
-
-    // Single trailing `/*` only.
-    let Some(trimmed) = pattern.strip_suffix("/*") else {
-        return Err(WorkspaceError::UnsupportedWorkspacePattern {
-            pattern: pattern.to_owned(),
-        });
+    let unsupported = || WorkspaceError::UnsupportedWorkspacePattern {
+        pattern: pattern.to_owned(),
     };
-    if trimmed.contains('*') {
-        return Err(WorkspaceError::UnsupportedWorkspacePattern {
-            pattern: pattern.to_owned(),
-        });
-    }
 
-    let prefix_dir = if trimmed.is_empty() {
-        workspace_dir.to_path_buf()
-    } else {
-        workspace_dir.join(trimmed)
-    };
-    if !prefix_dir.is_dir() {
-        return Ok(Vec::new());
-    }
-
-    let entries = std::fs::read_dir(&prefix_dir).map_err(|source| WorkspaceError::Io {
-        path: prefix_dir.clone(),
-        source,
-    })?;
-    let mut out = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|source| WorkspaceError::Io {
-            path: prefix_dir.clone(),
-            source,
-        })?;
-        let path = entry.path();
-        if path.is_dir() {
-            out.push(path);
+    let mut paths = vec![workspace_dir.to_path_buf()];
+    for component in Path::new(pattern).components() {
+        let name = component.as_os_str().to_str().ok_or_else(unsupported)?;
+        match classify_component(name) {
+            PatternComponent::Name => {
+                for path in &mut paths {
+                    path.push(name);
+                }
+                continue;
+            }
+            PatternComponent::Unsupported => return Err(unsupported()),
+            PatternComponent::Glob => {}
         }
+        let glob = globset::Glob::new(name)
+            .map_err(|_| unsupported())?
+            .compile_matcher();
+        let mut matched = Vec::new();
+        for dir in paths.iter().filter(|dir| dir.is_dir()) {
+            let io_error = |source| WorkspaceError::Io {
+                path: dir.clone(),
+                source,
+            };
+            for entry in std::fs::read_dir(dir).map_err(io_error)? {
+                let entry = entry.map_err(io_error)?;
+                let path = entry.path();
+                if glob.is_match(entry.file_name()) && path.is_dir() {
+                    matched.push(path);
+                }
+            }
+        }
+        paths = matched;
     }
-    out.sort();
-    Ok(out)
+    paths.sort();
+    Ok(paths)
 }

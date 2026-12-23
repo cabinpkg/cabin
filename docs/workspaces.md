@@ -50,8 +50,10 @@ fmt = { workspace = true }
 
 ### Rules
 
-- `members` and `exclude` entries are paths or single-`*` trailing globs (e.g.  `libs/*`).
-  Multi-level globs (`a/*/b`) are intentionally rejected with a clear error.
+- `members` and `exclude` entries are paths in which any component can be a glob of `*`, `?`, and
+  `[...]`, such as `libs/*`, `libs/net-*`, or `plugins/*/core`.  A glob stands for the matching
+  directories at its own level.  `**` is an error.  In a directory name that contains one of these
+  characters, write it as a class, such as `v[[]1]` for `v[1]`.
 - Excluded paths are removed from the candidate set before any member is loaded.  An exclude pattern
   that does not drop at least one member is reported as `unused exclude pattern`.
 - `default-members` entries must resolve to declared members.  Unknown entries produce ``workspace

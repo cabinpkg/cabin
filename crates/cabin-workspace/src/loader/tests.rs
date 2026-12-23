@@ -410,25 +410,73 @@ fmt = ">=10.0.0 <11.0.0"
 }
 
 #[test]
-fn unsupported_glob_pattern_errors() {
+fn member_globs_match_one_level_per_component() {
     let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[workspace]
-members = ["packages/*/foo"]
-"#,
-        )
-        .unwrap();
-    dir.child("packages/a/foo/cabin.toml")
-        .write_str(
-            r#"[package]
-name = "a"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
-    let err = load_workspace(dir.path().join("cabin.toml")).unwrap_err();
-    assert_matches!(err, WorkspaceError::UnsupportedWorkspacePattern { .. });
+    for (path, name) in [
+        ("libs/ab", "ab"),
+        ("libs/ab/core", "ab-core"),
+        ("libs/ac", "ac"),
+        ("libs/ac/core", "ac-core"),
+        ("top", "top"),
+        ("odd/{x}", "braces"),
+        ("odd/v[1]", "brackets"),
+    ] {
+        dir.child(path)
+            .child("cabin.toml")
+            .write_str(&format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"
+            ))
+            .unwrap();
+    }
+    // Neither a directory without a manifest nor a file is a member.
+    dir.child("libs/ad").create_dir_all().unwrap();
+    dir.child("libs/ae").write_str("").unwrap();
+    let members = |members: &str, exclude: &str| {
+        dir.child("cabin.toml")
+            .write_str(&format!(
+                "[workspace]\nmembers = [{members}]\nexclude = [{exclude}]\n"
+            ))
+            .unwrap();
+        load_workspace(dir.path().join("cabin.toml")).map(|graph| {
+            let mut names: Vec<String> = graph
+                .packages
+                .iter()
+                .map(|p| p.package.name.as_str().to_owned())
+                .collect();
+            names.sort();
+            names
+        })
+    };
+    for (pattern, expected) in [
+        ("libs/*/core", &["ab-core", "ac-core"][..]),
+        ("libs/a?", &["ab", "ac"]),
+        ("libs/*b", &["ab"]),
+        ("l*/a[bx]", &["ab"]),
+        ("*", &["top"]),
+        ("./odd/{x}", &["braces"]),
+        ("odd/v[[]1]", &["brackets"]),
+    ] {
+        assert_eq!(
+            members(&format!("{pattern:?}"), "").unwrap(),
+            expected,
+            "{pattern}"
+        );
+    }
+    assert_eq!(
+        members(r#""libs/*", "libs/*/*""#, r#""*/ac/*""#).unwrap(),
+        ["ab", "ab-core", "ac"]
+    );
+    for pattern in ["libs/**", "**/core", "libs/{ab,ac}*", "libs/[ab"] {
+        assert_matches!(
+            members(&format!("{pattern:?}"), ""),
+            Err(WorkspaceError::UnsupportedWorkspacePattern { .. }),
+            "{pattern}"
+        );
+    }
+    assert_matches!(
+        members(r#""libs/z*""#, ""),
+        Err(WorkspaceError::WorkspaceMemberMissing { .. })
+    );
 }
 
 #[test]
@@ -1827,6 +1875,21 @@ fn member_pattern_with_absolute_path_rejected() {
             assert_eq!(pattern, outside);
         }
         other => panic!("expected WorkspacePatternEscapesRoot, got {other:?}"),
+    }
+}
+
+/// Windows takes a drive, or a separator, anywhere in a joined path as a
+/// new start.
+#[cfg(windows)]
+#[test]
+fn member_pattern_with_drive_or_root_rejected() {
+    for pattern in ["a/C:", "a/*/D:/pkg", "/outside", "/*"] {
+        let dir = workspace_with_outside_member(pattern);
+        assert_matches!(
+            load_workspace(dir.path().join("cabin.toml")),
+            Err(WorkspaceError::WorkspacePatternEscapesRoot { .. }),
+            "{pattern}"
+        );
     }
 }
 

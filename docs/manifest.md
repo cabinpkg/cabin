@@ -422,14 +422,12 @@ members = ["packages/*", "tools/hello"]
 A `cabin.toml` with a `[workspace]` table is a workspace root.  Member patterns may be:
 
 - exact relative paths (`tools/hello`); the directory must contain a `cabin.toml`;
-- a single trailing-`*` glob (`packages/*`); every immediate subdirectory of `packages/` that
-  contains a `cabin.toml` becomes a member.
-
-More complex glob syntaxes (`**`, `?`, multiple `*`s) are intentionally not supported.
+- globs (`packages/*`); every matching directory that contains a `cabin.toml` becomes a member.  See
+  [Workspaces](workspaces.md#rules) for the syntax.
 
 The workspace table accepts these additional fields, all optional:
 
-- `exclude` - paths or trailing-`*` globs removed from the member set even when matched by
+- `exclude` - paths or globs removed from the member set even when matched by
   `members`;
 - `default-members` - the subset of members commands operate on when no package-selection flags are
   passed at the workspace root;
