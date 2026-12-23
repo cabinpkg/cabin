@@ -344,10 +344,10 @@ jobs:
 
   # Checks `--version` detection and compiler cfg conditions against
   # the real pinned gcc and clang; unit tests on canned banners cover
-  # the parser, and `build-and-test` covers AppleClang and MSVC. Both
-  # families share one runner, saving a second checkout, cache
-  # restore, and toolchain setup; a failed gcc pass skips the clang
-  # passes (accepted).
+  # the parser, and `build-and-test` covers MSVC, and AppleClang while
+  # it has a macOS leg. Both families share one runner, saving a second
+  # checkout, cache restore, and toolchain setup; a failed gcc pass
+  # skips the clang passes (accepted).
   compiler-detection:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
