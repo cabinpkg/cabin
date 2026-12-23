@@ -25,6 +25,7 @@ import {
     parseContentRange,
     parseEocd,
     readExactly,
+    showHidden,
     TAIL_BYTES,
     type TreeDirectory,
 } from "../lib/sourceArchive.ts";
@@ -155,7 +156,7 @@ let viewToken = 0;
 async function viewFile(root: HTMLElement, entry: ArchiveEntry): Promise<void> {
     viewToken += 1;
     const token = viewToken;
-    setText(root, "[data-source-file]", entry.name);
+    setText(root, "[data-source-file]", showHidden(entry.name));
     setText(root, "[data-source-file-size]", formatBytes(entry.usize));
     renderFileView(root, { notice: "Loading…", content: null });
 
@@ -224,11 +225,21 @@ async function viewFile(root: HTMLElement, entry: ArchiveEntry): Promise<void> {
         });
         return;
     }
+    const shown = showHidden(text);
+    const notices: string[] = [];
+    if (truncated) {
+        notices.push(
+            `Truncated: showing the first ${formatBytes(MAX_DISPLAY_BYTES)} of ${formatBytes(entry.usize)}.`,
+        );
+    }
+    if (shown !== text) {
+        notices.push(
+            "Invisible or direction-changing characters are written as <U+XXXX>.",
+        );
+    }
     finish({
-        notice: truncated
-            ? `Truncated: showing the first ${formatBytes(MAX_DISPLAY_BYTES)} of ${formatBytes(entry.usize)}.`
-            : null,
-        content: text,
+        notice: notices.length > 0 ? notices.join(" ") : null,
+        content: shown,
     });
 }
 
@@ -255,7 +266,7 @@ function renderDirectory(
         ) as DocumentFragment;
         const summary = item.querySelector('[data-slot="name"]');
         if (summary instanceof HTMLElement) {
-            summary.textContent = `${name}/`;
+            summary.textContent = `${showHidden(name)}/`;
         }
         const children = item.querySelector('[data-slot="children"]');
         if (children instanceof HTMLElement) {
@@ -269,7 +280,9 @@ function renderDirectory(
         const item = templates.file.content.cloneNode(true) as DocumentFragment;
         const button = item.querySelector('[data-slot="file"]');
         if (button instanceof HTMLButtonElement) {
-            button.textContent = entry.name.split("/").at(-1) ?? entry.name;
+            button.textContent = showHidden(
+                entry.name.split("/").at(-1) ?? entry.name,
+            );
             button.addEventListener("click", () => onSelect(entry, button));
             fileButtons.set(entry.name, { entry, button });
         }

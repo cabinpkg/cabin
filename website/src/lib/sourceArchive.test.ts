@@ -17,6 +17,7 @@ import {
     parseContentRange,
     parseEocd,
     readExactly,
+    showHidden,
 } from "./sourceArchive.ts";
 
 interface FixtureFile {
@@ -386,4 +387,25 @@ test("text decoding refuses binaries and tolerates truncated UTF-8", () => {
     const cut = encoder.encode("naïve").subarray(0, 3);
     assert.equal(decodeText(cut, false), null);
     assert.equal(decodeText(cut, true), "na");
+});
+
+test("characters that hide or reorder text are written out", () => {
+    for (const [text, shown] of [
+        ["/*\u202e} \u2066if*/", "/*<U+202E>} <U+2066>if*/"],
+        [
+            "*\u200b/ a\u200cb\u200dc\ufeff",
+            "*<U+200B>/ a<U+200C>b<U+200D>c<U+FEFF>",
+        ],
+        ["// note\rcall();", "// note<U+000D>call();"],
+        ["a\u2028b\u0085c\u001bd", "a<U+2028>b<U+0085>c<U+001B>d"],
+        [
+            "*\ufe0f/ a\u00adb\u2064c\u{e0041}",
+            "*<U+FE0F>/ a<U+00AD>b<U+2064>c<U+E0041>",
+        ],
+    ]) {
+        assert.equal(showHidden(text), shown);
+    }
+    const plain =
+        'int\tx;\r\nchar *s = "\u00e9clair \u05e9\u05dc\u05d5\u05dd";\n';
+    assert.equal(showHidden(plain), plain);
 });

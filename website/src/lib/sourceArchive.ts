@@ -330,6 +330,21 @@ export function matchesEntry(entry: ArchiveEntry, bytes: Uint8Array): boolean {
         : bytes.length === entry.usize && crc32(bytes) === entry.crc32;
 }
 
+// Control characters other than tab and line breaks, bidirectional
+// controls, characters that draw nothing by default, and the Unicode
+// line separators and annotation marks: each can make the code on the
+// page look unlike what a compiler reads.
+const HIDDEN =
+    /(?![\t\n]|\r\n)[\p{Cc}\p{Default_Ignorable_Code_Point}\u2028\u2029\ufff9-\ufffb]/gu;
+
+// `text` with each such character written out as `<U+XXXX>`.
+export function showHidden(text: string): string {
+    return text.replace(HIDDEN, (character) => {
+        const code = (character.codePointAt(0) ?? 0).toString(16).toUpperCase();
+        return `<U+${code.padStart(4, "0")}>`;
+    });
+}
+
 // Decodes displayable text: UTF-8 with no NUL byte. `truncated` content
 // may end mid-sequence, so it decodes in streaming mode, which holds
 // back exactly an incomplete final sequence while still throwing on
