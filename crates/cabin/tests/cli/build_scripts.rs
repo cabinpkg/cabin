@@ -631,6 +631,130 @@ fn a_build_script_runs_again_only_when_what_it_depends_on_changes() {
     assert!(sdk.contains(RAN) && sdk.contains("\nv2:two\n"), "{sdk}");
 }
 
+/// Cabin does not see a file `ldflags` hand the linker.  When the build
+/// script watches it, a change of its content, even to a file with an
+/// older time, links the package's program again.  Nothing compiles,
+/// and another package's program is left alone.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_watched_file_the_linker_reads_links_the_package_again() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str("[workspace]\nmembers = [\"app\", \"other\"]\n")
+        .unwrap();
+    let app = dir.path().join("app");
+    write_app(
+        &app,
+        &header_script(
+            "\"unused\"",
+            r#"fprintf(file, "rerun-if-changed %s/layout.ld\n", root);"#,
+        ),
+    );
+    let layout = app.join("layout.ld");
+    let manifest = fs::read_to_string(app.join("cabin.toml")).unwrap();
+    fs::write(
+        app.join("cabin.toml"),
+        format!(
+            r#"{manifest}
+[target.'cfg(os = "linux")'.profile]
+ldflags = ["-Wl,-T,{path}"]
+
+[target.'cfg(os = "macos")'.profile]
+ldflags = ["-Wl,-sectcreate,__DATA,__layout,{path}"]
+"#,
+            path = layout.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app.join("src/main.c"),
+        r#"#include <stdio.h>
+#include "generated.h"
+#ifdef __APPLE__
+extern const char layout __asm("section$start$__DATA$__layout");
+#else
+extern const char layout;
+#endif
+int main(void) { printf("layout=%c\n", layout); return 0; }
+"#,
+    )
+    .unwrap();
+    dir.child("other/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "other"
+version = "0.1.0"
+c-standard = "c11"
+
+[target.other]
+type = "executable"
+sources = ["main.c"]
+"#,
+        )
+        .unwrap();
+    dir.child("other/main.c")
+        .write_str("int main(void) { return 0; }\n")
+        .unwrap();
+
+    let write_layout = |value: char| {
+        let text = if cfg!(target_os = "macos") {
+            value.to_string()
+        } else {
+            let value = u32::from(value);
+            format!(
+                "SECTIONS {{ .layout : {{ layout = .; BYTE({value}) }} }} INSERT AFTER .rodata;\n"
+            )
+        };
+        fs::write(&layout, text).unwrap();
+    };
+    // The commands a build runs, as Ninja echoes them.
+    let commands = || -> Vec<String> {
+        let build = cabin_in(dir.path(), &["build", "--workspace", "-v"])
+            .assert()
+            .success();
+        printed(&build)
+            .lines()
+            .filter(|line| line.starts_with('['))
+            .map(str::to_owned)
+            .collect()
+    };
+    let program = dir.path().join("build/dev/packages/app/app");
+    let output = || {
+        let run = std::process::Command::new(&program).output().unwrap();
+        String::from_utf8(run.stdout).unwrap()
+    };
+
+    write_layout('A');
+    commands();
+    assert_eq!(output(), "layout=A\n");
+    assert_eq!(commands(), [""; 0]);
+
+    write_layout('B');
+    fs::File::options()
+        .write(true)
+        .open(&layout)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    let relink = commands();
+    assert!(
+        relink.len() == 1 && relink[0].contains("/packages/app/app"),
+        "{relink:?}"
+    );
+    assert_eq!(output(), "layout=B\n");
+
+    // The same content again is no change.
+    write_layout('B');
+    assert_eq!(commands(), [""; 0]);
+
+    fs::remove_file(&layout).unwrap();
+    cabin_in(dir.path(), &["build", "--workspace"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("layout.ld"));
+}
+
 /// Only the building commands build and run a build script, `cabin
 /// check` among them, and so does the build `cabin publish` verifies a
 /// package with; a root holding both spellings is refused; and a file

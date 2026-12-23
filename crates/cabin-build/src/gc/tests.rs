@@ -1247,6 +1247,7 @@ fn plan_products_lists_every_product_and_depfile() {
                 arguments: vec![],
                 link_libs: vec![],
                 frameworks: vec![],
+                rerun_stamp: None,
                 description: String::new(),
             }),
         ],

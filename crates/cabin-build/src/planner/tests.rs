@@ -8488,3 +8488,55 @@ fn disabled_optional_dependency_leaves_other_lookups_alone() {
         assert_matches!(&error, BuildError::UnknownTargetReference(name) if name == "lib", "{error}");
     }
 }
+
+/// A link with `ldflags` depends on its package's build script, once it
+/// has run: the flags can name a file the script watches.
+#[test]
+fn only_a_link_with_ldflags_depends_on_the_build_script() {
+    let app = target("app", TargetKind::Executable, &["src/main.cc"], &[]);
+    let package = Package::new(pkg_name("app"), version(), vec![app], Vec::new()).unwrap();
+    let graph = single_package_graph(package, "/abs/app");
+    let tc = toolchain();
+    let flags = HashMap::from([(
+        0,
+        ResolvedProfileFlags {
+            ldflags: vec!["-Wl,-T,/abs/app/layout.ld".to_owned()],
+            ..Default::default()
+        },
+    )]);
+    let ran = HashMap::from([(
+        (0, crate::planner::script_name(false).to_owned()),
+        crate::BuildScriptOutput::default(),
+    )]);
+    let stamp = |flagged: bool, scripted: bool| {
+        let mut req = plan_request(&graph, &tc, "/abs/build");
+        if flagged {
+            req.build_flags = &flags;
+        }
+        if scripted {
+            req.build_script_outputs = &ran;
+        }
+        link_action(&plan(&req).unwrap()).rerun_stamp.clone()
+    };
+    assert_eq!(
+        stamp(true, true).unwrap(),
+        "/abs/build/dev/packages/app/.build-script/stamp"
+    );
+    assert_eq!(stamp(false, true), None);
+    assert_eq!(stamp(true, false), None);
+
+    // The script's own link never waits for what its run writes.
+    let mut script = build_script(0, "build.cpp", &[]);
+    script.build_context = true;
+    script.flags = flags[&0].clone();
+    let ran = HashMap::from([(
+        (0, script.name().to_owned()),
+        crate::BuildScriptOutput::default(),
+    )]);
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.build_context = true;
+    req.selected_packages = Some(&[]);
+    req.build_scripts = std::slice::from_ref(&script);
+    req.build_script_outputs = &ran;
+    assert_eq!(link_action(&plan(&req).unwrap()).rerun_stamp, None);
+}

@@ -62,7 +62,7 @@ use std::process::ExitStatus;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cabin_build::BuildScriptOutput;
-use cabin_build::layout::BUILD_SCRIPT_OUT_DIR;
+use cabin_build::layout::{BUILD_SCRIPT_OUT_DIR, BUILD_SCRIPT_STAMP};
 use cabin_core::hash::{hash_reader, hex_digest};
 use cabin_core::{
     Package, TargetPlatform, escape_control_chars, escape_control_chars_keeping_lines,
@@ -85,7 +85,6 @@ mod tests;
 /// one holding its result file, its home, and its temporary files.
 const OWNED: [&str; 4] = [BUILD_SCRIPT_OUT_DIR, "result", "home", "tmp"];
 const RESULT_FILE: &str = "result";
-const STAMP: &str = "stamp";
 
 /// What a build script reported for each target of its package, by the
 /// target's name.
@@ -211,7 +210,7 @@ pub fn find(root: &Utf8Path) -> Result<Option<&'static str>, Error> {
 /// time as its output is, and where each symlink there leads.  The
 /// result is checked again as after the run.
 pub fn load(script: &Script<'_>) -> Option<Outputs> {
-    let stamp = fs::read(script.dir.join(STAMP)).ok()?;
+    let stamp = fs::read(script.dir.join(BUILD_SCRIPT_STAMP)).ok()?;
     let end = stamp.iter().position(|byte| *byte == b'\n')?;
     let (env, regions) = script.prepare().ok()?;
     let report = result::parse(&stamp[end + 1..], script, &regions).ok()?;
@@ -234,7 +233,7 @@ pub fn run(script: &Script<'_>) -> Result<Outputs, Error> {
     let (env, regions) = script.prepare()?;
     let dir = &regions.dir;
     // A run that fails leaves no result, whatever it leaves in `out`.
-    let stamp = dir.join(STAMP);
+    let stamp = dir.join(BUILD_SCRIPT_STAMP);
     removed(&stamp, fs::remove_file(&stamp))?;
     let before = snapshot(&regions.out);
     let owned = OWNED.map(|name| dir.join(name));

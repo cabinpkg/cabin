@@ -60,6 +60,11 @@ pub const PLUGIN_DIR: &str = ".plugins";
 /// to: the generated sources and headers the package's targets take in.
 pub const BUILD_SCRIPT_OUT_DIR: &str = "out";
 
+/// The entry of [`BUILD_SCRIPT_DIR`] holding the last successful run's
+/// result.  Cabin writes it anew each time the script runs, and never
+/// otherwise.
+pub const BUILD_SCRIPT_STAMP: &str = "stamp";
+
 /// The directory holding one platform's profile directories:
 /// `build_dir` itself for the build machine, `.targets/<triple>` under
 /// it for a `--target` build.
