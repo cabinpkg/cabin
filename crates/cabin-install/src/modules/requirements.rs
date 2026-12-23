@@ -213,14 +213,15 @@ pub(crate) fn initial_properties(modular: bool)
     }
 }
 
-pub(crate) const CONSUMER: &str = r#""$<$<NOT:$<AND:$<STREQUAL:$<TARGET_PROPERTY:PROJECT_LABEL>,"#;
-pub(crate) const STORED: &str = ">,$<STREQUAL:$<TARGET_PROPERTY:TYPE>,INTERFACE_LIBRARY>>>:$<TARGET_PROPERTY:";
+pub(crate) const CONSUMER: &str = r#""$<$<OR:$<STREQUAL:$<TARGET_PROPERTY:NAME>,"#;
+pub(crate) const LABELED: &str = ">,$<NOT:$<STREQUAL:$<TARGET_PROPERTY:PROJECT_LABEL>,";
+pub(crate) const STORED: &str = ">>>:$<TARGET_PROPERTY:";
 
-/// `CMake` compiles imported BMIs on a synthetic `INTERFACE_LIBRARY` which
-/// also consumes the imported target and copies its `PROJECT_LABEL`. The
+/// `CMake` compiles imported BMIs on a synthetic target which also consumes
+/// the imported one and copies its `PROJECT_LABEL`, but not its name. The
 /// caller labels a module target with its own name. Keep outgoing includes
 /// and definitions out of that build alone: another library's interface
-/// needs them, and a query without a consumer reads the target's own label.
+/// needs them, and a query without a consumer reads the target itself.
 /// Keep their values out of the generator expression itself.
 pub(crate) fn consumer_properties(
     target: &str, property: &'static str, storage: &'static str, values: String,
@@ -232,7 +233,7 @@ pub(crate) fn consumer_properties(
             &&& out@[0] == (storage, values)
             &&& out@[1].0 == property
             &&& out@[1].1@ ==
-                (CONSUMER@ + target@ + STORED@ + target@).push(',') + storage@ + r#">>""#@
+                (CONSUMER@ + target@ + LABELED@ + target@ + STORED@ + target@).push(',') + storage@ + r#">>""#@
         } else {
             out@ == seq![(property, values)]
         },
@@ -241,6 +242,8 @@ pub(crate) fn consumer_properties(
     let value = if modules.is_some() {
         out.push((storage, values));
         let mut expression = CONSUMER.to_owned();
+        expression.push_str(target);
+        expression.push_str(LABELED);
         expression.push_str(target);
         expression.push_str(STORED);
         expression.push_str(target);

@@ -376,7 +376,11 @@ fn a_cmake_library_on_an_installed_module_can_be_installed_and_imported() {
         write_library(&package, "library", 0, false);
         let dir = TempDir::new().unwrap();
         let root = dir.path().join("moved prefix");
-        local(&package, &root, pair).assert().success();
+        // The queried target then forwards to one that owns the archive.
+        local(&package, &root, pair)
+            .args(["--lib", "forward", "--lib", "plain"])
+            .assert()
+            .success();
         package.close().unwrap();
         dir.child("CMakeLists.txt")
             .write_str(
