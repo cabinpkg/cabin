@@ -685,8 +685,10 @@ pub(super) fn lock_directories(
     reporter: Reporter,
 ) -> anyhow::Result<Locks> {
     let build_dir = crate::cli::gc::lock_shared(root, &graph.root_dir, reporter)?;
+    let tree = crate::cli::gc::lock_tree(profile, reporter)?;
+    cabin_build_script::remove_unfinished(profile)?;
     Ok(Locks {
-        _tree: crate::cli::gc::lock_tree(profile, reporter)?,
+        _tree: tree,
         build_dir,
     })
 }

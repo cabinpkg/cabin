@@ -14,11 +14,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use assert_fs::TempDir;
+use cabin_build::layout::BUILD_SCRIPT_STAMP;
 use cabin_core::{Package, TargetPlatform};
 use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::result::{self, Invalid};
-use crate::{Error, Script, find, load, loads_at_run_time, run};
+use crate::{Error, OWNED, Script, find, load, loads_at_run_time, remove_unfinished, run};
 
 const ACTION: &str = "CABIN_SDK_ACTION";
 const SECRET: &str = "secret-marker";
@@ -168,6 +169,7 @@ impl Fixture {
     fn script(&self) -> Script<'_> {
         Script {
             package: &self.package,
+            registry: false,
             features: &self.features,
             root: &self.root,
             build_dir: &self.build_dir,
@@ -316,6 +318,25 @@ rerun-if-changed {table}
                     .unwrap()
                     .success()
             );
+        }
+        // A precompiled header's name, on a file in one of the
+        // directories it writes or on a directory.
+        action @ ("gch in out" | "gch in result" | "gch in home" | "gch in tmp") => {
+            let dir = match action {
+                "gch in result" => result.parent().unwrap().to_owned(),
+                "gch in home" => var("HOME").unwrap(),
+                "gch in tmp" => var("TMPDIR").unwrap(),
+                _ => out,
+            };
+            fs::write(dir.join("a.h.gch"), "").unwrap();
+        }
+        "gch directory" => fs::create_dir_all(out.join("include/B.H.GCH")).unwrap(),
+        #[cfg(unix)]
+        "closed directory" => {
+            use std::os::unix::fs::PermissionsExt as _;
+            let closed = var("HOME").unwrap().join("closed");
+            fs::create_dir(&closed).unwrap();
+            fs::set_permissions(closed, fs::Permissions::from_mode(0o000)).unwrap();
         }
         // A second name for a package file, which no platform allows.
         "second name" => drop(fs::hard_link(&table, out.join("table.def"))),
@@ -583,6 +604,91 @@ fn what_a_script_links_into_its_directories_is_refused() {
         let refused = crate::scan(fixture.out().as_std_path()).unwrap_err();
         assert_matches!(refused, Error::Link(path) if path == second);
     }
+}
+
+#[test]
+fn a_registry_script_that_leaves_a_precompiled_header_is_refused() {
+    let mut actions = vec![
+        "fail",
+        "gch in out",
+        "gch in result",
+        "gch in home",
+        "gch directory",
+    ];
+    // Windows names another temporary directory, which goes with the run.
+    if cfg!(unix) {
+        actions.extend(["gch in tmp", "closed directory"]);
+    }
+    for action in actions {
+        let Some(mut fixture) = Fixture::new(action) else {
+            return;
+        };
+        let script = Script {
+            registry: true,
+            ..fixture.script()
+        };
+        let refused = run(&script).unwrap_err();
+        match action {
+            "fail" => assert_matches!(refused, Error::Failed { .. }),
+            // What cannot be listed cannot be checked.
+            "closed directory" => assert_matches!(refused, Error::Io { .. }),
+            _ => assert_matches!(refused, Error::PrecompiledHeader(_), "{action}"),
+        }
+        assert!(load(&script).is_none(), "{action}");
+        for name in OWNED {
+            assert!(!fixture.dir.join(name).exists(), "{action}: {name}");
+        }
+
+        fixture.inherited[0].1 = "nothing".into();
+        let script = Script {
+            registry: true,
+            ..fixture.script()
+        };
+        run(&script).unwrap();
+    }
+
+    // A package of the user's own keeps what its script makes.
+    let Some(fixture) = Fixture::new("gch in out") else {
+        return;
+    };
+    run(&fixture.script()).unwrap();
+    assert!(fixture.out().join("a.h.gch").exists());
+}
+
+#[test]
+fn what_an_unfinished_run_left_is_removed() {
+    let temp = TempDir::new().unwrap();
+    let profile = temp.path();
+    let finished = "packages/done/.build-script";
+    let unfinished = [
+        "packages/app/.build-script",
+        "packages/scope/name/.build-script",
+        // A scope named like a package hides nothing.
+        "packages/app/name/.build-script",
+        "build-machine/packages/app/.build-script",
+    ];
+    for dir in unfinished.iter().chain([&finished]) {
+        for name in OWNED {
+            fs::create_dir_all(profile.join(dir).join(name).join("kept")).unwrap();
+        }
+        fs::write(profile.join(dir).join("stderr"), "").unwrap();
+    }
+    fs::write(profile.join(finished).join(BUILD_SCRIPT_STAMP), "").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let closed = profile.join(unfinished[0]).join("home/kept");
+        fs::set_permissions(closed, fs::Permissions::from_mode(0o000)).unwrap();
+    }
+
+    remove_unfinished(profile).unwrap();
+    for name in OWNED {
+        for dir in unfinished {
+            assert!(!profile.join(dir).join(name).exists(), "{dir}/{name}");
+        }
+        assert!(profile.join(finished).join(name).exists(), "{name}");
+    }
+    assert!(profile.join(unfinished[0]).join("stderr").exists());
 }
 
 /// What the manifest defines for the platform the script prepares the

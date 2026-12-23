@@ -114,12 +114,18 @@ pub(crate) fn std_module_object(
 /// context or the build context.  A scoped package nests as
 /// `packages/<scope>/<name>`; the full name is never one path component.
 pub fn package_dir(profile_dir: &Path, build_context: bool, package: &PackageName) -> PathBuf {
-    let packages = profile_dir
+    package.path_components().fold(
+        packages_dir(profile_dir, build_context),
+        |dir, component| dir.join(component),
+    )
+}
+
+/// The directory of a profile directory that holds one context's
+/// packages.
+pub fn packages_dir(profile_dir: &Path, build_context: bool) -> PathBuf {
+    profile_dir
         .join(context_dir(build_context))
-        .join("packages");
-    package
-        .path_components()
-        .fold(packages, |dir, component| dir.join(component))
+        .join("packages")
 }
 
 /// A directory below `profile_dir` holding a `build.ninja` of its own,

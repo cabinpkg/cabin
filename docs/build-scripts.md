@@ -168,6 +168,13 @@ build; nothing of a refused file is applied.  The same holds for `CABIN_OUT_DIR`
 link or a special file there fails the build, and so does, except on Windows, a second name for a
 file (a hard link).
 
+A registry package's script also may not leave a file or directory whose name ends in `.gch`, in any
+letter case, in any directory Cabin keeps for it: GCC reads such a file in place of the header it is
+named after.  A run that leaves one, or a directory Cabin cannot list, fails the build.
+
+A registry package's run that does not succeed leaves none of these directories.  A build also
+removes, from the profile it builds, what a run that did not finish left in them.
+
 Cabin decides which languages a target is written in from the sources its manifest lists.  So a
 library that takes every source from its build script declares the interface it offers
 (`interface-c-standard`, `interface-cxx-standard`; see
