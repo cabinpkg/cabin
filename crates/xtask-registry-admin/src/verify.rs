@@ -37,14 +37,15 @@
 //! operator confirmed by hand.
 //!
 //! A step fails in one of two classes: a registry-archive download or a
-//! verifier child that fails counts one failure and moves on, while a
-//! field read that fails aborts the WHOLE run, leaving that version and
-//! every unprocessed one pending.  The corpus download aborts the run
-//! too, and a failed upstream download reads as an absent upstream.
-//! Malformed listing data therefore stops the run rather than rejecting
-//! or skipping a package.  A field read renders a missing or null field
-//! as the literal string `null`, so an entry without a `name` goes on
-//! to verify a package called `null`.
+//! verifier child that fails counts one failure and moves on.  A field
+//! read that fails does the same for the version the walk read it for;
+//! on the listing itself, or in a dispatched resolution, it aborts the
+//! whole run.  The corpus download aborts the run too, and a failed
+//! upstream download reads as an absent upstream.  Malformed listing
+//! data therefore leaves versions pending rather than rejecting them.
+//! A field read renders a missing or null field as the literal string
+//! `null`, so an entry without a `name` goes on to verify a package
+//! called `null`.
 //!
 //! The verifier child inherits the whole environment minus the
 //! credentials (`capture`).  The publisher-controlled upstream download
@@ -73,14 +74,14 @@
 //!   `AdminVersionRecord`); `published_by` is its one integer, and
 //!   nothing here reads it; `metadata.upstream.url`, read from the
 //!   embedded document, is typed as a string by publish validation
-//!   (`api/src/publish.rs`, `UpstreamMetadata`);
+//!   (`api/src/publish.rs`, `UpstreamMetadata`), and a row for which
+//!   that does not hold fails on its own, counted like any other
+//!   version's failure;
 //! - every parse here carries `serde_json`'s 128-level recursion cap.
-//!   The registry parses each metadata document with the same cap at
-//!   publish and again when the listing embeds it
-//!   (`api/src/publish.rs`, `api/src/glue/bearer/verifier.rs`),
-//!   so only a document within the listing wrapper's few levels of the
-//!   cap can thread the needle - and it aborts the run fail-safe
-//!   (everything stays pending, the run goes red);
+//!   The listing embeds `null` for a stored document that would not
+//!   parse at its depth (`api/src/verify.rs`, `listed_metadata`); the
+//!   inspector refuses such an entry operationally, so it stays pending
+//!   until rejected;
 //! - the token plane's connect ceiling covers the TCP connect alone,
 //!   never DNS or TLS - `ureq` draws that line - and the workflow's
 //!   15-minute job timeout backstops it;
@@ -302,12 +303,7 @@ pub fn run_with(endpoints: Endpoints) -> Result<()> {
     let mut order = loop_indices(&count);
     order.shuffle(&mut rand::rng());
 
-    let mut failures = 0_u64;
-    for position in order {
-        if pass.version(&at(&versions, position)?, RunAdvisories::Yes)? {
-            failures += 1;
-        }
-    }
+    let failures = pass.walk(&versions, &order)?;
     // Revoked here rather than after the failure check: the abort
     // below exits the process, and the token should not outlive a run
     // that got this far either way.
@@ -617,6 +613,31 @@ struct Pass {
 }
 
 impl Pass {
+    /// Every listed version in `order`, answering how many count a
+    /// failure.  A version that cannot be processed counts one and the
+    /// walk goes on; only a `versions` that cannot be indexed aborts.
+    fn walk(&mut self, versions: &Value, order: &[usize]) -> Result<u64> {
+        let mut failures = 0;
+        for &position in order {
+            let entry = at(versions, position)?;
+            let counted = self
+                .version(&entry, RunAdvisories::Yes)
+                .unwrap_or_else(|error| {
+                    // Empty for an entry that is no object to read.
+                    let part = |key| field(&entry, key).unwrap_or_default();
+                    eprintln!(
+                        "{}@{} revision {}: {error:#}; leaving it pending",
+                        part("name"),
+                        part("version"),
+                        part("revision")
+                    );
+                    true
+                });
+            failures += u64::from(counted);
+        }
+        Ok(failures)
+    }
+
     /// One pending version.  The `bool` is whether it counts one
     /// failure: every early exit leaves the version pending, and only
     /// some of them count.
@@ -1110,8 +1131,8 @@ fn field(value: &Value, key: &str) -> Result<String> {
 /// each read once.  A capture that is empty or all whitespace is no
 /// input at all - every field read off it is the empty string, which
 /// reaches the `unknown advice ''` / `unknown verdict ''` arm and
-/// counts one failure - where a capture that will not parse aborts the
-/// whole run, any documents before the malformed one notwithstanding.
+/// counts one failure - where a capture that will not parse is an error,
+/// any documents before the malformed one notwithstanding.
 /// A child exiting 0 with nothing on stdout is the difference between
 /// those two, so the empty case cannot be folded into the parse.
 fn answer(text: &str, what: &str) -> Result<Option<Vec<Value>>> {
@@ -1143,8 +1164,7 @@ fn read_stream(documents: &[Value], read: impl Fn(&Value) -> Result<String>) -> 
 }
 
 /// jq's `.<key>`: an object answers with its member or `null`, `null`
-/// answers `null`, and anything else is a program error that aborts the
-/// whole run.
+/// answers `null`, and anything else is an error.
 fn index(value: &Value, key: &str) -> Result<Value> {
     match value {
         Value::Object(map) => Ok(map.get(key).cloned().unwrap_or(Value::Null)),
@@ -1212,8 +1232,8 @@ fn length(value: &Value) -> Result<String> {
 /// jq's `join(",")`: `null` elements render empty, strings render
 /// themselves, numbers and booleans render as JSON - and an element
 /// that is itself an array or an object cannot be added to the
-/// accumulated string, which aborts the run, as does joining anything
-/// that cannot be iterated.  An object iterates its values.
+/// accumulated string, which is an error, as is joining anything that
+/// cannot be iterated.  An object iterates its values.
 fn join(value: &Value) -> Result<String> {
     let items: Vec<&Value> = match value {
         Value::Array(items) => items.iter().collect(),
@@ -1238,7 +1258,7 @@ fn join(value: &Value) -> Result<String> {
 /// `.metadata.upstream.url // empty`.  `//` takes its left side as
 /// absent when it is null *or* false, so a stored `url: false` reads
 /// as "no upstream" rather than as corrupt state; a `metadata` that is
-/// not indexable aborts the run.
+/// not indexable is an error.
 fn upstream_url(entry: &Value) -> Result<String> {
     let url = index(&index(&index(entry, "metadata")?, "upstream")?, "url")?;
     Ok(match url {
@@ -1391,8 +1411,8 @@ mod tests {
         assert_eq!(field(&entry, "number").unwrap(), "1.5");
         assert_eq!(field(&entry, "object").unwrap(), "{\n  \"x\": 1\n}");
         assert_eq!(field(&entry, "array").unwrap(), "[\n  1,\n  2\n]");
-        // A field read off something that is not indexable aborts the
-        // whole run rather than counting one version's failure.
+        // A field read off something that is not indexable is an error
+        // rather than a blank value.
         assert!(field(&serde_json::json!("oops"), "name").is_err());
         assert_eq!(field(&Value::Null, "name").unwrap(), "null");
     }
@@ -1435,7 +1455,7 @@ mod tests {
             "abstain\nnull"
         );
         // A later document that cannot be indexed is an error
-        // mid-stream: the whole run aborts.
+        // mid-stream.
         assert!(advice(r#"{"advice":"proceed"} "oops""#).is_err());
     }
 
@@ -1470,7 +1490,7 @@ mod tests {
 
     /// The findings and reason codes reach a log line and a PATCH body
     /// through `join`, whose element rules are not `tojson`'s: a
-    /// composite element aborts the run.
+    /// composite element is an error.
     #[test]
     fn join_renders_the_elements_jq_could_add() {
         let join = |json: &str| join(&serde_json::from_str(json).unwrap());
@@ -1502,7 +1522,7 @@ mod tests {
         assert_eq!(url(r#"{"metadata":null}"#).unwrap(), "");
         assert_eq!(url("{}").unwrap(), "");
         // Anything else is rendered and then fails the https guard,
-        // where metadata that cannot be indexed aborts the run.
+        // where metadata that cannot be indexed is an error.
         assert_eq!(url(&stored("5")).unwrap(), "5");
         assert_eq!(url(&stored("true")).unwrap(), "true");
         assert!(url(r#"{"metadata":"oops"}"#).is_err());
@@ -1714,6 +1734,9 @@ mod tests {
         });
         assert!(pass.version(&entry, RunAdvisories::Yes).is_err());
         assert!(pass.version(&entry, RunAdvisories::Waived).unwrap());
+        // On a walk, a version that errors counts and the rest still run.
+        let versions = serde_json::json!([entry, entry]);
+        assert_eq!(pass.walk(&versions, &[0, 1]).unwrap(), 2);
     }
 
     /// The mint URL appends the pinned audience to the query string

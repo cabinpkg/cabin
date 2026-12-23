@@ -260,9 +260,46 @@ pub fn stale_pending_alert(
     ))
 }
 
+/// The `metadata` member of one admin listing entry: the stored
+/// document, or `null` when the stored text is not a JSON object that
+/// still parses three levels down, where the listing embeds it
+/// (`{"versions":[{"metadata":...}]}`).  A `null` row stays listed, so
+/// it can be rejected, and leaves every other row readable.
+pub fn listed_metadata(stored: &str) -> serde_json::Value {
+    serde_json::from_str::<serde_json::Value>(stored)
+        .ok()
+        .filter(|metadata| {
+            metadata.is_object()
+                && serde_json::from_str::<serde_json::Value>(&format!("[[[{stored}]]]")).is_ok()
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listed_metadata_keeps_the_listing_readable() {
+        let nested = |depth: usize| {
+            format!(
+                r#"{{"features":{}{}}}"#,
+                "[".repeat(depth - 1),
+                "]".repeat(depth - 1)
+            )
+        };
+        for stored in [r#"{"schema":1}"#, &nested(124)] {
+            let listing = format!(
+                r#"{{"versions":[{{"metadata":{}}}]}}"#,
+                listed_metadata(stored)
+            );
+            let listing: serde_json::Value = serde_json::from_str(&listing).unwrap();
+            assert!(listing["versions"][0]["metadata"].is_object(), "{stored}");
+        }
+        for stored in ["", "not json", "[1]", "null", &nested(125), &nested(200)] {
+            assert!(listed_metadata(stored).is_null(), "{stored}");
+        }
+    }
 
     #[test]
     fn status_round_trips_and_rejects_unknown_values() {
