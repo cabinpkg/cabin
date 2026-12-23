@@ -2366,6 +2366,7 @@ pub open spec fn reads_as_statements(
         == Some((statements_of(edges, bindings), rest))
 }
 
+#[verifier::spinoff_prover]
 proof fn lemma_statements_read(
     edges: Seq<LoweredAction>, bindings: Seq<Seq<(Variable, String)>>,
 )
