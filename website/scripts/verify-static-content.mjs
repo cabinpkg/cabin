@@ -326,20 +326,62 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
                     search.html.includes('id="pagination"'),
                 "ships the #pagination element the search script fills",
             );
-            // The search index lists each package at its latest version,
-            // in the catalog's order.
+            const { DEFAULT_SEARCH_PER_PAGE } = await import(
+                "../src/lib/constants.ts"
+            );
+            // The description and keywords each page must show, in order.
+            // Both sides are trimmed: a description may be all characters
+            // that JavaScript counts as blank.
+            const shows = (html, markers, records) =>
+                JSON.stringify(
+                    markers.flatMap((marker) =>
+                        markedText(html, marker, { preserveWhitespace: true }),
+                    ),
+                ) ===
+                JSON.stringify(
+                    [
+                        ...records.map((record) => record.description),
+                        ...records.map((record) => record.keywords?.join(", ")),
+                    ]
+                        .filter(Boolean)
+                        .map((text) => text.trim()),
+                );
+            const latestRecords = packages.map(({ latest, versions }) =>
+                versions.find(({ version }) => version === latest),
+            );
+            search.expect(
+                shows(
+                    search.html,
+                    ["data-result-description", "data-result-keywords"],
+                    latestRecords.slice(0, DEFAULT_SEARCH_PER_PAGE),
+                ),
+                "shows the latest version's description and keywords on each card",
+            );
+            // The search index lists each package's latest version, in
+            // the catalog's order.
             const listed = await readFile(
                 path.join(distDirectory, "packages.json"),
                 "utf8",
             ).catch(() => "[]");
             if (
                 JSON.stringify(
-                    JSON.parse(listed).map((item) => [item.name, item.version]),
+                    JSON.parse(listed).map((item) => [
+                        item.name,
+                        item.version,
+                        item.description,
+                        item.keywords,
+                    ]),
                 ) !==
-                JSON.stringify(packages.map((pack) => [pack.name, pack.latest]))
+                JSON.stringify(
+                    packages.map(({ name, latest }, i) => {
+                        const { description = null, keywords = [] } =
+                            latestRecords[i];
+                        return [name, latest, description, keywords];
+                    }),
+                )
             ) {
                 failures.push(
-                    "packages.json: does not list the catalog's packages at their latest versions",
+                    "packages.json: does not list the catalog's packages with their latest versions' details",
                 );
             }
             // Each page must carry its own package's install snippet,
@@ -409,6 +451,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
                         : shown.length === 1 &&
                               shown[0] === license.replace(/\s+/g, " ").trim(),
                     "shows exactly this version's license in static text",
+                );
+                detail.expect(
+                    shows(
+                        detail.html,
+                        ["data-description", "data-keywords"],
+                        [record],
+                    ),
+                    "shows exactly this version's description and keywords",
                 );
                 detail.expect(
                     shipsHidden(detail.html, "data-downloads-total") === true &&

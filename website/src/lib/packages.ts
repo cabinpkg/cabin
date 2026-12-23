@@ -49,6 +49,8 @@ export function getPackageSearchIndex(): PackageSearchIndexItem[] {
         name: pack.name,
         version: pack.latest.version,
         href: getPackageHref(pack.name),
+        description: pack.latest.description,
+        keywords: pack.latest.keywords,
     }));
 }
 

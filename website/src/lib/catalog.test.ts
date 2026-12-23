@@ -39,6 +39,13 @@ test("the committed fixture parses in the registry's order", () => {
     assert.equal(packages[0].versions[1].license, "MIT OR Apache-2.0");
     assert.equal(packages[0].versions[0].license, null);
     assert.equal(packages[0].versions[2].license, "BSD-3-Clause");
+    assert.equal(
+        packages[0].latest.description,
+        "Draw interactive controls for desktop applications.",
+    );
+    assert.deepEqual(packages[0].latest.keywords, ["gui", "toolkit"]);
+    assert.equal(packages[0].versions[0].description, null);
+    assert.deepEqual(packages[0].versions[2].keywords, []);
 });
 
 test("a document outside the catalog contract fails the build", () => {
@@ -76,6 +83,19 @@ test("a document outside the catalog contract fails the build", () => {
                         name: "a/b",
                         latest: "1.0.0",
                         versions: [{ ...version, license: ["MIT"] }],
+                    },
+                ],
+            },
+        ],
+        [
+            "keywords that are not strings",
+            {
+                schema: 1,
+                packages: [
+                    {
+                        name: "a/b",
+                        latest: "1.0.0",
+                        versions: [{ ...version, keywords: [1] }],
                     },
                 ],
             },

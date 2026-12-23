@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { isRecord, versionManifestInfo } from "./manifestInfo.ts";
+import { isRecord, isStringList, versionManifestInfo } from "./manifestInfo.ts";
 import type { PackageRecord, PackageUpstream } from "./types.ts";
 
 // The build's one package-data input: .catalog/, written by
@@ -110,16 +110,33 @@ function packageRecord(name: string, entry: unknown): PackageRecord {
         revision: entry.revision,
         manifest: versionManifestInfo(entry, context),
         upstream: upstream(entry.upstream, context),
-        license: license(entry.license, context),
+        license: optionalString(entry, "license", context),
+        description: optionalString(entry, "description", context),
+        keywords: keywords(entry.keywords, context),
     };
 }
 
-function license(value: unknown, context: string): string | null {
+function optionalString(
+    entry: Record<string, unknown>,
+    field: string,
+    context: string,
+): string | null {
+    const value = entry[field];
     if (value === undefined) {
         return null;
     }
     if (typeof value !== "string") {
-        throw new Error(`Malformed license in ${context}.`);
+        throw new Error(`Malformed ${field} in ${context}.`);
+    }
+    return value;
+}
+
+function keywords(value: unknown, context: string): string[] {
+    if (value === undefined) {
+        return [];
+    }
+    if (!isStringList(value)) {
+        throw new Error(`Malformed keywords in ${context}.`);
     }
     return value;
 }
