@@ -17,7 +17,8 @@
 //! step with the marker shapes the parser accepts.
 
 use thiserror::Error;
-use toml_edit::{Array, Item, Table, Value};
+use toml_edit::{Array, Item, RawString, Table, Value};
+use vstd::prelude::*;
 
 pub use toml_edit::DocumentMut;
 
@@ -91,7 +92,9 @@ pub struct NewDependency {
     pub version: Option<String>,
     /// Emit `path = "..."` (local path dependency).
     pub path: Option<String>,
-    /// Features to enable on the dependency (`features = [...]`).
+    /// Features to enable on the dependency (`features = [...]`).  An
+    /// existing entry of the same kind, registry or path, keeps the
+    /// features it lists and gains the ones it lacks.
     pub features: Vec<String>,
     /// `Some(false)` writes `default-features = false`; `Some(true)`
     /// removes the key, since enabled is the default; `None` leaves an
@@ -443,7 +446,10 @@ fn update_dependency(entry: &mut Item, dep: &NewDependency) {
 
 /// Give `fields` the one source `dep` names and the fields it sets.
 fn set_fields(fields: &mut dyn toml_edit::TableLike, dep: &NewDependency) {
-    fields.remove("workspace");
+    let inherited = fields
+        .remove("workspace")
+        .is_some_and(|marker| marker.as_bool() == Some(true));
+    let same_kind = same_kind(inherited, fields.contains_key("path"), dep.path.is_some());
     for (key, source) in [("path", &dep.path), ("version", &dep.version)] {
         match source {
             Some(source) => set(fields, key, Value::from(source.as_str())),
@@ -451,8 +457,16 @@ fn set_fields(fields: &mut dyn toml_edit::TableLike, dep: &NewDependency) {
         }
     }
     if !dep.features.is_empty() {
-        let features: Array = dep.features.iter().map(String::as_str).collect();
-        set(fields, "features", Value::Array(features));
+        // Another kind of source may offer other features, so an entry
+        // that changes kind takes the new list alone.
+        match fields.get_mut("features").and_then(Item::as_array_mut) {
+            Some(listed) if same_kind => add_names(listed, &dep.features),
+            _ => {
+                let mut features = Array::new();
+                add_names(&mut features, &dep.features);
+                set(fields, "features", Value::Array(features));
+            }
+        }
     }
     match dep.default_features {
         Some(false) => set(fields, "default-features", Value::from(false)),
@@ -460,6 +474,97 @@ fn set_fields(fields: &mut dyn toml_edit::TableLike, dep: &NewDependency) {
             fields.remove("default-features");
         }
         None => {}
+    }
+}
+
+verus! {
+
+/// Whether an entry that was `inherited` from the workspace, or named a
+/// path, or neither (a registry version), keeps that kind of source
+/// when it next names a path or a registry version.
+fn same_kind(inherited: bool, had_path: bool, has_path: bool) -> (same: bool)
+    ensures
+        inherited ==> !same,
+        !inherited ==> same == (had_path == has_path),
+{
+    !inherited && had_path == has_path
+}
+
+/// Append each of `wanted` that `names` lacks, once, in order.
+fn merge(names: &mut Vec<String>, wanted: &[String])
+    ensures
+        final(names).deep_view() == wanted.deep_view().remove_duplicates(old(names).deep_view()),
+        old(names).deep_view().is_prefix_of(final(names).deep_view()),
+{
+    let ghost before = names.deep_view();
+    for name in items: wanted
+        invariant
+            before == old(names).deep_view(),
+            names.deep_view() == wanted.deep_view().take(items.index() as int).remove_duplicates(before),
+            before.is_prefix_of(names.deep_view()),
+    {
+        proof {
+            let done = wanted.deep_view().take(items.index() as int);
+            assert(wanted.deep_view().take(items.index() + 1) =~= done + seq![name@]);
+            done.lemma_remove_duplicates_append(name@, before);
+            done.lemma_remove_duplicates_properties(before);
+            let listed = names.deep_view();
+            assert(listed.contains(name@) ==> names@[listed.index_of(name@)]@ == name@);
+            assert(forall|i: int| 0 <= i < names@.len() ==> listed[i] == (#[trigger] names@[i])@);
+            assert(listed.push(name@) =~= listed + seq![name@]);
+        }
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    assert(wanted.deep_view().take(wanted@.len() as int) =~= wanted.deep_view());
+}
+
+} // verus!
+
+/// Append to `list` the names of `wanted` it lacks, each on a line of
+/// its own when the list's last name ends its line.
+fn add_names(list: &mut Array, wanted: &[String]) {
+    let mut names: Vec<String> = list
+        .iter()
+        .filter_map(|name| name.as_str().map(str::to_owned))
+        .collect();
+    let listed = names.len();
+    merge(&mut names, wanted);
+    let text = |raw: Option<&RawString>| raw.and_then(RawString::as_str).unwrap_or("").to_owned();
+    // The last name may follow another on its line.
+    let prefixes = list.iter().map(|name| text(name.decor().prefix()));
+    let indent = prefixes
+        .filter_map(|prefix| Some(prefix.rsplit_once('\n')?.1.to_owned()))
+        .last()
+        .unwrap_or_default();
+    for name in &names[listed..] {
+        let mut value = Value::from(name.as_str());
+        if let Some(last) = list.len().checked_sub(1) {
+            // What follows the last name belongs to the list after a
+            // trailing comma, and to that name without one.  The name's
+            // own comment stays on its line.
+            let comma = list.trailing_comma();
+            let decor = list.get(last).expect("the index is the last one").decor();
+            let tail = text(if comma {
+                Some(list.trailing())
+            } else {
+                decor.suffix()
+            });
+            let (prefix, tail) = match tail.rfind('\n') {
+                Some(end) => (format!("{}\n{indent}", &tail[..end]), &tail[end..]),
+                None => (" ".to_owned(), tail.as_str()),
+            };
+            value.decor_mut().set_prefix(prefix);
+            if comma {
+                list.set_trailing(tail);
+            } else {
+                value.decor_mut().set_suffix(tail);
+                let name = list.get_mut(last).expect("the index is the last one");
+                name.decor_mut().set_suffix("");
+            }
+        }
+        list.push_formatted(value);
     }
 }
 
@@ -518,7 +623,7 @@ version = "0.1.0"
         let dep = NewDependency {
             name: "fmt".to_owned(),
             version: Some("^10".to_owned()),
-            features: vec!["a".to_owned(), "b".to_owned()],
+            features: vec!["a".to_owned(), "b".to_owned(), "a".to_owned()],
             default_features: Some(false),
             ..NewDependency::default()
         };
@@ -663,6 +768,110 @@ zlib = "^2" # the system copy is too old
 "#
             )
         );
+    }
+
+    #[test]
+    fn another_kind_of_source_takes_the_named_features_alone() {
+        for (old, path, new) in [
+            (
+                "workspace = true",
+                None,
+                r#"features = ["b"], version = "^2""#,
+            ),
+            (
+                r#"version = "^1""#,
+                Some("../fmt"),
+                r#"features = ["b"], path = "../fmt""#,
+            ),
+            (
+                r#"path = "../fmt""#,
+                None,
+                r#"features = ["b"], version = "^2""#,
+            ),
+        ] {
+            let mut doc = parse_document(&format!(
+                r#"dependencies = {{ fmt = {{ {old}, features = ["a"] }} }}"#
+            ))
+            .unwrap();
+            let dep = NewDependency {
+                version: path.is_none().then(|| "^2".to_owned()),
+                path: path.map(str::to_owned),
+                features: vec!["b".to_owned()],
+                ..registry_dep("fmt", "")
+            };
+            upsert_dependency(&mut doc, DepTable::Normal, &dep).unwrap();
+            assert_eq!(
+                doc.to_string(),
+                format!("dependencies = {{ fmt = {{ {new} }} }}\n"),
+                "from {old}"
+            );
+        }
+    }
+
+    #[test]
+    fn updating_an_entry_adds_the_features_it_lacks() {
+        let src = format!(
+            r#"{PACKAGE_ONLY}
+[dependencies]
+asio = {{ version = "^1", features = ["ssl", "coroutines"] }} # one line
+fmt = {{ path = "../fmt", features = [
+  "compiled", # not header-only
+  "locale" # for dates
+] }}
+png = {{ version = "^1", features = [
+  # only the exporter needs both
+  "read", "write", # since 1.2
+] }}
+zlib.version = "^1"
+zlib.features = ["a"]
+
+[dependencies.curl]
+version = "^8"
+features = []
+"#
+        );
+        let expected = format!(
+            r#"{PACKAGE_ONLY}
+[dependencies]
+asio = {{ version = "^2", features = ["ssl", "coroutines", "b"] }} # one line
+fmt = {{ path = "../fmt-next", features = [
+  "compiled", # not header-only
+  "locale", # for dates
+  "b"
+] }}
+png = {{ version = "^2", features = [
+  # only the exporter needs both
+  "read", "write", # since 1.2
+  "b",
+] }}
+zlib.version = "^2"
+zlib.features = ["a", "b"]
+
+[dependencies.curl]
+version = "^2"
+features = ["b"]
+"#
+        );
+        let features = || vec!["b".to_owned(), "b".to_owned()];
+        let mut doc = parse_document(&src).unwrap();
+        // The second round names nothing the entries lack.
+        for _ in 0..2 {
+            for name in ["asio", "png", "zlib", "curl"] {
+                let dep = NewDependency {
+                    features: features(),
+                    ..registry_dep(name, "^2")
+                };
+                upsert_dependency(&mut doc, DepTable::Normal, &dep).unwrap();
+            }
+            let fmt = NewDependency {
+                name: "fmt".to_owned(),
+                path: Some("../fmt-next".to_owned()),
+                features: features(),
+                ..NewDependency::default()
+            };
+            upsert_dependency(&mut doc, DepTable::Normal, &fmt).unwrap();
+            assert_eq!(doc.to_string(), expected);
+        }
     }
 
     #[test]
