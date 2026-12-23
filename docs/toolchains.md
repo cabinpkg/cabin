@@ -768,6 +768,10 @@ the example packages that need no outbound network on a `windows-2025-vs2026` ru
   (such as {fmt}'s) fail to compile.  With it `/showIncludes` names headers in UTF-8 too, which
   Ninja's Windows release binaries from 1.11 on read as UTF-8 on Windows 10 version 1903 or later,
   so a header path outside the active code page is tracked.
+  A Ninja that reads the file in the system code page instead would decode non-ASCII paths and
+  flags as other text, so on Windows Cabin asks Ninja (`ninja -t wincodepage`) before running a
+  `build.ninja` that holds any, and stops unless the answer is UTF-8.  Ninja older than 1.11 cannot
+  answer.
   `/bigobj` raises the number of sections one object file can hold past 65,279, the limit `cl`
   otherwise reports as C1128 on a translation unit that instantiates many templates or inline
   functions.  Cabin adds it to every compile command it generates, for a dependency's sources and

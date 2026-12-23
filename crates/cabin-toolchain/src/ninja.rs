@@ -1,5 +1,8 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use cabin_driver::Dialect;
 
 use crate::error::ToolchainError;
 use crate::path_search::{find_with_exe_suffix, looks_like_relative_path, search_path};
@@ -36,6 +39,47 @@ fn find_ninja(env: &dyn Fn(&str) -> Option<OsString>) -> Result<PathBuf, Toolcha
         var: "NINJA".to_owned(),
         value: value.to_string_lossy().into_owned(),
     })
+}
+
+/// Whether the Ninja at `ninja` reads `build_file` as it is written,
+/// in UTF-8.  ASCII reads the same in every encoding, but for a response
+/// file's header see `ascii_but_for_header`.  For anything else a
+/// Windows Ninja is asked: one that reports another encoding decodes the
+/// file, and the command lines in it, in the system code page, and one
+/// older than 1.11 cannot say.  Only a Windows Ninja has the question,
+/// so call this only on Windows.
+pub fn ninja_reads_as_written(ninja: &Path, build_file: &[u8]) -> bool {
+    build_file
+        .split(|byte| *byte == b'\n')
+        .all(ascii_but_for_header)
+        || Command::new(ninja)
+            .args(["-t", "wincodepage"])
+            .env_remove(cabin_env::CABIN_REGISTRY_TOKEN)
+            .env_remove(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN)
+            .output()
+            .is_ok_and(|output| {
+                output.status.success()
+                    && output
+                        .stdout
+                        .split(|byte| *byte == b'\n')
+                        .any(|line| line.trim_ascii_end() == b"Build file encoding: UTF-8")
+            })
+}
+
+/// Whether `line` of a `build.ninja` is ASCII, not counting the U+FEFF
+/// that heads an MSVC response file where Cabin writes it: first in the
+/// value of an edge's `rsp_head` or `rspfile_content` binding.  Ninja
+/// copies those bytes into the response file as they are.
+fn ascii_but_for_header(line: &[u8]) -> bool {
+    let header = Dialect::Msvc.response_file_header().as_bytes();
+    let binding = line.trim_ascii_start();
+    let value = [&b"rsp_head = "[..], b"rspfile_content = "]
+        .iter()
+        .find_map(|name| binding.strip_prefix(*name)?.strip_prefix(header));
+    match value {
+        Some(rest) if binding.len() < line.len() => rest.is_ascii(),
+        _ => line.is_ascii(),
+    }
 }
 
 #[cfg(test)]
@@ -124,6 +168,42 @@ mod tests {
             std::fs::canonicalize(&found).unwrap(),
             std::fs::canonicalize(&ninja).unwrap()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_ascii_build_file_needs_a_ninja_that_reads_utf8() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let ascii = b"build a: b";
+        // The header where Cabin writes it, and the same character
+        // anywhere else.
+        let headed = "  rsp_head = \u{feff}/nologo\n  rspfile_content = \u{feff}/nologo".as_bytes();
+        let elsewhere = [
+            "  command = cl /DA=\u{feff}",
+            "  rsp_head = \u{feff}/nologo /DA=\u{feff}",
+            "  rspfile_content = \u{feff}\u{feff}/nologo",
+            "rsp_head = \u{feff}/nologo",
+        ];
+        let other = "build \u{e9}: b".as_bytes();
+        for (name, script, reads) in [
+            ("utf8", "echo 'Build file encoding: UTF-8'", true),
+            ("ansi", "echo 'Build file encoding: ANSI'", false),
+            (
+                "old",
+                "echo \"unknown tool 'wincodepage'\" >&2; exit 1",
+                false,
+            ),
+        ] {
+            let ninja = make_executable(&dir, name);
+            std::fs::write(&ninja, format!("#!/bin/sh\n{script}\n")).unwrap();
+            assert!(ninja_reads_as_written(&ninja, ascii), "{name}");
+            assert!(ninja_reads_as_written(&ninja, headed), "{name}");
+            for text in elsewhere {
+                let read = ninja_reads_as_written(&ninja, text.as_bytes());
+                assert_eq!(read, reads, "{name}: {text:?}");
+            }
+            assert_eq!(ninja_reads_as_written(&ninja, other), reads, "{name}");
+        }
     }
 
     #[test]

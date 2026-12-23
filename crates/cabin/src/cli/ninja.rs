@@ -866,6 +866,17 @@ fn write_and_run(
                 .verbose(format_args!("cabin: {} is up to date", file.display()));
         }
     }
+    if cfg!(windows) {
+        let build_file = std::fs::read(&ninja_file)
+            .with_context(|| format!("failed to read {}", ninja_file.display()))?;
+        if !cabin_toolchain::ninja_reads_as_written(req.ninja, &build_file) {
+            anyhow::bail!(
+                "{} holds non-ASCII text, which the Ninja at {} does not read as UTF-8; use Ninja 1.11 or newer on Windows 10 version 1903 or newer, or keep paths and flags ASCII",
+                ninja_file.display(),
+                req.ninja.display()
+            );
+        }
+    }
     let ninja_verbose = req.reporter.verbosity().shows_verbose();
     let mut named = String::new();
     for target in targets.into_iter().flatten() {
