@@ -14,7 +14,7 @@ use cabin_core::{
 #[cfg(verus_only)]
 use cabin_core::{
     language_standard::language_of,
-    source_language::{cxx_extension, extension, module_extension},
+    source_language::{c_extension, cxx_extension, extension, module_extension},
 };
 #[cfg(verus_only)]
 use cabin_driver::lower::{edge_inputs, msvc_arch_words};
@@ -127,7 +127,7 @@ pub(super) enum SourceKind {
 
 /// The meaning of a supported suffix on the declaration or report.
 pub(super) open spec fn source_kind(path: &Utf8Path) -> Option<SourceKind> {
-    if extension(path) == Some("c"@) {
+    if c_extension(extension(path)) {
         Some(SourceKind::Compile { language: SourceLanguage::C, importable: false })
     } else if cxx_extension(extension(path)) {
         Some(SourceKind::Compile {
@@ -141,6 +141,33 @@ pub(super) open spec fn source_kind(path: &Utf8Path) -> Option<SourceKind> {
     } else {
         None
     }
+}
+
+fn is_objective_c(path: &Utf8Path) -> (yes: bool)
+    ensures
+        yes == (extension(path) == Some("m"@)),
+{
+    matches!(path.extension(), Some(ext) if ext == "m")
+}
+
+/// Sharing a compiler driver does not make a C precompiled header compatible.
+pub(super) fn objective_c_pch_reason(path: &Utf8Path) -> (reason: Option<&'static str>)
+    ensures
+        reason.is_some() == (extension(path) == Some("m"@)),
+        reason matches Some(text) ==> text@ == "an Objective-C source cannot read a header precompiled as C"@,
+{
+    if is_objective_c(path) {
+        Some("an Objective-C source cannot read a header precompiled as C")
+    } else {
+        None
+    }
+}
+
+pub(super) fn unsupported_objective_c(path: &Utf8Path, dialect: Dialect) -> (refuse: bool)
+    ensures
+        refuse == (extension(path) == Some("m"@) && dialect is Msvc),
+{
+    is_objective_c(path) && matches!(dialect, Dialect::Msvc)
 }
 
 /// Classify the declared or reported path before resolving its directory.

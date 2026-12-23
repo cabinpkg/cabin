@@ -18,7 +18,7 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 | `cabin add` | `cargo add` | Adds a dependency to `cabin.toml`, editing the manifest format-preservingly. Covers registry dependencies (`<scope>/<name>@<req>`, requirement required - `cabin add` never queries the registry) and local path dependencies (`--path`); a bare registry name is rejected because registry packages are always `<scope>/<name>`.  See [`dependency-kinds.md`](dependency-kinds.md). |
 | `cabin remove` | `cargo remove` | Removes a `[dependencies]` (or, with `--dev` or `--build`, `[dev-dependencies]` or `[build-dependencies]`) entry from `cabin.toml`. |
 | `cabin build` | `cargo build` | Plans + invokes Ninja |
-| [`cabin check`](check.md) | `cargo check` | Checks C and C++ sources without linking the selected targets. Module interfaces and build scripts can still require compilation. |
+| [`cabin check`](check.md) | `cargo check` | Checks C, Objective-C and C++ sources without linking the selected targets. Module interfaces and build scripts can still require compilation. |
 | `cabin clean` | `cargo clean` | Removes Cabin-generated build artifacts; `--gc` removes only those unused for a while (see [`profiles.md`](profiles.md#unused-build-outputs)) |
 | `cabin run` | `cargo run` | Builds and runs an `executable` target, or an `example` with `--example`; `--` forwards args.  If a signal ends the process Cabin started (the [`[runner]`](config.md#runner), when one is configured), Cabin names that process and the signal on stderr and exits with 1. |
 | `cabin test` | `cargo test` | Builds + runs `test` targets; `--` forwards args to each |

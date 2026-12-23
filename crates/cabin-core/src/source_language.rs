@@ -11,7 +11,7 @@
 //!
 //! | Extension | Language |
 //! | ---------------------------------- | -------- |
-//! | `.c` | [`SourceLanguage::C`] |
+//! | `.c`, `.m` (Objective-C) | [`SourceLanguage::C`] |
 //! | `.cc`, `.cpp`, `.cxx`, `.c++`, `.C` | [`SourceLanguage::Cxx`] |
 //! | `.cppm`, `.ccm`, `.cxxm`, `.c++m`, `.ixx` | [`SourceLanguage::Cxx`] (module) |
 //!
@@ -43,6 +43,11 @@ pub open spec fn module_extension(ext: Option<Seq<char>>) -> bool {
     ||| ext == Some("ixx"@)
 }
 
+/// Sources that take the C compiler driver and C language standard.
+pub open spec fn c_extension(ext: Option<Seq<char>>) -> bool {
+    ext == Some("c"@) || ext == Some("m"@)
+}
+
 /// An ordinary or importable C++ translation unit.
 pub open spec fn cxx_extension(ext: Option<Seq<char>>) -> bool {
     ||| ext == Some("cc"@)
@@ -59,7 +64,7 @@ pub open spec fn cxx_extension(ext: Option<Seq<char>>) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[verus_verify]
 pub enum SourceLanguage {
-    /// A C translation unit (`.c`).
+    /// C (`.c`) or Objective-C (`.m`), as selected by the driver.
     C,
     /// A C++ translation unit, including a module source.
     Cxx,
@@ -95,19 +100,19 @@ impl std::fmt::Display for SourceLanguage {
 /// `None` when the extension is missing or unrecognized.
 ///
 /// Extension matching is case-sensitive on the lower-case forms
-/// (`.c`, `.cc`, `.cpp`, `.cxx`, `.c++`) and accepts the
+/// (`.c`, `.m`, `.cc`, `.cpp`, `.cxx`, `.c++`) and accepts the
 /// upper-case `.C` extension that traditionally indicates a C++
 /// translation unit on POSIX systems.  A C++ module source
 /// ([`is_module_source`]) is a C++ source.
 #[verus_spec(language =>
     ensures
-        language == Some(SourceLanguage::C) <==> extension(path) == Some("c"@),
+        language == Some(SourceLanguage::C) <==> c_extension(extension(path)),
         language == Some(SourceLanguage::Cxx) <==> cxx_extension(extension(path)),
 )]
 pub fn classify_source(path: &Utf8Path) -> Option<SourceLanguage> {
     // Lower-casing the extension would classify `.C` (C++) as `.c` (C).
     let ext = path.extension()?;
-    if ext == "c" {
+    if ext == "c" || ext == "m" {
         Some(SourceLanguage::C)
     } else if ["cc", "cpp", "cxx", "c++", "C"].contains(&ext) || MODULE_EXTENSIONS.contains(&ext) {
         Some(SourceLanguage::Cxx)
@@ -213,15 +218,16 @@ mod tests {
     use camino::Utf8PathBuf;
 
     #[test]
-    fn classifies_c_extension_as_c() {
-        assert_eq!(
-            classify_source(&Utf8PathBuf::from("foo.c")),
-            Some(SourceLanguage::C)
-        );
-        assert_eq!(
-            classify_source(&Utf8PathBuf::from("src/lib.c")),
-            Some(SourceLanguage::C)
-        );
+    fn classifies_c_driver_extensions_case_sensitively() {
+        for file in ["foo.c", "src/lib.c", "src/window.m"] {
+            assert_eq!(
+                classify_source(Utf8Path::new(file)),
+                Some(SourceLanguage::C)
+            );
+        }
+        for file in ["src/window.M", "src/window.mm"] {
+            assert_eq!(classify_source(Utf8Path::new(file)), None);
+        }
     }
 
     #[test]

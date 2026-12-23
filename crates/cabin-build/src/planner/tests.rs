@@ -518,6 +518,69 @@ fn assembly_only_executable_links_with_the_cxx_driver() {
     assert_eq!(link.linker, tc.cxx.as_ref().unwrap().path);
 }
 
+#[test]
+fn objective_c_takes_the_c_driver_and_standard_but_no_c_precompiled_header() {
+    let mut exe = target(
+        "app",
+        TargetKind::Executable,
+        &["src/main.c", "src/view.m"],
+        &[],
+    );
+    exe.pch.c = Some(Utf8PathBuf::from("src/prefix.h"));
+    let package = Package::new(pkg_name("app"), version(), vec![exe], Vec::new()).unwrap();
+    let graph = single_package_graph(package, "/abs/proj");
+    let tc = c_only_toolchain();
+    let bg = plan(&plan_request_with_pch(&graph, &tc)).unwrap();
+    let objc = compile_for(&bg, "/view.m");
+    assert_eq!(objc.compiler, tc.cc.as_ref().unwrap().path);
+    assert_eq!(
+        objc.standard,
+        LanguageStandard::C(cabin_core::CStandard::C11)
+    );
+    assert_eq!(link_action(&bg).linker, objc.compiler);
+    assert!(pch_artifact(compile_for(&bg, "/main.c")).is_some());
+    assert!(objc.pch.is_none());
+    assert_eq!(bg.pch_notes.len(), 1);
+    assert_eq!(bg.pch_notes[0].source.as_ref(), Some(&objc.source));
+    assert!(bg.pch_notes[0].reason.contains("Objective-C"));
+}
+
+#[test]
+fn msvc_rejects_objective_c_only_when_the_compile_survives() {
+    // C11 would normally produce a command. For C99 the driver error must
+    // also take precedence over the missing standard flag.
+    for standard in [CStandard::C11, CStandard::C99] {
+        let mut lib = target("lib", TargetKind::Library, &["src/view.m"], &[]);
+        lib.language.c_standard = Some(StandardDeclaration::Declared(standard));
+        let exe = target("app", TargetKind::Executable, &["src/main.c"], &["lib"]);
+        let graph = app_dep_graph(
+            Package::new(
+                pkg_name("app"),
+                version(),
+                vec![exe],
+                vec![dep("lib", "../lib")],
+            )
+            .unwrap(),
+            Package::new(pkg_name("lib"), version(), vec![lib], vec![]).unwrap(),
+            "lib",
+        );
+        let bg = plan_with_standards(&graph, Dialect::Msvc).unwrap();
+        assert_eq!(bg.compile_commands.len(), 1);
+        assert!(bg.compile_commands[0].file.ends_with("main.c"));
+        let selected =
+            crate::into_check_graph(bg.clone(), &[PathBuf::from("/abs/build/dev/packages/lib")]);
+        for plan in [&bg, &selected] {
+            assert_matches!(
+                crate::validate_planned_standards(plan),
+                Err(BuildError::PlannedStandard(PlannedStandardError::ObjectiveCUnsupported { path, .. }))
+                    if path.ends_with("src/view.m")
+            );
+        }
+        let app = crate::into_check_graph(bg, &[PathBuf::from("/abs/build/dev/packages/app")]);
+        crate::validate_planned_standards(&app).unwrap();
+    }
+}
+
 /// A syntax the active toolchain cannot assemble fails planning
 /// rather than handing the file to the wrong tool - including MASM
 /// under `clang-cl`, which has no `ml64.exe` beside it.
