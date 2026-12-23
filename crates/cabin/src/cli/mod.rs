@@ -1534,7 +1534,7 @@ struct SinglePackage {
     /// dep it sees.  For a workspace member, `cabin-workspace` has
     /// already resolved any `workspace = true` deps.
     resolved_project: Option<cabin_core::Package>,
-    /// The raw `[workspace.<kind>-dependencies]` strings from the
+    /// The raw `[workspace.dependencies]` strings from the
     /// workspace root (empty for a standalone manifest), so archive
     /// staging can rewrite dependency `{ workspace = true }` markers
     /// to the author's original requirement spelling.
@@ -1575,17 +1575,8 @@ fn select_single_package_manifest(
     // them through `semver::VersionReq`.
     let mut workspace_dep_requirements = cabin_core::WorkspaceDepRequirements::default();
     if let Some(workspace) = &parsed.workspace {
-        for (kind, table) in [
-            (cabin_core::DependencyKind::Normal, &workspace.dependencies),
-            (
-                cabin_core::DependencyKind::Build,
-                &workspace.build_dependencies,
-            ),
-            (cabin_core::DependencyKind::Dev, &workspace.dev_dependencies),
-        ] {
-            for (name, requirement) in table {
-                workspace_dep_requirements.insert(kind, name.clone(), requirement.clone());
-            }
+        for (name, requirement) in &workspace.dependencies {
+            workspace_dep_requirements.insert(name.clone(), requirement.clone());
         }
     }
     if selection.package.len() != 1 || selection.workspace || selection.default_members {

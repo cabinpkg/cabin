@@ -41,8 +41,8 @@ gen = { path = "../gen" }
 - bare version-requirement string (`name = ">=10"`),
 - `{ version = "..." }`,
 - `{ path = "../local" }`,
-- `{ workspace = true }` (looks up the matching `[workspace.<kind>-dependencies]` table - see
-  below).
+- `{ workspace = true }` (looks up `[workspace.dependencies]` - see
+  [Workspace dependency inheritance](#workspace-dependency-inheritance)).
 
 ## Resolver behavior
 
@@ -121,7 +121,7 @@ include.
 
 ## Workspace dependency inheritance
 
-`[workspace]` roots may declare shared requirements per kind:
+A `[workspace]` root declares shared requirements in one table, `[workspace.dependencies]`:
 
 ```toml
 [workspace]
@@ -129,15 +129,12 @@ members = ["packages/*"]
 
 [workspace.dependencies]
 fmt = ">=10"
-
-[workspace.dev-dependencies]
 gtest = "^1.14"
-
-[workspace.build-dependencies]
 gen = "^1"
 ```
 
-A member then opts into the workspace requirement with `{ workspace = true }`:
+A member opts into a shared requirement with `{ workspace = true }`.  The section it writes the entry
+in decides the kind, so one shared requirement can serve several sections:
 
 ```toml
 [package]
@@ -145,15 +142,20 @@ name = "app"
 version = "0.1.0"
 
 [dependencies]
-fmt = { workspace = true }       # looks up [workspace.dependencies]
+fmt = { workspace = true }
+gen = { workspace = true }
 
 [dev-dependencies]
-gtest = { workspace = true }     # looks up [workspace.dev-dependencies]
+gtest = { workspace = true }
+
+[build-dependencies]
+gen = { workspace = true }
 ```
 
-The lookup is **strictly kind-specific**: a `{ workspace = true }` under `[dev-dependencies]` does
-not fall back to `[workspace.dependencies]`.  If the matching workspace table does not declare the
-dependency, Cabin reports an explicit error naming the section pair.
+A section that needs another requirement for a shared name writes it (`gen = "^1.2"`) instead of the
+marker.  One version still has to satisfy every requirement a command resolves for that name (see
+[Resolver behavior](#resolver-behavior)).  If `[workspace.dependencies]` does not declare the name,
+Cabin reports an error naming the dependency, the package, and the section.
 
 ## Command behavior
 

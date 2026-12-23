@@ -1104,10 +1104,7 @@ version = "0.1.0"
 }
 
 #[test]
-fn workspace_dependency_inheritance_per_kind() {
-    // Each `dep = { workspace = true }` looks up the matching
-    // `[workspace.<kind>-dependencies]` table - never a sibling
-    // table.
+fn workspace_dependency_serves_every_kind() {
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")
         .write_str(
@@ -1115,13 +1112,12 @@ fn workspace_dependency_inheritance_per_kind() {
 members = ["packages/app"]
 
 [workspace.dependencies]
-fmt = ">=10"
-
-[workspace.dev-dependencies]
+gen = "^1"
 gtest = "^1.14"
 "#,
         )
         .unwrap();
+    // The dev `gen` needs a range of its own, so it declares one.
     dir.child("packages/app/cabin.toml")
         .write_str(
             r#"[package]
@@ -1129,42 +1125,44 @@ name = "app"
 version = "0.1.0"
 
 [dependencies]
-fmt = { workspace = true }
+gen = { workspace = true }
 
 [dev-dependencies]
+gen = "^1.2"
 gtest = { workspace = true }
+
+[build-dependencies]
+gen = { workspace = true }
 "#,
         )
         .unwrap();
     let graph = load_workspace(dir.path().join("cabin.toml")).unwrap();
-    let app = graph
-        .packages
+    let requirements: BTreeSet<_> = graph.packages[0]
+        .package
+        .dependencies
         .iter()
-        .find(|p| p.package.name.as_str() == "app")
-        .unwrap();
-    for (name, kind) in [
-        ("fmt", DependencyKind::Normal),
-        ("gtest", DependencyKind::Dev),
-    ] {
-        let dep = app
-            .package
-            .dependencies
-            .iter()
-            .find(|d| d.name.as_str() == name && d.kind == kind)
-            .unwrap_or_else(|| panic!("expected {name} in {kind:?}"));
-        assert_matches!(
-            dep.source,
-            cabin_core::DependencySource::Version(_),
-            "workspace inheritance should rewrite {name} into a Version source"
-        );
-    }
+        .map(|dep| match &dep.source {
+            cabin_core::DependencySource::Version(req) => {
+                (dep.kind, dep.name.to_string(), req.to_string())
+            }
+            other => panic!("expected a resolved Version, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        requirements,
+        [
+            (DependencyKind::Normal, "gen", "^1"),
+            (DependencyKind::Dev, "gen", "^1.2"),
+            (DependencyKind::Dev, "gtest", "^1.14"),
+            (DependencyKind::Build, "gen", "^1"),
+        ]
+        .map(|(kind, name, req)| (kind, name.to_owned(), req.to_owned()))
+        .into()
+    );
 }
 
 #[test]
-fn workspace_dependency_kind_does_not_cross_tables() {
-    // `[dev-dependencies] foo = { workspace = true }` must
-    // *not* fall back to `[workspace.dependencies]` - the
-    // lookup is strictly kind-specific.
+fn missing_workspace_dependency_names_the_section_that_asked() {
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")
         .write_str(
@@ -1183,23 +1181,15 @@ name = "app"
 version = "0.1.0"
 
 [dev-dependencies]
-fmt = { workspace = true }
+gtest = { workspace = true }
 "#,
         )
         .unwrap();
     let err = load_workspace(dir.path().join("cabin.toml")).unwrap_err();
-    match err {
-        WorkspaceError::UnresolvedWorkspaceDependency {
-            dep_name,
-            parent,
-            kind,
-        } => {
-            assert_eq!(dep_name, "fmt");
-            assert_eq!(parent, "app");
-            assert_eq!(kind, DependencyKind::Dev);
-        }
-        other => panic!("expected UnresolvedWorkspaceDependency for dev, got {other:?}"),
-    }
+    assert_eq!(
+        err.to_string(),
+        "dependency `gtest` uses workspace = true under [dev-dependencies] in package `app`, but [workspace.dependencies] does not define `gtest`"
+    );
 }
 
 #[test]

@@ -208,48 +208,6 @@ fmt = "{requirement}"
 }
 
 #[test]
-fn workspace_inheritance_per_kind_is_validated_kind_specifically() {
-    // `[dev-dependencies] foo = { workspace = true }` must
-    // *not* fall back to `[workspace.dependencies]`.
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[workspace]
-members = ["packages/app"]
-
-[workspace.dependencies]
-fmt = ">=10"
-"#,
-        )
-        .unwrap();
-    dir.child("packages/app/cabin.toml")
-        .write_str(
-            r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dev-dependencies]
-fmt = { workspace = true }
-"#,
-        )
-        .unwrap();
-    let assertion = cabin()
-        .args(["metadata", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
-    assert!(
-        stderr.contains("[workspace.dev-dependencies]"),
-        "error should name the missing workspace table: {stderr}"
-    );
-    assert!(
-        stderr.contains("[dev-dependencies]"),
-        "error should name the declaring section: {stderr}"
-    );
-}
-
-#[test]
 fn package_metadata_round_trips_every_dependency_kind() {
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")

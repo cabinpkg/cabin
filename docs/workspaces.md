@@ -9,8 +9,8 @@ Cabin workspaces support:
 - recursive **member discovery** through path globs;
 - **`[workspace.exclude]`** to drop unwanted directories;
 - **`[workspace.default-members]`** to pick a subset for the no-flag default;
-- **`[workspace.dependencies]`** / **`[workspace.dev-dependencies]`** plus `dep = { workspace = true
-  }` for shared, kind-specific dependency requirements;
+- **`[workspace.dependencies]`** plus `dep = { workspace = true }` for shared dependency
+  requirements;
 - **workspace standard defaults** - shared language-standard values on `[workspace]` that members
   opt into per field with `<field> = { workspace = true }`;
 - **root discovery from member directories** so commands invoked anywhere under the workspace find
@@ -63,12 +63,9 @@ fmt = { workspace = true }
   when a `cabin.toml` with `[workspace]` sits above another `cabin.toml` with `[workspace]`
   regardless of whether the outer claims the inner as a member (see "Workspace root discovery"
   below).
-- `dep = { workspace = true }` looks up the `[workspace.<kind>-dependencies]` table that matches the
-  section it was declared in (`[dependencies]` -> `[workspace.dependencies]`, `[dev-dependencies]`
-  -> `[workspace.dev-dependencies]`).  The lookup is strictly kind-specific - a `{ workspace = true
-  }` under `[dev-dependencies]` does not fall back to `[workspace.dependencies]`.  If the matching
-  workspace table does not declare the dependency, Cabin reports a clear error naming the
-  dependency, the declaring section, and the expected workspace section.
+- `dep = { workspace = true }` in a member's `[dependencies]`, `[dev-dependencies]`, or
+  `[build-dependencies]` takes its requirement from `[workspace.dependencies]`.  See
+  [Workspace dependency inheritance](dependency-kinds.md#workspace-dependency-inheritance).
 - `workspace = true` cannot be combined with `path = "..."` or `version = "..."`; pick exactly one
   source.
 - Published members are self-contained: `cabin package` rewrites `{ workspace = true }` entries in

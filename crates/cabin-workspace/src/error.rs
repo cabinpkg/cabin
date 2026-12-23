@@ -130,9 +130,8 @@ pub enum WorkspaceError {
     },
 
     #[error(
-        "dependency `{dep_name}` uses workspace = true under {section} in package `{parent}`, but {workspace_section} does not define `{dep_name}`",
+        "dependency `{dep_name}` uses workspace = true under {section} in package `{parent}`, but [workspace.dependencies] does not define `{dep_name}`",
         section = kind.manifest_section(),
-        workspace_section = workspace_section_for(*kind),
     )]
     UnresolvedWorkspaceDependency {
         dep_name: String,
@@ -322,13 +321,4 @@ pub enum WorkspaceError {
 
 fn format_cycle(cycle: &[String]) -> String {
     cycle.join(" -> ")
-}
-
-fn workspace_section_for(kind: cabin_core::DependencyKind) -> &'static str {
-    use cabin_core::DependencyKind::{Build, Dev, Normal};
-    match kind {
-        Normal => "[workspace.dependencies]",
-        Dev => "[workspace.dev-dependencies]",
-        Build => "[workspace.build-dependencies]",
-    }
 }

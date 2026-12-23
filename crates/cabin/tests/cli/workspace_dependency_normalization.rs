@@ -45,21 +45,14 @@ sources = ["src/main.cc"]
 #[test]
 fn packaged_member_with_workspace_dep_matches_literal_twin() {
     let ws = TempDir::new().unwrap();
-    // The same dependency name at different requirements per kind
-    // table pins the table → kind mapping: a swapped mapping would
-    // archive the wrong string and break byte-equality. `cabin
-    // package` never resolves dependencies, so neither requirement
-    // needs to exist in any index.
+    // One shared requirement serves two sections, and the section that
+    // needs another range keeps its own.  `cabin package` never
+    // resolves dependencies, so no requirement needs to exist in any
+    // index.
     write_workspace_root(
         ws.path(),
         r#"[workspace.dependencies]
-fmt = ">=10 <11"
-
-[workspace.dev-dependencies]
-fmt = "^99"
-
-[workspace.build-dependencies]
-fmt = "^5""#,
+fmt = ">=10 <11""#,
     );
     write_member(
         ws.path(),
@@ -68,7 +61,7 @@ fmt = "^5""#,
 fmt = { workspace = true }
 
 [dev-dependencies]
-fmt = { workspace = true }
+fmt = "^99"
 
 [build-dependencies]
 fmt = { workspace = true }"#,
@@ -96,7 +89,7 @@ fmt = ">=10 <11"
 fmt = "^99"
 
 [build-dependencies]
-fmt = "^5""#,
+fmt = ">=10 <11""#,
     );
     let literal_dist = twin.path().join("dist");
     cabin()

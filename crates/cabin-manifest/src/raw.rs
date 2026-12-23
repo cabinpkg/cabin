@@ -465,9 +465,8 @@ pub(crate) struct RawDependencyTable {
     #[serde(default)]
     pub(crate) version: Option<String>,
     /// `{ workspace = true }` opts the package into the
-    /// workspace-level dependency declared under the matching
-    /// `[workspace.<kind>-dependencies]` table (or
-    /// `[workspace.dependencies]` for normal deps).
+    /// workspace-level dependency declared under
+    /// `[workspace.dependencies]`.
     #[serde(default)]
     pub(crate) workspace: Option<bool>,
     /// `system`, which Cabin no longer reads.  Named so that an
@@ -611,16 +610,9 @@ pub(crate) struct RawWorkspace {
     /// workspace root.
     #[serde(default, rename = "default-members")]
     pub(crate) default_members: Vec<String>,
-    /// Shared `[workspace.dependencies]` (normal-kind workspace
-    /// dependencies).
+    /// Shared `[workspace.dependencies]`, for every dependency kind.
     #[serde(default)]
     pub(crate) dependencies: BTreeMap<String, String>,
-    /// Shared `[workspace.dev-dependencies]`.
-    #[serde(default, rename = "dev-dependencies")]
-    pub(crate) dev_dependencies: BTreeMap<String, String>,
-    /// Shared `[workspace.build-dependencies]`.
-    #[serde(default, rename = "build-dependencies")]
-    pub(crate) build_dependencies: BTreeMap<String, String>,
     /// `[workspace]`-level language-standard defaults members opt
     /// into per field with `<field> = { workspace = true }`.  The
     /// marker form is not accepted here; the implementation fields
