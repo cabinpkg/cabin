@@ -24,23 +24,24 @@ pub(crate) struct RemoveArgs {
     #[arg(long)]
     pub dev: bool,
 
-    /// Path to the cabin.toml manifest.  Defaults to the manifest
-    /// discovered from the current directory.
+    /// Path to the cabin.toml manifest.  Defaults to the current
+    /// package's manifest.
     #[arg(long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
-    /// Workspace package-selection flags.  Inside a workspace, pass a
-    /// single `--package <name>` to choose which member's manifest to
-    /// edit.
+    /// Workspace package-selection flags.  Inside a workspace, a single
+    /// `--package <name>` chooses which member's manifest to edit; the
+    /// default is the package of the current directory.
     #[command(flatten)]
     pub workspace_selection: super::WorkspaceSelectionArgs,
 }
 
 pub(crate) fn remove(args: &RemoveArgs, reporter: Reporter) -> Result<()> {
-    let invocation = super::resolve_invocation_manifest(args.manifest_path.as_deref())?;
-    let manifest_path =
-        super::select_single_package_manifest(&invocation, &args.workspace_selection, "remove")?
-            .manifest_path;
+    let manifest_path = super::manifest_edit::selected_manifest(
+        args.manifest_path.as_deref(),
+        &args.workspace_selection,
+        "remove",
+    )?;
     let mut doc = super::manifest_edit::read_document(&manifest_path)?;
 
     let table = if args.dev {

@@ -185,6 +185,9 @@ The same flag bundle applies to `cabin build`, `cabin metadata`, `cabin resolve`
 
 ### Per-command notes
 
+- **`cabin add`** and **`cabin remove`** edit one manifest.  Without `--package` that is the current
+  package's: the manifest nearest to the current directory, up to the workspace root, or the one
+  `--manifest-path` names.  When that manifest has no `[package]` table, `--package` is required.
 - **`cabin metadata`** reports `workspace.members`, `workspace.default_members`,
   `workspace.excluded_members`, and `workspace.selected_packages`.  All four lists are sorted by
   package name (or path, for `excluded_members`) so the JSON shape is deterministic.

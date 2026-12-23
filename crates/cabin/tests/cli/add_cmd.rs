@@ -288,6 +288,85 @@ version = "0.1.0"
         .stderr(predicate::str::contains("--package"));
 }
 
+/// Without a selection, `cabin add` and `cabin remove` edit the package
+/// the current directory is in, which may be the root's own.
+#[test]
+fn add_and_remove_edit_the_current_workspace_package() {
+    let dir = TempDir::new().expect("tempdir");
+    let package = |name: &str| {
+        format!(
+            r#"[package]
+name = "{name}"
+version = "0.1.0"
+"#
+        )
+    };
+    let workspace = "\n[workspace]\nmembers = [\"packages/*\"]\n";
+    let root = package("root") + workspace;
+    dir.child("cabin.toml").write_str(&root).unwrap();
+    dir.child("docs").create_dir_all().unwrap();
+    for name in ["app", "util"] {
+        dir.child(format!("packages/{name}/cabin.toml"))
+            .write_str(&package(name))
+            .unwrap();
+        dir.child(format!("packages/{name}/src"))
+            .create_dir_all()
+            .unwrap();
+    }
+    let read = |path: &str| fs::read_to_string(dir.path().join(path)).unwrap();
+    let run = |cwd: &str, args: &[&str]| {
+        cabin()
+            .current_dir(dir.path().join(cwd))
+            .args(args)
+            .assert()
+    };
+    let added = "\n[dependencies]\n\"example/mathlib\" = \"^1\"\n";
+    for (cwd, manifest, before) in [
+        ("packages/app", "packages/app/cabin.toml", package("app")),
+        (
+            "packages/app/src",
+            "packages/app/cabin.toml",
+            package("app"),
+        ),
+        (".", "cabin.toml", root.clone()),
+        ("docs", "cabin.toml", root.clone()),
+    ] {
+        run(cwd, &["add", "example/mathlib@^1"]).success();
+        assert_eq!(read(manifest), format!("{before}{added}"), "add in {cwd}");
+        assert_eq!(read("packages/util/cabin.toml"), package("util"));
+        run(cwd, &["remove", "example/mathlib"]).success();
+        assert_eq!(read(manifest), before, "remove in {cwd}");
+    }
+
+    let named = ["add", "example/mathlib@^1", "--manifest-path"];
+    run(
+        "packages/app",
+        &[&named[..], &["../../cabin.toml"]].concat(),
+    )
+    .success();
+    assert_eq!(read("cabin.toml"), format!("{root}{added}"));
+
+    // A manifest that does not load is left alone.
+    let invalid = package("app").replace("0.1.0", "nope");
+    dir.child("invalid.toml").write_str(&invalid).unwrap();
+    run("docs", &[&named[..], &["../invalid.toml"]].concat())
+        .failure()
+        .stderr(predicate::str::contains("invalid version"));
+    assert_eq!(read("invalid.toml"), invalid);
+
+    // `--package` still picks another member, and a root without a
+    // package has no current one.
+    run("packages/app", &["add", "example/mathlib@^1", "-p", "util"]).success();
+    assert_eq!(
+        read("packages/util/cabin.toml"),
+        format!("{}{added}", package("util"))
+    );
+    dir.child("cabin.toml").write_str(workspace).unwrap();
+    run("docs", &["add", "example/mathlib@^1"])
+        .failure()
+        .stderr(predicate::str::contains("--package"));
+}
+
 #[test]
 fn add_targets_selected_workspace_member() {
     let dir = TempDir::new().expect("tempdir");
