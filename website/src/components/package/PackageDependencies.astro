@@ -65,7 +65,7 @@ const badgeLabels = (dependency: DependencyInfo): string[] =>
                                 const href = hrefFor(dependency);
                                 const labels = badgeLabels(dependency);
                                 return (
-                                    <li class="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-sm border border-line bg-night-raised px-3 py-2">
+                                    <li class="flex flex-wrap items-baseline wrap-anywhere gap-x-3 gap-y-1 rounded-sm border border-line bg-night-raised px-3 py-2">
                                         {href !== null ? (
                                             <a
                                                 href={href}
