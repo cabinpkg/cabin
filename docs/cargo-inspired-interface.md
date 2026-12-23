@@ -30,7 +30,7 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 | `cabin tree` | `cargo tree` | Resolved dependency tree |
 | [`cabin info`](metadata-tree-explain.md#cabin-info) | `cargo info` | Shows a package's version, license, libraries, and features from its manifest or registry entry, without downloading the archive |
 | `cabin explain` | (no direct analogue) | Typed answers about the resolved graph |
-| `cabin vendor` | `cargo vendor` | File-registry materialization |
+| [`cabin vendor`](vendoring-offline.md) | `cargo vendor` | Copies the locked registry closure into a file registry, from a local or an HTTP index |
 | `cabin package` | `cargo package` | Source-archive + canonical metadata |
 | `cabin publish` | `cargo publish` | Local file-registry publish; remote publish behind `-Z remote-registry` |
 | `cabin fmt` | `cargo fmt` | Formats workspace C/C++ sources with `clang-format` |
@@ -50,7 +50,7 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 | `--profile <name>` | Build profile | identical |
 | `-j`, `--jobs <N>` | Number of parallel jobs for the build backend | identical |
 | `--locked` / `--frozen` | Lockfile policy | same flags; what each requires of the lockfile is [Cabin's own](lockfile.md#commands) |
-| `--offline` | Forbid network access | identical |
+| `--offline` | Forbid network access | same flag; Cabin keeps no copy of an HTTP index, so [vendor](vendoring-offline.md) first and pass `--index-path` |
 | `--bin <name>` | Pick an `executable` to run (`cabin run`), or the executables to build, check, install, or remove (`cabin build` / `cabin check` / `cabin install` / `cabin uninstall`; repeatable) | matches Cargo's `cargo run --bin`; Cabin does *not* offer a Cargo-style `--target <name>` manifest-target selector on `cabin build` / `cabin test` (see below) |
 | `--test <name>` | Run only the named `test` target(s) (`cabin test`), or build or check them (`cabin build` / `cabin check`); repeatable | matches Cargo's `--test` |
 | `--example <name>` | Pick an `example` to run (`cabin run`), or the examples to build or check (`cabin build` / `cabin check`; repeatable) | matches Cargo's `--example` |

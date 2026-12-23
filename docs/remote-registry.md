@@ -53,9 +53,9 @@ hosted-registry index origin, `https://registry.cabinpkg.com`.  The default beha
 a config-supplied URL: `[source-replacement]` applies to it, `--offline` refuses it (pass
 `--index-path`, e.g. a `cabin vendor` output), and `--frozen` refuses a URL terminal.  It only
 ever materializes when the selected closure actually has versioned dependencies, so dependency-free
-projects never observe it - and it never applies to `cabin publish`, `cabin yank`, or
-`cabin vendor`, which keep requiring an explicitly named source (`cabin login` / `cabin logout` do
-fall back to it, since they manage credentials for exactly that hosted registry).  During the
+projects never observe it - and it never applies to `cabin publish` or `cabin yank`, which keep
+requiring an explicitly named source (`cabin login` / `cabin logout` do fall back to it, since they
+manage credentials for exactly that hosted registry).  During the
 private alpha, a project that needs the default registry fails with the
 [private-alpha refusal](#error-envelope) unless the caller is admitted.
 

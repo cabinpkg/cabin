@@ -87,6 +87,7 @@ pub struct HttpIndex {
     /// Set when the registry declares `dl`.
     download: Option<Download>,
     client: HttpClient,
+    keep_documents: bool,
 }
 
 impl HttpIndex {
@@ -152,7 +153,15 @@ impl HttpIndex {
             api: config.api,
             download,
             client,
+            keep_documents: false,
         })
+    }
+
+    /// Whether each entry fetched keeps its [`IndexEntry::document`].
+    #[must_use]
+    pub fn keep_documents(mut self, keep: bool) -> Self {
+        self.keep_documents = keep;
+        self
     }
 
     /// The client the index reads through, for the downloads that
@@ -213,15 +222,14 @@ impl HttpIndex {
         ensure_path_safe(name.as_str())?;
         let package_url = self.package_url(name.as_str())?;
         let body = self.client.get_bytes(package_url.as_str(), name.as_str())?;
-        let body_str =
-            std::str::from_utf8(&body).map_err(|err| IndexHttpError::InvalidMetadata {
-                name: name.as_str().to_owned(),
-                message: format!("response body is not valid UTF-8: {err}"),
-            })?;
+        let body = String::from_utf8(body).map_err(|err| IndexHttpError::InvalidMetadata {
+            name: name.as_str().to_owned(),
+            message: format!("response body is not valid UTF-8: {err}"),
+        })?;
 
         let resolver = make_source_resolver(package_url, self.download.as_ref());
         let context = SourceContext::HttpUrl(&resolver);
-        let entry = cabin_index::parse_package_entry(body_str, Some(name.as_str()), &context, None)
+        let mut entry = cabin_index::parse_package_entry(&body, Some(name.as_str()), &context, None)
             .map_err(|err| match err {
                 IndexError::Json { error, .. } => IndexHttpError::InvalidMetadata {
                     name: name.as_str().to_owned(),
@@ -237,6 +245,7 @@ impl HttpIndex {
                 },
                 other => IndexHttpError::Index(other),
             })?;
+        entry.document = self.keep_documents.then_some(body);
         Ok(entry)
     }
 
@@ -1314,6 +1323,7 @@ mod tests {
             api: None,
             download: None,
             client: HttpClient::new(),
+            keep_documents: false,
         };
         let url = idx.package_url("fmt").unwrap();
         assert_eq!(url.as_str(), "http://localhost/registry/packages/fmt.json");

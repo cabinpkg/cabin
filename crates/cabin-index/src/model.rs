@@ -30,6 +30,11 @@ pub struct IndexEntry {
     pub name: PackageName,
     /// Versions, keyed for fast lookup and deterministic iteration.
     pub versions: BTreeMap<semver::Version, VersionMetadata>,
+    /// The JSON document the entry was read from, when the index was
+    /// opened to keep it (`keep_documents`).  A caller that copies
+    /// package metadata copies this one: read again, the document
+    /// could describe another state of the registry.
+    pub document: Option<String>,
 }
 
 impl IndexEntry {

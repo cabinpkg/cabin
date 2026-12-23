@@ -43,6 +43,7 @@ pub fn walk_dependencies<E>(
             let entry = entry.unwrap_or_else(|| IndexEntry {
                 name: name.clone(),
                 versions: BTreeMap::new(),
+                document: None,
             });
             for meta in entry.versions.values().filter(|meta| !meta.yanked) {
                 wave.extend(
