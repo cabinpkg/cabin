@@ -28,8 +28,7 @@ use crate::cli::build_prep::{
     DevActivation, WorkspacePipelineArgs, build_prepared, prepare_workspace,
 };
 use crate::cli::{
-    ToolchainSelectionArgs, WorkspaceSelectionArgs, build_workspace_selection,
-    resolve_invocation_manifest,
+    ToolchainSelectionArgs, WorkspaceSelectionArgs, build_workspace_selection, resolve_invocation,
 };
 use crate::plural;
 
@@ -192,9 +191,10 @@ pub(crate) fn test(
         // fast path too: a malformed CABIN_NET_OFFLINE must fail
         // the run even when there is nothing to build.
         crate::cli::config::effective_offline(args.offline)?;
-        let manifest_path = resolve_invocation_manifest(args.manifest_path.as_deref())?;
-        let workspace_selection = build_workspace_selection(&args.workspace_selection);
-        let skeleton = cabin_workspace::load_workspace(&manifest_path)?;
+        let invocation = resolve_invocation(args.manifest_path.as_deref())?;
+        let workspace_selection =
+            invocation.scope(build_workspace_selection(&args.workspace_selection))?;
+        let skeleton = cabin_workspace::load_workspace(&invocation.manifest_path)?;
         let skeleton_selection =
             cabin_workspace::resolve_package_selection(&skeleton, &workspace_selection)?;
         if select_targets_of_kind(

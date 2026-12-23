@@ -20,7 +20,7 @@ pub mod standards;
 #[vstd::prelude::verus_verify]
 pub mod topo;
 
-pub use discovery::{DiscoveredManifest, discover_workspace_root};
+pub use discovery::{DiscoveredManifest, discover_manifest};
 pub use error::WorkspaceError;
 pub use graph::{
     DependencyEdge, PackageGraph, PackageKind, RootSettings, WorkspacePackage,

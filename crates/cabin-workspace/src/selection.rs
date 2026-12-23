@@ -20,6 +20,7 @@ pub use dev::{dev_primaries, needs_dev};
 
 /// Selection mode the user requested.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub enum SelectionMode {
     /// Default behavior:
     ///
@@ -44,6 +45,7 @@ pub enum SelectionMode {
 /// User-facing selection request, before validation against any
 /// concrete graph.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct PackageSelection {
     pub mode: SelectionMode,
     /// Packages to drop from the resolved selection.  Only valid in
@@ -69,6 +71,25 @@ pub struct ResolvedSelection {
 }
 
 verus! {
+
+impl PackageSelection {
+    /// The selection made inside the workspace member `member`: that
+    /// member, unless a flag picks packages.
+    #[must_use]
+    pub fn inside_member(self, member: String) -> (selection: Self)
+        ensures
+            selection.exclude == self.exclude,
+            self.mode is CurrentPackage ==> (selection.mode matches SelectionMode::ExplicitPackages(names)
+                && names@ == seq![member]),
+            !(self.mode is CurrentPackage) ==> selection.mode == self.mode,
+    {
+        let mode = match self.mode {
+            SelectionMode::CurrentPackage => SelectionMode::ExplicitPackages(vec![member]),
+            mode => mode,
+        };
+        PackageSelection { mode, exclude: self.exclude }
+    }
+}
 
 impl ResolvedSelection {
     fn covers(&self, primaries: &[usize]) -> (covers: bool)

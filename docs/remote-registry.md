@@ -632,9 +632,9 @@ Client-side behavior:
   whole batch, which is what lets a [trusted-publishing](#publishing-from-github-actions) run
   exchange one OIDC token however many packages it publishes, and another only when the batch
   outlasts that token.  What makes that
-  consolidation safe: each member's registry resolves through its **own** effective config
-  (including any `[source-replacement]` hop), and unless every member resolves the same remote
-  index URL - byte-for-byte; spelling variants of one origin do not agree - the batch refuses
+  consolidation safe: each package's registry resolves through its **own** effective config (inside
+  a workspace, the root's; any `[source-replacement]` hop included), and unless every member
+  resolves the same remote index URL - byte-for-byte; spelling variants of one origin do not agree - the batch refuses
   before staging, credentials, or any connection, naming the first two members that disagree.  A
   batch mixing a remote member with one that resolves no remote index (a local or absent registry
   source) is refused the same way, and the consolidated registry counts as

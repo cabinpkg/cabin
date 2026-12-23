@@ -160,8 +160,8 @@ pub(crate) fn install(
         };
         // A workspace member is built as its workspace builds it: with
         // what it inherits, and the workspace's lockfile.
-        let manifest_path = cabin_workspace::discover_workspace_root(&dir)?
-            .map_or(package_manifest, |root| root.manifest_path);
+        let manifest_path = cabin_workspace::discover_manifest(&dir)?
+            .map_or(package_manifest, |found| found.manifest_path);
         (
             manifest_path,
             package.name.as_str().to_owned(),

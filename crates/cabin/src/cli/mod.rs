@@ -393,7 +393,7 @@ pub(crate) enum Command {
     Uninstall(crate::cli::install::UninstallArgs),
     /// Run the tests of a local package.
     ///
-    /// Builds the workspace's `test` targets and executes
+    /// Builds the selected packages' `test` targets and executes
     /// each one with a deterministic per-test `CABIN_*`
     /// environment overlay.  Arguments after `--` are forwarded
     /// verbatim to every test executable.
@@ -486,12 +486,12 @@ pub(crate) enum Command {
     Yank(crate::cli::yank::YankArgs),
     /// Format codes using clang-format.
     ///
-    /// Walks the workspace's C/C++ sources and rewrites
+    /// Walks the selected packages' C/C++ sources and rewrites
     /// them in place using the user's `clang-format`.
     Fmt(crate::cli::fmt::FmtArgs),
     /// Run clang-tidy.
     ///
-    /// Drives `run-clang-tidy` over the workspace's C/C++
+    /// Drives `run-clang-tidy` over the selected packages' C/C++
     /// sources using the generated `compile_commands.json`.
     Tidy(crate::cli::tidy::TidyArgs),
     /// Generate shell completion scripts for the `cabin` CLI.
@@ -933,10 +933,10 @@ pub(crate) struct WorkspaceSelectionArgsForUpdate {
 /// Workspace package-selection flags shared across the commands
 /// that operate on a (possibly multi-member) workspace.
 ///
-/// Empty by default, in which case the documented "current
-/// package" fallback applies (single-package builds keep working
-/// unchanged; workspace builds use `[workspace.default-members]`
-/// if declared, otherwise every member).
+/// Empty by default, in which case the documented default selection
+/// applies: at the workspace root `[workspace.default-members]` if
+/// declared, otherwise every member.  [`Invocation::scope`] narrows that
+/// to one member for the commands that act on the current package.
 #[derive(Debug, Args, Default)]
 pub(crate) struct WorkspaceSelectionArgs {
     /// Operate on every workspace member, then apply `--exclude`.
@@ -1040,9 +1040,9 @@ pub(crate) struct PackageArgs {
     #[arg(long, value_name = "FORMAT", default_value = "human")]
     pub format: ResolveFormat,
 
-    /// Workspace package-selection flags.  In a workspace with
-    /// multiple members, `cabin package` requires a single
-    /// `--package <name>` selection.
+    /// Workspace package-selection flags.  At a workspace root that is
+    /// not a package itself, or that declares `default-members`,
+    /// `cabin package` requires a single `--package <name>` selection.
     #[command(flatten)]
     pub workspace_selection: WorkspaceSelectionArgs,
 }
@@ -1174,9 +1174,9 @@ pub(crate) struct PublishArgs {
     #[arg(long, value_name = "FORMAT", default_value = "human")]
     pub format: ResolveFormat,
 
-    /// Workspace package-selection flags.  In a workspace with
-    /// multiple members, `cabin publish` requires a single
-    /// `--package <name>` selection.
+    /// Workspace package-selection flags.  At a workspace root that is
+    /// not a package itself, or that declares `default-members`,
+    /// `cabin publish` requires a single `--package <name>` selection.
     #[command(flatten)]
     pub workspace_selection: WorkspaceSelectionArgs,
 }
@@ -1442,31 +1442,104 @@ pub(crate) fn build_selection_request(
     }
 }
 
-/// Resolve the manifest the user is operating on.  When the
-/// user did not pass `--manifest-path` (the option is `None`), walk
-/// upward from the current directory looking for a workspace root
-/// and prefer it.  When the user passed `--manifest-path`
-/// explicitly - even with the value `cabin.toml` - the supplied
-/// path is honored as-is so callers can intentionally target a
-/// specific manifest from any directory.
-pub(crate) fn resolve_invocation_manifest(args_path: Option<&Path>) -> Result<PathBuf> {
+/// What an invocation is about.
+pub(crate) struct Invocation {
+    /// The manifest to load: the workspace root's, or that of a package
+    /// outside any workspace.
+    pub manifest_path: PathBuf,
+    /// The manifest of the workspace member the invocation is inside,
+    /// or that `--manifest-path` names.
+    pub member: Option<PathBuf>,
+}
+
+impl Invocation {
+    /// The manifest of the package the invocation is about.
+    pub(crate) fn current_manifest(&self) -> &Path {
+        self.member.as_deref().unwrap_or(&self.manifest_path)
+    }
+
+    /// `selection` for a command that acts on the current package.
+    ///
+    /// The choice is [`cabin_workspace::PackageSelection::inside_member`]'s.
+    /// It assumes that the member's manifest still gives the name under
+    /// which the workspace loads it, which
+    /// `a_command_inside_a_member_acts_on_that_member` covers.
+    pub(crate) fn scope(
+        &self,
+        selection: cabin_workspace::PackageSelection,
+    ) -> Result<cabin_workspace::PackageSelection> {
+        let Some(member) = &self.member else {
+            return Ok(selection);
+        };
+        Ok(match cabin_manifest::load_manifest(member)?.package {
+            Some(package) => selection.inside_member(package.name.as_str().to_owned()),
+            None => selection,
+        })
+    }
+}
+
+/// Resolve what the user is operating on: the workspace root above the
+/// current directory, or above the package whose manifest
+/// `--manifest-path` names, and else that package alone.
+///
+/// When discovery refuses the root above a named manifest, the package
+/// is loaded without a workspace, so that a manifest planted in a shared
+/// directory cannot take away the way past it.
+///
+/// The choice rests on [`cabin_workspace::discover_manifest`], which
+/// Verus has no model of.  `a_command_inside_a_member_acts_on_that_member`
+/// and the tests after it cover each outcome.
+pub(crate) fn resolve_invocation(args_path: Option<&Path>) -> Result<Invocation> {
     let cwd = std::env::current_dir().context("failed to determine current directory")?;
-    match args_path {
-        Some(path) => {
-            if path.is_absolute() {
-                Ok(path.to_path_buf())
-            } else {
-                Ok(cwd.join(path))
+    let Some(path) = args_path else {
+        return Ok(match cabin_workspace::discover_manifest(&cwd)? {
+            Some(found) => Invocation {
+                manifest_path: found.manifest_path,
+                member: found.member,
+            },
+            None => Invocation {
+                manifest_path: cwd.join(MANIFEST_FILENAME),
+                member: None,
+            },
+        });
+    };
+    let path = cwd.join(path);
+    // Canonical, so the walk visits the directory's real ancestors.
+    if path.ends_with(MANIFEST_FILENAME)
+        && let Some(dir) = path.parent()
+        && let Ok(dir) = cabin_fs::canonicalize(dir)
+    {
+        use cabin_workspace::WorkspaceError::{
+            NestedWorkspaceDiscovery, UnclaimedPackage, UntrustedWorkspaceRoot,
+        };
+        match cabin_workspace::discover_manifest(&dir) {
+            Ok(Some(found))
+                if found.member.as_deref().and_then(Path::parent) == Some(dir.as_path()) =>
+            {
+                return Ok(Invocation {
+                    manifest_path: found.manifest_path,
+                    member: found.member,
+                });
             }
-        }
-        None => {
-            if let Some(found) = cabin_workspace::discover_workspace_root(&cwd)? {
-                Ok(found.manifest_path)
-            } else {
-                Ok(cwd.join(MANIFEST_FILENAME))
-            }
+            Ok(_)
+            | Err(
+                NestedWorkspaceDiscovery { .. }
+                | UnclaimedPackage { .. }
+                | UntrustedWorkspaceRoot { .. },
+            ) => {}
+            Err(error) => return Err(error.into()),
         }
     }
+    Ok(Invocation {
+        manifest_path: path,
+        member: None,
+    })
+}
+
+/// The manifest to load, for a command that acts on the whole workspace
+/// unless a flag picks packages.
+pub(crate) fn resolve_invocation_manifest(args_path: Option<&Path>) -> Result<PathBuf> {
+    Ok(resolve_invocation(args_path)?.manifest_path)
 }
 
 /// Convert CLI workspace-selection flags into a
@@ -1560,8 +1633,7 @@ pub(crate) fn enabled_optional_deps_by_package(
 struct SinglePackage {
     manifest_path: PathBuf,
     /// The manifest whose `.cabin/config.toml` applies: the workspace
-    /// root's for a member that `--package` selects, else the
-    /// package's own.
+    /// root's, or the package's own outside a workspace.
     root_manifest: PathBuf,
     /// `None` for a standalone manifest path: `cabin-package`'s own
     /// validator decides what to do with any unresolved workspace
@@ -1576,18 +1648,20 @@ struct SinglePackage {
 }
 
 /// Pick the single package manifest path that `cabin add` /
-/// `remove` / `package` / `publish` should operate on.  When the
-/// invocation manifest is a workspace root, the user must supply
-/// exactly one explicit `--package <name>` selection.  Otherwise the
-/// invocation manifest is the package, and workspace-selection flags
-/// are rejected.
+/// `remove` / `package` / `publish` should operate on.  In a
+/// workspace that is the one `--package <name>` selects, or the
+/// member the invocation is inside, which at the workspace root is the
+/// root's own package unless `default-members` is declared; without one
+/// the flag is required.  Outside a workspace the invocation manifest is
+/// the package, and workspace-selection flags are rejected.
 fn select_single_package_manifest(
-    invocation: &Path,
+    invocation: &Invocation,
     selection: &WorkspaceSelectionArgs,
     command: &'static str,
 ) -> Result<SinglePackage> {
-    let parsed = cabin_manifest::load_manifest(invocation)
-        .with_context(|| format!("failed to load manifest at {}", invocation.display()))?;
+    let manifest_path = &invocation.manifest_path;
+    let parsed = cabin_manifest::load_manifest(manifest_path)
+        .with_context(|| format!("failed to load manifest at {}", manifest_path.display()))?;
     if parsed.workspace.is_none() {
         if !selection.is_empty() {
             bail!(
@@ -1595,8 +1669,8 @@ fn select_single_package_manifest(
             );
         }
         return Ok(SinglePackage {
-            manifest_path: invocation.to_path_buf(),
-            root_manifest: invocation.to_path_buf(),
+            manifest_path: manifest_path.clone(),
+            root_manifest: manifest_path.clone(),
             resolved_project: None,
             workspace_dep_requirements: cabin_core::WorkspaceDepRequirements::default(),
         });
@@ -1612,20 +1686,21 @@ fn select_single_package_manifest(
             }
         }
     }
-    if selection.package.len() != 1 || selection.workspace || selection.default_members {
-        bail!(
+    let scoped = invocation.scope(build_workspace_selection(selection))?;
+    let name = match &scoped.mode {
+        cabin_workspace::SelectionMode::ExplicitPackages(names) if names.len() == 1 => &names[0],
+        _ => bail!(
             "`cabin {command}` requires a single `--package <name>` selection inside a workspace; use `--package <name>` to pick the package to {command}"
-        );
-    }
-    if !selection.exclude.is_empty() {
+        ),
+    };
+    if !scoped.exclude.is_empty() {
         bail!(
             "`--exclude` is not valid for `cabin {command}`; pass exactly one `--package <name>`"
         );
     }
     // The callers only need to identify the selected workspace
     // member.
-    let graph = cabin_workspace::load_workspace(invocation)?;
-    let name = &selection.package[0];
+    let graph = cabin_workspace::load_workspace(manifest_path)?;
     let idx = graph
         .index_of(name)
         .ok_or_else(|| anyhow::anyhow!("package `{name}` is not a member of this workspace"))?;
@@ -1634,7 +1709,7 @@ fn select_single_package_manifest(
     }
     Ok(SinglePackage {
         manifest_path: graph.packages[idx].manifest_path.clone(),
-        root_manifest: invocation.to_path_buf(),
+        root_manifest: manifest_path.clone(),
         resolved_project: Some(graph.packages[idx].package.clone()),
         workspace_dep_requirements,
     })

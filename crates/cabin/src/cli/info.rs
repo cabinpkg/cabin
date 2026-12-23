@@ -81,12 +81,9 @@ pub(crate) fn info(args: &InfoArgs, reporter: Reporter) -> Result<()> {
         .transpose()?;
 
     let manifest = super::resolve_invocation_manifest(args.manifest_path.as_deref())?;
-    // Below a package its configuration decides which registry may learn
-    // the name.  Without it, fail as other commands do there.
-    let in_package = std::env::current_dir()?
-        .ancestors()
-        .any(|dir| dir.join(super::MANIFEST_FILENAME).is_file());
-    let workspace = if args.manifest_path.is_some() || in_package {
+    // In a package its configuration decides which registry may learn
+    // the name.
+    let workspace = if args.manifest_path.is_some() || manifest.is_file() {
         let mut workspace = super::workspace_prep::load_workspace_and_patches(&manifest, false)?;
         if workspace.graph.index_of(name.as_str()).is_none() {
             // The path dependencies of tests are local too.  Commands run

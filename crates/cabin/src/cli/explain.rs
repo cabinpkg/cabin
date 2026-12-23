@@ -16,8 +16,8 @@ use clap::{Args, Subcommand};
 use crate::cli::{
     ConfigSelectionArgs, ResolveFormat, ToolchainSelectionArgs, WorkspaceSelectionArgs,
     build_selection_request, build_workspace_selection, compiler_wrapper_override_from_args,
-    compute_feature_resolution, lockfile_path_for, read_optional_lockfile,
-    resolve_invocation_manifest, workspace_compiler_wrapper_settings,
+    compute_feature_resolution, lockfile_path_for, read_optional_lockfile, resolve_invocation,
+    workspace_compiler_wrapper_settings,
 };
 
 #[derive(Debug, Args)]
@@ -100,8 +100,10 @@ pub(crate) fn explain(
     args: &ExplainArgs,
     reporter: crate::cli::term_verbosity::Reporter,
 ) -> Result<()> {
-    let manifest_path = resolve_invocation_manifest(args.manifest_path.as_deref())?;
-    let explain_selection = build_workspace_selection(&args.workspace_selection);
+    let invocation = resolve_invocation(args.manifest_path.as_deref())?;
+    let explain_selection =
+        invocation.scope(build_workspace_selection(&args.workspace_selection))?;
+    let manifest_path = invocation.manifest_path;
     let crate::cli::workspace_prep::WorkspacePrep {
         effective_config,
         active_patches,

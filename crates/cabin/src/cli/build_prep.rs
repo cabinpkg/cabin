@@ -602,7 +602,7 @@ pub(crate) fn prepare_workspace_with(
     candidates: Option<&super::resolve::Candidates<'_>>,
     reporter: Reporter,
 ) -> Result<PreparedWorkspace> {
-    let manifest_path = super::resolve_invocation_manifest(args.manifest_path)?;
+    let invocation = super::resolve_invocation(args.manifest_path)?;
     let platform = args.toolchain.platform();
 
     // First-pass load: needed to detect versioned dependencies
@@ -610,7 +610,9 @@ pub(crate) fn prepare_workspace_with(
     // also surfaces manifest / workspace errors before we touch
     // the index.
     let offline = super::config::effective_offline(args.offline)?;
-    let workspace_selection = super::build_workspace_selection(args.workspace_selection);
+    let workspace_selection =
+        invocation.scope(super::build_workspace_selection(args.workspace_selection))?;
+    let manifest_path = invocation.manifest_path;
     let include_dev = matches!(args.dev, DevActivation::SelectedPrimaries);
     let super::workspace_prep::WorkspacePrep {
         effective_config,

@@ -82,12 +82,15 @@ pub(crate) struct FmtArgs {
 
 /// Entry point invoked by the top-level dispatcher.
 pub(crate) fn fmt(args: &FmtArgs, reporter: Reporter) -> Result<ExitCode> {
-    let manifest_path = crate::cli::resolve_invocation_manifest(args.manifest_path.as_deref())?;
-    let graph = cabin_workspace::load_workspace(&manifest_path)?;
+    let invocation = crate::cli::resolve_invocation(args.manifest_path.as_deref())?;
+    let graph = cabin_workspace::load_workspace(&invocation.manifest_path)?;
     let effective_config = crate::cli::config::load_effective_config(&graph)?;
 
-    let workspace_selection =
-        package_selection_from_flags(args.workspace, &args.package, args.default_members);
+    let workspace_selection = invocation.scope(package_selection_from_flags(
+        args.workspace,
+        &args.package,
+        args.default_members,
+    ))?;
     let resolved_selection =
         cabin_workspace::resolve_package_selection(&graph, &workspace_selection)?;
 

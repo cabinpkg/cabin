@@ -1,11 +1,10 @@
 //! Workspace root discovery.
 //!
-//! `cabin` commands are usually run from inside a workspace.  When
-//! `--manifest-path` is absent, the CLI walks upward from the current
-//! directory looking for a `cabin.toml` that contains a `[workspace]`
-//! table.  When one is found, commands behave as if they had been
-//! invoked against that root manifest; otherwise they use
-//! `./cabin.toml`.
+//! `cabin` commands are usually run from inside a workspace.  The CLI
+//! walks upward from the current directory, or from the directory of
+//! the manifest `--manifest-path` names, looking for a `cabin.toml`
+//! that contains a `[workspace]` table.  When one is found, commands
+//! load that root manifest; otherwise they load the nearest package's.
 //!
 //! This module is filesystem-only - it never touches the network.  The
 //! caller decides whether to honor the discovered workspace or fall
@@ -18,20 +17,26 @@ use cabin_manifest::{ParsedManifest, WorkspaceTable};
 use crate::error::WorkspaceError;
 use crate::loader::{canonicalize, expand_workspace_members};
 
-/// Result of [`discover_workspace_root`].
+/// Result of [`discover_manifest`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveredManifest {
-    /// Absolute path to the workspace's `cabin.toml`.
+    /// Absolute path to the `cabin.toml` to load: the workspace root's,
+    /// or that of a package outside any workspace.
     pub manifest_path: PathBuf,
     /// Directory containing `manifest_path`.
-    pub workspace_dir: PathBuf,
+    pub root_dir: PathBuf,
+    /// The manifest of the package `start` belongs to, when that is a
+    /// workspace member.  For the root's own package it is unset if the
+    /// workspace declares `default-members`, which then say what a
+    /// command at the root acts on.
+    pub member: Option<PathBuf>,
 }
 
-/// Walk upward from `start` looking for a `cabin.toml` whose root
-/// `[workspace]` table is present.  Returns `Ok(Some(_))` when a
-/// single workspace root is found and honored, `Ok(None)` when the
-/// walk reaches the filesystem root without finding one (or the only
-/// root `exclude`s the package the walk started in), and a
+/// Walk upward from `start` looking for the `cabin.toml` to load.
+/// That is the workspace root's when a single root is found and
+/// honored, and otherwise (no root, or the only one `exclude`s the
+/// package) the manifest nearest to `start`.  Returns `Ok(None)` when
+/// the walk finds no manifest at all, and a
 /// [`WorkspaceError::NestedWorkspaceDiscovery`] error when the
 /// walk finds two or more `[workspace]`-bearing manifests
 /// stacked above `start`.  Manifest parse errors are surfaced as
@@ -41,25 +46,34 @@ pub struct DiscoveredManifest {
 /// `--manifest-path`) so a command run inside a nested workspace never
 /// silently operates on the outer one, or vice versa.
 ///
-/// A root found above `start` is the trust boundary for every setting
-/// discovery applies on the user's behalf (`[toolchain]`, `[patch]`,
-/// the root's `.cabin/config.toml`).  Unless `start` is the root's own
-/// directory, the root is honored only when it passes
-/// `root_trusted` against the nearest package manifest (or `start` when
-/// no package manifest lies between them) and, when such a package
-/// exists, lists it as a member (`root_claims_package`).  Otherwise an
-/// ancestor another user can write to - `/tmp`, a shared mount - could
-/// plant a root whose toolchain runs for every package below it.
+/// A manifest found above `start` is the trust boundary for every
+/// setting discovery applies on the user's behalf (`[toolchain]`,
+/// `[patch]`, the `.cabin/config.toml` beside it).  Unless `start` is
+/// its own directory, the nearest manifest is honored only when it
+/// passes `root_trusted` against `start`, and a root above it only when
+/// it passes against that manifest and lists it as a member
+/// (`root_claims_package`).  Otherwise an ancestor another user can
+/// write to - `/tmp`, a shared mount - could plant a manifest whose
+/// toolchain runs for everything below it.  A root above the nearest
+/// manifest that fails the check does not count as one, so it cannot
+/// hide or nest a root that passes.
 ///
 /// Discovery stays a pure filesystem walk: no network, no
 /// symlink follow beyond what the OS already does for
 /// `Path::is_file`, and a stop at the filesystem root.
 ///
+/// The outcome rests on which files exist, who owns them and what the
+/// TOML parser reads, none of which Verus has a model of.  It assumes
+/// that no trusted file changes during the walk; the tests below cover
+/// each outcome.
+///
 /// # Errors
 /// Returns [`WorkspaceError::NestedWorkspaceDiscovery`] when two or
 /// more `[workspace]`-bearing manifests are stacked above `start`,
-/// [`WorkspaceError::UntrustedWorkspaceRoot`] when the only root fails
-/// the owner, mode, link-count, or symlink check,
+/// [`WorkspaceError::UntrustedWorkspaceRoot`] when the first manifest
+/// above a `start` without one fails the owner, mode, link-count, or
+/// symlink check, or every root above the nearest manifest does
+/// (counting files that do not parse),
 /// [`WorkspaceError::UnclaimedPackage`] when it does not list the
 /// nearest package as a member, and propagates [`WorkspaceError::Manifest`] from
 /// `parse_manifest` when an encountered `cabin.toml` fails to parse.
@@ -72,7 +86,7 @@ pub struct DiscoveredManifest {
 /// `Option`s are always `Some`, and `nearest` is set whenever `found`
 /// is non-empty.
 #[tracing::instrument(level = "debug", skip_all)]
-pub fn discover_workspace_root(start: &Path) -> Result<Option<DiscoveredManifest>, WorkspaceError> {
+pub fn discover_manifest(start: &Path) -> Result<Option<DiscoveredManifest>, WorkspaceError> {
     let mut current = start.to_path_buf();
     if current.is_relative()
         && let Ok(abs) = std::env::current_dir().map(|cwd| cwd.join(&current))
@@ -84,19 +98,43 @@ pub fn discover_workspace_root(start: &Path) -> Result<Option<DiscoveredManifest
     // The manifest nearest to `start`, root or not: the package the
     // invocation belongs to when it is not a root itself.
     let mut nearest: Option<PathBuf> = None;
+    // The first root (or manifest that does not parse) above `nearest`
+    // that another user could have put there.  It is an error only when
+    // the walk finds no other root: it must not hide one.
+    let mut refused: Option<WorkspaceError> = None;
     loop {
         let candidate = current.join("cabin.toml");
         if candidate.is_file() {
-            let parsed = parse_manifest(&candidate)?;
-            nearest.get_or_insert_with(|| candidate.clone());
-            if let Some(workspace) = parsed.workspace {
-                found.push((
-                    DiscoveredManifest {
-                        manifest_path: candidate,
-                        workspace_dir: current.clone(),
-                    },
-                    workspace,
-                ));
+            let parsed = parse_manifest(&candidate);
+            let anchor = nearest.as_ref().unwrap_or(&start);
+            if current == start || root_trusted(&candidate, anchor) {
+                let parsed = parsed?;
+                nearest.get_or_insert_with(|| candidate.clone());
+                if let Some(workspace) = parsed.workspace {
+                    let root_is_member =
+                        parsed.package.is_some() && workspace.default_members.is_empty();
+                    found.push((
+                        DiscoveredManifest {
+                            member: root_is_member.then(|| candidate.clone()),
+                            manifest_path: candidate,
+                            root_dir: current.clone(),
+                        },
+                        workspace,
+                    ));
+                }
+            } else {
+                let untrusted = WorkspaceError::UntrustedWorkspaceRoot {
+                    path: anchor.clone(),
+                    root: candidate,
+                };
+                // Nothing says yet which package this is about, and what
+                // is trusted next would be trusted on this one's behalf.
+                if nearest.is_none() {
+                    return Err(untrusted);
+                }
+                if !matches!(&parsed, Ok(package) if package.workspace.is_none()) {
+                    refused.get_or_insert(untrusted);
+                }
             }
         }
         match current.parent() {
@@ -107,28 +145,22 @@ pub fn discover_workspace_root(start: &Path) -> Result<Option<DiscoveredManifest
         }
     }
     match found.as_slice() {
-        [] => Ok(None),
+        [] => match refused {
+            Some(refused) => Err(refused),
+            None => Ok(nearest.map(lone_package)),
+        },
         [_only] => {
             let (root, workspace) = found.into_iter().next().unwrap();
             let nearest = nearest.unwrap();
-            if root.workspace_dir == start {
-                return Ok(Some(root));
-            }
-            let nearest_is_root = nearest == root.manifest_path;
-            // The package the invocation belongs to, or the start
-            // directory itself when no package manifest lies between
-            // it and the root.
-            let anchor = if nearest_is_root { &start } else { &nearest };
-            if !root_trusted(&root.manifest_path, anchor)? {
-                return Err(WorkspaceError::UntrustedWorkspaceRoot {
-                    path: anchor.clone(),
-                    root: root.manifest_path,
-                });
-            }
-            if nearest_is_root || root_claims_package(&root, &workspace, &nearest)? {
+            if nearest == root.manifest_path {
                 Ok(Some(root))
+            } else if root_claims_package(&root, &workspace, &nearest)? {
+                Ok(Some(DiscoveredManifest {
+                    member: Some(nearest),
+                    ..root
+                }))
             } else {
-                Ok(None)
+                Ok(Some(lone_package(nearest)))
             }
         }
         _ => {
@@ -145,6 +177,15 @@ pub fn discover_workspace_root(start: &Path) -> Result<Option<DiscoveredManifest
     }
 }
 
+/// The package manifest `package`, to be loaded without a workspace.
+fn lone_package(package: PathBuf) -> DiscoveredManifest {
+    DiscoveredManifest {
+        root_dir: package.parent().unwrap_or(&package).to_path_buf(),
+        manifest_path: package,
+        member: None,
+    }
+}
+
 /// Whether `root`, found above the package manifest `package`, claims
 /// it: `Ok(true)` when the root lists the package as a member,
 /// `Ok(false)` when the root `exclude`s it (the package builds
@@ -156,13 +197,12 @@ fn root_claims_package(
     workspace: &WorkspaceTable,
     package: &Path,
 ) -> Result<bool, WorkspaceError> {
-    let members =
-        expand_workspace_members(&root.workspace_dir, &workspace.members, &workspace.exclude)?;
+    let members = expand_workspace_members(&root.root_dir, &workspace.members, &workspace.exclude)?;
     let canonical_package = canonicalize(package)?;
     if members.included.contains(&canonical_package) {
         return Ok(true);
     }
-    let root_dir = canonicalize(&root.workspace_dir)?;
+    let root_dir = canonicalize(&root.root_dir)?;
     let excluded = members
         .excluded
         .iter()
@@ -178,10 +218,16 @@ fn root_claims_package(
 }
 
 /// Whether the root manifest `root_manifest` may be trusted on behalf
-/// of `anchor` (the nearest package manifest, or the start directory):
-/// the manifest itself - not a symlink target, which another user could
-/// point at a file the anchor's owner does own - and its directory have
-/// the anchor's owner, the manifest has a single link (a hard link is
+/// of `anchor` (the nearest package manifest, or the start directory).
+/// Something that cannot be inspected may not: an error here would let
+/// whoever planted it stop every command below it.
+fn root_trusted(root_manifest: &Path, anchor: &Path) -> bool {
+    private_to_owner(root_manifest, anchor).unwrap_or(false)
+}
+
+/// The checks behind [`root_trusted`]: the manifest itself - not a
+/// symlink target, which another user could point at a file the
+/// anchor's owner does own - and its directory have the anchor's owner, the manifest has a single link (a hard link is
 /// the same borrowing trick on hosts that allow linking to another
 /// user's file), and neither is world-writable, so no other user could
 /// have planted, edited or swapped the entry (`/tmp` and shared drop
@@ -192,16 +238,13 @@ fn root_claims_package(
 /// (a link into a shared directory would pass every check above while
 /// another user swaps the file it resolves to).
 #[cfg(unix)]
-fn root_trusted(root_manifest: &Path, anchor: &Path) -> Result<bool, WorkspaceError> {
+fn private_to_owner(root_manifest: &Path, anchor: &Path) -> std::io::Result<bool> {
     use std::fs::Metadata;
     use std::os::unix::fs::MetadataExt;
     let lstat = |path: &Path| match std::fs::symlink_metadata(path) {
         Ok(meta) => Ok(Some(meta)),
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(WorkspaceError::Io {
-            path: path.to_path_buf(),
-            source,
-        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     };
     let Some(anchor) = lstat(anchor)? else {
         return Ok(false);
@@ -242,7 +285,7 @@ fn root_trusted(root_manifest: &Path, anchor: &Path) -> Result<bool, WorkspaceEr
 /// There is no mode-bit or link-count analogue: a file the anchor's owner
 /// owns but whose DACL lets other users write it is still trusted.
 #[cfg(windows)]
-fn root_trusted(root_manifest: &Path, anchor: &Path) -> Result<bool, WorkspaceError> {
+fn private_to_owner(root_manifest: &Path, anchor: &Path) -> std::io::Result<bool> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use std::ptr::null_mut;
@@ -256,20 +299,16 @@ fn root_trusted(root_manifest: &Path, anchor: &Path) -> Result<bool, WorkspaceEr
     // junction, and its owner SID's bytes, empty when it has none.
     // One handle answers both, so the entry cannot be swapped in between.
     let lstat = |path: &Path| {
-        let io = |source| WorkspaceError::Io {
-            path: path.to_path_buf(),
-            source,
-        };
         let file = match std::fs::OpenOptions::new()
             .access_mode(READ_CONTROL)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
             .open(path)
         {
             Ok(file) => file,
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(source) => return Err(io(source)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
         };
-        let symlink = file.metadata().map_err(io)?.file_type().is_symlink();
+        let symlink = file.metadata()?.file_type().is_symlink();
         let mut owner = null_mut();
         let mut descriptor = null_mut();
         // SAFETY: the handle is open with READ_CONTROL, which reading the
@@ -288,7 +327,7 @@ fn root_trusted(root_manifest: &Path, anchor: &Path) -> Result<bool, WorkspaceEr
                 &raw mut descriptor,
             );
             if status != ERROR_SUCCESS {
-                return Err(io(std::io::Error::from_raw_os_error(status.cast_signed())));
+                return Err(std::io::Error::from_raw_os_error(status.cast_signed()));
             }
             let sid = if owner.is_null() {
                 Vec::new()
@@ -330,7 +369,7 @@ const EVERYONE_SID: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
 #[cfg(any(windows, test))]
 type OwnerEntry = Option<(bool, Vec<u8>)>;
 
-/// The decision behind the Windows `root_trusted`: every present entry
+/// The decision behind the Windows `private_to_owner`: every present entry
 /// is no symlink and has the anchor's owner, and every missing entry is
 /// optional.  An empty or Everyone anchor owner never matches: FAT and
 /// exFAT volumes report every file as owned by Everyone, so equal owners
@@ -377,10 +416,10 @@ version = "0.1.0"
 "#,
             )
             .unwrap();
-        let found = discover_workspace_root(&dir.path().join("packages/app"))
+        let found = discover_manifest(&dir.path().join("packages/app"))
             .unwrap()
             .expect("workspace root should be discovered");
-        assert_eq!(found.workspace_dir, dir.path());
+        assert_eq!(found.root_dir, dir.path());
         assert_eq!(found.manifest_path, dir.path().join("cabin.toml"));
     }
 
@@ -394,13 +433,15 @@ members = []
 ",
             )
             .unwrap();
-        let found = discover_workspace_root(dir.path()).unwrap().unwrap();
-        assert_eq!(found.workspace_dir, dir.path());
+        let found = discover_manifest(dir.path()).unwrap().unwrap();
+        assert_eq!(found.root_dir, dir.path());
     }
 
+    /// Assumes no ancestor of the temporary directory holds a manifest.
     #[test]
-    fn returns_none_when_no_workspace_root() {
+    fn a_package_outside_a_workspace_is_found_from_its_subdirectories() {
         let dir = TempDir::new().unwrap();
+        assert_eq!(discover_manifest(dir.path()).unwrap(), None);
         dir.child("cabin.toml")
             .write_str(
                 r#"[package]
@@ -409,9 +450,25 @@ version = "0.1.0"
 "#,
             )
             .unwrap();
-        // Assumes no ancestor of the temporary directory holds a
-        // workspace root.
-        assert!(discover_workspace_root(dir.path()).unwrap().is_none());
+        dir.child("src/detail").create_dir_all().unwrap();
+        for start in ["", "src/detail"] {
+            let found = discover_manifest(&dir.path().join(start)).unwrap().unwrap();
+            assert_eq!(found.manifest_path, dir.path().join("cabin.toml"));
+            assert_eq!(found.member, None);
+        }
+        // Its toolchain would run for whoever stands below it.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |mode| std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(dir.path(), mode(0o1777)).unwrap();
+            assert_matches!(
+                discover_manifest(&dir.path().join("src")),
+                Err(WorkspaceError::UntrustedWorkspaceRoot { .. })
+            );
+            assert!(discover_manifest(dir.path()).unwrap().is_some());
+            std::fs::set_permissions(dir.path(), mode(0o775)).unwrap();
+        }
     }
 
     #[test]
@@ -432,7 +489,7 @@ version = "0.1.0"
 "#,
             )
             .unwrap();
-        let found = discover_workspace_root(&dir.path().join("packages/app"))
+        let found = discover_manifest(&dir.path().join("packages/app"))
             .unwrap()
             .expect("workspace root should be discovered");
         assert_eq!(found.manifest_path, dir.path().join("cabin.toml"));
@@ -469,11 +526,15 @@ version = "0.1.0"
 "#,
             )
             .unwrap();
-        let found = discover_workspace_root(&dir.path().join("packages/app/src"))
+        let found = discover_manifest(&dir.path().join("packages/app/src"))
             .unwrap()
             .expect("a member's subdirectory finds the root");
         assert_eq!(found.manifest_path, dir.path().join("cabin.toml"));
-        let err = discover_workspace_root(&dir.path().join("scratch/other"))
+        assert_eq!(
+            found.member,
+            Some(dir.path().join("packages/app/cabin.toml"))
+        );
+        let err = discover_manifest(&dir.path().join("scratch/other"))
             .expect_err("an unlisted package must not adopt the root");
         match err {
             WorkspaceError::UnclaimedPackage { package, root } => {
@@ -485,7 +546,7 @@ version = "0.1.0"
     }
 
     /// A package the root `exclude`s builds standalone: discovery
-    /// reports no root rather than an error.
+    /// reports the package itself rather than the root or an error.
     #[test]
     fn excluded_package_under_a_workspace_root_builds_standalone() {
         let dir = TempDir::new().unwrap();
@@ -507,16 +568,16 @@ version = "0.1.0"
                 ))
                 .unwrap();
         }
-        assert!(
-            discover_workspace_root(&dir.path().join("packages/vendored"))
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            discover_workspace_root(&dir.path().join("packages/app"))
-                .unwrap()
-                .is_some()
-        );
+        dir.child("packages/vendored/src").create_dir_all().unwrap();
+        let vendored = dir.path().join("packages/vendored/cabin.toml");
+        for (start, manifest) in [
+            ("packages/vendored", &vendored),
+            ("packages/vendored/src", &vendored),
+            ("packages/app", &dir.path().join("cabin.toml")),
+        ] {
+            let found = discover_manifest(&dir.path().join(start)).unwrap().unwrap();
+            assert_eq!(&found.manifest_path, manifest, "{start}");
+        }
         // An excluded member that is a symlink to a directory outside
         // the workspace (so its canonical path shares no prefix with the
         // root) is still recognized as excluded.
@@ -538,11 +599,8 @@ version = "0.1.0"
                 dir.path().join("packages/vendored"),
             )
             .unwrap();
-            assert!(
-                discover_workspace_root(&dir.path().join("packages/vendored"))
-                    .unwrap()
-                    .is_none()
-            );
+            let found = discover_manifest(&dir.path().join("packages/vendored")).unwrap();
+            assert_eq!(found.unwrap().manifest_path, vendored);
         }
     }
 
@@ -575,12 +633,28 @@ version = "0.1.0"
         dir.child("docs").create_dir_all().unwrap();
         dir.child(".cabin/config.toml").write_str("").unwrap();
         assert!(
-            discover_workspace_root(&dir.path().join("docs"))
+            discover_manifest(&dir.path().join("docs"))
                 .unwrap()
                 .is_some()
         );
         let manifest = dir.path().join("cabin.toml");
         let config = dir.path().join(".cabin/config.toml");
+        // One that does not parse is refused for where it is, and
+        // reported for what it says only where nobody else could put it.
+        let valid = std::fs::read(&manifest).unwrap();
+        std::fs::write(&manifest, "[workspace").unwrap();
+        let broken = || discover_manifest(&dir.path().join("app"));
+        assert_matches!(broken(), Err(WorkspaceError::Manifest { .. }));
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o1777)).unwrap();
+        assert_matches!(broken(), Err(WorkspaceError::UntrustedWorkspaceRoot { .. }));
+        // So is one whose configuration cannot be looked at.
+        std::fs::write(&manifest, &valid).unwrap();
+        let config_dir = std::fs::Permissions::from_mode(0o000);
+        std::fs::set_permissions(config.parent().unwrap(), config_dir).unwrap();
+        assert_matches!(broken(), Err(WorkspaceError::UntrustedWorkspaceRoot { .. }));
+        let config_dir = std::fs::Permissions::from_mode(0o775);
+        std::fs::set_permissions(config.parent().unwrap(), config_dir).unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o775)).unwrap();
         for (path, mode) in [
             (dir.path(), 0o1777),
             (manifest.as_path(), 0o666),
@@ -589,7 +663,7 @@ version = "0.1.0"
         ] {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
             for below in ["app", "docs"] {
-                let err = discover_workspace_root(&dir.path().join(below))
+                let err = discover_manifest(&dir.path().join(below))
                     .expect_err("a world-writable root is untrusted");
                 match err {
                     WorkspaceError::UntrustedWorkspaceRoot { path, root } => {
@@ -604,7 +678,7 @@ version = "0.1.0"
                     other => panic!("expected UntrustedWorkspaceRoot, got {other:?}"),
                 }
             }
-            assert!(discover_workspace_root(dir.path()).unwrap().is_some());
+            assert!(discover_manifest(dir.path()).unwrap().is_some());
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o775)).unwrap();
         }
         // The same files reached through a symlink are refused even
@@ -614,9 +688,62 @@ version = "0.1.0"
         std::fs::remove_file(&config).unwrap();
         std::os::unix::fs::symlink(elsewhere.path().join("config.toml"), &config).unwrap();
         assert_matches!(
-            discover_workspace_root(&dir.path().join("app")),
+            discover_manifest(&dir.path().join("app")),
             Err(WorkspaceError::UntrustedWorkspaceRoot { .. })
         );
+    }
+
+    /// What another user could have planted, above a workspace or between
+    /// its root and a member, does not hide that workspace.
+    #[cfg(unix)]
+    #[test]
+    fn a_planted_manifest_does_not_hide_a_workspace() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new().unwrap();
+        dir.child("ws/cabin.toml")
+            .write_str("[workspace]\nmembers = [\"shared/app\"]\n")
+            .unwrap();
+        dir.child("ws/shared/app/cabin.toml")
+            .write_str("[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
+            .unwrap();
+        for shared in ["", "ws/shared"] {
+            let shared = dir.path().join(shared);
+            let planted = shared.join("cabin.toml");
+            std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o1777)).unwrap();
+            for contents in ["[workspace]\nmembers = [\"app\"]\n", "[workspace"] {
+                std::fs::write(&planted, contents).unwrap();
+                let found = discover_manifest(&dir.path().join("ws/shared/app"))
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(found.manifest_path, dir.path().join("ws/cabin.toml"));
+                assert_eq!(
+                    found.member,
+                    Some(dir.path().join("ws/shared/app/cabin.toml"))
+                );
+            }
+            std::fs::remove_file(&planted).unwrap();
+            std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o775)).unwrap();
+        }
+
+        // Nor is a package trusted for a directory below it, or anything
+        // above on that package's behalf.
+        let app = dir.path().join("ws/shared/app");
+        dir.child("ws/shared/app/src").create_dir_all().unwrap();
+        assert!(discover_manifest(&app.join("src")).unwrap().is_some());
+        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o1777)).unwrap();
+        assert!(discover_manifest(&app).unwrap().is_some());
+        // The outer root does not stand in for one that is refused.
+        for workspace in ["", "[workspace]\n"] {
+            dir.child("ws/shared/app/cabin.toml")
+                .write_str(&format!(
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n{workspace}"
+                ))
+                .unwrap();
+            assert_matches!(
+                discover_manifest(&app.join("src")),
+                Err(WorkspaceError::UntrustedWorkspaceRoot { .. })
+            );
+        }
     }
 
     /// A root and `.cabin/config.toml` the current user created are
@@ -647,7 +774,7 @@ version = "0.1.0"
         dir.child(".cabin/config.toml").write_str("").unwrap();
         for below in ["app", "docs"] {
             assert!(
-                discover_workspace_root(&dir.path().join(below))
+                discover_manifest(&dir.path().join(below))
                     .unwrap()
                     .is_some()
             );
@@ -660,7 +787,7 @@ version = "0.1.0"
         if std::os::windows::fs::symlink_file(elsewhere.path().join("config.toml"), &config).is_ok()
         {
             assert_matches!(
-                discover_workspace_root(&dir.path().join("app")),
+                discover_manifest(&dir.path().join("app")),
                 Err(WorkspaceError::UntrustedWorkspaceRoot { .. })
             );
         }
@@ -727,7 +854,10 @@ version = "0.1.0"
     fn root_trusted_refuses_a_missing_manifest() {
         let dir = TempDir::new().unwrap();
         dir.child("app").create_dir_all().unwrap();
-        assert!(!root_trusted(&dir.path().join("cabin.toml"), &dir.path().join("app")).unwrap());
+        assert!(!root_trusted(
+            &dir.path().join("cabin.toml"),
+            &dir.path().join("app")
+        ));
     }
 
     #[test]
@@ -747,7 +877,7 @@ members = []
 ",
             )
             .unwrap();
-        let err = discover_workspace_root(&dir.path().join("nested"))
+        let err = discover_manifest(&dir.path().join("nested"))
             .expect_err("expected NestedWorkspaceDiscovery");
         match err {
             WorkspaceError::NestedWorkspaceDiscovery { nearest, outer } => {
@@ -775,7 +905,7 @@ members = []
 ",
             )
             .unwrap();
-        let err = discover_workspace_root(&dir.path().join("nested"))
+        let err = discover_manifest(&dir.path().join("nested"))
             .expect_err("expected NestedWorkspaceDiscovery");
         assert_matches!(err, WorkspaceError::NestedWorkspaceDiscovery { .. });
     }

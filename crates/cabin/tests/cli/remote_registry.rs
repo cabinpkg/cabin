@@ -4966,7 +4966,7 @@ fn a_workspace_member_publishes_where_the_root_configures() {
     let dir = TempDir::new().unwrap();
     write_scoped_publishable_package(&dir.path().join("demo"));
     dir.child("cabin.toml")
-        .write_str("[workspace]\nmembers = [\"demo\"]\n")
+        .write_str("[workspace]\nmembers = [\"demo\", \"zlib\"]\n")
         .unwrap();
     let (root, member) = dead_loopback_url_pair();
     for (package, url) in [("", &root), ("demo", &member)] {
@@ -4979,19 +4979,36 @@ fn a_workspace_member_publishes_where_the_root_configures() {
         .write_str(&trust_table(dir.path()))
         .unwrap();
 
-    let assertion = cabin()
-        .current_dir(dir.path())
-        .args(["-Z", "remote-registry", "publish", "--no-verify"])
-        .args(["--package", "acme/demo"])
-        .env_remove("CABIN_NO_CONFIG")
-        .env("CABIN_CONFIG_HOME", dir.path().join("config-home"))
-        .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-    assert!(
-        flat_contains(&stderr, &root) && !flat_contains(&stderr, &member),
-        "expected only the root's registry in: {stderr}"
-    );
+    // Selected from the root, run inside, and named beside a member
+    // without a file of its own.
+    write_scoped_zlib_package(&dir.path().join("zlib"));
+    for (cwd, args) in [
+        ("", &["--package", "acme/demo"][..]),
+        ("demo", &[]),
+        (
+            "",
+            &[
+                "--manifest-path",
+                "demo/cabin.toml",
+                "--manifest-path",
+                "zlib/cabin.toml",
+            ],
+        ),
+    ] {
+        let assertion = cabin()
+            .current_dir(dir.path().join(cwd))
+            .args(["-Z", "remote-registry", "publish", "--no-verify"])
+            .args(args)
+            .env_remove("CABIN_NO_CONFIG")
+            .env("CABIN_CONFIG_HOME", dir.path().join("config-home"))
+            .assert()
+            .failure();
+        let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
+        assert!(
+            flat_contains(&stderr, &root) && !flat_contains(&stderr, &member),
+            "expected only the root's registry for {args:?} in: {stderr}"
+        );
+    }
 }
 
 /// Without `-Z remote-registry` a disagreeing batch answers the

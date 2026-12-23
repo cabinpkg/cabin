@@ -111,9 +111,13 @@ pub(crate) struct TidyArgs {
 
 /// Entry point invoked by the top-level dispatcher.
 pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
-    let manifest_path = crate::cli::resolve_invocation_manifest(args.manifest_path.as_deref())?;
-    let workspace_selection =
-        package_selection_from_flags(args.workspace, &args.package, args.default_members);
+    let invocation = crate::cli::resolve_invocation(args.manifest_path.as_deref())?;
+    let workspace_selection = invocation.scope(package_selection_from_flags(
+        args.workspace,
+        &args.package,
+        args.default_members,
+    ))?;
+    let manifest_path = invocation.manifest_path;
     let crate::cli::workspace_prep::WorkspacePrep {
         effective_config,
         graph,
