@@ -47,44 +47,27 @@ updates:
       prefix: "ci"
       include: "scope"
 
+  # One entry, so that a grouped update moves all three lockfiles at once.
   - package-ecosystem: "cargo"
-    directory: "/"
+    directories:
+      - "/"
+      - "/api/"
+      - "/fuzz/"
     schedule:
       interval: daily
     cooldown:
       default-days: 7
     groups:
+      # Also needs the matching release pinned in crates/xtask-verify.
+      verus:
+        patterns:
+          - "vstd"
+          - "verus_*"
       cargo:
-        update-types:
-        - "minor"
-        - "patch"
-    commit-message:
-      prefix: "chore"
-      include: "scope"
-
-  - package-ecosystem: "cargo"
-    directory: "/api/"
-    schedule:
-      interval: daily
-    cooldown:
-      default-days: 7
-    groups:
-      cargo-registry:
-        update-types:
-        - "minor"
-        - "patch"
-    commit-message:
-      prefix: "chore"
-      include: "scope"
-
-  - package-ecosystem: "cargo"
-    directory: "/fuzz/"
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 7
-    groups:
-      cargo-fuzz:
+        # Without this, Dependabot prefers this group for `verus_*`.
+        exclude-patterns:
+          - "vstd"
+          - "verus_*"
         update-types:
         - "minor"
         - "patch"
