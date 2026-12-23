@@ -289,7 +289,6 @@ fn vendor_reproduces_the_pinned_revision_after_a_respin() {
         .arg(&registry)
         .arg("--cache-dir")
         .arg(&cache)
-        .arg("--vendor-dir")
         .arg(&vendor_dir)
         .assert()
         .success();
@@ -458,7 +457,6 @@ fn a_respin_that_adds_a_dependency_leaves_old_pins_on_their_graph() {
         .arg(&registry)
         .arg("--cache-dir")
         .arg(&cache)
-        .arg("--vendor-dir")
         .arg(&vendor_dir)
         .assert()
         .success();
@@ -555,7 +553,6 @@ fn vendor_over_http_matches_a_local_vendor_of_the_pinned_revision() {
             .arg(index)
             .arg("--cache-dir")
             .arg(dir.path().join(cache))
-            .arg("--vendor-dir")
             .arg(dir.path().join(name))
             .assert()
     };

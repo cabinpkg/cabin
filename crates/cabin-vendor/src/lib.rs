@@ -177,7 +177,7 @@ pub struct VendorOptions {
     /// it to the lockfile policy.
     pub frozen: bool,
     /// The caller named the vendor directory explicitly
-    /// (`--vendor-dir`), so a symlink at its root is the user's choice
+    /// (`cabin vendor <path>`), so a symlink at its root is the user's choice
     /// and is followed.  Otherwise the directory is the default inside
     /// the checkout, and a symlinked root is refused like any other
     /// symlink in the tree.
@@ -721,7 +721,7 @@ fn rewrite_vendored_revision(
 }
 
 /// The default vendor directory name used by `cabin vendor`
-/// when the user does not pass `--vendor-dir`.
+/// when the user names no other.
 pub const DEFAULT_VENDOR_DIRNAME: &str = "vendor";
 
 #[cfg(test)]
@@ -1216,7 +1216,7 @@ mod tests {
 
     /// The default vendor directory sits in the checkout, so a
     /// committed `vendor -> elsewhere` link is refused; an explicit
-    /// `--vendor-dir` symlink is the user's choice and followed.
+    /// path that is a symlink is the user's choice and followed.
     #[cfg(unix)]
     #[test]
     fn materialize_refuses_symlinked_default_vendor_root() {

@@ -508,7 +508,6 @@ fn vendor_reconstructs_offline_builds_from_scoped_registry() {
         .arg(staged.registry())
         .arg("--cache-dir")
         .arg(staged.cache())
-        .arg("--vendor-dir")
         .arg(&vendor_dir)
         .assert()
         .success();

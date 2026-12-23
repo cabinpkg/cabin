@@ -688,7 +688,7 @@ sources = ["src/main.c"]
 
     cabin()
         .current_dir(proj.path())
-        .args(["vendor", "--vendor-dir", "vendor", "--index-path"])
+        .args(["vendor", "vendor", "--index-path"])
         .arg(&index)
         .arg("--cache-dir")
         .arg(dir.path().join("cache"))
@@ -811,7 +811,7 @@ deps = ["acme/lib"]
     // same graph from it.
     cabin()
         .current_dir(app.path())
-        .args(["vendor", "--vendor-dir", "vendor", "--index-path"])
+        .args(["vendor", "vendor", "--index-path"])
         .arg(&registry)
         .arg("--cache-dir")
         .arg(dir.path().join("cache"))

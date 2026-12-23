@@ -1140,7 +1140,6 @@ fn a_vendored_recipe_builds_offline() {
         .arg(&index)
         .arg("--cache-dir")
         .arg(dir.path().join("cache"))
-        .arg("--vendor-dir")
         .arg(&vendor)
         .assert()
         .success();
@@ -1300,7 +1299,6 @@ fn a_locked_past_recipe_revision_keeps_its_own_recipe_and_license() {
         .arg(&index)
         .arg("--cache-dir")
         .arg(dir.path().join("vendor-cache"))
-        .arg("--vendor-dir")
         .arg(&vendor)
         .assert()
         .success();
@@ -1420,7 +1418,6 @@ int main() { return answer() == 42 && two() == 2 ? 0 : 1; }
         .arg(&index)
         .arg("--cache-dir")
         .arg(&cache)
-        .arg("--vendor-dir")
         .arg(&vendor)
         .assert()
         .success();
