@@ -962,6 +962,33 @@ fn trailing_bytes_after_the_eocd_are_rejected() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn package_display_must_match_the_manifest_and_archive() {
+    let dir = TempDir::new().unwrap();
+    let manifest = r#"[package]
+name = "demo"
+version = "1.2.3"
+description = "A C library"
+license = "LicenseRef-Local"
+license-file = "legal/LICENSE"
+readme = "README"
+"#;
+    let entries = [
+        Entry::deflated("cabin.toml", manifest.as_bytes()),
+        Entry::deflated("README", b"Overview"),
+        Entry::deflated("legal/LICENSE", b"Terms"),
+    ];
+    let (archive, mut pending) = hand_pending(&dir, &entries, manifest);
+    assert_eq!(
+        inspect(&archive, &pending, &Limits::default(), None).unwrap(),
+        Verdict::Verified
+    );
+    pending.metadata["description"] = "Different text".into();
+    assert_rejected(&archive, &pending, Reason::MetadataMismatch);
+    let (archive, pending) = hand_pending(&dir, &entries[..2], manifest);
+    assert_rejected(&archive, &pending, Reason::ManifestInvalid);
+}
+
+#[test]
 fn manifest_declaring_an_absent_source_is_rejected() {
     let dir = TempDir::new().unwrap();
     let manifest = r#"[package]

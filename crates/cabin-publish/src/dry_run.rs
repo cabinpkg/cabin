@@ -217,12 +217,14 @@ version = "10.2.1"
     #[test]
     fn dry_run_rejects_a_package_without_a_license() {
         let dir = TempDir::new().unwrap();
+        dir.child("LICENSE").write_str("Custom terms").unwrap();
         let manifest = dir.child("cabin.toml");
         manifest
             .write_str(
                 r#"[package]
 name = "fmtlib/fmt"
 version = "10.2.1"
+license-file = "LICENSE"
 "#,
             )
             .unwrap();

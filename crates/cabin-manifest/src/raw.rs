@@ -259,6 +259,20 @@ pub(crate) struct RawPackage {
     /// `cabin_core::upstream::is_safe_archive_path` by the parser.
     #[serde(default)]
     pub(crate) include: Vec<String>,
+    #[serde(default)]
+    pub(crate) description: Option<String>,
+    #[serde(default)]
+    pub(crate) repository: Option<String>,
+    #[serde(default)]
+    pub(crate) homepage: Option<String>,
+    #[serde(default)]
+    pub(crate) documentation: Option<String>,
+    #[serde(default)]
+    pub(crate) readme: Option<String>,
+    #[serde(default, rename = "license-file")]
+    pub(crate) license_file: Option<String>,
+    #[serde(default)]
+    pub(crate) keywords: Vec<String>,
 }
 
 /// `[package.upstream]` table.  Field values are validated by

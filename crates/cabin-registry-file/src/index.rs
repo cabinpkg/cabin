@@ -542,6 +542,7 @@ mod tests {
             links: Default::default(),
             upstream: None,
             license: None,
+            display: Default::default(),
             build_script: None,
             yanked: false,
             checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
@@ -948,6 +949,21 @@ mod tests {
         let body = render(&index, Path::new("packages/fmt.json")).unwrap();
         let value: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert!(value["versions"]["10.2.1"].get("upstream").is_none());
+    }
+
+    #[test]
+    fn display_fields_stay_out_of_the_index_across_revisions() {
+        let index = insert_new(None, &metadata("fmt", "10.2.1")).unwrap();
+        let mut respin = metadata_with_bytes("fmt", "10.2.1", 'b');
+        respin.display.description = Some("Format text in C++".to_owned());
+        respin.display.keywords = vec!["format".to_owned()];
+        let (index, _) = insert_version(Some(index), &respin, STAMP, true).unwrap();
+        assert_eq!(index.schema, 1);
+        let entry = &index.versions["10.2.1"];
+        assert_eq!(entry["revision"], "bbbbbbbbbbbbbbbb");
+        assert!(entry.get("description").is_none() && entry.get("keywords").is_none());
+        let prior = &entry["revisions"]["aaaaaaaaaaaaaaaa"];
+        assert!(prior.is_object() && prior.get("resolution").is_none());
     }
 
     /// `license` is version-level metadata of the current revision,

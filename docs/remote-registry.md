@@ -425,7 +425,7 @@ Packages appear in bytewise name order, each one's versions in descending SemVer
 the greatest pre-release when a package has nothing else.  Each version carries its served
 packaging `revision` and, when its stored index entry has them, that entry's `dependencies`, `build-dependencies`,
 `dev-dependencies`, `features`, and `license` verbatim, plus the `url` and `checksum`
-of its `upstream` block; nothing else of the entry.  The route is admitted like the package documents: during the private alpha an
+of its `upstream` block and its [catalog fields](manifest.md#catalog-fields); nothing else of the entry.  The route is admitted like the package documents: during the private alpha an
 anonymous request gets the uniform private-alpha `401`.
 
 The website's package pages show this route as an anonymous reader sees it, so during the
@@ -854,7 +854,7 @@ A rejection records machine-readable reason codes in the revision's `verificatio
 | --- | --- |
 | `archive_invalid`, `unsupported_zip_feature`, `header_mismatch`, `decompressed_too_large`, `too_many_entries`, `path_too_long`, `forbidden_entry_type`, `absolute_path`, `path_traversal`, `invalid_path`, `duplicate_path`, `case_conflict`, `path_conflict`, `manifest_missing` | the archive breaks the [strict zip archive profile](archive-format.md#reason-codes), or Cabin's extractor refuses a recipe archive when the verifier unpacks it (`archive_invalid`); the profile's [reason codes](archive-format.md#reason-codes) define each code and its details |
 | `missing_source` | the manifest declares a target source absent from the archive, or, for a recipe, from the tree rebuilt from it |
-| `manifest_invalid` | the manifest does not parse as a publishable package |
+| `manifest_invalid` | the manifest does not parse as a publishable package, or a declared [`readme` or `license-file`](manifest.md#catalog-fields) is missing from the ZIP |
 | `name_mismatch` | manifest name disagrees with metadata or the listing |
 | `version_mismatch` | manifest version disagrees with metadata or the listing |
 | `dependency_mismatch` | manifest dependency tables disagree with metadata |

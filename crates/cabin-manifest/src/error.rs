@@ -71,6 +71,9 @@ pub enum ManifestError {
         source: cabin_core::LicenseError,
     },
 
+    #[error(transparent)]
+    Display(#[from] cabin_core::display::DisplayError),
+
     #[error(
         "unknown target type {value:?} for target {target:?} (expected one of: {})",
         supported_target_types()

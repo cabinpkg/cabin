@@ -527,6 +527,13 @@ fn project_from_raw(input: ProjectFromRawInput) -> Result<Package, ManifestError
         upstream,
         license,
         include,
+        description,
+        repository,
+        homepage,
+        documentation,
+        readme,
+        license_file,
+        keywords,
     } = package;
 
     let package_name = PackageName::new(name)?;
@@ -599,6 +606,16 @@ fn project_from_raw(input: ProjectFromRawInput) -> Result<Package, ManifestError
             value: value.clone(),
         });
     }
+    let display = cabin_core::PackageDisplay {
+        description,
+        repository,
+        homepage,
+        documentation,
+        readme,
+        license_file,
+        keywords,
+    }
+    .checked()?;
     Ok(Package::with_config(cabin_core::PackageConfigInput {
         name: package_name,
         version: parsed_version,
@@ -614,6 +631,7 @@ fn project_from_raw(input: ProjectFromRawInput) -> Result<Package, ManifestError
     .with_patches(patches)
     .with_upstream(upstream_model)
     .with_license(license)
+    .with_display(display)
     .with_include(include.into_iter().map(camino::Utf8PathBuf::from).collect()))
 }
 

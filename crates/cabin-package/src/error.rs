@@ -41,6 +41,11 @@ pub enum PackageError {
     ArchiveMissingManifest,
 
     #[error(
+        "the archive would not contain `[package] {field}` file {path:?}; check its spelling, case and `include`, and that packaging does not skip it"
+    )]
+    MissingDisplayFile { field: &'static str, path: String },
+
+    #[error(
         "target {target:?} declares source `{path}` but the package archive would not contain it; \
          check its spelling and case, and that it is not under a directory packaging skips \
          (`build`, `dist`, ...)"

@@ -1665,6 +1665,8 @@ pub struct Package {
     /// Metadata only: nothing in resolution or building reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<crate::LicenseExpression>,
+    #[serde(flatten)]
+    pub display: crate::PackageDisplay,
     /// `[package] include` - the package-root-relative files and
     /// directories `cabin package` archives, besides the root
     /// manifest.  Empty archives the whole tree.  For a package that
@@ -1753,6 +1755,7 @@ impl Package {
             patches: PatchManifestSettings::default(),
             upstream: None,
             license: None,
+            display: crate::PackageDisplay::default(),
             include: Vec::new(),
         })
     }
@@ -1849,6 +1852,12 @@ impl Package {
     #[must_use]
     pub fn with_license(mut self, license: Option<crate::LicenseExpression>) -> Self {
         self.license = license;
+        self
+    }
+
+    #[must_use]
+    pub fn with_display(mut self, display: crate::PackageDisplay) -> Self {
+        self.display = display;
         self
     }
 

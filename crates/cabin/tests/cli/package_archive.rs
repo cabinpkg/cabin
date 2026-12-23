@@ -57,6 +57,75 @@ fn read_archive_entries(archive: &Path) -> BTreeSet<String> {
 }
 
 #[test]
+fn package_display_matches_metadata_and_references_only_shipped_files() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "demo/text"
+version = "2.0.0"
+license = "MIT AND LicenseRef-Extra"
+description = "Decode UTF-8 text — café examples included."
+repository = "https://EXAMPLE.org/code/text"
+homepage = "https://example.org"
+documentation = "https://example.org/docs/text/"
+readme = "README.md"
+license-file = "LICENSES/extra.txt"
+keywords = ["utf-8", "C++", "text"]
+include = ["include", "LICENSES", "NOTICE", "README.md"]
+interface-cxx-standard = "c++17"
+
+[target.text]
+type = "header-only"
+include-dirs = ["include"]
+"#,
+        )
+        .unwrap();
+    dir.child("include/text.hpp")
+        .write_str("#pragma once\n")
+        .unwrap();
+    dir.child("README.md").write_str("# Text\n").unwrap();
+    dir.child("LICENSES/extra.txt")
+        .write_str("Extra terms\n")
+        .unwrap();
+    dir.child("NOTICE")
+        .write_str("Additional credits\n")
+        .unwrap();
+    dir.child("other.txt").write_str("Unselected\n").unwrap();
+
+    let local = run_json(cabin().current_dir(dir.path()).arg("metadata"));
+    cabin()
+        .current_dir(dir.path())
+        .arg("package")
+        .assert()
+        .success();
+    let staged: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.path().join("dist/demo-text-2.0.0.json")).unwrap())
+            .unwrap();
+    let expected = serde_json::json!({
+        "description": "Decode UTF-8 text — café examples included.",
+        "repository": "https://example.org/code/text",
+        "homepage": "https://example.org/",
+        "documentation": "https://example.org/docs/text/",
+        "readme": "README.md",
+        "license-file": "LICENSES/extra.txt",
+        "keywords": ["utf-8", "C++", "text"]
+    });
+    for (field, value) in expected.as_object().unwrap() {
+        assert_eq!(&local["packages"][0][field], value, "{field}");
+        assert_eq!(&staged[field], value, "{field}");
+    }
+    let file = fs::File::open(dir.path().join("dist/demo-text-2.0.0.zip")).unwrap();
+    let mut zip = zip::ZipArchive::new(file).unwrap();
+    for path in ["README.md", "LICENSES/extra.txt", "NOTICE"] {
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut zip.by_name(path).unwrap(), &mut bytes).unwrap();
+        assert_eq!(bytes, fs::read(dir.path().join(path)).unwrap());
+    }
+    assert!(zip.by_name("other.txt").is_err());
+}
+
+#[test]
 fn package_creates_archive_and_metadata() {
     let dir = TempDir::new().unwrap();
     write_simple_package(dir.path());
@@ -80,6 +149,17 @@ fn package_creates_archive_and_metadata() {
     assert_eq!(value["name"], "fmt");
     assert_eq!(value["version"], "10.2.1");
     assert_eq!(value["yanked"], false);
+    for field in [
+        "description",
+        "repository",
+        "homepage",
+        "documentation",
+        "readme",
+        "license-file",
+        "keywords",
+    ] {
+        assert!(value.get(field).is_none(), "{field}");
+    }
     let checksum = value["checksum"].as_str().unwrap();
     assert!(checksum.starts_with("sha256:"));
     assert_eq!(value["source"]["type"], "archive");
