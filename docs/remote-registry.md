@@ -1189,8 +1189,9 @@ the account:
 A revision published through [trusted publishing](#trusted-publishing) is published as an owner
 of the package's scope, and the message goes to that owner.  The messages come from
 `noreply@cabinpkg.com`.  A message writes a `.` that comes before a letter in a version as `[.]`,
-as in `1.0.0-rc[.]final`, so that no pre-release label reads as a link.  An account with no
-address on file gets them after a later sign-in stores one.
+as in `1.0.0-rc[.]final`, so that no pre-release label reads as a link.  A message owed to an account
+with no address on file is dropped at the registry's next delivery pass; a sign-in that stores an
+address later does not bring it back.
 
 The address is not an identity.  Accounts stay keyed by the numeric GitHub id, two accounts
 may hold the same address, and nothing is granted, merged, or transferred because addresses

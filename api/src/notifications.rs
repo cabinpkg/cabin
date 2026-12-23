@@ -43,6 +43,7 @@ pub struct Claimed {
     pub kind: String,
     pub detail: String,
     pub address: String,
+    pub recipient: i64,
 }
 
 #[derive(Deserialize)]

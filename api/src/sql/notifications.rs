@@ -90,12 +90,25 @@ statements! {
          SELECT 'scope_claimed', ?1 || '@' || ?3, ?2, json_object('scope', ?1, 'at', ?3), ?3 \
          WHERE (SELECT changes()) = 1";
 
+    /// Gives up, as of `?1`, every unsettled row whose recipient has no
+    /// notification address: a mail is owed only to an address on file,
+    /// and a pass runs this first so that no later read walks those
+    /// rows again. They stay in the table, where the daily limits count
+    /// them.
+    SETTLE_UNADDRESSED_NOTIFICATIONS =
+        "UPDATE notifications INDEXED BY notifications_unsettled \
+         SET failed_at = ?1, failure = 'no_address' \
+         WHERE sent_at IS NULL AND failed_at IS NULL \
+           AND (SELECT notification_email FROM users WHERE id = recipient) IS NULL";
+
     /// Claims the one mail a pass sends next at `?1`, the oldest row
     /// that is owed one, counting the attempt before the send, and
-    /// answers the row with the address its recipient has now. A row
-    /// is owed a mail while it is neither sent nor given up and its
-    /// recipient has a notification address; one without an address
-    /// waits unclaimed until its owner signs in with one. Nor is a row
+    /// answers the row with its recipient and the address that account
+    /// has now. The rows of the accounts in the JSON array `?4` are
+    /// passed over: each pass claims one mail per account before it
+    /// claims a second for any. A row is owed a mail while it is
+    /// neither sent nor given up and its recipient has a notification
+    /// address. Nor is a row
     /// owed its mail while the publication job of the generation its
     /// detail names is open: the publish pass has not completed that
     /// change yet (`glue::publication`). After its `n`th claim a row
@@ -116,6 +129,7 @@ statements! {
            JOIN users u ON u.id = n.recipient \
            WHERE n.sent_at IS NULL AND n.failed_at IS NULL \
              AND u.notification_email IS NOT NULL \
+             AND n.recipient NOT IN (SELECT value FROM json_each(?4)) \
              AND NOT EXISTS (SELECT 1 FROM publication_jobs j \
                              WHERE j.generation = n.detail ->> '$.generation' \
                              AND j.completed_at IS NULL) \
@@ -124,7 +138,8 @@ statements! {
                                                 '-' || (?3 << n.attempts) || ' minutes')) \
            ORDER BY n.id LIMIT 1) \
          RETURNING id, kind, detail, \
-           (SELECT notification_email FROM users WHERE id = recipient) AS address";
+           (SELECT notification_email FROM users WHERE id = recipient) AS address, \
+           recipient";
 
     /// Records that the mail service accepted row `?1`'s mail at `?2`
     /// as message `?3`. It runs only after the send returned, so a pass
