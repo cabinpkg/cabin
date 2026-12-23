@@ -954,6 +954,11 @@ version = "0.1.0"
         }
         other => panic!("expected UnusedExcludePattern, got {other:?}"),
     }
+
+    dir.child("packages/missing").create_dir_all().unwrap();
+    let err = load_workspace(dir.path().join("cabin.toml")).unwrap_err();
+    assert_matches!(err, WorkspaceError::UnusedExcludePattern { .. });
+    assert!(err.to_string().contains("remaining member"), "{err}");
 }
 
 #[test]
