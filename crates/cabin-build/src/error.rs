@@ -197,13 +197,20 @@ pub enum BuildError {
     /// the gated targets and their missing features are spelled
     /// out.
     #[error(
-        "every default-buildable target in the selected packages requires features that are not enabled: {}; enable them with `--features <name>`",
-        format_gated_targets(.gated)
+        "every default-buildable target in the selected packages requires features that are not enabled ({}). {}",
+        format_gated_targets(.gated),
+        if *.build_context {
+            "Request the features with `features` on the corresponding `[build-dependencies]` entries"
+        } else {
+            "Add the features to `[features].default` or build with `--features <name>`. In a workspace, select the package with `-p <package>`"
+        }
     )]
     AllDefaultTargetsRequireFeatures {
         /// `(package:target, missing features)` pairs, in selection
         /// order.
         gated: Vec<(String, Vec<String>)>,
+        /// The selected packages are tools for the build machine.
+        build_context: bool,
     },
 
     #[error(
