@@ -27,6 +27,19 @@ test("functional /api/ references are caught", () => {
     assert.deepEqual(apiReferences('<a href="/api/user?q=a>b">'), [
         "href=/api/user?q=a>b",
     ]);
+    // Spelling out the origin does not make a resource independent.
+    assert.deepEqual(
+        apiReferences('<img src="https://cabinpkg.com/api/v1/blob">'),
+        ["src=https://cabinpkg.com/api/v1/blob"],
+    );
+    assert.deepEqual(apiReferences('<form action="//cabinpkg.com/api/v1">'), [
+        "action=//cabinpkg.com/api/v1",
+    ]);
+    assert.deepEqual(
+        apiReferences('<link rel="preload" href="https://cabinpkg.com/api/">'),
+        ["href=https://cabinpkg.com/api/"],
+    );
+    assert.deepEqual(apiReferences('<img src="https://example.org/api/">'), []);
     // A noscript fallback renders exactly when scripts do not, so a
     // functional reference inside one must register (the parser runs
     // script-less; with scripting on this is an unwalkable text node).
@@ -54,6 +67,17 @@ test("the sign-in link is the one functional exception", () => {
     assert.deepEqual(apiReferences('<a href="/api/auth/claim/fmtlib">x</a>'), [
         "href=/api/auth/claim/fmtlib",
     ]);
+});
+
+test("packages may be named api and link to any https address", () => {
+    for (const href of [
+        "/packages/acme/api/1.0.0",
+        "/packages/api/widget",
+        "https://example.org/docs/api/",
+        "https://cabinpkg.com/api/v1/user",
+    ]) {
+        assert.deepEqual(apiReferences(`<a href="${href}">x</a>`), [], href);
+    }
 });
 
 test("prose and look-alike attributes are exempt", () => {
