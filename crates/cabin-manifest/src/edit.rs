@@ -445,6 +445,10 @@ fn update_dependency(entry: &mut Item, dep: &NewDependency) {
 }
 
 /// Give `fields` the one source `dep` names and the fields it sets.
+///
+/// [`same_kind`] decides whether the features merge.  Reading its inputs
+/// from the `toml_edit` table is outside Verus's model and covered by
+/// `another_kind_of_source_takes_the_named_features_alone`.
 fn set_fields(fields: &mut dyn toml_edit::TableLike, dep: &NewDependency) {
     let inherited = fields
         .remove("workspace")
@@ -524,6 +528,10 @@ fn merge(names: &mut Vec<String>, wanted: &[String])
 
 /// Append to `list` the names of `wanted` it lacks, each on a line of
 /// its own when the list's last name ends its line.
+///
+/// [`merge`] decides the names.  Verus has no model of `toml_edit`'s
+/// arrays and the text around their values, so where the names go is
+/// covered by `updating_an_entry_adds_the_features_it_lacks`.
 fn add_names(list: &mut Array, wanted: &[String]) {
     let mut names: Vec<String> = list
         .iter()
