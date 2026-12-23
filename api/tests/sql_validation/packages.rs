@@ -5,8 +5,8 @@
 use cabin_api_worker::sql;
 
 use crate::common::{
-    Limits, Op, admit_new, admit_revival, archive_verified, migrated_connection, reject, rows,
-    seed_scope_collision,
+    Limits, Op, admit_new, admit_revival, archive_verified, authorize, migrated_connection, reject,
+    rows, seed_scope_collision,
 };
 
 /// One 10-byte default-class upload by the seeded user 2, under an
@@ -103,6 +103,7 @@ fn scoped_statements_never_cross_scopes() {
     assert_eq!(versions_today, 1);
 
     // Mutations only touch the addressed scope.
+    let token = authorize(&conn, 2.0, "alpha", "2026-07-16T00:00:00.000Z");
     let changed = conn
         .execute(
             sql::SET_VERSION_YANKED,
@@ -114,7 +115,8 @@ fn scoped_statements_never_cross_scopes() {
                 "2026-07-16T00:00:00.000Z",
                 30,
                 2,
-                90
+                90,
+                token
             ],
         )
         .expect("yank alpha");
@@ -847,5 +849,28 @@ fn verdicts_apply_only_to_the_listed_pending_generation() {
         assert_eq!(apply(statement, "cc", listed), 0, "other bytes");
         assert_eq!(apply(statement, "bb", listed), 1, "the listed generation");
         assert_eq!(apply(statement, "bb", listed), 0, "no longer pending");
+    }
+}
+
+/// A yank or un-yank changes the flag only while the request's token is
+/// live and its user is a member of the scope.
+#[test]
+fn a_yank_needs_a_live_token_and_a_membership() {
+    let now = "2026-07-16T00:00:00.000Z";
+    for lapse in [
+        "UPDATE tokens SET revoked_at = '2026-07-16T00:00:00.000Z'",
+        "DELETE FROM scope_members",
+    ] {
+        let conn = migrated_connection();
+        seed_scope_collision(&conn);
+        let token = authorize(&conn, 2.0, "alpha", now);
+        conn.execute(lapse, []).expect("lapse");
+        let changed = conn
+            .execute(
+                sql::SET_VERSION_YANKED,
+                rusqlite::params![1, "alpha", "pkg", "1.0.0", now, 30, 2, 90, token],
+            )
+            .expect("yank");
+        assert_eq!(changed, 0, "{lapse}");
     }
 }

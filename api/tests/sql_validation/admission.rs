@@ -6,8 +6,8 @@ use cabin_api_worker::{quota, sql, upload};
 use rusqlite::{Connection, params};
 
 use crate::common::{
-    Limits, Op, admit_new, admit_resumed, admit_revival, confirm, footprint, migrated_connection,
-    reject, release, rows, sweep,
+    Limits, Op, admit_new, admit_resumed, admit_revival, authorize, confirm, footprint,
+    migrated_connection, reject, release, rows, sweep,
 };
 
 const EARLIER: &str = "2026-10-25T08:00:00.000Z";
@@ -1408,4 +1408,25 @@ fn a_users_day_carries_across_a_class_change() {
             ..
         })
     ));
+}
+
+/// A gate admits only while the request's token is live and its user is
+/// a member of the scope, whatever held when the request began.
+#[test]
+fn every_gate_needs_a_live_token_and_a_membership() {
+    let lapses = [
+        "UPDATE tokens SET revoked_at = '2026-10-26T07:59:00.000Z'",
+        "UPDATE tokens SET created_at = '2026-10-25T07:00:00.000Z', \
+         expires_at = '2026-10-26T07:00:00.000Z'",
+        "DELETE FROM scope_members",
+    ];
+    for gate in [Gate::New, Gate::Revival, Gate::Resumed] {
+        for lapse in lapses {
+            let conn = seeded();
+            let op = gate.admissible();
+            authorize(&conn, op.user, op.scope, op.stamp);
+            conn.execute(lapse, []).expect("lapse");
+            assert_refused(gate, &conn, &op, &Limits::of("default"), lapse);
+        }
+    }
 }

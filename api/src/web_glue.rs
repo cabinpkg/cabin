@@ -115,11 +115,11 @@ pub async fn respond_session(
         }
         (SessionRoute::ScopeMembers { scope }, Method::Post) => {
             let scope = scope.to_owned();
-            add_scope_member(req, &db, user.user_id, &scope).await
+            add_scope_member(req, &db, &session, user.user_id, &scope).await
         }
         (SessionRoute::RemoveScopeMember { scope, github_id }, Method::Post) => {
             let scope = scope.to_owned();
-            remove_scope_member(req, &db, user.user_id, &scope, github_id).await
+            remove_scope_member(req, &db, &session, user.user_id, &scope, github_id).await
         }
         _ => json_error(405, error::METHOD_NOT_ALLOWED),
     }
@@ -1235,6 +1235,7 @@ fn membership_mail(
 async fn add_scope_member(
     req: &mut Request,
     db: &D1Database,
+    session: &session::Session,
     user_id: i64,
     scope: &str,
 ) -> worker::Result<Response> {
@@ -1263,18 +1264,24 @@ async fn add_scope_member(
             parsed.role.as_str().into(),
             now.as_str().into(),
             quota::SCOPE_GRANT_MAILS_PER_DAY.into(),
+            js_int(user_id),
+            session.id.as_str().into(),
         ])?,
         membership_mail(db, scope, target_user_id, user_id, &now, Some(&parsed.role))?,
     ])
     .await?;
     // The membership after the guarded INSERT is the outcome: none
-    // means the scope's daily limit refused the addition.
+    // means the caller's session or ownership is gone, or else the
+    // scope's daily limit refused the addition.
     let after: Option<RoleRecord> = db
         .prepare(sql::SCOPE_MEMBER_ROLE)
         .bind(&[scope.into(), js_int(target_user_id)])?
         .first(None)
         .await?;
     let Some(RoleRecord { role }) = after else {
+        if let Some(refused) = lapsed_owner(db, session, scope, user_id).await? {
+            return Ok(refused);
+        }
         let denial = &quota::SCOPE_RATE_LIMITED;
         let mut response = json_response(&error::envelope_with_code(denial.detail, denial.code))?
             .with_status(denial.status);
@@ -1291,6 +1298,24 @@ async fn add_scope_member(
     ))
 }
 
+/// The refusal for a membership write that changed nothing because the
+/// caller's session no longer stands or the caller no longer owns
+/// `scope`; `None` while both hold.
+async fn lapsed_owner(
+    db: &D1Database,
+    session: &session::Session,
+    scope: &str,
+    user_id: i64,
+) -> worker::Result<Option<Response>> {
+    if session.expires_at <= now_secs() || session_user(db, session).await?.is_none() {
+        return json_error(401, error::AUTH_REQUIRED).map(Some);
+    }
+    if !scope_owner(db, scope, user_id).await? {
+        return json_error(403, error::SCOPE_OWNER_REQUIRED).map(Some);
+    }
+    Ok(None)
+}
+
 /// `POST /api/v1/user/scopes/<scope>/members/<github_id>/remove`:
 /// idempotent (an unknown account or a non-member is a `changed: false`
 /// no-op), except that removing the last owner is refused - the SQL
@@ -1299,6 +1324,7 @@ async fn add_scope_member(
 async fn remove_scope_member(
     req: &Request,
     db: &D1Database,
+    session: &session::Session,
     user_id: i64,
     scope: &str,
     github_id: i64,
@@ -1315,20 +1341,30 @@ async fn remove_scope_member(
     if existing_role.is_none() {
         return json_response(&user_api::member_removed_json(github_id, false));
     }
+    let now = now_iso8601();
     db.batch(vec![
-        db.prepare(sql::REMOVE_SCOPE_MEMBER)
-            .bind(&[scope.into(), js_int(target_user_id)])?,
-        membership_mail(db, scope, target_user_id, user_id, &now_iso8601(), None)?,
+        db.prepare(sql::REMOVE_SCOPE_MEMBER).bind(&[
+            scope.into(),
+            js_int(target_user_id),
+            js_int(user_id),
+            session.id.as_str().into(),
+            now.as_str().into(),
+        ])?,
+        membership_mail(db, scope, target_user_id, user_id, &now, None)?,
     ])
     .await?;
     // The membership after the guarded DELETE is the outcome: still
-    // present means the last-owner rule blocked it.
+    // present means the caller's session or ownership is gone, or else
+    // the last-owner rule blocked it.
     let remaining: Option<RoleRecord> = db
         .prepare(sql::SCOPE_MEMBER_ROLE)
         .bind(&[scope.into(), js_int(target_user_id)])?
         .first(None)
         .await?;
     if remaining.is_some() {
+        if let Some(refused) = lapsed_owner(db, session, scope, user_id).await? {
+            return Ok(refused);
+        }
         return json_error(409, error::LAST_OWNER);
     }
     json_response(&user_api::member_removed_json(github_id, true))

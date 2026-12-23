@@ -3,7 +3,7 @@
 
 use cabin_api_worker::{names, sql};
 
-use crate::common::{count, migrated_connection, seed_scope_collision};
+use crate::common::{count, migrated_connection, seed_scope_collision, sign_in_session};
 
 /// One claim's write, modeled on how the claim callback runs it: the
 /// three statements inside one transaction (a D1 batch), aborting at
@@ -245,6 +245,7 @@ fn the_sql_fold_matches_stored_digits_hyphens_and_underscores() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one scenario, each step on the previous one's rows
 fn membership_management_enforces_the_last_owner_rule() {
     let conn = migrated_connection();
     conn.execute_batch(
@@ -256,6 +257,8 @@ fn membership_management_enforces_the_last_owner_rule() {
     )
     .expect("seed users");
     claim(&conn, "fmtlib", "7280970", 2, "2026-07-15T00:00:00.000Z", 3).expect("claim");
+
+    let session = sign_in_session(&conn, 2);
 
     // The role domain is closed in the schema itself:
     // membership disputes are manual SQL, and a typo there must not
@@ -269,7 +272,15 @@ fn membership_management_enforces_the_last_owner_rule() {
     assert!(bad_role.is_err(), "the role CHECK must refuse 'admin'");
     conn.execute(
         sql::ADD_SCOPE_MEMBER,
-        rusqlite::params!["fmtlib", 3, "admin", "2026-07-16T00:00:00.000Z", 30],
+        rusqlite::params![
+            "fmtlib",
+            3,
+            "admin",
+            "2026-07-16T00:00:00.000Z",
+            30,
+            2,
+            session
+        ],
     )
     .expect("an ignored bad-role insert");
     assert_eq!(member_role(&conn, "fmtlib", 3), None);
@@ -277,7 +288,15 @@ fn membership_management_enforces_the_last_owner_rule() {
     // Only the owner role passes the management gate.
     conn.execute(
         sql::ADD_SCOPE_MEMBER,
-        rusqlite::params!["fmtlib", 3, "member", "2026-07-16T00:00:00.000Z", 30],
+        rusqlite::params![
+            "fmtlib",
+            3,
+            "member",
+            "2026-07-16T00:00:00.000Z",
+            30,
+            2,
+            session
+        ],
     )
     .expect("add member");
     let owner_gate = |user_id: i64| -> i64 {
@@ -295,7 +314,15 @@ fn membership_management_enforces_the_last_owner_rule() {
     // here could demote the last owner.
     conn.execute(
         sql::ADD_SCOPE_MEMBER,
-        rusqlite::params!["fmtlib", 2, "member", "2026-07-16T00:00:00.000Z", 30],
+        rusqlite::params![
+            "fmtlib",
+            2,
+            "member",
+            "2026-07-16T00:00:00.000Z",
+            30,
+            2,
+            session
+        ],
     )
     .expect("re-add owner");
     assert_eq!(member_role(&conn, "fmtlib", 2), Some("owner".to_owned()));
@@ -325,33 +352,61 @@ fn membership_management_enforces_the_last_owner_rule() {
     // Removing the last owner is refused inside the statement itself;
     // an ordinary member and a co-owned owner both remove fine.
     let removed = conn
-        .execute(sql::REMOVE_SCOPE_MEMBER, rusqlite::params!["fmtlib", 2])
+        .execute(
+            sql::REMOVE_SCOPE_MEMBER,
+            rusqlite::params!["fmtlib", 2, 2, session, "2026-07-16T00:00:00.000Z"],
+        )
         .expect("remove last owner");
     assert_eq!(removed, 0, "the last owner must survive removal");
     conn.execute(
         sql::ADD_SCOPE_MEMBER,
-        rusqlite::params!["fmtlib", 3, "owner", "2026-07-16T00:00:00.000Z", 30],
+        rusqlite::params![
+            "fmtlib",
+            3,
+            "owner",
+            "2026-07-16T00:00:00.000Z",
+            30,
+            2,
+            session
+        ],
     )
     .expect("promote nobody");
     // User 3 is already a member: the add was ignored, so user 2 is
     // still the only owner and still protected.
     let removed = conn
-        .execute(sql::REMOVE_SCOPE_MEMBER, rusqlite::params!["fmtlib", 2])
+        .execute(
+            sql::REMOVE_SCOPE_MEMBER,
+            rusqlite::params!["fmtlib", 2, 2, session, "2026-07-16T00:00:00.000Z"],
+        )
         .expect("remove still-last owner");
     assert_eq!(removed, 0);
     let removed = conn
-        .execute(sql::REMOVE_SCOPE_MEMBER, rusqlite::params!["fmtlib", 3])
+        .execute(
+            sql::REMOVE_SCOPE_MEMBER,
+            rusqlite::params!["fmtlib", 3, 2, session, "2026-07-16T00:00:00.000Z"],
+        )
         .expect("remove member");
     assert_eq!(removed, 1);
 
     // With a genuine second owner the first one may leave.
     conn.execute(
         sql::ADD_SCOPE_MEMBER,
-        rusqlite::params!["fmtlib", 3, "owner", "2026-07-16T00:00:00.000Z", 30],
+        rusqlite::params![
+            "fmtlib",
+            3,
+            "owner",
+            "2026-07-16T00:00:00.000Z",
+            30,
+            2,
+            session
+        ],
     )
     .expect("add second owner");
     let removed = conn
-        .execute(sql::REMOVE_SCOPE_MEMBER, rusqlite::params!["fmtlib", 2])
+        .execute(
+            sql::REMOVE_SCOPE_MEMBER,
+            rusqlite::params!["fmtlib", 2, 2, session, "2026-07-16T00:00:00.000Z"],
+        )
         .expect("remove co-owner");
     assert_eq!(removed, 1);
     assert_eq!(owner_gate(3), 1);
@@ -369,4 +424,53 @@ fn scope_names_list_in_order() {
         .collect::<Result<_, _>>()
         .expect("scope names");
     assert_eq!(names, ["alpha", "beta"]);
+}
+
+/// A member is added or removed only while the caller is still an owner
+/// and its browser session still stands.
+#[test]
+fn changing_membership_needs_a_standing_owner_session() {
+    let now = "2026-07-16T00:00:00.000Z";
+    for lapse in [
+        "DELETE FROM browser_sessions",
+        "UPDATE browser_sessions SET expires_at = 1",
+        "UPDATE scope_members SET role = 'member'",
+        "DELETE FROM scope_members WHERE user_id = 2",
+    ] {
+        let conn = migrated_connection();
+        conn.execute_batch(
+            "INSERT INTO users (id, created_at) VALUES (2, '2026-07-15T00:00:00.000Z'),
+                                                       (3, '2026-07-15T00:00:00.000Z');
+             INSERT INTO identities (provider, provider_account_id, login_snapshot, user_id)
+               VALUES ('github', '424242', 'mona', 2);",
+        )
+        .expect("seed users");
+        claim(&conn, "fmtlib", "7280970", 2, "2026-07-15T00:00:00.000Z", 3).expect("claim");
+        conn.execute(
+            "INSERT INTO users (id, created_at) VALUES (4, '2026-07-15T00:00:00.000Z')",
+            [],
+        )
+        .expect("a fourth user");
+        conn.execute(
+            "INSERT INTO scope_members (scope_name, user_id, role) VALUES ('fmtlib', 4, 'member')",
+            [],
+        )
+        .expect("a member to remove");
+        let session = sign_in_session(&conn, 2);
+        conn.execute(lapse, []).expect("lapse");
+        let added = conn
+            .execute(
+                sql::ADD_SCOPE_MEMBER,
+                rusqlite::params!["fmtlib", 3, "owner", now, 30, 2, session],
+            )
+            .expect("add member");
+        assert_eq!(added, 0, "{lapse}");
+        let removed = conn
+            .execute(
+                sql::REMOVE_SCOPE_MEMBER,
+                rusqlite::params!["fmtlib", 4, 2, session, now],
+            )
+            .expect("remove member");
+        assert_eq!(removed, 0, "{lapse}");
+    }
 }

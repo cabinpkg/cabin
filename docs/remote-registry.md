@@ -1143,6 +1143,10 @@ On the hosted registry, publishing and yanking a `<scope>/<name>` package requir
 account to be a member of `<scope>`; every member may publish and yank every package in it.  The
 [Usage Policy](https://cabinpkg.com/policies#scopes-and-package-ownership) sets who may claim
 a scope and how disputes and package takeovers are handled.
+The token and the membership must still stand when the registry admits the change: a publish, yank,
+or un-yank still being received when the token is revoked or expires, or the member is removed, is
+refused.  The exception is a retry of a publish the registry already admitted but had not finished
+storing, which completes that upload.
 
 An account claims a scope by opening `https://cabinpkg.com/api/auth/claim/<scope>`, which runs its
 own GitHub authorization and returns to the dashboard with `?claim=granted` or `?claim=denied`.  The
@@ -1160,7 +1164,8 @@ with `{"github_id": <number>, "role": "owner" | "member"}` adds one, and
 `POST /api/v1/user/scopes/<scope>/members/<github_id>/remove` removes one, except the last owner.
 Each `POST` must carry `Content-Type: application/json` and `X-CSRF-Protection: 1`.  A member is
 named by numeric GitHub id and must be an account the registry already knows, and a scope's
-additions stop at a daily limit (code `scope_rate_limited`).  Membership is registry data:
+additions stop at a daily limit (code `scope_rate_limited`).  The caller's session and ownership must
+still stand when an addition or removal is written.  Membership is registry data:
 authorization never asks GitHub again, so a later change on GitHub, such as losing an
 organization's admin role, changes no membership.
 

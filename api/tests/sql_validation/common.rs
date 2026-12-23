@@ -94,6 +94,37 @@ pub fn batch(conn: &Connection, statements: Vec<(&str, Vec<Value>)>) -> Vec<(usi
     results
 }
 
+/// The token `user` publishes and yanks `scope` with at `stamp`, live
+/// for an hour past it. The membership is granted with the token, so a
+/// test that then removes either keeps it removed.
+pub fn authorize(conn: &Connection, user: f64, scope: &str, stamp: &str) -> String {
+    let id = format!("tok-{user}-{scope}-{stamp}");
+    let inserted = conn
+        .execute(
+            "INSERT OR IGNORE INTO tokens \
+             (id, user_id, name, token_hash, scopes, created_at, expires_at, kind) \
+             VALUES (?1, ?2, 'test', ?1, 'publish,yank', ?3, \
+                     strftime('%Y-%m-%dT%H:%M:%fZ', ?3, '+1 hour'), 'session')",
+            rusqlite::params![id, user, stamp],
+        )
+        .expect("seed the token");
+    if inserted == 1 {
+        conn.execute(
+            "INSERT OR IGNORE INTO scopes (name, proof_provider, proof_account_id, claimed_at) \
+             VALUES (?1, 'github', '1', ?2)",
+            [scope, stamp],
+        )
+        .expect("seed the scope");
+        conn.execute(
+            "INSERT OR IGNORE INTO scope_members (scope_name, user_id, role) \
+             VALUES (?1, ?2, 'member')",
+            rusqlite::params![scope, user],
+        )
+        .expect("seed the membership");
+    }
+    id
+}
+
 /// The bind list the three admission gates share, as
 /// `glue::bearer::package::admit_upload` builds it; `slot_14` is the
 /// one position whose meaning differs between them.
@@ -145,6 +176,7 @@ fn count_stored_bytes<'a>(op: &Op) -> (&'a str, Vec<Value>) {
 pub fn admit_new(conn: &Connection, op: &Op, limits: &Limits) -> Vec<(usize, i32)> {
     let mut gate = gate(op, limits, limits.packages_daily.into());
     gate.push(f64::from(u8::from(op.skip_existing)).into());
+    gate.push(text(&authorize(conn, op.user, op.scope, op.stamp)));
     batch(
         conn,
         vec![
@@ -198,6 +230,7 @@ pub fn admit_revival(conn: &Connection, op: &Op, limits: &Limits) -> Vec<(usize,
     let mut gate = gate(op, limits, limits.packages_daily.into());
     gate.push(text(op.metadata));
     gate.push(f64::from(u8::from(op.skip_existing)).into());
+    gate.push(text(&authorize(conn, op.user, op.scope, op.stamp)));
     batch(
         conn,
         vec![
@@ -215,15 +248,11 @@ pub fn admit_revival(conn: &Connection, op: &Op, limits: &Limits) -> Vec<(usize,
 /// The admission batch of a resumed operation. Its first statement's
 /// changed row is the admission.
 pub fn admit_resumed(conn: &Connection, op: &Op, limits: &Limits) -> Vec<(usize, i32)> {
+    let mut gate = gate(op, limits, text(upload::RETRY_WINDOW));
+    gate.push(text(&authorize(conn, op.user, op.scope, op.stamp)));
     batch(
         conn,
-        vec![
-            (
-                sql::RESUME_RELEASED_UPLOAD,
-                gate(op, limits, text(upload::RETRY_WINDOW)),
-            ),
-            count_stored_bytes(op),
-        ],
+        vec![(sql::RESUME_RELEASED_UPLOAD, gate), count_stored_bytes(op)],
     )
 }
 
@@ -461,4 +490,16 @@ pub fn verify_beta(conn: &Connection) {
         )
         .expect("MARK_REVISION_VERIFIED");
     assert_eq!(changed, 1);
+}
+
+/// A live browser session of `user`, who must have a GitHub identity.
+pub fn sign_in_session(conn: &Connection, user: i64) -> String {
+    let id = format!("session-{user}");
+    conn.execute(
+        "INSERT OR IGNORE INTO browser_sessions (id, provider_account_id, expires_at) \
+         SELECT ?1, provider_account_id, 4102444800 FROM identities WHERE user_id = ?2",
+        rusqlite::params![id, user],
+    )
+    .expect("seed the session");
+    id
 }

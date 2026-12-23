@@ -45,6 +45,11 @@ statements! {
     REVISION_BY_UPLOAD_ID =
         "SELECT scope, name, version, revision FROM revisions WHERE upload_id = ?1";
 
+    /// Each of the three gates below also holds the request's authority
+    /// at the statement itself: the token row it authenticated with
+    /// (New `?22`, revival `?23`, resume `?21`) is still live at `?1`
+    /// and the user `?2` is still a member of the scope.
+    ///
     /// The gate of a **new** revision's admission: charges the user's
     /// daily allowance (`?3` the archive size) exactly when every
     /// condition holds - the revision key and the upload id (`?10`) are
@@ -93,6 +98,9 @@ statements! {
                        WHERE usage_date = substr(?1, 1, 10) AND quota_class = ?11), 0) < ?19 \
          AND (SELECT COUNT(*) FROM revisions \
               WHERE published_by = ?2 AND verification = 'pending') < ?20 \
+         AND EXISTS (SELECT 1 FROM tokens WHERE id = ?22 AND revoked_at IS NULL \
+              AND expires_at > ?1) \
+         AND EXISTS (SELECT 1 FROM scope_members WHERE scope_name = ?4 AND user_id = ?2) \
          ON CONFLICT (usage_date, user_id) DO UPDATE SET \
          bytes = bytes + excluded.bytes, uploads = uploads + 1";
 
@@ -188,6 +196,9 @@ statements! {
                        WHERE usage_date = substr(?1, 1, 10) AND quota_class = ?11), 0) < ?19 \
          AND (SELECT COUNT(*) FROM revisions \
               WHERE published_by = ?2 AND verification = 'pending') < ?20 \
+         AND EXISTS (SELECT 1 FROM tokens WHERE id = ?23 AND revoked_at IS NULL \
+              AND expires_at > ?1) \
+         AND EXISTS (SELECT 1 FROM scope_members WHERE scope_name = ?4 AND user_id = ?2) \
          AND NOT (?22 AND EXISTS \
               (SELECT 1 FROM revisions WHERE scope = ?4 AND name = ?5 AND version = ?6 \
                AND (verification <> 'rejected' OR stored_at IS NOT NULL)))";
@@ -213,7 +224,10 @@ statements! {
               WHERE scope = ?4 AND name = ?5 AND published_at >= substr(?1, 1, 11) \
                     AND published_at < substr(?1, 1, 10) || 'U') < ?13 \
          AND (SELECT COUNT(*) FROM revisions \
-              WHERE published_by = ?2 AND verification = 'pending') < ?20";
+              WHERE published_by = ?2 AND verification = 'pending') < ?20 \
+         AND EXISTS (SELECT 1 FROM tokens WHERE id = ?21 AND revoked_at IS NULL \
+              AND expires_at > ?1) \
+         AND EXISTS (SELECT 1 FROM scope_members WHERE scope_name = ?4 AND user_id = ?2)";
 
     /// Turns a reservation into a pending upload the verifier may see,
     /// once its object is known to be in UPLOADS. Guarded on the
