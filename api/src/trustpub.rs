@@ -1517,6 +1517,8 @@ mod tests {
             "INSERT INTO users (id, created_at) VALUES (2, '2026-08-15T00:00:00.000Z');
              INSERT INTO scopes (name, proof_provider, proof_account_id, claimed_at)
                VALUES ('cabin-ports', 'github', '35998702', '2026-08-15T00:00:00.000Z');
+             INSERT INTO scope_claims (scope_name, claimed_by, claimed_at)
+               VALUES ('cabin-ports', 2, '2026-08-15T00:00:00.000Z');
              INSERT INTO scope_members (scope_name, user_id, role)
                VALUES ('cabin-ports', 2, 'owner');",
         )
@@ -1605,11 +1607,11 @@ mod tests {
     }
 
     /// The ports flow as production runs it: the operator - user 1,
-    /// pre-promoted by the baseline migration - owns cabin-ports, so
+    /// pre-promoted by the baseline migration - claimed cabin-ports, so
     /// the minted token carries the operator grant *and* draws on the
     /// operator's own publish bucket. A default-class co-owner never
-    /// backs the token (the lowest owner id does), so it cannot shrink
-    /// the workflow's bucket to the default rate.
+    /// backs the token, so it cannot shrink the workflow's bucket to
+    /// the default rate.
     #[test]
     fn the_operator_backed_ports_flow_publishes_on_the_operator_bucket() {
         let conn = migrated_connection();
@@ -1617,6 +1619,8 @@ mod tests {
             "INSERT INTO users (id, created_at) VALUES (2, '2026-08-15T00:00:00.000Z');
              INSERT INTO scopes (name, proof_provider, proof_account_id, claimed_at)
                VALUES ('cabin-ports', 'github', '35998702', '2026-08-15T00:00:00.000Z');
+             INSERT INTO scope_claims (scope_name, claimed_by, claimed_at)
+               VALUES ('cabin-ports', 1, '2026-08-15T00:00:00.000Z');
              INSERT INTO scope_members (scope_name, user_id, role)
                VALUES ('cabin-ports', 2, 'owner'), ('cabin-ports', 1, 'owner');",
         )
@@ -1654,6 +1658,34 @@ mod tests {
             )
             .expect("the token is live");
         assert_eq!(classes, ("operator".to_owned(), "operator".to_owned()));
+    }
+
+    /// The claimant alone backs a config's scope: not an owner added
+    /// after it, whatever that account's id, and nobody once it has
+    /// left.
+    #[test]
+    fn only_the_claiming_owner_backs_a_scope() {
+        let conn = migrated_connection();
+        conn.execute_batch(
+            "INSERT INTO users (id, created_at) VALUES (2, '2026-08-15T00:00:00.000Z');
+             INSERT INTO scopes (name, proof_provider, proof_account_id, claimed_at)
+               VALUES ('cabin-ports', 'github', '35998702', '2026-08-15T00:00:00.000Z');
+             INSERT INTO scope_claims (scope_name, claimed_by, claimed_at)
+               VALUES ('cabin-ports', 2, '2026-08-15T00:00:00.000Z');
+             INSERT INTO scope_members (scope_name, user_id, role)
+               VALUES ('cabin-ports', 2, 'owner'), ('cabin-ports', 1, 'owner');",
+        )
+        .expect("seed the claimed scope");
+        let backing = || {
+            conn.query_row(sql::TRUSTPUB_BACKING_OWNER, ["cabin-ports"], |row| {
+                row.get::<_, i64>(0)
+            })
+        };
+        assert_eq!(backing().expect("the claimant backs"), 2);
+
+        conn.execute("DELETE FROM scope_members WHERE user_id = 2", [])
+            .expect("the claimant leaves");
+        assert_eq!(backing(), Err(rusqlite::Error::QueryReturnedNoRows));
     }
 
     /// The verifier arm at the same layer: the backing identity lookup

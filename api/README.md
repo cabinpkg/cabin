@@ -493,6 +493,15 @@ The dispatch shares the workflow's concurrency group, so while a run is
 in progress it replaces a queued one, a queued `resolve` included: check
 that an operator dispatch ran, and dispatch it again if it was cancelled.
 
+#### Trusted publishing
+
+The account that claimed a config's scope backs its trusted publishing while
+it is still an owner. When it is not, exchanges answer `401` and the Worker
+logs `scope <name> has no claimant among its owners to back a token`; making
+that account an owner again restores it. The operator's account should hold
+`cabin-ports`, because the backing account's quotas pay for the ports. Claim
+it again after every wipe.
+
 #### Notifications
 
 An account's mail is retried for about 64 hours, then given up; one to

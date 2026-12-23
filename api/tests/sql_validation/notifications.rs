@@ -586,7 +586,7 @@ fn a_placed_revision_owes_its_publisher_one_mail() {
 
 /// A port's recipe that its workflow publishes owes one mail, to the
 /// account trusted publishing mints the workflow's token for: the
-/// scope's oldest owner, whom the publish stamps as the publisher. The
+/// scope's claimant, whom the publish stamps as the publisher. The
 /// scope's other owner is owed none.
 #[test]
 fn a_recipe_a_workflow_publishes_owes_the_scopes_backing_owner_one_mail() {
@@ -599,6 +599,12 @@ fn a_recipe_a_workflow_publishes_owes_the_scopes_backing_owner_one_mail() {
         [at(0)],
     )
     .expect("the scope");
+    conn.execute(
+        "INSERT INTO scope_claims (scope_name, claimed_by, claimed_at) \
+         VALUES ('cabin-ports', ?1, ?2)",
+        rusqlite::params![backing, at(0)],
+    )
+    .expect("the claim");
     for owner in [later, backing] {
         conn.execute(
             "INSERT INTO scope_members (scope_name, user_id, role) \

@@ -9,18 +9,22 @@ statements! {
          FROM trustpub_configs \
          WHERE repository_owner_id = ?1 AND repository_id = ?2 ORDER BY id";
 
-    /// The backing user the exchange mints for: the matched scope's
-    /// oldest owner (`user_id` is the only orderable column; membership
-    /// rows carry no timestamp). Publish requires the token's user to
-    /// be a scope member and stamps `published_by` from it, so an
-    /// unclaimed scope - no owner row - refuses the exchange before
-    /// the jti is consumed.
+    /// The backing user the exchange mints for: the account that
+    /// claimed the matched scope (its latest `scope_claims` row), while
+    /// that account is still an owner. No other owner backs a token: the
+    /// publishes are charged to the backing account, and claiming the
+    /// scope is that account's own act. Publish requires the token's
+    /// user to be a scope member and stamps `published_by` from it, so an
+    /// unclaimed scope, or one its claimant no longer owns, refuses the
+    /// exchange before the jti is consumed.
     TRUSTPUB_BACKING_OWNER =
         "SELECT m.user_id, \
                 (SELECT i.provider_account_id FROM identities i \
                  WHERE i.user_id = m.user_id AND i.provider = 'github') AS github_id \
          FROM scope_members m \
-         WHERE m.scope_name = ?1 AND m.role = 'owner' ORDER BY m.user_id LIMIT 1";
+         WHERE m.scope_name = ?1 AND m.role = 'owner' \
+           AND m.user_id = (SELECT claimed_by FROM scope_claims \
+                            WHERE scope_name = ?1 ORDER BY claimed_at DESC LIMIT 1)";
 
     /// Consumes a JWT's jti exactly once (`?2` is the end of the
     /// verifier's acceptance window, Unix seconds), shared by the
