@@ -14,7 +14,7 @@ use xtask_registry_admin::{output, wrangler};
 
 use crate::context::{Base, Smoke};
 use crate::legs::finale::BREAKER_CRON;
-use crate::servers::{d1, d1_rows};
+use crate::servers::{d1, d1_rows, stored_object};
 use crate::step;
 
 /// The host of `ARCHIVES_ORIGIN` in the run's `.dev.vars`.
@@ -28,8 +28,10 @@ const LIMIT: usize = 10_000_000;
 /// files it cannot count as errors, passes over Logpush's destination
 /// check, and adds nothing from them: the
 /// truncated file holds the same downloads as the counted one, and
-/// warns of them. A rerun clears the rows of these keys, whose objects
-/// it puts again, and the alert.
+/// warns of them. The counted file stays in the bucket and is not listed
+/// again, while a file whose error row is deleted is read again. A rerun
+/// clears the rows of these keys, whose objects it puts again, the
+/// progress and the alert.
 ///
 /// # Errors
 ///
@@ -38,8 +40,11 @@ pub fn run(smoke: &mut Smoke, scope: &str, name: &str, work: &Path) -> Result<()
     step(
         "the cron counts a download log's downloads, records the files it cannot count, and warns of them",
     );
-    d1("DELETE FROM processed_log_files WHERE key LIKE 'smoke/%'; \
-        DELETE FROM alerts WHERE kind = 'download_logs';")?;
+    d1(
+        "DELETE FROM processed_log_files WHERE key LIKE '20200101/%'; \
+        DELETE FROM meta WHERE key = 'download_log_progress'; \
+        DELETE FROM alerts WHERE kind = 'download_logs';",
+    )?;
     let version_row = d1_rows(&format!(
         "SELECT version, downloads FROM versions \
          WHERE scope = '{scope}' AND name = '{name}' ORDER BY version LIMIT 1"
@@ -85,7 +90,36 @@ pub fn run(smoke: &mut Smoke, scope: &str, name: &str, work: &Path) -> Result<()
              and from {daily_before} to {daily_after} on the day: not 2 more of each"
         );
     }
+    check_progress(smoke, work)?;
     package_stats(smoke, scope, name, &day)
+}
+
+/// The second pass moved the progress past the counted file, whose
+/// object is kept, and up to the first error. So the third does not see
+/// that file, even without the row that would keep it from being
+/// counted, and reads the error whose row is deleted.
+fn check_progress(smoke: &mut Smoke, work: &Path) -> Result<()> {
+    let progress = d1_rows("SELECT value FROM meta WHERE key = 'download_log_progress'")?;
+    if text(progress.first(), "value")? != "20200101/a-good.log.gz" {
+        bail!("the download-log progress is {progress:?}, not the counted file");
+    }
+    if stored_object("registry-download-logs/20200101/a-good.log.gz", work)?.is_none() {
+        bail!("the counted download log is no longer in the bucket");
+    }
+    d1("DELETE FROM processed_log_files \
+        WHERE key IN ('20200101/a-good.log.gz', '20200101/corrupt.log.gz')")?;
+    smoke.check(BREAKER_CRON, &[200])?;
+    let rows = d1_rows(
+        "SELECT key, status FROM processed_log_files \
+         WHERE key IN ('20200101/a-good.log.gz', '20200101/corrupt.log.gz')",
+    )?;
+    if rows.len() != 1
+        || text(rows.first(), "key")? != "20200101/corrupt.log.gz"
+        || text(rows.first(), "status")? != "error"
+    {
+        bail!("the third pass left {rows:?}, not a new error row for corrupt.log.gz alone");
+    }
+    Ok(())
 }
 
 /// The package's stats answer its served versions' downloads and the
@@ -154,23 +188,27 @@ fn put_files(work: &Path, scope: &str, name: &str, version: &str, start_ns: u128
         with("ClientRequestURI", json!(archive("99.0.0"))),
     ];
     let good = gzip(records.join("\n").as_bytes())?;
-    put(work, "smoke/good.log.gz", &good)?;
+    put(work, "20200101/a-good.log.gz", &good)?;
     // All the data and all but the last byte of the trailer, whose
     // other bytes state a size under the limit: only the runtime's
     // strict decompression refuses it.
-    put(work, "smoke/truncated.log.gz", &good[..good.len() - 1])?;
+    put(work, "20200101/truncated.log.gz", &good[..good.len() - 1])?;
     // Stating a size of 0, so that the decompression refuses it.
-    put(work, "smoke/corrupt.log.gz", b"not gzip\0\0\0\0")?;
+    put(work, "20200101/corrupt.log.gz", b"not gzip\0\0\0\0")?;
     let head = with("ClientRequestMethod", json!("HEAD"));
     put(
         work,
-        "smoke/many.log.gz",
+        "20200101/many.log.gz",
         &gzip(vec![head; 20_001].join("\n").as_bytes())?,
     )?;
     // Small, and stating 64 MiB: refused before it is decompressed.
-    put(work, "smoke/big.log.gz", &gzip(&vec![b'x'; 64 << 20])?)?;
-    put(work, "smoke/huge.log.gz", &vec![0; LIMIT + 1])?;
-    put(work, "smoke/test.txt.gz", &gzip(br#"{"content":"test"}"#)?)?;
+    put(work, "20200101/big.log.gz", &gzip(&vec![b'x'; 64 << 20])?)?;
+    put(work, "20200101/huge.log.gz", &vec![0; LIMIT + 1])?;
+    put(
+        work,
+        "20200101/test.txt.gz",
+        &gzip(br#"{"content":"test"}"#)?,
+    )?;
     Ok(())
 }
 
@@ -180,7 +218,7 @@ fn put_files(work: &Path, scope: &str, name: &str, version: &str, start_ns: u128
 fn check_rows() -> Result<()> {
     let rows = d1_rows(
         "SELECT key, status, records, excluded, unknown_version, error \
-         FROM processed_log_files WHERE key LIKE 'smoke/%' ORDER BY key",
+         FROM processed_log_files WHERE key LIKE '20200101/%' ORDER BY key",
     )?;
     let found: Vec<(String, String, String)> = rows
         .iter()
@@ -196,16 +234,20 @@ fn check_rows() -> Result<()> {
         })
         .collect::<Result<_>>()?;
     let expected = [
+        ("20200101/a-good.log.gz", "done", ""),
         (
-            "smoke/big.log.gz",
+            "20200101/big.log.gz",
             "error",
             "the file decompresses to 67108864 bytes",
         ),
-        ("smoke/corrupt.log.gz", "error", "not gzip"),
-        ("smoke/good.log.gz", "done", ""),
-        ("smoke/huge.log.gz", "error", "the object is 10000001 bytes"),
-        ("smoke/many.log.gz", "error", "more than 20000 records"),
-        ("smoke/truncated.log.gz", "error", "not gzip"),
+        ("20200101/corrupt.log.gz", "error", "not gzip"),
+        (
+            "20200101/huge.log.gz",
+            "error",
+            "the object is 10000001 bytes",
+        ),
+        ("20200101/many.log.gz", "error", "more than 20000 records"),
+        ("20200101/truncated.log.gz", "error", "not gzip"),
     ];
     let matches = found.len() == expected.len()
         && found
@@ -219,7 +261,7 @@ fn check_rows() -> Result<()> {
     }
     let good_row = rows
         .iter()
-        .find(|row| row.get("key") == Some(&json!("smoke/good.log.gz")));
+        .find(|row| row.get("key") == Some(&json!("20200101/a-good.log.gz")));
     let excluded: Value = serde_json::from_str(&text(good_row, "excluded")?)
         .context("parse the counted file's exclusions")?;
     if number(good_row, "records")? != 8

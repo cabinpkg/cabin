@@ -38,28 +38,40 @@ use worker::{
     console_error, console_log,
 };
 
-use crate::download_log::{self, File, LIMITS, PAYLOAD_BYTES, Rule, Tally};
+use crate::download_log::{self, File, LIMITS, PAYLOAD_BYTES, Rule, State, Tally};
 use crate::governor::OpPool;
 use crate::governor_client::{self, Gate};
 use crate::{alerts, sql};
 
 use super::cron::observe;
-use super::{changed_rows, consume_one, iso8601_from_ms, now_iso8601, read_meta};
+use super::{changed_rows, consume_one, iso8601_from_ms, now_iso8601, read_meta, upsert_meta};
 
-/// Pages of a thousand keys a pass lists: fourteen days of a file a
-/// minute, five times what the job writes when it sends a file each five
-/// minutes (`crate::download_log`). This and
-/// [`FILES_PER_PASS`] are part of the infrastructure pools' sizing
-/// (`crate::governor::Limits`).
+/// Pages of a thousand keys a pass lists: nine files a minute over
+/// `download_log::LATE_MS`, which every pass lists again. D1 reads a row
+/// for each key listed, so this bounds the pass at 1.92 million of the
+/// day's `BUDGET_D1_ROWS_READ_DAY`. This and [`FILES_PER_PASS`] are part
+/// of the infrastructure pools' sizing (`crate::governor::Limits`).
 const LIST_PAGES: usize = 20;
 
-/// Files a pass reads: a file a minute between two passes.
-const FILES_PER_PASS: usize = 20;
+/// Files a pass reads: ten a minute between two passes.
+const FILES_PER_PASS: usize = 150;
+
+/// The `meta` row that holds the key a pass lists after
+/// (`download_log::progress`).
+const PROGRESS: &str = "download_log_progress";
 
 #[derive(Deserialize)]
 struct KeyRecord {
     key: String,
     status: String,
+}
+
+/// A log file in the bucket.
+struct Listed {
+    key: String,
+    uploaded_ms: u64,
+    size: u64,
+    state: State,
 }
 
 /// Runs the pass once `ARCHIVES_ORIGIN` names the host the logs count
@@ -121,18 +133,29 @@ async fn try_count_downloads(env: &Env, db: &D1Database, origin: &str) -> worker
 
     let bucket = env.bucket("DOWNLOAD_LOGS")?;
     let now_ms = worker::Date::now().as_millis();
-    let (mut unsettled, mut errors, mut newest) = (Vec::new(), Vec::new(), None);
-    let whole = list_files(env, db, &bucket, &mut unsettled, &mut errors, &mut newest)
+    let after = read_meta(db, PROGRESS).await?;
+    let mut files = Vec::new();
+    let reached_end = list_files(env, db, &bucket, after, &mut files)
         .await
-        .unwrap_or_else(|err| {
-            console_error!("download-log pass: listing DOWNLOAD_LOGS: {err}");
-            false
-        });
-    let unread: Vec<u64> = unsettled
-        .iter()
-        .map(|(uploaded_ms, ..)| *uploaded_ms)
-        .collect();
-    let firing = download_log::backlog_alert(now_ms, &unread, &errors, newest, !whole);
+        .inspect_err(|err| console_error!("download-log pass: listing DOWNLOAD_LOGS: {err}"))
+        .ok();
+    let states = files.iter().map(|file| (file.key.as_str(), file.state));
+    if let Some(key) = download_log::progress(states, now_ms, reached_end == Some(false)) {
+        upsert_meta(db, PROGRESS, key)?.run().await?;
+    }
+    let whole = reached_end == Some(true);
+    let uploads = |state| -> Vec<u64> {
+        let in_state = files.iter().filter(|file| file.state == state);
+        in_state.map(|file| file.uploaded_ms).collect()
+    };
+    let newest = files.iter().map(|file| file.uploaded_ms).max();
+    let firing = download_log::backlog_alert(
+        now_ms,
+        &uploads(State::Unread),
+        &uploads(State::Uncountable),
+        newest,
+        !whole,
+    );
     let held = if whole {
         0
     } else {
@@ -148,12 +171,18 @@ async fn try_count_downloads(env: &Env, db: &D1Database, origin: &str) -> worker
             .await?;
     }
 
-    unsettled.sort_unstable();
-    let due = unsettled
-        .into_iter()
-        .filter(|(uploaded_ms, ..)| download_log::readable(*uploaded_ms, now_ms))
-        .take(FILES_PER_PASS);
-    for (uploaded_ms, key, size) in due {
+    files.retain(|file| {
+        file.state == State::Unread && download_log::readable(file.uploaded_ms, now_ms)
+    });
+    files.sort_unstable_by_key(|file| file.uploaded_ms);
+    let due = files.into_iter().take(FILES_PER_PASS);
+    for Listed {
+        key,
+        uploaded_ms,
+        size,
+        ..
+    } in due
+    {
         let uploaded = iso8601_from_ms(uploaded_ms);
         if size > LIMITS.bytes {
             let error = format!("the object is {size} bytes, more than {}", LIMITS.bytes);
@@ -176,34 +205,35 @@ async fn try_count_downloads(env: &Env, db: &D1Database, origin: &str) -> worker
     Ok(())
 }
 
-/// Lists the bucket: the files that have no row go into `unsettled`, as
-/// their upload, key and size, the uploads of those that cannot be
-/// counted into `errors`, and the newest upload into `newest`. Whether
-/// the listing reached the bucket's end; what it did not see is not
-/// taken to be healthy.
+/// Lists the bucket's log files whose keys sort past `after` into
+/// `files`, in the order of their keys. Whether the listing reached the
+/// bucket's end, or stopped at [`LIST_PAGES`]; what it did not see is
+/// not taken to be healthy. On an error, `files` holds what was listed
+/// before it.
 async fn list_files(
     env: &Env,
     db: &D1Database,
     bucket: &Bucket,
-    unsettled: &mut Vec<(u64, String, u64)>,
-    errors: &mut Vec<u64>,
-    newest: &mut Option<u64>,
+    after: Option<String>,
+    files: &mut Vec<Listed>,
 ) -> worker::Result<bool> {
     let mut cursor = None;
     for _ in 0..LIST_PAGES {
         if !admitted(env, OpPool::AInfra).await {
-            return Ok(false);
+            return Err(worker::Error::RustError("not admitted".to_owned()));
         }
         let mut list = bucket.list().limit(1000);
         if let Some(cursor) = cursor.take() {
             list = list.cursor(cursor);
+        } else if let Some(after) = &after {
+            list = list.start_after(after);
         }
         let listed = list.execute().await?;
         let objects = listed.objects();
-        let keys = json!(objects.iter().map(Object::key).collect::<Vec<_>>()).to_string();
+        let key = |object: Option<&Object>| object.map_or_default(Object::key);
         let rows: HashMap<String, String> = db
             .prepare(sql::SETTLED_LOG_FILES)
-            .bind(&[keys.into()])?
+            .bind(&[key(objects.first()).into(), key(objects.last()).into()])?
             .all()
             .await?
             .results::<KeyRecord>()?
@@ -214,13 +244,16 @@ async fn list_files(
             if download_log::is_destination_check(&object.key()) {
                 continue;
             }
-            let uploaded_ms = object.uploaded().as_millis();
-            *newest = (*newest).max(Some(uploaded_ms));
-            match rows.get(&object.key()).map(String::as_str) {
-                None => unsettled.push((uploaded_ms, object.key(), object.size())),
-                Some("error") => errors.push(uploaded_ms),
-                Some(_) => {}
-            }
+            files.push(Listed {
+                key: object.key(),
+                uploaded_ms: object.uploaded().as_millis(),
+                size: object.size(),
+                state: match rows.get(&object.key()).map(String::as_str) {
+                    None => State::Unread,
+                    Some("error") => State::Uncountable,
+                    Some(_) => State::Counted,
+                },
+            });
         }
         cursor = listed.cursor();
         if !listed.truncated() || cursor.is_none() {
@@ -228,7 +261,7 @@ async fn list_files(
         }
     }
     console_error!(
-        "download-log pass: DOWNLOAD_LOGS holds more than {LIST_PAGES} pages; the later keys are not read"
+        "download-log pass: listing DOWNLOAD_LOGS takes more than {LIST_PAGES} pages; the later keys wait for a later pass"
     );
     Ok(false)
 }

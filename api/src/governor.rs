@@ -80,7 +80,7 @@ const LIMIT_CLAMP: u64 = i64::MAX as u64 / 4;
 /// out-of-band operator work. The two infrastructure defaults cover a
 /// month of the cron (2,976 invocations) with every pass at the ceiling
 /// its work list's `LIMIT` sets: 162 class A operations an invocation
-/// and 232 class B (482,112 and 690,432 a month). Yank has no quota and can hold the publish pass at
+/// and 362 class B (482,112 and 1,077,312 a month). Yank has no quota and can hold the publish pass at
 /// its ceiling, so a limit that did not cover it could be exhausted
 /// through yanks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +103,7 @@ impl Default for Limits {
             b_source_month: 500_000,
             b_verifier_month: 500_000,
             b_publish_month: 200_000,
-            b_infra_month: 700_000,
+            b_infra_month: 1_100_000,
         }
     }
 }
