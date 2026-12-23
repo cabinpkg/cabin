@@ -912,27 +912,31 @@ pub fn big_endian(triple: &str, bare_b: bool) -> (big: bool)
 
 /// Architectures with one byte order, big.
 spec fn big_endian_arch(arch: Seq<char>) -> bool {
-    ||| arch == "aarch64_be"@ || arch == "armeb"@ || arch == "armebv7r"@
-    ||| arch == "hppa"@ || arch == "hppa2.0"@ || arch == "m68k"@
-    ||| arch == "mips64r6"@ || arch == "mipsisa32r6"@ || arch == "mipsisa64r6"@
-    ||| arch == "powerpc"@ || arch == "ppc"@
-    ||| arch == "s390"@ || arch == "s390x"@
-    ||| arch == "sparc"@ || arch == "sparc64"@ || arch == "sparcv9"@
+    ||| arch == "aarch64_be"@ || arch == "arceb"@ || arch == "armeb"@
+    ||| arch == "armebv7"@ || arch == "armebv7r"@ || arch == "hppa"@
+    ||| arch == "hppa1.1"@ || arch == "hppa2.0"@ || arch == "hppa64"@
+    ||| arch == "m68k"@ || arch == "microblaze"@ || arch == "mips64eb"@
+    ||| arch == "mips64octeon"@ || arch == "mips64r6"@ || arch == "mipseb"@
+    ||| arch == "mipsisa32r2"@ || arch == "mipsisa32r6"@ || arch == "mipsisa64r2"@
+    ||| arch == "mipsisa64r6"@ || arch == "mipsn32"@ || arch == "mipsn32r6"@
+    ||| arch == "or1k"@ || arch == "powerpc"@ || arch == "ppc"@ || arch == "s390"@
+    ||| arch == "s390x"@ || arch == "sh4eb"@ || arch == "sparc"@ || arch == "sparc64"@
+    ||| arch == "sparcv9"@ || arch == "thumbeb"@
 }
 
 /// Architectures that are little-endian unless the triple spells the
 /// big-endian half.
 spec fn little_endian_arch(arch: Seq<char>) -> bool {
     ||| arch == "aarch64"@ || arch == "alpha"@ || arch == "arm"@ || arch == "arm64ec"@
-    ||| arch == "avr"@ || arch == "csky"@ || arch == "hexagon"@
-    ||| arch == "i786"@ || arch == "ia64"@
-    ||| arch == "loongarch32"@ || arch == "loongarch64"@
-    ||| arch == "mips"@ || arch == "mips64"@ || arch == "mips64r6el"@
-    ||| arch == "mipsisa32r6el"@ || arch == "mipsisa64r6el"@
-    ||| arch == "msp430"@ || arch == "powerpc64"@ || arch == "powerpcle"@
-    ||| arch == "riscv32"@ || arch == "riscv64"@
-    ||| arch == "wasm32"@ || arch == "wasm64"@
-    ||| arch == "x86"@ || arch == "x86_64"@ || arch == "x86_64h"@
+    ||| arch == "avr"@ || arch == "csky"@ || arch == "hexagon"@ || arch == "i786"@
+    ||| arch == "ia64"@ || arch == "loongarch32"@ || arch == "loongarch64"@
+    ||| arch == "microblazeel"@ || arch == "mips"@ || arch == "mips64"@
+    ||| arch == "mips64r6el"@ || arch == "mipsisa32r6el"@ || arch == "mipsisa64r6el"@
+    ||| arch == "mipsn32el"@ || arch == "mipsn32r6el"@ || arch == "msp430"@
+    ||| arch == "powerpc64"@ || arch == "powerpcle"@ || arch == "ppcle"@
+    ||| arch == "riscv32"@ || arch == "riscv64"@ || arch == "sparcel"@
+    ||| arch == "wasm32"@ || arch == "wasm64"@ || arch == "x86"@ || arch == "x86_64"@
+    ||| arch == "x86_64h"@
 }
 
 /// The `endian` key for `triple`, whose `arch` key is `arch`.  It is
@@ -950,25 +954,29 @@ fn triple_endian(triple: &str, arch: &str) -> (endian: &'static str)
         },
 {
     if big_endian(triple, false)
-        || arch == "aarch64_be" || arch == "armeb" || arch == "armebv7r"
-        || arch == "hppa" || arch == "hppa2.0" || arch == "m68k"
-        || arch == "mips64r6" || arch == "mipsisa32r6" || arch == "mipsisa64r6"
-        || arch == "powerpc" || arch == "ppc"
-        || arch == "s390" || arch == "s390x"
-        || arch == "sparc" || arch == "sparc64" || arch == "sparcv9"
+        || arch == "aarch64_be" || arch == "arceb" || arch == "armeb"
+        || arch == "armebv7" || arch == "armebv7r" || arch == "hppa"
+        || arch == "hppa1.1" || arch == "hppa2.0" || arch == "hppa64" || arch == "m68k"
+        || arch == "microblaze" || arch == "mips64eb" || arch == "mips64octeon"
+        || arch == "mips64r6" || arch == "mipseb" || arch == "mipsisa32r2"
+        || arch == "mipsisa32r6" || arch == "mipsisa64r2" || arch == "mipsisa64r6"
+        || arch == "mipsn32" || arch == "mipsn32r6" || arch == "or1k"
+        || arch == "powerpc" || arch == "ppc" || arch == "s390" || arch == "s390x"
+        || arch == "sh4eb" || arch == "sparc" || arch == "sparc64" || arch == "sparcv9"
+        || arch == "thumbeb"
     {
         "big"
     } else if !big_endian(triple, true)
         && (arch == "aarch64" || arch == "alpha" || arch == "arm" || arch == "arm64ec"
-            || arch == "avr" || arch == "csky" || arch == "hexagon"
-            || arch == "i786" || arch == "ia64"
-            || arch == "loongarch32" || arch == "loongarch64"
-            || arch == "mips" || arch == "mips64" || arch == "mips64r6el"
-            || arch == "mipsisa32r6el" || arch == "mipsisa64r6el"
-            || arch == "msp430" || arch == "powerpc64" || arch == "powerpcle"
-            || arch == "riscv32" || arch == "riscv64"
-            || arch == "wasm32" || arch == "wasm64"
-            || arch == "x86" || arch == "x86_64" || arch == "x86_64h")
+            || arch == "avr" || arch == "csky" || arch == "hexagon" || arch == "i786"
+            || arch == "ia64" || arch == "loongarch32" || arch == "loongarch64"
+            || arch == "microblazeel" || arch == "mips" || arch == "mips64"
+            || arch == "mips64r6el" || arch == "mipsisa32r6el" || arch == "mipsisa64r6el"
+            || arch == "mipsn32el" || arch == "mipsn32r6el" || arch == "msp430"
+            || arch == "powerpc64" || arch == "powerpcle" || arch == "ppcle"
+            || arch == "riscv32" || arch == "riscv64" || arch == "sparcel"
+            || arch == "wasm32" || arch == "wasm64" || arch == "x86" || arch == "x86_64"
+            || arch == "x86_64h")
     {
         "little"
     } else {
@@ -1625,6 +1633,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // one row per triple
     fn a_triple_names_its_byte_order() {
         for (order, triples) in [
             (
@@ -1654,6 +1663,21 @@ mod tests {
                     "thumbv7eb-none-eabi",
                     "riscv32be-unknown-elf",
                     "riscv64be-unknown-linux-gnu",
+                    "armebv7-none-eabi",
+                    "thumbeb-none-eabi",
+                    "mipseb-linux-gnu",
+                    "mips64eb-linux-gnuabi64",
+                    "mipsn32-linux-gnu",
+                    "mipsn32r6-linux-gnu",
+                    "mipsisa32r2-linux-gnu",
+                    "mipsisa64r2-linux-gnuabi64",
+                    "mips64octeon-linux-gnu",
+                    "hppa1.1-linux-gnu",
+                    "hppa64-linux-gnu",
+                    "or1k-linux-musl",
+                    "microblaze-linux-gnu",
+                    "sh4eb-linux-gnu",
+                    "arceb-linux-uclibc",
                 ][..],
             ),
             (
@@ -1689,6 +1713,11 @@ mod tests {
                     "msp430-none-elf",
                     "wasm32-wasi",
                     "wasm64-wasi",
+                    "microblazeel-linux-gnu",
+                    "ppcle-linux-gnu",
+                    "sparcel-none-elf",
+                    "mipsn32el-linux-gnu",
+                    "mipsn32r6el-linux-gnu",
                 ][..],
             ),
             (
