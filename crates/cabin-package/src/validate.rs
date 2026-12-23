@@ -1,7 +1,9 @@
+use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
 use cabin_core::{DependencySource, Package};
 
+use crate::archive::ROOT_MANIFEST_NAME;
 use crate::error::PackageError;
 
 /// Result of validating a package manifest plus its source-tree
@@ -60,8 +62,10 @@ pub fn load_and_validate(manifest_path: &Path) -> Result<ValidatedPackage, Packa
 /// table, [`PackageError::SharedPathOutsidePackage`] for a workspace
 /// root whose `[workspace.dependencies]` has a path that leads outside
 /// it, [`PackageError::Io`] if canonicalizing the manifest path
-/// fails, and [`PackageError::ManifestPathHasNoParent`] if it has no
-/// parent directory.  Validation additionally yields every error of
+/// fails, [`PackageError::ManifestNotAtRoot`] if it resolves to a
+/// file not named `cabin.toml`, and
+/// [`PackageError::ManifestPathHasNoParent`] if it has no parent
+/// directory.  Validation additionally yields every error of
 /// [`validate_publishable`].
 pub fn load_and_validate_with_project(
     manifest_path: &Path,
@@ -101,6 +105,13 @@ pub fn load_and_validate_with_project(
             path: manifest_path.to_path_buf(),
             source,
         })?;
+    // The archive carries the root `cabin.toml`; metadata read from
+    // any other file would describe a different package.
+    if manifest_path.file_name() != Some(OsStr::new(ROOT_MANIFEST_NAME)) {
+        return Err(PackageError::ManifestNotAtRoot {
+            path: manifest_path,
+        });
+    }
     let package_root = manifest_path
         .parent()
         .ok_or_else(|| PackageError::ManifestPathHasNoParent {
@@ -250,6 +261,20 @@ version = "10.2.1"
             .unwrap();
         let validated = load_and_validate(&dir.path().join("cabin.toml")).unwrap();
         assert_eq!(validated.package.name.as_str(), "fmt");
+    }
+
+    #[test]
+    fn rejects_a_sibling_of_the_archived_manifest() {
+        let dir = TempDir::new().unwrap();
+        for (name, version) in [("cabin.toml", "1.0.0"), ("other.toml", "2.0.0")] {
+            dir.child(name)
+                .write_str(&format!(
+                    "[package]\nname = \"demo\"\nversion = \"{version}\"\n"
+                ))
+                .unwrap();
+        }
+        let err = load_and_validate(&dir.path().join("other.toml")).unwrap_err();
+        assert_matches!(err, PackageError::ManifestNotAtRoot { .. });
     }
 
     #[test]
