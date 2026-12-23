@@ -17,7 +17,7 @@
 //! step with the marker shapes the parser accepts.
 
 use thiserror::Error;
-use toml_edit::{Array, Item, RawString, Table, Value};
+use toml_edit::{Array, Item, Key, RawString, Table, Value};
 use vstd::prelude::*;
 
 pub use toml_edit::DocumentMut;
@@ -225,10 +225,11 @@ pub fn remove_dependency(doc: &mut DocumentMut, table: DepTable, name: &str) -> 
 /// `default-features`) keeps its siblings: `workspace = true` is
 /// swapped for `version = "<req>"` in place.
 ///
-/// Format-preserving: bytes not attached to a marker round-trip
-/// unchanged; comments attached to a rewritten marker are dropped
-/// with it, and table-spelled markers re-render as `key = "value"`
-/// at the end of the enclosing table's value entries.
+/// Format-preserving: the value takes the marker's place and keeps
+/// the comments around it.  A header table that holds nothing but
+/// the marker re-renders as `key = "value"` at the end of the
+/// enclosing table's value entries, without its comments, and
+/// comments inside an inline table that spans lines can be dropped.
 /// `cabin package` uses this to normalize the archived manifest so
 /// a published package is self-contained (Cargo's
 /// normalized-manifest approach, scoped to the marker fields).
@@ -311,16 +312,7 @@ fn substitute_standard_markers_in(
         let Some(value) = literal else {
             return Err(EditError::MissingResolvedStandard { field: key });
         };
-        if item.is_table() {
-            // A header-table marker (`[package.cxx-standard]`) carries
-            // table decor that renders without the ` = ` spacing when
-            // replaced in place; re-insert the key so it renders as a
-            // normal `key = "value"` entry inside `[package]`.
-            package.remove(key);
-            package.insert(key, toml_edit::value(value));
-        } else if let Some(item) = package.get_mut(key) {
-            *item = toml_edit::value(value);
-        }
+        replace_marker(package, key, value);
         changed = true;
     }
     Ok(changed)
@@ -357,12 +349,62 @@ fn is_workspace_dep_marker(item: &Item) -> bool {
         == Some(true)
 }
 
+/// Put `value` in the place of the marker `key`, which has no other
+/// keys.
+///
+/// Every choice here and in [`rename_workspace_to_version`] is about
+/// `toml_edit`'s nodes and the text around them, which Verus has no
+/// model of; `normalize_keeps_the_place_and_comments_of_a_marker`
+/// covers them.
+fn replace_marker(table: &mut dyn toml_edit::TableLike, key: &str, mut value: Value) {
+    let Some(item) = table.get_mut(key) else {
+        return;
+    };
+    let Some(marker) = item.as_table() else {
+        return replace(item, value);
+    };
+    // A header table (`[package.cxx-standard]`) has no place among the
+    // values of `table`.
+    if !marker.is_dotted() {
+        table.remove(key);
+        table.insert(key, Item::Value(value));
+        return;
+    }
+    // In `fmt.workspace = true` the last key holds the decor of the line.
+    let line = marker.key("workspace").map(|key| key.leaf_decor().clone());
+    if let Some(old) = marker.get("workspace").and_then(Item::as_value) {
+        *value.decor_mut() = old.decor().clone();
+    }
+    *item = Item::Value(value);
+    if let (Some(mut key), Some(line)) = (table.key_mut(key), line) {
+        *key.leaf_decor_mut() = line;
+    }
+}
+
+/// Replace `workspace = true` with `version = "<req>"` in a dotted or
+/// header table, in place.
+fn rename_workspace_to_version(table: &mut toml_edit::Table, requirement: &str) {
+    let keys: Vec<String> = table.iter().map(|(key, _)| key.to_owned()).collect();
+    // Moving every entry to the end in turn keeps their order.
+    for key in keys {
+        let Some((mut key, mut item)) = table.remove_entry(&key) else {
+            continue;
+        };
+        if key.get() == "workspace" {
+            key = Key::new("version")
+                .with_leaf_decor(key.leaf_decor().clone())
+                .with_dotted_decor(key.dotted_decor().clone());
+            replace(&mut item, Value::from(requirement));
+        }
+        table.insert_formatted(&key, item);
+    }
+}
+
 /// Replace `workspace = true` with `version = "<req>"` inside an
-/// inline dependency table, preserving sibling keys and entry
-/// order.  The rebuilt table's key and table decor reset to default
-/// rendering (cloned values keep their own decor), so comments
-/// attached to the rewritten entry are dropped - matching the
-/// [`normalize_workspace_markers`] caveat.
+/// inline dependency table, preserving sibling keys, entry order and
+/// the comment after the table.  The rebuilt table's keys reset to
+/// default rendering (cloned values keep their own decor), so comments
+/// inside a table that spans lines can be dropped.
 fn swap_workspace_for_version(table: &mut toml_edit::InlineTable, requirement: &str) {
     let keys: Vec<String> = table.iter().map(|(key, _)| key.to_owned()).collect();
     let mut rebuilt = toml_edit::InlineTable::new();
@@ -373,6 +415,7 @@ fn swap_workspace_for_version(table: &mut toml_edit::InlineTable, requirement: &
             rebuilt.insert(&key, value.clone());
         }
     }
+    *rebuilt.decor_mut() = table.decor().clone();
     *table = rebuilt;
 }
 
@@ -399,39 +442,16 @@ fn substitute_dependency_markers_in(
             let Some(requirement) = requirements.requirement(&key) else {
                 return Err(EditError::MissingWorkspaceDependency { name: key });
             };
-            // Inspect first, then mutate: the re-insert branch
-            // below needs `table` itself, so no `item` borrow may be
-            // live across it.  `Item::Table` covers both the header
-            // table and the dotted-key spelling (toml_edit parses
-            // dotted keys as a dotted `Item::Table`).
-            let (marker_only, needs_reinsert) = {
-                let item = table.get(&key).expect("key collected from this table");
-                (
-                    item.as_table_like().is_some_and(|entry| entry.len() == 1),
-                    item.is_table(),
-                )
+            let Some(item) = table.get_mut(&key) else {
+                continue;
             };
-            if marker_only {
-                // `fmt = { workspace = true }` (any spelling) → the
-                // bare-string form an author would write.  Table-spelled
-                // markers carry table decor that renders without the
-                // ` = ` spacing when replaced in place; re-insert.
-                if needs_reinsert {
-                    table.remove(&key);
-                    table.insert(&key, toml_edit::value(requirement));
-                } else if let Some(item) = table.get_mut(&key) {
-                    *item = toml_edit::value(requirement);
-                }
-            } else if let Some(item) = table.get_mut(&key) {
-                if let Some(inline) = item.as_value_mut().and_then(Value::as_inline_table_mut) {
-                    swap_workspace_for_version(inline, requirement);
-                } else if let Some(entry) = item.as_table_like_mut() {
-                    // Table/dotted spelling with sibling keys: drop the
-                    // marker key and add the requirement.  Entry order
-                    // inside a header table is not load-bearing.
-                    entry.remove("workspace");
-                    entry.insert("version", toml_edit::value(requirement));
-                }
+            if item.as_table_like().is_some_and(|entry| entry.len() == 1) {
+                // The bare-string form an author would write.
+                replace_marker(table, &key, Value::from(requirement));
+            } else if let Some(inline) = item.as_inline_table_mut() {
+                swap_workspace_for_version(inline, requirement);
+            } else if let Some(entry) = item.as_table_mut() {
+                rename_workspace_to_version(entry, requirement);
             }
             changed = true;
         }
@@ -1478,6 +1498,74 @@ fmt = { workspace = true, features = ["color"] }
             "got: {out}"
         );
         assert!(!out.contains("workspace"), "got: {out}");
+    }
+
+    #[test]
+    fn normalize_keeps_the_place_and_comments_of_a_marker() {
+        let text = r#"[package]
+name = "app"
+c-standard = { workspace = true }
+# the shared standard
+cxx-standard.workspace = true # above
+version = "0.1.0"
+
+[dependencies]
+# formatting
+fmt.workspace = true # above
+zlib = { workspace = true } # above
+# images
+png.workspace = true
+png.features = ["color"]
+jpeg.features = ["color"]
+jpeg.workspace = true # above
+curl = { workspace = true, features = ["tls"] } # above
+last = "1"
+
+[dependencies.ssl]
+# above
+workspace = true # above
+features = ["tls"]
+"#;
+        let literal = r#"[package]
+name = "app"
+c-standard = "c17"
+# the shared standard
+cxx-standard = "c++20" # above
+version = "0.1.0"
+
+[dependencies]
+# formatting
+fmt = "1" # above
+zlib = "1" # above
+# images
+png.version = "1"
+png.features = ["color"]
+jpeg.features = ["color"]
+jpeg.version = "1" # above
+curl = { version = "1", features = ["tls"] } # above
+last = "1"
+
+[dependencies.ssl]
+# above
+version = "1" # above
+features = ["tls"]
+"#;
+        let resolved = cabin_core::LanguageStandardSettings {
+            c_standard: Some(cabin_core::StandardDeclaration::Inherited(
+                cabin_core::CStandard::C17,
+            )),
+            cxx_standard: Some(cabin_core::StandardDeclaration::Inherited(
+                cabin_core::CxxStandard::Cxx20,
+            )),
+            ..Default::default()
+        };
+        let reqs = dep_requirements(
+            &["fmt", "zlib", "png", "jpeg", "curl", "ssl"].map(|name| (name, "1")),
+        );
+        let out = normalize_workspace_markers(text, &resolved, &reqs)
+            .unwrap()
+            .unwrap();
+        assert_eq!(out, literal);
     }
 
     #[test]
