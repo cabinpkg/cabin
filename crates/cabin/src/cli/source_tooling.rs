@@ -10,6 +10,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use anyhow::Context as _;
 use cabin_source_discovery::{SourceDiscoveryRequest, discover_sources};
 use cabin_workspace::{PackageGraph, PackageSelection, SelectionMode};
 
@@ -37,6 +38,35 @@ pub(crate) fn package_selection_from_flags(
         mode,
         exclude: Vec::new(),
     }
+}
+
+/// Refuse to modify the package of `manifest_path` when it really lies
+/// outside the directory holding `invocation`, the manifest the
+/// command was run on: a member, or the manifest itself, can be a
+/// symlink to elsewhere.  Both sides are resolved here, since the
+/// loaded graph's root already followed a symlinked manifest.
+pub(crate) fn ensure_inside_workspace(
+    invocation: &Path,
+    manifest_path: &Path,
+) -> anyhow::Result<()> {
+    let resolve = |path: &Path| {
+        cabin_fs::canonicalize(path)
+            .with_context(|| format!("failed to resolve {}", path.display()))
+    };
+    let root = match invocation.parent() {
+        Some(parent) => resolve(parent)?,
+        None => return Ok(()),
+    };
+    let manifest = resolve(manifest_path)?;
+    if !manifest.starts_with(&root) {
+        anyhow::bail!(
+            "refusing to modify the package of `{}`, which is outside the workspace at `{}`; \
+             run the command in that package's directory instead",
+            manifest.display(),
+            root.display()
+        );
+    }
+    Ok(())
 }
 
 /// The C/C++ files of the selected packages.  Each package is

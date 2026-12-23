@@ -17,7 +17,7 @@ use cabin_fmt::{
 
 use crate::cli::source_tooling::{
     absolutize, describe_packages, discover_selected_sources, display_workspace_relative,
-    package_selection_from_flags,
+    ensure_inside_workspace, package_selection_from_flags,
 };
 use crate::cli::term_verbosity::Reporter;
 use crate::plural;
@@ -93,6 +93,15 @@ pub(crate) fn fmt(args: &FmtArgs, reporter: Reporter) -> Result<ExitCode> {
     ))?;
     let resolved_selection =
         cabin_workspace::resolve_package_selection(&graph, &workspace_selection)?;
+
+    if !args.check {
+        for &idx in &resolved_selection.packages {
+            ensure_inside_workspace(
+                &invocation.manifest_path,
+                &graph.packages[idx].manifest_path,
+            )?;
+        }
+    }
 
     // Exclude exactly the directory `cabin build` would write into.
     let build_dir = super::config::resolve_build_dir(

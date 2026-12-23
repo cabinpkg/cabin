@@ -657,3 +657,71 @@ fn default_manifest_path_walks_up_to_workspace_root() {
         "expected workspace section, got: {json}"
     );
 }
+
+/// A workspace whose `inside` member is a symlink within it and whose
+/// `outside` member is a symlink out of it.
+#[cfg(unix)]
+#[test]
+fn writing_commands_leave_members_outside_the_workspace_alone() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("ws");
+    let package = |at: &Path, name: &str| {
+        fs::create_dir_all(at.join("src")).unwrap();
+        fs::write(
+            at.join("cabin.toml"),
+            format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\ncxx-standard = \"c++17\"\n\n\
+                 [target.{name}]\ntype = \"library\"\nsources = [\"src/lib.cc\"]\n"
+            ),
+        )
+        .unwrap();
+        fs::write(at.join("src/lib.cc"), "int  f( );\n").unwrap();
+    };
+    package(&root.join("real/inside"), "inside");
+    package(&dir.path().join("outside"), "outside");
+    fs::create_dir_all(root.join("members")).unwrap();
+    std::os::unix::fs::symlink("../real/inside", root.join("members/inside")).unwrap();
+    std::os::unix::fs::symlink("../../outside", root.join("members/outside")).unwrap();
+    fs::write(
+        root.join("cabin.toml"),
+        "[workspace]\nmembers = [\"members/*\"]\n",
+    )
+    .unwrap();
+    let before = fs::read_to_string(dir.path().join("outside/cabin.toml")).unwrap();
+
+    for args in [
+        &["add", "-p", "outside", "acme/json@1"][..],
+        &["remove", "-p", "outside", "acme/json"],
+        &["fmt"],
+        &["fmt", "-p", "outside"],
+        &["tidy", "--fix", "-p", "outside"],
+    ] {
+        cabin()
+            .args(args)
+            .current_dir(&root)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("outside the workspace"));
+    }
+    assert_eq!(
+        fs::read_to_string(dir.path().join("outside/cabin.toml")).unwrap(),
+        before
+    );
+
+    // A root manifest that is a link to another directory.
+    let linked = dir.path().join("linked");
+    fs::create_dir_all(&linked).unwrap();
+    std::os::unix::fs::symlink("../outside/cabin.toml", linked.join("cabin.toml")).unwrap();
+    cabin()
+        .arg("fmt")
+        .current_dir(&linked)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("outside the workspace"));
+
+    cabin()
+        .args(["add", "-p", "inside", "acme/json@1"])
+        .current_dir(&root)
+        .assert()
+        .success();
+}
