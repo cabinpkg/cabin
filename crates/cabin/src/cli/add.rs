@@ -104,7 +104,9 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
     };
 
     // No two packages of one graph share a name, so an entry under the
-    // package's own name never loads, whatever source it gives.
+    // package's own name fails once something follows it, whatever source
+    // it gives.  The name is `toml_edit` text, which Verus has no model
+    // of; `add_refuses_the_package_itself` covers the comparison.
     let package = doc.get("package").and_then(|package| package.get("name"));
     if package.and_then(|name| name.as_str()) == Some(&dep.name) {
         bail!("cannot add `{}` as a dependency to itself", dep.name);
@@ -220,6 +222,10 @@ fn build_path_dependency(
 /// down the way `path` spells it, so a link below that directory keeps
 /// its name.  Above it, two spellings are one directory, which only the
 /// file system can tell.
+///
+/// So the result rests on `canonicalize` and `Path`, which Verus has no
+/// model of, and assumes no link changes meanwhile;
+/// `add_path_is_relative_to_the_current_directory` covers it.
 fn relative_to_manifest(path: &Path, manifest_path: &Path) -> std::io::Result<PathBuf> {
     let manifest_dir = cabin_fs::canonicalize(manifest_path.with_file_name("."))?;
     let path = cabin_fs::canonicalize(".")?.join(path);
