@@ -445,7 +445,7 @@ pub(crate) enum Command {
     /// With `--registry-dir <PATH>`, writes the archive plus
     /// canonical metadata into a local Cabin file registry.  With
     /// `--dry-run` alone, stages the same artifacts under
-    /// `--output-dir` without touching any registry.  Behind
+    /// `--output-dir` without publishing them.  Behind
     /// `-Z remote-registry`, an HTTP index source (`--index-url` or
     /// the `[registry] index-url` config setting) uploads the same
     /// staged bytes to the registry's API origin.
@@ -1046,10 +1046,11 @@ pub(crate) struct PublishArgs {
     #[arg(long, value_name = "PATH")]
     pub output_dir: Option<PathBuf>,
 
-    /// Run a publish dry-run only.  With `--registry-dir`, validates
-    /// what would happen against the registry without mutating it.
-    /// Without `--registry-dir`, runs the staging-only dry-run that
-    /// writes the archive + metadata to `--output-dir`.
+    /// Check the package without modifying a registry.  With
+    /// `--registry-dir`, run the file registry's pre-write checks.
+    /// Otherwise, stage the archive and metadata in `--output-dir`.
+    /// The verification build may still fetch dependencies from
+    /// the selected registry, including Cabin's default registry.
     #[arg(long)]
     pub dry_run: bool,
 
