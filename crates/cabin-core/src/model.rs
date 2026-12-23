@@ -1280,6 +1280,135 @@ fn apply_interface_define<'a>(defines: &mut Vec<&'a String>, define: &'a String)
     defines.push(define);
 }
 
+/// `define` is the last of `entries` to define its macro.
+spec fn last_definition(entries: Seq<&String>, define: &String) -> bool {
+    exists|i: int| {
+        &&& 0 <= i < entries.len()
+        &&& #[trigger] entries[i] == define
+        &&& forall|j: int| i < j < entries.len() ==> #[trigger] macro_keys(entries)[j] != macro_keys(entries)[i]
+    }
+}
+
+/// `a` is named in `keys` before any `b`.
+spec fn named_before(keys: Seq<Seq<char>>, a: Seq<char>, b: Seq<char>) -> bool {
+    exists|i: int| 0 <= i < keys.len() && #[trigger] keys[i] == a && forall|j: int| 0 <= j <= i ==> #[trigger] keys[j] != b
+}
+
+/// `defines` holds every macro of `entries` once, with its last
+/// definition, in the order the macros first appear.
+spec fn layered(entries: Seq<&String>, defines: Seq<&String>) -> bool {
+    &&& forall|i: int| 0 <= i < entries.len() ==> macro_keys(defines).contains(#[trigger] macro_keys(entries)[i])
+    &&& forall|p: int| 0 <= p < defines.len() ==> last_definition(entries, #[trigger] defines[p])
+    &&& forall|p: int, q: int| 0 <= p < q < defines.len() ==> named_before(
+        macro_keys(entries), #[trigger] macro_keys(defines)[p], #[trigger] macro_keys(defines)[q],
+    )
+}
+
+fn layer_interface_defines<'a>(entries: &[&'a String]) -> (defines: Vec<&'a String>)
+    ensures
+        layered(entries@, defines@),
+{
+    hide(layered);
+    let mut defines: Vec<&'a String> = Vec::new();
+    let mut n = 0;
+    assert(layered(entries@.take(0), defines@)) by { reveal(layered); }
+    while n < entries.len()
+        invariant
+            n <= entries.len(),
+            layered(entries@.take(n as int), defines@),
+        decreases entries.len() - n,
+    {
+        let ghost before = defines@;
+        apply_interface_define(&mut defines, entries[n]);
+        proof {
+            lemma_layer(entries@.take(n as int), before, entries@[n as int]);
+            assert(entries@.take(n + 1) =~= entries@.take(n as int).push(entries@[n as int]));
+        }
+        n += 1;
+    }
+    proof {
+        assert(entries@.take(n as int) =~= entries@);
+    }
+    defines
+}
+
+proof fn lemma_layer(entries: Seq<&String>, defines: Seq<&String>, define: &String)
+    requires
+        layered(entries, defines),
+    ensures
+        layered(
+            entries.push(define),
+            match macro_keys(defines).index_of_first(crate::build_flags::macro_key(define@)) {
+                Some(i) => defines.update(i, define),
+                None => defines.push(define),
+            },
+        ),
+{
+    let key = crate::build_flags::macro_key(define@);
+    let had = macro_keys(defines);
+    let keys = macro_keys(entries);
+    let all = entries.push(define);
+    let now = macro_keys(all);
+    had.index_of_first_ensures(key);
+    assert(now =~= keys.push(key));
+    let next = match had.index_of_first(key) {
+        Some(i) => defines.update(i, define),
+        None => defines.push(define),
+    };
+    let have = macro_keys(next);
+    match had.index_of_first(key) {
+        Some(i) => assert(have =~= had),
+        None => assert(have =~= had.push(key)),
+    }
+    assert forall|i: int| 0 <= i < all.len() implies have.contains(#[trigger] now[i]) by {
+        if i < entries.len() {
+            assert(had.contains(keys[i]));
+            let p = had.index_of(keys[i]);
+            assert(have[p] == keys[i]);
+        } else if had.index_of_first(key) is None {
+            assert(have[had.len() as int] == key);
+        }
+    }
+    assert forall|p: int| 0 <= p < next.len() implies last_definition(all, #[trigger] next[p]) by {
+        if next[p] == define {
+            assert(all[entries.len() as int] == define);
+        } else {
+            assert(last_definition(entries, defines[p]));
+            let i = choose|i: int| 0 <= i < entries.len() && #[trigger] entries[i] == defines[p]
+                && forall|j: int| i < j < entries.len() ==> #[trigger] macro_keys(entries)[j] != macro_keys(entries)[i];
+            assert(all[i] == next[p]);
+            assert(had[p] == keys[i]);
+            assert(now[i] != key) by {
+                if let Some(first) = had.index_of_first(key) {
+                    if p < first { assert(had[p] != key); } else { assert(named_before(keys, had[first], had[p])); }
+                }
+            }
+            assert forall|j: int| i < j < all.len() implies #[trigger] now[j] != now[i] by {
+                if j < entries.len() { assert(now[j] == keys[j]); }
+            }
+        }
+    }
+    assert forall|p: int, q: int| 0 <= p < q < next.len() implies named_before(
+        now, #[trigger] have[p], #[trigger] have[q],
+    ) by {
+        if q < had.len() {
+            assert(named_before(keys, had[p], had[q]));
+            let i = choose|i: int| 0 <= i < keys.len() && #[trigger] keys[i] == had[p] && forall|j: int| 0 <= j <= i ==> #[trigger] keys[j] != had[q];
+            assert(now[i] == have[p]);
+        } else {
+            assert(last_definition(entries, defines[p]));
+            let i = choose|i: int| 0 <= i < entries.len() && #[trigger] entries[i] == defines[p]
+                && forall|j: int| i < j < entries.len() ==> #[trigger] macro_keys(entries)[j] != macro_keys(entries)[i];
+            assert(now[i] == keys[i] && keys[i] == have[p]);
+            assert forall|j: int| 0 <= j <= i implies #[trigger] now[j] != have[q] by {
+                assert(now[j] == keys[j]);
+                assert(had.contains(keys[j]));
+                assert(!had.contains(key));
+            }
+        }
+    }
+}
+
 } // verus!
 
 impl Target {
@@ -1292,11 +1421,8 @@ impl Target {
         let matching = (self.conditional_interface_defines.iter())
             .filter(|c| c.condition.evaluate(&ctx))
             .flat_map(|c| &c.defines);
-        let mut defines: Vec<&String> = self.interface_defines.iter().collect();
-        for define in matching {
-            apply_interface_define(&mut defines, define);
-        }
-        defines
+        let entries: Vec<&String> = self.interface_defines.iter().chain(matching).collect();
+        layer_interface_defines(&entries)
     }
 
     /// Every source the target declares, whatever its condition:
