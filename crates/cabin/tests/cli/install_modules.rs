@@ -95,6 +95,19 @@ fn build(dir: &TempDir, config: &str, expected: &str) -> String {
     String::from_utf8(run.get_output().stdout.clone()).unwrap()
 }
 
+/// Nothing changed since the last build of this configuration.
+fn assert_idle(dir: &TempDir, config: &str) {
+    let mut command = Command::new("cmake");
+    command.current_dir(dir.path()).args(["--build", "build"]);
+    if !config.is_empty() {
+        command.args(["--config", config]);
+    }
+    let run = command.args(["--", "-d", "explain"]).assert().success();
+    let output = run.get_output();
+    let log = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+    assert!(log.contains("no work to do"), "{log}");
+}
+
 fn write_library(package: &TempDir, kind: &str, adjustment: u32, obsolete: bool) {
     // Reinstall with a different spelling for the same source.
     let interfaces = if obsolete {
@@ -291,8 +304,8 @@ fn a_moved_archive_rebuilds_module_interfaces_per_configuration() {
         for log in [debug, release] {
             assert!(log.contains("public.cppm"), "{log}");
         }
-        assert!(build(&dir, "Debug", "42\n").contains("no work to do"));
-        assert!(build(&dir, "Release", "42\n").contains("no work to do"));
+        assert_idle(&dir, "Debug");
+        assert_idle(&dir, "Release");
 
         let replacement = TempDir::new().unwrap();
         write_library(&replacement, "library", 2, false);
@@ -301,7 +314,7 @@ fn a_moved_archive_rebuilds_module_interfaces_per_configuration() {
         assert!(!obsolete.exists());
         build(&dir, "Debug", "44\n");
         build(&dir, "Release", "44\n");
-        assert!(build(&dir, "Debug", "44\n").contains("no work to do"));
+        assert_idle(&dir, "Debug");
 
         // A Release consumer's flags must not override the installed
         // interface's assertion setting, even when its source is unchanged.
@@ -452,7 +465,7 @@ file(GENERATE OUTPUT query
         dir.child("build/query")
             .assert(predicate::str::contains("MARK"));
         build(&dir, "", "42\n");
-        assert!(build(&dir, "", "42\n").contains("no work to do"));
+        assert_idle(&dir, "");
     }
 }
 
@@ -1038,7 +1051,7 @@ export consteval int twice() { return 2 * cost(); }
         let log = build(&dir, "", "42\n");
         assert_eq!(log.matches("libapi.a").count(), 1, "{log}");
         assert_eq!(log.matches("liblogic.").count(), 1, "{log}");
-        assert!(build(&dir, "", "42\n").contains("no work to do"));
+        assert_idle(&dir, "");
 
         // Both imported modules re-export the generated interface. Include
         // its public header directly too, outside the BMI build.
@@ -1063,7 +1076,7 @@ static_assert(twice() == 4);
             for file in ["libapi.a", "libsecond.a", "liblogic."] {
                 assert_eq!(log.matches(file).count(), 1, "{log}");
             }
-            assert!(build(&dir, "", "42\n").contains("no work to do"));
+            assert_idle(&dir, "");
         }
         if command_exists("pkg-config") {
             // The freedesktop implementation splits a prefix at spaces.
