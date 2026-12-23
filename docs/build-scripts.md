@@ -318,6 +318,8 @@ A running script:
 - writes only `CABIN_OUT_DIR`, the directory of `CABIN_RESULT_FILE`, and its home and temporary
   directories, each emptied before a run;
 - reaches no network;
+- on Linux, cannot watch files or directories (inotify, fanotify), nor change the resource limits
+  of another process;
 - is started with no variable beyond [those listed](#what-a-script-is-given): no registry token,
   no `GITHUB_TOKEN`, no `SSH_AUTH_SOCK`, no `CC` or `CFLAGS`;
 - starts programs that are confined the same way, and any still running when it exits are killed.
@@ -343,15 +345,17 @@ Limits to know:
   directory, a `CABIN_SDK_*` directory), the build fails instead.
 - On macOS a program a script starts that leaves the script's process group outlives the run,
   still confined, and can write `CABIN_OUT_DIR` after Cabin has checked it.
-- On Linux a script can see whether any path exists, with its size and times, change the mode,
-  times, and extended attributes of any file you own, and read every process's command line.
-  Before Linux 6.12 it can signal any process of yours.  On Windows it can see whether any path
-  exists.  On macOS it can read the metadata of each directory that leads to what it reads or
+- On Linux a script can see whether any path exists, with its size and times; read the targets of
+  symbolic links and the extended attributes of files you can reach; change the mode, times, and
+  extended attributes of any file you own; read every process's command line; and change the
+  scheduling and I/O priority of your other processes (`setpriority`, `ioprio_set`, the `sched_set*`
+  calls).  Before Linux 6.12 it can signal any process of yours.  On Windows it can see whether any
+  path exists.  On macOS it can read the metadata of each directory that leads to what it reads or
   writes, and of the files its standard output and standard error go to: what `stat` reports, the
   names of the extended attributes, and the access-control list.  There it can also see whether a
-  path in the package's root exists: in the entry that holds the build directory too, but in none
-  of the others named above.  Asked for a path missing from a directory that leads to what it reads
-  or writes, it is refused, not told so: a compiler searching one for headers (`-I..` from the
+  path in the package's root exists: in the entry that holds the build directory too, but in none of
+  the others named above.  Asked for a path missing from a directory that leads to what it reads or
+  writes, it is refused, not told so: a compiler searching one for headers (`-I..` from the
   package's root) fails.
 - **Every build script of a build reads every directory a `CABIN_SDK_*` variable names**, not
   only the script the variable is meant for.  Name the SDK's own directory, not one that holds

@@ -33,8 +33,12 @@
 //! - Linux: Landlock does not govern metadata, so the program can see
 //!   whether any path exists, read its size and times, and change the
 //!   mode, times, and extended attributes of any file its user owns.  It
-//!   can read the command line of every process.  Before Linux 6.12
-//!   (Landlock ABI 6) it can signal any single process of its user.
+//!   can read the command line of every process, and the extended
+//!   attributes and symbolic link targets of what its user can reach.
+//!   It can change the scheduling and I/O priority of its user's other
+//!   processes (`setpriority(2)`, `ioprio_set(2)`, the `sched_set*`
+//!   calls).  Before Linux 6.12 (Landlock ABI 6) it can signal any
+//!   single process of its user.
 //! - macOS: reads are denied only where user data lives: `/Users`,
 //!   `/Volumes`, the temporary directories, and the home directory.  A
 //!   file elsewhere, such as on a volume mounted at another path, stays

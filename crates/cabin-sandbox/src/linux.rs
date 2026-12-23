@@ -12,7 +12,11 @@
 //! The seccomp filter makes these fail with `EPERM`: `socket(2)`, and
 //! `socketpair(2)` but for connected `AF_UNIX` pairs (it accepts the TIPC
 //! network protocol, and a datagram end can send to any socket path); the
-//! `io_uring` calls (file access around Landlock); the
+//! `io_uring` calls (file access around Landlock);
+//! `inotify_add_watch(2)` and the `fanotify` calls (a watch is outside
+//! Landlock, and names the files used in a directory the program may
+//! not list); `prlimit64(2)` on a process id other than 0, the caller,
+//! which reads or sets another process's limits; the
 //! kernel keyrings (Kerberos tickets live there), System V IPC, and POSIX
 //! message queues (`mq_unlink` bypasses Landlock), which reach other
 //! processes' data; and `kill(-1, …)`, which would signal
@@ -182,6 +186,9 @@ fn seccomp_filter() -> Vec<libc::sock_filter> {
         libc::SYS_io_uring_setup,
         libc::SYS_io_uring_enter,
         libc::SYS_io_uring_register,
+        libc::SYS_inotify_add_watch,
+        libc::SYS_fanotify_init,
+        libc::SYS_fanotify_mark,
         libc::SYS_keyctl,
         libc::SYS_add_key,
         libc::SYS_request_key,
@@ -237,6 +244,12 @@ fn seccomp_filter() -> Vec<libc::sock_filter> {
             libc::BPF_JUMP(jeq, libc::SYS_kill as u32, 0, 3),
             libc::BPF_STMT(load, arg0),
             libc::BPF_JUMP(jeq, u32::MAX, 0, 1),
+            libc::BPF_STMT(ret, errno),
+            libc::BPF_STMT(load, nr),
+            // `getrlimit` and `setrlimit` are this call on process 0.
+            libc::BPF_JUMP(jeq, libc::SYS_prlimit64 as u32, 0, 3),
+            libc::BPF_STMT(load, arg0),
+            libc::BPF_JUMP(jeq, 0, 1, 0),
             libc::BPF_STMT(ret, errno),
             libc::BPF_STMT(load, nr),
             libc::BPF_JUMP(jeq, libc::SYS_socketpair as u32, 0, 8),
