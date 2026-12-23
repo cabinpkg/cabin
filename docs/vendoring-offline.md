@@ -59,7 +59,14 @@ local index and check the build offline before replacing the old directory.
 
 `cabin-vendor.json` records the `(name, version, checksum, artifact)` set this invocation wrote, in
 stable `(name, version)` order.  Re-running `cabin vendor` against the same inputs produces a
-byte-identical summary.
+byte-identical summary.  After a failed run it may also list files the next run still has to write
+or remove.
+
+On main, a later run into the same directory removes the package files and source archives the
+previous `cabin-vendor.json` lists and the new selection no longer needs.  It keeps every other file,
+including upstream archives.  A listed package file belongs to `cabin vendor`: anything published
+into it since goes with it.  Vendor two projects into two directories, since the second run into a
+shared one would remove what only the first project needs.
 
 A vendor directory reproduces **exactly the [packaging revision](package-index.md#packaging-revisions)
 the lockfile pins**, including one that has since been superseded upstream.  Each vendored version
