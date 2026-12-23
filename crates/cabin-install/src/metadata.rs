@@ -14,6 +14,11 @@ use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::Error;
 
+/// The longest line a generated pkg-config file holds.  Some
+/// pkg-config programs do not read a longer line as one; this is half
+/// of pkgconf's line buffer.
+const MAX_PC_LINE_BYTES: usize = 32 * 1024;
+
 /// One library an installation holds: its target's name and what the
 /// build exports of it.
 pub struct Library<'a> {
@@ -59,7 +64,7 @@ impl Library<'_> {
 ///
 /// # Errors
 /// When a library's defines or link names hold what the formats
-/// cannot.
+/// cannot, or make a line of a pkg-config file longer than 32 KiB.
 pub fn files(
     package: &cabin_core::PackageName,
     version: &semver::Version,
@@ -75,10 +80,14 @@ pub fn files(
         } else {
             format!("{package}-{}", library.name)
         };
-        files.push((
-            format!("lib/pkgconfig/{name}.pc"),
-            pkg_config(&name, version, library, headers),
-        ));
+        let pc = pkg_config(&name, version, library, headers);
+        if let Some(line) = pc.lines().find(|line| line.len() > MAX_PC_LINE_BYTES) {
+            return Err(Error::LineTooLong {
+                library: library.name.to_owned(),
+                field: line.split(':').next().unwrap_or_default().to_owned(),
+            });
+        }
+        files.push((format!("lib/pkgconfig/{name}.pc"), pc));
     }
     if !libraries.is_empty() {
         let dir = format!("lib/cmake/{package}");
@@ -444,6 +453,38 @@ mod tests {
             "{}",
             files[2].1
         );
+    }
+
+    /// pkg-config reads a line as one only up to a length, so neither
+    /// one long value nor many short ones may exceed it.
+    #[test]
+    fn a_pkg_config_line_past_the_limit_is_refused() {
+        let package = cabin_core::PackageName::new("greet").unwrap();
+        let version = semver::Version::new(1, 0, 0);
+        let written = |export: &LibraryExport| {
+            let library = Library {
+                name: "greet",
+                export,
+            };
+            files(&package, &version, &[library], true)
+        };
+        let refused = |export: &LibraryExport| match written(export) {
+            Err(Error::LineTooLong { field, .. }) => field,
+            other => panic!("{other:?}"),
+        };
+        let long = "a".repeat(1000);
+
+        let mut one = export();
+        one.defines = vec![format!("A={}", "a".repeat(MAX_PC_LINE_BYTES))];
+        assert_eq!(refused(&one), "Cflags");
+        let mut many = export();
+        many.defines = (0..40).map(|i| format!("A{i}={long}")).collect();
+        assert_eq!(refused(&many), "Cflags");
+        many.defines.truncate(30);
+        written(&many).unwrap();
+        let mut links = export();
+        links.link_libs = vec![long; 40];
+        assert_eq!(refused(&links), "Libs.private");
     }
 
     /// A header-only library has no file of its own: every library
