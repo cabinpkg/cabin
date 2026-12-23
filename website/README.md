@@ -78,23 +78,34 @@ npx wrangler deploy
 
 ### Demo GIF
 
-`public/demo.gif`, served at `https://cabinpkg.com/demo.gif` for the home page
-and the repository README, records `../demo.tape`: a released Cabin building,
-running, and printing the dependency tree of `examples/workspace-basic`, with
-no registry access. It is a reviewed, committed asset; building the site needs
-none of the recording tools. To regenerate it:
+The home page and repository README share the committed `public/demo.gif`
+served at `https://cabinpkg.com/demo.gif`. Building the site needs no
+recording tools.
 
-1. In a pull request, set `CABIN_RELEASE` in the `demo` job of
-   `.github/workflows/website.yml` to the release to record. The job downloads
-   that release's `x86_64-unknown-linux-gnu` archive and verifies its build
-   provenance with `gh attestation verify`.
-2. The job runs `cargo demo-check` without network access, then
-   `cargo demo-record`, which fails unless every command in the recorded
-   session exits 0 and shows its expected output, and uploads the GIF as the
-   `demo.gif` artifact. It also runs when the tape, `demo.zsh`, the example, or
-   `crates/xtask-demo` changes.
-3. Download the artifact over `public/demo.gif`, review every frame, and
-   commit it to the pull request. Merging deploys it with the rest of the site.
+`../demo.tape` builds and runs `examples/workspace-basic` with a released
+Cabin, without registry access. The shell uses
+[`CABIN_TERM_QUIET=1`](https://github.com/cabinpkg/cabin/blob/0.18.0/docs/environment-variables.md)
+to suppress build status lines that include temporary paths.
+
+Regenerate the GIF in one pull request. CI creates the image from the
+pushed recording inputs, so the image goes in a later commit.
+
+1. **Push the reviewed recording inputs.** Changes to the tape, `demo.zsh`,
+   the example or `crates/xtask-demo` trigger the `demo` job in
+   `.github/workflows/website.yml`. To record another release, set
+   `CABIN_RELEASE` in that job, check the new tag's terminal settings and
+   update the link above.
+   The job verifies the Linux release archive with `gh attestation verify`,
+   runs `cargo demo-check` without network access and records with
+   `cargo demo-record`. Both checks require successful commands and
+   expected output. Visual checks are manual.
+2. **Review and commit the CI image.** Download `demo.gif` from the run
+   for the reviewed source revision. Inspect every frame at the home page
+   and README sizes for temporary paths, clipping, missing glyphs and
+   unwanted scrolling. The final screen must show the program's output
+   and its dependency tree together. Commit that artifact unchanged as
+   `public/demo.gif` and check the updated pull request before merging.
+   Repeat both steps if the recording inputs change.
 
 ### Account pages
 
