@@ -80,11 +80,26 @@ const RESOLUTION_FIELDS: [&str; 6] = [
     "links",
 ];
 
-#[derive(Serialize)]
-struct PackageDoc<'a> {
-    schema: u32,
-    name: &'a str,
-    versions: Map<String, Value>,
+/// `value` as compact JSON text.  The composed documents are written
+/// into one string rather than built as one tree.
+fn json_text(value: impl Into<Value>) -> String {
+    value.into().to_string()
+}
+
+/// Separates the next member or element from the one before it, in the
+/// object or array `out` ends inside.
+fn separate(out: &mut String) {
+    // No JSON value ends in an opening bracket.
+    if !out.ends_with(['{', '[']) {
+        out.push(',');
+    }
+}
+
+/// Opens the next member of the object `out` ends inside.
+fn push_key(out: &mut String, key: &str) {
+    separate(out);
+    out.push_str(&json_text(key));
+    out.push(':');
 }
 
 /// Composes `packages/<scope>/<name>.json` from each verified version's
@@ -109,7 +124,6 @@ struct PackageDoc<'a> {
 // ponytail: lexicographic, not semver, order - the client treats `versions`
 // as a map; switch to semver ordering if a consumer ever compares bytes with
 // the local file registry.
-#[allow(clippy::missing_panics_doc)] // serializing a `PackageDoc` cannot fail
 pub fn package_json(
     scope: &str,
     package: &str,
@@ -119,14 +133,29 @@ pub fn package_json(
     let name = format!("{scope}/{package}");
     let mut rows: Vec<&VersionRow> = rows.iter().collect();
     rows.sort_by(|a, b| a.version.cmp(&b.version));
-    let mut versions = Map::new();
+    let mut document = String::from("{");
+    push_key(&mut document, "schema");
+    // One digit, raised below once an entry needs schema 2.
+    let schema_at = document.len();
+    document.push('1');
+    push_key(&mut document, "name");
+    document.push_str(&json_text(name.as_str()));
+    push_key(&mut document, "versions");
+    document.push('{');
     let mut schema = 1;
     for row in rows {
         let mut fields = stored_entry(&name, &row.version, &row.metadata_json)?;
         let current = resolution_fields(&fields);
-        for stripped in ["schema", "name", "version", "checksum", "source"]
-            .into_iter()
-            .chain(DISPLAY_FIELDS)
+        for stripped in [
+            "schema",
+            "name",
+            "version",
+            "checksum",
+            "source",
+            "revisions",
+        ]
+        .into_iter()
+        .chain(DISPLAY_FIELDS)
         {
             // shift_remove: plain `remove` is a swap_remove under
             // `preserve_order` and would scramble the entry's key order.
@@ -134,7 +163,14 @@ pub fn package_json(
         }
         fields.insert("yanked".to_owned(), Value::Bool(row.yanked));
         fields.insert("revision".to_owned(), Value::String(row.revision.clone()));
-        let mut revision_map = Map::new();
+        // `revisions` closes the entry, which `yanked` and `revision`
+        // keep from being empty.
+        push_key(&mut document, &row.version);
+        document.push_str(&json_text(fields));
+        document.pop();
+        push_key(&mut document, "revisions");
+        document.push('{');
+        let mut current_listed = false;
         for revision in revisions.iter().filter(|r| r.version == row.version) {
             let path =
                 crate::publish::source_path(scope, package, &revision.version, &revision.revision);
@@ -155,23 +191,23 @@ pub fn package_json(
                     schema = 2;
                 }
             }
-            revision_map.insert(revision.revision.clone(), listed);
+            current_listed |= revision.revision == row.revision;
+            push_key(&mut document, &revision.revision);
+            document.push_str(&json_text(listed));
         }
-        if !revision_map.contains_key(&row.revision) {
+        if !current_listed {
             return Err(format!(
                 "current revision {} of {name}@{} is missing from the verified revision set",
                 row.revision, row.version
             ));
         }
-        fields.insert("revisions".to_owned(), Value::Object(revision_map));
-        versions.insert(row.version.clone(), Value::Object(fields));
+        document.push_str("}}");
     }
-    Ok(serde_json::to_string(&PackageDoc {
-        schema,
-        name: &name,
-        versions,
-    })
-    .expect("package document serializes"))
+    document.push_str("}}");
+    if schema == 2 {
+        document.replace_range(schema_at..=schema_at, "2");
+    }
+    Ok(document)
 }
 
 fn stored_entry(name: &str, version: &str, json: &str) -> Result<Map<String, Value>, String> {
@@ -241,47 +277,64 @@ const DISPLAY_FIELDS: [&str; 7] = [
 /// object - internal invariant breaks (publish validated both) the
 /// caller reports as a 500.
 pub fn catalog_json(rows: &[CatalogRow]) -> Result<String, String> {
-    let mut packages: BTreeMap<String, Vec<(semver::Version, Value)>> = BTreeMap::new();
+    // Ordered ahead of composing, so each entry is written where it goes.
+    let mut packages: BTreeMap<String, Vec<(semver::Version, &CatalogRow)>> = BTreeMap::new();
     for row in rows {
         let name = format!("{}/{}", row.scope, row.name);
         let precedence = semver::Version::parse(&row.version)
             .map_err(|err| format!("stored version {name}@{} is not SemVer: {err}", row.version))?;
-        let stored = stored_entry(&name, &row.version, &row.metadata_json)?;
-        let mut entry = Map::new();
-        entry.insert("version".to_owned(), Value::String(row.version.clone()));
-        entry.insert("revision".to_owned(), Value::String(row.revision.clone()));
-        for field in CATALOG_FIELDS.into_iter().chain(DISPLAY_FIELDS) {
-            if let Some(value) = stored.get(field) {
-                entry.insert(field.to_owned(), value.clone());
-            }
-        }
-        if let Some(Value::Object(upstream)) = stored.get("upstream") {
-            let projected = upstream
-                .iter()
-                .filter(|(key, _)| matches!(key.as_str(), "url" | "checksum"))
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect();
-            entry.insert("upstream".to_owned(), Value::Object(projected));
-        }
-        packages
-            .entry(name)
-            .or_default()
-            .push((precedence, Value::Object(entry)));
+        packages.entry(name).or_default().push((precedence, row));
     }
-    let packages: Vec<Value> = packages
-        .into_iter()
-        .map(|(name, mut versions)| {
-            versions.sort_by(|a, b| b.0.cmp(&a.0));
-            let latest = versions
-                .iter()
-                .find(|(precedence, _)| precedence.pre.is_empty())
-                .unwrap_or(&versions[0]);
-            let latest = latest.1["version"].clone();
-            let versions: Vec<Value> = versions.into_iter().map(|(_, entry)| entry).collect();
-            serde_json::json!({ "name": name, "latest": latest, "versions": versions })
-        })
-        .collect();
-    Ok(serde_json::json!({ "schema": 1, "packages": packages }).to_string())
+    let mut document = String::from("{");
+    push_key(&mut document, "schema");
+    document.push('1');
+    push_key(&mut document, "packages");
+    document.push('[');
+    for (name, mut versions) in packages {
+        versions.sort_by(|a, b| b.0.cmp(&a.0));
+        let (_, latest) = versions
+            .iter()
+            .find(|(precedence, _)| precedence.pre.is_empty())
+            .unwrap_or(&versions[0]);
+        separate(&mut document);
+        document.push('{');
+        push_key(&mut document, "name");
+        document.push_str(&json_text(name.as_str()));
+        push_key(&mut document, "latest");
+        document.push_str(&json_text(latest.version.as_str()));
+        push_key(&mut document, "versions");
+        document.push('[');
+        for (_, row) in versions {
+            let entry = catalog_entry(&name, row)?;
+            separate(&mut document);
+            document.push_str(&json_text(entry));
+        }
+        document.push_str("]}");
+    }
+    document.push_str("]}");
+    Ok(document)
+}
+
+/// The catalog's view of one stored entry.
+fn catalog_entry(name: &str, row: &CatalogRow) -> Result<Map<String, Value>, String> {
+    let stored = stored_entry(name, &row.version, &row.metadata_json)?;
+    let mut entry = Map::new();
+    entry.insert("version".to_owned(), Value::String(row.version.clone()));
+    entry.insert("revision".to_owned(), Value::String(row.revision.clone()));
+    for field in CATALOG_FIELDS.into_iter().chain(DISPLAY_FIELDS) {
+        if let Some(value) = stored.get(field) {
+            entry.insert(field.to_owned(), value.clone());
+        }
+    }
+    if let Some(Value::Object(upstream)) = stored.get("upstream") {
+        let projected = upstream
+            .iter()
+            .filter(|(key, _)| matches!(key.as_str(), "url" | "checksum"))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        entry.insert("upstream".to_owned(), Value::Object(projected));
+    }
+    Ok(entry)
 }
 
 /// The catalog's synthetic edge-cache identity; like
@@ -697,6 +750,66 @@ mod tests {
             .map(|v| body.find(&format!("\"{v}\":")).unwrap())
             .collect();
         assert!(positions.windows(2).all(|w| w[0] < w[1]), "body: {body}");
+    }
+
+    /// The composed documents are cached and compared by their bytes:
+    /// member order, string escapes, and number spellings included.
+    #[test]
+    fn composed_documents_keep_their_bytes() {
+        let old = r#"{"schema":1,"name":"a/b","version":"1.0.0","dependencies":{},"features":{"q\"é\u0001/":[1.5,18446744073709551615,-7,true,null]},"source":{"type":"archive"}}"#;
+        let new = r#"{ "schema": 1, "keywords": ["z", "a"], "dependencies": {"a/c": "^1"}, "readme": "README.md", "license": "MIT", "description": "\"é\"", "upstream": {"url": "https://x/y", "format": "zip", "checksum": "sha256:00"}, "source": {"type": "recipe"} }"#;
+        let other = r#"{"dependencies":{},"source":{"type":"archive"}}"#;
+        let mut superseded = revision("1.0.0", REV_A, 'a');
+        superseded.metadata_json = old.to_owned();
+        let mut served = revision("1.0.0", REV_B, 'b');
+        served.metadata_json = new.to_owned();
+        let mut later = revision("2.0.0", REV_A, 'c');
+        later.metadata_json = other.to_owned();
+        let body = package_json(
+            "a",
+            "b",
+            &[
+                row("2.0.0", REV_A, other, true),
+                row("1.0.0", REV_B, new, false),
+            ],
+            &[superseded, served, later],
+        )
+        .unwrap();
+        let expected = concat!(
+            r#"{"schema":2,"name":"a/b","versions":{"1.0.0":{"dependencies":{"a/c":"^1"},"license":"MIT","#,
+            r#""upstream":{"url":"https://x/y","format":"zip","checksum":"sha256:00"},"yanked":false,"#,
+            r#""revision":"{B}","revisions":{"{A}":{"checksum":"sha256:{a}","published-at":"2026-01-01T00:00:0aZ","#,
+            r#""source":{"type":"archive","path":"../../archives/a/b/a-b-1.0.0-{A}.zip","format":"zip"},"#,
+            r#""resolution":{"dependencies":{},"features":{"q\"é\u0001/":[1.5,18446744073709551615,-7,true,null]}}},"#,
+            r#""{B}":{"checksum":"sha256:{b}","published-at":"2026-01-01T00:00:0bZ","#,
+            r#""source":{"type":"recipe","path":"../../archives/a/b/a-b-1.0.0-{B}.zip","format":"zip"}}}},"#,
+            r#""2.0.0":{"dependencies":{},"yanked":true,"revision":"{A}","revisions":{"{A}":{"checksum":"sha256:{c}","#,
+            r#""published-at":"2026-01-01T00:00:0cZ","#,
+            r#""source":{"type":"archive","path":"../../archives/a/b/a-b-2.0.0-{A}.zip","format":"zip"}}}}}}"#,
+        )
+        .replace("{A}", REV_A)
+        .replace("{B}", REV_B)
+        .replace("{a}", &"a".repeat(64))
+        .replace("{b}", &"b".repeat(64))
+        .replace("{c}", &"c".repeat(64));
+        assert_eq!(body, expected);
+
+        let body = catalog_json(&[
+            catalog_row("a", "c", "1.0.0-rc.1", REV_A, "{}"),
+            catalog_row("a", "b", "1.0.0", REV_A, old),
+            catalog_row("a", "b", "2.0.0", REV_A, new),
+        ])
+        .unwrap();
+        let expected = concat!(
+            r#"{"schema":1,"packages":[{"name":"a/b","latest":"2.0.0","versions":["#,
+            r#"{"version":"2.0.0","revision":"{A}","dependencies":{"a/c":"^1"},"license":"MIT","#,
+            r#""description":"\"é\"","readme":"README.md","keywords":["z","a"],"#,
+            r#""upstream":{"url":"https://x/y","checksum":"sha256:00"}},"#,
+            r#"{"version":"1.0.0","revision":"{A}","dependencies":{},"features":{"q\"é\u0001/":[1.5,18446744073709551615,-7,true,null]}}]},"#,
+            r#"{"name":"a/c","latest":"1.0.0-rc.1","versions":[{"version":"1.0.0-rc.1","revision":"{A}"}]}]}"#,
+        )
+        .replace("{A}", REV_A);
+        assert_eq!(body, expected);
     }
 
     #[test]

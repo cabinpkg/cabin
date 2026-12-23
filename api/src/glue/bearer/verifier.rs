@@ -68,17 +68,21 @@ pub(super) async fn admin_versions_response(
                 record.version
             );
         }
-        versions.push(serde_json::json!({
+        // Held as text, so one stored document at a time is a tree.
+        let mut entry = serde_json::json!({
             "name": format!("{}/{}", record.scope, record.name),
             "version": record.version,
             "revision": record.revision,
             "checksum": record.checksum,
             "published_by": record.published_by,
             "published_at": record.published_at,
-            "metadata": metadata,
-        }));
+            "metadata": null,
+        });
+        // Moved in: `json!` would copy the tree.
+        entry["metadata"] = metadata;
+        versions.push(entry.to_string());
     }
-    json_response(&serde_json::json!({ "versions": versions }).to_string())
+    json_response(&format!(r#"{{"versions":[{}]}}"#, versions.join(",")))
 }
 
 #[derive(Deserialize)]
