@@ -16,7 +16,7 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 | `cabin init` | `cargo init` | Create a [binary or library](new-and-init.md) in the current directory. C++17 is the default. Use `--c` for C17 or `--modules` for a C++20 module on `main`. |
 | `cabin new` | `cargo new` | Create a [binary or library](new-and-init.md) in a new directory with the same options as `cabin init`. |
 | `cabin add` | `cargo add` | Adds a dependency to `cabin.toml`, editing the manifest format-preservingly. Covers registry dependencies (`<scope>/<name>@<req>`, requirement required - `cabin add` never queries the registry) and local path dependencies (`--path`); a bare registry name is rejected because registry packages are always `<scope>/<name>`.  See [`dependency-kinds.md`](dependency-kinds.md). |
-| `cabin remove` | `cargo remove` | Removes a `[dependencies]` (or, with `--dev` or `--build`, `[dev-dependencies]` or `[build-dependencies]`) entry from `cabin.toml`. |
+| `cabin remove` | `cargo remove` | Removes `[dependencies]` (or, with `--dev` or `--build`, `[dev-dependencies]` or `[build-dependencies]`) entries from `cabin.toml`, and the [features and target `deps`](dependency-kinds.md) that no longer work without them. |
 | `cabin build` | `cargo build` | Plans + invokes Ninja |
 | [`cabin check`](check.md) | `cargo check` | Checks C and C++ sources without linking the selected targets. Module interfaces and build scripts can still require compilation. |
 | `cabin clean` | `cargo clean` | Removes Cabin-generated build artifacts; `--gc` removes only those unused for a while (see [`profiles.md`](profiles.md#unused-build-outputs)) |
