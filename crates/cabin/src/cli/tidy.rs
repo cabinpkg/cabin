@@ -119,6 +119,15 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
         graph,
         active_patches,
     } = crate::cli::workspace_prep::load_workspace_and_patches(&manifest_path, false)?;
+    // Tidy analyzes test and example targets, so the selected packages'
+    // dev dependencies are active as in `cabin test`.
+    let (graph, dev_for) = crate::cli::workspace_prep::probe_workspace(
+        &manifest_path,
+        graph,
+        &workspace_selection,
+        &active_patches.workspace_sources(),
+        true,
+    )?;
 
     let resolved_selection =
         cabin_workspace::resolve_package_selection(&graph, &workspace_selection)?;
@@ -129,7 +138,7 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
         &resolved_selection,
         &selection_request,
         Some(&platform),
-        &BTreeSet::new(),
+        &dev_for,
     )?;
     if !active_patches.is_empty() {
         let included =
@@ -231,8 +240,6 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
         &feature_resolution,
         detection_report.as_ref(),
     );
-    // `cabin tidy` does not opt into dev-dep activation.
-    let dev_for: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     // Feature resolution's `included` set is the closure through edges
     // active on this platform; the graph also holds other platforms' edges.
     let selected_closure = &feature_resolution.included;

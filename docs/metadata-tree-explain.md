@@ -79,9 +79,9 @@ Rules:
 [Determinism guarantees](#determinism-guarantees) lists what the output depends on.
 
 `--kind {all|normal}` restricts the walk to one edge kind.  `all` (the default) walks every kind.
-Dev edges are declaration-only and never appear in the tree.  Only a command that builds tests or
-examples activates dev-dependencies, for the selected primary packages.  The filter therefore
-exposes no `dev` value.
+Dev edges are declaration-only and never appear in the tree.  Only a command that builds or
+analyzes tests or examples activates dev-dependencies, for the selected primary packages.  The
+filter therefore exposes no `dev` value.
 
 Feature flags (`--features`, `--all-features`, and `--no-default-features`) go through the same
 feature resolver used by `cabin metadata`, so unknown features and invalid `dep:` entries surface
