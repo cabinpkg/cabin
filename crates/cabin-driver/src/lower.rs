@@ -1891,6 +1891,19 @@ pub proof fn lemma_compile_inputs(dialect: Dialect, compile: CompileAction)
             }
         },
 {
+    // Each run is found in its own part, so the other parts stay closed.
+    hide(compile_command_words);
+    hide(gnu_compile_head_words);
+    hide(gnu_compile_dep_words);
+    hide(gnu_compile_include_words);
+    hide(gnu_compile_module_words);
+    hide(gnu_compile_mode_words);
+    hide(msvc_compile_head_words);
+    hide(msvc_compile_dep_words);
+    hide(msvc_compile_include_words);
+    hide(msvc_precompile_words);
+    hide(msvc_compile_mode_words);
+    hide(pch_option_words);
     let imp = edge_implicit_inputs(BuildAction::Compile(compile));
     let pch = pch_option_words(dialect, compile.pch);
     let extra = words(compile.arguments.extra_flags@);
@@ -1898,7 +1911,10 @@ pub proof fn lemma_compile_inputs(dialect: Dialect, compile: CompileAction)
     if let Some(modules) = compile.modules {
         if dialect is Msvc && !(compile.mode is Scan) {
             let run = seq!["@"@ + path_text(modules.map)];
-            lemma_run_at(msvc_compile_words(compile), 1, run);
+            assert(has_run(msvc_compile_words(compile), run)) by {
+                reveal(msvc_compile_head_words);
+                lemma_run_at(msvc_compile_words(compile), 1, run);
+            }
             lemma_command_has_run(dialect, compile, run);
             assert(imp[0] == modules.map);
         } else if !(compile.mode is Scan) {
