@@ -405,7 +405,7 @@ pub(crate) fn resolve_index_locator(
 /// after source-replacement.
 pub(crate) struct PipelineInputs {
     pub policy: crate::cli::LockPolicy,
-    pub cache_dir: PathBuf,
+    pub cache: cabin_artifact::ArtifactCache,
     pub index_source: cabin_core::SourceLocator,
     /// See [`index_origin_user_chosen`].  Gates the
     /// `CABIN_REGISTRY_TOKEN` override at the HTTP index.
@@ -415,8 +415,8 @@ pub(crate) struct PipelineInputs {
 /// Turn a resolved index source into [`PipelineInputs`] - the inner
 /// band that `build` / `run` / `test` / `fetch` / `vendor` all run
 /// once versioned dependencies force an index: derive the lock
-/// policy, resolve the cache dir (the [`resolve_cache_dir`] value,
-/// else [`crate::cli::user_cache_dir`]), convert the source to a
+/// policy, open the cache ([`artifact_cache`] for the workspace at
+/// `workspace_root`), convert the source to a
 /// [`cabin_core::SourceLocator`],
 /// apply source-replacement, and enforce the post-replacement
 /// offline rule.  A `None` source falls back to the default hosted registry via
@@ -425,21 +425,19 @@ pub(crate) struct PipelineInputs {
 /// Callers keep their own `resolve_index_source` /
 /// `enforce_offline_index_source` / `resolve_cache_dir` preamble
 /// (which runs unconditionally, before the has-versioned gate).
-#[allow(clippy::fn_params_excessive_bools)]
+#[allow(clippy::fn_params_excessive_bools, clippy::too_many_arguments)]
 pub(crate) fn resolve_pipeline_inputs(
     index_source: Option<&ResolvedIndexSource>,
     effective_config: &EffectiveConfig,
     resolved_cache_dir: Option<&(PathBuf, ConfigValueSource)>,
+    workspace_root: &Path,
     offline: bool,
     locked: bool,
     frozen: bool,
     no_patches: bool,
 ) -> Result<PipelineInputs> {
     let policy = crate::cli::LockPolicy::from_flags(locked, frozen);
-    let cache_dir = match resolved_cache_dir {
-        Some((path, _)) => path.clone(),
-        None => crate::cli::user_cache_dir()?,
-    };
+    let cache = artifact_cache(effective_config, resolved_cache_dir, Some(workspace_root))?;
     let (index_source, index_user_chosen) = match index_source {
         Some(source) => {
             let (resolved_locator, user_chosen) =
@@ -456,10 +454,76 @@ pub(crate) fn resolve_pipeline_inputs(
     };
     Ok(PipelineInputs {
         policy,
-        cache_dir,
+        cache,
         index_source,
         index_user_chosen,
     })
+}
+
+/// The artifact cache at `resolved` (the [`resolve_cache_dir`] value),
+/// else at [`crate::cli::user_cache_dir`].  A project's own config
+/// names one outside the project, through a symlink, or under a name
+/// that is not portable (git's directory is one) only if the project is
+/// trusted.
+///
+/// Where the cache directory's path passes through the workspace root, or, when it was given as a
+/// relative path, the current directory, no component below that may
+/// be a symlink.  The cache is always at the path without `..`, the one
+/// that was checked.
+///
+/// Outside Verus: the decision rests on what `canonicalize` and
+/// `symlink_metadata` answer about the paths.
+pub(crate) fn artifact_cache(
+    config: &EffectiveConfig,
+    resolved: Option<&(PathBuf, ConfigValueSource)>,
+    workspace_root: Option<&Path>,
+) -> Result<cabin_artifact::ArtifactCache> {
+    let dir = match resolved {
+        Some((dir, ConfigValueSource::WorkspaceConfig | ConfigValueSource::PackageConfig)) => {
+            let root = config
+                .project_root()
+                .context("a project config set `cache-dir` without a project root")?;
+            config
+                .project_cache_dir(root.as_std_path(), dir)
+                .with_context(|| {
+                    format!(
+                        "this project's `.cabin/config.toml` sets `cache-dir` to `{}`, which is \
+                         outside the project, reached through a symlink, or under a name that is \
+                         not portable (such as `.git`); pass `--cache-dir`, or, for a directory \
+                         outside the project or under such a name, add `{root}` to \
+                         `[trust] projects` in your user config",
+                        dir.display()
+                    )
+                })?
+        }
+        Some((dir, _)) => dir.clone(),
+        None => crate::cli::user_cache_dir()?,
+    };
+    let cwd = dir
+        .is_relative()
+        .then(|| cabin_fs::canonicalize("."))
+        .transpose()
+        .context("failed to determine current directory")?;
+    let plain = cabin_fs::without_dot_dots(
+        &super::absolutise(&dir)
+            .with_context(|| format!("failed to resolve cache dir {}", dir.display()))?,
+    );
+    // The outermost spelling of either on the way to the cache, so that
+    // every link below it is examined.
+    let anchor = plain
+        .ancestors()
+        .filter(|ancestor| {
+            cabin_fs::canonicalize(ancestor)
+                .is_ok_and(|real| [workspace_root, cwd.as_deref()].contains(&Some(real.as_path())))
+        })
+        .last();
+    if let Some(anchor) = anchor
+        && let Some(path) = cabin_fs::first_symlink_below(anchor, &plain)
+            .with_context(|| format!("failed to read cache dir {}", plain.display()))?
+    {
+        return Err(cabin_artifact::ArtifactError::LinkInCache { path }.into());
+    }
+    Ok(cabin_artifact::ArtifactCache::new(plain))
 }
 
 /// The build directory, the same for every command that writes, reads,
@@ -865,7 +929,8 @@ pub(crate) fn paths_view_json(config: &EffectiveConfig) -> Result<serde_json::Va
         Some((path, source)) => {
             let absolute = super::absolutise(&path)
                 .with_context(|| format!("failed to resolve cache dir {}", path.display()))?;
-            view(&path, source, config.paths.cache_dir.as_ref(), &absolute)
+            let used = cabin_fs::without_dot_dots(&absolute);
+            view(&path, source, config.paths.cache_dir.as_ref(), &used)
         }
         None => serde_json::Value::Null,
     };

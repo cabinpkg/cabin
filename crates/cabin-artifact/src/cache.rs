@@ -1,6 +1,8 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use crate::error::ArtifactError;
+
 /// Layout of an artifact cache rooted at a directory on disk.
 ///
 /// The cache is checksum-addressed:
@@ -32,6 +34,23 @@ impl ArtifactCache {
     /// demand.
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
+    }
+
+    /// Refuse a symlink at any existing component, below the root, of
+    /// `entry` or of the marker and lock files beside it: no entry is
+    /// created, read, or written through one.  The root may be one.
+    pub(crate) fn check_links(&self, entry: &Path) -> Result<(), ArtifactError> {
+        for suffix in ["", ".ok", ".lock"] {
+            let mut path = entry.as_os_str().to_owned();
+            path.push(suffix);
+            let path = PathBuf::from(path);
+            match cabin_fs::first_symlink_below(&self.root, &path) {
+                Ok(None) => {}
+                Ok(Some(link)) => return Err(ArtifactError::LinkInCache { path: link }),
+                Err(source) => return Err(ArtifactError::Io { path, source }),
+            }
+        }
+        Ok(())
     }
 
     /// Filesystem path for an archive identified by its `sha256` hex

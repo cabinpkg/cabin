@@ -197,6 +197,7 @@ pub(crate) fn vendor(
         resolved_index_source.as_ref(),
         &effective_config,
         resolved_cache_dir.as_ref(),
+        &initial_graph.root_dir,
         offline,
         args.locked,
         args.frozen,
@@ -215,7 +216,7 @@ pub(crate) fn vendor(
             .upstream_mirrors
             .as_ref()
             .map_or(&[], |mirrors| mirrors.value.as_slice()),
-        cache_dir: &inputs.cache_dir,
+        cache: &inputs.cache,
         reporter,
         seed: &seed,
         patched_names: &patched_names,

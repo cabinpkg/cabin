@@ -189,16 +189,21 @@ cache-dir = "cfg-cache"
         assert_eq!(paths["cache_dir"], expected_cache, "{case}");
     }
     // A build resolves `..` after a directory that does not exist yet,
-    // as the OS will once it does; Windows keeps the path lexical.
+    // as the OS will once it does; Windows keeps the path lexical.  The
+    // cache is at the path without `..`.
     if cfg!(unix) {
         let mut cmd = cabin_with_config();
         cmd.current_dir(&invocation)
             .env("CABIN_CONFIG_HOME", &empty_home)
-            .env("CABIN_BUILD_DIR", "missing/../out");
-        assert_eq!(
-            metadata_config(&mut cmd, &project)["paths"]["build_dir"]["absolute"],
-            invocation.join("out").to_str().unwrap()
-        );
+            .env("CABIN_BUILD_DIR", "missing/../out")
+            .env("CABIN_CACHE_DIR", "missing/../cache");
+        let paths = &metadata_config(&mut cmd, &project)["paths"];
+        for (dir, used) in [("build_dir", "out"), ("cache_dir", "cache")] {
+            assert_eq!(
+                paths[dir]["absolute"],
+                invocation.join(used).to_str().unwrap()
+            );
+        }
     }
 }
 

@@ -168,6 +168,14 @@ against the config file's directory.
 Absolute paths pass through unchanged.  Cabin never serializes absolute local paths into package or
 index metadata.
 
+A project's own `.cabin/config.toml` may set `cache-dir` to a directory inside the project that is
+reached without a symlink, through names that are portable in a [package
+archive](archive-format.md): `.git` and its other spellings are not.  Any other directory it names
+needs the project in [`[trust]`](#trust); without that, a command that fetches into the cache fails
+before writing there.  A `cache-dir` from your own config, `--cache-dir`, and `CABIN_CACHE_DIR` need
+no trust.  Trust never allows a symlink that [Cache layout](artifacts.md#cache-layout) refuses,
+inside the project included.
+
 `cabin metadata` reports the directories a command without `--build-dir` or `--cache-dir` uses as
 `config.paths.build_dir` and `config.paths.cache_dir`: `{"value", "absolute", "value_source"}`, with
 `value_source: "env"` and `absolute` taken against the current directory when `CABIN_BUILD_DIR` or
@@ -299,8 +307,9 @@ from.  Like `-j`, those flags belong to one invocation and never appear there.  
 
 ### `[trust]`
 
-Projects whose own configuration may choose an executable by path, or a package index outside the
-project ([`[registry]`](#registry), [`[source-replacement]`](#patch-and-source-replacement)).
+Projects whose own configuration may choose an executable by path, a package index outside the
+project ([`[registry]`](#registry), [`[source-replacement]`](#patch-and-source-replacement)), or a
+`cache-dir` outside it or under a name that is not portable ([`[paths]`](#paths)).
 
 | Key        | Type             | Notes                                                    |
 | ---------- | ---------------- | -------------------------------------------------------- |

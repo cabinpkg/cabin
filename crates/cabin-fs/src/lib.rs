@@ -40,6 +40,26 @@ pub fn write_atomic(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::R
     Ok(())
 }
 
+/// `path` with each `..` removed along with the component before it,
+/// without looking at the file system.  Where that component is a
+/// symlink the result names another file than `path` does, so use and
+/// check the result, not `path`.
+///
+/// Outside Verus: it has no specification for [`Path::components`].
+#[must_use]
+pub fn without_dot_dots(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                plain.pop();
+            }
+            other => plain.push(other),
+        }
+    }
+    plain
+}
+
 /// The first symlink (on Windows, a junction too) among the existing
 /// components of `path` below `root`, so a caller can refuse to create,
 /// read, or write through one.  `root` itself is not examined, and the
