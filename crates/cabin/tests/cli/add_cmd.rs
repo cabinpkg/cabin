@@ -125,8 +125,8 @@ version = "0.2.0"
         .unwrap();
 
     cabin()
-        .args(["add", "--path", "mylib", "--manifest-path"])
-        .arg(&manifest)
+        .current_dir(dir.path())
+        .args(["add", "--path", "./mylib/"])
         .assert()
         .success()
         .stdout(predicate::str::contains(
@@ -136,8 +136,97 @@ version = "0.2.0"
     let body = fs::read_to_string(&manifest).unwrap();
     assert!(
         body.contains("mylib = { path = \"mylib\" }"),
-        "expected path entry written verbatim:\n{body}"
+        "expected the path from the manifest:\n{body}"
     );
+}
+
+/// `--path` is read from the current directory, and written relative to
+/// the manifest `-p` selects.
+#[test]
+fn add_path_is_relative_to_the_current_directory() {
+    let dir = TempDir::new().expect("tempdir");
+    dir.child("cabin.toml")
+        .write_str("[workspace]\nmembers = [\"packages/*\"]\n")
+        .unwrap();
+    for (path, name) in [("packages/app", "app"), ("packages/greet", "greet")] {
+        dir.child(path)
+            .child("cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "{name}"
+version = "0.1.0"
+"#
+            ))
+            .unwrap();
+    }
+    dir.child("packages/app/src").create_dir_all().unwrap();
+    let manifest = dir.path().join("packages/app/cabin.toml");
+    let before = fs::read_to_string(&manifest).unwrap();
+
+    let mut cases = vec![
+        (".", "packages/greet", "../greet"),
+        ("packages/app", "../greet", "../greet"),
+        ("packages/app/src", "../../greet/.", "../greet"),
+    ];
+    // A link in the tree keeps its name wherever it leads.  One above the
+    // tree is not part of what the entry says.
+    #[cfg(unix)]
+    let elsewhere = TempDir::new().expect("tempdir");
+    #[cfg(unix)]
+    let absolute = elsewhere.path().join("ws/packages/greet");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(dir.path(), elsewhere.path().join("ws")).unwrap();
+        symlink(
+            dir.path().join("packages/greet"),
+            elsewhere.path().join("greet"),
+        )
+        .unwrap();
+        symlink(elsewhere.path(), dir.path().join("vendor")).unwrap();
+        cases.push((".", "vendor/greet", "../../vendor/greet"));
+        cases.push((".", absolute.to_str().unwrap(), "../greet"));
+    }
+    for (cwd, path, written) in cases {
+        fs::write(&manifest, &before).unwrap();
+        cabin()
+            .current_dir(dir.path().join(cwd))
+            .args(["add", "--path", path, "-p", "app"])
+            .assert()
+            .success();
+        assert_eq!(
+            fs::read_to_string(&manifest).unwrap(),
+            format!(
+                r#"{before}
+[dependencies]
+greet = {{ path = "{written}" }}
+"#
+            ),
+            "--path {path} from {cwd}"
+        );
+    }
+}
+
+#[test]
+fn add_refuses_the_package_itself() {
+    let dir = package_dir();
+    let manifest = dir.path().join("cabin.toml");
+    // Another way to spell the directory, where links need no privilege.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(".", dir.path().join("link")).unwrap();
+    let link = if cfg!(unix) { "link" } else { "." };
+    for args in [&["--path", "."][..], &["--path", link, "--dev"]] {
+        cabin()
+            .current_dir(dir.path())
+            .arg("add")
+            .args(args)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(
+                "cannot add `demo` as a dependency to itself",
+            ));
+    }
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), PACKAGE_MANIFEST);
 }
 
 #[test]

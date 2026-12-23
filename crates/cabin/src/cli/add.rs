@@ -6,7 +6,7 @@
 //! The manifest is edited format-preservingly via
 //! [`cabin_manifest::edit`].
 
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
@@ -24,8 +24,8 @@ pub(crate) struct AddArgs {
     #[arg(value_name = "DEP")]
     pub dep: Option<String>,
 
-    /// Add a local path dependency rooted at <PATH> (relative to the
-    /// manifest being edited).
+    /// Add a local path dependency rooted at <PATH>.  The entry names
+    /// the directory relative to the manifest being edited.
     #[arg(long, value_name = "PATH")]
     pub path: Option<PathBuf>,
 
@@ -103,6 +103,13 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
         build_registry_dependency(args, features)?
     };
 
+    // No two packages of one graph share a name, so an entry under the
+    // package's own name never loads, whatever source it gives.
+    let package = doc.get("package").and_then(|package| package.get("name"));
+    if package.and_then(|name| name.as_str()) == Some(&dep.name) {
+        bail!("cannot add `{}` as a dependency to itself", dep.name);
+    }
+
     edit::upsert_dependency(&mut doc, table, &dep)?;
     super::manifest_edit::write_document(&manifest_path, &doc)?;
 
@@ -175,23 +182,14 @@ fn build_registry_dependency(
 /// depended-on package's own name (Cabin requires the manifest key to
 /// match the package name - there are no renamed/aliased deps), so the
 /// target manifest is read to derive it, which also validates that the
-/// path points at a real package.  The path is written as supplied; it
-/// is interpreted relative to the edited manifest.
+/// path points at a real package.
 fn build_path_dependency(
     path: &Path,
     manifest_path: &Path,
     features: Vec<String>,
     args: &AddArgs,
 ) -> Result<(NewDependency, AddStatus)> {
-    // The written value must be UTF-8 TOML; reject non-UTF-8 paths
-    // rather than lossily mangling them into the manifest.
-    let path_str = camino::Utf8Path::from_path(path)
-        .with_context(|| format!("--path `{}` must be valid UTF-8", path.display()))?
-        .as_str()
-        .to_owned();
-
-    let manifest_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
-    let dep_manifest = manifest_dir.join(path).join(super::MANIFEST_FILENAME);
+    let dep_manifest = path.join(super::MANIFEST_FILENAME);
     let parsed = cabin_manifest::load_manifest(&dep_manifest)
         .with_context(|| format!("failed to read the package at {}", dep_manifest.display()))?;
     let package = parsed.package.with_context(|| {
@@ -201,14 +199,41 @@ fn build_path_dependency(
         )
     })?;
 
+    let path = relative_to_manifest(path, manifest_path)
+        .with_context(|| format!("failed to resolve --path `{}`", path.display()))?;
+    let path = path
+        .to_str()
+        .with_context(|| format!("--path `{}` must be valid UTF-8", path.display()))?
+        .replace(MAIN_SEPARATOR, "/");
     let dep = NewDependency {
         name: package.name.as_str().to_owned(),
         version: None,
-        path: Some(path_str),
+        path: Some(path),
         features,
         default_features: default_features(args),
     };
     Ok((dep, AddStatus::Local))
+}
+
+/// The directory `path` names from the current directory, as the
+/// manifest reaches it: up to the nearest directory that holds both, and
+/// down the way `path` spells it, so a link below that directory keeps
+/// its name.  Above it, two spellings are one directory, which only the
+/// file system can tell.
+fn relative_to_manifest(path: &Path, manifest_path: &Path) -> std::io::Result<PathBuf> {
+    let manifest_dir = cabin_fs::canonicalize(manifest_path.with_file_name("."))?;
+    let path = cabin_fs::canonicalize(".")?.join(path);
+    // `absolute` drops each `..` on Windows, `resolve_dot_dots` on Unix.
+    let path = cabin_fs::resolve_dot_dots(&std::path::absolute(path)?)?;
+    for shared in path.ancestors() {
+        if let Ok(apart) = manifest_dir.strip_prefix(cabin_fs::canonicalize(shared)?) {
+            let mut relative: PathBuf = apart.iter().map(|_| "..").collect();
+            relative.extend(path.strip_prefix(shared).into_iter().flatten());
+            return Ok(relative);
+        }
+    }
+    // Another Windows drive.
+    Ok(path)
 }
 
 /// Split a `<name>@<req>` dependency spec; `<name>` alone yields no
