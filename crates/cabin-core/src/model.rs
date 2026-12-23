@@ -608,7 +608,7 @@ fn validate_header_units(target: &Target) -> Result<(), ValidationError> {
     if target.header_units.is_empty() {
         return Ok(());
     }
-    let sources: Vec<_> = target
+    let sources: HashMap<_, _> = target
         .declared_sources()
         .map(|path| (path.as_str(), crate::classify_source(path)))
         .collect();
@@ -627,13 +627,24 @@ fn validate_header_units(target: &Target) -> Result<(), ValidationError> {
             });
         }
     }
+    let declared: HashSet<_> = headers.iter().copied().collect();
     for key in target.header_units.keys() {
         let path = camino::Utf8Path::new(key);
         let interface = crate::is_module_source(path);
         let prefixed = target.pch.cxx.is_some() && !target.pch.exclude.contains(path);
-        if let Some(fault) =
-            importer_fault(target.kind, key, interface, prefixed, &sources, &headers)
-        {
+        // Only the entries equal to `key` decide.
+        let source = sources
+            .get_key_value(key.as_str())
+            .map(|(path, language)| (*path, *language));
+        let header = declared.get(key.as_str()).copied();
+        if let Some(fault) = importer_fault(
+            target.kind,
+            key,
+            interface,
+            prefixed,
+            source.as_slice(),
+            header.as_slice(),
+        ) {
             let (target, path) = (target.name.as_str().to_owned(), key.clone());
             return Err(match fault {
                 ImporterFault::Unknown => {
@@ -2455,11 +2466,13 @@ impl Package {
             }
             validate_target_include_dirs(target)?;
             validate_header_units(target)?;
+            // Compared by spelling, not by path components.
+            let declared: HashSet<&str> = target
+                .declared_sources()
+                .map(|source| source.as_str())
+                .collect();
             if let Some(path) = target.instruction_sets.keys().find(|path| {
-                crate::classify_source(path).is_none()
-                    || !target
-                        .declared_sources()
-                        .any(|source| source.as_str() == path.as_str())
+                crate::classify_source(path).is_none() || !declared.contains(path.as_str())
             }) {
                 return Err(ValidationError::InstructionSetsForUnknownSource {
                     target: target.name.as_str().to_owned(),
@@ -2477,10 +2490,7 @@ impl Package {
                 });
             }
             if let Some(path) = target.pch.exclude.iter().find(|path| {
-                crate::classify_source(path).is_none()
-                    || !target
-                        .declared_sources()
-                        .any(|source| source.as_str() == path.as_str())
+                crate::classify_source(path).is_none() || !declared.contains(path.as_str())
             }) {
                 return Err(ValidationError::PchExcludeOfUnknownSource {
                     target: target.name.as_str().to_owned(),

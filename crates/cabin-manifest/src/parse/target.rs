@@ -13,6 +13,7 @@ use cabin_core::{
 use camino::Utf8PathBuf;
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use vstd::hash_map::StringHashMap;
 use vstd::prelude::*;
 
 #[allow(clippy::too_many_lines)] // one independent check per target field
@@ -256,13 +257,104 @@ spec fn name_matches<T, N: Fn(&T) -> &TargetName>(
         && matches == (key.spelling() == name@)
 }
 
-/// Supply the target's name for every entry. Only the first exact match
-/// can receive the table's changes.
+/// Whether a name `project` gives `target` is (`matches`) or is not
+/// spelled `spelling`.
+#[verifier::prophetic]
+spec fn spells<T, N: Fn(&T) -> &TargetName>(
+    project: N, target: &T, spelling: Seq<char>, matches: bool,
+) -> bool {
+    exists|key: &TargetName| #[trigger] project.ensures((target,), key)
+        && matches == (key.spelling() == spelling)
+}
+
+/// `index` has the position of the first target spelled `spelling`,
+/// or no entry when no target is.
+#[verifier::prophetic]
+spec fn indexed<T, N: Fn(&T) -> &TargetName>(
+    index: Map<Seq<char>, usize>, project: N, targets: Seq<T>, spelling: Seq<char>,
+) -> bool {
+    if index.contains_key(spelling) {
+        &&& index[spelling] < targets.len()
+        &&& spells(project, &targets[index[spelling] as int], spelling, true)
+        &&& forall|j: int| 0 <= j < index[spelling] ==>
+            #[trigger] spells(project, &targets[j], spelling, false)
+    } else {
+        forall|j: int| 0 <= j < targets.len() ==>
+            #[trigger] spells(project, &targets[j], spelling, false)
+    }
+}
+
+#[verifier::prophetic]
+spec fn indexes<T, N: Fn(&T) -> &TargetName>(
+    index: StringHashMap<usize>, project: N, targets: Seq<T>,
+) -> bool {
+    &&& index.well_formed()
+    &&& forall|spelling: Seq<char>| #[trigger] indexed(index@, project, targets, spelling)
+}
+
+/// One index over the targets serves every lookup by name.
 #[verifier::loop_isolation(false)]
-fn find_target<'a, T, N: Fn(&T) -> &TargetName>(
-    targets: &'a mut [T], name: &str, project: N,
-) -> (found: Option<&'a mut T>)
+fn index_targets<T, N: Fn(&T) -> &TargetName>(
+    targets: &[T], project: N,
+) -> (index: StringHashMap<usize>)
     requires forall|t: &T| #[trigger] project.requires((t,)),
+    ensures indexes(index, project, targets@),
+{
+    let mut index = StringHashMap::<usize>::new();
+    let ghost mut spellings = Seq::<Seq<char>>::empty();
+    for (i, target) in iter: targets.iter().enumerate()
+        invariant
+            index.well_formed(),
+            spellings.len() == iter.index(),
+            forall|j: int| 0 <= j < iter.index() ==>
+                spells(project, &targets@[j], #[trigger] spellings[j], true),
+            forall|j: int| 0 <= j < iter.index() ==> index@.contains_key(#[trigger] spellings[j]),
+            forall|s: Seq<char>| #[trigger] index@.contains_key(s) ==> {
+                &&& index@[s] < iter.index()
+                &&& spellings[index@[s] as int] == s
+                &&& forall|j: int| 0 <= j < index@[s] ==> #[trigger] spellings[j] != s
+            },
+    {
+        let key = project(target);
+        if index.get(key.as_str()).is_none() {
+            index.insert(key.as_str().to_owned(), i);
+        }
+        proof {
+            assert(spells(project, &targets@[i as int], key.spelling(), true));
+            spellings = spellings.push(key.spelling());
+        };
+    }
+    proof {
+        assert forall|s: Seq<char>| #[trigger] indexed(index@, project, targets@, s) by {
+            if index@.contains_key(s) {
+                let i = index@[s] as int;
+                assert(spells(project, &targets@[i], spellings[i], true));
+                assert forall|j: int| 0 <= j < i implies
+                    #[trigger] spells(project, &targets@[j], s, false) by {
+                    assert(spells(project, &targets@[j], spellings[j], true));
+                }
+            } else {
+                assert forall|j: int| 0 <= j < targets@.len() implies
+                    #[trigger] spells(project, &targets@[j], s, false) by {
+                    assert(index@.contains_key(spellings[j]));
+                    assert(spells(project, &targets@[j], spellings[j], true));
+                }
+            }
+        }
+    }
+    index
+}
+
+/// Look `name` up in the index of these targets. Only the first exact
+/// match can receive the table's changes.
+// `project` only appears in the contract.
+#[allow(unused_variables)]
+fn find_target<'a, T, N: Fn(&T) -> &TargetName>(
+    targets: &'a mut [T], index: &StringHashMap<usize>, name: &str, project: N,
+) -> (found: Option<&'a mut T>)
+    requires
+        forall|t: &T| #[trigger] project.requires((t,)),
+        indexes(*index, project, old(targets)@),
     ensures
         match found {
             Some(target) => exists|i: int| {
@@ -280,19 +372,26 @@ fn find_target<'a, T, N: Fn(&T) -> &TargetName>(
             },
         },
 {
-    for (i, target) in iter: targets.iter().enumerate()
-        invariant
-            targets@ == old(targets)@,
-            forall|j: int| 0 <= j < iter.index() ==>
-                #[trigger] name_matches(project, &targets@[j], name, false),
-    {
-        let key = project(target);
-        if key.as_str() == name {
+    assert(indexed(index@, project, old(targets)@, name@));
+    if let Some(&i) = index.get(name) {
+        proof {
+            assert(spells(project, &old(targets)@[i as int], name@, true));
             assert(name_matches(project, &old(targets)@[i as int], name, true));
-            return Some(&mut targets[i]);
+            assert forall|j: int| 0 <= j < i implies
+                #[trigger] name_matches(project, &old(targets)@[j], name, false) by {
+                assert(spells(project, &old(targets)@[j], name@, false));
+            }
         }
+        Some(&mut targets[i])
+    } else {
+        proof {
+            assert forall|j: int| 0 <= j < old(targets)@.len() implies
+                #[trigger] name_matches(project, &old(targets)@[j], name, false) by {
+                assert(spells(project, &old(targets)@[j], name@, false));
+            }
+        }
+        None
     }
-    None
 }
 
 } // verus!
@@ -304,10 +403,14 @@ pub(super) fn attach_conditional_lists(
     targets: &mut [Target],
     conditional_targets: &mut [RawConditionalTarget],
 ) -> Result<(), ManifestError> {
+    // `find_target` requires this index to match `targets`, and Verus
+    // does not check this caller: the loop must not rename, reorder or
+    // replace a target.
+    let index = index_targets(targets, target_name);
     for cond_target in conditional_targets {
         let condition = &cond_target.condition;
         for (name, sources) in &mut cond_target.sources {
-            let target = named_target(targets, condition, "sources", name)?;
+            let target = named_target(targets, &index, condition, "sources", name)?;
             if !attach_sources(
                 &mut target.conditional_sources,
                 target.kind,
@@ -320,7 +423,7 @@ pub(super) fn attach_conditional_lists(
             }
         }
         for (name, defines) in &cond_target.interface_defines {
-            let target = named_target(targets, condition, "interface-defines", name)?;
+            let target = named_target(targets, &index, condition, "interface-defines", name)?;
             if !target.kind.is_library_like() {
                 return Err(ManifestError::InterfaceFieldOnNonLibrary {
                     target: name.clone(),
@@ -340,13 +443,18 @@ pub(super) fn attach_conditional_lists(
     Ok(())
 }
 
+fn target_name(target: &Target) -> &TargetName {
+    &target.name
+}
+
 fn named_target<'a>(
     targets: &'a mut [Target],
+    index: &StringHashMap<usize>,
     condition: &Condition,
     table: &'static str,
     name: &str,
 ) -> Result<&'a mut Target, ManifestError> {
-    find_target(targets, name, |target| &target.name).ok_or_else(|| {
+    find_target(targets, index, name, target_name).ok_or_else(|| {
         ManifestError::ConditionalSourcesUnknownTarget {
             condition: condition.to_string(),
             table,
