@@ -5,10 +5,10 @@ the toolchain, profile, include paths, defines, and per-package flags of
 [`cabin build`](index.md#quickstart).  Most sources need only a syntax check.  Cabin can still
 produce object files for C++ modules and build tools that generate inputs for the check.
 
-Because it shares the build pipeline (and the Ninja backend), a check is **incremental and
-parallel**: a second run with no source changes does nothing, and editing a header re-checks only
-the translation units that include it.  It is the fast inner-loop command for catching compile
-errors before paying for a full build.
+A check is **incremental and parallel**.  Ninja normally skips unchanged translation units and
+re-checks those that include an edited header.  If a compiler wrapper omits a dependency file or
+Ninja [cannot track a header path](toolchains.md#paths-ninja-cannot-spell), Cabin may re-check
+the affected translation unit on every run.
 
 ## Usage
 

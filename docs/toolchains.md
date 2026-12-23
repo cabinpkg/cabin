@@ -626,8 +626,9 @@ has a path that Ninja could split, `cabin depfile` reads the compiler's depfile 
 prerequisites one per line through Ninja's `deps = msvc` channel.  This preserves tabs, which GCC
 escapes and Clang writes as is.  Other Makefile depfiles keep `deps = gcc`.  The
 `cabin gcc-depfile` helper runs the compiler and checks the resulting file, since a header name
-can contain a delimiter even when the include directory does not.  If it finds one, or if a compiler
-wrapper leaves the file empty or missing, the compile reruns on the next build.
+can contain a delimiter even when the include directory does not.  If it finds one, the compile
+reruns on the next build.  Both helpers discard any previous depfile before the compiler runs.
+If a compiler wrapper leaves the file empty or missing, the compile reruns on the next build.
 
 Keep `cabin-untracked-dependency` absent from the directory where Ninja runs (normally
 `build/dev`).  Both helpers use this missing prerequisite to force a rebuild when Ninja cannot
