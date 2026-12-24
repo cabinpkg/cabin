@@ -629,7 +629,11 @@ Ninja reads paths in two syntaxes: its own manifest, and the Makefile depfiles G
   [C++ modules](targets.md#c-modules) has no variables, so a build of C++ modules is refused
   when its build directory or the path of one of its sources below the package contains `|`.
   GCC takes what follows a `?` in the path of the module map it is given for something else, so
-  with GCC such a build is refused for a `?` as well.
+  with GCC such a build is refused for a `?` as well.  GCC also reads only ASCII paths of compiled
+  module interfaces, so a build of an interface is refused when its build directory or the path of
+  its source below the package has another character.
+  The same limit applies to module names and to the paths of headers that a scanned source includes.
+  Cabin does not know those while planning, so the error then comes from GCC.
 - Ninja's depfile parser can split a path at `;`, `|`, `*`, `<`, `>`, `^`, `` ` ``, a tab, or a
   control character.  Before Ninja 1.13 it also splits at `'`, `"`, `&`, and `?`.  If the pieces
   happen to name existing files, editing the real header can leave a stale object.

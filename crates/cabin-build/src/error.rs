@@ -356,7 +356,7 @@ pub enum BuildError {
     },
 
     #[error(
-        "GCC cannot read the module map {path}, whose path has a `?` in it; build C++ modules in a directory, and from sources, named without one"
+        "GCC cannot build C++ modules with the module map {path}; use a build directory and source names without a `?` and, for module interfaces, with ASCII characters only"
     )]
     ModuleMapPath { path: Utf8PathBuf },
 
