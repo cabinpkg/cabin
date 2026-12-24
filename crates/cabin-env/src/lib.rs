@@ -82,7 +82,7 @@ pub const CABIN_NO_CONFIG: &str = "CABIN_NO_CONFIG";
 /// `cabin fmt`, and `cabin tidy`.
 ///
 /// Precedence: CLI flag (`--build-dir`) > env var > config
-/// (`[paths] build-dir`) > built-in default (`build`).
+/// (`[paths] build-dir`) > `build` in the workspace root.
 pub const CABIN_BUILD_DIR: &str = "CABIN_BUILD_DIR";
 
 /// Override for the artifact cache directory for a single

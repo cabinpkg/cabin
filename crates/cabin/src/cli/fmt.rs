@@ -37,7 +37,7 @@ pub(crate) struct FmtArgs {
     /// Build output directory to exclude from source discovery.
     /// Same precedence rules as `cabin build`: `--build-dir` >
     /// `CABIN_BUILD_DIR` > `[paths] build-dir` config setting >
-    /// built-in default `build`.
+    /// `build` in the workspace root.
     #[arg(long, value_name = "PATH")]
     pub build_dir: Option<PathBuf>,
 
@@ -95,7 +95,11 @@ pub(crate) fn fmt(args: &FmtArgs, reporter: Reporter) -> Result<ExitCode> {
         cabin_workspace::resolve_package_selection(&graph, &workspace_selection)?;
 
     // Exclude exactly the directory `cabin build` would write into.
-    let build_dir = super::config::resolve_build_dir(args.build_dir.as_deref(), &effective_config)?;
+    let build_dir = super::config::resolve_build_dir(
+        args.build_dir.as_deref(),
+        &effective_config,
+        &graph.root_dir,
+    )?;
 
     let cwd = std::env::current_dir().context("failed to determine current directory")?;
     let absolute_excludes: Vec<PathBuf> =

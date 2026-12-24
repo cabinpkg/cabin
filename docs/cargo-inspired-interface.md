@@ -96,7 +96,7 @@ Cabin keeps the word *target* for **platform / toolchain targets** (`x86_64-unkn
 manifest-declared library / executable target.  The build output directory flag is therefore
 `--build-dir`, the config key is `[paths] build-dir`, and the env var is `CABIN_BUILD_DIR`.
 
-Default build directory: `build/`.
+Default build directory: `build/` in the workspace root.
 
 ### No `--target` overload for manifest-target selection
 

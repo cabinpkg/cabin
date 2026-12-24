@@ -163,7 +163,7 @@ against the config file's directory.
 | Key         | Type | Notes                                                              |
 | ----------- | ---- | ------------------------------------------------------------------ |
 | `cache-dir` | path | Artifact cache for the artifact pipeline (`cabin fetch`, `cabin build` with versioned deps).  `--cache-dir` and `CABIN_CACHE_DIR` override it; the per-user cache home ([`CABIN_CACHE_HOME`](environment-variables.md)) applies when none is set. |
-| `build-dir` | path | Override the build-output directory for commands that plan, run, or remove build outputs (`build`, `check`, `clean`, `run`, `test`, `tidy`, `fmt`).  `--build-dir` and `CABIN_BUILD_DIR` override it; the default `build` applies when none is set. |
+| `build-dir` | path | Override the build-output directory for commands that plan, run, or remove build outputs (`build`, `check`, `clean`, `run`, `test`, `tidy`, `fmt`).  `--build-dir` and `CABIN_BUILD_DIR` override it; the default, `build` in the workspace root, applies when none is set. |
 
 Absolute paths pass through unchanged.  Cabin never serializes absolute local paths into package or
 index metadata.

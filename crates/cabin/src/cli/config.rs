@@ -463,16 +463,30 @@ pub(crate) fn resolve_pipeline_inputs(
 }
 
 /// The build directory, the same for every command that writes, reads,
-/// or skips it: [`resolve_build_dir_with_env`], with a relative flag,
-/// variable, or default taken against the current directory, and spelled
-/// as Ninja and the OS both read it ([`cabin_fs::resolve_dot_dots`]).
-/// Nothing is created.
+/// or skips it: [`resolve_build_dir_with_env`], with a relative flag or
+/// variable taken against the current directory and the default against
+/// `root_dir`, the workspace root, so that one workspace has one build
+/// directory wherever a command runs.  It is spelled as Ninja and the OS
+/// both read it ([`cabin_fs::resolve_dot_dots`]).  Nothing is created.
+///
+/// Only the default is joined to `root_dir`.  Verus has no model of
+/// [`std::path::Path::join`], nor of the environment the value comes
+/// from.  `root_dir` must be absolute, as the loader returns it.
+/// `the_default_build_directory_is_in_the_workspace_root` covers it.
 pub(crate) fn resolve_build_dir(
     cli_value: Option<&Path>,
     config: &EffectiveConfig,
+    root_dir: &Path,
 ) -> Result<PathBuf> {
-    let (input, _) = resolve_build_dir_with_env(cli_value, config);
-    super::absolutise(&input)
+    let input = match resolve_build_dir_with_env(cli_value, config) {
+        (default, ConfigValueSource::BuiltinDefault) => root_dir.join(default),
+        (input, _) => input,
+    };
+    absolute_build_dir(&input)
+}
+
+fn absolute_build_dir(input: &Path) -> Result<PathBuf> {
+    super::absolutise(input)
         .and_then(|build_dir| cabin_fs::resolve_dot_dots(&build_dir))
         .with_context(|| format!("failed to resolve build dir {}", input.display()))
 }
@@ -861,7 +875,7 @@ pub(crate) fn paths_view_json(config: &EffectiveConfig) -> Result<serde_json::Va
             &path,
             source,
             config.paths.build_dir.as_ref(),
-            &resolve_build_dir(None, config)?,
+            &absolute_build_dir(&path)?,
         ),
     };
     Ok(serde_json::json!({
