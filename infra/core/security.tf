@@ -46,21 +46,28 @@ resource "cloudflare_ruleset" "custom_rules" {
     },
     {
       # The public hosts answer only reads of the paths their buckets serve,
-      # without a query. crates/xtask-registry-guard/tests/waf.rs runs it.
+      # without a query. Until the registry opens anonymous reads they serve
+      # only config.json, which is public already: the read gate
+      # (docs/remote-registry.md, "Read routes") covers what the buckets hold.
+      # One rule carries both, since the Free plan allows five.
+      # crates/xtask-registry-guard/tests/waf.rs runs each.
       ref         = "public-hosts"
       description = "public-hosts"
       action      = "block"
-      expression  = chomp(file("${path.module}/rules/public-hosts.txt"))
+      expression = format(
+        "(%s) or (%s)",
+        chomp(file("${path.module}/rules/public-hosts.txt")),
+        chomp(file("${path.module}/rules/private-alpha.txt")),
+      )
     },
     {
-      # Until the registry opens anonymous reads, the public hosts serve only
-      # config.json, which is public already: the read gate
-      # (docs/remote-registry.md, "Read routes") covers what the buckets hold.
-      # crates/xtask-registry-guard/tests/waf.rs runs it.
-      ref         = "private-alpha"
-      description = "private-alpha"
+      # Stops the archives it names on every host, ahead of the cache and the
+      # Worker (api/README.md, "Block a revision"). The all-zero revision is a
+      # probe no package has. crates/xtask-registry-guard/tests/waf.rs runs it.
+      ref         = "blocked-revisions"
+      description = "blocked-revisions"
       action      = "block"
-      expression  = chomp(file("${path.module}/rules/private-alpha.txt"))
+      expression  = chomp(file("${path.module}/rules/blocked-revisions.txt"))
     },
     {
       # Machine clients must never meet a challenge: the registry routes under
