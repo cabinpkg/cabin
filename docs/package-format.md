@@ -57,6 +57,8 @@ An archive is refused, with a typed error naming the offending entry, when any e
 | resolves to a destination another entry already claimed | a duplicate would silently "last-win", so the bytes a reviewer read are not the bytes the build gets |
 | is a regular file that another entry uses as a parent directory (`foo` plus `foo/bar`) | no consistent extraction exists |
 | declares a header `size` that disagrees with the bytes the archive holds | a short read would silently truncate a source file |
+| (tar) carries a global PAX `path` or `size`, or one that differs from the name or size read, a `GNU.sparse.` record, a PAX key starting with a space or tab, a `path`, `size` or sparse record read after a fragment that does not parse, a global header between a record and its file, a long-name or PAX record in neither GNU nor ustar format, or a `ustar` header with a prefix and a version other than `00` | tar readers disagree on the name or extent of what follows |
+| (tar) is not a regular file yet declares a size | readers disagree on where the next entry starts |
 | contains a component that a Windows filesystem aliases to a different destination — a trailing `.`, a leading or trailing space, a `:` (drive or NTFS alternate-data-stream separator), or a reserved DOS device name (`NUL`, `CON`, `COM1`, the superscript `COM¹`/`LPT²` forms, …) | two such entries collide, or the write routes to a device instead of a file.  Rejected on every platform so a Linux-built archive cannot smuggle them to a Windows client.  Case-only collisions (`a.c` vs `A.C`) are the one alias *not* rejected — they would refuse archives legitimate on case-sensitive Linux, and both entries still land inside the target (content confusion, not escape) |
 | contains a component that is `.git` or `git~1` (any ASCII case), has an extension starting with `gch`, has the form of an 8.3 short name, or holds a code point HFS+ ignores ([portability set](archive-format.md)) | an extracted tree is not a Git repository, carries no precompiled header, and names each file once.  In a recipe's upstream archive, `.git` and precompiled header entries are left out instead |
 
@@ -71,6 +73,10 @@ Every extraction is bounded by these named limits:
 | aggregate decompressed bytes | 1 GiB | total disk written |
 | whole decompressed stream | `min(max(32 x compressed size, 64 MiB), 1 GiB + framing)` (a zip omits `+ framing`) | amplification: a small download cannot inflate toward the absolute cap.  The 64 MiB floor exists because small legitimate archives can exceed the ratio: in either format, repetitive sources such as a generated table compress hundreds of times over, and a tar.gz also counts its mostly-zero framing in the decompressed stream, so a small tar.gz of tiny files can exceed the ratio on framing alone |
 | tar framing and metadata records | 4 KiB x the entry count (40 MiB) | **memory**.  The tar reader buffers a GNU long-name or PAX record in full before the entry it decorates, and therefore before any type or path check can reject it |
+
+These rules refuse the common ambiguities; they do not promise that every tar tool unpacks an
+accepted archive into the same tree.  A tree rebuilt from an upstream archive is what Cabin reads,
+so a review of one inspects that tree rather than another tool's unpacking of the archive.
 
 One duplicate shape is deliberately *not* caught: two entries whose paths differ only by case
 (`foo.c` and `FOO.c`).  They are distinct files on a case-sensitive filesystem, and rejecting them

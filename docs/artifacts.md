@@ -228,8 +228,8 @@ hostile.  The full contract - what is rejected, the named limits, and the atomic
   rejected;
 - only `Regular` files and `Directory` entries are written to disk; symlinks, hard links, char/block
   devices, fifos, sparse, and continuation entries are rejected with a clear error; GNU long-name,
-  GNU long-link, and pax extension records (tar metadata the reader consumes to resolve long paths)
-  are skipped rather than rejected;
+  GNU long-link, and pax extension records are read as part of the entry they describe, and pax
+  global headers are skipped;
 - duplicate destinations, over-long paths, entries conflicting with a parent directory, and headers
   whose declared size disagrees with the archive's bytes are rejected;
 - decompressed bytes, entry count, path length, and buffered tar metadata are each capped, so a

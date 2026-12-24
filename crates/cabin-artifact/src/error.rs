@@ -54,6 +54,9 @@ pub enum ArtifactError {
     #[error("refusing to extract duplicate archive entry `{}`", escape(.0))]
     DuplicateArchiveEntry(String),
 
+    #[error("refusing to extract archive entry `{}`: {reason}", escape(path))]
+    AmbiguousArchiveEntry { path: String, reason: &'static str },
+
     #[error(
         "refusing to extract archive entry `{}`: `{}` cannot be both a regular file and a directory",
         escape(path),
@@ -250,6 +253,10 @@ mod tests {
                 limit: 1,
             },
             ArtifactError::DuplicateArchiveEntry(hostile.into()),
+            ArtifactError::AmbiguousArchiveEntry {
+                path: hostile.into(),
+                reason: "it declares a size but holds no file data",
+            },
             ArtifactError::ConflictingArchiveEntry {
                 path: hostile.into(),
                 conflict: hostile.into(),

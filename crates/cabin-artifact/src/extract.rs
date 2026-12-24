@@ -663,6 +663,8 @@ pub(crate) fn extract_zip(archive: &Path, dest: &Path) -> Result<(), ArtifactErr
 /// - reject entry paths longer than a fixed byte cap (which also
 ///   bounds nesting depth) and any two entries that resolve to the
 ///   same destination (a duplicate would silently "last-win");
+/// - reject long-name and PAX records that have more than one
+///   reading, and a size on anything but a file;
 /// - accept only `Regular` files and `Directory` entries - every other
 ///   tar entry type (symlinks, hard links, char/block devices, fifos,
 ///   sparse, etc.) is rejected;
@@ -774,6 +776,9 @@ fn extract_tar_entries<R: Read>(
     let mut entry_count: usize = 0;
     let mut saw_prefix = false;
     let mut tree = TargetTree::default();
+    // Where the next entry's own header starts if no long-name or PAX
+    // record precedes it.
+    let mut undecorated_at = 0;
 
     for entry_result in entries {
         entry_count += 1;
@@ -788,37 +793,13 @@ fn extract_tar_entries<R: Read>(
             detail: source.to_string(),
         })?;
         let entry_kind = entry.header().entry_type();
-        // Skip GNU/PAX metadata records *before* path validation.  The
-        // `tar` reader folds a GNU long-name/long-link or PAX local
-        // record into the entry it decorates (yielding it only from a
-        // header in neither GNU nor ustar format), but always yields a
-        // PAX global header such as the `pax_global_header` that
-        // `git archive` emits.  Such a record names no file, and its
-        // literal path fails the prefix check, so deferring this skip
-        // to `write_entry` would let `MissingStripPrefix` reject
-        // otherwise-valid tarballs.
-        if matches!(
-            entry_kind,
-            tar::EntryType::GNULongName
-                | tar::EntryType::GNULongLink
-                | tar::EntryType::XHeader
-                | tar::EntryType::XGlobalHeader
-        ) {
+        let decorated = entry.raw_header_position() != undecorated_at;
+        undecorated_at = entry
+            .raw_file_position()
+            .saturating_add(entry.size().saturating_add(511) & !511);
+        if !check_headers(&mut entry, decorated, limits.max_path_bytes, archive)? {
             continue;
         }
-        // Cap the raw wire path before anything copies it: the
-        // decorated path an entry reports can come from a GNU
-        // long-name record, and a hostile one is only bounded by the
-        // metadata budget.  Nothing over the cap is ever turned into
-        // a `PathBuf` or an error string.
-        let raw_path = entry.path_bytes();
-        if raw_path.len() > limits.max_path_bytes {
-            return Err(ArtifactError::ArchiveEntryPathTooLong {
-                path: truncate_for_display(&raw_path),
-                limit: limits.max_path_bytes,
-            });
-        }
-        drop(raw_path);
         let entry_path: PathBuf = entry
             .path()
             .map_err(|source| ArtifactError::Extract {
@@ -836,14 +817,9 @@ fn extract_tar_entries<R: Read>(
             &mut saw_prefix,
         )?
         else {
-            // A file that is left out has a body: read past it as the
-            // file bytes it is, not as tar metadata.  Any other type is
-            // left to the reader, which skips the bytes the archive
-            // holds; reading a sparse entry would produce its declared
-            // size.
-            if entry_kind == tar::EntryType::Regular {
-                skip_body(&mut entry, archive, budget)?;
-            }
+            // Only a file has a body, by `check_headers`: read past it as
+            // the file bytes it is, not as tar metadata.
+            skip_body(&mut entry, archive, budget)?;
             continue;
         };
 
@@ -906,6 +882,132 @@ fn skip_body<R: Read>(
             source,
         })?;
     Ok(())
+}
+
+fn ambiguous<R: Read>(entry: &tar::Entry<'_, R>, reason: &'static str) -> ArtifactError {
+    ArtifactError::AmbiguousArchiveEntry {
+        path: truncate_for_display(&entry.path_bytes()),
+        reason,
+    }
+}
+
+/// Check the headers of `entry` before its path is used.  `decorated`
+/// says whether long-name or PAX records precede its own header.
+/// Returns `false` for a PAX global header, which names no file.
+fn check_headers<R: Read>(
+    entry: &mut tar::Entry<'_, R>,
+    decorated: bool,
+    max_path_bytes: usize,
+    archive: &Path,
+) -> Result<bool, ArtifactError> {
+    // The reader joins a ustar prefix (byte 345 on) only for version `00`.
+    if entry.header().as_bytes()[257..263] == *b"ustar\0"
+        && entry.header().as_bytes()[263..265] != *b"00"
+        && entry.header().as_bytes()[345] != 0
+    {
+        return Err(ambiguous(entry, "a ustar header has an unknown version"));
+    }
+    let entry_kind = entry.header().entry_type();
+    // A PAX global header, such as the `pax_global_header` that
+    // `git archive` emits, is skipped *before* path validation: its
+    // literal path fails the prefix check.
+    if entry_kind == tar::EntryType::XGlobalHeader {
+        if decorated {
+            return Err(ambiguous(
+                entry,
+                "a PAX global header separates a record from its file",
+            ));
+        }
+        check_pax_records(entry, archive)?;
+        return Ok(false);
+    }
+    // The reader folds a long-name or PAX local record into the
+    // entry it decorates, and yields one only when its header is in
+    // neither GNU nor ustar format.
+    if matches!(
+        entry_kind,
+        tar::EntryType::GNULongName | tar::EntryType::GNULongLink | tar::EntryType::XHeader
+    ) {
+        return Err(ambiguous(
+            entry,
+            "a long-name or PAX record is in neither GNU nor ustar format",
+        ));
+    }
+    // Cap the raw wire path before anything copies it: the decorated
+    // path an entry reports can come from a GNU long-name record, and
+    // a hostile one is only bounded by the metadata budget.  Nothing
+    // over the cap is ever turned into a `PathBuf` or an error string.
+    let raw_path = entry.path_bytes();
+    if raw_path.len() > max_path_bytes {
+        return Err(ArtifactError::ArchiveEntryPathTooLong {
+            path: truncate_for_display(&raw_path),
+            limit: max_path_bytes,
+        });
+    }
+    drop(raw_path);
+    check_pax_records(entry, archive)?;
+    // Only a file has data, checked before anything is left out.
+    if entry.size() != 0
+        && (entry_kind != tar::EntryType::Regular || entry.path_bytes().ends_with(b"/"))
+    {
+        return Err(ambiguous(
+            entry,
+            "it declares a size but holds no file data",
+        ));
+    }
+    Ok(true)
+}
+
+/// Require the PAX records of `entry`, a file or a global header, to
+/// have one reading: every `path` or `size` is the value the reader
+/// used (a global header may give neither), no key starts with a
+/// blank, and none describes a sparse file.  The reader keeps the first
+/// of a repeated record where POSIX keeps the last, ignores a `size` it
+/// cannot parse and lets a GNU long name win over `path`.  It also
+/// splits records at newlines, so a value holding one, as a binary
+/// extended attribute may, leaves fragments that do not parse: those
+/// pass, but a `path`, `size` or sparse record after one is refused,
+/// since it may be part of that value.  Only records the reader
+/// yields are checked.
+fn check_pax_records<R: Read>(
+    entry: &mut tar::Entry<'_, R>,
+    archive: &Path,
+) -> Result<(), ArtifactError> {
+    let used = (entry.header().entry_type() != tar::EntryType::XGlobalHeader)
+        .then(|| (entry.path_bytes().into_owned(), entry.size().to_string()));
+    let records = entry
+        .pax_extensions()
+        .map_err(|source| ArtifactError::Extract {
+            path: archive.to_path_buf(),
+            detail: source.to_string(),
+        })?;
+    let mut unparsed = false;
+    let reason = records.into_iter().flatten().find_map(|record| {
+        let Ok(record) = record else {
+            unparsed = true;
+            return None;
+        };
+        let (key, value) = (record.key_bytes(), record.value_bytes());
+        if key.starts_with(b" ") || key.starts_with(b"\t") {
+            return Some("a PAX key starts with a blank");
+        }
+        if unparsed && (matches!(key, b"path" | b"size") || key.starts_with(b"GNU.sparse.")) {
+            return Some("a PAX record that decides the file follows one that does not parse");
+        }
+        let differs = match key {
+            b"path" => used.as_ref().is_none_or(|(path, _)| value != path),
+            b"size" => used
+                .as_ref()
+                .is_none_or(|(_, size)| value != size.as_bytes()),
+            _ if key.starts_with(b"GNU.sparse.") => return Some("sparse files are not supported"),
+            _ => false,
+        };
+        differs.then_some("a PAX `path` or `size` record is global or not the one read")
+    });
+    match reason {
+        Some(reason) => Err(ambiguous(entry, reason)),
+        None => Ok(()),
+    }
 }
 
 /// Render at most the first 64 bytes of a raw entry path for a
@@ -1648,8 +1750,8 @@ version = "10.2.1"
         check(dest.path());
     }
 
-    /// A left-out sparse entry is skipped by the tar reader, under the
-    /// metadata budget, and not read out to its declared size.
+    /// A sparse entry is refused before it could be left out: reading
+    /// past it would produce its declared size.
     #[test]
     fn a_left_out_sparse_entry_is_not_read_as_a_file() {
         fn octal(field: &mut [u8; 12], value: u64) {
@@ -1691,7 +1793,7 @@ version = "10.2.1"
                 ..SafeExtractOptions::default()
             },
         );
-        assert_matches!(result, Err(ArtifactError::ArchiveMetadataTooLarge { .. }));
+        assert_matches!(result, Err(ArtifactError::AmbiguousArchiveEntry { .. }));
     }
 
     #[test]

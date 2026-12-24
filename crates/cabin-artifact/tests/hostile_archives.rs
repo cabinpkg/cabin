@@ -637,6 +637,154 @@ fn a_pax_size_record_overrides_the_header_field() {
     );
 }
 
+/// One `x` or `g` PAX header holding `records` as written.
+fn append_pax<W: std::io::Write>(
+    builder: &mut tar::Builder<W>,
+    kind: tar::EntryType,
+    records: &str,
+) {
+    let mut header = tar::Header::new_ustar();
+    header.set_entry_type(kind);
+    header.set_size(records.len() as u64);
+    header.set_mode(0o644);
+    header.set_cksum();
+    builder.append(&header, records.as_bytes()).unwrap();
+}
+
+#[test]
+fn entries_with_more_than_one_reading_are_rejected() {
+    use tar::EntryType::{Directory, Regular, XGlobalHeader, XHeader};
+    // (what, the archive's entries as (type, name or records))
+    let long = "l".repeat(150);
+    let cases: [(&str, &[(tar::EntryType, &str)]); 11] = [
+        (
+            "differing repeated path",
+            &[(XHeader, "10 path=a\n10 path=b\n"), (Regular, "c")],
+        ),
+        (
+            "differing repeated size",
+            &[(XHeader, "9 size=1\n9 size=2\n"), (Regular, "c")],
+        ),
+        // The reader falls back to the header's size.
+        (
+            "size it cannot parse",
+            &[(XHeader, "11 size= 1\n"), (Regular, "c")],
+        ),
+        // The reader takes the long name, which `append_file` writes
+        // for a name past the header's field.
+        (
+            "path beside a long name",
+            &[(XHeader, "10 path=a\n"), (Regular, &long)],
+        ),
+        (
+            "sparse record",
+            &[(XHeader, "22 GNU.sparse.major=1\n"), (Regular, "c")],
+        ),
+        (
+            "global sparse record",
+            &[(XGlobalHeader, "22 GNU.sparse.major=1\n"), (Regular, "c")],
+        ),
+        (
+            "path line inside a value",
+            &[(XHeader, "29 SCHILY.xattr.x=a\n9 path=b\n"), (Regular, "c")],
+        ),
+        (
+            "key after a space",
+            &[(XHeader, "11  path=a\n"), (Regular, "c")],
+        ),
+        (
+            "key after a tab",
+            &[(XHeader, "11 \tpath=a\n"), (Regular, "c")],
+        ),
+        (
+            "global path",
+            &[(XGlobalHeader, "10 path=a\n"), (Regular, "c")],
+        ),
+        ("directory with a size", &[(Directory, "d")]),
+    ];
+    for (what, entries) in cases {
+        let corpus = Corpus::new();
+        let mut b = builder(corpus.archive().path());
+        for &(kind, text) in entries {
+            match kind {
+                Regular => append_file(&mut b, text, b"x"),
+                Directory => append_raw(&mut b, text, kind, None, b"hidden"),
+                _ => append_pax(&mut b, kind, text),
+            }
+        }
+        finish(b);
+        assert_matches!(
+            corpus.expect_rejected(),
+            ArtifactError::AmbiguousArchiveEntry { .. },
+            "{what} was not rejected"
+        );
+    }
+}
+
+#[test]
+fn a_ustar_header_of_another_version_is_rejected() {
+    let corpus = Corpus::new();
+    let mut b = builder(corpus.archive().path());
+    let mut header = tar::Header::new_ustar();
+    header.set_path("c").unwrap();
+    header.set_size(1);
+    header.set_mode(0o644);
+    // Last, through one borrow: the header stops being ustar with it.
+    let ustar = header.as_ustar_mut().unwrap();
+    ustar.prefix[0] = b'p';
+    ustar.version = *b"01";
+    header.set_cksum();
+    b.append(&header, &b"x"[..]).unwrap();
+    finish(b);
+    assert_matches!(
+        corpus.expect_rejected(),
+        ArtifactError::AmbiguousArchiveEntry { .. }
+    );
+}
+
+/// The comment header `git archive` writes, and records that agree
+/// with what is read.
+#[test]
+fn agreeing_pax_records_extract() {
+    let corpus = Corpus::new();
+    let mut b = builder(corpus.archive().path());
+    append_pax(&mut b, tar::EntryType::XGlobalHeader, "13 comment=x\n");
+    append_pax(
+        &mut b,
+        tar::EntryType::XHeader,
+        "10 path=a\n10 path=a\n9 size=1\n",
+    );
+    append_file(&mut b, "c", b"x");
+    // A binary extended attribute holding a newline.
+    append_pax(&mut b, tar::EntryType::XHeader, "22 SCHILY.xattr.x=a\nb\n");
+    append_file(&mut b, "d", b"x");
+    // Another ustar version with nothing in the prefix.
+    let mut header = tar::Header::new_ustar();
+    header.as_ustar_mut().unwrap().version = *b"01";
+    header.set_size(1);
+    header.set_mode(0o644);
+    b.append_data(&mut header, "e", &b"x"[..]).unwrap();
+    finish(b);
+    corpus.extract().unwrap();
+}
+
+/// A global header between a record and its file: the `tar` reader
+/// either refuses it or gives it to the extractor to refuse, depending
+/// on its version.
+#[test]
+fn a_global_header_inside_a_record_run_is_rejected() {
+    let corpus = Corpus::new();
+    let mut b = builder(corpus.archive().path());
+    append_pax(&mut b, tar::EntryType::XHeader, "10 path=a\n");
+    append_pax(&mut b, tar::EntryType::XGlobalHeader, "13 comment=x\n");
+    append_file(&mut b, "c", b"x");
+    finish(b);
+    assert_matches!(
+        corpus.expect_rejected(),
+        ArtifactError::AmbiguousArchiveEntry { .. } | ArtifactError::Extract { .. }
+    );
+}
+
 #[test]
 fn a_benign_archive_still_extracts() {
     // Positive control: the same harness, nothing hostile.
