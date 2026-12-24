@@ -30,7 +30,16 @@ pub(crate) fn selected_manifest(
             return Ok(current.to_path_buf());
         }
     }
-    Ok(super::select_single_package_manifest(&invocation, selection, command)?.manifest_path)
+    let selected = super::select_single_package_manifest(&invocation, selection, command)?;
+    // A standalone manifest is written as named: replacing a symlink
+    // there leaves its target alone.
+    if selected.resolved_project.is_some() {
+        super::source_tooling::ensure_inside_workspace(
+            &invocation.manifest_path,
+            &selected.manifest_path,
+        )?;
+    }
+    Ok(selected.manifest_path)
 }
 
 /// Read and parse `manifest_path` into a format-preserving TOML

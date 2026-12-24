@@ -947,8 +947,8 @@ version = "0.1.0"
     offline(&["example/other@^1"]).success();
 }
 
-/// A member may be a link to a directory outside the workspace, above
-/// which no workspace root is found.
+/// A member may be a link; the entry leads from where its package
+/// really is.
 #[cfg(unix)]
 #[test]
 fn add_finds_the_workspace_of_a_linked_member() {
@@ -962,7 +962,7 @@ fn add_finds_the_workspace_of_a_linked_member() {
         .child("packages/util/cabin.toml")
         .write_str("[package]\nname = \"example/util\"\nversion = \"0.1.0\"\n")
         .unwrap();
-    let app = dir.child("elsewhere/app");
+    let app = workspace.child("elsewhere/nested/app");
     app.child("cabin.toml")
         .write_str("[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
         .unwrap();
@@ -974,6 +974,6 @@ fn add_finds_the_workspace_of_a_linked_member() {
         .assert()
         .success();
     let after = fs::read_to_string(app.path().join("cabin.toml")).unwrap();
-    let entry = r#""example/util" = { path = "../../ws/packages/util" }"#;
+    let entry = r#""example/util" = { path = "../../../packages/util" }"#;
     assert!(after.contains(entry), "{after}");
 }

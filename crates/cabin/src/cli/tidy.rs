@@ -33,7 +33,7 @@ use cabin_workspace::PackageGraph;
 
 use crate::cli::source_tooling::{
     absolutize, describe_packages, discover_selected_sources, display_workspace_relative,
-    package_selection_from_flags,
+    ensure_inside_workspace, package_selection_from_flags,
 };
 use crate::cli::term_verbosity::Reporter;
 use crate::plural;
@@ -135,6 +135,11 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
 
     let resolved_selection =
         cabin_workspace::resolve_package_selection(&graph, &workspace_selection)?;
+    if args.fix {
+        for &idx in &resolved_selection.packages {
+            ensure_inside_workspace(&manifest_path, &graph.packages[idx].manifest_path)?;
+        }
+    }
     let selection_request = SelectionRequest::default();
     let platform = TargetPlatform::current();
     let feature_resolution = crate::cli::compute_feature_resolution(

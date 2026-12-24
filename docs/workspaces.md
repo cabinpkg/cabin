@@ -49,6 +49,13 @@ fmt = { workspace = true }
   that does not drop at least one member is an error.
 - `default-members` entries are member directories, without globs.  An entry that is not a member, or
   that `exclude` removes, is an error.
+- A member reached through a symlink may lie outside the workspace directory and builds like any
+  other, but `cabin add`, `cabin remove`, `cabin fmt` (without `--check`), and `cabin tidy --fix`
+  refuse to modify it from the workspace, `--package` included; run them in that package's
+  directory.  `cabin fmt` and `cabin tidy` cannot load a package there that inherits from the
+  workspace.  A root `cabin.toml` that is a symlink to elsewhere is refused in the same way, except
+  that `cabin add` and `cabin remove` without `--package` replace the symlink and leave its target
+  alone.
 - Duplicate member paths are deduplicated deterministically; the resulting member order is sorted.
 - Two workspace members may not share a `[package].name`.
 - Nested workspaces are rejected.  The loader rejects the case where a member directory's
