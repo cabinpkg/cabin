@@ -11,6 +11,10 @@
 use std::path::{Component, Path};
 use vstd::prelude::*;
 
+#[verus_verify]
+mod portable;
+pub use portable::component_portability;
+
 /// Returns true when `path` is relative and every component is
 /// `Normal` or `CurDir`.
 ///
@@ -65,41 +69,6 @@ pub fn is_safe_single_component(value: &str) -> (safe: bool)
 
 } // verus!
 
-/// Reserved DOS device names.  Windows resolves any path component
-/// whose stem (the text before the first `.`, less trailing spaces)
-/// equals one of these, case-insensitively and with or without an
-/// extension, to a character device rather than a file under the
-/// target: an entry named `NUL` writes to the null device instead of
-/// materializing a regular file.  The `COM`/`LPT` families additionally
-/// reserve their Unicode superscript-digit forms, listed in
-/// [`SUPERSCRIPT_DEVICE_STEMS`].
-///
-/// `COM0` and `LPT0` are ordinary names: Win32 path parsing takes only
-/// the digits 1-9 (and the superscripts) as a device number, and
-/// Microsoft's "Naming Files, Paths, and Namespaces" dropped the two
-/// from its reserved list in 2025 for that reason.  `OneDrive` refuses
-/// them as a sync-service rule, not a filesystem one.
-///
-/// `CONIN$` and `CONOUT$` are absent from that page, but `CreateFile`
-/// documents both as names that open the console.  Windows Server 2022
-/// resolves them in any directory, with or without an extension, as it
-/// does `CON`; Windows Server 2025 creates an ordinary file.
-const DOS_DEVICE_NAMES: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "CONIN$",
-    "CONOUT$",
-];
-
-/// Superscript digit stems Windows also reserves for `COM`/`LPT`.
-const SUPERSCRIPT_DEVICE_STEMS: &[&str] = &[
-    "COM\u{b9}",
-    "COM\u{b2}",
-    "COM\u{b3}",
-    "LPT\u{b9}",
-    "LPT\u{b2}",
-    "LPT\u{b3}",
-];
-
 /// A way a single path component names a different file on some
 /// platform Cabin targets than it does lexically here.
 ///
@@ -110,6 +79,7 @@ const SUPERSCRIPT_DEVICE_STEMS: &[&str] = &[
 /// package`, the client extractor, and the hosted-registry verifier
 /// judge portability from one definition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verus_verify]
 pub enum PortabilityViolation {
     /// Contains `\`, a Windows path separator.
     Backslash,
@@ -148,57 +118,6 @@ impl PortabilityViolation {
             PortabilityViolation::WindowsDeviceName => "windows device name",
         }
     }
-}
-
-/// Returns the way `component` names a different file across the
-/// platforms Cabin targets, or `None` when it is portable.
-///
-/// `component` must be a single path segment (no `/` separators): the
-/// caller has already split the relative path.  This judges only
-/// cross-platform aliasing and reserved names; emptiness, `.`, `..`,
-/// separators, and absoluteness stay the caller's concern (see
-/// [`is_safe_relative_path`]).
-pub fn component_portability(component: &str) -> Option<PortabilityViolation> {
-    for ch in component.chars() {
-        if ch == '\\' {
-            return Some(PortabilityViolation::Backslash);
-        }
-        if ch == ':' {
-            return Some(PortabilityViolation::Colon);
-        }
-        // `is_ascii_control` is exactly `U+0000`..=`U+001F` and
-        // `U+007F` (NUL through unit separator, plus delete).
-        if ch.is_ascii_control() {
-            return Some(PortabilityViolation::ControlCharacter);
-        }
-        if matches!(ch, '<' | '>' | '"' | '|' | '?' | '*') {
-            return Some(PortabilityViolation::WindowsForbiddenCharacter);
-        }
-    }
-    if component.ends_with('.') {
-        return Some(PortabilityViolation::TrailingDot);
-    }
-    if component.ends_with(' ') {
-        return Some(PortabilityViolation::TrailingSpace);
-    }
-    if component.starts_with(' ') {
-        return Some(PortabilityViolation::LeadingSpace);
-    }
-    // Reserved names match on the stem before the first dot, which
-    // Windows reads without trailing spaces (`nul .txt` is `NUL`).
-    let stem = component
-        .split('.')
-        .next()
-        .unwrap_or(component)
-        .trim_end_matches(' ');
-    if DOS_DEVICE_NAMES
-        .iter()
-        .chain(SUPERSCRIPT_DEVICE_STEMS)
-        .any(|reserved| stem.eq_ignore_ascii_case(reserved))
-    {
-        return Some(PortabilityViolation::WindowsDeviceName);
-    }
-    None
 }
 
 /// Returns the first portability violation among the `/`-separated

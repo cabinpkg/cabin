@@ -7,10 +7,10 @@
 /// device instead of a directory - the archive-path predicate never
 /// sees them, so the refusal must happen at the name level.
 ///
-/// A lowercase mirror of `cabin-fs`'s `DOS_DEVICE_NAMES`: the worker
-/// is a standalone wasm32 workspace that cannot depend on the crate
-/// at runtime, so the parity test below pins this list to the shared
-/// predicate instead. The superscript-digit `COM`/`LPT` forms and the
+/// A lowercase mirror of the device names `cabin-fs`'s
+/// `component_portability` refuses: the worker is a standalone wasm32
+/// workspace that cannot depend on the crate at runtime, so the parity
+/// test below pins this list to the shared predicate instead. The superscript-digit `COM`/`LPT` forms and the
 /// console names `CONIN$`/`CONOUT$` the predicate also covers cannot
 /// occur here - the name grammars are ASCII and have no `$`.
 const DOS_DEVICE_STEMS: &[&str] = &[
