@@ -345,7 +345,9 @@ A running script:
 - reaches no network;
 - on Linux, cannot watch files or directories (inotify, fanotify), nor change the resource limits
   of another process;
-- on macOS, opens no device through `IOKit`;
+- on macOS, opens no device through `IOKit`, disconnects no terminal, and reads nothing in `/dev`,
+  its listing included, but `/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom`, and, through
+  `/dev/fd` (so `/dev/stdin`), what it already has open;
 - is started with no variable beyond [those listed](#what-a-script-is-given): no registry token,
   no `GITHUB_TOKEN`, no `SSH_AUTH_SOCK`, no `CC` or `CFLAGS`;
 - starts programs that are confined the same way, and any still running when it exits are killed.

@@ -23,14 +23,20 @@
 //! the request), and every Mach service but
 //! logging, notifications, and user lookup (daemons such as the
 //! keychain's or the DNS resolver would otherwise act on the program's
-//! behalf).  It then re-allows the granted paths, the metadata alone
-//! of each directory leading to one and of the files the standard output
-//! and error go to (a program resolves the paths it is given, and examines
-//! those streams before it writes to them), and learning whether a path
-//! beneath the working directory exists (a compiler looks there for the
-//! headers it finds elsewhere), and finally denies the hidden
-//! paths inside the grants, and removing, renaming, or making anything in
-//! place of a writable directory itself.  Of two rules for one operation
+//! behalf).  In `/dev` it leaves readable only the null, zero, and random
+//! devices and, through `/dev/fd`, what the program already has open: a
+//! terminal or a serial port opens like any file.  That deny names
+//! `file-read-data`, so no grant reopens a device, and a device can still
+//! be examined.  `file-revoke`, which disconnects a terminal, is denied by
+//! name because `file-write*` leaves it out.  The profile then re-allows
+//! the granted paths, the metadata alone of each directory leading to one
+//! and of the files the standard output and error go to (a program
+//! resolves the paths it is given, and examines those streams before it
+//! writes to them), and learning whether a path beneath the working
+//! directory exists (a compiler looks there for the headers it finds
+//! elsewhere), and finally denies the hidden paths inside the grants, and
+//! removing, renaming, or making anything in place of a writable directory
+//! itself.  Of two rules for one operation
 //! the later wins, and a rule naming an operation outranks one that covers
 //! it by wildcard wherever it stands, so the last deny names the metadata
 //! too.  The `sysctl(3)` rule for `kern.procargs` names no process and
@@ -192,7 +198,11 @@ fn profile(
 (deny file-write*)
 (deny file-mount)
 (deny file-unmount)
+(deny file-revoke)
 (allow file-write* (literal "/dev/null"))
+(deny file-read-data (subpath "/dev"))
+(allow file-read-data (literal "/dev/null") (literal "/dev/zero")
+  (literal "/dev/random") (literal "/dev/urandom") (subpath "/dev/fd"))
 "#
     );
     let (read, write) = (

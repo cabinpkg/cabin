@@ -71,6 +71,12 @@ mod enforced {
             #[cfg(target_os = "macos")]
             "search" => report(verb, search_volume(arg)),
             "write" => report(verb, std::fs::write(arg, "x")),
+            // Open the device `arg` for reading and close it again.
+            #[cfg(target_os = "macos")]
+            "open-device" => report(verb, open_device(arg)),
+            // Disconnect everything that has the terminal `arg` open.
+            #[cfg(target_os = "macos")]
+            "revoke" => report(verb, revoke(arg)),
             "rmdir" => report(verb, std::fs::remove_dir(arg)),
             // Mount `devfs` on `arg`, change that mount, or end it.
             #[cfg(target_os = "macos")]
@@ -782,6 +788,31 @@ mod enforced {
         match errno(rc) {
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => Ok(()),
             result => result,
+        }
+    }
+
+    /// Open `path` for reading, reading nothing and taking no
+    /// controlling terminal.
+    #[cfg(target_os = "macos")]
+    fn open_device(path: &str) -> std::io::Result<()> {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
+            .open(path)
+            .map(drop)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn revoke(path: &str) -> std::io::Result<()> {
+        unsafe extern "C" {
+            fn revoke(path: *const libc::c_char) -> libc::c_int;
+        }
+        let path = std::ffi::CString::new(path).unwrap();
+        // SAFETY: a NUL-terminated path.
+        match unsafe { revoke(path.as_ptr()) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
         }
     }
 
@@ -2117,6 +2148,61 @@ mod enforced {
             assert_eq!(
                 confine(&action, &[], &[]).unwrap().outcome("driver"),
                 "PermissionDenied",
+                "{action}"
+            );
+        }
+    }
+
+    /// The terminal is a pseudo-terminal of the test's own.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn terminals_and_other_devices_are_out_of_reach() {
+        use std::os::fd::{FromRawFd as _, OwnedFd};
+        let (mut master, mut slave) = (0, 0);
+        let mut name = [0; libc::PATH_MAX as usize];
+        // SAFETY: valid out-pointers; `name` holds any path, and null asks
+        // for the default terminal settings.
+        let rc = unsafe {
+            libc::openpty(
+                &raw mut master,
+                &raw mut slave,
+                name.as_mut_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: two descriptors `openpty` opened, owned from here on.
+        let _pty = unsafe { [master, slave].map(|fd| OwnedFd::from_raw_fd(fd)) };
+        // SAFETY: `openpty` wrote a NUL-terminated path.
+        let terminal = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) };
+        // The unconfined `revoke` ends the terminal, so it comes last.
+        for verb in ["open-device", "revoke"] {
+            let action = format!("{verb}:{}", terminal.to_str().unwrap());
+            for read in [&[][..], &[Path::new("/dev")]] {
+                assert_eq!(
+                    confine(&action, read, &[]).unwrap().outcome(verb),
+                    "PermissionDenied",
+                    "{action} {read:?}"
+                );
+            }
+            let control = probe_command(&action).output().unwrap();
+            assert!(
+                String::from_utf8_lossy(&control.stdout).contains(&format!("{verb}: ok")),
+                "{action} unconfined"
+            );
+        }
+        for device in [
+            "/dev/null",
+            "/dev/zero",
+            "/dev/random",
+            "/dev/urandom",
+            "/dev/stdin",
+        ] {
+            let action = format!("open-device:{device}");
+            assert_eq!(
+                confine(&action, &[], &[]).unwrap().outcome("open-device"),
+                "ok",
                 "{action}"
             );
         }
