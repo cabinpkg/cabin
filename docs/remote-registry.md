@@ -1045,6 +1045,10 @@ private alpha admits); the verifier arm is
 deliberately exempt, like the verdict route - the verification pipeline must be able to drain
 the pending queue whatever the service mode.
 
+A config-arm token publishes as the account that claimed the config's scope, and its publishes count
+against that account's quotas.  The exchange is refused with the same `401` once that account is no
+longer an owner of the scope; no other owner takes its place.
+
 ### Revoking the exchanged token
 
 ```text
@@ -1192,8 +1196,8 @@ the account:
 - claims a scope;
 - is added to a scope or removed from one, or owns a scope whose members change.
 
-A revision published through [trusted publishing](#trusted-publishing) is published as an owner
-of the package's scope, and the message goes to that owner.  The messages come from
+A revision published through [trusted publishing](#trusted-publishing) is published as the account
+that claimed the package's scope, and the message goes to that account.  The messages come from
 `noreply@cabinpkg.com`.  A message writes a `.` that comes before a letter in a version as `[.]`,
 as in `1.0.0-rc[.]final`, so that no pre-release label reads as a link.  A message owed to an account
 with no address on file is dropped at the registry's next delivery pass; a sign-in that stores an

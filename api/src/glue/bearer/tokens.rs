@@ -174,7 +174,7 @@ pub(super) async fn trustpub_exchange_response(
         .await?;
     let Some(owner) = owner else {
         return refused(format!(
-            "scope {} has no owner to back a token",
+            "scope {} has no claimant among its owners to back a token",
             config.scope
         ));
     };

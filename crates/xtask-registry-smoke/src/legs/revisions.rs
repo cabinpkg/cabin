@@ -389,20 +389,26 @@ fn writes_blocked(smoke: &mut Smoke, inputs: &RevisionInputs<'_>, source_path: &
     )?;
     let body = format!(r#"{{"jwt":"{jwt}"}}"#);
     // The migration-seeded cabin-ports config matches this JWT; back
-    // it with an owner for the duration.
+    // it with a claiming owner for the duration.
     d1_quiet(
         "INSERT INTO scopes (name, proof_provider, proof_account_id, claimed_at)
            VALUES ('cabin-ports', 'github', '2', '1970-01-01T00:00:00.000Z');
+         INSERT INTO scope_claims (scope_name, claimed_by, claimed_at)
+           VALUES ('cabin-ports', 3, '1970-01-01T00:00:00.000Z');
          INSERT INTO scope_members (scope_name, user_id, role) VALUES ('cabin-ports', 3, 'owner');",
     )?;
     let got = smoke.http("PUT", &exchange, &[], Some(body.as_bytes()))?;
     if got != 401 {
         bail!("the config arm for an unadmitted owner answered {got}, expected the uniform 401");
     }
-    d1_quiet("UPDATE scope_members SET user_id = 2 WHERE scope_name = 'cabin-ports'")?;
+    d1_quiet(
+        "UPDATE scope_members SET user_id = 2 WHERE scope_name = 'cabin-ports';
+         UPDATE scope_claims SET claimed_by = 2 WHERE scope_name = 'cabin-ports';",
+    )?;
     let got = smoke.http("PUT", &exchange, &[], Some(body.as_bytes()))?;
     d1_quiet(
         "DELETE FROM scope_members WHERE scope_name = 'cabin-ports';
+         DELETE FROM scope_claims WHERE scope_name = 'cabin-ports';
          DELETE FROM scopes WHERE name = 'cabin-ports';",
     )?;
     if got != 503 {
