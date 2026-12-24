@@ -12,7 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use vstd::prelude::*;
 
 use crate::error::WorkspaceError;
-use crate::graph::PackageGraph;
+use crate::graph::{PackageGraph, dependency_indices};
+use crate::topo::postorder_from;
 
 #[verus_verify]
 mod dev;
@@ -124,20 +125,18 @@ impl ResolvedSelection {
     /// registry edges once registry sources are loaded), in ascending
     /// index order.  A workspace member the selection neither names nor
     /// reaches is not in the closure.
+    ///
+    /// [`postorder_from`] is verified to list exactly those.
+    ///
+    /// # Panics
+    /// When an index names no package or the dependencies form a cycle,
+    /// neither of which a graph the loader built has.
     pub fn closure(&self, graph: &PackageGraph) -> BTreeSet<usize> {
-        let mut closure: BTreeSet<usize> = BTreeSet::new();
-        let mut stack: Vec<usize> = self.packages.clone();
-        while let Some(idx) = stack.pop() {
-            if !closure.insert(idx) {
-                continue;
-            }
-            for edge in &graph.packages[idx].deps {
-                if !closure.contains(&edge.index) {
-                    stack.push(edge.index);
-                }
-            }
-        }
-        closure
+        postorder_from(&dependency_indices(&graph.packages), &self.packages)
+            .expect("each selected package and dependency edge names a package")
+            .expect("the loader refuses a dependency cycle")
+            .into_iter()
+            .collect()
     }
 
     /// Names of every package in the selection's
