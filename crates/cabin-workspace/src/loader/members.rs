@@ -254,6 +254,7 @@ fn inherit_standards(
             &&& resolved(settings.interface_c_standard, defaults.interface_c_standard, s.interface_c_standard)
             &&& resolved(settings.interface_cxx_standard, defaults.interface_cxx_standard, s.interface_cxx_standard)
             &&& s.gnu_extensions == settings.gnu_extensions
+            &&& s.import_std == settings.import_std
         },
         if missing(settings.c_standard, defaults.c_standard) {
             result matches Err(key) && key@ == "c-standard"@
@@ -276,7 +277,7 @@ fn inherit_standards(
         interface_cxx_standard: resolve_field(
             settings.interface_cxx_standard, defaults.interface_cxx_standard, "interface-cxx-standard",
         )?,
-        gnu_extensions: settings.gnu_extensions,
+        ..settings
     })
 }
 

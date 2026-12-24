@@ -117,6 +117,11 @@ pub enum ManifestError {
     },
 
     #[error(
+        "header-only target {target:?} has no compiles of its own. Set `import-std = true` on the target that imports `std`"
+    )]
+    HeaderOnlyImportsStd { target: String },
+
+    #[error(
         "target {target:?} declares `type = \"header-only\"` but lists `sources`; header-only libraries ship only `include-dirs`"
     )]
     HeaderOnlyDeclaresSources { target: String },

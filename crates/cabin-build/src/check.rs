@@ -1227,7 +1227,7 @@ pub open spec fn relevant(
     dirs: Seq<PathBuf>,
 ) -> spec_fn(StandardViolation) -> bool {
     |v: StandardViolation| {
-        &&& !(v.error is AssemblyNeedsToolchain)
+        &&& !(v.error is AssemblyNeedsToolchain || v.error is StdModuleLink)
         &&& compiles(actions, v.object)
             || (!(v.error is ConflictingInterfaceDefines) && selected(v.object, dirs))
     }
@@ -1251,7 +1251,8 @@ fn check_violations(
             kept@ == all.take(rest.index()).filter(wanted),
     {
         let keep = match violation.error {
-            PlannedStandardError::AssemblyNeedsToolchain { .. } => false,
+            PlannedStandardError::AssemblyNeedsToolchain { .. }
+            | PlannedStandardError::StdModuleLink { .. } => false,
             PlannedStandardError::ConflictingInterfaceDefines { .. } =>
                 compiled(actions, &violation.object),
             _ => is_selected(&violation.object, dirs) || compiled(actions, &violation.object),

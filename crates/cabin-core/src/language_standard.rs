@@ -1007,7 +1007,7 @@ impl<'de> Deserialize<'de> for GnuExtensions {
     }
 }
 
-/// The language fields shared by `[package]` and `[target.<name>]`:
+/// The language settings for a package or target. Both support
 /// the four standard fields (`c-standard` / `cxx-standard` /
 /// `interface-c-standard` / `interface-cxx-standard`) plus
 /// `gnu-extensions`.  At `[package]` level each standard
@@ -1016,7 +1016,7 @@ impl<'de> Deserialize<'de> for GnuExtensions {
 /// markers there).  `gnu-extensions` has no marker form: target
 /// level overrides package level, defaulting to `false`.  It selects
 /// GNU-extension compiler flag spellings only and never participates
-/// in interface compatibility.
+/// in interface compatibility. Only targets can enable `import-std`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct LanguageStandardSettings {
@@ -1030,16 +1030,24 @@ pub struct LanguageStandardSettings {
     pub interface_cxx_standard: Option<StandardDeclaration<InterfaceRequirement<CxxStandard>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gnu_extensions: Option<GnuExtensions>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub import_std: bool,
 }
 
 impl LanguageStandardSettings {
     #[must_use]
+    #[verus_spec(empty =>
+        ensures empty == (self.c_standard is None && self.cxx_standard is None
+            && self.interface_c_standard is None && self.interface_cxx_standard is None
+            && self.gnu_extensions is None && !self.import_std),
+    )]
     pub fn is_empty(&self) -> bool {
         self.c_standard.is_none()
             && self.cxx_standard.is_none()
             && self.interface_c_standard.is_none()
             && self.interface_cxx_standard.is_none()
             && self.gnu_extensions.is_none()
+            && !self.import_std
     }
 
     /// Resolved C implementation standard, when declared or
@@ -1714,7 +1722,28 @@ pub struct TargetStandardsSummary {
     /// `false`).  Omitted from the serialized form when `false`.
     #[serde(default, skip_serializing_if = "GnuExtensions::is_off")]
     pub gnu_extensions: GnuExtensions,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub import_std: bool,
 }
+
+verus! {
+
+fn append_std_module(lines: &mut Vec<String>, enabled: bool)
+    ensures
+        if enabled {
+            &&& final(lines)@.len() == old(lines)@.len() + 1
+            &&& final(lines)@.drop_last() == old(lines)@
+            &&& final(lines)@.last()@ == "import-std=true"@
+        } else {
+            final(lines)@ == old(lines)@
+        },
+{
+    if enabled {
+        lines.push("import-std=true".to_owned());
+    }
+}
+
+} // verus!
 
 impl LanguageStandardsSummary {
     /// Compute the summary from a package's declarations.
@@ -1736,6 +1765,7 @@ impl LanguageStandardsSummary {
                         .then(|| interface_cxx(&resolved, &package.language, target))
                         .flatten(),
                     gnu_extensions: effective_gnu_extensions(&package.language, target),
+                    import_std: target.language.import_std,
                 };
                 (target.name.as_str().to_owned(), summary)
             })
@@ -1749,8 +1779,8 @@ impl LanguageStandardsSummary {
 
     /// Stable line serialization for the build-configuration
     /// fingerprint.  Values only - provenance must not move the
-    /// fingerprint, and absent standards (and the default
-    /// `gnu-extensions = false`) contribute no line.  `"if-available"`
+    /// fingerprint, and absent standards and disabled settings
+    /// contribute no line.  `gnu-extensions = "if-available"`
     /// shares `true`'s line: the two lower identically on every
     /// dialect where `true` builds.
     #[must_use]
@@ -1779,6 +1809,7 @@ impl LanguageStandardsSummary {
             if !target.gnu_extensions.is_off() {
                 lines.push("gnu-extensions=true".to_owned());
             }
+            append_std_module(&mut lines, target.import_std);
         }
         lines
     }
@@ -2868,6 +2899,7 @@ mod tests {
                     source: InterfaceStandardSource::Target,
                 }),
                 gnu_extensions: GnuExtensions::On,
+                import_std: false,
             },
         );
         assert_eq!(
@@ -2882,6 +2914,42 @@ mod tests {
                 "interface-cxx=c++17".to_owned(),
                 "gnu-extensions=true".to_owned(),
             ]
+        );
+    }
+
+    #[test]
+    fn import_std_only_changes_an_opted_in_targets_fingerprint() {
+        let mut package = package_with(
+            vec![target(
+                TargetKind::Executable,
+                &["main.cc"],
+                LanguageStandardSettings::default(),
+            )],
+            LanguageStandardSettings {
+                cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx23)),
+                ..Default::default()
+            },
+        );
+        let prior = LanguageStandardsSummary::from_package(&package);
+        assert_eq!(
+            prior.fingerprint_lines(),
+            ["cxx=c++23", "target=t", "cxx=c++23"]
+        );
+        assert!(
+            serde_json::to_value(&prior.targets["t"])
+                .unwrap()
+                .get("import_std")
+                .is_none()
+        );
+        package.targets[0].language.import_std = true;
+        let opted_in = LanguageStandardsSummary::from_package(&package);
+        assert_eq!(
+            opted_in.fingerprint_lines(),
+            ["cxx=c++23", "target=t", "cxx=c++23", "import-std=true"]
+        );
+        assert_eq!(
+            serde_json::to_value(&opted_in.targets["t"]).unwrap()["import_std"],
+            true
         );
     }
 

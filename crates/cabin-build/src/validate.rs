@@ -321,9 +321,7 @@ pub fn validate_toolchain_standards(
 /// Surface the first [`crate::StandardViolation`] the planner recorded
 /// that survived into the final graph (after the `cabin check`
 /// rewrite, when applicable).  Must run before anything is
-/// written; commands that skip the toolchain-validation pass (`cabin
-/// tidy`'s fail-soft path) must still call this so a violating
-/// compile cannot be silently dropped from the compile database.
+/// written. For a compile database alone, use [`validate_compile_standards`].
 ///
 /// # Errors
 /// Returns [`BuildError::PlannedStandard`] for the first surviving
@@ -342,6 +340,37 @@ pub fn validate_planned_standards(graph: &crate::BuildGraph) -> Result<(), Build
         None => Ok(()),
     }
 }
+
+verus! {
+
+/// A compile database must surface every omitted compile, even when tool
+/// detection is fail-soft. It never consumes the planned link commands.
+///
+/// # Errors
+/// Returns [`BuildError::PlannedStandard`] for the first non-link violation.
+pub fn validate_compile_standards(graph: &crate::BuildGraph) -> (result: Result<(), BuildError>)
+    ensures ({
+        let v = graph.standard_violations@;
+        match result {
+            Ok(()) => forall|i: int| 0 <= i < v.len() ==> v[i].error is StdModuleLink,
+            Err(e) => exists|i: int| 0 <= i < v.len() && !(v[i].error is StdModuleLink)
+                && e == BuildError::PlannedStandard(v[i].error)
+                && forall|j: int| 0 <= j < i ==> v[j].error is StdModuleLink,
+        }
+    }),
+{
+    for violation in iter: &graph.standard_violations
+        invariant forall|j: int| 0 <= j < iter.index() ==>
+            (#[trigger] graph.standard_violations@[j]).error is StdModuleLink,
+    {
+        if !matches!(violation.error, crate::PlannedStandardError::StdModuleLink { .. }) {
+            return Err(BuildError::PlannedStandard(violation.error.clone()));
+        }
+    }
+    Ok(())
+}
+
+} // verus!
 
 /// Refuse `graph` when two of its actions would write one path, or one
 /// would write a file where another's output needs a directory, as the

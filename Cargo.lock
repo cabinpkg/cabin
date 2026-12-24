@@ -817,6 +817,8 @@ dependencies = [
  "cabinpkg-env",
  "camino",
  "find-msvc-tools",
+ "serde",
+ "serde_json",
  "shared_child",
  "thiserror",
  "tracing",

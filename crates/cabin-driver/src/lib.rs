@@ -49,6 +49,8 @@ pub mod gnu_model;
 pub mod lower;
 #[cfg_attr(verus_only, verus::untrusted)]
 pub mod products;
+#[vstd::prelude::verus_verify]
+pub mod std_module;
 #[cfg_attr(verus_only, verus::trusted)]
 mod trusted;
 

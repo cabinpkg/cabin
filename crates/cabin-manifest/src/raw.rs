@@ -419,6 +419,8 @@ pub(crate) struct RawTarget {
     pub(crate) cxx_pch: Option<Utf8PathBuf>,
     #[serde(default, rename = "pch-exclude")]
     pub(crate) pch_exclude: std::collections::BTreeSet<Utf8PathBuf>,
+    #[serde(default, rename = "import-std")]
+    pub(crate) import_std: bool,
 }
 
 /// One row of `[dependencies]`, `[dev-dependencies]`, or

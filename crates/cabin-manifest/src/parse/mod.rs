@@ -901,6 +901,7 @@ pub(crate) fn language_settings_from_raw(
             parse_interface_cxx,
         )?,
         gnu_extensions,
+        import_std: false,
     })
 }
 

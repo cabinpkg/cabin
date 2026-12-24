@@ -28,7 +28,7 @@ use crate::cli::term_verbosity::Reporter;
 
 /// Run `scripts`, the build scripts of `prepared` the build needs, and
 /// return what they reported with the locks they ran under, which the
-/// build goes on under; `None` when there is no script to run.
+/// build goes on under. Module probes also need the locked directory.
 /// `selected` and `check` are the build's
 /// ([`super::build_prep::build_prepared`]).
 pub(crate) fn run(
@@ -41,7 +41,13 @@ pub(crate) fn run(
     reporter: Reporter,
 ) -> Result<(BuildScriptOutputs, Option<Locks>)> {
     let mut outputs = BuildScriptOutputs::default();
-    let mut locks = None;
+    let profile_dir = cabin_build::layout::profile_dir(&prepared.build_dir, &prepared.profile.name);
+    let mut locks = ninja::lock_for_probes(
+        &prepared.graph,
+        &prepared.build_root,
+        &profile_dir,
+        reporter,
+    )?;
     let Some(context) = &prepared.build_context else {
         return Ok((outputs, locks));
     };
@@ -65,7 +71,6 @@ pub(crate) fn run(
     // its compilers are the target's and that SDK is their default.
     let shared_sdk = !context.cross && !prepared.configured_sysroot;
     let mut toolchains = [None, None];
-    let profile_dir = cabin_build::layout::profile_dir(&prepared.build_dir, &prepared.profile.name);
     let build_root = utf8(&prepared.build_root)?;
 
     // No executable links or runs a target-context unit, so the scripts

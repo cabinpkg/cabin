@@ -38,6 +38,7 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
         c_pch,
         cxx_pch,
         pch_exclude,
+        import_std,
     } = raw;
     let pch = cabin_core::PrecompiledHeaders {
         c: c_pch,
@@ -48,6 +49,9 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
     let target_name = TargetName::new(name.clone())?;
     let kind = parse_target_kind(&name, &kind)?;
 
+    if !valid_std_request(kind, import_std) {
+        return Err(ManifestError::HeaderOnlyImportsStd { target: name });
+    }
     if kind.is_header_only() && !sources.is_empty() {
         return Err(ManifestError::HeaderOnlyDeclaresSources { target: name });
     }
@@ -84,13 +88,14 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
         }
     }
 
-    let language = crate::parse::language_settings_from_raw(
+    let mut language = crate::parse::language_settings_from_raw(
         c_standard.as_ref(),
         cxx_standard.as_ref(),
         interface_c_standard.as_ref(),
         interface_cxx_standard.as_ref(),
         gnu_extensions,
     )?;
+    language.import_std = import_std;
     // Interface fields describe what consumers of a library's
     // public headers need; an executable-like target or a plugin has
     // no consumers, so a declared interface field there is a mistake.
@@ -167,6 +172,12 @@ fn takes_fp_settings(
         taken == (fp_contract is Some || float_store ==> !(kind is HeaderOnly)),
 {
     !kind.is_header_only() || (fp_contract.is_none() && !float_store)
+}
+
+fn valid_std_request(kind: TargetKind, enabled: bool) -> (valid: bool)
+    ensures valid == (!enabled || !(kind is HeaderOnly)),
+{
+    !enabled || !kind.is_header_only()
 }
 
 proof fn lemma_append(

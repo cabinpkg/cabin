@@ -352,6 +352,7 @@ volume, is not looked up on its own.
 | `c-pch` | string | no | none | A header inside the package that this target's C sources compile after, precompiled.  Not on a `header-only` target.  See [Precompiled headers](targets.md#precompiled-headers). |
 | `cxx-pch` | string | no | none | The same for this target's C++ sources. |
 | `pch-exclude` | array of strings | no | `[]` | Sources, as `sources` or a conditional list names them, that compile without the precompiled header. |
+| `import-std` | boolean | no | `false` | Build the [standard library module](targets.md#importing-the-standard-library) for this target's C++20 or later sources, even when the only source is `main.cc`. A `header-only` target cannot enable it. |
 
 `include-dirs` of a `library`, `shared-library` or `header-only` target apply to its own compiles and, with its
 `interface-defines`, to every target that depends on it - transitively only along public edges

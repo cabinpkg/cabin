@@ -65,6 +65,36 @@ fn parses_executable_target() {
 }
 
 #[test]
+fn import_std_is_an_opt_in_for_each_target() {
+    let base = FULL.replace("c++17", "c++23");
+    let old = parse_project(&base);
+    let manifest = r#"
+        [target.extra]
+        type = "library"
+        sources = ["lib.cc"]
+        import-std = true
+    "#;
+    let package = parse_project(&format!("{base}{manifest}"));
+    let find = |name: &str| {
+        package
+            .targets
+            .iter()
+            .find(|t| t.name.as_str() == name)
+            .unwrap()
+    };
+    assert!(find("extra").language.import_std);
+    assert!(!find("hello").language.import_std);
+    assert_eq!(find("hello"), &old.targets[0]);
+    let headers = r#"
+        [target.headers]
+        type = "header-only"
+        import-std = true
+    "#;
+    let err = parse_project_err(&format!("{base}{headers}"));
+    assert_matches!(err, ManifestError::HeaderOnlyImportsStd { target } if target == "headers");
+}
+
+#[test]
 fn target_source_and_include_paths_with_spaces_round_trip_as_utf8() {
     // A path containing a space is valid UTF-8 and must survive
     // manifest parsing into a `Utf8PathBuf` byte-for-byte: camino

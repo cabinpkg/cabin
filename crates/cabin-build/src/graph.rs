@@ -219,8 +219,8 @@ impl BuildGraph {
     }
 }
 
-/// One standards problem recorded against a planned compile.  It
-/// carries the offending compile's object path so the `cabin check`
+/// One standards problem recorded against a planned action.  It
+/// carries the offending action's output path so the `cabin check`
 /// rewrite can prune violations with the same path filter as the
 /// compiles they belong to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,7 +229,7 @@ pub struct StandardViolation {
     /// Object path of the offending compile (for an interface
     /// incompatibility or conflicting define, one of the target's
     /// compiles; for an assembly source, the object it would have
-    /// produced).
+    /// produced; for a link, its output).
     pub object: Utf8PathBuf,
     pub error: PlannedStandardError,
 }

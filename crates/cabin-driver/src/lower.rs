@@ -2455,6 +2455,13 @@ fn push_grouped(command: &mut Vec<String>, head: &str, items: &[String])
     assert(items@.take(done as int) =~= items@);
 }
 
+pub(crate) fn gnu_system_includes(command: &mut Vec<String>, dirs: &[Utf8PathBuf])
+    ensures
+        words(final(command)@) == words(old(command)@) + grouped(seq!["-isystem"@], texts(dirs@)),
+{
+    push_grouped(command, "-isystem", &path_words(dirs));
+}
+
 /// Appends `-Xlinker <name> -Xlinker <value>`.  `-Xlinker` hands a
 /// word to the linker whole; `-Wl,` would split it at a comma.
 fn push_xlinker(command: &mut Vec<String>, name: &str, value: String)
@@ -2834,10 +2841,38 @@ fn gnu_std_string(standard: LanguageStandard, gnu_extensions: bool) -> (word: St
     ensures
         word@ == gnu_std_text(standard, gnu_extensions),
 {
-    let iso = standard.as_str();
-    if !gnu_extensions {
-        return prefixed("-std=", iso);
+    if gnu_extensions {
+        prefixed("-std=gnu", iso_suffix(standard))
+    } else {
+        prefixed("-std=", standard.as_str())
     }
+}
+
+/// The language mode recorded by a module collation, including the
+/// dialect even when the ISO and GNU modes report the same __cplusplus.
+pub fn module_standard(standard: LanguageStandard, gnu_extensions: bool) -> (mode: String)
+    ensures
+        "-std="@ + mode@ == gnu_std_text(standard, gnu_extensions),
+{
+    if gnu_extensions {
+        let mode = prefixed("gnu", iso_suffix(standard));
+        proof {
+            reveal_strlit("-std=");
+            reveal_strlit("gnu");
+            reveal_strlit("-std=gnu");
+            assert("-std="@ + "gnu"@ =~= "-std=gnu"@);
+        }
+        assert("-std="@ + mode@ =~= gnu_std_text(standard, gnu_extensions));
+        mode
+    } else {
+        standard.as_str().to_owned()
+    }
+}
+
+fn iso_suffix(standard: LanguageStandard) -> (suffix: &'static str)
+    ensures suffix@ == iso_std_text(standard).drop_first(),
+{
+    let iso = standard.as_str();
     proof {
         lemma_iso_prefix(standard);
         vstd::utf8::encode_utf8_first_scalar(iso@);
@@ -2854,7 +2889,7 @@ fn gnu_std_string(standard: LanguageStandard, gnu_extensions: bool) -> (word: St
         vstd::utf8::encode_utf8_decode_utf8(iso@.drop_first());
         vstd::utf8::encode_utf8_decode_utf8(suffix@);
     }
-    prefixed("-std=gnu", suffix)
+    suffix
 }
 
 /// GNU/Clang compile argv: driver, target and sysroot, provider flags,
@@ -2929,7 +2964,7 @@ fn gnu_compile_includes(compile: &CompileAction) -> (command: Vec<String>)
     // System include dirs come after the user dirs: `-isystem`
     // paths are searched after every `-I` path, so spelling them
     // last keeps argv order aligned with the actual search order.
-    push_grouped(&mut command, "-isystem", &path_words(&args.system_include_dirs));
+    gnu_system_includes(&mut command, &args.system_include_dirs);
     push_all(&mut command, isa_flags(&args.instruction_sets));
     if matches!(args.fp_contract, Some(FpContract::Off)) {
         push_word(&mut command, "-ffp-contract=off".to_owned());
@@ -3062,6 +3097,19 @@ fn gnu_compile_mode(compile: &CompileAction) -> (command: Vec<String>)
             push_word(&mut command, path_string(&compile.object));
         }
     }
+    command
+}
+
+/// Driver and compile settings for a GNU-style toolchain probe, before
+/// applying any source, output, depfile, PCH or module options.
+pub fn gnu_probe_argv(compile: &CompileAction) -> (command: Vec<String>)
+    ensures
+        words(command@) =~= gnu_compile_head_words(*compile)
+            + gnu_compile_include_words(*compile) + words(compile.arguments.extra_flags@),
+{
+    let mut command = gnu_compile_head(compile);
+    push_all(&mut command, gnu_compile_includes(compile));
+    push_all(&mut command, compile.arguments.extra_flags.clone());
     command
 }
 
