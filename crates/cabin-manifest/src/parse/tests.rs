@@ -5072,3 +5072,56 @@ fn package_license_rejects_an_invalid_expression() {
         "{rendered}"
     );
 }
+
+#[test]
+fn conditional_lists_reach_named_targets_in_row_order() {
+    let manifest = |extra: &str| {
+        format!(
+            r#"
+            [package]
+            name = "demo"
+            version = "0.1.0"
+            c-standard = "c11"
+
+            [target.a]
+            type = "library"
+
+            [target.b]
+            type = "library"
+
+            [target.'cfg(os = "linux")'.sources]
+            b = ["b-linux.c"]
+            a = ["a-linux.c"]
+
+            [target.'cfg(os = "linux")'.interface-defines]
+            b = ["B_LINUX"]
+
+            [target.'cfg(os = "macos")'.sources]
+            b = ["b-macos.c"]
+            {extra}
+            "#
+        )
+    };
+    let package = parse_project(&manifest(""));
+    let sources: Vec<Vec<&str>> = package
+        .targets
+        .iter()
+        .map(|target| {
+            target
+                .conditional_sources
+                .iter()
+                .flat_map(|row| row.sources.iter().map(|source| source.as_str()))
+                .collect()
+        })
+        .collect();
+    assert_eq!(sources, [vec!["a-linux.c"], vec!["b-linux.c", "b-macos.c"]]);
+    assert!(package.targets[0].conditional_interface_defines.is_empty());
+    assert_eq!(
+        package.targets[1].conditional_interface_defines[0].defines,
+        ["B_LINUX"]
+    );
+    assert_matches!(
+        parse_project_err(&manifest("n = []\n            m = []")),
+        ManifestError::ConditionalSourcesUnknownTarget { target, .. } if target == "m"
+    );
+}
