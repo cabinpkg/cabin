@@ -38,7 +38,9 @@
 //!   It can change the scheduling and I/O priority of its user's other
 //!   processes (`setpriority(2)`, `ioprio_set(2)`, the `sched_set*`
 //!   calls).  Before Linux 6.12 (Landlock ABI 6) it can signal any
-//!   single process of its user.
+//!   single process of its user.  [`run`] leaves the calling process
+//!   not dumpable, so no signal makes it write a core; any other process
+//!   of the user ended that way may write one.
 //! - macOS: reads are denied only where user data lives: `/Users`,
 //!   `/Volumes`, the temporary directories, and the home directory.  A
 //!   file elsewhere, such as on a volume mounted at another path, stays
