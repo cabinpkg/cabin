@@ -321,6 +321,43 @@ jobs:
             if ($code -ne 0) { exit $code }
           }
 
+  # Temporary probe, removed before the merge.
+  probe-msvc-2022:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
+        with:
+          cache-bin: false
+          cache-save-if: false
+          rustflags: ""
+      - name: Test import std with the toolsets of Visual Studio 2022
+        shell: pwsh
+        run: |
+          $vs = "C:\Program Files\Microsoft Visual Studio\2022\Enterprise"
+          $setup = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\setup.exe"
+          Start-Process -Wait $setup -ArgumentList "modify --installPath `"$vs`" --add Microsoft.VisualStudio.Component.VC.14.38.17.8.x86.x64 --quiet --norestart --nocache"
+          Get-ChildItem "$vs\VC\Tools\MSVC" | ForEach-Object { "toolset $($_.Name) modules=$(Test-Path "$($_.FullName)\modules\modules.json")" }
+          cargo test -p cabinpkg --test cli --locked --no-run
+          ninja --version
+          $vars = "`"$vs\VC\Auxiliary\Build\vcvarsall.bat`" x64"
+          $failed = 0
+          foreach ($v in "14.38", "14.44") {
+            cmd /c "call $vars -vcvars_ver=$v && cargo test -p cabinpkg --test cli --locked -- --show-output msvc_import_std"
+            "PROBE toolset $v exit $LASTEXITCODE"
+            if ($LASTEXITCODE -ne 0) { $failed = 1 }
+          }
+          mkdir timing | Out-Null; cd timing
+          Set-Content main.cc "import std;`nint main() { std::printf(`"42\n`"); }"
+          Set-Content cabin.toml "[package]`nname = `"t`"`nversion = `"0.1.0`"`ncxx-standard = `"c++20`"`n[target.t]`ntype = `"executable`"`nsources = [`"main.cc`"]`nimport-std = true"
+          Set-Content time.ps1 '$c = "..\target\debug\cabin.exe"; foreach ($i in 1..4) { "PROBE std build $i $((Measure-Command { & $c build }).TotalSeconds)" }; Set-Content main.cc "#include <cstdio>`nint main() { std::printf(`"42\n`"); }"; (Get-Content cabin.toml) -ne "import-std = true" | Set-Content cabin.toml; foreach ($i in 1..4) { "PROBE plain build $i $((Measure-Command { & $c build }).TotalSeconds)" }'
+          cmd /c "call $vars && pwsh -File time.ps1"
+          exit $failed
+
   # Builds, links, and runs C, C++, and mixed examples with the image's
   # MinGW-w64 GCC. Only `--cxx` is given: the C compiler and archiver
   # beside it are found by Cabin itself.
