@@ -931,10 +931,11 @@ pub open spec fn gnu_compile_mode_words(compile: CompileAction) -> Seq<Seq<char>
                 SourceLanguage::C => "c-header"@,
                 SourceLanguage::Cxx => "c++-header"@,
             },
-            path_text(compile.source),
-            "-o"@,
-            path_text(compile.object),
-        ],
+        ] + (if pch.format is Gcc {
+            seq!["-c"@]
+        } else {
+            seq![]
+        }) + seq![path_text(compile.source), "-o"@, path_text(compile.object)],
     }
 }
 
@@ -1775,11 +1776,15 @@ pub proof fn lemma_compile_source(dialect: Dialect, compile: CompileAction)
             let i: int = match compile.mode {
                 CompileMode::SyntaxOnly { .. } => 0,
                 CompileMode::HeaderUnit { .. } => 3,
-                CompileMode::Precompile(pch) => if same_path(compile.source, pch.header) {
-                    2
+                CompileMode::Precompile(pch) => (if same_path(compile.source, pch.header) {
+                    2int
                 } else {
                     4
-                },
+                }) + (if pch.format is Gcc {
+                    1int
+                } else {
+                    0
+                }),
                 _ => 1,
             };
             assert(mode[i] == path_text(compile.source));
@@ -3092,6 +3097,11 @@ fn gnu_compile_mode(compile: &CompileAction) -> (command: Vec<String>)
             };
             push_word(&mut command, "-x".to_owned());
             push_word(&mut command, kind.to_owned());
+            // With `-w` and no `-c`, GCC goes on to link the header. Clang
+            // does not, and `-c` would let sccache restore a stale file.
+            if matches!(pch.format, PchFormat::Gcc) {
+                push_word(&mut command, "-c".to_owned());
+            }
             push_word(&mut command, path_string(&compile.source));
             push_word(&mut command, "-o".to_owned());
             push_word(&mut command, path_string(&compile.object));
@@ -4828,7 +4838,7 @@ mod tests {
         generate.object = gch.artifact.clone();
         let lowered = lower(Dialect::GnuLike, &BuildAction::Compile(generate));
         assert_eq!(lowered.outputs, vec![gch.artifact.clone()]);
-        let tail = &lowered.command[lowered.command.len() - 10..];
+        let tail = &lowered.command[lowered.command.len() - 11..];
         assert_eq!(
             tail,
             strs(&[
@@ -4839,6 +4849,7 @@ mod tests {
                 "/abs/src/pch.h",
                 "-x",
                 "c++-header",
+                "-c",
                 "/abs/build/pch-source.h",
                 "-o",
                 "/abs/build/pch.h.gch"
@@ -4850,6 +4861,13 @@ mod tests {
                 .windows(2)
                 .any(|w| w == ["-MT", "/abs/build/pch.h.gch"])
         );
+
+        let clang = precompiled(PchFormat::Clang, None, "/abs/build/pch.pch");
+        let mut generate = cxx_compile(CompileMode::Precompile(Box::new(clang.clone())));
+        generate.source = clang.header.clone();
+        generate.object = clang.artifact.clone();
+        let lowered = lower(Dialect::GnuLike, &BuildAction::Compile(generate));
+        assert!(!lowered.command.contains(&"-c".to_owned()));
 
         let consumers = [
             (
@@ -4863,11 +4881,7 @@ mod tests {
                 vec![gch.artifact.clone()],
             ),
             (
-                PchUse::Binary(Box::new(precompiled(
-                    PchFormat::Clang,
-                    None,
-                    "/abs/build/pch.pch",
-                ))),
+                PchUse::Binary(Box::new(clang)),
                 strs(&["-include-pch", "/abs/build/pch.pch"]),
                 vec![Utf8PathBuf::from("/abs/build/pch.pch")],
             ),
