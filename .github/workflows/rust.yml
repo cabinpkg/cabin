@@ -359,17 +359,6 @@ jobs:
         working-directory: examples/library-with-tests
         run: ..\..\target\debug\cabin test --target x86_64-w64-mingw32 --cxx g++
 
-      # Temporary probe, removed before the merge.
-      - name: Probe import std with MSYS2's GCC
-        env:
-          REQUIRE_GCC_IMPORT_STD: "true"
-          RUST_BACKTRACE: "1"
-        run: |
-          C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --noconfirm mingw-w64-ucrt-x86_64-gcc && pacman -Q | grep ucrt"
-          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
-          g++ --version
-          cargo test -p cabinpkg --test import_std --locked -- --show-output gcc_libstdcxx
-
   # `import std` needs GCC 15, which the ubuntu-24.04 image lacks.
   gcc-import-std:
     needs: changes
