@@ -56,7 +56,7 @@ require a linker-command abstraction the backend lacks.  The compiler drives lin
 directly.
 
 Cabin drives **two** command-line dialects: GCC/Clang style (`-std=c++17`, `-c`, `-o <file>`,
-`-MD`) and MSVC style (`cl /std:c++17 /c /Fo<obj> /showIncludes`, `lib /OUT:<lib>`).  The lead
+`-MD`) and MSVC style (`cl /std:c++17 -c /Fo<obj> /showIncludes`, `lib /OUT:<lib>`).  The lead
 compiler picks the dialect - `cl.exe` and `clang-cl` select MSVC, every other recognized family
 selects GCC/Clang - and the archiver and the other compiler must agree (see
 [Validation](#validation-against-the-c-backend)).
@@ -428,7 +428,7 @@ conditions on profile flag tables (see [target-dependencies](target-dependencies
 | `apple-clang`    | `Apple clang version <semver>` (or the pre-Xcode-10 `Apple LLVM version <semver>` banner) | Supported             |
 | `clang-cl`       | `clang version <semver>` **and** invoked as `clang-cl` (the banner alone is plain Clang; the name is the deciding signal) | Supported - Clang's `cl.exe`-compatible driver; drives the MSVC dialect with Clang's diagnostics. |
 | `gcc`            | `g++` / `gcc` banner, a `(GCC)` vendor parenthetical, or the `Free Software Foundation` line | Supported (GCC ≥ 5)   |
-| `msvc`           | `Microsoft (R) C/C++ Optimizing Compiler …` (printed to stderr; `cl` exits non-zero with no input, which detection tolerates) | Supported - drives the MSVC dialect (`cl /std:… /c /Fo…`, `lib /OUT:…`). |
+| `msvc`           | `Microsoft (R) C/C++ Optimizing Compiler …` (printed to stderr; `cl` exits non-zero with no input, which detection tolerates) | Supported - drives the MSVC dialect (`cl /std:… -c /Fo…`, `lib /OUT:…`). |
 | `unknown`        | Anything else | **Detected, rejected** when the build needs a recognized dialect.  The compiler may still appear in `cabin metadata`, but `cabin build` refuses rather than emitting commands the tool likely cannot run. |
 
 ### Recognized archiver families
@@ -457,7 +457,7 @@ Each compiler detection records a typed [`CompilerCapabilities`] with these fiel
 | Field                       | Used by the planner | Notes |
 | --------------------------- | ------------------- | ----- |
 | `gcc_style_flags`           | No (follows the kind)     | Supported exactly for GCC, Clang, and Apple Clang, the compilers driven with `-O…`, `-DNAME`, `-Idir`, `-c`, `-o`. |
-| `msvc_style_flags`          | No (follows the kind)     | Supported exactly for `cl` and `clang-cl`, the compilers driven with `/O…`, `/D`, `/I`, `/c`, `/Fo`, `/Tp`/`/Tc`. |
+| `msvc_style_flags`          | No (follows the kind)     | Supported exactly for `cl` and `clang-cl`, the compilers driven with `/O…`, `/D`, `/I`, `-c`, `/Fo`, `/Tp`/`/Tc`. |
 | `depfile_mmd_mf`            | No (follows the kind)     | Supported exactly for the GCC/Clang dialect, which writes the make-style `-MD -MF <file>` depfile. |
 | `external_include_dirs`     | Yes (MSVC dialect)        | Whether dependency include dirs can be marked as *system* search paths (see [System include directories](#system-include-directories)). `-isystem` is part of the base GCC/Clang dialect; `cl /external:W0 /external:I` is version-gated - `cl` ≥ 19.29 (VS2019 16.10), `clang-cl` ≥ 13.  Never rejects a toolchain: an older `cl` falls back to plain `/I`. |
 
@@ -748,7 +748,7 @@ the example packages that need no outbound network on a `windows-2025-vs2026` ru
   classified it.  A `.asm` source assembles with the `ml64.exe` beside the resolved `cl.exe`.
   Objective-C (`.m`) is a build error with MSVC and `clang-cl`.
 - **Command mapping.** `cl /nologo /utf-8 /bigobj /std:c++17 /EHsc /Zc:__cplusplus /O2 /Z7
-  /showIncludes /D ... /I ... /c /Tp<src> /Fo<obj>` for compiles (Ninja consumes `/showIncludes` via
+  /showIncludes /D ... /I ... -c /Tp<src> /Fo<obj>` for compiles (Ninja consumes `/showIncludes` via
   `deps = msvc`);
   `lib /nologo /OUT:<lib> <objs>` for archives;
   `ml64 /nologo /c /D ... /I ... /Fo <obj> <src>` for assembly;
