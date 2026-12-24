@@ -166,8 +166,8 @@ fn files_named(dir: &Path, names: &[&str]) -> Vec<PathBuf> {
 
 /// Each compiler builds and runs the program with its precompiled
 /// headers and without them, in one build directory: after an edit to
-/// a header one of them includes, a define the target adds, and the
-/// loss of the precompiled files.  A check of a clean checkout and
+/// a header one of them includes, settings added to the manifest, and
+/// the loss of the precompiled files.  A check of a clean checkout and
 /// the compile database read each header as text.
 #[test]
 fn each_compiler_builds_with_and_without_the_precompiled_headers() {
@@ -237,7 +237,9 @@ fn each_compiler_builds_with_and_without_the_precompiled_headers() {
             "c-pch = \"src/c_pch.h\"",
             "c-pch = \"src/c_pch.h\"\ndefines = [\"EXTRA=1\"]",
         );
-        write(&dir, "cabin.toml", &manifest);
+        // GCC handles a header differently when warnings are off.
+        let quiet = "[profile]\ncflags = [\"-w\"]\ncxxflags = [\"-w\"]\n";
+        write(&dir, "cabin.toml", &format!("{manifest}\n{quiet}"));
         run(&[], "47 1 1\n");
 
         cabin_with(&["check"]);
