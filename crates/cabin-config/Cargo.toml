@@ -13,6 +13,7 @@ name = "cabin_config"
 [dependencies]
 cabin-core = { workspace = true }
 cabin-env = { workspace = true }
+cabin-fs = { workspace = true }
 camino = { workspace = true }
 etcetera = { workspace = true }
 serde = { workspace = true }

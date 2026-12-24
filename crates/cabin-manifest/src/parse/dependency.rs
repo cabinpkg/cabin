@@ -156,7 +156,10 @@ fn dependency_source(
         });
     }
     Ok(match (path, version) {
-        (Some(path), _) => DependencySource::Path(Utf8PathBuf::from(path)),
+        (Some(path), _) => {
+            super::profile::local_path(&path)?;
+            DependencySource::Path(Utf8PathBuf::from(path))
+        }
         (None, Some(req)) => DependencySource::Version(parse_version_req(name, req)?),
         (None, None) => DependencySource::Workspace { default_features },
     })

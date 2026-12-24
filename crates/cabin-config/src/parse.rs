@@ -115,6 +115,59 @@ pub struct ParsedToolchain {
     pub ar: Option<ToolSpec>,
 }
 
+impl ParsedConfig {
+    /// Every filesystem path the file declares, as written.
+    pub(crate) fn declared_paths(&self) -> impl Iterator<Item = &str> {
+        fn tool(spec: &ToolSpec) -> Option<&str> {
+            match spec {
+                ToolSpec::Path(path) => Some(path.as_str()),
+                ToolSpec::Name(_) => None,
+            }
+        }
+        let ParsedToolchain { cc, cxx, ar } = &self.toolchain;
+        let wrapper = match &self.build.compiler_wrapper {
+            Some(CompilerWrapperRequest::Use { wrapper }) => Some(wrapper),
+            Some(CompilerWrapperRequest::Disabled) | None => None,
+        };
+        let tools = [cc.as_ref(), cxx.as_ref(), ar.as_ref(), wrapper];
+        let registry = match &self.registry {
+            Some(ParsedRegistry::Path(path)) => Some(path),
+            Some(ParsedRegistry::Url(_)) | None => None,
+        };
+        let directories = [
+            registry,
+            self.paths.cache_dir.as_ref(),
+            self.paths.build_dir.as_ref(),
+        ];
+        let patches = self.patches.values().map(|patch| {
+            let PatchSource::Path { path } = patch;
+            path.as_str()
+        });
+        let replacements = self
+            .source_replacements
+            .iter()
+            .flat_map(|(original, replacement)| [original, replacement])
+            .filter_map(|locator| match locator {
+                SourceLocator::IndexPath { path } => Some(path.as_str()),
+                SourceLocator::IndexUrl { .. } => None,
+            });
+        directories
+            .into_iter()
+            .flatten()
+            .map(|path| path.as_str())
+            .chain(tools.into_iter().flatten().filter_map(tool))
+            .chain(patches)
+            .chain(replacements)
+            .chain(
+                self.runners
+                    .values()
+                    .filter_map(|runner| runner.first())
+                    .map(String::as_str),
+            )
+            .chain(self.sysroots.values().map(|path| path.as_str()))
+    }
+}
+
 /// Parse a config file's contents.  The caller normally pairs the
 /// result with a path + [`crate::ConfigSource`] to build a
 /// [`crate::LoadedConfigFile`].

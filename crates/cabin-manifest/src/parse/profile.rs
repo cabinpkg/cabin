@@ -52,7 +52,17 @@ pub(super) fn toolchain_decl_from_raw_ref(
     Ok(cabin_core::ToolchainDecl { cc, cxx, ar })
 }
 
+/// Refuse a declared path [`cabin_fs::path::refused_project_path`]
+/// names, before anything opens it.
+pub(super) fn local_path(path: &str) -> Result<(), ManifestError> {
+    if cabin_fs::path::refused_project_path(path) {
+        return Err(ManifestError::NetworkPath(path.to_owned()));
+    }
+    Ok(())
+}
+
 pub(super) fn parse_tool_spec(raw: &str) -> Result<cabin_core::ToolSpec, ManifestError> {
+    local_path(raw.trim())?;
     cabin_core::ToolSpec::parse_non_empty(raw).ok_or(ManifestError::EmptyToolSpec)
 }
 
@@ -117,6 +127,7 @@ pub(super) fn patch_settings_from_raw(
     for (name, row) in raw {
         let package = PackageName::new(name).map_err(ManifestError::Validation)?;
         let crate::raw::RawPatch { path } = row;
+        local_path(path.as_deref().unwrap_or_default().trim())?;
         let source = PatchSource::from_path_field(package.as_str(), path).map_err(|source| {
             ManifestError::InvalidPatch {
                 package: package.as_str().to_owned(),

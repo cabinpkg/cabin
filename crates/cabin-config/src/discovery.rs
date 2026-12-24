@@ -168,6 +168,15 @@ pub fn discover_config_files(
                 if file.parsed.trusted_projects.is_some() {
                     return Err(ConfigError::TrustOutsideUserConfig { path });
                 }
+                // Refused whether or not the project is trusted.
+                if let Some(value) = file
+                    .parsed
+                    .declared_paths()
+                    .find(|value| cabin_fs::path::refused_project_path(value))
+                {
+                    let value = value.to_owned();
+                    return Err(ConfigError::NetworkPath { path, value });
+                }
             }
             files.push(file);
         }
@@ -352,6 +361,35 @@ mod tests {
                 assert_eq!(value, "maybe");
             }
             other => panic!("expected InvalidBoolEnv, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_network_path_in_a_project_config_is_refused_on_windows() {
+        for table in [
+            "[registry]\nindex-path = '//server/share'",
+            "[paths]\nbuild-dir = '//server/share'",
+            "[paths]\ncache-dir = '//server/share'",
+            "[toolchain]\ncc = '//server/share/cc'",
+            "[build]\ncompiler-wrapper = '//server/share/wrapper'",
+            "[patch]\ndep = { path = '//server/share' }",
+            "[source-replacement]\n'https://example.com/index' = { index-path = '//server/share' }",
+        ] {
+            let project = TempDir::new().unwrap();
+            write_config(project.path(), table);
+            let inputs = ConfigDiscoveryInputs {
+                workspace: Some(WorkspaceLayout {
+                    root_dir: project.path(),
+                    is_workspace_root: true,
+                }),
+                env: env_with(&[]),
+                xdg_user_config_home: None,
+            };
+            let refused = matches!(
+                discover_config_files(&inputs),
+                Err(ConfigError::NetworkPath { .. })
+            );
+            assert_eq!(refused, cfg!(windows), "{table}");
         }
     }
 

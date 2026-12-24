@@ -318,6 +318,57 @@ proof fn lemma_numeric_tail_step(s: Seq<char>, n: int)
 
 } // verus!
 
+verus! {
+
+pub open spec fn separator(c: char) -> bool {
+    c == '/' || c == '\\'
+}
+
+/// Two separators in front, or the NT object prefix `\??\`.
+pub open spec fn network_or_device(path: Seq<char>) -> bool {
+    &&& path.len() >= 2
+    &&& separator(path[0])
+    &&& separator(path[1]) || (path.len() >= 4 && path[1] == '?' && path[2] == '?' && separator(
+        path[3],
+    ))
+}
+
+/// Whether `path`, as Windows reads it, names a place on the network or
+/// a device rather than a file below a drive or the current directory:
+/// `//server/share`, `\\server\share`, `\\?\UNC\...`, `\\.\...`, and
+/// `\??\...`, in either separator.
+pub fn is_network_or_device_path(path: &str) -> (found: bool)
+    ensures
+        found == network_or_device(path@),
+{
+    let len = path.unicode_len();
+    if len < 2 {
+        return false;
+    }
+    let first = path.get_char(0);
+    let second = path.get_char(1);
+    if first != '/' && first != '\\' {
+        return false;
+    }
+    if second == '/' || second == '\\' {
+        return true;
+    }
+    if len < 4 || second != '?' || path.get_char(2) != '?' {
+        return false;
+    }
+    let fourth = path.get_char(3);
+    fourth == '/' || fourth == '\\'
+}
+
+} // verus!
+
+/// Whether a path a project's files declare is refused on this host:
+/// [`is_network_or_device_path`], on Windows, where a project's files may
+/// not name one.  Ask before any filesystem call on the path.
+pub fn refused_project_path(path: &str) -> bool {
+    cfg!(windows) && is_network_or_device_path(path)
+}
+
 /// A way a single path component names a different file on some
 /// platform Cabin targets than it does lexically here.
 ///
@@ -385,6 +436,35 @@ impl PortabilityViolation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_and_device_spellings_are_told_from_local_paths() {
+        for path in [
+            "//server/share",
+            r"\\server\share\dep",
+            r"/\server\share",
+            r"\\?\UNC\server\share",
+            r"\\?\C:\dep",
+            r"\\.\pipe\name",
+            r"\??\UNC\server\share",
+        ] {
+            assert!(is_network_or_device_path(path), "{path}");
+        }
+        for path in [
+            "",
+            "/",
+            "/usr/lib",
+            r"\dep",
+            r"C:\dep",
+            "C:/dep",
+            "../dep",
+            r"..\..\dep",
+            "dep//nested",
+            "/??",
+        ] {
+            assert!(!is_network_or_device_path(path), "{path}");
+        }
+    }
 
     #[test]
     fn safe_relative_path_accepts_simple_name() {

@@ -296,6 +296,12 @@ pub enum ManifestError {
     #[error("[toolchain] tool spec must be a non-empty string")]
     EmptyToolSpec,
 
+    #[error(
+        "`{0}` names a network location or a device; a path in a manifest must name a local file or be relative"
+    )]
+    #[diagnostic(code(cabin::manifest::network_path))]
+    NetworkPath(String),
+
     /// A `[profile]` flag table's defines, include directories, link
     /// libraries, or frameworks failed validation.
     #[error("invalid [profile] table: {0}")]

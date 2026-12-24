@@ -22,6 +22,40 @@ fn requirement<S>(min: S) -> cabin_core::InterfaceRequirement<S> {
     cabin_core::InterfaceRequirement::Requirement(cabin_core::StandardRequirement::at_least(min))
 }
 
+#[test]
+fn a_network_path_in_a_manifest_is_refused_on_windows() {
+    for table in [
+        r#"[dependencies]
+dep = { path = "//server/share/dep" }"#,
+        r#"[workspace.dependencies]
+dep = { path = "//server/share/dep" }"#,
+        r#"[patch]
+dep = { path = "//server/share/dep" }"#,
+        r#"[toolchain]
+cc = "//server/share/cc""#,
+        r#"[build]
+compiler-wrapper = "//server/share/wrapper""#,
+        r#"[target.app]
+type = "executable"
+sources = ["//server/share/main.c"]"#,
+        r#"[target.app]
+type = "executable"
+sources = ["main.c"]
+
+[target.'cfg(os = "linux")'.sources]
+app = ["//server/share/extra.c"]"#,
+    ] {
+        let manifest = format!("[package]\nname = \"hello\"\nversion = \"0.1.0\"\n\n{table}\n");
+        let refused = match parse_manifest_str(&manifest) {
+            Err(ManifestError::InvalidWorkspaceDependency(err)) => {
+                matches!(*err, ManifestError::NetworkPath(_))
+            }
+            result => matches!(result, Err(ManifestError::NetworkPath(_))),
+        };
+        assert_eq!(refused, cfg!(windows), "{table}");
+    }
+}
+
 const MINIMAL: &str = r#"
         [package]
         name = "hello"
