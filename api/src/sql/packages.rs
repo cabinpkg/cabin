@@ -9,10 +9,8 @@ statements! {
     /// leaves the previously served revision in place here until its
     /// own archive is placed.  `CROSS JOIN` makes `versions` the outer
     /// loop (SQLite never reorders it), so the read seeks the package
-    /// by primary key: the registry never runs `ANALYZE`, and without
-    /// `sqlite_stat1` the planner drives the flattened view from
-    /// `revisions_verification` instead, reading every verified
-    /// revision in the registry on each anonymous request.
+    /// by primary key and does not depend on the planner's choice of an
+    /// index for the flattened view: the registry never runs `ANALYZE`.
     CURRENT_REVISIONS_BY_PACKAGE =
         "SELECT c.version, c.revision, c.metadata_json, v.yanked \
          FROM versions v \
