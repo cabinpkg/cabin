@@ -317,7 +317,7 @@ under the [usual rules](#when-the-token-is-sent), and a `cabin build` inside an 
 that granted `id-token: write` for some other service must not mint publish-capable tokens as a
 side effect.
 
-Verification runs the build scripts of a package and, for a port, its consumer tests: code that can
+Verification runs the build scripts of a package and its consumer tests, if any: code that can
 read any credential of its job.  A workflow can verify with `cabin publish --dry-run --record
 <path>` in a job that has no token and no `id-token: write`, and upload from a later job of the
 same run with `cabin publish --verified <path>`, which runs none of that code
@@ -602,10 +602,10 @@ Client-side behavior:
   credential the reads of any build carry; a
   [trusted-publishing run](#publishing-from-github-actions), which stores none, exchanges a token
   for them.
-- A [port](foundation-ports.md) is uploaded only with `--verified`, from a
-  [verification record](package-format.md#verification-records): its
-  [consumer tests](package-format.md#port-consumer-tests) run upstream code, which could read the
-  credential the upload carries.  `--verified` replaces the build above for any package.
+- A package verified by [consumer tests](package-format.md#consumer-tests), as every
+  [port](foundation-ports.md) is, is uploaded only with `--verified`, from a
+  [verification record](package-format.md#verification-records): the tests run code that could read
+  the credential the upload carries.  `--verified` replaces the build above for any package.
 - `config.json` (which supplies the [`api`](#registry-configuration) origin) and the lint baseline
   ride the read path, the baseline with the publisher's token attached when the registry declares
   `auth-required`; the upload carries the same bearer token to the API origin,

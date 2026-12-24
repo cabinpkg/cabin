@@ -305,7 +305,7 @@ Default `--manifest-path` is `cabin.toml`, default `--output-dir` is `dist`, def
 cabin publish --dry-run \
   [--manifest-path <path>... | --manifest-path-file <path>] \
   [--output-dir <path>] \
-  [--no-verify | [--record <path>] [--keep-going] [--fetch-first]] \
+  [--no-verify | [--consumer-tests <path>] [--record <path>] [--keep-going] [--fetch-first]] \
   [--format human|json]
 ```
 
@@ -366,8 +366,8 @@ Behavioral notes specific to registry publish:
 ## Publish verification
 
 Before `cabin publish` writes a registry entry, the files of a dry-run, or an upload, it builds
-every package of the invocation from the archive it staged, and tests every port through its
-consumers ([below](#port-consumer-tests)).  The archive is extracted into a
+every package of the invocation from the archive it staged, or tests it through its
+consumers ([below](#consumer-tests)), as it does every port.  The archive is extracted into a
 temporary directory outside the checkout and built there with the default target selection of
 `cabin build`, so a file the archive lacks fails the publish however complete the checkout is.  The
 packages of one invocation verify side by side, as many at once as the user's configuration sets
@@ -375,7 +375,7 @@ packages of one invocation verify side by side, as many at once as the user's co
 sets none), each in build directories of its own; each of their builds runs as many jobs as it
 would alone, but under a load limit of the CPU count, on Windows just under one more (Ninja's `-l`,
 tuned for Ninja 1.12 or later; on Windows an older Ninja seldom holds back).  Each build applies its
-own limit; Cabin sets no job limit shared by them all.  A port's consumer
+own limit; Cabin sets no job limit shared by them all.  A package's consumer
 tests run one at a time.  With more than one at once, what each verification prints comes in one
 piece once it is done, and a failure whose diagnostic does not name its package is preceded by a
 line that does.  A failed build publishes nothing, of any package of the invocation.
@@ -390,7 +390,7 @@ behind one is verified, and fails, instead.  It ends by listing each package tha
 the code of its error (`no code` when there is none), and each that was skipped, and fails.
 Nothing is written, the `--record` file included, unless every package verified.
 
-A [port](#port-consumer-tests) otherwise downloads the upstream archive it pins when its turn to be
+A [port](#consumer-tests) otherwise downloads the upstream archive it pins when its turn to be
 verified comes, so one that cannot be had may fail a long batch at its end.  With `--fetch-first`,
 a dry-run puts the upstream archive of every port of the invocation in the artifact cache the
 user's configuration names before it verifies any package, and the verifications then read that
@@ -408,7 +408,9 @@ of its error, a line for each as `--keep-going` lists a package that failed, and
 build would find the tree it rebuilt from that archive still in the cache.  Packages the ports
 depend on in the registry are still fetched as their builds need them.
 
-- No test target of the package is built or run, and dev-dependencies are not resolved.
+- No test target of the package is built or run, and dev-dependencies are not resolved.  With
+  `--consumer-tests <path>`, a directory relative to that of each manifest, every package of the
+  invocation is verified by [consumer tests](#consumer-tests) instead of a build alone.
 - Registry dependencies are read from the registry the publish targets: the `--registry-dir`
   registry, the remote registry, or - for `--dry-run` without `--registry-dir` - the index source a
   build of the package reads.  A `--registry-dir` the publish is about to create holds nothing, so
@@ -432,39 +434,43 @@ depend on in the registry are still fetched as their builds need them.
   [publish checks](language-standards.md#publish-checks) still apply.  A package that declares
   `[package.upstream]` cannot skip it.
 
-### Port consumer tests
+### Consumer tests
+
+`--consumer-tests <path>` verifies a package through packages that depend on it, built against the
+staged archive as a registry consumer builds it.  Keep the directory out of the published files
+where a consumer has no use for it.
 
 A package that declares [`[package.upstream]`](manifest.md#packageupstream) - a
-[foundation port](foundation-ports.md) - is published as a [recipe](artifacts.md#recipes), which
-holds no source tree.  It is verified by its consumer tests instead: the `tests/` directory beside
-its manifest, which the recipe does not carry, built against the recipe as a registry consumer
-builds it - from the upstream archive it pins, read from the artifact cache or downloaded, with its
-patches and `include` applied.
+[foundation port](foundation-ports.md) - is always verified this way, by default with the `tests/`
+directory beside its manifest.  It is published as a [recipe](artifacts.md#recipes), which holds
+no source tree and does not carry its tests, so they build what the recipe rebuilds: the upstream
+archive it pins, read from the artifact cache or downloaded, with its patches and `include`
+applied.
 
-- A generated consumer depends on exactly the staged version and builds every target the port
-  builds by default.  For the libraries among them it compiles `tests/main.cc` as a C++ test
-  program, unless every one declares `interface-cxx-standard = "none"`, and `tests/main.c` as a C
+- A generated consumer depends on exactly the staged version and builds every target the package
+  builds by default.  For the libraries among them it compiles the directory's `main.cc` as a C++
+  test program, unless every one declares `interface-cxx-standard = "none"`, and its `main.c` as a C
   test program when one declares an `interface-c-standard` other than `"none"` or no C++ interface.
   Each program links the libraries with an interface in its language and is compiled at C11 /
   C++17, moved into the range their declared interfaces admit, and again at the least level that
-  range admits when that is lower, since the port claims every level from its declared minimum.
+  range admits when that is lower, since the package claims every level from its declared minimum.
   `cl.exe` has no `/std:` flag below C11 / C++14, so with an MSVC-dialect compiler that second
   compile is at least C11 / C++14.  A library whose public dependency requires more declares that
-  requirement, or the build refuses the consumer.  A file the port's libraries need that is
+  requirement, or the build refuses the consumer.  A file the package's libraries need that is
   missing, or one they do not need, fails the publish.
-- Each directory of `tests/` that holds a `cabin.toml`, other than a dotfile, is a consumer
-  package: its root package must depend on the port and have a `test` target, and those `test`
-  targets are built and run as `cabin test --package <root>` runs them, with no `cabin.lock` of
-  its own; its other workspace members are not tested.  One whose dependency on the port does not
-  apply on the build machine is skipped; one that does not build the port - its dependency on it
-  optional and left off - or builds another version of it, or a local copy of a package of the
-  invocation, fails the publish.
+- Each directory in it that holds a `cabin.toml`, other than a dotfile, is a consumer package: its
+  root package must depend on the tested package and have a `test` target, and those `test` targets
+  are built and run as `cabin test --package <root>` runs them, with no `cabin.lock` of its own;
+  its other workspace members are not tested.  One whose dependency on the tested package does not
+  apply on the build machine is skipped; one that does not build it - its dependency on it optional
+  and left off - or builds another version of it, or a local copy of a package of the invocation,
+  fails the publish.
 - The tests run as `cabin test` runs them, unconfined, with the access of whoever publishes.  A
-  test can read what the process that runs it can, so a port reaches a
+  test can read what the process that runs it can, so a package they verify reaches a
   [remote registry](remote-registry.md), whose upload needs a credential, only through a
   [verification record](#verification-records).
 - Every test runs, one at a time; a non-zero exit fails the publish, and so does a test still
-  running after `--test-timeout <SECONDS>`.  At least one test must run, so a port without a
+  running after `--test-timeout <SECONDS>`.  At least one test must run, so a package without a
   library needs a consumer package that runs on the build machine.
 
 ### Verification records
@@ -476,7 +482,9 @@ building, testing or downloading anything.  The upload stages every package agai
 sources and uploads only when the record lists each one with what it stages:
 
 - the checksum of its archive and of its canonical metadata;
-- for a port, the checksum of the upstream archive it pins and a digest of its `tests/` directory;
+- a digest of the directory of [consumer tests](#consumer-tests) that verified it, if any, so an
+  upload names the same tests with `--consumer-tests`;
+- for a port, the checksum of the upstream archive it pins;
 - the registry its dependencies were read from, which must be the registry the upload targets.
 
 The record must also come from the same version of Cabin and the same GitHub Actions run: the
@@ -492,7 +500,7 @@ check: `host`, the operating system and architecture; and under each package's `
 `toolchains`, the kind, version and target of each distinct set of C compiler, C++ compiler and
 archiver among them, the `features` of the package that were enabled, the checksum of each other
 archive they read as `dependencies`, from the registry or from the packages verified with it, and
-for a port the `tree` digest of the source tree they built, which is rebuilt from its recipe unless
-the cache already holds it.  That digest and the one of `tests/` are the SHA-256 of one line per
-file, in byte order of the file's `/`-separated path: the path, a NUL byte, the file's
-`sha256:<hex>` checksum and a newline.
+for a package its consumer tests verified the `tree` digest of the source tree they built, which for
+a port is rebuilt from its recipe unless the cache already holds it.  That digest and the one of
+the consumer tests are the SHA-256 of one line per file, in byte order of the file's `/`-separated
+path: the path, a NUL byte, the file's `sha256:<hex>` checksum and a newline.

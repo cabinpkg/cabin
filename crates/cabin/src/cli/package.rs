@@ -229,26 +229,26 @@ pub(super) fn publish(
             staged.version
         );
     }
-    if let Some((port, _)) = batch
+    if let Some((tested, _)) = batch
         .iter()
-        .find(|(staged, _)| staged.metadata.upstream.is_some())
+        .find(|(staged, _)| args.consumer_tests.is_some() || staged.metadata.upstream.is_some())
     {
         if args.no_verify {
             bail!(
                 "`{} {}` is a port: its consumer tests verify it, and `--no-verify` cannot skip them",
-                port.name.as_str(),
-                port.version
+                tested.name.as_str(),
+                tested.version
             );
         }
         // The tests run upstream code, which can read whatever this
         // process can, the credential an upload needs included.
         if matches!(target, PublishTarget::Remote(_)) && verified.is_none() {
             bail!(
-                "`{} {}` is a port, whose consumer tests could read the credential that \
+                "the consumer tests of `{} {}` could read the credential that \
                  uploads it: verify it with `--dry-run --record <PATH>` where that \
                  credential is not, then upload it with `--verified <PATH>`",
-                port.name.as_str(),
-                port.version
+                tested.name.as_str(),
+                tested.version
             );
         }
     }
@@ -278,6 +278,7 @@ pub(super) fn publish(
             let package = verified_package(
                 staged,
                 manifest_path,
+                args.consumer_tests.as_deref(),
                 dependency_source(root_manifest)?.as_ref(),
             )?;
             verified
@@ -312,7 +313,12 @@ pub(super) fn publish(
             if args.record.is_some() {
                 record.insert(
                     cabin_publish::record_key(staged),
-                    verified_package(staged, manifest_path, dependencies.as_ref())?,
+                    verified_package(
+                        staged,
+                        manifest_path,
+                        args.consumer_tests.as_deref(),
+                        dependencies.as_ref(),
+                    )?,
                 );
             }
             candidates.push((staged, manifest_path.as_path(), dependencies));
@@ -331,6 +337,7 @@ pub(super) fn publish(
             reads
                 .as_ref()
                 .map(crate::cli::trustpub::ExchangedToken::token),
+            args.consumer_tests.as_deref(),
             args.test_timeout
                 .map(|seconds| std::time::Duration::from_secs(seconds.get())),
             args.keep_going,
@@ -397,17 +404,15 @@ pub(super) fn publish(
 fn verified_package(
     staged: &cabin_package::StagedPackage,
     manifest_path: &Path,
+    consumer_tests: Option<&Path>,
     dependencies: Option<&crate::cli::config::ResolvedIndexSource>,
 ) -> Result<cabin_publish::VerifiedPackage> {
-    let tests = if staged.metadata.upstream.is_some() {
-        let dir = super::publish_verify::consumer_tests(manifest_path)?;
-        Some(
+    let tests = super::publish_verify::consumer_tests(staged, manifest_path, consumer_tests)?
+        .map(|dir| {
             cabin_publish::tree_digest(&dir)
-                .with_context(|| format!("failed to read {}", dir.display()))?,
-        )
-    } else {
-        None
-    };
+                .with_context(|| format!("failed to read {}", dir.display()))
+        })
+        .transpose()?;
     let index = dependencies.map(|source| match &source.kind {
         crate::cli::config::IndexSourceKind::Url(url) => url.clone(),
         crate::cli::config::IndexSourceKind::Path(path) => path.to_string(),

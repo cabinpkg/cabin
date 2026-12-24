@@ -2801,6 +2801,57 @@ sources = ["tool.c"]
     assert_eq!(puts[0].path, "/api/v1/packages/cabin-ports/answer/1.0.0");
 }
 
+/// The consumer tests of a package that holds its sources stay apart
+/// from the credential as a port's do: an upload runs none, and takes
+/// only a record of the same tests.
+#[test]
+fn an_upload_requires_the_recorded_consumer_tests() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    crate::publish_verify::write_answer_sources(dir.path());
+    let api = RemoteRegistryServer::start(true, false, &[201]);
+    let record = dir.path().join("record.json");
+    let publish = |args: &[&str]| {
+        let mut cmd = cabin();
+        cmd.args(["-Z", "remote-registry", "publish", "--index-url", &api.url])
+            .arg("--manifest-path")
+            .arg(dir.path().join("source/cabin.toml"))
+            .args(args)
+            .env("CABIN_CACHE_DIR", dir.path().join("cache"))
+            .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN);
+        cmd
+    };
+    let tested = ["--consumer-tests", "../checks"];
+    let verified = ["--verified", record.to_str().unwrap()];
+    let refused = |args: &[&str], expected: &str| {
+        let assertion = publish(args).assert().failure();
+        let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
+        assert!(flat_contains(&stderr, expected), "{stderr}");
+        assert!(api.puts.lock().unwrap().is_empty());
+    };
+
+    refused(&tested, "could read the credential that uploads it");
+    publish(&tested)
+        .args(["--dry-run", "--output-dir"])
+        .arg(dir.path().join("staging"))
+        .arg("--record")
+        .arg(&record)
+        .assert()
+        .success();
+    refused(&verified, "has consumer tests");
+    let main = dir.path().join("checks/main.c");
+    let recorded = fs::read_to_string(&main).unwrap();
+    fs::write(&main, "int main(void) { return 0; }\n").unwrap();
+    refused(&[tested, verified].concat(), "has consumer tests");
+    fs::write(&main, recorded).unwrap();
+    // The upload builds nothing.
+    publish(&[tested, verified].concat())
+        .env("CC", dir.path().join("no-cc"))
+        .assert()
+        .success();
+    assert_eq!(api.puts.lock().unwrap().len(), 1);
+}
+
 /// A remote publish builds the package before the first upload, its
 /// registry dependencies read from the registry it targets: one the
 /// registry does not serve fails the publish with nothing uploaded,

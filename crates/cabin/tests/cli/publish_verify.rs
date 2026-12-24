@@ -1125,6 +1125,81 @@ default-members = ["tests/child"]
     }
 }
 
+/// The package `acme/answer`, which holds its sources, in `dir/source`,
+/// and its consumer tests in `dir/checks`.
+pub(crate) fn write_answer_sources(dir: &Path) {
+    for (path, body) in [
+        (
+            "source/cabin.toml",
+            r#"[package]
+name = "acme/answer"
+version = "1.0.0"
+license = "MIT"
+c-standard = "c11"
+interface-c-standard = "c11"
+interface-cxx-standard = "none"
+
+[target.answer]
+type = "library"
+sources = ["src/answer.c"]
+include-dirs = ["include"]
+"#,
+        ),
+        ("source/include/answer.h", "int answer(void);\n"),
+        ("source/src/answer.c", "int answer(void) { return 42; }\n"),
+        (
+            "checks/main.c",
+            "#include \"answer.h\"\nint main(void) { return answer() == 42 ? 0 : 1; }\n",
+        ),
+    ] {
+        assert_fs::fixture::ChildPath::new(dir.join(path))
+            .write_str(body)
+            .unwrap();
+    }
+}
+
+/// `--consumer-tests` verifies a package that holds its sources as a
+/// port is verified, from a directory the archive does not carry; one
+/// that fails, or is missing, refuses the publish.
+#[test]
+fn publish_runs_the_chosen_consumer_tests_of_any_package() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    write_answer_sources(dir.path());
+    let registry = dir.path().join("registry");
+    let publish = |tests: &str| {
+        let mut cmd = publish(&dir.path().join("cache"));
+        cmd.args(["--consumer-tests", tests, "--manifest-path"])
+            .arg(dir.path().join("source/cabin.toml"))
+            .arg("--registry-dir")
+            .arg(&registry);
+        cmd
+    };
+    let main = dir.path().join("checks/main.c");
+    let passing = fs::read_to_string(&main).unwrap();
+    fs::write(&main, "int main(void) { return 1; }\n").unwrap();
+    for (tests, expected) in [
+        ("../checks", "1 of 1 consumer tests failed"),
+        ("../absent", "`acme/answer` has no consumer test main.c"),
+    ] {
+        let assertion = publish(tests).assert().failure();
+        let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
+        assert!(
+            crate::standard_compat::flat_contains(&stderr, expected),
+            "{stderr}"
+        );
+        assert!(!registry.exists());
+    }
+    fs::write(&main, passing).unwrap();
+    let assertion = publish("../checks").assert().success();
+    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).to_string();
+    assert!(
+        stdout.contains("test cabin-publish-consumer:c ... ok"),
+        "{stdout}"
+    );
+    assert!(registry.join("packages/acme/answer.json").is_file());
+}
+
 /// A manifest path through a symlink stages the directory the symlink
 /// points into, and the consumer tests there are the ones that run.
 #[cfg(unix)]

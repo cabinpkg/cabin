@@ -61,7 +61,7 @@ pub struct VerifiedPackage {
     /// For a port, the checksum of the upstream archive its recipe pins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream: Option<Checksum>,
-    /// For a port, the [`tree_digest`] of its consumer tests.
+    /// The [`tree_digest`] of the consumer tests that verified it, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests: Option<Checksum>,
     /// The registry index its dependencies were read from, a URL or a
@@ -85,15 +85,15 @@ pub struct Built {
     /// The checksum of each other archive they read, from the registry
     /// or from the batch, keyed `<name> <version>`.
     pub dependencies: BTreeMap<String, String>,
-    /// For a port, the [`tree_digest`] of the source tree they built:
-    /// rebuilt from its recipe, or the cache's copy of that.
+    /// The [`tree_digest`] of the source tree its consumer tests built;
+    /// for a port, rebuilt from its recipe or the cache's copy of that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tree: Option<Checksum>,
 }
 
 impl VerifiedPackage {
-    /// `staged`, with the digest of its consumer tests when it is a
-    /// port, read from `index`.
+    /// `staged`, with the digest of the consumer tests that verify it,
+    /// read from `index`.
     ///
     /// # Errors
     /// The metadata of `staged` does not render.

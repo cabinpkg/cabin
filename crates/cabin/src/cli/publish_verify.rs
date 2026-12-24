@@ -1,6 +1,7 @@
 //! Publish verification: before `cabin publish` writes or uploads
 //! anything, each package of the batch is built from the archive that
-//! would be published, and each port is tested through its consumers.
+//! would be published, and each port, or with `--consumer-tests` each
+//! package, is tested through its consumers.
 //!
 //! The archive is extracted into a temporary directory and built there
 //! as `cabin build` builds a package, so a file the archive lacks
@@ -12,8 +13,8 @@
 //! ([`Candidates`]): the names of the batch's own packages are read
 //! from a scratch file registry that holds exactly the staged
 //! candidates.  No `[patch]` or `[source-replacement]` applies, so
-//! nothing local stands in for what the registry serves.  Apart from a
-//! port's consumer tests, no test target is built or run.
+//! nothing local stands in for what the registry serves.  Apart from
+//! consumer tests, no test target is built or run.
 //!
 //! The packages verify side by side, as many at once as the user's
 //! configuration sets build jobs, each in build directories of its own
@@ -110,8 +111,8 @@ fn note(built: &mut Built, prepared: &PreparedWorkspace, package: &str, port: bo
 /// Each comes with the manifest it was staged from and the registry its
 /// dependencies are read from, `None` when there is none to read and
 /// the batch is its own only source.  `token` is the credential for
-/// those registries when it is not a stored one; `test_timeout` limits
-/// each consumer test of a port.
+/// those registries when it is not a stored one; `tests` is what
+/// [`consumer_tests`] takes, and `test_timeout` limits each of them.
 ///
 /// With `keep_going`, a package that fails is reported and the others
 /// go on in the order of [`plan`], each waiting for the packages before
@@ -123,6 +124,7 @@ fn note(built: &mut Built, prepared: &PreparedWorkspace, package: &str, port: bo
 pub(super) fn verify(
     batch: &[(&StagedPackage, &Path, Option<ResolvedIndexSource>)],
     token: Option<&cabin_credentials::Token>,
+    tests: Option<&Path>,
     test_timeout: Option<Duration>,
     keep_going: bool,
     reporter: Reporter,
@@ -154,19 +156,17 @@ pub(super) fn verify(
             token,
         };
         let work = scratch.path().join(number.to_string());
-        let (verified, how) = if staged.metadata.upstream.is_some() {
+        let (verified, how) = if let Some(tests) = consumer_tests(staged, manifest_path, tests)? {
             (
-                consumer_tests(manifest_path).and_then(|tests| {
-                    test_port(
-                        staged,
-                        &tests,
-                        &work,
-                        &candidates,
-                        test_timeout,
-                        reporter,
-                        color,
-                    )
-                }),
+                run_consumer_tests(
+                    staged,
+                    &tests,
+                    &work,
+                    &candidates,
+                    test_timeout,
+                    reporter,
+                    color,
+                ),
                 "running its consumer tests",
             )
         } else {
@@ -617,12 +617,12 @@ fn build(
     Ok(built)
 }
 
-/// Test the port `staged` through its consumers in `tests`: the
-/// generated one, which builds every target the port builds by default
+/// Test the package `staged` through its consumers in `tests`: the
+/// generated one, which builds every target the package builds by default
 /// and links its libraries from `tests/main.cc` and `tests/main.c`, and
 /// each consumer package, a directory of `tests` that holds a
 /// `cabin.toml`.  At least one consumer test must run on this platform.
-fn test_port(
+fn run_consumer_tests(
     staged: &StagedPackage,
     tests: &Path,
     work: &Path,
@@ -634,7 +634,11 @@ fn test_port(
     let port = staged.name.as_str();
     let mut built = Built::default();
     let has_test = |file: &str| tests.join(file).is_file();
-    let mut generated = cabin_publish::generated_consumer(&staged.package, has_test, false)?;
+    let plan = |msvc| {
+        cabin_publish::generated_consumer(&staged.package, has_test, msvc)
+            .with_context(|| format!("cannot test `{port}` with {}", tests.display()))
+    };
+    let mut generated = plan(false)?;
     let consumer = work.join("consumer");
     fs::create_dir_all(&consumer)
         .with_context(|| format!("failed to create {}", consumer.display()))?;
@@ -664,7 +668,7 @@ fn test_port(
         if cabin_build::Dialect::from_compiler_kind(prepared.detection_report.lead().identity.kind)
             == cabin_build::Dialect::Msvc
         {
-            let floored = cabin_publish::generated_consumer(&staged.package, has_test, true)?;
+            let floored = plan(true)?;
             if floored != generated {
                 // Resolved afresh: the first resolution preferred for the
                 // levels this plan no longer compiles at.
@@ -834,7 +838,7 @@ fn test_port(
     }
     if ran == 0 {
         bail!(
-            "no consumer test of `{port}` runs on this platform: a port with a library tests it \
+            "no consumer test of `{port}` runs on this platform: a package with a library tests it \
              from {}, and one without tests its programs from a consumer package there",
             tests.display()
         );
@@ -934,14 +938,25 @@ fn build_and_run(
     Ok(summary.total())
 }
 
-/// The consumer tests of the port `manifest_path` declares: beside the
-/// manifest staging packaged, which a symlink to it does not move.
-pub(super) fn consumer_tests(manifest_path: &Path) -> Result<std::path::PathBuf> {
-    Ok(cabin_fs::canonicalize(manifest_path)
-        .with_context(|| format!("failed to resolve {}", manifest_path.display()))?
-        .parent()
-        .expect("a manifest path names a file")
-        .join("tests"))
+/// The directory of the consumer tests that verify `staged`: `chosen`,
+/// or a port's `tests`, from beside the manifest staging packaged, which
+/// a symlink to it does not move.  `None` when a build alone verifies it.
+pub(super) fn consumer_tests(
+    staged: &StagedPackage,
+    manifest_path: &Path,
+    chosen: Option<&Path>,
+) -> Result<Option<std::path::PathBuf>> {
+    let port = staged.metadata.upstream.is_some();
+    let Some(tests) = chosen.or(port.then_some(Path::new("tests"))) else {
+        return Ok(None);
+    };
+    Ok(Some(
+        cabin_fs::canonicalize(manifest_path)
+            .with_context(|| format!("failed to resolve {}", manifest_path.display()))?
+            .parent()
+            .expect("a manifest path names a file")
+            .join(tests),
+    ))
 }
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
