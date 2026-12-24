@@ -194,7 +194,7 @@ int main() {
 The `std` module is standard in C++23 and later. You can also use it in C++20
 as a library extension. Cabin keeps the target's language mode. Use Ninja 1.11
 or later and an installation that includes the standard library's headers,
-module sources and module metadata (version 1, revision 1).
+module sources and module metadata.
 
 - **LLVM Clang 18.1.2 or later with [libc++](https://libcxx.llvm.org/Modules.html)**
   needs `clang-scan-deps` and libc++ from the same LLVM release. If Clang
@@ -207,19 +207,28 @@ module sources and module metadata (version 1, revision 1).
 - **GCC 15 or later with its own
   [libstdc++](https://gcc.gnu.org/onlinedocs/libstdc++/manual/using.html)** needs no
   flags. `g++ -print-file-name=libstdc++.modules.json` must print an absolute path to the
-  installed metadata. In each source, put the `#include`s of standard headers before
-  `import std;`, because GCC can reject them after it. With MinGW-w64, use version 14 or
+  installed metadata. With MinGW-w64, use version 14 or
   later. GCC cannot build `std` with the thread headers of version 13 and reports that they
   expose a "TU-local entity".
+- **MSVC of Visual Studio 2022 17.8 or later with its own
+  [STL](https://learn.microsoft.com/cpp/cpp/tutorial-import-stl-named-module)** needs no
+  flags, only `cxx-standard = "c++20"`: `cl.exe` has
+  [no stable C++23 mode](language-standards.md#not-supported). C++20 leaves out the parts
+  of the library that are new in C++23, such as `std::println`. The installed metadata is
+  `modules\modules.json` in the directory that `%VCToolsInstallDir%` names.
 
-Cabin refuses `import-std` with MSVC, `clang-cl` and Apple Clang, even
+In each source, put the `#include`s of standard headers before `import std;`,
+because GCC and MSVC can reject them after it.
+
+Cabin refuses `import-std` with `clang-cl` and Apple Clang, even
 where it supports [user-defined modules](#toolchains-for-user-defined-modules).
 
 Cabin builds `std` inside the profile's build directory, position-independent
 where [shared libraries](#position-independent-code) need it. Targets that
 import `std` and link together must use the same C++ mode, the same compiler
 flags other than warnings, and the same macros with a leading underscore, such
-as `_LIBCPP_HARDENING_MODE` or `_GLIBCXX_ASSERTIONS`, which can configure the library. The same rule
+as `_LIBCPP_HARDENING_MODE`, `_GLIBCXX_ASSERTIONS` or `_ITERATOR_DEBUG_LEVEL`, which can
+configure the library. The same rule
 applies to archives installed together for one library and to imports through a
 user module, even across a shared library boundary. Linked targets can differ in
 `include-dirs`, warning flags, [instruction sets](#per-source-instruction-sets),

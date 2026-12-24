@@ -73,6 +73,7 @@ pub(super) open spec fn has_table(actions: Seq<BuildAction>, table: Seq<char>) -
 pub(super) open spec fn interface_at(path: Utf8PathBuf, object: Utf8PathBuf, support: ModuleSupport) -> bool {
     &&& support.format is Clang || support.format is ClangCl ==> path_text(path) == path_text(object) + ".pcm"@
     &&& support.format is Gcc ==> path_text(path) == path_text(object) + ".gcm"@
+    &&& support.format is Msvc ==> path_text(path) == path_text(object) + ".ifc"@
 }
 
 /// The full result of a first attachment, including the exact scan for this writer.

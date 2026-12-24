@@ -3110,17 +3110,36 @@ fn gnu_compile_mode(compile: &CompileAction) -> (command: Vec<String>)
     command
 }
 
-/// Driver and compile settings for a GNU-style toolchain probe, before
-/// applying any source, output, depfile, PCH or module options.
-pub fn gnu_probe_argv(compile: &CompileAction) -> (command: Vec<String>)
+pub open spec fn probe_words(dialect: Dialect, compile: CompileAction) -> Seq<Seq<char>> {
+    let settings = match dialect {
+        Dialect::GnuLike => gnu_compile_head_words(compile) + gnu_compile_include_words(compile),
+        Dialect::Msvc => msvc_compile_head_words(compile) + msvc_compile_include_words(compile),
+    };
+    settings + words(compile.arguments.extra_flags@)
+}
+
+/// Driver and compile settings for a toolchain probe, before applying
+/// any source, output, dependency, PCH or module options. `None` if the
+/// dialect has no flag for the compile's standard.
+pub fn probe_argv(dialect: Dialect, compile: &CompileAction) -> (result: Option<Vec<String>>)
     ensures
-        words(command@) =~= gnu_compile_head_words(*compile)
-            + gnu_compile_include_words(*compile) + words(compile.arguments.extra_flags@),
+        result is Some <==> (dialect is Msvc ==> msvc_has_std(compile.standard)),
+        result matches Some(command) ==> words(command@) =~= probe_words(dialect, *compile),
 {
-    let mut command = gnu_compile_head(compile);
-    push_all(&mut command, gnu_compile_includes(compile));
+    let mut command;
+    match dialect {
+        Dialect::GnuLike => {
+            command = gnu_compile_head(compile);
+            push_all(&mut command, gnu_compile_includes(compile));
+        }
+        Dialect::Msvc => {
+            compile.standard.msvc_spelling()?;
+            command = msvc_compile_head(compile);
+            push_all(&mut command, msvc_compile_includes(compile));
+        }
+    }
     push_all(&mut command, compile.arguments.extra_flags.clone());
-    command
+    Some(command)
 }
 
 /// GNU/Clang compile argv: driver, target and sysroot, provider flags,

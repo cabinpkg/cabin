@@ -1,6 +1,6 @@
 //! Compile and link settings for a toolchain's installed `std` module.
 
-use crate::{CompileAction, CompileArguments, CompileMode, ModuleFormat, path_str};
+use crate::{CompileAction, CompileArguments, CompileMode, Dialect, ModuleFormat, path_str};
 #[cfg(verus_only)]
 use crate::{
     lower::{grouped, texts, words},
@@ -30,22 +30,30 @@ pub open spec fn reserved(define: Seq<char>) -> bool {
 
 /// A raw flag that only matters to the source it compiles: a warning
 /// option, or a macro that cannot configure the library. `-Wl,` and
-/// the like pass options to another tool.
-pub open spec fn private(flag: Seq<char>) -> bool {
+/// the like pass options to another tool. All options of `cl.exe` that
+/// start with `W` or `w` are about warnings, and it takes `/` for `-`.
+/// For GCC and Clang, a word with a leading `/` is a path.
+pub open spec fn private(dialect: Dialect, flag: Seq<char>) -> bool {
     let bytes = vstd::utf8::encode_utf8(flag);
+    ||| dialect is Msvc && bytes.len() > 1 && (bytes[0] == b'-' || bytes[0] == b'/')
+        && (bytes[1] == b'W' || bytes[1] == b'w'
+            || bytes.len() > 2 && bytes[1] == b'D' && bytes[2] != b'_')
     ||| bytes.len() > 1 && bytes[0] == b'-' && bytes[1] == b'W'
         && !(bytes.len() > 3 && bytes[3] == b',')
     ||| bytes.len() > 2 && bytes[0] == b'-' && bytes[1] == b'D' && bytes[2] != b'_'
     ||| flag == "-w"@ || flag == "-pedantic"@ || flag == "-pedantic-errors"@
 }
 
-fn is_private(flag: &str) -> (answer: bool)
+fn is_private(dialect: Dialect, flag: &str) -> (answer: bool)
     ensures
-        answer == private(flag@),
+        answer == private(dialect, flag@),
 {
     let bytes = flag.as_bytes();
-    bytes.len() > 1 && bytes[0] == b'-' && bytes[1] == b'W'
-        && !(bytes.len() > 3 && bytes[3] == b',')
+    matches!(dialect, Dialect::Msvc) && bytes.len() > 1 && (bytes[0] == b'-' || bytes[0] == b'/')
+        && (bytes[1] == b'W' || bytes[1] == b'w'
+            || bytes.len() > 2 && bytes[1] == b'D' && bytes[2] != b'_')
+        || bytes.len() > 1 && bytes[0] == b'-' && bytes[1] == b'W'
+            && !(bytes.len() > 3 && bytes[3] == b',')
         || bytes.len() > 2 && bytes[0] == b'-' && bytes[1] == b'D' && bytes[2] != b'_'
         || flag == "-w" || flag == "-pedantic" || flag == "-pedantic-errors"
 }
@@ -64,14 +72,14 @@ fn has_operand(flag: &str) -> (answer: bool)
     bytes.len() > 1 && bytes[0] == b'-' && bytes[1] == b'X'
 }
 
-pub open spec fn shared_flags(flags: Seq<Seq<char>>) -> Seq<Seq<char>>
+pub open spec fn shared_flags(dialect: Dialect, flags: Seq<Seq<char>>) -> Seq<Seq<char>>
     decreases flags.len(),
 {
     if flags.len() == 0 {
         seq![]
     } else {
-        let before = shared_flags(flags.drop_last());
-        if private(flags.last()) && !(flags.len() > 1 && takes_next(flags[flags.len() - 2])) {
+        let before = shared_flags(dialect, flags.drop_last());
+        if private(dialect, flags.last()) && !(flags.len() > 1 && takes_next(flags[flags.len() - 2])) {
             before
         } else {
             before.push(flags.last())
@@ -79,9 +87,9 @@ pub open spec fn shared_flags(flags: Seq<Seq<char>>) -> Seq<Seq<char>>
     }
 }
 
-fn keep_shared(flags: Vec<String>) -> (kept: Vec<String>)
+fn keep_shared(dialect: Dialect, flags: Vec<String>) -> (kept: Vec<String>)
     ensures
-        words(kept@) == shared_flags(words(flags@)),
+        words(kept@) == shared_flags(dialect, words(flags@)),
 {
     let ghost all = flags@;
     let mut kept: Vec<String> = Vec::new();
@@ -90,7 +98,7 @@ fn keep_shared(flags: Vec<String>) -> (kept: Vec<String>)
         invariant
             iter.seq() == all,
             operand == (iter.index() > 0 && takes_next(all[iter.index() - 1]@)),
-            words(kept@) == shared_flags(words(all.take(iter.index()))),
+            words(kept@) == shared_flags(dialect, words(all.take(iter.index()))),
     {
         proof {
             let seen = words(all.take(iter.index() + 1));
@@ -98,7 +106,7 @@ fn keep_shared(flags: Vec<String>) -> (kept: Vec<String>)
             assert(seen.last() == flag@);
         }
         let next = has_operand(flag.as_str());
-        if operand || !is_private(flag.as_str()) {
+        if operand || !is_private(dialect, flag.as_str()) {
             let ghost before = kept@;
             kept.push(flag);
             assert(words(kept@) =~= words(before).push(flag@));
@@ -110,12 +118,12 @@ fn keep_shared(flags: Vec<String>) -> (kept: Vec<String>)
 }
 
 /// The settings that importers of one standard module must agree on.
-/// Clang and GCC load a module into a compile with other include directories,
+/// Compilers load a module into a compile with other include directories,
 /// macros, warnings or position independence, or with more CPU features.
 /// Code from the module follows its importer's floating-point settings.
 /// Drop them here so that a target's private settings never split the module.
 /// `pic` builds an object that programs and shared libraries can link.
-pub fn settings(importer: CompileAction, pic: bool) -> (shared: CompileAction)
+pub fn settings(dialect: Dialect, importer: CompileAction, pic: bool) -> (shared: CompileAction)
     ensures
         shared == (CompileAction {
             arguments: CompileArguments {
@@ -138,9 +146,9 @@ pub fn settings(importer: CompileAction, pic: bool) -> (shared: CompileAction)
         words(shared.arguments.defines@)
             == words(importer.arguments.defines@).filter(|d: Seq<char>| reserved(d)),
         words(shared.arguments.provider_flags@)
-            == shared_flags(words(importer.arguments.provider_flags@)),
+            == shared_flags(dialect, words(importer.arguments.provider_flags@)),
         words(shared.arguments.extra_flags@)
-            == shared_flags(words(importer.arguments.extra_flags@)),
+            == shared_flags(dialect, words(importer.arguments.extra_flags@)),
 {
     let ghost all = importer.arguments.defines@;
     let ghost keep = |d: Seq<char>| reserved(d);
@@ -170,8 +178,8 @@ pub fn settings(importer: CompileAction, pic: bool) -> (shared: CompileAction)
             system_include_dirs: Vec::new(),
             instruction_sets: Vec::new(),
             defines,
-            provider_flags: keep_shared(importer.arguments.provider_flags),
-            extra_flags: keep_shared(importer.arguments.extra_flags),
+            provider_flags: keep_shared(dialect, importer.arguments.provider_flags),
+            extra_flags: keep_shared(dialect, importer.arguments.extra_flags),
             pic,
             fp_contract: None,
             float_store: false,
@@ -183,7 +191,7 @@ pub fn settings(importer: CompileAction, pic: bool) -> (shared: CompileAction)
 
 /// Append the same vendor options to the probe and the actual compile.
 /// The user cannot fix a warning in the vendor's source, so `-Werror`
-/// must not turn one into a failure.
+/// must not turn one into a failure. `cl.exe` reads `-w` as `/w`.
 pub fn provider_flags(flags: &mut Vec<String>, directories: &[Utf8PathBuf])
     ensures
         words(final(flags)@) == words(old(flags)@)
@@ -260,6 +268,7 @@ pub open spec fn runtime_words(format: ModuleFormat, args: Seq<String>) -> Seq<S
 /// default to libstdc++ at link time even when the C++ compile selected
 /// libc++. An explicit `platform` can reset the link to libstdc++.
 /// GCC links libstdc++ by itself, and only some builds of it have the option.
+/// The objects of `cl.exe` name their own libraries.
 ///
 /// # Errors
 /// Returns an error for an incompatible or ambiguous library selection.
@@ -305,7 +314,10 @@ mod tests {
 
     #[test]
     fn a_module_keeps_only_the_flags_its_importers_must_share() {
-        let kept = |flags: &[&str]| keep_shared(flags.iter().map(|&f| f.to_owned()).collect());
+        let kept_by = |dialect, flags: &[&str]| {
+            keep_shared(dialect, flags.iter().map(|&f| f.to_owned()).collect())
+        };
+        let kept = |flags: &[&str]| kept_by(Dialect::GnuLike, flags);
         let private = [
             "-Wall",
             "-Wno-error=x",
@@ -325,8 +337,16 @@ mod tests {
             "-Xclang",
             "-Wall",
             "-O2",
+            "-include",
+            "/workspace/config.h",
+            "-isystem",
+            "/Developer/include",
         ];
         assert_eq!(kept(&shared), shared);
+        let private = ["/W4", "/WX", "/wd4996", "-wd4996", "/DPLAIN", "-DA=_"];
+        assert!(kept_by(Dialect::Msvc, &private).is_empty());
+        let shared = ["/D_ITERATOR_DEBUG_LEVEL=0", "/D", "PLAIN", "/GR-"];
+        assert_eq!(kept_by(Dialect::Msvc, &shared), shared);
     }
 
     #[test]

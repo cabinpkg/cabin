@@ -6,8 +6,11 @@ use std::process::Command;
 
 use crate::{ProcessRunner, RunError, RunOutput, ToolRunner};
 use cabin_core::{Checksum, CxxStandard, LanguageStandard, LanguageStandardSettings};
+use cabin_driver::path_str;
+#[cfg(verus_only)]
+use cabin_driver::path_text;
 use cabin_driver::std_module::StdModule;
-use cabin_driver::{CompileAction, ModuleFormat};
+use cabin_driver::{CompileAction, Dialect, ModuleFormat};
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
 use vstd::prelude::*;
@@ -39,6 +42,45 @@ struct Module {
 struct LocalArguments {
     #[serde(default)]
     system_include_directories: Vec<Utf8PathBuf>,
+}
+
+/// What Microsoft's STL installs beside its headers.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[verus_verify(external_derive(Deserialize))]
+struct StlMetadata {
+    version: u32,
+    revision: u32,
+    library: String,
+    module_sources: Vec<Utf8PathBuf>,
+}
+
+// cl.exe has no option that prints macros. The preprocessor replaces each
+// macro here by its value and leaves the name of an undefined one.
+const STL_PROBE: &str = r"#include <version>
+cabin_mode _MSVC_LANG
+cabin_library _MSVC_STL_VERSION
+cabin_update _MSVC_STL_UPDATE
+cabin_module __cpp_lib_modules
+cabin_compiler _MSC_FULL_VER
+";
+
+/// Runs `cl.exe` in Ninja's directory.
+struct ClProbe<'a>(&'a Utf8Path);
+
+impl ToolRunner for ClProbe<'_> {
+    fn run(&self, path: &Path, args: &[&str]) -> Result<RunOutput, RunError> {
+        let mut command = Command::new(path);
+        // Without a developer prompt, `cl.exe` finds no headers by itself.
+        // Another toolset's headers would select that toolset's module.
+        command
+            .args(args)
+            .envs(crate::msvc_environment(crate::path_is_discovered_msvc_cl(
+                path,
+            )))
+            .current_dir(self.0);
+        crate::detect::run_command_with_timeout(command, path, ProcessRunner::DEFAULT_TIMEOUT)
+    }
 }
 
 // The driver's -include version also searches the current directory, where a
@@ -79,19 +121,103 @@ pub fn standard_module(
     compile: &CompileAction,
     directory: &Utf8Path,
 ) -> Result<StdModule, String> {
+    let stl = matches!(format, ModuleFormat::Msvc);
+    let dialect = if stl { Dialect::Msvc } else { Dialect::GnuLike };
+    let argv = cabin_driver::lower::probe_argv(dialect, compile)
+        .ok_or("the compiler has no flag for the target's C++ standard")?;
+    if stl {
+        return discover_stl(compile.standard, &argv, directory, &ClProbe(directory));
+    }
     discover(
         format,
         compile.standard,
         compile.gnu_extensions,
-        &cabin_driver::lower::gnu_probe_argv(compile),
+        &argv,
         &VersionProbe(directory),
     )
+}
+
+// cl.exe reads no source from stdin. The build directory's lock keeps
+// other commands away from this file.
+fn stl_headers(
+    argv: &[String],
+    directory: &Utf8Path,
+    runner: &dyn ToolRunner,
+) -> Result<RunOutput, String> {
+    let source = directory.join(".std/version.cpp");
+    std::fs::create_dir_all(directory.join(".std"))
+        .and_then(|()| std::fs::write(&source, STL_PROBE))
+        .map_err(|e| format!("{source}: {e}"))?;
+    query(runner, argv, &["/E", ".std/version.cpp"])
+}
+
+/// Microsoft's STL keeps its module sources beside its headers. Start from
+/// the header the compile reads, so that both come from one toolset.
+fn discover_stl(
+    standard: LanguageStandard,
+    argv: &[String],
+    directory: &Utf8Path,
+    runner: &dyn ToolRunner,
+) -> Result<StdModule, String> {
+    let probe = stl_headers(argv, directory, runner)
+        .map_err(|e| format!("cannot inspect the selected C++ library's <version> header: {e}"))?;
+    compatible(
+        ModuleFormat::Msvc,
+        standard,
+        false,
+        &Headers::read_stl(&probe.stdout),
+    )?;
+    let header = version_header(&probe.stdout)
+        .ok_or("`cl.exe` does not report the path of the <version> header")?;
+    let modules = header.with_file_name("../modules");
+    let metadata = canonical(&modules.join("modules.json"))
+        .map_err(|e| format!("Microsoft's STL is installed without its module sources: {e}"))?;
+    let json = std::fs::read_to_string(&metadata).map_err(|e| format!("{metadata}: {e}"))?;
+    let entries: StlMetadata =
+        serde_json::from_str(&json).map_err(|e| format!("{metadata}: {e}"))?;
+    let name = select_stl(&entries).map_err(|e| format!("{metadata}: {e}"))?;
+    let source = canonical(&metadata.with_file_name(name))?;
+    let mut provider = argv.to_vec();
+    cabin_driver::std_module::provider_flags(&mut provider, &[]);
+    // Ninja ignores the headers `cl.exe` reports from Visual Studio's
+    // directories, so the text of the module identifies them.
+    let text = query(runner, &provider, &["/EP", "/TP", source.as_str()])?;
+    let inputs = identity_inputs(
+        &provider,
+        &probe,
+        &probe,
+        (&metadata, &json),
+        &source,
+        &text,
+    )?;
+    let key = serde_json::to_vec(&inputs).expect("strings and UTF-8 paths serialize");
+    Ok(StdModule {
+        identity: Checksum::of_bytes(&key),
+        source,
+        system_include_dirs: Vec::new(),
+    })
+}
+
+// The first line of a file follows `#line 1 "path"`, with each backslash
+// of the path doubled.
+fn version_header(output: &str) -> Option<Utf8PathBuf> {
+    output.lines().find_map(|line| {
+        let path = line.strip_prefix("#line 1 \"")?.strip_suffix('"')?;
+        let path = Utf8PathBuf::from(path.replace(r"\\", r"\"));
+        path.file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("version"))
+            .then_some(path)
+    })
 }
 
 /// Check an ordinary C++ compile in a link that takes a standard module.
 /// Pass its own probe arguments: a header its flags name may need its
 /// include directories. The ordinary source may have an older language mode than the importer.
 pub fn standard_runtime(format: ModuleFormat, argv: &[String], directory: &Utf8Path) -> bool {
+    if matches!(format, ModuleFormat::Msvc) {
+        return stl_headers(argv, directory, &ClProbe(directory))
+            .is_ok_and(|output| matching_library(format, &Headers::read_stl(&output.stdout)));
+    }
     query(
         &VersionProbe(directory),
         argv,
@@ -177,7 +303,10 @@ fn query(runner: &dyn ToolRunner, argv: &[String], options: &[&str]) -> Result<R
         .map_err(|e| e.to_string())?;
     checked(output).map_err(|output| {
         // The reason of a failed `-v` query follows its whole trace.
-        let errors: Vec<_> = output.lines().filter(|l| l.contains("error:")).collect();
+        let errors: Vec<_> = output
+            .lines()
+            .filter(|l| l.contains("error:") || l.contains("error C"))
+            .collect();
         let reason = if errors.is_empty() {
             output.trim().to_owned()
         } else {
@@ -237,6 +366,9 @@ struct Headers {
     gcc: u32,
     libcxx: u32,
     libstdcxx: u32,
+    /// Microsoft's STL, and the version of its `std` module in this mode.
+    stl: u32,
+    stl_module: u32,
 }
 
 impl Headers {
@@ -266,6 +398,34 @@ impl Headers {
             gcc: number("__GNUC__"),
             libcxx: number("_LIBCPP_VERSION"),
             libstdcxx: number("_GLIBCXX_RELEASE"),
+            stl: 0,
+            stl_module: 0,
+        }
+    }
+
+    // `cl.exe` has no GNU mode, so its modes are all strict.
+    fn read_stl(output: &str) -> Self {
+        let number = |name: &str| {
+            output
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix(name)?
+                        .trim()
+                        .trim_end_matches('L')
+                        .parse()
+                        .ok()
+                })
+                .unwrap_or(0)
+        };
+        Self {
+            cplusplus: number("cabin_mode "),
+            strict: true,
+            clang: (0, 0, 0),
+            gcc: 0,
+            libcxx: 0,
+            libstdcxx: 0,
+            stl: number("cabin_library "),
+            stl_module: number("cabin_module "),
         }
     }
 }
@@ -368,7 +528,7 @@ fn metadata_queries(format: ModuleFormat) -> (
         ])),
         ModuleFormat::Gcc => Ok((Some("-fmodules-ts"), &["-print-file-name=libstdc++.modules.json"])),
         ModuleFormat::ClangCl => Err("`import std;` is unsupported with clang-cl"),
-        ModuleFormat::Msvc => Err("`import std;` requires LLVM Clang with libc++ or GCC with libstdc++"),
+        ModuleFormat::Msvc => Err("`cl.exe` cannot look up a file by name"),
     }
 }
 
@@ -414,15 +574,46 @@ fn select(metadata: &Metadata) -> (result: Result<&Module, &'static str>)
     }
 }
 
+/// The one module source of `std` itself. The metadata names each file
+/// after its module.
+fn select_stl(metadata: &StlMetadata) -> (result: Result<&Utf8PathBuf, &'static str>)
+    ensures
+        result is Ok <==> metadata.version == 1 && metadata.revision == 0
+            && metadata.library@ == "microsoft/STL"@
+            && exists|i: int| 0 <= i < metadata.module_sources@.len()
+                && path_text(#[trigger] metadata.module_sources@[i]) == "std.ixx"@,
+        result matches Ok(path) ==> path_text(*path) == "std.ixx"@
+            && metadata.module_sources@.contains(*path),
+{
+    if metadata.version != 1 || metadata.revision != 0 || metadata.library.as_str() != "microsoft/STL" {
+        return Err("unsupported standard module metadata (expected version 1, revision 0 of microsoft/STL)");
+    }
+    for path in iter: &metadata.module_sources
+        invariant
+            metadata.version == 1 && metadata.revision == 0,
+            metadata.library@ == "microsoft/STL"@,
+            forall|i: int| 0 <= i < iter.index() ==>
+                path_text(#[trigger] metadata.module_sources@[i]) != "std.ixx"@,
+    {
+        assert(metadata.module_sources@[iter.index()] == *path);
+        if path_str(path) == "std.ixx" {
+            return Ok(path);
+        }
+    }
+    Err("no `std.ixx` module source")
+}
+
 /// Each compiler takes the library of its own release: libc++ from 18,
-/// libstdc++ from 15, the first to install the module.
+/// libstdc++ from 15, the first to install the module. Microsoft's STL
+/// itself refuses a `cl.exe` that is too old for it.
 spec fn own_library(format: ModuleFormat, headers: Headers) -> bool {
     match format {
         ModuleFormat::Clang => headers.clang.0 >= 18
             && headers.libcxx / 10000 == headers.clang.0 && headers.libstdcxx == 0,
         ModuleFormat::Gcc => headers.gcc >= 15
             && headers.libstdcxx == headers.gcc && headers.libcxx == 0,
-        _ => false,
+        ModuleFormat::Msvc => headers.stl > 0,
+        ModuleFormat::ClangCl => false,
     }
 }
 
@@ -434,7 +625,8 @@ fn matching_library(format: ModuleFormat, headers: &Headers) -> (selected: bool)
             && headers.libcxx / 10000 == headers.clang.0 && headers.libstdcxx == 0,
         ModuleFormat::Gcc => headers.gcc >= 15
             && headers.libstdcxx == headers.gcc && headers.libcxx == 0,
-        ModuleFormat::ClangCl | ModuleFormat::Msvc => false,
+        ModuleFormat::Msvc => headers.stl > 0,
+        ModuleFormat::ClangCl => false,
     }
 }
 
@@ -448,6 +640,7 @@ fn compatible(
             &&& own_library(format, *headers)
             &&& format is Clang && headers.clang.0 == 18 ==>
                 headers.clang.1 > 1 || (headers.clang.1 == 1 && headers.clang.2 >= 2)
+            &&& format is Msvc ==> headers.stl_module > 0
             &&& gnu != headers.strict
             &&& match standard {
                 LanguageStandard::Cxx(CxxStandard::Cxx20) => headers.cplusplus == 202_002,
@@ -470,6 +663,11 @@ fn compatible(
     if matches!(format, ModuleFormat::Gcc) {
         return if selected { Ok(()) } else {
             Err("`import std;` needs GCC 15 or later and the libstdc++ headers of the same release. Check the flags that select headers")
+        };
+    }
+    if matches!(format, ModuleFormat::Msvc) {
+        return if selected && headers.stl_module > 0 { Ok(()) } else {
+            Err("`import std;` needs Microsoft's STL of Visual Studio 2022 17.8 or later. Check the flags that select headers")
         };
     }
     // The 18.1.2 minimum applies to Clang. libc++ 18 reports 180100
@@ -576,6 +774,88 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("unsupported with clang-cl"));
+    }
+
+    /// `cl.exe` with the STL headers in `include`.
+    struct Cl<'a> {
+        include: &'a Utf8Path,
+        values: &'a str,
+        text: &'a str,
+    }
+
+    impl ToolRunner for Cl<'_> {
+        fn run(&self, path: &Path, args: &[&str]) -> Result<RunOutput, RunError> {
+            assert_eq!(path, Path::new("cl"));
+            let stdout = match args {
+                ["/std:c++20", "/E", source] => {
+                    let header = self.include.join("version");
+                    let header = header.as_str().replace('\\', r"\\");
+                    format!(
+                        "#line 1 \"{source}\"\n#line 1 \"{header}\"\n{}",
+                        self.values
+                    )
+                }
+                ["/std:c++20", "-w", "/EP", "/TP", source] => {
+                    assert!(source.ends_with("std.ixx") && !source.starts_with(r"\\?\"));
+                    self.text.to_owned()
+                }
+                _ => panic!("unexpected probe: {args:?}"),
+            };
+            Ok(RunOutput {
+                status: 0,
+                stdout,
+                stderr: String::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn the_stl_module_is_installed_beside_the_selected_headers() {
+        const VALUES: &str = "cabin_mode 202002L\ncabin_library 145\ncabin_module 202207L\n";
+        let tmp = TempDir::new().unwrap();
+        let root = canonical(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
+        let include = root.join("include");
+        tmp.child("include").create_dir_all().unwrap();
+        let argv = ["cl".to_owned(), "/std:c++20".to_owned()];
+        let find = |values: &str, text: &str| {
+            let cl = Cl {
+                include: &include,
+                values,
+                text,
+            };
+            let standard = LanguageStandard::Cxx(CxxStandard::Cxx20);
+            discover_stl(standard, &argv, &root, &cl)
+        };
+        let json = r#"{"version": 1, "revision": 0, "library": "microsoft/STL",
+            "module-sources": ["std.compat.ixx", "std.ixx"]}"#;
+        assert!(
+            find(VALUES, "")
+                .unwrap_err()
+                .contains("without its module sources")
+        );
+        let metadata = tmp.child("modules/modules.json");
+        metadata.write_str(json).unwrap();
+        tmp.child("modules/std.ixx").touch().unwrap();
+        let found = find(VALUES, "one").unwrap();
+        assert_eq!(found.source, root.join("modules/std.ixx"));
+        assert_eq!(found.identity, find(VALUES, "one").unwrap().identity);
+        // Ninja does not see a changed header of the STL.
+        assert_ne!(found.identity, find(VALUES, "two").unwrap().identity);
+        for (old, new) in [
+            ("cabin_mode 202002L", "cabin_mode 202400L"),
+            ("cabin_library 145", "cabin_library _MSVC_STL_VERSION"),
+            ("cabin_module 202207L", "cabin_module __cpp_lib_modules"),
+        ] {
+            assert!(find(&VALUES.replace(old, new), "one").is_err(), "{new}");
+        }
+        for (old, new) in [
+            ("microsoft/STL", "other"),
+            ("\"revision\": 0", "\"revision\": 1"),
+            ("\"std.ixx\"", "\"other.ixx\""),
+        ] {
+            metadata.write_str(&json.replace(old, new)).unwrap();
+            assert!(find(VALUES, "one").is_err(), "{new}");
+        }
     }
 
     #[test]

@@ -1246,16 +1246,18 @@ fn emit_actions(
                     std_module::validate(&standard_violations[first_violation..], &ps.object)?;
                     let support = req.modules.as_ref().map_err(|_| {
                         unsupported(
-                            "`import std;` needs GCC 15 or later, or LLVM Clang 18.1.2 or later (not \
-                             Apple Clang) with matching libc++ and `clang-scan-deps` installed beside \
-                             the compiler",
+                            "`import std;` needs GCC 15 or later, MSVC of Visual Studio 2022 17.8 or \
+                             later, or LLVM Clang 18.1.2 or later (not Apple Clang) with matching \
+                             libc++ and `clang-scan-deps` installed beside the compiler",
                         )
                     })?;
                     let shared = cabin_driver::std_module::settings(
+                        req.dialect,
                         compile.clone(),
                         req.dialect == Dialect::GnuLike && !windows,
                     );
-                    let command = cabin_driver::lower::gnu_probe_argv(&shared);
+                    let command = cabin_driver::lower::probe_argv(req.dialect, &shared)
+                        .ok_or_else(|| unsupported("the compiler has no flag for this C++ mode"))?;
                     let provider = if let Some(known) = std_modules.get(&command) {
                         known.clone()
                     } else {
@@ -1286,8 +1288,9 @@ fn emit_actions(
                     .map_err(|path| BuildError::ModuleMapPath { path })?;
                     std_object = Some(object);
                 }
-                let command = cabin_driver::lower::gnu_probe_argv(&compile);
-                if !commands.contains(&command) {
+                if let Some(command) = cabin_driver::lower::probe_argv(req.dialect, &compile)
+                    && !commands.contains(&command)
+                {
                     commands.push(command);
                 }
             }

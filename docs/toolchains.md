@@ -544,7 +544,8 @@ and without the module's extra include directories. Use headers and module sourc
 the same installation. Matching macros alone cannot tell whether those directories
 override other headers such as `<vector>`. Cabin also asks the compiler which headers
 the module uses, so adding a header earlier in the search path can rebuild `std` even
-when the old header hasn't changed.
+when the old header hasn't changed. With `cl.exe`, Cabin reads the module's preprocessed text
+instead, because Ninja does not track headers in Visual Studio's directories.
 
 ## Build configuration fingerprint
 
