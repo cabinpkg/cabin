@@ -5,7 +5,7 @@
 //! specific [`crate::Dialect`].  Nothing here names a compiler flag:
 //! the IR records *intent* (optimization level, debug info, defines,
 //! include directories, the source language) and each dialect spells
-//! it (`-O2` vs `/O2`, `-c` vs `/c`, …).  A new dialect is added in
+//! it (`-O2` vs `/O2`, `-o` vs `/Fo`, …).  A new dialect is added in
 //! [`crate::lower()`] without this IR changing.
 
 use crate::trusted::path_str;

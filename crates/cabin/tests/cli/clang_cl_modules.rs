@@ -173,16 +173,12 @@ int main() { printf("%d %d\n", greet(), part()); }
         .success()
         .stdout(predicate::str::contains("ninja: no work to do."));
     // Windows has no `run-clang-tidy`. Read the database `cabin tidy` wrote
-    // with the real clang-tidy instead. It keeps `/c`, which Clang reports as
-    // unused and `/WX` would make an error.
+    // with the real clang-tidy instead. With `/WX`, it refuses unused arguments.
     app(&["tidy"]).success();
     Command::new(driver.with_file_name("clang-tidy.exe"))
         .current_dir(&dir)
         .args(["-p", "build/dev", "--checks=-*,clang-analyzer-core.*"])
-        .args([
-            "--extra-arg=-Wno-unused-command-line-argument",
-            "src/main.cc",
-        ])
+        .arg("src/main.cc")
         .assert()
         .success();
     write(&dir, "src/choice.h", "#define VALUE 3\n");

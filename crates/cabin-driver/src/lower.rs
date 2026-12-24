@@ -1082,7 +1082,7 @@ pub open spec fn msvc_compile_mode_words(compile: CompileAction) -> Seq<Seq<char
             "/TP"@, path_text(compile.source), "/Fo"@ + path_text(compile.object),
             "/scanDependencies"@, path_text(report),
         ],
-        CompileMode::Object | CompileMode::Precompile(_) | CompileMode::Scan { .. } => seq!["/c"@] + (if
+        CompileMode::Object | CompileMode::Precompile(_) | CompileMode::Scan { .. } => seq!["-c"@] + (if
             compile.modules matches Some(m) && m.interface is Some {
             seq![if compile.clang_cl { "-xc++-module"@ } else { "/TP"@ }, path_text(compile.source)]
         } else {
@@ -3526,7 +3526,9 @@ fn msvc_compile_mode(compile: &CompileAction) -> (command: Vec<String>)
             push_word(&mut command, path_string(report));
         }
         CompileMode::Object | CompileMode::Precompile(_) | CompileMode::Scan { .. } => {
-            push_word(&mut command, "/c".to_owned());
+            // clang-tidy drops `-c` from the compile database. It keeps
+            // `/c`, which `/WX` makes an error because nothing uses it.
+            push_word(&mut command, "-c".to_owned());
             if matches!(&compile.modules, Some(m) if m.interface.is_some()) {
                 let language = if compile.clang_cl { "-xc++-module" } else { "/TP" };
                 push_word(&mut command, language.to_owned());
@@ -5063,8 +5065,8 @@ mod tests {
         assert_eq!(edge.command[1], "@C:/build/main.obj.modmap");
         assert_eq!(edge.implicit_inputs, ["C:/build/main.obj.modmap"]);
         assert_eq!(
-            tail_from(&edge.command, "/c"),
-            ["/c", "/TP", "C:/src/my lib.cppm", "/FoC:/build/main.obj"]
+            tail_from(&edge.command, "-c"),
+            ["-c", "/TP", "C:/src/my lib.cppm", "/FoC:/build/main.obj"]
         );
         assert_eq!(
             compile.products_for(Dialect::Msvc, false)[1].as_str(),
@@ -5156,7 +5158,7 @@ mod tests {
                 "/external:I",
                 "C:/dep/include",
                 "/W4",
-                "/c",
+                "-c",
                 "/TpC:/src/main.cc",
                 "/FoC:/build/main.obj",
             ])
@@ -5276,7 +5278,7 @@ mod tests {
                 "/FI/abs/src/pch.h",
                 "/FpC:/build/pch.pch",
                 "/W4",
-                "/c",
+                "-c",
                 "/TpC:/build/pch.cpp",
                 "/FoC:/build/pch.obj"
             ])
@@ -5293,7 +5295,7 @@ mod tests {
                 "/FI/abs/src/pch.h",
                 "/FpC:/build/pch.pch",
                 "/W4",
-                "/c",
+                "-c",
                 "/TpC:/src/main.cc",
                 "/FoC:/build/main.obj",
             ]),

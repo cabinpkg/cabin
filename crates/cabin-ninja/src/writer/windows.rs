@@ -63,7 +63,7 @@ spec fn invocation(c: CompileAction) -> bool {
     let argv = compile_argv_words(Dialect::Msvc, c);
     let n = argv.len();
     &&& n >= 4 && argv[0] == path_text(c.compiler)
-    &&& argv[n - 3] == "/c"@
+    &&& argv[n - 3] == "-c"@
     &&& argv[n - 2] == (if c.standard is C { "/Tc"@ } else { "/Tp"@ }) + path_text(c.source)
     &&& argv[n - 1] == "/Fo"@ + path_text(c.object)
 }
