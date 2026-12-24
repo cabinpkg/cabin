@@ -381,6 +381,7 @@ mod tests {
             instruction_sets: std::collections::BTreeMap::new(),
             fp_contract: None,
             float_store: false,
+            strict_aliasing: true,
             objc_arc: false,
             header_units: std::collections::BTreeMap::new(),
             pch: cabin_core::PrecompiledHeaders::default(),

@@ -411,6 +411,8 @@ pub(crate) struct RawTarget {
     pub(crate) fp_contract: Option<cabin_core::FpContract>,
     #[serde(default, rename = "float-store")]
     pub(crate) float_store: bool,
+    #[serde(rename = "strict-aliasing")]
+    pub(crate) strict_aliasing: Option<bool>,
     #[serde(default, rename = "objc-arc")]
     pub(crate) objc_arc: bool,
     #[serde(default, rename = "header-units")]

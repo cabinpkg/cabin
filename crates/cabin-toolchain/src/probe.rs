@@ -447,6 +447,7 @@ mod tests {
                 instruction_sets: Vec::new(),
                 fp_contract: None,
                 float_store: false,
+                strict_aliasing: true,
                 objc_arc: false,
                 pic: false,
                 dynamic_runtime: false,

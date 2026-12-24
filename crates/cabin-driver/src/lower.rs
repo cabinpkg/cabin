@@ -854,8 +854,8 @@ pub open spec fn fp_contract_off(args: CompileArguments) -> bool {
 }
 
 /// A GNU compile's defines, include directories, system include
-/// directories, instruction sets, floating-point settings and
-/// Objective-C reference counting.
+/// directories, instruction sets, floating-point settings, aliasing
+/// rule and Objective-C reference counting.
 pub open spec fn gnu_compile_include_words(compile: CompileAction) -> Seq<Seq<char>> {
     let args = compile.arguments;
     wrapped("-D"@, words(args.defines@), ""@) + grouped(seq!["-I"@], texts(args.include_dirs@))
@@ -864,7 +864,10 @@ pub open spec fn gnu_compile_include_words(compile: CompileAction) -> Seq<Seq<ch
     ) + flag_if(fp_contract_off(args), "-ffp-contract=off"@) + flag_if(
         args.float_store,
         "-ffloat-store"@,
-    ) + flag_if(args.objc_arc, "-fobjc-arc"@)
+    ) + flag_if(!args.strict_aliasing, "-fno-strict-aliasing"@) + flag_if(
+        args.objc_arc,
+        "-fobjc-arc"@,
+    )
 }
 
 /// The compiler runs on the host, even for a cross build.
@@ -2205,10 +2208,10 @@ pub proof fn lemma_gnu_compile_order(compile: CompileAction)
     lemma_command_run(Dialect::GnuLike, compile, head + dep + include, tail, seq![]);
 }
 
-/// `-ffp-contract=off`, `-ffloat-store` and `-fobjc-arc` follow the
-/// instruction sets in this order, at the end of the include words,
-/// ahead of the precompiled header and the flags a user adds, which win
-/// where they disagree.
+/// `-ffp-contract=off`, `-ffloat-store`, `-fno-strict-aliasing` and
+/// `-fobjc-arc` follow the instruction sets in this order, at the end of
+/// the include words, ahead of the precompiled header and the flags a
+/// user adds, which win where they disagree.
 pub proof fn lemma_gnu_compile_fp_contract(compile: CompileAction)
     ensures
         has_run(
@@ -2217,6 +2220,9 @@ pub proof fn lemma_gnu_compile_fp_contract(compile: CompileAction)
                 fp_contract_off(compile.arguments),
                 "-ffp-contract=off"@,
             ) + flag_if(compile.arguments.float_store, "-ffloat-store"@) + flag_if(
+                !compile.arguments.strict_aliasing,
+                "-fno-strict-aliasing"@,
+            ) + flag_if(
                 compile.arguments.objc_arc,
                 "-fobjc-arc"@,
             ) + pch_option_words(
@@ -2238,6 +2244,9 @@ pub proof fn lemma_gnu_compile_fp_contract(compile: CompileAction)
     let pre = gnu_compile_head_words(compile) + gnu_compile_dep_words(compile) + dirs;
     let run = isa_words(args.instruction_sets@) + flag_if(fp_contract_off(args), "-ffp-contract=off"@)
         + flag_if(args.float_store, "-ffloat-store"@) + flag_if(
+        !args.strict_aliasing,
+        "-fno-strict-aliasing"@,
+    ) + flag_if(
         args.objc_arc,
         "-fobjc-arc"@,
     ) + pch_option_words(
@@ -3077,7 +3086,8 @@ fn gnu_compile_deps(compile: &CompileAction) -> (command: Vec<String>)
 }
 
 /// Defines, includes, system includes, instruction sets, floating-point
-/// settings and Objective-C reference counting of a GNU compile.
+/// settings, aliasing rule and Objective-C reference counting of a GNU
+/// compile.
 fn gnu_compile_includes(compile: &CompileAction) -> (command: Vec<String>)
     ensures
         words(command@) =~= gnu_compile_include_words(*compile),
@@ -3096,6 +3106,9 @@ fn gnu_compile_includes(compile: &CompileAction) -> (command: Vec<String>)
     }
     if args.float_store {
         push_word(&mut command, "-ffloat-store".to_owned());
+    }
+    if !args.strict_aliasing {
+        push_word(&mut command, "-fno-strict-aliasing".to_owned());
     }
     if args.objc_arc {
         push_word(&mut command, "-fobjc-arc".to_owned());
@@ -3876,6 +3889,7 @@ mod tests {
                 instruction_sets: vec![],
                 fp_contract: None,
                 float_store: false,
+                strict_aliasing: true,
                 objc_arc: false,
                 pic: false,
                 dynamic_runtime: false,
@@ -4445,11 +4459,11 @@ mod tests {
         }
     }
 
-    /// `-ffloat-store` and then `-fobjc-arc` follow `-ffp-contract=off`, ahead of the user's
-    /// flags, in a build and a check alike; the MSVC dialect has no
-    /// spelling for it.
+    /// `-ffloat-store`, `-fno-strict-aliasing` and `-fobjc-arc` follow
+    /// `-ffp-contract=off`, ahead of the user's flags, in a build and a
+    /// check alike; the MSVC dialect spells none of the three.
     #[test]
-    fn float_store_and_objc_arc_lower_after_fp_contract() {
+    fn typed_settings_lower_after_fp_contract() {
         for mode in [
             CompileMode::Object,
             CompileMode::SyntaxOnly {
@@ -4468,18 +4482,26 @@ mod tests {
                 argv[at + 1..at + 4],
                 ["-ffp-contract=off", "-ffloat-store", "-Wall"]
             );
+            compile.arguments.strict_aliasing = false;
             compile.arguments.objc_arc = true;
             let argv = compile_argv(Dialect::GnuLike, &compile);
             assert_eq!(
-                argv[at + 2..at + 5],
-                ["-ffloat-store", "-fobjc-arc", "-Wall"]
+                argv[at + 2..at + 6],
+                [
+                    "-ffloat-store",
+                    "-fno-strict-aliasing",
+                    "-fobjc-arc",
+                    "-Wall"
+                ]
             );
             compile.clang_cl = true;
             let argv = compile_argv(Dialect::Msvc, &compile);
             assert!(
                 !argv
                     .iter()
-                    .any(|arg| arg.contains("float-store") || arg.contains("objc-arc")),
+                    .any(|arg| ["float-store", "aliasing", "objc-arc"]
+                        .iter()
+                        .any(|word| arg.contains(word))),
                 "{argv:?}"
             );
         }
@@ -5049,6 +5071,7 @@ mod tests {
                 instruction_sets: vec![],
                 fp_contract: None,
                 float_store: false,
+                strict_aliasing: true,
                 objc_arc: false,
                 pic: false,
                 dynamic_runtime: false,

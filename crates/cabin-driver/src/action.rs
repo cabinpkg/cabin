@@ -665,6 +665,11 @@ pub struct CompileArguments {
     /// when the target `arch` is `x86`, whose x87 registers hold more
     /// precision than a `double`; the MSVC dialect ignores it.
     pub float_store: bool,
+    /// Optimize on the assumption that no two pointers of unrelated
+    /// types address the same object; `false` is spelled
+    /// `-fno-strict-aliasing`.  The MSVC dialect ignores it: `cl.exe`
+    /// and `clang-cl` make no such assumption by default.
+    pub strict_aliasing: bool,
     /// Count Objective-C references automatically (`objc-arc = true`),
     /// spelled `-fobjc-arc`.  The planner sets it only for an
     /// Objective-C or Objective-C++ source; the MSVC dialect ignores it.

@@ -1212,6 +1212,12 @@ pub struct Target {
     /// compiles.
     #[serde(default, skip_serializing_if = "is_false")]
     pub float_store: bool,
+    /// Whether the target's own compiles, Objective-C and
+    /// Objective-C++ included, may assume that no two pointers of
+    /// unrelated types address the same object, as the languages allow.
+    /// Never reaches a consumer's compiles.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub strict_aliasing: bool,
     /// Whether the target's own Objective-C and Objective-C++ compiles
     /// use automatic reference counting.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -2602,6 +2608,7 @@ mod tests {
             instruction_sets: BTreeMap::new(),
             fp_contract: None,
             float_store: false,
+            strict_aliasing: true,
             objc_arc: false,
             header_units: BTreeMap::new(),
             pch: crate::PrecompiledHeaders::default(),

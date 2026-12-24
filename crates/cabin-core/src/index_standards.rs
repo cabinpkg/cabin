@@ -415,6 +415,7 @@ mod tests {
             instruction_sets: BTreeMap::new(),
             fp_contract: None,
             float_store: false,
+            strict_aliasing: true,
             objc_arc: false,
             header_units: BTreeMap::new(),
             pch: crate::PrecompiledHeaders::default(),
