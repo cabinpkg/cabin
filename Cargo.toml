@@ -85,14 +85,16 @@ object = { version = "0.41", default-features = false, features = [
   "read_core",
   "std",
 ] }
-# Platform credential stores only; the Linux secret-service backend
-# vendors its D-Bus client so builds need no system libdbus.
+# macOS and Windows only.
 keyring = { version = "3", default-features = false, features = [
   "apple-native",
   "windows-native",
-  "sync-secret-service",
-  "vendored",
 ] }
+# Linux and the other Unixes. Pure Rust: release binaries link no libdbus,
+# whose license terms would come with it.
+secret-service = { version = "6", features = ["crypto-rust"] }
+zbus = { version = "6", default-features = false, features = ["default-rt"] }
+zruntime = { version = "0.2", default-features = false, features = ["helper"] }
 libc = "0.2"
 clap_complete = "4"
 clap_mangen = "0.3"
