@@ -54,6 +54,13 @@ Cabin's macOS CI is supported by GetMac's
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Security
+
+See [SECURITY.md](SECURITY.md).
+
+Cabin is regularly scanned by Anthropic's
+[OSS Scanner](https://red.anthropic.com/oss-scanner/).
+
 ## License
 
 Cabin is licensed under the terms of the Apache License version 2.0.
