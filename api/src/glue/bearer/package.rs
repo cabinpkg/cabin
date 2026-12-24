@@ -14,7 +14,7 @@ use crate::glue::{
     CountRecord, MAX_MUTATION_BODY_BYTES, bounded_body, bucket_from_columns, changed_rows,
     consume_one, error_body_response, error_response, error_response_with_code,
     governor_refusal_response, iso8601_from_ms, js_int, json_response_with_status, non_negative,
-    now_epoch_ms, now_iso8601, write_gate,
+    now_epoch_ms, now_iso8601, unauthorized, write_gate,
 };
 use crate::governor::{OpPool, secs_to_next_utc_day};
 use crate::governor_client::{self, Gate};
@@ -131,6 +131,7 @@ pub(super) async fn publish_response(
     let (now, day_prefix) = clock()?;
     let preflight = Preflight {
         user_id: auth.user_id,
+        token_id: &auth.token_id,
         shared_class: quota::shared_class(&auth.quota_class),
         scope,
         name,
@@ -238,6 +239,32 @@ async fn is_scope_member(db: &D1Database, scope: &str, user_id: i64) -> worker::
     Ok(membership.n > 0)
 }
 
+/// The refusal for a guarded write that changed nothing because the
+/// token is no longer live at `now` or the user no longer a member of
+/// `scope`; `None` while both hold.
+async fn lapsed_authority(
+    env: &Env,
+    db: &D1Database,
+    token_id: &str,
+    scope: &str,
+    user_id: i64,
+    now: &str,
+) -> worker::Result<Option<Response>> {
+    let token: CountRecord = db
+        .prepare(sql::LIVE_TOKEN)
+        .bind(&[token_id.into(), now.into()])?
+        .first(None)
+        .await?
+        .ok_or_else(|| worker::Error::RustError("empty COUNT(*) result".to_owned()))?;
+    if token.n == 0 {
+        return unauthorized(env).map(Some);
+    }
+    if !is_scope_member(db, scope, user_id).await? {
+        return error_response(403, error::SCOPE_MEMBERSHIP_REQUIRED).map(Some);
+    }
+    Ok(None)
+}
+
 /// `PATCH /api/v1/packages/<scope>/<name>/<version>/yank`
 /// (`docs/remote-registry.md`, "Yank"): idempotent, and the row's
 /// `yanked` column is the single home of yank state - the read path
@@ -302,6 +329,7 @@ pub(super) async fn yank_response(
             quota::SCOPE_GRANT_MAILS_PER_DAY.into(),
             js_int(auth.user_id),
             quota::SCOPE_UNYANK_MAILS_PER_DAY.into(),
+            auth.token_id.as_str().into(),
         ])?];
         batch.extend(document_changed(db, scope, name, &now)?);
         batch.push(db.prepare(sql::NOTIFY_VERSION_YANK).bind(&[
@@ -328,6 +356,11 @@ pub(super) async fn yank_response(
             .first()
             .is_some_and(|after| (after.yanked != 0) != yanked)
         {
+            if let Some(refused) =
+                lapsed_authority(env, db, &auth.token_id, scope, auth.user_id, &now).await?
+            {
+                return Ok(refused);
+            }
             return denial_response(
                 env,
                 &quota::SCOPE_RATE_LIMITED,
@@ -624,7 +657,15 @@ async fn admit_and_store(
         return Ok(Some(refused));
     }
     if !admit_upload(db, preflight, request, admit).await? {
-        return Ok(None);
+        return lapsed_authority(
+            env,
+            db,
+            preflight.token_id,
+            scope,
+            preflight.user_id,
+            preflight.now,
+        )
+        .await;
     }
     let stored_at = store(
         env,
@@ -812,6 +853,7 @@ fn gate_binds(
         }
         Admit::Resume => {}
     }
+    gate.push(preflight.token_id.into());
     gate
 }
 
@@ -983,6 +1025,8 @@ async fn cas_bucket(
 #[derive(Clone, Copy)]
 struct Preflight<'a> {
     user_id: i64,
+    /// The token the request authenticated with.
+    token_id: &'a str,
     /// The shared allowance the token's class is charged to.
     shared_class: &'static str,
     scope: &'a str,

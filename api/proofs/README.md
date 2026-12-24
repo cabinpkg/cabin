@@ -309,7 +309,9 @@ their outcomes as given.
   the package's daily revisions are further conjuncts of the same gate
   (`tests/sql_validation/admission.rs` checks each, and that a gate
   changing no row leaves every later statement of its batch changing
-  none).
+  none). The conjuncts on the request's token and the publisher's
+  membership are not modeled either, like credentials and membership:
+  they only narrow the gates.
 - Everything that ends a publish before its admission - the write gate,
   scope membership, rate limiting, the size check, the quota preflight,
   a governor refusal, a lost gate, every `200` no-op and `409` - writes

@@ -11,8 +11,8 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 
 use crate::common::{
-    Limits, Op, admit_new, batch, confirm, count, fresh_upload_id, migrated_connection, resolve,
-    rows, seed_scope_collision, sign_in, verify_beta,
+    Limits, Op, admit_new, authorize, batch, confirm, count, fresh_upload_id, migrated_connection,
+    resolve, rows, seed_scope_collision, sign_in, sign_in_session, verify_beta,
 };
 
 /// The time `minutes` after the first pass, as the cron's clock writes it.
@@ -179,6 +179,8 @@ fn limit() -> Value {
 fn set_yanked(conn: &Connection, scope: &str, yanked: bool, user: i64, minutes: u32) -> Vec<usize> {
     let package = || vec![text(scope), text("pkg")];
     let flag = || Value::Real(f64::from(u8::from(yanked)));
+    #[allow(clippy::cast_precision_loss)]
+    let token = authorize(conn, user as f64, scope, &at(minutes));
     batch(
         conn,
         vec![
@@ -193,6 +195,7 @@ fn set_yanked(conn: &Connection, scope: &str, yanked: bool, user: i64, minutes: 
                         limit(),
                         real(user),
                         Value::Real(f64::from(SCOPE_UNYANK_MAILS_PER_DAY)),
+                        text(&token),
                     ],
                 ]
                 .concat(),
@@ -227,6 +230,7 @@ fn change_member(
     by: i64,
     minutes: u32,
 ) -> Vec<usize> {
+    let session = sign_in_session(conn, by);
     let change = match role {
         Some(role) => (
             sql::ADD_SCOPE_MEMBER,
@@ -236,9 +240,20 @@ fn change_member(
                 text(role),
                 text(&at(minutes)),
                 limit(),
+                real(by),
+                text(&session),
             ],
         ),
-        None => (sql::REMOVE_SCOPE_MEMBER, vec![text("fmtlib"), real(member)]),
+        None => (
+            sql::REMOVE_SCOPE_MEMBER,
+            vec![
+                text("fmtlib"),
+                real(member),
+                real(by),
+                text(&session),
+                text(&at(minutes)),
+            ],
+        ),
     };
     let mail = (
         sql::NOTIFY_MEMBERSHIP,

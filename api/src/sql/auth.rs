@@ -30,6 +30,13 @@ statements! {
          WHERE t.token_hash = ?1 AND t.revoked_at IS NULL \
          AND t.created_at <= ?2 AND t.expires_at > ?2";
 
+    /// Whether token `?1` is still neither revoked nor expired at `?2`:
+    /// what a write that changed nothing asks before it names another
+    /// reason.
+    LIVE_TOKEN =
+        "SELECT COUNT(*) AS n FROM tokens \
+         WHERE id = ?1 AND revoked_at IS NULL AND expires_at > ?2";
+
     /// Records an authentication at `?1` as the token's last use, only
     /// while the stored use is missing or no later than the cutoff `?3`
     /// (`?1` minus `crate::auth::LAST_USED_INTERVAL_MS`). The glue

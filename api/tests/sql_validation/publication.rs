@@ -7,7 +7,9 @@ use cabin_api_worker::{publication, sql, verify};
 use rusqlite::Connection;
 use rusqlite::types::Value;
 
-use crate::common::{batch, migrated_connection, rows, seed_scope_collision, sweep, verify_beta};
+use crate::common::{
+    authorize, batch, migrated_connection, rows, seed_scope_collision, sweep, verify_beta,
+};
 
 const NOW: &str = "2026-07-16T00:00:00.000Z";
 /// The seed rows' `published_at`.
@@ -202,6 +204,7 @@ fn yank(conn: &Connection, yanked: f64) -> Vec<usize> {
         30.0.into(),
         2.0.into(),
         90.0.into(),
+        text(&authorize(conn, 2.0, "alpha", "2026-07-16T00:00:00.000Z")),
     ];
     change(conn, sql::SET_VERSION_YANKED, values, "alpha")
 }

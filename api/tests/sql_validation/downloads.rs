@@ -3,7 +3,7 @@
 
 use cabin_api_worker::sql;
 
-use crate::common::{archive_verified, migrated_connection, seed_scope_collision};
+use crate::common::{archive_verified, authorize, migrated_connection, seed_scope_collision};
 
 /// The download counter's guard lives inside the statement: `prepare`
 /// cannot check that only verified rows count or that the increment
@@ -49,6 +49,7 @@ fn download_counting_is_verified_only_and_scope_isolated() {
     assert_eq!(downloads("beta"), 0);
 
     // Yanked versions stay downloadable and keep counting.
+    let token = authorize(&conn, 2.0, "alpha", "2026-07-16T00:00:00.000Z");
     conn.execute(
         sql::SET_VERSION_YANKED,
         rusqlite::params![
@@ -59,7 +60,8 @@ fn download_counting_is_verified_only_and_scope_isolated() {
             "2026-07-16T00:00:00.000Z",
             30,
             2,
-            90
+            90,
+            token
         ],
     )
     .expect("yank alpha");

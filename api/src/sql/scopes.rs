@@ -99,21 +99,32 @@ statements! {
     /// [`NOTIFY_MEMBERSHIP`](super::notifications::NOTIFY_MEMBERSHIP)
     /// records them in this statement's batch, under an event that
     /// begins with the scope and the time, so no concurrent request
-    /// passes the bound.
+    /// passes the bound. Nothing is added either unless `?6` is still
+    /// an owner and its browser session `?7` still stands at `?4`.
     ADD_SCOPE_MEMBER =
         "INSERT OR IGNORE INTO scope_members (scope_name, user_id, role) \
          SELECT ?1, ?2, ?3 \
          WHERE (SELECT COUNT(*) FROM notifications \
                 WHERE kind = 'member_added' \
                 AND event >= ?1 || '@' || substr(?4, 1, 11) \
-                AND event < ?1 || '@' || substr(?4, 1, 10) || 'U') < ?5";
+                AND event < ?1 || '@' || substr(?4, 1, 10) || 'U') < ?5 \
+         AND EXISTS (SELECT 1 FROM scope_members \
+                     WHERE scope_name = ?1 AND user_id = ?6 AND role = 'owner') \
+         AND EXISTS (SELECT 1 FROM browser_sessions \
+                     WHERE id = ?7 AND expires_at > unixepoch(?4))";
 
     /// Removes a member unless that would leave the scope ownerless: the
     /// last-owner rule is enforced inside the statement, so concurrent
-    /// removals cannot race past it.
+    /// removals cannot race past it. Nothing is removed either unless
+    /// `?3` is still an owner and its browser session `?4` still stands
+    /// at `?5`.
     REMOVE_SCOPE_MEMBER =
         "DELETE FROM scope_members WHERE scope_name = ?1 AND user_id = ?2 \
          AND (role != 'owner' OR \
               (SELECT COUNT(*) FROM scope_members \
-               WHERE scope_name = ?1 AND role = 'owner') > 1)";
+               WHERE scope_name = ?1 AND role = 'owner') > 1) \
+         AND EXISTS (SELECT 1 FROM scope_members \
+                     WHERE scope_name = ?1 AND user_id = ?3 AND role = 'owner') \
+         AND EXISTS (SELECT 1 FROM browser_sessions \
+                     WHERE id = ?4 AND expires_at > unixepoch(?5))";
 }

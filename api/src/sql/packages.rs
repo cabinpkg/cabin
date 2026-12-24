@@ -51,7 +51,9 @@ statements! {
     /// [`NOTIFY_VERSION_YANK`](super::notifications::NOTIFY_VERSION_YANK)
     /// records each in this statement's batch, for its account and
     /// under an event that begins with the scope and the time, so no
-    /// concurrent request passes either bound.
+    /// concurrent request passes either bound. Neither applies unless
+    /// token `?9` is still live at `?5` and `?7` is still a member of
+    /// the scope.
     SET_VERSION_YANKED =
         "UPDATE versions SET yanked = ?1 \
          WHERE scope = ?2 AND name = ?3 AND version = ?4 AND yanked != ?1 \
@@ -59,7 +61,10 @@ statements! {
                      FROM notifications \
                      WHERE kind = 'version_unyanked' \
                      AND event >= ?2 || '@' || substr(?5, 1, 11) \
-                     AND event < ?2 || '@' || substr(?5, 1, 10) || 'U'))";
+                     AND event < ?2 || '@' || substr(?5, 1, 10) || 'U')) \
+         AND EXISTS (SELECT 1 FROM tokens WHERE id = ?9 AND revoked_at IS NULL \
+              AND expires_at > ?5) \
+         AND EXISTS (SELECT 1 FROM scope_members WHERE scope_name = ?2 AND user_id = ?7)";
 
     /// The verifier's deterministic work list, filtered by status.
     /// One row per revision: a pending respin lists beside the
