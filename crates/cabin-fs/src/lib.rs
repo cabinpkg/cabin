@@ -13,8 +13,6 @@ pub mod path;
 use std::io::{self, Write as _};
 use std::path::{Component, Path, PathBuf};
 
-use atomic_write_file::AtomicWriteFile;
-
 /// Atomically replace `path` with `contents`.
 ///
 /// The new bytes are staged in a sibling temporary file and only
@@ -27,6 +25,10 @@ use atomic_write_file::AtomicWriteFile;
 /// promise to preserve timestamps, ACLs, xattrs, or ownership.
 /// These limits come from the underlying `atomic-write-file` crate.
 ///
+/// On Unix, a regular file at `path` passes its mode on to its
+/// replacement.  Anything else there does not, so a file that replaces
+/// a symlink gets the mode of a new file: `0o666` less the umask.
+///
 /// # Errors
 /// Returns the [`std::io::Error`] from opening the staging temporary
 /// file (for example when `path`'s parent directory does not exist),
@@ -34,7 +36,16 @@ use atomic_write_file::AtomicWriteFile;
 /// `path`.
 pub fn write_atomic(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
     let path = path.as_ref();
-    let mut file = AtomicWriteFile::open(path)?;
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut options = atomic_write_file::OpenOptions::new();
+    // Only a regular file's mode and owner are carried over; the crate
+    // would take them from whatever entry is at `path`.
+    #[cfg(unix)]
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_file()) {
+        use atomic_write_file::unix::OpenOptionsExt as _;
+        options.preserve_mode(false).preserve_owner(false);
+    }
+    let mut file = options.open(path)?;
     file.write_all(contents.as_ref())?;
     file.commit()?;
     Ok(())
@@ -329,6 +340,35 @@ mod tests {
         assert_eq!(find("plain/missing/deeper"), None);
         assert_eq!(find("plain/link/deeper"), Some(root.join("plain/link")));
         assert!(first_symlink_below(&root, &real).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_gives_a_link_replacement_a_new_files_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = TempDir::new().unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let fresh = dir.path().join("fresh");
+        std::fs::write(&fresh, b"").unwrap();
+        let target = dir.path().join("target");
+        std::fs::write(&target, b"kept").unwrap();
+
+        for (name, destination) in [("link", &target), ("dangling", &dir.path().join("gone"))] {
+            let link = dir.path().join(name);
+            std::os::unix::fs::symlink(destination, &link).unwrap();
+            write_atomic(&link, b"new").unwrap();
+            assert!(
+                std::fs::symlink_metadata(&link).unwrap().is_file(),
+                "{name}"
+            );
+            assert_eq!(mode(&link), mode(&fresh), "{name}");
+        }
+        assert_eq!(std::fs::read(&target).unwrap(), b"kept");
+
+        std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o640)).unwrap();
+        write_atomic(&fresh, b"new").unwrap();
+        assert_eq!(mode(&fresh), 0o640);
     }
 
     #[test]
