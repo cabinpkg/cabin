@@ -102,7 +102,7 @@ statements! {
 
     /// The verifier arm's backing user: the operator identity the
     /// `VERIFIER_BACKING_ACCOUNT_ID` var names, by its immutable
-    /// numeric GitHub id. The baseline migration seeds this identity,
+    /// numeric GitHub id. `0002_accounts.sql` seeds this identity,
     /// so no row means the var and the seed disagree; the refusal
     /// still runs before the jti is consumed, like
     /// [`TRUSTPUB_BACKING_OWNER`]'s unclaimed-scope refusal, so fixing

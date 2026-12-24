@@ -122,7 +122,7 @@ pub fn run(mode: Mode) -> Result<()> {
              \"Data policy\")"
         )),
         "__MISSING__" => Err(refusal(
-            "meta.launched is missing (baseline migration not applied?)",
+            "meta.launched is missing (migrations not applied?)",
         )),
         other => Err(refusal(&format!(
             "meta.launched is '{other}' (expected 'false')"

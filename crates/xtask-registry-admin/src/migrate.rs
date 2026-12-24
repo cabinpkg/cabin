@@ -261,9 +261,8 @@ fn still_hashes_to_the_stamp(applied_files: &[PathBuf], recorded: &[u8]) -> Resu
         "an already-applied migration file was edited in place (the applied
 files no longer hash to the migrations-applied stamp). D1 will NOT
 replay it, and stamping would unblock deploys against a stale live
-schema. Pre-launch, the edited baseline ships through cargo registry-wipe;
-post-launch, write a NEW migration file instead of editing an applied
-one."
+schema. Restore the applied file and write a NEW migration file instead;
+only a pre-launch cargo registry-wipe can carry an edit."
     );
 }
 
@@ -486,9 +485,8 @@ the file, or reset pre-launch via cargo registry-wipe."
             "an already-applied migration file was edited in place (the applied
 files no longer hash to the migrations-applied stamp). D1 will NOT
 replay it, and stamping would unblock deploys against a stale live
-schema. Pre-launch, the edited baseline ships through cargo registry-wipe;
-post-launch, write a NEW migration file instead of editing an applied
-one."
+schema. Restore the applied file and write a NEW migration file instead;
+only a pre-launch cargo registry-wipe can carry an edit."
         );
     }
 

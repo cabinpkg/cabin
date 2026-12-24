@@ -247,9 +247,9 @@ fn remote() -> Result<()> {
     };
 
     // The database now runs exactly the files' content, so the deploy
-    // gate's stamp is refreshed here rather than by hand (the pre-launch
-    // policy edits migrations in place, which is exactly the state the
-    // gate exists to block until a wipe like this one lands it).
+    // gate's stamp is refreshed here rather than by hand (a wipe is the
+    // one way an edited migration ships, and the gate blocks deploys of
+    // such an edit until then).
     step("refreshing the migrations-applied stamp");
     stamp(&root)?;
 
