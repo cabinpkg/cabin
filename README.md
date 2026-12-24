@@ -1,7 +1,5 @@
 # Cabin
 
-[![Builds Powered by GetMac](https://getmac.io/badge.svg)](https://getmac.io)
-
 ![demo](https://cabinpkg.com/demo.gif)
 
 Cabin is an opinionated build and package manager for conventional C/C++ projects.
@@ -47,6 +45,10 @@ with additional financial support from
 
 In 2026, Cabin's development is also supported by Anthropic's
 [Claude for Open Source](https://claude.com/contact-sales/claude-for-oss) program.
+
+Cabin's macOS CI is supported by GetMac's
+[Open Source Plan](https://getmac.io/docs/billing/open-source-plan)
+[![Builds Powered by GetMac](https://getmac.io/badge.svg)](https://getmac.io).
 
 ## Contributing
 
