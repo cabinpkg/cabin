@@ -95,12 +95,12 @@ reservation list, and scope disputes are handled manually by the Cabin
 maintainers.
 
 Package names within a scope are managed by the members of that scope. Scope
-owners can add and remove members, and publishing and yanking are authorized
-by scope membership. If you want to take over a package, we require you to
-first try and contact the members of its scope directly. If they agree, they
-can add you to the scope, or publish the package under a scope you control. If
-the current members are not reachable, the Cabin maintainers may help mediate
-the process.
+owners can invite and remove members, and an invited account joins the scope
+when it accepts. Publishing and yanking are authorized by scope membership. If
+you want to take over a package, we require you to first try and contact the
+members of its scope directly. If they agree, they can invite you to the scope,
+or publish the package under a scope you control. If the current members are not
+reachable, the Cabin maintainers may help mediate the process.
 
 Deleting a published package or version is not possible, in order to keep the
 registry as immutable as possible. If a release should no longer be used, you
