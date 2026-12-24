@@ -199,66 +199,8 @@ fn render_with_inline_limit(
     check_stamp_runner: &Path,
     inline_limit: usize,
 ) -> Result<String, NinjaError> {
-    let (check_command, archive_command) = rule_commands(check_stamp_runner, graph.dialect)?;
-    let (mut out, modules, deps) = write_preamble(&graph.actions, graph.dialect.ninja_deps());
-
-    out.push_str("rule c_check\n  command = ");
-    out.push_str(&check_command);
-    out.push('\n');
-    out.push_str(&deps);
-    out.push_str("  description = $description\n\n");
-
-    out.push_str("rule cxx_check\n  command = ");
-    out.push_str(&check_command);
-    out.push('\n');
-    out.push_str(&deps);
-    out.push_str("  description = $description\n\n");
-
-    // Emitted only when used, so builds without assembly keep their
-    // existing `build.ninja` bytes.
-    if graph
-        .actions
-        .iter()
-        .any(|action| matches!(action, BuildAction::Assemble(_)))
-    {
-        out.push_str("rule assemble\n");
-        out.push_str("  command = $command\n");
-        if let Some(deps) = graph.dialect.assemble_deps() {
-            out.push_str(&deps_lines(deps));
-        }
-        out.push_str("  description = $description\n\n");
-    }
-
-    // Emitted only when used, like `assemble`.  A collation leaves
-    // alone what it would not change (`restat`), so that only the
-    // compiles a changed import concerns run again.
-    if modules {
-        out.push_str("rule cxx_scan\n  command = $command\n");
-        out.push_str(&deps);
-        out.push_str("  description = $description\n\n");
-        out.push_str("rule cxx_collate\n  command = $command\n  restat = 1\n");
-        out.push_str("  description = $description\n\n");
-    }
-
-    // Ninja expands `$in_newline` only in a rule's bindings, and a rule
-    // with `rspfile_content` must name an `rspfile`; an edge that sets
-    // no `rsp_file` writes none.
-    let input_lines = if cfg!(windows) && graph.dialect.response_file_input_lines() {
-        "  rspfile = $rsp_file\n  rspfile_content = $rsp_head $in_newline $rsp_tail\n"
-    } else {
-        ""
-    };
-
-    out.push_str("rule cxx_archive\n  command = ");
-    out.push_str(&archive_command);
-    out.push('\n');
-    out.push_str(input_lines);
-    out.push_str("  description = $description\n\n");
-
-    out.push_str("rule link_executable\n");
-    out.push_str("  command = $command\n");
-    out.push_str(input_lines);
-    out.push_str("  description = $description\n\n");
+    let quoted = command_line(&[check_stamp_runner.to_string_lossy().into_owned()])?;
+    let mut out = write_rules(&graph.actions, graph.dialect, cfg!(windows), &quoted)?;
 
     let runner = check_stamp_runner.to_string_lossy();
     write_graph_statements(
@@ -283,6 +225,8 @@ fn render_with_inline_limit(
 
 #[cfg(verus_only)]
 mod rules;
+#[cfg(verus_only)]
+mod table;
 
 verus! {
 
@@ -332,13 +276,6 @@ fn deps_lines(deps: NinjaDeps) -> (text: String)
 
 } // verus!
 
-/// Host-quote Cabin as a single token before escaping it for Ninja. The
-/// output and command references must remain available to Ninja.
-fn rule_commands(runner: &Path, dialect: Dialect) -> Result<(String, String), NinjaError> {
-    let runner = runner.to_string_lossy().into_owned();
-    wrapped_commands(&command_line(&[runner])?, dialect)
-}
-
 verus! {
 
 /// `stamp` writes the syntax check's output only on success. `recreate`
@@ -355,7 +292,6 @@ fn wrapped_commands(quoted: &str, dialect: Dialect) -> (r: Result<(String, Strin
                 } else {
                     "$archivecmd"@
                 }
-                &&& quoted@.len() > 0 ==> rules::commands(quoted@, dialect, check@, archive@)
             },
             Err(_) => crate::escape::has_bad(quoted@),
         },
@@ -369,12 +305,142 @@ fn wrapped_commands(quoted: &str, dialect: Dialect) -> (r: Result<(String, Strin
         "$archivecmd".to_owned()
     };
     check.push_str(" stamp $out -- $checkcmd");
-    proof {
-        if quoted@.len() > 0 {
-            rules::lemma_commands(quoted@, dialect, check@, archive@);
+    Ok((check, archive))
+}
+
+spec fn assembling(actions: Seq<BuildAction>) -> bool {
+    exists|i: int| 0 <= i < actions.len() && #[trigger] actions[i] is Assemble
+}
+
+fn assembles(actions: &[BuildAction]) -> (found: bool)
+    ensures found == assembling(actions@),
+{
+    for action in seen: actions
+        invariant forall|i: int| 0 <= i < seen.index() ==> !(#[trigger] actions@[i] is Assemble),
+    {
+        if matches!(action, BuildAction::Assemble(_)) {
+            assert(actions@[seen.index() as int] is Assemble);
+            return true;
         }
     }
-    Ok((check, archive))
+    false
+}
+
+fn push_rule(out: &mut String, name: &str, command: &str, lines: &str)
+    ensures final(out)@ == old(out)@ + table::head(name@, command@, lines@),
+{
+    out.push_str("rule ");
+    out.push_str(name);
+    out.push_str("\n  command = ");
+    out.push_str(command);
+    out.push('\n');
+    out.push_str(lines);
+    out.push_str("  description = $description\n\n");
+    assert(final(out)@ =~= old(out)@ + table::head(name@, command@, lines@));
+}
+
+/// The start of `build.ninja`, up to its first statement. `runner` is
+/// Cabin as one host-quoted token, which is never empty: even an empty
+/// word is quoted.
+#[verifier::spinoff_prover]
+fn write_rules(actions: &[BuildAction], dialect: Dialect, windows: bool, runner: &str) -> (r: Result<String, NinjaError>)
+    ensures
+        match r {
+            Ok(text) => !crate::escape::has_bad(runner@) && (runner@.len() > 0 ==> table::section(
+                text@, dialect, assembling(actions@), exists|i: int| 0 <= i < actions.len() && #[trigger] actions@[i] is Collate,
+                windows && dialect is Msvc, runner@,
+            )),
+            Err(_) => crate::escape::has_bad(runner@),
+        },
+{
+    hide(table::head);
+    hide(table::table_text);
+    hide(table::lines_text);
+    hide(table::text_of);
+    hide(table::rule);
+    hide(table::section);
+    hide(rules::preamble);
+    let (check, archive) = wrapped_commands(runner, dialect)?;
+    let mode = dialect.ninja_deps();
+    let (mut out, modules, deps) = write_preamble(actions, mode);
+    let assembly = assembles(actions);
+    // Ninja expands `$in_newline` only in a rule's bindings, and a rule
+    // with `rspfile_content` must name an `rspfile`; an edge that sets
+    // no `rsp_file` writes none.
+    let by_line = windows && dialect.response_file_input_lines();
+    let inputs = if by_line {
+        "  rspfile = $rsp_file\n  rspfile_content = $rsp_head $in_newline $rsp_tail\n"
+    } else {
+        ""
+    };
+    let ghost start = out@;
+    let ghost mut done: Seq<table::Written> = seq![];
+    let ghost (stamp, scan, none) = (table::through(runner@, " stamp "@, "checkcmd"@), table::deps(dialect), Seq::<table::Line>::empty());
+    let ghost lines = if by_line { table::input_lines() } else { none };
+    proof {
+        table::lemma_fixed_lines();
+        table::lemma_command_texts(runner@);
+        table::lemma_none(start);
+        table::lemma_pushed(start, done, "c_check"@, stamp, scan);
+        done = done.push(table::rule("c_check"@, stamp, scan));
+    }
+    push_rule(&mut out, "c_check", &check, &deps);
+    proof {
+        table::lemma_pushed(start, done, "cxx_check"@, stamp, scan);
+        done = done.push(table::rule("cxx_check"@, stamp, scan));
+    }
+    push_rule(&mut out, "cxx_check", &check, &deps);
+
+    // Emitted only when used, so builds without assembly keep their
+    // existing `build.ninja` bytes.
+    if assembly {
+        let found = match dialect.assemble_deps() {
+            Some(mode) => deps_lines(mode),
+            None => String::new(),
+        };
+        proof {
+            let asm = if dialect is GnuLike { scan } else { none };
+            assert(found@ =~= table::lines_text(asm));
+            table::lemma_pushed(start, done, "assemble"@, table::own(), asm);
+            done = done.push(table::rule("assemble"@, table::own(), asm));
+        }
+        push_rule(&mut out, "assemble", "$command", &found);
+    }
+
+    // Emitted only when used, like `assemble`.  A collation leaves
+    // alone what it would not change (`restat`), so that only the
+    // compiles a changed import concerns run again.
+    if modules {
+        proof {
+            table::lemma_pushed(start, done, "cxx_scan"@, table::own(), scan);
+            done = done.push(table::rule("cxx_scan"@, table::own(), scan));
+        }
+        push_rule(&mut out, "cxx_scan", "$command", &deps);
+        proof {
+            let restat = seq![table::set("restat"@, seq![table::Piece::Text("1"@)])];
+            table::lemma_pushed(start, done, "cxx_collate"@, table::own(), restat);
+            done = done.push(table::rule("cxx_collate"@, table::own(), restat));
+        }
+        push_rule(&mut out, "cxx_collate", "$command", "  restat = 1\n");
+    }
+
+    proof {
+        table::lemma_pushed(start, done, "cxx_archive"@, table::archiving(dialect, runner@), lines);
+        done = done.push(table::rule("cxx_archive"@, table::archiving(dialect, runner@), lines));
+    }
+    push_rule(&mut out, "cxx_archive", &archive, inputs);
+    proof {
+        table::lemma_pushed(start, done, "link_executable"@, table::own(), lines);
+        done = done.push(table::rule("link_executable"@, table::own(), lines));
+    }
+    push_rule(&mut out, "link_executable", "$command", inputs);
+    proof {
+        assert(done =~= table::rules(dialect, assembly, modules, by_line, runner@));
+        if runner@.len() > 0 {
+            table::lemma_section(start, mode, dialect, assembly, modules, by_line, runner@);
+        }
+    }
+    Ok(out)
 }
 
 spec fn has_delimiter(text: Seq<char>) -> bool {
@@ -1847,8 +1913,10 @@ build lib: cxx_archive
     fn rejects_line_breaks_in_the_rule_runner() {
         for runner in ["ca\nbin", "ca\rbin"] {
             for dialect in [Dialect::GnuLike, Dialect::Msvc] {
+                let mut graph = graph_with(vec![], vec![]);
+                graph.dialect = dialect;
                 assert!(matches!(
-                    rule_commands(Path::new(runner), dialect),
+                    render_build_ninja(&graph, Path::new(runner)),
                     Err(NinjaError::ValueHasNewline(_))
                 ));
             }
