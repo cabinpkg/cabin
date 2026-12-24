@@ -12,7 +12,7 @@
 //! | Extension | Language |
 //! | ---------------------------------- | -------- |
 //! | `.c`, `.m` (Objective-C) | [`SourceLanguage::C`] |
-//! | `.cc`, `.cpp`, `.cxx`, `.c++`, `.C` | [`SourceLanguage::Cxx`] |
+//! | `.cc`, `.cpp`, `.cxx`, `.c++`, `.C`, `.mm` (Objective-C++) | [`SourceLanguage::Cxx`] |
 //! | `.cppm`, `.ccm`, `.cxxm`, `.c++m`, `.ixx` | [`SourceLanguage::Cxx`] (module) |
 //!
 //! Assembly sources are assembled rather than compiled, so they have
@@ -47,13 +47,14 @@ pub open spec fn c_extension(ext: Option<Seq<char>>) -> bool {
     ext == Some("c"@) || ext == Some("m"@)
 }
 
-/// An ordinary or importable C++ translation unit.
+/// Sources that take the C++ compiler driver and C++ language standard.
 pub open spec fn cxx_extension(ext: Option<Seq<char>>) -> bool {
     ||| ext == Some("cc"@)
     ||| ext == Some("cpp"@)
     ||| ext == Some("cxx"@)
     ||| ext == Some("c++"@)
     ||| ext == Some("C"@)
+    ||| ext == Some("mm"@)
     ||| module_extension(ext)
 }
 
@@ -65,7 +66,8 @@ pub open spec fn cxx_extension(ext: Option<Seq<char>>) -> bool {
 pub enum SourceLanguage {
     /// C (`.c`) or Objective-C (`.m`), as selected by the driver.
     C,
-    /// A C++ translation unit, including a module source.
+    /// C++, including a module source, or Objective-C++ (`.mm`), as
+    /// selected by the driver.
     Cxx,
 }
 
@@ -99,7 +101,7 @@ impl std::fmt::Display for SourceLanguage {
 /// `None` when the extension is missing or unrecognized.
 ///
 /// Extension matching is case-sensitive on the lower-case forms
-/// (`.c`, `.m`, `.cc`, `.cpp`, `.cxx`, `.c++`) and accepts the
+/// (`.c`, `.m`, `.cc`, `.cpp`, `.cxx`, `.c++`, `.mm`) and accepts the
 /// upper-case `.C` extension that traditionally indicates a C++
 /// translation unit on POSIX systems.  A C++ module source
 /// ([`is_module_source`]) is a C++ source.
@@ -113,7 +115,9 @@ pub fn classify_source(path: &Utf8Path) -> Option<SourceLanguage> {
     let ext = path.extension()?;
     if ext == "c" || ext == "m" {
         Some(SourceLanguage::C)
-    } else if ["cc", "cpp", "cxx", "c++", "C"].contains(&ext) || MODULE_EXTENSIONS.contains(&ext) {
+    } else if ["cc", "cpp", "cxx", "c++", "C", "mm"].contains(&ext)
+        || MODULE_EXTENSIONS.contains(&ext)
+    {
         Some(SourceLanguage::Cxx)
     } else {
         None
@@ -137,6 +141,16 @@ pub fn is_module_source(path: &Utf8Path) -> bool {
         Some(ext) => MODULE_EXTENSIONS.contains(&ext),
         None => false,
     }
+}
+
+/// Whether `path` is an Objective-C++ source.  Neither GCC nor Clang
+/// lets one import a C++ module or a header unit.
+#[verus_spec(objective =>
+    ensures
+        objective == (extension(path) == Some("mm"@)),
+)]
+pub fn is_objective_cxx(path: &Utf8Path) -> bool {
+    matches!(path.extension(), Some(ext) if ext == "mm")
 }
 
 /// Assembler syntax of an assembly source.
@@ -224,14 +238,14 @@ mod tests {
                 Some(SourceLanguage::C)
             );
         }
-        for file in ["src/window.M", "src/window.mm"] {
+        for file in ["src/window.M", "src/window.MM"] {
             assert_eq!(classify_source(Utf8Path::new(file)), None);
         }
     }
 
     #[test]
     fn classifies_cpp_extensions_as_cxx() {
-        for ext in ["cc", "cpp", "cxx", "c++", "C"] {
+        for ext in ["cc", "cpp", "cxx", "c++", "C", "mm"] {
             let path = Utf8PathBuf::from(format!("src/file.{ext}"));
             assert_eq!(
                 classify_source(&path),

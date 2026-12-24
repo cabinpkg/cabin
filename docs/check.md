@@ -76,7 +76,7 @@ tests and examples too.
 
 ## What gets checked
 
-Cabin syntax-checks C, Objective-C and C++ sources in the selected packages.  Headers from
+Cabin syntax-checks C, C++ and Objective-C sources in the selected packages.  Headers from
 header-only targets, dependencies, and [foundation ports](foundation-ports.md) are checked where
 those sources include them.  Cabin skips assembly and ordinary implementation files of unselected
 dependencies.

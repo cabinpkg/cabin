@@ -558,13 +558,64 @@ fn objective_c_takes_the_c_driver_and_standard_but_no_c_precompiled_header() {
     assert!(bg.pch_notes[0].reason.contains("Objective-C"));
 }
 
+/// No compiler imports a C++ module into Objective-C++, so a target's
+/// modules leave such a source alone.
+#[test]
+fn objective_cxx_takes_the_cxx_driver_and_standard_but_no_module_or_precompiled_header() {
+    let mut exe = target(
+        "app",
+        TargetKind::Executable,
+        &["src/greet.cppm", "src/main.cc", "src/view.mm"],
+        &[],
+    );
+    exe.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx20));
+    exe.pch.cxx = Some(Utf8PathBuf::from("src/prefix.h"));
+    let package = Package::new(pkg_name("app"), version(), vec![exe], Vec::new()).unwrap();
+    let graph = single_package_graph(package, "/abs/proj");
+    let tc = toolchain();
+    let mut req = plan_request_with_pch(&graph, &tc);
+    req.modules = Ok(cabin_driver::ModuleSupport {
+        format: cabin_driver::ModuleFormat::Clang,
+        scanner: Some(Utf8PathBuf::from("/usr/bin/clang-scan-deps")),
+        scan_compiler: None,
+    });
+    let bg = plan(&req).unwrap();
+    let main = compile_for(&bg, "/main.cc");
+    assert!(main.modules.is_some());
+    assert!(pch_artifact(main).is_some());
+    let objcxx = compile_for(&bg, "/view.mm");
+    assert_eq!(objcxx.compiler, tc.cxx.as_ref().unwrap().path);
+    assert_eq!(objcxx.standard, LanguageStandard::Cxx(CxxStandard::Cxx20));
+    assert!(objcxx.modules.is_none());
+    assert!(objcxx.pch.is_none());
+    let note = bg
+        .pch_notes
+        .iter()
+        .find(|note| note.source.as_ref() == Some(&objcxx.source))
+        .unwrap();
+    assert!(note.reason.contains("Objective-C++"));
+}
+
 #[test]
 fn msvc_rejects_objective_c_only_when_the_compile_survives() {
-    // C11 would normally produce a command. For C99 the driver error must
-    // also take precedence over the missing standard flag.
-    for standard in [CStandard::C11, CStandard::C99] {
-        let mut lib = target("lib", TargetKind::Library, &["src/view.m"], &[]);
-        lib.language.c_standard = Some(StandardDeclaration::Declared(standard));
+    // The first standard of each language would normally produce a command.
+    // For the second the driver error must also take precedence over the
+    // missing standard flag.
+    for (source, standard) in [
+        ("src/view.m", LanguageStandard::C(CStandard::C11)),
+        ("src/view.m", LanguageStandard::C(CStandard::C99)),
+        ("src/view.mm", LanguageStandard::Cxx(CxxStandard::Cxx17)),
+        ("src/view.mm", LanguageStandard::Cxx(CxxStandard::Cxx11)),
+    ] {
+        let mut lib = target("lib", TargetKind::Library, &[source], &[]);
+        match standard {
+            LanguageStandard::C(c) => {
+                lib.language.c_standard = Some(StandardDeclaration::Declared(c));
+            }
+            LanguageStandard::Cxx(cxx) => {
+                lib.language.cxx_standard = Some(StandardDeclaration::Declared(cxx));
+            }
+        }
         let exe = target("app", TargetKind::Executable, &["src/main.c"], &["lib"]);
         let graph = app_dep_graph(
             Package::new(
@@ -586,7 +637,7 @@ fn msvc_rejects_objective_c_only_when_the_compile_survives() {
             assert_matches!(
                 crate::validate_planned_standards(plan),
                 Err(BuildError::PlannedStandard(PlannedStandardError::ObjectiveCUnsupported { path, .. }))
-                    if path.ends_with("src/view.m")
+                    if path.ends_with(source)
             );
         }
         let app = crate::into_check_graph(bg, &[PathBuf::from("/abs/build/dev/packages/app")]);
@@ -736,7 +787,8 @@ fn import_std_scans_only_cxx_and_separates_the_two_build_contexts() {
     use cabin_core::{Checksum, CxxStandard, StandardDeclaration};
     use cabin_driver::{ModuleFormat, ModuleSupport, std_module::StdModule};
 
-    let mut app = target("app", TargetKind::Executable, &["helper.c", "main.cc"], &[]);
+    let sources = ["helper.c", "view.mm", "main.cc"];
+    let mut app = target("app", TargetKind::Executable, &sources, &[]);
     app.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx23));
     let package = Package::new(pkg_name("app"), version(), vec![app], vec![]).unwrap();
     let mut graph = single_package_graph(package, "/abs/proj");
@@ -778,6 +830,7 @@ fn import_std_scans_only_cxx_and_separates_the_two_build_contexts() {
         };
         let user = object("main.cc");
         assert!(object("helper.c").modules.is_none());
+        assert!(object("view.mm").modules.is_none());
         assert!(user.modules.is_some());
         assert!(user.arguments.system_include_dirs.is_empty());
         let std = object("std.cppm");
@@ -796,6 +849,18 @@ fn import_std_scans_only_cxx_and_separates_the_two_build_contexts() {
         std.object.clone()
     };
     let target = provider(plan(&req).unwrap());
+    // Objective-C++ cannot import `std`, but links with it.
+    let mut mixed = graph.clone();
+    mixed.packages[0].package.targets[0].instruction_sets =
+        [("view.mm".into(), vec![cabin_core::InstructionSet::Avx2])]
+            .into_iter()
+            .collect();
+    let mut other = plan_request(&mixed, &tc, "/abs/proj/build");
+    other.modules = req.modules.clone();
+    other.std_module = req.std_module;
+    other.clang_target = req.clang_target.clone();
+    other.std_runtime = |_, command, _| !command.iter().any(|word| word == "-mavx2");
+    assert!(crate::validate_planned_standards(&plan(&other).unwrap()).is_err());
     req.build_context = true;
     assert_ne!(target, provider(plan(&req).unwrap()));
 

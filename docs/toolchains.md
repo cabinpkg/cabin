@@ -34,8 +34,8 @@ The C compiler (`cc`) and the C++ compiler (`cxx`) are **separate** tool selecti
 resolve to the same underlying executable when the system installs a unified driver (`gcc` / `clang`
 is also a valid C front-end), but the model keeps the slots independent so Cabin can pick the right
 driver per source language.  The build planner classifies each source file by its filename extension
-(`.c` and Objective-C `.m` take the C driver; `.cc` / `.cpp` / `.cxx` / `.c++` / `.C` are C++) and
-dispatches each compile through the matching driver.
+(`.c` and Objective-C `.m` take the C driver; `.cc` / `.cpp` / `.cxx` / `.c++` / `.C` and
+Objective-C++ `.mm` take the C++ driver) and dispatches each compile through the matching driver.
 
 A C-only build needs no C++ compiler.  A compiler slot left to the defaults may stay empty:
 resolution fails when neither compiler resolves (`no usable C or C++ compiler found on PATH`), while
@@ -748,7 +748,7 @@ the example packages that need no outbound network on a `windows-2025-vs2026` ru
   `.C` compile as C++.  The language is driven explicitly (`cl /Tp<file>` / `/Tc<file>`) rather than left
   to `cl`'s extension inference, so every supported extension compiles as the language Cabin
   classified it.  A `.asm` source assembles with the `ml64.exe` beside the resolved `cl.exe`.
-  Objective-C (`.m`) is a build error with MSVC and `clang-cl`.
+  Objective-C (`.m`) and Objective-C++ (`.mm`) are build errors with MSVC and `clang-cl`.
 - **Command mapping.** `cl /nologo /utf-8 /bigobj /std:c++17 /EHsc /Zc:__cplusplus /O2 /Z7
   /showIncludes /D ... /I ... -c /Tp<src> /Fo<obj>` for compiles (Ninja consumes `/showIncludes` via
   `deps = msvc`);

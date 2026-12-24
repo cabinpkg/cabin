@@ -27,7 +27,7 @@ external linting.  Cabin accepts C++ sources in any target kind, including `exec
 
 `header-only` libraries declare `include-dirs` instead of `sources`; declaring `sources` on a
 `header-only` target is rejected at manifest-load time.  The other kinds all carry a `sources` list
-of `.c`, `.m` and/or C++ source files, optionally with [assembly sources](#assembly-sources).
+of `.c`, `.m`, `.mm` and/or C++ source files, optionally with [assembly sources](#assembly-sources).
 
 ### C/C++ source languages
 
@@ -39,26 +39,30 @@ filename extension:
 | `.c`                                        | C                                           |
 | `.m`                                        | Objective-C                                 |
 | `.cc`, `.cpp`, `.cxx`, `.c++`, `.C`         | C++                                         |
+| `.mm`                                       | Objective-C++                               |
 | `.cppm`, `.ccm`, `.cxxm`, `.c++m`, `.ixx`   | C++, declaring a [module](#c-modules)       |
 
 The planner then:
 
 - compiles `.c` and `.m` sources with the **C compiler driver** (`cc` / `clang` / `gcc`) and the
   target's effective C standard (required; see [Language standards](language-standards.md));
-- compiles C++ sources with the **C++ compiler driver** (`c++` / `clang++` / `g++`) and the target's
-  effective C++ standard (required);
+- compiles C++ and `.mm` sources with the **C++ compiler driver** (`c++` / `clang++` / `g++`) and
+  the target's effective C++ standard (required);
 - chooses the **link driver** by walking the target's own objects plus the objects of every static
   library its link takes (see [What gets linked](#what-gets-linked) for where a shared library ends
   that walk): if any object came from a C++ source, or none came from a C or C++ source
   (assembly only), link with the C++ driver (the C driver when no C++ compiler resolves);
   otherwise link with the C driver.  Pure-C executables
   therefore stay off the C++ runtime; mixed targets inherit the C++ runtime as required.
-  An Objective-C object counts as a C one.
+  An Objective-C object counts as a C one, and an Objective-C++ object as a C++ one.
 
-List Objective-C sources explicitly: the file discovery of `cabin fmt` and `cabin tidy` skips `.m`,
-which other languages use too.  They need a GCC or Clang driver with Objective-C support, so keep
-them off MSVC and `clang-cl` with [platform-conditional sources](#platform-conditional-sources), and
-declare the [frameworks](profiles.md#frameworks) and libraries the final link needs.
+List Objective-C and Objective-C++ sources explicitly: the file discovery of `cabin fmt` and
+`cabin tidy` skips `.m` and `.mm`, which other files use too.  They need a GCC or Clang driver that
+supports the language, so keep them off MSVC and `clang-cl` with
+[platform-conditional sources](#platform-conditional-sources), and declare the
+[frameworks](profiles.md#frameworks) and libraries the final link needs.  An Objective-C++ source
+cannot import a [C++ module](#c-modules), `std` included, or a [header unit](#header-units): neither
+GCC nor Clang supports it.
 
 Sources whose extension is not recognized produce an explicit `unrecognized extension` build error
 so a misnamed file never silently picks the wrong compiler.
@@ -96,10 +100,11 @@ source with a module extension must declare a module or a partition (`export mod
 A unit that implements a module (`module greet;`) and a source that only imports keep an ordinary
 C++ extension.  A module source needs `cxx-standard` `c++20` or later.
 
-Cabin asks the compiler to scan a target's C++20-or-later sources when the target has a module
-source, depends on one directly or transitively (a [plugin](#plugins) aside), or enables
-[`import-std`](#importing-the-standard-library). The scan identifies module declarations and
-imports so Cabin can compile sources in dependency order. Other builds run no scan.
+Cabin asks the compiler to scan a target's C++20-or-later sources, except Objective-C++ ones, when
+the target has a module source, depends on one directly or transitively (a [plugin](#plugins)
+aside), or enables [`import-std`](#importing-the-standard-library). The scan identifies module
+declarations and imports so Cabin can compile sources in dependency order. Other builds run no
+scan.
 
 - **What a source may import.**  The modules of its own target, and those of the targets whose
   headers it may include: the target's `deps`, and what those pass on through
@@ -287,8 +292,8 @@ C++ translation units.  `ml64` reports no included files, so editing a file a MA
 with `INCLUDE` does not re-assemble it; the GNU driver tracks `#include`s like a C compile.
 
 There is no `language = "c"` / `language = "cpp"` switch on a package or target.  Per-target build
-behavior is decided by per-source classification (`.c` / `.m` -> C, `.cc` / `.cpp` / `.cxx` -> C++)
-plus the target kind.  The *standard* each language compiles with is declared separately via `c-standard`
+behavior is decided by per-source classification (`.c` / `.m` -> C, `.cc` / `.cpp` / `.cxx` /
+`.mm` -> C++) plus the target kind.  The *standard* each language compiles with is declared separately via `c-standard`
 / `cxx-standard` (package or target level); see [Language standards](language-standards.md).
 
 ## Shared libraries
@@ -875,7 +880,7 @@ build script itself, and a library a build script supplies as `external`, compil
 Some compiles do without the header:
 
 - a source in `pch-exclude`;
-- an Objective-C source, which cannot read a header precompiled as C;
+- an Objective-C or Objective-C++ source, which cannot read a header precompiled as C or C++;
 - a C++ module source (`.cppm` and the other module extensions), including internal partitions,
   since forcing a header before the module source can make it ill-formed;
 - with GCC, every compile of a target that uses [C++ modules](#c-modules), since GCC reads no

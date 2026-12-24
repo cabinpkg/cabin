@@ -32,8 +32,8 @@ gnu-extensions = true             # GNU-extension dialect for this target
 
 - `c-standard` / `cxx-standard` - the **implementation standard**: how this package's (or target's)
   sources are compiled.  `.c` and `.m` sources use the effective C standard; `.cc` / `.cpp` /
-  `.cxx` / `.c++` / `.C` sources use the effective C++ standard.  A mixed-language target compiles
-  each source with its language's standard.
+  `.cxx` / `.c++` / `.C` and `.mm` sources use the effective C++ standard.  A mixed-language target
+  compiles each source with its language's standard.
 - `interface-c-standard` / `interface-cxx-standard` - the **interface requirement**: the
   inclusive range of standards consumers of the target's public headers may compile with.  A
   string value (`"c++17"`) declares a **minimum-only** requirement - that standard or anything

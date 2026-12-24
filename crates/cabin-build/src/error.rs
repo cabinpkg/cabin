@@ -314,7 +314,7 @@ pub enum BuildError {
     /// A target carries a source whose extension does not match
     /// any of Cabin's recognized C/C++ extensions.
     #[error(
-        "target {target:?} has source `{path}` with an unrecognized extension; supported extensions are .c (C), .m (Objective-C), .cc / .cpp / .cxx / .c++ / .C (C++), .cppm / .ccm / .cxxm / .c++m / .ixx (C++ module), .S (GNU assembly), and .asm (MASM)"
+        "target {target:?} has source `{path}` with an unrecognized extension; supported extensions are .c (C), .m (Objective-C), .cc / .cpp / .cxx / .c++ / .C (C++), .mm (Objective-C++), .cppm / .ccm / .cxxm / .c++m / .ixx (C++ module), .S (GNU assembly), and .asm (MASM)"
     )]
     UnrecognizedSourceExtension { target: String, path: Utf8PathBuf },
 
@@ -426,7 +426,7 @@ pub enum PlannedStandardError {
     },
 
     #[error(
-        "target {target:?} has Objective-C source `{path}`, which needs a GCC or Clang driver with Objective-C support"
+        "target {target:?} has the Objective-C or Objective-C++ source `{path}`, which needs a GCC or Clang driver that supports the language"
     )]
     ObjectiveCUnsupported { target: String, path: Utf8PathBuf },
 

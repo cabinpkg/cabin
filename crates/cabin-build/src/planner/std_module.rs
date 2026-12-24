@@ -17,8 +17,9 @@ use vstd::prelude::*;
 
 verus! {
 
-/// Only a target's first C++ source requests the provider. Its sources
-/// differ at most in settings that the provider leaves out.
+/// Only a target's first C++ source, Objective-C++ aside, requests the
+/// provider. Its sources differ at most in settings that the provider
+/// leaves out.
 pub(super) fn request(
     enabled: bool, standard: LanguageStandard, provided: bool,
 ) -> (answer: Result<bool, &'static str>)
