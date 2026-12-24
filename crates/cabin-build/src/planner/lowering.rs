@@ -1,5 +1,7 @@
 #[verus_verify]
 mod names;
+#[verus_verify]
+mod walk;
 
 use crate::ModuleExport;
 use crate::error::BuildError;
@@ -428,43 +430,18 @@ fn macro_value(define: &str) -> &str {
 ///
 /// A node's successors are walked in the order `successors` lists
 /// them, which the order of a link line's libraries follows.
-fn reverse_postorder<T: Copy + Eq + std::hash::Hash + std::fmt::Debug>(
-    roots: impl IntoIterator<Item = T>,
-    successors: &dyn Fn(T) -> Vec<T>,
+///
+/// This caller is not verified. The nodes, targets and package indices,
+/// compare and hash by value, as [`walk::lawful`] asks.
+fn reverse_postorder<T: Copy + Eq + std::hash::Hash + std::fmt::Debug + DeepView>(
+    roots: Vec<T>,
+    successors: impl Fn(T) -> Vec<T>,
 ) -> Vec<T> {
-    try_reverse_postorder(roots, successors)
+    walk::try_reverse_postorder(roots, successors)
         .expect("the target and package graphs a link walks are acyclic")
 }
 
-/// A header import graph has no prior acyclicity check. Keep the
-/// original names along a cycle, repeating the start to show its last edge.
-pub(super) fn try_reverse_postorder<T: Copy + Eq + std::hash::Hash>(
-    roots: impl IntoIterator<Item = T>,
-    successors: &dyn Fn(T) -> Vec<T>,
-) -> Result<Vec<T>, Vec<T>> {
-    let mut nodes = Vec::new();
-    let mut index = HashMap::new();
-    let mut intern = |node: T, nodes: &mut Vec<T>| {
-        *index.entry(node).or_insert_with(|| {
-            nodes.push(node);
-            nodes.len() - 1
-        })
-    };
-    let roots: Vec<usize> = roots
-        .into_iter()
-        .map(|root| intern(root, &mut nodes))
-        .collect();
-    let mut graph = Vec::new();
-    while graph.len() < nodes.len() {
-        let next = successors(nodes[graph.len()]);
-        graph.push(
-            next.into_iter()
-                .map(|node| intern(node, &mut nodes))
-                .collect(),
-        );
-    }
-    project_postorder(&nodes, &graph, &roots).expect("each successor and root is one of the nodes")
-}
+pub(super) use walk::try_reverse_postorder;
 
 verus! {
 
@@ -482,7 +459,7 @@ pub(super) fn link_follows_script(
 
 /// Keep the identity at each position of the reverse postorder. The
 /// graph's indices distinguish nodes even if their values coincide.
-spec fn projects<T>(
+pub(super) open spec fn projects<T>(
     nodes: Seq<T>, graph: Seq<Vec<usize>>, roots: Seq<usize>, post: Seq<usize>, items: Seq<T>,
 ) -> bool {
     &&& postorder(graph, roots, post)
@@ -504,7 +481,7 @@ fn project_nodes<T, F: FnMut(usize) -> T>(order: Vec<usize>, f: F) -> (items: Ve
     order.into_iter().map(f).collect()
 }
 
-spec fn projects_cycle<T>(
+pub(super) open spec fn projects_cycle<T>(
     nodes: Seq<T>, graph: Seq<Vec<usize>>, cycle: Seq<usize>, items: Seq<T>,
 ) -> bool {
     &&& is_cycle(graph, cycle)
@@ -584,7 +561,7 @@ pub(super) fn dependencies_of<'a>(
         let linked = edges.filter(|edge| !is_plugin(req, &edge.to));
         linked.map(|edge| &edge.to).collect()
     };
-    reverse_postorder(deps(start), &deps)
+    reverse_postorder(deps(start), deps)
 }
 
 pub(super) fn kind_of(req: &PlanRequest<'_>, tid: &TargetId) -> Option<TargetKind> {
@@ -661,7 +638,7 @@ pub(super) fn collect_link_names(
         let direct = resolved.get(start).into_iter().flatten();
         direct.map(|edge| edge.to.0).collect()
     };
-    let packages = reverse_postorder(roots, &|pkg| {
+    let packages = reverse_postorder(roots, |pkg| {
         linked
             .iter()
             .filter(|tid| tid.0 == pkg)
@@ -928,7 +905,7 @@ pub(super) fn loaded_libraries(
     };
     let mut named: HashMap<String, &TargetId> = HashMap::new();
     let mut files: Vec<Utf8PathBuf> = Vec::new();
-    for tid in reverse_postorder([start], &deps) {
+    for tid in reverse_postorder(vec![start], deps) {
         let file = match kind_of(req, tid) {
             Some(TargetKind::SharedLibrary) => {
                 req.dialect.shared_library_name(&tid.1, &req.platform)
