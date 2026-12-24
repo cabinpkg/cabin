@@ -40,10 +40,11 @@ The file is exactly three regions, in order and adjacent:
 - The EOCD's disk-number and starting-disk fields are `0` (single disk), its
   "entries on this disk" count equals its "total entries" count, and every
   central-directory record's starting-disk field is `0`.
-- No zip64: neither the zip64 EOCD record nor its locator may appear (either breaks the
-  layout - `archive_invalid`), and no count, size, or offset field in the EOCD or a
-  central-directory record may hold the `0xFFFF` / `0xFFFFFFFF` zip64 sentinel -
-  `unsupported_zip_feature (zip64)`.
+- No zip64: no count, size, or offset field in the EOCD or a central-directory record may hold
+  the `0xFFFF` / `0xFFFFFFFF` zip64 sentinel - `unsupported_zip_feature (zip64)`.  A zip64 EOCD
+  record or locator breaks the layout, and the four bytes at `len - 42`, where some readers look
+  for a locator whatever the EOCD says, must not be its signature `PK\x06\x07` even as part of the
+  last central-directory record - `archive_invalid`.
 - `cd_offset + cd_size + 22 == len` (the central directory abuts the EOCD, and
   the local records abut the central directory - see [Layout](#layout)).
 
