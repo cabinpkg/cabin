@@ -1,5 +1,7 @@
 # Cabin
 
+[![Builds Powered by GetMac](https://getmac.io/badge.svg)](https://getmac.io)
+
 ![demo](https://cabinpkg.com/demo.gif)
 
 Cabin is an opinionated build and package manager for conventional C/C++ projects.

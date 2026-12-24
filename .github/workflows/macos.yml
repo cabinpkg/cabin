@@ -1,10 +1,20 @@
 name: macOS
 
-# Not a required check. rust.yml's macOS leg is paused while GitHub's
-# hosted macOS runners are short of capacity, so main's tests run there
-# once a day: https://github.com/orgs/community/discussions/211885
-# Delete this file when that leg resumes.
+# rust.yml's macOS leg is paused while GitHub's hosted macOS runners are
+# short of capacity: https://github.com/orgs/community/discussions/211885
+# Until it resumes, main's tests run there once a day, and pull requests
+# that change the crates below, which depend most on the platform, run
+# on GetMac.
+#
+# Never make this a required check: when GetMac's minutes for the month
+# are used up, its jobs wait instead of failing.
 on:
+  pull_request:
+    paths:
+      - "crates/cabin-build-script/**"
+      - "crates/cabin-sandbox/**"
+      - "crates/cabin-toolchain/**"
+      - ".github/workflows/macos.yml"
   schedule:
     # GitHub starts these runs hours late. This time aims at the early UTC
     # hours, when its macOS runners are easiest to get.
@@ -13,14 +23,19 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
 
 jobs:
   test:
-    runs-on: macos-26
-    timeout-minutes: 60
+    # Pull requests from forks stay on GitHub's runners.
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'getmac-tahoe' || 'macos-26' }}
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -31,9 +46,14 @@ jobs:
         with:
           cache: false
           rustflags: ""
-      # llvm@20 ships preinstalled, but keg-only.
-      - name: Put the preinstalled LLVM tools on the path
-        run: echo "$(brew --prefix llvm@20)/bin" >> "$GITHUB_PATH"
+      # GitHub's image has both already. llvm@20 is keg-only.
+      - name: Install Ninja and the LLVM tools
+        run: |
+          brew install --quiet ninja llvm@20
+          echo "$(brew --prefix llvm@20)/bin" >> "$GITHUB_PATH"
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
       - name: Build
         run: cargo check --workspace --all-targets --locked --verbose
       - name: Run Tests
