@@ -437,11 +437,58 @@ pub(super) fn linked(
     Some(file)
 }
 
-/// Only this function adds writers to the per-configuration directory.
+/// Whether `c` compiles the header `source` into `object` with the
+/// settings of `template`.
+pub(super) open spec fn compiles(
+    c: CompileAction, template: CompileAction, source: Utf8PathBuf, object: Utf8PathBuf,
+    system: bool, linked: Option<Utf8PathBuf>, imports: Vec<Utf8PathBuf>,
+) -> bool {
+    &&& c.depfile matches Some(p) && path_text(p) == path_text(object) + ".d"@
+    &&& c.arguments.extra_flags@ == if system && linked is Some {
+        template.arguments.extra_flags@.push(c.arguments.extra_flags@.last())
+    } else {
+        template.arguments.extra_flags@
+    }
+    &&& system && linked is Some ==> c.arguments.extra_flags@.last()@ == "/w"@
+    &&& c == (CompileAction {
+        mode: CompileMode::HeaderUnit { system: system && linked is None, linked },
+        header_units: imports,
+        arguments: CompileArguments {
+            extra_flags: c.arguments.extra_flags, ..template.arguments
+        },
+        source, object, depfile: c.depfile, description: c.description, ..template
+    })
+}
+
 /// A `linked` object comes from MSVC, which takes the file of a `system`
 /// header, not its name. The other compilers hide the warnings of such a
 /// header, and MSVC those of one that a source includes from an external
 /// directory, so hide them here too.
+fn unit(
+    template: CompileAction, source: Utf8PathBuf, object: Utf8PathBuf, system: bool,
+    linked: Option<Utf8PathBuf>, imports: Vec<Utf8PathBuf>,
+) -> (action: CompileAction)
+    ensures compiles(action, template, source, object, system, linked, imports),
+{
+    let mut description = "HEADER UNIT ".to_owned();
+    description.push_str(path_str(&source));
+    let mut arguments = template.arguments;
+    if system && linked.is_some() {
+        arguments.extra_flags.push("/w".to_owned());
+    }
+    CompileAction {
+        depfile: Some(super::lowering::depfile_path(&object)),
+        description,
+        mode: CompileMode::HeaderUnit { system: system && linked.is_none(), linked },
+        header_units: imports,
+        arguments,
+        source,
+        object,
+        ..template
+    }
+}
+
+/// Only this function adds writers to the per-configuration directory.
 pub(super) fn attach(
     actions: &mut Vec<BuildAction>, template: CompileAction, source: Utf8PathBuf,
     object: Utf8PathBuf, system: bool, linked: Option<Utf8PathBuf>, imports: Vec<Utf8PathBuf>,
@@ -459,25 +506,8 @@ pub(super) fn attach(
             } else {
                 &&& result is Ok
                 &&& after == before.push(after.last())
-                &&& after.last() matches BuildAction::Compile(c) && {
-                    &&& c.depfile matches Some(p) && path_text(p) == path_text(object) + ".d"@
-                    &&& c.arguments.extra_flags@ == if system && linked is Some {
-                        template.arguments.extra_flags@.push(c.arguments.extra_flags@.last())
-                    } else {
-                        template.arguments.extra_flags@
-                    }
-                    &&& system && linked is Some ==> c.arguments.extra_flags@.last()@ == "/w"@
-                    &&& c == (CompileAction {
-                        mode: CompileMode::HeaderUnit {
-                            system: system && linked is None, linked,
-                        },
-                        header_units: imports,
-                        arguments: CompileArguments {
-                            extra_flags: c.arguments.extra_flags, ..template.arguments
-                        },
-                        source, object, depfile: c.depfile, description: c.description, ..template
-                    })
-                }
+                &&& after.last() matches BuildAction::Compile(c)
+                    && compiles(c, template, source, object, system, linked, imports)
             }
         }),
 {
@@ -496,22 +526,8 @@ pub(super) fn attach(
             return Ok(());
         }
     }
-    let mut description = "HEADER UNIT ".to_owned();
-    description.push_str(path_str(&source));
-    let mut arguments = template.arguments;
-    if system && linked.is_some() {
-        arguments.extra_flags.push("/w".to_owned());
-    }
-    actions.push(BuildAction::Compile(CompileAction {
-        depfile: Some(super::lowering::depfile_path(&object)),
-        description,
-        mode: CompileMode::HeaderUnit { system: system && linked.is_none(), linked },
-        header_units: imports,
-        arguments,
-        source,
-        object,
-        ..template
-    }));
+    let action = unit(template, source, object, system, linked, imports);
+    actions.push(BuildAction::Compile(action));
     Ok(())
 }
 

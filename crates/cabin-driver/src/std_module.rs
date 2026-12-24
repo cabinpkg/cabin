@@ -123,8 +123,9 @@ fn keep_shared(dialect: Dialect, flags: Vec<String>) -> (kept: Vec<String>)
 /// The settings that importers of one standard module must agree on.
 /// Compilers load a module into a compile with other include directories,
 /// macros, warnings or position independence, or with more CPU features.
-/// Code from the module follows its importer's floating-point settings.
-/// Drop them here so that a target's private settings never split the module.
+/// Code from the module follows its importer's settings for floating-point
+/// code, aliasing and Objective-C.  Drop them here so that a target's
+/// private settings never split the module.
 /// `pic` builds an object that programs and shared libraries can link.
 pub fn settings(dialect: Dialect, importer: CompileAction, pic: bool) -> (shared: CompileAction)
     ensures
@@ -139,6 +140,7 @@ pub fn settings(dialect: Dialect, importer: CompileAction, pic: bool) -> (shared
                 pic,
                 fp_contract: None,
                 float_store: false,
+                strict_aliasing: true,
                 objc_arc: false,
                 ..importer.arguments
             },
@@ -187,6 +189,7 @@ pub fn settings(dialect: Dialect, importer: CompileAction, pic: bool) -> (shared
             pic,
             fp_contract: None,
             float_store: false,
+            strict_aliasing: true,
             objc_arc: false,
             ..importer.arguments
         },

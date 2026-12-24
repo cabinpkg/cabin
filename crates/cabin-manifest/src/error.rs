@@ -160,6 +160,11 @@ pub enum ManifestError {
     HeaderOnlyDeclaresFloatStore { target: String },
 
     #[error(
+        "target {target:?} declares `type = \"header-only\"` but sets `strict-aliasing = false`; a header-only library compiles nothing, and its consumers' compiles keep their own setting"
+    )]
+    HeaderOnlyDeclaresStrictAliasing { target: String },
+
+    #[error(
         "target {target:?} declares `type = \"header-only\"` but sets `objc-arc = true`; a header-only library compiles nothing"
     )]
     HeaderOnlyDeclaresObjcArc { target: String },

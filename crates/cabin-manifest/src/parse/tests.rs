@@ -4932,6 +4932,7 @@ fn compile_settings_outside_a_target_are_unknown_fields() {
         for (field, value) in [
             ("fp-contract", r#""off""#),
             ("float-store", "true"),
+            ("strict-aliasing", "false"),
             ("objc-arc", "true"),
         ] {
             let err = parse_project_err(&format!(
@@ -5010,6 +5011,40 @@ fn float_store_is_a_boolean_that_defaults_to_false() {
     );
     // `false` is the absent field.
     header_only("false").unwrap();
+}
+
+#[test]
+fn strict_aliasing_defaults_to_true_and_needs_sources() {
+    let parse = |lines: &str| {
+        parse_manifest_str(&format!(
+            r#"
+                [package]
+                name = "view"
+                version = "0.1.0"
+                c-standard = "c11"
+
+                [target.view]
+                {lines}
+            "#
+        ))
+    };
+    for (value, strict) in [(None, true), (Some("true"), true), (Some("false"), false)] {
+        let line = value.map(|value| format!("strict-aliasing = {value}"));
+        let line = line.unwrap_or_default();
+        let library = format!("type = \"library\"\nsources = [\"view.c\"]\n{line}");
+        let package = parse(&library).unwrap().package.unwrap();
+        assert_eq!(package.targets[0].strict_aliasing, strict, "{line}");
+        let headers = format!("type = \"header-only\"\ninterface-c-standard = \"c11\"\n{line}");
+        let parsed = parse(&headers);
+        if strict {
+            parsed.unwrap();
+        } else {
+            assert_matches!(
+                parsed.unwrap_err(),
+                ManifestError::HeaderOnlyDeclaresStrictAliasing { target } if target == "view"
+            );
+        }
+    }
 }
 
 #[test]

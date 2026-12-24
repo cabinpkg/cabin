@@ -522,8 +522,8 @@ pub struct BuildConfigurationInput<'a> {
     pub language: LanguageStandardsSummary,
     /// The package's targets, for the per-target settings the
     /// fingerprint covers (`interface-defines`, `instruction-sets`,
-    /// `fp-contract`, `float-store`, `objc-arc`, `header-units`, the precompiled
-    /// headers).
+    /// `fp-contract`, `float-store`, `strict-aliasing`, `objc-arc`,
+    /// `header-units`, the precompiled headers).
     pub targets: &'a [crate::Target],
 }
 
@@ -716,8 +716,8 @@ fn compute_fingerprint(
 
 /// The sections that come from the targets: their interface definitions,
 /// their per-source instruction sets, their `fp-contract`,
-/// `float-store` and `objc-arc`, their header imports, and their
-/// precompiled headers.
+/// `float-store`, `strict-aliasing` and `objc-arc`, their header
+/// imports, and their precompiled headers.
 fn hash_target_sections(hasher: &mut Sha256, targets: &[crate::Target]) {
     for target in targets {
         for (source, imports) in &target.header_units {
@@ -772,6 +772,14 @@ fn hash_target_sections(hasher: &mut Sha256, targets: &[crate::Target]) {
         targets
             .iter()
             .filter(|target| target.float_store)
+            .map(|target| target.name.as_str()),
+    );
+    hash_section(
+        hasher,
+        "no-strict-aliasing",
+        targets
+            .iter()
+            .filter(|target| !target.strict_aliasing)
             .map(|target| target.name.as_str()),
     );
     hash_section(
@@ -1494,6 +1502,7 @@ mod tests {
                 instruction_sets: BTreeMap::from([(Utf8PathBuf::from("src/sum_simd.c"), sets)]),
                 fp_contract: None,
                 float_store: false,
+                strict_aliasing: true,
                 objc_arc: false,
                 header_units: BTreeMap::new(),
                 pch: crate::PrecompiledHeaders::default(),
@@ -1542,6 +1551,7 @@ mod tests {
                 instruction_sets: BTreeMap::new(),
                 fp_contract: None,
                 float_store: false,
+                strict_aliasing: true,
                 objc_arc: false,
                 header_units: BTreeMap::new(),
                 pch: crate::PrecompiledHeaders::default(),
@@ -1578,7 +1588,7 @@ mod tests {
     #[test]
     fn fingerprint_differs_when_a_typed_compile_setting_changes() {
         use crate::{FpContract, TargetKind, TargetName};
-        let fingerprint = |name: &str, fp_contract, float_store, objc_arc| {
+        let fingerprint = |name: &str, fp_contract, float_store, strict_aliasing, objc_arc| {
             let target = crate::Target {
                 name: TargetName::new(name).unwrap(),
                 kind: TargetKind::Library,
@@ -1596,6 +1606,7 @@ mod tests {
                 header_units: BTreeMap::new(),
                 fp_contract,
                 float_store,
+                strict_aliasing,
                 objc_arc,
                 pch: crate::PrecompiledHeaders::default(),
             };
@@ -1613,11 +1624,15 @@ mod tests {
             .fingerprint
         };
         let resolve = |name: &str, fp_contract: Option<FpContract>, float_store: bool| {
-            fingerprint(name, fp_contract, float_store, false)
+            fingerprint(name, fp_contract, float_store, true, false)
         };
-        let arc = fingerprint("gemm", None, false, true);
-        assert_ne!(resolve("gemm", None, false), arc);
-        assert_ne!(resolve("gemm", None, true), arc);
+        let arc = fingerprint("gemm", None, false, true, true);
+        let relaxed = fingerprint("gemm", None, false, false, false);
+        assert_ne!(arc, relaxed);
+        for float_store in [false, true] {
+            assert_ne!(resolve("gemm", None, float_store), arc);
+            assert_ne!(resolve("gemm", None, float_store), relaxed);
+        }
         let off = Some(FpContract::Off);
         assert_ne!(resolve("gemm", None, false), resolve("gemm", off, false));
         assert_ne!(resolve("gemm", off, false), resolve("gemv", off, false));
@@ -1647,6 +1662,7 @@ mod tests {
                 instruction_sets: BTreeMap::new(),
                 fp_contract: None,
                 float_store: false,
+                strict_aliasing: true,
                 objc_arc: false,
                 header_units,
                 pch,

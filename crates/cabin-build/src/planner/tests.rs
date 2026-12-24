@@ -146,6 +146,7 @@ fn target(name: &str, kind: TargetKind, sources: &[&str], deps: &[&str]) -> Core
         instruction_sets: BTreeMap::new(),
         fp_contract: None,
         float_store: false,
+        strict_aliasing: true,
         objc_arc: false,
         header_units: BTreeMap::new(),
         pch: cabin_core::PrecompiledHeaders::default(),
@@ -178,6 +179,7 @@ fn target_with_includes(
         instruction_sets: BTreeMap::new(),
         fp_contract: None,
         float_store: false,
+        strict_aliasing: true,
         objc_arc: false,
         header_units: BTreeMap::new(),
         pch: cabin_core::PrecompiledHeaders::default(),
@@ -4088,13 +4090,14 @@ fn float_store_reaches_its_targets_gcc_compiles_for_x86_only() {
     }
 }
 
-/// A C++ module's scan and its compile read the setting alike, and a
+/// A C++ module's scan and its compile read the settings alike, and a
 /// build script compiles as no target of its package does.
 #[test]
-fn float_store_reaches_a_module_scan_and_skips_a_build_script() {
+fn typed_settings_reach_a_module_scan_and_skip_a_build_script() {
     let x86 = cabin_core::TargetPlatform::from_triple("i686-unknown-linux-gnu").unwrap();
     let mut graph = module_graph(cabin_core::CxxStandard::Cxx20);
     graph.packages[0].package.targets[0].float_store = true;
+    graph.packages[0].package.targets[0].strict_aliasing = false;
     let tc = toolchain();
     let mut req = plan_request(&graph, &tc, "/abs/proj/build");
     req.platform = x86.clone();
@@ -4122,15 +4125,26 @@ fn float_store_reaches_a_module_scan_and_skips_a_build_script() {
         "{greet:?}"
     );
     assert!(greet.iter().all(|compile| compile.arguments.float_store));
+    assert!(
+        greet
+            .iter()
+            .all(|compile| !compile.arguments.strict_aliasing)
+    );
     let hello: Vec<_> = compile_actions(&bg)
         .into_iter()
         .filter(|compile| compile.source.as_str().ends_with("main.cc"))
         .collect();
     assert_eq!(hello.len(), 2, "{hello:?}");
     assert!(hello.iter().all(|compile| !compile.arguments.float_store));
+    assert!(
+        hello
+            .iter()
+            .all(|compile| compile.arguments.strict_aliasing)
+    );
 
     let mut app = target("app", TargetKind::Executable, &["src/main.c"], &[]);
     app.float_store = true;
+    app.strict_aliasing = false;
     let app = Package::new(pkg_name("app"), version(), vec![app], Vec::new()).unwrap();
     let graph = graph_with(
         vec![make_pkg("app", "/abs/app", app, vec![])],
@@ -4146,7 +4160,9 @@ fn float_store_reaches_a_module_scan_and_skips_a_build_script() {
     req.selected_packages = Some(&[]);
     req.build_scripts = &scripts;
     let bg = plan(&req).unwrap();
-    assert!(!compile_for(&bg, "/.build-script/").arguments.float_store);
+    let script = compile_for(&bg, "/.build-script/");
+    assert!(!script.arguments.float_store);
+    assert!(script.arguments.strict_aliasing);
 }
 
 /// A `clang-cl` compile writes its own depfile, unless a compiler

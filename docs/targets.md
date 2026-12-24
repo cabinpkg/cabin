@@ -542,6 +542,9 @@ Common fields:
   operations; see [Floating-point contraction](#floating-point-contraction).
 - `float-store`: `true` has GCC keep the target's own floating-point variables in memory, free of x87
   excess precision, when the target `arch` is `x86`; see [Excess precision](#excess-precision).
+- `strict-aliasing`: `false` tells the compiler that the target's own C, C++, Objective-C and
+  Objective-C++ sources access objects through pointers of unrelated types; see
+  [Strict aliasing](#strict-aliasing).
 - `objc-arc`: `true` compiles the target's own Objective-C and Objective-C++ sources with automatic
   reference counting; see [C/C++ source languages](#cc-source-languages).
 - [`header-units`](#header-units) lists the headers each C++ source or header imports.
@@ -743,6 +746,26 @@ excess precision too, and the setting does not address it.  Clang has no such op
 `-ffloat-store` with a warning), so a Clang build that does its arithmetic on the x87 is not
 addressed either.  `clang-tidy` gives the same warning when it reads the flag in the compile
 database of a GCC build, an error under `-Werror`.
+
+### Strict aliasing
+
+C and C++ let a compiler assume that pointers of unrelated types, such as `int *` and `float *`,
+never address the same object.  Code that breaks this rule can fail once it is optimized.  A target
+with such code sets `strict-aliasing`:
+
+```toml
+[target.pq]
+type = "library"
+sources = ["src/fe-connect.c"]
+strict-aliasing = false
+```
+
+The value is a boolean; `true` is the same as leaving the field out.  With `false`, GCC and Clang
+compile each of the target's own C, C++, Objective-C and Objective-C++ sources with
+`-fno-strict-aliasing`.  `cl.exe` and `clang-cl` get no flag: they do not make the assumption by
+default.  The setting reaches the same compiles as a [floating-point setting](#floating-point-settings),
+and like one it stays off consumers' compiles, inline functions of the target's headers included.
+The flag comes before the flags a build adds, so `-fstrict-aliasing` among those overrides it.
 
 ### Header units
 
