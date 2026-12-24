@@ -121,7 +121,8 @@ pub(super) fn attach(
             let table = path_text(compile.object) + ".modules.json"@;
             let before = old(actions)@;
             let after = final(actions)@;
-            &&& result is Err <==> support.format is Gcc && path_text(compile.object).contains('?')
+            &&& result is Err <==> support.format is Gcc
+                && super::sources::gcc_refuses(path_text(compile.object), true)
                 && !has_table(before, table)
             &&& match result {
                 Err(_) => after == before && *final(dependencies) == *old(dependencies),

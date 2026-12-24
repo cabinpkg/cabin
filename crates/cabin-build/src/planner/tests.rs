@@ -1299,6 +1299,19 @@ fn a_module_source_is_refused_where_it_cannot_be_built() {
             ),
         "{err}"
     );
+
+    // GCC reads the path of a compiled interface back from the map, and
+    // only in ASCII. An importer can have any other name.
+    let mut req = plan_request(&graph, &tc, "/abs/プロジェクト/build");
+    req.modules = Ok(support(cabin_driver::ModuleFormat::Clang));
+    plan(&req).unwrap();
+    req.modules = Ok(support(cabin_driver::ModuleFormat::Gcc));
+    assert_matches!(plan(&req).unwrap_err(), BuildError::ModuleMapPath { .. });
+    let mut graph = module_graph(cabin_core::CxxStandard::Cxx20);
+    graph.packages[0].package.targets[0].sources[1] = "src/実装.cc".into();
+    let mut req = plan_request(&graph, &tc, "/abs/proj/build");
+    req.modules = Ok(support(cabin_driver::ModuleFormat::Gcc));
+    plan(&req).unwrap();
 }
 
 #[test]

@@ -462,6 +462,12 @@ pub(super) fn contains(text: &str, needle: char) -> (found: bool)
     false
 }
 
+/// GCC splits the option that names a map at `?`. From the map it reads
+/// back only ASCII paths, the ones of compiled interfaces.
+pub(super) open spec fn gcc_refuses(object: Seq<char>, importable: bool) -> bool {
+    object.contains('?') || importable && !vstd::utf8::is_ascii_chars(object)
+}
+
 /// All per-source side files belong to the same object. The whole
 /// target shares the dyndep file supplied by the caller.
 pub(super) fn prepare_scan(
@@ -473,7 +479,7 @@ pub(super) fn prepare_scan(
 ) -> (result: Result<CompileAction, Utf8PathBuf>)
     ensures
         result.is_err() == (support.format is Gcc
-            && path_text(old(compile).object).contains('?')),
+            && gcc_refuses(path_text(old(compile).object), importable)),
         ({
             let object = path_text(old(compile).object);
             match result {
@@ -507,8 +513,9 @@ pub(super) fn prepare_scan(
         }),
 {
     let map = side_path(&compile.object, ".modmap");
+    let object = path_str(&compile.object);
     if matches!(support.format, cabin_driver::ModuleFormat::Gcc)
-        && contains(path_str(&compile.object), '?') {
+        && (contains(object, '?') || importable && !object.is_ascii()) {
         return Err(map);
     }
     let interface = if importable {
