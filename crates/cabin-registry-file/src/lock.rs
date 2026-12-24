@@ -1,5 +1,4 @@
-use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io;
+use std::fs::{self, File, TryLockError};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -46,29 +45,10 @@ impl RegistryLock {
             source,
         })?;
         let path = registry_root.join(LOCK_FILENAME);
-        // `create(true)` follows a planted symlink, and opening a
-        // FIFO blocks until a peer appears, so refuse any pre-existing
-        // entry that is not a regular file.  The check is not atomic,
-        // but anyone who can race it can already rewrite the registry
-        // itself; it keeps leftovers and planted objects from wedging
-        // or redirecting the open.
-        if let Ok(meta) = fs::symlink_metadata(&path)
-            && !meta.is_file()
-        {
-            return Err(RegistryError::Io {
-                path,
-                source: io::Error::other("lock path exists but is not a regular file"),
-            });
-        }
-        let file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .map_err(|source| RegistryError::Io {
-                path: path.clone(),
-                source,
-            })?;
+        let file = cabin_fs::open_lock_file(&path).map_err(|source| RegistryError::Io {
+            path: path.clone(),
+            source,
+        })?;
         // A child process spawned by any thread inherits a copy of
         // every open descriptor until its exec completes, so a lock
         // another handle just released can read as held for a few

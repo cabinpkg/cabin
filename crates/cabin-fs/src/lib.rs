@@ -1,15 +1,16 @@
 //! Small filesystem helpers shared by Cabin production crates.
 //!
-//! It owns the atomic-write boilerplate, the lexical path-safety
-//! predicates, and the canonicalization and `..` resolution that
-//! multiple production crates would otherwise duplicate.  Callers keep
-//! responsibility for parent-directory creation, for archive- or
-//! context-specific extraction policy, and for mapping the returned
-//! [`std::io::Error`] onto their own domain error types so the
+//! It owns the atomic-write boilerplate, the lock-file opener, the
+//! lexical path-safety predicates, and the canonicalization and `..`
+//! resolution that multiple production crates would otherwise duplicate.
+//! Callers keep responsibility for parent-directory creation, for
+//! archive- or context-specific extraction policy, and for mapping the
+//! returned [`std::io::Error`] onto their own domain error types so the
 //! destination path stays visible in diagnostics.
 
 pub mod path;
 
+use std::fs::{File, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Component, Path, PathBuf};
 
@@ -225,6 +226,29 @@ pub fn locking_unsupported(err: &io::Error) -> bool {
     unlockable || err.kind() == io::ErrorKind::Unsupported
 }
 
+/// Open the lock file at `path` for writing, creating it when nothing
+/// is there, without truncating it.  The parent directory must exist.
+///
+/// Only a regular file is opened: creating through a symlink would make
+/// its target, and opening a FIFO blocks.  On Unix the open itself does
+/// not follow a link.  Elsewhere the check and the open are not atomic.
+///
+/// # Errors
+/// Returns an [`std::io::Error`] when something other than a regular
+/// file is at `path`, or when the file cannot be opened or created.
+pub fn open_lock_file(path: &Path) -> io::Result<File> {
+    if std::fs::symlink_metadata(path).is_ok_and(|at| !at.is_file()) {
+        return Err(io::Error::other(
+            "lock path exists but is not a regular file",
+        ));
+    }
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
+    options.open(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,6 +280,23 @@ mod tests {
         };
         std::fs::remove_file(dir.join("probe")).unwrap();
         ignores
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_lock_file_opens_only_a_regular_file() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("lock");
+        drop(open_lock_file(&path).unwrap());
+        drop(open_lock_file(&path).unwrap());
+        std::fs::remove_file(&path).unwrap();
+
+        let target = tmp.path().join("target");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        open_lock_file(&path).unwrap_err();
+        assert!(!target.exists());
+
+        open_lock_file(&mkdir(tmp.path().join("dir"))).unwrap_err();
     }
 
     #[test]

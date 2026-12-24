@@ -859,12 +859,7 @@ fn lock_beside(entry: &Path) -> Result<Option<File>, ArtifactError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(io_error)?;
     }
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&path)
-        .map_err(io_error)?;
+    let file = cabin_fs::open_lock_file(&path).map_err(io_error)?;
     match file.lock() {
         Ok(()) => Ok(Some(file)),
         Err(err) if cabin_fs::locking_unsupported(&err) => Ok(None),
@@ -1695,6 +1690,31 @@ version = "{version}"
             }
         });
         assert_eq!(builds.into_inner(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_an_entry_lock_path_is_not_followed() {
+        let dir = TempDir::new().unwrap();
+        let archive = dir.child("archives/fmt.zip");
+        let hex = write_archive(&archive, &[("cabin.toml", &manifest("fmt", "10.2.1"))]);
+        let cache = cache_root(dir.path());
+        let plan = FetchPlan {
+            entries: vec![FetchEntry {
+                name: pkg("fmt"),
+                version: ver("10.2.1"),
+                checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
+                source: local(&dir, &archive),
+                upstream: None,
+            }],
+        };
+        let mut lock = cache.source_dir(&hex).into_os_string();
+        lock.push(".lock");
+        let target = dir.path().join("target");
+        fs::create_dir_all(cache.source_dir(&hex).parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, lock).unwrap();
+        fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
+        assert!(!target.exists());
     }
 
     #[test]
