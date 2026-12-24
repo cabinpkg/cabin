@@ -200,11 +200,16 @@ fn gcc() -> Option<Toolchain> {
             continue;
         };
         let cc = cxx.with_file_name(host_exe(&format!("gcc{suffix}")));
-        // Apple's g++ is Clang.
+        // Apple's g++ is Clang. The thread headers of MinGW-w64 13 declare
+        // `static` functions, which GCC lets no module expose.
         let release = Command::new(&cxx)
             .args(["-x", "c++", "-E", "-"])
             .write_stdin(
-                "#include <version>\n#if defined(__clang__) || _GLIBCXX_RELEASE < 15\n#error\n#endif\n",
+                r"#include <cstdlib>
+#if defined(__clang__) || _GLIBCXX_RELEASE < 15 || __MINGW64_VERSION_MAJOR == 13
+#error
+#endif
+",
             )
             .output()
             .unwrap();
@@ -222,9 +227,9 @@ fn gcc() -> Option<Toolchain> {
     // pass by skipping.
     assert!(
         std::env::var("REQUIRE_GCC_IMPORT_STD").as_deref() != Ok("true"),
-        "no GCC 15 or later on PATH"
+        "no GCC 15 or later that can build `std` on PATH"
     );
-    eprintln!("skipping: no GCC 15 or later on PATH");
+    eprintln!("skipping: no GCC 15 or later that can build `std` on PATH");
     None
 }
 

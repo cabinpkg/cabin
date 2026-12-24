@@ -208,7 +208,9 @@ module sources and module metadata (version 1, revision 1).
   [libstdc++](https://gcc.gnu.org/onlinedocs/libstdc++/manual/using.html)** needs no
   flags. `g++ -print-file-name=libstdc++.modules.json` must print an absolute path to the
   installed metadata. In each source, put the `#include`s of standard headers before
-  `import std;`, because GCC can reject them after it.
+  `import std;`, because GCC can reject them after it. With MinGW-w64, use version 14 or
+  later. GCC cannot build `std` with the thread headers of version 13 and reports that they
+  expose a "TU-local entity".
 
 Cabin refuses `import-std` with MSVC, `clang-cl` and Apple Clang, even
 where it supports [user-defined modules](#toolchains-for-user-defined-modules).

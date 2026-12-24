@@ -604,10 +604,7 @@ mod tests {
     #[test]
     fn metadata_is_located_by_the_driver_and_paths_are_relative_to_it() {
         let tmp = TempDir::new().unwrap();
-        let root = Utf8Path::from_path(tmp.path())
-            .unwrap()
-            .canonicalize_utf8()
-            .unwrap();
+        let root = canonical(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
         let file = root.join("lib/c++/libc++.modules.json");
         let source = root.join("share/libc++/v1/std.cppm");
         let json = r#"{
