@@ -15,6 +15,7 @@ publish = false
 guarded-modules = [
   "cabin-build/gc/select",
   "cabin-build/gc/stamp",
+  "cabin-build/planner/lowering/interface",
   "cabin-build/planner/lowering/names",
   "cabin-build/planner/lowering/walk",
   "cabin-build/planner/std_module",

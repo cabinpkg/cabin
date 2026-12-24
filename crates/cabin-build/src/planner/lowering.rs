@@ -1,4 +1,6 @@
 #[verus_verify]
+mod interface;
+#[verus_verify]
 mod names;
 #[verus_verify]
 mod walk;
@@ -266,11 +268,13 @@ pub(super) struct CollectedInterface {
 /// Collect the consumer interface `start` compiles against: each
 /// direct dependency's, plus what that dependency re-exports through
 /// public edges, transitively.  A private edge's own dependencies stay
-/// invisible.  Visits pop a stack pushed in declaration order, so the
-/// last-declared dependency is visited first: the include search order
-/// Cabin has always emitted.  Two visible dependencies defining one
-/// macro differently are recorded against `object`, one of `start`'s
-/// compiles, which the `cabin check` rewrite prunes the conflict with.
+/// invisible.  [`interface::visit`] proves which those are; targets
+/// compare and hash by value, as it asks.  It does not prove the order:
+/// the last-declared dependency comes first, the include search order
+/// Cabin has always emitted.
+/// Two visible dependencies defining one macro differently are recorded
+/// against `object`, one of `start`'s compiles, which the `cabin check`
+/// rewrite prunes the conflict with.
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) fn collect_interface(
     start: &TargetId,
@@ -294,22 +298,16 @@ pub(super) fn collect_interface(
         args: Vec::new(),
         visible: Vec::new(),
     };
+    let visits = interface::visit(start, |tid| {
+        let edges = resolved.get(tid).into_iter().flatten();
+        edges.map(|edge| (&edge.to, edge.public)).collect()
+    });
     // Each visited target and the target it was reached through, for
     // the paths a conflicting definition names.
-    let mut reached_via: HashMap<&TargetId, &TargetId> = HashMap::new();
+    let reached_via: HashMap<&TargetId, &TargetId> =
+        visits.iter().map(|visit| (visit.node, visit.via)).collect();
     let mut define_origin: HashMap<&str, (&str, &TargetId)> = HashMap::new();
-    let empty: Vec<TargetDepEdge> = Vec::new();
-    let mut stack: Vec<(&TargetId, &TargetId)> = resolved
-        .get(start)
-        .unwrap_or(&empty)
-        .iter()
-        .map(|e| (&e.to, start))
-        .collect();
-    while let Some((tid, via)) = stack.pop() {
-        if tid == start || reached_via.contains_key(tid) {
-            continue;
-        }
-        reached_via.insert(tid, via);
+    for tid in visits.iter().map(|visit| visit.node) {
         let dep_pkg = &graph.packages[tid.0];
         let Some(dep_target) = find_target(&dep_pkg.package, &tid.1) else {
             continue;
@@ -405,11 +403,6 @@ pub(super) fn collect_interface(
                         });
                     }
                 }
-            }
-        }
-        if let Some(deps) = resolved.get(tid) {
-            for edge in deps.iter().filter(|edge| edge.public) {
-                stack.push((&edge.to, tid));
             }
         }
     }
