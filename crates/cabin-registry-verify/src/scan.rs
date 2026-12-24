@@ -2,12 +2,8 @@
 //! profile (`docs/archive-format.md`), running the size
 //! discipline and every container rule without extracting to disk.
 //!
-//! The container is read into memory once and parsed by fixed
-//! offsets: the end-of-central-directory record (EOCD) sits at
-//! `len - 22`, the central directory and the local records tile the
-//! file contiguously, and the ambiguities a general-purpose zip
-//! library papers over (zip64, data descriptors, extra fields,
-//! duplicate names, local/central disagreement) are each rejected.
+//! The container is read into memory once.  [`layout`] finds the files
+//! in it; the rules for their names, types and contents are here.
 //! A general library is deliberately not used: its conveniences -
 //! last-wins deduplication, transparent zip64, hidden local/central
 //! mismatch - are exactly the hostile shapes this profile forbids.
@@ -23,6 +19,9 @@
 //! enforced here - producer cosmetics (timestamps, permission bits,
 //! entry order) are pinned by the client and its own tests, not by
 //! this pass.
+
+#[vstd::prelude::verus_verify]
+mod layout;
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -50,16 +49,6 @@ const RATIO_FLOOR_BASE_BYTES: u64 = 4 * 1024 * 1024;
 /// scales the floor with the entry cap.
 const FLOOR_BYTES_PER_ENTRY: u64 = 2048;
 
-// Zip record signatures (little-endian on disk).
-const LOCAL_SIG: u32 = 0x0403_4b50;
-const CENTRAL_SIG: u32 = 0x0201_4b50;
-const EOCD_SIG: u32 = 0x0605_4b50;
-
-// Fixed record sizes with no extra fields, comments, or descriptors.
-const EOCD_LEN: usize = 22;
-const LOCAL_HEADER_LEN: usize = 30;
-const CENTRAL_HEADER_LEN: usize = 46;
-
 // Unix `st_mode` type field, read from the high 16 bits of the
 // external attributes independently of the version-made-by system
 // byte (see the archive-format spec's "Entry types").
@@ -68,15 +57,6 @@ const S_IFREG: u32 = 0o100_000;
 /// DOS directory attribute, in the low byte of the external
 /// attributes.
 const DOS_DIRECTORY: u32 = 0x10;
-
-// General-purpose bit flags.
-const GP_UTF8: u16 = 0x0800;
-const GP_DATA_DESCRIPTOR: u16 = 0x0008;
-
-// The zip64 sentinels: a real value at their width means "read the
-// zip64 record instead", which this profile bans outright.
-const U16_SENTINEL: u16 = 0xFFFF;
-const U32_SENTINEL: u32 = 0xFFFF_FFFF;
 
 /// What the structure pass concluded.
 pub(crate) enum ScanOutcome {
@@ -112,152 +92,26 @@ pub(crate) fn scan_archive(bytes: &[u8], limits: &Limits) -> ScanOutcome {
     }
 }
 
-/// One central-directory record, retained to drive the local-record
-/// walk (a local header must reproduce every field a hostile
-/// producer could have disagreed on).
-struct Central {
-    name: String,
-    method: u16,
-    gp: u16,
-    crc: u32,
-    compressed: u32,
-    uncompressed: u32,
-    local_offset: u32,
-}
-
 /// Parse the strict-profile container.  `Ok((manifest, files))` on
 /// success; `Err(reason)` is a rejection verdict.
-/// Bounds failures map to [`Reason::ArchiveInvalid`]; specific
-/// violations return their own code.
-// One linear pass over the strict profile: the shared cursor, decode
-// budget, and dedup sets thread through the whole container, so
-// splitting it would scatter that state across helpers rather than
-// clarify it.
-#[allow(clippy::too_many_lines)]
 fn parse(bytes: &[u8], cap: u64, limits: &Limits) -> Result<(Vec<u8>, Contents), Reason> {
-    // Step 1: a container is at least a bare EOCD.
-    if bytes.len() < EOCD_LEN {
-        return Err(Reason::ArchiveInvalid);
-    }
+    let entries = layout::entries(bytes, limits.max_entries)?;
 
-    // Step 2: the EOCD sits at exactly `len - 22` (comment length 0),
-    // is single-disk, has matching counts, carries no zip64 sentinel,
-    // and abuts a central directory that abuts the local records.
-    let eocd = bytes.len() - EOCD_LEN;
-    if u32_at(bytes, eocd)? != EOCD_SIG
-        || u16_at(bytes, eocd + 4)? != 0
-        || u16_at(bytes, eocd + 6)? != 0
-        || u16_at(bytes, eocd + 20)? != 0
-    {
-        return Err(Reason::ArchiveInvalid);
-    }
-    let count_disk = u16_at(bytes, eocd + 8)?;
-    let total = u16_at(bytes, eocd + 10)?;
-    let cd_size = u32_at(bytes, eocd + 12)?;
-    let cd_offset = u32_at(bytes, eocd + 16)?;
-    // The reason table names zip64 distinctly, so classify a sentinel
-    // before the ordinary count-agreement check.
-    if count_disk == U16_SENTINEL
-        || total == U16_SENTINEL
-        || cd_size == U32_SENTINEL
-        || cd_offset == U32_SENTINEL
-    {
-        return Err(Reason::UnsupportedZipFeature("zip64"));
-    }
-    if count_disk != total {
-        return Err(Reason::ArchiveInvalid);
-    }
-    // The central directory abuts the EOCD, and (once the local walk
-    // ends at `cd_offset`) the local records abut the directory.
-    let tiled = (u64::from(cd_offset))
-        .checked_add(u64::from(cd_size))
-        .and_then(|end| end.checked_add(EOCD_LEN as u64));
-    if tiled != Some(bytes.len() as u64) {
-        return Err(Reason::ArchiveInvalid);
-    }
-    let cd_start = cd_offset as usize;
-    let cd_end = eocd; // == cd_start + cd_size, from the tiling equation above.
-
-    // Step 3: reject the entry count before allocating for it.
-    if usize::from(total) > limits.max_entries {
-        return Err(Reason::TooManyEntries);
-    }
-
-    // Step 4: walk the central directory, consuming exactly
-    // `total` records and exactly `cd_size` bytes.
     let mut files: Contents = BTreeSet::new();
     let mut folded: HashSet<String> = HashSet::new();
-    let mut records: Vec<Central> = Vec::with_capacity(usize::from(total));
-    let mut off = cd_start;
-    for _ in 0..total {
-        if off + CENTRAL_HEADER_LEN > cd_end || u32_at(bytes, off)? != CENTRAL_SIG {
-            return Err(Reason::ArchiveInvalid);
-        }
-        let gp = u16_at(bytes, off + 8)?;
-        let method = u16_at(bytes, off + 10)?;
-        let crc = u32_at(bytes, off + 16)?;
-        let compressed = u32_at(bytes, off + 20)?;
-        let uncompressed = u32_at(bytes, off + 24)?;
-        let name_len = usize::from(u16_at(bytes, off + 28)?);
-        let extra_len = usize::from(u16_at(bytes, off + 30)?);
-        let comment_len = usize::from(u16_at(bytes, off + 32)?);
-        let disk_start = u16_at(bytes, off + 34)?;
-        let external_attrs = u32_at(bytes, off + 38)?;
-        let local_offset = u32_at(bytes, off + 42)?;
-        let name_end = off + CENTRAL_HEADER_LEN + name_len;
-        let record_end = name_end + extra_len + comment_len;
-        if record_end > cd_end {
-            return Err(Reason::ArchiveInvalid);
-        }
-        let name_bytes = &bytes[off + CENTRAL_HEADER_LEN..name_end];
-
-        // Banned features (structural single-disk violation aside).
-        if extra_len != 0 {
-            return Err(Reason::UnsupportedZipFeature("extra field"));
-        }
-        if comment_len != 0 {
-            return Err(Reason::UnsupportedZipFeature("comment"));
-        }
-        if compressed == U32_SENTINEL
-            || uncompressed == U32_SENTINEL
-            || local_offset == U32_SENTINEL
-        {
-            return Err(Reason::UnsupportedZipFeature("zip64"));
-        }
-        // The EOCD already pinned the archive to a single disk; a
-        // per-record disk index that disagrees is a malformed
-        // container, not a feature request.
-        if disk_start != 0 {
-            return Err(Reason::ArchiveInvalid);
-        }
-        if method != 0 && method != 8 {
-            return Err(Reason::UnsupportedZipFeature("method"));
-        }
-        if gp & GP_DATA_DESCRIPTOR != 0 {
-            return Err(Reason::UnsupportedZipFeature("data descriptor"));
-        }
-        let non_ascii = name_bytes.iter().any(|byte| !byte.is_ascii());
-        let allowed_gp = if non_ascii { GP_UTF8 } else { 0 };
-        if gp != allowed_gp {
-            return Err(Reason::UnsupportedZipFeature("gp flag"));
-        }
-        // A stored entry cannot claim compression it does not have.
-        if method == 0 && compressed != uncompressed {
-            return Err(Reason::HeaderMismatch("size"));
-        }
-
+    for entry in &entries {
         // Name rules (raw-byte length cap, UTF-8, portability).
-        if name_len > limits.max_path_len {
+        if entry.name.len() > limits.max_path_len {
             return Err(Reason::PathTooLong);
         }
-        let Ok(name) = std::str::from_utf8(name_bytes) else {
+        let Ok(name) = std::str::from_utf8(entry.name) else {
             return Err(Reason::InvalidPath(None));
         };
         if let Some(reason) = classify_path(name) {
             return Err(reason);
         }
         // Type gate: regular files only.
-        if let Some(reason) = entry_type_gate(external_attrs) {
+        if let Some(reason) = entry_type_gate(entry.attributes) {
             return Err(reason);
         }
 
@@ -267,19 +121,6 @@ fn parse(bytes: &[u8], cap: u64, limits: &Limits) -> Result<(Vec<u8>, Contents),
         if !folded.insert(cabin_core::upstream::collision_fold(name)) {
             return Err(Reason::CaseConflict);
         }
-        records.push(Central {
-            name: name.to_owned(),
-            method,
-            gp,
-            crc,
-            compressed,
-            uncompressed,
-            local_offset,
-        });
-        off = record_end;
-    }
-    if off != cd_end {
-        return Err(Reason::ArchiveInvalid);
     }
 
     // A regular file used as another entry's parent directory has no
@@ -301,88 +142,41 @@ fn parse(bytes: &[u8], cap: u64, limits: &Limits) -> Result<(Vec<u8>, Contents),
         }
     }
 
-    // Step 5: a cheap pre-check on the sum of declared uncompressed
-    // sizes, before inflating anything.
-    let declared: u64 = records
+    // A cheap pre-check on the sum of declared uncompressed sizes,
+    // before inflating anything.
+    let declared: u64 = entries
         .iter()
-        .map(|record| u64::from(record.uncompressed))
+        .map(|entry| u64::from(entry.size))
         .fold(0, u64::saturating_add);
     if declared > cap {
         return Err(Reason::DecompressedTooLarge);
     }
 
-    // Steps 6-7: walk the local records in central-directory order,
-    // requiring contiguous tiling and local == central, then
-    // decompress each against the archive-global budget and verify
-    // its CRC.
+    // Decompress each entry against the archive-global budget and
+    // verify its sizes and CRC.
     let mut budget = cap;
     let mut manifest: Option<Vec<u8>> = None;
-    let mut pos = 0usize;
-    for record in &records {
-        // Tiling and bijection: the local record the directory names
-        // must start exactly where the previous one ended.
-        if record.local_offset as usize != pos
-            || pos + LOCAL_HEADER_LEN > cd_start
-            || u32_at(bytes, pos)? != LOCAL_SIG
-        {
-            return Err(Reason::ArchiveInvalid);
-        }
-        let l_gp = u16_at(bytes, pos + 6)?;
-        let l_method = u16_at(bytes, pos + 8)?;
-        let l_crc = u32_at(bytes, pos + 14)?;
-        let l_compressed = u32_at(bytes, pos + 18)?;
-        let l_uncompressed = u32_at(bytes, pos + 22)?;
-        let l_name_len = usize::from(u16_at(bytes, pos + 26)?);
-        let l_extra_len = usize::from(u16_at(bytes, pos + 28)?);
-        if l_extra_len != 0 {
-            return Err(Reason::UnsupportedZipFeature("extra field"));
-        }
-        let name_end = pos + LOCAL_HEADER_LEN + l_name_len;
-        if name_end > cd_start {
-            return Err(Reason::ArchiveInvalid);
-        }
-        if &bytes[pos + LOCAL_HEADER_LEN..name_end] != record.name.as_bytes()
-            || l_method != record.method
-            || l_gp != record.gp
-            || l_crc != record.crc
-            || l_compressed != record.compressed
-            || l_uncompressed != record.uncompressed
-        {
-            return Err(Reason::HeaderMismatch("local header"));
-        }
-        let data_end = name_end
-            .checked_add(record.compressed as usize)
-            .ok_or(Reason::ArchiveInvalid)?;
-        if data_end > cd_start {
-            return Err(Reason::ArchiveInvalid);
-        }
-        let data = &bytes[name_end..data_end];
-
+    for entry in &entries {
         // The root manifest is retained: the consistency pass parses
         // it.
-        let mut collector = (record.name == ROOT_MANIFEST).then(Vec::new);
+        let mut collector = (entry.name == ROOT_MANIFEST.as_bytes()).then(Vec::new);
         let (crc, produced, consumed) =
-            decode_entry(record.method, data, budget, collector.as_mut())?;
-        if record.method == 8
-            && (consumed != u64::from(record.compressed)
-                || produced != u64::from(record.uncompressed))
+            decode_entry(entry.method, entry.data, budget, collector.as_mut())?;
+        if entry.method == 8
+            && (consumed != entry.data.len() as u64 || produced != u64::from(entry.size))
         {
             return Err(Reason::HeaderMismatch("deflate"));
         }
-        if crc != record.crc {
+        if crc != entry.crc {
             return Err(Reason::HeaderMismatch("crc"));
         }
         budget -= produced;
         if collector.is_some() {
             manifest = collector;
         }
-        pos = data_end;
-    }
-    if pos != cd_start {
-        return Err(Reason::ArchiveInvalid);
     }
 
-    // Step 8: the archive root manifest must be present.
+    // The archive root manifest must be present.
     manifest
         .map(|bytes| (bytes, files))
         .ok_or(Reason::ManifestMissing)
@@ -413,8 +207,8 @@ fn decode_entry(
 ) -> Result<(u32, u64, u64), Reason> {
     match method {
         // Store: the compressed and uncompressed bytes are identical
-        // (enforced `compressed == uncompressed` above), so the slice
-        // itself is the output.  The budget check is unreachable while
+        // (`layout` admits no other sizes), so the slice itself is the
+        // output.  The budget check is unreachable while
         // the declared-sum pre-check bounds the total, but it is what
         // keeps the archive-global cap honest if that pre-check is
         // ever loosened.
@@ -435,7 +229,7 @@ fn decode_entry(
         // could produce exactly the declared bytes and pass.  Hence
         // the raw inflater in `inflate`.
         8 => inflate(data, budget, collect),
-        _ => unreachable!("method restricted to store/deflate in the central-directory walk"),
+        _ => unreachable!("`layout` admits no method but store and deflate"),
     }
 }
 
@@ -481,24 +275,6 @@ fn inflate(
             return Err(Reason::HeaderMismatch("deflate"));
         }
     }
-}
-
-/// Read a little-endian `u16` at `offset`, or [`Reason::ArchiveInvalid`]
-/// if it runs past the buffer.
-fn u16_at(bytes: &[u8], offset: usize) -> Result<u16, Reason> {
-    bytes
-        .get(offset..offset + 2)
-        .map(|slice| u16::from_le_bytes(slice.try_into().expect("2-byte slice")))
-        .ok_or(Reason::ArchiveInvalid)
-}
-
-/// Read a little-endian `u32` at `offset`, or [`Reason::ArchiveInvalid`]
-/// if it runs past the buffer.
-fn u32_at(bytes: &[u8], offset: usize) -> Result<u32, Reason> {
-    bytes
-        .get(offset..offset + 4)
-        .map(|slice| u32::from_le_bytes(slice.try_into().expect("4-byte slice")))
-        .ok_or(Reason::ArchiveInvalid)
 }
 
 /// Classify an entry name against the safe-relative-path rules and

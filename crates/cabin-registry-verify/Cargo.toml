@@ -25,11 +25,15 @@ flate2 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+vstd = { workspace = true }
 
 [dev-dependencies]
 assert_cmd = "2"
 assert_fs = { workspace = true }
 tar = { workspace = true }
+
+[package.metadata.verus]
+verify = true
 
 [lints]
 workspace = true

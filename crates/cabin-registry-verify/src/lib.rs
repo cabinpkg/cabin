@@ -115,6 +115,7 @@ pub enum Verdict {
 /// full string, while `code` stays the machine prefix.  Detail texts
 /// are short, lower-case, and never echo archive bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[vstd::prelude::verus_verify]
 pub enum Reason {
     /// The running decompressed total crossed the cap (see
     /// [`Limits`] for the formula).
