@@ -18,6 +18,7 @@ export async function addAssetNotices(dir: URL): Promise<void> {
         "@fontsource-variable/cabin",
         "@fontsource/ibm-plex-mono",
         "@lucide/astro",
+        "@primer/octicons",
         "tailwindcss",
         "@tailwindcss/typography",
     ]) {

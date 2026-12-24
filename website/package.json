@@ -25,6 +25,7 @@
         "@fontsource/ibm-plex-mono": "^5.3.2",
         "@github/combobox-nav": "^3.0.2",
         "@lucide/astro": "^1.93.0",
+        "@primer/octicons": "^19.44.0",
         "fuse.js": "^7.5.0"
     },
     "devDependencies": {
