@@ -279,7 +279,8 @@ pub const SCOPE_RATE_LIMITED: Denial = Denial {
 /// The pre-credential admission refusal on the two public OIDC
 /// endpoints and the session mint (`glue::bearer::oidc_admission`): one
 /// fixed shape for all three, decided before any credential is read, so
-/// it carries no validity signal.
+/// it carries no validity signal. The OAuth callback spends the same
+/// budget and answers its flow's denial redirect instead.
 pub const OIDC_RATE_LIMITED: Denial = Denial {
     status: 429,
     code: "rate_limited",

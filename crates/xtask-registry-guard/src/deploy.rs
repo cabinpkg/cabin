@@ -53,11 +53,12 @@ const BREAKER_CRON: &str = "*/15 * * * *";
 const DEPLOYED_V1_MIGRATION: &str = r#"{"tag":"v1","new_sqlite_classes":["Governor"]}"#;
 
 /// The ratelimit bindings the OIDC admission control looks up by name
-/// (`src/glue/bearer/mod.rs` `oidc_admission`, `src/trustpub.rs` `GithubJwks`).
+/// (`src/glue/mod.rs` `oidc_admitted`, `src/trustpub.rs` `GithubJwks`).
 /// Both fail closed at runtime when missing - no `OIDC_LIMITER` refuses the
-/// exchange, verdict, and session-mint endpoints outright, no `JWKS_LIMITER`
-/// refuses every cache-bypass JWKS refetch - so a lost or renamed binding
-/// belongs to CI, not to an undrainable verification queue.
+/// exchange, verdict, and session-mint endpoints and the OAuth callback's code
+/// exchange outright, no `JWKS_LIMITER` refuses every cache-bypass JWKS
+/// refetch - so a lost or renamed binding belongs to CI, not to an
+/// undrainable verification queue.
 const RATE_LIMITERS: [&str; 2] = ["OIDC_LIMITER", "JWKS_LIMITER"];
 
 /// The exact sets the Rust code reads. A misspelled name parses fine and

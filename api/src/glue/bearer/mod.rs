@@ -19,8 +19,8 @@ use crate::web_glue;
 use crate::{quota, sql, trustpub};
 
 use super::{
-    Authn, authenticate, error_response, error_response_with_code, private_alpha_response,
-    unauthorized, web_origin,
+    Authn, authenticate, error_response, error_response_with_code, oidc_admitted,
+    private_alpha_response, unauthorized, web_origin,
 };
 
 use governor::admin_governor_usage_response;
@@ -172,34 +172,12 @@ pub(super) async fn handle_website(
     Ok((response, Some(auth.token_id)))
 }
 
-/// Pre-credential admission for the public surfaces that spend work
-/// before any credential is read - the two OIDC endpoints (the
-/// exchange PUT and the verdict PATCH) and the session mint PUT: one
-/// per-client-IP budget from the `OIDC_LIMITER` ratelimit binding
-/// (`wrangler.jsonc`), spent before the body, the JWT, or any JWKS
-/// access is touched, so unauthenticated traffic cannot buy
-/// verification work - in particular the unknown-kid JWKS refetch
-/// (`trustpub::verify`) - or the mint's outbound GitHub calls beyond
-/// the budget. The refusal is one fixed 429 on every endpoint,
+/// [`oidc_admitted`] as the two OIDC endpoints (the exchange PUT and
+/// the verdict PATCH) and the session mint PUT refuse it: one fixed 429,
 /// decided before any credential is read, so it carries no validity
-/// signal; its `Retry-After` mirrors the binding's period. A missing
-/// binding or a limiter error refuses too: the gate is load-bearing
-/// for the JWKS refetch contract, so it fails closed (`cargo
-/// check-deploy` requires the binding, so a healthy deploy never
-/// takes that path).
+/// signal; its `Retry-After` mirrors the binding's period.
 async fn oidc_admission(req: &Request, env: &Env) -> worker::Result<Option<Response>> {
-    // Cloudflare stamps `CF-Connecting-IP` on every edge request (see
-    // `quota::artifact_read_fairness`); a request without it - only
-    // reachable off the edge, e.g. `wrangler dev` - shares one bucket.
-    let key = req.headers().get("cf-connecting-ip")?.unwrap_or_default();
-    let allowed = match env.rate_limiter("OIDC_LIMITER") {
-        Ok(limiter) => limiter
-            .limit(key)
-            .await
-            .is_ok_and(|outcome| outcome.success),
-        Err(_) => false,
-    };
-    if allowed {
+    if oidc_admitted(req, env).await? {
         return Ok(None);
     }
     denial_response(env, &quota::OIDC_RATE_LIMITED, Some(60)).map(Some)
