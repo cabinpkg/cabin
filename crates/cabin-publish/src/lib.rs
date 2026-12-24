@@ -21,6 +21,7 @@
 //!
 //! [`order`] decides the order a `--keep-going` verification takes the
 //! packages of a batch in, and which of them each one waits for.
+//! [`queue`] decides which of them starts, or is skipped, next.
 //!
 //! Crate boundaries:
 //! - this crate must not implement HTTP / sparse / OCI publish; its
@@ -39,6 +40,8 @@ pub mod error;
 pub mod lints;
 #[vstd::prelude::verus_verify]
 pub mod order;
+#[vstd::prelude::verus_verify]
+pub mod queue;
 pub mod record;
 pub mod registry;
 pub mod upstream;

@@ -192,11 +192,12 @@ spec fn split(left: Seq<usize>, done: Seq<bool>, order: Seq<usize>) -> bool {
     &&& forall|i: usize| #[trigger] order.contains(i) <==> i < done.len() && done[i as int]
 }
 
-spec fn clear(ons: Seq<usize>, done: Seq<bool>) -> bool {
+/// All of `ons` are `done`.
+pub open spec fn clear(ons: Seq<usize>, done: Seq<bool>) -> bool {
     forall|k: int| 0 <= k < ons.len() ==> done[#[trigger] ons[k] as int]
 }
 
-fn is_clear(ons: &[usize], done: &[bool]) -> (r: bool)
+pub(crate) fn is_clear(ons: &[usize], done: &[bool]) -> (r: bool)
     requires
         forall|k: int| 0 <= k < ons.len() ==> #[trigger] ons[k] < done.len(),
     ensures
@@ -252,7 +253,7 @@ proof fn lemma_clear_is_ready(
 }
 
 /// The first of `left` that is ready.
-fn first_ready(graph: &[Vec<usize>], left: &[usize], done: &[bool]) -> (at: Option<usize>)
+pub(crate) fn first_ready(graph: &[Vec<usize>], left: &[usize], done: &[bool]) -> (at: Option<usize>)
     requires
         graph.len() == done.len(),
         forall|u: int, k: int|
