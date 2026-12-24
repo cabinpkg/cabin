@@ -107,7 +107,10 @@ fn discover(
     argv: &[String],
     runner: &dyn ToolRunner,
 ) -> Result<StdModule, String> {
-    let queries = metadata_queries(format)?;
+    let (enable, queries) = metadata_queries(format)?;
+    let mut argv = argv.to_vec();
+    argv.extend(enable.map(str::to_owned));
+    let argv = argv.as_slice();
     // -v reports the actual compiler, target, sysroot and header search
     // paths, including driver defaults. -dM reports the selected headers'
     // version and configuration. Neither query writes a build product.
@@ -157,8 +160,12 @@ fn metadata_path(
         let path = Utf8Path::new(output.stdout.trim());
         Ok((path.to_owned(), path.is_absolute()))
     });
-    let path = metadata_answer(answers)?;
-    path.canonicalize_utf8().map_err(|e| format!("{path}: {e}"))
+    canonical(&metadata_answer(answers)?)
+}
+
+fn canonical(path: &Utf8Path) -> Result<Utf8PathBuf, String> {
+    let found = cabin_fs::canonicalize(path).map_err(|e| format!("{path}: {e}"))?;
+    Utf8PathBuf::from_path_buf(found).map_err(|path| format!("{} is not UTF-8", path.display()))
 }
 
 fn query(runner: &dyn ToolRunner, argv: &[String], options: &[&str]) -> Result<RunOutput, String> {
@@ -187,10 +194,7 @@ fn installed_files(
     module: &Module,
 ) -> Result<(Utf8PathBuf, Vec<Utf8PathBuf>), String> {
     let base = metadata.parent().expect("absolute metadata file");
-    let resolve = |path: &Utf8PathBuf| {
-        let path = base.join(path);
-        path.canonicalize_utf8().map_err(|e| format!("{path}: {e}"))
-    };
+    let resolve = |path: &Utf8PathBuf| canonical(&base.join(path));
     let source = resolve(&module.source_path)?;
     if !source.is_file() {
         return Err(format!(
@@ -230,6 +234,7 @@ struct Headers {
     cplusplus: u32,
     strict: bool,
     clang: (u32, u32, u32),
+    gcc: u32,
     libcxx: u32,
     libstdcxx: u32,
 }
@@ -258,6 +263,7 @@ impl Headers {
                 number("__clang_minor__"),
                 number("__clang_patchlevel__"),
             ),
+            gcc: number("__GNUC__"),
             libcxx: number("_LIBCPP_VERSION"),
             libstdcxx: number("_GLIBCXX_RELEASE"),
         }
@@ -296,7 +302,7 @@ fn metadata_answer<I: Iterator<Item = Answer>>(answers: I) -> (result: Result<Ut
     match found {
         Some(Ok((path, _))) => Ok(path),
         Some(Err(error)) => Err(error),
-        None => Err("could not find libc++.modules.json. Install the matching libc++ module sources".to_owned()),
+        None => Err("the compiler does not find `libc++.modules.json` or `libstdc++.modules.json`. Install its standard library's module sources".to_owned()),
     }
 }
 
@@ -337,22 +343,32 @@ pub fn needs_module_probe<'a, I: Iterator<Item = &'a LanguageStandardSettings>>(
 }
 
 /// Ask the configured driver, including the c++ subdirectory used by
-/// installations such as Homebrew's LLVM.
-fn metadata_queries(format: ModuleFormat) -> (result: Result<&'static [&'static str], &'static str>)
+/// installations such as Homebrew's LLVM. GCC reads the module's source
+/// only with the flag that enables modules, so every query gets it.
+fn metadata_queries(format: ModuleFormat) -> (
+    result: Result<(Option<&'static str>, &'static [&'static str]), &'static str>
+)
     ensures
-        result is Ok <==> format is Clang,
-        result matches Ok(queries) ==> queries@ == seq![
-            "-print-file-name=libc++.modules.json",
-            "-print-file-name=c++/libc++.modules.json",
-        ],
+        result is Ok <==> format is Clang || format is Gcc,
+        result matches Ok((enable, queries)) ==> if format is Clang {
+            &&& enable is None
+            &&& queries@ == seq![
+                "-print-file-name=libc++.modules.json",
+                "-print-file-name=c++/libc++.modules.json",
+            ]
+        } else {
+            &&& enable == Some("-fmodules-ts")
+            &&& queries@ == seq!["-print-file-name=libstdc++.modules.json"]
+        },
 {
     match format {
-        ModuleFormat::Clang => Ok(&[
+        ModuleFormat::Clang => Ok((None, &[
             "-print-file-name=libc++.modules.json",
             "-print-file-name=c++/libc++.modules.json",
-        ]),
+        ])),
+        ModuleFormat::Gcc => Ok((Some("-fmodules-ts"), &["-print-file-name=libstdc++.modules.json"])),
         ModuleFormat::ClangCl => Err("`import std;` is unsupported with clang-cl"),
-        ModuleFormat::Gcc | ModuleFormat::Msvc => Err("`import std;` requires LLVM Clang with libc++"),
+        ModuleFormat::Msvc => Err("`import std;` requires LLVM Clang with libc++ or GCC with libstdc++"),
     }
 }
 
@@ -398,12 +414,28 @@ fn select(metadata: &Metadata) -> (result: Result<&Module, &'static str>)
     }
 }
 
+/// Each compiler takes the library of its own release: libc++ from 18,
+/// libstdc++ from 15, the first to install the module.
+spec fn own_library(format: ModuleFormat, headers: Headers) -> bool {
+    match format {
+        ModuleFormat::Clang => headers.clang.0 >= 18
+            && headers.libcxx / 10000 == headers.clang.0 && headers.libstdcxx == 0,
+        ModuleFormat::Gcc => headers.gcc >= 15
+            && headers.libstdcxx == headers.gcc && headers.libcxx == 0,
+        _ => false,
+    }
+}
+
 fn matching_library(format: ModuleFormat, headers: &Headers) -> (selected: bool)
-    ensures selected <==> format is Clang && headers.clang.0 >= 18
-        && headers.libcxx / 10000 == headers.clang.0 && headers.libstdcxx == 0,
+    ensures selected == own_library(format, *headers),
 {
-    matches!(format, ModuleFormat::Clang) && headers.clang.0 >= 18
-        && headers.libcxx / 10000 == headers.clang.0 && headers.libstdcxx == 0
+    match format {
+        ModuleFormat::Clang => headers.clang.0 >= 18
+            && headers.libcxx / 10000 == headers.clang.0 && headers.libstdcxx == 0,
+        ModuleFormat::Gcc => headers.gcc >= 15
+            && headers.libstdcxx == headers.gcc && headers.libcxx == 0,
+        ModuleFormat::ClangCl | ModuleFormat::Msvc => false,
+    }
 }
 
 /// The scanner establishes the compiler family. The preprocessor identifies
@@ -413,11 +445,9 @@ fn compatible(
 ) -> (result: Result<(), &'static str>)
     ensures
         result is Ok <==> {
-            &&& format is Clang
-            &&& headers.clang.0 > 18 || (headers.clang.0 == 18
-                && (headers.clang.1 > 1 || (headers.clang.1 == 1 && headers.clang.2 >= 2)))
-            &&& headers.libcxx / 10000 == headers.clang.0
-            &&& headers.libstdcxx == 0
+            &&& own_library(format, *headers)
+            &&& format is Clang && headers.clang.0 == 18 ==>
+                headers.clang.1 > 1 || (headers.clang.1 == 1 && headers.clang.2 >= 2)
             &&& gnu != headers.strict
             &&& match standard {
                 LanguageStandard::Cxx(CxxStandard::Cxx20) => headers.cplusplus == 202_002,
@@ -436,11 +466,16 @@ fn compatible(
     if !mode || gnu == headers.strict {
         return Err("`import std;` needs C++20 or later with flags matching the target's language mode");
     }
+    let selected = matching_library(format, headers);
+    if matches!(format, ModuleFormat::Gcc) {
+        return if selected { Ok(()) } else {
+            Err("`import std;` needs GCC 15 or later and the libstdc++ headers of the same release. Check the flags that select headers")
+        };
+    }
     // The 18.1.2 minimum applies to Clang. libc++ 18 reports 180100
     // even when shipped with later Clang 18 patch releases.
     let (major, minor, patch) = headers.clang;
-    if !matching_library(format, headers)
-        || (major == 18 && (minor < 1 || (minor == 1 && patch < 2))) {
+    if !selected || (major == 18 && (minor < 1 || (minor == 1 && patch < 2))) {
         return Err("`import std;` needs LLVM Clang 18.1.2 or later and matching libc++ headers. Check `-stdlib=libc++` and the sysroot");
     }
     Ok(())
@@ -544,12 +579,32 @@ mod tests {
     }
 
     #[test]
+    fn gcc_needs_the_library_of_its_own_release() {
+        let accepts = |macros: &str| {
+            let standard = LanguageStandard::Cxx(CxxStandard::Cxx23);
+            let headers = Headers::read(&format!(
+                "#define __cplusplus 202302L\n#define __STRICT_ANSI__ 1\n{macros}"
+            ));
+            compatible(ModuleFormat::Gcc, standard, false, &headers).is_ok()
+        };
+        assert!(accepts(
+            "#define __GNUC__ 15\n#define _GLIBCXX_RELEASE 15\n"
+        ));
+        assert!(!accepts(
+            "#define __GNUC__ 14\n#define _GLIBCXX_RELEASE 14\n"
+        ));
+        assert!(!accepts(
+            "#define __GNUC__ 16\n#define _GLIBCXX_RELEASE 15\n"
+        ));
+        assert!(!accepts(
+            "#define __GNUC__ 16\n#define _LIBCPP_VERSION 230107\n"
+        ));
+    }
+
+    #[test]
     fn metadata_is_located_by_the_driver_and_paths_are_relative_to_it() {
         let tmp = TempDir::new().unwrap();
-        let root = Utf8Path::from_path(tmp.path())
-            .unwrap()
-            .canonicalize_utf8()
-            .unwrap();
+        let root = canonical(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
         let file = root.join("lib/c++/libc++.modules.json");
         let source = root.join("share/libc++/v1/std.cppm");
         let json = r#"{

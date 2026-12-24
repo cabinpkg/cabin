@@ -1246,8 +1246,9 @@ fn emit_actions(
                     std_module::validate(&standard_violations[first_violation..], &ps.object)?;
                     let support = req.modules.as_ref().map_err(|_| {
                         unsupported(
-                            "`import std;` needs LLVM Clang 18.1.2 or later (not Apple Clang) with \
-                             matching libc++ and `clang-scan-deps` installed beside the compiler",
+                            "`import std;` needs GCC 15 or later, or LLVM Clang 18.1.2 or later (not \
+                             Apple Clang) with matching libc++ and `clang-scan-deps` installed beside \
+                             the compiler",
                         )
                     })?;
                     let shared = cabin_driver::std_module::settings(

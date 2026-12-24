@@ -110,7 +110,7 @@ fn keep_shared(flags: Vec<String>) -> (kept: Vec<String>)
 }
 
 /// The settings that importers of one standard module must agree on.
-/// Clang loads a module into a compile with other include directories,
+/// Clang and GCC load a module into a compile with other include directories,
 /// macros, warnings or position independence, or with more CPU features.
 /// Code from the module follows its importer's floating-point settings.
 /// Drop them here so that a target's private settings never split the module.
@@ -238,9 +238,14 @@ pub fn compile(
 }
 
 pub open spec fn conflict(format: ModuleFormat, args: Seq<String>) -> bool {
-    format is Clang && exists|i: int| 0 <= i < args.len()
-        && ((#[trigger] args[i])@ == "-stdlib=libstdc++"@ || args[i]@ == "--stdlib=libstdc++"@
-            || args[i]@ == "-stdlib=platform"@ || args[i]@ == "--stdlib=platform"@)
+    match format {
+        ModuleFormat::Clang => exists|i: int| 0 <= i < args.len()
+            && ((#[trigger] args[i])@ == "-stdlib=libstdc++"@ || args[i]@ == "--stdlib=libstdc++"@
+                || args[i]@ == "-stdlib=platform"@ || args[i]@ == "--stdlib=platform"@),
+        ModuleFormat::Gcc => exists|i: int| 0 <= i < args.len()
+            && ((#[trigger] args[i])@ == "-stdlib=libc++"@ || args[i]@ == "--stdlib=libc++"@),
+        _ => false,
+    }
 }
 
 pub open spec fn runtime_words(format: ModuleFormat, args: Seq<String>) -> Seq<Seq<char>> {
@@ -254,6 +259,7 @@ pub open spec fn runtime_words(format: ModuleFormat, args: Seq<String>) -> Seq<S
 /// A link taking a libc++ provider also needs its runtime. Clang can
 /// default to libstdc++ at link time even when the C++ compile selected
 /// libc++. An explicit `platform` can reset the link to libstdc++.
+/// GCC links libstdc++ by itself, and only some builds of it have the option.
 ///
 /// # Errors
 /// Returns an error for an incompatible or ambiguous library selection.
@@ -262,6 +268,13 @@ pub fn link_library(format: ModuleFormat, arguments: &mut Vec<String>) -> (resul
         result is Err <==> conflict(format, old(arguments)@),
         words(final(arguments)@) =~= runtime_words(format, old(arguments)@),
 {
+    if matches!(format, ModuleFormat::Gcc) && arguments.iter().any(|arg: &String| -> (other: bool)
+        ensures other == (arg@ == "-stdlib=libc++"@ || arg@ == "--stdlib=libc++"@),
+    {
+        arg.as_str() == "-stdlib=libc++" || arg.as_str() == "--stdlib=libc++"
+    }) {
+        return Err("`import std;` with libstdc++ cannot use `-stdlib=libc++` at link time. Check the link flags");
+    }
     if !matches!(format, ModuleFormat::Clang) {
         return Ok(());
     }
@@ -327,5 +340,14 @@ mod tests {
             assert!(link_library(ModuleFormat::Clang, &mut flags).is_err());
             assert_eq!(flags, [arg]);
         }
+    }
+
+    #[test]
+    fn gcc_links_its_own_library_without_a_flag() {
+        let mut flags = vec!["-flto".to_owned()];
+        link_library(ModuleFormat::Gcc, &mut flags).unwrap();
+        assert_eq!(flags, ["-flto"]);
+        let mut flags = vec!["-stdlib=libc++".to_owned()];
+        assert!(link_library(ModuleFormat::Gcc, &mut flags).is_err());
     }
 }

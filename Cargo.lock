@@ -815,6 +815,7 @@ dependencies = [
  "cabinpkg-core",
  "cabinpkg-driver",
  "cabinpkg-env",
+ "cabinpkg-fs",
  "camino",
  "find-msvc-tools",
  "serde",

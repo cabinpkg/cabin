@@ -136,7 +136,40 @@ fn matching_headers(cxx: &Path) -> bool {
         .output().unwrap().status.success()
 }
 
-fn clang_with(available: impl Fn(&Path) -> bool) -> Option<(PathBuf, PathBuf)> {
+/// A compiler and the library whose `std` it builds.
+struct Toolchain {
+    cc: PathBuf,
+    cxx: PathBuf,
+    /// Selects the library where another could be the default.
+    library: &'static str,
+    /// Selects another library, which no link with `std` may do.
+    other: &'static str,
+    metadata: &'static str,
+}
+
+impl Toolchain {
+    fn project(&self, dir: &TempDir, flags: &str) -> Command {
+        let mut command = cabin();
+        command
+            .current_dir(dir)
+            .env("CC", &self.cc)
+            .env("CXX", &self.cxx)
+            .env("CXXFLAGS", format!("{} {flags}", self.library));
+        command
+    }
+
+    /// The value of a manifest's `cxxflags`.
+    fn manifest_flags(&self, more: &[&str]) -> String {
+        let flags: Vec<_> = self
+            .library
+            .split_whitespace()
+            .chain(more.iter().copied())
+            .collect();
+        serde_json::to_string(&flags).unwrap()
+    }
+}
+
+fn clang_with(available: impl Fn(&Path) -> bool) -> Option<Toolchain> {
     for suffix in ["", "-18", "-19", "-20", "-21", "-22", "-23"] {
         let Ok(cxx) = which::which(format!("clang++{suffix}")) else {
             continue;
@@ -149,46 +182,117 @@ fn clang_with(available: impl Fn(&Path) -> bool) -> Option<(PathBuf, PathBuf)> {
                 .canonicalize()
                 .is_ok_and(|path| path.with_file_name("clang-scan-deps").is_file());
         if cc.is_file() && scanner && matching_headers(&cxx) && available(&cxx) {
-            return Some((cc, cxx));
+            return Some(Toolchain {
+                cc,
+                cxx,
+                library: "-stdlib=libc++",
+                other: "-stdlib=libstdc++",
+                metadata: "libc++.modules.json",
+            });
         }
     }
+    None
+}
+
+fn gcc() -> Option<Toolchain> {
+    for suffix in ["", "-15", "-16"] {
+        let Ok(cxx) = which::which(format!("g++{suffix}")) else {
+            continue;
+        };
+        let cc = cxx.with_file_name(host_exe(&format!("gcc{suffix}")));
+        // Apple's g++ is Clang. The thread headers of MinGW-w64 13 declare
+        // `static` functions, which GCC lets no module expose.
+        let release = Command::new(&cxx)
+            .args(["-x", "c++", "-E", "-"])
+            .write_stdin(
+                r"#include <cstdlib>
+#if defined(__clang__) || _GLIBCXX_RELEASE < 15 || __MINGW64_VERSION_MAJOR == 13
+#error
+#endif
+",
+            )
+            .output()
+            .unwrap();
+        if cc.is_file() && release.status.success() {
+            return Some(Toolchain {
+                cc,
+                cxx,
+                library: "",
+                other: "-stdlib=libc++",
+                metadata: "libstdc++.modules.json",
+            });
+        }
+    }
+    // CI sets this where it provides GCC 15, so that the tests cannot
+    // pass by skipping.
+    assert!(
+        std::env::var("REQUIRE_GCC_IMPORT_STD").as_deref() != Ok("true"),
+        "no GCC 15 or later that can build `std` on PATH"
+    );
+    eprintln!("skipping: no GCC 15 or later that can build `std` on PATH");
     None
 }
 
 #[test]
 fn clang_libcxx() {
     require_cxx_build_tools();
-    let Some((cc, cxx)) = clang_with(|cxx| {
+    let Some(clang) = clang_with(|cxx| {
         installed(cxx, "libc++.modules.json") || installed(cxx, "c++/libc++.modules.json")
     }) else {
         eprintln!("skipping: no LLVM Clang with clang-scan-deps and libc++.modules.json on PATH");
         return;
     };
     // The vendor's own source does not pass every warning a user may enable.
-    exercise(&cc, &cxx, "-stdlib=libc++ -Werror -Wreserved-identifier");
+    exercise(&clang, "-Werror -Wreserved-identifier");
+    header_unit(&clang);
 }
 
 #[test]
 fn clang_with_private_module_sources() {
     require_cxx_build_tools();
-    let Some((cc, cxx)) = clang_with(|_| true) else {
+    let Some(clang) = clang_with(|_| true) else {
         eprintln!("skipping: no LLVM Clang with scanner and matching libc++ headers on PATH");
         return;
     };
-    changed_installation(&cc, &cxx, "-stdlib=libc++", "libc++.modules.json");
+    changed_installation(&clang);
 }
 
-fn project(dir: &TempDir, cc: &Path, cxx: &Path, flags: &str) -> Command {
-    let mut command = cabin();
-    command
-        .current_dir(dir)
-        .env("CC", cc)
-        .env("CXX", cxx)
-        .env("CXXFLAGS", flags);
-    command
+#[test]
+fn gcc_libstdcxx() {
+    require_cxx_build_tools();
+    let Some(gcc) = gcc() else { return };
+    if cfg!(windows) {
+        mingw(&gcc);
+    } else {
+        exercise(&gcc, "-Werror -Wsystem-headers -Wundef");
+    }
 }
 
-fn exercise(cc: &Path, cxx: &Path, flags: &str) {
+// On Windows, GCC builds for a platform other than Cabin's default.
+fn mingw(gcc: &Toolchain) {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml").write_str(MANIFEST).unwrap();
+    dir.child("main.cc").write_str(MAIN).unwrap();
+    cabin()
+        .current_dir(&dir)
+        .args(["run", "--target", "x86_64-w64-mingw32", "--cxx"])
+        .arg(&gcc.cxx)
+        .assert()
+        .success()
+        .stdout(predicate::str::ends_with("42\n").or(predicate::str::ends_with("42\r\n")));
+}
+
+#[test]
+#[cfg(unix)]
+fn gcc_with_private_module_sources() {
+    require_cxx_build_tools();
+    if let Some(gcc) = gcc() {
+        changed_installation(&gcc);
+    }
+}
+
+fn exercise(toolchain: &Toolchain, flags: &str) {
+    let cxx = &toolchain.cxx;
     let version = Command::new(cxx).arg("--version").output().unwrap();
     let banner = String::from_utf8_lossy(&version.stdout);
     eprintln!("using {}\n{banner}", cxx.display());
@@ -197,7 +301,8 @@ fn exercise(cc: &Path, cxx: &Path, flags: &str) {
         .write_str("#error project version is not the C++ header\n")
         .unwrap();
     let run = |build: &str, args: &[&str]| {
-        project(&dir, cc, cxx, flags)
+        toolchain
+            .project(&dir, flags)
             .args(args)
             .args(["--build-dir", build, "-j", "4"])
             .assert()
@@ -221,7 +326,8 @@ fn exercise(cc: &Path, cxx: &Path, flags: &str) {
         run("extension", &["run"])
             .success()
             .stdout(predicate::str::ends_with("\n42\n"));
-        project(&dir, cc, cxx, &format!("{flags} {override_flag}"))
+        toolchain
+            .project(&dir, &format!("{flags} {override_flag}"))
             .arg("build")
             .assert()
             .failure()
@@ -235,25 +341,29 @@ fn exercise(cc: &Path, cxx: &Path, flags: &str) {
     run("build", &["-v", "build"])
         .success()
         .stdout(predicate::str::contains("ninja: no work to do."));
-    project(&dir, cc, cxx, &format!("{flags} -std=c++20"))
+    toolchain
+        .project(&dir, &format!("{flags} -std=c++20"))
         .arg("build")
         .assert()
         .failure()
         .stderr(predicate::str::contains("target's language mode"));
-    project(&dir, cc, cxx, flags)
-        .env("LDFLAGS", "-stdlib=libstdc++")
+    toolchain
+        .project(&dir, flags)
+        .env("LDFLAGS", toolchain.other)
         .arg("build")
         .assert()
         .failure()
-        .stderr(predicate::str::contains("`-stdlib=libc++` at link time"));
-    project(&dir, cc, cxx, flags)
-        .env("LDFLAGS", "-stdlib=libstdc++")
+        .stderr(predicate::str::contains("at link time"));
+    toolchain
+        .project(&dir, flags)
+        .env("LDFLAGS", toolchain.other)
         .arg("check")
         .assert()
         .success();
     #[cfg(unix)]
-    project(&dir, cc, cxx, flags)
-        .env("LDFLAGS", "-stdlib=libstdc++")
+    toolchain
+        .project(&dir, flags)
+        .env("LDFLAGS", toolchain.other)
         .env("CABIN_TIDY", "true")
         .arg("tidy")
         .assert()
@@ -272,14 +382,14 @@ fn exercise(cc: &Path, cxx: &Path, flags: &str) {
         .failure()
         .stdout(predicate::str::contains("main.cc"));
 
-    header_unit(&dir, project(&dir, cc, cxx, &format!("{flags} -w")));
     two_users(&dir, |command| run("both", &[command]));
 }
 
 // Keep standard headers out of the unit: Clang 20 and older can refuse
-// such a unit beside `std`. The command disables warnings because Clang
+// such a unit beside `std`. The flag disables warnings because Clang
 // calls header units experimental.
-fn header_unit(dir: &TempDir, mut configured: Command) {
+fn header_unit(toolchain: &Toolchain) {
+    let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")
         .write_str(&format!(
             r#"{MANIFEST}
@@ -295,8 +405,9 @@ fn header_unit(dir: &TempDir, mut configured: Command) {
     dir.child("main.cc")
         .write_str(&format!("import \"two.hpp\";\n{main}"))
         .unwrap();
-    configured
-        .args(["run", "--build-dir", "units"])
+    toolchain
+        .project(&dir, "-w")
+        .arg("run")
         .assert()
         .success()
         .stdout(predicate::str::ends_with("\n42\n"));
@@ -374,10 +485,10 @@ int main() { std::printf("%d\n", number() + read_number()); }
 
 // -B makes the driver report a private installation. Nothing here
 // touches the installed metadata, headers or module source.
-fn changed_installation(cc: &Path, cxx: &Path, flags: &str, name: &str) {
+fn changed_installation(toolchain: &Toolchain) {
     let dir = TempDir::new().unwrap();
     let vendor = dir.child("private vendor");
-    let metadata = vendor.child(name);
+    let metadata = vendor.child(toolchain.metadata);
     let json = r#"{
         "version": 1, "revision": 1,
         "modules": [{
@@ -399,8 +510,8 @@ int main() { printf("%d\n", base + offset()); }
 "#,
         )
         .unwrap();
-    let selected = format!("{flags} -Werror -B\"{}\"", vendor.display());
-    let configured = || project(&dir, cc, cxx, &selected);
+    let selected = format!("-Werror -B\"{}\"", vendor.display());
+    let configured = || toolchain.project(&dir, &selected);
     let run = || configured().arg("run").assert();
     run()
         .failure()
@@ -436,7 +547,8 @@ export int offset() { return 2; }
     user.create_dir_all().unwrap();
     let priority_flags = format!("{selected} -isystem ../../user");
     let priority = |answer| {
-        project(&dir, cc, cxx, &priority_flags)
+        toolchain
+            .project(&dir, &priority_flags)
             .args(["run", "--build-dir", "priority"])
             .assert()
             .success()
@@ -448,9 +560,7 @@ export int offset() { return 2; }
         .unwrap();
     priority(12);
     let different = vendor.child("first/version");
-    different
-        .write_str("#define _GLIBCXX_RELEASE 16\n")
-        .unwrap();
+    different.write_str("#define OTHER_LIBRARY 1\n").unwrap();
     run().failure().stderr(predicate::str::contains(
         "select different <version> headers",
     ));
@@ -471,10 +581,10 @@ export int offset() { return 2; }
     run().success().stdout(predicate::str::ends_with("\n45\n"));
 
     shared_user(&dir, configured);
-    shared_dependency(&dir, cc, cxx);
-    ordinary_dependency(&dir, configured);
+    shared_dependency(&dir, toolchain);
+    ordinary_dependency(&dir, toolchain, configured);
     archive_user(&dir, configured);
-    link_installed_archives(&dir, cxx, flags);
+    link_installed_archives(&dir, toolchain);
     collect_unused(&dir, &provider);
     run().success();
     cabin().current_dir(&dir).arg("clean").assert().success();
@@ -578,7 +688,7 @@ import-std = true
 
 // A shared library can serve C++17 clients through its C API while
 // C++23 clients can also import the module.
-fn shared_dependency(dir: &TempDir, cc: &Path, cxx: &Path) {
+fn shared_dependency(dir: &TempDir, toolchain: &Toolchain) {
     let prefix = format!("-B{}", dir.child("private vendor").display());
     dir.child("shim/cabin.toml")
         .write_str(&format!(
@@ -588,7 +698,7 @@ version = "0.1.0"
 cxx-standard = "c++23"
 
 [profile]
-cxxflags = ["-stdlib=libc++", {}]
+cxxflags = {}
 
 [target.numbers]
 type = "shared-library"
@@ -596,7 +706,7 @@ sources = ["numbers.cppm", "api.cc"]
 interface-cxx-standard = "c++17"
 import-std = true
 "#,
-            serde_json::to_string(&prefix).unwrap()
+            toolchain.manifest_flags(&[&prefix])
         ))
         .unwrap();
     dir.child("shim/numbers.cppm")
@@ -618,30 +728,30 @@ shim = { path = "shim" }"#,
         .unwrap();
     for level in ["c++17", "c++20"] {
         manifest.write_str(&client.replace("c++23", level)).unwrap();
-        project(dir, cc, cxx, "")
-            .env("LDFLAGS", "-stdlib=platform")
-            .arg("run")
-            .assert()
-            .success();
+        // They choose their own library, unlike a client of the module.
+        let mut run = toolchain.project(dir, "");
+        run.env_remove("CXXFLAGS");
+        if !toolchain.library.is_empty() {
+            run.env("LDFLAGS", "-stdlib=platform");
+        }
+        run.arg("run").assert().success();
     }
     manifest.write_str(&client).unwrap();
     main.write_str("import numbers;\nint main() { return number() != 42; }\n")
         .unwrap();
-    project(dir, cc, cxx, "-stdlib=libc++")
-        .env("LDFLAGS", "-stdlib=libstdc++")
+    toolchain
+        .project(dir, "")
+        .env("LDFLAGS", toolchain.other)
         .arg("build")
         .assert()
         .failure()
-        .stderr(predicate::str::contains("`-stdlib=libc++` at link time"));
-    project(dir, cc, cxx, "-stdlib=libc++")
-        .arg("run")
-        .assert()
-        .success();
+        .stderr(predicate::str::contains("at link time"));
+    toolchain.project(dir, "").arg("run").assert().success();
 }
 
 // Environment flags only reach the primary package. Even a static
 // dependency that imports no modules can need C++ runtime symbols.
-fn ordinary_dependency(dir: &TempDir, configured: impl Fn() -> Command) {
+fn ordinary_dependency(dir: &TempDir, toolchain: &Toolchain, configured: impl Fn() -> Command) {
     let root = MANIFEST.replace(
         "sources = [\"main.cc\"]",
         r#"sources = ["main.cc"]
@@ -672,7 +782,8 @@ sources = ["print.cc"]
         .write_str("#include <iostream>\nvoid print(int x) { std::cout << x << std::endl; }\n")
         .unwrap();
     dep.write_str(&format!(
-        "{library}\n[profile]\ncxxflags = [\"-stdlib=libstdc++\"]\n"
+        "{library}\n[profile]\ncxxflags = [{:?}]\n",
+        toolchain.other
     ))
     .unwrap();
     configured()
@@ -685,7 +796,8 @@ sources = ["print.cc"]
     dep.write_str(library).unwrap();
     manifest
         .write_str(&format!(
-            "{root}\n[profile.dev]\ncxxflags = [\"-stdlib=libc++\"]\n"
+            "{root}\n[profile.dev]\ncxxflags = {}\n",
+            toolchain.manifest_flags(&[])
         ))
         .unwrap();
     configured()
@@ -765,7 +877,7 @@ import-std = true"#,
     library().success();
 }
 
-fn link_installed_archives(dir: &TempDir, cxx: &Path, flags: &str) {
+fn link_installed_archives(dir: &TempDir, toolchain: &Toolchain) {
     let executable = dir.child(host_exe("external"));
     let lib = dir.join("prefix/lib");
     let companions: Vec<_> = std::fs::read_dir(&lib)
@@ -779,8 +891,8 @@ fn link_installed_archives(dir: &TempDir, cxx: &Path, flags: &str) {
         dir.child(format!("prefix/lib/pkgconfig/answer-{name}.pc"))
             .assert(predicate::str::contains(companion).count(1));
     }
-    let mut link = Command::new(cxx);
-    link.args(flags.split_whitespace())
+    let mut link = Command::new(&toolchain.cxx);
+    link.args(toolchain.library.split_whitespace())
         .arg(dir.child("main.cc").path());
     if cfg!(target_os = "macos") {
         link.arg("-Wl,-all_load");
