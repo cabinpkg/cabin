@@ -461,17 +461,8 @@ fn first_conflict<'a>(placed: &'a [String], others: &[&'a str]) -> Option<(&'a s
 /// inside patch hunks to the same rule the declaration obeys.
 #[must_use]
 pub fn is_safe_archive_path(value: &str) -> bool {
-    let structurally_safe = !value.is_empty()
-        && value.len() <= MAX_COPY_PATH_BYTES
-        && !value.starts_with('/')
-        && !value.contains('\\')
-        && value.split('/').all(|component| {
-            !component.is_empty()
-                && component.len() <= MAX_COPY_COMPONENT_BYTES
-                && component != "."
-                && component != ".."
-        });
-    structurally_safe && cabin_fs::path::relative_path_portability(value).is_none()
+    value.len() <= MAX_COPY_PATH_BYTES
+        && cabin_fs::path::is_portable_file_path(value, MAX_COPY_COMPONENT_BYTES)
 }
 
 /// Validated `[package.upstream]` declaration.  Constructed only
