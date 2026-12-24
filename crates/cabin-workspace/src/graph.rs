@@ -245,6 +245,14 @@ pub struct WorkspacePackage {
     pub kind: PackageKind,
 }
 
+/// For each package, the indices of the packages its edges lead to.
+pub(crate) fn dependency_indices(packages: &[WorkspacePackage]) -> Vec<Vec<usize>> {
+    packages
+        .iter()
+        .map(|package| package.deps.iter().map(|edge| edge.index).collect())
+        .collect()
+}
+
 /// A single resolved package-dependency edge in the package graph.
 ///
 /// The graph holds every platform's edges: the lockfile serves every
