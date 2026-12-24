@@ -6,10 +6,10 @@
 //! - the verbose form (`cabin version -v`, or the global
 //!   `cabin -v version`) prints a cargo-style key/value block.
 //!
-//! Runtime metadata (the OS identity) is probed through the
-//! `os_info` crate, which reads OS release files and runs
-//! platform tools (`sw_vers`, `lsb_release`, `getconf`, …) but
-//! never touches the network.
+//! Runtime metadata (the OS identity) is probed through `sw_vers`
+//! on macOS and through the `os_info` crate elsewhere, which reads
+//! OS release files and runs platform tools (`lsb_release`,
+//! `getconf`, …). Neither touches the network.
 
 use std::fmt::Write as _;
 
@@ -33,7 +33,7 @@ pub(crate) struct VersionInfo {
     cabin_version: String,
     /// Human-readable OS identity (`Mac OS 26.4.1 [64-bit]`,
     /// `Ubuntu 24.04 [64-bit]`, …) captured at runtime; `Unknown`
-    /// when `os_info` cannot identify the OS.
+    /// when the OS cannot be identified.
     os: String,
 }
 
@@ -79,9 +79,26 @@ impl VersionInfo {
     }
 }
 
-/// Probe the running OS through the `os_info` crate and format
-/// the result the same way cargo formats its own `os:` line -
-/// `<OS> <version> [<bitness>]`, e.g.  `Mac OS 26.4.1 [64-bit]`.
+/// The running OS as `Mac OS <version> [64-bit]`, with the version as
+/// `sw_vers` prints it, e.g.  `Mac OS 26.4.1 [64-bit]`.
+#[cfg(target_os = "macos")]
+fn detect_os_string() -> String {
+    let output = std::process::Command::new("/usr/bin/sw_vers")
+        .arg("-productVersion")
+        .env_clear()
+        .output();
+    match output {
+        Ok(output) if output.status.success() => {
+            let version = String::from_utf8_lossy(&output.stdout);
+            format!("Mac OS {} [64-bit]", version.trim_end())
+        }
+        _ => "Mac OS [64-bit]".to_owned(),
+    }
+}
+
+/// The running OS in the same form as cargo's own `os:` line -
+/// `<OS> <version> [<bitness>]`, e.g.  `Ubuntu 24.04 [64-bit]`.
+#[cfg(not(target_os = "macos"))]
 fn detect_os_string() -> String {
     let info = os_info::get();
 
