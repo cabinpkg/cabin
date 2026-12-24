@@ -26,18 +26,20 @@ use vstd::string::StringSliceAdditionalSpecFns;
 
 use crate::error::NinjaError;
 use crate::escape::{escape_dyndep_path, escape_value};
+#[cfg(verus_only)]
+use crate::escape::{lemma_eval_units, pipe_name};
 use crate::join::windows_join;
 #[cfg(verus_only)]
-use crate::manifest_model::eval_paths;
+use crate::manifest_model::{Statement, binds, edge_env, eval_paths};
 pub use crate::statement::TOOLCHAIN_STAMP;
 use crate::statement::{Variable, write_default, write_header, write_statements};
 #[cfg(verus_only)]
 use crate::statement::{
-    default_text, described, edge_refused, edge_spellable, edge_written, expanded_defaults,
-    for_modules, lemma_command_selected, lemma_variable_is_name, named, pieces, placements_written,
-    reads_as_statements, resolved, shown, spelled, statement_of, statement_refused, statements_of,
-    statements_text, target_paths_written, uses_modules, values_spellable, variable_text,
-    writes_apart, written,
+    bound, default_text, described, dyndep_texts, edge_refused, edge_spellable, edge_written,
+    expanded_defaults, for_modules, lemma_command_selected, lemma_variable_is_name, named,
+    paths_of, pieces, placements_written, reads_as_statements, resolved, shown, spelled,
+    statement_of, statement_refused, statements_of, statements_text, target_paths_written,
+    uses_modules, values_spellable, variable_text, writes_apart, written,
 };
 #[cfg(verus_only)]
 use cabin_driver::LoweredActionKind;
@@ -985,34 +987,65 @@ fn write_graph_statements<G, S, Q, R>(
     result
 }
 
-/// A launch that succeeds gives the edge a command.
+spec fn no_dyndep(bindings: Seq<(Variable, String)>) -> bool {
+    forall|i: int| 0 <= i < bindings.len() ==> !((#[trigger] bindings[i]).0 is Dyndep)
+}
+
+/// The edge binds a command, and as `dyndep` nothing but its own.
+spec fn settled(edge: LoweredAction, bindings: Seq<(Variable, String)>) -> bool {
+    &&& table::binds_command(bindings)
+    &&& forall|i: int| 0 <= i < bindings.len() && (#[trigger] bindings[i]).0 is Dyndep
+        ==> (edge.dyndep matches Some(path) && bindings[i].1@ == path_text(path))
+}
+
+/// A launch that succeeds settles the edge.
 #[verifier::spinoff_prover]
-proof fn lemma_launch_binds<Q: Fn(&[String]) -> Result<String, NinjaError>>(
+proof fn lemma_launch_settles<Q: Fn(&[String]) -> Result<String, NinjaError>>(
     action: BuildAction, edge: LoweredAction, dialect: Dialect, translate: bool, windows: bool, limit: usize, quote: Q,
     argv: Seq<Seq<char>>, files: Seq<(Variable, String)>, values: Vec<(Variable, String)>,
 )
-    requires launch(action, edge, dialect, translate, windows, limit, quote, argv, files, Ok(values)),
-    ensures table::binds_command(values@),
+    requires
+        launch(action, edge, dialect, translate, windows, limit, quote, argv, files, Ok(values)),
+        no_dyndep(files),
+    ensures settled(edge, values@),
 {
     hide(command_pairs);
     hide(can_use_response);
     hide(uses_response);
-    hide(table::binds_command);
+    hide(settled);
     hide(named);
     hide(words);
     hide(vstd::utf8::encode_utf8);
-    assert forall|line: Result<String, NinjaError>, more: Seq<(Variable, String)>|
-        #[trigger] bound_command(edge, dialect, translate, line, more, Ok(values)) implies table::binds_command(values@) by {
-        lemma_pairs_bind(edge, dialect, translate, line.unwrap()@, more, values@);
+    hide(no_dyndep);
+    assert forall|line: Result<String, NinjaError>|
+        #[trigger] bound_command(edge, dialect, translate, line, files, Ok(values)) implies settled(edge, values@) by {
+        lemma_pairs_settle(edge, dialect, translate, line.unwrap()@, files, values@);
+    }
+    assert forall|rsp: ResponseCommand, line: Result<String, NinjaError>|
+        #[trigger] uses_response(action, edge, dialect, windows, rsp)
+            && #[trigger] bound_command(edge, dialect, translate, line, rsp.bindings@, Ok(values))
+            implies settled(edge, values@) by {
+        lemma_response_without_dyndep(action, edge, dialect, windows, rsp);
+        lemma_pairs_settle(edge, dialect, translate, line.unwrap()@, rsp.bindings@, values@);
     }
 }
 
-proof fn lemma_pairs_bind(
+proof fn lemma_response_without_dyndep(
+    action: BuildAction, edge: LoweredAction, dialect: Dialect, windows: bool, rsp: ResponseCommand,
+)
+    requires uses_response(action, edge, dialect, windows, rsp),
+    ensures no_dyndep(rsp.bindings@),
+{
+}
+
+proof fn lemma_pairs_settle(
     edge: LoweredAction, dialect: Dialect, translate: bool, command: Seq<char>, files: Seq<(Variable, String)>,
     bindings: Seq<(Variable, String)>,
 )
-    requires named(edge.kind, bindings) == command_pairs(edge, dialect, translate, command, files),
-    ensures table::binds_command(bindings),
+    requires
+        named(edge.kind, bindings) == command_pairs(edge, dialect, translate, command, files),
+        no_dyndep(files),
+    ensures settled(edge, bindings),
 {
     let k = if edge.dyndep is Some { 1int } else { 0int };
     let name = variable_text(edge.kind, Variable::Command);
@@ -1022,10 +1055,39 @@ proof fn lemma_pairs_bind(
     assert(named(edge.kind, bindings)[k] == (variable_text(edge.kind, bindings[k].0), bindings[k].1@));
     lemma_variable_is_name(edge.kind, bindings[k].0);
     bindings.lemma_filter_contains(|b: (Variable, String)| b.0 is Command, k);
+    let pairs = command_pairs(edge, dialect, translate, command, files);
+    reveal_strlit("dyndep"); reveal_strlit("depfile"); reveal_strlit("deps"); reveal_strlit("msvc_deps_prefix");
+    reveal_strlit("description"); reveal_strlit("command"); reveal_strlit("checkcmd"); reveal_strlit("archivecmd");
+    assert("dyndep"@.len() == 6 && "depfile"@.len() == 7 && "deps"@.len() == 4 && "msvc_deps_prefix"@.len() == 16
+        && "description"@.len() == 11 && "command"@.len() == 7 && "checkcmd"@.len() == 8 && "archivecmd"@.len() == 10);
+    assert forall|i: int| 0 <= i < files.len() implies (#[trigger] named(edge.kind, files)[i]).0 != "dyndep"@ by {
+        assert(named(edge.kind, files)[i].0 == variable_text(edge.kind, files[i].0));
+        lemma_dyndep_name(edge.kind, files[i].0);
+    }
+    assert forall|i: int| 0 <= i < pairs.len() && (#[trigger] pairs[i]).0 == "dyndep"@ implies i == 0 && edge.dyndep is Some by {
+        let front = pairs.len() - 1 - files.len();
+        if front <= i < pairs.len() - 1 { assert(pairs[i] == named(edge.kind, files)[i - front]); }
+    }
+    assert forall|i: int| 0 <= i < bindings.len() && (#[trigger] bindings[i]).0 is Dyndep
+        implies (edge.dyndep matches Some(path) && bindings[i].1@ == path_text(path)) by {
+        assert(named(edge.kind, bindings)[i] == (variable_text(edge.kind, bindings[i].0), bindings[i].1@));
+        assert(pairs[i].0 == "dyndep"@);
+    }
+}
+
+proof fn lemma_dyndep_name(kind: LoweredActionKind, variable: Variable)
+    ensures variable_text(kind, variable) == "dyndep"@ <==> variable is Dyndep,
+{
+    reveal_strlit("command"); reveal_strlit("checkcmd"); reveal_strlit("archivecmd"); reveal_strlit("dyndep");
+    reveal_strlit("depfile"); reveal_strlit("deps"); reveal_strlit("msvc_deps_prefix"); reveal_strlit("rspfile");
+    reveal_strlit("rspfile_content"); reveal_strlit("rsp_file"); reveal_strlit("rsp_head"); reveal_strlit("rsp_tail");
+    reveal_strlit("description");
+    let name = variable_text(kind, variable);
+    assert("dyndep"@.len() == 6 && name.len() == 6 ==> variable is Dyndep);
 }
 
 #[verifier::spinoff_prover]
-proof fn lemma_edge_binds<Q, R>(
+proof fn lemma_edge_settled<Q, R>(
     form: BuildAction, edge: LoweredAction, dialect: Dialect, run: (&str, bool), host: (bool, usize), quote: Q, request: R,
     values: Vec<(Variable, String)>,
 ) where
@@ -1034,23 +1096,23 @@ proof fn lemma_edge_binds<Q, R>(
     requires
         lowers(dialect, form, edge),
         edge_bindings.ensures((&form, &edge, dialect, run, host, quote, request), Ok(values)),
-    ensures table::binds_command(values@),
+    ensures settled(edge, values@),
 {
     hide(launch);
     hide(lowers);
-    hide(table::binds_command);
+    hide(settled);
     hide(runner_words);
     hide(dyndep_output);
     assert forall|argv: Seq<Seq<char>>, files: Seq<(Variable, String)>|
-        #[trigger] launch(form, edge, dialect, run.1, host.0, host.1, quote, argv, files, Ok(values))
-        implies table::binds_command(values@) by {
-        lemma_launch_binds(form, edge, dialect, run.1, host.0, host.1, quote, argv, files, values);
+        #[trigger] launch(form, edge, dialect, run.1, host.0, host.1, quote, argv, files, Ok(values)) && no_dyndep(files)
+        implies settled(edge, values@) by {
+        lemma_launch_settles(form, edge, dialect, run.1, host.0, host.1, quote, argv, files, values);
     }
 }
 
-/// Every edge the writer emits binds a command.
+/// Every edge the writer emits is settled.
 #[verifier::spinoff_prover]
-proof fn lemma_binds_command<Q, R>(
+proof fn lemma_settled<Q, R>(
     graph: &BuildGraph, runner: &str, host: (bool, usize), shell: Q, request: R,
     action: BuildAction, edge: LoweredAction, bindings: Seq<(Variable, String)>,
 ) where
@@ -1059,10 +1121,10 @@ proof fn lemma_binds_command<Q, R>(
     requires
         graph_edge(graph, runner, host, shell, request, action, edge, bindings),
     ensures
-        table::binds_command(bindings),
+        settled(edge, bindings),
 {
     hide(lowers);
-    hide(table::binds_command);
+    hide(settled);
     hide(spelled);
     let dialect = graph.dialect;
     let translated = translate_edge(graph, action);
@@ -1072,9 +1134,61 @@ proof fn lemma_binds_command<Q, R>(
             (&form, &edge, dialect, (runner, translated), host, shell, request), Ok(values),
         ) && values@ == bindings;
     if host.0 {
-        lemma_edge_binds(form, edge, dialect, (runner, translated), host, windows_join, request, values);
+        lemma_edge_settled(form, edge, dialect, (runner, translated), host, windows_join, request, values);
     } else {
-        lemma_edge_binds(form, edge, dialect, (runner, translated), host, shell, request, values);
+        lemma_edge_settled(form, edge, dialect, (runner, translated), host, shell, request, values);
+    }
+}
+
+/// The value Ninja finds for a `dyndep` the edge binds is one of its
+/// inputs; Ninja refuses one that is not. No rule or file variable here
+/// is named `dyndep`, so an edge that binds none has none.
+spec fn dyndep_is_input(statement: Statement, file: spec_fn(Seq<char>) -> Seq<char>) -> bool {
+    let env = edge_env(statement.bindings, file);
+    binds(statement.bindings, "dyndep"@)
+        ==> eval_paths(statement.line.order_only, env).contains(env("dyndep"@))
+}
+
+/// What a bound name holds on an edge is one of the values supplied.
+proof fn lemma_holds_supplied(
+    supplied: Seq<(Seq<char>, Seq<char>)>, file: spec_fn(Seq<char>) -> Seq<char>, name: Seq<char>,
+) -> (i: int)
+    requires
+        binds(bound(supplied), name),
+    ensures
+        0 <= i < supplied.len(),
+        supplied[i] == (name, edge_env(bound(supplied), file)(name)),
+    decreases supplied.len(),
+{
+    let pairs = bound(supplied);
+    let last = supplied.last();
+    lemma_eval_units(last.1, false, file);
+    if last.0 == name {
+        supplied.len() - 1
+    } else {
+        let front = supplied.drop_last();
+        assert(pairs.drop_last() =~= bound(front));
+        let k = choose|k: int| 0 <= k < pairs.len() && (#[trigger] pairs[k]).0 == name;
+        assert(bound(front)[k].0 == name);
+        lemma_holds_supplied(front, file, name)
+    }
+}
+
+proof fn lemma_dyndep_is_input(edge: LoweredAction, bindings: Seq<(Variable, String)>, file: spec_fn(Seq<char>) -> Seq<char>)
+    requires
+        settled(edge, bindings), spelled(edge, bindings), file(pipe_name()) == seq!['|'],
+    ensures
+        dyndep_is_input(statement_of(edge, bindings), file),
+{
+    hide(table::binds_command);
+    let statement = statement_of(edge, bindings);
+    let supplied = named(edge.kind, bindings);
+    assert(paths_of(statement, edge, file));
+    if binds(statement.bindings, "dyndep"@) {
+        let i = lemma_holds_supplied(supplied, file, "dyndep"@);
+        assert(supplied[i] == (variable_text(edge.kind, bindings[i].0), bindings[i].1@));
+        lemma_dyndep_name(edge.kind, bindings[i].0);
+        assert(dyndep_texts(edge)[0] == bindings[i].1@);
     }
 }
 
@@ -1085,11 +1199,12 @@ proof fn lemma_binds_command<Q, R>(
 /// conflict, no path is written twice, as spelled.
 ///
 /// Each edge runs the command bound for its action. That is so whatever
-/// the file's variables and `$out` hold, so also for those Ninja has.
+/// the file's variables and `$out` hold, so also for those Ninja has. A
+/// `dyndep` an edge binds is an input of that edge.
 ///
 /// Not part of this: that two spellings Ninja takes for one file, such as
-/// `o` and `./o`, are not both written, that an edge names each default
-/// output, and that a `dyndep` is an input of its edge.
+/// `o` and `./o`, are not both written, and that an edge names each
+/// default output.
 #[verifier::prophetic]
 spec fn whole<Q, R>(
     text: Seq<char>, graph: &BuildGraph, quoted: Seq<char>, runner: &str, host: (bool, usize), shell: Q, request: R,
@@ -1115,6 +1230,8 @@ spec fn whole<Q, R>(
         }
         &&& forall|i: int, env: spec_fn(Seq<char>) -> Seq<char>, output: Seq<char>| 0 <= i < edges.len()
             ==> #[trigger] table::edge_runs(edges[i], bindings[i], graph.dialect, table::table(rules), quoted, env, output)
+        &&& forall|i: int, env: spec_fn(Seq<char>) -> Seq<char>| 0 <= i < edges.len() && env(pipe_name()) == seq!['|']
+            ==> #[trigger] dyndep_is_input(statement_of(edges[i], bindings[i]), env)
         &&& writes_apart(graph.actions@, edges)
     }
 }
@@ -1171,7 +1288,9 @@ proof fn lemma_whole<Q, R>(
         whole(text, graph, quoted, runner, host, shell, request),
 {
     hide(graph_edge);
-    hide(table::binds_command);
+    hide(settled);
+    hide(dyndep_is_input);
+    hide(spelled);
     hide(table::edge_runs);
     hide(table::section);
     hide(table::every);
@@ -1212,10 +1331,18 @@ proof fn lemma_whole<Q, R>(
             edges[i], bindings[i], graph.dialect, table::table(rules), quoted, env, output,
         ) by {
         assert(graph_edge(graph, runner, host, shell, request, actions[i], edges[i], bindings[i]));
-        lemma_binds_command(graph, runner, host, shell, request, actions[i], edges[i], bindings[i]);
+        lemma_settled(graph, runner, host, shell, request, actions[i], edges[i], bindings[i]);
+        assert(table::binds_command(bindings[i])) by { reveal(settled); }
         lemma_edge_has_rule(graph, runner, host, shell, request, actions, i, edges[i], bindings[i]);
         lemma_command_selected(edges[i], bindings[i]);
         table::lemma_edge_runs(edges[i], bindings[i], graph.dialect, assembles, modules, by_line, quoted, env, output);
+    }
+    assert forall|i: int, env: spec_fn(Seq<char>) -> Seq<char>| 0 <= i < edges.len() && env(pipe_name()) == seq!['|']
+        implies #[trigger] dyndep_is_input(statement_of(edges[i], bindings[i]), env) by {
+        assert(graph_edge(graph, runner, host, shell, request, actions[i], edges[i], bindings[i]));
+        lemma_settled(graph, runner, host, shell, request, actions[i], edges[i], bindings[i]);
+        assert(spelled(edges[i], bindings[i])) by { reveal(graph_edge); }
+        lemma_dyndep_is_input(edges[i], bindings[i], env);
     }
 }
 
