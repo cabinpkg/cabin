@@ -13,7 +13,7 @@ use vstd::prelude::*;
 
 #[verus_verify]
 mod portable;
-pub use portable::component_portability;
+pub use portable::{component_portability, is_portable_file_path, relative_path_portability};
 
 /// Returns true when `path` is relative and every component is
 /// `Normal` or `CurDir`.
@@ -118,18 +118,6 @@ impl PortabilityViolation {
             PortabilityViolation::WindowsDeviceName => "windows device name",
         }
     }
-}
-
-/// Returns the first portability violation among the `/`-separated
-/// components of `path`, or `None` when every component is portable.
-///
-/// A convenience over [`component_portability`] for callers holding a
-/// whole forward-slash relative path (an archive entry name).
-/// Absoluteness and traversal stay the caller's concern: an empty
-/// segment passes, and `.` and `..` report
-/// [`PortabilityViolation::TrailingDot`].
-pub fn relative_path_portability(path: &str) -> Option<PortabilityViolation> {
-    path.split('/').find_map(component_portability)
 }
 
 #[cfg(test)]

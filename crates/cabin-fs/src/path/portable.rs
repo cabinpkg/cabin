@@ -1,4 +1,5 @@
-//! Which file names mean the same file on every platform.
+//! Which file names, and paths of them, mean the same file on every
+//! platform.
 
 use vstd::prelude::*;
 #[cfg(verus_only)]
@@ -245,6 +246,184 @@ pub fn component_portability(component: &str) -> (violation: Option<PortabilityV
         return Some(PortabilityViolation::WindowsDeviceName);
     }
     None
+}
+
+/// The parts of `path` between its slashes: one more than it has slashes.
+pub open spec fn components(path: Seq<char>) -> Seq<Seq<char>>
+    decreases path.len(),
+{
+    match path.index_of_last('/') {
+        Some(slash) if 0 <= slash < path.len() => components(path.take(slash)).push(path.skip(slash + 1)),
+        _ => seq![path],
+    }
+}
+
+/// The parts of `path` between its slashes.
+fn split(path: &str) -> (parts: Vec<String>)
+    ensures parts@.map_values(|part: String| part@) == components(path@),
+{
+    let mut parts: Vec<String> = Vec::new();
+    let mut part = String::new();
+    // Where `part` starts.
+    let ghost mut from = 0int;
+    for ch in seen: path.chars()
+        invariant
+            seen.seq() == path@,
+            0 <= from <= seen.index(),
+            part@ == path@.subrange(from, seen.index() as int),
+            forall|i: int| from <= i < seen.index() ==> path@[i] != '/',
+            parts@.map_values(|part: String| part@).push(part@) == components(path@.take(seen.index() as int)),
+    {
+        let ghost at = seen.index() as int;
+        let ghost before = parts@.map_values(|part: String| part@);
+        if ch == '/' {
+            let whole = part;
+            part = String::new();
+            proof {
+                lemma_slash(path@.take(at));
+                assert(path@.take(at + 1) =~= path@.take(at).push('/'));
+                assert(before.push(whole@).push(part@) =~= components(path@.take(at + 1)));
+                from = at + 1;
+            }
+            parts.push(whole);
+            assert(parts@.map_values(|part: String| part@) =~= before.push(whole@));
+            assert(part@ =~= path@.subrange(from, at + 1));
+        } else {
+            part.push(ch);
+            proof {
+                lemma_more(path@.take(at), ch);
+                assert(path@.take(at + 1) =~= path@.take(at).push(ch));
+            }
+            assert(part@ =~= path@.subrange(from, at + 1));
+        }
+    }
+    let ghost before = parts@.map_values(|part: String| part@);
+    assert(path@.take(path@.len() as int) =~= path@);
+    let ghost last = part@;
+    parts.push(part);
+    assert(parts@.map_values(|part: String| part@) =~= before.push(last));
+    parts
+}
+
+/// A slash starts a new, empty part.
+proof fn lemma_slash(path: Seq<char>)
+    ensures components(path.push('/')) == components(path).push(seq![]),
+{
+    let longer = path.push('/');
+    longer.index_of_last_ensures('/');
+    let slash = longer.index_of_last('/')->Some_0;
+    assert(longer[path.len() as int] == '/');
+    assert(slash == path.len());
+    assert(longer.take(slash) =~= path);
+    assert(longer.skip(slash + 1) =~= seq![]);
+}
+
+/// Any other character goes to the end of the last part.
+proof fn lemma_more(path: Seq<char>, ch: char)
+    requires ch != '/',
+    ensures
+        components(path.push(ch)) == components(path).drop_last().push(components(path).last().push(ch)),
+        components(path).len() > 0,
+{
+    let longer = path.push(ch);
+    path.index_of_last_ensures('/');
+    longer.index_of_last_ensures('/');
+    match path.index_of_last('/') {
+        Some(slash) => {
+            assert(longer[slash] == '/');
+            assert(longer.index_of_last('/') == Some(slash));
+            assert(longer.take(slash) =~= path.take(slash));
+            assert(longer.skip(slash + 1) =~= path.skip(slash + 1).push(ch));
+        },
+        None => {
+            assert(longer.index_of_last('/') is None) by {
+                if longer.index_of_last('/') is Some {
+                    let at = longer.index_of_last('/')->Some_0;
+                    assert(path[at] == '/');
+                }
+            }
+        },
+    }
+    assert(components(path.push(ch)) =~= components(path).drop_last().push(components(path).last().push(ch)));
+}
+
+/// No rule is broken.
+pub open spec fn portable(name: Seq<char>) -> bool {
+    forall|rule: PortabilityViolation| !#[trigger] violates(name, rule)
+}
+
+/// Returns the first portability violation among the `/`-separated
+/// components of `path`, or `None` when every component is portable.
+///
+/// A convenience over [`component_portability`] for callers holding a
+/// whole forward-slash relative path (an archive entry name).
+/// Absoluteness and traversal stay the caller's concern: an empty
+/// segment passes, and `.` and `..` report
+/// [`PortabilityViolation::TrailingDot`].
+pub fn relative_path_portability(path: &str) -> (violation: Option<PortabilityViolation>)
+    ensures
+        match violation {
+            None => forall|i: int| 0 <= i < components(path@).len() ==> portable(#[trigger] components(path@)[i]),
+            // That of the first component that breaks one.
+            Some(rule) => exists|i: int| 0 <= i < components(path@).len() && reported(#[trigger] components(path@)[i], rule)
+                && forall|j: int| 0 <= j < i ==> portable(#[trigger] components(path@)[j]),
+        },
+{
+    let parts = split(path);
+    let ghost all = components(path@);
+    for part in seen: &parts
+        invariant
+            all == parts@.map_values(|part: String| part@),
+            all == components(path@),
+            forall|i: int| 0 <= i < seen.index() ==> portable(#[trigger] all[i]),
+    {
+        assert(all[seen.index() as int] == part@);
+        if let Some(rule) = component_portability(part.as_str()) {
+            return Some(rule);
+        }
+    }
+    None
+}
+
+/// Every component is a name of its own, of at most `longest` bytes, that
+/// means the same on every platform: none is empty, `.` or `..`.
+pub open spec fn names_a_file(path: Seq<char>, longest: int) -> bool {
+    forall|i: int| 0 <= i < components(path).len() ==> {
+        let name = #[trigger] components(path)[i];
+        &&& name.len() > 0 && name != "."@ && name != ".."@
+        &&& vstd::utf8::encode_utf8(name).len() <= longest
+        &&& portable(name)
+    }
+}
+
+/// Whether `path` is the canonical forward-slash spelling of a file in a
+/// tree: relative, without an empty, `.` or `..` component, and with
+/// every component portable and of at most `longest` bytes.
+pub fn is_portable_file_path(path: &str, longest: usize) -> (safe: bool)
+    ensures safe == names_a_file(path@, longest as int),
+{
+    let parts = split(path);
+    let ghost all = components(path@);
+    for part in seen: &parts
+        invariant
+            all == parts@.map_values(|part: String| part@),
+            all == components(path@),
+            forall|i: int| 0 <= i < seen.index() ==> {
+                let name = #[trigger] all[i];
+                &&& name.len() > 0 && name != "."@ && name != ".."@
+                &&& vstd::utf8::encode_utf8(name).len() <= longest
+                &&& portable(name)
+            },
+    {
+        let name = part.as_str();
+        assert(all[seen.index() as int] == name@);
+        let bytes = name.as_bytes();
+        if name.is_empty() || name == "." || name == ".." || bytes.len() > longest
+            || component_portability(name).is_some() {
+            return false;
+        }
+    }
+    true
 }
 
 } // verus!
