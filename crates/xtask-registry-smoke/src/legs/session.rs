@@ -272,7 +272,7 @@ pub fn session_plane(smoke: &mut Smoke) -> Result<String> {
         smoke,
         &session,
         "POST",
-        "/api/v1/user/scopes/smoke/members",
+        "/api/v1/user/scopes/smoke/invitations",
         401,
         &csrf,
         Some(MEMBER_BODY.as_bytes()),
@@ -293,7 +293,7 @@ pub fn session_plane(smoke: &mut Smoke) -> Result<String> {
 
     step("session mutations enforce the csrf header pair");
     // Each half of the pair alone.  The csrf refusal fires before any
-    // scope logic, so the member route answers it whether or not the
+    // scope logic, so the invitation route answers it whether or not the
     // scope exists yet.
     let content_type = vec![("Content-Type".to_owned(), "application/json".to_owned())];
     let protection = vec![("X-CSRF-Protection".to_owned(), "1".to_owned())];
@@ -301,7 +301,7 @@ pub fn session_plane(smoke: &mut Smoke) -> Result<String> {
         smoke,
         &session,
         "POST",
-        "/api/v1/user/scopes/smoke/members",
+        "/api/v1/user/scopes/smoke/invitations",
         403,
         &content_type,
         Some(MEMBER_BODY.as_bytes()),
@@ -311,7 +311,7 @@ pub fn session_plane(smoke: &mut Smoke) -> Result<String> {
         smoke,
         &session,
         "POST",
-        "/api/v1/user/scopes/smoke/members",
+        "/api/v1/user/scopes/smoke/invitations",
         403,
         &protection,
         Some(MEMBER_BODY.as_bytes()),

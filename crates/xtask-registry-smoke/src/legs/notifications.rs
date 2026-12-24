@@ -28,7 +28,7 @@ const CREATED: &str =
 const SEEDED: &str =
     "(SELECT user_id FROM identities WHERE provider = 'github' AND provider_account_id = '0')";
 
-/// The account the claims leg adds to `smoke` and removes again, which
+/// The account the claims leg invites to `smoke` and removes, which
 /// never signs in and so has no notification address.
 const FRIEND: &str =
     "(SELECT user_id FROM identities WHERE provider = 'github' AND provider_account_id = '2')";
@@ -37,7 +37,7 @@ const FRIEND: &str =
 const PER_PASS: u32 = 10;
 
 /// The mails an account's un-yanks in a scope, or the scope's
-/// additions, may owe in a UTC day
+/// invitations, may owe in a UTC day
 /// (`quota::SCOPE_GRANT_MAILS_PER_DAY`).
 const DAILY_LIMIT: u32 = 30;
 
@@ -156,8 +156,10 @@ pub fn run(smoke: &mut Smoke) -> Result<()> {
 }
 
 /// The claims leg's changes: the seeded account claimed `smoke` and
-/// `smokeorg`, and added its friend to `smoke` and removed it again.
-/// Each change of a member goes to the member and to the owner.
+/// `smokeorg`, invited its friend to `smoke` and revoked that, accepted
+/// the friend's invitation to `foreign`, and removed the friend from
+/// `smoke`. An invitation, an acceptance, and a removal each go to the
+/// account concerned and to the owner.
 fn claims_leg_owes_its_mails() -> Result<()> {
     step("a claim and a change to a scope's members owe their accounts a mail");
     let owed = d1_rows(&format!(
@@ -167,18 +169,19 @@ fn claims_leg_owes_its_mails() -> Result<()> {
     ))?;
     let expected = serde_json::json!([
         { "kind": "member_added", "owed": 2, "owner": 1, "friend": 1 },
+        { "kind": "member_invited", "owed": 2, "owner": 1, "friend": 1 },
         { "kind": "member_removed", "owed": 2, "owner": 1, "friend": 1 },
         { "kind": "scope_claimed", "owed": 2, "owner": 2, "friend": 0 },
     ]);
     if Value::from(owed.iter().cloned().map(Value::Object).collect::<Vec<_>>()) != expected {
-        bail!("the claims leg does not owe its six mails: {owed:?}");
+        bail!("the claims leg does not owe its eight mails: {owed:?}");
     }
     Ok(())
 }
 
-/// After a pass: the owner's four of the claims leg are written, each
-/// from its own detail, and sent; the friend, who has no address, is
-/// given up on for both.
+/// After a pass: the seeded account's five of the claims leg are
+/// written, each from its own detail, and sent; the friend, who has no
+/// address, is given up on for its three.
 fn claims_leg_mails_went_out() -> Result<()> {
     let rows = d1_rows(&format!(
         "SELECT SUM(recipient = {SEEDED} AND attempts = 1 AND sent_at LIKE '20%Z' \
@@ -188,9 +191,9 @@ fn claims_leg_mails_went_out() -> Result<()> {
          FROM notifications WHERE kind <> '{ACCOUNT}'"
     ))?;
     let row = rows.first().context("the count answered no row")?;
-    if row["sent"] != 4 || row["dropped"] != 2 {
+    if row["sent"] != 5 || row["dropped"] != 3 {
         bail!(
-            "the claims leg's mails are not four sent and two given up: {}",
+            "the claims leg's mails are not five sent and three given up: {}",
             render(row)
         );
     }
@@ -333,7 +336,7 @@ pub fn expect_yank_sent(kind: &str, scope: &str, name: &str, version: &str) -> R
 /// The run's mails are exactly the ones its changes owe: the created
 /// account's; one for each revision the read plane serves under
 /// `scope`, owed to the account that published it; the claims leg's
-/// two claims and four for its member; and the seeded account's four
+/// two claims and six for its invitation and members; and the seeded account's four
 /// for the yank and un-yank of the revisions leg and of the blobs
 /// leg, so that a version's yanks less its un-yanks are its flag.
 /// Nothing else the run did - session mints,
@@ -356,7 +359,7 @@ pub fn nothing_else_is_owed(scope: &str) -> Result<()> {
                 (SELECT COUNT(*) FROM revisions \
                  WHERE scope = '{scope}' AND archived_at IS NOT NULL) AS served, \
                 SUM(kind = 'scope_claimed') AS claims, \
-                SUM(kind IN ('member_added', 'member_removed')) AS members, \
+                SUM(kind IN ('member_added', 'member_invited', 'member_removed')) AS members, \
                 SUM(kind IN ('version_yanked', 'version_unyanked') \
                     AND recipient = {SEEDED} AND EXISTS ( \
                       SELECT 1 FROM versions v WHERE {OF_VERSION})) AS yanks, \
@@ -372,10 +375,10 @@ pub fn nothing_else_is_owed(scope: &str) -> Result<()> {
         || row["served"] == 0
         || row["published"] != row["served"]
         || row["claims"] != 2
-        || row["members"] != 4
+        || row["members"] != 6
         || row["yanks"] != 4
         || row["unbalanced"] != 0
-        || count("total") != 1 + count("published") + 2 + 4 + 4
+        || count("total") != 1 + count("published") + 2 + 6 + 4
     {
         bail!(
             "the run's notifications are not the ones its changes owe: {}",

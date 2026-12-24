@@ -9,7 +9,7 @@
 use serde::Deserialize;
 
 use crate::alerts::Mail;
-use crate::routes::{PACKAGE_PAGE_PREFIX, POST_LOGIN_REDIRECT};
+use crate::routes::{PACKAGE_PAGE_PREFIX, POST_LOGIN_REDIRECT, SCOPES_DOC_PATH};
 
 /// The passes that try a row's mail before the cron gives the row up.
 pub const ATTEMPTS: u8 = 8;
@@ -92,6 +92,19 @@ struct Membership {
     role: Option<String>,
     by: String,
     at: String,
+}
+
+/// The `detail` of a `member_invited` row (`sql::NOTIFY_INVITATION`):
+/// the scope, the GitHub logins of the invited account and of the owner
+/// who invited it, the role, when, and until when it can be accepted.
+#[derive(Deserialize)]
+struct Invitation {
+    scope: String,
+    member: String,
+    role: String,
+    by: String,
+    at: String,
+    expires: String,
 }
 
 /// The `detail` of a `scope_claimed` row (`sql::NOTIFY_SCOPE_CLAIMED`).
@@ -228,6 +241,33 @@ Changed: {at}
 Changed: {at}
 
 {web_origin}{POST_LOGIN_REDIRECT}
+"
+                ),
+            })
+        }
+        "member_invited" => {
+            let Invitation {
+                scope,
+                member,
+                role,
+                by,
+                at,
+                expires,
+            } = serde_json::from_str(detail).ok()?;
+            let [scope, member, by] = [scope, member, by].map(|value| plain(&value, "-_"));
+            let [at, expires] = [at, expires].map(|value| plain(&value, "-.:"));
+            let role = plain(&role, "");
+            Some(Mail {
+                subject: "Invitation to a Cabin scope".to_owned(),
+                text: format!(
+                    r"The GitHub account {member} was invited to the Cabin scope {scope} as {role} by {by}.
+
+Sent: {at}
+Expires: {expires}
+
+The invitation grants nothing until {member} accepts it. {member} can accept or decline it while signed in, and an owner of the scope can revoke it:
+
+{web_origin}{SCOPES_DOC_PATH}
 "
                 ),
             })
@@ -513,6 +553,7 @@ https://cabinpkg.com/dashboard/
             "version_unyanked",
             "member_added",
             "member_removed",
+            "member_invited",
             "scope_claimed",
         ] {
             assert!(mail(kind, "{}", "https://cabinpkg.com").is_none(), "{kind}");

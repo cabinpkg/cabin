@@ -54,18 +54,45 @@ statements! {
                 json_object('scope', ?1, 'name', ?2, 'version', ?3, 'at', ?6), ?6 \
          WHERE (SELECT changes()) = 1";
 
+    /// Owes the mails of the invitation of account `?2` to scope `?1`:
+    /// to that account and to every owner of the scope, each once. It
+    /// runs after
+    /// [`INVITE_SCOPE_MEMBER`](super::scopes::INVITE_SCOPE_MEMBER) and
+    /// its event in one batch, and does nothing unless they wrote the
+    /// invitation. The event is [`NOTIFY_VERSION_YANK`]'s, one for all
+    /// its mails: `INVITE_SCOPE_MEMBER` counts a day's invitations by
+    /// its scope and time. The detail names both accounts by their
+    /// login under provider `?3`.
+    NOTIFY_INVITATION =
+        "INSERT OR IGNORE INTO notifications (kind, event, recipient, detail, created_at) \
+         SELECT 'member_invited', \
+                ?1 || '@' || si.created_at || '/' \
+                  || (SELECT COALESCE(MAX(id), 0) FROM notifications), \
+                users.id, \
+                json_object('scope', ?1, 'role', si.role, 'at', si.created_at, \
+                  'expires', si.expires_at, \
+                  'member', (SELECT login_snapshot FROM identities \
+                             WHERE user_id = ?2 AND provider = ?3), \
+                  'by', (SELECT login_snapshot FROM identities \
+                         WHERE user_id = si.invited_by AND provider = ?3)), si.created_at \
+         FROM users \
+         JOIN scope_invitations si ON si.scope_name = ?1 AND si.user_id = ?2 \
+         WHERE (users.id = ?2 OR users.id IN ( \
+           SELECT user_id FROM scope_members WHERE scope_name = ?1 AND role = 'owner')) \
+         AND (SELECT changes()) = 1";
+
     /// Owes the mail of a change to scope `?1`'s members at `?5`:
     /// account `?2` added with role `?6`, or removed when `?6` is
     /// NULL, by account `?3`. It goes to `?2` and to every owner the
     /// scope has after the change, each once: an owner the change
     /// added or removed is `?2`. It runs directly after
-    /// [`ADD_SCOPE_MEMBER`](super::scopes::ADD_SCOPE_MEMBER) or
-    /// [`REMOVE_SCOPE_MEMBER`](super::scopes::REMOVE_SCOPE_MEMBER) in
-    /// one batch, and does nothing unless that changed a row. The
-    /// event is [`NOTIFY_VERSION_YANK`]'s, one for all the change's
-    /// mails: `ADD_SCOPE_MEMBER` counts a day's additions by its scope
-    /// and time. The detail names both accounts by their login under
-    /// provider `?4`.
+    /// [`REMOVE_SCOPE_MEMBER`](super::scopes::REMOVE_SCOPE_MEMBER), or
+    /// after the
+    /// [`DELETE_SCOPE_INVITATION`](super::scopes::DELETE_SCOPE_INVITATION)
+    /// of an acceptance, where `?3` is the invitation's sender, and
+    /// does nothing unless that changed a row. The event is
+    /// [`NOTIFY_VERSION_YANK`]'s, one for all the change's mails. The
+    /// detail names both accounts by their login under provider `?4`.
     NOTIFY_MEMBERSHIP =
         "INSERT OR IGNORE INTO notifications (kind, event, recipient, detail, created_at) \
          SELECT CASE WHEN ?6 IS NULL THEN 'member_removed' ELSE 'member_added' END, \
@@ -83,7 +110,7 @@ statements! {
 
     /// Owes account `?2` the mail of its claim of scope `?1` at `?3`.
     /// It runs last in the claim's batch, after
-    /// [`RECORD_SCOPE_CLAIM`](super::scopes::RECORD_SCOPE_CLAIM), and
+    /// [`RECORD_CLAIM_EVENT`](super::scopes::RECORD_CLAIM_EVENT), and
     /// does nothing unless that recorded the claim.
     NOTIFY_SCOPE_CLAIMED =
         "INSERT OR IGNORE INTO notifications (kind, event, recipient, detail, created_at) \

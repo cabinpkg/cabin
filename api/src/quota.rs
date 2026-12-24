@@ -255,15 +255,22 @@ pub const READ_RATE_LIMITED: Denial = Denial {
     detail: "read rate limit exceeded; retry after the daily read allowance resets",
 };
 /// The mails one account's un-yanks in a scope, and separately the
-/// scope's member additions, may owe in a UTC day
-/// (`sql::SET_VERSION_YANKED`, `sql::ADD_SCOPE_MEMBER`): an un-yank
-/// owes its account one, an addition owes the new member and each
-/// owner one. Either change can be repeated without end, each time
-/// undone by a yank or a removal, which are never refused; unbounded,
-/// one account repeating it could fill the outbox that a cron pass
-/// sends `notifications::PER_PASS` mails from. The bound is on the
-/// repetition alone: it does not count what removals owe.
+/// scope's invitations, may owe in a UTC day
+/// (`sql::SET_VERSION_YANKED`, `sql::INVITE_SCOPE_MEMBER`): an un-yank
+/// owes its account one, an invitation owes the invited account and
+/// each owner one. Either change can be repeated without end, each
+/// time undone by a yank or a revocation, which are never refused;
+/// unbounded, one account repeating it could fill the outbox that a
+/// cron pass sends `notifications::PER_PASS` mails from. The bound is
+/// on the repetition alone: it does not count what removals or acceptances
+/// owe, and an acceptance needs an invitation this bound admitted.
 pub const SCOPE_GRANT_MAILS_PER_DAY: u32 = 30;
+/// How long an invitation to a scope can be accepted, as the SQLite
+/// date modifier `sql::INVITE_SCOPE_MEMBER` adds to its time: a week
+/// reaches an invitee who reads mail on some days only, and a
+/// forgotten invitation does not stay open to a later holder of the
+/// account.
+pub const INVITATION_LIFETIME: &str = "+7 days";
 /// The mails all accounts' un-yanks in one scope may owe in a UTC day:
 /// three accounts' worth, so no single account can spend it, and
 /// adding members does not multiply what the scope can owe.

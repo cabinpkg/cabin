@@ -311,6 +311,8 @@ fn seed_sql(hash: &str, verify_hash: &str, noverify_hash: &str, outsider_hash: &
       package_count = (SELECT COUNT(*) FROM packages WHERE created_by = users.id),
       stored_bytes = (SELECT COALESCE(SUM(archive_size), 0) FROM revisions
                       WHERE published_by = users.id AND verification != 'rejected');
+    DELETE FROM scope_invitations;
+    DELETE FROM scope_member_events;
     DELETE FROM scope_members WHERE scope_name IN
       ('smoke', 'smokeorg', 'denyorg', 'imposterorg', 'swaporg', 'statedrift',
        'core', 'sm0keorg');
