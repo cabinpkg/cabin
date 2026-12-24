@@ -158,6 +158,9 @@ struct Unit {
     output: String,
     map: String,
     interface: Option<String>,
+    /// The header units the source imports, by the path GCC gives them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    headers: Vec<(String, String)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -281,6 +284,11 @@ pub(crate) fn request(action: &CollateAction) -> String {
                 output: unit.output.to_string(),
                 map: unit.map.to_string(),
                 interface: unit.interface.as_ref().map(ToString::to_string),
+                headers: unit
+                    .headers
+                    .iter()
+                    .map(|(header, file)| (header.to_string(), file.to_string()))
+                    .collect(),
             })
             .collect(),
         dependencies: action
@@ -331,6 +339,28 @@ spec fn required(rules: Seq<Rule>) -> Seq<Seq<char>> {
     rules.flat_map(|r: Rule| r.requires@.map_values(|n: Named| n.name@))
 }
 
+/// GCC reports an imported header unit as a module named by its path.
+spec fn is_header(unit: &Unit, name: Seq<char>) -> bool {
+    exists|i: int| 0 <= i < unit.headers@.len() && #[trigger] unit.headers@[i].0@ == name
+}
+
+impl Unit {
+    fn has_header(&self, name: &str) -> (found: bool)
+        ensures found == is_header(self, name@),
+    {
+        for row in rows: &self.headers
+            invariant
+                forall|i: int| 0 <= i < rows.index() ==> #[trigger] self.headers@[i].0@ != name@,
+        {
+            if row.0.as_str() == name {
+                assert(self.headers@[rows.index()].0@ == name@);
+                return true;
+            }
+        }
+        false
+    }
+}
+
 enum DeclarationError {
     Missing,
     Unexpected(String),
@@ -343,7 +373,8 @@ impl Scan {
             Ok(source) => {
                 &&& source.unit == unit
                 &&& source.internal_partition == (names.len() > 0 && names[0].is_interface == Some(false))
-                &&& source.imports@.map_values(|s: String| s@) == required(self.rules@)
+                &&& source.imports@.map_values(|s: String| s@)
+                    == required(self.rules@).filter(|name| !is_header(unit, name))
                 &&& match (source.declares, unit.interface) {
                     (None, None) => names.len() == 0,
                     (Some((name, path)), Some(output)) =>
@@ -405,9 +436,13 @@ impl Scan {
         ensures self.interprets(unit, result),
     {
         let mut imports: Vec<String> = Vec::new();
+        let ghost named = |name: Seq<char>| !is_header(unit, name);
+        proof { reveal(Seq::<_>::filter); }
         for rule in rules: &self.rules
             invariant
-                imports@.map_values(|s: String| s@) == required(self.rules@.take(rules.index())),
+                named == |name: Seq<char>| !is_header(unit, name),
+                imports@.map_values(|s: String| s@)
+                    == required(self.rules@.take(rules.index())).filter(named),
         {
             let ghost i = rules.index();
             proof {
@@ -418,19 +453,23 @@ impl Scan {
             let ghost prior = required(self.rules@.take(i));
             for import in row: &rule.requires
                 invariant
-                    imports@.map_values(|s: String| s@) == prior
-                        + rule.requires@.take(row.index()).map_values(|n: Named| n.name@),
+                    named == |name: Seq<char>| !is_header(unit, name),
+                    imports@.map_values(|s: String| s@) == (prior
+                        + rule.requires@.take(row.index()).map_values(|n: Named| n.name@)).filter(named),
             {
                 let ghost before = imports@.map_values(|s: String| s@);
-                imports.push(import.name.clone());
+                if !unit.has_header(import.name.as_str()) {
+                    imports.push(import.name.clone());
+                    assert(imports@.map_values(|s: String| s@) =~= before.push(import.name@));
+                }
                 proof {
                     let j = row.index();
                     assert(*import == rule.requires@[j]);
-                    assert(imports@.map_values(|s: String| s@) =~= before.push(import.name@));
-                    assert(rule.requires@.take(j + 1).map_values(|n: Named| n.name@)
-                        =~= rule.requires@.take(j).map_values(|n: Named| n.name@).push(import.name@));
-                    assert(before.push(import.name@) =~= prior
-                        + rule.requires@.take(j + 1).map_values(|n: Named| n.name@));
+                    let earlier = prior + rule.requires@.take(j).map_values(|n: Named| n.name@);
+                    let now = prior + rule.requires@.take(j + 1).map_values(|n: Named| n.name@);
+                    assert(now =~= earlier.push(import.name@));
+                    assert(now.drop_last() =~= earlier);
+                    reveal(Seq::<_>::filter);
                 };
             }
             assert(rule.requires@.take(rule.requires@.len() as int) =~= rule.requires@);
@@ -1075,9 +1114,17 @@ fn write(
         let declares = source.declares.as_ref();
         let declares = declares.map(|(name, interface)| (name.as_str(), *interface));
 
-        let imports: Vec<_> = reads
+        // Verus has no model of the files this function writes. It assumes
+        // that a compile needs the rows of both its header units and its
+        // modules, as `generated_unit_precedes_named_module_scan` tests.
+        let headers = source
+            .unit
+            .headers
             .iter()
-            .map(|(name, interface)| (name.as_str(), interface.as_str()))
+            .map(|(header, file)| (header, file));
+        let imports: Vec<_> = headers
+            .chain(&reads)
+            .map(|(name, file)| (name.as_str(), file.as_str()))
             .collect();
         let map = request
             .format
@@ -1719,6 +1766,7 @@ mod tests {
                 output: path(format!("{name}/{source}.o")),
                 map: path(format!("{name}/{source}.o.modmap")),
                 interface: module.then(|| path(format!("{name}/{source}.o.pcm"))),
+                headers: Vec::new(),
             }
         });
         CollateAction {
@@ -1933,12 +1981,19 @@ mod tests {
             output: "m.o".into(),
             map: "m.modmap".into(),
             interface: Some("m.pcm".into()),
+            headers: Vec::new(),
         };
         let Ok(source) = scan.source(&unit) else {
             panic!("the second nonempty rule declares the module");
         };
         assert_eq!(source.declares, Some(("m".into(), "m.pcm")));
         assert_eq!(source.imports, ["b", "a", "b"]);
+        // GCC reports a header unit as a module with the name of its path.
+        let unit = Unit {
+            headers: vec![("b".into(), "b.gcm".into())],
+            ..unit
+        };
+        assert!(matches!(scan.source(&unit), Ok(source) if source.imports == ["a"]));
     }
 
     /// A compile reads the compiled interface of every module its

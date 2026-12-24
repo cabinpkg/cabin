@@ -12,6 +12,8 @@ use camino::Utf8PathBuf;
 use vstd::prelude::*;
 
 use crate::Dialect;
+#[cfg(verus_only)]
+use crate::action::HeaderMap;
 use crate::action::{BuildAction, CompileMode, LinkOutput, SharedLibraryFormat};
 #[cfg(verus_only)]
 use crate::action::{CollateUnit, PchFormat};
@@ -76,13 +78,25 @@ pub open spec fn depfile(action: BuildAction) -> Option<Utf8PathBuf> {
     }
 }
 
+/// The file of `map`, if there is one.
+pub open spec fn map_file(map: Option<Box<HeaderMap>>) -> Seq<Utf8PathBuf> {
+    match map {
+        Some(map) => seq![map.file],
+        None => seq![],
+    }
+}
+
 /// What is written for `action` that its Ninja edge does not name: the
-/// stub and GCC's source of a precompile, which the Ninja writer
-/// writes, and the compiled module interface, which the dyndep file
-/// gives the edge.
+/// stub and GCC's source of a precompile and the header map, which the
+/// Ninja writer writes, and the compiled module interface, which the
+/// dyndep file gives the edge. A scan reads its compile's header map.
 pub open spec fn written_beside(action: BuildAction) -> Seq<Utf8PathBuf> {
     match action {
-        BuildAction::Compile(compile) => match compile.mode {
+        BuildAction::Compile(compile) => (if compile.mode is Scan {
+            seq![]
+        } else {
+            map_file(compile.header_map)
+        }) + match compile.mode {
             CompileMode::Precompile(pch) => optional(pch.stub) + if pch.format == PchFormat::Gcc {
                 seq![compile.source]
             } else {
@@ -202,6 +216,10 @@ impl BuildAction {
                     || (compile.clang_depfile && !translated);
                 if let (true, Some(depfile)) = (writes_depfile, &compile.depfile) {
                     files.push(depfile);
+                }
+                if let (false, Some(map)) =
+                    (matches!(compile.mode, CompileMode::Scan { .. }), &compile.header_map) {
+                    files.push(&map.file);
                 }
                 match (&compile.mode, &compile.modules) {
                     // The Ninja writer writes the stub and GCC's source.

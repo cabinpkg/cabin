@@ -265,6 +265,7 @@ fn gcc_libstdcxx() {
         mingw(&gcc);
     } else {
         exercise(&gcc, "-Werror -Wsystem-headers -Wundef");
+        header_unit(&gcc);
     }
 }
 

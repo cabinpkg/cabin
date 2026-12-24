@@ -1,5 +1,7 @@
 //! Whether, and how, a detected C++ compiler builds C++ modules.
 
+use std::path::Path;
+
 use camino::{Utf8Path, Utf8PathBuf};
 use vstd::prelude::*;
 
@@ -8,7 +10,35 @@ use cabin_core::{CompilerIdentity, CompilerKind, CompilerVersion, ToolchainDetec
 use cabin_driver::path_text;
 use cabin_driver::{BuildAction, CompileMode, ModuleFormat, ModuleSupport, path_str};
 
-use crate::{ProcessRunner, ToolRunner};
+use crate::{ProbeRunner, ProcessRunner, ToolRunner};
+
+/// The absolute directories where GCC searches for `<...>` headers under
+/// `command`, a C++ compile of its standard input, in order and as GCC
+/// spells them. It runs in `dir`, where flags such as `-save-temps` make
+/// it write files. None if it does not run, which the compiles themselves
+/// report.
+pub fn gcc_include_dirs(
+    command: &[String],
+    dir: &Path,
+    runner: &dyn ProbeRunner,
+) -> Vec<Utf8PathBuf> {
+    let mut argv = command.to_vec();
+    argv.splice(1..1, ["-x", "c++", "-v"].map(str::to_owned));
+    // GCC translates the heading of the list.
+    let env = [("LC_ALL".into(), "C".into())];
+    let Ok(output) = runner.run_in(&argv, &env, dir) else {
+        return Vec::new();
+    };
+    output
+        .stderr
+        .lines()
+        .skip_while(|line| *line != "#include <...> search starts here:")
+        .skip(1)
+        .map_while(|line| line.strip_prefix(' '))
+        .map(Utf8PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .collect()
+}
 
 /// How `report`'s C++ compiler builds C++ modules, or the reason it
 /// cannot, which completes "this toolchain cannot build C++ modules:".

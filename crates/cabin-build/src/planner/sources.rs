@@ -21,7 +21,7 @@ use cabin_driver::lower::{edge_inputs, msvc_arch_words};
 #[cfg(verus_only)]
 use cabin_driver::path_text;
 #[cfg(verus_only)]
-use cabin_driver::products::edge_outputs;
+use cabin_driver::products::{edge_outputs, map_file};
 use cabin_driver::{
     BuildAction, CollateUnit, CompileAction, CompileMode, Dialect, ModuleCompile, path_str,
 };
@@ -416,12 +416,19 @@ pub(super) open spec fn scanned(
         output: compile.object,
         map: modules.map,
         interface: modules.interface,
+        headers: units.last().headers,
     })
+    &&& units.last().headers@ == match compile.header_map {
+        Some(map) => map.rows@,
+        None => seq![],
+    }
     &&& scan.description@ == "SCAN "@ + path_text(compile.object)
     &&& same_arguments(scan.arguments, compile.arguments)
     &&& scan.header_units@ == compile.header_units@
+    &&& map_file(scan.header_map) == map_file(compile.header_map)
     &&& scan == (CompileAction {
         header_units: scan.header_units,
+        header_map: scan.header_map,
         arguments: scan.arguments,
         clang_depfile: compile.clang_cl,
         module_response: scan.module_response,
@@ -514,6 +521,20 @@ pub(super) fn prepare_scan(
     Ok(module_scan(compile, units, modules, depfile_path(&report), report, support))
 }
 
+fn copy_rows(rows: &Vec<(Utf8PathBuf, Utf8PathBuf)>) -> (copy: Vec<(Utf8PathBuf, Utf8PathBuf)>)
+    ensures copy@ == rows@,
+{
+    let mut copy: Vec<(Utf8PathBuf, Utf8PathBuf)> = Vec::with_capacity(rows.len());
+    for row in iter: rows
+        invariant copy@ == rows@.take(iter.index() as int),
+    {
+        copy.push((row.0.clone(), row.1.clone()));
+        assert(copy@ =~= rows@.take(iter.index() + 1));
+    }
+    assert(rows@.take(rows@.len() as int) =~= rows@);
+    copy
+}
+
 pub(super) fn module_scan(
     compile: &mut CompileAction,
     units: &mut Vec<CollateUnit>,
@@ -526,7 +547,12 @@ pub(super) fn module_scan(
         scanned(*old(compile), old(units)@, *final(compile), final(units)@,
             scan, modules, depfile, report, *support),
 {
+    let headers = match &compile.header_map {
+        Some(map) => copy_rows(&map.rows),
+        None => Vec::new(),
+    };
     units.push(CollateUnit {
+        headers,
         source: compile.source.clone(),
         scan: report.clone(),
         output: compile.object.clone(),

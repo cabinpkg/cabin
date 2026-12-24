@@ -56,7 +56,7 @@ mod trusted;
 
 pub use action::{
     ArchiveAction, AssembleAction, BuildAction, CollateAction, CollateUnit, CompileAction,
-    CompileArguments, CompileMode, LinkAction, LinkOutput, ModuleCompile, ModuleFormat,
+    CompileArguments, CompileMode, HeaderMap, LinkAction, LinkOutput, ModuleCompile, ModuleFormat,
     ModuleSupport, PchFormat, PchUse, PrecompiledHeader, SharedLibraryFormat,
 };
 pub use conflict::{OutputConflict, output_conflict};

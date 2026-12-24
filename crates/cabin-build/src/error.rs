@@ -328,10 +328,12 @@ pub enum BuildError {
         reason: &'static str,
     },
 
-    #[error(
-        "Clang cannot load the header unit `{path}` because `=` separates a module name from its path. Choose a build directory and header name without `=`."
-    )]
-    HeaderUnitPath { path: Utf8PathBuf },
+    #[error("{compiler} cannot load a header unit through `{path}` because {reason}")]
+    HeaderUnitPath {
+        path: Utf8PathBuf,
+        compiler: &'static str,
+        reason: &'static str,
+    },
 
     #[error("header unit dependency cycle for `{source_path}` ({}). Check `header-units`.", format_cycle(.cycle))]
     HeaderUnitCycle {
