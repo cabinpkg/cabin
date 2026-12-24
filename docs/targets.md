@@ -204,15 +204,20 @@ module sources and module metadata (version 1, revision 1).
   `clang++ -print-file-name=libc++.modules.json` or
   `clang++ -print-file-name=c++/libc++.modules.json` must print an absolute
   path to the installed metadata.
+- **GCC 15 or later with its own
+  [libstdc++](https://gcc.gnu.org/onlinedocs/libstdc++/manual/using.html)** needs no
+  flags. `g++ -print-file-name=libstdc++.modules.json` must print an absolute path to the
+  installed metadata. In each source, put the `#include`s of standard headers before
+  `import std;`, because GCC can reject them after it.
 
-Cabin refuses `import-std` with GCC, MSVC, `clang-cl` and Apple Clang, even
+Cabin refuses `import-std` with MSVC, `clang-cl` and Apple Clang, even
 where it supports [user-defined modules](#toolchains-for-user-defined-modules).
 
 Cabin builds `std` inside the profile's build directory, position-independent
 where [shared libraries](#position-independent-code) need it. Targets that
 import `std` and link together must use the same C++ mode, the same compiler
 flags other than warnings, and the same macros with a leading underscore, such
-as `_LIBCPP_HARDENING_MODE`, which can configure the library. The same rule
+as `_LIBCPP_HARDENING_MODE` or `_GLIBCXX_ASSERTIONS`, which can configure the library. The same rule
 applies to archives installed together for one library and to imports through a
 user module, even across a shared library boundary. Linked targets can differ in
 `include-dirs`, warning flags, [instruction sets](#per-source-instruction-sets),
@@ -230,7 +235,7 @@ absolute paths when sharing flags across profiles.
 All C++ objects in the same link need the same standard library, including
 ordinary sources in static dependencies. Put shared flags in the workspace
 root's [named profile](profiles.md), for example
-`cxxflags = ["-stdlib=libc++"]` under `[profile.dev]` for a dev build.
+`cxxflags = ["-stdlib=libc++"]` under `[profile.dev]` for a dev build with Clang.
 [Environment flags](environment-variables.md) such as `CPPFLAGS` and
 `CXXFLAGS` apply only to primary packages.
 

@@ -116,6 +116,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       REQUIRE_CLANG_HEADER_UNITS: ${{ matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-26' }}
+      REQUIRE_GCC_IMPORT_STD: ${{ matrix.os == 'windows-2025-vs2026' }}
 
     strategy:
       fail-fast: false
@@ -225,7 +226,7 @@ jobs:
   # posts per-leg names. `always()`, never `!cancelled()`: a cancelled
   # run must fail this check, not skip it to a green required check.
   build-and-test-required:
-    needs: [changes, build-and-test, fuzz, verify, windows-msvc-autodiscovery, windows-mingw, compiler-detection]
+    needs: [changes, build-and-test, fuzz, verify, windows-msvc-autodiscovery, windows-mingw, compiler-detection, gcc-import-std]
     if: always()
     runs-on: ubuntu-slim
     steps:
@@ -269,6 +270,12 @@ jobs:
         uses: ./.github/actions/required-gate
         with:
           result: ${{ needs.compiler-detection.result }}
+          gate-result: ${{ needs.changes.result }}
+          filter-values: ${{ needs.changes.outputs.rust }}
+      - name: Fail unless gcc-import-std succeeded or the filter skipped it
+        uses: ./.github/actions/required-gate
+        with:
+          result: ${{ needs.gcc-import-std.result }}
           gate-result: ${{ needs.changes.result }}
           filter-values: ${{ needs.changes.outputs.rust }}
 
@@ -352,6 +359,28 @@ jobs:
       - name: Test library-with-tests
         working-directory: examples/library-with-tests
         run: ..\..\target\debug\cabin test --target x86_64-w64-mingw32 --cxx g++
+
+  # `import std` needs GCC 15, which the ubuntu-24.04 image lacks.
+  gcc-import-std:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
+        with:
+          cache: false
+          rustflags: ""
+
+      - name: Run the import std tests
+        env:
+          REQUIRE_GCC_IMPORT_STD: "true"
+          RUST_BACKTRACE: "1"
+        run: cargo test -p cabinpkg --test import_std --locked --verbose -- --show-output gcc
 
   # Checks `--version` detection and compiler cfg conditions against
   # the real pinned gcc and clang; unit tests on canned banners cover

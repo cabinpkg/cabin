@@ -355,8 +355,9 @@ pub(super) fn companion(
             Put shared flags in the root [profile.<name>]");
     }
     if !compatible_runtime {
-        return Err("all C++ objects linked with `std` must use matching libc++ headers. \
-            CXXFLAGS only affects primary packages. Set -stdlib=libc++ in the root [profile.<name>]");
+        return Err("all C++ objects linked with `std` must use the headers of its standard library. \
+            CXXFLAGS only affects primary packages. Put flags that select the library (-stdlib=libc++ with \
+            Clang) in the root [profile.<name>]");
     }
     if requests.iter().any(|entry: &Request| -> (add: bool)
         ensures add == entry.loose,
