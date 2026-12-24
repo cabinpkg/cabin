@@ -4,6 +4,8 @@ on:
   pull_request:
   merge_group:
     types: [checks_requested]
+  # Every release archive of a commit, before its tag (RELEASING.md).
+  workflow_dispatch:
   workflow_call:
 
 permissions:
@@ -22,7 +24,7 @@ jobs:
   # does not. Every gated required context is an always() aggregate
   # below that fails closed on a failed gate.
   changes:
-    if: github.ref_type != 'tag'
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     # The gate's token comes from this job: a called workflow can
     # never exceed the calling job's permissions.
     permissions:
@@ -32,7 +34,7 @@ jobs:
 
   binaries:
     needs: changes
-    if: ${{ !cancelled() && (github.ref_type == 'tag' || needs.changes.outputs.dist == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result == 'skipped' || needs.changes.outputs.dist == 'true') }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -80,7 +82,7 @@ jobs:
       # the workspace version, which a tag must equal.
       - name: Run the packaged binary
         shell: bash
-        run: cargo dist-check "$PACKAGE_PATH" --ref-name "$GITHUB_REF_NAME" --ref-type "${GITHUB_REF_TYPE:-}"
+        run: cargo dist-check "$PACKAGE_PATH" --target "${{ matrix.target }}" --ref-name "$GITHUB_REF_NAME" --ref-type "${GITHUB_REF_TYPE:-}"
 
       - name: Upload binary archive
         uses: actions/upload-artifact@v7.0.2
@@ -94,7 +96,7 @@ jobs:
   # https://github.com/orgs/community/discussions/211885
   # To resume there, move the target back into `binaries`.
   binaries-macos:
-    if: github.ref_type == 'tag'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: macos-26
     strategy:
       matrix:

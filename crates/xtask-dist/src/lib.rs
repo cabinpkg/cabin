@@ -9,4 +9,5 @@
 //! record it.
 
 pub mod check;
+pub mod notices;
 pub mod package;

@@ -34,18 +34,15 @@ rg 'x\.y\.z'  # must not show Cabin workspace version pins
 
 ## Check binary notices
 
-Review `crates/xtask-dist/THIRD-PARTY-NOTICES.txt` against the locked CLI dependencies for each
-release target. Substitute its triple for `TARGET` in this command.
+`cargo dist-package` generates each archive's `THIRD-PARTY-NOTICES.txt` from the locked dependencies
+of its target and the license files they ship, and `cargo dist-check` generates it again to compare.
+Both stop at a license outside the accepted list, a missing license text or a new crate with native
+code; CI and `cargo ci` check that for all targets with `cargo dist-notices`. Use the same checkout
+and Rust toolchain for the build, packaging and archive check.
 
-```sh
-cargo tree --locked -p cabinpkg --target TARGET -e normal,no-proc-macro --format '{p} {f}'
-```
-
-Check the selected features, bundled native libraries, generated code and data in the exact
-sources. Preserve applicable notices and source links when updating versions or license choices.
-Use the same checkout and Rust toolchain for the build, packaging and archive check.
-`cargo dist-package` includes the toolchain's `COPYRIGHT-library.html`. `cargo dist-check` compares
-the unpacked documents with their originals. It cannot determine which notices a dependency needs.
+They cannot see code copied into a crate from another project. `bundled-notices.txt` in
+`crates/xtask-dist/src/` holds those notices. For each crate that is new or was updated since the last
+release, look for such code in its sources, and update that file.
 
 ## Run all required checks
 
@@ -70,12 +67,21 @@ version bump matches the registry filter, so it also deploys the registry Worker
 
 Tags are bare semver with no `v` prefix, matching every prior release, and must equal the
 workspace version: the dist workflow refuses any other tag, and the release workflow refuses a tag
-on a commit `main` does not carry, such as the release commit from before its squash merge.  Tag
-the squash-merged release commit on updated `main`:
+on a commit `main` does not carry, such as the release commit from before its squash merge.
+
+Before tagging, build and check every archive of the squash-merged release commit. Pull requests
+skip macOS, so this is the first run that covers all targets:
 
 ```sh
-git switch main && git pull
-git tag X.Y.Z
+gh workflow run dist.yml --ref main
+gh run watch  # choose the Dist run and wait until it is green
+```
+
+Then tag the commit that run built. `RUN` is the run's ID:
+
+```sh
+git fetch origin
+git tag X.Y.Z "$(gh run view RUN --json headSha --jq .headSha)"
 git push origin X.Y.Z
 ```
 

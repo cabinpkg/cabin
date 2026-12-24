@@ -269,8 +269,9 @@ fn checks(
                 .args(["--locked", "--verbose", "--jobs", &jobs.doc.to_string()]),
         )?;
         gate.launch("cargo verify", cargo().arg("verify"))?;
+        gate.launch("cargo dist-notices", cargo().arg("dist-notices"))?;
     } else {
-        gate.say("skipping clippy/check/test/doc/verify: no Rust changes since main")?;
+        gate.say("skipping clippy/check/test/doc/verify/dist-notices: no Rust changes since main")?;
     }
     // Unscoped: a filter-file or registry-manifest edit alone can break it.
     gate.launch(
