@@ -113,9 +113,9 @@ function renderUsage(root: HTMLElement, usage: Usage): void {
 
 // The usage payload carries no download figure; the packages payload is
 // complete (unpaginated), so the dashboard total is summed client-side.
-// That payload is the created-packages list, so the card is labeled
-// accordingly - unlike the published_by-keyed usage figures, a version
-// a scope-mate published into your package counts here, not there.
+// That payload lists the packages you created in scopes you still belong
+// to - unlike the published_by-keyed usage figures, a version a scope-mate
+// published into your package counts here, not there.
 function renderDownloadTotal(
     root: HTMLElement,
     packages: AccountPackage[],

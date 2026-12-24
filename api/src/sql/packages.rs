@@ -215,7 +215,8 @@ statements! {
          WHERE json_type(metadata_json, '$.dependencies.\"' || ?1 || '\"') IS NOT NULL";
 
     /// The session packages listing: every *revision* of every package
-    /// the user created, deterministically ordered, each with its
+    /// the user created in a scope it is still a member of,
+    /// deterministically ordered, each with its
     /// lifecycle state, the version-level yank flag and download
     /// count, and whether it is the served current revision - the
     /// owner dashboard shows pending respins beside what is currently
@@ -230,5 +231,7 @@ statements! {
          JOIN revisions r ON r.scope = p.scope AND r.name = p.name \
          JOIN versions v ON v.scope = r.scope AND v.name = r.name AND v.version = r.version \
          WHERE p.created_by = ?1 \
+         AND EXISTS (SELECT 1 FROM scope_members m \
+                     WHERE m.scope_name = p.scope AND m.user_id = ?1) \
          ORDER BY r.scope, r.name, r.published_at DESC, r.version, r.revision";
 }
