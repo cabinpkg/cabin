@@ -1,0 +1,21 @@
+name: Release archives
+
+# Builds and checks every archive of a merged release commit before its
+# tag (RELEASING.md): pull requests and merge groups skip macOS.
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.toml]
+
+permissions:
+  contents: read
+
+jobs:
+  dist:
+    if: "startsWith(github.event.head_commit.message, 'chore: release ')"
+    # dist.yml's `changes` job declares pull-requests: read; a called
+    # workflow can never exceed the calling job's permissions.
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/dist.yml
