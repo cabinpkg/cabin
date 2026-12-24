@@ -46,10 +46,12 @@ sources = ["main.c"]
 app = ["//server/share/extra.c"]"#,
     ] {
         let manifest = format!("[package]\nname = \"hello\"\nversion = \"0.1.0\"\n\n{table}\n");
-        let refused = matches!(
-            parse_manifest_str(&manifest),
-            Err(ManifestError::NetworkPath(_))
-        );
+        let refused = match parse_manifest_str(&manifest) {
+            Err(ManifestError::InvalidWorkspaceDependency(err)) => {
+                matches!(*err, ManifestError::NetworkPath(_))
+            }
+            result => matches!(result, Err(ManifestError::NetworkPath(_))),
+        };
         assert_eq!(refused, cfg!(windows), "{table}");
     }
 }
