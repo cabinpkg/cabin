@@ -378,15 +378,15 @@ Limits to know:
   extended attributes of any file you own; read every process's command line; and change the
   scheduling and I/O priority of your other processes (`setpriority`, `ioprio_set`, the `sched_set*`
   calls).  Before Linux 6.12 it can signal any process of yours.  A `cabin` that has run a script
-  writes no core dump, but your other processes, a `cabin` that started this one among them, can
-  still write one when a signal ends them.  On Windows it can see whether any path exists.  On
-  macOS it can read the metadata of each directory that leads to what it reads or writes, and of
-  the files its standard output and standard error go to: what `stat` reports, the names of the
-  extended attributes, and the access-control list.  There it can also see whether a path in the
-  package's root exists: in the entry that holds the build directory too, but in none of the others
-  named above.  Asked for a path missing from a directory that leads to what it reads or writes, it
-  is refused, not told so: a compiler searching one for headers (`-I..` from the package's root)
-  fails.
+  [writes no core dump](#debugging-cabin-on-linux), but your other processes, a `cabin` that started
+  this one among them, can still write one when a signal ends them.  On Windows it can see whether
+  any path exists.  On macOS it can read the metadata of each directory that leads to what it reads
+  or writes, and of the files its standard output and standard error go to: what `stat` reports, the
+  names of the extended attributes, and the access-control list.  There it can also see whether a
+  path in the package's root exists: in the entry that holds the build directory too, but in none of
+  the others named above.  Asked for a path missing from a directory that leads to what it reads or
+  writes, it is refused, not told so: a compiler searching one for headers (`-I..` from the
+  package's root) fails.
 - **Every build script of a build reads every directory a `CABIN_SDK_*` variable names**, not
   only the script the variable is meant for.  Name the SDK's own directory, not one that holds
   anything else.  A variable that names a file opens nothing to a script, and neither does one
@@ -419,3 +419,20 @@ Limits to know:
   reach past the confinement.
 - The build directory must not hold the package: a build script does not read the build directory,
   so Cabin refuses a package with a build script whose root lies inside it.
+
+### Debugging Cabin on Linux
+
+Cabin's environment can hold secrets, such as a registry token, that a build script must not get
+at.  So once Cabin has started a script on Linux, the `cabin` process writes no core dump, and only
+root can attach a debugger or a tracer to it, until it exits.
+
+- The programs Cabin starts are not affected: the compiler, ninja, and your own programs under
+  `cabin run` and `cabin test` dump core and accept a debugger as your system is set up to.
+- A build that runs no script, because the packages have none or the last results still hold,
+  changes nothing.
+- When Cabin itself crashes after that point, there is no core file and no `coredumpctl` entry.
+  Report what Cabin printed; after a panic, set `RUST_BACKTRACE=1` and repeat the command.
+- To look into a Cabin that hangs, attach as root: `sudo gdb -p <pid>` or `sudo strace -p <pid>`.
+  Cabin itself keeps running as you.
+
+No option turns this off.  On macOS and Windows nothing changes.
