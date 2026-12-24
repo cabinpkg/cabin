@@ -69,7 +69,7 @@ fmt = { workspace = true }
   `[build-dependencies]` takes its requirement or local path from `[workspace.dependencies]`.  See
   [Workspace dependency inheritance](dependency-kinds.md#workspace-dependency-inheritance).
 - `workspace = true` cannot be combined with `path = "..."` or `version = "..."`; pick exactly one
-  source.
+  source.  `workspace = false` is an error; leave the field out.
 - Published members are self-contained: `cabin package` rewrites `{ workspace = true }` entries in
   the archived `cabin.toml` to the workspace table's literal requirement strings, so a consumer
   never re-resolves them against its own workspace.  An entry that is a local path is refused, as a

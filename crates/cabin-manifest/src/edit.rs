@@ -560,8 +560,7 @@ fn interface_value<S: Copy>(
 }
 
 /// Whether a dependency entry's value is the `workspace = true`
-/// opt-in marker (any of the three TOML spellings).  The legal
-/// `{ version = "1", workspace = false }` form is not a marker.
+/// opt-in marker (any of the three TOML spellings).
 fn is_workspace_dep_marker(item: &Item) -> bool {
     item.as_table_like()
         .and_then(|table| table.get("workspace"))
@@ -1897,29 +1896,6 @@ version = "0.1.0"
             cabin_core::DependencySource::Version(req) if req.to_string().starts_with("^0.2"),
             "unexpected source: {:?}",
             pkg.dependencies[0].source
-        );
-    }
-
-    #[test]
-    fn normalize_leaves_workspace_false_beside_version_untouched() {
-        // `{ version = "1", workspace = false }` is legal and parses
-        // as a plain version dependency; the rewrite must not touch it.
-        let text = r#"[package]
-name = "app"
-version = "0.1.0"
-
-[dependencies]
-fmt = { version = "1", workspace = false }
-"#;
-        let reqs = dep_requirements(&[("fmt", "0.2")]);
-        assert_eq!(
-            normalize_workspace_markers(
-                text,
-                &cabin_core::LanguageStandardSettings::default(),
-                &reqs
-            )
-            .unwrap(),
-            None
         );
     }
 

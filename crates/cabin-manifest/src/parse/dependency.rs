@@ -6,6 +6,7 @@ use cabin_core::{
 };
 use camino::Utf8PathBuf;
 use std::collections::BTreeSet;
+use vstd::prelude::*;
 
 /// Resolved dependency fields before assembling the final
 /// `Dependency`.
@@ -145,28 +146,65 @@ fn dependency_source(
     version: Option<&str>,
     workspace: Option<bool>,
 ) -> Result<DependencySource, ManifestError> {
-    // `workspace = false` is an explicit-disable error, distinct
-    // from an absent field.
+    if let Some(issue) = source_issue(path.is_some(), version.is_some(), workspace) {
+        let name = name.to_owned();
+        return Err(match issue {
+            SourceIssue::WorkspaceDisabled => {
+                ManifestError::WorkspaceDependencyExplicitlyDisabled { name }
+            }
+            SourceIssue::PathAndVersion => ManifestError::DependencyHasPathAndVersion { name },
+            SourceIssue::WorkspaceAndOther => {
+                ManifestError::WorkspaceDependencyHasOtherSource { name }
+            }
+            SourceIssue::Missing => ManifestError::DependencyMissingSource { name },
+        });
+    }
+    Ok(match (path, version) {
+        (Some(path), _) => DependencySource::Path(Utf8PathBuf::from(path)),
+        (None, Some(req)) => DependencySource::Version(parse_version_req(name, req)?),
+        (None, None) => DependencySource::Workspace,
+    })
+}
+
+verus! {
+
+/// Why a dependency table does not name one source.
+enum SourceIssue {
+    WorkspaceDisabled,
+    PathAndVersion,
+    WorkspaceAndOther,
+    Missing,
+}
+
+/// What is wrong with a dependency table, given whether it has a `path`
+/// and a `version`, and its `workspace` field.  Without an issue it names
+/// exactly one source.  `workspace = false` is refused beside a source
+/// too: it would mean nothing there.
+fn source_issue(path: bool, version: bool, workspace: Option<bool>) -> (issue: Option<SourceIssue>)
+    ensures
+        issue is None <==> match workspace {
+            Some(true) => !path && !version,
+            Some(false) => false,
+            None => path != version,
+        },
+        issue is Some ==> match issue->0 {
+            SourceIssue::WorkspaceDisabled => workspace == Some(false),
+            SourceIssue::PathAndVersion => path && version,
+            SourceIssue::WorkspaceAndOther => workspace == Some(true) && path != version,
+            SourceIssue::Missing => !path && !version && workspace is None,
+        },
+        workspace == Some(false) ==> issue == Some(SourceIssue::WorkspaceDisabled),
+{
     match (path, version, workspace) {
-        (Some(_), Some(_), _) => Err(ManifestError::DependencyHasPathAndVersion {
-            name: name.to_owned(),
-        }),
-        (Some(_), _, Some(true)) | (_, Some(_), Some(true)) => {
-            Err(ManifestError::WorkspaceDependencyHasOtherSource {
-                name: name.to_owned(),
-            })
-        }
-        (Some(path), None, _) => Ok(DependencySource::Path(Utf8PathBuf::from(path))),
-        (None, Some(req), _) => Ok(DependencySource::Version(parse_version_req(name, req)?)),
-        (None, None, Some(true)) => Ok(DependencySource::Workspace),
-        (None, None, Some(false)) => Err(ManifestError::WorkspaceDependencyExplicitlyDisabled {
-            name: name.to_owned(),
-        }),
-        (None, None, None) => Err(ManifestError::DependencyMissingSource {
-            name: name.to_owned(),
-        }),
+        (_, _, Some(false)) => Some(SourceIssue::WorkspaceDisabled),
+        (true, true, _) => Some(SourceIssue::PathAndVersion),
+        (true, _, Some(true)) | (_, true, Some(true)) => Some(SourceIssue::WorkspaceAndOther),
+        (false, false, None) => Some(SourceIssue::Missing),
+        _ => None,
     }
 }
+
+} // verus!
 
 /// Parse one `[workspace.dependencies]` entry.
 pub(super) fn workspace_dependency_from_raw(

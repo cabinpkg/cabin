@@ -1563,6 +1563,21 @@ fn parses_workspace_with_root_project() {
 }
 
 #[test]
+fn a_dependency_cannot_say_workspace_false() {
+    for source in ["", "version = \"1\", ", "path = \"../lib\", "] {
+        let err = parse_manifest_str(&format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nlib = {{ {source}workspace = false }}\n"
+        ))
+        .unwrap_err();
+        assert_matches!(
+            err,
+            ManifestError::WorkspaceDependencyExplicitlyDisabled { .. },
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn workspace_dependencies_name_a_requirement_or_a_path() {
     let workspace = |entry: &str| {
         parse_manifest_str(&format!(
