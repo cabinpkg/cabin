@@ -4,6 +4,7 @@ use cabin_core::{CompilerKind, parse_cxx_version_output};
 
 use super::build_gc::write;
 use super::cxx_modules::{compile_commands, module_cabin, msvc_modules};
+use super::standard_compat::flat_contains;
 use super::*;
 
 fn required(variable: &str) -> bool {
@@ -489,8 +490,11 @@ fn the_compiler_checks_the_selected_file_and_cabin_the_import_edges() {
             "{MANIFEST}\"first/nested.hpp\" = [\"first/angle.hpp\"]\n"
         ));
         assert!(
-            cycle.contains("dependency cycle")
-                && cycle.contains("first/angle.hpp -> first/nested.hpp -> first/angle.hpp"),
+            flat_contains(&cycle, "dependency cycle")
+                && flat_contains(
+                    &cycle,
+                    "first/angle.hpp -> first/nested.hpp -> first/angle.hpp"
+                ),
             "{cycle}"
         );
         let (headers, reason): (&[&str], _) = if gcc {
@@ -501,13 +505,13 @@ fn the_compiler_checks_the_selected_file_and_cabin_the_import_edges() {
         for header in headers {
             let refused = fail(&MANIFEST.replace("nested.hpp", header));
             assert!(
-                refused.contains(header) && refused.contains(reason),
+                flat_contains(&refused, header) && flat_contains(&refused, reason),
                 "{refused}"
             );
         }
         let standard = fail(&MANIFEST.replace("c++20", "c++17"));
         assert!(
-            standard.contains("c++20") && standard.contains("header units"),
+            standard.contains("c++20") && flat_contains(&standard, "header units"),
             "{standard}"
         );
     }
