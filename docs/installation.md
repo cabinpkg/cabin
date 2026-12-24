@@ -20,9 +20,12 @@ known limitations).
     cargo binstall cabinpkg
     ```
 
-This uses Cabin's GitHub release archives when a matching binary is available.  The installed
-command is `cabin`.  The release archives ship no checksum files; each carries a GitHub artifact
-attestation instead, which `gh attestation verify <archive> --repo cabinpkg/cabin` checks.
+This uses Cabin's GitHub release archives when a matching binary is available, and builds from
+source otherwise.  The installed command is `cabin`.  `cargo-binstall` installs only the binary;
+`LICENSE` and, from 0.19.0 on, the notices for third-party code stay in the
+[release archive](https://github.com/cabinpkg/cabin/releases).  The release archives ship no
+checksum files; each carries a GitHub artifact attestation instead, which
+`gh attestation verify <archive> --repo cabinpkg/cabin` checks.
 - **From crates.io source build.** Cabin is published as the `cabinpkg` package on crates.io.  With
   a Rust toolchain (1.99 or newer) and a C compiler and archiver (see the
   [INSTALL.md](https://github.com/cabinpkg/cabin/blob/main/INSTALL.md#prerequisites) prerequisites)
