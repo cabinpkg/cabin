@@ -2564,6 +2564,11 @@ mod standard_compat;
 mod float_store;
 #[path = "cli/fp_contract.rs"]
 mod fp_contract;
+
+#[cfg(unix)]
+#[path = "cli/header_units.rs"]
+mod header_units;
+
 #[path = "cli/links.rs"]
 mod links;
 #[path = "cli/plugins.rs"]

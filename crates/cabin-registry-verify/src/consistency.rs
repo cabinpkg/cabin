@@ -83,7 +83,7 @@ pub(crate) fn check(
     // holds the rebuilt tree to the same rule.
     if package.upstream.is_none() {
         for target in &package.targets {
-            for source in target.declared_sources().chain(target.pch.headers()) {
+            for source in target.declared_inputs() {
                 match cabin_package::archive::source_entry(source) {
                     Some(path) if files.contains(&path) => {}
                     // A source path that does not reduce to a plain

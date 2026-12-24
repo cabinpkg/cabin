@@ -78,6 +78,7 @@ fn ask(
             pic: false,
             dynamic_runtime: false,
             zc_cplusplus: false,
+            enable_cxx_modules: false,
             provider_flags: Vec::new(),
             extra_flags: Vec::new(),
         },

@@ -286,6 +286,10 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
     let plan_graph = plan(&PlanRequest {
         graph: &graph,
         toolchain: &toolchain,
+        cxx_identity: detection_report
+            .as_ref()
+            .and_then(|r| r.cxx.as_ref())
+            .map(|cxx| &cxx.identity),
         build_flags: &build_flags,
         language_standards: &language_standards,
         standard_flag_conflicts: &standard_flag_conflicts,
@@ -572,6 +576,7 @@ mod tests {
             instruction_sets: std::collections::BTreeMap::new(),
             fp_contract: None,
             float_store: false,
+            header_units: std::collections::BTreeMap::new(),
             pch: cabin_core::PrecompiledHeaders::default(),
         };
         let package = Package::new(

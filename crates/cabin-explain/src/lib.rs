@@ -1665,6 +1665,7 @@ mod tests {
             instruction_sets: BTreeMap::new(),
             fp_contract: None,
             float_store: false,
+            header_units: BTreeMap::new(),
             pch: cabin_core::PrecompiledHeaders::default(),
         };
         graph.packages[2].package.targets.push(target);
@@ -1697,6 +1698,7 @@ mod tests {
             instruction_sets: BTreeMap::new(),
             fp_contract: None,
             float_store: false,
+            header_units: BTreeMap::new(),
             pch: cabin_core::PrecompiledHeaders::default(),
         };
         graph.packages[1].package.targets.push(lib_target);

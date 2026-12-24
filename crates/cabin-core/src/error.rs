@@ -90,6 +90,26 @@ pub enum ValidationError {
     },
 
     #[error(
+        "target {target:?} lists {path:?} in `header-units`. Use a portable relative path in the package, under `@out/`, or under `@system/`. System header names cannot begin with `-` or `@`"
+    )]
+    InvalidHeaderUnitPath { target: String, path: String },
+
+    #[error(
+        "target {target:?} lists header imports for {path:?}. Each key in `header-units` must name a C++ source of this target or a header it imports"
+    )]
+    UnknownHeaderUnitImporter { target: String, path: String },
+
+    #[error(
+        "target {target:?} lists header imports for the C++ module interface {path:?}. Clang cannot load two compiled forms of one header, and an interface passes its own to every importer. Use `#include` in the interface's global module fragment"
+    )]
+    HeaderUnitsInModuleInterface { target: String, path: String },
+
+    #[error(
+        "target {target:?} lists header imports for {path:?}, which compiles after `cxx-pch`. Clang cannot import a header whose text the precompiled header already includes. Add the source to `pch-exclude`"
+    )]
+    HeaderUnitsAfterPrecompiledHeader { target: String, path: String },
+
+    #[error(
         "target {target:?} declares the precompiled header {path:?}, which is not a relative path inside the package"
     )]
     PchOutsidePackage {

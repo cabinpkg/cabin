@@ -556,6 +556,7 @@ folds in:
 | instruction-sets         | Every target's per-source [`instruction-sets`](targets.md#per-source-instruction-sets), as declared |
 | fp-contract              | Every target's [`fp-contract`](targets.md#floating-point-contraction) setting |
 | float-store              | Every target's [`float-store`](targets.md#excess-precision) setting |
+| header-units             | Every target's [header imports](targets.md#header-units), by importer and in declaration order |
 | pch                      | Every target's [precompiled headers](targets.md#precompiled-headers) and `pch-exclude`, as declared; none under `--no-pch` |
 
 The build-flags section uses one labeled sub-bucket per field, so language-neutral, C-only,

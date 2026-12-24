@@ -9,7 +9,7 @@ const RAN: &str = "Running build script";
 /// A C build script that writes `generated.h`, defining `VALUE` as the
 /// string the C expression `value` gives, for the target `app`, and
 /// then the result lines the C statements `report` print to `file`.
-fn header_script(value: &str, report: &str) -> String {
+pub(super) fn header_script(value: &str, report: &str) -> String {
     r##"#define _CRT_SECURE_NO_WARNINGS
 #include <stdio.h>
 #include <stdlib.h>

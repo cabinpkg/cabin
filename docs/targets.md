@@ -114,8 +114,9 @@ source runs no scan and is unchanged.
   GNU extensions included (`c++20` and `gnu++20` differ, as do `c++20` and `c++23`): compilers
   refuse a compiled module interface built as another.  The other flags that compilers require to
   agree, such as `-fno-exceptions`, are not checked by Cabin; the compiler reports them.
-- **Not built.**  Header units (`import <vector>;`, `import "config.h";`) and the standard library
-  modules (`import std;`).
+- **Other imports.**  For `import "config.h";` or `import <config.h>;`, see
+  [Header units](#header-units).  Cabin does not build the standard library modules
+  `std` and `std.compat`.
 - **Installing modules.**  [`cabin install --lib`](installing-programs.md#using-installed-c-modules)
   installs public interface sources for CMake to compile in the consuming build.
 
@@ -424,6 +425,7 @@ Common fields:
   operations; see [Floating-point contraction](#floating-point-contraction).
 - `float-store`: `true` has GCC keep the target's own floating-point variables in memory, free of x87
   excess precision, when the target `arch` is `x86`; see [Excess precision](#excess-precision).
+- [`header-units`](#header-units) lists the headers each C++ source or header imports.
 - `c-pch`, `cxx-pch`, `pch-exclude`: a header the target's C or C++ sources compile after,
   precompiled, and the sources that do without it; see [Precompiled headers](#precompiled-headers).
 
@@ -527,10 +529,10 @@ them, unlike raw `cflags`.
 Two fields change how a target's own C and C++ compiles evaluate floating-point code:
 [`fp-contract`](#floating-point-contraction) and [`float-store`](#excess-precision).  Each covers
 the target's sources, conditional and build-script-generated ones included, the precompiled-header
-compiles, and the C++ module scans and interface compiles.  The settings are the target's own: its
-consumers' compiles, and a build script's compile, keep their own.  An inline function or template
-that a header or a module interface offers is compiled by every target that uses it, each with its
-own settings: a call inlined into a consumer follows the consumer's, and of the out-of-line copies
+and header-unit compiles, and the C++ module scans and interface compiles.  The settings are the
+target's own: its consumers' compiles, and a build script's compile, keep their own.  An inline
+function or template that a header or a module interface offers is compiled by every target that
+uses it, each with its own settings: a call inlined into a consumer follows the consumer's, and of the out-of-line copies
 the linker may keep any one.  Where such code must give the same results everywhere, set the field
 on every target that compiles it.  The values are typed, so registry packages keep them, unlike raw
 `cflags`.
@@ -620,6 +622,68 @@ excess precision too, and the setting does not address it.  Clang has no such op
 `-ffloat-store` with a warning), so a Clang build that does its arithmetic on the x87 is not
 addressed either.  `clang-tidy` gives the same warning when it reads the flag in the compile
 database of a GCC build, an error under `-Werror`.
+
+### Header units
+
+With LLVM Clang 18 or later or Apple Clang 21 or later, a C++20 or newer source can import
+a package header.  Declare each direct import under the file that imports it.  Clang's named
+module scan can omit header imports, so these declarations also work in a program with no
+named module and no scanner.
+
+```toml
+[target.app]
+type = "executable"
+cxx-standard = "c++20"
+sources = ["src/main.cc", "src/other.cc"]
+include-dirs = ["include"]
+
+[target.app.header-units]
+"src/main.cc" = ["src/local.hpp", "include/answer.hpp", "@system/vector"]
+"src/other.cc" = ["include/answer.hpp"]
+"include/answer.hpp" = ["include/detail.hpp"]
+```
+
+Here `main.cc` can write `import "local.hpp";`, `import <answer.hpp>;` and
+`import <vector>;`.  The header `answer.hpp` can write `import "detail.hpp";`.
+
+- For a package header, list the file Clang finds with its usual search order, relative
+  to the manifest.  List it once even if a source imports it under two spellings, and in only
+  one of these three forms: Clang rejects a second compiled copy of a file.
+  Clang searches beside the declared path for quoted includes inside the header, so a
+  symlink in another directory can change which files it finds.
+- For a [build script](build-scripts.md) output, use `@out/` followed by the path under
+  `CABIN_OUT_DIR`.  The script still needs to report the include directory.
+- For a system header, use `@system/` followed by the name inside the angle brackets.
+  Clang looks it up with the target's include paths.  The name cannot start with `-` or `@`.
+  Cabin tracks new matches in declared include directories. Run `cabin clean` if a file
+  added to a compiler's built-in search path or a directory in raw flags changes the lookup.
+
+Use forward slashes and omit `.` and `..` components.  A compiled header path cannot contain `=`.
+
+Two kinds of source cannot import header units, because of how Clang loads them:
+
+- A C++ [module interface or partition](#c-modules).  Clang refuses to load two compiled forms of
+  one header, and an interface would pass its own to every importer.  Write `#include` in the
+  interface's global module fragment.  Its importers can still import the same header.
+- A source that compiles after a [precompiled header](#precompiled-headers).  Clang can fail to
+  import a header whose text it has already read.  List the source in `pch-exclude`.
+
+For the same reason, put imports of header units before the `#include`s in a source.  An
+`#include` of another header can bring in the same text: `#include <string>` before
+`import <vector>;` fails.
+
+Cabin compiles each header separately with the importing source's settings.  Targets in one
+package with the same settings share the compiled header and must agree on its direct imports.
+Put a definition the header needs in the target's `defines`.  A macro defined in the importing
+file cannot configure a header unit.  Its macros become visible at the import.  Keep ordinary
+`#include`s out of this table.  Clang can translate an include of an available header unit
+into an import.
+
+A build or check writes a `.pcm` for each needed unit.  It contributes no object to the link.
+Clang treats header units as experimental.  With `-Werror`, disable that warning with
+`-Wno-experimental-header-units`.  If Clang warns about a system header pragma in the
+main file, use `-Wno-pragma-system-header-outside-header`.  Use [`cabin tidy`](tidy.md)
+after a build with the same LLVM release as `clang-tidy`.
 
 ### Precompiled headers
 
