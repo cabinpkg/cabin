@@ -57,7 +57,8 @@ fmt = { workspace = true }
   regardless of whether the outer claims the inner as a member (see "Workspace root discovery"
   below).
 - `dep = { workspace = true }` in a member's `[dependencies]`, `[dev-dependencies]`, or
-  `[build-dependencies]` takes its requirement or local path from `[workspace.dependencies]`.  See
+  `[build-dependencies]`, or in their `[target.'cfg(...)'.*]` forms, takes its requirement or local
+  path from `[workspace.dependencies]`.  See
   [Workspace dependency inheritance](dependency-kinds.md#workspace-dependency-inheritance).
 - `workspace = true` cannot be combined with `path = "..."` or `version = "..."`; pick exactly one
   source.  `workspace = false` is an error; leave the field out.

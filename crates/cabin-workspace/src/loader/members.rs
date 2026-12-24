@@ -111,7 +111,7 @@ pub(super) fn resolve_workspace_dependencies(
             WorkspaceError::UnresolvedWorkspaceDependency {
                 dep_name: dep.name.as_str().to_owned(),
                 parent: package.name.as_str().to_owned(),
-                kind: dep.kind,
+                table: dep.kind.manifest_table(dep.condition.as_ref()),
             }
         })?;
         dep.source = resolved.clone();

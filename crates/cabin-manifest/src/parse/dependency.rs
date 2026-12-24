@@ -52,15 +52,6 @@ pub(super) fn package_dependency_from_raw(
         ignore_interface_standard,
         targets,
     } = raw_outcome;
-    // `workspace = true` is rejected under a `cfg(...)` table:
-    // there is no per-condition `[workspace.*]` table to inherit
-    // from.
-    if let (Some(cond), DependencySource::Workspace) = (&condition, &source) {
-        return Err(ManifestError::WorkspaceInsideConditionalTarget {
-            name,
-            condition: cond.to_string(),
-        });
-    }
     let package_name = PackageName::new(name)?;
     Ok(Dependency {
         name: package_name,

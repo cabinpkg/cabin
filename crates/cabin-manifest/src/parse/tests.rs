@@ -2639,20 +2639,25 @@ fn target_cfg_dependency_round_trips_condition() {
 }
 
 #[test]
-fn target_cfg_workspace_inheritance_is_rejected() {
-    let manifest = r#"
+fn target_cfg_workspace_marker_keeps_its_condition() {
+    let package = parse_project(
+        r#"
             [package]
             name = "app"
             version = "0.1.0"
 
-            [target.'cfg(os = "linux")'.dependencies]
-            fmt = { workspace = true }
-        "#;
-    let err = parse_manifest_str(manifest).unwrap_err();
-    assert_matches!(
-        err,
-        ManifestError::WorkspaceInsideConditionalTarget { .. },
-        "expected WorkspaceInsideConditionalTarget, got {err:?}"
+            [target.'cfg(os = "linux")'.build-dependencies]
+            gen = { workspace = true, targets = ["gen"] }
+        "#,
+    );
+    let [dep] = package.dependencies.as_slice() else {
+        panic!("{:?}", package.dependencies);
+    };
+    assert_eq!(dep.source, DependencySource::Workspace);
+    assert_eq!(dep.kind, DependencyKind::Build);
+    assert_eq!(
+        dep.condition.as_ref().map(ToString::to_string).as_deref(),
+        Some("os = \"linux\"")
     );
 }
 

@@ -52,7 +52,8 @@ fn packaged_member_with_workspace_dep_matches_literal_twin() {
     write_workspace_root(
         ws.path(),
         r#"[workspace.dependencies]
-fmt = ">=10 <11""#,
+fmt = ">=10 <11"
+gen = "0.2""#,
     );
     write_member(
         ws.path(),
@@ -64,7 +65,17 @@ fmt = { workspace = true }
 fmt = "^99"
 
 [build-dependencies]
-fmt = { workspace = true }"#,
+fmt = { workspace = true }
+
+[target.'cfg(os = "linux")'.dependencies]
+gen.workspace = true
+
+[target.'cfg(family = "windows")'.dev-dependencies]
+gen = { workspace = true, features = ["extra"] }
+
+[target.'cfg(arch = "x86_64")'.build-dependencies.gen]
+workspace = true
+targets = ["gen"]"#,
     );
     let inherited_dist = ws.path().join("dist");
     cabin()
@@ -89,7 +100,17 @@ fmt = ">=10 <11"
 fmt = "^99"
 
 [build-dependencies]
-fmt = ">=10 <11""#,
+fmt = ">=10 <11"
+
+[target.'cfg(os = "linux")'.dependencies]
+gen = "0.2"
+
+[target.'cfg(family = "windows")'.dev-dependencies]
+gen = { version = "0.2", features = ["extra"] }
+
+[target.'cfg(arch = "x86_64")'.build-dependencies.gen]
+version = "0.2"
+targets = ["gen"]"#,
     );
     let literal_dist = twin.path().join("dist");
     cabin()
@@ -119,6 +140,10 @@ fn a_shared_path_dependency_is_not_packaged() {
         ("dependencies", "util = { workspace = true }"),
         ("dev-dependencies", "util.workspace = true"),
         ("build-dependencies", "util = { workspace = true }"),
+        (
+            "target.'cfg(os = \"windows\")'.dependencies",
+            "util.workspace = true",
+        ),
     ] {
         let ws = TempDir::new().unwrap();
         write_workspace_root(

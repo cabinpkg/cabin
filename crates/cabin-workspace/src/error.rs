@@ -130,13 +130,12 @@ pub enum WorkspaceError {
     },
 
     #[error(
-        "dependency `{dep_name}` uses workspace = true under {section} in package `{parent}`, but [workspace.dependencies] does not define `{dep_name}`",
-        section = kind.manifest_section(),
+        "dependency `{dep_name}` uses workspace = true under {table} in package `{parent}`, but [workspace.dependencies] does not define `{dep_name}`"
     )]
     UnresolvedWorkspaceDependency {
         dep_name: String,
         parent: String,
-        kind: cabin_core::DependencyKind,
+        table: String,
     },
 
     #[error(

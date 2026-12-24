@@ -1454,7 +1454,7 @@ harness = { path = "../harness-that-does-not-exist" }
 }
 
 #[test]
-fn unresolved_workspace_dependency_errors() {
+fn unresolved_workspace_dependency_names_its_table() {
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")
         .write_str(
@@ -1463,29 +1463,28 @@ members = ["packages/app"]
 "#,
         )
         .unwrap();
-    dir.child("packages/app/cabin.toml")
-        .write_str(
-            r#"[package]
+    for section in [
+        "[dependencies]",
+        "[build-dependencies]",
+        r#"[target.'cfg(os = "linux")'.dev-dependencies]"#,
+    ] {
+        dir.child("packages/app/cabin.toml")
+            .write_str(&format!(
+                r#"[package]
 name = "app"
 version = "0.1.0"
 
-[dependencies]
-fmt = { workspace = true }
-"#,
-        )
-        .unwrap();
-    let err = load_workspace(dir.path().join("cabin.toml")).unwrap_err();
-    match err {
-        WorkspaceError::UnresolvedWorkspaceDependency {
-            dep_name,
-            parent,
-            kind,
-        } => {
-            assert_eq!(dep_name, "fmt");
-            assert_eq!(parent, "app");
-            assert_eq!(kind, DependencyKind::Normal);
-        }
-        other => panic!("expected UnresolvedWorkspaceDependency, got {other:?}"),
+{section}
+fmt = {{ workspace = true }}
+"#
+            ))
+            .unwrap();
+        let err = load_workspace(dir.path().join("cabin.toml")).unwrap_err();
+        assert_matches!(
+            err,
+            WorkspaceError::UnresolvedWorkspaceDependency { dep_name, parent, table }
+                if dep_name == "fmt" && parent == "app" && table == section
+        );
     }
 }
 
