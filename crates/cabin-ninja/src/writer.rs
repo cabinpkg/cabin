@@ -27,16 +27,22 @@ use vstd::string::StringSliceAdditionalSpecFns;
 use crate::error::NinjaError;
 use crate::escape::{escape_dyndep_path, escape_value};
 use crate::join::windows_join;
+#[cfg(verus_only)]
+use crate::manifest_model::eval_paths;
 pub use crate::statement::TOOLCHAIN_STAMP;
 use crate::statement::{Variable, write_default, write_header, write_statements};
 #[cfg(verus_only)]
 use crate::statement::{
-    described, edge_refused, edge_spellable, edge_written, named, placements_written, resolved,
-    shown, spelled, statement_of, statement_refused, statements_text, target_paths_written,
-    values_spellable, variable_text, writes_apart, written,
+    default_text, described, edge_refused, edge_spellable, edge_written, expanded_defaults,
+    for_modules, lemma_command_selected, lemma_variable_is_name, named, pieces, placements_written,
+    reads_as_statements, resolved, shown, spelled, statement_of, statement_refused, statements_of,
+    statements_text, target_paths_written, uses_modules, values_spellable, variable_text,
+    writes_apart, written,
 };
 #[cfg(verus_only)]
-use cabin_driver::lower::{lowerable, lowers_with_description, refuses};
+use cabin_driver::LoweredActionKind;
+#[cfg(verus_only)]
+use cabin_driver::lower::{edge_kind, lowerable, lowers_with_description, refuses, texts};
 
 /// The `msvc_deps_prefix` of a compile whose depfile `cabin depfile`
 /// reports: it prints each dependency as a line of this prefix and the
@@ -200,13 +206,10 @@ fn render_with_inline_limit(
     inline_limit: usize,
 ) -> Result<String, NinjaError> {
     let quoted = command_line(&[check_stamp_runner.to_string_lossy().into_owned()])?;
-    let mut out = write_rules(&graph.actions, graph.dialect, cfg!(windows), &quoted)?;
-
-    let runner = check_stamp_runner.to_string_lossy();
-    write_graph_statements(
-        &mut out,
+    write_file(
         graph,
-        &runner,
+        &quoted,
+        &check_stamp_runner.to_string_lossy(),
         (cfg!(windows), inline_limit),
         || tracing::trace_span!("lower").entered(),
         shell_join,
@@ -216,13 +219,11 @@ fn render_with_inline_limit(
                 crate::collate::request(collate),
             )
         },
-    )?;
-
-    write_default(&mut out, &graph.default_outputs)?;
-
-    Ok(out)
+    )
 }
 
+#[cfg(verus_only)]
+mod file;
 #[cfg(verus_only)]
 mod rules;
 #[cfg(verus_only)]
@@ -232,7 +233,7 @@ verus! {
 
 fn write_preamble(actions: &[BuildAction], mode: NinjaDeps) -> (result: (String, bool, String))
     ensures
-        result.1 == exists|i: int| 0 <= i < actions.len() && #[trigger] actions@[i] is Collate,
+        result.1 == uses_modules(actions@),
         result.2@ == rules::deps_text(mode),
         rules::supported(mode) ==> rules::preamble(result.0@, result.1, mode),
 {
@@ -347,7 +348,7 @@ fn write_rules(actions: &[BuildAction], dialect: Dialect, windows: bool, runner:
     ensures
         match r {
             Ok(text) => !crate::escape::has_bad(runner@) && (runner@.len() > 0 ==> table::section(
-                text@, dialect, assembling(actions@), exists|i: int| 0 <= i < actions.len() && #[trigger] actions@[i] is Collate,
+                text@, dialect, assembling(actions@), uses_modules(actions@),
                 windows && dialect is Msvc, runner@,
             )),
             Err(_) => crate::escape::has_bad(runner@),
@@ -921,7 +922,7 @@ fn write_graph_statements<G, S, Q, R>(
             &&& placements_written(graph.actions@, edges)
             &&& target_paths_written(graph.actions@, edges)
             &&& writes_apart(graph.actions@, edges)
-            &&& crate::statement::reads_as_statements(
+            &&& reads_as_statements(
                 final(out)@.skip(old(out)@.len() as int), edges, bindings,
             )
             &&& final(out)@ == old(out)@ + statements_text(edges, bindings)
@@ -979,6 +980,257 @@ fn write_graph_statements<G, S, Q, R>(
             graph_refusal(graph, runner, host, shell, request, action, error) by {}
     }
     result
+}
+
+/// A launch that succeeds gives the edge a command.
+#[verifier::spinoff_prover]
+proof fn lemma_launch_binds<Q: Fn(&[String]) -> Result<String, NinjaError>>(
+    action: BuildAction, edge: LoweredAction, dialect: Dialect, translate: bool, windows: bool, limit: usize, quote: Q,
+    argv: Seq<Seq<char>>, files: Seq<(Variable, String)>, values: Vec<(Variable, String)>,
+)
+    requires launch(action, edge, dialect, translate, windows, limit, quote, argv, files, Ok(values)),
+    ensures table::binds_command(values@),
+{
+    hide(command_pairs);
+    hide(can_use_response);
+    hide(uses_response);
+    hide(table::binds_command);
+    hide(named);
+    hide(words);
+    hide(vstd::utf8::encode_utf8);
+    assert forall|line: Result<String, NinjaError>, more: Seq<(Variable, String)>|
+        #[trigger] bound_command(edge, dialect, translate, line, more, Ok(values)) implies table::binds_command(values@) by {
+        lemma_pairs_bind(edge, dialect, translate, line.unwrap()@, more, values@);
+    }
+}
+
+proof fn lemma_pairs_bind(
+    edge: LoweredAction, dialect: Dialect, translate: bool, command: Seq<char>, files: Seq<(Variable, String)>,
+    bindings: Seq<(Variable, String)>,
+)
+    requires named(edge.kind, bindings) == command_pairs(edge, dialect, translate, command, files),
+    ensures table::binds_command(bindings),
+{
+    let k = if edge.dyndep is Some { 1int } else { 0int };
+    let name = variable_text(edge.kind, Variable::Command);
+    assert(command_pairs(edge, dialect, translate, command, files)[k] == (name, command));
+    assert(command_pairs(edge, dialect, translate, command, files).len() > k);
+    assert(named(edge.kind, bindings).len() == bindings.len());
+    assert(named(edge.kind, bindings)[k] == (variable_text(edge.kind, bindings[k].0), bindings[k].1@));
+    lemma_variable_is_name(edge.kind, bindings[k].0);
+    bindings.lemma_filter_contains(|b: (Variable, String)| b.0 is Command, k);
+}
+
+#[verifier::spinoff_prover]
+proof fn lemma_edge_binds<Q, R>(
+    form: BuildAction, edge: LoweredAction, dialect: Dialect, run: (&str, bool), host: (bool, usize), quote: Q, request: R,
+    values: Vec<(Variable, String)>,
+) where
+    Q: Fn(&[String]) -> Result<String, NinjaError>,
+    R: Fn(&CollateAction) -> (String, String),
+    requires
+        lowers(dialect, form, edge),
+        edge_bindings.ensures((&form, &edge, dialect, run, host, quote, request), Ok(values)),
+    ensures table::binds_command(values@),
+{
+    hide(launch);
+    hide(lowers);
+    hide(table::binds_command);
+    hide(runner_words);
+    hide(dyndep_output);
+    assert forall|argv: Seq<Seq<char>>, files: Seq<(Variable, String)>|
+        #[trigger] launch(form, edge, dialect, run.1, host.0, host.1, quote, argv, files, Ok(values))
+        implies table::binds_command(values@) by {
+        lemma_launch_binds(form, edge, dialect, run.1, host.0, host.1, quote, argv, files, values);
+    }
+}
+
+/// Every edge the writer emits binds a command.
+#[verifier::spinoff_prover]
+proof fn lemma_binds_command<Q, R>(
+    graph: &BuildGraph, runner: &str, host: (bool, usize), shell: Q, request: R,
+    action: BuildAction, edge: LoweredAction, bindings: Seq<(Variable, String)>,
+) where
+    Q: Fn(&[String]) -> Result<String, NinjaError>,
+    R: Fn(&CollateAction) -> (String, String),
+    requires
+        graph_edge(graph, runner, host, shell, request, action, edge, bindings),
+    ensures
+        table::binds_command(bindings),
+{
+    hide(lowers);
+    hide(table::binds_command);
+    hide(spelled);
+    let dialect = graph.dialect;
+    let translated = translate_edge(graph, action);
+    let form = shown(action, translated);
+    let values = choose|values: Vec<(Variable, String)>|
+        #[trigger] host_bindings.ensures(
+            (&form, &edge, dialect, (runner, translated), host, shell, request), Ok(values),
+        ) && values@ == bindings;
+    if host.0 {
+        lemma_edge_binds(form, edge, dialect, (runner, translated), host, windows_join, request, values);
+    } else {
+        lemma_edge_binds(form, edge, dialect, (runner, translated), host, shell, request, values);
+    }
+}
+
+/// `text` is a whole `build.ninja` for `graph`. From its first line to
+/// its last, in enough turns of its loop, Ninja reads every rule, then an
+/// edge for each action in order, then the default outputs. It takes the
+/// rules, and the defaults are those paths. If the planner found no
+/// conflict, no path is written twice, as spelled.
+///
+/// Each edge runs the command bound for its action. That is so whatever
+/// the file's variables and `$out` hold, so also for those Ninja has.
+///
+/// Not part of this: that two spellings Ninja takes for one file, such as
+/// `o` and `./o`, are not both written, that an edge names each default
+/// output, and that a `dyndep` is an input of its edge.
+#[verifier::prophetic]
+spec fn whole<Q, R>(
+    text: Seq<char>, graph: &BuildGraph, quoted: Seq<char>, runner: &str, host: (bool, usize), shell: Q, request: R,
+) -> bool where
+    Q: Fn(&[String]) -> Result<String, NinjaError>,
+    R: Fn(&CollateAction) -> (String, String),
+{
+    let rules = table::every(
+        graph.dialect, assembling(graph.actions@), uses_modules(graph.actions@), host.0 && graph.dialect is Msvc, quoted,
+    );
+    let defaults = texts(graph.default_outputs@);
+    &&& table::distinct(rules)
+    &&& table::all_accepted(rules)
+    &&& exists|edges: Seq<LoweredAction>, bindings: Seq<Seq<(Variable, String)>>| {
+        &&& #[trigger] graph_edges(graph, runner, host, shell, request, graph.actions@, edges, bindings)
+        &&& forall|outer: spec_fn(Seq<char>) -> Seq<char>, turns: nat| turns > rules.len() + 2 * edges.len() ==> {
+            let version = if uses_modules(graph.actions@) { "1.11"@ } else { "1.10"@ };
+            let env = file::variables(outer, version);
+            &&& #[trigger] file::read_file(text, outer, turns) == Some((
+                version, env, file::in_order(table::table(rules), statements_of(edges, bindings), pieces(defaults)),
+            ))
+            &&& eval_paths(pieces(defaults), env) == defaults
+        }
+        &&& forall|i: int, env: spec_fn(Seq<char>) -> Seq<char>, output: Seq<char>| 0 <= i < edges.len()
+            ==> #[trigger] table::edge_runs(edges[i], bindings[i], graph.dialect, table::table(rules), quoted, env, output)
+        &&& writes_apart(graph.actions@, edges)
+    }
+}
+
+/// The text of `build.ninja`. The caller gives `runner`, the path to
+/// Cabin, and the same as one host-quoted token, `quoted`, which is never
+/// empty: even an empty word is quoted. Nothing is said here of a failure.
+fn write_file<G, S, Q, R>(
+    graph: &BuildGraph, quoted: &str, runner: &str, host: (bool, usize), scope: S, shell: Q, request: R,
+) -> (r: Result<String, NinjaError>) where
+    S: Fn() -> G,
+    Q: Fn(&[String]) -> Result<String, NinjaError> + Copy,
+    R: Fn(&CollateAction) -> (String, String) + Copy,
+    requires
+        scope.requires(()),
+        forall|args: &[String]| shell.requires((args,)),
+        forall|collate: &CollateAction| request.requires((collate,)),
+    ensures
+        r matches Ok(text) ==> quoted@.len() > 0 ==> whole(text@, graph, quoted@, runner, host, shell, request),
+{
+    let mut out = write_rules(&graph.actions, graph.dialect, host.0, quoted)?;
+    let ghost start = out@;
+    write_graph_statements(&mut out, graph, runner, host, scope, shell, request)?;
+    let ghost body = out@.skip(start.len() as int);
+    assert(out@ =~= start + body);
+    write_default(&mut out, &graph.default_outputs)?;
+    proof {
+        if quoted@.len() > 0 {
+            lemma_whole(start, body, out@, graph, quoted@, runner, host, shell, request);
+        }
+    }
+    Ok(out)
+}
+
+#[verifier::spinoff_prover]
+proof fn lemma_whole<Q, R>(
+    start: Seq<char>, body: Seq<char>, text: Seq<char>, graph: &BuildGraph, quoted: Seq<char>, runner: &str,
+    host: (bool, usize), shell: Q, request: R,
+) where
+    Q: Fn(&[String]) -> Result<String, NinjaError>,
+    R: Fn(&CollateAction) -> (String, String),
+    requires
+        table::section(
+            start, graph.dialect, assembling(graph.actions@), uses_modules(graph.actions@), host.0 && graph.dialect is Msvc, quoted,
+        ),
+        exists|edges: Seq<LoweredAction>, bindings: Seq<Seq<(Variable, String)>>| {
+            &&& #[trigger] graph_edges(graph, runner, host, shell, request, graph.actions@, edges, bindings)
+            &&& reads_as_statements(body, edges, bindings)
+            &&& writes_apart(graph.actions@, edges)
+        },
+        text == start + body + default_text(texts(graph.default_outputs@)),
+        graph.default_outputs.len() > 0 ==> expanded_defaults(texts(graph.default_outputs@)),
+    ensures
+        whole(text, graph, quoted, runner, host, shell, request),
+{
+    hide(graph_edge);
+    hide(table::binds_command);
+    hide(table::edge_runs);
+    hide(table::section);
+    hide(table::every);
+    hide(table::distinct);
+    hide(table::all_accepted);
+    hide(table::has_rule);
+    hide(file::read_file);
+    hide(file::in_order);
+    hide(file::variables);
+    hide(writes_apart);
+    hide(reads_as_statements);
+    hide(default_text);
+    hide(expanded_defaults);
+    hide(crate::statement::command_selected);
+    hide(statement_of);
+    let actions = graph.actions@;
+    let (assembles, modules, by_line) = (assembling(actions), uses_modules(actions), host.0 && graph.dialect is Msvc);
+    let defaults = texts(graph.default_outputs@);
+    let (edges, bindings) = choose|edges: Seq<LoweredAction>, bindings: Seq<Seq<(Variable, String)>>| {
+        &&& #[trigger] graph_edges(graph, runner, host, shell, request, actions, edges, bindings)
+        &&& reads_as_statements(body, edges, bindings)
+        &&& writes_apart(actions, edges)
+    };
+    let rules = table::every(graph.dialect, assembles, modules, by_line, quoted);
+    table::lemma_section_taken(start, graph.dialect, assembles, modules, by_line, quoted);
+    assert forall|outer: spec_fn(Seq<char>) -> Seq<char>, turns: nat| turns > rules.len() + 2 * edges.len() implies {
+        let version = if modules { "1.11"@ } else { "1.10"@ };
+        let env = file::variables(outer, version);
+        &&& #[trigger] file::read_file(text, outer, turns) == Some((
+            version, env, file::in_order(table::table(rules), statements_of(edges, bindings), pieces(defaults)),
+        ))
+        &&& eval_paths(pieces(defaults), env) == defaults
+    } by {
+        file::lemma_file(start, body, graph.dialect, assembles, modules, by_line, quoted, edges, bindings, defaults, outer, turns);
+    }
+    assert forall|i: int, env: spec_fn(Seq<char>) -> Seq<char>, output: Seq<char>| 0 <= i < edges.len() implies
+        #[trigger] table::edge_runs(
+            edges[i], bindings[i], graph.dialect, table::table(rules), quoted, env, output,
+        ) by {
+        assert(graph_edge(graph, runner, host, shell, request, actions[i], edges[i], bindings[i]));
+        lemma_binds_command(graph, runner, host, shell, request, actions[i], edges[i], bindings[i]);
+        lemma_edge_has_rule(graph, runner, host, shell, request, actions, i, edges[i], bindings[i]);
+        lemma_command_selected(edges[i], bindings[i]);
+        table::lemma_edge_runs(edges[i], bindings[i], graph.dialect, assembles, modules, by_line, quoted, env, output);
+    }
+}
+
+#[verifier::spinoff_prover]
+proof fn lemma_edge_has_rule<Q, R>(
+    graph: &BuildGraph, runner: &str, host: (bool, usize), shell: Q, request: R,
+    actions: Seq<BuildAction>, i: int, edge: LoweredAction, bindings: Seq<(Variable, String)>,
+) where
+    Q: Fn(&[String]) -> Result<String, NinjaError>,
+    R: Fn(&CollateAction) -> (String, String),
+    requires
+        0 <= i < actions.len(), graph_edge(graph, runner, host, shell, request, actions[i], edge, bindings),
+    ensures
+        table::has_rule(edge.kind, assembling(actions), uses_modules(actions)),
+{
+    assert(edge.kind == edge_kind(shown(actions[i], translate_edge(graph, actions[i]))));
+    if edge.kind is Assemble { assert(actions[i] is Assemble); }
+    if edge.kind is ScanCpp || edge.kind is CollateModules { assert(for_modules(actions[i])); }
 }
 
 /// Ninja launches every invocation on the host, including the short

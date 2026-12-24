@@ -902,7 +902,7 @@ proof fn lemma_accepted(name: Seq<char>, command: Seq<Piece>, lines: Seq<Line>)
     assert forall|i: int| 1 <= i < last implies #[trigger] all[i] == (lines[i - 1].key, lines[i - 1].value) by {}
     if lines == input_lines() {
         lemma_one_piece(Piece::Ref("rsp_file"@));
-        lemma_units_add(input_lines_content());
+        lemma_units_nonempty(input_lines_content());
         assert(all[1].0 == "rspfile"@ && all[1].1.len() > 0);
         assert(all[2].0 == "rspfile_content"@ && all[2].1.len() > 0);
     } else {
@@ -912,7 +912,7 @@ proof fn lemma_accepted(name: Seq<char>, command: Seq<Piece>, lines: Seq<Line>)
 }
 
 /// A value that starts with a reference or a nonempty text is not empty.
-proof fn lemma_units_add(pieces: Seq<Piece>)
+proof fn lemma_units_nonempty(pieces: Seq<Piece>)
     requires pieces.len() > 0, pieces[0].units().len() > 0,
     ensures units_of(pieces).len() > 0,
 {
@@ -930,9 +930,9 @@ proof fn lemma_all_accepted(dialect: Dialect, assembles: bool, modules: bool, by
     let inputs = if by_line { input_lines() } else { seq![] };
     let asm = if dialect is GnuLike { deps(dialect) } else { seq![] };
     assert(units(runner, false).len() > 0);
-    lemma_units_add(own());
-    lemma_units_add(checking);
-    lemma_units_add(archiving(dialect, runner));
+    lemma_units_nonempty(own());
+    lemma_units_nonempty(checking);
+    lemma_units_nonempty(archiving(dialect, runner));
     lemma_accepted("c_compile"@, own(), deps(dialect));
     lemma_accepted("cxx_compile"@, own(), deps(dialect));
     lemma_accepted("c_check"@, checking, deps(dialect));
@@ -1045,9 +1045,7 @@ pub(super) open spec fn command_for(kind: LoweredActionKind, dialect: Dialect, r
     }
 }
 
-/// The file has the rule of this kind. The module rules follow the
-/// collations alone: that a graph with a scan has a collation is assumed
-/// here, not proven.
+/// The file has the rule of this kind.
 pub(super) open spec fn has_rule(kind: LoweredActionKind, assembles: bool, modules: bool) -> bool {
     &&& kind is Assemble ==> assembles
     &&& kind is ScanCpp || kind is CollateModules ==> modules
@@ -1101,10 +1099,49 @@ pub(super) open spec fn runs(
     }
 }
 
-/// Theorem: under the file's rules, an edge that binds a command and
-/// whose kind has a rule runs the last command bound, through Cabin where
-/// its kind asks for that. That the writer binds one to every edge is
-/// not part of this.
+pub(super) proof fn lemma_section_taken(
+    text: Seq<char>, dialect: Dialect, assembles: bool, modules: bool, by_line: bool, runner: Seq<char>,
+)
+    requires section(text, dialect, assembles, modules, by_line, runner),
+    ensures
+        distinct(every(dialect, assembles, modules, by_line, runner)),
+        all_accepted(every(dialect, assembles, modules, by_line, runner)),
+{
+    hide(distinct);
+    hide(all_accepted);
+    hide(every);
+}
+
+pub(super) open spec fn binds_command(bindings: Seq<(Variable, String)>) -> bool {
+    bindings.filter(|b: (Variable, String)| b.0 is Command).len() > 0
+}
+
+/// The variables an edge's command sees: its own, with `$out` set by
+/// Ninja.
+pub(super) open spec fn with_output(local: Env, output: Seq<char>) -> Env {
+    |key: Seq<char>| if key == "out"@ { output } else { local(key) }
+}
+
+/// Ninja, with `output` for its `$out`, looks up the command of this
+/// edge and expands it to the last command bound, run through Cabin
+/// where its kind asks for that.
+pub(super) open spec fn edge_runs(
+    edge: LoweredAction, bindings: Seq<(Variable, String)>, dialect: Dialect, read: Seq<(Seq<char>, Seq<(Seq<char>, Seq<Unit>)>)>,
+    runner: Seq<char>, file: Env, output: Seq<char>,
+) -> bool {
+    let s = statement_of(edge, bindings);
+    let env = with_output(edge_env(s.bindings, file), output);
+    let command = bindings.filter(|b: (Variable, String)| b.0 is Command).last().1@;
+    let expected = runs(edge.kind, dialect, runner, output, command);
+    match lookup_command(s, command_table(read), file) {
+        Some(CommandSource::Edge(text)) => text == expected,
+        Some(CommandSource::Rule(units)) => eval(units, env) == expected,
+        None => false,
+    }
+}
+
+/// Theorem: that holds under the file's rules for an edge that binds a
+/// command and whose kind has a rule.
 pub(super) proof fn lemma_edge_runs(
     edge: LoweredAction, bindings: Seq<(Variable, String)>, dialect: Dialect, assembles: bool, modules: bool, by_line: bool,
     runner: Seq<char>, file: Env, output: Seq<char>,
@@ -1112,23 +1149,13 @@ pub(super) proof fn lemma_edge_runs(
     requires
         has_rule(edge.kind, assembles, modules),
         command_selected(statement_of(edge, bindings), edge.kind, bindings),
-        bindings.filter(|b: (Variable, String)| b.0 is Command).len() > 0,
-    ensures ({
-        let s = statement_of(edge, bindings);
-        let local = edge_env(s.bindings, file);
-        let env = |key: Seq<char>| if key == "out"@ { output } else { local(key) };
-        let command = bindings.filter(|b: (Variable, String)| b.0 is Command).last().1@;
-        let expected = runs(edge.kind, dialect, runner, output, command);
-        match lookup_command(s, command_table(table(every(dialect, assembles, modules, by_line, runner))), file) {
-            Some(CommandSource::Edge(text)) => text == expected,
-            Some(CommandSource::Rule(units)) => eval(units, env) == expected,
-            None => false,
-        }
-    }),
+        binds_command(bindings),
+    ensures
+        edge_runs(edge, bindings, dialect, table(every(dialect, assembles, modules, by_line, runner)), runner, file, output),
 {
     let s = statement_of(edge, bindings);
     let local = edge_env(s.bindings, file);
-    let env = |key: Seq<char>| if key == "out"@ { output } else { local(key) };
+    let env = with_output(local, output);
     let table = command_table(table(every(dialect, assembles, modules, by_line, runner)));
     let pieces = command_for(edge.kind, dialect, runner);
     lemma_rule_of(edge.kind, dialect, assembles, modules, by_line, runner);
