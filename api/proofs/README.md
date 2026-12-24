@@ -306,8 +306,9 @@ their outcomes as given.
   reservations) as an unrecorded choice: it only narrows those gates,
   so it adds no behavior, and what it guarantees is the gates
   themselves, each evaluated in one transaction.
-  The daily byte allowance, the shared rows, the package quotas, and
-  the package's daily revisions are further conjuncts of the same gate
+  The daily byte allowance, the shared rows, the package quotas, the
+  package's daily revisions, and its metadata limit (the new and
+  revive gates) are further conjuncts of the same gate
   (`tests/sql_validation/admission.rs` checks each, and that a gate
   changing no row leaves every later statement of its batch changing
   none). The conjuncts on the request's token and the publisher's

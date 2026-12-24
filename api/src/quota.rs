@@ -106,6 +106,15 @@ const OPERATOR: ClassQuotas = ClassQuotas {
     source_reads_per_day: 2_000,
 };
 
+/// The metadata bytes all of one package's revisions may hold together,
+/// whatever their state. The Worker composes the package document in its
+/// 128 MB from every verified revision's metadata, which took up to 18
+/// times the stored bytes in the worst case measured on a 64-bit host,
+/// not counting the database result and the finished document's copies.
+/// One for every quota class, because the document has to be served
+/// whoever published it.
+pub const MAX_PACKAGE_METADATA_BYTES: u64 = 2 * 1024 * 1024;
+
 /// Quotas for a `users.quota_class` value. Unknown class names get the
 /// default class: deny-by-default, a typo never grants more.
 pub fn quotas_for_class(class: &str) -> ClassQuotas {
@@ -311,14 +320,21 @@ pub const QUOTA_VERSIONS_DAILY: Denial = Denial {
     code: "quota_versions_daily",
     detail: "daily per-package version quota exhausted",
 };
+/// [`MAX_PACKAGE_METADATA_BYTES`]; waiting does not clear it.
+pub const QUOTA_PACKAGE_METADATA: Denial = Denial {
+    status: 403,
+    code: "quota_package_metadata",
+    detail: "publishing would exceed the package's total metadata limit",
+};
 
-/// The envelope `detail` for a denial: the per-user quota family
-/// (`quota_*`) appends the dashboard URL built from `WEB_ORIGIN`, so
-/// clients print a server-embedded usage pointer instead of deriving a
-/// web URL from the index origin themselves; the rate-limit, size, and
-/// budget refusals stay the fixed strings.
+/// The envelope `detail` for a denial: the per-user quotas append the
+/// dashboard URL built from `WEB_ORIGIN`, so clients print a
+/// server-embedded usage pointer instead of deriving a web URL from the
+/// index origin themselves; the package metadata limit, whose use the
+/// dashboard does not show, and the rate-limit, size, and budget
+/// refusals stay the fixed strings.
 pub fn detail_with_usage_url(denial: &Denial, web_origin: &str) -> String {
-    if denial.code.starts_with("quota_") {
+    if denial.code.starts_with("quota_") && *denial != QUOTA_PACKAGE_METADATA {
         format!(
             "{}; see {}/dashboard for current usage",
             denial.detail,
@@ -356,11 +372,16 @@ pub struct PublishCounts {
     pub package_versions_today: u64,
     /// Whether the target package already exists.
     pub package_exists: bool,
+    /// The metadata bytes the package's revisions hold once this
+    /// publish has stored its own; zero for an operation that stores
+    /// none (a resumed one).
+    pub package_metadata_bytes: u64,
 }
 
 /// The `403` quota checks, in the documented order: storage, then - when
 /// the publish would create a new package - the daily and total package
-/// quotas, then the daily per-package version quota. Limits are exact
+/// quotas, then the daily per-package version quota, then the
+/// package's metadata limit. Limits are exact
 /// thresholds: a publish that lands exactly on a byte or count limit is
 /// allowed, the next one is not.
 ///
@@ -385,6 +406,9 @@ pub fn check_publish(
     }
     if counts.package_versions_today >= quotas.max_versions_per_package_per_day {
         return Err(QUOTA_VERSIONS_DAILY);
+    }
+    if counts.package_metadata_bytes > MAX_PACKAGE_METADATA_BYTES {
+        return Err(QUOTA_PACKAGE_METADATA);
     }
     Ok(())
 }
@@ -759,7 +783,7 @@ mod tests {
     }
 
     #[test]
-    fn quota_denials_embed_the_dashboard_url_and_others_do_not() {
+    fn per_user_quota_denials_embed_the_dashboard_url_and_others_do_not() {
         assert_eq!(
             detail_with_usage_url(&QUOTA_STORAGE, "https://cabinpkg.com"),
             "publishing this archive would exceed the total storage quota; \
@@ -771,7 +795,12 @@ mod tests {
             "total package quota exhausted; \
              see https://cabinpkg.com/dashboard for current usage"
         );
-        for denial in [&RATE_LIMITED, &OIDC_RATE_LIMITED, &ARCHIVE_TOO_LARGE] {
+        for denial in [
+            &RATE_LIMITED,
+            &OIDC_RATE_LIMITED,
+            &ARCHIVE_TOO_LARGE,
+            &QUOTA_PACKAGE_METADATA,
+        ] {
             assert_eq!(
                 detail_with_usage_url(denial, "https://cabinpkg.com"),
                 denial.detail,
@@ -1038,6 +1067,7 @@ mod tests {
             user_new_packages_today: 0,
             package_versions_today: 0,
             package_exists: false,
+            package_metadata_bytes: 0,
         }
     }
 
@@ -1114,6 +1144,25 @@ mod tests {
             ..healthy_counts()
         };
         assert_eq!(check_publish(1, &over_limit_existing, &quotas), Ok(()));
+    }
+
+    #[test]
+    fn the_package_metadata_limit_is_an_exact_threshold() {
+        let quotas = quotas_for_class("operator");
+        let counts = PublishCounts {
+            package_exists: true,
+            package_metadata_bytes: MAX_PACKAGE_METADATA_BYTES,
+            ..healthy_counts()
+        };
+        assert_eq!(check_publish(1, &counts, &quotas), Ok(()));
+        let over = PublishCounts {
+            package_metadata_bytes: MAX_PACKAGE_METADATA_BYTES + 1,
+            ..counts
+        };
+        assert_eq!(
+            check_publish(1, &over, &quotas),
+            Err(QUOTA_PACKAGE_METADATA)
+        );
     }
 
     #[test]
@@ -1241,6 +1290,7 @@ mod verification {
             user_new_packages_today: any_d1_count(),
             package_versions_today: any_d1_count(),
             package_exists: kani::any(),
+            package_metadata_bytes: any_d1_count(),
         };
 
         // The policy as [`check_publish`]'s contract states it: exact
@@ -1252,6 +1302,7 @@ mod verification {
         let total_packages_ok = counts.user_package_count < quotas.max_packages_total;
         let versions_ok = counts.package_versions_today < quotas.max_versions_per_package_per_day;
         let new_package = !counts.package_exists;
+        let metadata_ok = counts.package_metadata_bytes <= MAX_PACKAGE_METADATA_BYTES;
 
         let result = check_publish(archive_bytes, &counts, &quotas);
 
@@ -1261,6 +1312,7 @@ mod verification {
             Ok(()) => {
                 assert!(storage_ok, "success over the storage quota");
                 assert!(versions_ok, "success over the daily version quota");
+                assert!(metadata_ok, "success over the package metadata limit");
                 assert!(
                     counts.package_exists || (daily_packages_ok && total_packages_ok),
                     "a new package over a package quota"
@@ -1282,12 +1334,17 @@ mod verification {
                 assert!(!versions_ok && storage_ok);
                 assert!(counts.package_exists || (daily_packages_ok && total_packages_ok));
             }
+            Err(QUOTA_PACKAGE_METADATA) => {
+                assert!(!metadata_ok && storage_ok && versions_ok);
+                assert!(counts.package_exists || (daily_packages_ok && total_packages_ok));
+            }
             Err(other) => panic!("undocumented denial {other:?}"),
         }
         // Completeness: a publish within every applicable limit is
         // allowed.
         if storage_ok
             && versions_ok
+            && metadata_ok
             && (counts.package_exists || (daily_packages_ok && total_packages_ok))
         {
             assert_eq!(result, Ok(()));
@@ -1302,6 +1359,13 @@ mod verification {
         kani::cover!(result == Err(QUOTA_PACKAGES_DAILY));
         kani::cover!(result == Err(QUOTA_PACKAGES_TOTAL));
         kani::cover!(result == Err(QUOTA_VERSIONS_DAILY));
+        kani::cover!(
+            counts.package_metadata_bytes == MAX_PACKAGE_METADATA_BYTES && result == Ok(())
+        );
+        kani::cover!(
+            counts.package_metadata_bytes == MAX_PACKAGE_METADATA_BYTES + 1
+                && result == Err(QUOTA_PACKAGE_METADATA)
+        );
         kani::cover!(
             stored_after == u128::from(quotas.max_total_bytes_per_user) && result == Ok(())
         );
