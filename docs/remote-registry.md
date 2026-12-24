@@ -513,6 +513,12 @@ Server-side behavior is part of the contract:
   A publish whose archive file name, `<scope>-<name>-<version>-<revision>.zip`, exceeds 247 bytes
   is a `400` (`package name and version are too long`): a path component holds 255 bytes on the
   common filesystems, and `cabin vendor` stages a copy under that name with eight bytes added.
+- **Package metadata limit.**  The metadata documents of all of one package's revisions, in every
+  verification state, hold at most 2 MiB (2,097,152 bytes, as uploaded) together, for every quota
+  class.  A publish that would pass the limit is a `403` coded `quota_package_metadata`, and nothing
+  is stored and no allowance is charged.  A revival's metadata takes the place of the revision's
+  previous one.  A retry of an upload already recorded stores no metadata and is not refused.
+  Neither waiting nor yanking clears the refusal: a yanked or rejected revision keeps counting.
 - **Upload allowances.**  A publish that would store a new archive is admitted only while the
   publisher's daily upload allowance, the registry's shared daily capacity, and the number of the
   publisher's uploads awaiting verification all have room; otherwise it is a `429` coded
@@ -1219,7 +1225,7 @@ registry serves to others.
 | `204` | A [trusted-publishing](#revoking-the-exchanged-token) or [session](#revoking-a-session-token) revocation that deleted the presented token. |
 | `400` | Malformed request: bad framing, an oversized body or metadata frame, invalid metadata, a version carrying build metadata, an invalid JSON body, a `new-revision` or `skip-existing` query value other than `true` (or both at once), or a missing or malformed `Cabin-Upload-Id`. |
 | `401` | An invalid token, or a missing token on a surface that requires one - the mutation routes, every non-read-plane path of the index host (never reveals whether anything exists there), and on the hosted registry every read but `config.json` - and every [trusted-publishing](#trusted-publishing) exchange, [login-session](#login-sessions) mint (unadmitted identities excepted), or revocation failure.  Carries the [login-URL challenge](#the-login-url-challenge); on the hosted registry's index host, also the `registry_private_alpha` code. |
-| `403` | Valid token, but the scope the route requires is missing; on publish and yank, the token's user is not a member of the route's `<scope>` (or the token is confined to a different scope), answered with one byte-identical refusal whether or not the scope exists and before the request body or the version is consulted; or a per-user quota refusal, distinguished by the envelope's [`code`](#error-envelope) field; or, on the hosted registry, a valid token or proven GitHub identity whose account the private alpha does not admit (code `registry_private_alpha`), on every route except the [trusted-publishing](#trusted-publishing) exchange, which keeps its uniform `401`. |
+| `403` | Valid token, but the scope the route requires is missing; on publish and yank, the token's user is not a member of the route's `<scope>` (or the token is confined to a different scope), answered with one byte-identical refusal whether or not the scope exists and before the request body or the version is consulted; or a quota refusal, distinguished by the envelope's [`code`](#error-envelope) field; or, on the hosted registry, a valid token or proven GitHub identity whose account the private alpha does not admit (code `registry_private_alpha`), on every route except the [trusted-publishing](#trusted-publishing) exchange, which keeps its uniform `401`. |
 | `404` | Request for an unknown package, version, or revision - including revisions that are not [served](#verification-lifecycle), which are indistinguishable from unknown ones: only a pending revision answers a token with the `verify` scope. |
 | `409` | Publish of different bytes for a version with a live revision and no `new-revision` opt-in; a `skip-existing` publish of a version the registry holds (code `version_exists`); a revision-id collision between two different archives; a revival that lost a race or whose timestamp is not later than the rejected revision's; a new upload under a `Cabin-Upload-Id` that already names a different upload, or whose upload was rejected or has expired; an upload the registry released before its archive was stored (retry it under the same id); or a conflicting [verdict](#admin-api-scope-verify). |
 | `413` | The uploaded archive exceeds the per-archive size limit, or the publish body is longer than any that frames an archive within it (envelope code `archive_too_large`). |
@@ -1256,6 +1262,7 @@ before.  The defined codes:
 | `quota_packages_daily` | `403` | The daily new-package quota is exhausted. |
 | `quota_packages_total` | `403` | The total package quota is exhausted. |
 | `quota_versions_daily` | `403` | The daily per-package version quota is exhausted. |
+| `quota_package_metadata` | `403` | The publish would exceed the package's total revision metadata limit. |
 | `registry_private_alpha` | `401`, `403` | The hosted registry is in private alpha and restricted to its maintainer: the `401` answers a request without a valid token, the `403` a valid credential whose account is not admitted.  No login, scope, or retry clears it. |
 | `registry_over_budget` | `503` | The registry's budget protection refused the request: the service-wide breaker has the plane paused, or the per-request cost governor refused (or could not answer for) the specific resource the request needed; `Retry-After` covers the next re-evaluation. |
 
@@ -1271,8 +1278,8 @@ routes reports package downloads and index reads as temporarily disabled to stay
 registry's infrastructure budget, and the `429` reports the rate limit - each echoing
 `Retry-After` as a "try again in N seconds" hint when the header is usable; the `413` reports the
 archive as too large, appending the server's `detail`; and a `403` whose `code` starts with
-`quota_` surfaces the server's `detail` verbatim - the detail itself embeds the registry's
-usage-dashboard URL (`https://cabinpkg.com/dashboard` on the hosted registry), so the client
-never derives a web URL from the index origin.  A `429` coded `daily_upload_limit_exceeded` or
+`quota_` surfaces the server's `detail` verbatim - for a per-user quota the detail itself embeds
+the registry's usage-dashboard URL (`https://cabinpkg.com/dashboard` on the hosted registry), so
+the client never derives a web URL from the index origin.  A `429` coded `daily_upload_limit_exceeded` or
 `pending_limit_exceeded` surfaces the server's `detail` verbatim too, and is not a rate limit to
 wait out.  Unknown codes fall back to the plain detail string.

@@ -25,6 +25,8 @@ pub struct Limits {
     pub shared_bytes_daily: f64,
     pub shared_uploads_daily: f64,
     pub pending: f64,
+    /// Not a class's: one for every package.
+    pub package_metadata: f64,
 }
 
 impl Limits {
@@ -41,6 +43,7 @@ impl Limits {
             shared_bytes_daily: quotas.shared_upload_bytes_per_day as f64,
             shared_uploads_daily: quotas.shared_uploads_per_day as f64,
             pending: quotas.max_pending_uploads as f64,
+            package_metadata: quota::MAX_PACKAGE_METADATA_BYTES as f64,
         }
     }
 }
@@ -177,6 +180,8 @@ pub fn admit_new(conn: &Connection, op: &Op, limits: &Limits) -> Vec<(usize, i32
     let mut gate = gate(op, limits, limits.packages_daily.into());
     gate.push(f64::from(u8::from(op.skip_existing)).into());
     gate.push(text(&authorize(conn, op.user, op.scope, op.stamp)));
+    gate.push(text(op.metadata));
+    gate.push(limits.package_metadata.into());
     batch(
         conn,
         vec![
@@ -231,6 +236,7 @@ pub fn admit_revival(conn: &Connection, op: &Op, limits: &Limits) -> Vec<(usize,
     gate.push(text(op.metadata));
     gate.push(f64::from(u8::from(op.skip_existing)).into());
     gate.push(text(&authorize(conn, op.user, op.scope, op.stamp)));
+    gate.push(limits.package_metadata.into());
     batch(
         conn,
         vec![

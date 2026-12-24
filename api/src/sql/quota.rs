@@ -59,6 +59,15 @@ statements! {
          WHERE scope = ?1 AND name = ?2 AND published_at >= ?3 \
                AND published_at < substr(?3, 1, 10) || 'U'";
 
+    /// The metadata bytes of every revision of `(?1, ?2)`, whatever its
+    /// state, apart from the one `(?3, ?4)` names, whose metadata a
+    /// publish of it would replace
+    /// (`crate::quota::MAX_PACKAGE_METADATA_BYTES`, which the admission
+    /// gates re-enforce). It reads all of the package's revisions.
+    PACKAGE_METADATA_BYTES =
+        "SELECT COALESCE(SUM(length(CAST(metadata_json AS BLOB))), 0) AS n FROM revisions \
+         WHERE scope = ?1 AND name = ?2 AND (version <> ?3 OR revision <> ?4)";
+
     /// Whether the package row already exists (new-package quotas).
     PACKAGE_EXISTS = "SELECT COUNT(*) AS n FROM packages WHERE scope = ?1 AND name = ?2";
 

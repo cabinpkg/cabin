@@ -436,9 +436,9 @@ impl RegistryApi {
                 origin: self.origin.clone(),
             },
             // A 403 whose envelope carries a `quota_*` code is a
-            // per-user quota refusal (`docs/remote-registry.md`,
+            // quota refusal (`docs/remote-registry.md`,
             // "Error envelope"), not a scope problem: the server
-            // detail - which embeds the registry's own usage URL -
+            // detail - which can embed the registry's own usage URL -
             // reaches the user verbatim. The client never derives
             // a web URL itself.
             403 if refusal
@@ -2000,9 +2000,9 @@ mod tests {
         );
     }
 
-    /// A 403 whose envelope carries a `quota_*` code is a per-user quota
+    /// A 403 whose envelope carries a `quota_*` code is a quota
     /// refusal, not the missing-scope case: the server detail - which
-    /// embeds the registry's own usage URL - must reach the user
+    /// can embed the registry's own usage URL - must reach the user
     /// unchanged when printable. The client never builds a web URL itself.
     #[test]
     fn publish_maps_coded_403_quota_refusals_to_the_server_detail() {

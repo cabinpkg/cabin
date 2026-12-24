@@ -58,8 +58,10 @@ statements! {
     /// version holds different bytes unless `?9` carries the
     /// `new-revision` opt-in; the publisher's
     /// storage (`?12`) and the package's daily revisions (`?13`) have
-    /// room; a package this publish would create has no `-`/`_` twin
-    /// and fits the daily (`?14`) and total (`?15`) package quotas; the
+    /// room; the metadata (`?23`) fits beside that of all the
+    /// package's revisions within `?24` bytes; a package this publish
+    /// would create has no `-`/`_` twin and fits the daily (`?14`) and
+    /// total (`?15`) package quotas; the
     /// user's (`?16`, `?17`) and the class's (`?11` the class, `?18`,
     /// `?19`) daily bytes and uploads have room for this archive; and
     /// the user's pending count is below `?20`. A limit is exact: an
@@ -79,6 +81,9 @@ statements! {
          AND (SELECT COUNT(*) FROM revisions \
               WHERE scope = ?4 AND name = ?5 AND published_at >= substr(?1, 1, 11) \
                     AND published_at < substr(?1, 1, 10) || 'U') < ?13 \
+         AND (SELECT COALESCE(SUM(length(CAST(metadata_json AS BLOB))), 0) FROM revisions \
+              WHERE scope = ?4 AND name = ?5 AND (version <> ?6 OR revision <> ?7)) \
+             + length(CAST(?23 AS BLOB)) <= ?24 \
          AND (EXISTS (SELECT 1 FROM packages WHERE scope = ?4 AND name = ?5) \
               OR (NOT EXISTS \
                       (SELECT 1 FROM packages WHERE scope = ?4 AND name != ?5 \
@@ -165,8 +170,9 @@ statements! {
     /// one bound to any row) taking over a rejected revision with the
     /// same bytes - new metadata, publisher, and generation, back to a
     /// reservation. The conditions are [`ADMIT_NEW_UPLOAD`]'s apart
-    /// from the package's, plus the generation rule: the new stamp
-    /// (`?1`) must exceed the row's, so `(checksum, published_at)`
+    /// from the package quotas, the new metadata (`?21`, against the
+    /// limit `?24`) taking the place of the row's own, plus the
+    /// generation rule: the new stamp (`?1`) must exceed the row's, so `(checksum, published_at)`
     /// names one publish event however the sampling clocks relate.
     /// Under `?22`, the `skip-existing` mode, every revision of the
     /// version is a released reservation, this one included.
@@ -185,6 +191,9 @@ statements! {
          AND (SELECT COUNT(*) FROM revisions \
               WHERE scope = ?4 AND name = ?5 AND published_at >= substr(?1, 1, 11) \
                     AND published_at < substr(?1, 1, 10) || 'U') < ?13 \
+         AND (SELECT COALESCE(SUM(length(CAST(metadata_json AS BLOB))), 0) FROM revisions \
+              WHERE scope = ?4 AND name = ?5 AND (version <> ?6 OR revision <> ?7)) \
+             + length(CAST(?21 AS BLOB)) <= ?24 \
          AND COALESCE((SELECT bytes FROM user_daily_upload_usage \
                        WHERE usage_date = substr(?1, 1, 10) AND user_id = ?2), 0) + ?3 <= ?16 \
          AND COALESCE((SELECT uploads FROM user_daily_upload_usage \

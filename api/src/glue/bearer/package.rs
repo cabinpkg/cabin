@@ -65,7 +65,7 @@ struct YankBody {
 /// `413` whatever it holds ([`publish::body_limit`]).
 /// It is followed - for a new operation only, never for bytes already
 /// recorded - by the archive-size cap (`413`), the `-`/`_` twin-name
-/// reject for new packages (`400`), the per-user quota checks (`403`),
+/// reject for new packages (`400`), the quota checks (`403`),
 /// and the upload allowances (`429`): a preflight that shapes the
 /// refusal, which the admission batch re-enforces in one transaction.
 /// Only an admitted upload is written to UPLOADS, and only a stored one
@@ -644,10 +644,7 @@ async fn admit_and_store(
     if let Err(denial) = quota::check_archive_size(request.archive_bytes(), preflight.quotas) {
         return denial_response(env, &denial, None).map(Some);
     }
-    if let Some(refused) = preflight
-        .refusal(env, db, request.archive_bytes(), admit != Admit::Resume)
-        .await?
-    {
+    if let Some(refused) = preflight.refusal(env, db, request, admit).await? {
         return Ok(Some(refused));
     }
     // The R2 calls are governed before the admission: a refusal after
@@ -854,6 +851,13 @@ fn gate_binds(
         Admit::Resume => {}
     }
     gate.push(preflight.token_id.into());
+    let limit = js_limit(quota::MAX_PACKAGE_METADATA_BYTES);
+    match admit {
+        Admit::New => gate.extend([request.metadata_text.into(), limit]),
+        Admit::Revive => gate.push(limit),
+        // Stores no metadata.
+        Admit::Resume => {}
+    }
     gate
 }
 
@@ -1076,20 +1080,23 @@ impl Preflight<'_> {
     /// `429` this publish draws from the current rows, if any. The
     /// deterministic `-`/`_` twin reject gates new packages only, and
     /// answers before the quotas: whether a name can exist does not
-    /// depend on the publisher's quota state. `charged` is whether the
-    /// operation is charged the daily allowances - every one but a
-    /// resumed one, which already was.
+    /// depend on the publisher's quota state. A resumed operation was
+    /// already charged the daily allowances and has its metadata stored,
+    /// so neither is checked again.
     ///
     /// One D1 batch of point lookups and index ranges over one package
     /// or today's rows, never a scan of the account's or the scope's
-    /// history (`README.md`, "Quota tallies").
+    /// history (`README.md`, "Quota tallies"). The metadata sum reads
+    /// all of the package's revisions.
     async fn refusal(
         &self,
         env: &Env,
         db: &D1Database,
-        archive_bytes: u64,
-        charged: bool,
+        request: &Submission<'_>,
+        admit: Admit,
     ) -> worker::Result<Option<Response>> {
+        let archive_bytes = request.archive_bytes();
+        let resumed = admit == Admit::Resume;
         let results = db
             .batch(vec![
                 // Rejected revisions are excluded: their bytes were
@@ -1115,6 +1122,12 @@ impl Preflight<'_> {
                 db.prepare(sql::TWIN_PACKAGE_EXISTS)
                     .bind(&[self.scope.into(), self.name.into()])?,
                 self.upload_usage(db)?,
+                db.prepare(sql::PACKAGE_METADATA_BYTES).bind(&[
+                    self.scope.into(),
+                    self.name.into(),
+                    self.version.into(),
+                    request.revision.into(),
+                ])?,
             ])
             .await?;
         let user_usage: UserUsageRecord = first_row(&results, 0)?;
@@ -1123,12 +1136,18 @@ impl Preflight<'_> {
         let package_rows: CountRecord = first_row(&results, 3)?;
         let twin_rows: CountRecord = first_row(&results, 4)?;
         let upload_usage: UploadUsageRecord = first_row(&results, 5)?;
+        let other_metadata: CountRecord = first_row(&results, 6)?;
         let counts = quota::PublishCounts {
             user_stored_bytes: non_negative(user_usage.stored_bytes),
             user_package_count: non_negative(user_packages.package_count),
             user_new_packages_today: non_negative(user_packages.new_today),
             package_versions_today: non_negative(versions_today.n),
             package_exists: package_rows.n > 0,
+            package_metadata_bytes: if resumed {
+                0
+            } else {
+                non_negative(other_metadata.n) + request.metadata_text.len() as u64
+            },
         };
         if !counts.package_exists && twin_rows.n > 0 {
             return error_response(400, publish::NAME_TWIN_CONFLICT).map(Some);
@@ -1137,10 +1156,10 @@ impl Preflight<'_> {
             return denial_response(env, &denial, None).map(Some);
         }
         let usage = upload_usage.usage();
-        let daily = if charged {
-            quota::check_daily_uploads(archive_bytes, &usage, self.quotas)
-        } else {
+        let daily = if resumed {
             Ok(())
+        } else {
+            quota::check_daily_uploads(archive_bytes, &usage, self.quotas)
         };
         match daily.and_then(|()| quota::check_pending_uploads(&usage, self.quotas)) {
             Ok(()) => Ok(None),

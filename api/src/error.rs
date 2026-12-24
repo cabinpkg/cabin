@@ -188,6 +188,11 @@ mod tests {
             (&quota::QUOTA_PACKAGES_DAILY, 403, "quota_packages_daily"),
             (&quota::QUOTA_PACKAGES_TOTAL, 403, "quota_packages_total"),
             (&quota::QUOTA_VERSIONS_DAILY, 403, "quota_versions_daily"),
+            (
+                &quota::QUOTA_PACKAGE_METADATA,
+                403,
+                "quota_package_metadata",
+            ),
         ];
         for (denial, status, code) in denials {
             assert_eq!(denial.status, status, "code: {code}");

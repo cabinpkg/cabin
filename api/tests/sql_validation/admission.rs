@@ -151,10 +151,11 @@ fn every_limit_is_exact_and_refuses_the_whole_batch() {
     let shared_bytes_daily: Field = |limits| &mut limits.shared_bytes_daily;
     let shared_uploads_daily: Field = |limits| &mut limits.shared_uploads_daily;
     let pending: Field = |limits| &mut limits.pending;
+    let package_metadata: Field = |limits| &mut limits.package_metadata;
     // The limit, and the least value that admits the seeded operation:
     // the usage plus the archive for a byte limit, the count plus one
     // for a count limit.
-    let cases: [(Gate, &str, Field, f64); 19] = [
+    let cases: [(Gate, &str, Field, f64); 21] = [
         (Gate::New, "storage", bytes, 25.0),
         (Gate::New, "package revisions per day", versions_daily, 1.0),
         (Gate::New, "new packages per day", packages_daily, 2.0),
@@ -169,6 +170,8 @@ fn every_limit_is_exact_and_refuses_the_whole_batch() {
             4.0,
         ),
         (Gate::New, "pending uploads", pending, 2.0),
+        (Gate::New, "package metadata", package_metadata, 2.0),
+        (Gate::Revival, "package metadata", package_metadata, 8.0),
         (Gate::Revival, "storage", bytes, 30.0),
         (
             Gate::Revival,
@@ -1429,4 +1432,184 @@ fn every_gate_needs_a_live_token_and_a_membership() {
             assert_refused(gate, &conn, &op, &Limits::of("default"), lapse);
         }
     }
+}
+
+/// The bytes [`seeded`]'s `alpha/lib` rows are given, one length per
+/// state: verified, pending, rejected, released.
+const HELD: [(&str, usize); 4] = [("r1", 100), ("p1", 200), ("rj", 400), ("rl", 800)];
+
+/// A quoted string of exactly `bytes` bytes.
+fn metadata_of(bytes: usize) -> String {
+    format!("\"{}\"", "m".repeat(bytes - 2))
+}
+
+/// [`seeded`] with `alpha/lib` holding [`HELD`], beside a revision of
+/// another package that is no part of its total.
+fn holding_metadata() -> Connection {
+    let conn = seeded();
+    for (revision, bytes) in HELD {
+        conn.execute(
+            "UPDATE revisions SET metadata_json = ?1 WHERE revision = ?2",
+            params![metadata_of(bytes), revision],
+        )
+        .expect("set the metadata");
+    }
+    conn.execute_batch(&format!(
+        "INSERT INTO versions (scope, name, version) VALUES ('alpha', 'foo-bar', '1.0.0');
+         INSERT INTO revisions (scope, name, version, revision, checksum, metadata_json,
+                                published_at, archive_size, published_by, verification)
+           VALUES ('alpha', 'foo-bar', '1.0.0', 'o1', 'o1', '{}', '{EARLIER}', 1, 3,
+                   'verified');",
+        metadata_of(5_000)
+    ))
+    .expect("seed the other package");
+    conn
+}
+
+fn metadata_limit(bytes: usize) -> Limits {
+    Limits {
+        package_metadata: f64::from(u32::try_from(bytes).expect("a small limit")),
+        ..Limits::of("default")
+    }
+}
+
+/// What the preflight reads for a publish of `(version, revision)`.
+fn other_metadata_bytes(conn: &Connection, version: &str, revision: &str) -> i64 {
+    conn.query_row(
+        sql::PACKAGE_METADATA_BYTES,
+        params!["alpha", "lib", version, revision],
+        |row| row.get(0),
+    )
+    .expect("PACKAGE_METADATA_BYTES")
+}
+
+/// A new revision of `alpha/lib` carrying `metadata`.
+fn new_revision<'a>(version: &'a str, metadata: &'a str) -> Op<'a> {
+    Op {
+        name: "lib",
+        version,
+        revision: version,
+        upload_id: version,
+        metadata,
+        ..Gate::New.admissible()
+    }
+}
+
+#[test]
+fn a_package_s_metadata_counts_every_revision_in_every_state() {
+    let conn = holding_metadata();
+    assert_eq!(other_metadata_bytes(&conn, "3.0.0", "3.0.0"), 1_500);
+    let metadata = metadata_of(50);
+    let op = new_revision("3.0.0", &metadata);
+    assert_refused(
+        Gate::New,
+        &conn,
+        &op,
+        &metadata_limit(1_549),
+        "one byte over",
+    );
+    assert_admitted(
+        Gate::New,
+        &conn,
+        &op,
+        &metadata_limit(1_550),
+        "at the limit",
+    );
+}
+
+#[test]
+fn a_package_s_metadata_is_counted_in_bytes() {
+    let conn = holding_metadata();
+    // Ten two-byte characters and two quotes, stored and uploaded.
+    let metadata = format!("\"{}\"", "é".repeat(10));
+    conn.execute(
+        "UPDATE revisions SET metadata_json = ?1 WHERE revision = 'r1'",
+        [&metadata],
+    )
+    .expect("set the metadata");
+    assert_eq!(other_metadata_bytes(&conn, "3.0.0", "3.0.0"), 1_422);
+    let op = new_revision("3.0.0", &metadata);
+    assert_refused(
+        Gate::New,
+        &conn,
+        &op,
+        &metadata_limit(1_443),
+        "one byte over",
+    );
+    assert_admitted(
+        Gate::New,
+        &conn,
+        &op,
+        &metadata_limit(1_444),
+        "at the limit",
+    );
+}
+
+/// Each of the two fits beside what the package held when both were
+/// prepared; the second gate counts the first's row.
+#[test]
+fn uploads_that_fit_only_one_at_a_time_are_not_both_admitted() {
+    let conn = holding_metadata();
+    let metadata = metadata_of(50);
+    let limits = metadata_limit(1_599);
+    let first = new_revision("3.0.0", &metadata);
+    let second = new_revision("4.0.0", &metadata);
+    for op in [&first, &second] {
+        let held = other_metadata_bytes(&conn, op.version, op.revision);
+        assert_eq!(held, 1_500);
+    }
+    assert_admitted(Gate::New, &conn, &first, &limits, "first");
+    assert_refused(Gate::New, &conn, &second, &limits, "second");
+}
+
+/// A revival replaces its row's metadata, so the row's old bytes do
+/// not count against the new ones.
+#[test]
+fn a_revival_s_metadata_takes_the_place_of_the_rejected_one_s() {
+    let conn = holding_metadata();
+    assert_eq!(other_metadata_bytes(&conn, "2.0.0", "rj"), 1_100);
+    let larger = metadata_of(401);
+    let op = Op {
+        metadata: &larger,
+        ..Gate::Revival.admissible()
+    };
+    assert_refused(
+        Gate::Revival,
+        &conn,
+        &op,
+        &metadata_limit(1_500),
+        "one byte over",
+    );
+    let same = metadata_of(400);
+    let op = Op {
+        metadata: &same,
+        ..op
+    };
+    assert_admitted(
+        Gate::Revival,
+        &conn,
+        &op,
+        &metadata_limit(1_500),
+        "full package",
+    );
+    assert_eq!(other_metadata_bytes(&conn, "none", "none"), 1_500);
+}
+
+/// A retry of an accepted upload stores no metadata: it confirms its
+/// reservation, or resumes it once released, however full the package.
+#[test]
+fn a_retry_of_an_accepted_upload_is_not_refused_by_a_full_package() {
+    let conn = holding_metadata();
+    let metadata = metadata_of(50);
+    let op = new_revision("3.0.0", &metadata);
+    assert_admitted(Gate::New, &conn, &op, &metadata_limit(1_550), "admitted");
+    assert_eq!(confirm(&conn, &op, NOW, NOW), 1);
+    let resumed = Gate::Resumed.admissible();
+    assert_admitted(
+        Gate::Resumed,
+        &conn,
+        &resumed,
+        &metadata_limit(0),
+        "resumed",
+    );
 }

@@ -345,6 +345,12 @@ fn preflight(
             "n",
         ),
         package_exists: count(sql::PACKAGE_EXISTS, &[&"alpha", &name], "n") > 0,
+        // What the package holds, and the `{}` the upload would add.
+        package_metadata_bytes: count(
+            sql::PACKAGE_METADATA_BYTES,
+            &[&"alpha", &name, &"", &""],
+            "n",
+        ) + 2,
     };
     quota::check_publish(size, &counts, &quota::quotas_for_class("default"))
 }
@@ -610,9 +616,10 @@ fn the_publish_preflight_cost_does_not_grow_with_the_corpus() {
 }
 
 /// The VM steps of the preflight's version count and of every statement
-/// of the admission batch of a new version and of a revival, on a
-/// package holding `history` versions published the day before.
-fn batch_steps(history: u32) -> Vec<i32> {
+/// of the admission batch of a new version and of a revival, then those
+/// of the preflight's metadata sum, on a package holding `history`
+/// versions published the day before.
+fn batch_steps(history: u32) -> (Vec<i32>, i32) {
     let conn = migrated_connection();
     let earlier = "2026-10-25T08:00:00.000Z";
     conn.execute_batch(&format!(
@@ -643,6 +650,11 @@ fn batch_steps(history: u32) -> Vec<i32> {
         .expect("versions today");
     assert_eq!(n, 0);
     let mut steps = vec![versions_today.get_status(StatementStatus::VmStep)];
+    let mut metadata = conn.prepare(sql::PACKAGE_METADATA_BYTES).expect("prepare");
+    let _: i64 = metadata
+        .query_row(params!["alpha", "lib", "next", "nx"], |row| row.get(0))
+        .expect("metadata bytes");
+    let metadata_steps = metadata.get_status(StatementStatus::VmStep);
     let limits = Limits::of("default");
     let new_version = upload(2.0, "lib", "next", "nx", 1.0, false, now, "u-nx");
     let published = admit_new(&conn, &new_version, &limits);
@@ -650,16 +662,26 @@ fn batch_steps(history: u32) -> Vec<i32> {
     let revived = admit_revival(&conn, &revival, &limits);
     assert_eq!((published[5].0, revived[0].0), (1, 1));
     steps.extend(published.iter().chain(&revived).map(|&(_, step)| step));
-    steps
+    (steps, metadata_steps)
 }
 
 /// The gates count the package's revisions of the day and the
 /// publisher's pending uploads: both must cost the rows they count,
 /// never the package's or the publisher's history, or a long-lived
-/// package's every publish grows with it.
+/// package's every publish grows with it. The one exception is the
+/// sum of the package's metadata, which the metadata limit bounds: the
+/// two gates grow by no more than that sum does.
 #[test]
-fn the_publish_batch_cost_does_not_grow_with_the_package_history() {
-    assert_eq!(batch_steps(10), batch_steps(1_000));
+fn the_publish_batch_cost_grows_with_the_package_history_only_by_the_metadata_sum() {
+    let (mut short, short_sum) = batch_steps(10);
+    let (mut long, long_sum) = batch_steps(1_000);
+    // The revival's gate, then the new revision's: after the version
+    // count, the six statements of a new admission.
+    for gate in [7, 1] {
+        let growth = long.remove(gate) - short.remove(gate);
+        assert!(growth <= long_sum - short_sum, "{growth}");
+    }
+    assert_eq!(short, long);
 }
 
 /// A publish stamped a millisecond before UTC midnight counts only its
