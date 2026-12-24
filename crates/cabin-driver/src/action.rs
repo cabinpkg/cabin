@@ -572,6 +572,11 @@ pub struct CompileArguments {
     /// flag, as its `/fp:precise` default contracts nothing from 19.30,
     /// the version validation holds it to.
     pub fp_contract: Option<FpContract>,
+    /// Keep floating-point variables in memory (`float-store = true`),
+    /// spelled `-ffloat-store`.  The planner sets it only for GCC
+    /// when the target `arch` is `x86`, whose x87 registers hold more
+    /// precision than a `double`; the MSVC dialect ignores it.
+    pub float_store: bool,
     /// Compile position-independent code (`-fPIC`), as an object
     /// linked into a shared library needs.  The planner sets it only
     /// for the GNU/Clang dialect off Windows, where all code is

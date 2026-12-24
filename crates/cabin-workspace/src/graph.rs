@@ -350,6 +350,7 @@ mod consumer_standards_tests {
             conditional_interface_defines: Vec::new(),
             instruction_sets: BTreeMap::new(),
             fp_contract: None,
+            float_store: false,
             pch: cabin_core::PrecompiledHeaders::default(),
         }
     }

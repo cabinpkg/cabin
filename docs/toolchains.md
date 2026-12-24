@@ -555,6 +555,7 @@ folds in:
 | interface-defines        | Every target's `interface-defines` entries and each [platform-conditional](targets.md#platform-conditional-interface-defines) entry with its condition, as declared |
 | instruction-sets         | Every target's per-source [`instruction-sets`](targets.md#per-source-instruction-sets), as declared |
 | fp-contract              | Every target's [`fp-contract`](targets.md#floating-point-contraction) setting |
+| float-store              | Every target's [`float-store`](targets.md#excess-precision) setting |
 | pch                      | Every target's [precompiled headers](targets.md#precompiled-headers) and `pch-exclude`, as declared; none under `--no-pch` |
 
 The build-flags section uses one labeled sub-bucket per field, so language-neutral, C-only,

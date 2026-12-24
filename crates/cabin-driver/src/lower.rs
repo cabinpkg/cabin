@@ -813,13 +813,16 @@ pub open spec fn fp_contract_off(args: CompileArguments) -> bool {
 }
 
 /// A GNU compile's defines, include directories, system include
-/// directories, instruction sets and floating-point contraction.
+/// directories, instruction sets and floating-point settings.
 pub open spec fn gnu_compile_include_words(compile: CompileAction) -> Seq<Seq<char>> {
     let args = compile.arguments;
     wrapped("-D"@, words(args.defines@), ""@) + grouped(seq!["-I"@], texts(args.include_dirs@))
         + grouped(seq!["-isystem"@], texts(args.system_include_dirs@)) + isa_words(
         args.instruction_sets@,
-    ) + flag_if(fp_contract_off(args), "-ffp-contract=off"@)
+    ) + flag_if(fp_contract_off(args), "-ffp-contract=off"@) + flag_if(
+        args.float_store,
+        "-ffloat-store"@,
+    )
 }
 
 /// The compiler runs on the host, even for a cross build.
@@ -1986,9 +1989,9 @@ pub proof fn lemma_gnu_compile_order(compile: CompileAction)
     lemma_command_run(Dialect::GnuLike, compile, head + dep + include, tail, seq![]);
 }
 
-/// `-ffp-contract=off` follows the instruction sets, at the end of the
-/// include words, ahead of the precompiled header and the flags a user
-/// adds, which win where they disagree.
+/// `-ffp-contract=off` and then `-ffloat-store` follow the instruction
+/// sets, at the end of the include words, ahead of the precompiled
+/// header and the flags a user adds, which win where they disagree.
 pub proof fn lemma_gnu_compile_fp_contract(compile: CompileAction)
     ensures
         has_run(
@@ -1996,9 +1999,10 @@ pub proof fn lemma_gnu_compile_fp_contract(compile: CompileAction)
             isa_words(compile.arguments.instruction_sets@) + flag_if(
                 fp_contract_off(compile.arguments),
                 "-ffp-contract=off"@,
-            ) + pch_option_words(Dialect::GnuLike, compile.pch) + words(
-                compile.arguments.extra_flags@,
-            ),
+            ) + flag_if(compile.arguments.float_store, "-ffloat-store"@) + pch_option_words(
+                Dialect::GnuLike,
+                compile.pch,
+            ) + words(compile.arguments.extra_flags@),
         ),
 {
     hide(gnu_compile_head_words);
@@ -2013,7 +2017,10 @@ pub proof fn lemma_gnu_compile_fp_contract(compile: CompileAction)
     ) + grouped(seq!["-isystem"@], texts(args.system_include_dirs@));
     let pre = gnu_compile_head_words(compile) + gnu_compile_dep_words(compile) + dirs;
     let run = isa_words(args.instruction_sets@) + flag_if(fp_contract_off(args), "-ffp-contract=off"@)
-        + pch_option_words(Dialect::GnuLike, compile.pch) + words(args.extra_flags@);
+        + flag_if(args.float_store, "-ffloat-store"@) + pch_option_words(
+        Dialect::GnuLike,
+        compile.pch,
+    ) + words(args.extra_flags@);
     let post = gnu_compile_module_words(compile) + gnu_compile_mode_words(compile);
     lemma_command_run(Dialect::GnuLike, compile, pre, run, post);
 }
@@ -2032,6 +2039,11 @@ pub proof fn lemma_msvc_compile_order(compile: CompileAction)
                 + grouped(seq!["/external:I"@], texts(compile.arguments.system_include_dirs@)),
         ),
 {
+    hide(msvc_compile_head_words);
+    hide(msvc_compile_dep_words);
+    hide(pch_option_words);
+    hide(msvc_precompile_words);
+    hide(msvc_compile_mode_words);
     let args = compile.arguments;
     let dirs = wrapped("/D"@, words(args.defines@), ""@) + grouped(
         seq!["/I"@],
@@ -2807,7 +2819,7 @@ fn gnu_compile_deps(compile: &CompileAction) -> (command: Vec<String>)
 }
 
 /// Defines, includes, system includes, instruction sets and
-/// floating-point contraction of a GNU compile.
+/// floating-point settings of a GNU compile.
 fn gnu_compile_includes(compile: &CompileAction) -> (command: Vec<String>)
     ensures
         words(command@) =~= gnu_compile_include_words(*compile),
@@ -2823,6 +2835,9 @@ fn gnu_compile_includes(compile: &CompileAction) -> (command: Vec<String>)
     push_all(&mut command, isa_flags(&args.instruction_sets));
     if matches!(args.fp_contract, Some(FpContract::Off)) {
         push_word(&mut command, "-ffp-contract=off".to_owned());
+    }
+    if args.float_store {
+        push_word(&mut command, "-ffloat-store".to_owned());
     }
     command
 }
@@ -3486,6 +3501,7 @@ mod tests {
                 defines: strs(&["FOO=1"]),
                 instruction_sets: vec![],
                 fp_contract: None,
+                float_store: false,
                 pic: false,
                 dynamic_runtime: false,
                 zc_cplusplus: false,
@@ -3826,6 +3842,38 @@ mod tests {
             let at = argv.iter().position(|arg| arg == "-mavx2").unwrap();
             // Before the escape-hatch flags.
             assert_eq!(argv[at + 1..at + 3], [flag, "-Wall"], "{dialect:?}");
+        }
+    }
+
+    /// `-ffloat-store` follows `-ffp-contract=off`, ahead of the user's
+    /// flags, in a build and a check alike; the MSVC dialect has no
+    /// spelling for it.
+    #[test]
+    fn float_store_lowers_after_fp_contract() {
+        for mode in [
+            CompileMode::Object,
+            CompileMode::SyntaxOnly {
+                stamp: Utf8PathBuf::from("/abs/build/main.o.check"),
+            },
+        ] {
+            let mut compile = cxx_compile(mode);
+            compile.arguments.instruction_sets = vec![cabin_core::InstructionSet::Avx2];
+            compile.arguments.float_store = true;
+            let argv = compile_argv(Dialect::GnuLike, &compile);
+            let at = argv.iter().position(|arg| arg == "-mavx2").unwrap();
+            assert_eq!(argv[at + 1..at + 3], ["-ffloat-store", "-Wall"]);
+            compile.arguments.fp_contract = Some(FpContract::Off);
+            let argv = compile_argv(Dialect::GnuLike, &compile);
+            assert_eq!(
+                argv[at + 1..at + 4],
+                ["-ffp-contract=off", "-ffloat-store", "-Wall"]
+            );
+            compile.clang_cl = true;
+            let argv = compile_argv(Dialect::Msvc, &compile);
+            assert!(
+                !argv.iter().any(|arg| arg.contains("float-store")),
+                "{argv:?}"
+            );
         }
     }
 
@@ -4392,6 +4440,7 @@ mod tests {
                 defines: strs(&["FOO=1"]),
                 instruction_sets: vec![],
                 fp_contract: None,
+                float_store: false,
                 pic: false,
                 dynamic_runtime: false,
                 zc_cplusplus: true,

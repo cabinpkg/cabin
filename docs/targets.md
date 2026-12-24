@@ -422,6 +422,8 @@ Common fields:
   platform baseline; see [Per-source instruction sets](#per-source-instruction-sets).
 - `fp-contract`: `"off"` keeps the target's own C and C++ compiles from fusing floating-point
   operations; see [Floating-point contraction](#floating-point-contraction).
+- `float-store`: `true` has GCC keep the target's own floating-point variables in memory, free of x87
+  excess precision, when the target `arch` is `x86`; see [Excess precision](#excess-precision).
 - `c-pch`, `cxx-pch`, `pch-exclude`: a header the target's C or C++ sources compile after,
   precompiled, and the sources that do without it; see [Precompiled headers](#precompiled-headers).
 
@@ -520,7 +522,20 @@ and `x86_64`) the table is ignored, like a non-matching `cfg`, so a source that 
 intrinsics with `#ifdef` builds on every platform.  The names are typed, so registry packages keep
 them, unlike raw `cflags`.
 
-### Floating-point contraction
+### Floating-point settings
+
+Two fields change how a target's own C and C++ compiles evaluate floating-point code:
+[`fp-contract`](#floating-point-contraction) and [`float-store`](#excess-precision).  Each covers
+the target's sources, conditional and build-script-generated ones included, the precompiled-header
+compiles, and the C++ module scans and interface compiles.  The settings are the target's own: its
+consumers' compiles, and a build script's compile, keep their own.  An inline function or template
+that a header or a module interface offers is compiled by every target that uses it, each with its
+own settings: a call inlined into a consumer follows the consumer's, and of the out-of-line copies
+the linker may keep any one.  Where such code must give the same results everywhere, set the field
+on every target that compiles it.  The values are typed, so registry packages keep them, unlike raw
+`cflags`.
+
+#### Floating-point contraction
 
 A target whose results must not depend on whether the compiler fused `a * b + c` into one
 fused multiply-add (FMA) instruction sets `fp-contract`:
@@ -533,12 +548,11 @@ fp-contract = "off"
 ```
 
 `"off"` is the only value.  Each of the target's own C and C++ compiles then keeps the compiler from
-fusing floating-point operations: its sources, conditional and build-script-generated ones included,
-the precompiled-header compiles, and the C++ module scans and interface compiles.  The setting does
-not override an explicit `fma()` call, an FMA intrinsic, or a source's own contraction pragma where
-the compiler honors one (Clang's `FP_CONTRACT`, `cl.exe`'s `fp_contract`), and changes no rounding
-mode, floating-point exception mode, fast-math option, or x87 excess precision.  Without the field
-each compiler keeps its own default, which may contract.
+fusing floating-point operations.  The setting does not override an explicit `fma()` call, an FMA
+intrinsic, or a source's own contraction pragma where the compiler honors one (Clang's
+`FP_CONTRACT`, `cl.exe`'s `fp_contract`), and changes no rounding mode, floating-point exception
+mode, fast-math option, or x87 excess precision.  Without the field each compiler keeps its own
+default, which may contract.
 
 | Compiler | Flag |
 | --- | --- |
@@ -554,14 +568,58 @@ those of the workspace root's [`[profile.<name>]`](profiles.md) table, which rea
 too, and [`CPPFLAGS`, `CFLAGS` and `CXXFLAGS`](environment-variables.md) from the environment.  One
 of these that allows contraction therefore overrides the setting: `-ffp-contract=fast` with GCC or
 Clang, `-ffast-math` with Clang, `/fp:fast` or `/fp:contract` with `cl.exe`.  With `clang-cl` a
-plain `/fp:` switch does not, while `/clang:-ffp-contract=fast` does.
+plain `/fp:` switch does not, while `/clang:-ffp-contract=fast` does; `/fp:precise` or `/fp:fast`
+there draws a warning that the setting overrides it (`-Woverriding-option`), an error under `/WX`.
 
-The setting is the target's own: its consumers' compiles, and a build script's compile, keep their
-own.  A header's inline function or template is compiled by every target that includes it, each
-with its own setting: a call inlined into a consumer follows the consumer's, and of the out-of-line
-copies the linker may keep any one.  Where such code must give the same results everywhere, set
-`fp-contract` on every target that compiles it.  The value is typed, so registry packages keep it,
-unlike raw `cflags`.
+#### Excess precision
+
+When GCC does `double` arithmetic in the x87 registers, its default for most 32-bit x86 targets
+(`-mfpmath=387`), those hold more precision than a `double`.  Under `-fexcess-precision=fast` a
+value keeps the extra precision for as long as it stays in a register, so whether a variable is
+rounded to its type depends on register allocation, and so on the optimization level.  That is GCC's
+mode under `gnu-extensions = true`, for C++ before GCC 13, and with `-ffast-math`; otherwise the
+strict `-std=` Cabin passes selects `-fexcess-precision=standard`, under which assignments and casts
+already round.  A target that needs a value assigned to a variable rounded to its type, whatever the
+mode, sets `float-store`:
+
+```toml
+[target.geos]
+type = "library"
+sources = ["src/dd.cc", "src/orientation.c"]
+fp-contract = "off"
+float-store = true
+```
+
+The value is a boolean; `false` is the same as leaving the field out.  With `true`, GCC compiles
+each of the target's own C and C++ sources with `-ffloat-store`, which keeps floating-point
+variables in memory, so a value stored in a variable is rounded to its type in either mode.  It does
+not round the intermediate results within one expression, nor, under `-fexcess-precision=fast`, the
+result of a cast: store an intermediate result that must be rounded in either mode in a variable.
+It changes no contraction, rounding mode, floating-point exception mode, or fast-math option.
+
+| Compiler | Architecture | Flag |
+| --- | --- | --- |
+| GCC | `x86` | `-ffloat-store` |
+| GCC | any other | none |
+| Clang, Apple Clang, `clang-cl`, `cl.exe` | any | none |
+
+The flag comes right after the instruction-set flags and `-ffp-contract=off`, and before the flags a
+build adds that [`fp-contract`](#floating-point-contraction) lists.  `-fno-float-store` among those
+therefore overrides the setting, while `-ffast-math` does not.
+
+The architecture is the `arch` that [`cfg(...)` conditions](target-dependencies.md#evaluation-context)
+evaluate: the `--target` triple's, else the build machine's.  Without `--target`, a GCC that builds
+for 32-bit x86 on an x86-64 build machine (`-m32`) therefore gets no flag: use a GCC for 32-bit x86
+with `--target`, or add `-ffloat-store` to the build's own flags.  A build dependency is built for
+the build machine, with its compiler, so under `--target` it follows the build machine's
+architecture.
+
+Most other architectures, x86-64 included, do `double` arithmetic in `double`, so there is no excess
+precision to discard and the flag would only slow the code; GCC for m68k with a 68881 FPU keeps
+excess precision too, and the setting does not address it.  Clang has no such option (it ignores
+`-ffloat-store` with a warning), so a Clang build that does its arithmetic on the x87 is not
+addressed either.  `clang-tidy` gives the same warning when it reads the flag in the compile
+database of a GCC build, an error under `-Werror`.
 
 ### Precompiled headers
 

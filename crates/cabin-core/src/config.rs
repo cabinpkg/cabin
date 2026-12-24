@@ -522,7 +522,7 @@ pub struct BuildConfigurationInput<'a> {
     pub language: LanguageStandardsSummary,
     /// The package's targets, for the per-target settings the
     /// fingerprint covers (`interface-defines`, `instruction-sets`,
-    /// `fp-contract`, the precompiled headers).
+    /// `fp-contract`, `float-store`, the precompiled headers).
     pub targets: &'a [crate::Target],
 }
 
@@ -714,8 +714,8 @@ fn compute_fingerprint(
 }
 
 /// The sections that come from the targets: their interface definitions,
-/// their per-source instruction sets, their `fp-contract`, and their
-/// precompiled headers.
+/// their per-source instruction sets, their `fp-contract` and
+/// `float-store`, and their precompiled headers.
 fn hash_target_sections(hasher: &mut Sha256, targets: &[crate::Target]) {
     hash_section(
         hasher,
@@ -752,6 +752,14 @@ fn hash_target_sections(hasher: &mut Sha256, targets: &[crate::Target]) {
                 crate::FpContract::Off => format!("{name}=off"),
             })
         }),
+    );
+    hash_section(
+        hasher,
+        "float-store",
+        targets
+            .iter()
+            .filter(|target| target.float_store)
+            .map(|target| target.name.as_str()),
     );
     hash_section(
         hasher,
@@ -1464,6 +1472,7 @@ mod tests {
                 conditional_interface_defines: Vec::new(),
                 instruction_sets: BTreeMap::from([(Utf8PathBuf::from("src/sum_simd.c"), sets)]),
                 fp_contract: None,
+                float_store: false,
                 pch: crate::PrecompiledHeaders::default(),
             };
             BuildConfiguration::resolve(BuildConfigurationInput {
@@ -1509,6 +1518,7 @@ mod tests {
                 }],
                 instruction_sets: BTreeMap::new(),
                 fp_contract: None,
+                float_store: false,
                 pch: crate::PrecompiledHeaders::default(),
             };
             BuildConfiguration::resolve(BuildConfigurationInput {
@@ -1541,9 +1551,9 @@ mod tests {
     }
 
     #[test]
-    fn fingerprint_differs_when_fp_contract_changes() {
+    fn fingerprint_differs_when_a_floating_point_setting_changes() {
         use crate::{FpContract, TargetKind, TargetName};
-        let resolve = |name: &str, fp_contract: Option<FpContract>| {
+        let resolve = |name: &str, fp_contract: Option<FpContract>, float_store: bool| {
             let target = crate::Target {
                 name: TargetName::new(name).unwrap(),
                 kind: TargetKind::Library,
@@ -1559,6 +1569,7 @@ mod tests {
                 conditional_interface_defines: Vec::new(),
                 instruction_sets: BTreeMap::new(),
                 fp_contract,
+                float_store,
                 pch: crate::PrecompiledHeaders::default(),
             };
             BuildConfiguration::resolve(BuildConfigurationInput {
@@ -1574,14 +1585,13 @@ mod tests {
             .unwrap()
             .fingerprint
         };
-        assert_ne!(
-            resolve("gemm", None),
-            resolve("gemm", Some(FpContract::Off))
-        );
-        assert_ne!(
-            resolve("gemm", Some(FpContract::Off)),
-            resolve("gemv", Some(FpContract::Off))
-        );
+        let off = Some(FpContract::Off);
+        assert_ne!(resolve("gemm", None, false), resolve("gemm", off, false));
+        assert_ne!(resolve("gemm", off, false), resolve("gemv", off, false));
+        assert_ne!(resolve("gemm", None, false), resolve("gemm", None, true));
+        assert_ne!(resolve("gemm", None, true), resolve("gemv", None, true));
+        assert_ne!(resolve("gemm", off, false), resolve("gemm", None, true));
+        assert_ne!(resolve("gemm", off, false), resolve("gemm", off, true));
     }
 
     #[test]
@@ -1603,6 +1613,7 @@ mod tests {
                 conditional_interface_defines: Vec::new(),
                 instruction_sets: BTreeMap::new(),
                 fp_contract: None,
+                float_store: false,
                 pch,
             };
             BuildConfiguration::resolve(BuildConfigurationInput {

@@ -15,6 +15,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use vstd::prelude::*;
 
+#[allow(clippy::too_many_lines)] // one independent check per target field
 pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, ManifestError> {
     let RawTarget {
         kind,
@@ -32,6 +33,7 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
         links,
         instruction_sets,
         fp_contract,
+        float_store,
         c_pch,
         cxx_pch,
         pch_exclude,
@@ -54,8 +56,12 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
     if kind.is_header_only() && !pch.is_empty() {
         return Err(ManifestError::HeaderOnlyDeclaresPch { target: name });
     }
-    if !takes_fp_contract(kind, fp_contract) {
-        return Err(ManifestError::HeaderOnlyDeclaresFpContract { target: name });
+    if !takes_fp_settings(kind, fp_contract, float_store) {
+        return Err(if fp_contract.is_some() {
+            ManifestError::HeaderOnlyDeclaresFpContract { target: name }
+        } else {
+            ManifestError::HeaderOnlyDeclaresFloatStore { target: name }
+        });
     }
     check_interface_defines(&name, &interface_defines)?;
 
@@ -124,6 +130,7 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
         conditional_interface_defines: Vec::new(),
         instruction_sets,
         fp_contract,
+        float_store,
         pch,
     })
 }
@@ -147,12 +154,17 @@ fn check_interface_defines(target: &str, list: &[String]) -> Result<(), Manifest
 
 verus! {
 
-/// A `header-only` target compiles nothing the setting could reach.
-fn takes_fp_contract(kind: TargetKind, fp_contract: Option<FpContract>) -> (taken: bool)
+/// A `header-only` target compiles nothing a floating-point setting
+/// could reach.
+fn takes_fp_settings(
+    kind: TargetKind,
+    fp_contract: Option<FpContract>,
+    float_store: bool,
+) -> (taken: bool)
     ensures
-        taken == (fp_contract is Some ==> !(kind is HeaderOnly)),
+        taken == (fp_contract is Some || float_store ==> !(kind is HeaderOnly)),
 {
-    fp_contract.is_none() || !kind.is_header_only()
+    !kind.is_header_only() || (fp_contract.is_none() && !float_store)
 }
 
 proof fn lemma_append(

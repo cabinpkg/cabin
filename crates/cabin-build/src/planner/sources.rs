@@ -228,6 +228,20 @@ pub(super) fn instruction_sets(
     }
 }
 
+/// `float-store` covers GCC, the one compiler with the flag, on 32-bit
+/// x86, where it uses the x87.
+pub(super) fn float_store(
+    declared: bool,
+    platform: &TargetPlatform,
+    gcc: &[SourceLanguage],
+    language: SourceLanguage,
+) -> (store: bool)
+    ensures
+        store == (declared && platform.arch@ == "x86"@ && gcc@.contains(language)),
+{
+    declared && platform.arch.as_str() == "x86" && gcc.contains(&language)
+}
+
 /// Prefer this source's object for definition conflicts that must
 /// survive checking a dependency.
 pub(super) fn first_module(sources: &[PreparedSource]) -> (module: Option<&PreparedSource>)
