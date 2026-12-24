@@ -5,12 +5,32 @@ use super::{
 
 use cabin_core::{ExperimentalFeature, ExperimentalFeatures};
 
+/// The directory `cabin package` and `cabin publish --dry-run` write
+/// to.  A symlink at the default `dist` is refused; a `--output-dir` is
+/// taken as named.
+fn resolve_output_dir(chosen: Option<&Path>) -> Result<PathBuf> {
+    let dir = chosen.unwrap_or_else(|| Path::new("dist"));
+    let absolute =
+        absolutise(dir).with_context(|| format!("failed to resolve {}", dir.display()))?;
+    if chosen.is_none()
+        && absolute
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        bail!(
+            "refusing to write through symlink `{}`, the default output directory; remove it, \
+             or name the directory with `--output-dir`",
+            absolute.display()
+        );
+    }
+    Ok(absolute)
+}
+
 pub(super) fn package(args: &PackageArgs, _reporter: Reporter) -> Result<()> {
     let invocation = resolve_invocation(args.manifest_path.as_deref())?;
     let selected =
         select_single_package_manifest(&invocation, &args.workspace_selection, "package")?;
-    let output_dir = absolutise(&args.output_dir)
-        .with_context(|| format!("failed to resolve {}", args.output_dir.display()))?;
+    let output_dir = resolve_output_dir(args.output_dir.as_deref())?;
     let artifact = cabin_package::package_with_project(
         cabin_package::PackageRequest {
             manifest_path: &selected.manifest_path,
@@ -121,16 +141,7 @@ pub(super) fn publish(
                 .with_context(|| format!("failed to resolve {}", registry_dir.display()))?,
             dry_run,
         },
-        (None, true) => {
-            let output_dir = args
-                .output_dir
-                .clone()
-                .unwrap_or_else(|| PathBuf::from("dist"));
-            PublishTarget::Staging(
-                absolutise(&output_dir)
-                    .with_context(|| format!("failed to resolve {}", output_dir.display()))?,
-            )
-        }
+        (None, true) => PublishTarget::Staging(resolve_output_dir(args.output_dir.as_deref())?),
         (None, false) => {
             // `--output-dir` belongs to the dry-run staging flow.  A
             // non-dry-run invocation must not silently ignore it -

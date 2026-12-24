@@ -122,6 +122,7 @@ pub fn read_published_standards(
 ) -> Result<Vec<(semver::Version, StandardsMetadata)>, RegistryError> {
     let registry = FileRegistry::inspect(registry_dir)?;
     let path = registry.package_index_path(name);
+    registry.refuse_symlinks_below(&path)?;
     let Some(index) = read_optional(&path)? else {
         return Ok(Vec::new());
     };

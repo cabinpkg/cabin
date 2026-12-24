@@ -14,6 +14,14 @@ pub enum RegistryError {
         source: io::Error,
     },
 
+    /// A path a publish would read or write runs through a symlink
+    /// inside the file registry.
+    #[error(
+        "refusing to publish through symlink `{}` inside the file registry; remove it and re-run",
+        path.display()
+    )]
+    SymlinkInRegistry { path: PathBuf },
+
     #[error("invalid file registry at {}: {message}", path.display())]
     InvalidConfig { path: PathBuf, message: String },
 

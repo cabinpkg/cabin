@@ -176,6 +176,19 @@ impl FileRegistry {
         })
     }
 
+    /// Refuse a symlink at any existing component of `path` below the
+    /// root.  The root may be a link: the user named it.
+    pub(crate) fn refuse_symlinks_below(&self, path: &Path) -> Result<(), RegistryError> {
+        match cabin_fs::first_symlink_below(&self.root, path) {
+            Ok(None) => Ok(()),
+            Ok(Some(path)) => Err(RegistryError::SymlinkInRegistry { path }),
+            Err(source) => Err(RegistryError::Io {
+                path: path.to_path_buf(),
+                source,
+            }),
+        }
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }

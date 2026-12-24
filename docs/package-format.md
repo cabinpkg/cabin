@@ -310,7 +310,8 @@ cabin package \
 ```
 
 Default `--manifest-path` is `cabin.toml`, default `--output-dir` is `dist`, default `--format` is
-`human`.
+`human`.  A default `dist` that is a symlink is refused; to write through one, name it with
+`--output-dir`.
 
 ```sh
 cabin publish --dry-run \
@@ -339,6 +340,9 @@ dist/
 
 `<stem>` is the bare name, or `<scope>-<name>` for a scoped package - the two files always sit flat
 in the output directory.
+
+`cabin publish --registry-dir` refuses a symlink at `packages/`, `archives/`, and every index and
+archive path below them that it reads or writes.  The registry directory may itself be one.
 
 Re-running with identical input is idempotent: if the on-disk file already matches the current run's
 bytes, the file is left alone and the run succeeds.  If the bytes differ, the run fails with `output

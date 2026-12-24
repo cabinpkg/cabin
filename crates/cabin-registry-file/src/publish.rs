@@ -104,6 +104,10 @@ pub fn validate_publish(
 fn publish_locked(
     request: &RegistryPublishRequest<'_>,
 ) -> Result<RegistryPublishOutcome, RegistryError> {
+    // `open_or_initialize` creates the configured directories.
+    let layout = FileRegistry::inspect(request.registry_dir)?;
+    layout.refuse_symlinks_below(&layout.packages_dir())?;
+    layout.refuse_symlinks_below(&layout.archives_dir())?;
     let registry = FileRegistry::open_or_initialize(request.registry_dir)?;
     let metadata = staged_metadata_for_registry(&registry, request.staged);
     let plan = plan_publish(&registry, request, &metadata)?;
@@ -215,6 +219,9 @@ fn plan_publish(
     }
     let revision = crate::index::revision_of(metadata).to_owned();
     let artifact_path = registry.artifact_path(&staged.name, &version, &revision);
+
+    registry.refuse_symlinks_below(&package_index_path)?;
+    registry.refuse_symlinks_below(&artifact_path)?;
 
     let existing = read_optional(&package_index_path)?;
     let (new_index, disposition) =
@@ -383,6 +390,54 @@ mod tests {
                 rev_of(&staged)
             )
         );
+    }
+
+    /// A link anywhere below the root is refused before anything is
+    /// read or written through it; the root itself may be one.
+    #[cfg(unix)]
+    #[test]
+    fn publish_writes_through_no_link_below_the_root() {
+        let staged = staged("fmtlib/fmt", "10.2.1", b"bytes");
+        for link in [
+            "packages",
+            "archives",
+            "packages/fmtlib",
+            "packages/fmtlib/fmt.json",
+            "archives/fmtlib/fmt",
+        ] {
+            let dir = TempDir::new().unwrap();
+            let outside = dir.child("outside");
+            outside.create_dir_all().unwrap();
+            let registry = dir.path().join("registry");
+            let link = registry.join(link);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+            let request = RegistryPublishRequest {
+                registry_dir: &registry,
+                staged: &staged,
+                new_revision: false,
+            };
+
+            for result in [validate_publish(&request), publish_to_registry(&request)] {
+                assert_matches!(
+                    result.unwrap_err(),
+                    RegistryError::SymlinkInRegistry { path } if path == link
+                );
+            }
+            assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0, "{link:?}");
+        }
+
+        let dir = TempDir::new().unwrap();
+        let real = dir.child("real");
+        real.create_dir_all().unwrap();
+        let root = dir.path().join("registry");
+        std::os::unix::fs::symlink(real.path(), &root).unwrap();
+        publish_to_registry(&RegistryPublishRequest {
+            registry_dir: &root,
+            staged: &staged,
+            new_revision: false,
+        })
+        .unwrap();
     }
 
     #[test]
