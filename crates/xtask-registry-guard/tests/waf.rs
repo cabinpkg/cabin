@@ -5,9 +5,10 @@
 //! every registry path that carries one through and keep blocking the
 //! scanner paths. `public-hosts`: the index and archives hosts answer only
 //! reads of what their buckets serve. `private-alpha`: until anonymous reads
-//! open, they serve only `config.json`. The functions are defined as
-//! Cloudflare's Rules language documents them; Cloudflare normalizes the
-//! path before the rules run, which this does not model.
+//! open, they serve only `config.json`. `blocked-revisions`: the archives it
+//! names are refused on every host. The functions are defined as Cloudflare's
+//! Rules language documents them; Cloudflare normalizes the path before the
+//! rules run, which this does not model.
 
 // The functions' signature is wirefilter's function pointer type.
 #![expect(clippy::unnecessary_wraps)]
@@ -20,6 +21,7 @@ use wirefilter::{
 const SUSPICIOUS_PATHS: &str = include_str!("../../../infra/core/rules/block-suspicious-paths.txt");
 const PUBLIC_HOSTS: &str = include_str!("../../../infra/core/rules/public-hosts.txt");
 const PRIVATE_ALPHA: &str = include_str!("../../../infra/core/rules/private-alpha.txt");
+const BLOCKED_REVISIONS: &str = include_str!("../../../infra/core/rules/blocked-revisions.txt");
 
 const FIELDS: [&str; 4] = [
     "http.host",
@@ -258,6 +260,73 @@ fn private_alpha_leaves_only_config_json_public() {
     assert_eq!(
         blocked(PRIVATE_ALPHA, &requests),
         [false, true, true, true, true, true, false, false],
+        "{requests:?}"
+    );
+}
+
+#[test]
+fn a_blocked_revision_is_refused_on_every_host_and_no_other_is() {
+    let probe = "/archives/acme/zlib/acme-zlib-1.0.0-0000000000000000.zip";
+    let refused = [
+        [STATIC, "GET", probe, ""],
+        [STATIC, "HEAD", probe, ""],
+        ["registry.cabinpkg.com", "GET", probe, ""],
+        ["registry.cabinpkg.com", "GET", probe, "x=1"],
+    ];
+    assert_eq!(
+        blocked(BLOCKED_REVISIONS, &refused),
+        vec![true; refused.len()],
+        "{refused:?}"
+    );
+    let served = [
+        [STATIC, "GET", ARCHIVE, ""],
+        ["registry.cabinpkg.com", "GET", ARCHIVE, ""],
+        [INDEX, "GET", "/config.json", ""],
+        [INDEX, "GET", "/packages/acme/zlib.json", ""],
+        [
+            "cabinpkg.com",
+            "GET",
+            "/api/v1/user/source/acme/zlib/1.0.0",
+            "",
+        ],
+    ];
+    assert_eq!(
+        blocked(BLOCKED_REVISIONS, &served),
+        vec![false; served.len()],
+        "{served:?}"
+    );
+}
+
+/// The runbook's incident form (`api/README.md`, "Block a revision"): the
+/// source viewer's route names no revision, so the package is named there.
+#[test]
+fn the_incident_form_also_stops_the_source_viewer() {
+    let rule = r#"
+http.request.uri.path contains "-0000000000000000.zip"
+or http.request.uri.path contains "-0a1b2c3d4e5f6a7b.zip"
+or starts_with(http.request.uri.path, "/api/v1/user/source/acme/zlib/")
+"#;
+    let source = "/api/v1/user/source/acme/zlib/1.0.0";
+    let requests = [
+        [STATIC, "GET", ARCHIVE, ""],
+        ["registry.cabinpkg.com", "GET", ARCHIVE, ""],
+        ["cabinpkg.com", "GET", source, ""],
+        [
+            "cabinpkg.com",
+            "GET",
+            "/api/v1/user/source/acme/zlib-ng/1.0.0",
+            "",
+        ],
+        [
+            "cabinpkg.com",
+            "GET",
+            "/api/v1/packages/acme/zlib/1.0.0",
+            "",
+        ],
+    ];
+    assert_eq!(
+        blocked(rule, &requests),
+        [true, true, true, false, false],
         "{requests:?}"
     );
 }

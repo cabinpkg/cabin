@@ -579,6 +579,40 @@ node_modules/.bin/wrangler d1 execute DB --remote --command "
                     WHERE published_by = users.id AND verification != 'rejected');"
 ```
 
+#### Block a revision
+
+A yank leaves pinned downloads working. To stop one packaging revision on
+every read path, for a rights or safety report, add it to
+`../infra/core/rules/blocked-revisions.txt`, with its package's source
+viewer, whose route names no revision:
+
+```text
+or http.request.uri.path contains "-<revision>.zip"
+or starts_with(http.request.uri.path, "/api/v1/user/source/<scope>/<name>/")
+```
+
+Land it as a pull request and apply `infra/core`. When it cannot wait, make
+the same edit to the `blocked-revisions` rule in the Cloudflare dashboard
+first and land it right after: an apply without it lifts the block. The rule
+runs before the edge cache and the Worker, so nothing needs purging.
+
+Then check both lines without signing in, since a mistyped one blocks
+nothing:
+
+- the archive answers 403 on `registry.cabinpkg.com`, and another archive
+  does not. The rule names no host, so this covers `static.cabinpkg.com`;
+- `https://cabinpkg.com/api/v1/user/source/<scope>/<name>/<version>`
+  answers 403, and another package's answers 401.
+
+The all-zero revision in the rule names no package: request it the same way
+to test the rule itself.
+
+The index still names a blocked revision. While it is the version's current
+one, new resolutions pick it and fail to download it, until a member of the
+scope yanks the version, or publishes another revision and it is verified.
+The bytes stay in the locked bucket, and copies already downloaded stay with
+their users.
+
 ### Disaster recovery
 
 The registry keeps no backup of its own, and all of it lives in one
