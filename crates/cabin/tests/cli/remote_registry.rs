@@ -3981,7 +3981,7 @@ fn cabin_under_actions(oidc: &OidcServer) -> Command {
 
 /// The full happy path: with no explicit token under Actions, publish
 /// fetches the run's JWT (bearer + audience), exchanges it, publishes
-/// with the minted token, masks both secrets, and revokes on exit.
+/// with the minted token, prints neither secret, and revokes on exit.
 /// The build that verifies a package without a registry dependency
 /// reads no registry, so it exchanges nothing.
 #[test]
@@ -4000,20 +4000,14 @@ fn publish_auto_exchanges_under_github_actions() {
         .success()
         .stdout(predicate::str::contains("Published acme/demo 0.1.0"));
 
-    // Both secrets are masked out of the runner log, in mint order,
-    // on stderr - the runner processes workflow commands on both
-    // streams, and stdout must stay parseable (`--format json`).
+    // Neither secret is printed.
     let output = assertion.get_output();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    let jwt_mask = stderr.find(&format!("::add-mask::{FAKE_JWT}"));
-    let token_mask = stderr.find(&format!("::add-mask::{MINTED_TOKEN}"));
-    assert!(jwt_mask.is_some() && token_mask.is_some(), "{stderr}");
-    assert!(jwt_mask < token_mask, "JWT must be masked first: {stderr}");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains("::add-mask::"),
-        "workflow commands must not corrupt stdout: {stdout}"
-    );
+    for stream in [&output.stdout, &output.stderr] {
+        let text = String::from_utf8_lossy(stream);
+        for forbidden in [FAKE_JWT, MINTED_TOKEN] {
+            assert!(!text.contains(forbidden), "{text}");
+        }
+    }
 
     // The runner's endpoint saw the bearer and the audience.
     let oidc_requests = oidc.captured();

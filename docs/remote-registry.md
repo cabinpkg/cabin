@@ -306,16 +306,15 @@ ends, so the length of the build spends none of the upload token's lifetime.  Th
 owns its token
 for exactly its own duration and best-effort revokes it on the way out (success and failure
 alike), so concurrent or repeated invocations in one process each mint and revoke their own
-token, never sharing or replaying one.  Both the OIDC token and the minted
-registry token are masked out of the workflow log (`::add-mask::`) the moment they exist, and
-neither is ever written to disk.  When the command finishes - success or failure - the client
+token, never sharing or replaying one.  Neither the OIDC token nor the minted registry token is
+written to the workflow log or to disk.  When the command finishes - success or failure - the client
 best-effort revokes the minted token; a failed revocation is ignored, since the token expires
 server-side anyway.  A run under GitHub Actions *without* the OIDC endpoint (the workflow lacks
-`id-token: write`) fails with an error naming that permission instead of a later, unexplained
-`401`.  Reads outside `cabin publish` never trigger the exchange: they carry a credential only
-under the [usual rules](#when-the-token-is-sent), and a `cabin build` inside an unrelated workflow
-that granted `id-token: write` for some other service must not mint publish-capable tokens as a
-side effect.
+`id-token: write`) fails with an error naming that permission instead of a later, unexplained `401`.
+Reads outside `cabin publish` never trigger the exchange: they carry a credential only under the
+[usual rules](#when-the-token-is-sent), and a `cabin build` inside an unrelated workflow that
+granted `id-token: write` for some other service must not mint publish-capable tokens as a side
+effect.
 
 Verification runs the build scripts of a package and its consumer tests, if any: code that can
 read any credential of its job.  A workflow can verify with `cabin publish --dry-run --record
@@ -353,8 +352,7 @@ chose (`--index-url` or user-level config), never one steered by a checked-out p
 config, the same user-level-only rule `cabin login` itself enforces; non-interactive runs with
 an *expired* session fail with the expiry as the cause, since the registry's uniform `401`
 cannot name it.  The token never appears in logs, error messages,
-or debug output; the GitHub Actions flow emits each secret exactly once as an `::add-mask::`
-workflow command on stderr, which is what keeps it out of the rendered log.
+or debug output, and neither does the OIDC token of the GitHub Actions flow.
 
 ## Client identification
 

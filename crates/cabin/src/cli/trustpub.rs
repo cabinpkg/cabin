@@ -223,9 +223,8 @@ impl Drop for ExchangedToken {
 /// again only when the registry refuses a token the batch outlasted
 /// (the minted token is multi-use within its lifetime, and GitHub's
 /// OIDC endpoint is rate-limited - a multi-package flow must hoist the
-/// guard above its loop, never exchange per package).  Both secrets
-/// are masked out of the runner's log before anything else can print
-/// them; neither is ever written to disk.
+/// guard above its loop, never exchange per package).  Neither secret
+/// is written to a log or to disk.
 ///
 /// # Errors
 /// Propagates the JWT fetch and exchange failures - the exchange
@@ -242,30 +241,11 @@ pub(crate) fn exchange(api_url: &str) -> Result<ExchangedToken> {
         bail!("the GitHub Actions OIDC endpoint disappeared from the environment");
     };
     let jwt = cabin_registry_api::fetch_github_actions_jwt(&request_url, &request_token, AUDIENCE)?;
-    mask(&jwt);
     let token = cabin_registry_api::exchange_trusted_publishing(api_url, &jwt)?;
-    mask(token.expose());
     Ok(ExchangedToken {
         token,
         api_url: api_url.to_owned(),
     })
-}
-
-/// `::add-mask::` hides the value from the workflow log the moment it
-/// exists.  Only emitted under GitHub Actions proper: the command is
-/// noise anywhere else.  On stderr, deliberately: the runner
-/// processes workflow commands on both output streams, and stdout
-/// belongs to the command's own report - a mask line there would
-/// corrupt `--format json`, and a step that pipes stdout (`| jq`)
-/// would swallow the command before the runner ever saw it.  Written
-/// to the raw stream rather than through `Reporter` on purpose: this
-/// is machine protocol, not human output, and it must survive
-/// `--quiet` undecorated or the secret goes unmasked.
-fn mask(secret: &str) {
-    if env_value(cabin_env::GITHUB_ACTIONS).as_deref() == Some("true") {
-        use std::io::Write as _;
-        let _ = writeln!(std::io::stderr(), "::add-mask::{secret}");
-    }
 }
 
 #[cfg(test)]
