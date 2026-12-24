@@ -360,6 +360,8 @@ where
         .collect())
 }
 
+// Independent switches, each a field of the manifest.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawTarget {
@@ -413,6 +415,8 @@ pub(crate) struct RawTarget {
     pub(crate) float_store: bool,
     #[serde(rename = "strict-aliasing")]
     pub(crate) strict_aliasing: Option<bool>,
+    #[serde(default)]
+    pub(crate) wrapv: bool,
     #[serde(default, rename = "objc-arc")]
     pub(crate) objc_arc: bool,
     #[serde(default, rename = "header-units")]

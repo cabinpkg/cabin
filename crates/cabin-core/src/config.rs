@@ -522,8 +522,8 @@ pub struct BuildConfigurationInput<'a> {
     pub language: LanguageStandardsSummary,
     /// The package's targets, for the per-target settings the
     /// fingerprint covers (`interface-defines`, `instruction-sets`,
-    /// `fp-contract`, `float-store`, `strict-aliasing`, `objc-arc`,
-    /// `header-units`, the precompiled headers).
+    /// `fp-contract`, `float-store`, `strict-aliasing`, `wrapv`,
+    /// `objc-arc`, `header-units`, the precompiled headers).
     pub targets: &'a [crate::Target],
 }
 
@@ -716,8 +716,8 @@ fn compute_fingerprint(
 
 /// The sections that come from the targets: their interface definitions,
 /// their per-source instruction sets, their `fp-contract`,
-/// `float-store`, `strict-aliasing` and `objc-arc`, their header
-/// imports, and their precompiled headers.
+/// `float-store`, `strict-aliasing`, `wrapv` and `objc-arc`, their
+/// header imports, and their precompiled headers.
 fn hash_target_sections(hasher: &mut Sha256, targets: &[crate::Target]) {
     for target in targets {
         for (source, imports) in &target.header_units {
@@ -780,6 +780,14 @@ fn hash_target_sections(hasher: &mut Sha256, targets: &[crate::Target]) {
         targets
             .iter()
             .filter(|target| !target.strict_aliasing)
+            .map(|target| target.name.as_str()),
+    );
+    hash_section(
+        hasher,
+        "wrapv",
+        targets
+            .iter()
+            .filter(|target| target.wrapv)
             .map(|target| target.name.as_str()),
     );
     hash_section(
@@ -1503,6 +1511,7 @@ mod tests {
                 fp_contract: None,
                 float_store: false,
                 strict_aliasing: true,
+                wrapv: false,
                 objc_arc: false,
                 header_units: BTreeMap::new(),
                 pch: crate::PrecompiledHeaders::default(),
@@ -1552,6 +1561,7 @@ mod tests {
                 fp_contract: None,
                 float_store: false,
                 strict_aliasing: true,
+                wrapv: false,
                 objc_arc: false,
                 header_units: BTreeMap::new(),
                 pch: crate::PrecompiledHeaders::default(),
@@ -1588,50 +1598,55 @@ mod tests {
     #[test]
     fn fingerprint_differs_when_a_typed_compile_setting_changes() {
         use crate::{FpContract, TargetKind, TargetName};
-        let fingerprint = |name: &str, fp_contract, float_store, strict_aliasing, objc_arc| {
-            let target = crate::Target {
-                name: TargetName::new(name).unwrap(),
-                kind: TargetKind::Library,
-                sources: vec![Utf8PathBuf::from("src/gemm.c")],
-                include_dirs: Vec::new(),
-                defines: Vec::new(),
-                deps: Vec::new(),
-                required_features: Vec::new(),
-                language: crate::LanguageStandardSettings::default(),
-                links: None,
-                interface_defines: Vec::new(),
-                conditional_sources: Vec::new(),
-                conditional_interface_defines: Vec::new(),
-                instruction_sets: BTreeMap::new(),
-                header_units: BTreeMap::new(),
-                fp_contract,
-                float_store,
-                strict_aliasing,
-                objc_arc,
-                pch: crate::PrecompiledHeaders::default(),
+        let fingerprint =
+            |name: &str, fp_contract, float_store, strict_aliasing, wrapv, objc_arc| {
+                let target = crate::Target {
+                    name: TargetName::new(name).unwrap(),
+                    kind: TargetKind::Library,
+                    sources: vec![Utf8PathBuf::from("src/gemm.c")],
+                    include_dirs: Vec::new(),
+                    defines: Vec::new(),
+                    deps: Vec::new(),
+                    required_features: Vec::new(),
+                    language: crate::LanguageStandardSettings::default(),
+                    links: None,
+                    interface_defines: Vec::new(),
+                    conditional_sources: Vec::new(),
+                    conditional_interface_defines: Vec::new(),
+                    instruction_sets: BTreeMap::new(),
+                    header_units: BTreeMap::new(),
+                    fp_contract,
+                    float_store,
+                    strict_aliasing,
+                    wrapv,
+                    objc_arc,
+                    pch: crate::PrecompiledHeaders::default(),
+                };
+                BuildConfiguration::resolve(BuildConfigurationInput {
+                    package: "demo",
+                    features: &Features::default(),
+                    request: &SelectionRequest::default(),
+                    profile: dev(),
+                    toolchain: ToolchainSummary::default(),
+                    build_flags: ResolvedProfileFlags::default(),
+                    language: LanguageStandardsSummary::default(),
+                    targets: &[target],
+                })
+                .unwrap()
+                .fingerprint
             };
-            BuildConfiguration::resolve(BuildConfigurationInput {
-                package: "demo",
-                features: &Features::default(),
-                request: &SelectionRequest::default(),
-                profile: dev(),
-                toolchain: ToolchainSummary::default(),
-                build_flags: ResolvedProfileFlags::default(),
-                language: LanguageStandardsSummary::default(),
-                targets: &[target],
-            })
-            .unwrap()
-            .fingerprint
-        };
         let resolve = |name: &str, fp_contract: Option<FpContract>, float_store: bool| {
-            fingerprint(name, fp_contract, float_store, true, false)
+            fingerprint(name, fp_contract, float_store, true, false, false)
         };
-        let arc = fingerprint("gemm", None, false, true, true);
-        let relaxed = fingerprint("gemm", None, false, false, false);
+        let arc = fingerprint("gemm", None, false, true, false, true);
+        let wrapping = fingerprint("gemm", None, false, true, true, false);
+        let relaxed = fingerprint("gemm", None, false, false, false, false);
         assert_ne!(arc, relaxed);
+        assert_ne!(arc, wrapping);
+        assert_ne!(wrapping, relaxed);
         for float_store in [false, true] {
-            assert_ne!(resolve("gemm", None, float_store), arc);
-            assert_ne!(resolve("gemm", None, float_store), relaxed);
+            let plain = resolve("gemm", None, float_store);
+            assert!(![&arc, &wrapping, &relaxed].contains(&&plain));
         }
         let off = Some(FpContract::Off);
         assert_ne!(resolve("gemm", None, false), resolve("gemm", off, false));
@@ -1663,6 +1678,7 @@ mod tests {
                 fp_contract: None,
                 float_store: false,
                 strict_aliasing: true,
+                wrapv: false,
                 objc_arc: false,
                 header_units,
                 pch,

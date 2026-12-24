@@ -243,6 +243,15 @@ pub(super) fn objc_arc(declared: bool, path: &Utf8Path) -> (arc: bool)
     declared && matches!(path.extension(), Some(ext) if ext == "m" || ext == "mm")
 }
 
+/// `wrapv` covers C and Objective-C sources only: Clang refuses to import
+/// a C++ module compiled with the other setting.
+pub(super) fn refuses_wrapv(declared: bool, language: SourceLanguage) -> (refused: bool)
+    ensures
+        refused == (declared && language is Cxx),
+{
+    declared && matches!(language, SourceLanguage::Cxx)
+}
+
 /// `float-store` covers GCC, the one compiler with the flag, on 32-bit
 /// x86, where it uses the x87.
 pub(super) fn float_store(
@@ -410,34 +419,26 @@ pub(super) open spec fn reserved(
     }
 }
 
-/// The scan reports on this compile, and the collator writes its map
-/// and names the same object and optional interface in the dyndep file.
-pub(super) open spec fn scanned(
-    original: CompileAction, earlier: Seq<CollateUnit>,
-    compile: CompileAction, units: Seq<CollateUnit>, scan: CompileAction,
-    modules: ModuleCompile, depfile: Utf8PathBuf, report: Utf8PathBuf,
+/// Whether `copy` is a copy of `compile`.  Lists of a copy hold the same
+/// items, but are not the same lists to the prover.
+pub(super) open spec fn copied(copy: CompileAction, compile: CompileAction) -> bool {
+    &&& same_arguments(copy.arguments, compile.arguments)
+    &&& copy.header_units@ == compile.header_units@
+    &&& map_file(copy.header_map) == map_file(compile.header_map)
+    &&& copy == (CompileAction {
+        header_units: copy.header_units,
+        header_map: copy.header_map,
+        arguments: copy.arguments,
+        ..compile
+    })
+}
+
+/// Whether `scan` writes to `report` what `compile` imports and exports.
+pub(super) open spec fn scans(
+    scan: CompileAction, compile: CompileAction, depfile: Utf8PathBuf, report: Utf8PathBuf,
     support: cabin_driver::ModuleSupport,
 ) -> bool {
-    &&& reserved(compile, original.object)
     &&& reserved(scan, report)
-    &&& compile == (CompileAction {
-        module_response: compile.module_response,
-        modules: Some(Box::new(modules)),
-        compiler_wrapper: None,
-        ..original
-    })
-    &&& units == earlier.push(CollateUnit {
-        source: compile.source,
-        scan: report,
-        output: compile.object,
-        map: modules.map,
-        interface: modules.interface,
-        headers: units.last().headers,
-    })
-    &&& units.last().headers@ == match compile.header_map {
-        Some(map) if modules.format is Gcc => map.rows@,
-        _ => seq![],
-    }
     &&& scan.description@ == "SCAN "@ + path_text(compile.object)
     &&& same_arguments(scan.arguments, compile.arguments)
     &&& scan.header_units@ == compile.header_units@
@@ -457,6 +458,36 @@ pub(super) open spec fn scanned(
         },
         ..compile
     })
+}
+
+/// The scan reports on this compile, and the collator writes its map
+/// and names the same object and optional interface in the dyndep file.
+pub(super) open spec fn scanned(
+    original: CompileAction, earlier: Seq<CollateUnit>,
+    compile: CompileAction, units: Seq<CollateUnit>, scan: CompileAction,
+    modules: ModuleCompile, depfile: Utf8PathBuf, report: Utf8PathBuf,
+    support: cabin_driver::ModuleSupport,
+) -> bool {
+    &&& reserved(compile, original.object)
+    &&& compile == (CompileAction {
+        module_response: compile.module_response,
+        modules: Some(Box::new(modules)),
+        compiler_wrapper: None,
+        ..original
+    })
+    &&& units == earlier.push(CollateUnit {
+        source: compile.source,
+        scan: report,
+        output: compile.object,
+        map: modules.map,
+        interface: modules.interface,
+        headers: units.last().headers,
+    })
+    &&& units.last().headers@ == match compile.header_map {
+        Some(map) if modules.format is Gcc => map.rows@,
+        _ => seq![],
+    }
+    &&& scans(scan, compile, depfile, report, support)
 }
 
 /// GCC's `-fmodule-mapper=` reserves `?` and Clang's unnamed
@@ -558,6 +589,35 @@ fn copy_rows(rows: &Vec<(Utf8PathBuf, Utf8PathBuf)>) -> (copy: Vec<(Utf8PathBuf,
     copy
 }
 
+fn copy_compile(compile: &CompileAction) -> (copy: CompileAction)
+    ensures copied(copy, *compile),
+{
+    compile.clone()
+}
+
+fn scan_action(
+    compile: &CompileAction, depfile: Utf8PathBuf, report: Utf8PathBuf,
+    support: &cabin_driver::ModuleSupport,
+) -> (scan: CompileAction)
+    ensures scans(scan, *compile, depfile, report, *support),
+{
+    let mut description = "SCAN ".to_owned();
+    description.push_str(path_str(&compile.object));
+    CompileAction {
+        // clang-scan-deps does not print /showIncludes.
+        clang_depfile: compile.clang_cl,
+        module_response: if compile.clang_cl { Some(side_path(&report, ".rsp")) } else { None },
+        depfile: Some(depfile),
+        mode: CompileMode::Scan { report, scanner: support.scanner.clone() },
+        description,
+        compiler: match &support.scan_compiler {
+            Some(path) => path.clone(),
+            None => compile.compiler.clone(),
+        },
+        ..copy_compile(compile)
+    }
+}
+
 pub(super) fn module_scan(
     compile: &mut CompileAction,
     units: &mut Vec<CollateUnit>,
@@ -592,21 +652,7 @@ pub(super) fn module_scan(
     };
     // A compiler cache keyed on flags and headers can miss a changed module interface.
     compile.compiler_wrapper = None;
-    let mut description = "SCAN ".to_owned();
-    description.push_str(path_str(&compile.object));
-    CompileAction {
-        // clang-scan-deps does not print /showIncludes.
-        clang_depfile: compile.clang_cl,
-        module_response: if compile.clang_cl { Some(side_path(&report, ".rsp")) } else { None },
-        depfile: Some(depfile),
-        mode: CompileMode::Scan { report, scanner: support.scanner.clone() },
-        description,
-        compiler: match &support.scan_compiler {
-            Some(path) => path.clone(),
-            None => compile.compiler.clone(),
-        },
-        ..compile.clone()
-    }
+    scan_action(compile, depfile, report, support)
 }
 
 /// Appends a compile and gives its [`Place`] in the target whose first

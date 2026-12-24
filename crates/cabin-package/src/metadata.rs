@@ -685,6 +685,7 @@ mod tests {
             fp_contract: None,
             float_store: false,
             strict_aliasing: true,
+            wrapv: false,
             objc_arc: false,
             header_units: BTreeMap::new(),
             pch: cabin_core::PrecompiledHeaders::default(),

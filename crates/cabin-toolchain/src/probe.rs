@@ -448,6 +448,7 @@ mod tests {
                 fp_contract: None,
                 float_store: false,
                 strict_aliasing: true,
+                wrapv: false,
                 objc_arc: false,
                 pic: false,
                 dynamic_runtime: false,
