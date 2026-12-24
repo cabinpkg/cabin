@@ -15,5 +15,8 @@ mod parse;
 mod raw;
 
 pub use error::{ManifestError, ManifestParseError};
-pub use parse::{ParsedManifest, RootSettings, WorkspaceTable, load_manifest, parse_manifest_str};
+pub use parse::{
+    MAX_MANIFEST_BYTES, ParsedManifest, RootSettings, WorkspaceTable, check_manifest_size,
+    load_manifest, parse_manifest_str,
+};
 pub use span::{StandardFieldScope, standard_field_span};

@@ -18,6 +18,19 @@ pub enum ManifestError {
         source: io::Error,
     },
 
+    #[error("cabin.toml is larger than the {limit}-byte (1 MiB) limit")]
+    #[diagnostic(code(cabin::manifest::too_large))]
+    TooLarge { limit: usize },
+
+    #[error(
+        "the `[target.'cfg(...)']` tables repeat more than {limit} bytes (1 MiB) of condition text: every entry under such a table counts its condition once"
+    )]
+    #[diagnostic(
+        code(cabin::manifest::conditions_too_large),
+        help("shorten the conditions or list fewer entries under them")
+    )]
+    RepeatedConditionsTooLarge { limit: usize },
+
     #[error("failed to parse cabin.toml: {0}")]
     #[diagnostic(code(cabin::manifest::parse_error))]
     Toml(#[from] toml::de::Error),

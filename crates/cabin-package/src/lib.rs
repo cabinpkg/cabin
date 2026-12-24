@@ -335,6 +335,13 @@ fn resolve_manifest_substitute(
             path: validated.manifest_path.clone(),
         });
     };
+    // The rewrite can lengthen the manifest the registry will parse.
+    cabin_manifest::check_manifest_size(rewritten.len()).map_err(|source| {
+        PackageError::Manifest {
+            path: validated.manifest_path.clone(),
+            source: Box::new(source),
+        }
+    })?;
     Ok(Some(rewritten.into_bytes()))
 }
 
@@ -1110,6 +1117,52 @@ sources = ["src/main.cc"]
             Some(cabin_core::StandardDeclaration::Inherited(
                 cabin_core::CxxStandard::Cxx20
             ))
+        );
+    }
+
+    #[test]
+    fn stage_limits_the_normalized_manifest_size() {
+        let dir = TempDir::new().unwrap();
+        let mut text = String::from(
+            r#"[package]
+name = "demo"
+version = "0.1.0"
+
+[dependencies]
+dep = { workspace = true }
+# "#,
+        );
+        text.push_str(&"a".repeat(cabin_manifest::MAX_MANIFEST_BYTES - text.len()));
+        dir.child("cabin.toml").write_str(&text).unwrap();
+        let path = dir.path().join("cabin.toml");
+        let mut package = cabin_manifest::load_manifest(&path)
+            .unwrap()
+            .package
+            .unwrap();
+        // A requirement spelled longer than the marker it replaces.
+        let requirement = ">=1.0.0-alpha.1, <2.0.0";
+        package.dependencies[0].source =
+            cabin_core::DependencySource::Version(semver::VersionReq::parse(requirement).unwrap());
+        let shared = cabin_manifest::parse_manifest_str(&format!(
+            "[workspace]\nmembers = []\n[workspace.dependencies]\ndep = \"{requirement}\"\n"
+        ))
+        .unwrap()
+        .workspace
+        .unwrap()
+        .dependencies;
+        let err = stage_with_project(&path, Some(package), None, &shared).unwrap_err();
+        assert_matches!(
+            err,
+            PackageError::Manifest { source, .. }
+                if matches!(*source, cabin_manifest::ManifestError::TooLarge { .. })
+        );
+
+        dir.child("cabin.toml")
+            .write_str(&format!("{text}a"))
+            .unwrap();
+        assert_matches!(
+            cabin_manifest::load_manifest(&path),
+            Err(cabin_manifest::ManifestError::TooLarge { .. })
         );
     }
 
