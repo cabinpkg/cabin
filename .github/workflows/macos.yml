@@ -3,18 +3,15 @@ name: macOS
 # rust.yml's macOS leg is paused while GitHub's hosted macOS runners are
 # short of capacity: https://github.com/orgs/community/discussions/211885
 # Until it resumes, main's tests run there once a day, and pull requests
-# that change the paths below, which hold most of the platform-specific
-# code, run on GetMac.
+# that change the crates below, which depend most on the platform, run
+# on GetMac.
 #
 # Never make this a required check: when GetMac's minutes for the month
 # are used up, its jobs wait instead of failing.
 on:
   pull_request:
     paths:
-      - "crates/cabin-build/**"
       - "crates/cabin-build-script/**"
-      - "crates/cabin-core/src/compiler/**"
-      - "crates/cabin-driver/**"
       - "crates/cabin-sandbox/**"
       - "crates/cabin-toolchain/**"
       - ".github/workflows/macos.yml"
