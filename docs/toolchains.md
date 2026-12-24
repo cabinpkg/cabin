@@ -604,19 +604,21 @@ an input:
 
 `cabin build` regenerates `build.ninja` and `compile_commands.json` from the current manifest /
 config / toolchain inputs every time it runs, rewriting each only when its contents change so an
-unchanged file keeps its modification time.  Direct `ninja -C <build-dir>/<profile>` invocations
-do *not* re-read `cabin.toml`, `.cabin/config.toml`, or the environment - Ninja rebuilds an output
-only when the command line, an explicit input, the depfile, or the output path changes, or when
+unchanged file keeps its modification time.  Direct `ninja -C <build-dir>/<profile>` invocations do
+*not* re-read `cabin.toml`, `.cabin/config.toml`, or the environment - Ninja rebuilds an output only
+when the command line, an explicit input, the depfile, or the output path changes, or when
 `cabin-toolchain.json` beside `build.ninja` does.  Every edge depends on that file, which records
-each detected compiler's and the archiver's family, version, `--version` line, and target (the
-build machine's too, under `--target` with build dependencies or a build script), and the
-`INCLUDE` and `LIB` search paths the build runs with, and which `cabin build` rewrites only when
-one of them changes:
-a compiler whose reported version changes rebuilds everything, even at the same path, and so does
-an `INCLUDE` or `LIB` naming other directories, which `cl`, `clang-cl`, and `link` search for
-what no command line names.  Run `cabin build` after manifest, config, or toolchain
-edits so the fingerprint and the generated commands reflect the new inputs; running Ninja directly
-against a stale `build.ninja` is intentionally supported (it's how IDEs and editor watchers
+each detected compiler's and the archiver's family, version, `--version` line, and target (the build
+machine's too, under `--target` with build dependencies or a build script).  It also records the
+variables below, through which a tool takes what no command line names.  `cabin build` rewrites it
+only when something it records changes: a compiler whose reported version changes rebuilds
+everything, even at the same path, and so does a new value of `INCLUDE`, `EXTERNAL_INCLUDE`, `LIB`,
+`CL`, `_CL_`, `LINK`, or `_LINK_`, which `cl`, `clang-cl`, or `link` read, or of `CPATH`,
+`C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`, `OBJC_INCLUDE_PATH`, `LIBRARY_PATH`, `SDKROOT`, or
+`MACOSX_DEPLOYMENT_TARGET`, which GCC or Clang read.  A new value of another variable, such as
+`SOURCE_DATE_EPOCH`, does not rewrite the file.  Run `cabin build` after manifest, config, or
+toolchain edits so the fingerprint and the generated commands reflect the new inputs; running Ninja
+directly against a stale `build.ninja` is intentionally supported (it's how IDEs and editor watchers
 re-invoke the incremental build) but does not pick up Cabin-level changes.
 
 ### Paths Ninja cannot spell
