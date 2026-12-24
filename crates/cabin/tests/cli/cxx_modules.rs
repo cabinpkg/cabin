@@ -26,7 +26,7 @@ pub(super) fn module_compilers() -> Vec<[&'static str; 2]> {
     };
     let found = KNOWN.into_iter().filter(usable);
     let mut compilers: Vec<_> = found.map(|[cc, cxx, _]| [cc, cxx]).collect();
-    if cfg!(windows) && msvc_modules() {
+    if cfg!(windows) && msvc_modules(34) {
         compilers.insert(0, ["cl", "cl"]);
     }
     eprintln!("named module compilers: {compilers:?}");
@@ -37,7 +37,8 @@ fn native_msvc_required() -> bool {
     std::env::var("REQUIRE_NATIVE_MSVC_MODULES").as_deref() == Ok("true")
 }
 
-fn msvc_modules() -> bool {
+/// Whether `cl.exe` is at least version 19 with this minor version.
+pub(super) fn msvc_modules(minor: u32) -> bool {
     // The required run must build with Cabin's discovery even when the
     // developer shell has a different cl on PATH.
     native_msvc_required()
@@ -45,10 +46,10 @@ fn msvc_modules() -> bool {
             .ok()
             .or_else(|| cabin_toolchain::msvc_tool_path("cl"))
             .as_deref()
-            .is_some_and(msvc_module_toolset)
+            .is_some_and(|cl| msvc_module_toolset(cl, minor))
 }
 
-fn msvc_module_toolset(cl: &Path) -> bool {
+fn msvc_module_toolset(cl: &Path, minor: u32) -> bool {
     let output = Command::new(cl).arg("--version").output().unwrap();
     let banner = String::from_utf8_lossy(&output.stderr);
     eprintln!("{banner}");
@@ -56,7 +57,7 @@ fn msvc_module_toolset(cl: &Path) -> bool {
     compiler.kind == cabin_core::CompilerKind::Msvc
         && compiler
             .version
-            .is_some_and(|v| (v.major, v.minor) >= (19, Some(34)))
+            .is_some_and(|v| (v.major, v.minor) >= (19, Some(minor)))
 }
 
 pub(super) fn module_cabin(cxx: &str) -> Command {
@@ -202,7 +203,10 @@ fn modules_build_rebuild_and_check_across_packages() {
         let compiler = &commands[0]["arguments"][0];
         eprintln!("cross-package module compiler: {compiler}");
         if cxx == "cl" {
-            assert!(msvc_module_toolset(Path::new(compiler.as_str().unwrap())));
+            assert!(msvc_module_toolset(
+                Path::new(compiler.as_str().unwrap()),
+                34
+            ));
         }
         cabin_in("build", &["-v", "build"])
             .success()
@@ -237,7 +241,7 @@ fn modules_build_rebuild_and_check_across_packages() {
 #[cfg(windows)]
 #[test]
 fn msvc_rescans_imports_and_builds_internal_partitions() {
-    if !msvc_modules() {
+    if !msvc_modules(34) {
         eprintln!("skipping: no supported MSVC toolset");
         return;
     }

@@ -2552,6 +2552,8 @@ mod c_language;
 mod clang_cl_modules;
 #[path = "cli/cxx_modules.rs"]
 mod cxx_modules;
+#[path = "cli/msvc_import_std.rs"]
+mod msvc_import_std;
 
 #[path = "cli/language_standards.rs"]
 mod language_standards;

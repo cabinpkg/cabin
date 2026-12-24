@@ -850,7 +850,9 @@ fn import_std_ignores_settings_that_a_module_need_not_share() {
         scan_compiler: None,
     });
     req.std_module = |_, compile, _| {
-        let command = cabin_driver::lower::gnu_probe_argv(compile).join(" ");
+        let command = cabin_driver::lower::probe_argv(Dialect::GnuLike, compile)
+            .unwrap()
+            .join(" ");
         Ok(cabin_driver::std_module::StdModule {
             identity: cabin_core::Checksum::of_bytes(command.as_bytes()),
             source: "/llvm/std.cppm".into(),
