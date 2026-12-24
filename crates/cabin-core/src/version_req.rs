@@ -4,6 +4,8 @@
 //! lists.  Cabin manifests and index entries follow the
 //! npm-flavored form where space and comma are both accepted.
 
+use vstd::prelude::*;
+
 /// Parse `raw` as a `SemVer` requirement, accepting either comma-
 /// or space-separated comparator lists.  Bare operators (`>= 1.2`)
 /// are rejoined with their version.  The error is the one for `raw`
@@ -52,6 +54,22 @@ pub(crate) fn normalize(input: &str) -> String {
     comparators.join(", ")
 }
 
+verus! {
+
+/// The leftmost component that is not zero, raised by one, with zeros
+/// behind it. One at its ceiling carries into the next.
+pub open spec fn bumped(major: u64, minor: u64, patch: u64) -> Option<(u64, u64, u64)> {
+    if major > 0 {
+        if major < u64::MAX { Some(((major + 1) as u64, 0, 0)) } else { None }
+    } else if minor > 0 {
+        if minor < u64::MAX { Some((0, (minor + 1) as u64, 0)) } else { Some((1, 0, 0)) }
+    } else if patch < u64::MAX {
+        Some((0, 0, (patch + 1) as u64))
+    } else {
+        Some((0, 1, 0))
+    }
+}
+
 /// The exclusive upper bound of a caret (`^`) requirement, given a
 /// fully specified `(major, minor, patch)`: bump the leftmost
 /// non-zero segment and zero out everything to its right, per the
@@ -75,9 +93,12 @@ pub(crate) fn normalize(input: &str) -> String {
 /// `^0.0.MAX` ⇒ `Some((0, 1, 0))`), so the saturated major is the
 /// only `None` case.
 #[must_use]
-pub fn caret_upper_bound(major: u64, minor: u64, patch: u64) -> Option<(u64, u64, u64)> {
+pub fn caret_upper_bound(major: u64, minor: u64, patch: u64) -> (bound: Option<(u64, u64, u64)>)
+    ensures bound == bumped(major, minor, patch),
+{
     if major > 0 {
-        major.checked_add(1).map(|m| (m, 0, 0))
+        let m = major.checked_add(1)?;
+        Some((m, 0, 0))
     } else if minor > 0 {
         Some(match minor.checked_add(1) {
             Some(m) => (0, m, 0),
@@ -90,6 +111,8 @@ pub fn caret_upper_bound(major: u64, minor: u64, patch: u64) -> Option<(u64, u64
         })
     }
 }
+
+} // verus!
 
 #[cfg(test)]
 mod tests {

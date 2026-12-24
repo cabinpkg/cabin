@@ -54,6 +54,10 @@
 use pubgrub::Ranges;
 use semver::{BuildMetadata, Comparator, Op, Prerelease, Version, VersionReq};
 
+#[vstd::prelude::verus_verify]
+mod span;
+use span::{Edge, Operator, Span, span};
+
 /// Build a [`Version`] from its parts using the empty build-metadata tag.
 fn version(major: u64, minor: u64, patch: u64, pre: Prerelease) -> Version {
     Version {
@@ -183,209 +187,35 @@ pub(crate) fn req_to_range(req: &VersionReq) -> Result<Ranges<Version>, RangeCon
 /// the constraint into an unconstrained dependency.  The caller
 /// surfaces the `None` as a [`RangeConversionError`] instead.
 fn comparator_to_range(cmp: &Comparator) -> Option<Ranges<Version>> {
-    Some(match cmp.op {
-        Op::Exact | Op::Wildcard => exact_range(cmp),
-        Op::Greater => greater_range(cmp),
-        Op::GreaterEq => greater_eq_range(cmp),
-        Op::Less => less_range(cmp),
-        Op::LessEq => less_eq_range(cmp),
-        Op::Tilde => tilde_range(cmp),
-        Op::Caret => caret_range(cmp),
+    let op = match cmp.op {
+        Op::Exact | Op::Wildcard => Operator::Exact,
+        Op::Greater => Operator::Greater,
+        Op::GreaterEq => Operator::GreaterEq,
+        Op::Less => Operator::Less,
+        Op::LessEq => Operator::LessEq,
+        Op::Tilde => Operator::Tilde,
+        Op::Caret => Operator::Caret,
         _ => return None,
+    };
+    // `None` past the last version there can be.
+    let bound = |edge| match edge {
+        Edge::Release(major, minor, patch) => Some(version(major, minor, patch, Prerelease::EMPTY)),
+        Edge::Named(major, minor, patch) => Some(version(major, minor, patch, cmp.pre.clone())),
+        Edge::Past(major, minor, patch) => {
+            just_above_all_builds(&version(major, minor, patch, cmp.pre.clone()))
+        }
+    };
+    let from = |low| bound(low).map_or_else(Ranges::empty, Ranges::higher_than);
+    let below = |high| bound(high).map_or_else(Ranges::full, Ranges::strictly_lower_than);
+    // The parser gives only a full version a pre-release tag, as `span` asks.
+    let tagged = !cmp.pre.is_empty();
+    Some(match span(op, cmp.major, cmp.minor, cmp.patch, tagged) {
+        Span::All => Ranges::full(),
+        Span::Nothing => Ranges::empty(),
+        Span::From(low) => from(low),
+        Span::Below(high) => below(high),
+        Span::Between(low, high) => from(low).intersection(&below(high)),
     })
-}
-
-fn exact_range(cmp: &Comparator) -> Ranges<Version> {
-    match (cmp.minor, cmp.patch) {
-        // `=I.J.K` covers the named version *and its build-metadata
-        // variants* (`matches` ignores build metadata), so the range
-        // is the closed-open interval up to the synthetic successor
-        // rather than a singleton that would exclude `I.J.K+meta`.
-        (Some(minor), Some(patch)) => {
-            let exact = version(cmp.major, minor, patch, cmp.pre.clone());
-            let upper = just_above_all_builds(&exact);
-            between_or_unbounded(exact, upper)
-        }
-        // `=I.J` ≡ `[I.J.0, I.(J+1).0)`; the next-series bound carries
-        // past a `u64`-ceiling component instead of saturating.
-        (Some(minor), None) => between_or_unbounded(
-            version(cmp.major, minor, 0, Prerelease::EMPTY),
-            next_minor_series(cmp.major, minor),
-        ),
-        // `=I` ≡ `[I.0.0, (I+1).0.0)`.
-        (None, _) => between_or_unbounded(
-            version(cmp.major, 0, 0, Prerelease::EMPTY),
-            next_major_series(cmp.major),
-        ),
-    }
-}
-
-fn greater_range(cmp: &Comparator) -> Ranges<Version> {
-    match (cmp.minor, cmp.patch) {
-        // `>I.J.K` excludes the named version's build-metadata
-        // variants too (they compare equal under `matches`), so the
-        // bound is the synthetic successor, not the bare version
-        // (which sorts below its own builds).
-        (Some(minor), Some(patch)) => {
-            let exact = version(cmp.major, minor, patch, cmp.pre.clone());
-            higher_than_or_empty(just_above_all_builds(&exact))
-        }
-        // `>I.J` excludes the whole `I.J` series, i.e. `>= I.(J+1).0`.
-        (Some(minor), None) => higher_than_or_empty(next_minor_series(cmp.major, minor)),
-        // `>I` excludes the whole `I` major series, i.e. `>= (I+1).0.0`.
-        (None, _) => higher_than_or_empty(next_major_series(cmp.major)),
-    }
-}
-
-fn greater_eq_range(cmp: &Comparator) -> Ranges<Version> {
-    match (cmp.minor, cmp.patch) {
-        (Some(minor), Some(patch)) => {
-            Ranges::higher_than(version(cmp.major, minor, patch, cmp.pre.clone()))
-        }
-        (Some(minor), None) => Ranges::higher_than(version(cmp.major, minor, 0, Prerelease::EMPTY)),
-        (None, _) => Ranges::higher_than(version(cmp.major, 0, 0, Prerelease::EMPTY)),
-    }
-}
-
-fn less_range(cmp: &Comparator) -> Ranges<Version> {
-    match (cmp.minor, cmp.patch) {
-        (Some(minor), Some(patch)) => {
-            Ranges::strictly_lower_than(version(cmp.major, minor, patch, cmp.pre.clone()))
-        }
-        (Some(minor), None) => {
-            Ranges::strictly_lower_than(version(cmp.major, minor, 0, Prerelease::EMPTY))
-        }
-        (None, _) => Ranges::strictly_lower_than(version(cmp.major, 0, 0, Prerelease::EMPTY)),
-    }
-}
-
-fn less_eq_range(cmp: &Comparator) -> Ranges<Version> {
-    match (cmp.minor, cmp.patch) {
-        // `<=I.J.K` includes the named version's build-metadata
-        // variants (equal under `matches`), so the range runs up to
-        // the synthetic successor exclusively.
-        (Some(minor), Some(patch)) => {
-            let exact = version(cmp.major, minor, patch, cmp.pre.clone());
-            strictly_lower_than_or_full(just_above_all_builds(&exact))
-        }
-        // `<=I.J` includes the whole `I.J` series, i.e. `< I.(J+1).0`.
-        (Some(minor), None) => strictly_lower_than_or_full(next_minor_series(cmp.major, minor)),
-        // `<=I` includes the whole `I` major series, i.e. `< (I+1).0.0`.
-        (None, _) => strictly_lower_than_or_full(next_major_series(cmp.major)),
-    }
-}
-
-fn tilde_range(cmp: &Comparator) -> Ranges<Version> {
-    // `~I.J.K` = `>=I.J.K, <I.(J+1).0`
-    // `~I.J` = `=I.J`
-    // `~I` = `=I`
-    match (cmp.minor, cmp.patch) {
-        (Some(minor), Some(patch)) => between_or_unbounded(
-            version(cmp.major, minor, patch, cmp.pre.clone()),
-            next_minor_series(cmp.major, minor),
-        ),
-        _ => exact_range(cmp),
-    }
-}
-
-fn caret_range(cmp: &Comparator) -> Ranges<Version> {
-    // `^I.J.K` (I>0) = `>=I.J.K, <(I+1).0.0`
-    // `^0.J.K` (J>0) = `>=0.J.K, <0.(J+1).0`
-    // `^0.0.K` = `=0.0.K`
-    // `^I.J` (I>0 or J>0) = `^I.J.0`
-    // `^0.0` = `=0.0`
-    // `^I` = `=I`
-    let major = cmp.major;
-    let Some(minor) = cmp.minor else {
-        return exact_range(cmp);
-    };
-    let Some(patch) = cmp.patch else {
-        return if major > 0 || minor > 0 {
-            between_or_unbounded(
-                version(major, minor, 0, Prerelease::EMPTY),
-                upper_caret(major, minor, 0),
-            )
-        } else {
-            exact_range(cmp)
-        };
-    };
-    if major == 0 && minor == 0 && patch == 0 && cmp.pre.is_empty() {
-        // `^0.0.0` covers `0.0.0` and its build-metadata variants,
-        // like the exact form.
-        let exact = version(0, 0, 0, Prerelease::EMPTY);
-        let upper = just_above_all_builds(&exact);
-        return between_or_unbounded(exact, upper);
-    }
-    between_or_unbounded(
-        version(major, minor, patch, cmp.pre.clone()),
-        upper_caret(major, minor, patch),
-    )
-}
-
-/// Compute the (exclusive) upper bound of a caret requirement
-/// per semver's "first nonzero component" rule, as a [`Version`].
-/// The bump itself is the shared
-/// [`cabin_core::version_req::caret_upper_bound`] kernel so the
-/// resolver and `cabin-system-deps` agree on the zero-major /
-/// zero-minor cases.  `None` when the major is at the `u64` ceiling
-/// and no representable upper bound exists - see
-/// [`between_or_unbounded`].
-fn upper_caret(major: u64, minor: u64, patch: u64) -> Option<Version> {
-    cabin_core::version_req::caret_upper_bound(major, minor, patch)
-        .map(|(major, minor, patch)| version(major, minor, patch, Prerelease::EMPTY))
-}
-
-/// The exclusive start of the next minor series, `major.(minor+1).0`,
-/// carrying a minor at the `u64` ceiling into the next major
-/// (`I.MAX` ⇒ `(I+1).0.0`).  `None` when the major is also saturated,
-/// so no representable version sits above the `major.minor` series.
-fn next_minor_series(major: u64, minor: u64) -> Option<Version> {
-    match minor.checked_add(1) {
-        Some(m) => Some(version(major, m, 0, Prerelease::EMPTY)),
-        None => next_major_series(major),
-    }
-}
-
-/// The exclusive start of the next major series - `(major+1).0.0`.
-/// `None` when the major is at the `u64` ceiling.
-fn next_major_series(major: u64) -> Option<Version> {
-    major
-        .checked_add(1)
-        .map(|m| version(m, 0, 0, Prerelease::EMPTY))
-}
-
-/// A closed-open interval `[lower, upper)`, or the open-above range
-/// `[lower, ∞)` when `upper` is not representable - a series bound
-/// past the `u64` ceiling (`=MAX`, `~MAX.MAX.K`, `^MAX.J.K`).  Every
-/// version at or above such a `lower` lies in the requirement's series,
-/// so dropping the unrepresentable upper is exact, whereas the empty
-/// interval saturation would produce is wrong.
-fn between_or_unbounded(lower: Version, upper: Option<Version>) -> Ranges<Version> {
-    match upper {
-        Some(upper) => Ranges::between(lower, upper),
-        None => Ranges::higher_than(lower),
-    }
-}
-
-/// The open-above range `[lower, ∞)`, or the empty range when `lower`
-/// is not representable.  A strict lower bound past the `u64` ceiling
-/// (`>MAX`, `>MAX.MAX`) has no version above it, so the requirement is
-/// unsatisfiable.
-fn higher_than_or_empty(lower: Option<Version>) -> Ranges<Version> {
-    match lower {
-        Some(lower) => Ranges::higher_than(lower),
-        None => Ranges::empty(),
-    }
-}
-
-/// The open-below range `(-∞, upper)`, or the full range when `upper`
-/// is not representable.  An inclusive upper bound past the `u64`
-/// ceiling (`<=MAX`, `<=MAX.MAX`) admits every version.
-fn strictly_lower_than_or_full(upper: Option<Version>) -> Ranges<Version> {
-    match upper {
-        Some(upper) => Ranges::strictly_lower_than(upper),
-        None => Ranges::full(),
-    }
 }
 
 #[cfg(test)]
@@ -573,9 +403,9 @@ mod tests {
 
     #[test]
     fn caret_major_only_and_full_agree_at_u64_ceiling() {
-        // `^MAX` ≡ `^MAX.0.0` per semver.  `^MAX` routes through
-        // `exact_range`, `^MAX.0.0` through the caret kernel; both must
-        // stay open above.
+        // `^MAX` ≡ `^MAX.0.0` per semver.  `^MAX` ends with its major
+        // series, `^MAX.0.0` at `caret_upper_bound`; both must stay open
+        // above.
         let max = u64::MAX;
         let major_only = req_to_range(&req(&format!("^{max}"))).unwrap();
         let full = req_to_range(&req(&format!("^{max}.0.0"))).unwrap();
@@ -897,6 +727,42 @@ mod tests {
         let range = req_to_range(&req(">=1.0.0, <2.0.0")).unwrap();
         assert!(range.contains(&ver("1.5.0-alpha")));
         assert!(!req(">=1.0.0, <2.0.0").matches(&ver("1.5.0-alpha")));
+    }
+
+    /// The proof of `span` is about releases, so it does not notice when
+    /// a bound loses its pre-release tag.
+    #[test]
+    fn bounds_keep_the_tag_they_name() {
+        assert_matches(
+            "<1.2.3-beta",
+            &[
+                ("1.2.2", true),
+                ("1.2.3-alpha", true),
+                ("1.2.3-beta", false),
+                ("1.2.3-rc", false),
+                ("1.2.3", false),
+            ],
+        );
+        assert_matches(
+            ">1.2.3-beta",
+            &[
+                ("1.2.3-alpha", false),
+                ("1.2.3-beta", false),
+                ("1.2.3-beta+build", false),
+                ("1.2.3-rc", true),
+                ("1.2.3", true),
+            ],
+        );
+        assert_matches(
+            "~1.2.3-beta",
+            &[
+                ("1.2.3-alpha", false),
+                ("1.2.3-beta", true),
+                ("1.2.3-rc", true),
+                ("1.2.9", true),
+                ("1.3.0", false),
+            ],
+        );
     }
 
     /// An exact requirement carrying a pre-release tag excludes the
