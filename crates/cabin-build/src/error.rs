@@ -335,6 +335,11 @@ pub enum BuildError {
         reason: &'static str,
     },
 
+    #[error(
+        "cannot find the header `{header}` of a header unit of `{target}` in its include directories or those in `INCLUDE`"
+    )]
+    HeaderUnitMissing { header: String, target: String },
+
     #[error("header unit dependency cycle for `{source_path}` ({}). Check `header-units`.", format_cycle(.cycle))]
     HeaderUnitCycle {
         source_path: Utf8PathBuf,

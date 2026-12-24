@@ -419,8 +419,8 @@ pub(super) open spec fn scanned(
         headers: units.last().headers,
     })
     &&& units.last().headers@ == match compile.header_map {
-        Some(map) => map.rows@,
-        None => seq![],
+        Some(map) if modules.format is Gcc => map.rows@,
+        _ => seq![],
     }
     &&& scan.description@ == "SCAN "@ + path_text(compile.object)
     &&& same_arguments(scan.arguments, compile.arguments)
@@ -555,8 +555,10 @@ pub(super) fn module_scan(
             scan, modules, depfile, report, *support),
 {
     let headers = match &compile.header_map {
-        Some(map) => copy_rows(&map.rows),
-        None => Vec::new(),
+        Some(map) if matches!(modules.format, cabin_driver::ModuleFormat::Gcc) => {
+            copy_rows(&map.rows)
+        }
+        _ => Vec::new(),
     };
     units.push(CollateUnit {
         headers,

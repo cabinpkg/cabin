@@ -3,20 +3,35 @@
 use cabin_core::{CompilerKind, parse_cxx_version_output};
 
 use super::build_gc::write;
-use super::cxx_modules::compile_commands;
+use super::cxx_modules::{compile_commands, module_cabin, msvc_modules};
+use super::standard_compat::flat_contains;
 use super::*;
 
 fn required(variable: &str) -> bool {
     std::env::var(variable).as_deref() == Ok("true")
 }
 
+/// The MSVC that Cabin finds by itself.
+const MSVC: &str = "cl";
+
+fn is_msvc(driver: &Path) -> bool {
+    driver == Path::new(MSVC)
+}
+
 fn banner(driver: &Path) -> String {
+    if is_msvc(driver) {
+        return "MSVC".to_owned();
+    }
     let version = Command::new(driver).arg("--version").output().unwrap();
     String::from_utf8(version.stdout).unwrap()
 }
 
 fn is_gcc(driver: &Path) -> bool {
     parse_cxx_version_output(&banner(driver)).kind == CompilerKind::Gcc
+}
+
+fn is_clang(driver: &Path) -> bool {
+    parse_cxx_version_output(&banner(driver)).kind == CompilerKind::Clang
 }
 
 fn same_file(one: &Path, other: &Path) -> bool {
@@ -84,8 +99,14 @@ fn compilers() -> Vec<PathBuf> {
             found(CompilerKind::AppleClang),
             "this job requires Apple Clang 21+"
         );
-    } else if drivers.is_empty() {
-        eprintln!("skipping header units without GCC 15+, LLVM Clang 18+ or Apple Clang 21+");
+    }
+    if cfg!(windows) && msvc_modules(44) {
+        drivers.push(MSVC.into());
+    }
+    if drivers.is_empty() {
+        eprintln!(
+            "skipping header units without GCC 15+, LLVM Clang 18+, Apple Clang 21+ or MSVC 19.44+"
+        );
     }
     drivers
 }
@@ -94,9 +115,9 @@ fn compilers() -> Vec<PathBuf> {
 const MINGW: &str = "x86_64-w64-mingw32";
 
 /// The directory `run` builds in, which holds that of the profile.
-fn build_dir(dir: &Path) -> PathBuf {
+fn build_dir(dir: &Path, driver: &Path) -> PathBuf {
     let build = dir.join("build");
-    if cfg!(windows) {
+    if cfg!(windows) && is_gcc(driver) {
         build.join(".targets").join(MINGW)
     } else {
         build
@@ -104,7 +125,18 @@ fn build_dir(dir: &Path) -> PathBuf {
 }
 
 fn run(dir: &Path, driver: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
-    let mut cabin = cabin();
+    let mut cabin = if is_msvc(driver) {
+        let mut cabin = module_cabin(MSVC);
+        cabin.env("CXXFLAGS", "/W4 /WX");
+        cabin
+    } else {
+        let mut cabin = cabin();
+        cabin.env("CXX", driver).env(
+            "CXXFLAGS",
+            "-Werror -Wno-experimental-header-units -Wno-pragma-system-header-outside-header",
+        );
+        cabin
+    };
     // Started through Homebrew's `opt` link, clang-tidy 20 misses the
     // configuration file that names the SDK, and without an SDK it sets a
     // module option that the compiler left off.
@@ -115,7 +147,8 @@ fn run(dir: &Path, driver: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
         cabin.env("SDKROOT", sdk.trim());
     }
     // One build cannot mix it with the MSVC that Cabin takes for scripts.
-    if cfg!(windows) {
+    let mingw = cfg!(windows) && is_gcc(driver);
+    if mingw {
         cabin
             .env("HOST_CXX", driver)
             .env("HOST_CC", driver.with_file_name("gcc.exe"))
@@ -123,14 +156,9 @@ fn run(dir: &Path, driver: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
     }
     cabin
         .current_dir(dir)
-        .env("CXX", driver)
-        .env(
-            "CXXFLAGS",
-            "-Werror -Wno-experimental-header-units -Wno-pragma-system-header-outside-header",
-        )
         .args(args)
         .args(["--build-dir", "build"])
-        .args(if cfg!(windows) && !args.contains(&"clean") {
+        .args(if mingw && !args.contains(&"clean") {
             &["--target", MINGW][..]
         } else {
             &[]
@@ -198,20 +226,20 @@ inline int angle() { return nested() + 1; }
 "#,
     );
     write(dir, "second/angle.hpp", "#error wrong search order\n");
-    let main = r#"#define CUSTOM
+    let main = r#"#include <stdio.h>
+#define CUSTOM
 import "local.hpp";
 import "../two/alias.hpp";
 import <angle.hpp>;
-extern "C" int printf(const char*, ...);
 extern "C" int plain();
 int two();
 int text();
 int main() { printf("%d\n", VALUE + angle() + two() + text() + plain()); }
 "#;
-    // GCC finds a unit by the path of its header, not by its file.
+    // Clang alone finds a unit by the file of its header, not by the path.
     let alias = "import \"../two/alias.hpp\";\n";
     assert!(main.contains(alias));
-    let main = if is_gcc(driver) {
+    let main = if is_gcc(driver) || is_msvc(driver) {
         main.replace(alias, "")
     } else {
         main.to_owned()
@@ -247,7 +275,7 @@ fn quote_and_angle_imports_share_only_the_same_header_and_configuration() {
     require_c_and_cxx_build_tools();
     for driver in compilers() {
         let tmp = TempDir::new().unwrap();
-        let gcc = is_gcc(&driver);
+        let (gcc, msvc) = (is_gcc(&driver), is_msvc(&driver));
         let dir = &tmp
             .path()
             .join(if gcc { "header-units" } else { "header units" });
@@ -257,7 +285,7 @@ fn quote_and_angle_imports_share_only_the_same_header_and_configuration() {
         program("42");
         cabin_in(&["-v", "build"]).stdout(predicate::str::contains("ninja: no work to do."));
 
-        let db = compile_commands(&build_dir(dir));
+        let db = compile_commands(&build_dir(dir, &driver));
         let modules = |source: &str| {
             let entry = db
                 .iter()
@@ -272,6 +300,11 @@ fn quote_and_angle_imports_share_only_the_same_header_and_configuration() {
                 } else if let Some(map) = word.strip_prefix("-fmodule-mapper=") {
                     let map = fs::read_to_string(map).unwrap();
                     units.extend(map.lines().map(|row| row.split_once(' ').unwrap().1.into()));
+                } else if msvc && word.ends_with(".headers") {
+                    let map = fs::read_to_string(word.strip_prefix('@').unwrap()).unwrap();
+                    let row =
+                        |row: &str| row.trim_end_matches('"').split_once('=').unwrap().1.into();
+                    units.extend(map.lines().map(row));
                 }
             }
             // A header can have a row for more than one spelling.
@@ -280,8 +313,8 @@ fn quote_and_angle_imports_share_only_the_same_header_and_configuration() {
         };
         let one = modules("main.cc");
         let two = modules("value.cc");
-        // GCC's map also has the unit that `angle.hpp` imports.
-        let count = if gcc { 3 } else { 2 };
+        // A map also has the unit that `angle.hpp` imports.
+        let count = if gcc || msvc { 3 } else { 2 };
         assert_eq!((one.len(), two.len()), (count, count));
         let unit = |units: &[PathBuf], header: &str| {
             let named = |unit: &&PathBuf| unit.to_str().unwrap().contains(header);
@@ -329,6 +362,7 @@ fn quote_and_angle_imports_share_only_the_same_header_and_configuration() {
 #[test]
 fn system_header_search_uses_the_compiler_and_tracks_its_result() {
     require_cxx_build_tools();
+    // `=` in a source does not affect the paths of the units it reads.
     for driver in compilers() {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path();
@@ -342,25 +376,39 @@ cxxflags = ['-isystemROOT/c', '-fstack-usage', '-w']
 
 [target.search]
 type = "executable"
-sources = ["main.cc"]
+sources = ["main=1.cc"]
 include-dirs = ["a", "b"]
 
 [target.search.header-units]
-"main.cc" = ["@system/vector", "@system/offset.h", "@system/raw.h"]
+"main=1.cc" = ["@system/vector", "@system/offset.h", "@system/raw.h"]
 "#
         .replace("ROOT", dir.to_str().unwrap());
+        let manifest = if is_msvc(&driver) {
+            let gnu = "'-isystem";
+            assert!(manifest.contains(gnu));
+            manifest
+                .replace(gnu, "'/external:W0', '/external:I")
+                .replace(", '-fstack-usage', '-w'", "")
+        } else {
+            manifest
+        };
         write(dir, "cabin.toml", &manifest);
-        write(dir, "c/raw.h", "#define RAW 100\n");
+        // The importer's warning options do not apply to a system header.
+        write(
+            dir,
+            "c/raw.h",
+            "#define RAW 100\ninline void raw() { int unused; }\n",
+        );
         write(dir, "c/offset.h", "#error wrong search order\n");
         write(dir, "a/base.h", "#define OFFSET 42\n");
         write(dir, "b/offset.h", "#define OFFSET 51\n");
         write(
             dir,
-            "main.cc",
-            r#"import <vector>;
+            "main=1.cc",
+            r#"#include <stdio.h>
+import <vector>;
 import <offset.h>;
 import <raw.h>;
-extern "C" int printf(const char*, ...);
 int main() { printf("%d\n", std::vector<int>{OFFSET + RAW}.front()); }
 "#,
         );
@@ -442,32 +490,33 @@ fn the_compiler_checks_the_selected_file_and_cabin_the_import_edges() {
             "{MANIFEST}\"first/nested.hpp\" = [\"first/angle.hpp\"]\n"
         ));
         assert!(
-            cycle.contains("dependency cycle")
-                && cycle.contains("first/angle.hpp -> first/nested.hpp -> first/angle.hpp"),
+            flat_contains(&cycle, "dependency cycle")
+                && flat_contains(
+                    &cycle,
+                    "first/angle.hpp -> first/nested.hpp -> first/angle.hpp"
+                ),
             "{cycle}"
         );
         let (headers, reason): (&[&str], _) = if gcc {
             (&["a b.hpp", "é.hpp"], "only ASCII characters")
         } else {
-            (&["a=b.hpp"], "a module name")
+            (&["a=b.hpp"], "`=` separates")
         };
         for header in headers {
             let refused = fail(&MANIFEST.replace("nested.hpp", header));
             assert!(
-                refused.contains(header) && refused.contains(reason),
+                flat_contains(&refused, header) && flat_contains(&refused, reason),
                 "{refused}"
             );
         }
         let standard = fail(&MANIFEST.replace("c++20", "c++17"));
         assert!(
-            standard.contains("c++20") && standard.contains("header units"),
+            standard.contains("c++20") && flat_contains(&standard, "header units"),
             "{standard}"
         );
     }
 }
 
-/// MSVC, the default on Windows, builds no header units.
-#[cfg(unix)]
 #[test]
 fn check_skips_private_header_units_in_dependencies() {
     require_cxx_build_tools();
@@ -543,16 +592,17 @@ fn generated_unit_precedes_named_module_scan() {
         } else {
             "clang-scan-deps"
         };
-        let clang = parse_cxx_version_output(&banner(driver)).kind == CompilerKind::Clang;
-        is_gcc(driver) || (clang && driver.with_file_name(scanner).is_file())
+        is_gcc(driver)
+            || is_msvc(driver)
+            || (is_clang(driver) && driver.with_file_name(scanner).is_file())
     });
     assert!(
-        !required("REQUIRE_CLANG_HEADER_UNITS") || drivers.iter().any(|driver| !is_gcc(driver)),
+        !required("REQUIRE_CLANG_HEADER_UNITS") || drivers.iter().any(|driver| is_clang(driver)),
         "this job requires LLVM Clang 18+ with clang-scan-deps"
     );
     if drivers.is_empty() {
         eprintln!(
-            "skipping generated header unit in a named module without GCC, or LLVM Clang and its scanner"
+            "skipping generated header unit in a named module without GCC, MSVC, or LLVM Clang and its scanner"
         );
     }
     for driver in drivers {

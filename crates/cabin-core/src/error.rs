@@ -100,12 +100,12 @@ pub enum ValidationError {
     UnknownHeaderUnitImporter { target: String, path: String },
 
     #[error(
-        "target {target:?} lists header imports for the C++ module interface {path:?}. Clang cannot load two compiled forms of one header, and an interface passes its own to every importer. Use `#include` in the interface's global module fragment"
+        "target {target:?} lists header imports for the C++ module interface {path:?}. Not every compiler can load two compiled forms of one header, and an interface passes its own to every importer. Use `#include` in the interface's global module fragment"
     )]
     HeaderUnitsInModuleInterface { target: String, path: String },
 
     #[error(
-        "target {target:?} lists header imports for {path:?}, which compiles after `cxx-pch`. Clang cannot import a header whose text the precompiled header already includes. Add the source to `pch-exclude`"
+        "target {target:?} lists header imports for {path:?}, which compiles after `cxx-pch`. Not every compiler can import a header whose text the precompiled header already includes. Add the source to `pch-exclude`"
     )]
     HeaderUnitsAfterPrecompiledHeader { target: String, path: String },
 

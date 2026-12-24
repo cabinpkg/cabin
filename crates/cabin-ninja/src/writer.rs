@@ -125,7 +125,7 @@ pub fn write_build_ninja(
             &compile.header_map,
             matches!(compile.mode, CompileMode::Scan { .. }),
         ) {
-            files.push((&map.file, map.text().into()));
+            files.push((&map.file, map.text(graph.dialect).into()));
         }
         for (file, text) in files {
             let file = file.as_std_path();

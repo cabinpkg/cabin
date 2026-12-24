@@ -123,7 +123,7 @@ LLVM Clang release as `clang-tidy` for both `cabin build` and `cabin tidy`. This
 applies when using `clang-cl` on Windows. With `cl.exe`,
 Cabin names the target that needs modules and stops before writing the database
 because `clang-tidy` cannot read MSVC compiled module interfaces.  It also stops when a target
-imports [header units](targets.md#header-units) and the compiler is GCC.
+imports [header units](targets.md#header-units) and the compiler is GCC or MSVC.
 
 Strict checks can also report the library's own sources behind `import std;`. Leave them out in
 `.clang-tidy` with `ExcludeHeaderFilterRegex: '/libc\+\+/v1/'`.

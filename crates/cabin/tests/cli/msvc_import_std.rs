@@ -124,6 +124,21 @@ export API int number() { return std::vector<int>{stored()}.front(); }
 
     installed_library_links();
 
+    if msvc_modules(44) {
+        write(
+            dir,
+            "two.hpp",
+            "#pragma once\ninline int two() { return 2; }\n",
+        );
+        let units = "[target.app.header-units]\n\"main.cc\" = [\"two.hpp\", \"@system/vector\"]\n";
+        write(dir, "cabin.toml", &format!("{MANIFEST}\n{units}"));
+        let main = MAIN.replace("{number(),", "{two(), number(),");
+        let imports = "import \"two.hpp\";\nimport <vector>;\n";
+        write(dir, "main.cc", &format!("{imports}{main}"));
+        prints(&["run"], 44);
+        write(dir, "main.cc", MAIN);
+    }
+
     // The program and the DLL both use the module.
     let shared = MANIFEST.replacen("\"library\"", "\"shared-library\"", 1);
     write(dir, "cabin.toml", &shared);

@@ -23,6 +23,7 @@ spec fn ordinary(c: CompileAction) -> bool {
     &&& c.mode is Object
     &&& c.compiler_wrapper is None
     &&& c.modules is None
+    &&& c.header_units@.len() == 0 && c.header_map is None
     &&& c.pch is None
     &&& !c.clang_depfile && !c.clang_cl
 }
