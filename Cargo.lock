@@ -370,6 +370,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tracing",
+ "vstd",
  "zip",
 ]
 
