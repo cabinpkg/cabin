@@ -90,19 +90,27 @@ version = "0.1.0"
 
 [dependencies]
 b = { path = "../b" }
+c = { path = "../c" }
 "#,
         )
         .unwrap();
     let graph = load_workspace(dir.path().join("a/cabin.toml")).unwrap();
     assert_eq!(graph.packages.len(), 3);
-    let names: Vec<&str> = graph
+    // Loaded as a, c, b: an order that is not its own inverse, so an
+    // edge renumbered the wrong way round leads elsewhere.
+    let name = |index: usize| graph.packages[index].package.name.as_str();
+    let edges: Vec<(&str, Vec<&str>)> = graph
         .packages
         .iter()
-        .map(|p| p.package.name.as_str())
+        .map(|p| {
+            let deps = p.deps.iter().map(|edge| name(edge.index)).collect();
+            (p.package.name.as_str(), deps)
+        })
         .collect();
-    let pos = |n: &str| names.iter().position(|x| *x == n).unwrap();
-    assert!(pos("c") < pos("b"));
-    assert!(pos("b") < pos("a"));
+    assert_eq!(
+        edges,
+        [("c", vec![]), ("b", vec!["c"]), ("a", vec!["b", "c"])]
+    );
 }
 
 #[test]

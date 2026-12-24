@@ -1,5 +1,6 @@
 use crate::error::WorkspaceError;
 use crate::graph::{DependencyEdge, PackageGraph, PackageKind, WorkspacePackage};
+use crate::reorder::reorder;
 use cabin_core::{DependencyKind, DependencySource, PackageName};
 use cabin_manifest::ParsedManifest;
 use camino::Utf8Path;
@@ -262,13 +263,13 @@ fn load_workspace_inner(
 
     let primary_packages: Vec<usize> = primary_manifest_paths
         .iter()
-        .map(|p| new_position[&loader.manifest_index[p]])
+        .map(|p| new_position[loader.manifest_index[p]])
         .collect();
 
     let root_package = root_manifest
         .package
         .is_some()
-        .then(|| new_position[&loader.manifest_index[&manifest_path]]);
+        .then(|| new_position[loader.manifest_index[&manifest_path]]);
 
     let default_members = resolve_default_members(
         &workspace_default_members,
@@ -818,32 +819,19 @@ fn link_workspace_packages(
 
 /// Apply the topological permutation: sort the packages list and
 /// rewrite every dep index so it refers to the new, sorted
-/// positions.  Returns the sorted list plus the old-index ->
-/// new-index map.
+/// positions.  Returns the sorted list plus the new index of each
+/// old one.
+///
+/// [`reorder`] is verified; rewriting the edges here is plain code.
 fn apply_topo_order(
     packages: Vec<WorkspacePackage>,
-) -> Result<(Vec<WorkspacePackage>, HashMap<usize, usize>), WorkspaceError> {
+) -> Result<(Vec<WorkspacePackage>, Vec<usize>), WorkspaceError> {
     let topo = topo_sort(&packages)?;
-    let new_position: HashMap<usize, usize> = topo
-        .iter()
-        .enumerate()
-        .map(|(new_idx, &old_idx)| (old_idx, new_idx))
-        .collect();
-    // Move each package into its new slot instead of cloning; the
-    // topo order is a permutation, so every index is taken exactly
-    // once.
-    let mut slots: Vec<Option<WorkspacePackage>> = packages.into_iter().map(Some).collect();
-    let mut sorted: Vec<WorkspacePackage> = topo
-        .iter()
-        .map(|&old_idx| {
-            slots[old_idx]
-                .take()
-                .expect("topo order visits each package exactly once")
-        })
-        .collect();
+    let (mut sorted, new_position) =
+        reorder(packages, &topo).expect("topo order visits each package exactly once");
     for pkg in &mut sorted {
         for edge in &mut pkg.deps {
-            edge.index = new_position[&edge.index];
+            edge.index = new_position[edge.index];
         }
     }
     Ok((sorted, new_position))
@@ -856,7 +844,7 @@ fn resolve_default_members(
     entries: &[String],
     root_dir: &Path,
     loader: &Loader,
-    new_position: &HashMap<usize, usize>,
+    new_position: &[usize],
     primary_packages: &[usize],
 ) -> Result<Vec<usize>, WorkspaceError> {
     let mut default_members: Vec<usize> = Vec::new();
@@ -878,7 +866,7 @@ fn resolve_default_members(
             .ok_or_else(|| WorkspaceError::DefaultMemberNotInMembers {
                 member: entry.clone(),
             })?;
-        let new_idx = new_position[&idx];
+        let new_idx = new_position[idx];
         if !primary_packages.contains(&new_idx) {
             return Err(WorkspaceError::DefaultMemberNotInMembers {
                 member: entry.clone(),

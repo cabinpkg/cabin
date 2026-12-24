@@ -186,7 +186,7 @@ pub proof fn lemma_ordered_is_acyclic(graph: Seq<Vec<usize>>, order: Seq<usize>,
 
 /// `nodes` holds distinct nodes below `n`: at most `n` of them, and
 /// exactly `n` if it lists every such node.
-proof fn lemma_distinct_bounded(nodes: Seq<usize>, n: usize)
+pub(crate) proof fn lemma_distinct_bounded(nodes: Seq<usize>, n: usize)
     requires
         nodes.no_duplicates(),
         forall|k: int| 0 <= k < nodes.len() ==> nodes[k] < n,
@@ -213,7 +213,7 @@ proof fn lemma_distinct_bounded(nodes: Seq<usize>, n: usize)
     }
 }
 
-proof fn lemma_distinct_push(nodes: Seq<usize>, node: usize)
+pub(crate) proof fn lemma_distinct_push(nodes: Seq<usize>, node: usize)
     requires
         nodes.no_duplicates(),
         !nodes.contains(node),
