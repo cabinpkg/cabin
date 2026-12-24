@@ -213,7 +213,7 @@ the registry's configuration, and these are the defaults:
 | --- | --- |
 | decompressed bytes allowed per byte of archive (the ratio) | `10` |
 | decompressed bytes for the whole archive (the absolute cap) | `256 MiB` |
-| entries | `10000` |
+| entries, and separately the directories their names make | `10000` |
 | bytes in one entry's name | `256` |
 
 The whole archive may decompress to at most
@@ -231,7 +231,7 @@ The decompressed total is checked twice against the same budget, and crossing it
 - the bytes actually produced, metered while inflating, so an archive that understates its sizes
   is stopped once its output crosses the budget.
 
-More entries than the limit is `too_many_entries`, and a longer name is `path_too_long`.  A
+More entries than the limit, or names that make more directories than that, is `too_many_entries`, and a longer name is `path_too_long`.  A
 declared uncompressed size or CRC-32 that disagrees with the decompressed bytes is
 `header_mismatch`.
 
@@ -256,7 +256,7 @@ over its size cap with `400` and an archive over its per-archive limit with `413
   `name_mismatch`, `checksum_mismatch`, ...) listed in
   [The verifier's checks](remote-registry.md#the-verifiers-checks).
 - `cabin package` refuses a package whose files would break a name or collision rule, or exceed
-  10000 entries or 256-byte names (the verifier's default limits).  It does not check the
+  10000 entries, 10000 directories, or 256-byte names (the verifier's default limits).  It does not check the
   decompression budget, so a pathological source tree can still produce an archive a verifier
   rejects for size.
 - Cabin's extractor checks every archive it extracts with its own rules, whatever a registry
@@ -277,7 +277,7 @@ The container profile defines these codes:
 | `unsupported_zip_feature` | a banned feature, named by the detail: a method other than store/deflate (`method`), a set GP bit other than 11, or bit 11 not set exactly on non-ASCII names (`gp flag`), a data descriptor (`data descriptor`), a nonzero extra field (`extra field`), a comment (`comment`), or zip64 (`zip64`) |
 | `header_mismatch` | a local header disagrees with its central header (`local header`), a stored entry's `csize != usize` (`size`), a deflated entry does not cleanly consume its compressed span or yield its declared size (`deflate`), or the CRC-32 disagrees with the decompressed bytes (`crc`) |
 | `decompressed_too_large` | the decompression budget was crossed |
-| `too_many_entries` | the entry limit was crossed |
+| `too_many_entries` | the entry limit was crossed, by the entries or by their directories |
 | `path_too_long` | the name-length limit was crossed |
 | `forbidden_entry_type` | a non-regular entry type (symlink, directory attribute, device, ...) |
 | `absolute_path` | an absolute entry name |

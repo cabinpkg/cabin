@@ -120,7 +120,8 @@ pub enum Reason {
     /// The running decompressed total crossed the cap (see
     /// [`Limits`] for the formula).
     DecompressedTooLarge,
-    /// More zip entries than `max_entries`.
+    /// More zip entries, or directories in their names, than
+    /// `max_entries`.
     TooManyEntries,
     /// An entry path longer than `max_path_len` bytes.
     PathTooLong,

@@ -66,6 +66,7 @@ Every extraction is bounded by these named limits:
 | --- | --- | --- |
 | entry path length | 256 bytes | per-entry allocation, and nesting depth transitively |
 | entry count | 10 000 | inodes materialized from cheap-to-ship headers |
+| directory count | 10 000 | the directories entry paths make, listed as entries or only implied; a recipe's copy steps, empty files, and patches count toward it |
 | per-entry decompressed bytes | 256 MiB | one bomb entry |
 | aggregate decompressed bytes | 1 GiB | total disk written |
 | whole decompressed stream | `min(max(32 x compressed size, 64 MiB), 1 GiB + framing)` (a zip omits `+ framing`) | amplification: a small download cannot inflate toward the absolute cap.  The 64 MiB floor exists because small legitimate archives can exceed the ratio: in either format, repetitive sources such as a generated table compress hundreds of times over, and a tar.gz also counts its mostly-zero framing in the decompressed stream, so a small tar.gz of tiny files can exceed the ratio on framing alone |
@@ -83,7 +84,7 @@ equates `ß` with `ss`, and normalized to NFC) is skipped, so the first spelling
 ([`foundation-ports.md`](foundation-ports.md#materialization-pipeline)).
 
 The caps are enforced against the bytes actually decompressed, never the sizes an archive's headers
-claim.  The byte caps are a *consumer* contract: `cabin package` enforces the entry count and
+claim.  The byte caps are a *consumer* contract: `cabin package` enforces the entry count, the directory count, and
 the path length and none of the others, so a pathological hand-built source tree (a 300 MiB file,
 or sources that compress a thousand times over) can produce an archive that this extractor — and
 the registry verifier — rejects.  What is guaranteed is that

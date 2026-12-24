@@ -289,7 +289,8 @@ pub fn ensure_include_matched(
 ///
 /// # Errors
 /// Returns [`PackageError::TooManyFiles`] for more than [`MAX_ENTRIES`]
-/// files, [`PackageError::PathTooLong`] for a path over
+/// files, [`PackageError::TooManyDirectories`] for paths that make more
+/// than [`MAX_ENTRIES`] directories, [`PackageError::PathTooLong`] for a path over
 /// [`MAX_PATH_BYTES`], [`PackageError::Io`] when a file's bytes cannot
 /// be read, and [`PackageError::ArchiveWrite`] when writing an entry or
 /// finishing the zip stream fails.
@@ -304,6 +305,19 @@ pub fn build_zip(
     if let Some(file) = files.iter().find(|f| f.rel_path.len() > MAX_PATH_BYTES) {
         return Err(PackageError::PathTooLong {
             path: file.rel_path.clone(),
+        });
+    }
+    let directories: std::collections::HashSet<&str> = files
+        .iter()
+        .flat_map(|f| {
+            f.rel_path
+                .match_indices('/')
+                .map(|(end, _)| &f.rel_path[..end])
+        })
+        .collect();
+    if directories.len() > MAX_ENTRIES {
+        return Err(PackageError::TooManyDirectories {
+            count: directories.len(),
         });
     }
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
@@ -866,6 +880,14 @@ mod tests {
         assert_matches!(
             build_zip(&files, None),
             Err(PackageError::TooManyFiles { count }) if count == MAX_ENTRIES + 1
+        );
+        // Directories have their own cap of the same size.
+        let deep: Vec<PackageFile> = (0..80)
+            .map(|i| file(format!("{i}{}/f", "/d".repeat(125))))
+            .collect();
+        assert_matches!(
+            build_zip(&deep, None),
+            Err(PackageError::TooManyDirectories { count: 10_080 })
         );
         assert_matches!(
             build_zip(&[file(longest + "p")], None),

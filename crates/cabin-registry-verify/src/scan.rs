@@ -127,11 +127,21 @@ fn parse(bytes: &[u8], cap: u64, limits: &Limits) -> Result<(Vec<u8>, Contents),
     // consistent extraction.  Exact-name form is `path_conflict`;
     // case-folded form (`a` vs `A/b`) is `case_conflict`, checked
     // second so the more specific exact form wins.
+    // The same pass counts the directories extraction would make,
+    // which the entry limit caps too.
+    let mut directories: HashSet<&str> = HashSet::new();
     for path in &files {
         let mut boundary = 0;
         while let Some(slash) = path[boundary..].find('/') {
             boundary += slash;
             let prefix = &path[..boundary];
+            if !directories.insert(prefix) {
+                boundary += 1;
+                continue;
+            }
+            if directories.len() > limits.max_entries {
+                return Err(Reason::TooManyEntries);
+            }
             if files.contains(prefix) {
                 return Err(Reason::PathConflict);
             }

@@ -144,6 +144,7 @@ fn recipe_reason(err: RecipeError) -> Result<Reason, VerifyError> {
         // other refusal (a non-UTF-8 name, a case conflict) is the
         // upstream archive's.
         RecipeError::Package(_) => Reason::UpstreamArchiveInvalid(Some("file set")),
+        RecipeError::TooManyDirectories => Reason::UpstreamArchiveInvalid(None),
         // The consistency pass parsed this manifest from the same
         // bytes.
         RecipeError::Manifest { source, .. } => match *source {
