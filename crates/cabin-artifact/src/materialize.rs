@@ -1162,80 +1162,43 @@ mod tests {
         fill_template(template.as_bytes(), &fill(entries)).unwrap_err()
     }
 
-    /// Excerpts of real templates, expected bytes as the foundation
-    /// ports' patches spell `CMake`'s output: imath 3.2.3
-    /// `config/ImathConfig.h.in`, srt 1.5.7 `srtcore/version.h.in` (a
-    /// false `#cmakedefine` drops the line's `@X@`), and uriparser 1.0.3
-    /// `src/UriConfig.h.in` (an e-mail address stays as it is).
+    /// The expected bytes are `CMake`'s own output for this template.  A
+    /// false `#cmakedefine` drops the rest of its line, so `@BUILD@`
+    /// needs no value, and an e-mail address stays as it is.
     #[test]
     fn fills_like_cmake_configure_file() {
-        let imath = r#"#cmakedefine IMATH_HALF_USE_LOOKUP_TABLE
-#cmakedefine IMATH_HAVE_LARGE_STACK
-#define IMATH_INTERNAL_NAMESPACE @IMATH_INTERNAL_NAMESPACE@
-#define IMATH_VERSION_STRING "@IMATH_VERSION@"
-#define IMATH_VERSION_RELEASE_TYPE "@IMATH_VERSION_RELEASE_TYPE@"
-#cmakedefine01 IMATH_USE_NOEXCEPT
+        let template = r#"/* Questions to <ports@example.com> */
+#cmakedefine WITH_TABLES
+#cmakedefine WITH_THREADS
+#cmakedefine BUILD_LABEL @BUILD@
+#cmakedefine01 WITH_CHECKS
+
+#  define SAMPLE_NAMESPACE @SAMPLE_NAMESPACE@
+#define SAMPLE_VERSION "@SAMPLE_VERSION@"
+#define SAMPLE_SUFFIX "@SAMPLE_SUFFIX@"
 "#;
         assert_eq!(
             filled(
-                imath,
+                template,
                 &[
-                    ("IMATH_HALF_USE_LOOKUP_TABLE", FillValue::Bool(true)),
-                    ("IMATH_HAVE_LARGE_STACK", FillValue::Bool(false)),
-                    ("IMATH_INTERNAL_NAMESPACE", string("Imath_3_2")),
-                    ("IMATH_VERSION", string("3.2.3")),
-                    ("IMATH_VERSION_RELEASE_TYPE", string("")),
-                    ("IMATH_USE_NOEXCEPT", FillValue::Bool(true)),
+                    ("WITH_TABLES", FillValue::Bool(true)),
+                    ("WITH_THREADS", FillValue::Bool(false)),
+                    ("BUILD_LABEL", FillValue::Bool(false)),
+                    ("WITH_CHECKS", FillValue::Bool(true)),
+                    ("SAMPLE_NAMESPACE", string("sample_2_1")),
+                    ("SAMPLE_VERSION", string("2.1.0")),
+                    ("SAMPLE_SUFFIX", string("")),
                 ],
             ),
-            r#"#define IMATH_HALF_USE_LOOKUP_TABLE
-/* #undef IMATH_HAVE_LARGE_STACK */
-#define IMATH_INTERNAL_NAMESPACE Imath_3_2
-#define IMATH_VERSION_STRING "3.2.3"
-#define IMATH_VERSION_RELEASE_TYPE ""
-#define IMATH_USE_NOEXCEPT 1
-"#
-        );
+            r#"/* Questions to <ports@example.com> */
+#define WITH_TABLES
+/* #undef WITH_THREADS */
+/* #undef BUILD_LABEL */
+#define WITH_CHECKS 1
 
-        let srt = r#"#define SRT_VERSION_PATCH @SRT_VERSION_PATCH@
-#cmakedefine SRT_VERSION_BUILD @CI_BUILD_NUMBER_STRING@
-
-#define SRT_VERSION_STRING "@SRT_VERSION@"
-"#;
-        assert_eq!(
-            filled(
-                srt,
-                &[
-                    ("SRT_VERSION_PATCH", string("7")),
-                    ("SRT_VERSION_BUILD", FillValue::Bool(false)),
-                    ("SRT_VERSION", string("1.5.7")),
-                ],
-            ),
-            r#"#define SRT_VERSION_PATCH 7
-/* #undef SRT_VERSION_BUILD */
-
-#define SRT_VERSION_STRING "1.5.7"
-"#
-        );
-
-        let uriparser = r#" * Copyright (C) 2018, Sebastian Pipping <sebastian@pipping.org>
-#  define PACKAGE_VERSION "@PROJECT_VERSION@"
-#cmakedefine HAVE_WPRINTF
-#cmakedefine HAVE_REALLOCARRAY
-"#;
-        assert_eq!(
-            filled(
-                uriparser,
-                &[
-                    ("PROJECT_VERSION", string("1.0.3")),
-                    ("HAVE_WPRINTF", FillValue::Bool(true)),
-                    ("HAVE_REALLOCARRAY", FillValue::Bool(false)),
-                ],
-            ),
-            r#" * Copyright (C) 2018, Sebastian Pipping <sebastian@pipping.org>
-#  define PACKAGE_VERSION "1.0.3"
-#define HAVE_WPRINTF
-/* #undef HAVE_REALLOCARRAY */
+#  define SAMPLE_NAMESPACE sample_2_1
+#define SAMPLE_VERSION "2.1.0"
+#define SAMPLE_SUFFIX ""
 "#
         );
     }
