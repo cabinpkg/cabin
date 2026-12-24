@@ -1092,7 +1092,7 @@ fn emit_actions(
             reason: reason.to_owned(),
         };
         let support = || req.modules.as_ref().map_err(|e| unsupported(e));
-        let mut std_object: Option<Utf8PathBuf> = None;
+        let mut std_object: Option<std_module::Objects> = None;
         let mut commands: Vec<Vec<String>> = Vec::new();
         let mut units: Vec<CollateUnit> = Vec::new();
         let mut objects: Vec<Utf8PathBuf> = Vec::with_capacity(prepared.len());
@@ -1254,7 +1254,7 @@ fn emit_actions(
                     std_module::validate(&standard_violations[first_violation..], &ps.object)?;
                     let support = req.modules.as_ref().map_err(|reason| {
                         unsupported(&format!(
-                            "{reason}. `import std;` needs GCC 15 or later, MSVC of Visual Studio \
+                            "{reason}. `import-std` needs GCC 15 or later, MSVC of Visual Studio \
                              2022 17.8 or later, or LLVM Clang 18.1.2 or later (not Apple Clang) \
                              with matching libc++ and `clang-scan-deps` installed beside the compiler",
                         ))
@@ -1274,27 +1274,38 @@ fn emit_actions(
                         std_modules.insert(command, found.clone());
                         found
                     };
-                    let object = crate::layout::std_module_object(
-                        profile_dir,
-                        req.build_context,
-                        req.dialect,
-                        &provider.identity,
-                    );
-                    let action = cabin_driver::std_module::compile(
-                        provider,
-                        shared,
-                        object.clone(),
-                        depfile_path(&object),
-                    );
+                    let compile_as = |module: &str, source: Utf8PathBuf| {
+                        let object = crate::layout::std_module_object(
+                            profile_dir,
+                            req.build_context,
+                            req.dialect,
+                            &provider.identity,
+                            module,
+                        );
+                        let depfile = depfile_path(&object);
+                        cabin_driver::std_module::compile(
+                            source,
+                            &provider.system_include_dirs,
+                            shared.clone(),
+                            object,
+                            depfile,
+                        )
+                    };
+                    let std = compile_as("std", provider.source.clone());
+                    let compat = compile_as("std.compat", provider.compat_source.clone());
+                    std_object = Some(std_module::Objects {
+                        std: std.object.clone(),
+                        compat: compat.object.clone(),
+                    });
                     std_module::attach(
                         &mut actions,
                         &mut module_dependencies,
                         support,
-                        action,
+                        std,
+                        compat,
                         cabin_driver::lower::module_standard(standard, gnu_extensions),
                     )
                     .map_err(|path| BuildError::ModuleMapPath { path })?;
-                    std_object = Some(object);
                 }
                 if let Some(command) = cabin_driver::lower::probe_argv(req.dialect, &compile)
                     && !commands.contains(&command)
@@ -2016,7 +2027,7 @@ fn emit_actions(
                 // '+' is outside the target-name grammar. Share the first
                 // archive across all selected exports using this provider.
                 let name = req.dialect.static_library_name(&format!("{}+std", tid.1));
-                let output = object.with_file_name(name);
+                let output = object.std.with_file_name(name);
                 export.libraries.push(std_module::install_archive(
                     &mut actions,
                     object,

@@ -12,7 +12,7 @@
 //! <profile-dir>/.cabin-build.lock            the tree's lock (crate::gc::BuildDirLock)
 //! <profile-dir>/packages/<pkg>/              the target context's units
 //! <profile-dir>/build-machine/packages/<pkg>/   the build context's units
-//! <profile-dir>/[build-machine/].std/<digest>/  the context's standard module
+//! <profile-dir>/[build-machine/].std/<digest>/  the context's standard modules
 //! .../packages/<pkg>/.build-script/          a build script and what it generates
 //! ```
 //!
@@ -101,12 +101,13 @@ pub(crate) fn std_module_object(
     build_context: bool,
     dialect: cabin_driver::Dialect,
     identity: &Checksum,
+    module: &str,
 ) -> Utf8PathBuf {
     profile_dir
         .join(context_dir(build_context))
         .join(".std")
         .join(identity.hex())
-        .join(format!("std.{}", dialect.object_extension()))
+        .join(format!("{module}.{}", dialect.object_extension()))
 }
 
 /// One package's output directory in a profile directory, in the target

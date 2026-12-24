@@ -10,13 +10,16 @@ use cabin_core::Checksum;
 use camino::Utf8PathBuf;
 use vstd::prelude::*;
 
-/// A module discovered for one compiler invocation. Only the digest,
+/// The modules discovered for one compiler invocation. Only the digest,
 /// never a vendor-supplied path, names a directory in the build tree.
 #[derive(Debug, Clone)]
 #[verus_verify]
 pub struct StdModule {
     pub identity: Checksum,
     pub source: Utf8PathBuf,
+    /// The source of `std.compat`, which exports `std` and the global names
+    /// of the C library.
+    pub compat_source: Utf8PathBuf,
     pub system_include_dirs: Vec<Utf8PathBuf>,
 }
 
@@ -201,16 +204,16 @@ pub fn provider_flags(flags: &mut Vec<String>, directories: &[Utf8PathBuf])
     flags.push("-w".to_owned());
 }
 
-/// Compile the module with its importers' [`settings`]. The metadata's
-/// include paths follow all user flags, as in the probe.
+/// Compile one of the modules with its importers' [`settings`]. The
+/// metadata's include paths follow all user flags, as in the probe.
 pub fn compile(
-    module: StdModule, consumer: CompileAction,
+    source: Utf8PathBuf, system_include_dirs: &[Utf8PathBuf], consumer: CompileAction,
     object: Utf8PathBuf, depfile: Utf8PathBuf,
 ) -> (provider: CompileAction)
     ensures
         provider.description@ == "CXX "@ + path_text(object),
         provider == (CompileAction {
-            source: module.source,
+            source,
             object,
             depfile: Some(depfile),
             mode: CompileMode::Object,
@@ -225,14 +228,14 @@ pub fn compile(
             ..consumer
         }),
         words(provider.arguments.extra_flags@) == words(consumer.arguments.extra_flags@)
-            + grouped(seq!["-isystem"@], texts(module.system_include_dirs@)) + seq!["-w"@],
+            + grouped(seq!["-isystem"@], texts(system_include_dirs@)) + seq!["-w"@],
 {
     let mut arguments = consumer.arguments;
-    provider_flags(&mut arguments.extra_flags, &module.system_include_dirs);
+    provider_flags(&mut arguments.extra_flags, system_include_dirs);
     let mut description = "CXX ".to_owned();
     description.push_str(path_str(&object));
     CompileAction {
-        source: module.source,
+        source,
         object,
         depfile: Some(depfile),
         mode: CompileMode::Object,
@@ -282,7 +285,7 @@ pub fn link_library(format: ModuleFormat, arguments: &mut Vec<String>) -> (resul
     {
         arg.as_str() == "-stdlib=libc++" || arg.as_str() == "--stdlib=libc++"
     }) {
-        return Err("`import std;` with libstdc++ cannot use `-stdlib=libc++` at link time. Check the link flags");
+        return Err("`import-std` with libstdc++ cannot use `-stdlib=libc++` at link time. Check the link flags");
     }
     if !matches!(format, ModuleFormat::Clang) {
         return Ok(());
@@ -294,7 +297,7 @@ pub fn link_library(format: ModuleFormat, arguments: &mut Vec<String>) -> (resul
         arg.as_str() == "-stdlib=libstdc++" || arg.as_str() == "--stdlib=libstdc++"
             || arg.as_str() == "-stdlib=platform" || arg.as_str() == "--stdlib=platform"
     }) {
-        return Err("`import std;` with libc++ requires `-stdlib=libc++` at link time. Check the link flags");
+        return Err("`import-std` with libc++ requires `-stdlib=libc++` at link time. Check the link flags");
     }
     if !arguments.iter().any(|arg: &String| -> (selected: bool)
         ensures selected == (arg@ == "-stdlib=libc++"@ || arg@ == "--stdlib=libc++"@),

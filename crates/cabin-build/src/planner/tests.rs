@@ -764,6 +764,7 @@ fn import_std_scans_only_cxx_and_separates_the_two_build_contexts() {
         Ok(StdModule {
             identity: Checksum::of_bytes(b"toolchain"),
             source: "/llvm/std.cppm".into(),
+            compat_source: "/llvm/std.compat.cppm".into(),
             system_include_dirs: vec!["/llvm".into()],
         })
     };
@@ -790,6 +791,7 @@ fn import_std_scans_only_cxx_and_separates_the_two_build_contexts() {
         assert_eq!(std.standard, user.standard);
         let link = link_action(&bg);
         assert!(link.inputs.contains(&std.object));
+        assert!(link.inputs.contains(&object("std.compat.cppm").object));
         assert!(link.arguments.iter().any(|arg| arg == "-stdlib=libc++"));
         std.object.clone()
     };
@@ -818,7 +820,8 @@ fn import_std_scans_only_cxx_and_separates_the_two_build_contexts() {
     let table = tables.next().unwrap();
     assert!(tables.next().is_none());
     assert_eq!(table.dyndep, modules.dyndep);
-    assert_eq!(table.units.len(), 1);
+    let sources: Vec<_> = table.units.iter().map(|unit| &unit.source).collect();
+    assert_eq!(sources, ["/llvm/std.cppm", "/llvm/std.compat.cppm"]);
     assert_eq!(&table.units[0].scan, report);
     assert_eq!(table.units[0].map, modules.map);
     assert_eq!(table.units[0].output, object.object);
@@ -856,6 +859,7 @@ fn import_std_ignores_settings_that_a_module_need_not_share() {
         Ok(cabin_driver::std_module::StdModule {
             identity: cabin_core::Checksum::of_bytes(command.as_bytes()),
             source: "/llvm/std.cppm".into(),
+            compat_source: "/llvm/std.compat.cppm".into(),
             system_include_dirs: vec![],
         })
     };
