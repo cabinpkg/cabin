@@ -1583,7 +1583,7 @@ fn a_system_library_supplies_its_interface_and_link_arguments() {
     assert!(app_compile.defines.is_empty() && app_compile.provider_flags.is_empty());
     assert_eq!(
         link_action(&bg).arguments,
-        ["-Wl,--app", "-L/opt/zlib/lib", "-lz"]
+        ["-Wl,--app", "-L/opt/zlib/lib", "-lz", "-fno-lto"]
     );
 
     // A supplied definition that disagrees with a visible
@@ -3496,10 +3496,10 @@ fn link_libs_propagate_to_consumer_link_after_archives() {
         vec!["pthread".to_owned(), "m".to_owned()],
         "library link-libs propagate to the consumer link as bare names"
     );
-    assert!(
-        link.arguments.is_empty(),
-        "`arguments` carries only ldflags; link-libs live in their own field, got {:?}",
-        link.arguments
+    assert_eq!(
+        link.arguments,
+        ["-fno-lto"],
+        "link-libs live in their own field, not in `arguments`"
     );
 
     // Order check on the fully lowered GNU argv: the archive input
@@ -4886,6 +4886,99 @@ fn ldflags_appear_on_link_command_only() {
             "link-only flag must NOT appear on compile, got: {command:?}",
         );
     }
+}
+
+/// A GNU link says `-fno-lto`, last, unless a profile or environment
+/// flag of a package it links asks for link-time optimization.
+#[test]
+fn gnu_links_turn_lto_off_unless_asked_for() {
+    let package = Package::new(
+        pkg_name("app"),
+        version(),
+        vec![
+            target("lib", TargetKind::Library, &["src/lib.c"], &[]),
+            target("app", TargetKind::Executable, &["src/main.c"], &["lib"]),
+        ],
+        Vec::new(),
+    )
+    .unwrap();
+    let graph = single_package_graph(package, "/abs/app");
+    let tc = toolchain_with_cc();
+    let link_arguments = |flags: ResolvedProfileFlags, dialect| {
+        let map = HashMap::from([(0usize, flags)]);
+        let mut req = plan_request(&graph, &tc, "/abs/app/build");
+        req.build_flags = &map;
+        req.dialect = dialect;
+        link_action(&plan(&req).unwrap()).arguments.clone()
+    };
+    let cflags = |flags: &[&str]| ResolvedProfileFlags {
+        cflags: flags.iter().map(|&flag| flag.to_owned()).collect(),
+        ..ResolvedProfileFlags::default()
+    };
+    let gnu = |flags| link_arguments(flags, Dialect::GnuLike);
+
+    for off in [
+        &[][..],
+        &["-flto-partition=none"],
+        &["-flto", "-fno-lto"],
+        &["-flto=auto", "-O2", "-fno-lto"],
+    ] {
+        assert_eq!(gnu(cflags(off)), ["-fno-lto"], "{off:?}");
+    }
+    for on in [
+        cflags(&["-flto"]),
+        cflags(&["-fno-lto", "-flto"]),
+        ResolvedProfileFlags {
+            extra_compile_args: vec!["-flto=thin".to_owned()],
+            ..ResolvedProfileFlags::default()
+        },
+        ResolvedProfileFlags {
+            ldflags: vec!["-flto=auto".to_owned()],
+            ..ResolvedProfileFlags::default()
+        },
+    ] {
+        let arguments = gnu(on);
+        assert!(!arguments.iter().any(|a| a == "-fno-lto"), "{arguments:?}");
+    }
+    assert!(link_arguments(ResolvedProfileFlags::default(), Dialect::Msvc).is_empty());
+}
+
+/// A dependency's flags count, since its objects are built with them;
+/// what pkg-config reports does not.
+#[test]
+fn a_linked_package_flag_asks_for_lto_and_a_system_library_does_not() {
+    // `app` (package 1) links `greet` (package 0).
+    let graph = provenance_graph(PackageKind::Local);
+    let tc = toolchain();
+    let dependency = HashMap::from([(
+        0usize,
+        ResolvedProfileFlags {
+            cflags: vec!["-flto".to_owned()],
+            ..ResolvedProfileFlags::default()
+        },
+    )]);
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.build_flags = &dependency;
+    let arguments = link_action(&plan(&req).unwrap()).arguments.clone();
+    assert!(!arguments.iter().any(|a| a == "-fno-lto"), "{arguments:?}");
+
+    let outputs = HashMap::from([(
+        (0, "greet".to_owned()),
+        BuildScriptOutput {
+            external: true,
+            provided: crate::SystemTargetInterface {
+                compile_args: vec!["-flto".to_owned()],
+                link_args: vec!["-flto".to_owned()],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )]);
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.build_script_outputs = &outputs;
+    let arguments = link_action(&plan(&req).unwrap()).arguments.clone();
+    assert!(arguments.iter().any(|a| a == "-flto"), "{arguments:?}");
+    assert_eq!(arguments.last().unwrap(), "-fno-lto");
 }
 
 #[test]
@@ -7215,7 +7308,7 @@ fn a_build_script_is_an_executable_of_the_build_context() {
             Utf8PathBuf::from(format!("{packages}/helper/libhelper.a"))
         ]
     );
-    assert_eq!(link.arguments, ["-Lenv"]);
+    assert_eq!(link.arguments, ["-Lenv", "-fno-lto"]);
     assert_eq!(link.link_libs, ["env", "m"]);
 
     // Naming targets leaves the scripts planned.
@@ -7564,9 +7657,10 @@ fn a_library_a_build_script_supplies_is_linked_and_not_built() {
     assert_eq!(app.arguments.provider_flags, ["-pthread"]);
     let arguments = &link_action(&bg).arguments;
     assert_eq!(arguments[..2], ["-L/opt/png/lib", "-lpng"]);
+    assert_eq!(arguments.last().unwrap(), "-fno-lto");
     // A path, whose separators are the platform's.
     assert_eq!(
-        arguments[2..]
+        arguments[2..arguments.len() - 1]
             .iter()
             .map(Utf8PathBuf::from)
             .collect::<Vec<_>>(),
@@ -7584,7 +7678,7 @@ fn a_library_a_build_script_supplies_is_linked_and_not_built() {
     req.platform = cabin_core::TargetPlatform::from_triple("aarch64-apple-darwin").unwrap();
     assert_eq!(
         link_action(&plan(&req).unwrap()).arguments,
-        ["-L/opt/png/lib", "-lpng"]
+        ["-L/opt/png/lib", "-lpng", "-fno-lto"]
     );
     // Its language is the one its manifest's sources are in.
     assert_eq!(link_command(&bg)[0], "/usr/bin/cc");
