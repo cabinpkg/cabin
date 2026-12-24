@@ -64,8 +64,8 @@ resource "cloudflare_ruleset" "custom_rules" {
     },
     {
       # Machine clients must never meet a challenge: the registry routes under
-      # /api/, the catalog record the cron reads, the README's demo image and
-      # the BIMI logo mailbox providers fetch.
+      # /api/, the catalog record the cron reads, the README's demo image, the
+      # BIMI logo mailbox providers fetch and the notices the assets link to.
       ref         = "93574d4e3c424ff191967725ac92dfc4"
       description = "challenge-website-traffic"
       action      = "managed_challenge"
@@ -78,6 +78,7 @@ resource "cloudflare_ruleset" "custom_rules" {
               "/demo.gif"
               "/bimi.svg"
               "/catalog-provenance.json"
+              "/third-party-notices.txt"
             }
         )
         EOT
