@@ -35,6 +35,7 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
         instruction_sets,
         fp_contract,
         float_store,
+        objc_arc,
         header_units,
         c_pch,
         cxx_pch,
@@ -62,11 +63,13 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
     if kind.is_header_only() && !pch.is_empty() {
         return Err(ManifestError::HeaderOnlyDeclaresPch { target: name });
     }
-    if !takes_fp_settings(kind, fp_contract, float_store) {
+    if !takes_compile_settings(kind, fp_contract, float_store, objc_arc) {
         return Err(if fp_contract.is_some() {
             ManifestError::HeaderOnlyDeclaresFpContract { target: name }
-        } else {
+        } else if float_store {
             ManifestError::HeaderOnlyDeclaresFloatStore { target: name }
+        } else {
+            ManifestError::HeaderOnlyDeclaresObjcArc { target: name }
         });
     }
     check_interface_defines(&name, &interface_defines)?;
@@ -141,6 +144,7 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
         instruction_sets,
         fp_contract,
         float_store,
+        objc_arc,
         header_units,
         pch,
     })
@@ -165,17 +169,17 @@ fn check_interface_defines(target: &str, list: &[String]) -> Result<(), Manifest
 
 verus! {
 
-/// A `header-only` target compiles nothing a floating-point setting
-/// could reach.
-fn takes_fp_settings(
+/// A `header-only` target compiles nothing these settings could reach.
+fn takes_compile_settings(
     kind: TargetKind,
     fp_contract: Option<FpContract>,
     float_store: bool,
+    objc_arc: bool,
 ) -> (taken: bool)
     ensures
-        taken == (fp_contract is Some || float_store ==> !(kind is HeaderOnly)),
+        taken == (fp_contract is Some || float_store || objc_arc ==> !(kind is HeaderOnly)),
 {
-    !kind.is_header_only() || (fp_contract.is_none() && !float_store)
+    !kind.is_header_only() || (fp_contract.is_none() && !float_store && !objc_arc)
 }
 
 fn valid_std_request(kind: TargetKind, enabled: bool) -> (valid: bool)

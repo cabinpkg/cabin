@@ -139,6 +139,7 @@ pub fn settings(dialect: Dialect, importer: CompileAction, pic: bool) -> (shared
                 pic,
                 fp_contract: None,
                 float_store: false,
+                objc_arc: false,
                 ..importer.arguments
             },
             ..importer
@@ -186,6 +187,7 @@ pub fn settings(dialect: Dialect, importer: CompileAction, pic: bool) -> (shared
             pic,
             fp_contract: None,
             float_store: false,
+            objc_arc: false,
             ..importer.arguments
         },
         ..importer

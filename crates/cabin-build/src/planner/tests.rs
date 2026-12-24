@@ -146,6 +146,7 @@ fn target(name: &str, kind: TargetKind, sources: &[&str], deps: &[&str]) -> Core
         instruction_sets: BTreeMap::new(),
         fp_contract: None,
         float_store: false,
+        objc_arc: false,
         header_units: BTreeMap::new(),
         pch: cabin_core::PrecompiledHeaders::default(),
     }
@@ -177,6 +178,7 @@ fn target_with_includes(
         instruction_sets: BTreeMap::new(),
         fp_contract: None,
         float_store: false,
+        objc_arc: false,
         header_units: BTreeMap::new(),
         pch: cabin_core::PrecompiledHeaders::default(),
     }
@@ -594,6 +596,27 @@ fn objective_cxx_takes_the_cxx_driver_and_standard_but_no_module_or_precompiled_
         .find(|note| note.source.as_ref() == Some(&objcxx.source))
         .unwrap();
     assert!(note.reason.contains("Objective-C++"));
+}
+
+#[test]
+fn objc_arc_reaches_only_its_targets_objective_c_sources() {
+    let sources = ["src/main.c", "src/view.m", "src/view_cxx.mm"];
+    let mut arc = target("arc", TargetKind::Library, &sources, &[]);
+    arc.objc_arc = true;
+    let manual = target("manual", TargetKind::Library, &sources, &[]);
+    let package = Package::new(pkg_name("app"), version(), vec![arc, manual], Vec::new()).unwrap();
+    let graph = single_package_graph(package, "/abs/proj");
+    let tc = toolchain_with_cc();
+    let bg = plan(&plan_request(&graph, &tc, "/abs/proj/build")).unwrap();
+    let mut counted: Vec<_> = compile_actions(&bg)
+        .iter()
+        .filter(|compile| compile.arguments.objc_arc)
+        .map(|compile| compile.object.as_str())
+        .collect();
+    counted.sort_unstable();
+    assert_eq!(counted.len(), 2, "{counted:?}");
+    assert!(counted[0].contains("/arc/") && counted[0].contains("view.m."));
+    assert!(counted[1].contains("/arc/") && counted[1].contains("view_cxx.mm."));
 }
 
 #[test]

@@ -4922,14 +4922,18 @@ fn fp_contract_off_is_the_only_accepted_value() {
 /// The settings are a target's: no package, profile or conditional
 /// table takes them.
 #[test]
-fn floating_point_settings_outside_a_target_are_unknown_fields() {
+fn compile_settings_outside_a_target_are_unknown_fields() {
     for table in [
         "",
         "[profile.release]",
         "[target.'cfg(family = \"unix\")']",
         "[target.'cfg(family = \"unix\")'.profile]",
     ] {
-        for (field, value) in [("fp-contract", r#""off""#), ("float-store", "true")] {
+        for (field, value) in [
+            ("fp-contract", r#""off""#),
+            ("float-store", "true"),
+            ("objc-arc", "true"),
+        ] {
             let err = parse_project_err(&format!(
                 r#"
                     [package]
@@ -5006,6 +5010,36 @@ fn float_store_is_a_boolean_that_defaults_to_false() {
     );
     // `false` is the absent field.
     header_only("false").unwrap();
+}
+
+#[test]
+fn objc_arc_defaults_to_false_and_needs_sources() {
+    let parse = |lines: &str| {
+        parse_manifest_str(&format!(
+            r#"
+                [package]
+                name = "view"
+                version = "0.1.0"
+                c-standard = "c11"
+
+                [target.view]
+                {lines}
+            "#
+        ))
+    };
+    for (line, arc) in [
+        ("", false),
+        ("objc-arc = false", false),
+        ("objc-arc = true", true),
+    ] {
+        let library = format!("type = \"library\"\nsources = [\"view.m\"]\n{line}");
+        let package = parse(&library).unwrap().package.unwrap();
+        assert_eq!(package.targets[0].objc_arc, arc, "{line}");
+    }
+    assert_matches!(
+        parse("type = \"header-only\"\ninterface-c-standard = \"c11\"\nobjc-arc = true").unwrap_err(),
+        ManifestError::HeaderOnlyDeclaresObjcArc { target } if target == "view"
+    );
 }
 
 fn manifest_with_license(license: &str) -> String {

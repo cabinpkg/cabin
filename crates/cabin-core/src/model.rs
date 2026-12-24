@@ -1212,6 +1212,10 @@ pub struct Target {
     /// compiles.
     #[serde(default, skip_serializing_if = "is_false")]
     pub float_store: bool,
+    /// Whether the target's own Objective-C and Objective-C++ compiles
+    /// use automatic reference counting.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub objc_arc: bool,
     /// Direct C++ header imports by source or importing header.
     /// See [`header_path`] for package, generated and system names.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2598,6 +2602,7 @@ mod tests {
             instruction_sets: BTreeMap::new(),
             fp_contract: None,
             float_store: false,
+            objc_arc: false,
             header_units: BTreeMap::new(),
             pch: crate::PrecompiledHeaders::default(),
         }

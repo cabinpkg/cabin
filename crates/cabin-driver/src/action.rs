@@ -665,6 +665,10 @@ pub struct CompileArguments {
     /// when the target `arch` is `x86`, whose x87 registers hold more
     /// precision than a `double`; the MSVC dialect ignores it.
     pub float_store: bool,
+    /// Count Objective-C references automatically (`objc-arc = true`),
+    /// spelled `-fobjc-arc`.  The planner sets it only for an
+    /// Objective-C or Objective-C++ source; the MSVC dialect ignores it.
+    pub objc_arc: bool,
     /// Compile position-independent code (`-fPIC`), as an object
     /// linked into a shared library needs.  The planner sets it only
     /// for the GNU/Clang dialect off Windows, where all code is
