@@ -160,6 +160,26 @@ fn add_with_features_and_no_default_features() {
 }
 
 #[test]
+fn add_and_remove_take_the_short_flags() {
+    let dir = package_dir();
+    let manifest = dir.path().join("cabin.toml");
+    let before = fs::read_to_string(&manifest).unwrap();
+    let run = |args: &[&str]| {
+        cabin()
+            .args(args)
+            .arg("-m")
+            .arg(&manifest)
+            .assert()
+            .success();
+        fs::read_to_string(&manifest).unwrap()
+    };
+
+    let added = run(&["add", "example/mathlib@^1", "-F", "simd"]);
+    assert!(added.contains(r#"features = ["simd"]"#), "{added}");
+    assert_eq!(run(&["remove", "example/mathlib"]), before);
+}
+
+#[test]
 fn add_features_splits_commas_and_repeats() {
     let dir = package_dir();
     let manifest = dir.path().join("cabin.toml");

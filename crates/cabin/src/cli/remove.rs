@@ -32,7 +32,7 @@ pub(crate) struct RemoveArgs {
 
     /// Path to the cabin.toml manifest.  Defaults to the current
     /// package's manifest.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
     /// Workspace package-selection flags.  Inside a workspace, a single

@@ -42,7 +42,7 @@ pub(crate) struct AddArgs {
     /// Features to enable on the dependency.  Repeatable and/or
     /// comma-separated (`--features a,b`).  An entry that stays a
     /// registry or a path dependency keeps the features it lists.
-    #[arg(long, value_name = "FEATURES")]
+    #[arg(short = 'F', long, value_name = "FEATURES")]
     pub features: Vec<String>,
 
     /// Disable the dependency's default features
@@ -57,7 +57,7 @@ pub(crate) struct AddArgs {
 
     /// Path to the cabin.toml manifest.  Defaults to the current
     /// package's manifest.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
     /// Workspace package-selection flags.  Inside a workspace, a single
