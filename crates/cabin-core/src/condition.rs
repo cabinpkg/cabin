@@ -1018,7 +1018,7 @@ fn triple_directory_problem(triple: &str) -> Option<&'static str> {
         cabin_fs::path::PortabilityViolation::WindowsDeviceName => {
             Some("the part before its first `.` is a Windows device name")
         }
-        // The alphabet check rules out every other violation.
+        // Of the rest, the character checks above leave the name rules.
         other => Some(other.detail()),
     }
 }

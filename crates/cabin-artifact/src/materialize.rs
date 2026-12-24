@@ -291,6 +291,7 @@ fn extract_archive(
             // (libsass spells one test directory both ways): the tree
             // must not depend on whether this host tells them apart.
             skip_case_collisions: true,
+            skip_excluded_names: true,
         },
     );
     let Err(err) = extracted else { return Ok(()) };

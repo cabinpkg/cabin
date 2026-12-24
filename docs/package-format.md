@@ -28,7 +28,8 @@ extractor contract:
   other non-file entries are rejected with a clear error;
 - all entry paths are relative; a path containing `..`, an absolute path, one that would escape the
   package root, or a non-portable component (`\`, `:`, a control character, `< > " | ? *`, a
-  trailing dot or space, or a reserved Windows device name) is rejected;
+  trailing dot or space, a reserved Windows device name, or another name in the
+  [portability set](archive-format.md)) is rejected;
 - an archive holds at most 10 000 files, each at a path of at most 256 bytes, the limits every
   [extraction](#extraction-safety-contract) applies: `cabin package` and `cabin publish` refuse a
   package past either.
@@ -57,6 +58,7 @@ An archive is refused, with a typed error naming the offending entry, when any e
 | is a regular file that another entry uses as a parent directory (`foo` plus `foo/bar`) | no consistent extraction exists |
 | declares a header `size` that disagrees with the bytes the archive holds | a short read would silently truncate a source file |
 | contains a component that a Windows filesystem aliases to a different destination — a trailing `.`, a leading or trailing space, a `:` (drive or NTFS alternate-data-stream separator), or a reserved DOS device name (`NUL`, `CON`, `COM1`, the superscript `COM¹`/`LPT²` forms, …) | two such entries collide, or the write routes to a device instead of a file.  Rejected on every platform so a Linux-built archive cannot smuggle them to a Windows client.  Case-only collisions (`a.c` vs `A.C`) are the one alias *not* rejected — they would refuse archives legitimate on case-sensitive Linux, and both entries still land inside the target (content confusion, not escape) |
+| contains a component that is `.git` or `git~1` (any ASCII case), has an extension starting with `gch`, has the form of an 8.3 short name, or holds a code point HFS+ ignores ([portability set](archive-format.md)) | an extracted tree is not a Git repository, carries no precompiled header, and names each file once.  In a recipe's upstream archive, `.git` and precompiled header entries are left out instead |
 
 Every extraction is bounded by these named limits:
 
@@ -139,6 +141,7 @@ list of generated / dependency / VCS artifacts:
 | Excluded | Reason |
 | --- | --- |
 | `.git/`, `.hg/`, `.svn/` | VCS state. |
+| `.git` files | The marker of a submodule or linked worktree (also `git~1`, and any letter case). |
 | `.cabin/` | Package-local Cabin caches plus the typed `.cabin/config.toml` file (config patches and `[source-replacement]` declarations live here).  Local config is *user policy*, not package source spec, so it never enters published archives.  See [`config.md`](config.md) and [`patch-overrides.md`](patch-overrides.md). |
 | `build/` | Default `cabin build` output directory. |
 | `dist/` | Default `cabin package` output directory. |

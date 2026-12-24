@@ -75,7 +75,8 @@ nested deeper than one scope directory is ignored.
 In both layouts a source path must name a regular file inside the index root (the directory
 `--index-path` or `[registry] index-path` names), reached without a symlink: `..` is resolved
 textually and may climb out of the packages or scope directory, never out of the root, no component
-may end in a space or a dot (which Windows would drop) or name a Windows device such as `NUL`, and an absolute path is read only when it
+may fall in the [portability set](archive-format.md) (such as one ending in a space or a dot,
+which Windows would drop, or naming a Windows device such as `NUL`), and an absolute path is read only when it
 spells a path inside it.  Fetch refuses any other path with the
 error it gives a missing file (`is not a file inside the registry root`), so a source path cannot
 make fetch read, hash, or probe a file elsewhere.  That covers source paths only: the loader

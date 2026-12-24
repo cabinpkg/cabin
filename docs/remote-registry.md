@@ -919,7 +919,7 @@ non-contiguous-layout constructions the client's extractor tolerates in some for
 only the producer's cosmetic byte pins ([Determinism](archive-format.md#determinism)).  It applies
 the client's own path-portability rules, one shared implementation, so the two reject the same
 Windows-hostile shapes (`:`, control characters, `< > " | ? *`, leading or trailing spaces,
-trailing dots, reserved device names).
+trailing dots, reserved device names, `.git`, precompiled header and 8.3 short names, and code points HFS+ ignores).
 It additionally rejects names that differ only by case or Unicode normalization form, which the
 client deliberately tolerates (they would refuse archives legitimate on case-sensitive Linux).  Its
 default limits (a 10x ratio above a floor of about 23.5 MiB, 256 MiB in all, 10000 entries,

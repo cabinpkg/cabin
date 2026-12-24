@@ -746,7 +746,7 @@ impl TargetName {
             Some(PortabilityViolation::WindowsDeviceName) => {
                 "the part of a target name before its first `.` must not be a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, or `LPT1`-`LPT9`, in any letter case), which Windows cannot use as a file or directory name"
             }
-            // `is_path_safe_name` rules out every other violation.
+            // Of the rest, `is_path_safe_name` leaves the name rules.
             Some(other) => other.detail(),
         };
         Err(ValidationError::NonPortableTargetName { name, reason })

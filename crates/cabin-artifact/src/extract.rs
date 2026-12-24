@@ -263,6 +263,11 @@ pub struct SafeExtractOptions<'a> {
     /// A filesystem that equates more than that fold does still
     /// overwrites where another keeps both.
     pub skip_case_collisions: bool,
+    /// If `true`, an entry at or below a Git directory or precompiled
+    /// header name ([`cabin_fs::path`]) is left out instead of failing
+    /// the extraction.  Used for upstream archives, which may hold a
+    /// submodule's `.git` file or a stray build product.
+    pub skip_excluded_names: bool,
 }
 
 /// Safely extract a `.zip` archive into `dest`, with caller-
@@ -766,6 +771,14 @@ fn extract_tar_entries<R: Read>(
             &mut saw_prefix,
         )?
         else {
+            // A file that is left out has a body: read past it as the
+            // file bytes it is, not as tar metadata.  Any other type is
+            // left to the reader, which skips the bytes the archive
+            // holds; reading a sparse entry would produce its declared
+            // size.
+            if entry_kind == tar::EntryType::Regular {
+                skip_body(&mut entry, archive, budget)?;
+            }
             continue;
         };
 
@@ -784,14 +797,7 @@ fn extract_tar_entries<R: Read>(
             )
             && tree.respelled(&target, dest)
         {
-            // Read past the body as the file bytes it is: left to the
-            // tar reader, it would be charged as metadata.
-            budget
-                .in_body(|| io::copy(&mut entry, &mut io::sink()))
-                .map_err(|source| ArtifactError::Io {
-                    path: target,
-                    source,
-                })?;
+            skip_body(&mut entry, &target, budget)?;
             continue;
         }
         tree.claim(
@@ -817,6 +823,22 @@ fn extract_tar_entries<R: Read>(
             strip_prefix: prefix.to_owned(),
         });
     }
+    Ok(())
+}
+
+/// Read past the body of an entry that is not written, as the file
+/// bytes it is: left to the tar reader, it would be charged as metadata.
+fn skip_body<R: Read>(
+    entry: &mut tar::Entry<'_, R>,
+    path: &Path,
+    budget: &StreamBudget,
+) -> Result<(), ArtifactError> {
+    budget
+        .in_body(|| io::copy(entry, &mut io::sink()))
+        .map_err(|source| ArtifactError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
     Ok(())
 }
 
@@ -927,6 +949,11 @@ impl TargetTree {
     }
 }
 
+/// The names [`SafeExtractOptions::skip_excluded_names`] leaves out.
+fn is_excluded_name(name: &str) -> bool {
+    cabin_fs::path::is_git_dir_name(name) || cabin_fs::path::is_precompiled_header_name(name)
+}
+
 /// Returns true when every component of `path` names the same file on
 /// a Windows filesystem as it does lexically here.
 ///
@@ -936,11 +963,12 @@ impl TargetTree {
 /// so this crate and the hosted-registry verifier enforce one shared
 /// definition.  A non-UTF-8 component - never something `cabin
 /// package` emits - is refused rather than reasoned about.
-fn is_portable_relative_path(path: &Path) -> bool {
+fn is_portable_relative_path(path: &Path, skip_excluded_names: bool) -> bool {
     path.components().all(|component| match component {
-        Component::Normal(name) => name
-            .to_str()
-            .is_some_and(|name| cabin_fs::path::component_portability(name).is_none()),
+        Component::Normal(name) => name.to_str().is_some_and(|name| {
+            (skip_excluded_names && is_excluded_name(name))
+                || cabin_fs::path::component_portability(name).is_none()
+        }),
         // `CurDir` is harmless; every other component kind was
         // already refused by `is_safe_relative_path`.
         _ => true,
@@ -950,8 +978,9 @@ fn is_portable_relative_path(path: &Path) -> bool {
 /// Apply path-safety + optional `strip_prefix` to `entry_path`
 /// and return the absolute target under `dest`.
 ///
-/// Returns `Ok(None)` when the entry was the prefix directory
-/// itself (nothing to extract).  Returns
+/// Returns `Ok(None)` when there is nothing to extract: the entry was
+/// the prefix directory itself, or
+/// [`SafeExtractOptions::skip_excluded_names`] leaves it out.  Returns
 /// [`ArtifactError::MissingStripPrefix`] when an entry's first
 /// component does not match the declared prefix; this surfaces
 /// the actionable diagnostic the user can fix by correcting the
@@ -990,7 +1019,7 @@ fn resolve_safe_target(
     // Windows is refused everywhere, mirroring the hosted verifier's
     // cross-platform `\` rejection.  `cabin package` never emits any
     // of these from a real C/C++ source tree.
-    if !is_portable_relative_path(entry_path) {
+    if !is_portable_relative_path(entry_path, options.skip_excluded_names) {
         return Err(ArtifactError::UnsafeArchiveEntry(display()));
     }
 
@@ -1034,6 +1063,13 @@ fn resolve_safe_target(
     // picked up unsafe components.
     if !is_safe_relative_path(&stripped) {
         return Err(ArtifactError::UnsafeArchiveEntry(display()));
+    }
+    if options.skip_excluded_names
+        && stripped
+            .components()
+            .any(|part| part.as_os_str().to_str().is_some_and(is_excluded_name))
+    {
+        return Ok(None);
     }
     let target = dest.join(&stripped);
     if !target.starts_with(dest) {
@@ -1541,6 +1577,91 @@ version = "10.2.1"
         dest.create_dir_all().unwrap();
         safe_extract_zip(zip.path(), dest.path(), options).unwrap();
         check(dest.path());
+    }
+
+    /// A left-out sparse entry is skipped by the tar reader, under the
+    /// metadata budget, and not read out to its declared size.
+    #[test]
+    fn a_left_out_sparse_entry_is_not_read_as_a_file() {
+        fn octal(field: &mut [u8; 12], value: u64) {
+            field.copy_from_slice(format!("{value:011o}\0").as_bytes());
+        }
+        let data = vec![b'x'; 16 * 1024];
+        let real_size = 1024 * 1024;
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::GNUSparse);
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        let gnu = header.as_gnu_mut().unwrap();
+        octal(&mut gnu.sparse[0].offset, 0);
+        octal(&mut gnu.sparse[0].numbytes, data.len() as u64);
+        octal(&mut gnu.sparse[1].offset, real_size);
+        octal(&mut gnu.sparse[1].numbytes, 0);
+        octal(&mut gnu.realsize, real_size);
+
+        let dir = TempDir::new().unwrap();
+        let archive = dir.child("a.tar.gz");
+        let gz = flate2::write::GzEncoder::new(
+            File::create(archive.path()).unwrap(),
+            flate2::Compression::default(),
+        );
+        let mut builder = tar::Builder::new(gz);
+        builder
+            .append_data(&mut header, "a.gch", data.as_slice())
+            .unwrap();
+        builder.into_inner().unwrap().finish().unwrap();
+        let dest = dir.child("out");
+        dest.create_dir_all().unwrap();
+
+        let result = safe_extract_tar_gz_with_limits(
+            archive.path(),
+            dest.path(),
+            small_limits(64 * 1024, 64 * 1024, 2),
+            SafeExtractOptions {
+                skip_excluded_names: true,
+                ..SafeExtractOptions::default()
+            },
+        );
+        assert_matches!(result, Err(ArtifactError::ArchiveMetadataTooLarge { .. }));
+    }
+
+    #[test]
+    fn skip_excluded_names_leaves_them_out_in_both_formats() {
+        // Larger than the tar metadata budget below, so a skipped body
+        // charged as metadata would fail the extraction.
+        let big = "x".repeat(32 * 1024);
+        let entries = [
+            ("pkg/.git", "gitdir: elsewhere"),
+            ("pkg/vendor/.GIT/objects/pack", big.as_str()),
+            ("pkg/include/a.h.gch", "x"),
+            ("pkg/include/a.h", "a"),
+            ("pkg/.gitignore", "b"),
+        ];
+        let limits = small_limits(64 * 1024, 64 * 1024, entries.len());
+        let options = SafeExtractOptions {
+            strip_prefix: Some("pkg"),
+            skip_excluded_names: true,
+            ..SafeExtractOptions::default()
+        };
+        let dir = TempDir::new().unwrap();
+        let tar = dir.child("a.tar.gz");
+        make_archive(tar.path(), &entries);
+        let zip = dir.child("a.zip");
+        make_zip(zip.path(), &entries);
+        for (archive, out) in [(tar.path(), "tar"), (zip.path(), "zip")] {
+            let dest = dir.child(out);
+            dest.create_dir_all().unwrap();
+            if out == "tar" {
+                safe_extract_tar_gz_with_limits(archive, dest.path(), limits, options).unwrap();
+            } else {
+                safe_extract_zip_with_limits(archive, dest.path(), limits, options).unwrap();
+            }
+            dest.child("include/a.h").assert("a");
+            dest.child(".gitignore").assert("b");
+            for absent in [".git", "vendor", "include/a.h.gch"] {
+                dest.child(absent).assert(predicate::path::missing());
+            }
+        }
     }
 
     /// Only a file or a directory is skipped for its spelling: a

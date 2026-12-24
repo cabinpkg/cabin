@@ -10,6 +10,8 @@
 
 use std::path::{Component, Path};
 use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 #[verus_verify]
 mod portable;
@@ -67,6 +69,253 @@ pub fn is_safe_single_component(value: &str) -> (safe: bool)
     true
 }
 
+/// `b` is the ASCII letter `lower` in either case.
+pub open spec fn letter(b: u8, lower: u8) -> bool {
+    b == lower || b == lower - 32
+}
+
+pub open spec fn git_dir_name(name: Seq<u8>) -> bool {
+    &&& name.len() == 4 || name.len() == 5
+    &&& name.len() == 4 ==> name[0] == b'.' && letter(name[1], b'g') && letter(name[2], b'i')
+        && letter(name[3], b't')
+    &&& name.len() == 5 ==> letter(name[0], b'g') && letter(name[1], b'i') && letter(name[2], b't')
+        && name[3] == b'~' && name[4] == b'1'
+}
+
+/// Returns true when `name` is `.git`, or its 8.3 short name `git~1`,
+/// in any ASCII letter case.
+pub fn is_git_dir_name(name: &str) -> (found: bool)
+    ensures found == git_dir_name(name.spec_bytes()),
+{
+    let b = name.as_bytes();
+    if b.len() == 4 {
+        b[0] == b'.' && (b[1] == b'g' || b[1] == b'G') && (b[2] == b'i' || b[2] == b'I')
+            && (b[3] == b't' || b[3] == b'T')
+    } else {
+        b.len() == 5 && (b[0] == b'g' || b[0] == b'G') && (b[1] == b'i' || b[1] == b'I')
+            && (b[2] == b't' || b[2] == b'T') && b[3] == b'~' && b[4] == b'1'
+    }
+}
+
+/// The last `.` of `name` is at `d`.
+pub open spec fn last_dot(name: Seq<u8>, d: int) -> bool {
+    &&& 0 <= d < name.len() && name[d] == b'.'
+    &&& forall|k: int| d < k < name.len() ==> #[trigger] name[k] != b'.'
+}
+
+/// From `at` on, spaces and non-ASCII bytes aside, `name` spells the letters of `gch` that
+/// follow the first `matched`.
+pub open spec fn gch_from(name: Seq<u8>, at: int, matched: int) -> bool
+    decreases name.len() - at,
+{
+    if matched >= 3 {
+        true
+    } else if at < 0 || at >= name.len() {
+        false
+    } else if name[at] == b' ' || name[at] >= 0x80 {
+        gch_from(name, at + 1, matched)
+    } else {
+        &&& letter(name[at], if matched == 0 { b'g' } else if matched == 1 { b'c' } else { b'h' })
+        &&& gch_from(name, at + 1, matched + 1)
+    }
+}
+
+pub open spec fn precompiled_header_name(name: Seq<u8>) -> bool {
+    exists|d: int| #[trigger] last_dot(name, d) && gch_from(name, d + 1, 0)
+}
+
+/// Returns true when the last extension of `name`, spaces and
+/// non-ASCII characters aside, starts with `gch` in any ASCII letter
+/// case: the name of a precompiled header, or a longer one whose 8.3
+/// short name may end in `.GCH`, since generating it drops spaces and
+/// may drop non-ASCII characters.
+pub fn is_precompiled_header_name(name: &str) -> (found: bool)
+    ensures found == precompiled_header_name(name.spec_bytes()),
+{
+    let b = name.as_bytes();
+    let n = b.len();
+    let mut i = n;
+    while i > 0
+        invariant
+            b@ == name.spec_bytes(),
+            i <= n == b@.len(),
+            forall|k: int| i <= k < n ==> #[trigger] b@[k] != b'.',
+        decreases i,
+    {
+        i -= 1;
+        if b[i] == b'.' {
+            proof {
+                lemma_one_last_dot(b@, i as int);
+            }
+            let mut at = i + 1;
+            let mut matched: u8 = 0;
+            while matched < 3 && at < n
+                invariant
+                    b@ == name.spec_bytes(),
+                    at <= n == b@.len(),
+                    matched <= 3,
+                    precompiled_header_name(b@) == gch_from(b@, at as int, matched as int),
+                decreases n - at,
+            {
+                if b[at] != b' ' && b[at] < 0x80 {
+                    let lower = if matched == 0 {
+                        b'g'
+                    } else if matched == 1 {
+                        b'c'
+                    } else {
+                        b'h'
+                    };
+                    if b[at] != lower && b[at] != lower - 32 {
+                        return false;
+                    }
+                    matched += 1;
+                }
+                at += 1;
+            }
+            return matched == 3;
+        }
+    }
+    proof {
+        assert forall|d: int| !#[trigger] last_dot(b@, d) by {
+            if last_dot(b@, d) {
+                assert(b@[d] != b'.');
+            }
+        }
+    }
+    false
+}
+
+proof fn lemma_one_last_dot(name: Seq<u8>, i: int)
+    requires last_dot(name, i),
+    ensures precompiled_header_name(name) == gch_from(name, i + 1, 0),
+{
+    assert forall|d: int| #[trigger] last_dot(name, d) implies d == i by {
+        if d < i {
+            assert(name[i] != b'.');
+        }
+        if d > i {
+            assert(name[d] != b'.');
+        }
+    }
+}
+
+/// The first `end` characters of `s` finish in `~` and one or more
+/// ASCII digits.
+pub open spec fn numeric_tail(s: Seq<char>, end: int) -> bool {
+    exists|t: int|
+        0 <= t && t + 2 <= end && #[trigger] s[t] == '~' && forall|k: int|
+            t < k < end ==> '0' <= #[trigger] s[k] <= '9'
+}
+
+/// `s` splits at `end` into an 8.3 base carrying a numeric tail and an
+/// optional extension.
+pub open spec fn short_name_split(s: Seq<char>, end: int) -> bool {
+    &&& 0 <= end <= s.len() && end <= 8
+    &&& numeric_tail(s, end)
+    &&& forall|k: int| 0 <= k < end ==> #[trigger] s[k] != '.'
+    &&& end < s.len() ==> s[end] == '.' && s.len() - end <= 4 && forall|k: int|
+        end < k < s.len() ==> #[trigger] s[k] != '.'
+}
+
+pub open spec fn generated_short_name(s: Seq<char>) -> bool {
+    exists|end: int| short_name_split(s, end)
+}
+
+/// Returns true when `name` has the form of a generated 8.3 short name,
+/// such as `CABIN~1.TOM`.
+fn is_generated_short_name(name: &str) -> (found: bool)
+    ensures found == generated_short_name(name@),
+{
+    // The longest form is eight characters, a `.`, and three more.
+    let mut seen: usize = 0;
+    let mut dot: Option<usize> = None;
+    // 1: the last character is `~`; 2: `~` and digits end the text.
+    let mut tail: u8 = 0;
+    for ch in chars: name.chars()
+        invariant
+            chars.seq() == name@,
+            seen == chars.index() <= 12,
+            tail == 1 <==> (seen > 0 && name@[seen - 1] == '~'),
+            tail == 2 <==> numeric_tail(name@, seen as int),
+            tail <= 2,
+            dot is None ==> forall|k: int| 0 <= k < seen ==> #[trigger] name@[k] != '.',
+            dot matches Some(end) ==> {
+                &&& end < seen && end <= 8 && name@[end as int] == '.'
+                &&& numeric_tail(name@, end as int)
+                &&& forall|k: int| 0 <= k < end ==> #[trigger] name@[k] != '.'
+                &&& forall|k: int| end < k < seen ==> #[trigger] name@[k] != '.'
+            },
+    {
+        proof {
+            lemma_numeric_tail_step(name@, seen as int);
+        }
+        if seen == 12 {
+            return false;
+        }
+        if ch == '.' {
+            if dot.is_some() || tail != 2 || seen > 8 {
+                return false;
+            }
+            dot = Some(seen);
+        }
+        tail = if ch == '~' {
+            1
+        } else if ch.is_ascii_digit() && tail != 0 {
+            2
+        } else {
+            0
+        };
+        seen += 1;
+    }
+    match dot {
+        None => {
+            let found = tail == 2 && seen <= 8;
+            proof {
+                if found {
+                    assert(short_name_split(name@, seen as int));
+                }
+            }
+            found
+        },
+        Some(end) => {
+            let found = seen - end <= 4;
+            proof {
+                if found {
+                    assert(short_name_split(name@, end as int));
+                }
+            }
+            found
+        },
+    }
+}
+
+proof fn lemma_numeric_tail_step(s: Seq<char>, n: int)
+    requires 0 <= n < s.len(),
+    ensures
+        numeric_tail(s, n + 1) <==> '0' <= s[n] <= '9' && (numeric_tail(s, n) || (n > 0 && s[n - 1]
+            == '~')),
+{
+    if numeric_tail(s, n + 1) {
+        let t = choose|t: int|
+            0 <= t && t + 2 <= n + 1 && #[trigger] s[t] == '~' && forall|k: int|
+                t < k < n + 1 ==> '0' <= #[trigger] s[k] <= '9';
+        if t + 2 <= n {
+            assert(numeric_tail(s, n));
+        }
+    }
+    if '0' <= s[n] <= '9' {
+        if numeric_tail(s, n) {
+            let t = choose|t: int|
+                0 <= t && t + 2 <= n && #[trigger] s[t] == '~' && forall|k: int|
+                    t < k < n ==> '0' <= #[trigger] s[k] <= '9';
+            assert(s[t] == '~');
+        }
+        if n > 0 && s[n - 1] == '~' {
+            assert(s[n - 1] == '~');
+        }
+    }
+}
+
 } // verus!
 
 /// A way a single path component names a different file on some
@@ -99,6 +348,15 @@ pub enum PortabilityViolation {
     LeadingSpace,
     /// Stem matches a reserved DOS device name (`CON`, `NUL`, `COM1`, …).
     WindowsDeviceName,
+    /// Contains a code point that HFS+ ignores when it compares names.
+    IgnorableCodePoint,
+    /// Names a Git directory (see [`is_git_dir_name`]).
+    GitDirectory,
+    /// Names a precompiled header (see [`is_precompiled_header_name`]).
+    PrecompiledHeader,
+    /// Has the form of a generated 8.3 short name (`CABIN~1.TOM`), the
+    /// second name a FAT or NTFS volume may give a file.
+    WindowsShortName,
 }
 
 impl PortabilityViolation {
@@ -116,6 +374,10 @@ impl PortabilityViolation {
             PortabilityViolation::TrailingSpace => "trailing space",
             PortabilityViolation::LeadingSpace => "leading space",
             PortabilityViolation::WindowsDeviceName => "windows device name",
+            PortabilityViolation::IgnorableCodePoint => "ignorable code point",
+            PortabilityViolation::GitDirectory => "git directory name",
+            PortabilityViolation::PrecompiledHeader => "precompiled header name",
+            PortabilityViolation::WindowsShortName => "windows short name",
         }
     }
 }
@@ -282,6 +544,80 @@ mod tests {
             component_portability(" file"),
             Some(PortabilityViolation::LeadingSpace)
         );
+    }
+
+    #[test]
+    fn component_portability_refuses_tool_owned_and_short_names() {
+        use PortabilityViolation::{GitDirectory, PrecompiledHeader, WindowsShortName};
+        for (name, rule) in [
+            (".git", GitDirectory),
+            (".GiT", GitDirectory),
+            ("git~1", GitDirectory),
+            ("GIT~1", GitDirectory),
+            ("a.h.gch", PrecompiledHeader),
+            ("A.H.GCH", PrecompiledHeader),
+            (".gch", PrecompiledHeader),
+            ("x.gchx", PrecompiledHeader),
+            ("x.h.GcH~", PrecompiledHeader),
+            ("a.gchx", PrecompiledHeader),
+            ("a.g ch", PrecompiledHeader),
+            ("a. G C Hx", PrecompiledHeader),
+            ("x.g\u{e9}ch", PrecompiledHeader),
+            ("cabin~1.tom", WindowsShortName),
+            ("CABIN~1.TOM", WindowsShortName),
+            ("third_~1", WindowsShortName),
+            ("ca1f3b~1.tom", WindowsShortName),
+            ("abcde~10.h", WindowsShortName),
+            ("~1", WindowsShortName),
+            ("git~2", WindowsShortName),
+            ("\u{e9}\u{e8}\u{ea}\u{eb}\u{e0}\u{e2}~1.c", WindowsShortName),
+        ] {
+            assert_eq!(component_portability(name), Some(rule), "{name}");
+        }
+        for name in [
+            ".gitignore",
+            ".github",
+            ".gitmodules",
+            "git",
+            "a.gch.h",
+            "a.gc",
+            "a.gcov",
+            "x.\u{e9}",
+            "gch",
+            "main.c~",
+            "notes~",
+            "a~b.c",
+            "a~1b.c",
+            "a~.c",
+            "cabin~1.toml",
+            "cabinets~1.tom",
+            "a~1.b.c",
+            ".a~1",
+            "main.c~1",
+            "main.c.~1~",
+        ] {
+            assert_eq!(component_portability(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn component_portability_flags_ignorable_code_points() {
+        for name in [
+            ".g\u{200c}it",
+            "cabin\u{200d}.toml",
+            "a.h.g\u{202e}ch",
+            "\u{206a}x",
+            "x\u{feff}",
+        ] {
+            assert_eq!(
+                component_portability(name),
+                Some(PortabilityViolation::IgnorableCodePoint),
+                "{name:?}"
+            );
+        }
+        for name in ["a\u{200b}b", "a\u{2010}b"] {
+            assert_eq!(component_portability(name), None, "{name:?}");
+        }
     }
 
     #[test]

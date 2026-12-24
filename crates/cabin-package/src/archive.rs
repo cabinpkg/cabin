@@ -396,6 +396,11 @@ fn walk(
         if file_type.is_symlink() {
             return Err(PackageError::SymlinkNotSupported(rel_str(root, &path)));
         }
+        // Version-control state under any spelling, and the `.git` file
+        // that marks a submodule or linked worktree.
+        if cabin_fs::path::is_git_dir_name(name) {
+            continue;
+        }
         if file_type.is_dir() {
             if EXCLUDED_DIR_NAMES.contains(&name) {
                 continue;
@@ -626,6 +631,8 @@ mod tests {
         dir.child("cabin.toml").write_str("x").unwrap();
         dir.child("src/main.cc").write_str("y").unwrap();
         dir.child(".git/config").write_str("ignore").unwrap();
+        dir.child("vendored/.git").write_str("ignore").unwrap();
+        dir.child("vendored/lib.c").write_str("y").unwrap();
         dir.child("build/build.ninja").write_str("ignore").unwrap();
         dir.child("dist/old.tar.gz").write_str("ignore").unwrap();
         dir.child(".cabin/cache/whatever")

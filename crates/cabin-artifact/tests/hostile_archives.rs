@@ -393,6 +393,9 @@ fn windows_aliasing_and_device_paths_are_rejected() {
         "sub/COM1.txt",      // reserved device name with extension
         "aux.c",             // reserved stem, ordinary extension
         "COM\u{b9}",         // reserved superscript device form
+        "cabin~1.tom",       // 8.3 short name form
+        "sub/.GIT/config",   // Git directory
+        "include/a.h.gch",   // precompiled header
     ] {
         let corpus = Corpus::new();
         let mut b = builder(corpus.archive().path());

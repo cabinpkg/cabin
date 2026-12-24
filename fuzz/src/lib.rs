@@ -345,6 +345,7 @@ fn extract_in_scratch(
         strip_prefix,
         skip_symlinks: true,
         skip_case_collisions: true,
+        skip_excluded_names: true,
     };
     let result = extract(&path, &dest, options);
     (scratch, result)
