@@ -59,7 +59,6 @@ camino = { workspace = true }
 clap = { workspace = true }
 clap_complete = { workspace = true }
 clap_mangen = { workspace = true }
-os_info = { version = "3", default-features = false }
 semver = { workspace = true }
 url = { workspace = true }
 etcetera = { workspace = true }
@@ -73,6 +72,10 @@ tracing-subscriber = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+
+# Its macOS code pulls in bindings generated from Apple's SDK headers.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+os_info = { version = "3", default-features = false }
 
 [dev-dependencies]
 assert_cmd = "2"
