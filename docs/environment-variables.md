@@ -192,6 +192,10 @@ layers append to earlier ones; nothing replaces or erases an earlier layer):
 4. The selected profile's `[profile.<name>]` block.
 5. `CPPFLAGS`, `CFLAGS`, `CXXFLAGS`, `LDFLAGS` - the environment layer described above.
 
+The order holds within each bucket of the table above.  A command carries the language-neutral
+bucket before the one of its language.  So where the last of two options counts, a `cflags` entry of
+the manifest overrides `CPPFLAGS`, and `CFLAGS` overrides both.
+
 Environment flags only contribute to **primary** packages - the workspace members the user owns.
 Registry and path dependencies still observe their own `[profile]` declarations but are not
 augmented by the user's environment, so a `-Werror` in `CXXFLAGS` cannot break a third-party dep.

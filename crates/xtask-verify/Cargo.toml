@@ -20,6 +20,7 @@ guarded-modules = [
   "cabin-build/planner/lowering/interface",
   "cabin-build/planner/lowering/names",
   "cabin-build/planner/lowering/walk",
+  "cabin-build/planner/settings",
   "cabin-build/planner/std_module",
   "cabin-driver/conflict",
   "cabin-driver/std_module",
