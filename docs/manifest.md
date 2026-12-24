@@ -28,6 +28,8 @@ A manifest may contain these top-level sections:
 - at most one `[workspace]` table
 - at most one `[features]` table
 - at most one `[profile]` table plus `[profile.<name>]` tables
+- at most one `[build]` table to set [`compiler-wrapper`](compiler-cache.md#configuration)
+  in a standalone package or workspace root
 - at most one `[toolchain]` table
 - at most one `[patch]` table
 - at most one `[standard-header-shadowing]` table
@@ -36,8 +38,8 @@ A manifest must contain at least one of `[package]` and `[workspace]`.  Package-
 as targets, dependencies, features, conditional dependency, source, interface-define, and profile
 flag tables, and the flag fields of the bare `[profile]` table require `[package]`; without it they
 are rejected.
-Workspace policy tables such as `[workspace]`, `[profile.<name>]`, `[toolchain]`, `[patch]`, and
-`[standard-header-shadowing]` may appear on a workspace root without `[package]`.
+Workspace policy tables such as `[workspace]`, `[profile.<name>]`, `[build]`, `[toolchain]`,
+`[patch]` and `[standard-header-shadowing]` may appear on a workspace root without `[package]`.
 
 Naming convention: manifest field names and value strings are kebab-case (`include-dirs`,
 `header-only`, `opt-level`, `dev-dependencies`).  The single exception is the `cfg(...)` predicate
@@ -414,10 +416,10 @@ registry packages, named like any other (`"cabin-ports/zlib" = "=1.3.1"`).
 
 The dependency *key* (`greet`, `fmt`, `spdlog` above) must equal the depended-on package's
 `[package].name` (path deps) or the registry package name (version deps), and follows the
-package-name grammar.  Registry dependency keys are always the scoped `<scope>/<name>` name:
-`cabin publish` rejects a bare versioned dependency key in `[dependencies]` or
-`[dev-dependencies]` (dev-dependency keys denote registry packages too - they resolve when
-building the package's own tests), and the hosted registry enforces the same rule server-side.
+package-name grammar. Path dependencies can use bare names. For publication, use a scoped
+`<scope>/<name>` key for every registry dependency in `[dependencies]`, `[dev-dependencies]`
+and `[build-dependencies]`. Both `cabin publish` (including `--dry-run`) and the hosted
+registry reject bare keys in all three tables.
 
 ### `ignore-interface-standard`
 

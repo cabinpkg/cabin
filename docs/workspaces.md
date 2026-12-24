@@ -4,20 +4,12 @@ Cabin treats a workspace as a package graph rooted at one `cabin.toml` that decl
 table.  The root manifest may itself be a package (`[package]` is allowed alongside `[workspace]`)
 or a pure workspace root (`[workspace]` only).
 
-Cabin workspaces support:
-
-- recursive **member discovery** through path globs;
-- **`[workspace.exclude]`** to drop unwanted directories;
-- **`[workspace.default-members]`** to pick a subset for the no-flag default;
-- **`[workspace.dependencies]`** plus `dep = { workspace = true }` for shared dependency
-  requirements and local paths;
-- **workspace standard defaults** - shared language-standard values on `[workspace]` that members
-  opt into per field with `<field> = { workspace = true }`;
-- **root discovery from member directories** so commands invoked anywhere under the workspace find
-  the workspace root;
-- consistent **package selection** flags across the commands that operate on a workspace.
-
-All workspace operations are local-only and deterministic.
+Use the `members`, `exclude` and `default-members` arrays in `[workspace]` to choose which
+directories belong to the workspace and which packages commands select by default. Members
+can opt into shared language standards, and into shared
+[dependency requirements and local paths](dependency-kinds.md#workspace-dependency-inheritance).
+Cabin can [find the root](#workspace-root-discovery) from a member directory, where you can
+use the same [package-selection flags](#package-selection-flags) as at the root.
 
 ## Manifest syntax
 
@@ -29,7 +21,6 @@ members = [
 ]
 exclude = [
   "libs/experimental",
-  "third_party/*",
 ]
 default-members = [
   "libs/core",
@@ -159,14 +150,20 @@ filesystem root).
 
 ## Package-selection flags
 
-The same flag bundle applies to `cabin build`, `cabin metadata`, `cabin resolve`, `cabin fetch`,
-`cabin package`, and `cabin publish`:
+Commands that work on the packages of a workspace, such as `cabin build`, `cabin test` and
+`cabin metadata`, share these selection flags, with three exceptions:
+
+- For [`cabin fmt`](fmt.md) and [`cabin tidy`](tidy.md), `--exclude` takes a file or directory path
+  instead of a package name.
+- `cabin add`, `cabin remove`, `cabin package` and `cabin publish` take at most one `--package` and
+  none of the other flags.
+- For `cabin update`, `--package` names a [dependency to refresh](#per-command-notes).
 
 ```
 --workspace                      operate on every workspace member
 -p, --package <PACKAGE>          operate on the named member; repeatable
---default-members                operate on [workspace.default-members]
---exclude <PACKAGE>              drop a member from --workspace / default
+--default-members                operate on the members listed in workspace.default-members
+--exclude <PACKAGE>              drop a member from --workspace or --default-members
 ```
 
 ### Default behavior with no flags
@@ -181,11 +178,8 @@ The same flag bundle applies to `cabin build`, `cabin metadata`, `cabin resolve`
 ### Constraints
 
 - `--workspace`, `-p / --package`, and `--default-members` are mutually exclusive.
-- **Selection flags:** `--exclude` is only valid in combination with `--workspace` or
-  `--default-members`, so a typo on a single-package project surfaces a clear error rather than
-  silently doing the wrong thing.
-- Unknown package names (whether selected or excluded) produce `package 'foo' is not a member of
-  this workspace; available members: alpha, beta, gamma`.
+- `--exclude <PACKAGE>` requires `--workspace` or `--default-members`.
+- An unknown package name, selected or excluded, is an error.
 - `--default-members` requires a non-empty `default-members` array, and a selection that
   `--exclude` leaves empty is an error.
 
@@ -195,11 +189,12 @@ The same flag bundle applies to `cabin build`, `cabin metadata`, `cabin resolve`
   package's.  At a workspace root without a `[package]` table, `--package` is required.
 - **`cabin metadata`** reports `workspace.members`, `workspace.default_members`,
   `workspace.excluded_members`, and `workspace.selected_packages`.  All four lists are sorted by
-  package name (or path, for `excluded_members`) so the JSON shape is deterministic.
-- **`cabin build`** plans only the C/C++ targets in the selected packages: every default-buildable
-  target, only the ones `--lib`, `--bin`, `--test`, and `--example` name, or every one with
-  `--all-targets` (see [Targets](targets.md)).  Unselected packages are not built, so the resulting
-  `build.ninja` is the smallest graph that covers the request.
+  package name (or path, for `excluded_members`) so the JSON shape is deterministic.  An empty
+  `default_members` or `excluded_members` list is left out, and `workspace` is `null` for a
+  standalone package.
+- **`cabin build`** builds the [requested C/C++ targets](targets.md) in the selected
+  packages and any targets they depend on. For example, if `cli` links against `util`,
+  `cabin build --workspace --exclude util` still builds the `util` library for `cli`.
 - **`cabin resolve`** walks the **selected package closure** - the resolved selection plus every
   local path-dependency reachable from it - and unions every reachable member's versioned
   dependencies into a single resolution, so a registry dep declared by a path-dep `lib` reaches
@@ -249,9 +244,6 @@ members = [
   "clang-tools-extra",
   "compiler-rt/*",
 ]
-exclude = [
-  "third-party/*",
-]
 default-members = [
   "llvm",
   "clang",
@@ -265,10 +257,10 @@ fmt = "^11"
 # Build the default (llvm + clang).
 cabin build
 
-# Build the entire monorepo, minus the LLDB tests.
+# Select every member except LLDB.
 cabin build --workspace --exclude lldb
 
-# Build only one component.
+# Build two components by name.
 cabin build -p llvm -p clang
 
 # Inspect what Cabin sees.
