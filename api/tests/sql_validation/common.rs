@@ -509,3 +509,171 @@ pub fn sign_in_session(conn: &Connection, user: i64) -> String {
     .expect("seed the session");
     id
 }
+
+fn run(conn: &Connection, statements: Vec<(&str, Vec<Value>)>) -> Vec<usize> {
+    batch(conn, statements)
+        .into_iter()
+        .map(|(changed, _)| changed)
+        .collect()
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn id(user: i64) -> Value {
+    Value::Real(user as f64)
+}
+
+/// The invitation batch of `target` to `scope` with `role`, sent by
+/// `by` at `now`; the changed rows of the invitation, its event, and
+/// its mails.
+pub fn invite(
+    conn: &Connection,
+    scope: &str,
+    target: i64,
+    role: &str,
+    by: i64,
+    now: &str,
+) -> Vec<usize> {
+    let session = sign_in_session(conn, by);
+    run(
+        conn,
+        vec![
+            (
+                sql::INVITE_SCOPE_MEMBER,
+                vec![
+                    text(scope),
+                    id(target),
+                    text(role),
+                    id(by),
+                    text(now),
+                    text(quota::INVITATION_LIFETIME),
+                    Value::Real(f64::from(quota::SCOPE_GRANT_MAILS_PER_DAY)),
+                    text(&session),
+                ],
+            ),
+            (sql::RECORD_INVITATION_EVENT, vec![text(scope), id(target)]),
+            (
+                sql::NOTIFY_INVITATION,
+                vec![text(scope), id(target), text("github")],
+            ),
+        ],
+    )
+}
+
+/// One accept request of `user` for `scope`, naming `role` and the
+/// sender `inviter`; the changed rows of the membership, its event, the
+/// invitation's removal, and the mails.
+pub fn accept(
+    conn: &Connection,
+    scope: &str,
+    user: i64,
+    role: &str,
+    inviter: i64,
+    session: &str,
+    now: &str,
+) -> Vec<usize> {
+    run(
+        conn,
+        vec![
+            (
+                sql::ACCEPT_SCOPE_INVITATION,
+                vec![
+                    text(scope),
+                    id(user),
+                    text(role),
+                    id(inviter),
+                    text(now),
+                    text(session),
+                ],
+            ),
+            (
+                sql::RECORD_ACCEPT_EVENT,
+                vec![text(scope), id(user), text(now)],
+            ),
+            (sql::DELETE_SCOPE_INVITATION, vec![text(scope), id(user)]),
+            (
+                sql::NOTIFY_MEMBERSHIP,
+                vec![
+                    text(scope),
+                    id(user),
+                    id(inviter),
+                    text("github"),
+                    text(now),
+                    text(role),
+                ],
+            ),
+        ],
+    )
+}
+
+/// The decline batch; the changed rows of the event and the removal.
+pub fn decline(conn: &Connection, scope: &str, user: i64, session: &str, now: &str) -> Vec<usize> {
+    run(
+        conn,
+        vec![
+            (
+                sql::RECORD_DECLINE_EVENT,
+                vec![text(scope), id(user), text(now), text(session)],
+            ),
+            (sql::DELETE_SCOPE_INVITATION, vec![text(scope), id(user)]),
+        ],
+    )
+}
+
+/// The revocation batch of `user`'s invitation by owner `by`; the
+/// changed rows of the event and the removal.
+pub fn revoke(
+    conn: &Connection,
+    scope: &str,
+    user: i64,
+    by: i64,
+    session: &str,
+    now: &str,
+) -> Vec<usize> {
+    run(
+        conn,
+        vec![
+            (
+                sql::RECORD_REVOKE_EVENT,
+                vec![text(scope), id(user), id(by), text(now), text(session)],
+            ),
+            (sql::DELETE_SCOPE_INVITATION, vec![text(scope), id(user)]),
+        ],
+    )
+}
+
+/// The removal batch of member `user` by `by`; the changed rows of the
+/// event, the removal, the mails, and the invitations the removal ends
+/// with their events.
+pub fn remove(
+    conn: &Connection,
+    scope: &str,
+    user: i64,
+    by: i64,
+    session: &str,
+    now: &str,
+) -> Vec<usize> {
+    let removal = || vec![text(scope), id(user), id(by), text(session), text(now)];
+    run(
+        conn,
+        vec![
+            (sql::RECORD_REMOVE_EVENT, removal()),
+            (sql::REMOVE_SCOPE_MEMBER, removal()),
+            (
+                sql::NOTIFY_MEMBERSHIP,
+                vec![
+                    text(scope),
+                    id(user),
+                    id(by),
+                    text("github"),
+                    text(now),
+                    Value::Null,
+                ],
+            ),
+            (
+                sql::RECORD_LAPSED_INVITATION_EVENTS,
+                vec![text(scope), id(user), id(by), text(now)],
+            ),
+            (sql::DELETE_LAPSED_INVITATIONS, vec![text(scope), id(user)]),
+        ],
+    )
+}

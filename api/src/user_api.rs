@@ -420,17 +420,115 @@ pub fn members_json(rows: &[MemberRow]) -> String {
     serde_json::json!({ "members": members }).to_string()
 }
 
-/// `POST /api/v1/user/scopes/<scope>/members` success body: the resulting
-/// membership (an already-present member keeps their role) and whether
-/// this request created it.
-pub fn member_added_json(github_id: i64, role: &str, changed: bool) -> String {
-    serde_json::json!({
+/// `POST /api/v1/user/scopes/<scope>/invitations` success body: the
+/// open invitation, or, with no `expires_at`, the membership the
+/// account already holds; and whether this request sent the invitation.
+pub fn invitation_sent_json(
+    github_id: i64,
+    role: &str,
+    expires_at: Option<&str>,
+    changed: bool,
+) -> String {
+    let mut body = serde_json::json!({
         "ok": true,
         "github_id": github_id,
         "role": role,
         "changed": changed,
-    })
-    .to_string()
+    });
+    if let Some(expires_at) = expires_at {
+        body["expires_at"] = expires_at.into();
+    }
+    body.to_string()
+}
+
+/// One open invitation of a scope, as its owners see it.
+pub struct InvitationRow {
+    pub github_id: i64,
+    pub login: String,
+    pub role: String,
+    pub invited_by: String,
+    pub created_at: String,
+    pub expires_at: String,
+}
+
+/// `GET /api/v1/user/scopes/<scope>/invitations`. `rows` arrive already
+/// deterministically ordered.
+pub fn scope_invitations_json(rows: &[InvitationRow]) -> String {
+    let invitations: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|row| {
+            serde_json::json!({
+                "github_id": row.github_id,
+                "login": row.login,
+                "role": row.role,
+                "invited_by": row.invited_by,
+                "created_at": row.created_at,
+                "expires_at": row.expires_at,
+            })
+        })
+        .collect();
+    serde_json::json!({ "invitations": invitations }).to_string()
+}
+
+/// One invitation the session's account can accept.
+#[derive(Deserialize)]
+pub struct ReceivedInvitationRow {
+    pub scope_name: String,
+    pub role: String,
+    pub invited_by: String,
+    pub created_at: String,
+    pub expires_at: String,
+}
+
+/// `GET /api/v1/user/invitations`. `rows` arrive already
+/// deterministically ordered.
+pub fn invitations_json(rows: &[ReceivedInvitationRow]) -> String {
+    let invitations: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|row| {
+            serde_json::json!({
+                "scope": row.scope_name,
+                "role": row.role,
+                "invited_by": row.invited_by,
+                "created_at": row.created_at,
+                "expires_at": row.expires_at,
+            })
+        })
+        .collect();
+    serde_json::json!({ "invitations": invitations }).to_string()
+}
+
+/// The events one history response carries, newest first.
+pub const HISTORY_LIMIT: u32 = 100;
+
+/// One membership event of a scope.
+pub struct HistoryRow {
+    pub event: String,
+    pub github_id: i64,
+    pub login: String,
+    pub role: String,
+    pub actor_github_id: i64,
+    pub actor_login: String,
+    pub at: String,
+}
+
+/// `GET /api/v1/user/scopes/<scope>/history`.
+pub fn history_json(rows: &[HistoryRow]) -> String {
+    let events: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|row| {
+            serde_json::json!({
+                "event": row.event,
+                "github_id": row.github_id,
+                "login": row.login,
+                "role": row.role,
+                "actor_github_id": row.actor_github_id,
+                "actor_login": row.actor_login,
+                "at": row.at,
+            })
+        })
+        .collect();
+    serde_json::json!({ "events": events }).to_string()
 }
 
 /// `POST /api/v1/user/scopes/<scope>/members/<github_id>/remove` success
@@ -444,41 +542,84 @@ pub fn member_removed_json(github_id: i64, changed: bool) -> String {
     .to_string()
 }
 
-pub const INVALID_ADD_MEMBER_BODY: &str =
+/// `POST /api/v1/user/scopes/<scope>/invitations/<github_id>/revoke`
+/// success body; revoking no open invitation is the idempotent
+/// `"changed": false`.
+pub fn invitation_revoked_json(github_id: i64, changed: bool) -> String {
+    member_removed_json(github_id, changed)
+}
+
+pub const INVALID_INVITATION_BODY: &str =
     r#"the body must be {"github_id": <number>, "role": "owner" | "member"}"#;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AddMemberBody {
+struct InviteBody {
     github_id: i64,
     role: String,
 }
 
-/// A validated add-member request.
+/// A validated invitation request.
 #[derive(Debug, PartialEq, Eq)]
-pub struct AddMember {
+pub struct Invite {
     pub github_id: i64,
     pub role: String,
 }
 
-/// Parses and validates an add-member body: a positive GitHub numeric id
+fn is_member_role(role: &str) -> bool {
+    matches!(role, "owner" | "member")
+}
+
+/// Parses and validates an invitation body: a positive GitHub numeric id
 /// and one of the two member roles (`owner` is the admin role).
 ///
 /// # Errors
 ///
-/// [`INVALID_ADD_MEMBER_BODY`], a fixed string that never echoes request
+/// [`INVALID_INVITATION_BODY`], a fixed string that never echoes request
 /// bytes.
-pub fn parse_add_member(body: &[u8]) -> Result<AddMember, &'static str> {
-    let Ok(parsed) = serde_json::from_slice::<AddMemberBody>(body) else {
-        return Err(INVALID_ADD_MEMBER_BODY);
+pub fn parse_invite(body: &[u8]) -> Result<Invite, &'static str> {
+    let Ok(parsed) = serde_json::from_slice::<InviteBody>(body) else {
+        return Err(INVALID_INVITATION_BODY);
     };
-    if parsed.github_id <= 0 || !matches!(parsed.role.as_str(), "owner" | "member") {
-        return Err(INVALID_ADD_MEMBER_BODY);
+    if parsed.github_id <= 0 || !is_member_role(&parsed.role) {
+        return Err(INVALID_INVITATION_BODY);
     }
-    Ok(AddMember {
+    Ok(Invite {
         github_id: parsed.github_id,
         role: parsed.role,
     })
+}
+
+pub const INVALID_ACCEPT_BODY: &str = r#"the body must be {"role": "owner" | "member"}"#;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AcceptBody {
+    role: String,
+}
+
+/// The role an acceptance names: the account accepts that role, not
+/// whatever the invitation holds by then.
+///
+/// # Errors
+///
+/// [`INVALID_ACCEPT_BODY`], a fixed string that never echoes request
+/// bytes.
+pub fn parse_accept(body: &[u8]) -> Result<String, &'static str> {
+    serde_json::from_slice::<AcceptBody>(body)
+        .ok()
+        .map(|parsed| parsed.role)
+        .filter(|role| is_member_role(role))
+        .ok_or(INVALID_ACCEPT_BODY)
+}
+
+/// The success body of an accepted or declined invitation.
+pub fn invitation_answered_json(scope: &str, role: Option<&str>) -> String {
+    let mut body = serde_json::json!({ "ok": true, "scope": scope });
+    if let Some(role) = role {
+        body["role"] = role.into();
+    }
+    body.to_string()
 }
 
 #[cfg(test)]
@@ -879,8 +1020,12 @@ mod tests {
     #[test]
     fn member_mutation_bodies_are_the_documented_shapes() {
         assert_eq!(
-            member_added_json(583_231, "member", true),
-            r#"{"ok":true,"github_id":583231,"role":"member","changed":true}"#
+            invitation_sent_json(583_231, "member", Some("2026-07-23T00:00:00.000Z"), true),
+            r#"{"ok":true,"github_id":583231,"role":"member","changed":true,"expires_at":"2026-07-23T00:00:00.000Z"}"#
+        );
+        assert_eq!(
+            invitation_sent_json(583_231, "owner", None, false),
+            r#"{"ok":true,"github_id":583231,"role":"owner","changed":false}"#
         );
         assert_eq!(
             member_removed_json(583_231, false),
@@ -889,17 +1034,17 @@ mod tests {
     }
 
     #[test]
-    fn add_member_bodies_parse_and_validate_strictly() {
+    fn invitation_bodies_parse_and_validate_strictly() {
         assert_eq!(
-            parse_add_member(br#"{"github_id":583231,"role":"member"}"#),
-            Ok(AddMember {
+            parse_invite(br#"{"github_id":583231,"role":"member"}"#),
+            Ok(Invite {
                 github_id: 583_231,
                 role: "member".to_owned()
             })
         );
         assert_eq!(
-            parse_add_member(br#"{"role":"owner","github_id":1}"#),
-            Ok(AddMember {
+            parse_invite(br#"{"role":"owner","github_id":1}"#),
+            Ok(Invite {
                 github_id: 1,
                 role: "owner".to_owned()
             })
@@ -918,11 +1063,19 @@ mod tests {
             br#"{"github_id":583231,"role":"member","extra":1}"#,
         ] {
             assert_eq!(
-                parse_add_member(body),
-                Err(INVALID_ADD_MEMBER_BODY),
+                parse_invite(body),
+                Err(INVALID_INVITATION_BODY),
                 "body: {}",
                 String::from_utf8_lossy(body)
             );
+        }
+        assert_eq!(parse_accept(br#"{"role":"owner"}"#), Ok("owner".to_owned()));
+        for body in [
+            &b"{}"[..],
+            br#"{"role":"admin"}"#,
+            br#"{"role":"owner","extra":1}"#,
+        ] {
+            assert_eq!(parse_accept(body), Err(INVALID_ACCEPT_BODY));
         }
     }
 }

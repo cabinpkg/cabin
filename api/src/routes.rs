@@ -265,6 +265,9 @@ pub const CLAIM_DENIED_REDIRECT: &str = "/dashboard/?claim=denied";
 /// (`website/src/lib/constants.ts`, `ACCOUNT_URLS.package`).
 pub const PACKAGE_PAGE_PREFIX: &str = "/dashboard/package?name=";
 
+/// The website's page on scopes: the invitation mail's link.
+pub const SCOPES_DOC_PATH: &str = "/docs/remote-registry/#scopes";
+
 /// A matched session-plane route: the JSON user API under
 /// `/api/v1/user`, session-cookie authenticated on the website origin.
 /// This subtree is session-only; every other `/api/v1/` path is
@@ -307,10 +310,24 @@ pub enum SessionRoute<'a> {
     /// target package.
     ReverseDependencies { scope: &'a str, name: &'a str },
     /// `GET /api/v1/user/scopes/<scope>/members` lists a scope's
-    /// members, `POST` adds one.
+    /// members.
     ScopeMembers { scope: &'a str },
     /// `POST /api/v1/user/scopes/<scope>/members/<github_id>/remove`.
     RemoveScopeMember { scope: &'a str, github_id: i64 },
+    /// `GET /api/v1/user/scopes/<scope>/invitations` lists a scope's
+    /// open invitations, `POST` sends one.
+    ScopeInvitations { scope: &'a str },
+    /// `POST /api/v1/user/scopes/<scope>/invitations/<github_id>/revoke`.
+    RevokeScopeInvitation { scope: &'a str, github_id: i64 },
+    /// `GET /api/v1/user/scopes/<scope>/history`.
+    ScopeHistory { scope: &'a str },
+    /// `GET /api/v1/user/invitations`: the invitations the session's
+    /// account can accept.
+    Invitations,
+    /// `POST /api/v1/user/invitations/<scope>/accept`.
+    AcceptInvitation { scope: &'a str },
+    /// `POST /api/v1/user/invitations/<scope>/decline`.
+    DeclineInvitation { scope: &'a str },
     /// `POST /api/v1/user/logout`: revoke the cookie's session row and
     /// clear the cookie.
     Logout,
@@ -328,7 +345,19 @@ pub fn match_session_route(path: &str) -> Option<SessionRoute<'_>> {
         "/api/v1/user/packages" => Some(SessionRoute::Packages),
         "/api/v1/user/search" => Some(SessionRoute::Search),
         "/api/v1/user/logout" => Some(SessionRoute::Logout),
+        "/api/v1/user/invitations" => Some(SessionRoute::Invitations),
         _ => {
+            if let Some(rest) = path.strip_prefix("/api/v1/user/invitations/") {
+                let (scope, answer) = rest.split_once('/')?;
+                if !is_valid_scope(scope) {
+                    return None;
+                }
+                return match answer {
+                    "accept" => Some(SessionRoute::AcceptInvitation { scope }),
+                    "decline" => Some(SessionRoute::DeclineInvitation { scope }),
+                    _ => None,
+                };
+            }
             if let Some(rest) = path.strip_prefix("/api/v1/user/package/") {
                 let (scope, rest) = rest.split_once('/')?;
                 // A package legitimately named `reverse-dependencies`
@@ -361,24 +390,34 @@ pub fn match_session_route(path: &str) -> Option<SessionRoute<'_>> {
                 if !is_valid_scope(scope) {
                     return None;
                 }
-                if rest == "members" {
-                    return Some(SessionRoute::ScopeMembers { scope });
+                match rest {
+                    "members" => return Some(SessionRoute::ScopeMembers { scope }),
+                    "invitations" => return Some(SessionRoute::ScopeInvitations { scope }),
+                    "history" => return Some(SessionRoute::ScopeHistory { scope }),
+                    _ => {}
                 }
-                let id = rest.strip_prefix("members/")?.strip_suffix("/remove")?;
-                if !id.bytes().all(|b| b.is_ascii_digit()) {
-                    return None;
+                if let Some(rest) = rest.strip_prefix("members/") {
+                    let github_id = canonical_github_id(rest.strip_suffix("/remove")?)?;
+                    return Some(SessionRoute::RemoveScopeMember { scope, github_id });
                 }
-                let github_id: i64 = id.parse().ok()?;
-                // Only the canonical decimal form GitHub ids are stored
-                // as: a zero-padded spelling would dodge exact matches.
-                if github_id.to_string() != id {
-                    return None;
-                }
-                return Some(SessionRoute::RemoveScopeMember { scope, github_id });
+                let id = rest.strip_prefix("invitations/")?.strip_suffix("/revoke")?;
+                let github_id = canonical_github_id(id)?;
+                return Some(SessionRoute::RevokeScopeInvitation { scope, github_id });
             }
             None
         }
     }
+}
+
+/// A GitHub id in the canonical decimal form ids are stored as: a
+/// zero-padded spelling would dodge exact matches.
+fn canonical_github_id(id: &str) -> Option<i64> {
+    if !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    id.parse::<i64>()
+        .ok()
+        .filter(|parsed| parsed.to_string() == id)
 }
 
 /// Whether `path` lies in the session-only `/api/v1/user` subtree. The
@@ -717,6 +756,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // one assertion per route
     fn matches_the_session_routes() {
         assert_eq!(
             match_session_route("/api/v1/user"),
@@ -744,6 +784,33 @@ mod tests {
                 scope: "my-org",
                 github_id: 26_405_363
             })
+        );
+        assert_eq!(
+            match_session_route("/api/v1/user/scopes/fmtlib/invitations"),
+            Some(SessionRoute::ScopeInvitations { scope: "fmtlib" })
+        );
+        assert_eq!(
+            match_session_route("/api/v1/user/scopes/my-org/invitations/26405363/revoke"),
+            Some(SessionRoute::RevokeScopeInvitation {
+                scope: "my-org",
+                github_id: 26_405_363
+            })
+        );
+        assert_eq!(
+            match_session_route("/api/v1/user/scopes/fmtlib/history"),
+            Some(SessionRoute::ScopeHistory { scope: "fmtlib" })
+        );
+        assert_eq!(
+            match_session_route("/api/v1/user/invitations"),
+            Some(SessionRoute::Invitations)
+        );
+        assert_eq!(
+            match_session_route("/api/v1/user/invitations/fmtlib/accept"),
+            Some(SessionRoute::AcceptInvitation { scope: "fmtlib" })
+        );
+        assert_eq!(
+            match_session_route("/api/v1/user/invitations/fmtlib/decline"),
+            Some(SessionRoute::DeclineInvitation { scope: "fmtlib" })
         );
         assert_eq!(
             match_session_route("/api/v1/user/source/fmtlib/fmt/10.2.1"),
@@ -857,6 +924,16 @@ mod tests {
             "/api/v1/user/scopes/fmtlib/members/007/remove",
             "/api/v1/user/scopes/fmtlib/members/99999999999999999999/remove",
             "/api/v1/user/scopes/fmtlib/members/1/remove/extra",
+            "/api/v1/user/scopes/fmtlib/invitations/",
+            "/api/v1/user/scopes/fmtlib/invitations/1",
+            "/api/v1/user/scopes/fmtlib/invitations/007/revoke",
+            "/api/v1/user/scopes/fmtlib/invitations/1/remove",
+            "/api/v1/user/scopes/fmtlib/history/extra",
+            "/api/v1/user/invitations/",
+            "/api/v1/user/invitations/fmtlib",
+            "/api/v1/user/invitations/Fmtlib/accept",
+            "/api/v1/user/invitations/fmtlib/revoke",
+            "/api/v1/user/invitations/fmtlib/accept/extra",
         ] {
             assert_eq!(match_session_route(path), None, "path: {path:?}");
         }
@@ -872,6 +949,8 @@ mod tests {
             "/api/v1/user/usage",
             "/api/v1/user/scopes/fmtlib/members",
             "/api/v1/user/scopes/fmtlib/members/1/remove",
+            "/api/v1/user/scopes/fmtlib/invitations/1/revoke",
+            "/api/v1/user/invitations/fmtlib/accept",
             "/api/v1/user/source/fmtlib/fmt/10.2.1",
             "/api/v1/user/search",
             "/api/v1/user/package/fmtlib/fmt",

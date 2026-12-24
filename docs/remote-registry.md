@@ -1169,17 +1169,48 @@ reserved name; for a name confusable with a claimed scope or with Cabin's own re
 the operator has exempted it; and once the account has used its scope-claim allowance, which the
 dashboard shows.
 
-Owners manage members through the website's session API, signed in on `https://cabinpkg.com`:
-`GET /api/v1/user/scopes/<scope>/members` lists them, `POST /api/v1/user/scopes/<scope>/members`
-with `{"github_id": <number>, "role": "owner" | "member"}` adds one, and
-`POST /api/v1/user/scopes/<scope>/members/<github_id>/remove` removes one, except the last owner.
-Each `POST` must carry `Content-Type: application/json` and `X-CSRF-Protection: 1`.  A member is
-named by numeric GitHub id and must be an account the registry already knows, and a scope's
-additions stop at a daily limit (code `scope_rate_limited`).  The caller's session and ownership must
-still stand when an addition or removal is written.  Membership is registry data:
-authorization never asks GitHub again, so a later change on GitHub, such as losing an
-organization's admin role, changes no membership.  The dashboard lists the packages an account
-created only in scopes it is still a member of.
+Nobody becomes a member or an owner of a scope except by claiming it or by accepting an
+invitation, a former member or owner included.  An invitation that has not been accepted grants
+nothing: its account cannot publish or yank in the scope, backs no
+[trusted publishing](#trusted-publishing), and does not count as an owner.  It can be accepted for
+7 days, and only while the account that sent it is still an owner of the scope.
+
+Scopes are managed through the website's session API, signed in on `https://cabinpkg.com`.
+Accounts are named by numeric GitHub id.  Owners of `<scope>` use:
+
+| Request | Effect |
+| --- | --- |
+| `GET /api/v1/user/scopes/<scope>/members` | Lists the members. |
+| `GET /api/v1/user/scopes/<scope>/invitations` | Lists the invitations that have not expired. |
+| `POST /api/v1/user/scopes/<scope>/invitations` with `{"github_id": <number>, "role": "owner" \| "member"}` | Invites an account the registry already knows. |
+| `POST /api/v1/user/scopes/<scope>/invitations/<github_id>/revoke` | Revokes an invitation. |
+| `POST /api/v1/user/scopes/<scope>/members/<github_id>/remove` | Removes a member, except the last owner. |
+| `GET /api/v1/user/scopes/<scope>/history` | Lists the newest 100 membership events, newest first. |
+
+An invited account uses:
+
+| Request | Effect |
+| --- | --- |
+| `GET /api/v1/user/invitations` | Lists the invitations it can accept. |
+| `POST /api/v1/user/invitations/<scope>/accept` with `{"role": "owner" \| "member"}` | Joins the scope with the invitation's role, which the body must name. |
+| `POST /api/v1/user/invitations/<scope>/decline` | Declines the invitation. |
+
+Each `POST` must carry `Content-Type: application/json` and `X-CSRF-Protection: 1`.
+
+A scope holds one open invitation per account.  Inviting an account that has one, or that is
+already a member, changes nothing and answers with what it holds; there is no role change, so
+revoke an invitation to send one with another role.  Removing an owner also revokes the
+invitations that owner sent.  A scope's invitations stop at a daily limit (code
+`scope_rate_limited`); acceptances, revocations and removals are never refused for it.  Accepting
+or declining answers `404` when the account has no invitation that it can answer that way.
+
+The caller's session, and for an owner's request its ownership, must still stand when a change is
+written.  Each claim, invitation, acceptance, decline, revocation and removal is recorded in the
+scope's history; an expiry records nothing, and a change made before the registry kept this
+history is missing from it, claims excepted.  Membership is registry data: authorization never asks
+GitHub again, so a later change on GitHub, such as losing an organization's admin role, changes no
+membership.  The dashboard lists the packages an account created only in scopes it is still a
+member of.
 
 ## Notification address
 
@@ -1201,7 +1232,8 @@ the account:
   [served](#verification-lifecycle);
 - [yanks](#yank) or un-yanks a version;
 - claims a scope;
-- is added to a scope or removed from one, or owns a scope whose members change.
+- is invited to a scope, or owns a scope that sends an invitation;
+- joins a scope or is removed from one, or owns a scope whose members change.
 
 A revision published through [trusted publishing](#trusted-publishing) is published as the account
 that claimed the package's scope, and the message goes to that account.  The messages come from
@@ -1229,7 +1261,7 @@ registry serves to others.
 | `404` | Request for an unknown package, version, or revision - including revisions that are not [served](#verification-lifecycle), which are indistinguishable from unknown ones: only a pending revision answers a token with the `verify` scope. |
 | `409` | Publish of different bytes for a version with a live revision and no `new-revision` opt-in; a `skip-existing` publish of a version the registry holds (code `version_exists`); a revision-id collision between two different archives; a revival that lost a race or whose timestamp is not later than the rejected revision's; a new upload under a `Cabin-Upload-Id` that already names a different upload, or whose upload was rejected or has expired; an upload the registry released before its archive was stored (retry it under the same id); or a conflicting [verdict](#admin-api-scope-verify). |
 | `413` | The uploaded archive exceeds the per-archive size limit, or the publish body is longer than any that frames an archive within it (envelope code `archive_too_large`). |
-| `429` | A rate limit: the publish token bucket is empty, or the per-client admission budget of the [trusted-publishing](#trusted-publishing) exchange, the verdict route, and the [login-session](#login-sessions) mint is spent (both code `rate_limited`); or the caller's daily allowance of registry-side archive reads is spent (code `read_rate_limited`); or a scope's daily limit of un-yanks is reached (code `scope_rate_limited`).  Carries `Retry-After` (seconds) saying when the limit resets.  A publish is also refused while an upload allowance is spent: `daily_upload_limit_exceeded` carries `Retry-After` up to the next UTC midnight; `pending_limit_exceeded` carries none, because it clears as those uploads are verified or rejected.  The website's sign-in and claim callbacks draw on the same admission budget; when it is spent they answer `302` to their denial page instead. |
+| `429` | A rate limit: the publish token bucket is empty, or the per-client admission budget of the [trusted-publishing](#trusted-publishing) exchange, the verdict route, and the [login-session](#login-sessions) mint is spent (both code `rate_limited`); or the caller's daily allowance of registry-side archive reads is spent (code `read_rate_limited`); or a scope's daily limit of un-yanks or of invitations is reached (code `scope_rate_limited`).  Carries `Retry-After` (seconds) saying when the limit resets.  A publish is also refused while an upload allowance is spent: `daily_upload_limit_exceeded` carries `Retry-After` up to the next UTC midnight; `pending_limit_exceeded` carries none, because it clears as those uploads are verified or rejected.  The website's sign-in and claim callbacks draw on the same admission budget; when it is spent they answer `302` to their denial page instead. |
 | `503` | The registry is protecting its own infrastructure budget (the hosted service blocks itself before provider limits or real spend are reached): its service-wide breaker tripped, or its per-request cost governor refused - or could not be reached - for the specific resource the request needed.  Writes refuse first; archive downloads refuse when the registry's read allowance for fresh storage reads is exhausted (recently downloaded archives can keep serving from the registry's edge cache through that), or service-wide when the registry's operator has paused reads outright.  Carries `Retry-After` (seconds) and the envelope code `registry_over_budget`.  The refusal is operator-side and temporary, so it is a `503` rather than a `402`: nothing the caller can pay clears it, and `503` has explicit `Retry-After` semantics where `402` has none. |
 
 ## Error envelope
@@ -1253,7 +1285,7 @@ before.  The defined codes:
 | --- | --- | --- |
 | `rate_limited` | `429` | The publish token bucket is empty, or the per-client admission budget of the exchange, verdict, and login-session mint routes is spent; `Retry-After` says when it refills. |
 | `read_rate_limited` | `429` | The caller's daily allowance of registry-side archive reads is spent; `Retry-After` reaches the next UTC day.  Cached downloads are unaffected. |
-| `scope_rate_limited` | `429` | A daily limit of [un-yanks](#yank) in the scope - the account's, or the scope's for all its accounts - or the scope's daily limit of member additions is reached; `Retry-After` reaches the next UTC day.  Yanks and removals are never limited. |
+| `scope_rate_limited` | `429` | A daily limit of [un-yanks](#yank) in the scope - the account's, or the scope's for all its accounts - or the scope's daily limit of invitations is reached; `Retry-After` reaches the next UTC day.  Yanks, revocations, acceptances, and removals are never limited. |
 | `daily_upload_limit_exceeded` | `429` | A daily upload allowance is spent: the caller's, or the registry's shared one.  The error also carries `limit_kind` (`user_bytes`, `user_count`, `shared_bytes`, or `shared_count`), `limit`, `used`, and `reset_at`, the next UTC midnight, which `Retry-After` counts down to. |
 | `pending_limit_exceeded` | `429` | Too many of the caller's uploads await verification.  The error also carries `limit` and `used`, and no `Retry-After`: the limit clears as those uploads are verified or rejected. |
 | `archive_too_large` | `413` | The archive exceeds the per-archive size limit, or the publish body is longer than any that frames an archive within it. |

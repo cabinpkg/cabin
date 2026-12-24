@@ -505,8 +505,9 @@ that an operator dispatch ran, and dispatch it again if it was cancelled.
 
 The account that claimed a config's scope backs its trusted publishing while
 it is still an owner. When it is not, exchanges answer `401` and the Worker
-logs `scope <name> has no claimant among its owners to back a token`; making
-that account an owner again restores it. The operator's account should hold
+logs `scope <name> has no claimant among its owners to back a token`; an
+owner inviting that account back as an owner, and its acceptance, restore
+it. The operator's account should hold
 `cabin-ports`, because the backing account's quotas pay for the ports. Claim
 it again after every wipe.
 

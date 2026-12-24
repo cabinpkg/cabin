@@ -16,6 +16,7 @@ use xtask_registry_admin::display;
 use crate::context::{Base, Smoke};
 use crate::legs::notifications::at_daily_limit;
 use crate::legs::session::{csrf_headers, expires_in_an_hour, session_cookie, session_request};
+use crate::servers::d1;
 use crate::step;
 use crate::text::{capture, contains, first_line, grep_lines, status_line_is, strip_name, text};
 
@@ -278,71 +279,109 @@ pub(crate) fn callback_refuses(
 }
 
 fn members(smoke: &mut Smoke, cookie: &str) -> Result<()> {
-    step("scope owners list, add up to the scope's daily limit, and remove members");
-    let list = "/api/v1/user/scopes/smoke/members";
-    session_request(smoke, cookie, "GET", list, 200, &[], None)?;
-    smoke.expect_body(r#""github_id":0"#)?;
-    smoke.expect_body(r#""role":"owner""#)?;
-    let add_member = br#"{"github_id":2,"role":"member"}"#;
-    at_daily_limit("member_added", "smoke", || {
-        let headers = csrf_headers();
-        session_request(smoke, cookie, "POST", list, 429, &headers, Some(add_member))?;
-        smoke.expect_body("scope_rate_limited")
-    })?;
-    session_request(
-        smoke,
-        cookie,
-        "POST",
-        list,
-        200,
-        &csrf_headers(),
-        Some(add_member),
-    )?;
-    smoke.expect_body(r#""changed":true"#)?;
-    session_request(smoke, cookie, "GET", list, 200, &[], None)?;
-    smoke.expect_body(r#""login":"friend""#)?;
+    invitations(smoke, cookie)?;
+    answers(smoke, cookie)?;
 
-    // An existing member keeps their role: no role-change endpoint.
-    let add_owner = br#"{"github_id":2,"role":"owner"}"#;
-    session_request(
-        smoke,
-        cookie,
-        "POST",
-        list,
-        200,
-        &csrf_headers(),
-        Some(add_owner),
-    )?;
-    smoke.expect_body(r#""role":"member""#)?;
-    smoke.expect_body(r#""changed":false"#)?;
-    let unknown = br#"{"github_id":999,"role":"member"}"#;
-    session_request(
-        smoke,
-        cookie,
-        "POST",
-        list,
-        400,
-        &csrf_headers(),
-        Some(unknown),
-    )?;
-    smoke.expect_body("no registry account")?;
-    let json_only = vec![("Content-Type".to_owned(), "application/json".to_owned())];
-    session_request(
-        smoke,
-        cookie,
-        "POST",
-        list,
-        403,
-        &json_only,
-        Some(add_member),
-    )?;
-    smoke.expect_body("X-CSRF-Protection")?;
-
+    step("an owner removes a member");
+    d1("INSERT INTO scope_members (scope_name, user_id, role) VALUES ('smoke', 3, 'member')")?;
     let remove = "/api/v1/user/scopes/smoke/members/2/remove";
     session_request(smoke, cookie, "POST", remove, 200, &csrf_headers(), None)?;
     smoke.expect_body(r#""changed":true"#)?;
     session_request(smoke, cookie, "POST", remove, 200, &csrf_headers(), None)?;
     smoke.expect_body(r#""changed":false"#)
+}
+
+fn invitations(smoke: &mut Smoke, cookie: &str) -> Result<()> {
+    step("scope owners invite up to the scope's daily limit, and revoke");
+    let members = "/api/v1/user/scopes/smoke/members";
+    let list = "/api/v1/user/scopes/smoke/invitations";
+    let invite = br#"{"github_id":2,"role":"member"}"#;
+    at_daily_limit("member_invited", "smoke", || {
+        let headers = csrf_headers();
+        session_request(smoke, cookie, "POST", list, 429, &headers, Some(invite))?;
+        smoke.expect_body("scope_rate_limited")
+    })?;
+    let headers = csrf_headers();
+    session_request(smoke, cookie, "POST", list, 200, &headers, Some(invite))?;
+    smoke.expect_body(r#""changed":true"#)?;
+    smoke.expect_body(r#""expires_at":"#)?;
+    session_request(smoke, cookie, "GET", list, 200, &[], None)?;
+    smoke.expect_body(r#""login":"friend""#)?;
+    session_request(smoke, cookie, "GET", members, 200, &[], None)?;
+    smoke.expect_body(r#""role":"owner""#)?;
+    if contains(&smoke.body, br#""login":"friend""#) {
+        bail!(
+            "an invited account is listed as a member: {}",
+            capture(&smoke.body)
+        );
+    }
+
+    // An open invitation keeps its role.
+    let as_owner = br#"{"github_id":2,"role":"owner"}"#;
+    session_request(smoke, cookie, "POST", list, 200, &headers, Some(as_owner))?;
+    smoke.expect_body(r#""role":"member""#)?;
+    smoke.expect_body(r#""changed":false"#)?;
+    let unknown = br#"{"github_id":999,"role":"member"}"#;
+    session_request(smoke, cookie, "POST", list, 400, &headers, Some(unknown))?;
+    smoke.expect_body("no registry account")?;
+    let json_only = vec![("Content-Type".to_owned(), "application/json".to_owned())];
+    session_request(smoke, cookie, "POST", list, 403, &json_only, Some(invite))?;
+    smoke.expect_body("X-CSRF-Protection")?;
+    // Members are added by invitation alone.
+    session_request(smoke, cookie, "POST", members, 405, &headers, Some(invite))?;
+
+    let revoke = "/api/v1/user/scopes/smoke/invitations/2/revoke";
+    session_request(smoke, cookie, "POST", revoke, 200, &headers, None)?;
+    smoke.expect_body(r#""changed":true"#)?;
+    session_request(smoke, cookie, "POST", revoke, 200, &headers, None)?;
+    smoke.expect_body(r#""changed":false"#)?;
+    let history = "/api/v1/user/scopes/smoke/history";
+    session_request(smoke, cookie, "GET", history, 200, &[], None)?;
+    for event in ["claimed", "invited", "revoked"] {
+        smoke.expect_body(&format!(r#""event":"{event}""#))?;
+    }
+    Ok(())
+}
+
+/// The session's account answers invitations to `foreign`, which the
+/// account `friend` owns and no allowlisted session can invite from.
+fn answers(smoke: &mut Smoke, cookie: &str) -> Result<()> {
+    step("an account accepts or declines its invitations");
+    let invited = "INSERT INTO scope_invitations \
+        VALUES ('foreign', 2, 'member', 3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), \
+                strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+1 hour'))";
+    let accept = "/api/v1/user/invitations/foreign/accept";
+    let decline = "/api/v1/user/invitations/foreign/decline";
+    let headers = csrf_headers();
+    d1(invited)?;
+    let received = "/api/v1/user/invitations";
+    session_request(smoke, cookie, "GET", received, 200, &[], None)?;
+    smoke.expect_body(r#""scope":"foreign""#)?;
+    let as_owner = br#"{"role":"owner"}"#;
+    session_request(smoke, cookie, "POST", accept, 404, &headers, Some(as_owner))?;
+    let as_member = br#"{"role":"member"}"#;
+    session_request(
+        smoke,
+        cookie,
+        "POST",
+        accept,
+        200,
+        &headers,
+        Some(as_member),
+    )?;
+    session_request(
+        smoke,
+        cookie,
+        "POST",
+        accept,
+        404,
+        &headers,
+        Some(as_member),
+    )?;
+    d1("DELETE FROM scope_members WHERE scope_name = 'foreign' AND user_id = 2")?;
+    d1(invited)?;
+    session_request(smoke, cookie, "POST", decline, 200, &headers, None)?;
+    session_request(smoke, cookie, "POST", decline, 404, &headers, None)
 }
 
 fn last_owner(smoke: &mut Smoke, cookie: &str) -> Result<()> {

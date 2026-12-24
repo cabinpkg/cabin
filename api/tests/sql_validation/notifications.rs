@@ -11,8 +11,9 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 
 use crate::common::{
-    Limits, Op, admit_new, authorize, batch, confirm, count, fresh_upload_id, migrated_connection,
-    resolve, rows, seed_scope_collision, sign_in, sign_in_session, verify_beta,
+    Limits, Op, accept, admit_new, authorize, batch, confirm, count, fresh_upload_id, invite,
+    migrated_connection, remove, resolve, revoke, rows, seed_scope_collision, sign_in,
+    sign_in_session, verify_beta,
 };
 
 /// The time `minutes` after the first pass, as the cron's clock writes it.
@@ -232,55 +233,27 @@ fn set_yanked(conn: &Connection, scope: &str, yanked: bool, user: i64, minutes: 
     .collect()
 }
 
-/// The batch that adds `member` to `fmtlib` with `role` or, with none,
-/// removes it, by `by` at `minutes`; each statement's changed rows.
+/// Adds `member` to `fmtlib` with `role` through an invitation from
+/// `by` it accepts or, with none, removes it, by `by` at `minutes`; the
+/// changed rows of the membership and of its mails.
 fn change_member(
     conn: &Connection,
     member: i64,
     role: Option<&str>,
     by: i64,
     minutes: u32,
-) -> Vec<usize> {
-    let session = sign_in_session(conn, by);
-    let change = match role {
-        Some(role) => (
-            sql::ADD_SCOPE_MEMBER,
-            vec![
-                text("fmtlib"),
-                real(member),
-                text(role),
-                text(&at(minutes)),
-                limit(),
-                real(by),
-                text(&session),
-            ],
-        ),
-        None => (
-            sql::REMOVE_SCOPE_MEMBER,
-            vec![
-                text("fmtlib"),
-                real(member),
-                real(by),
-                text(&session),
-                text(&at(minutes)),
-            ],
-        ),
-    };
-    let mail = (
-        sql::NOTIFY_MEMBERSHIP,
-        vec![
-            text("fmtlib"),
-            real(member),
-            real(by),
-            text("github"),
-            text(&at(minutes)),
-            role.map_or(Value::Null, text),
-        ],
-    );
-    batch(conn, vec![change, mail])
-        .into_iter()
-        .map(|(changed, _)| changed)
-        .collect()
+) -> [usize; 2] {
+    let now = at(minutes);
+    if let Some(role) = role {
+        invite(conn, "fmtlib", member, role, by, &now);
+        let session = sign_in_session(conn, member);
+        let accepted = accept(conn, "fmtlib", member, role, by, &session, &now);
+        [accepted[0], accepted[3]]
+    } else {
+        let session = sign_in_session(conn, by);
+        let removed = remove(conn, "fmtlib", member, by, &session, &now);
+        [removed[1], removed[2]]
+    }
 }
 
 /// The scope `fmtlib`, owned by `owners`.
@@ -914,7 +887,14 @@ fn a_membership_change_owes_the_member_and_each_owner_a_mail() {
             .map(|user| format!("Integer({user})"))
             .collect()
     };
-    let changes = || count(&conn, "notifications") - 4;
+    let changes = || -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) - 4 FROM notifications WHERE kind <> 'member_invited'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count the mails")
+    };
 
     assert_eq!(
         change_member(&conn, octocat, Some("member"), mona, 15),
@@ -1013,6 +993,7 @@ fn a_granted_claim_owes_its_account_one_mail() {
                     sql::RECORD_SCOPE_CLAIM,
                     vec![scope(), real(user), now(), limit(), skeleton()],
                 ),
+                (sql::RECORD_CLAIM_EVENT, vec![scope(), real(user), now()]),
                 (sql::NOTIFY_SCOPE_CLAIMED, vec![scope(), real(user), now()]),
             ],
         )
@@ -1023,7 +1004,7 @@ fn a_granted_claim_owes_its_account_one_mail() {
     let claims =
         "SELECT event, recipient, created_at FROM notifications WHERE kind = 'scope_claimed'";
 
-    assert_eq!(claim_scope("fmtlib", mona, 15), [1; 4]);
+    assert_eq!(claim_scope("fmtlib", mona, 15), [1; 5]);
     let owed = [format!(
         r#"Text("fmtlib@{0}") | Integer({mona}) | Text("{0}")"#,
         at(15)
@@ -1036,8 +1017,8 @@ fn a_granted_claim_owes_its_account_one_mail() {
 
     // A claim over the account's limit, and one of a name too like a
     // claimed one, record nothing and owe nothing.
-    assert_eq!(claim_scope("boost", mona, 30), [0; 4]);
-    assert_eq!(claim_scope("fmt-lib", octocat, 30), [0; 4]);
+    assert_eq!(claim_scope("boost", mona, 30), [0; 5]);
+    assert_eq!(claim_scope("fmt-lib", octocat, 30), [0; 5]);
     assert_eq!(rows(&conn, claims), owed);
 }
 
@@ -1099,10 +1080,11 @@ fn a_scopes_unyanks_of_a_day_are_bounded_and_its_yanks_are_not() {
     assert_eq!(set_yanked(&conn, "alpha", false, 2, 1440), [1; 5]);
 }
 
-/// A scope's additions stop once the day's owe the limit of mails; a
-/// removal is never refused.
+/// A scope's invitations stop once the day's owe the limit of mails; a
+/// revocation, a removal, and the acceptance of an invitation sent are
+/// never refused for it.
 #[test]
-fn a_scopes_additions_of_a_day_are_bounded_and_its_removals_are_not() {
+fn a_scopes_invitations_of_a_day_are_bounded_and_its_answers_are_not() {
     let conn = migrated_connection();
     let [mona, octocat, hubot] = [
         ("424242", "mona"),
@@ -1111,30 +1093,87 @@ fn a_scopes_additions_of_a_day_are_bounded_and_its_removals_are_not() {
     ]
     .map(|(account, login)| create_account(&conn, account, login));
     fmtlib(&conn, &[mona]);
+    let session = sign_in_session(&conn, mona);
+    let invite_at =
+        |user: i64, minutes: u32| invite(&conn, "fmtlib", user, "member", mona, &at(minutes));
 
-    // Each addition owes two mails here: the member's and the owner's.
-    assert_eq!(change_member(&conn, hubot, Some("member"), mona, 0), [1, 2]);
-    let additions = SCOPE_GRANT_MAILS_PER_DAY.div_ceil(2);
-    for addition in 1..additions {
+    // Each invitation owes two mails here: the invited account's and the
+    // owner's.
+    assert_eq!(invite_at(hubot, 0), [1, 1, 2]);
+    let invitations = SCOPE_GRANT_MAILS_PER_DAY.div_ceil(2);
+    for invitation in 1..invitations {
+        assert_eq!(invite_at(octocat, invitation), [1, 1, 2]);
         assert_eq!(
-            change_member(&conn, octocat, Some("member"), mona, addition),
-            [1, 2]
+            revoke(&conn, "fmtlib", octocat, mona, &session, &at(invitation)),
+            [1, 1]
         );
-        assert_eq!(change_member(&conn, octocat, None, mona, addition), [1, 2]);
     }
+    assert_eq!(invite_at(octocat, invitations), [0; 3], "the day's limit");
+
+    let hubots = sign_in_session(&conn, hubot);
     assert_eq!(
-        change_member(&conn, octocat, Some("member"), mona, additions),
-        [0, 0],
-        "the day's limit"
-    );
-    assert_eq!(change_member(&conn, hubot, None, mona, 1439), [1, 2]);
-    assert_eq!(
-        change_member(&conn, hubot, Some("member"), mona, 1439),
-        [0, 0]
+        accept(&conn, "fmtlib", hubot, "member", mona, &hubots, &at(1438)),
+        [1, 1, 1, 2]
     );
     assert_eq!(
-        change_member(&conn, hubot, Some("member"), mona, 1440),
-        [1, 2]
+        change_member(&conn, hubot, None, mona, 1439),
+        [1, 2],
+        "a removal"
+    );
+    assert_eq!(invite_at(octocat, 1439), [0; 3]);
+    assert_eq!(invite_at(octocat, 1440), [1, 1, 2]);
+}
+
+/// An invitation owes a mail to the invited account and to each owner,
+/// under one event, and tells what it grants and until when.
+#[test]
+fn an_invitation_owes_the_invited_account_and_each_owner_a_mail() {
+    let conn = migrated_connection();
+    let [mona, octocat, hubot, defunkt] = [
+        ("424242", "mona"),
+        ("583231", "octocat"),
+        ("480938", "hubot"),
+        ("2", "defunkt"),
+    ]
+    .map(|(account, login)| create_account(&conn, account, login));
+    fmtlib(&conn, &[mona, hubot]);
+    conn.execute(
+        "INSERT INTO scope_members (scope_name, user_id, role) VALUES ('fmtlib', ?1, 'member')",
+        [defunkt],
+    )
+    .expect("a plain member");
+
+    assert_eq!(
+        invite(&conn, "fmtlib", octocat, "owner", mona, &at(15)),
+        [1, 1, 3]
+    );
+    assert_eq!(
+        rows(
+            &conn,
+            "SELECT recipient FROM notifications WHERE kind = 'member_invited' ORDER BY 1"
+        ),
+        [mona, octocat, hubot].map(|user| format!("Integer({user})"))
+    );
+    assert_eq!(
+        rows(
+            &conn,
+            "SELECT COUNT(DISTINCT event) FROM notifications WHERE kind = 'member_invited'"
+        ),
+        ["Integer(1)"]
+    );
+    let text = mail_of(
+        &conn,
+        &format!("kind = 'member_invited' AND recipient = {octocat}"),
+    );
+    assert!(
+        text.starts_with(
+            "The GitHub account octocat was invited to the Cabin scope fmtlib as owner by mona.\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("Expires: 2026-07-23T00:15:00.000Z\n"),
+        "{text}"
     );
 }
 

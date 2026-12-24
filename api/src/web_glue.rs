@@ -14,8 +14,8 @@ use futures_util::future::{Either, select};
 use serde::Deserialize;
 use worker::wasm_bindgen::JsValue;
 use worker::{
-    D1Database, D1PreparedStatement, Delay, Env, Fetch, Headers, Method, Request, RequestInit,
-    Response, console_error, console_log,
+    D1Database, D1PreparedStatement, D1Result, Delay, Env, Fetch, Headers, Method, Request,
+    RequestInit, Response, console_error, console_log,
 };
 
 use crate::glue::{
@@ -115,9 +115,30 @@ pub async fn respond_session(
             let scope = scope.to_owned();
             list_scope_members(&db, user.user_id, &scope).await
         }
-        (SessionRoute::ScopeMembers { scope }, Method::Post) => {
+        (SessionRoute::ScopeInvitations { scope }, Method::Get) => {
             let scope = scope.to_owned();
-            add_scope_member(req, &db, &session, user.user_id, &scope).await
+            list_scope_invitations(&db, user.user_id, &scope).await
+        }
+        (SessionRoute::ScopeInvitations { scope }, Method::Post) => {
+            let scope = scope.to_owned();
+            invite_scope_member(req, &db, &session, user.user_id, &scope).await
+        }
+        (SessionRoute::RevokeScopeInvitation { scope, github_id }, Method::Post) => {
+            let scope = scope.to_owned();
+            revoke_scope_invitation(req, &db, &session, user.user_id, &scope, github_id).await
+        }
+        (SessionRoute::ScopeHistory { scope }, Method::Get) => {
+            let scope = scope.to_owned();
+            scope_history(&db, user.user_id, &scope).await
+        }
+        (SessionRoute::Invitations, Method::Get) => list_invitations(&db, user.user_id).await,
+        (SessionRoute::AcceptInvitation { scope }, Method::Post) => {
+            let scope = scope.to_owned();
+            accept_invitation(req, &db, &session, user.user_id, &scope).await
+        }
+        (SessionRoute::DeclineInvitation { scope }, Method::Post) => {
+            let scope = scope.to_owned();
+            decline_invitation(req, &db, &session, user.user_id, &scope).await
         }
         (SessionRoute::RemoveScopeMember { scope, github_id }, Method::Post) => {
             let scope = scope.to_owned();
@@ -659,7 +680,7 @@ async fn claim_scope(
 }
 
 /// Persists one granted claim - the scope row, the seeded first owner,
-/// and the append-only history row - in one D1 batch. The claimant's
+/// and the two append-only history rows - in one D1 batch. The claimant's
 /// lifetime claim limit rides inside the batch's guards rather than a
 /// preflight read, so two concurrent claims by the same user cannot
 /// both slip under it. `Ok(false)` refuses: either a guard suppressed
@@ -705,6 +726,11 @@ async fn persist_claim_grant(
                 claimed_at.as_str().into(),
                 claim_limit,
                 skeleton,
+            ])?,
+            db.prepare(sql::RECORD_CLAIM_EVENT).bind(&[
+                scope.into(),
+                js_int(claimant.user_id),
+                claimed_at.as_str().into(),
             ])?,
             db.prepare(sql::NOTIFY_SCOPE_CLAIMED).bind(&[
                 scope.into(),
@@ -1216,9 +1242,9 @@ struct RoleRecord {
 }
 
 /// The statement that records the mails of a change to `scope`'s
-/// members (`sql::NOTIFY_MEMBERSHIP`): `member` added with `role` or,
-/// with none, removed, by `by`. It goes in the batch that makes the
-/// change, directly after it.
+/// members (`sql::NOTIFY_MEMBERSHIP`): `member` added with `role`
+/// under an invitation `by` sent or, with no role, removed by `by`. It
+/// goes in the batch that makes the change, after it.
 fn membership_mail(
     db: &D1Database,
     scope: &str,
@@ -1237,14 +1263,61 @@ fn membership_mail(
     ])
 }
 
-/// `POST /api/v1/user/scopes/<scope>/members`: add a member by GitHub
-/// numeric id. The account must already have signed in - membership rows
-/// key on the registry-native user - and an existing member keeps their
-/// role (there is no role-change endpoint). An addition answers `429`
-/// once the scope's additions of the UTC day owe
-/// `quota::SCOPE_GRANT_MAILS_PER_DAY` mails; a removal is never
-/// refused for it.
-async fn add_scope_member(
+#[derive(Deserialize)]
+struct InvitationListRecord {
+    provider_account_id: String,
+    login_snapshot: String,
+    role: String,
+    invited_by: String,
+    created_at: String,
+    expires_at: String,
+}
+
+/// `GET /api/v1/user/scopes/<scope>/invitations`: the scope's open
+/// invitations. Owner-gated behind the uniform 403.
+async fn list_scope_invitations(
+    db: &D1Database,
+    user_id: i64,
+    scope: &str,
+) -> worker::Result<Response> {
+    if !scope_owner(db, scope, user_id).await? {
+        return json_error(403, error::SCOPE_OWNER_REQUIRED);
+    }
+    let records: Vec<InvitationListRecord> = db
+        .prepare(sql::LIST_SCOPE_INVITATIONS)
+        .bind(&[scope.into(), GITHUB_PROVIDER.into(), now_iso8601().into()])?
+        .all()
+        .await?
+        .results()?;
+    let rows: Vec<user_api::InvitationRow> = records
+        .into_iter()
+        .map(|record| user_api::InvitationRow {
+            github_id: record.provider_account_id.parse().unwrap_or(0),
+            login: record.login_snapshot,
+            role: record.role,
+            invited_by: record.invited_by,
+            created_at: record.created_at,
+            expires_at: record.expires_at,
+        })
+        .collect();
+    json_response(&user_api::scope_invitations_json(&rows))
+}
+
+#[derive(Deserialize)]
+struct InvitationRecord {
+    role: String,
+    invited_by: i64,
+    expires_at: String,
+}
+
+/// `POST /api/v1/user/scopes/<scope>/invitations`: invite an account by
+/// GitHub numeric id; it becomes a member only when it accepts. The
+/// account must already have signed in - membership rows key on the
+/// registry-native user - and a member keeps their role (there is no
+/// role-change endpoint). An invitation answers `429` once the scope's
+/// invitations of the UTC day owe `quota::SCOPE_GRANT_MAILS_PER_DAY`
+/// mails.
+async fn invite_scope_member(
     req: &mut Request,
     db: &D1Database,
     session: &session::Session,
@@ -1258,9 +1331,9 @@ async fn add_scope_member(
         return json_error(403, error::SCOPE_OWNER_REQUIRED);
     }
     let Some(body) = session_body(req).await? else {
-        return json_error(400, user_api::INVALID_ADD_MEMBER_BODY);
+        return json_error(400, user_api::INVALID_INVITATION_BODY);
     };
-    let parsed = match user_api::parse_add_member(&body) {
+    let parsed = match user_api::parse_invite(&body) {
         Ok(parsed) => parsed,
         Err(detail) => return json_error(400, detail),
     };
@@ -1268,46 +1341,285 @@ async fn add_scope_member(
     else {
         return json_error(400, error::MEMBER_HAS_NO_ACCOUNT);
     };
+    if let Some(role) = existing_role {
+        return json_response(&user_api::invitation_sent_json(
+            parsed.github_id,
+            &role,
+            None,
+            false,
+        ));
+    }
     let now = now_iso8601();
-    db.batch(vec![
-        db.prepare(sql::ADD_SCOPE_MEMBER).bind(&[
-            scope.into(),
-            js_int(target_user_id),
-            parsed.role.as_str().into(),
-            now.as_str().into(),
-            quota::SCOPE_GRANT_MAILS_PER_DAY.into(),
-            js_int(user_id),
-            session.id.as_str().into(),
-        ])?,
-        membership_mail(db, scope, target_user_id, user_id, &now, Some(&parsed.role))?,
-    ])
-    .await?;
-    // The membership after the guarded INSERT is the outcome: none
-    // means the caller's session or ownership is gone, or else the
-    // scope's daily limit refused the addition.
-    let after: Option<RoleRecord> = db
-        .prepare(sql::SCOPE_MEMBER_ROLE)
-        .bind(&[scope.into(), js_int(target_user_id)])?
-        .first(None)
+    let target = [scope.into(), js_int(target_user_id)];
+    let results = db
+        .batch(vec![
+            db.prepare(sql::INVITE_SCOPE_MEMBER).bind(&[
+                scope.into(),
+                js_int(target_user_id),
+                parsed.role.as_str().into(),
+                js_int(user_id),
+                now.as_str().into(),
+                quota::INVITATION_LIFETIME.into(),
+                quota::SCOPE_GRANT_MAILS_PER_DAY.into(),
+                session.id.as_str().into(),
+            ])?,
+            db.prepare(sql::RECORD_INVITATION_EVENT).bind(&target)?,
+            db.prepare(sql::NOTIFY_INVITATION).bind(&[
+                scope.into(),
+                js_int(target_user_id),
+                GITHUB_PROVIDER.into(),
+            ])?,
+            db.prepare(sql::SCOPE_INVITATION).bind(&[
+                scope.into(),
+                js_int(target_user_id),
+                now.as_str().into(),
+            ])?,
+            db.prepare(sql::SCOPE_MEMBER_ROLE).bind(&target)?,
+        ])
         .await?;
-    let Some(RoleRecord { role }) = after else {
+    let [invite, _, _, invitation, member] = results.as_slice() else {
+        return Err(worker::Error::RustError(
+            "missing invitation batch results".to_owned(),
+        ));
+    };
+    let sent = changed_rows(invite.meta()?) > 0;
+    // Nothing written means the caller's session or ownership is gone,
+    // the account became a member or holds an open invitation already,
+    // or else the scope's daily limit refused it.
+    if !sent {
         if let Some(refused) = lapsed_owner(db, session, scope, user_id).await? {
             return Ok(refused);
         }
-        let denial = &quota::SCOPE_RATE_LIMITED;
-        let mut response = json_response(&error::envelope_with_code(denial.detail, denial.code))?
-            .with_status(denial.status);
-        response.headers_mut().set(
-            "retry-after",
-            &governor::secs_to_next_utc_day(&now).to_string(),
-        )?;
-        return Ok(response);
+        if let Some(RoleRecord { role }) = member.results::<RoleRecord>()?.pop() {
+            return json_response(&user_api::invitation_sent_json(
+                parsed.github_id,
+                &role,
+                None,
+                false,
+            ));
+        }
+    }
+    let Some(open) = invitation.results::<InvitationRecord>()?.pop() else {
+        return scope_rate_limited(&now);
     };
-    json_response(&user_api::member_added_json(
+    json_response(&user_api::invitation_sent_json(
         parsed.github_id,
-        &role,
-        existing_role.is_none(),
+        &open.role,
+        Some(&open.expires_at),
+        sent,
     ))
+}
+
+/// The `429` of a change the scope's daily limit refused at `now`.
+fn scope_rate_limited(now: &str) -> worker::Result<Response> {
+    let denial = &quota::SCOPE_RATE_LIMITED;
+    let mut response = json_response(&error::envelope_with_code(denial.detail, denial.code))?
+        .with_status(denial.status);
+    response.headers_mut().set(
+        "retry-after",
+        &governor::secs_to_next_utc_day(now).to_string(),
+    )?;
+    Ok(response)
+}
+
+/// `POST /api/v1/user/scopes/<scope>/invitations/<github_id>/revoke`:
+/// idempotent (no open invitation is a `changed: false` no-op).
+async fn revoke_scope_invitation(
+    req: &Request,
+    db: &D1Database,
+    session: &session::Session,
+    user_id: i64,
+    scope: &str,
+    github_id: i64,
+) -> worker::Result<Response> {
+    if !csrf_ok(req)? {
+        return json_error(403, error::CSRF_REQUIRED);
+    }
+    if !scope_owner(db, scope, user_id).await? {
+        return json_error(403, error::SCOPE_OWNER_REQUIRED);
+    }
+    let Some(target) = user_record(db, github_id).await? else {
+        return json_response(&user_api::invitation_revoked_json(github_id, false));
+    };
+    let results = db
+        .batch(vec![
+            db.prepare(sql::RECORD_REVOKE_EVENT).bind(&[
+                scope.into(),
+                js_int(target.user_id),
+                js_int(user_id),
+                now_iso8601().into(),
+                session.id.as_str().into(),
+            ])?,
+            db.prepare(sql::DELETE_SCOPE_INVITATION)
+                .bind(&[scope.into(), js_int(target.user_id)])?,
+        ])
+        .await?;
+    let revoked = first_changed(&results)?;
+    if !revoked && let Some(refused) = lapsed_owner(db, session, scope, user_id).await? {
+        return Ok(refused);
+    }
+    json_response(&user_api::invitation_revoked_json(github_id, revoked))
+}
+
+/// Whether a batch's first statement, which the ones after it follow,
+/// changed a row.
+fn first_changed(results: &[D1Result]) -> worker::Result<bool> {
+    let first = results
+        .first()
+        .ok_or_else(|| worker::Error::RustError("missing batch result 0".to_owned()))?;
+    Ok(changed_rows(first.meta()?) > 0)
+}
+
+#[derive(Deserialize)]
+struct HistoryRecord {
+    event: String,
+    role: String,
+    created_at: String,
+    provider_account_id: String,
+    login_snapshot: String,
+    actor_account_id: String,
+    actor_login: String,
+}
+
+/// `GET /api/v1/user/scopes/<scope>/history`: the newest
+/// `user_api::HISTORY_LIMIT` membership events. Owner-gated behind the
+/// uniform 403.
+async fn scope_history(db: &D1Database, user_id: i64, scope: &str) -> worker::Result<Response> {
+    if !scope_owner(db, scope, user_id).await? {
+        return json_error(403, error::SCOPE_OWNER_REQUIRED);
+    }
+    let records: Vec<HistoryRecord> = db
+        .prepare(sql::LIST_SCOPE_HISTORY)
+        .bind(&[
+            scope.into(),
+            GITHUB_PROVIDER.into(),
+            user_api::HISTORY_LIMIT.into(),
+        ])?
+        .all()
+        .await?
+        .results()?;
+    let rows: Vec<user_api::HistoryRow> = records
+        .into_iter()
+        .map(|record| user_api::HistoryRow {
+            event: record.event,
+            github_id: record.provider_account_id.parse().unwrap_or(0),
+            login: record.login_snapshot,
+            role: record.role,
+            actor_github_id: record.actor_account_id.parse().unwrap_or(0),
+            actor_login: record.actor_login,
+            at: record.created_at,
+        })
+        .collect();
+    json_response(&user_api::history_json(&rows))
+}
+
+/// `GET /api/v1/user/invitations`.
+async fn list_invitations(db: &D1Database, user_id: i64) -> worker::Result<Response> {
+    let rows: Vec<user_api::ReceivedInvitationRow> = db
+        .prepare(sql::LIST_USER_INVITATIONS)
+        .bind(&[
+            js_int(user_id),
+            GITHUB_PROVIDER.into(),
+            now_iso8601().into(),
+        ])?
+        .all()
+        .await?
+        .results()?;
+    json_response(&user_api::invitations_json(&rows))
+}
+
+/// The answer to an accept or decline that changed nothing: `401` once
+/// the session no longer stands, else `404` - there is no such
+/// invitation for this account to answer, whether or not the scope
+/// exists.
+async fn unanswerable(db: &D1Database, session: &session::Session) -> worker::Result<Response> {
+    if session.expires_at <= now_secs() || session_user(db, session).await?.is_none() {
+        return json_error(401, error::AUTH_REQUIRED);
+    }
+    json_error(404, error::NOT_FOUND)
+}
+
+/// `POST /api/v1/user/invitations/<scope>/accept`: the session's
+/// account becomes a member with the role its body names.
+async fn accept_invitation(
+    req: &mut Request,
+    db: &D1Database,
+    session: &session::Session,
+    user_id: i64,
+    scope: &str,
+) -> worker::Result<Response> {
+    if !csrf_ok(req)? {
+        return json_error(403, error::CSRF_REQUIRED);
+    }
+    let Some(body) = session_body(req).await? else {
+        return json_error(400, user_api::INVALID_ACCEPT_BODY);
+    };
+    let role = match user_api::parse_accept(&body) {
+        Ok(role) => role,
+        Err(detail) => return json_error(400, detail),
+    };
+    let now = now_iso8601();
+    let open: Option<InvitationRecord> = db
+        .prepare(sql::SCOPE_INVITATION)
+        .bind(&[scope.into(), js_int(user_id), now.as_str().into()])?
+        .first(None)
+        .await?;
+    let Some(open) = open else {
+        return unanswerable(db, session).await;
+    };
+    let target = [scope.into(), js_int(user_id)];
+    let results = db
+        .batch(vec![
+            db.prepare(sql::ACCEPT_SCOPE_INVITATION).bind(&[
+                scope.into(),
+                js_int(user_id),
+                role.as_str().into(),
+                js_int(open.invited_by),
+                now.as_str().into(),
+                session.id.as_str().into(),
+            ])?,
+            db.prepare(sql::RECORD_ACCEPT_EVENT).bind(&[
+                scope.into(),
+                js_int(user_id),
+                now.as_str().into(),
+            ])?,
+            db.prepare(sql::DELETE_SCOPE_INVITATION).bind(&target)?,
+            membership_mail(db, scope, user_id, open.invited_by, &now, Some(&role))?,
+        ])
+        .await?;
+    if !first_changed(&results)? {
+        return unanswerable(db, session).await;
+    }
+    json_response(&user_api::invitation_answered_json(scope, Some(&role)))
+}
+
+/// `POST /api/v1/user/invitations/<scope>/decline`.
+async fn decline_invitation(
+    req: &Request,
+    db: &D1Database,
+    session: &session::Session,
+    user_id: i64,
+    scope: &str,
+) -> worker::Result<Response> {
+    if !csrf_ok(req)? {
+        return json_error(403, error::CSRF_REQUIRED);
+    }
+    let results = db
+        .batch(vec![
+            db.prepare(sql::RECORD_DECLINE_EVENT).bind(&[
+                scope.into(),
+                js_int(user_id),
+                now_iso8601().into(),
+                session.id.as_str().into(),
+            ])?,
+            db.prepare(sql::DELETE_SCOPE_INVITATION)
+                .bind(&[scope.into(), js_int(user_id)])?,
+        ])
+        .await?;
+    if !first_changed(&results)? {
+        return unanswerable(db, session).await;
+    }
+    json_response(&user_api::invitation_answered_json(scope, None))
 }
 
 /// The refusal for a membership write that changed nothing because the
@@ -1354,15 +1666,25 @@ async fn remove_scope_member(
         return json_response(&user_api::member_removed_json(github_id, false));
     }
     let now = now_iso8601();
+    let removal = [
+        scope.into(),
+        js_int(target_user_id),
+        js_int(user_id),
+        session.id.as_str().into(),
+        now.as_str().into(),
+    ];
     db.batch(vec![
-        db.prepare(sql::REMOVE_SCOPE_MEMBER).bind(&[
+        db.prepare(sql::RECORD_REMOVE_EVENT).bind(&removal)?,
+        db.prepare(sql::REMOVE_SCOPE_MEMBER).bind(&removal)?,
+        membership_mail(db, scope, target_user_id, user_id, &now, None)?,
+        db.prepare(sql::RECORD_LAPSED_INVITATION_EVENTS).bind(&[
             scope.into(),
             js_int(target_user_id),
             js_int(user_id),
-            session.id.as_str().into(),
             now.as_str().into(),
         ])?,
-        membership_mail(db, scope, target_user_id, user_id, &now, None)?,
+        db.prepare(sql::DELETE_LAPSED_INVITATIONS)
+            .bind(&[scope.into(), js_int(target_user_id)])?,
     ])
     .await?;
     // The membership after the guarded DELETE is the outcome: still
