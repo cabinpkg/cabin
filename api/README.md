@@ -368,7 +368,13 @@ The windows cannot be rebuilt, so:
 - Roll back only to an adjacent version whose governor protocol matches
   the deployed one (`src/governor.rs`, `src/governor_do.rs`), never below
   the `v1` migration: the platform refuses that rollback, and old code
-  must not be redeployed around it. Prefer a `git revert` through CI;
+  must not be redeployed around it. Once a publish that declares display
+  fields (`DISPLAY_FIELDS` in `src/documents.rs`) has been accepted, a
+  pending one included, never go below commit `d108ee5ff` either: an
+  older Worker writes them into the sparse index, whose readers reject
+  unknown fields. A version's `workers/tag` starts with the id of the
+  Registry run that deployed it, and the run names the commit. Prefer a
+  `git revert` through CI;
   `node_modules/.bin/wrangler rollback` is for when CI is the problem.
   After a rollback, read `cargo registry-governor usage` as well as the
   smoke checks: `/healthz` answers without asking the governor.
@@ -452,7 +458,9 @@ GitHub App with an installation token narrowed to that repository and to
 GitHub has no narrower permission. Whoever holds the App's private key can
 start, cancel, re-run and disable every workflow of the repository, and
 start this one with its `resolve` input, which waives a name advisory. If
-the key leaks, delete it in the App's settings.
+the key leaks, rotate it as below: GitHub does not delete an App's only
+key, and an installation token already minted with the leaked one works for
+up to an hour.
 
 To set it up:
 
@@ -545,6 +553,9 @@ later pass counts it:
 DELETE FROM processed_log_files WHERE key = '<key>' AND status = 'error';
 DELETE FROM meta WHERE key = 'download_log_progress';
 ```
+
+If the file is still not counted after the next pass, delete the progress
+row again: a pass that was running can have written it back.
 
 Counted files stay in the bucket for their 14 days. Each pass lists only
 the files past the key in the progress row, which an unread file or an

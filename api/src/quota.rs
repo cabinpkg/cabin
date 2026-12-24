@@ -79,7 +79,7 @@ const DEFAULT: ClassQuotas = ClassQuotas {
 
 /// Bulk-publishing tier for the operator's own accounts, granted
 /// manually via `users.quota_class`; the operator's own account is
-/// seeded pre-promoted by the baseline migration. Sized so the
+/// seeded pre-promoted by `0002_accounts.sql`. Sized so the
 /// cabin-ports publish pipeline can seed thousands of curated ports
 /// (whole library collections such as Boost) in serial runs without a
 /// per-user limit binding. The storage cap and the breaker - which no

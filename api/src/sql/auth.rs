@@ -120,7 +120,7 @@ statements! {
     /// unconfined, and NULL `quota_class` so the row inherits the owning
     /// user's class live through [`AUTH_TOKEN_LOOKUP`]'s COALESCE. The
     /// scope set is `publish,yank`, plus `verify` only for the operator's
-    /// own account - `users.id` 1, the row the baseline migration seeds
+    /// own account - `users.id` 1, the row `0002_accounts.sql` seeds
     /// as the operator. Quota classes stay resource tiers: promoting
     /// another account to 'operator' raises its limits and nothing else.
     /// The CHECK admits both strings; which user gets which is decided

@@ -15,7 +15,7 @@ fn first_sign_in_creates_the_user_and_binds_the_identity() {
         "mona",
         "2026-07-15T00:00:00.000Z",
     );
-    // The migrated baseline already holds one user and one identity
+    // The migrated database already holds one user and one identity
     // (the seeded operator account), so every count here starts at 1.
     assert_eq!(count(&conn, "users"), 2);
     assert_eq!(count(&conn, "identities"), 2);
@@ -141,7 +141,7 @@ fn an_unknown_identity_resolves_to_nothing() {
 
 #[test]
 fn the_migration_seeds_the_operator_pre_promoted() {
-    // The baseline migration itself seeds the operator's account
+    // `0002_accounts.sql` itself seeds the operator's account
     // (users.id 1, class 'operator') and its github identity, so the
     // class survives a wipe and the verifier arm's backing row exists
     // from apply time. Literal values on purpose: editing the seed must

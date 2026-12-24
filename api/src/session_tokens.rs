@@ -380,8 +380,8 @@ mod tests {
         assert_eq!(quota_class, "default");
         assert_eq!(scope_limit, None);
 
-        // The operator's own session - user 1, the row the baseline
-        // migration seeds as the operator - is the one that carries
+        // The operator's own session - user 1, the row
+        // `0002_accounts.sql` seeds as the operator - is the one that carries
         // verify, and it publishes at the operator class (the row's
         // NULL class falls through to the user's, which also sizes the
         // publish bucket).

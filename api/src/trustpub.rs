@@ -1607,7 +1607,7 @@ mod tests {
     }
 
     /// The ports flow as production runs it: the operator - user 1,
-    /// pre-promoted by the baseline migration - claimed cabin-ports, so
+    /// pre-promoted by `0002_accounts.sql` - claimed cabin-ports, so
     /// the minted token carries the operator grant *and* draws on the
     /// operator's own publish bucket. A default-class co-owner never
     /// backs the token, so it cannot shrink the workflow's bucket to
@@ -1696,7 +1696,7 @@ mod tests {
     /// COALESCE), bounded by the TTL.
     #[test]
     fn the_verifier_arm_flow_mints_a_bounded_verify_token() {
-        // No hand seeding: the baseline migration itself provides the
+        // No hand seeding: `0002_accounts.sql` itself provides the
         // backing rows - the pre-promoted operator user and its github
         // identity - so this drives the arm against exactly what a
         // fresh apply leaves behind.
