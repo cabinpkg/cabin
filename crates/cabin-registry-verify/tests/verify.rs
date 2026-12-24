@@ -866,6 +866,18 @@ fn eocd_zip64_total_sentinel_is_rejected() {
     assert_rejected(&archive, &pending, Reason::UnsupportedZipFeature("zip64"));
 }
 
+/// The internal and external attributes of a last entry with a name of ten
+/// bytes are where a zip64 locator would begin.
+#[test]
+fn a_last_record_that_looks_like_a_zip64_locator_is_rejected() {
+    let dir = TempDir::new().unwrap();
+    let mut bytes = assemble(&[Entry::deflated("cabin.toml", b"x")]);
+    let n = bytes.len();
+    bytes[n - 42..n - 38].copy_from_slice(b"PK\x06\x07");
+    let (archive, pending) = hostile_pending(&dir, &bytes);
+    assert_rejected(&archive, &pending, Reason::ArchiveInvalid);
+}
+
 // ---------------------------------------------------------------------------
 // Header integrity.
 // ---------------------------------------------------------------------------

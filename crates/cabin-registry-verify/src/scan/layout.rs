@@ -24,6 +24,9 @@ pub(super) const LOCAL_SIG: u32 = 0x0403_4b50;
 pub(super) const LISTING_SIG: u32 = 0x0201_4b50;
 pub(super) const END_SIG: u32 = 0x0605_4b50;
 
+/// `PK\x06\x07`, which begins a zip64 locator.
+pub(super) const LOCATOR_SIG: u32 = 0x0706_4b50;
+
 /// The UTF-8 flag, the only one an entry can have.
 pub(super) const UTF8: u16 = 0x0800;
 
@@ -163,11 +166,14 @@ pub(super) open spec fn in_place(bytes: Seq<u8>, start: int, files: Seq<File>) -
 }
 
 /// `bytes` are the archive of `files` and nothing else: their local
-/// records, the directory in the same order, and the end record.
+/// records, the directory in the same order, and the end record.  Some
+/// readers take the 20 bytes before that for a zip64 locator whatever the
+/// end record says, so the last directory record must not look like one.
 pub(super) open spec fn archive(bytes: Seq<u8>, files: Seq<File>) -> bool {
     &&& bytes.len() == records(files) + directory(files) + 22
     &&& in_place(bytes, records(files), files)
     &&& ended(bytes, records(files) + directory(files), files)
+    &&& bytes.len() >= 42 ==> le32(bytes, bytes.len() - 42) != LOCATOR_SIG
 }
 
 /// The first files take no more room than all.
@@ -383,6 +389,7 @@ spec fn outlined(bytes: Seq<u8>, count: int, start: int, end: int) -> bool {
         files.len() == count && records(files) == start && start + directory(files) == end
     &&& forall|files: Seq<File>| files.len() == count && records(files) == start && start + directory(files) == end
         ==> #[trigger] ended(bytes, end, files)
+    &&& bytes.len() >= 42 ==> le32(bytes, bytes.len() - 42) != LOCATOR_SIG
 }
 
 /// If more files are to come, the next one is at the next place.
@@ -475,6 +482,9 @@ fn outline(bytes: &[u8], most: usize) -> (result: Result<(usize, usize, usize), 
     // compared.
     if count_here == ZIP64_COUNT || count == ZIP64_COUNT || size == ZIP64 || start == ZIP64 {
         return Err(Reason::UnsupportedZipFeature("zip64"));
+    }
+    if end >= 20 && u32_at(bytes, end - 20) == LOCATOR_SIG {
+        return Err(Reason::ArchiveInvalid);
     }
     let start = start as usize;
     if count_here != count || start > end || end - start != size as usize {
