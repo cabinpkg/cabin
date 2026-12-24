@@ -116,6 +116,14 @@ export API int number() { return std::vector<int>{stored()}.front(); }
         .stdout(predicate::str::contains("main.cc"));
     write(dir, "main.cc", MAIN);
 
+    // `cl.exe` builds the module, but clang-tidy cannot read it.
+    let tidy = app(&["tidy"]).failure();
+    let stderr = stderr_with_wrapping_joined(&tidy);
+    let reason = "clang-tidy cannot read MSVC compiled module interfaces";
+    assert!(stderr.contains(&reason.replace(' ', "")), "{stderr}");
+
+    installed_library_links();
+
     // The program and the DLL both use the module.
     let shared = MANIFEST.replacen("\"library\"", "\"shared-library\"", 1);
     write(dir, "cabin.toml", &shared);
@@ -135,4 +143,51 @@ export API int number() { return std::vector<int>{stored()}.front(); }
     let refused = app(&["build"]).failure();
     let stderr = stderr_with_wrapping_joined(&refused);
     assert!(stderr.contains("c++23"), "{stderr}");
+}
+
+// A program that uses no modules links an installed library together with
+// the archive that holds the library's `std`.
+fn installed_library_links() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let package = |name: &str, target: &str| {
+        format!(
+            r#"[package]
+name = "{name}"
+version = "0.1.0"
+cxx-standard = "c++20"
+
+[target.{name}]
+{target}
+"#
+        )
+    };
+    let library = "type = \"library\"\nsources = [\"values.cc\"]\nimport-std = true";
+    write(dir, "values/cabin.toml", &package("values", library));
+    write(
+        dir,
+        "values/values.cc",
+        "import std;\nint value() { return std::vector<int>{42}.front(); }\n",
+    );
+    module_cabin("cl")
+        .current_dir(dir)
+        .args(["install", "--offline", "--path", "values", "--root"])
+        .arg(dir.join("prefix"))
+        .args(["--lib", "values"])
+        .assert()
+        .success();
+    let archives = ["values.lib", "values+std.lib"].map(|name| dir.join("prefix/lib").join(name));
+    let user = "type = \"executable\"\nsources = [\"main.cc\"]";
+    let flags = format!("\n[profile]\nldflags = {archives:?}\n");
+    write(dir, "user/cabin.toml", &(package("user", user) + &flags));
+    write(
+        dir,
+        "user/main.cc",
+        "int value();\nint main() { return value() != 42; }\n",
+    );
+    module_cabin("cl")
+        .current_dir(dir.join("user"))
+        .args(["run", "--release"])
+        .assert()
+        .success();
 }
