@@ -91,7 +91,7 @@ pub fn load_and_validate_with_project(
         p.workspace_marker_field().is_some()
             || p.dependencies
                 .iter()
-                .any(|dep| matches!(dep.source, cabin_core::DependencySource::Workspace))
+                .any(|dep| matches!(dep.source, cabin_core::DependencySource::Workspace { .. }))
     });
     let package = match project_override {
         Some(p) => p,
@@ -175,7 +175,7 @@ pub fn validate_publishable(package: &Package) -> Result<(), PackageError> {
                     name: dep.name.as_str().to_owned(),
                 });
             }
-            DependencySource::Workspace => {
+            DependencySource::Workspace { .. } => {
                 return Err(PackageError::UnresolvedWorkspaceDependency {
                     name: dep.name.as_str().to_owned(),
                 });

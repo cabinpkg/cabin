@@ -103,7 +103,7 @@ pub struct WorkspaceTable {
     /// into via `dep = { workspace = true }`; the section the member
     /// writes that in decides the dependency kind.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub dependencies: BTreeMap<PackageName, WorkspaceDependency>,
+    pub dependencies: cabin_core::WorkspaceDependencies,
     /// Shared `[workspace]`-level language-standard defaults that
     /// members opt into per field with
     /// `<field> = { workspace = true }` on `[package]`.
@@ -112,17 +112,6 @@ pub struct WorkspaceTable {
     /// Shared `[workspace.package]` values that a member's `[package]`
     /// takes per field with `<field> = { workspace = true }`.
     pub package: cabin_core::WorkspacePackage,
-}
-
-/// One `[workspace.dependencies]` entry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct WorkspaceDependency {
-    /// A version requirement, or a path relative to the workspace
-    /// root.  Never [`cabin_core::DependencySource::Workspace`].
-    pub source: cabin_core::DependencySource,
-    /// The version requirement as the manifest spells it, which
-    /// `source` does not keep.  `None` for a path.
-    pub requirement: Option<String>,
 }
 
 /// Read and parse `cabin.toml` from `path`.

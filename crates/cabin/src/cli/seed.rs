@@ -388,7 +388,7 @@ pub(crate) fn local_packages(graph: &PackageGraph) -> BTreeMap<PackageName, Inde
                                 .map_or(semver::VersionReq::STAR, |target| {
                                     exact_req(&target.version)
                                 }),
-                            DependencySource::Workspace => return None,
+                            DependencySource::Workspace { .. } => return None,
                         };
                         Some((
                             dep.name.clone(),

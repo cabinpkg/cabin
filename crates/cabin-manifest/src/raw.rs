@@ -521,15 +521,20 @@ pub(crate) struct RawDependencyTable {
 }
 
 /// The table form of a `[workspace.dependencies]` entry: where the
-/// dependency comes from.  How a member uses it (`optional`,
-/// `targets`, ...) is the member's to say.
-#[derive(Debug, Deserialize)]
+/// dependency comes from, and the features every member asks for.
+/// How a member uses it (`optional`, `targets`, ...) is the member's
+/// to say.
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawWorkspaceDependencyTable {
     #[serde(default)]
     pub(crate) path: Option<String>,
     #[serde(default)]
     pub(crate) version: Option<String>,
+    #[serde(default)]
+    pub(crate) features: Vec<String>,
+    #[serde(default, rename = "default-features")]
+    pub(crate) default_features: Option<bool>,
 }
 
 /// One language-standard field value in `[package]`,

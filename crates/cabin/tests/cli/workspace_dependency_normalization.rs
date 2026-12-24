@@ -42,22 +42,53 @@ sources = ["src/main.cc"]
         .unwrap();
 }
 
+/// Package `app` twice, with `inherited` inside a workspace that
+/// shares `shared`, and with `literal` standing alone, and require
+/// the same archive and metadata bytes.
+fn assert_packages_alike(shared: &str, inherited: &str, literal: &str) {
+    let ws = TempDir::new().unwrap();
+    write_workspace_root(ws.path(), &format!("[workspace.dependencies]\n{shared}"));
+    write_member(ws.path(), "app", inherited);
+    let twin = TempDir::new().unwrap();
+    write_member(twin.path(), "app", literal);
+    let package = |manifest: &Path, extra: &[&str], dist: &Path| {
+        cabin()
+            .args(["package", "--manifest-path"])
+            .arg(manifest)
+            .args(extra)
+            .arg("--output-dir")
+            .arg(dist)
+            .assert()
+            .success();
+        ["app-0.1.0.zip", "app-0.1.0.json"].map(|artifact| fs::read(dist.join(artifact)).unwrap())
+    };
+    let inherited = package(
+        &ws.path().join("cabin.toml"),
+        &["--package", "app"],
+        &ws.path().join("dist"),
+    );
+    let literal = package(
+        &twin.path().join("packages/app/cabin.toml"),
+        &[],
+        &twin.path().join("dist"),
+    );
+    assert!(
+        inherited == literal,
+        "archives or metadata differ:\n{}\n{}",
+        String::from_utf8_lossy(&inherited[1]),
+        String::from_utf8_lossy(&literal[1]),
+    );
+}
+
 #[test]
 fn packaged_member_with_workspace_dep_matches_literal_twin() {
-    let ws = TempDir::new().unwrap();
     // One shared requirement serves two sections, and the section that
     // needs another range keeps its own.  `cabin package` never
     // resolves dependencies, so no requirement needs to exist in any
     // index.
-    write_workspace_root(
-        ws.path(),
-        r#"[workspace.dependencies]
-fmt = ">=10 <11"
+    assert_packages_alike(
+        r#"fmt = ">=10 <11"
 gen = "0.2""#,
-    );
-    write_member(
-        ws.path(),
-        "app",
         r#"[dependencies]
 fmt = { workspace = true }
 
@@ -76,23 +107,6 @@ gen = { workspace = true, features = ["extra"] }
 [target.'cfg(arch = "x86_64")'.build-dependencies.gen]
 workspace = true
 targets = ["gen"]"#,
-    );
-    let inherited_dist = ws.path().join("dist");
-    cabin()
-        .args(["package", "--manifest-path"])
-        .arg(ws.path().join("cabin.toml"))
-        .args(["--package", "app", "--output-dir"])
-        .arg(&inherited_dist)
-        .assert()
-        .success();
-
-    // A standalone twin from the same member template, spelling the
-    // requirements in the same slots the markers occupied: the
-    // archive normalization must make both packagings byte-identical.
-    let twin = TempDir::new().unwrap();
-    write_member(
-        twin.path(),
-        "app",
         r#"[dependencies]
 fmt = ">=10 <11"
 
@@ -112,23 +126,47 @@ gen = { version = "0.2", features = ["extra"] }
 version = "0.2"
 targets = ["gen"]"#,
     );
-    let literal_dist = twin.path().join("dist");
-    cabin()
-        .args(["package", "--manifest-path"])
-        .arg(twin.path().join("packages/app/cabin.toml"))
-        .arg("--output-dir")
-        .arg(&literal_dist)
-        .assert()
-        .success();
+}
 
-    for artifact in ["app-0.1.0.zip", "app-0.1.0.json"] {
-        let inherited = fs::read(inherited_dist.join(artifact)).unwrap();
-        let literal = fs::read(literal_dist.join(artifact)).unwrap();
-        assert_eq!(
-            inherited, literal,
-            "`{artifact}` must be byte-identical to the literal-declaring twin's"
-        );
-    }
+#[test]
+fn packaged_member_writes_out_the_features_it_inherits() {
+    assert_packages_alike(
+        r#"codec = { version = "1", features = ["base"], default-features = false }
+image = { version = "2", features = ["png"] }
+plain = "3""#,
+        r#"[dependencies]
+codec.workspace = true
+
+[dev-dependencies]
+codec = { workspace = true, default-features = true }
+
+[build-dependencies]
+codec = { workspace = true, features = ["extra", "base"], targets = ["gen"] }
+
+[target.'cfg(os = "linux")'.dependencies.image]
+workspace = true
+features = ["simd"]
+
+[target.'cfg(os = "linux")'.dev-dependencies]
+plain = { workspace = true, features = ["x", "x"] }"#,
+        r#"[dependencies]
+codec.version = "1"
+codec.features = ["base"]
+codec.default-features = false
+
+[dev-dependencies]
+codec = { version = "1", default-features = true, features = ["base"] }
+
+[build-dependencies]
+codec = { version = "1", features = ["base", "extra"], targets = ["gen"], default-features = false }
+
+[target.'cfg(os = "linux")'.dependencies.image]
+version = "2"
+features = ["png", "simd"]
+
+[target.'cfg(os = "linux")'.dev-dependencies]
+plain = { version = "3", features = ["x", "x"] }"#,
+    );
 }
 
 /// A shared path is still a path: whichever section uses it, and

@@ -17,7 +17,7 @@ pub(super) fn package(args: &PackageArgs, _reporter: Reporter) -> Result<()> {
             output_dir: &output_dir,
         },
         selected.resolved_project,
-        &selected.workspace_dep_requirements,
+        &selected.workspace_dependencies,
     )?;
     emit_package_output(&artifact, args.format)?;
     Ok(())
@@ -202,7 +202,7 @@ pub(super) fn publish(
             manifest_path,
             root_manifest,
             resolved_project,
-            workspace_dep_requirements,
+            workspace_dependencies,
         } = selected;
         let staged = cabin_publish::stage_for_publish(
             &manifest_path,
@@ -211,7 +211,7 @@ pub(super) fn publish(
                 PublishTarget::Staging(output_dir) => Some(output_dir),
                 _ => None,
             },
-            &workspace_dep_requirements,
+            &workspace_dependencies,
         )
         .with_context(|| format!("{label} {}", manifest_path.display()))?;
         batch.push((staged, manifest_path));

@@ -1938,29 +1938,105 @@ impl std::fmt::Display for DependencyKind {
     }
 }
 
-/// Raw requirement strings from the workspace root's
-/// `[workspace.dependencies]` table, keyed by dependency name.
-/// Carried for publish-time archive
-/// normalization, which writes the author's original spelling -
-/// the parsed [`semver::VersionReq`] would respell it (`"0.2"`
-/// renders as `"^0.2"`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct WorkspaceDepRequirements {
-    entries: BTreeMap<String, String>,
+/// One `[workspace.dependencies]` entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WorkspaceDependency {
+    /// A version requirement, or a path relative to the workspace
+    /// root.  Never [`DependencySource::Workspace`].
+    pub source: DependencySource,
+    /// The version requirement as the manifest spells it: the parsed
+    /// [`semver::VersionReq`] would respell it (`"0.2"` renders as
+    /// `"^0.2"`).  `None` for a path.
+    pub requirement: Option<String>,
+    /// Features every entry that inherits this one asks for.
+    pub features: Vec<String>,
+    /// `default-features` for an entry that does not set its own.
+    pub default_features: bool,
 }
 
-impl WorkspaceDepRequirements {
-    /// Record the raw requirement string for `name`.
-    pub fn insert(&mut self, name: String, requirement: String) {
-        self.entries.insert(name, requirement);
-    }
-
-    /// The raw requirement string for `name`.
+impl WorkspaceDependency {
+    /// The features of an entry that inherits this one and lists
+    /// `own` itself.
     #[must_use]
-    pub fn requirement(&self, name: &str) -> Option<&str> {
-        self.entries.get(name).map(String::as_str)
+    pub fn features_with(&self, own: &[String]) -> Vec<String> {
+        combined_features(self.features.clone(), own.to_vec())
+    }
+
+    /// The `default-features` of an entry that inherits this one and
+    /// sets `own` itself.
+    #[must_use]
+    pub fn default_features_with(&self, own: Option<bool>) -> bool {
+        own_or_shared(own, self.default_features)
     }
 }
+
+verus! {
+
+/// A setting an entry writes itself wins, whichever way it differs from
+/// the shared one.
+fn own_or_shared(own: Option<bool>, shared: bool) -> (setting: bool)
+    ensures
+        own matches Some(own) ==> setting == own,
+        own is None ==> setting == shared,
+{
+    own.unwrap_or(shared)
+}
+
+/// The features of an entry that lists `own` and inherits `shared`: the
+/// shared ones, then those it adds, each once.  With nothing shared its
+/// list stays as written, repeated names included, since the archived
+/// manifest and the metadata must agree on it.
+fn combined_features(shared: Vec<String>, own: Vec<String>) -> (features: Vec<String>)
+    ensures
+        features.deep_view() == if shared@.len() == 0 {
+            own.deep_view()
+        } else {
+            own.deep_view().remove_duplicates(shared.deep_view())
+        },
+{
+    if shared.is_empty() {
+        return own;
+    }
+    let mut features = shared;
+    merge_names(&mut features, own.as_slice());
+    features
+}
+
+/// Append each of `wanted` that `names` lacks, once, in order.
+pub fn merge_names(names: &mut Vec<String>, wanted: &[String])
+    ensures
+        final(names).deep_view() == wanted.deep_view().remove_duplicates(old(names).deep_view()),
+        old(names).deep_view().is_prefix_of(final(names).deep_view()),
+{
+    let ghost before = names.deep_view();
+    for name in items: wanted
+        invariant
+            before == old(names).deep_view(),
+            names.deep_view() == wanted.deep_view().take(items.index() as int).remove_duplicates(before),
+            before.is_prefix_of(names.deep_view()),
+    {
+        proof {
+            let done = wanted.deep_view().take(items.index() as int);
+            assert(wanted.deep_view().take(items.index() + 1) =~= done + seq![name@]);
+            done.lemma_remove_duplicates_append(name@, before);
+            done.lemma_remove_duplicates_properties(before);
+            let listed = names.deep_view();
+            assert(listed.contains(name@) ==> names@[listed.index_of(name@)]@ == name@);
+            assert(forall|i: int| 0 <= i < names@.len() ==> listed[i] == (#[trigger] names@[i])@);
+            assert(listed.push(name@) =~= listed + seq![name@]);
+        }
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    assert(wanted.deep_view().take(wanted@.len() as int) =~= wanted.deep_view());
+}
+
+} // verus!
+
+/// The workspace root's `[workspace.dependencies]` table, carried for
+/// publish-time archive normalization.
+pub type WorkspaceDependencies = BTreeMap<PackageName, WorkspaceDependency>;
 
 /// Where a dependency is sourced from.
 ///
@@ -1993,7 +2069,11 @@ pub enum DependencySource {
     /// by `load_workspace` before the `PackageGraph` is produced
     /// (see the enum docs).
     #[serde(rename = "workspace")]
-    Workspace,
+    Workspace {
+        /// The entry's own `default-features`; `None` leaves it to
+        /// the shared entry.
+        default_features: Option<bool>,
+    },
 }
 
 /// Top-level validated package.

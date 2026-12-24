@@ -158,9 +158,22 @@ gtest = { workspace = true }
 gen = { workspace = true }
 ```
 
-How a member uses the dependency stays in the member's entry: `features`, `default-features`,
-`optional`, `ignore-interface-standard`, and, on build dependencies, `targets` go next to
-`workspace = true`, and the shared entry accepts none of them.
+A shared entry may also set `features` and `default-features`.  A member's own `features` are added
+to the shared ones, and its own `default-features`, when present, replaces the shared value:
+
+```toml
+# Workspace root
+[workspace.dependencies]
+codec = { version = "^1", features = ["base"], default-features = false }
+
+# Member: features `base` and `extra`, without the defaults
+[dependencies]
+codec = { workspace = true, features = ["extra"] }
+```
+
+The other fields stay in the member's entry, next to `workspace = true`: `optional`,
+`ignore-interface-standard`, and, on build dependencies, `targets`.  The shared entry accepts none
+of them.
 
 A section that needs another requirement for a shared name writes it (`gen = "^1.2"`) instead of the
 marker.  One version still has to satisfy every requirement a command resolves for that name (see
@@ -171,7 +184,7 @@ Cabin reports an error naming the dependency, the package, and the section.
 
 | Command                              | Behavior                                                                                                |
 |--------------------------------------|----------------------------------------------------------------------------------------------------------|
-| `cabin add`                          | Adds an entry to `[dependencies]`, `[dev-dependencies]` with `--dev`, or `[build-dependencies]` with `--build`, preserving the manifest's formatting and comments. Writes registry deps (`<scope>/<name>@<req>`), local path deps (`--path <dir>`), and, for a name alone, [the source it finds](#a-name-without-a-requirement). `--features` / `--no-default-features` set those fields; `--default-features` (which conflicts with `--no-default-features`) removes an existing `default-features` key.  An entry the table already has is updated in place: its source and the fields the command names are replaced, except that `--features` adds the names the entry's list lacks to its end (an entry that changes between a registry, path, or workspace source takes the named features alone), and its other fields (`optional`, `ignore-interface-standard`, `targets`) stay, as do the comments on them and around the entry.  Except with `--build`, prints a note reminding you to add the dependency to a target's `deps` to link it (declaring it here only makes it *available* - see [Target dependencies](manifest.md#target-dependencies)). |
+| `cabin add`                          | Adds an entry to `[dependencies]`, `[dev-dependencies]` with `--dev`, or `[build-dependencies]` with `--build`, preserving the manifest's formatting and comments. Writes registry deps (`<scope>/<name>@<req>`), local path deps (`--path <dir>`), and, for a name alone, [the source it finds](#a-name-without-a-requirement). `--features` / `--no-default-features` set those fields; `--default-features` (which conflicts with `--no-default-features`) removes an existing `default-features` key, or writes `true` in a `workspace = true` entry, whose shared entry may disable them.  An entry the table already has is updated in place: its source and the fields the command names are replaced, except that `--features` adds the names the entry's list lacks to its end (an entry that changes between a registry, path, or workspace source takes the named features alone), and its other fields (`optional`, `ignore-interface-standard`, `targets`) stay, as do the comments on them and around the entry.  Except with `--build`, prints a note reminding you to add the dependency to a target's `deps` to link it (declaring it here only makes it *available* - see [Target dependencies](manifest.md#target-dependencies)). |
 | `cabin remove`                       | Deletes the named entries from `[dependencies]`, `[dev-dependencies]` with `--dev`, or `[build-dependencies]` with `--build`; removes the table when it becomes empty.  Also deletes the `[features]` entries and target `deps` that no declaration left makes work: `dep:<name>` needs an optional normal or build declaration, `<name>/<feature>` a normal or build one, and `deps` a normal one, or a dev one in a `test` or `example` target.  A conditional declaration counts as one.  Changes nothing if a name is absent. |
 | `cabin metadata`                     | Reports each dependency with its `dependency_kind`.                                                      |
 | `cabin resolve` / `update` / `fetch` | Walks normal and build deps; excludes dev deps.                                                          |

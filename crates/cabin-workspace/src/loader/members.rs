@@ -1,9 +1,9 @@
 use crate::error::WorkspaceError;
 use cabin_core::{
-    DependencySource, LanguageStandardSettings, PackageName, StandardDeclaration,
+    DependencySource, LanguageStandardSettings, StandardDeclaration, WorkspaceDependencies,
     WorkspaceStandardDefaults,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use vstd::prelude::*;
 
@@ -95,26 +95,29 @@ pub(crate) fn expand_workspace_members(
 }
 
 /// Resolve every `DependencySource::Workspace` entry on
-/// `package` by looking it up in `[workspace.dependencies]`.
+/// `package` by looking it up in `[workspace.dependencies]`, and
+/// add the entry's features to those the package asks for.
 /// Returns a `Package` whose dependencies are entirely `Path` or
 /// `Version`.  A reference that has no workspace entry is an error
 /// naming the section that made it.
 pub(super) fn resolve_workspace_dependencies(
     mut package: cabin_core::Package,
-    workspace_deps: &BTreeMap<PackageName, DependencySource>,
+    workspace_deps: &WorkspaceDependencies,
 ) -> Result<cabin_core::Package, WorkspaceError> {
     for dep in &mut package.dependencies {
-        if !matches!(dep.source, DependencySource::Workspace) {
+        let DependencySource::Workspace { default_features } = dep.source else {
             continue;
-        }
-        let resolved = workspace_deps.get(&dep.name).ok_or_else(|| {
+        };
+        let shared = workspace_deps.get(&dep.name).ok_or_else(|| {
             WorkspaceError::UnresolvedWorkspaceDependency {
                 dep_name: dep.name.as_str().to_owned(),
                 parent: package.name.as_str().to_owned(),
                 table: dep.kind.manifest_table(dep.condition.as_ref()),
             }
         })?;
-        dep.source = resolved.clone();
+        dep.source = shared.source.clone();
+        dep.features = shared.features_with(&dep.features);
+        dep.default_features = shared.default_features_with(default_features);
     }
     Ok(package)
 }

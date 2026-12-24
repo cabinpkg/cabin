@@ -861,6 +861,12 @@ version = "0.1.0"
             r#""example/shared" = { workspace = true, features = ["x"] }"#,
         ),
         (&["util"], "dependencies", "util = { workspace = true }"),
+        // The shared entry may disable them.
+        (
+            &["util", "--default-features"],
+            "dependencies",
+            "util = { workspace = true, default-features = true }",
+        ),
         // One workspace table serves every kind.
         (
             &["example/shared", "--dev"],

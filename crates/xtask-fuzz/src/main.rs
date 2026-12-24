@@ -200,7 +200,7 @@ fn seeds(root: &Path, ports: &Path) -> Result<()> {
             &manifest,
             None,
             None,
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         )
         .with_context(|| format!("staging {}", manifest.display()))?;
         archives.push((format!("{}.zip", seed_name(dir)), staged.archive_bytes));
@@ -271,7 +271,7 @@ fn stage_fallback_package() -> Result<Vec<u8>> {
         &dir.join("cabin.toml"),
         None,
         None,
-        &cabin_core::WorkspaceDepRequirements::default(),
+        &cabin_core::WorkspaceDependencies::new(),
     )
     .context("staging the fallback package")?;
     Ok(staged.archive_bytes)

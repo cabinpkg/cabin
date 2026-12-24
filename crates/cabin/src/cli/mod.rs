@@ -1648,11 +1648,11 @@ struct SinglePackage {
     /// dep it sees.  For a workspace member, `cabin-workspace` has
     /// already resolved any `workspace = true` deps.
     resolved_project: Option<cabin_core::Package>,
-    /// The raw `[workspace.dependencies]` strings from the
-    /// workspace root (empty for a standalone manifest), so archive
-    /// staging can rewrite dependency `{ workspace = true }` markers
-    /// to the author's original requirement spelling.
-    workspace_dep_requirements: cabin_core::WorkspaceDepRequirements,
+    /// The workspace root's `[workspace.dependencies]` (empty for a
+    /// standalone manifest), so archive staging can rewrite
+    /// dependency `{ workspace = true }` markers to the author's
+    /// original requirement spelling.
+    workspace_dependencies: cabin_core::WorkspaceDependencies,
 }
 
 /// Pick the single package manifest path that `cabin add` /
@@ -1670,7 +1670,7 @@ fn select_single_package_manifest(
     let manifest_path = &invocation.manifest_path;
     let parsed = cabin_manifest::load_manifest(manifest_path)
         .with_context(|| format!("failed to load manifest at {}", manifest_path.display()))?;
-    if parsed.workspace.is_none() {
+    let Some(workspace) = parsed.workspace else {
         if !selection.is_empty() {
             bail!(
                 "workspace package-selection flags are not valid for `cabin {command}` against a non-workspace manifest"
@@ -1680,20 +1680,9 @@ fn select_single_package_manifest(
             manifest_path: manifest_path.clone(),
             root_manifest: manifest_path.clone(),
             resolved_project: None,
-            workspace_dep_requirements: cabin_core::WorkspaceDepRequirements::default(),
+            workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
         });
-    }
-    // The root manifest parse carries the original requirement
-    // strings; the loader-resolved `Package` below would respell
-    // them through `semver::VersionReq`.
-    let mut workspace_dep_requirements = cabin_core::WorkspaceDepRequirements::default();
-    if let Some(workspace) = &parsed.workspace {
-        for (name, dep) in &workspace.dependencies {
-            if let Some(requirement) = &dep.requirement {
-                workspace_dep_requirements.insert(name.to_string(), requirement.clone());
-            }
-        }
-    }
+    };
     let scoped = invocation.scope(build_workspace_selection(selection))?;
     let name = match &scoped.mode {
         cabin_workspace::SelectionMode::ExplicitPackages(names) if names.len() == 1 => &names[0],
@@ -1719,7 +1708,7 @@ fn select_single_package_manifest(
         manifest_path: graph.packages[idx].manifest_path.clone(),
         root_manifest: manifest_path.clone(),
         resolved_project: Some(graph.packages[idx].package.clone()),
-        workspace_dep_requirements,
+        workspace_dependencies: workspace.dependencies,
     })
 }
 

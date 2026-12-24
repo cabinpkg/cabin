@@ -344,7 +344,7 @@ fn build_package_view<'a>(
                 DependencySource::Version(req) => DependencySourceView::Version {
                     requirement: req.to_string(),
                 },
-                DependencySource::Workspace => DependencySourceView::Workspace,
+                DependencySource::Workspace { .. } => DependencySourceView::Workspace,
             },
         })
         .collect();

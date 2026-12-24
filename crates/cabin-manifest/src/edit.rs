@@ -16,7 +16,7 @@
 //! the `{ workspace = true }` marker shapes it rewrites must stay in
 //! step with the marker shapes the parser accepts.
 
-use cabin_core::FeatureEntry;
+use cabin_core::{FeatureEntry, merge_names};
 use thiserror::Error;
 use toml_edit::{Array, Item, Key, RawString, Table, Value};
 use vstd::prelude::*;
@@ -190,9 +190,10 @@ pub struct NewDependency {
     /// workspace) keeps the features it lists and gains the ones it
     /// lacks.
     pub features: Vec<String>,
-    /// `Some(false)` writes `default-features = false`; `Some(true)`
-    /// removes the key, since enabled is the default; `None` leaves an
-    /// existing entry's key as it is.
+    /// `Some(false)` writes `default-features = false`.  `Some(true)`
+    /// removes the key, since enabled is the default, but writes `true`
+    /// with [`Self::workspace`], whose shared entry may disable them.
+    /// `None` leaves an existing entry's key as it is.
     pub default_features: Option<bool>,
 }
 
@@ -437,9 +438,9 @@ fn remove_with_comments(list: &mut Array, index: usize) {
 /// values: field markers on `[package]` become the literal values
 /// of `resolved`, and
 /// dependency markers in every dependency table, conditional ones
-/// included, become the workspace root's original requirement strings
-/// from `dep_requirements` (the author's spelling - the parsed
-/// `semver::VersionReq` would respell `"0.2"` as `"^0.2"`).
+/// included, become the workspace root's entries from `dependencies`,
+/// with the requirement in the author's spelling and the shared
+/// `features` and `default-features` written out.
 ///
 /// All three marker spellings the parser accepts are rewritten: the
 /// inline table (`fmt = { workspace = true }`), the dotted key
@@ -462,8 +463,8 @@ fn remove_with_comments(list: &mut Array, index: usize) {
 /// unresolved marker in it is an invariant violation
 /// (debug-asserted by the `*_standard_value()` accessors, surfacing
 /// as [`EditError::MissingResolvedField`] in release builds).
-/// Likewise every dependency marker must have a matching entry in
-/// `dep_requirements`.
+/// Likewise every dependency marker must have an entry with a
+/// requirement in `dependencies`.
 ///
 /// Returns `Ok(None)` when the manifest contains no markers so
 /// callers can archive the on-disk bytes untouched.
@@ -473,15 +474,15 @@ fn remove_with_comments(list: &mut Array, index: usize) {
 /// [`EditError::MissingResolvedField`] when a `[package]`
 /// marker has no value in `resolved`, and
 /// [`EditError::MissingWorkspaceDependency`] when a dependency
-/// marker has no requirement in `dep_requirements`.
+/// marker has no requirement in `dependencies`.
 pub fn normalize_workspace_markers(
     text: &str,
     resolved: &cabin_core::Package,
-    dep_requirements: &cabin_core::WorkspaceDepRequirements,
+    dependencies: &cabin_core::WorkspaceDependencies,
 ) -> Result<Option<String>, EditError> {
     let mut doc = parse_document(text)?;
     let package_changed = substitute_package_markers_in(&mut doc, resolved)?;
-    let deps_changed = substitute_dependency_markers_in(&mut doc, dep_requirements)?;
+    let deps_changed = substitute_dependency_markers_in(&mut doc, dependencies)?;
     Ok((package_changed || deps_changed).then(|| doc.to_string()))
 }
 
@@ -591,9 +592,10 @@ fn is_workspace_dep_marker(item: &Item) -> bool {
 /// Put `value` in the place of the marker `key`, which has no other
 /// keys.
 ///
-/// Every choice here and in [`rename_workspace_to_version`] is about
-/// `toml_edit`'s nodes and the text around them, which Verus has no
-/// model of; `normalize_keeps_the_place_and_comments_of_a_marker` and
+/// Every choice here, in [`rename_workspace_to_version`] and in
+/// [`substitute_markers_under`] is about `toml_edit`'s nodes and the
+/// text around them, which Verus has no model of;
+/// `normalize_keeps_the_place_and_comments_of_a_marker` and
 /// `normalize_handles_dotted_and_header_table_dep_marker_spellings`
 /// cover them.
 fn replace_marker(table: &mut dyn toml_edit::TableLike, key: &str, mut value: Value) {
@@ -670,14 +672,14 @@ fn swap_workspace_for_version(table: &mut toml_edit::InlineTable, requirement: &
 /// covers it.
 fn substitute_dependency_markers_in(
     doc: &mut DocumentMut,
-    requirements: &cabin_core::WorkspaceDepRequirements,
+    dependencies: &cabin_core::WorkspaceDependencies,
 ) -> Result<bool, EditError> {
-    let mut changed = substitute_markers_under(doc.as_table_mut(), requirements)?;
+    let mut changed = substitute_markers_under(doc.as_table_mut(), dependencies)?;
     // A named target has no dependency table, so nothing in one matches.
     if let Some(targets) = doc.get_mut("target").and_then(Item::as_table_like_mut) {
         for (_, target) in targets.iter_mut() {
             if let Some(target) = target.as_table_like_mut() {
-                changed |= substitute_markers_under(target, requirements)?;
+                changed |= substitute_markers_under(target, dependencies)?;
             }
         }
     }
@@ -688,7 +690,7 @@ fn substitute_dependency_markers_in(
 /// `parent`.  Returns whether anything changed.
 fn substitute_markers_under(
     parent: &mut dyn toml_edit::TableLike,
-    requirements: &cabin_core::WorkspaceDepRequirements,
+    dependencies: &cabin_core::WorkspaceDependencies,
 ) -> Result<bool, EditError> {
     let mut changed = false;
     for header in ["dependencies", "build-dependencies", "dev-dependencies"] {
@@ -701,24 +703,64 @@ fn substitute_markers_under(
             .map(|(key, _)| key.to_owned())
             .collect();
         for key in marker_keys {
-            let Some(requirement) = requirements.requirement(&key) else {
+            let shared = cabin_core::PackageName::new(key.as_str())
+                .ok()
+                .and_then(|name| dependencies.get(&name));
+            let Some((shared, requirement)) =
+                shared.and_then(|dep| Some((dep, dep.requirement.as_deref()?)))
+            else {
                 return Err(EditError::MissingWorkspaceDependency { name: key });
             };
+            let shares_settings = !shared.features.is_empty() || !shared.default_features;
             let Some(item) = table.get_mut(&key) else {
                 continue;
             };
-            if item.as_table_like().is_some_and(|entry| entry.len() == 1) {
+            if !shares_settings && item.as_table_like().is_some_and(|entry| entry.len() == 1) {
                 // The bare-string form an author would write.
                 replace_marker(table, &key, Value::from(requirement));
             } else if let Some(inline) = item.as_inline_table_mut() {
                 swap_workspace_for_version(inline, requirement);
+                if shares_settings {
+                    write_shared_settings(inline, shared);
+                    // The last value kept the space before `}`.
+                    inline.fmt();
+                }
             } else if let Some(entry) = item.as_table_mut() {
                 rename_workspace_to_version(entry, requirement);
+                write_shared_settings(entry, shared);
             }
             changed = true;
         }
     }
     Ok(changed)
+}
+
+/// Write out in `entry` the settings it takes from `shared`.
+///
+/// `cabin-core` proves which settings those are, and
+/// [`default_features_key`] whether one needs a key.  Writing them edits
+/// `toml_edit`'s nodes, which Verus has no model of;
+/// `packaged_member_writes_out_the_features_it_inherits` covers it.
+fn write_shared_settings(
+    entry: &mut dyn toml_edit::TableLike,
+    shared: &cabin_core::WorkspaceDependency,
+) {
+    if !shared.features.is_empty() {
+        let own: Vec<String> = entry
+            .get("features")
+            .and_then(Item::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|name| name.as_str().map(str::to_owned))
+            .collect();
+        let features: toml_edit::Array = shared.features_with(&own).into_iter().collect();
+        set(entry, "features", Value::Array(features));
+    }
+    let own = entry.get("default-features").and_then(Item::as_bool);
+    let enabled = shared.default_features_with(own);
+    if let Some(value) = default_features_key(enabled, false) {
+        set(entry, "default-features", Value::from(value));
+    }
 }
 
 /// Build the rendered value (bare string or inline table) for `dep`.
@@ -817,16 +859,30 @@ fn set_fields(fields: &mut dyn toml_edit::TableLike, dep: &NewDependency) {
             }
         }
     }
-    match dep.default_features {
-        Some(false) => set(fields, "default-features", Value::from(false)),
-        Some(true) => {
-            fields.remove("default-features");
+    if let Some(enabled) = dep.default_features {
+        match default_features_key(enabled, dep.workspace) {
+            Some(value) => set(fields, "default-features", Value::from(value)),
+            None => drop(fields.remove("default-features")),
         }
-        None => {}
     }
 }
 
 verus! {
+
+/// The `default-features` key that makes an entry's setting `enabled`.
+/// No key means on, except where the entry is `inherited`: there it
+/// means what the shared entry says.
+fn default_features_key(enabled: bool, inherited: bool) -> (key: Option<bool>)
+    ensures
+        key matches Some(value) ==> value == enabled,
+        key is None <==> enabled && !inherited,
+{
+    if enabled && !inherited {
+        None
+    } else {
+        Some(enabled)
+    }
+}
 
 /// Whether an entry keeps its kind of source.  Each side is whether it
 /// is inherited from the workspace, and whether it is a path; neither
@@ -838,42 +894,12 @@ fn same_kind(had: (bool, bool), has: (bool, bool)) -> (same: bool)
     had.0 == has.0 && had.1 == has.1
 }
 
-/// Append each of `wanted` that `names` lacks, once, in order.
-fn merge(names: &mut Vec<String>, wanted: &[String])
-    ensures
-        final(names).deep_view() == wanted.deep_view().remove_duplicates(old(names).deep_view()),
-        old(names).deep_view().is_prefix_of(final(names).deep_view()),
-{
-    let ghost before = names.deep_view();
-    for name in items: wanted
-        invariant
-            before == old(names).deep_view(),
-            names.deep_view() == wanted.deep_view().take(items.index() as int).remove_duplicates(before),
-            before.is_prefix_of(names.deep_view()),
-    {
-        proof {
-            let done = wanted.deep_view().take(items.index() as int);
-            assert(wanted.deep_view().take(items.index() + 1) =~= done + seq![name@]);
-            done.lemma_remove_duplicates_append(name@, before);
-            done.lemma_remove_duplicates_properties(before);
-            let listed = names.deep_view();
-            assert(listed.contains(name@) ==> names@[listed.index_of(name@)]@ == name@);
-            assert(forall|i: int| 0 <= i < names@.len() ==> listed[i] == (#[trigger] names@[i])@);
-            assert(listed.push(name@) =~= listed + seq![name@]);
-        }
-        if !names.contains(name) {
-            names.push(name.clone());
-        }
-    }
-    assert(wanted.deep_view().take(wanted@.len() as int) =~= wanted.deep_view());
-}
-
 } // verus!
 
 /// Append to `list` the names of `wanted` it lacks, each on a line of
 /// its own when the list's last name ends its line.
 ///
-/// [`merge`] decides the names.  Verus has no model of `toml_edit`'s
+/// [`merge_names`] decides the names.  Verus has no model of `toml_edit`'s
 /// arrays and the text around their values, so where the names go is
 /// covered by `updating_an_entry_adds_the_features_it_lacks`.
 fn add_names(list: &mut Array, wanted: &[String]) {
@@ -882,7 +908,7 @@ fn add_names(list: &mut Array, wanted: &[String]) {
         .filter_map(|name| name.as_str().map(str::to_owned))
         .collect();
     let listed = names.len();
-    merge(&mut names, wanted);
+    merge_names(&mut names, wanted);
     let text = |raw: Option<&RawString>| raw.and_then(RawString::as_str).unwrap_or("").to_owned();
     // The last name may follow another on its line.
     let prefixes = list.iter().map(|name| text(name.decor().prefix()));
@@ -1496,7 +1522,7 @@ sources = ["src/core.cc"]
         let out = normalize_workspace_markers(
             text,
             &package_with(resolved),
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         )
         .unwrap()
         .unwrap();
@@ -1510,7 +1536,7 @@ sources = ["src/core.cc"]
             normalize_workspace_markers(
                 &out,
                 &package_with(resolved),
-                &cabin_core::WorkspaceDepRequirements::default()
+                &cabin_core::WorkspaceDependencies::new()
             )
             .unwrap(),
             None
@@ -1547,7 +1573,7 @@ sources = ["src/core.cc"]
         let out = normalize_workspace_markers(
             text,
             &package_with(resolved),
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         )
         .unwrap()
         .unwrap();
@@ -1585,7 +1611,7 @@ workspace = true
         let out = normalize_workspace_markers(
             text,
             &package_with(resolved),
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         )
         .unwrap()
         .unwrap();
@@ -1618,7 +1644,7 @@ cxx-standard = { workspace = true }
             normalize_workspace_markers(
                 inline,
                 &package_with(resolved),
-                &cabin_core::WorkspaceDepRequirements::default()
+                &cabin_core::WorkspaceDependencies::new()
             )
             .unwrap()
             .unwrap(),
@@ -1641,7 +1667,7 @@ workspace = true
             normalize_workspace_markers(
                 header,
                 &package_with(resolved),
-                &cabin_core::WorkspaceDepRequirements::default()
+                &cabin_core::WorkspaceDependencies::new()
             )
             .unwrap()
             .unwrap(),
@@ -1665,7 +1691,7 @@ cxx-standard = "c++20"
         let out = normalize_workspace_markers(
             text,
             &package_with(resolved),
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         )
         .unwrap()
         .unwrap();
@@ -1695,7 +1721,7 @@ cxx-standard.workspace = true
         let out = normalize_workspace_markers(
             text,
             &package_with(resolved),
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         )
         .unwrap()
         .unwrap();
@@ -1721,7 +1747,7 @@ cxx-standard = "c++20"
             normalize_workspace_markers(
                 text,
                 &package_with(resolved),
-                &cabin_core::WorkspaceDepRequirements::default()
+                &cabin_core::WorkspaceDependencies::new()
             )
             .unwrap(),
             None
@@ -1739,7 +1765,7 @@ cxx-standard = { workspace = true }
         let err = normalize_workspace_markers(
             text,
             &package_with(resolved),
-            &cabin_core::WorkspaceDepRequirements::default(),
+            &cabin_core::WorkspaceDependencies::new(),
         )
         .unwrap_err();
         assert_matches!(
@@ -1761,7 +1787,7 @@ cxx-standard = "c++20"
             normalize_workspace_markers(
                 text,
                 &package_with(resolved),
-                &cabin_core::WorkspaceDepRequirements::default()
+                &cabin_core::WorkspaceDependencies::new()
             )
             .unwrap(),
             None
@@ -1776,12 +1802,22 @@ cxx-standard = "c++20"
             .with_language(language)
     }
 
-    fn dep_requirements(entries: &[(&str, &str)]) -> cabin_core::WorkspaceDepRequirements {
-        let mut out = cabin_core::WorkspaceDepRequirements::default();
-        for (name, req) in entries {
-            out.insert((*name).to_owned(), (*req).to_owned());
-        }
-        out
+    fn dep_requirements(entries: &[(&str, &str)]) -> cabin_core::WorkspaceDependencies {
+        let entries: Vec<_> = entries
+            .iter()
+            .map(|(name, req)| format!("\"{name}\" = \"{req}\""))
+            .collect();
+        shared_dependencies(&entries.join("\n"))
+    }
+
+    fn shared_dependencies(entries: &str) -> cabin_core::WorkspaceDependencies {
+        crate::parse_manifest_str(&format!(
+            "[workspace]\nmembers = []\n[workspace.dependencies]\n{entries}\n"
+        ))
+        .unwrap()
+        .workspace
+        .unwrap()
+        .dependencies
     }
 
     #[test]
@@ -1915,6 +1951,41 @@ features = ["tls"]
             .unwrap()
             .unwrap();
         assert_eq!(out, literal);
+    }
+
+    #[test]
+    fn normalize_keeps_the_comments_of_a_feature_list() {
+        let member = |dep: &str, feature_list: &str| {
+            format!(
+                r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+  # the codec
+  codec.{dep}
+  # why these
+  codec.features = {feature_list} # tail
+
+[dependencies.fmt]
+{dep}
+# why these
+features = {feature_list} # tail
+"#
+            )
+        };
+        let shared = shared_dependencies(
+            r#"codec = { version = "1", features = ["base"] }
+fmt = { version = "1", features = ["base"] }"#,
+        );
+        let out = normalize_workspace_markers(
+            &member("workspace = true", r#"["extra"]"#),
+            &package_with(cabin_core::LanguageStandardSettings::default()),
+            &shared,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(out, member(r#"version = "1""#, r#"["base", "extra"]"#));
     }
 
     #[test]

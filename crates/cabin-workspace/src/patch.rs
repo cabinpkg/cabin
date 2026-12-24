@@ -164,7 +164,7 @@ fn active_versioned_req(dep: &cabin_core::Dependency) -> Option<&semver::Version
     }
     match &dep.source {
         DependencySource::Version(req) => Some(req),
-        DependencySource::Path(_) | DependencySource::Workspace => None,
+        DependencySource::Path(_) | DependencySource::Workspace { .. } => None,
     }
 }
 

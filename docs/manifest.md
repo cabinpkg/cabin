@@ -500,7 +500,7 @@ The workspace table accepts these additional fields, all optional:
   `members`;
 - `default-members` - the subset of members commands operate on when no package-selection flags are
   passed at the workspace root;
-- `[workspace.dependencies]` - shared version requirements and local paths that a member's
+- `[workspace.dependencies]` - shared version requirements, local paths, and features that a member's
   `[dependencies]`, `[dev-dependencies]`, and `[build-dependencies]` entries reference with `dep = {
   workspace = true }`;
 - `[workspace.package]` - a shared `version`, `license` and `repository` that member packages opt

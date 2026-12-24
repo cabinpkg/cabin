@@ -1222,6 +1222,66 @@ gen = { workspace = true }
     );
 }
 
+/// Shared features come first and are not repeated.  The member's own
+/// `default-features`, when it has one, wins in either direction.
+#[test]
+fn shared_features_join_the_members_own() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[workspace]
+members = ["app"]
+
+[workspace.dependencies]
+bare = { version = "1", default-features = false }
+full = { version = "1", features = ["a", "b"] }
+"#,
+        )
+        .unwrap();
+    dir.child("app/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+bare = { workspace = true }
+full = { workspace = true, features = ["c", "a"] }
+
+[build-dependencies]
+bare = { workspace = true, default-features = true }
+full = { workspace = true, default-features = false }
+"#,
+        )
+        .unwrap();
+    let graph = load_workspace(dir.path().join("cabin.toml")).unwrap();
+    let app = &graph.packages[0].package;
+    let settings = |kind, name: &str| {
+        let dep = app
+            .dependencies
+            .iter()
+            .find(|dep| dep.kind == kind && dep.name.as_str() == name)
+            .unwrap();
+        (dep.features.join(" "), dep.default_features)
+    };
+    assert_eq!(
+        settings(DependencyKind::Normal, "bare"),
+        (String::new(), false)
+    );
+    assert_eq!(
+        settings(DependencyKind::Build, "bare"),
+        (String::new(), true)
+    );
+    assert_eq!(
+        settings(DependencyKind::Normal, "full"),
+        ("a b c".to_owned(), true)
+    );
+    assert_eq!(
+        settings(DependencyKind::Build, "full"),
+        ("a b".to_owned(), false)
+    );
+}
+
 #[test]
 fn missing_workspace_dependency_names_the_section_that_asked() {
     let dir = TempDir::new().unwrap();
