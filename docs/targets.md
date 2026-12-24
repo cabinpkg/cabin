@@ -721,10 +721,10 @@ database of a GCC build, an error under `-Werror`.
 
 ### Header units
 
-With LLVM Clang 18 or later or Apple Clang 21 or later, a C++20 or newer source can import
-a package header.  Declare each direct import under the file that imports it.  Clang's named
-module scan can omit header imports, so these declarations also work in a program with no
-named module and no scanner.
+With GCC 15 or later, LLVM Clang 18 or later, or Apple Clang 21 or later, a C++20 or newer
+source can import a package header.  Declare each direct import under the file that imports it.
+A compiler's scan for named modules can omit header imports or need the compiled headers itself,
+so these declarations also work in a program with no named module and no scanner.
 
 ```toml
 [target.app]
@@ -742,21 +742,31 @@ include-dirs = ["include"]
 Here `main.cc` can write `import "local.hpp";`, `import <answer.hpp>;` and
 `import <vector>;`.  The header `answer.hpp` can write `import "detail.hpp";`.
 
-- For a package header, list the file Clang finds with its usual search order, relative
+- For a package header, list the file the compiler finds with its usual search order, relative
   to the manifest.  List it once even if a source imports it under two spellings, and in only
   one of these three forms: Clang rejects a second compiled copy of a file.
-  Clang searches beside the declared path for quoted includes inside the header, so a
+  The compiler searches beside the declared path for quoted includes inside the header, so a
   symlink in another directory can change which files it finds.
+  GCC looks a compiled header up by its path, so import it without `.` or `..` components and
+  not through a symlink to the declared file.
 - For a [build script](build-scripts.md) output, use `@out/` followed by the path under
   `CABIN_OUT_DIR`.  The script still needs to report the include directory.
 - For a system header, use `@system/` followed by the name inside the angle brackets.
-  Clang looks it up with the target's include paths.  The name cannot start with `-` or `@`.
+  The compiler looks it up with the target's include paths.  The name cannot start with `-` or `@`.
   Cabin tracks new matches in declared include directories. Run `cabin clean` if a file
   added to a compiler's built-in search path or a directory in raw flags changes the lookup.
+  With GCC, a directory or response file in raw flags must be absolute for this lookup.
 
-Use forward slashes and omit `.` and `..` components.  A compiled header path cannot contain `=`.
+Use forward slashes and omit `.` and `..` components.  With Clang, the path of a compiled header,
+which starts with the build directory, cannot contain `=`.  With GCC, that path and the paths of
+the header and of a source that imports it can contain only ASCII characters other than a blank
+and `?`.
 
-Two kinds of source cannot import header units, because of how Clang loads them:
+A source that imports header units and [named modules](#c-modules) needs `g++-mapper-server` with
+GCC.  It is part of GCC, and GCC finds it by itself.
+
+Two kinds of source cannot import header units, because of how Clang loads them.  Cabin refuses
+them with every compiler:
 
 - A C++ [module interface or partition](#c-modules).  Clang refuses to load two compiled forms of
   one header, and an interface would pass its own to every importer.  Write `#include` in the
@@ -764,7 +774,8 @@ Two kinds of source cannot import header units, because of how Clang loads them:
 - A source that compiles after a [precompiled header](#precompiled-headers).  Clang can fail to
   import a header whose text it has already read.  List the source in `pch-exclude`.
 
-For the same reason, put imports of header units before the `#include`s in a source.  An
+For the same reason, put imports of header units before the `#include`s in a source, or it does
+not compile with Clang.  An
 `#include` of another header can bring in the same text: `#include <string>` before
 `import <vector>;` fails.
 
@@ -781,14 +792,14 @@ Cabin compiles each header separately with the importing source's settings.  Tar
 package with the same settings share the compiled header and must agree on its direct imports.
 Put a definition the header needs in the target's `defines`.  A macro defined in the importing
 file cannot configure a header unit.  Its macros become visible at the import.  Keep ordinary
-`#include`s out of this table.  Clang can translate an include of an available header unit
+`#include`s out of this table.  The compiler can translate an include of an available header unit
 into an import.
 
-A build or check writes a `.pcm` for each needed unit.  It contributes no object to the link.
-Clang treats header units as experimental.  With `-Werror`, disable that warning with
+A build or check writes a `.pcm` (Clang) or `.gcm` (GCC) for each needed unit.  It contributes no
+object to the link.  Clang treats header units as experimental.  With `-Werror`, disable that warning with
 `-Wno-experimental-header-units`.  If Clang warns about a system header pragma in the
 main file, use `-Wno-pragma-system-header-outside-header`.  Use [`cabin tidy`](tidy.md)
-after a build with the same LLVM release as `clang-tidy`.
+after a build with the same LLVM release as `clang-tidy`, which cannot read what GCC compiled.
 
 ### Precompiled headers
 

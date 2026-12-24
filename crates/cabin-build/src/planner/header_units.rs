@@ -4,7 +4,8 @@
 use cabin_core::model::{HeaderRoot, header_path};
 use cabin_core::{CompilerIdentity, CompilerKind, CxxStandard, LanguageStandard};
 use cabin_driver::{
-    BuildAction, CompileAction, CompileArguments, CompileMode, Dialect, compile_argv, path_str,
+    BuildAction, CompileAction, CompileArguments, CompileMode, Dialect, HeaderMap, ModuleFormat,
+    compile_argv, path_str,
 };
 #[cfg(verus_only)]
 use cabin_driver::{lower::texts, path_text};
@@ -82,7 +83,149 @@ pub(super) fn directory(
         .join(cabin_core::Checksum::of_bytes(&bytes).hex())
 }
 
+/// The command to ask where GCC searches for the headers of `template`.
+pub(super) fn search_command(template: &CompileAction) -> Vec<String> {
+    let stdin = CompileAction {
+        source: "-".into(),
+        mode: CompileMode::SyntaxOnly {
+            stamp: Utf8PathBuf::new(),
+        },
+        ..template.clone()
+    };
+    compile_argv(Dialect::GnuLike, &stdin)
+        .expect("a GNU-style compile without a PCH has an argument list")
+}
+
+/// The path or paths by which GCC can ask for the unit of a header,
+/// which `base` and `name` give as [`source`] does. `plain` are the
+/// directories GCC searches that are no system ones, and `dirs` are all it
+/// searches, in order. GCC names a header by the directory it found it in,
+/// as the command spells that, a `/` even on Windows, and the name. In a
+/// system directory, it uses the real path if that is shorter. On Windows
+/// it can use the real path for any header, with `/` throughout.
+///
+/// Verus has no model of the file system. A path missing here fails the
+/// compile that imports the header.
+/// `gcc_header_units_have_a_row_for_each_path_gcc_may_use` tests the paths,
+/// and `system_header_search_uses_the_compiler_and_tracks_its_result` that
+/// GCC finds them.
+pub(super) fn gcc_names(
+    base: Option<&Utf8Path>,
+    name: &str,
+    plain: &[&Utf8Path],
+    dirs: &[Utf8PathBuf],
+) -> Vec<Utf8PathBuf> {
+    let within = |dir: &Utf8Path, name: &str| {
+        Utf8PathBuf::from(format!("{}/{name}", dir.as_str().trim_end_matches('/')))
+    };
+    let real_path = |file: &Utf8Path| {
+        let file = Utf8PathBuf::try_from(cabin_fs::canonicalize(file).ok()?).ok()?;
+        Some(if cfg!(windows) {
+            file.as_str().replace('\\', "/").into()
+        } else {
+            file
+        })
+    };
+    let dirs = dirs.iter().map(Utf8PathBuf::as_path);
+    let mut names = Vec::new();
+    if let Some(base) = base {
+        let file = base.join(name);
+        names.push(within(base, name));
+        if cfg!(windows) {
+            names.extend(real_path(&file));
+        }
+        for dir in plain.iter().copied().chain(dirs) {
+            if let Ok(rest) = file.strip_prefix(dir) {
+                names.push(within(dir, rest.as_str()));
+                if !plain.contains(&dir) {
+                    names.extend(real_path(&file));
+                }
+            }
+        }
+        names.push(file);
+    } else {
+        // Only the first file: another one of that name is no header unit.
+        let mut files = dirs.map(|dir| within(dir, name));
+        if let Some(file) = files.find(|file| file.is_file()) {
+            names.extend(real_path(&file));
+            names.push(file);
+        }
+    }
+    // Two paths can compare equal and differ in the text GCC reads.
+    names.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    names.dedup_by(|a, b| a.as_str() == b.as_str());
+    names
+}
+
 verus! {
+
+/// GCC reads a map as words of printable ASCII, and splits its option at
+/// `?`. Clang splits its option at `=`.
+pub(super) open spec fn reserved(format: ModuleFormat, c: char) -> bool {
+    if format is Gcc {
+        c as u32 <= 0x20 || c as u32 >= 0x7f || c == '?'
+    } else {
+        c == '='
+    }
+}
+
+/// Whether the compiler reads back the path that Cabin writes.
+pub(super) open spec fn readable(format: ModuleFormat, path: Seq<char>) -> bool {
+    forall|i: int| 0 <= i < path.len() ==> !reserved(format, #[trigger] path[i])
+}
+
+fn unreadable(format: ModuleFormat, path: &str) -> (found: bool)
+    ensures found == !readable(format, path@),
+{
+    for c in chars: path.chars()
+        invariant
+            chars.seq() == path@,
+            forall|i: int| 0 <= i < chars.index() ==> !reserved(format, #[trigger] path@[i]),
+    {
+        let found = match format {
+            ModuleFormat::Gcc => c as u32 <= 0x20 || c as u32 >= 0x7f || c == '?',
+            _ => c == '=',
+        };
+        if found {
+            assert(reserved(format, path@[chars.index() as int]));
+            return true;
+        }
+    }
+    false
+}
+
+/// The map of a compile that writes `output` and reads or writes the units
+/// in `rows`. [`inputs`] has checked the paths of those units.
+pub(super) fn header_map(
+    output: &Utf8PathBuf, rows: Vec<(Utf8PathBuf, Utf8PathBuf)>,
+) -> (result: Result<HeaderMap, Utf8PathBuf>)
+    ensures
+        match result {
+            Ok(map) => {
+                &&& map.rows == rows
+                &&& path_text(map.file) == path_text(*output) + ".headers"@
+                &&& readable(ModuleFormat::Gcc, path_text(map.file))
+                &&& forall|r: int| 0 <= r < rows@.len()
+                    ==> readable(ModuleFormat::Gcc, path_text(#[trigger] rows@[r].0))
+            },
+            Err(_) => true,
+        },
+{
+    let file = super::lowering::side_path(output, ".headers");
+    if unreadable(ModuleFormat::Gcc, path_str(&file)) {
+        return Err(file);
+    }
+    for row in iter: &rows
+        invariant
+            forall|r: int| 0 <= r < iter.index()
+                ==> readable(ModuleFormat::Gcc, path_text(#[trigger] rows@[r].0)),
+    {
+        if unreadable(ModuleFormat::Gcc, path_str(&row.0)) {
+            return Err(row.0.clone());
+        }
+    }
+    Ok(HeaderMap { file, rows })
+}
 
 /// Only the compiler-resolved names depend on the include search.
 fn search_name(header: &str) -> (result: Option<&str>)
@@ -129,10 +272,11 @@ pub(super) fn request<'a>(
             match compiler {
                 Some(cxx) if cxx.version matches Some(version) && (
                     cxx.kind is Clang && version.major >= 18 ||
-                    cxx.kind is AppleClang && version.major >= 21
+                    cxx.kind is AppleClang && version.major >= 21 ||
+                    cxx.kind is Gcc && version.major >= 15
                 ) => result == Ok(Some(cxx)),
                 _ => result matches Err(reason) && reason@ ==
-                    "Use LLVM Clang 18 or later, or Apple Clang 21 or later."@,
+                    "Use GCC 15 or later, LLVM Clang 18 or later, or Apple Clang 21 or later."@,
             }
         } else {
             result matches Err(reason) && reason@ == "Set `cxx-standard` to `c++20` or later."@
@@ -151,8 +295,10 @@ pub(super) fn request<'a>(
         Some(cxx) if matches!(&cxx.version, Some(v) if
             (cxx.kind == CompilerKind::Clang && v.major >= 18)
                 || (cxx.kind == CompilerKind::AppleClang && v.major >= 21)
+                // GCC 14 rejects its own <memory> and <iostream> as units.
+                || (cxx.kind == CompilerKind::Gcc && v.major >= 15)
         ) => Ok(Some(cxx)),
-        _ => Err("Use LLVM Clang 18 or later, or Apple Clang 21 or later."),
+        _ => Err("Use GCC 15 or later, LLVM Clang 18 or later, or Apple Clang 21 or later."),
     }
 }
 
@@ -188,7 +334,7 @@ pub(super) fn configuration(
                 enable_cxx_modules: compiler.kind is AppleClang, ..consumer.arguments
             },
             source: template.source, object: template.object, description: template.description,
-            depfile: None, compiler_wrapper: None, modules: None, pch: None,
+            depfile: None, compiler_wrapper: None, modules: None, pch: None, header_map: None,
             ..consumer
         }),
 {
@@ -196,6 +342,7 @@ pub(super) fn configuration(
         source: path_from(String::new()),
         mode: CompileMode::HeaderUnit { system: false },
         header_units: Vec::new(),
+        header_map: None,
         arguments: CompileArguments {
             enable_cxx_modules: compiler.kind == CompilerKind::AppleClang,
             ..consumer.arguments
@@ -210,13 +357,15 @@ pub(super) fn configuration(
     }
 }
 
-/// A cache keyed on ordinary includes can miss changes to the imported PCMs.
+/// A cache keyed on ordinary includes can miss changes to the imported units.
 pub(super) fn consume(
-    consumer: &mut CompileAction, files: Vec<Utf8PathBuf>, template: &CompileAction,
+    consumer: &mut CompileAction, files: Vec<Utf8PathBuf>, map: Option<Box<HeaderMap>>,
+    template: &CompileAction,
 )
     ensures
         *final(consumer) == (CompileAction {
             header_units: files,
+            header_map: map,
             arguments: CompileArguments {
                 enable_cxx_modules: template.arguments.enable_cxx_modules, ..old(consumer).arguments
             },
@@ -224,6 +373,7 @@ pub(super) fn consume(
         }),
 {
     consumer.header_units = files;
+    consumer.header_map = map;
     consumer.arguments.enable_cxx_modules = template.arguments.enable_cxx_modules;
     consumer.compiler_wrapper = None;
 }
@@ -258,7 +408,7 @@ pub(super) open spec fn writes(action: BuildAction, object: Utf8PathBuf) -> bool
 /// A shared writer never contributes another object to a link.
 pub(super) fn attach(
     actions: &mut Vec<BuildAction>, template: CompileAction, source: Utf8PathBuf,
-    object: Utf8PathBuf, system: bool, imports: Vec<Utf8PathBuf>,
+    object: Utf8PathBuf, system: bool, imports: Vec<Utf8PathBuf>, map: Option<Box<HeaderMap>>,
 ) -> (result: Result<(), Utf8PathBuf>)
     ensures
         ({
@@ -276,7 +426,7 @@ pub(super) fn attach(
                 &&& after.last() matches BuildAction::Compile(c) && {
                     &&& c.depfile matches Some(p) && path_text(p) == path_text(object) + ".d"@
                     &&& c == (CompileAction {
-                        mode: CompileMode::HeaderUnit { system }, header_units: imports,
+                        mode: CompileMode::HeaderUnit { system }, header_units: imports, header_map: map,
                         source, object, depfile: c.depfile, description: c.description, ..template
                     })
                 }
@@ -305,6 +455,7 @@ pub(super) fn attach(
         description,
         mode: CompileMode::HeaderUnit { system },
         header_units: imports,
+        header_map: map,
         source,
         object,
         ..template
@@ -332,10 +483,19 @@ pub(super) fn source<'a>(
     }
 }
 
+/// What [`ModuleFormat::interface_suffix`] returns.
+pub(super) open spec fn suffix(format: ModuleFormat) -> Seq<char> {
+    match format {
+        ModuleFormat::Clang | ModuleFormat::ClangCl => ".pcm"@,
+        ModuleFormat::Gcc => ".gcm"@,
+        ModuleFormat::Msvc => ".ifc"@,
+    }
+}
+
 /// The same package-relative spelling names a unit on both sides of
 /// an edge. Manifest validation admits only portable relative paths.
-pub(super) fn artifact(dir: &Utf8PathBuf, header: &str) -> (output: Utf8PathBuf)
-    ensures path_text(output) == path_text(*dir) + "/"@ + header@ + ".pcm"@,
+pub(super) fn artifact(dir: &Utf8PathBuf, header: &str, format: ModuleFormat) -> (output: Utf8PathBuf)
+    ensures path_text(output) == path_text(*dir) + "/"@ + header@ + suffix(format),
 {
     let mut path = path_str(dir).to_owned();
     path.push('/');
@@ -344,24 +504,25 @@ pub(super) fn artifact(dir: &Utf8PathBuf, header: &str) -> (output: Utf8PathBuf)
         assert(path@ =~= path_text(*dir) + "/"@);
     }
     path.push_str(header);
-    path.push_str(".pcm");
+    path.push_str(format.interface_suffix());
     path_from(path)
 }
 
-pub(super) fn inputs(dir: &Utf8PathBuf, imports: &[String])
+pub(super) fn inputs(dir: &Utf8PathBuf, imports: &[String], format: ModuleFormat)
     -> (result: Result<Vec<Utf8PathBuf>, Utf8PathBuf>)
     ensures
         match result {
             Ok(files) => {
                 &&& files@.len() == imports@.len()
                 &&& forall|i: int| 0 <= i < imports@.len() ==> {
-                    &&& #[trigger] path_text(files@[i]) == path_text(*dir) + "/"@ + imports@[i]@ + ".pcm"@
-                    &&& !path_text(files@[i]).contains('=')
+                    &&& #[trigger] path_text(files@[i])
+                        == path_text(*dir) + "/"@ + imports@[i]@ + suffix(format)
+                    &&& readable(format, path_text(files@[i]))
                 }
             },
-            Err(path) => path_text(path).contains('=') && exists|i: int| #![trigger imports@[i]@]
+            Err(path) => !readable(format, path_text(path)) && exists|i: int| #![trigger imports@[i]@]
                 0 <= i < imports@.len()
-                && path_text(path) == path_text(*dir) + "/"@ + imports@[i]@ + ".pcm"@,
+                && path_text(path) == path_text(*dir) + "/"@ + imports@[i]@ + suffix(format),
         },
 {
     let mut files: Vec<Utf8PathBuf> = Vec::new();
@@ -369,12 +530,13 @@ pub(super) fn inputs(dir: &Utf8PathBuf, imports: &[String])
         invariant
             files@.len() == row.index(),
             forall|i: int| 0 <= i < row.index() ==> {
-                &&& #[trigger] path_text(files@[i]) == path_text(*dir) + "/"@ + imports@[i]@ + ".pcm"@
-                &&& !path_text(files@[i]).contains('=')
+                &&& #[trigger] path_text(files@[i])
+                    == path_text(*dir) + "/"@ + imports@[i]@ + suffix(format)
+                &&& readable(format, path_text(files@[i]))
             },
     {
-        let path = artifact(dir, header);
-        if super::sources::contains(path_str(&path), '=') {
+        let path = artifact(dir, header, format);
+        if unreadable(format, path_str(&path)) {
             return Err(path);
         }
         files.push(path);

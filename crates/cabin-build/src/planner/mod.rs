@@ -8,8 +8,8 @@ use cabin_core::{
 };
 use cabin_driver::{
     ArchiveAction, AssembleAction, BuildAction, CollateAction, CollateUnit, CompileAction,
-    CompileArguments, CompileMode, Dialect, LinkAction, LinkOutput, PchFormat, PchUse,
-    PrecompiledHeader, SharedLibraryFormat,
+    CompileArguments, CompileMode, Dialect, LinkAction, LinkOutput, ModuleFormat, PchFormat,
+    PchUse, PrecompiledHeader, SharedLibraryFormat,
 };
 use cabin_workspace::PackageGraph;
 use camino::Utf8PathBuf;
@@ -215,6 +215,10 @@ pub struct PlanRequest<'a> {
     pub toolchain: &'a ResolvedToolchain,
     /// Header units need a known C++ driver even without a named-module scanner.
     pub cxx_identity: Option<&'a cabin_core::CompilerIdentity>,
+    /// The absolute directories where GCC searches for headers under a
+    /// command, in order. Asked only for its header units, which GCC names
+    /// by where it finds them.
+    pub gcc_include_dirs: fn(&[String]) -> Vec<Utf8PathBuf>,
     /// Per-package resolved build flags.  Missing entries fall
     /// back to an empty [`ResolvedProfileFlags`]; the planner does
     /// not require every package to be present so consumers can
@@ -776,6 +780,8 @@ fn emit_actions(
     // The table of its modules each target that declares any has its
     // collation write, for its dependents' collations.
     let mut module_tables: HashMap<TargetId, crate::ModuleExport> = HashMap::new();
+    // What GCC answered for the settings in each header-unit directory.
+    let mut gcc_dirs: HashMap<Utf8PathBuf, Vec<Utf8PathBuf>> = HashMap::new();
 
     let windows = req.platform.os == "windows";
     // An object linked into a shared library or a plugin must be
@@ -1236,6 +1242,7 @@ fn emit_actions(
                 },
                 modules: None,
                 header_units: Vec::new(),
+                header_map: None,
                 pch: None,
                 description: format!("{} {}", dispatch.description_tag, ps.object),
             };
@@ -1420,14 +1427,62 @@ fn emit_actions(
                     &template,
                     &pkg.package.targets,
                 );
-                let inputs = |imports: &[String]| {
-                    header_units::inputs(&dir, imports)
-                        .map_err(|path| BuildError::HeaderUnitPath { path })
+                let (format, name, reason) = match compiler.kind {
+                    cabin_core::CompilerKind::Gcc => (
+                        ModuleFormat::Gcc,
+                        "GCC",
+                        "it reads only ASCII characters other than a blank and `?` there; choose a build directory and file names with only those",
+                    ),
+                    _ => (
+                        ModuleFormat::Clang,
+                        "Clang",
+                        "`=` separates a module name from its path; choose a build directory and header name without `=`",
+                    ),
                 };
-                header_units::consume(&mut compile, inputs(&ps.header_units)?, &template);
-                for header in
-                    header_units::reachable(&ps.abs_source, &ps.header_units, &target.header_units)?
-                {
+                if format == ModuleFormat::Gcc && !gcc_dirs.contains_key(&dir) {
+                    let command = header_units::search_command(&template);
+                    gcc_dirs.insert(dir.clone(), (req.gcc_include_dirs)(&command));
+                }
+                let refused = |path| BuildError::HeaderUnitPath {
+                    path,
+                    compiler: name,
+                    reason,
+                };
+                let inputs = |imports: &[String]| {
+                    header_units::inputs(&dir, imports, format).map_err(refused)
+                };
+                let beside = ps.abs_source.parent().into_iter();
+                let plain = &template.arguments.include_dirs;
+                let plain: Vec<_> = beside.chain(plain.iter().map(|dir| &**dir)).collect();
+                // The rows pair the paths of each of `headers` with its unit.
+                // Verus has no model of the files those paths come from, nor
+                // checks this planner function. It assumes that the callers
+                // pass every header the compile can import, as
+                // `gcc_maps_a_unit_to_its_own_imports_and_a_source_to_all_it_reaches`
+                // tests. GCC refuses a header without a row.
+                let map = |output: &Utf8PathBuf, headers: &[&str]| {
+                    if format != ModuleFormat::Gcc {
+                        return Ok(None);
+                    }
+                    let dirs = gcc_dirs.get(&dir).map_or(&[][..], Vec::as_slice);
+                    let rows = headers.iter().flat_map(|header| {
+                        let (root, name) = header_units::source(manifest_dir, &out_dir, header);
+                        let unit = header_units::artifact(&dir, header, format);
+                        header_units::gcc_names(root, name, &plain, dirs)
+                            .into_iter()
+                            .map(move |header| (header, unit.clone()))
+                    });
+                    header_units::header_map(output, rows.collect())
+                        .map(|map| Some(Box::new(map)))
+                        .map_err(refused)
+                };
+                let reach = |imports| {
+                    header_units::reachable(&ps.abs_source, imports, &target.header_units)
+                };
+                let headers = reach(&ps.header_units)?;
+                let all = map(&compile.object, &headers)?;
+                header_units::consume(&mut compile, inputs(&ps.header_units)?, all, &template);
+                for header in headers {
                     let nested = target
                         .header_units
                         .get(header)
@@ -1435,13 +1490,20 @@ fn emit_actions(
                     let (root, name) = header_units::source(manifest_dir, &out_dir, header);
                     let source =
                         root.map_or_else(|| Utf8PathBuf::from(name), |base| base.join(name));
+                    let object = header_units::artifact(&dir, header, format);
+                    // GCC turns an include of a header in the map into an
+                    // import, so a unit's map has only what it declares.
+                    let mut own = reach(nested)?;
+                    own.push(header);
+                    let map = map(&object, &own)?;
                     header_units::attach(
                         &mut actions,
                         template.clone(),
                         source,
-                        header_units::artifact(&dir, header),
+                        object,
                         root.is_none(),
                         inputs(nested)?,
+                        map,
                     )
                     .map_err(|path| BuildError::HeaderUnitConflict { path })?;
                 }

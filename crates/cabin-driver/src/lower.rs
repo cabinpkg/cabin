@@ -28,7 +28,7 @@ use crate::trusted::{leaf_string, path_str};
 #[cfg(verus_only)]
 use crate::{
     action::{CollateUnit, CompileArguments},
-    products::edge_outputs,
+    products::{edge_outputs, map_file},
     trusted::{leaf_text, path_text, same_path},
 };
 #[cfg(verus_only)]
@@ -208,9 +208,9 @@ pub open spec fn edge_inputs(action: BuildAction) -> Seq<Utf8PathBuf> {
 
 /// The implicit inputs of `action`'s edge: the module map of a compile
 /// that is no scan, the precompiled header a compile reads in its
-/// binary form, the compiled header units in import order, the module
-/// tables of a collation's dependencies, and the stamp of a link that
-/// has one. The original headers a command reads are left to the
+/// binary form, the header map and the compiled header units in import
+/// order, the module tables of a collation's dependencies, and the stamp
+/// of a link that has one. The original headers a command reads are left to the
 /// depfile or `/showIncludes`.
 /// So is a file a user's flag names, which the compiler need not report
 /// (Clang leaves a response file out of its depfile).
@@ -225,7 +225,7 @@ pub open spec fn edge_implicit_inputs(action: BuildAction) -> Seq<Utf8PathBuf> {
                 Some(PchUse::Binary(pch)) => seq![pch.artifact],
                 _ => seq![],
             };
-            map + header + compile.header_units@
+            map + header + map_file(compile.header_map) + compile.header_units@
         },
         BuildAction::Collate(collate) => tables(collate.dependencies@),
         BuildAction::Link(link) => match link.rerun_stamp {
@@ -391,9 +391,12 @@ fn lower_compile(
     if let Some(PchUse::Binary(pch)) = &compile.pch {
         implicit_inputs.push(pch.artifact.clone());
     }
+    if let Some(map) = &compile.header_map {
+        implicit_inputs.push(map.file.clone());
+    }
     let mut units = compile.header_units.clone();
     implicit_inputs.append(&mut units);
-    // Clang resolves a system name in its include search and writes
+    // The compiler resolves a system name in its include search and writes
     // the file it found to the depfile.
     let inputs = match compile.mode {
         CompileMode::HeaderUnit { system: true } => Vec::new(),
@@ -709,15 +712,20 @@ pub open spec fn pch_lowerable(pch: PchUse) -> bool {
     }
 }
 
-/// Only the GNU-style Clang path accepts header units. Only cl scans
-/// and reads IFCs, and it runs its own scanner.
+/// Only GNU-style compiles accept header units: GCC's with a map and
+/// Clang's without one. Only cl scans and reads IFCs, and it runs its
+/// own scanner.
 pub open spec fn module_dialect(dialect: Dialect, compile: CompileAction) -> bool {
-    &&& (compile.mode is HeaderUnit || compile.header_units@.len() > 0 || compile.arguments.enable_cxx_modules)
-        ==> {
+    &&& (compile.mode is HeaderUnit || compile.header_units@.len() > 0 || compile.header_map is Some
+        || compile.arguments.enable_cxx_modules) ==> {
             &&& dialect is GnuLike
             &&& compile.standard matches LanguageStandard::Cxx(level)
                 && (level is Cxx20 || level is Cxx23 || level is Cxx26)
-            &&& compile.modules matches Some(m) ==> m.format is Clang
+            &&& compile.modules matches Some(m) ==> if compile.header_map is Some {
+                m.format is Gcc
+            } else {
+                m.format is Clang
+            }
             &&& compile.mode is HeaderUnit ==> compile.modules is None && compile.pch is None
             &&& !(compile.mode is Precompile)
         }
@@ -856,7 +864,27 @@ pub open spec fn null_device_text() -> Seq<char> {
 /// What a GNU compile says of its modules, ahead of the source.
 pub open spec fn gnu_compile_module_words(compile: CompileAction) -> Seq<Seq<char>> {
     gnu_named_module_words(compile) + flag_if(compile.arguments.enable_cxx_modules, "-fcxx-modules"@)
-        + wrapped("-fmodule-file="@, texts(compile.header_units@), ""@)
+        + header_unit_words(compile)
+}
+
+/// How a GNU compile finds its header units. GCC reads a single map, so
+/// a compile that reads named modules finds them in the collated one.
+/// Its scan runs before that exists and needs the units, whose macros can
+/// decide what it imports. GCC stops at a module that is not in a map it
+/// reads itself, but with `-f` its own mapper program accepts any.
+pub open spec fn header_unit_words(compile: CompileAction) -> Seq<Seq<char>> {
+    match compile.header_map {
+        None => wrapped("-fmodule-file="@, texts(compile.header_units@), ""@),
+        Some(map) => {
+            if compile.modules is None {
+                seq!["-fmodules-ts"@, "-Mno-modules"@, "-fmodule-mapper="@ + path_text(map.file)]
+            } else if compile.mode is Scan {
+                seq!["-fmodule-mapper=|@g++-mapper-server -f - "@ + path_text(map.file)]
+            } else {
+                seq![]
+            }
+        },
+    }
 }
 
 /// What a GNU compile says of its named modules.
@@ -1816,7 +1844,8 @@ pub proof fn lemma_compile_source(dialect: Dialect, compile: CompileAction)
 }
 
 /// Direct header imports are the last implicit inputs of the edge,
-/// in the same order as the compiler options, including on a scan.
+/// including on a scan. Clang's options name them in the same order,
+/// GCC's the map that does.
 #[verifier::spinoff_prover]
 pub proof fn lemma_header_units(dialect: Dialect, compile: CompileAction)
     requires
@@ -1833,7 +1862,7 @@ pub proof fn lemma_header_units(dialect: Dialect, compile: CompileAction)
         has_run(
             compile_command_words(dialect, compile),
             flag_if(compile.arguments.enable_cxx_modules, "-fcxx-modules"@)
-                + wrapped("-fmodule-file="@, texts(compile.header_units@), ""@),
+                + header_unit_words(compile),
         ),
 {
     hide(gnu_compile_head_words);
@@ -1848,7 +1877,7 @@ pub proof fn lemma_header_units(dialect: Dialect, compile: CompileAction)
     let inputs = edge_implicit_inputs(BuildAction::Compile(compile));
     assert(inputs.skip(inputs.len() - compile.header_units@.len()) =~= compile.header_units@);
     let run = flag_if(compile.arguments.enable_cxx_modules, "-fcxx-modules"@)
-        + wrapped("-fmodule-file="@, texts(compile.header_units@), ""@);
+        + header_unit_words(compile);
     let pre = gnu_compile_head_words(compile) + gnu_compile_dep_words(compile)
         + gnu_compile_include_words(compile) + pch_option_words(dialect, compile.pch)
         + words(compile.arguments.extra_flags@) + gnu_named_module_words(compile);
@@ -3030,7 +3059,26 @@ fn gnu_compile_modules(compile: &CompileAction) -> (command: Vec<String>)
     if compile.arguments.enable_cxx_modules {
         push_word(&mut command, "-fcxx-modules".to_owned());
     }
-    push_all(&mut command, wrap_each(&path_words(&compile.header_units), "-fmodule-file=", ""));
+    match &compile.header_map {
+        None => push_all(
+            &mut command,
+            wrap_each(&path_words(&compile.header_units), "-fmodule-file=", ""),
+        ),
+        Some(map) => {
+            let file = path_string(&map.file);
+            if compile.modules.is_none() {
+                push_word(&mut command, "-fmodules-ts".to_owned());
+                // Keeps rules Ninja cannot read out of the depfile.
+                push_word(&mut command, "-Mno-modules".to_owned());
+                push_word(&mut command, prefixed("-fmodule-mapper=", file.as_str()));
+            } else if scan {
+                push_word(
+                    &mut command,
+                    prefixed("-fmodule-mapper=|@g++-mapper-server -f - ", file.as_str()),
+                );
+            }
+        }
+    }
     command
 }
 
@@ -3435,10 +3483,15 @@ fn compile_refusal(dialect: Dialect, compile: &CompileAction) -> (refusal: Optio
         return Some(Unlowerable::ModuleDialect);
     }
     if (matches!(compile.mode, CompileMode::HeaderUnit { .. })
-            || !compile.header_units.is_empty() || compile.arguments.enable_cxx_modules)
+            || !compile.header_units.is_empty() || compile.header_map.is_some()
+            || compile.arguments.enable_cxx_modules)
         && (matches!(dialect, Dialect::Msvc)
             || !matches!(compile.standard, LanguageStandard::Cxx(level) if level >= CxxStandard::Cxx20)
-            || matches!(&compile.modules, Some(m) if !matches!(m.format, ModuleFormat::Clang))
+            || matches!(&compile.modules, Some(m) if if compile.header_map.is_some() {
+                !matches!(m.format, ModuleFormat::Gcc)
+            } else {
+                !matches!(m.format, ModuleFormat::Clang)
+            })
             || (matches!(compile.mode, CompileMode::HeaderUnit { .. })
                 && (compile.modules.is_some() || compile.pch.is_some()))
             || matches!(compile.mode, CompileMode::Precompile(_))) {
@@ -3695,6 +3748,7 @@ mod tests {
             },
             modules: None,
             header_units: Vec::new(),
+            header_map: None,
             pch: None,
             description: "CXX /abs/build/main.o".to_owned(),
         }
@@ -3741,6 +3795,48 @@ mod tests {
                 .windows(2)
                 .any(|words| words == ["-fmodule-file=one.pcm", "-fmodule-file=two files.pcm"])
         );
+    }
+
+    /// GCC reads one map: a named-module compile gets the rows in the
+    /// collated one, and only its scan needs them before that exists.
+    #[test]
+    fn gcc_finds_header_units_in_one_map() {
+        let scan = CompileMode::Scan {
+            report: "main.o.ddi".into(),
+            scanner: None,
+        };
+        let plain = cxx_compile(CompileMode::Object);
+        let named = module_compile(ModuleFormat::Gcc, false, CompileMode::Object);
+        let scanned = module_compile(ModuleFormat::Gcc, false, scan);
+        for (mut compile, mapper, written) in [
+            (plain, "-fmodule-mapper=main.o.headers", true),
+            (named, "-fmodule-mapper=/abs/build/main.o.modmap", true),
+            (
+                scanned,
+                "-fmodule-mapper=|@g++-mapper-server -f - main.o.headers",
+                false,
+            ),
+        ] {
+            compile.standard = LanguageStandard::Cxx(CxxStandard::Cxx20);
+            compile.header_units = vec!["a.gcm".into()];
+            compile.header_map = Some(Box::new(crate::HeaderMap {
+                file: "main.o.headers".into(),
+                rows: vec![("/abs/a.hpp".into(), "a.gcm".into())],
+            }));
+            let action = BuildAction::Compile(compile);
+            let edge = lower(Dialect::GnuLike, &action);
+            let maps = |arg: &&String| arg.starts_with("-fmodule-mapper=");
+            assert_eq!(
+                edge.command.iter().filter(maps).collect::<Vec<_>>(),
+                [mapper]
+            );
+            assert!(
+                edge.implicit_inputs
+                    .ends_with(&["main.o.headers".into(), "a.gcm".into()])
+            );
+            let files = action.products();
+            assert_eq!(files.contains(&&"main.o.headers".into()), written);
+        }
     }
 
     #[test]
@@ -4691,6 +4787,7 @@ mod tests {
             },
             modules: None,
             header_units: Vec::new(),
+            header_map: None,
             pch: None,
             description: "CXX C:/build/main.obj".to_owned(),
         }

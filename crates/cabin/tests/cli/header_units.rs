@@ -6,8 +6,8 @@ use super::build_gc::write;
 use super::cxx_modules::compile_commands;
 use super::*;
 
-fn required() -> bool {
-    std::env::var("REQUIRE_CLANG_HEADER_UNITS").as_deref() == Ok("true")
+fn required(variable: &str) -> bool {
+    std::env::var(variable).as_deref() == Ok("true")
 }
 
 fn banner(driver: &Path) -> String {
@@ -15,9 +15,22 @@ fn banner(driver: &Path) -> String {
     String::from_utf8(version.stdout).unwrap()
 }
 
+fn is_gcc(driver: &Path) -> bool {
+    parse_cxx_version_output(&banner(driver)).kind == CompilerKind::Gcc
+}
+
+fn same_file(one: &Path, other: &Path) -> bool {
+    one.canonicalize().unwrap() == other.canonicalize().unwrap()
+}
+
 fn compilers() -> Vec<PathBuf> {
     let mut drivers = Vec::new();
-    for name in ["clang++", "clang++-18", "clang-scan-deps"] {
+    let clang: &[&str] = if cfg!(windows) {
+        &[]
+    } else {
+        &["clang++", "clang++-18", "clang-scan-deps"]
+    };
+    for &name in clang {
         let Ok(mut path) = which::which(name) else {
             continue;
         };
@@ -37,18 +50,31 @@ fn compilers() -> Vec<PathBuf> {
             drivers.push(apple);
         }
     }
+    // Apple calls its Clang `g++` too.
+    for name in ["g++", "g++-15", "g++-16"] {
+        if let Ok(path) = which::which(name)
+            && is_gcc(&path)
+            && !drivers.iter().any(|driver| same_file(driver, &path))
+        {
+            drivers.push(path);
+        }
+    }
     drivers.retain(|driver| {
         let compiler = parse_cxx_version_output(&banner(driver));
         let major = compiler.version.map_or(0, |version| version.major);
         matches!(compiler.kind, CompilerKind::Clang if major >= 18)
             || matches!(compiler.kind, CompilerKind::AppleClang if major >= 21)
+            || matches!(compiler.kind, CompilerKind::Gcc if major >= 15)
     });
-    if required() {
-        let found = |kind| {
-            drivers
-                .iter()
-                .any(|driver| parse_cxx_version_output(&banner(driver)).kind == kind)
-        };
+    let found = |kind| {
+        drivers
+            .iter()
+            .any(|driver| parse_cxx_version_output(&banner(driver)).kind == kind)
+    };
+    if required("REQUIRE_GCC_HEADER_UNITS") {
+        assert!(found(CompilerKind::Gcc), "this job requires GCC 15+");
+    }
+    if required("REQUIRE_CLANG_HEADER_UNITS") {
         assert!(
             found(CompilerKind::Clang),
             "this job requires LLVM Clang 18+"
@@ -59,9 +85,22 @@ fn compilers() -> Vec<PathBuf> {
             "this job requires Apple Clang 21+"
         );
     } else if drivers.is_empty() {
-        eprintln!("skipping header units without LLVM Clang 18+ or Apple Clang 21+");
+        eprintln!("skipping header units without GCC 15+, LLVM Clang 18+ or Apple Clang 21+");
     }
     drivers
+}
+
+/// GCC on Windows does not build for the default target there.
+const MINGW: &str = "x86_64-w64-mingw32";
+
+/// The directory `run` builds in, which holds that of the profile.
+fn build_dir(dir: &Path) -> PathBuf {
+    let build = dir.join("build");
+    if cfg!(windows) {
+        build.join(".targets").join(MINGW)
+    } else {
+        build
+    }
 }
 
 fn run(dir: &Path, driver: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
@@ -75,6 +114,13 @@ fn run(dir: &Path, driver: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
         let sdk = String::from_utf8(sdk.unwrap().stdout).unwrap();
         cabin.env("SDKROOT", sdk.trim());
     }
+    // One build cannot mix it with the MSVC that Cabin takes for scripts.
+    if cfg!(windows) {
+        cabin
+            .env("HOST_CXX", driver)
+            .env("HOST_CC", driver.with_file_name("gcc.exe"))
+            .env("HOST_AR", driver.with_file_name("ar.exe"));
+    }
     cabin
         .current_dir(dir)
         .env("CXX", driver)
@@ -84,7 +130,19 @@ fn run(dir: &Path, driver: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
         )
         .args(args)
         .args(["--build-dir", "build"])
+        .args(if cfg!(windows) && !args.contains(&"clean") {
+            &["--target", MINGW][..]
+        } else {
+            &[]
+        })
         .assert()
+}
+
+/// Run the program and compare its last line.
+fn prints(dir: &Path, driver: &Path, args: &[&str], line: &str) {
+    let run = run(dir, driver, args).success();
+    let output = String::from_utf8_lossy(&run.get_output().stdout).replace("\r\n", "\n");
+    assert!(output.ends_with(&format!("\n{line}\n")), "{output}");
 }
 
 const MANIFEST: &str = r#"[package]
@@ -95,21 +153,21 @@ cxx-standard = "c++20"
 
 [target.app]
 type = "executable"
-sources = ["one/main.cc", "two/value.cc", "one/text.cc", "plain.c"]
+sources = ["one/main.cc", "./two/value.cc", "one/text.cc", "plain.c"]
 include-dirs = ["first", "second"]
 defines = ["OFFSET=6"]
 
-[target.'cfg(family = "windows")'.sources]
-app = ["win.cc"]
+[target.'cfg(os = "freebsd")'.sources]
+app = ["other.cc"]
 
 [target.app.header-units]
-"win.cc" = ["windows_only.h"]
+"other.cc" = ["other_only.h"]
 "one/main.cc" = ["one/local.hpp", "first/angle.hpp"]
-"two/value.cc" = ["two/local.hpp", "first/angle.hpp"]
+"./two/value.cc" = ["two/local.hpp", "first/angle.hpp"]
 "first/angle.hpp" = ["first/nested.hpp"]
 "#;
 
-fn project(dir: &Path) {
+fn project(dir: &Path, driver: &Path) {
     write(dir, "cabin.toml", MANIFEST);
     write(dir, "one/base.h", "#define BASE 7\n");
     write(
@@ -125,6 +183,7 @@ fn project(dir: &Path) {
     );
     write(dir, "two/local.hpp", "#define VALUE 19\n");
     write(dir, "two/base.h", "#error searched beside the alias\n");
+    #[cfg(unix)]
     std::os::unix::fs::symlink("../one/local.hpp", dir.join("two/alias.hpp")).unwrap();
     write(
         dir,
@@ -139,10 +198,7 @@ inline int angle() { return nested() + 1; }
 "#,
     );
     write(dir, "second/angle.hpp", "#error wrong search order\n");
-    write(
-        dir,
-        "one/main.cc",
-        r#"#define CUSTOM
+    let main = r#"#define CUSTOM
 import "local.hpp";
 import "../two/alias.hpp";
 import <angle.hpp>;
@@ -151,8 +207,16 @@ extern "C" int plain();
 int two();
 int text();
 int main() { printf("%d\n", VALUE + angle() + two() + text() + plain()); }
-"#,
-    );
+"#;
+    // GCC finds a unit by the path of its header, not by its file.
+    let alias = "import \"../two/alias.hpp\";\n";
+    assert!(main.contains(alias));
+    let main = if is_gcc(driver) {
+        main.replace(alias, "")
+    } else {
+        main.to_owned()
+    };
+    write(dir, "one/main.cc", &main);
     write(
         dir,
         "two/value.cc",
@@ -183,34 +247,48 @@ fn quote_and_angle_imports_share_only_the_same_header_and_configuration() {
     require_c_and_cxx_build_tools();
     for driver in compilers() {
         let tmp = TempDir::new().unwrap();
-        let dir = &tmp.path().join("header units");
-        project(dir);
+        let gcc = is_gcc(&driver);
+        let dir = &tmp
+            .path()
+            .join(if gcc { "header-units" } else { "header units" });
+        project(dir, &driver);
         let cabin_in = |args: &[&str]| run(dir, &driver, args).success();
-        let program = |expected: &str| {
-            cabin_in(&["run", "-j", "4"]).stdout(predicate::str::ends_with(expected.to_owned()));
-        };
-        program("\n42\n");
+        let program = |expected: &str| prints(dir, &driver, &["run", "-j", "4"], expected);
+        program("42");
         cabin_in(&["-v", "build"]).stdout(predicate::str::contains("ninja: no work to do."));
 
-        let db = compile_commands(&dir.join("build"));
+        let db = compile_commands(&build_dir(dir));
         let modules = |source: &str| {
             let entry = db
                 .iter()
                 .find(|entry| entry["file"].as_str().unwrap().ends_with(source))
                 .unwrap();
-            entry["arguments"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|arg| arg.as_str()?.strip_prefix("-fmodule-file="))
-                .map(PathBuf::from)
-                .collect::<Vec<_>>()
+            let words = entry["arguments"].as_array().unwrap().iter();
+            let words = words.map(|word| word.as_str().unwrap());
+            let mut units = Vec::new();
+            for word in words {
+                if let Some(unit) = word.strip_prefix("-fmodule-file=") {
+                    units.push(PathBuf::from(unit));
+                } else if let Some(map) = word.strip_prefix("-fmodule-mapper=") {
+                    let map = fs::read_to_string(map).unwrap();
+                    units.extend(map.lines().map(|row| row.split_once(' ').unwrap().1.into()));
+                }
+            }
+            // A header can have a row for more than one spelling.
+            units.dedup();
+            units
         };
         let one = modules("main.cc");
         let two = modules("value.cc");
-        assert_eq!((one.len(), two.len()), (2, 2));
-        assert_ne!(one[0], two[0]);
-        assert_eq!(one[1], two[1]);
+        // GCC's map also has the unit that `angle.hpp` imports.
+        let count = if gcc { 3 } else { 2 };
+        assert_eq!((one.len(), two.len()), (count, count));
+        let unit = |units: &[PathBuf], header: &str| {
+            let named = |unit: &&PathBuf| unit.to_str().unwrap().contains(header);
+            units.iter().find(named).unwrap().clone()
+        };
+        assert_ne!(unit(&one, "local.hpp"), unit(&two, "local.hpp"));
+        assert_eq!(unit(&one, "angle.hpp"), unit(&two, "angle.hpp"));
         assert!(one.iter().chain(&two).all(|path| path.is_file()));
         assert!(modules("text.cc").is_empty() && modules("plain.c").is_empty());
 
@@ -226,24 +304,24 @@ fn quote_and_angle_imports_share_only_the_same_header_and_configuration() {
         }
 
         write(dir, "one/base.h", "#define BASE 8\n");
-        program("\n43\n");
+        program("43");
         write(
             dir,
             "first/nested.hpp",
             "inline int nested() { return 13; }\n",
         );
-        program("\n47\n");
+        program("47");
         build_gc::pass_active_days(dir, 3);
         write(dir, "cabin.toml", &MANIFEST.replace("OFFSET=6", "OFFSET=7"));
-        program("\n48\n");
+        program("48");
         cabin_in(&["clean", "--gc", "--max-age", "2"]);
         assert!(one.iter().all(|path| !path.exists()));
         cabin_in(&["-v", "build"]).stdout(predicate::str::contains("ninja: no work to do."));
         cabin_in(&["check", "-j", "4"]);
-        program("\n48\n");
+        program("48");
         cabin_in(&["clean"]);
         cabin_in(&["check"]);
-        program("\n48\n");
+        program("48");
         eprintln!("header unit compiler {driver:?} {}", banner(&driver));
     }
 }
@@ -259,15 +337,21 @@ name = "search"
 version = "0.1.0"
 cxx-standard = "c++20"
 
+[profile]
+cxxflags = ['-isystemROOT/c', '-fstack-usage']
+
 [target.search]
 type = "executable"
 sources = ["main.cc"]
 include-dirs = ["a", "b"]
 
 [target.search.header-units]
-"main.cc" = ["@system/vector", "@system/offset.h"]
-"#;
-        write(dir, "cabin.toml", manifest);
+"main.cc" = ["@system/vector", "@system/offset.h", "@system/raw.h"]
+"#
+        .replace("ROOT", dir.to_str().unwrap());
+        write(dir, "cabin.toml", &manifest);
+        write(dir, "c/raw.h", "#define RAW 100\n");
+        write(dir, "c/offset.h", "#error wrong search order\n");
         write(dir, "a/base.h", "#define OFFSET 42\n");
         write(dir, "b/offset.h", "#define OFFSET 51\n");
         write(
@@ -275,33 +359,32 @@ include-dirs = ["a", "b"]
             "main.cc",
             r#"import <vector>;
 import <offset.h>;
+import <raw.h>;
 extern "C" int printf(const char*, ...);
-int main() { printf("%d\n", std::vector<int>{OFFSET}.front()); }
+int main() { printf("%d\n", std::vector<int>{OFFSET + RAW}.front()); }
 "#,
         );
-        let program = |expected: &str| {
-            run(dir, &driver, &["run", "-j", "4"])
-                .success()
-                .stdout(predicate::str::ends_with(expected.to_owned()));
-        };
-        program("\n51\n");
+        let program = |expected: &str| prints(dir, &driver, &["run", "-j", "4"], expected);
+        program("151");
         // A depfile cannot name a shadowing file which did not exist.
         write(dir, "a/offset.h", "#include \"base.h\"\n");
-        program("\n42\n");
+        program("142");
         run(dir, &driver, &["-v", "build"])
             .success()
             .stdout(predicate::str::contains("ninja: no work to do."));
         write(dir, "a/base.h", "#define OFFSET 49\n");
-        program("\n49\n");
+        program("149");
         write(
             dir,
             "cabin.toml",
             &manifest.replace(r#""a", "b""#, r#""b", "a""#),
         );
-        program("\n51\n");
+        program("151");
         run(dir, &driver, &["clean"]).success();
         run(dir, &driver, &["check"]).success();
-        program("\n51\n");
+        program("151");
+        // Asking GCC where it searches leaves nothing behind.
+        assert!(!dir.join("a--.su").exists());
         eprintln!("system header compiler {driver:?} {}", banner(&driver));
     }
 }
@@ -312,7 +395,7 @@ fn header_import_does_not_change_the_prefix_of_other_sources() {
     for driver in compilers() {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path();
-        project(dir);
+        project(dir, &driver);
         write(
             dir,
             "cabin.toml",
@@ -320,61 +403,71 @@ fn header_import_does_not_change_the_prefix_of_other_sources() {
                 "[target.app]",
                 r#"[target.app]
 cxx-pch = "prefix.h"
-pch-exclude = ["one/main.cc", "two/value.cc", "win.cc"]"#,
+pch-exclude = ["one/main.cc", "./two/value.cc", "other.cc"]"#,
             ),
         );
         write(dir, "prefix.h", "#define PREFIX 1\n");
-        run(dir, &driver, &["run"])
-            .success()
-            .stdout(predicate::str::ends_with("\n43\n"));
+        prints(dir, &driver, &["run"], "43");
         run(dir, &driver, &["check"]).success();
-        run(dir, &driver, &["run", "--no-pch"])
-            .success()
-            .stdout(predicate::str::ends_with("\n42\n"));
+        prints(dir, &driver, &["run", "--no-pch"], "42");
     }
 }
 
 #[test]
-fn clang_checks_the_selected_file_and_cabin_checks_the_import_edges() {
+fn the_compiler_checks_the_selected_file_and_cabin_the_import_edges() {
     require_c_and_cxx_build_tools();
-    let Some(driver) = compilers().into_iter().next() else {
-        return;
-    };
-    let tmp = TempDir::new().unwrap();
-    let dir = tmp.path();
-    project(dir);
-    let fail = |manifest: &str| {
-        write(dir, "cabin.toml", manifest);
-        build_scripts::printed(&run(dir, &driver, &["build", "-j", "4"]).failure())
-    };
-    let missing = fail(&MANIFEST.replace("first/nested.hpp", "first/missing.hpp"));
-    assert!(missing.contains("missing.hpp"), "{missing}");
-    let shadowed = fail(&MANIFEST.replace(r#""first", "second""#, r#""second", "first""#));
-    assert!(
-        shadowed.contains("angle.hpp") && shadowed.contains("header unit"),
-        "{shadowed}"
-    );
-    write(dir, "first/nested.hpp", "import \"angle.hpp\";\n");
-    let cycle = fail(&format!(
-        "{MANIFEST}\"first/nested.hpp\" = [\"first/angle.hpp\"]\n"
-    ));
-    assert!(
-        cycle.contains("dependency cycle")
-            && cycle.contains("first/angle.hpp -> first/nested.hpp -> first/angle.hpp"),
-        "{cycle}"
-    );
-    let ambiguous = fail(&MANIFEST.replace("first/nested.hpp", "first/a=b.hpp"));
-    assert!(
-        ambiguous.contains("a=b.hpp") && ambiguous.contains("module name"),
-        "{ambiguous}"
-    );
-    let standard = fail(&MANIFEST.replace("c++20", "c++17"));
-    assert!(
-        standard.contains("c++20") && standard.contains("header units"),
-        "{standard}"
-    );
+    for driver in compilers() {
+        let gcc = is_gcc(&driver);
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        project(dir, &driver);
+        let fail = |manifest: &str| {
+            write(dir, "cabin.toml", manifest);
+            build_scripts::printed(&run(dir, &driver, &["build", "-j", "4"]).failure())
+        };
+        let missing = fail(&MANIFEST.replace("first/nested.hpp", "first/missing.hpp"));
+        assert!(missing.contains("missing.hpp"), "{missing}");
+        let shadowed = fail(&MANIFEST.replace(r#""first", "second""#, r#""second", "first""#));
+        let reason = if gcc {
+            "compiled module"
+        } else {
+            "header unit"
+        };
+        assert!(
+            shadowed.contains("angle.hpp") && shadowed.contains(reason),
+            "{shadowed}"
+        );
+        write(dir, "first/nested.hpp", "import \"angle.hpp\";\n");
+        let cycle = fail(&format!(
+            "{MANIFEST}\"first/nested.hpp\" = [\"first/angle.hpp\"]\n"
+        ));
+        assert!(
+            cycle.contains("dependency cycle")
+                && cycle.contains("first/angle.hpp -> first/nested.hpp -> first/angle.hpp"),
+            "{cycle}"
+        );
+        let (headers, reason): (&[&str], _) = if gcc {
+            (&["a b.hpp", "é.hpp"], "only ASCII characters")
+        } else {
+            (&["a=b.hpp"], "a module name")
+        };
+        for header in headers {
+            let refused = fail(&MANIFEST.replace("nested.hpp", header));
+            assert!(
+                refused.contains(header) && refused.contains(reason),
+                "{refused}"
+            );
+        }
+        let standard = fail(&MANIFEST.replace("c++20", "c++17"));
+        assert!(
+            standard.contains("c++20") && standard.contains("header units"),
+            "{standard}"
+        );
+    }
 }
 
+/// MSVC, the default on Windows, builds no header units.
+#[cfg(unix)]
 #[test]
 fn check_skips_private_header_units_in_dependencies() {
     require_cxx_build_tools();
@@ -443,25 +536,31 @@ deps = ["dep:dep"]
 #[test]
 fn generated_unit_precedes_named_module_scan() {
     require_c_and_cxx_build_tools();
-    let compiler = compilers().into_iter().find(|driver| {
+    let mut drivers = compilers();
+    drivers.retain(|driver| {
         let scanner = if driver.ends_with("clang++-18") {
             "clang-scan-deps-18"
         } else {
             "clang-scan-deps"
         };
-        driver.with_file_name(scanner).is_file()
-            && parse_cxx_version_output(&banner(driver)).kind == CompilerKind::Clang
+        let clang = parse_cxx_version_output(&banner(driver)).kind == CompilerKind::Clang;
+        is_gcc(driver) || (clang && driver.with_file_name(scanner).is_file())
     });
-    let Some(driver) = compiler else {
-        assert!(
-            !required(),
-            "this job requires LLVM Clang 18+ with clang-scan-deps"
-        );
+    assert!(
+        !required("REQUIRE_CLANG_HEADER_UNITS") || drivers.iter().any(|driver| !is_gcc(driver)),
+        "this job requires LLVM Clang 18+ with clang-scan-deps"
+    );
+    if drivers.is_empty() {
         eprintln!(
-            "skipping generated header unit in a named module without LLVM Clang and its scanner"
+            "skipping generated header unit in a named module without GCC, or LLVM Clang and its scanner"
         );
-        return;
-    };
+    }
+    for driver in drivers {
+        generated_unit_and_named_module(&driver);
+    }
+}
+
+fn generated_unit_and_named_module(driver: &Path) {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path();
     write(
@@ -529,18 +628,17 @@ int main() { std::size_t skip = answer(); puts(&VALUE[skip]); }
             "build.c",
             &build_scripts::header_script(&format!("\"{value}\""), ""),
         );
-        run(dir, &driver, &["run", "-j", "4"])
-            .success()
-            .stdout(predicate::str::ends_with(format!("\n{value}\n")));
+        prints(dir, driver, &["run", "-j", "4"], value);
     }
-    run(dir, &driver, &["clean"]).success();
+    run(dir, driver, &["clean"]).success();
     // A check still needs the interface, but skips the dependency's implementation.
     write(dir, "lib/only.h", "#error should not be checked\n");
-    run(dir, &driver, &["check", "-j", "4"]).success();
-    let output = build_scripts::printed(&run(dir, &driver, &["build"]).failure());
+    run(dir, driver, &["check", "-j", "4"]).success();
+    let output = build_scripts::printed(&run(dir, driver, &["build"]).failure());
     assert!(output.contains("should not be checked"), "{output}");
     eprintln!(
-        "generated header unit and named importer {driver:?} {}",
-        banner(&driver)
+        "generated header unit and named importer {} {}",
+        driver.display(),
+        banner(driver)
     );
 }

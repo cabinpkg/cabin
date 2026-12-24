@@ -122,7 +122,8 @@ To analyze C++ modules, [set `CXX`](toolchains.md#environment-variables) to the 
 LLVM Clang release as `clang-tidy` for both `cabin build` and `cabin tidy`. This also
 applies when using `clang-cl` on Windows. With `cl.exe`,
 Cabin names the target that needs modules and stops before writing the database
-because `clang-tidy` cannot read MSVC compiled module interfaces.
+because `clang-tidy` cannot read MSVC compiled module interfaces.  It also stops when a target
+imports [header units](targets.md#header-units) and the compiler is GCC.
 
 Strict checks can also report the library's own sources behind `import std;`. Leave them out in
 `.clang-tidy` with `ExcludeHeaderFilterRegex: '/libc\+\+/v1/'`.
@@ -190,9 +191,9 @@ The walk skips the same directories `cabin fmt` skips:
 
 ## Versioned dependencies
 
-`cabin tidy` does not run Cabin's artifact pipeline.  When the selected package closure declares a
-versioned registry dependency (`dep = "1.2"`), Cabin refuses to plan a tidy run and surfaces a clear
-diagnostic:
+`cabin tidy` does not run Cabin's artifact pipeline.  When a package in the selected closure has a
+versioned registry dependency (`dep = "1.2"`) in `[dependencies]`, Cabin refuses to plan a tidy run
+and surfaces a clear diagnostic:
 
 ```text
 error: package `hello` declares versioned registry dependencies; `cabin tidy` does not run

@@ -252,6 +252,7 @@ fn plan_request<'a>(
         graph,
         toolchain: tc,
         cxx_identity: None,
+        gcc_include_dirs: |_| Vec::new(),
         build_flags: &EMPTY_BUILD_FLAGS,
         language_standards: &NO_LANGUAGE_STANDARDS,
         standard_flag_conflicts: &NO_FLAG_CONFLICTS,
@@ -8340,15 +8341,15 @@ fn header_units_follow_source_flags_and_build_context_without_a_scanner() {
     let mut tc = toolchain_with_cc();
     tc.cxx.as_mut().unwrap().path = "/usr/bin/clang++".into();
     let clang = parse_cxx_version_output("clang version 18.1.3");
-    for kind in [
-        CompilerKind::ClangCl,
-        CompilerKind::AppleClang,
-        CompilerKind::Gcc,
-        CompilerKind::Msvc,
+    for (kind, banner) in [
+        (CompilerKind::ClangCl, "clang version 22.1.8"),
+        (CompilerKind::AppleClang, "clang version 20.1.8"),
+        (CompilerKind::Gcc, "clang version 14.3.0"),
+        (CompilerKind::Msvc, "clang version 22.1.8"),
     ] {
         let unsupported = cabin_core::CompilerIdentity {
             kind,
-            ..clang.clone()
+            ..parse_cxx_version_output(banner)
         };
         let mut req = plan_request(&graph, &tc, "/abs/build");
         req.cxx_identity = Some(&unsupported);
@@ -8407,6 +8408,96 @@ fn header_units_follow_source_flags_and_build_context_without_a_scanner() {
     let host = pcms(&plan(&req).unwrap());
     assert_eq!(host.len(), 2);
     assert!(host.iter().all(|p| !paths.contains(p)));
+}
+
+/// GCC turns an include of a header in its map into an import, so the map
+/// of a unit has only what the unit declares.
+#[test]
+fn gcc_maps_a_unit_to_its_own_imports_and_a_source_to_all_it_reaches() {
+    use cabin_core::{CompilerKind, CxxStandard, StandardDeclaration, parse_cxx_version_output};
+    let mut app = target("app", TargetKind::Executable, &["a.cc"], &[]);
+    app.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx20));
+    app.header_units = BTreeMap::from([
+        ("a.cc".into(), vec!["one.h".into(), "two.h".into()]),
+        ("one.h".into(), vec!["deep.h".into()]),
+    ]);
+    let build = |app: &CoreTarget, dir: &str| {
+        let package = Package::new(pkg_name("app"), version(), vec![app.clone()], vec![]).unwrap();
+        let graph = single_package_graph(package, "/abs/proj");
+        let tc = toolchain_with_cc();
+        let gcc = cabin_core::CompilerIdentity {
+            kind: CompilerKind::Gcc,
+            ..parse_cxx_version_output("clang version 15.2.0")
+        };
+        let mut req = plan_request(&graph, &tc, dir);
+        req.cxx_identity = Some(&gcc);
+        plan(&req)
+    };
+    let planned = build(&app, "/abs/build").unwrap();
+    let headers = |source: &str| {
+        let compile = compile_for(&planned, source);
+        let map = compile.header_map.as_ref().unwrap();
+        assert_eq!(map.file, format!("{}.headers", compile.object));
+        let row = |(header, unit): &(Utf8PathBuf, Utf8PathBuf)| {
+            let name = header.strip_prefix("/abs/proj").unwrap().to_string();
+            assert!(unit.ends_with(format!("{name}.gcm")), "{unit}");
+            name
+        };
+        let mut names: Vec<_> = map.rows.iter().map(row).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(headers("a.cc"), ["deep.h", "one.h", "two.h"]);
+    assert_eq!(headers("one.h"), ["deep.h", "one.h"]);
+    assert_eq!(headers("two.h"), ["two.h"]);
+    assert_eq!(headers("deep.h"), ["deep.h"]);
+
+    for dir in ["/abs/my build", "/abs/build?"] {
+        assert_matches!(build(&app, dir), Err(BuildError::HeaderUnitPath { path, .. }) if path.starts_with(dir));
+    }
+}
+
+/// GCC names a header by the directory it found it in, as the command
+/// spells that, or by its real path in a system directory.
+#[cfg(unix)]
+#[test]
+fn gcc_header_units_have_a_row_for_each_path_gcc_may_use() {
+    let tmp = assert_fs::TempDir::new().unwrap();
+    let root = Utf8PathBuf::from_path_buf(tmp.path().canonicalize().unwrap()).unwrap();
+    for file in ["real/a.h", "later/a.h", "pkg/a.h"] {
+        std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+        std::fs::write(root.join(file), "").unwrap();
+    }
+    std::os::unix::fs::symlink("real", root.join("link")).unwrap();
+    let names = |base: Option<&str>, name: &str, plain: &[&str], dirs: &[&str]| {
+        let plain: Vec<_> = plain.iter().map(|dir| root.join(dir)).collect();
+        let plain: Vec<_> = plain.iter().map(Utf8PathBuf::as_path).collect();
+        let dirs: Vec<_> = dirs.iter().map(|dir| root.join(dir)).collect();
+        let base = base.map(|base| root.join(base));
+        super::header_units::gcc_names(base.as_deref(), name, &plain, &dirs)
+            .into_iter()
+            .map(|file| file.as_str().replace(root.as_str(), ""))
+            .collect::<Vec<_>>()
+    };
+    // The first directory with the file.
+    assert_eq!(
+        names(None, "a.h", &[], &["none", "link", "later"]),
+        ["/link/a.h", "/real/a.h"]
+    );
+    assert_eq!(names(None, "b.h", &[], &["later"]), [""; 0]);
+    // A package header has the path of its source and one per spelling.
+    assert_eq!(
+        names(Some("pkg"), "a.h", &["./pkg"], &["./pkg", "later"]),
+        ["/./pkg/a.h", "/pkg/a.h"]
+    );
+    assert_eq!(
+        names(Some("link"), "a.h", &["link"], &["link"]),
+        ["/link/a.h"]
+    );
+    assert_eq!(
+        names(Some("link"), "a.h", &[], &["link"]),
+        ["/link/a.h", "/real/a.h"]
+    );
 }
 
 #[test]

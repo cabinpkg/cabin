@@ -1162,6 +1162,7 @@ fn plan_products_lists_every_product_and_depfile() {
             },
             modules,
             header_units: Vec::new(),
+            header_map: None,
             pch: None,
             description: String::new(),
         })
@@ -1220,6 +1221,7 @@ fn plan_products_lists_every_product_and_depfile() {
                     output: "/b/m.o".into(),
                     map: "/b/m.o.modmap".into(),
                     interface: Some("/b/m.o.pcm".into()),
+                    headers: Vec::new(),
                 }],
                 dependencies: vec![],
                 dyndep: "/b/m.dd".into(),

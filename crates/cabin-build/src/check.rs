@@ -1463,6 +1463,7 @@ mod tests {
             },
             modules: None,
             header_units: Vec::new(),
+            header_map: None,
             pch: None,
             description: format!("CXX {object}"),
         })
@@ -1741,6 +1742,7 @@ mod tests {
             output: Utf8PathBuf::from(object),
             map: Utf8PathBuf::from(format!("{object}.modmap")),
             interface: importable.then(|| Utf8PathBuf::from(format!("{object}.pcm"))),
+            headers: Vec::new(),
         };
         // The compile of `object` and its scan.
         let modular = |object: &str, importable: bool| {

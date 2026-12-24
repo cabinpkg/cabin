@@ -42,8 +42,8 @@ pub enum BuildAction {
 pub enum CompileMode {
     /// Normal compile: emit the object file at [`CompileAction::object`].
     Object,
-    /// Write one Clang header unit to `object`. A system unit takes
-    /// a name for the compiler to find by angle-bracket lookup.
+    /// Write one header unit to `object`. A system unit takes a name
+    /// for the compiler to find by angle-bracket lookup.
     HeaderUnit { system: bool },
     /// Syntax/semantic check only (`cabin check`): emit no object.
     SyntaxOnly {
@@ -205,11 +205,38 @@ pub struct CompileAction {
     pub modules: Option<Box<ModuleCompile>>,
     /// Compiled header units in direct import order, also read by a scan.
     pub header_units: Vec<Utf8PathBuf>,
+    /// Set when GCC compiles or reads header units.
+    pub header_map: Option<Box<HeaderMap>>,
     /// Set on a compile its target's precompiled header prefixes.
     pub pch: Option<PchUse>,
     /// Human-readable description for build output (`CXX foo.o`,
     /// `CHECK foo.o`).
     pub description: String,
+}
+
+/// Where GCC finds the header units of one compile. Clang gets their
+/// paths alone, but GCC asks for a unit by the path of its header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
+pub struct HeaderMap {
+    /// The file with [`Self::text`], which the Ninja writer writes.
+    pub file: Utf8PathBuf,
+    /// The path of a header and that of its compiled unit. A header
+    /// has a row for each path GCC may know it by.
+    pub rows: Vec<(Utf8PathBuf, Utf8PathBuf)>,
+}
+
+impl HeaderMap {
+    /// What GCC reads: the format of a named module's map.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let rows: Vec<_> = self
+            .rows
+            .iter()
+            .map(|(header, unit)| (header.as_str(), unit.as_str()))
+            .collect();
+        ModuleFormat::Gcc.map(None, false, &rows)
+    }
 }
 
 /// How a compile takes part in a build of C++ modules.
@@ -532,6 +559,9 @@ pub struct CollateUnit {
     pub map: Utf8PathBuf,
     /// The compile's [`ModuleCompile::interface`].
     pub interface: Option<Utf8PathBuf>,
+    /// The compile's [`HeaderMap::rows`], which belong in its one map.
+    /// The scan reports these headers as if they were modules.
+    pub headers: Vec<(Utf8PathBuf, Utf8PathBuf)>,
 }
 
 /// Semantic arguments for a compile, with no flag spelled out.

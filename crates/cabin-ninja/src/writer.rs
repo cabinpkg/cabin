@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io::Read as _;
 use std::path::Path;
 
@@ -94,7 +95,8 @@ const MAX_INLINE_COMMAND: usize = if cfg!(windows) {
 /// [`NinjaError::UnquotableArgument`], or [`NinjaError::Unlowerable`]),
 /// and returns [`NinjaError::Io`] when a write fails: of `path` (for
 /// example, when the parent directory is missing), of a directory or
-/// file written for a precompiled header, or of the toolchain stamp.
+/// file written for a precompiled header or header units, or of the
+/// toolchain stamp.
 #[tracing::instrument(level = "info", skip_all)]
 pub fn write_build_ninja(
     path: &Path,
@@ -109,12 +111,23 @@ pub fn write_build_ninja(
         let BuildAction::Compile(compile) = action else {
             continue;
         };
-        let CompileMode::Precompile(pch) = &compile.mode else {
-            continue;
-        };
-        let stub = pch.stub.as_ref().zip(pch.format.stub());
-        let source = pch.format.source().map(|text| (&compile.source, text));
-        for (file, text) in stub.into_iter().chain(source) {
+        let mut files = Vec::new();
+        if let CompileMode::Precompile(pch) = &compile.mode {
+            files.extend(pch.stub.as_ref().zip(pch.format.stub().map(Cow::from)));
+            files.extend(
+                pch.format
+                    .source()
+                    .map(|text| (&compile.source, text.into())),
+            );
+        }
+        // A scan only reads the map of its compile.
+        if let (Some(map), false) = (
+            &compile.header_map,
+            matches!(compile.mode, CompileMode::Scan { .. }),
+        ) {
+            files.push((&map.file, map.text().into()));
+        }
+        for (file, text) in files {
             let file = file.as_std_path();
             if let Some(dir) = file.parent() {
                 std::fs::create_dir_all(dir).map_err(|source| NinjaError::Io {
@@ -523,6 +536,7 @@ pub closed spec fn translation_needed(dialect: Dialect, action: BuildAction) -> 
             ||| split_path(c.object)
             ||| exists|i: int| 0 <= i < c.header_units@.len()
                 && split_path(#[trigger] c.header_units@[i])
+            ||| c.header_map matches Some(map) && split_path(map.file)
             ||| c.depfile matches Some(p) && split_path(p)
             ||| c.sysroot matches Some(root) && split_path(root.path)
             ||| c.mode matches CompileMode::SyntaxOnly { stamp } && split_path(stamp)
@@ -674,6 +688,7 @@ fn depfile_needs_translation(dialect: Dialect, action: &BuildAction) -> (transla
                 || matches!(&compile.sysroot, Some(root) if path_splits(&root.path))
                 || include_splits(&compile.arguments.include_dirs)
                 || include_splits(&compile.header_units)
+                || matches!(&compile.header_map, Some(map) if path_splits(&map.file))
                 || include_splits(&compile.arguments.system_include_dirs)
                 || flag_splits(dialect, &compile.arguments.provider_flags)
                 || flag_splits(dialect, &compile.arguments.extra_flags)
@@ -1872,6 +1887,7 @@ mod tests {
             },
             modules: None,
             header_units: Vec::new(),
+            header_map: None,
             pch: None,
             description: "CXX /abs/build/main.o".into(),
         })
@@ -1950,6 +1966,7 @@ mod tests {
             },
             modules: None,
             header_units: Vec::new(),
+            header_map: None,
             pch: None,
             description: "CHECK /abs/build/main.o".into(),
         })
@@ -2428,6 +2445,7 @@ build lib: cxx_archive
                     output: Utf8PathBuf::from(output),
                     map: path("/abs/build/main.o.modmap"),
                     interface: None,
+                    headers: Vec::new(),
                 }],
                 dependencies: vec![(path("/abs/build/dep+modules.json"), true)],
                 dyndep: path("/abs/build/app+modules.dd"),
@@ -2469,6 +2487,7 @@ build lib: cxx_archive
             output: path("/abs/bu|ld/util.o"),
             map: path("/abs/build/util.o.modmap"),
             interface: None,
+            headers: Vec::new(),
         });
         assert_matches!(
             render(&graph),

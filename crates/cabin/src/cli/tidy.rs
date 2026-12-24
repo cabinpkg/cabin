@@ -292,6 +292,7 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
             .as_ref()
             .and_then(|r| r.cxx.as_ref())
             .map(|cxx| &cxx.identity),
+        gcc_include_dirs: super::build_prep::gcc_include_dirs,
         build_flags: &build_flags,
         language_standards: &language_standards,
         standard_flag_conflicts: &standard_flag_conflicts,
@@ -355,6 +356,13 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
         export: false,
     })?;
     cabin_build::validate_compile_standards(&plan_graph)?;
+    if plan_graph.actions.iter().any(|action| {
+        matches!(action, cabin_build::BuildAction::Compile(compile) if compile.header_map.is_some())
+    }) {
+        bail!(
+            "clang-tidy cannot read the header units GCC compiles; set `CXX` to the LLVM Clang release of clang-tidy for both `cabin build` and `cabin tidy`"
+        );
+    }
 
     // Held until clang-tidy exits: a build of this profile meanwhile would
     // replace the compile database clang-tidy reads.

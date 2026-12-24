@@ -290,6 +290,7 @@ fn probe_in(
         arguments: request.arguments.clone(),
         modules: None,
         header_units: Vec::new(),
+        header_map: None,
         pch: None,
         description: String::new(),
     };
