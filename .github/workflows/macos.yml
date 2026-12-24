@@ -59,4 +59,5 @@ jobs:
       - name: Run Tests
         run: cargo test --workspace --all-targets --all-features --locked --no-fail-fast --verbose -- --show-output
         env:
+          REQUIRE_CLANG_HEADER_UNITS: "true"
           RUST_BACKTRACE: "1"
