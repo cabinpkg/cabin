@@ -891,6 +891,9 @@ no compile reads at all is a warning, and nothing is precompiled for it.
 of a source that imports a module is the exception: it compiles with the precompiled form, as the
 build does.  Under `--no-pch` neither has a prefix.
 
+With GCC, a build uses only precompiled headers that Cabin built: a hand-made `.gch` beside a header
+is not used.
+
 Cabin skips the [compiler wrapper](compiler-cache.md) for sources it scans for
 [C++ modules](#c-modules), even when they read a precompiled header.  With GCC,
 a wrapper other than `ccache` (one whose file name, less `.exe`, is not `ccache`) is left off the

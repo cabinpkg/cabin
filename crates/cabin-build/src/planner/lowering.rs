@@ -777,6 +777,35 @@ pub(super) fn with_lto_default(
     out
 }
 
+/// The provider arguments of a compile, which come ahead of every flag
+/// of the user's.  A GNU compile without a precompiled header of
+/// Cabin's starts them with `-imacros` and the empty `header`.
+pub(super) fn with_empty_imacros(
+    dialect: Dialect,
+    pch: bool,
+    header: String,
+    arguments: Vec<String>,
+) -> (out: Vec<String>)
+    ensures
+        dialect == Dialect::GnuLike && !pch ==> {
+            &&& out@.len() == arguments@.len() + 2
+            &&& out@[0]@ == "-imacros"@
+            &&& out@[1]@ == header@
+            &&& out@.skip(2) == arguments@
+        },
+        !(dialect == Dialect::GnuLike && !pch) ==> out@ == arguments@,
+{
+    let mut out = arguments;
+    if matches!(dialect, Dialect::GnuLike) && !pch {
+        out.insert(0, header);
+        out.insert(0, "-imacros".to_owned());
+        proof {
+            assert(out@.skip(2) =~= arguments@);
+        };
+    }
+    out
+}
+
 } // verus!
 
 /// Whether the profile and environment flags of a link's packages ask

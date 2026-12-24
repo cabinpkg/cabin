@@ -41,7 +41,7 @@ use self::lowering::{
     collect_interface, collect_link_libs, collect_link_names, collect_system_link_args,
     compile_dispatch, dependencies_of, depfile_path, is_plugin, kind_of, library_export,
     link_asks_for_lto, link_closure, loaded_libraries, object_path, promote_dir, record_command,
-    resolve_target_dep_edge, topo_sort_targets, with_lto_default,
+    resolve_target_dep_edge, topo_sort_targets, with_empty_imacros, with_lto_default,
 };
 use self::sources::{Place, SourceKind, check_manifest_sources, classify};
 #[cfg(verus_only)]
@@ -1515,6 +1515,12 @@ fn emit_actions(
                     .map_err(|path| BuildError::HeaderUnitConflict { path })?;
                 }
             }
+            compile.arguments.provider_flags = with_empty_imacros(
+                req.dialect,
+                compile.pch.is_some(),
+                crate::layout::EMPTY_HEADER.to_owned(),
+                std::mem::take(&mut compile.arguments.provider_flags),
+            );
             let scan = if modular {
                 Some(
                     sources::prepare_scan(

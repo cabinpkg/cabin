@@ -1573,14 +1573,14 @@ fn a_system_library_supplies_its_interface_and_link_arguments() {
             [Utf8PathBuf::from("/opt/zlib/include")]
         );
         assert_eq!(args.defines, ["ZLIB_CONST"]);
-        assert_eq!(args.provider_flags, ["-pthread"]);
+        assert_eq!(args.provider_flags[2..], ["-pthread"]);
         assert_eq!(args.extra_flags, ["-Wlib"]);
     }
     // `lib` reaches zlib through a private edge: `app` compiles
     // without zlib's interface but links its libraries.
     let app_compile = &compiles_of("app")[0].arguments;
     assert!(app_compile.include_dirs.is_empty() && app_compile.system_include_dirs.is_empty());
-    assert!(app_compile.defines.is_empty() && app_compile.provider_flags.is_empty());
+    assert!(app_compile.defines.is_empty() && app_compile.provider_flags[2..].is_empty());
     assert_eq!(
         link_action(&bg).arguments,
         ["-Wl,--app", "-L/opt/zlib/lib", "-lz", "-fno-lto"]
@@ -5228,7 +5228,7 @@ fn gnu_extensions_spell_the_gnu_std_flag_per_target() {
             .iter()
             .find(|c| c.file.as_str().ends_with(suffix))
             .unwrap();
-        cc.arguments[1].clone()
+        cc.arguments[3].clone()
     };
     assert_eq!(flag_for("core.cc"), "-std=gnu++20");
     assert_eq!(flag_for("main.cc"), "-std=c++20");
@@ -7291,7 +7291,7 @@ fn a_build_script_is_an_executable_of_the_build_context() {
         .iter()
         .find(|command| command.output == compile.object)
         .unwrap();
-    assert_eq!(command.arguments[1], "-std=c++17");
+    assert_eq!(command.arguments[3], "-std=c++17");
 
     let link = bg
         .actions
@@ -7654,7 +7654,7 @@ fn a_library_a_build_script_supplies_is_linked_and_not_built() {
     assert_eq!(app.arguments.include_dirs, ["/sdk/include"]);
     assert_eq!(app.arguments.defines, ["Z_SYSTEM"]);
     assert_eq!(app.arguments.system_include_dirs, ["/opt/png/include"]);
-    assert_eq!(app.arguments.provider_flags, ["-pthread"]);
+    assert_eq!(app.arguments.provider_flags[2..], ["-pthread"]);
     let arguments = &link_action(&bg).arguments;
     assert_eq!(arguments[..2], ["-L/opt/png/lib", "-lpng"]);
     assert_eq!(arguments.last().unwrap(), "-fno-lto");
@@ -9127,6 +9127,50 @@ fn plan_request_with_pch<'a>(
     let mut req = plan_request(graph, tc, "/abs/proj/build");
     req.pch = Some(pch_formats(cabin_driver::PchFormat::Clang));
     req
+}
+
+/// A GNU compile without a precompiled header of Cabin's starts with
+/// `-imacros` and the profile directory's empty header, ahead of the
+/// user's own flags.
+#[test]
+fn a_gnu_compile_without_a_cabin_pch_starts_with_the_empty_header() {
+    let graph = pch_graph();
+    let tc = toolchain_with_cc();
+    let header = crate::layout::EMPTY_HEADER;
+    let starts = |compile: &CompileAction| match compile.arguments.provider_flags.as_slice() {
+        [flag, path, ..] => flag == "-imacros" && path == header,
+        _ => false,
+    };
+
+    let bg = plan(&plan_request_with_pch(&graph, &tc)).unwrap();
+    for compile in compile_actions(&bg) {
+        let builds = matches!(compile.mode, CompileMode::Precompile(_));
+        let expected = !builds && pch_artifact(compile).is_none();
+        assert_eq!(starts(compile), expected, "{}", compile.object);
+    }
+    // `src/ex.cc` is in `pch-exclude`.
+    assert!(compile_actions(&bg).into_iter().any(starts));
+
+    let user = ResolvedProfileFlags {
+        cxxflags: vec!["-imacros".to_owned(), "mine.h".to_owned()],
+        ..Default::default()
+    };
+    let map = HashMap::from([(0, user)]);
+    let mut req = plan_request(&graph, &tc, "/abs/proj/build");
+    req.build_flags = &map;
+    let bg = plan(&req).unwrap();
+    for compile in compile_actions(&bg) {
+        assert!(starts(compile), "{}", compile.object);
+    }
+    for command in &bg.compile_commands {
+        let first = command.arguments.iter().position(|a| a == "-imacros");
+        let ours = first.and_then(|at| command.arguments.get(at + 1));
+        assert!(ours.is_some_and(|path| path == header));
+    }
+
+    req.dialect = Dialect::Msvc;
+    let bg = plan(&req).unwrap();
+    assert!(!compile_actions(&bg).into_iter().any(starts));
 }
 
 /// A target's own flags cannot also pass a precompiled header.
