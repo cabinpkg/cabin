@@ -1356,7 +1356,6 @@ spdlog = ">=1.13.0 <2.0.0"
     let assertion = cabin()
         .args(["vendor", "--offline", "--manifest-path"])
         .arg(root.join("cabin.toml"))
-        .arg("--vendor-dir")
         .arg(parent.path().join("vendor"))
         .assert()
         .failure();

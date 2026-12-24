@@ -1246,7 +1246,7 @@ fn a_published_packages_build_script_runs_for_its_dependents() {
 
     let server = super::sparse_http::TestServer::serve(registry);
     let vendor = dir.path().join("vendor");
-    cabin_in(&app, &["vendor", "--locked", "--vendor-dir"])
+    cabin_in(&app, &["vendor", "--locked"])
         .arg(&vendor)
         .args(["--index-url", server.url()])
         .arg("--cache-dir")

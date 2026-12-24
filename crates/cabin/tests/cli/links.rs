@@ -414,7 +414,6 @@ members = ["one", "two"]
     let vendor = cabin()
         .args(["vendor", "--manifest-path"])
         .arg(&manifest)
-        .arg("--vendor-dir")
         .arg(dir.path().join("vendor"))
         .assert()
         .failure()

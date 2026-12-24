@@ -112,7 +112,6 @@ fn vendor_writes_deterministic_file_registry() {
     cabin()
         .args(["vendor", "--manifest-path"])
         .arg(dir.path().join("proj/cabin.toml"))
-        .arg("--vendor-dir")
         .arg(dir.path().join("proj/vendor"))
         .arg("--index-path")
         .arg(&index)
@@ -155,7 +154,6 @@ fn vendor_writes_deterministic_file_registry() {
     cabin()
         .args(["vendor", "--manifest-path"])
         .arg(dir.path().join("proj/cabin.toml"))
-        .arg("--vendor-dir")
         .arg(&vendor)
         .arg("--index-path")
         .arg(&index)
@@ -186,7 +184,6 @@ fn vendor_from_a_hosted_registry_mirror_needs_no_flag() {
     cabin()
         .args(["vendor", "--manifest-path"])
         .arg(dir.path().join("proj/cabin.toml"))
-        .arg("--vendor-dir")
         .arg(dir.path().join("proj/vendor"))
         .arg("--index-path")
         .arg(&index)
@@ -215,7 +212,6 @@ fn vendor_then_offline_build_links_against_the_vendored_dependency() {
     cabin()
         .args(["vendor", "--manifest-path"])
         .arg(dir.path().join("proj/cabin.toml"))
-        .arg("--vendor-dir")
         .arg(dir.path().join("proj/vendor"))
         .arg("--index-path")
         .arg(&index)
@@ -481,7 +477,6 @@ sources = ["src/lib.cc"]
     cabin()
         .args(["vendor", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
-        .arg("--vendor-dir")
         .arg(&vendor)
         .assert()
         .success();
@@ -492,6 +487,39 @@ sources = ["src/lib.cc"]
     assert!(vendor.join("cabin-vendor.json").is_file());
     assert!(vendor.join("packages").is_dir());
     assert!(vendor.join("archives").is_dir());
+}
+
+/// A checkout can ship `vendor` as a symlink, so only a directory the
+/// user names may be one.
+#[cfg(unix)]
+#[test]
+fn vendor_follows_a_symlink_only_when_named() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+"#,
+        )
+        .unwrap();
+    let outside = TempDir::new().unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("vendor")).unwrap();
+
+    cabin()
+        .current_dir(dir.path())
+        .arg("vendor")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("symlink"));
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+
+    cabin()
+        .current_dir(dir.path())
+        .args(["vendor", "vendor"])
+        .assert()
+        .success();
+    assert!(outside.path().join("cabin-vendor.json").is_file());
 }
 
 /// A file-registry failure inside `cabin vendor` shows its cause once.
@@ -506,7 +534,6 @@ fn vendor_registry_error_shows_its_cause_once() {
     let assertion = cabin()
         .args(["vendor", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
-        .arg("--vendor-dir")
         .arg(&vendor)
         .assert()
         .failure()
@@ -523,7 +550,6 @@ fn vendor_locked_succeeds_when_lockfile_is_current() {
     cabin()
         .args(["vendor", "--manifest-path"])
         .arg(dir.path().join("proj/cabin.toml"))
-        .arg("--vendor-dir")
         .arg(dir.path().join("proj/vendor"))
         .arg("--index-path")
         .arg(&index)
@@ -535,7 +561,6 @@ fn vendor_locked_succeeds_when_lockfile_is_current() {
     cabin()
         .args(["vendor", "--locked", "--manifest-path"])
         .arg(dir.path().join("proj/cabin.toml"))
-        .arg("--vendor-dir")
         .arg(dir.path().join("proj/vendor"))
         .arg("--index-path")
         .arg(&index)
@@ -707,7 +732,6 @@ int main() { return aaa_value() == devonly_value() ? 0 : 1; }
         .arg(&manifest)
         .arg("--cache-dir")
         .arg(dir.path().join("stage"))
-        .arg("--vendor-dir")
         .arg(&vendor)
         .assert()
         .success();

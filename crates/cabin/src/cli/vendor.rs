@@ -4,10 +4,9 @@
 //! dependency closure through the existing artifact pipeline
 //! (workspace load → patch / source-replacement → resolver →
 //! fetch into the artifact cache), then asks `cabin-vendor` to
-//! materialize a deterministic file-registry directory at
-//! `--vendor-dir`.  The package metadata written there comes from
-//! the documents resolution read, whether from a local index or an
-//! HTTP one.
+//! materialize a deterministic file-registry directory.  The
+//! package metadata written there comes from the documents
+//! resolution read, whether from a local index or an HTTP one.
 //!
 //! The output is a Cabin file registry whose layout the rest of
 //! the read path already understands.  To consume it offline,
@@ -49,14 +48,14 @@ use crate::plural;
 /// patch / index / cache preamble.
 #[derive(Debug, Args)]
 pub(crate) struct VendorArgs {
+    /// Output directory for the vendored file registry.
+    /// Defaults to `vendor` next to the project manifest.
+    #[arg(value_name = "PATH")]
+    pub path: Option<PathBuf>,
+
     /// Path to the cabin.toml manifest.
     #[arg(long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
-
-    /// Output directory for the vendored file registry.
-    /// Defaults to `vendor` next to the workspace root.
-    #[arg(long, value_name = "PATH")]
-    pub vendor_dir: Option<PathBuf>,
 
     /// Path to a directory containing the local JSON package index.
     /// Overrides the `[registry]` config setting and the default
@@ -119,7 +118,7 @@ pub(crate) struct VendorArgs {
 /// Run `cabin vendor`: resolve the selected external registry
 /// dependency closure, fetch its archives into the artifact
 /// cache, then materialize a deterministic file-registry
-/// directory at `--vendor-dir`.
+/// directory.
 pub(crate) fn vendor(
     args: &VendorArgs,
     reporter: crate::cli::term_verbosity::Reporter,
@@ -164,6 +163,10 @@ pub(crate) fn vendor(
     let has_versioned = seed.has_versioned_deps();
 
     let vendor_dir = resolve_vendor_dir(args, &manifest_path)?;
+    let options = VendorOptions {
+        frozen: args.frozen,
+        explicit_vendor_dir: args.path.is_some(),
+    };
 
     if !has_versioned {
         enforce_locked_patch_state(
@@ -177,15 +180,7 @@ pub(crate) fn vendor(
         // and the summary so a follow-up `cabin build
         // --offline --index-path ./vendor` has a valid target.
         let plan = VendorPlan::default();
-        let report = vendor_materialize(
-            &plan,
-            &vendor_dir,
-            &VendorOptions {
-                frozen: args.frozen,
-                explicit_vendor_dir: args.vendor_dir.is_some(),
-            },
-        )
-        .map_err(vendor_error)?;
+        let report = vendor_materialize(&plan, &vendor_dir, &options).map_err(vendor_error)?;
         emit_vendor_summary(&report, reporter);
         return Ok(());
     }
@@ -235,21 +230,13 @@ pub(crate) fn vendor(
     })?;
 
     let plan = build_vendor_plan(&pipeline)?;
-    let report = vendor_materialize(
-        &plan,
-        &vendor_dir,
-        &VendorOptions {
-            frozen: args.frozen,
-            explicit_vendor_dir: args.vendor_dir.is_some(),
-        },
-    )
-    .map_err(vendor_error)?;
+    let report = vendor_materialize(&plan, &vendor_dir, &options).map_err(vendor_error)?;
     emit_vendor_summary(&report, reporter);
     Ok(())
 }
 
 fn resolve_vendor_dir(args: &VendorArgs, manifest_path: &std::path::Path) -> Result<PathBuf> {
-    let candidate = match args.vendor_dir.as_deref() {
+    let candidate = match args.path.as_deref() {
         Some(p) => p.to_path_buf(),
         None => manifest_path.parent().map_or_else(
             || PathBuf::from(DEFAULT_VENDOR_DIRNAME),

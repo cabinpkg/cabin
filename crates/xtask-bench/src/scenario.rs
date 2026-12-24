@@ -404,8 +404,6 @@ fn shared_scenarios() -> Vec<Scenario> {
                 "{registry}",
                 "--cache-dir",
                 "cache",
-                "--vendor-dir",
-                "vendor",
             ],
         )
         .setup(FETCH)

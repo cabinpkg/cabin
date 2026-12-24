@@ -32,8 +32,8 @@ cabin test --offline --locked --index-path ./vendor
 
 ## What `cabin vendor` produces
 
-The default vendor directory is `vendor/` next to the project manifest.  Pass `--vendor-dir <path>`
-to override it.
+The default vendor directory is `vendor/` next to the project manifest.  On main, name another one
+with `cabin vendor <path>`; Cabin 0.18.0 takes `--vendor-dir <path>` instead.
 
 The directory layout is the existing Cabin file registry:
 
@@ -54,7 +54,7 @@ Current Cabin refuses a vendor directory written by 0.18.0.  Follow the
 [file registry migration](package-index.md#registry-root-layout) for its index and archives.
 To vendor again, first update the [lockfile](lockfile.md#upgrading-from-0180) to revisions
 with a license in each archived manifest.  Run
-`cabin vendor --locked --index-path ./index --vendor-dir ./vendor-new` against the updated
+`cabin vendor --locked --index-path ./index ./vendor-new` against the updated
 local index and check the build offline before replacing the old directory.
 
 `cabin-vendor.json` records the `(name, version, checksum, artifact)` set this invocation wrote, in
@@ -200,5 +200,5 @@ environment policy.
 | `--offline forbids network access, but no index source is configured, so versioned dependencies would resolve through the default registry …` | Nothing names an index, so the default hosted registry applies.            | Pass `--index-path <vendor-dir>` (a `cabin vendor` output) and re-run.                     |
 | `cannot use --index-url with --frozen …`                                        | The index source left after `[source-replacement]` is a URL.                | Pass `--index-path`, or use `--locked` to keep the lockfile and allow the network.        |
 | `vendor directory already contains <path> with checksum sha256:… which does not match …` | A previous run left a stale archive on disk.                               | Delete the file the message names and re-run. |
-| `refusing to vendor through symlink <path> inside the vendor directory …`       | A symlink inside the vendor directory, or a default `vendor/` that is itself a symlink (for example one a checkout shipped). | Remove the symlink and re-run.  To vendor into a symlinked directory on purpose, name it with `--vendor-dir`. |
+| `refusing to vendor through symlink <path> inside the vendor directory …`       | A symlink inside the vendor directory, or a default `vendor/` that is itself a symlink (for example one a checkout shipped). | Remove the symlink and re-run.  To vendor into a symlinked directory on purpose, [name it](#what-cabin-vendor-produces). |
 | `checksum mismatch while vendoring …`                                           | The artifact in the cache no longer matches the index's recorded checksum. | Clear the cache (`--cache-dir <new-dir>`) or refresh the index, then re-run `cabin vendor`. |
