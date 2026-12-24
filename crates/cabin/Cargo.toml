@@ -20,6 +20,8 @@ path = "src/main.rs"
 pkg-url = "{ repo }/releases/download/{ version }/cabin-{ version }-{ target }{ archive-suffix }"
 pkg-fmt = "txz"
 bin-dir = "cabin-{ version }-{ target }/{ bin }{ binary-ext }"
+# Third-party rebuilds carry no license notices.
+disabled-strategies = ["quick-install"]
 
 [package.metadata.binstall.overrides.'cfg(windows)']
 pkg-fmt = "zip"
