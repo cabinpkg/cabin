@@ -611,12 +611,16 @@ fn objc_arc_reaches_only_its_targets_objective_c_sources() {
     let mut counted: Vec<_> = compile_actions(&bg)
         .iter()
         .filter(|compile| compile.arguments.objc_arc)
-        .map(|compile| compile.object.as_str())
+        .map(|compile| {
+            let in_arc = compile
+                .object
+                .components()
+                .any(|part| part.as_str() == "arc");
+            (in_arc, compile.source.file_name().unwrap())
+        })
         .collect();
     counted.sort_unstable();
-    assert_eq!(counted.len(), 2, "{counted:?}");
-    assert!(counted[0].contains("/arc/") && counted[0].contains("view.m."));
-    assert!(counted[1].contains("/arc/") && counted[1].contains("view_cxx.mm."));
+    assert_eq!(counted, [(true, "view.m"), (true, "view_cxx.mm")]);
 }
 
 #[test]
