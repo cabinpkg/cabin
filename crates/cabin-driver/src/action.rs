@@ -8,6 +8,9 @@
 //! it (`-O2` vs `/O2`, `-c` vs `/c`, …).  A new dialect is added in
 //! [`crate::lower()`] without this IR changing.
 
+use crate::trusted::path_str;
+#[cfg(verus_only)]
+use crate::trusted::path_text;
 use camino::{Utf8Path, Utf8PathBuf};
 use vstd::prelude::*;
 
@@ -42,9 +45,15 @@ pub enum BuildAction {
 pub enum CompileMode {
     /// Normal compile: emit the object file at [`CompileAction::object`].
     Object,
-    /// Write one header unit to `object`. A system unit takes a name
-    /// for the compiler to find by angle-bracket lookup.
-    HeaderUnit { system: bool },
+    /// Write one header unit to `object`.
+    HeaderUnit {
+        /// The source is a name for the compiler to find by angle-bracket
+        /// lookup.
+        system: bool,
+        /// The object file MSVC also writes, which a program that imports
+        /// the unit links.
+        linked: Option<Utf8PathBuf>,
+    },
     /// Syntax/semantic check only (`cabin check`): emit no object.
     SyntaxOnly {
         /// Stamp file written on a successful check, in place of the
@@ -205,7 +214,7 @@ pub struct CompileAction {
     pub modules: Option<Box<ModuleCompile>>,
     /// Compiled header units in direct import order, also read by a scan.
     pub header_units: Vec<Utf8PathBuf>,
-    /// Set when GCC compiles or reads header units.
+    /// Set when GCC compiles or reads header units, and when MSVC reads any.
     pub header_map: Option<Box<HeaderMap>>,
     /// Set on a compile its target's precompiled header prefixes.
     pub pch: Option<PchUse>,
@@ -214,29 +223,16 @@ pub struct CompileAction {
     pub description: String,
 }
 
-/// Where GCC finds the header units of one compile. Clang gets their
-/// paths alone, but GCC asks for a unit by the path of its header.
+/// Where GCC or MSVC finds the header units of one compile. Clang gets
+/// their paths alone, but these look up a unit by the path of its header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[verus_verify]
 pub struct HeaderMap {
     /// The file with [`Self::text`], which the Ninja writer writes.
     pub file: Utf8PathBuf,
     /// The path of a header and that of its compiled unit. A header
-    /// has a row for each path GCC may know it by.
+    /// has a row for each path the compiler may know it by.
     pub rows: Vec<(Utf8PathBuf, Utf8PathBuf)>,
-}
-
-impl HeaderMap {
-    /// What GCC reads: the format of a named module's map.
-    #[must_use]
-    pub fn text(&self) -> String {
-        let rows: Vec<_> = self
-            .rows
-            .iter()
-            .map(|(header, unit)| (header.as_str(), unit.as_str()))
-            .collect();
-        ModuleFormat::Gcc.map(None, false, &rows)
-    }
 }
 
 /// How a compile takes part in a build of C++ modules.
@@ -422,6 +418,63 @@ pub open spec fn map_header(
     }
 }
 
+/// The line of a [`HeaderMap`] for one of its rows.
+pub open spec fn header_line(
+    dialect: crate::Dialect, row: (Utf8PathBuf, Utf8PathBuf),
+) -> Seq<char> {
+    let (header, unit) = (path_text(row.0), path_text(row.1));
+    match dialect {
+        crate::Dialect::GnuLike => header + seq![' '] + unit + seq!['\n'],
+        crate::Dialect::Msvc =>
+            "/headerUnit "@ + quoted(header + seq!['='] + unit) + seq!['\n'],
+    }
+}
+
+impl HeaderMap {
+    /// What the compiler reads: GCC the format of a named module's map,
+    /// and MSVC a response file.
+    #[must_use]
+    pub fn text(&self, dialect: crate::Dialect) -> (out: String)
+        ensures
+            out@ == (if dialect is Msvc { "\u{feff}"@ } else { ""@ })
+                + self.rows@.flat_map(|row| header_line(dialect, row)),
+    {
+        let mut out = dialect.response_file_header().to_owned();
+        let ghost start = out@;
+        assert(out@ =~= start + self.rows@.take(0).flat_map(|row| header_line(dialect, row)));
+        for row in rows: &self.rows
+            invariant
+                out@ == start
+                    + self.rows@.take(rows.index()).flat_map(|row| header_line(dialect, row)),
+        {
+            proof {
+                self.rows@.lemma_flat_map_take_append(
+                    |row| header_line(dialect, row), rows.index());
+            }
+            let ghost before = out@;
+            let mut line = path_str(&row.0).to_owned();
+            match dialect {
+                crate::Dialect::GnuLike => {
+                    line.push(' ');
+                    line.push_str(path_str(&row.1));
+                    out.push_str(&line);
+                }
+                crate::Dialect::Msvc => {
+                    line.push('=');
+                    line.push_str(path_str(&row.1));
+                    assert(line@ =~= path_text(row.0) + seq!['='] + path_text(row.1));
+                    out.push_str("/headerUnit ");
+                    crate::windows_quote_arg(&line, &mut out);
+                }
+            }
+            out.push('\n');
+            assert(out@ =~= before + header_line(dialect, *row));
+        }
+        assert(self.rows@.take(self.rows@.len() as int) =~= self.rows@);
+        out
+    }
+}
+
 pub open spec fn map_import(format: ModuleFormat, import: (&str, &str)) -> Seq<char> {
     let arg = import.0@ + seq!['='] + import.1@;
     match format {
@@ -559,8 +612,8 @@ pub struct CollateUnit {
     pub map: Utf8PathBuf,
     /// The compile's [`ModuleCompile::interface`].
     pub interface: Option<Utf8PathBuf>,
-    /// The compile's [`HeaderMap::rows`], which belong in its one map.
-    /// The scan reports these headers as if they were modules.
+    /// With GCC, the compile's [`HeaderMap::rows`], which belong in its one
+    /// map. The scan reports these headers as if they were modules.
     pub headers: Vec<(Utf8PathBuf, Utf8PathBuf)>,
 }
 

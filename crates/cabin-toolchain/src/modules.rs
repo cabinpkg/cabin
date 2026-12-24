@@ -5,6 +5,14 @@ use std::path::Path;
 use camino::{Utf8Path, Utf8PathBuf};
 use vstd::prelude::*;
 
+#[cfg(verus_only)]
+use vstd::string::{StringSliceAdditionalSpecFns, is_ascii_spec_bytes};
+#[cfg(verus_only)]
+use vstd::utf8::{
+    encode_utf8, encode_utf8_valid_utf8, is_char_boundary, length_of_first_scalar,
+    pop_first_scalar, valid_utf8,
+};
+
 use cabin_core::{CompilerIdentity, CompilerKind, CompilerVersion, ToolchainDetectionReport};
 #[cfg(verus_only)]
 use cabin_driver::path_text;
@@ -13,17 +21,16 @@ use cabin_driver::{BuildAction, CompileMode, ModuleFormat, ModuleSupport, path_s
 use crate::{ProbeRunner, ProcessRunner, ToolRunner};
 
 /// The absolute directories where GCC searches for `<...>` headers under
-/// `command`, a C++ compile of its standard input, in order and as GCC
-/// spells them. It runs in `dir`, where flags such as `-save-temps` make
-/// it write files. None if it does not run, which the compiles themselves
-/// report.
+/// the settings in `command`, in order and as GCC spells them. It runs in
+/// `dir`, where flags such as `-save-temps` make it write files. None if it
+/// does not run, which the compiles themselves report.
 pub fn gcc_include_dirs(
     command: &[String],
     dir: &Path,
     runner: &dyn ProbeRunner,
 ) -> Vec<Utf8PathBuf> {
     let mut argv = command.to_vec();
-    argv.splice(1..1, ["-x", "c++", "-v"].map(str::to_owned));
+    argv.extend(["-fsyntax-only", "-v", "-x", "c++", "-"].map(str::to_owned));
     // GCC translates the heading of the list.
     let env = [("LC_ALL".into(), "C".into())];
     let Ok(output) = runner.run_in(&argv, &env, dir) else {
@@ -38,6 +45,28 @@ pub fn gcc_include_dirs(
         .map(Utf8PathBuf::from)
         .filter(|dir| dir.is_absolute())
         .collect()
+}
+
+/// The absolute directories where `cl` searches for `<...>` headers under
+/// `command`, in order: those of its options and then those of `INCLUDE`.
+///
+/// Verus has no model of the environment or of absolute paths. The caller
+/// relies on `cl` searching these directories in this order.
+/// `system_header_search_uses_the_compiler_and_tracks_its_result` tests
+/// that with an installed `cl`, and
+/// `msvc_searches_the_directories_of_its_options_in_order` the order here.
+pub fn msvc_include_dirs(command: &[String]) -> Vec<Utf8PathBuf> {
+    let mut dirs: Vec<Utf8PathBuf> = option_dirs(command).into_iter().map(Into::into).collect();
+    let discovered = crate::path_is_discovered_msvc_cl(Path::new(&command[0]));
+    let include = crate::msvc_environment(discovered)
+        .into_iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("INCLUDE"))
+        .map(|(_, value)| value)
+        .or_else(|| std::env::var_os("INCLUDE"))
+        .unwrap_or_default();
+    dirs.extend(std::env::split_paths(&include).filter_map(|dir| dir.try_into().ok()));
+    dirs.retain(|dir| dir.is_absolute());
+    dirs
 }
 
 /// How `report`'s C++ compiler builds C++ modules, or the reason it
@@ -142,6 +171,158 @@ fn check_scanner(
 }
 
 verus! {
+
+/// Each byte of an ASCII prefix is a character, so what follows one starts
+/// at a character too.
+proof fn lemma_after_ascii(bytes: Seq<u8>, n: int)
+    requires
+        valid_utf8(bytes),
+        0 <= n <= bytes.len(),
+        forall|i: int| 0 <= i < n ==> #[trigger] bytes[i] < 0x80,
+    ensures is_char_boundary(bytes, n),
+    decreases n,
+{
+    if n > 0 {
+        assert(bytes[0] < 0x80);
+        let rest = pop_first_scalar(bytes);
+        assert(length_of_first_scalar(bytes) == 1);
+        assert forall|i: int| 0 <= i < n - 1 implies #[trigger] rest[i] < 0x80 by {
+            assert(rest[i] == bytes[i + 1]);
+        }
+        lemma_after_ascii(rest, n - 1);
+    }
+}
+
+spec fn after(text: Seq<u8>, prefix: Seq<u8>) -> Option<Seq<u8>> {
+    if prefix.is_prefix_of(text) { Some(text.skip(prefix.len() as int)) } else { None }
+}
+
+fn strip<'a>(text: &'a str, prefix: &str) -> (rest: Option<&'a str>)
+    requires forall|i: int| 0 <= i < prefix.spec_bytes().len()
+        ==> #[trigger] prefix.spec_bytes()[i] < 0x80,
+    ensures
+        match rest {
+            Some(rest) => after(text.spec_bytes(), prefix.spec_bytes()) == Some(rest.spec_bytes()),
+            None => after(text.spec_bytes(), prefix.spec_bytes()) is None,
+        },
+{
+    let ghost (bytes, start) = (text.spec_bytes(), prefix.spec_bytes());
+    let prefix = prefix.as_bytes();
+    if !text.as_bytes().starts_with(prefix) {
+        return None;
+    }
+    proof {
+        assert(bytes.take(start.len() as int) =~= start);
+        assert forall|i: int| 0 <= i < start.len() implies #[trigger] bytes[i] < 0x80 by {
+            assert(bytes[i] == start[i]);
+        }
+        encode_utf8_valid_utf8(text@);
+        lemma_after_ascii(bytes, start.len() as int);
+    }
+    let rest = text.split_at(prefix.len()).1;
+    assert(rest.spec_bytes() =~= bytes.skip(start.len() as int));
+    Some(rest)
+}
+
+/// The directory of an include option, empty when the next word names it.
+spec fn option_dir(word: Seq<u8>) -> Option<Seq<u8>> {
+    if let Some(dir) = after(word, "/I".spec_bytes()) {
+        Some(dir)
+    } else if let Some(dir) = after(word, "-I".spec_bytes()) {
+        Some(dir)
+    } else if let Some(dir) = after(word, "/external:I".spec_bytes()) {
+        Some(dir)
+    } else {
+        after(word, "-external:I".spec_bytes())
+    }
+}
+
+/// The directories that the include options in `words` name, in order.
+spec fn dirs_of(words: Seq<String>) -> Seq<Seq<u8>>
+    decreases words.len(),
+{
+    if words.len() == 0 {
+        seq![]
+    } else {
+        let rest = words.skip(1);
+        match option_dir(encode_utf8(words[0]@)) {
+            None => dirs_of(rest),
+            Some(dir) if dir.len() > 0 => seq![dir] + dirs_of(rest),
+            Some(_) if rest.len() > 0 => seq![encode_utf8(rest[0]@)] + dirs_of(rest.skip(1)),
+            Some(_) => seq![],
+        }
+    }
+}
+
+fn option_dirs(command: &[String]) -> (dirs: Vec<&str>)
+    ensures dirs@.map_values(|dir: &str| dir.spec_bytes()) == dirs_of(command@),
+{
+    let mut dirs: Vec<&str> = Vec::new();
+    let mut i = 0;
+    let ghost bytes = |dir: &str| dir.spec_bytes();
+    assert(command@.skip(0) =~= command@);
+    assert(dirs@.map_values(bytes) + dirs_of(command@) =~= dirs_of(command@));
+    while i < command.len()
+        invariant
+            i <= command@.len(),
+            bytes == |dir: &str| dir.spec_bytes(),
+            dirs@.map_values(bytes) + dirs_of(command@.skip(i as int)) == dirs_of(command@),
+        decreases command@.len() - i,
+    {
+        let word = command[i].as_str();
+        proof {
+            for_options();
+            assert(command@.skip(i as int).skip(1) =~= command@.skip(i + 1));
+        }
+        let ghost (before, words) = (dirs@, command@.skip(i as int));
+        i += 1;
+        let dir = match strip(word, "/I") {
+            Some(dir) => Some(dir),
+            None => match strip(word, "-I") {
+                Some(dir) => Some(dir),
+                None => match strip(word, "/external:I") {
+                    Some(dir) => Some(dir),
+                    None => strip(word, "-external:I"),
+                },
+            },
+        };
+        let Some(dir) = dir else { continue };
+        if !dir.is_empty() {
+            dirs.push(dir);
+        } else if i < command.len() {
+            assert(command@.skip(i as int).skip(1) =~= command@.skip(i + 1));
+            dirs.push(command[i].as_str());
+            i += 1;
+        }
+        assert(dirs@.map_values(bytes) + dirs_of(command@.skip(i as int))
+            =~= before.map_values(bytes) + dirs_of(words));
+    }
+    assert(command@.skip(i as int).len() == 0);
+    assert(dirs@.map_values(bytes) =~= dirs_of(command@));
+    dirs
+}
+
+/// The spellings of the options are ASCII.
+proof fn for_options()
+    ensures
+        forall|i: int| 0 <= i < 2 ==> #[trigger] "/I".spec_bytes()[i] < 0x80,
+        forall|i: int| 0 <= i < 2 ==> #[trigger] "-I".spec_bytes()[i] < 0x80,
+        forall|i: int| 0 <= i < 11 ==> #[trigger] "/external:I".spec_bytes()[i] < 0x80,
+        forall|i: int| 0 <= i < 11 ==> #[trigger] "-external:I".spec_bytes()[i] < 0x80,
+        "/I".spec_bytes().len() == 2,
+        "-I".spec_bytes().len() == 2,
+        "/external:I".spec_bytes().len() == 11,
+        "-external:I".spec_bytes().len() == 11,
+{
+    reveal_strlit("/I");
+    reveal_strlit("-I");
+    reveal_strlit("/external:I");
+    reveal_strlit("-external:I");
+    is_ascii_spec_bytes("/I");
+    is_ascii_spec_bytes("-I");
+    is_ascii_spec_bytes("/external:I");
+    is_ascii_spec_bytes("-external:I");
+}
 
 /// The caller passes a clang-cl identity. Keep the invoked name.
 /// Resolving a clang-cl symlink to clang makes the scanner parse MSVC
@@ -330,6 +511,34 @@ mod tests {
 
     use assert_fs::TempDir;
     use assert_fs::prelude::*;
+
+    /// Both kinds of `cl` option are searched in the order of the command.
+    #[test]
+    fn msvc_searches_the_directories_of_its_options_in_order() {
+        let root = Utf8PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" });
+        let dir = |name: &str| root.join(name).into_string();
+        let command = [
+            dir("cl.exe"),
+            "/I".into(),
+            dir("a"),
+            "/external:W0".into(),
+            "/external:I".into(),
+            dir("b c"),
+            format!("/I{}", dir("d")),
+            "/DI".into(),
+            format!("-external:I{}", dir("e")),
+            "-I".into(),
+            dir("f"),
+            "/Irelative".into(),
+            "/Zs".into(),
+        ];
+        let found = msvc_include_dirs(&command);
+        assert!(
+            found.starts_with(&["a", "b c", "d", "e", "f"].map(|name| root.join(name))),
+            "{found:?}"
+        );
+        assert!(found.iter().all(|dir| dir.is_absolute()));
+    }
 
     #[test]
     fn msvc_scans_require_a_known_toolset_and_microsoft_driver() {

@@ -1426,8 +1426,14 @@ pub(crate) fn plan_target_context(
     }
 }
 
-/// [`cabin_build::PlanRequest::gcc_include_dirs`].
-pub(crate) fn gcc_include_dirs(command: &[String]) -> Vec<camino::Utf8PathBuf> {
+/// [`cabin_build::PlanRequest::include_dirs`].
+pub(crate) fn include_dirs(
+    format: cabin_build::ModuleFormat,
+    command: &[String],
+) -> Vec<camino::Utf8PathBuf> {
+    if format == cabin_build::ModuleFormat::Msvc {
+        return cabin_toolchain::msvc_include_dirs(command);
+    }
     // GCC needs a temporary directory too, so its compiles report this.
     let Ok(dir) = tempfile::tempdir() else {
         return Vec::new();
@@ -1449,7 +1455,7 @@ fn target_request<'a>(
             .cxx
             .as_ref()
             .map(|cxx| &cxx.identity),
-        gcc_include_dirs,
+        include_dirs,
         build_flags: &prepared.prep.build_flags,
         language_standards: &prepared.language_standards,
         standard_flag_conflicts: &prepared.prep.standard_flag_conflicts,
@@ -1503,7 +1509,7 @@ pub(crate) fn plan_build_context(
         graph: &prepared.graph,
         toolchain: &context.toolchain,
         cxx_identity: context.detection_report.cxx.as_ref().map(|cxx| &cxx.identity),
-        gcc_include_dirs,
+        include_dirs,
         build_flags: &context.build_flags,
         language_standards: &prepared.language_standards,
         standard_flag_conflicts: &context.standard_flag_conflicts,

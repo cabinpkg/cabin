@@ -730,8 +730,9 @@ database of a GCC build, an error under `-Werror`.
 
 ### Header units
 
-With GCC 15 or later, LLVM Clang 18 or later, or Apple Clang 21 or later, a C++20 or newer
-source can import a package header.  Declare each direct import under the file that imports it.
+With GCC 15 or later, LLVM Clang 18 or later, Apple Clang 21 or later, or MSVC `cl.exe` 19.44 or
+later (Visual Studio 2022 17.14), a C++20 or newer source can import a package header.  Cabin does
+not support `clang-cl` here.  Declare each direct import under the file that imports it.
 A compiler's scan for named modules can omit header imports or need the compiled headers itself,
 so these declarations also work in a program with no named module and no scanner.
 
@@ -756,8 +757,8 @@ Here `main.cc` can write `import "local.hpp";`, `import <answer.hpp>;` and
   one of these three forms: Clang rejects a second compiled copy of a file.
   The compiler searches beside the declared path for quoted includes inside the header, so a
   symlink in another directory can change which files it finds.
-  GCC looks a compiled header up by its path, so import it without `.` or `..` components and
-  not through a symlink to the declared file.
+  GCC and MSVC look a compiled header up by its path, so do not import it through a symlink to
+  the declared file.  With GCC, also import it without `.` or `..` components.
 - For a [build script](build-scripts.md) output, use `@out/` followed by the path under
   `CABIN_OUT_DIR`.  The script still needs to report the include directory.
 - For a system header, use `@system/` followed by the name inside the angle brackets.
@@ -765,9 +766,13 @@ Here `main.cc` can write `import "local.hpp";`, `import <answer.hpp>;` and
   Cabin tracks new matches in declared include directories. Run `cabin clean` if a file
   added to a compiler's built-in search path or a directory in raw flags changes the lookup.
   With GCC, a directory or response file in raw flags must be absolute for this lookup.
+  With MSVC, Cabin itself looks in the directories of `/I` and `/external:I`, in the order of
+  the command, and then in those of `INCLUDE`.  It reads no response file in raw flags and not
+  the `CL` variable, and a directory in raw flags must be absolute.
 
 Use forward slashes and omit `.` and `..` components.  With Clang, the path of a compiled header,
-which starts with the build directory, cannot contain `=`.  With GCC, that path and the paths of
+which starts with the build directory, cannot contain `=`.  With MSVC, neither can the path of the
+header.  With GCC, that path and the paths of
 the header and of a source that imports it can contain only ASCII characters other than a blank
 and `?`.
 
@@ -804,11 +809,20 @@ file cannot configure a header unit.  Its macros become visible at the import.  
 `#include`s out of this table.  The compiler can translate an include of an available header unit
 into an import.
 
-A build or check writes a `.pcm` (Clang) or `.gcm` (GCC) for each needed unit.  It contributes no
-object to the link.  Clang treats header units as experimental.  With `-Werror`, disable that warning with
+A build or check writes a `.pcm` (Clang), `.gcm` (GCC) or `.ifc` (MSVC) for each needed unit.  MSVC
+also writes an object, which Cabin links into the target or archives into its library.  The units of
+the other compilers add nothing to the link.
+
+With MSVC, only that object initializes an `inline` variable of the header, and a program takes the
+object from a static library only if it uses such a variable.  Calling an `inline` function of the
+header is not enough.  If a constructor must run although nothing uses its variable, for example to
+register something, `#include` the header instead of importing it, in a library source that the
+program uses.
+
+Clang treats header units as experimental.  With `-Werror`, disable that warning with
 `-Wno-experimental-header-units`.  If Clang warns about a system header pragma in the
 main file, use `-Wno-pragma-system-header-outside-header`.  Use [`cabin tidy`](tidy.md)
-after a build with the same LLVM release as `clang-tidy`, which cannot read what GCC compiled.
+after a build with the same LLVM release as `clang-tidy`, which cannot read what GCC or MSVC compiled.
 
 ### Precompiled headers
 

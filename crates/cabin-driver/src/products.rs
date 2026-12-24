@@ -44,7 +44,8 @@ pub open spec fn unit_maps(units: Seq<CollateUnit>) -> Seq<Utf8PathBuf> {
 pub open spec fn edge_outputs(action: BuildAction) -> Seq<Utf8PathBuf> {
     match action {
         BuildAction::Compile(compile) => match compile.mode {
-            CompileMode::Object | CompileMode::HeaderUnit { .. } => seq![compile.object],
+            CompileMode::Object => seq![compile.object],
+            CompileMode::HeaderUnit { linked, .. } => seq![compile.object] + optional(linked),
             // MSVC writes the precompiled header beside the object.
             CompileMode::Precompile(pch) => if same_path(pch.artifact, compile.object) {
                 seq![compile.object]
@@ -129,7 +130,13 @@ impl BuildAction {
         let mut files = Vec::new();
         match self {
             BuildAction::Compile(compile) => match &compile.mode {
-                CompileMode::Object | CompileMode::HeaderUnit { .. } => files.push(&compile.object),
+                CompileMode::Object => files.push(&compile.object),
+                CompileMode::HeaderUnit { linked, .. } => {
+                    files.push(&compile.object);
+                    if let Some(linked) = linked {
+                        files.push(linked);
+                    }
+                },
                 CompileMode::Precompile(pch) => {
                     files.push(&compile.object);
                     // MSVC writes the precompiled header beside the object.

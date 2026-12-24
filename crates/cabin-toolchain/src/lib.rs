@@ -26,7 +26,10 @@ pub use detect::{
     detect_toolchain,
 };
 pub use error::ToolchainError;
-pub use modules::{gcc_include_dirs, module_support, tidy_module_support, validate_module_scanner};
+pub use modules::{
+    gcc_include_dirs, module_support, msvc_include_dirs, tidy_module_support,
+    validate_module_scanner,
+};
 pub use msvc::{msvc_environment, msvc_tool_path, path_is_discovered_msvc_cl};
 pub use ninja::locate_ninja;
 pub use path_search::is_path_lookup_name;

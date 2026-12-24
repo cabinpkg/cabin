@@ -4,8 +4,7 @@
 use cabin_core::model::{HeaderRoot, header_path};
 use cabin_core::{CompilerIdentity, CompilerKind, CxxStandard, LanguageStandard};
 use cabin_driver::{
-    BuildAction, CompileAction, CompileArguments, CompileMode, Dialect, HeaderMap, ModuleFormat,
-    compile_argv, path_str,
+    BuildAction, CompileAction, CompileArguments, CompileMode, HeaderMap, ModuleFormat, path_str,
 };
 #[cfg(verus_only)]
 use cabin_driver::{lower::texts, path_text};
@@ -44,7 +43,8 @@ pub(super) fn reachable<'a>(
     })
 }
 
-/// Hash the compiler identity and its actual arguments. The package and
+/// Hash the compiler identity and the settings of the importing compile,
+/// which its header units take over. The package and
 /// build context own the parent directory, and each header names its file.
 ///
 /// Verus cannot check the file search, the JSON text or the digest. The
@@ -55,11 +55,10 @@ pub(super) fn reachable<'a>(
 pub(super) fn directory(
     root: &Utf8Path,
     compiler: &CompilerIdentity,
+    command: &[String],
     template: &CompileAction,
     targets: &[cabin_core::Target],
 ) -> Utf8PathBuf {
-    let argv = compile_argv(Dialect::GnuLike, template)
-        .expect("a GNU-style compile without a PCH has an argument list");
     // The depfile names the previous winner. A new file earlier in
     // the search can shadow it without changing any tracked file.
     // Use the package's names so targets sharing a PCM agree on its key.
@@ -76,24 +75,11 @@ pub(super) fn directory(
         .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
         .filter(|path| path.is_file())
         .collect();
-    let bytes = serde_json::to_vec(&(compiler.build_identity(), argv, candidates))
+    let bytes = serde_json::to_vec(&(compiler.build_identity(), command, candidates))
         .expect("the compiler identity and arguments are JSON values and strings");
     root.join(crate::layout::OBJECT_DIR)
         .join("+header-units")
         .join(cabin_core::Checksum::of_bytes(&bytes).hex())
-}
-
-/// The command to ask where GCC searches for the headers of `template`.
-pub(super) fn search_command(template: &CompileAction) -> Vec<String> {
-    let stdin = CompileAction {
-        source: "-".into(),
-        mode: CompileMode::SyntaxOnly {
-            stamp: Utf8PathBuf::new(),
-        },
-        ..template.clone()
-    };
-    compile_argv(Dialect::GnuLike, &stdin)
-        .expect("a GNU-style compile without a PCH has an argument list")
 }
 
 /// The path or paths by which GCC can ask for the unit of a header,
@@ -160,7 +146,7 @@ pub(super) fn gcc_names(
 verus! {
 
 /// GCC reads a map as words of printable ASCII, and splits its option at
-/// `?`. Clang splits its option at `=`.
+/// `?`. Clang and MSVC split theirs at `=`.
 pub(super) open spec fn reserved(format: ModuleFormat, c: char) -> bool {
     if format is Gcc {
         c as u32 <= 0x20 || c as u32 >= 0x7f || c == '?'
@@ -195,32 +181,33 @@ fn unreadable(format: ModuleFormat, path: &str) -> (found: bool)
 }
 
 /// The map of a compile that writes `output` and reads or writes the units
-/// in `rows`. [`inputs`] has checked the paths of those units.
+/// in `rows`. [`inputs`] has checked the paths of those units. MSVC takes
+/// the map as a response file, whose name it does not split.
 pub(super) fn header_map(
-    output: &Utf8PathBuf, rows: Vec<(Utf8PathBuf, Utf8PathBuf)>,
+    output: &Utf8PathBuf, rows: Vec<(Utf8PathBuf, Utf8PathBuf)>, format: ModuleFormat,
 ) -> (result: Result<HeaderMap, Utf8PathBuf>)
     ensures
         match result {
             Ok(map) => {
                 &&& map.rows == rows
                 &&& path_text(map.file) == path_text(*output) + ".headers"@
-                &&& readable(ModuleFormat::Gcc, path_text(map.file))
+                &&& format is Gcc ==> readable(format, path_text(map.file))
                 &&& forall|r: int| 0 <= r < rows@.len()
-                    ==> readable(ModuleFormat::Gcc, path_text(#[trigger] rows@[r].0))
+                    ==> readable(format, path_text(#[trigger] rows@[r].0))
             },
             Err(_) => true,
         },
 {
     let file = super::lowering::side_path(output, ".headers");
-    if unreadable(ModuleFormat::Gcc, path_str(&file)) {
+    if matches!(format, ModuleFormat::Gcc) && unreadable(format, path_str(&file)) {
         return Err(file);
     }
     for row in iter: &rows
         invariant
             forall|r: int| 0 <= r < iter.index()
-                ==> readable(ModuleFormat::Gcc, path_text(#[trigger] rows@[r].0)),
+                ==> readable(format, path_text(#[trigger] rows@[r].0)),
     {
-        if unreadable(ModuleFormat::Gcc, path_str(&row.0)) {
+        if unreadable(format, path_str(&row.0)) {
             return Err(row.0.clone());
         }
     }
@@ -273,10 +260,12 @@ pub(super) fn request<'a>(
                 Some(cxx) if cxx.version matches Some(version) && (
                     cxx.kind is Clang && version.major >= 18 ||
                     cxx.kind is AppleClang && version.major >= 21 ||
-                    cxx.kind is Gcc && version.major >= 15
+                    cxx.kind is Gcc && version.major >= 15 ||
+                    cxx.kind is Msvc && (version.major > 19
+                        || version.major == 19 && (version.minor matches Some(m) && m >= 44))
                 ) => result == Ok(Some(cxx)),
                 _ => result matches Err(reason) && reason@ ==
-                    "Use GCC 15 or later, LLVM Clang 18 or later, or Apple Clang 21 or later."@,
+                    "Use GCC 15 or later, LLVM Clang 18 or later, Apple Clang 21 or later, or MSVC `cl.exe` 19.44 (Visual Studio 2022 17.14) or later."@,
             }
         } else {
             result matches Err(reason) && reason@ == "Set `cxx-standard` to `c++20` or later."@
@@ -297,8 +286,10 @@ pub(super) fn request<'a>(
                 || (cxx.kind == CompilerKind::AppleClang && v.major >= 21)
                 // GCC 14 rejects its own <memory> and <iostream> as units.
                 || (cxx.kind == CompilerKind::Gcc && v.major >= 15)
+                || (cxx.kind == CompilerKind::Msvc
+                    && (v.major > 19 || (v.major == 19 && matches!(v.minor, Some(m) if m >= 44))))
         ) => Ok(Some(cxx)),
-        _ => Err("Use GCC 15 or later, LLVM Clang 18 or later, or Apple Clang 21 or later."),
+        _ => Err("Use GCC 15 or later, LLVM Clang 18 or later, Apple Clang 21 or later, or MSVC `cl.exe` 19.44 (Visual Studio 2022 17.14) or later."),
     }
 }
 
@@ -328,7 +319,7 @@ pub(super) fn configuration(
         template.description@.len() == 0,
         template.header_units@.len() == 0,
         template == (CompileAction {
-            mode: CompileMode::HeaderUnit { system: false },
+            mode: CompileMode::HeaderUnit { system: false, linked: None },
             header_units: template.header_units,
             arguments: CompileArguments {
                 enable_cxx_modules: compiler.kind is AppleClang, ..consumer.arguments
@@ -340,7 +331,7 @@ pub(super) fn configuration(
 {
     CompileAction {
         source: path_from(String::new()),
-        mode: CompileMode::HeaderUnit { system: false },
+        mode: CompileMode::HeaderUnit { system: false, linked: None },
         header_units: Vec::new(),
         header_map: None,
         arguments: CompileArguments {
@@ -404,11 +395,56 @@ pub(super) open spec fn writes(action: BuildAction, object: Utf8PathBuf) -> bool
         && path_text(c.object) == path_text(object)
 }
 
+/// The object that MSVC writes beside `unit`, which holds what the header
+/// defines. A target links it once, however many of its sources reach it,
+/// and whether or not another target compiles the unit.
+pub(super) fn linked(
+    unit: &Utf8PathBuf, format: ModuleFormat, objects: &mut Vec<Utf8PathBuf>,
+) -> (object: Option<Utf8PathBuf>)
+    ensures
+        match object {
+            Some(file) => {
+                &&& format is Msvc
+                &&& path_text(file) == path_text(*unit) + ".obj"@
+                &&& texts(final(objects)@) == if texts(old(objects)@).contains(path_text(file)) {
+                    texts(old(objects)@)
+                } else {
+                    texts(old(objects)@).push(path_text(file))
+                }
+            },
+            None => !(format is Msvc) && final(objects)@ == old(objects)@,
+        },
+{
+    if !matches!(format, ModuleFormat::Msvc) {
+        return None;
+    }
+    let file = super::lowering::side_path(unit, ".obj");
+    for object in iter: &*objects
+        invariant
+            format is Msvc,
+            path_text(file) == path_text(*unit) + ".obj"@,
+            objects@ == old(objects)@,
+            forall|i: int| 0 <= i < iter.index()
+                ==> #[trigger] texts(objects@)[i] != path_text(file),
+    {
+        if path_str(object) == path_str(&file) {
+            assert(texts(objects@)[iter.index()] == path_text(file));
+            return Some(file);
+        }
+    }
+    objects.push(file.clone());
+    assert(texts(objects@) =~= texts(old(objects)@).push(path_text(file)));
+    Some(file)
+}
+
 /// Only this function adds writers to the per-configuration directory.
-/// A shared writer never contributes another object to a link.
+/// A `linked` object comes from MSVC, which takes the file of a `system`
+/// header, not its name. The other compilers hide the warnings of such a
+/// header, and MSVC those of one that a source includes from an external
+/// directory, so hide them here too.
 pub(super) fn attach(
     actions: &mut Vec<BuildAction>, template: CompileAction, source: Utf8PathBuf,
-    object: Utf8PathBuf, system: bool, imports: Vec<Utf8PathBuf>, map: Option<Box<HeaderMap>>,
+    object: Utf8PathBuf, system: bool, linked: Option<Utf8PathBuf>, imports: Vec<Utf8PathBuf>,
 ) -> (result: Result<(), Utf8PathBuf>)
     ensures
         ({
@@ -425,8 +461,20 @@ pub(super) fn attach(
                 &&& after == before.push(after.last())
                 &&& after.last() matches BuildAction::Compile(c) && {
                     &&& c.depfile matches Some(p) && path_text(p) == path_text(object) + ".d"@
+                    &&& c.arguments.extra_flags@ == if system && linked is Some {
+                        template.arguments.extra_flags@.push(c.arguments.extra_flags@.last())
+                    } else {
+                        template.arguments.extra_flags@
+                    }
+                    &&& system && linked is Some ==> c.arguments.extra_flags@.last()@ == "/w"@
                     &&& c == (CompileAction {
-                        mode: CompileMode::HeaderUnit { system }, header_units: imports, header_map: map,
+                        mode: CompileMode::HeaderUnit {
+                            system: system && linked is None, linked,
+                        },
+                        header_units: imports,
+                        arguments: CompileArguments {
+                            extra_flags: c.arguments.extra_flags, ..template.arguments
+                        },
                         source, object, depfile: c.depfile, description: c.description, ..template
                     })
                 }
@@ -450,12 +498,16 @@ pub(super) fn attach(
     }
     let mut description = "HEADER UNIT ".to_owned();
     description.push_str(path_str(&source));
+    let mut arguments = template.arguments;
+    if system && linked.is_some() {
+        arguments.extra_flags.push("/w".to_owned());
+    }
     actions.push(BuildAction::Compile(CompileAction {
         depfile: Some(super::lowering::depfile_path(&object)),
         description,
-        mode: CompileMode::HeaderUnit { system },
+        mode: CompileMode::HeaderUnit { system: system && linked.is_none(), linked },
         header_units: imports,
-        header_map: map,
+        arguments,
         source,
         object,
         ..template

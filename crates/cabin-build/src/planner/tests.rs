@@ -252,7 +252,7 @@ fn plan_request<'a>(
         graph,
         toolchain: tc,
         cxx_identity: None,
-        gcc_include_dirs: |_| Vec::new(),
+        include_dirs: |_, _| Vec::new(),
         build_flags: &EMPTY_BUILD_FLAGS,
         language_standards: &NO_LANGUAGE_STANDARDS,
         standard_flag_conflicts: &NO_FLAG_CONFLICTS,
@@ -8360,7 +8360,7 @@ fn header_units_follow_source_flags_and_build_context_without_a_scanner() {
         (CompilerKind::ClangCl, "clang version 22.1.8"),
         (CompilerKind::AppleClang, "clang version 20.1.8"),
         (CompilerKind::Gcc, "clang version 14.3.0"),
-        (CompilerKind::Msvc, "clang version 22.1.8"),
+        (CompilerKind::Msvc, "clang version 19.43.1"),
     ] {
         let unsupported = cabin_core::CompilerIdentity {
             kind,
@@ -8428,7 +8428,7 @@ fn header_units_follow_source_flags_and_build_context_without_a_scanner() {
 /// GCC turns an include of a header in its map into an import, so the map
 /// of a unit has only what the unit declares.
 #[test]
-fn gcc_maps_a_unit_to_its_own_imports_and_a_source_to_all_it_reaches() {
+fn maps_give_a_unit_its_own_imports_and_a_source_all_it_reaches() {
     use cabin_core::{CompilerKind, CxxStandard, StandardDeclaration, parse_cxx_version_output};
     let mut app = target("app", TargetKind::Executable, &["a.cc"], &[]);
     app.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx20));
@@ -8472,6 +8472,99 @@ fn gcc_maps_a_unit_to_its_own_imports_and_a_source_to_all_it_reaches() {
     for dir in ["/abs/my build", "/abs/build?"] {
         assert_matches!(build(&app, dir), Err(BuildError::HeaderUnitPath { path, .. }) if path.starts_with(dir));
     }
+}
+
+/// cl writes an object beside each unit, which the target links once, and
+/// does not report which file a system name is.
+#[test]
+fn msvc_links_the_object_of_each_header_unit_and_gets_the_file_of_a_system_header() {
+    use cabin_core::{CompilerKind, CxxStandard, StandardDeclaration, parse_cxx_version_output};
+    let tmp = assert_fs::TempDir::new().unwrap();
+    let root = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
+    for dir in ["one", "two"] {
+        std::fs::create_dir(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join("sys.h"), "").unwrap();
+    }
+    // MSVC splits only the pairs in the map at `=`, not the name of the map.
+    let mut app = target("app", TargetKind::Executable, &["a.cc", "b=1.cc"], &[]);
+    app.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx20));
+    app.include_dirs = vec!["one".into(), "two".into()];
+    app.header_units = BTreeMap::from([
+        ("a.cc".into(), vec!["one.h".into(), "@system/sys.h".into()]),
+        ("b=1.cc".into(), vec!["one.h".into()]),
+        ("one.h".into(), vec!["deep.h".into()]),
+    ]);
+    let build = |app: &CoreTarget, dir: &str| {
+        let package = Package::new(pkg_name("app"), version(), vec![app.clone()], vec![]).unwrap();
+        let graph = single_package_graph(package, root.as_str());
+        let tc = toolchain_with_cc();
+        let msvc = cabin_core::CompilerIdentity {
+            kind: CompilerKind::Msvc,
+            ..parse_cxx_version_output("clang version 19.44.35230")
+        };
+        let mut req = plan_request(&graph, &tc, dir);
+        req.dialect = Dialect::Msvc;
+        req.cxx_identity = Some(&msvc);
+        req.include_dirs = |format, command| {
+            assert_eq!(format, ModuleFormat::Msvc);
+            let dirs = command.windows(2).filter(|words| words[0] == "/I");
+            dirs.map(|words| words[1].as_str().into()).collect()
+        };
+        plan(&req)
+    };
+    let planned = build(&app, "/abs/build").unwrap();
+    let compile = |source: &Utf8Path| {
+        let mut compiles = compile_actions(&planned).into_iter();
+        compiles.find(|compile| compile.source == source).unwrap()
+    };
+    let rows = |source: &str| {
+        let map = compile(&root.join(source)).header_map.as_ref()?;
+        let rows = map.rows.iter().map(|(header, unit)| {
+            assert_eq!(&compile(header).object, unit);
+            header.strip_prefix(&root).unwrap().to_string()
+        });
+        let mut rows: Vec<_> = rows.collect();
+        rows.sort();
+        Some(rows)
+    };
+    let system = Utf8Path::new("one").join("sys.h").to_string();
+    assert_eq!(rows("a.cc").unwrap(), ["deep.h", "one.h", system.as_str()]);
+    assert_eq!(rows("b=1.cc").unwrap(), ["deep.h", "one.h"]);
+    assert_eq!(rows("one.h").unwrap(), ["deep.h"]);
+    assert_eq!(rows("deep.h"), None);
+
+    let mut linked = Vec::new();
+    for compile in compile_actions(&planned) {
+        let mode = match &compile.mode {
+            CompileMode::HeaderUnit { system, linked } => Some((*system, linked.clone().unwrap())),
+            _ => None,
+        };
+        let quiet = compile.arguments.extra_flags.contains(&"/w".to_owned());
+        assert_eq!(quiet, compile.source.ends_with("sys.h"));
+        if let Some((system, object)) = mode {
+            assert!(!system && object.as_str() == format!("{}.obj", compile.object));
+            linked.push(object);
+        } else {
+            linked.push(compile.object.clone());
+        }
+    }
+    let BuildAction::Link(link) = planned.actions.last().unwrap() else {
+        panic!()
+    };
+    let mut inputs = link.inputs.clone();
+    inputs.sort();
+    linked.sort();
+    assert_eq!(linked.len(), 5);
+    assert_eq!(inputs, linked);
+
+    assert_matches!(build(&app, "/abs/a=b"), Err(BuildError::HeaderUnitPath { path, .. }) if path.starts_with("/abs/a=b"));
+    app.header_units
+        .insert("b=1.cc".into(), vec!["@system/none.h".into()]);
+    assert_matches!(build(&app, "/abs/build"), Err(BuildError::HeaderUnitMissing { header, .. }) if header == "none.h");
+    // cl has no flag for C++23, which the plan reports for each source.
+    app.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx23));
+    let refused = build(&app, "/abs/build").unwrap();
+    assert_eq!(refused.standard_violations.len(), 2);
 }
 
 /// GCC names a header by the directory it found it in, as the command

@@ -267,6 +267,20 @@ struct Named {
     name: String,
     #[serde(rename = "is-interface")]
     is_interface: Option<bool>,
+    #[serde(rename = "lookup-method", default)]
+    lookup: Lookup,
+}
+
+/// How a source names what it imports. cl reports a header unit by the
+/// kind of its include search.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[verus_verify(external_derive(Default), external_derive(Deserialize))]
+enum Lookup {
+    #[default]
+    ByName,
+    IncludeAngle,
+    IncludeQuote,
 }
 
 /// The request [`collate_modules`] reads for `action`, on one line.
@@ -335,25 +349,34 @@ spec fn declarations(rules: Seq<Rule>) -> Seq<Named> {
     rules.flat_map(|r: Rule| r.provides@)
 }
 
-spec fn required(rules: Seq<Rule>) -> Seq<Seq<char>> {
-    rules.flat_map(|r: Rule| r.requires@.map_values(|n: Named| n.name@))
+spec fn required(rules: Seq<Rule>) -> Seq<Named> {
+    rules.flat_map(|r: Rule| r.requires@)
+}
+
+spec fn import_names(imports: Seq<Named>) -> Seq<Seq<char>> {
+    imports.map_values(|n: Named| n.name@)
 }
 
 /// GCC reports an imported header unit as a module named by its path.
-spec fn is_header(unit: &Unit, name: Seq<char>) -> bool {
-    exists|i: int| 0 <= i < unit.headers@.len() && #[trigger] unit.headers@[i].0@ == name
+spec fn is_header(unit: &Unit, import: Named) -> bool {
+    !(import.lookup is ByName)
+        || exists|i: int| 0 <= i < unit.headers@.len() && #[trigger] unit.headers@[i].0@ == import.name@
 }
 
 impl Unit {
-    fn has_header(&self, name: &str) -> (found: bool)
-        ensures found == is_header(self, name@),
+    fn has_header(&self, import: &Named) -> (found: bool)
+        ensures found == is_header(self, *import),
     {
+        if !matches!(import.lookup, Lookup::ByName) {
+            return true;
+        }
         for row in rows: &self.headers
             invariant
-                forall|i: int| 0 <= i < rows.index() ==> #[trigger] self.headers@[i].0@ != name@,
+                import.lookup is ByName,
+                forall|i: int| 0 <= i < rows.index() ==> #[trigger] self.headers@[i].0@ != import.name@,
         {
-            if row.0.as_str() == name {
-                assert(self.headers@[rows.index()].0@ == name@);
+            if row.0.as_str() == import.name.as_str() {
+                assert(self.headers@[rows.index()].0@ == import.name@);
                 return true;
             }
         }
@@ -374,7 +397,7 @@ impl Scan {
                 &&& source.unit == unit
                 &&& source.internal_partition == (names.len() > 0 && names[0].is_interface == Some(false))
                 &&& source.imports@.map_values(|s: String| s@)
-                    == required(self.rules@).filter(|name| !is_header(unit, name))
+                    == import_names(required(self.rules@).filter(|import| !is_header(unit, import)))
                 &&& match (source.declares, unit.interface) {
                     (None, None) => names.len() == 0,
                     (Some((name, path)), Some(output)) =>
@@ -436,40 +459,40 @@ impl Scan {
         ensures self.interprets(unit, result),
     {
         let mut imports: Vec<String> = Vec::new();
-        let ghost named = |name: Seq<char>| !is_header(unit, name);
+        let ghost named = |import: Named| !is_header(unit, import);
         proof { reveal(Seq::<_>::filter); }
         for rule in rules: &self.rules
             invariant
-                named == |name: Seq<char>| !is_header(unit, name),
+                named == |import: Named| !is_header(unit, import),
                 imports@.map_values(|s: String| s@)
-                    == required(self.rules@.take(rules.index())).filter(named),
+                    == import_names(required(self.rules@.take(rules.index())).filter(named)),
         {
             let ghost i = rules.index();
             proof {
-                self.rules@.lemma_flat_map_take_append(
-                    |r: Rule| r.requires@.map_values(|n: Named| n.name@), i,
-                );
+                self.rules@.lemma_flat_map_take_append(|r: Rule| r.requires@, i);
             }
             let ghost prior = required(self.rules@.take(i));
             for import in row: &rule.requires
                 invariant
-                    named == |name: Seq<char>| !is_header(unit, name),
-                    imports@.map_values(|s: String| s@) == (prior
-                        + rule.requires@.take(row.index()).map_values(|n: Named| n.name@)).filter(named),
+                    named == |import: Named| !is_header(unit, import),
+                    imports@.map_values(|s: String| s@)
+                        == import_names((prior + rule.requires@.take(row.index())).filter(named)),
             {
                 let ghost before = imports@.map_values(|s: String| s@);
-                if !unit.has_header(import.name.as_str()) {
+                if !unit.has_header(import) {
                     imports.push(import.name.clone());
                     assert(imports@.map_values(|s: String| s@) =~= before.push(import.name@));
                 }
                 proof {
                     let j = row.index();
                     assert(*import == rule.requires@[j]);
-                    let earlier = prior + rule.requires@.take(j).map_values(|n: Named| n.name@);
-                    let now = prior + rule.requires@.take(j + 1).map_values(|n: Named| n.name@);
-                    assert(now =~= earlier.push(import.name@));
+                    let earlier = prior + rule.requires@.take(j);
+                    let now = prior + rule.requires@.take(j + 1);
+                    assert(now =~= earlier.push(*import));
                     assert(now.drop_last() =~= earlier);
                     reveal(Seq::<_>::filter);
+                    assert(import_names(earlier.filter(named).push(*import))
+                        =~= import_names(earlier.filter(named)).push(import.name@));
                 };
             }
             assert(rule.requires@.take(rule.requires@.len() as int) =~= rule.requires@);
@@ -1994,6 +2017,23 @@ mod tests {
             ..unit
         };
         assert!(matches!(scan.source(&unit), Ok(source) if source.imports == ["a"]));
+
+        // cl reports it by the name and the search in the source.
+        let scan: Scan = serde_json::from_str(
+            r#"{"rules":[{"requires":[
+                {"logical-name":"b.hpp","source-path":"c:\\b.hpp","lookup-method":"include-quote"},
+                {"logical-name":"a"},
+                {"logical-name":"vector","source-path":"c:\\vector","lookup-method":"include-angle"},
+                {"logical-name":"c","lookup-method":"by-name"}
+            ]}]}"#,
+        )
+        .unwrap();
+        let unit = Unit {
+            interface: None,
+            headers: Vec::new(),
+            ..unit
+        };
+        assert!(matches!(scan.source(&unit), Ok(source) if source.imports == ["a", "c"]));
     }
 
     /// A compile reads the compiled interface of every module its
