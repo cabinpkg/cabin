@@ -82,10 +82,11 @@ pub enum BuildError {
     /// manifest only declares under `[dev-dependencies]`, but no
     /// active dev edge backs it: either the referencing target is
     /// not a dev-only kind (`test` / `example`), or the invocation
-    /// did not activate dev-deps for the owning package (`cabin
-    /// test` activates them for the selected packages only).
+    /// did not activate it.  A command that builds tests or examples
+    /// activates the dev-deps of the selected packages only, and
+    /// `cabin tidy` those that need no registry.
     #[error(
-        "dependency {dep:?} is declared under `[dev-dependencies]` of package {package:?} but is not active here; dev dependencies link only into `test` / `example` targets, and only `cabin test` activates them for the selected packages"
+        "dependency {dep:?} is declared under `[dev-dependencies]` of package {package:?} but is not active here; dev dependencies link only into `test` / `example` targets of the selected packages, and `cabin tidy` supports none from a registry"
     )]
     DevDependencyNotActive { dep: String, package: String },
 
