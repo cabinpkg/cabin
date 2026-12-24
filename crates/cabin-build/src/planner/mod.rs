@@ -4,7 +4,7 @@ use cabin_core::{
     AssemblySyntax, InterfaceStandardSource, LanguageStandard, Package, ResolvedCompilerWrapper,
     ResolvedLanguageStandards, ResolvedProfile, ResolvedProfileFlags, ResolvedToolchain,
     SourceLanguage, StandardFlagConflict, Target, TargetKind, classify_source,
-    link_driver_language, macro_name,
+    link_driver_language,
 };
 use cabin_driver::{
     ArchiveAction, AssembleAction, BuildAction, CollateAction, CollateUnit, CompileAction,
@@ -23,6 +23,8 @@ mod header_units;
 mod lowering;
 #[cfg_attr(verus_only, verus::untrusted)]
 mod scopes;
+#[vstd::prelude::verus_verify]
+mod settings;
 #[cfg_attr(verus_only, verus::untrusted)]
 mod sources;
 #[vstd::prelude::verus_verify]
@@ -1006,59 +1008,21 @@ fn emit_actions(
             None => req.build_flags.get(&tid.0),
         };
 
-        // Compose include_dirs and defines: existing target +
-        // per-package build flags, partitioned into the user (`-I`)
-        // and system (`-isystem` / `/external:I`) buckets.
-        let mut include_dirs = collected.user;
-        let mut system_include_dirs = collected.system;
-        if let Some(flags) = pkg_flags {
-            for inc in &flags.include_dirs {
-                let absolute = if inc.is_absolute() {
-                    inc.clone()
-                } else {
-                    manifest_dir.join(inc)
-                };
-                if !include_dirs.contains(&absolute) && !system_include_dirs.contains(&absolute) {
-                    include_dirs.push(absolute);
-                }
-            }
-        }
         // An MSVC toolchain that predates `/external:I` cannot spell
-        // the system bucket; fall back to plain `/I` for those dirs.
-        if req.dialect == Dialect::Msvc && !req.msvc_external_includes {
-            for dir in system_include_dirs.drain(..) {
-                if !include_dirs.contains(&dir) {
-                    include_dirs.push(dir);
-                }
-            }
-        }
-        // A target's own definition overrides the package's definition
-        // of the same macro, as a target's setting overrides its package's.
-        let mut defines: Vec<String> = target.defines.clone();
-        defines.extend(reported.into_iter().flat_map(|r| r.defines.iter().cloned()));
-        if let Some(flags) = pkg_flags {
-            let target_own: HashSet<&str> = defines.iter().map(|d| macro_name(d)).collect();
-            let package: Vec<String> = flags
-                .defines
-                .iter()
-                .filter(|d| !target_own.contains(macro_name(d)))
-                .cloned()
-                .collect();
-            defines.extend(package);
-        }
-        // The target's own definitions override an incoming interface
-        // definition of the same macro.
-        let own: HashSet<&str> = defines.iter().map(|d| macro_name(d)).collect();
-        let incoming: Vec<String> = collected
-            .defines
-            .into_iter()
-            .filter(|d| !own.contains(macro_name(d)))
-            .collect();
-        defines.extend(incoming);
-        let extra_compile_args: &[String] =
-            pkg_flags.map_or(&[], |f| f.extra_compile_args.as_slice());
-        let cflags: &[String] = pkg_flags.map_or(&[], |f| f.cflags.as_slice());
-        let cxxflags: &[String] = pkg_flags.map_or(&[], |f| f.cxxflags.as_slice());
+        // the system bucket, so those folders get plain `/I`.
+        let (include_dirs, system_include_dirs) = settings::folders(
+            collected.user,
+            collected.system,
+            manifest_dir,
+            pkg_flags.map_or(&[], |flags| &flags.include_dirs),
+            req.dialect != Dialect::Msvc || req.msvc_external_includes,
+        );
+        let defines = settings::macros(
+            target.defines.clone(),
+            reported.map_or(&[], |output| &output.defines),
+            pkg_flags.map_or(&[], |flags| &flags.defines),
+            &collected.defines,
+        );
         let ldflags: &[String] = pkg_flags.map_or(&[], |f| f.ldflags.as_slice());
 
         // Strictly per-target: two targets in one build may differ in
@@ -1103,18 +1067,7 @@ fn emit_actions(
             let depfile = depfile_path(&ps.object);
             let dispatch = compile_dispatch(ps.language, req.toolchain)
                 .map_err(|err| err.attach_target_path(tid, req.graph, &ps.abs_source))?;
-            // Escape-hatch flags: the language-neutral list first, then
-            // the language-specific one - so a per-language override
-            // always appears later in argv, where the compiler treats
-            // it as the final word.
-            let extra_language_compile_args = match ps.language {
-                SourceLanguage::C => cflags,
-                SourceLanguage::Cxx => cxxflags,
-            };
-            let mut extra_flags =
-                Vec::with_capacity(extra_compile_args.len() + extra_language_compile_args.len());
-            extra_flags.extend(extra_compile_args.iter().cloned());
-            extra_flags.extend(extra_language_compile_args.iter().cloned());
+            let extra_flags = settings::extra_flags(pkg_flags, ps.language);
             let compiler_wrapper = req.compiler_wrapper.map(|wrapper| wrapper.path.clone());
             // Manifest loading rejects targets whose listed sources
             // compile a language without an effective standard, so a
