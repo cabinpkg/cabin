@@ -79,7 +79,7 @@ pub fn run(smoke: &mut Smoke) -> Result<()> {
 
     claims_leg_owes_its_mails()?;
 
-    step("a mail waits for its account's notification address");
+    step("a mail owed to an account with no notification address is given up");
     d1(&format!(
         "UPDATE users SET notification_email = NULL WHERE id = {CREATED}"
     ))?;
@@ -87,8 +87,8 @@ pub fn run(smoke: &mut Smoke) -> Result<()> {
     expect(
         ACCOUNT,
         CREATED,
-        "attempts = 0 AND sent_at IS NULL",
-        "waiting",
+        "attempts = 0 AND sent_at IS NULL AND failure = 'no_address' AND failed_at IS NOT NULL",
+        "given up",
     )?;
     claims_leg_mails_went_out()?;
 
@@ -99,6 +99,7 @@ pub fn run(smoke: &mut Smoke) -> Result<()> {
     // kind the Worker cannot write a mail for.
     d1(&format!(
         "UPDATE users SET notification_email = 'smoke@example.com' WHERE id = {CREATED};
+         UPDATE notifications SET failure = NULL, failed_at = NULL WHERE recipient = {CREATED};
          WITH RECURSIVE fixture(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM fixture WHERE i < {PER_PASS})
          INSERT INTO notifications (kind, event, recipient, detail, created_at)
            SELECT '{ACCOUNT}', 'smoke-' || i, {SEEDED}, '{{\"login\":\"smoke\"}}',
@@ -176,18 +177,20 @@ fn claims_leg_owes_its_mails() -> Result<()> {
 }
 
 /// After a pass: the owner's four of the claims leg are written, each
-/// from its own detail, and sent; the friend's two wait for an address.
+/// from its own detail, and sent; the friend, who has no address, is
+/// given up on for both.
 fn claims_leg_mails_went_out() -> Result<()> {
     let rows = d1_rows(&format!(
         "SELECT SUM(recipient = {SEEDED} AND attempts = 1 AND sent_at LIKE '20%Z' \
                     AND message_id <> '') AS sent, \
-                SUM(recipient = {FRIEND} AND attempts = 0) AS waiting \
+                SUM(recipient = {FRIEND} AND attempts = 0 \
+                    AND failure = 'no_address') AS dropped \
          FROM notifications WHERE kind <> '{ACCOUNT}'"
     ))?;
     let row = rows.first().context("the count answered no row")?;
-    if row["sent"] != 4 || row["waiting"] != 2 {
+    if row["sent"] != 4 || row["dropped"] != 2 {
         bail!(
-            "the claims leg's mails are not four sent and two waiting: {}",
+            "the claims leg's mails are not four sent and two given up: {}",
             render(row)
         );
     }

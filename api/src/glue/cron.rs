@@ -534,8 +534,10 @@ pub(super) async fn deliver_notifications(env: &Env, db: &D1Database) {
     }
 }
 
-/// Sends up to `notifications::PER_PASS` mails, one row at a time: it
-/// claims a row, sends its mail, and records what the mail service
+/// Gives up the rows of accounts with no address, then sends up to
+/// `notifications::PER_PASS` mails, one row at a time: in each pass an
+/// account gets a second mail only once no unserved account is owed
+/// one. It claims a row, sends its mail, and records what the mail service
 /// answered before it claims the next. The claim reads the address, so
 /// a mail goes to the one on file as it is sent, and a pass that dies
 /// holds one row. The record follows the send, so a pass that dies
@@ -543,22 +545,34 @@ pub(super) async fn deliver_notifications(env: &Env, db: &D1Database) {
 /// and never one recorded as sent that was not. A row whose send or
 /// record fails does not stop the rows after it.
 async fn try_deliver_notifications(env: &Env, db: &D1Database) -> worker::Result<()> {
+    let settled = db
+        .prepare(sql::SETTLE_UNADDRESSED_NOTIFICATIONS)
+        .bind(&[now_iso8601().into()])?
+        .run()
+        .await?;
+    let settled = changed_rows(settled.meta()?);
+    if settled != 0 {
+        console_log!("{settled} notifications given up: no_address");
+    }
     // Read before the first claim, so a pass that cannot send spends
     // no row's attempt.
     let origin = web_origin(env)?;
     let binding = env.send_email("NOTIFY_EMAIL")?;
     let sender = EmailAddress::new(alerts::SENDER_NAME, alerts::SENDER);
+    // The accounts this pass passes over, until no other is owed a mail.
+    let mut served = Vec::new();
+    let mut one_each = true;
     for _ in 0..notifications::PER_PASS {
-        let claimed: Option<notifications::Claimed> = db
-            .prepare(sql::CLAIM_NOTIFICATION)
-            .bind(&[
-                now_iso8601().into(),
-                notifications::ATTEMPTS.into(),
-                notifications::BACKOFF_MINUTES.into(),
-            ])?
-            .first(None)
-            .await?;
+        let mut claimed = claim_notification(db, &served).await?;
+        if claimed.is_none() && !served.is_empty() {
+            served.clear();
+            one_each = false;
+            claimed = claim_notification(db, &served).await?;
+        }
         let Some(row) = claimed else { break };
+        if one_each {
+            served.push(row.recipient);
+        }
         let outcome = match notifications::mail(&row.kind, &row.detail, &origin) {
             Some(mail) => {
                 let message = SendEmailBuilder::builder_with_email_address_and_str(
@@ -615,6 +629,24 @@ async fn try_deliver_notifications(env: &Env, db: &D1Database) -> worker::Result
         }
     }
     Ok(())
+}
+
+/// The next mail to send, passing over the accounts in `served`
+/// (`sql::CLAIM_NOTIFICATION`).
+async fn claim_notification(
+    db: &D1Database,
+    served: &[i64],
+) -> worker::Result<Option<notifications::Claimed>> {
+    let served = serde_json::to_string(served)?;
+    db.prepare(sql::CLAIM_NOTIFICATION)
+        .bind(&[
+            now_iso8601().into(),
+            notifications::ATTEMPTS.into(),
+            notifications::BACKOFF_MINUTES.into(),
+            served.into(),
+        ])?
+        .first(None)
+        .await
 }
 
 /// The code a failed send is recorded and logged under. Never the

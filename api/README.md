@@ -496,7 +496,9 @@ that an operator dispatch ran, and dispatch it again if it was cancelled.
 #### Notifications
 
 An account's mail is retried for about 64 hours, then given up; one to
-a suppressed recipient is given up at once (`src/notifications.rs`); `sent` means the mail service accepted it, and
+a suppressed recipient is given up at once (`src/notifications.rs`), and so
+is one owed to an account with no notification address
+(`failure` is `no_address`); `sent` means the mail service accepted it, and
 the dashboard's Email Sending log has the delivery. Once what stopped
 the mails is fixed, this has the next pass try the given-up ones again,
 leaving alone any that a pass claimed in the last 30 minutes:

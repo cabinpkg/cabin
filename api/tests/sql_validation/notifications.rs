@@ -59,10 +59,21 @@ fn addressed_account(conn: &Connection, account_id: &str, login: &str) -> i64 {
 /// The claim at `minutes`: the row it took, as `recipient address`, or
 /// none. D1 binds every number as a REAL.
 fn claim(conn: &Connection, minutes: u32) -> Vec<String> {
+    claim_passing_over(conn, minutes, "[]")
+}
+
+/// [`claim`] in a pass that has already served the accounts in the
+/// JSON array `served`.
+fn claim_passing_over(conn: &Connection, minutes: u32, served: &str) -> Vec<String> {
     let mut claim = conn.prepare(sql::CLAIM_NOTIFICATION).expect("prepare");
     let claimed: Vec<(i64, String)> = claim
         .query_map(
-            (at(minutes), f64::from(ATTEMPTS), f64::from(BACKOFF_MINUTES)),
+            (
+                at(minutes),
+                f64::from(ATTEMPTS),
+                f64::from(BACKOFF_MINUTES),
+                served,
+            ),
             |row| Ok((row.get(0)?, row.get(3)?)),
         )
         .expect("CLAIM_NOTIFICATION")
@@ -1118,5 +1129,59 @@ fn a_scopes_additions_of_a_day_are_bounded_and_its_removals_are_not() {
     assert_eq!(
         change_member(&conn, hubot, Some("member"), mona, 1440),
         [1, 2]
+    );
+}
+
+/// An account the pass has served is passed over, however old its next
+/// mail, while another account is owed one.
+#[test]
+fn a_claim_passes_over_the_served_accounts() {
+    let conn = migrated_connection();
+    let mona = addressed_account(&conn, "424242", "mona");
+    let hubot = addressed_account(&conn, "480938", "hubot");
+    conn.execute(
+        "INSERT INTO notifications (kind, event, recipient, detail, created_at) \
+         SELECT kind, 'again', recipient, detail, created_at FROM notifications \
+         WHERE recipient = ?1",
+        [mona],
+    )
+    .expect("a second mail for mona");
+    conn.execute("UPDATE notifications SET id = 0 WHERE event = 'again'", [])
+        .expect("make it the oldest");
+
+    assert_eq!(claim(&conn, 0), [format!("{mona} mona@example.com")]);
+    assert_eq!(
+        claim_passing_over(&conn, 0, &format!("[{mona}]")),
+        [format!("{hubot} hubot@example.com")]
+    );
+    assert_eq!(
+        claim_passing_over(&conn, 0, &format!("[{mona},{hubot}]")),
+        NONE
+    );
+    assert_eq!(claim(&conn, 0), [format!("{mona} mona@example.com")]);
+}
+
+/// A pass gives up the mails of accounts with no address, so an address
+/// stored later does not bring them back, and leaves the others owed.
+/// The daily limits still count the rows given up.
+#[test]
+fn a_mail_to_an_account_with_no_address_is_given_up() {
+    let conn = migrated_connection();
+    let mona = addressed_account(&conn, "424242", "mona");
+    let hubot = create_account(&conn, "480938", "hubot");
+
+    let settled = conn
+        .execute(sql::SETTLE_UNADDRESSED_NOTIFICATIONS, [at(0)])
+        .expect("SETTLE_UNADDRESSED_NOTIFICATIONS");
+    assert_eq!(settled, 1);
+    set_address(&conn, hubot, Some("hubot@example.com"));
+    assert_eq!(claim(&conn, 15), [format!("{mona} mona@example.com")]);
+    assert_eq!(claim(&conn, 15), NONE);
+    assert_eq!(
+        count(
+            &conn,
+            "notifications WHERE failure = 'no_address' AND failed_at IS NOT NULL"
+        ),
+        1
     );
 }
