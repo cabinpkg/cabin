@@ -64,6 +64,12 @@ supports the language, so keep them off MSVC and `clang-cl` with
 cannot import a [C++ module](#c-modules), `std` included, or a [header unit](#header-units): neither
 GCC nor Clang supports it.
 
+Set `objc-arc = true` on a target whose Objective-C and Objective-C++ sources rely on automatic
+reference counting.  Its own compiles of them get `-fobjc-arc`, before the flags a build adds, so
+that `-fno-objc-arc` in `cflags` or `cxxflags` overrides the setting.  GCC rejects the flag, and so
+does Clang off Apple's platforms unless its flags select a runtime that supports the feature, such as
+`-fobjc-runtime=gnustep-2.0`.
+
 Sources whose extension is not recognized produce an explicit `unrecognized extension` build error
 so a misnamed file never silently picks the wrong compiler.
 
@@ -536,6 +542,8 @@ Common fields:
   operations; see [Floating-point contraction](#floating-point-contraction).
 - `float-store`: `true` has GCC keep the target's own floating-point variables in memory, free of x87
   excess precision, when the target `arch` is `x86`; see [Excess precision](#excess-precision).
+- `objc-arc`: `true` compiles the target's own Objective-C and Objective-C++ sources with automatic
+  reference counting; see [C/C++ source languages](#cc-source-languages).
 - [`header-units`](#header-units) lists the headers each C++ source or header imports.
 - `c-pch`, `cxx-pch`, `pch-exclude`: a header the target's C or C++ sources compile after,
   precompiled, and the sources that do without it; see [Precompiled headers](#precompiled-headers).

@@ -1665,6 +1665,7 @@ mod tests {
             instruction_sets: BTreeMap::new(),
             fp_contract: None,
             float_store: false,
+            objc_arc: false,
             header_units: BTreeMap::new(),
             pch: cabin_core::PrecompiledHeaders::default(),
         };
@@ -1698,6 +1699,7 @@ mod tests {
             instruction_sets: BTreeMap::new(),
             fp_contract: None,
             float_store: false,
+            objc_arc: false,
             header_units: BTreeMap::new(),
             pch: cabin_core::PrecompiledHeaders::default(),
         };

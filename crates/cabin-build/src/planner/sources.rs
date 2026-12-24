@@ -235,6 +235,14 @@ pub(super) fn instruction_sets(
     }
 }
 
+/// `objc-arc` covers the target's Objective-C and Objective-C++ sources.
+pub(super) fn objc_arc(declared: bool, path: &Utf8Path) -> (arc: bool)
+    ensures
+        arc == (declared && (extension(path) == Some("m"@) || extension(path) == Some("mm"@))),
+{
+    declared && matches!(path.extension(), Some(ext) if ext == "m" || ext == "mm")
+}
+
 /// `float-store` covers GCC, the one compiler with the flag, on 32-bit
 /// x86, where it uses the x87.
 pub(super) fn float_store(

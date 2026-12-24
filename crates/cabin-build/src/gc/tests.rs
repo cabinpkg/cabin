@@ -1154,6 +1154,7 @@ fn plan_products_lists_every_product_and_depfile() {
                 instruction_sets: vec![],
                 fp_contract: None,
                 float_store: false,
+                objc_arc: false,
                 pic: false,
                 dynamic_runtime: false,
                 zc_cplusplus: false,

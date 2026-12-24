@@ -1189,6 +1189,7 @@ fn emit_actions(
                         &req.gcc,
                         ps.language,
                     ),
+                    objc_arc: sources::objc_arc(target.objc_arc, &ps.abs_source),
                     pic: pic.contains(tid),
                     dynamic_runtime,
                     zc_cplusplus: req.zc_cplusplus,
@@ -2146,6 +2147,7 @@ fn executable_of(script: &BuildScript) -> Target {
         instruction_sets: std::collections::BTreeMap::new(),
         fp_contract: None,
         float_store: false,
+        objc_arc: false,
         header_units: std::collections::BTreeMap::new(),
         pch: cabin_core::PrecompiledHeaders::default(),
     }

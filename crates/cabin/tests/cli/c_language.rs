@@ -486,6 +486,12 @@ frameworks = ["Foundation"]
 [target.app]
 type = "executable"
 sources = ["main.c", "text.m", "text_cxx.mm"]
+deps = ["counted"]
+
+[target.counted]
+type = "library"
+sources = ["counted.c", "counted.m", "counted_cxx.mm"]
+objc-arc = true
 "#,
         )
         .unwrap();
@@ -493,17 +499,40 @@ sources = ["main.c", "text.m", "text_cxx.mm"]
         .write_str(
             r"int length(void);
 int cxx_length(void);
-int main(void) { return length() != 5 || cxx_length() != 5; }
+int counted(void);
+int main(void) { return length() != 5 || cxx_length() != 5 || counted() != 3; }
 ",
         )
         .unwrap();
     dir.child("text.m")
         .write_str(
             r#"#import <Foundation/Foundation.h>
+#if __has_feature(objc_arc)
+#error "this target counts references by hand"
+#endif
 int length(void) { return (int)[@"Cabin" length]; }
 "#,
         )
         .unwrap();
+    dir.child("counted.c")
+        .write_str(
+            "int counted_objc(void);\nint counted_cxx(void);\n\
+             int counted(void) { return counted_objc() + counted_cxx(); }\n",
+        )
+        .unwrap();
+    for (file, function) in [
+        ("counted.m", "int counted_objc(void) { return 1; }"),
+        (
+            "counted_cxx.mm",
+            "extern \"C\" int counted_cxx(void) { return 2; }",
+        ),
+    ] {
+        dir.child(file)
+            .write_str(&format!(
+                "#if !__has_feature(objc_arc)\n#error \"no reference counting\"\n#endif\n{function}\n"
+            ))
+            .unwrap();
+    }
     dir.child("text_cxx.mm")
         .write_str(
             r#"#import <Foundation/Foundation.h>

@@ -854,7 +854,8 @@ pub open spec fn fp_contract_off(args: CompileArguments) -> bool {
 }
 
 /// A GNU compile's defines, include directories, system include
-/// directories, instruction sets and floating-point settings.
+/// directories, instruction sets, floating-point settings and
+/// Objective-C reference counting.
 pub open spec fn gnu_compile_include_words(compile: CompileAction) -> Seq<Seq<char>> {
     let args = compile.arguments;
     wrapped("-D"@, words(args.defines@), ""@) + grouped(seq!["-I"@], texts(args.include_dirs@))
@@ -863,7 +864,7 @@ pub open spec fn gnu_compile_include_words(compile: CompileAction) -> Seq<Seq<ch
     ) + flag_if(fp_contract_off(args), "-ffp-contract=off"@) + flag_if(
         args.float_store,
         "-ffloat-store"@,
-    )
+    ) + flag_if(args.objc_arc, "-fobjc-arc"@)
 }
 
 /// The compiler runs on the host, even for a cross build.
@@ -2204,9 +2205,10 @@ pub proof fn lemma_gnu_compile_order(compile: CompileAction)
     lemma_command_run(Dialect::GnuLike, compile, head + dep + include, tail, seq![]);
 }
 
-/// `-ffp-contract=off` and then `-ffloat-store` follow the instruction
-/// sets, at the end of the include words, ahead of the precompiled
-/// header and the flags a user adds, which win where they disagree.
+/// `-ffp-contract=off`, `-ffloat-store` and `-fobjc-arc` follow the
+/// instruction sets in this order, at the end of the include words,
+/// ahead of the precompiled header and the flags a user adds, which win
+/// where they disagree.
 pub proof fn lemma_gnu_compile_fp_contract(compile: CompileAction)
     ensures
         has_run(
@@ -2214,7 +2216,10 @@ pub proof fn lemma_gnu_compile_fp_contract(compile: CompileAction)
             isa_words(compile.arguments.instruction_sets@) + flag_if(
                 fp_contract_off(compile.arguments),
                 "-ffp-contract=off"@,
-            ) + flag_if(compile.arguments.float_store, "-ffloat-store"@) + pch_option_words(
+            ) + flag_if(compile.arguments.float_store, "-ffloat-store"@) + flag_if(
+                compile.arguments.objc_arc,
+                "-fobjc-arc"@,
+            ) + pch_option_words(
                 Dialect::GnuLike,
                 compile.pch,
             ) + words(compile.arguments.extra_flags@),
@@ -2232,7 +2237,10 @@ pub proof fn lemma_gnu_compile_fp_contract(compile: CompileAction)
     ) + grouped(seq!["-isystem"@], texts(args.system_include_dirs@));
     let pre = gnu_compile_head_words(compile) + gnu_compile_dep_words(compile) + dirs;
     let run = isa_words(args.instruction_sets@) + flag_if(fp_contract_off(args), "-ffp-contract=off"@)
-        + flag_if(args.float_store, "-ffloat-store"@) + pch_option_words(
+        + flag_if(args.float_store, "-ffloat-store"@) + flag_if(
+        args.objc_arc,
+        "-fobjc-arc"@,
+    ) + pch_option_words(
         Dialect::GnuLike,
         compile.pch,
     ) + words(args.extra_flags@);
@@ -3068,8 +3076,8 @@ fn gnu_compile_deps(compile: &CompileAction) -> (command: Vec<String>)
     command
 }
 
-/// Defines, includes, system includes, instruction sets and
-/// floating-point settings of a GNU compile.
+/// Defines, includes, system includes, instruction sets, floating-point
+/// settings and Objective-C reference counting of a GNU compile.
 fn gnu_compile_includes(compile: &CompileAction) -> (command: Vec<String>)
     ensures
         words(command@) =~= gnu_compile_include_words(*compile),
@@ -3088,6 +3096,9 @@ fn gnu_compile_includes(compile: &CompileAction) -> (command: Vec<String>)
     }
     if args.float_store {
         push_word(&mut command, "-ffloat-store".to_owned());
+    }
+    if args.objc_arc {
+        push_word(&mut command, "-fobjc-arc".to_owned());
     }
     command
 }
@@ -3865,6 +3876,7 @@ mod tests {
                 instruction_sets: vec![],
                 fp_contract: None,
                 float_store: false,
+                objc_arc: false,
                 pic: false,
                 dynamic_runtime: false,
                 zc_cplusplus: false,
@@ -4433,11 +4445,11 @@ mod tests {
         }
     }
 
-    /// `-ffloat-store` follows `-ffp-contract=off`, ahead of the user's
+    /// `-ffloat-store` and then `-fobjc-arc` follow `-ffp-contract=off`, ahead of the user's
     /// flags, in a build and a check alike; the MSVC dialect has no
     /// spelling for it.
     #[test]
-    fn float_store_lowers_after_fp_contract() {
+    fn float_store_and_objc_arc_lower_after_fp_contract() {
         for mode in [
             CompileMode::Object,
             CompileMode::SyntaxOnly {
@@ -4456,10 +4468,18 @@ mod tests {
                 argv[at + 1..at + 4],
                 ["-ffp-contract=off", "-ffloat-store", "-Wall"]
             );
+            compile.arguments.objc_arc = true;
+            let argv = compile_argv(Dialect::GnuLike, &compile);
+            assert_eq!(
+                argv[at + 2..at + 5],
+                ["-ffloat-store", "-fobjc-arc", "-Wall"]
+            );
             compile.clang_cl = true;
             let argv = compile_argv(Dialect::Msvc, &compile);
             assert!(
-                !argv.iter().any(|arg| arg.contains("float-store")),
+                !argv
+                    .iter()
+                    .any(|arg| arg.contains("float-store") || arg.contains("objc-arc")),
                 "{argv:?}"
             );
         }
@@ -5029,6 +5049,7 @@ mod tests {
                 instruction_sets: vec![],
                 fp_contract: None,
                 float_store: false,
+                objc_arc: false,
                 pic: false,
                 dynamic_runtime: false,
                 zc_cplusplus: true,

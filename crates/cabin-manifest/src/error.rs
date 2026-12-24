@@ -160,6 +160,11 @@ pub enum ManifestError {
     HeaderOnlyDeclaresFloatStore { target: String },
 
     #[error(
+        "target {target:?} declares `type = \"header-only\"` but sets `objc-arc = true`; a header-only library compiles nothing"
+    )]
+    HeaderOnlyDeclaresObjcArc { target: String },
+
+    #[error(
         "target {target:?} has an invalid `interface-defines` entry {value:?}; expected `NAME` or `NAME=value` with a C identifier for NAME, no control or bidirectional-formatting characters, and each NAME defined once"
     )]
     InvalidInterfaceDefine { target: String, value: String },
