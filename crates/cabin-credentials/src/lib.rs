@@ -45,6 +45,13 @@ use etcetera::{BaseStrategy, choose_base_strategy};
 use serde::Deserialize;
 use thiserror::Error;
 
+#[cfg(any(target_os = "macos", windows))]
+#[path = "keychain/native.rs"]
+mod keychain;
+#[cfg(not(any(target_os = "macos", windows)))]
+#[path = "keychain/secret_service.rs"]
+mod keychain;
+
 /// File name of the credential store inside the user config home.
 pub const CREDENTIALS_FILENAME: &str = "credentials.toml";
 
@@ -581,8 +588,8 @@ impl SessionStore for CredentialStore {
 /// account is the normalized index origin.
 const KEYCHAIN_SERVICE: &str = "cabin-registry";
 
-/// The platform-keychain backend, via the `keyring` crate: macOS
-/// Keychain, Windows Credential Manager, or the Linux secret-service.
+/// The platform-keychain backend: macOS Keychain, Windows Credential
+/// Manager, or the Linux secret-service.
 /// Every platform failure surfaces as
 /// [`CredentialsError::KeychainUnavailable`] so [`SessionStorage`]
 /// falls back to the file - a headless Linux box without a D-Bus
@@ -600,13 +607,7 @@ struct RawKeychainSession {
     api_url: String,
 }
 
-impl KeychainSessionStore {
-    fn entry(origin: &str) -> Result<keyring::Entry, CredentialsError> {
-        keyring::Entry::new(KEYCHAIN_SERVICE, origin).map_err(|err| keychain_unavailable(&err))
-    }
-}
-
-fn keychain_unavailable(err: &keyring::Error) -> CredentialsError {
+fn keychain_unavailable(err: &impl fmt::Display) -> CredentialsError {
     CredentialsError::KeychainUnavailable {
         message: err.to_string(),
     }
@@ -614,10 +615,8 @@ fn keychain_unavailable(err: &keyring::Error) -> CredentialsError {
 
 impl SessionStore for KeychainSessionStore {
     fn load(&self, origin: &str) -> Result<SessionLoad, CredentialsError> {
-        let value = match Self::entry(origin)?.get_password() {
-            Ok(value) => value,
-            Err(keyring::Error::NoEntry) => return Ok(SessionLoad::default()),
-            Err(err) => return Err(keychain_unavailable(&err)),
+        let Some(value) = keychain::get(origin)? else {
+            return Ok(SessionLoad::default());
         };
         // An entry this client cannot read back (hand-edited, or a
         // format from a future Cabin) reads as absent: the next
@@ -643,21 +642,12 @@ impl SessionStore for KeychainSessionStore {
             expires_at: session.expires_at.clone(),
             api_url: session.api_url.clone(),
         };
-        let value =
-            serde_json::to_string(&raw).map_err(|err| CredentialsError::KeychainUnavailable {
-                message: err.to_string(),
-            })?;
-        Self::entry(origin)?
-            .set_password(&value)
-            .map_err(|err| keychain_unavailable(&err))
+        let value = serde_json::to_string(&raw).map_err(|err| keychain_unavailable(&err))?;
+        keychain::set(origin, &value)
     }
 
     fn remove(&self, origin: &str) -> Result<bool, CredentialsError> {
-        match Self::entry(origin)?.delete_credential() {
-            Ok(()) => Ok(true),
-            Err(keyring::Error::NoEntry) => Ok(false),
-            Err(err) => Err(keychain_unavailable(&err)),
-        }
+        keychain::delete(origin)
     }
 }
 

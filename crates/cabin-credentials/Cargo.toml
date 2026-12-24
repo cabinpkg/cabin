@@ -15,12 +15,19 @@ atomic-write-file = { workspace = true }
 cabin-env = { workspace = true }
 etcetera = { workspace = true }
 humantime = { workspace = true }
-keyring = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
 url = { workspace = true }
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+keyring = { workspace = true }
+
+[target.'cfg(not(any(target_os = "macos", windows)))'.dependencies]
+secret-service = { workspace = true }
+zbus = { workspace = true }
+zruntime = { workspace = true }
 
 [dev-dependencies]
 assert_fs = { workspace = true }

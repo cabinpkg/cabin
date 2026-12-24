@@ -7,10 +7,8 @@ source is supported for users who need an unreleased revision or want to verify 
 ## Prerequisites
 
 - A [Rust toolchain](https://www.rust-lang.org/tools/install) (1.99 or newer) on the stable channel.
-- A C compiler and archiver for the build scripts of two dependencies that compile bundled C
-  sources: `ring` (TLS, every platform) and, on Linux, `libdbus-sys` (the Secret Service credential
-  store, built from vendored sources, so no system D-Bus headers or `pkg-config` are needed).  GCC
-  or Clang with `ar` on Linux, the Xcode Command Line Tools on macOS, or the Visual Studio Build
+- A C compiler and archiver for the build script of `ring` (TLS), which compiles bundled C sources.
+  GCC or Clang with `ar` on Linux, the Xcode Command Line Tools on macOS, or the Visual Studio Build
   Tools on Windows (plus Clang on Windows on Arm, which `ring` requires there) - mostly the tools
   the Rust toolchain already needs for linking.
 - `git`.
