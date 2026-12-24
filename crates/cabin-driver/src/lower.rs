@@ -940,7 +940,7 @@ pub open spec fn gnu_compile_mode_words(compile: CompileAction) -> Seq<Seq<char>
             compiled
         },
         CompileMode::Object => compiled,
-        CompileMode::HeaderUnit { system } => seq![
+        CompileMode::HeaderUnit { system } => flag_if(compile.header_map is Some, "-c"@) + seq![
             "-x"@,
             if system { "c++-system-header"@ } else { "c++-header"@ },
             if system { "-fmodule-header=system"@ } else { "-fmodule-header"@ },
@@ -1803,7 +1803,7 @@ pub proof fn lemma_compile_source(dialect: Dialect, compile: CompileAction)
             lemma_command_run(dialect, compile, pre, mode, seq![]);
             let i: int = match compile.mode {
                 CompileMode::SyntaxOnly { .. } => 0,
-                CompileMode::HeaderUnit { .. } => 3,
+                CompileMode::HeaderUnit { .. } => if compile.header_map is Some { 4 } else { 3 },
                 CompileMode::Precompile(pch) => (if same_path(compile.source, pch.header) {
                     2int
                 } else {
@@ -3127,6 +3127,11 @@ fn gnu_compile_mode(compile: &CompileAction) -> (command: Vec<String>)
             } else {
                 ("c++-header", "-fmodule-header")
             };
+            // With `-w`, GCC links what it wrote unless told not to.
+            // Clang warns that it does not use the option here.
+            if compile.header_map.is_some() {
+                push_word(&mut command, "-c".to_owned());
+            }
             push_word(&mut command, "-x".to_owned());
             push_word(&mut command, kind.to_owned());
             push_word(&mut command, flag.to_owned());
