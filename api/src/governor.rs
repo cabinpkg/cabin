@@ -331,6 +331,11 @@ const CONSUME_PRINCIPAL: &str = "UPDATE principal_windows SET used = used + ?3
 const UNCONSUME_PRINCIPAL: &str = "UPDATE principal_windows SET used = MAX(used - ?3, 0)
      WHERE pool = ?1 AND principal = ?2";
 
+/// Yesterday's windows stay, so that a clock regressing over midnight
+/// still finds them.
+const PRUNE_PRINCIPAL_WINDOWS: &str =
+    "DELETE FROM principal_windows WHERE window < date(?1, '-1 day')";
+
 const OP_USAGE: &str = "SELECT pool, window, used FROM op_windows ORDER BY pool";
 
 // ---------------------------------------------------------------------
@@ -539,6 +544,20 @@ struct OpUsageRow {
     pool: String,
     window: String,
     used: i64,
+}
+
+/// Deletes fairness windows that no decision reads any more. Their
+/// principals are user ids and client IP addresses.
+///
+/// # Errors
+///
+/// Storage-level failure.
+pub fn prune_principal_windows(store: &mut impl Store, now_iso: &str) -> Result<(), String> {
+    let Some(day) = utc_day(now_iso) else {
+        return Err(format!("clock produced a non-ISO timestamp: {now_iso}"));
+    };
+    store.exec(PRUNE_PRINCIPAL_WINDOWS, &[day.into()])?;
+    Ok(())
 }
 
 /// Reads the usage snapshot.
@@ -873,6 +892,28 @@ mod tests {
         )
         .expect("decide runs");
         assert!(!outcome.ok);
+    }
+
+    #[test]
+    fn pruning_keeps_only_the_last_two_days_of_principals() {
+        let mut store = Sqlite::new();
+        let limits = small_limits();
+        for (day, principal) in [(21, "ip:203.0.113.1"), (22, "ip:203.0.113.2"), (23, "7")] {
+            let now = format!("2026-07-{day}T12:00:00.000Z");
+            let decision = consume_as(OpPool::BSource, 1, principal, 2);
+            assert!(decide(&mut store, &limits, &now, &decision).unwrap().ok);
+        }
+
+        prune_principal_windows(&mut store, "2026-07-23T00:15:00.000Z").unwrap();
+
+        let rows = store
+            .rows(
+                "SELECT principal FROM principal_windows ORDER BY window",
+                &[],
+            )
+            .unwrap();
+        let left: Vec<_> = rows.iter().map(|row| row["principal"].as_str()).collect();
+        assert_eq!(left, [Some("ip:203.0.113.2"), Some("7")]);
     }
 
     #[test]
