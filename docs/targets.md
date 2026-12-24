@@ -133,8 +133,8 @@ imports so Cabin can compile sources in dependency order. Other builds run no sc
 
 A refusal is a planning error that names the target and the reason before anything compiles.
 On Windows, prefer the [default MSVC toolchain](installation.md). Cabin must be able to read
-its version. MinGW-w64 GCC and the `clang++` driver take the same path as on Unix and are
-untested for modules on Windows.
+its version. MinGW-w64 GCC and the `clang++` driver take the same path as on Unix.  CI tests
+modules with MinGW-w64 GCC 15, but not with `clang++` on Windows.
 
 With `cl.exe`, set `cxx-standard = "c++20"`. Use `.ixx` or `.cppm` for interfaces, including
 interface partitions. Use `.cppm` for internal partitions (`module greet:part;`). MSVC
