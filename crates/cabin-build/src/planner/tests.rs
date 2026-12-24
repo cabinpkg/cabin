@@ -8445,6 +8445,8 @@ fn gcc_maps_a_unit_to_its_own_imports_and_a_source_to_all_it_reaches() {
         };
         let mut names: Vec<_> = map.rows.iter().map(row).collect();
         names.sort();
+        // On Windows, a header has a row for each separator GCC may use.
+        names.dedup();
         names
     };
     assert_eq!(headers("a.cc"), ["deep.h", "one.h", "two.h"]);
