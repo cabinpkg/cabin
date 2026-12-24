@@ -1,14 +1,14 @@
 use super::{
     Context, PackageArgs, Path, PathBuf, PublishArgs, Reporter, ResolveFormat, Result,
-    SinglePackage, absolutise, bail, resolve_invocation_manifest, select_single_package_manifest,
+    SinglePackage, absolutise, bail, resolve_invocation, select_single_package_manifest,
 };
 
 use cabin_core::{ExperimentalFeature, ExperimentalFeatures};
 
 pub(super) fn package(args: &PackageArgs, _reporter: Reporter) -> Result<()> {
-    let manifest_path = resolve_invocation_manifest(args.manifest_path.as_deref())?;
+    let invocation = resolve_invocation(args.manifest_path.as_deref())?;
     let selected =
-        select_single_package_manifest(&manifest_path, &args.workspace_selection, "package")?;
+        select_single_package_manifest(&invocation, &args.workspace_selection, "package")?;
     let output_dir = absolutise(&args.output_dir)
         .with_context(|| format!("failed to resolve {}", args.output_dir.display()))?;
     let artifact = cabin_package::package_with_project(
@@ -98,17 +98,15 @@ pub(super) fn publish(
     // a bad manifest anywhere in the batch fails before any work.
     let mut selections = Vec::new();
     if manifest_paths.is_empty() {
-        let manifest_path = resolve_invocation_manifest(None)?;
         selections.push(select_single_package_manifest(
-            &manifest_path,
+            &resolve_invocation(None)?,
             &args.workspace_selection,
             "publish",
         )?);
     } else {
         for path in &manifest_paths {
-            let manifest_path = resolve_invocation_manifest(Some(path))?;
             selections.push(select_single_package_manifest(
-                &manifest_path,
+                &resolve_invocation(Some(path))?,
                 &args.workspace_selection,
                 "publish",
             )?);
@@ -144,9 +142,10 @@ pub(super) fn publish(
             // Publishing without a local registry targets the
             // effective HTTP index source, when one is configured;
             // anything else keeps the file-registry error path.  One
-            // invocation publishes to one registry: every manifest
-            // resolves its own effective config, and the batch must
-            // agree ([`effective_batch_index_url`]).
+            // invocation publishes to one registry: every package
+            // resolves the config of the workspace root it is loaded
+            // from, and the batch must agree
+            // ([`effective_batch_index_url`]).
             let Some(index) = effective_batch_index_url(
                 args.index_url.as_deref(),
                 features.is_enabled(ExperimentalFeature::RemoteRegistry),
@@ -512,8 +511,8 @@ fn build_index_source(
 
 /// The one registry a registry-less batch publishes to.  `--index-url`
 /// is an explicit whole-batch override (config discovery is skipped,
-/// so every manifest resolves identically).  Without it, each
-/// manifest's OWN effective config - discovery plus
+/// so every package resolves identically).  Without it, the effective
+/// config of each package's workspace root - discovery plus
 /// `[source-replacement]` - must name the same remote index URL: a
 /// later member must never be published to a registry an earlier
 /// member selected.  Agreement is byte equality of the resolved URLs -

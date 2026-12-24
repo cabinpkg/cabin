@@ -108,29 +108,32 @@ cxx-standard = { workspace = true }
 
 ## Workspace root discovery
 
-When the user runs `cabin <subcommand>` without an explicit `--manifest-path`, Cabin walks
-**upward** from the current directory and looks for a `cabin.toml` whose root declares a
-`[workspace]` table.
+Cabin walks **upward** from the current directory, or from the directory of the package whose
+manifest `--manifest-path` names, and looks for a `cabin.toml` whose root declares a `[workspace]`
+table.
 
-- **Zero** workspace roots above the cwd -> fall back to `./cabin.toml` exactly as before.
+- **Zero** workspace roots -> use the package whose `cabin.toml` is nearest.
 - **Exactly one** workspace root -> use it as the entry point.
-- **Two or more** stacked workspace roots -> discovery errors out with `nested workspace detected:
-  nearest workspace is <inner> but outer workspace is <outer>`.  This rule strict: previous releases
+- **Two or more** stacked workspace roots that pass the first rule below -> discovery errors out with
+  `nested workspace detected: nearest workspace is <inner> but outer workspace is <outer>`.  This rule strict: previous releases
   either silently picked the outer or let the loader's member-list rejection produce a
   similar-looking error only when the outer happened to claim the inner as a member.  The strict
   rule means stacking workspaces is always surfaced to the user, regardless of how the outer's
   `[workspace]` table is configured.
 
-A root found **above the current directory** is the trust boundary for every setting discovery applies
-on the user's behalf (`[toolchain]`, `[patch]`, the root's `.cabin/config.toml`), so it is honored only
-under these rules:
+A manifest found **above the starting directory** is the trust boundary for every setting discovery
+applies on the user's behalf (`[toolchain]`, `[patch]`, the `.cabin/config.toml` beside it), so it is
+honored only under these rules.  The first also holds for a package, workspace member or not, found
+from one of its subdirectories: when `src/` has another owner than the package, run from the
+package's own directory or pass `--manifest-path`.
 
 - The root manifest (the file itself, not a symlink target or, on Unix, a hard-link target) and its
   directory must have the same owner as the nearest package manifest below it, or as the current
   directory when no package manifest lies between, and neither may be a symlink (on Windows, a
   junction either) or, on Unix, world-writable; the root's `.cabin/config.toml` and `.cabin/`
-  directory, when present, pass the same owner, mode and no-symlink checks.  Otherwise discovery
-  errors with `owned by a different user, hard-linked, world-writable, or a symlink`.  This stops a world-writable ancestor
+  directory, when present, pass the same owner, mode and no-symlink checks.  A root that fails one, or
+  that cannot be inspected, does not count.  When no other root is found, or no package manifest lies
+  below it, discovery refuses it as `owned by a different user`.  This stops a world-writable ancestor
   such as `/tmp` or a shared drop directory from planting a root, and a world-writable manifest or
   config file from being edited into one, whose toolchain would run for every package below it.  Group-writable team checkouts pass: anyone who can write to the root
   directory is trusted as its owner is.  On Windows the owner is the file's owner SID, the check
@@ -147,9 +150,9 @@ under these rules:
 - A directory with no package manifest of its own (a workspace's `docs/`, say) adopts the nearest root
   above it, subject to the owner rule.
 
-When discovery returns an error, the user is expected to disambiguate by passing `--manifest-path`
-explicitly.  A user-supplied `--manifest-path /some/path/cabin.toml` always wins - root discovery
-only triggers when the user did not pass `--manifest-path` at all.
+When these rules refuse a manifest, pass `--manifest-path` to say which one is meant.  A workspace
+root loads as that workspace.  A member loads its workspace, as from the member's directory.  Any
+other package, including one below a root that these rules refuse, loads alone.
 
 Discovery never touches the network and never crosses unusual filesystem boundaries (it stops at the
 filesystem root).
@@ -171,9 +174,9 @@ The same flag bundle applies to `cabin build`, `cabin metadata`, `cabin resolve`
 | Context | Selected packages |
 |---|---|
 | Single-package project | That package. |
-| Workspace root with `[workspace.default-members]` | The declared default-members. |
-| Workspace root without `[workspace.default-members]` | **All** workspace members. |
-| Inside a member directory | Same as the workspace root above (root discovery picks it up). |
+| Workspace root, or a directory below it outside every member, with `[workspace.default-members]` | The declared default-members. |
+| The same without `[workspace.default-members]` | **All** workspace members, unless the root manifest has a `[package]` of its own.  That package is then the member the command is in. |
+| Inside a member's directory, or `--manifest-path` names a member | That member for `build`, `check`, `run`, `test`, `fmt`, `tidy`, `tree`, `explain`, `package`, `publish`, `add`, and `remove`.  Every other command acts on the workspace as at its root. |
 
 ### Constraints
 
@@ -189,8 +192,7 @@ The same flag bundle applies to `cabin build`, `cabin metadata`, `cabin resolve`
 ### Per-command notes
 
 - **`cabin add`** and **`cabin remove`** edit one manifest.  Without `--package` that is the current
-  package's: the manifest nearest to the current directory, up to the workspace root, or the one
-  `--manifest-path` names.  When that manifest has no `[package]` table, `--package` is required.
+  package's.  At a workspace root without a `[package]` table, `--package` is required.
 - **`cabin metadata`** reports `workspace.members`, `workspace.default_members`,
   `workspace.excluded_members`, and `workspace.selected_packages`.  All four lists are sorted by
   package name (or path, for `excluded_members`) so the JSON shape is deterministic.
@@ -223,10 +225,10 @@ conflicting ones (`fmt = "^10"` and `fmt = "^11"` in two members) fail resolutio
   even when the workspace has no versioned deps) and then unions selected members' versioned deps
   for the resolution.  The artifact cache itself remains workspace-flat - every required artifact is
   downloaded exactly once.
-- **`cabin package`** in a workspace requires exactly one `--package <name>` selection.  The
-  workspace root itself is not packageable.
-- **`cabin publish`** in a workspace requires exactly one `--package <name>` selection for both
-  `--dry-run` and `--registry-dir` flows.
+- **`cabin package`** and **`cabin publish`** act on one package: the member they run in, or the one
+  `--package <name>` selects.  At the workspace root `--package` is required, unless the root has a
+  `[package]` of its own and the workspace declares no `default-members`.  Then they act on that
+  package.
 
 `-p / --package <name>` always matches by package name (the `[package].name` declared by the
 member).  Workspace member paths (`libs/core`) are never accepted by `--package`; they live only

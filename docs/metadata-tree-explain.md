@@ -62,8 +62,8 @@ app v0.1.0 (workspace)
 Rules:
 
 - Roots are the selected primary packages.  `cabin tree --package <name>` narrows the roots,
-  `--workspace` widens them.  Without a selection flag, a workspace root uses
-  `[workspace.default-members]` when present and otherwise walks every primary workspace package.
+  `--workspace` widens them.  Without a selection flag, they follow the
+  [default selection](workspaces.md#default-behavior-with-no-flags).
 - Children sort by `(dependency_kind, name, version)`.  Normal edges sort before build edges.
 - Repeated `(name, version)` nodes are pruned with a `(*)` marker on the first re-occurrence, so
   cyclic graphs render finitely.

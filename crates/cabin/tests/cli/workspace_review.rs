@@ -386,26 +386,234 @@ fn update_split_flag_names() {
         ));
 }
 
-/// `--manifest-path cabin.toml` from inside a workspace member
-/// must load the *member* manifest, not the workspace root.
+/// Which of the members `cabin tree <args>` shows when it runs in `cwd`.
+fn shown_members(root: &Path, cwd: &str, args: &[&str]) -> Vec<&'static str> {
+    let output = cabin()
+        .current_dir(root.join(cwd))
+        .arg("tree")
+        .args(args)
+        .assert()
+        .success();
+    let tree = String::from_utf8_lossy(&output.get_output().stdout).into_owned();
+    ["alpha", "beta", "delta", "gamma"]
+        .into_iter()
+        .filter(|name| tree.lines().any(|line| line.starts_with(name)))
+        .collect()
+}
+
 #[test]
-fn explicit_manifest_path_overrides_root_discovery() {
+fn a_command_inside_a_member_acts_on_that_member() {
     let dir = TempDir::new().unwrap();
     write_three_member_workspace_no_default(dir.path());
-    let json = run_json(cabin().current_dir(dir.path().join("packages/beta")).args([
-        "metadata",
-        "--manifest-path",
-        "cabin.toml",
-    ]));
-    // The metadata document for the *member* manifest has no
-    // workspace section.
-    assert!(
-        json["workspace"].is_null(),
-        "expected member-scoped metadata, got: {json}"
+    dir.child("docs").create_dir_all().unwrap();
+    let all = ["alpha", "beta", "gamma"];
+    for (cwd, args, members) in [
+        ("packages/beta", &[][..], &["beta"][..]),
+        ("packages/beta/src", &[], &["beta"]),
+        (
+            ".",
+            &["--manifest-path", "packages/beta/cabin.toml"],
+            &["beta"],
+        ),
+        (
+            "packages/gamma",
+            &["--manifest-path", "../beta/cabin.toml"],
+            &["beta"],
+        ),
+        ("packages/beta", &["-p", "alpha"], &["alpha"]),
+        ("packages/beta", &["--workspace"], &all),
+        (
+            "packages/beta",
+            &["--manifest-path", "../../cabin.toml"],
+            &all,
+        ),
+        (".", &[], &all),
+        ("docs", &[], &all),
+    ] {
+        assert_eq!(
+            shown_members(dir.path(), cwd, args),
+            members,
+            "{args:?} in {cwd}"
+        );
+    }
+
+    // A root that is a package itself is a member like the others, unless
+    // it says what a command there acts on.
+    let root = |extra: &str| {
+        dir.child("cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "delta"
+version = "0.1.0"
+
+[workspace]
+members = ["packages/*"]
+{extra}"#
+            ))
+            .unwrap();
+    };
+    root("");
+    for (cwd, args, members) in [
+        (".", &[][..], &["delta"][..]),
+        ("docs", &[], &["delta"]),
+        (
+            "packages/beta",
+            &["--manifest-path", "../../cabin.toml"],
+            &["delta"],
+        ),
+        ("packages/beta", &[], &["beta"]),
+        (".", &["--workspace"], &["alpha", "beta", "delta", "gamma"]),
+    ] {
+        assert_eq!(
+            shown_members(dir.path(), cwd, args),
+            members,
+            "{args:?} in {cwd}"
+        );
+    }
+    let package = || {
+        let mut command = cabin();
+        command
+            .current_dir(dir.path())
+            .args(["package", "--output-dir", "dist"]);
+        command.assert()
+    };
+    package().success();
+    dir.child("dist/delta-0.1.0.zip")
+        .assert(predicate::path::is_file());
+    cabin()
+        .current_dir(dir.path().join("docs"))
+        .args(["add", "example/embed@^1"])
+        .assert()
+        .success();
+    dir.child("cabin.toml")
+        .assert(predicate::str::contains("\"example/embed\" = \"^1\""));
+
+    root("default-members = [\"packages/alpha\"]\n");
+    assert_eq!(shown_members(dir.path(), ".", &[]), ["alpha"]);
+    package()
+        .failure()
+        .stderr(predicate::str::contains("--package <name>"));
+    write_three_member_workspace_no_default(dir.path());
+
+    // The description of the workspace does not depend on where it is
+    // asked for.
+    let metadata = |args: &[&str]| {
+        run_json(
+            cabin()
+                .current_dir(dir.path().join("packages/beta"))
+                .arg("metadata")
+                .args(args),
+        )
+    };
+    let from_member = metadata(&[]);
+    assert_eq!(from_member, metadata(&["--manifest-path", "cabin.toml"]));
+    assert_eq!(
+        from_member["workspace"]["selected_packages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
     );
-    let pkgs = json["packages"].as_array().unwrap();
-    assert_eq!(pkgs.len(), 1);
-    assert_eq!(pkgs[0]["name"], "beta");
+}
+
+/// A member that `--manifest-path` names is not cut off from a workspace
+/// that fails to load.
+#[test]
+fn a_named_member_reports_what_is_wrong_with_its_workspace() {
+    let dir = TempDir::new().unwrap();
+    write_three_member_workspace_no_default(dir.path());
+    for (root, problem) in [
+        (
+            "[workspace]\nmembers = [\"packages/*\"]\nmembrs = 1\n",
+            "membrs",
+        ),
+        (
+            "[workspace]\nmembers = [\"packages/*\", \"missing\"]\n",
+            "missing",
+        ),
+    ] {
+        dir.child("cabin.toml").write_str(root).unwrap();
+        cabin()
+            .args(["tree", "--manifest-path"])
+            .arg(dir.path().join("packages/beta/cabin.toml"))
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(problem));
+    }
+}
+
+/// `--manifest-path` stays the way past a root that discovery refuses.
+#[test]
+fn a_named_package_loads_alone_below_a_root_that_does_not_list_it() {
+    let dir = TempDir::new().unwrap();
+    write_three_member_workspace_no_default(dir.path());
+    dir.child("cabin.toml")
+        .write_str("[workspace]\nmembers = [\"packages/alpha\"]\n")
+        .unwrap();
+    cabin()
+        .current_dir(dir.path().join("packages/beta"))
+        .arg("tree")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("is not a member"));
+    assert_eq!(
+        shown_members(
+            dir.path(),
+            "packages/beta",
+            &["--manifest-path", "cabin.toml"]
+        ),
+        ["beta"]
+    );
+    // One another user could have planted, whether it parses or not.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o1777)).unwrap();
+        for planted in ["[workspace]\nmembers = [\"packages/*\"]\n", "[workspace"] {
+            dir.child("cabin.toml").write_str(planted).unwrap();
+            assert_eq!(
+                shown_members(
+                    dir.path(),
+                    "packages/beta",
+                    &["--manifest-path", "cabin.toml"]
+                ),
+                ["beta"]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_package_builds_from_its_source_directory() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "hello"
+version = "0.1.0"
+c-standard = "c11"
+cxx-standard = "c++17"
+
+[target.hello-c]
+type = "executable"
+sources = ["src/main.c"]
+
+[target.hello-cxx]
+type = "executable"
+sources = ["src/main.cc"]
+"#,
+        )
+        .unwrap();
+    dir.child("src/main.c")
+        .write_str("int main(void) { return 0; }\n")
+        .unwrap();
+    dir.child("src/main.cc").write_str(HELLO_MAIN_CC).unwrap();
+    cabin()
+        .current_dir(dir.path().join("src"))
+        .args(["build", "--build-dir", "../build"])
+        .assert()
+        .success();
 }
 
 /// With no `--manifest-path`, root discovery still finds the

@@ -233,14 +233,14 @@ pub enum WorkspaceError {
     UnclaimedPackage { package: PathBuf, root: PathBuf },
 
     #[error(
-        "workspace root {root} found above {path} is owned by a different user, hard-linked, world-writable, or a symlink (the manifest, its `.cabin/config.toml`, or their directories)",
+        "manifest {root} found above {path} is owned by a different user, hard-linked, world-writable, a symlink, or cannot be inspected (the manifest, its `.cabin/config.toml`, or their directories)",
         path = path.display(),
         root = root.display()
     )]
     #[diagnostic(
         code(cabin::workspace::untrusted_root),
         help(
-            "a discovered workspace root is only honored when it has the same owner as the package (or directory) it was found above, its directory and `.cabin/config.toml` (when present) share that owner, and none of them is a symlink or, on Unix, world-writable; pass `--manifest-path` to select a manifest explicitly"
+            "a discovered manifest is only honored when it has the same owner as the package (or directory) it was found above, its directory and `.cabin/config.toml` (when present) share that owner, and none of them is a symlink or, on Unix, world-writable; pass `--manifest-path` to select a manifest explicitly"
         )
     )]
     UntrustedWorkspaceRoot { path: PathBuf, root: PathBuf },

@@ -49,8 +49,9 @@ use only cached artifacts.
 
 `cabin.lock` lives next to the root manifest:
 
-- `cabin resolve --manifest-path app/cabin.toml` writes `app/cabin.lock`.
-- For workspace roots the lockfile sits beside the workspace root manifest, not inside any member
+- For a package outside any workspace, `cabin resolve --manifest-path app/cabin.toml` writes
+  `app/cabin.lock`.
+- In a workspace the lockfile sits beside the workspace root manifest, not inside any member
   directory.
 - The lockfile is *not* placed inside `--build-dir`.
 

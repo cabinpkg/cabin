@@ -17,7 +17,7 @@ use cabin_core::DependencyKind;
 use crate::cli::{
     ConfigSelectionArgs, ResolveFormat, WorkspaceSelectionArgs, build_selection_request,
     build_workspace_selection, compute_feature_resolution, lockfile_path_for,
-    read_optional_lockfile, resolve_invocation_manifest,
+    read_optional_lockfile, resolve_invocation,
 };
 
 /// Dependency-kind filter used by the `--kind` flag.
@@ -77,8 +77,9 @@ pub(crate) struct TreeArgs {
 }
 
 pub(crate) fn tree(args: &TreeArgs) -> Result<()> {
-    let manifest_path = resolve_invocation_manifest(args.manifest_path.as_deref())?;
-    let tree_selection = build_workspace_selection(&args.workspace_selection);
+    let invocation = resolve_invocation(args.manifest_path.as_deref())?;
+    let tree_selection = invocation.scope(build_workspace_selection(&args.workspace_selection))?;
+    let manifest_path = invocation.manifest_path;
     let crate::cli::workspace_prep::WorkspacePrep {
         active_patches,
         graph,

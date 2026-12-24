@@ -314,3 +314,38 @@ deps = ["acme/core"]
         "the consumer's contradicting workspace entry must stay inert: {lock}"
     );
 }
+
+#[test]
+fn a_member_packages_from_its_directory_like_the_selected_member() {
+    let ws = TempDir::new().unwrap();
+    write_workspace_root(ws.path(), "[workspace.dependencies]\nfmt = \"1\"");
+    write_member(
+        ws.path(),
+        "app",
+        "[dependencies]\nfmt = { workspace = true }",
+    );
+    write_member(ws.path(), "other", "");
+    let package = |cwd: &str, args: &[&str], dist: &str| {
+        cabin()
+            .current_dir(ws.path().join(cwd))
+            .arg("package")
+            .args(args)
+            .arg("--output-dir")
+            .arg(ws.path().join(dist))
+            .assert()
+    };
+    let archive = |dist: &str| fs::read(ws.path().join(dist).join("app-0.1.0.zip")).unwrap();
+    package(".", &["--package", "app"], "selected").success();
+    package("packages/app/src", &[], "inside").success();
+    package(
+        ".",
+        &["--manifest-path", "packages/app/cabin.toml"],
+        "named",
+    )
+    .success();
+    assert_eq!(archive("inside"), archive("selected"));
+    assert_eq!(archive("named"), archive("selected"));
+    package(".", &[], "none")
+        .failure()
+        .stderr(predicate::str::contains("--package <name>"));
+}

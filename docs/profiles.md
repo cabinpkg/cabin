@@ -401,8 +401,7 @@ when the directory is missing or holds no subdirectory, only files such as a `.g
 command that writes or removes outputs, `cabin clean` and `cabin clean --gc` included, refuses a
 build directory another workspace owns before doing so.  Symlinked and `..` spellings of either
 directory count as one.  The workspace is the directory of the root manifest the command loads, so
-a member loaded on its own with `--manifest-path member/cabin.toml` is another workspace, and an
-absolute `[paths] build-dir` in the user-level configuration serves only the first workspace that
+an absolute `[paths] build-dir` in the user-level configuration serves only the first workspace that
 builds into it.  Recording the owner takes the build-directory lock exclusively, so of two
 workspaces building into a new directory at once, one claims it and the other is refused.
 

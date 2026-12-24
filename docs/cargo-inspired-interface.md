@@ -33,8 +33,8 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 | [`cabin vendor`](vendoring-offline.md) | `cargo vendor` | Copies the locked registry closure into a file registry, from a local or an HTTP index |
 | `cabin package` | `cargo package` | Source-archive + canonical metadata |
 | `cabin publish` | `cargo publish` | Local file-registry publish; remote publish behind `-Z remote-registry` |
-| `cabin fmt` | `cargo fmt` | Formats workspace C/C++ sources with `clang-format` |
-| `cabin tidy` | `cargo clippy` | Lints workspace C/C++ sources with `run-clang-tidy` via `compile_commands.json`.  See [`tidy.md`](tidy.md). |
+| `cabin fmt` | `cargo fmt` | Formats the selected packages' C/C++ sources with `clang-format` |
+| `cabin tidy` | `cargo clippy` | Lints the selected packages' C/C++ sources with `run-clang-tidy` via `compile_commands.json`.  See [`tidy.md`](tidy.md). |
 | `cabin version` | `cargo version` | Prints Cabin's version; with `-v` adds release and OS fields when available. `cabin --version` keeps working as the concise framework spelling. |
 
 ### Flags / options

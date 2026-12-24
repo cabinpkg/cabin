@@ -333,20 +333,38 @@ version = "0.1.0"
 }
 
 /// Below a package its configuration decides which registry may learn a
-/// name, so `info` fails there like every command that reads it.
+/// name, so none does before the project is trusted, or while the
+/// package does not load.
 #[test]
-fn info_below_a_package_asks_no_registry() {
-    let releases = registry(&[("1.2.3", false, "")]);
+fn info_below_a_package_follows_its_configuration() {
+    let configured = registry(&[("1.2.3", false, "")]);
     let dir = TempDir::new().expect("tempdir");
     dir.child("cabin.toml")
         .write_str("[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
         .unwrap();
+    dir.child(".cabin/config.toml")
+        .write_str(&format!(
+            "[registry]\nindex-path = {}\n",
+            serde_json::to_string(configured.path()).unwrap()
+        ))
+        .unwrap();
     dir.child("src").create_dir_all().unwrap();
-    cabin()
-        .current_dir(dir.path().join("src"))
-        .args(["info", "example/mathlib", "--offline", "--index-path"])
-        .arg(releases.path())
-        .assert()
+    let info = |index: &[&std::ffi::OsStr]| {
+        cabin()
+            .current_dir(dir.path().join("src"))
+            .env_remove("CABIN_NO_CONFIG")
+            .args(["info", "example/mathlib", "--offline"])
+            .args(index)
+            .assert()
+    };
+    let named = ["--index-path".as_ref(), configured.path().as_os_str()];
+    info(&[])
+        .failure()
+        .stderr(predicate::str::contains("only for a project you trust"));
+    info(&named).success();
+
+    dir.child("cabin.toml").write_str("[package]\n").unwrap();
+    info(&named)
         .failure()
         .stderr(predicate::str::contains("cabin.toml"));
 }

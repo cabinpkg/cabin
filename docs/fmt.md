@@ -84,8 +84,8 @@ user-authored at all.
 | `--package <name>`, `-p <name>` | Format the named workspace package; repeat for multiple |
 | `--default-members` | Format `[workspace.default-members]` |
 
-Without any of these flags, `cabin fmt` formats the *current package*: the package the manifest
-discovery walk lands on, which is consistent with `cabin build`'s default behavior.
+Without any of these flags, `cabin fmt` formats what `cabin build` builds: the
+[workspace defaults](workspaces.md#default-behavior-with-no-flags).
 
 ## What gets formatted
 
