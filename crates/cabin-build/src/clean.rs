@@ -105,13 +105,13 @@ pub enum CleanError {
     #[error("refusing to clean root path {}", .0.display())]
     RootBuildDir(PathBuf),
 
-    #[error("refusing to clean home directory {}", .0.display())]
+    #[error("refusing to clean {}: it is or holds the home directory", .0.display())]
     HomeBuildDir(PathBuf),
 
-    #[error("refusing to clean workspace root {}; the build directory must point at a separate output directory", .0.display())]
+    #[error("refusing to clean {}: it is or holds the workspace root; the build directory must point at a separate output directory", .0.display())]
     WorkspaceRootBuildDir(PathBuf),
 
-    #[error("refusing to clean package source directory {}; the build directory must point at a separate output directory", .0.display())]
+    #[error("refusing to clean {}: it is or holds a package source directory; the build directory must point at a separate output directory", .0.display())]
     PackageRootBuildDir(PathBuf),
 
     #[error("refusing to clean build directory {} because it overlaps source file or directory {}", build_dir.display(), source_path.display())]
@@ -299,9 +299,9 @@ pub fn execute_clean(plan: &CleanPlan) -> Result<CleanReport, CleanError> {
 }
 
 /// Refuse a build directory that `cabin clean` - or a collection - must
-/// not remove from: an empty path, the root, the home directory, the
-/// workspace or a package root, a directory overlapping declared
-/// sources, or a symlink.
+/// not remove from: an empty path, the root, a directory that is or
+/// holds the home directory, the workspace root, or a package root, a
+/// directory overlapping declared sources, or a symlink.
 ///
 /// # Errors
 /// The matching [`CleanError`] safety-guard variant.
@@ -318,15 +318,15 @@ pub fn validate_safe_build_dir(
         return Err(CleanError::RootBuildDir(build_dir.to_path_buf()));
     }
     if let Some(home) = home_dir()
-        && same_path(build_dir, &home)
+        && holds(build_dir, &home)
     {
         return Err(CleanError::HomeBuildDir(build_dir.to_path_buf()));
     }
-    if same_path(build_dir, workspace_root) {
+    if holds(build_dir, workspace_root) {
         return Err(CleanError::WorkspaceRootBuildDir(build_dir.to_path_buf()));
     }
     for root in package_roots {
-        if same_path(build_dir, root) {
+        if holds(build_dir, root) {
             return Err(CleanError::PackageRootBuildDir(build_dir.to_path_buf()));
         }
     }
@@ -338,7 +338,8 @@ pub fn validate_safe_build_dir(
             });
         }
     }
-    if let Ok(meta) = std::fs::symlink_metadata(build_dir)
+    // Rebuilt from its components: `link/` names the link's target.
+    if let Ok(meta) = std::fs::symlink_metadata(build_dir.components().collect::<PathBuf>())
         && meta.file_type().is_symlink()
     {
         return Err(CleanError::SymlinkBuildDir(build_dir.to_path_buf()));
@@ -346,19 +347,16 @@ pub fn validate_safe_build_dir(
     Ok(())
 }
 
-/// Equality test for paths that tolerates symlink-only spelling
-/// differences (e.g. macOS exposes `/tmp/foo` as `/private/tmp/foo`).
-/// Falls back to literal equality when canonicalization fails so a
-/// non-existent build dir still matches a non-existent workspace
-/// root entered by the same path string.
-fn same_path(a: &Path, b: &Path) -> bool {
-    if a == b {
-        return true;
-    }
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(ca), Ok(cb)) => ca == cb,
-        _ => false,
-    }
+/// Whether `path` is `dir` or lies below it, as written or as the two
+/// canonicalize, so that symlink-only spelling differences (macOS
+/// exposes `/tmp/foo` as `/private/tmp/foo`) do not hide it.  A path
+/// that cannot be canonicalized is compared as written only.
+fn holds(dir: &Path, path: &Path) -> bool {
+    path.starts_with(dir)
+        || matches!(
+            (cabin_fs::canonicalize(dir), cabin_fs::canonicalize(path)),
+            (Ok(dir), Ok(path)) if path.starts_with(&dir)
+        )
 }
 
 /// Refuse `dir`, or a directory between `build_dir` and `dir`, that is
@@ -392,26 +390,7 @@ fn is_within(candidate: &Path, base: &Path) -> bool {
 }
 
 fn overlaps_source_path(build_dir: &Path, source_path: &Path) -> bool {
-    if build_dir.starts_with(source_path) || source_path.starts_with(build_dir) {
-        return true;
-    }
-    // The literal check above misses when the two paths reach the same
-    // location by different spellings - most visibly on Windows, where a
-    // build dir taken from the cwd may carry an 8.3 short name
-    // (`RUNNER~1`) while the manifest-derived source paths are long-name
-    // canonical (`runneradmin`), and on macOS where `/tmp` resolves to
-    // `/private/tmp`.  Canonicalize both through the project's single
-    // canonical-path boundary and re-test containment, so `cabin clean`
-    // still refuses a build dir that holds source files.  Falls back to
-    // "no overlap" when either side cannot be canonicalized (e.g. the
-    // build dir does not exist - there is nothing to protect there).
-    match (
-        cabin_fs::canonicalize(build_dir),
-        cabin_fs::canonicalize(source_path),
-    ) {
-        (Ok(cb), Ok(cs)) => cb.starts_with(&cs) || cs.starts_with(&cb),
-        _ => false,
-    }
+    holds(build_dir, source_path) || holds(source_path, build_dir)
 }
 
 /// Platform home directory for the destructive-operation guard.
@@ -691,6 +670,50 @@ mod tests {
     }
 
     #[test]
+    fn rejects_build_dir_above_the_workspace_or_a_package() {
+        let tmp = TempDir::new().unwrap();
+        let workspace = tmp.child("outer/ws");
+        let package = tmp.child("libs/pkg");
+        workspace.create_dir_all().unwrap();
+        package.create_dir_all().unwrap();
+        let outer = tmp.child("outer");
+        let err = validate_safe_build_dir(outer.path(), workspace.path(), &[], &[]).unwrap_err();
+        assert_matches!(err, CleanError::WorkspaceRootBuildDir(_));
+        let packages = [package.to_path_buf()];
+        let libs = tmp.child("libs");
+        let err =
+            validate_safe_build_dir(libs.path(), workspace.path(), &packages, &[]).unwrap_err();
+        assert_matches!(err, CleanError::PackageRootBuildDir(_));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_linked_spelling_of_a_directory_above_the_workspace() {
+        let tmp = TempDir::new().unwrap();
+        let workspace = tmp.child("outer/ws");
+        workspace.create_dir_all().unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(tmp.child("outer").path(), &link).unwrap();
+        let err = validate_safe_build_dir(&link, workspace.path(), &[], &[]).unwrap_err();
+        assert_matches!(err, CleanError::WorkspaceRootBuildDir(_));
+    }
+
+    #[test]
+    fn rejects_build_dir_above_the_home_directory() {
+        // Only the check runs: nothing is listed or removed.  A home
+        // directly below the root is refused as the root instead.
+        let Some(above) = home_dir().and_then(|home| Some(home.parent()?.to_path_buf())) else {
+            return;
+        };
+        if above.parent().is_none() {
+            return;
+        }
+        let workspace = TempDir::new().unwrap();
+        let err = validate_safe_build_dir(&above, workspace.path(), &[], &[]).unwrap_err();
+        assert_matches!(err, CleanError::HomeBuildDir(_));
+    }
+
+    #[test]
     fn rejects_build_dir_that_contains_source_path() {
         let tmp = TempDir::new().unwrap();
         let build_dir = tmp.child("pkg/src");
@@ -868,8 +891,10 @@ mod tests {
             .unwrap();
         let link = tmp.child("link");
         std::os::unix::fs::symlink(target.path(), link.path()).unwrap();
-        let err = plan_clean(&req(link.path(), tmp.path(), CleanScope::Whole)).unwrap_err();
-        assert_matches!(err, CleanError::SymlinkBuildDir(_));
+        for spelling in [link.to_path_buf(), link.join(""), link.join(".")] {
+            let err = plan_clean(&req(&spelling, tmp.path(), CleanScope::Whole)).unwrap_err();
+            assert_matches!(err, CleanError::SymlinkBuildDir(_));
+        }
         // Narrowing to one triple's tree still checks the build dir,
         // `.targets`, and the triple's own directory.
         let x86 = cabin_core::TargetPlatform::from_triple("x86_64-pc-linux-gnu").unwrap();
