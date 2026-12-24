@@ -1217,6 +1217,10 @@ proof fn lemma_dyndep_is_input(edge: LoweredAction, bindings: Seq<(Variable, Str
 /// the file's variables and `$out` hold, so also for those Ninja has. A
 /// `dyndep` an edge binds is an input of that edge.
 ///
+/// Where the planner placed the object of a source in the archive or link
+/// of its target, the edges do too: one makes the object from that source,
+/// and the target's takes it in.
+///
 /// Not part of this: that two spellings Ninja takes for one file, such as
 /// `o` and `./o`, are not both written, and that an edge names each
 /// default output.
@@ -1247,6 +1251,8 @@ spec fn whole<Q, R>(
             ==> #[trigger] table::edge_runs(edges[i], bindings[i], graph.dialect, table::table(rules), quoted, env, output)
         &&& forall|i: int, env: spec_fn(Seq<char>) -> Seq<char>| 0 <= i < edges.len() && env(pipe_name()) == seq!['|']
             ==> #[trigger] dyndep_is_input(statement_of(edges[i], bindings[i]), env)
+        &&& placements_written(graph.actions@, edges)
+        &&& target_paths_written(graph.actions@, edges)
         &&& writes_apart(graph.actions@, edges)
     }
 }
@@ -1295,6 +1301,8 @@ proof fn lemma_whole<Q, R>(
         exists|edges: Seq<LoweredAction>, bindings: Seq<Seq<(Variable, String)>>| {
             &&& #[trigger] graph_edges(graph, runner, host, shell, request, graph.actions@, edges, bindings)
             &&& reads_as_statements(body, edges, bindings)
+            &&& placements_written(graph.actions@, edges)
+            &&& target_paths_written(graph.actions@, edges)
             &&& writes_apart(graph.actions@, edges)
         },
         text == start + body + default_text(texts(graph.default_outputs@)),
@@ -1315,6 +1323,8 @@ proof fn lemma_whole<Q, R>(
     hide(file::read_file);
     hide(file::in_order);
     hide(file::variables);
+    hide(placements_written);
+    hide(target_paths_written);
     hide(writes_apart);
     hide(reads_as_statements);
     hide(default_text);
@@ -1327,6 +1337,8 @@ proof fn lemma_whole<Q, R>(
     let (edges, bindings) = choose|edges: Seq<LoweredAction>, bindings: Seq<Seq<(Variable, String)>>| {
         &&& #[trigger] graph_edges(graph, runner, host, shell, request, actions, edges, bindings)
         &&& reads_as_statements(body, edges, bindings)
+        &&& placements_written(actions, edges)
+        &&& target_paths_written(actions, edges)
         &&& writes_apart(actions, edges)
     };
     let rules = table::every(graph.dialect, assembles, modules, by_line, quoted);
