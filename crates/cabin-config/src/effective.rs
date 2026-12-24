@@ -105,6 +105,33 @@ impl EffectiveConfig {
         };
         inside || self.trusts_project(root)
     }
+
+    /// The directory to use for `dir`, a `cache-dir` that the config of
+    /// the project at `root` chose: `dir` when the user trusts the
+    /// project, else `dir` without its `..` components when that lies
+    /// under `root` and below it runs through no symlink and only
+    /// portable names, and `None` otherwise.  `root` is canonical.
+    ///
+    /// Outside Verus: the answer rests on what `symlink_metadata` says,
+    /// and [`component_portability`](cabin_fs::path::component_portability)
+    /// holds the name rule, the spellings of git's directory included.
+    pub fn project_cache_dir(
+        &self,
+        root: &std::path::Path,
+        dir: &std::path::Path,
+    ) -> Option<std::path::PathBuf> {
+        if self.trusts_project(root) {
+            return Some(dir.to_path_buf());
+        }
+        let plain = cabin_fs::without_dot_dots(dir);
+        let portable = plain.strip_prefix(root).ok()?.components().all(|part| {
+            part.as_os_str()
+                .to_str()
+                .is_some_and(|name| cabin_fs::path::component_portability(name).is_none())
+        });
+        (portable && matches!(cabin_fs::first_symlink_below(root, &plain), Ok(None)))
+            .then_some(plain)
+    }
 }
 
 /// `[term]` view, after merging.
@@ -471,6 +498,40 @@ mod tests {
         assert_eq!(cache.value, Utf8PathBuf::from("user-cache"));
         let build_dir = effective.paths.build_dir.expect("workspace build-dir kept");
         assert_eq!(build_dir.source, ConfigSource::Workspace);
+    }
+
+    #[test]
+    fn an_untrusted_project_keeps_its_cache_dir_inside_itself() {
+        let tmp = assert_fs::TempDir::new().unwrap();
+        let root = cabin_fs::canonicalize(tmp.path()).unwrap().join("ws");
+        std::fs::create_dir_all(root.join(".cabin")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(tmp.path(), root.join("link")).unwrap();
+        let untrusted = EffectiveConfig::default();
+        let cache = |dir: &str| untrusted.project_cache_dir(&root, &root.join(dir));
+
+        assert_eq!(cache(".cabin/cache"), Some(root.join(".cabin/cache")));
+        assert_eq!(cache(".cabin/../cache"), Some(root.join("cache")));
+        assert_eq!(cache(".cabin/../../cache"), None);
+        assert_eq!(cache("../cache"), None);
+        assert_eq!(cache(".cabin/../.git/modules"), None);
+        assert_eq!(cache(".GIT/x"), None);
+        assert_eq!(cache("GIT~1/x"), None);
+        #[cfg(unix)]
+        {
+            assert_eq!(cache("link"), None);
+            assert_eq!(cache("link/cache"), None);
+            assert_eq!(cache("new/../link"), None);
+        }
+
+        let trusted = EffectiveConfig {
+            trusted_projects: vec![Utf8PathBuf::from_path_buf(root.clone()).unwrap()],
+            ..EffectiveConfig::default()
+        };
+        assert_eq!(
+            trusted.project_cache_dir(&root, &root.join("../cache")),
+            Some(root.join("../cache"))
+        );
     }
 
     #[test]

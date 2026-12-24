@@ -150,6 +150,21 @@ The default on a Unix-like system with no overrides is `~/.cache/cabin/`.  The c
 across projects on the same machine - content is checksum-addressed, so identical downloads
 materialize at the same on-disk path regardless of which project triggered them.
 
+Cabin creates, reads, and writes no cache entry through a symlink below the cache directory, in
+any cache, your own included: the `sha256` directories, each archive and source tree, and its `.ok`
+and `.lock` files.  It fails instead.  To keep part of a cache on another disk, put the whole cache
+there with `--cache-dir`, `CABIN_CACHE_DIR`, or `CABIN_CACHE_HOME`.  Links inside an extracted
+source tree are not checked.
+
+Cabin removes each `..` from the cache directory's path together with the name before it, and uses
+the result.  The directory itself may be a link, or be reached through one, with one exception.  If
+the path passes through the workspace root, or, for a relative `--cache-dir`, `CABIN_CACHE_DIR`, or
+`CABIN_CACHE_HOME`, through the current directory, then nothing below that may be a symlink.
+`cabin publish` verifies packages from a temporary directory and fetches upstream archives for them
+outside any workspace, so only the current-directory rule applies to the cache it uses.  A project's
+own config needs [`[trust]`](config.md#trust) for some
+directories ([`[paths]`](config.md#paths)).
+
 ## `cabin fetch` workflow
 
 ```sh

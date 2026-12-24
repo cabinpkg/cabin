@@ -406,6 +406,7 @@ pub(super) fn fetch(args: &FetchArgs, reporter: Reporter) -> Result<()> {
         resolved_index_source.as_ref(),
         &effective_config,
         resolved_cache_dir.as_ref(),
+        &initial_graph.root_dir,
         offline,
         args.locked,
         args.frozen,
@@ -424,7 +425,7 @@ pub(super) fn fetch(args: &FetchArgs, reporter: Reporter) -> Result<()> {
             .upstream_mirrors
             .as_ref()
             .map_or(&[], |mirrors| mirrors.value.as_slice()),
-        cache_dir: &inputs.cache_dir,
+        cache: &inputs.cache,
         reporter,
         seed: &seed,
         patched_names: &patched_names,
@@ -917,7 +918,7 @@ pub(crate) struct ArtifactPipelineRequest<'a> {
     /// `[upstream] mirrors` from config, asked for an upstream archive
     /// before its URL.
     pub(crate) upstream_mirrors: &'a [String],
-    pub(crate) cache_dir: &'a Path,
+    pub(crate) cache: &'a ArtifactCache,
     pub(crate) reporter: Reporter,
     /// The pre-resolution seed computed over `initial_graph` with
     /// the same patches and dev activation as the fields below - the
@@ -1138,10 +1139,9 @@ pub(crate) fn run_artifact_pipeline(
     }
 
     let plan = build_fetch_plan(&output, &index, &access, &new_lockfile, request)?;
-    let cache = ArtifactCache::new(request.cache_dir);
     let result = cabin_artifact::fetch(
         &plan,
-        &cache,
+        request.cache,
         FetchOptions {
             frozen: request.policy.frozen(),
             upstream_archives: request.vendor,

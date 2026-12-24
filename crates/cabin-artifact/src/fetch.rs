@@ -187,11 +187,13 @@ fn fetch_one(
 ) -> Result<FetchedPackage, ArtifactError> {
     let hex = entry.checksum.hex();
     let archive_path = cache.archive_path(hex);
+    cache.check_links(&archive_path)?;
     ensure_archive(entry, &archive_path, hex, options.frozen)?;
     let mut upstream_archive = None;
     let (source_dir, license) = match &entry.upstream {
         None => {
             let source_dir = cache.source_dir(hex);
+            cache.check_links(&source_dir)?;
             let package = ensure_source(entry, &source_dir, options.frozen, |dest| {
                 extract::extract_zip(&archive_path, dest)
             })?;
@@ -209,6 +211,7 @@ fn fetch_one(
         }
         Some(upstream) => {
             let source_dir = cache.recipe_dir(hex);
+            cache.check_links(&source_dir)?;
             let package = ensure_source(entry, &source_dir, options.frozen, |dest| {
                 rebuild_recipe(entry, upstream, cache, &archive_path, dest)
             })?;
@@ -471,6 +474,7 @@ fn ensure_upstream(
     frozen: bool,
 ) -> Result<PathBuf, ArtifactError> {
     let cached = cache.upstream_path(upstream);
+    cache.check_links(&cached)?;
     if upstream_cached(&cached, upstream)? {
         return Ok(cached);
     }
@@ -647,9 +651,12 @@ pub fn fetch_upstreams(
         let entry = cache.upstream_path(upstream);
         let cached = match held.get(&entry).copied() {
             Some(cached) => Ok(cached),
-            None => upstream_cached(&entry, upstream).inspect(|cached| {
-                held.insert(entry.clone(), *cached);
-            }),
+            None => cache
+                .check_links(&entry)
+                .and_then(|()| upstream_cached(&entry, upstream))
+                .inspect(|cached| {
+                    held.insert(entry.clone(), *cached);
+                }),
         };
         if matches!(cached, Ok(false)) {
             let host = upstream.url().host_str();
@@ -663,30 +670,7 @@ pub fn fetch_upstreams(
         // What its lane makes of a request replaces this.
         results.push(cached.map(|_| None));
     }
-    let lanes: Vec<_> = lanes.into_values().collect();
-    let workers = UPSTREAM_DOWNLOADS.min(lanes.len());
-    let lanes = Mutex::new(lanes);
-    let take = || lanes.lock().unwrap_or_else(PoisonError::into_inner).pop();
-    let downloaded = Mutex::new(Vec::new());
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                while let Some(lane) = take() {
-                    for request in lane {
-                        let result = fill(request);
-                        downloaded
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .push((request, result));
-                    }
-                }
-            });
-        }
-    });
-    for (request, result) in downloaded
-        .into_inner()
-        .unwrap_or_else(PoisonError::into_inner)
-    {
+    for (request, result) in run_lanes(lanes.into_values().collect(), fill) {
         results[request] = result;
     }
     requests
@@ -694,6 +678,30 @@ pub fn fetch_upstreams(
         .zip(results)
         .map(|(packages, result)| UpstreamOutcome { packages, result })
         .collect()
+}
+
+/// Run the requests of `lanes` through `fill`, up to
+/// [`UPSTREAM_DOWNLOADS`] lanes at once and each lane one at a time.
+fn run_lanes<T: Send>(lanes: Vec<Vec<usize>>, fill: impl Fn(usize) -> T + Sync) -> Vec<(usize, T)> {
+    let workers = UPSTREAM_DOWNLOADS.min(lanes.len());
+    let lanes = Mutex::new(lanes);
+    let take = || lanes.lock().unwrap_or_else(PoisonError::into_inner).pop();
+    let done = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some(lane) = take() {
+                    for request in lane {
+                        let result = fill(request);
+                        done.lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push((request, result));
+                    }
+                }
+            });
+        }
+    });
+    done.into_inner().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Write the upstream archive to `staging`: the file registry's copy
@@ -1533,6 +1541,45 @@ version = "{version}"
         // The verified archive itself is still cached: only the
         // extraction failed.
         assert!(cache.archive_path(&hex).is_file());
+    }
+
+    /// A plan for one `fmt` archive below `dir`, and its digest.
+    #[cfg(unix)]
+    fn fmt_plan(dir: &TempDir) -> (FetchPlan, String) {
+        let archive = dir.child("archives/fmt.zip");
+        let hex = write_archive(&archive, &[("cabin.toml", &manifest("fmt", "10.2.1"))]);
+        let plan = FetchPlan {
+            entries: vec![FetchEntry {
+                name: pkg("fmt"),
+                version: ver("10.2.1"),
+                checksum: cabin_core::Checksum::parse(&format!("sha256:{hex}")).unwrap(),
+                source: local(dir, &archive),
+                upstream: None,
+            }],
+        };
+        (plan, hex)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_cache_entry_is_used_through_a_link() {
+        for entry in ["archives", "sources/sha256", "marker"] {
+            let dir = TempDir::new().unwrap();
+            let (plan, hex) = fmt_plan(&dir);
+            let elsewhere = dir.child("elsewhere");
+            elsewhere.create_dir_all().unwrap();
+            let link = match entry {
+                "marker" => extraction_marker_path(&cache_root(dir.path()).source_dir(&hex)),
+                _ => dir.path().join("cache").join(entry),
+            };
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(elsewhere.path(), &link).unwrap();
+
+            let cache = cache_root(dir.path());
+            let err = fetch(&plan, &cache, FetchOptions::default()).unwrap_err();
+            assert_matches!(err, ArtifactError::LinkInCache { path } if path == link);
+            assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+        }
     }
 
     /// A tree another process completes while this one builds it, as

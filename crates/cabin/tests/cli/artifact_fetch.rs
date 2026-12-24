@@ -1468,3 +1468,168 @@ int main() { return answer() == 42 && two() == 2 ? 0 : 1; }
             "is not a file inside the registry root",
         ));
 }
+
+/// An app whose own checkout holds the `fmt` index it fetches from.
+fn write_app_with_index(dir: &Path) {
+    write_app_using_fmt(dir, Some(APP_MAIN));
+    let index = dir.join("app/index");
+    let hex = make_archive(&index.join("archives/fmt.zip"), &fmt_archive_entries());
+    write_index_entry(&index, "fmt", "10.2.1", "{}", &hex, "archives/fmt.zip");
+}
+
+#[test]
+fn a_project_config_names_an_outside_cache_only_when_trusted() {
+    let dir = TempDir::new().unwrap();
+    write_app_with_index(dir.path());
+    let config = dir.path().join("app/.cabin/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let fetch = |cache_dir: &str| {
+        fs::write(
+            &config,
+            format!(
+                "[registry]\nindex-path = \"../index\"\n[paths]\ncache-dir = \"{cache_dir}\"\n"
+            ),
+        )
+        .unwrap();
+        let mut cmd = cabin_with_config();
+        cmd.args(["fetch", "--manifest-path"])
+            .arg(dir.path().join("app/cabin.toml"));
+        cmd.assert()
+    };
+
+    fetch("../../outside")
+        .failure()
+        .stderr(predicate::str::contains("[trust] projects"));
+    assert!(!dir.path().join("outside").exists());
+
+    fetch("cache").success();
+    assert!(dir.path().join("app/.cabin/cache/sources").is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_cache_dir_is_refused() {
+    let dir = TempDir::new().unwrap();
+    // The workspace is a subdirectory of the checkout the command runs in.
+    let repo = fs::canonicalize(dir.path()).unwrap().join("repo");
+    write_app_with_index(&repo);
+    let elsewhere = dir.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, repo.join(".cache")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, repo.join("app/.cache")).unwrap();
+
+    let fetch = || {
+        let mut cmd = cabin();
+        cmd.args(["fetch", "--manifest-path", "app/cabin.toml"])
+            .args(["--index-path", "app/index"])
+            .current_dir(&repo);
+        cmd
+    };
+    let mut at_the_root = fetch();
+    at_the_root.env("CABIN_CACHE_DIR", ".cache");
+    let mut in_the_workspace = fetch();
+    in_the_workspace
+        .arg("--cache-dir")
+        .arg(repo.join("app/.cache"));
+    let mut in_the_cache_home = fetch();
+    in_the_cache_home.env("CABIN_CACHE_HOME", ".cache");
+    for mut cmd in [at_the_root, in_the_workspace, in_the_cache_home] {
+        cmd.assert().failure().stderr(predicate::str::contains(
+            "refusing to use the cache through symlink",
+        ));
+    }
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_cache_dir_that_is_checked_is_the_one_used() {
+    let dir = TempDir::new().unwrap();
+    write_app_with_index(dir.path());
+    let app = dir.path().join("app");
+    let elsewhere = dir.path().join("elsewhere/far");
+    fs::create_dir_all(elsewhere.join("below")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.join("below"), app.join("link")).unwrap();
+
+    for (given, used) in [
+        ("link/../cache", app.join("cache")),
+        ("link/../../cache", dir.path().join("cache")),
+    ] {
+        cabin()
+            .args(["fetch", "--index-path", "index", "--cache-dir", given])
+            .current_dir(&app)
+            .assert()
+            .success();
+        assert!(used.join("sources").is_dir(), "{given}");
+    }
+
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 1);
+    assert_eq!(
+        fs::read_dir(dir.path().join("elsewhere")).unwrap().count(),
+        1
+    );
+}
+
+/// Outside the checkout a user may link the cache directory, though
+/// nothing below it.
+#[cfg(unix)]
+#[test]
+fn a_users_cache_may_be_a_symlink_but_hold_none() {
+    let dir = TempDir::new().unwrap();
+    write_app_with_index(dir.path());
+    let real = dir.path().join("real");
+    let cache = fs::canonicalize(dir.path()).unwrap().join("cache");
+    fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &cache).unwrap();
+    // Run from the directory that holds the link: an absolute value is
+    // not measured against the current directory.
+    let fetch = || {
+        let mut cmd = cabin();
+        cmd.args(["fetch", "--manifest-path", "app/cabin.toml"])
+            .args(["--index-path", "app/index", "--cache-dir"])
+            .arg(&cache)
+            .current_dir(fs::canonicalize(dir.path()).unwrap());
+        cmd.assert()
+    };
+
+    fetch().success();
+    assert!(real.join("sources").is_dir());
+
+    let moved = dir.path().join("moved");
+    fs::rename(real.join("sources"), &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, real.join("sources")).unwrap();
+    fetch()
+        .failure()
+        .stderr(predicate::str::contains("CABIN_CACHE_HOME"));
+}
+
+/// The workspace root is recognized under any spelling of it.
+#[cfg(unix)]
+#[test]
+fn a_cache_dir_spelled_through_a_linked_parent_is_checked() {
+    let dir = TempDir::new().unwrap();
+    let real = fs::canonicalize(dir.path()).unwrap().join("real");
+    write_app_with_index(&real);
+    let alias = real.with_file_name("alias");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let elsewhere = dir.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, real.join("app/.cache")).unwrap();
+
+    let fetch = |cache: &str| {
+        let mut cmd = cabin();
+        cmd.args(["fetch", "--manifest-path"])
+            .arg(real.join("app/cabin.toml"))
+            .args(["--index-path"])
+            .arg(real.join("app/index"))
+            .arg("--cache-dir")
+            .arg(alias.join("app").join(cache));
+        cmd.assert()
+    };
+
+    fetch(".cache").failure().stderr(predicate::str::contains(
+        "refusing to use the cache through symlink",
+    ));
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+    fetch("plain").success();
+}

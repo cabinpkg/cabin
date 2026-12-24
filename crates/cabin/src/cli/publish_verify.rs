@@ -361,10 +361,11 @@ pub(super) fn fetch_upstreams(
         return Ok(());
     }
     let config = super::config::load_user_config()?;
-    let cache_dir = match super::config::resolve_cache_dir(None, &config) {
-        Some((path, _)) => path,
-        None => super::user_cache_dir()?,
-    };
+    let cache = super::config::artifact_cache(
+        &config,
+        super::config::resolve_cache_dir(None, &config).as_ref(),
+        None,
+    )?;
     let download = (!super::config::effective_offline(false)?).then(|| {
         super::resolve::upstream_download(
             config
@@ -375,11 +376,7 @@ pub(super) fn fetch_upstreams(
         )
     });
     reporter.status("Fetching", format_args!("the ports' upstream archives"));
-    let outcomes = cabin_artifact::fetch_upstreams(
-        &ports,
-        &cabin_artifact::ArtifactCache::new(cache_dir),
-        download.as_deref(),
-    );
+    let outcomes = cabin_artifact::fetch_upstreams(&ports, &cache, download.as_deref());
     let (mut downloaded, mut cached, mut bytes) = (0_usize, 0_usize, 0_u64);
     let mut problems = BTreeMap::new();
     for outcome in outcomes {

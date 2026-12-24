@@ -196,6 +196,13 @@ pub enum ArtifactError {
         source: crate::recipe::RecipeError,
     },
 
+    #[error(
+        "refusing to use the cache through symlink `{}`; remove the link, or put the whole cache \
+         elsewhere with `--cache-dir`, `CABIN_CACHE_DIR`, or `CABIN_CACHE_HOME`",
+        escape(&path.display().to_string())
+    )]
+    LinkInCache { path: PathBuf },
+
     #[error("failed to read {}", escape(&path.display().to_string()))]
     Io {
         path: PathBuf,
