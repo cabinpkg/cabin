@@ -14,7 +14,6 @@ use anyhow::{Context, Result, bail};
 use cabin_core::{
     DependencySource, Features, PackageName, Requirement, StandardsMetadata, escape_control_chars,
 };
-use cabin_workspace::selection::{PackageSelection, SelectionMode};
 use clap::Args;
 use semver::VersionReq;
 
@@ -86,30 +85,18 @@ pub(crate) fn info(args: &InfoArgs, reporter: Reporter) -> Result<()> {
     let workspace = if args.manifest_path.is_some() || manifest.is_file() {
         let mut workspace = super::workspace_prep::load_workspace_and_patches(&manifest, false)?;
         if workspace.graph.index_of(name.as_str()).is_none() {
-            // The path dependencies of tests are local too.  Commands run
-            // while one of those does not load, so that is an error only
-            // for a name a package declares.  Until it loads, what the
-            // others depend on by path is not known to be local.
+            // The path dependencies of tests are local too.  That they do
+            // not load is an error only for a name a package declares.
             let declared = workspace
                 .graph
                 .packages
                 .iter()
                 .flat_map(|loaded| &loaded.package.dependencies)
                 .any(|dep| dep.name == name && matches!(dep.source, DependencySource::Path(_)));
-            let all = PackageSelection {
-                mode: SelectionMode::WholeWorkspace,
-                exclude: Vec::new(),
-            };
-            match super::workspace_prep::probe_workspace(
-                &manifest,
-                workspace.graph.clone(),
-                &all,
-                &workspace.active_patches.workspace_sources(),
-                true,
-            ) {
-                Ok((graph, _)) => workspace.graph = graph,
-                Err(err) if declared => return Err(err),
-                Err(_) => {}
+            if let Err(err) = workspace.load_dev_paths(&manifest)
+                && declared
+            {
+                return Err(err);
             }
         }
         Some(workspace)

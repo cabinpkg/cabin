@@ -412,24 +412,6 @@ fn add_bare_registry_name_is_rejected_with_the_scoped_explanation() {
     );
 }
 
-/// `cabin add` never queries the registry, so a scoped dependency
-/// without `@<REQ>` has no version to write and fails with that
-/// explanation.
-#[test]
-fn add_scoped_registry_dependency_requires_a_requirement() {
-    let dir = package_dir();
-    let manifest = dir.path().join("cabin.toml");
-    cabin()
-        .args(["add", "fmtlib/fmt", "--manifest-path"])
-        .arg(&manifest)
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("specify a version requirement"));
-
-    let body = fs::read_to_string(&manifest).unwrap();
-    assert!(!body.contains("fmtlib"), "manifest changed:\n{body}");
-}
-
 /// The requirement is validated the same lenient way the manifest
 /// parser reads it, so a spec `cabin add` accepts also resolves.
 #[test]
@@ -673,4 +655,319 @@ fn add_default_features_conflicts_with_no_default_features() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("cannot be used with"));
+}
+
+/// Without a requirement, a dependency nothing local declares gets the
+/// newest release the index offers, written as a caret requirement.
+#[test]
+fn add_writes_the_newest_release_of_the_index() {
+    let dir = package_dir();
+    let manifest = dir.path().join("cabin.toml");
+    for (versions, written) in [
+        (
+            &[
+                ("1.2.3", false),
+                ("1.10.0", false),
+                ("1.11.0", true),
+                ("2.0.0-rc.1", false),
+            ][..],
+            Some("1.10.0"),
+        ),
+        (&[("0.3.0", false), ("0.3.1", false)], Some("0.3.1")),
+        (
+            &[("1.0.0-alpha.2", false), ("1.0.0-alpha.10", false)],
+            Some("1.0.0-alpha.10"),
+        ),
+        (&[("1.0.0", true)], None),
+    ] {
+        let versions: Vec<_> = versions
+            .iter()
+            .map(|&(version, yanked)| (version, yanked, ""))
+            .collect();
+        let registry = super::info_cmd::registry(&versions);
+        let server = super::sparse_http::TestServer::serve(registry.path().to_path_buf());
+        fs::write(&manifest, PACKAGE_MANIFEST).unwrap();
+        let add = |spec: &str| {
+            cabin()
+                .current_dir(dir.path())
+                .args(["add", spec, "--index-url", server.url()])
+                .assert()
+        };
+        let lookup = ["/config.json", "/packages/example/mathlib.json"];
+        let after = |added: &str| format!("{PACKAGE_MANIFEST}{added}");
+        if let Some(version) = written {
+            let added = format!("\n[dependencies]\n\"example/mathlib\" = \"{version}\"\n");
+            // The second run finds the entry and asks nobody.
+            for _ in 0..2 {
+                add("example/mathlib")
+                    .success()
+                    .stdout(predicate::str::contains(format!(
+                        "Adding example/mathlib@{version} to dependencies"
+                    )));
+                assert_eq!(fs::read_to_string(&manifest).unwrap(), after(&added));
+            }
+            assert_eq!(server.requests(), lookup);
+            add("example/mathlib@ ^1 ").success();
+            assert!(
+                fs::read_to_string(&manifest)
+                    .unwrap()
+                    .contains("\"example/mathlib\" = \"^1\"")
+            );
+            assert_eq!(server.requests(), lookup, "a requirement needs no lookup");
+        } else {
+            add("example/mathlib")
+                .failure()
+                .stderr(predicate::str::contains("that is not yanked"));
+            assert_eq!(server.requests(), lookup);
+            add("example/nope")
+                .failure()
+                .stderr(predicate::str::contains("`example/nope` is not in"));
+            assert_eq!(fs::read_to_string(&manifest).unwrap(), PACKAGE_MANIFEST);
+        }
+    }
+
+    // A patch replaces a release in a build and does not decide which
+    // one the manifest asks for, nor which features that one has.
+    dir.child("fork/cabin.toml")
+        .write_str("[package]\nname = \"example/mathlib\"\nversion = \"0.9.0\"\n")
+        .unwrap();
+    let before =
+        format!("{PACKAGE_MANIFEST}\n[patch]\n\"example/mathlib\" = {{ path = \"fork\" }}\n");
+    let registry = super::info_cmd::registry(&[(
+        "1.0.0",
+        false,
+        r#", "features": { "default": [], "features": { "simd": [] } }"#,
+    )]);
+    let add = |features: &str| {
+        fs::write(&manifest, &before).unwrap();
+        cabin()
+            .current_dir(dir.path())
+            .args(["add", "example/mathlib", "--offline", "--index-path"])
+            .arg(registry.path())
+            .args(["--features", features])
+            .assert()
+    };
+    add("simd,default").success();
+    let after = fs::read_to_string(&manifest).unwrap();
+    let entry = r#""example/mathlib" = { version = "1.0.0", features = ["simd", "default"] }"#;
+    assert!(after.contains(entry), "{after}");
+    add("simd,slow").failure().stderr(predicate::str::contains(
+        "`example/mathlib` has no feature `slow`; it has `simd`",
+    ));
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), before);
+}
+
+/// What the workspace says about a name comes before any index: this
+/// manifest's tables, the shared table, then the members.
+#[test]
+fn add_reuses_the_source_the_workspace_gives_a_name() {
+    let dir = TempDir::new().expect("tempdir");
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[workspace]
+members = ["packages/*"]
+
+[workspace.dependencies]
+"example/gen" = "^3"
+"example/shared" = "^3"
+util = "^3"
+"#,
+        )
+        .unwrap();
+    dir.child("packages/util/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "util"
+version = "0.1.0"
+
+[features]
+fast = []
+"#,
+        )
+        .unwrap();
+    dir.child("packages/tool/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "tool"
+version = "0.1.0"
+
+[features]
+fast = []
+
+[dependencies]
+"example/near" = { path = "../../near" }
+
+[dev-dependencies]
+"example/bench" = { path = "../../bench" }
+"#,
+        )
+        .unwrap();
+    for name in ["near", "bench"] {
+        dir.child(name)
+            .child("cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "example/{name}"
+version = "0.1.0"
+"#
+            ))
+            .unwrap();
+    }
+    let manifest = dir.child("packages/app/cabin.toml");
+    let before = r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+"example/fast" = { version = "^1", features = ["avx"] }
+"example/gen" = { workspace = true, optional = true, features = ["w"] }
+
+[target.'cfg(family = "unix")'.dependencies]
+"example/poll" = "^2"
+"#;
+    let offline = |args: &[&str]| {
+        manifest.write_str(before).unwrap();
+        cabin()
+            .current_dir(dir.path().join("packages/app"))
+            .args(["add", "--offline"])
+            .args(args)
+            .assert()
+    };
+    for (args, table, entry) in [
+        (
+            &["example/fast", "--features", "avx,sse"][..],
+            "dependencies",
+            r#""example/fast" = { version = "^1", features = ["avx", "sse"] }"#,
+        ),
+        (
+            &["example/gen", "--features", "x"],
+            "dependencies",
+            r#""example/gen" = { workspace = true, optional = true, features = ["w", "x"] }"#,
+        ),
+        // Another table lends its source and nothing else.
+        (
+            &["example/fast", "--dev"],
+            "dev-dependencies",
+            r#""example/fast" = "^1""#,
+        ),
+        (
+            &["example/poll", "--build"],
+            "build-dependencies",
+            r#""example/poll" = "^2""#,
+        ),
+        (
+            &["example/shared", "--features", "x"],
+            "dependencies",
+            r#""example/shared" = { workspace = true, features = ["x"] }"#,
+        ),
+        (&["util"], "dependencies", "util = { workspace = true }"),
+        // One workspace table serves every kind.
+        (
+            &["example/shared", "--dev"],
+            "dev-dependencies",
+            r#""example/shared" = { workspace = true }"#,
+        ),
+        (
+            &["example/gen", "--build"],
+            "build-dependencies",
+            r#""example/gen" = { workspace = true }"#,
+        ),
+        (
+            &["tool", "--features", "fast"],
+            "dependencies",
+            r#"tool = { path = "../tool", features = ["fast"] }"#,
+        ),
+        // No member, but local to one.
+        (
+            &["example/near"],
+            "dependencies",
+            r#""example/near" = { path = "../../near" }"#,
+        ),
+        (
+            &["example/bench", "--dev"],
+            "dev-dependencies",
+            r#""example/bench" = { path = "../../bench" }"#,
+        ),
+    ] {
+        offline(args).success();
+        let after = fs::read_to_string(manifest.path()).unwrap();
+        // What was written loads.
+        cabin()
+            .current_dir(dir.path())
+            .arg("metadata")
+            .assert()
+            .success();
+        let (_, table) = after.split_once(&format!("\n[{table}]\n")).unwrap();
+        let table = table.split("\n\n").next().unwrap();
+        assert!(
+            table.lines().any(|line| line == entry),
+            "{args:?}:\n{after}"
+        );
+    }
+    for (args, error) in [
+        (
+            &["tool", "--features", "fast,slow"][..],
+            "`tool` has no feature `slow`; it has `fast`",
+        ),
+        (&["app"], "cannot add `app` as a dependency to itself"),
+        (&["nope"], "`<scope>/<name>`"),
+        // Only an index can answer, and none may be asked.
+        (&["example/other"], "offline"),
+    ] {
+        offline(args)
+            .failure()
+            .stderr(predicate::str::contains(error));
+        assert_eq!(fs::read_to_string(manifest.path()).unwrap(), before);
+    }
+
+    // The workspace is the one the edited manifest belongs to.
+    let own = manifest.path().to_str().unwrap();
+    for (name, entry) in [
+        ("tool", r#"tool = { path = "#),
+        ("example/near", r#""example/near" = { path = "#),
+        ("example/bench", r#""example/bench" = { path = "#),
+    ] {
+        offline(&[name, "--manifest-path", own]).success();
+        let after = fs::read_to_string(manifest.path()).unwrap();
+        assert!(after.contains(entry), "{name}:\n{after}");
+    }
+
+    // While a test's dependency does not load, what it depends on by path
+    // is not known, so no name goes to an index as if nothing had it.
+    fs::remove_file(dir.path().join("bench/cabin.toml")).unwrap();
+    offline(&["example/other"])
+        .failure()
+        .stderr(predicate::str::contains("bench").and(predicate::str::contains("@<REQ>")));
+    offline(&["example/other@^1"]).success();
+}
+
+/// A member may be a link to a directory outside the workspace, above
+/// which no workspace root is found.
+#[cfg(unix)]
+#[test]
+fn add_finds_the_workspace_of_a_linked_member() {
+    let dir = TempDir::new().expect("tempdir");
+    let workspace = dir.child("ws");
+    workspace
+        .child("cabin.toml")
+        .write_str("[workspace]\nmembers = [\"packages/*\"]\n")
+        .unwrap();
+    workspace
+        .child("packages/util/cabin.toml")
+        .write_str("[package]\nname = \"example/util\"\nversion = \"0.1.0\"\n")
+        .unwrap();
+    let app = dir.child("elsewhere/app");
+    app.child("cabin.toml")
+        .write_str("[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
+        .unwrap();
+    std::os::unix::fs::symlink(app.path(), workspace.child("packages/app").path()).unwrap();
+
+    cabin()
+        .current_dir(workspace.path())
+        .args(["add", "example/util", "--offline", "--package", "app"])
+        .assert()
+        .success();
+    let after = fs::read_to_string(app.path().join("cabin.toml")).unwrap();
+    let entry = r#""example/util" = { path = "../../ws/packages/util" }"#;
+    assert!(after.contains(entry), "{after}");
 }

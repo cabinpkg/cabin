@@ -171,7 +171,7 @@ Cabin reports an error naming the dependency, the package, and the section.
 
 | Command                              | Behavior                                                                                                |
 |--------------------------------------|----------------------------------------------------------------------------------------------------------|
-| `cabin add`                          | Adds an entry to `[dependencies]`, `[dev-dependencies]` with `--dev`, or `[build-dependencies]` with `--build`, preserving the manifest's formatting and comments. Writes registry deps (`<scope>/<name>@<req>` - the scoped name and an explicit requirement are both required, because `cabin add` never queries the registry for names or versions) and local path deps (`--path <dir>`). `--features` / `--no-default-features` set those fields; `--default-features` (which conflicts with `--no-default-features`) removes an existing `default-features` key.  An entry the table already has is updated in place: its source and the fields the command names are replaced, except that `--features` adds the names the entry's list lacks to its end (an entry that changes between a registry, path, or workspace source takes the named features alone), and its other fields (`optional`, `ignore-interface-standard`, `targets`) stay, as do the comments on them and around the entry.  Except with `--build`, prints a note reminding you to add the dependency to a target's `deps` to link it (declaring it here only makes it *available* - see [Target dependencies](manifest.md#target-dependencies)). |
+| `cabin add`                          | Adds an entry to `[dependencies]`, `[dev-dependencies]` with `--dev`, or `[build-dependencies]` with `--build`, preserving the manifest's formatting and comments. Writes registry deps (`<scope>/<name>@<req>`), local path deps (`--path <dir>`), and, for a name alone, [the source it finds](#a-name-without-a-requirement). `--features` / `--no-default-features` set those fields; `--default-features` (which conflicts with `--no-default-features`) removes an existing `default-features` key.  An entry the table already has is updated in place: its source and the fields the command names are replaced, except that `--features` adds the names the entry's list lacks to its end (an entry that changes between a registry, path, or workspace source takes the named features alone), and its other fields (`optional`, `ignore-interface-standard`, `targets`) stay, as do the comments on them and around the entry.  Except with `--build`, prints a note reminding you to add the dependency to a target's `deps` to link it (declaring it here only makes it *available* - see [Target dependencies](manifest.md#target-dependencies)). |
 | `cabin remove`                       | Deletes the named entries from `[dependencies]`, `[dev-dependencies]` with `--dev`, or `[build-dependencies]` with `--build`; removes the table when it becomes empty.  Also deletes the `[features]` entries and target `deps` that no declaration left makes work: `dep:<name>` needs an optional normal or build declaration, `<name>/<feature>` a normal or build one, and `deps` a normal one, or a dev one in a `test` or `example` target.  A conditional declaration counts as one.  Changes nothing if a name is absent. |
 | `cabin metadata`                     | Reports each dependency with its `dependency_kind`.                                                      |
 | `cabin resolve` / `update` / `fetch` | Walks normal and build deps; excludes dev deps.                                                          |
@@ -185,6 +185,27 @@ Cabin reports an error naming the dependency, the package, and the section.
 
 Output ordering is deterministic in every command: dependency kinds iterate in canonical order
 (`normal`, `dev`, `build`), and names sort ascending within each kind.
+
+### A name without a requirement
+
+`cabin add <name>` writes the first source it finds for the name:
+
+1. The one the edited table, or else another dependency table of the manifest, already gives it.
+2. `workspace = true`, when `[workspace.dependencies]` has the name.
+3. The path of the workspace member of that name, or of a package that a member depends on by path.
+   The workspace is the one [every command finds](workspaces.md#workspace-root-discovery), also with
+   `--manifest-path`.
+4. The newest release in the index, as a requirement for compatible versions: `"1.10.0"` allows every
+   1.x from 1.10.0 on.  The newest release is the greatest version without a pre-release tag, or the
+   greatest pre-release when the package has nothing else.  Yanked versions are passed over.  A
+   [`[patch]`](patch-overrides.md) entry for the name does not change the requirement.
+   While the path dependency of a test does not load, `cabin add` cannot tell what is local and stops here.
+
+Only the last one reads an index: the one [resolution uses](remote-registry.md#the-default-registry),
+or the one `--index-path` or `--index-url` names, and only this package's entry, without its archive.
+`<name>@<req>`, `<name>@*` for any version, and `--path` never read one.  Where Cabin reads the package
+or its entry, a name in `--features` that the package does not declare is an error.  `cabin add` does
+not touch `cabin.lock`; the next command that resolves updates it.
 
 ## Package and index metadata
 
