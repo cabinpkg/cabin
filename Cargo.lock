@@ -731,6 +731,7 @@ dependencies = [
  "serde_json",
  "tar",
  "thiserror",
+ "vstd",
 ]
 
 [[package]]
