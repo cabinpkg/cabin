@@ -175,22 +175,32 @@ pub fn required(root: &Path, metadata: &Value, base: Option<&str>) -> Result<Vec
     Ok(required)
 }
 
-pub fn check(required: &[String], output: &Output) -> Result<()> {
-    ensure!(
-        output.status.success(),
-        "cargo-verus failed with {}",
-        output.status
-    );
-    let stdout = &output.stdout;
+/// The report of every checked crate, from cargo-verus's stdout.
+///
+/// # Errors
+///
+/// A stdout without a report, or one that is not valid JSON.
+pub fn reports(stdout: &[u8]) -> Result<Vec<Value>> {
     // cargo-verus forwards the JSON flags only to roots. vstd can print
     // its ordinary summary before the stream of root reports.
     let start = stdout
         .iter()
         .position(|b| *b == b'{')
         .context("no Verus JSON report")?;
+    serde_json::Deserializer::from_slice(&stdout[start..])
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .context("invalid Verus JSON report")
+}
+
+pub fn check(required: &[String], output: &Output) -> Result<()> {
+    ensure!(
+        output.status.success(),
+        "cargo-verus failed with {}",
+        output.status
+    );
     let mut checked = Vec::new();
-    for report in serde_json::Deserializer::from_slice(&stdout[start..]).into_iter::<Value>() {
-        let report = report.context("invalid Verus JSON report")?;
+    for report in reports(&output.stdout)? {
         let result = &report["verification-results"];
         ensure!(
             result["success"] == true && result["is-verifying-entire-crate"] == true,

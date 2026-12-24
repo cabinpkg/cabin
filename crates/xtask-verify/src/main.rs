@@ -52,25 +52,41 @@ fn run() -> Result<()> {
     // Verus's own toolchain builds the proof, whichever one the
     // workspace pins.
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
-    let output = Command::new("rustup")
-        .args(["run", "--install", TOOLCHAIN])
-        .arg(cargo_verus)
-        .args(["verify", "--locked"])
-        .args(packages.iter().flat_map(|package| ["--package", package]))
-        .args(["--check-toolchain", "--fwd-verus-args-to", "roots"])
-        // Outside the trusted module, an assumption is an error.
-        .args(["--", "--no-cheating", "--output-json", "--time-expanded"])
-        .args(
-            args.iter()
-                .filter(|arg| *arg != "--output-json" && *arg != "--time-expanded"),
-        )
-        // The workspace toolchain's cargo, set by the `cargo run` above this.
-        .env_remove("CARGO")
-        .env("CARGO_TARGET_DIR", target.join("verify"))
-        .current_dir(&root)
-        .stderr(Stdio::inherit())
-        .output()
-        .context("run cargo-verus through rustup")?;
+    let verify = |jobs: Option<&str>| {
+        Command::new("rustup")
+            .args(["run", "--install", TOOLCHAIN])
+            .arg(&cargo_verus)
+            .args(["verify", "--locked"])
+            .args(packages.iter().flat_map(|package| ["--package", package]))
+            .args(["--check-toolchain", "--fwd-verus-args-to", "roots"])
+            // Outside the trusted module, an assumption is an error.
+            .args(["--", "--no-cheating", "--output-json", "--time-expanded"])
+            .args(
+                args.iter()
+                    .filter(|arg| *arg != "--output-json" && *arg != "--time-expanded"),
+            )
+            // The workspace toolchain's cargo, set by the `cargo run` above this.
+            .env_remove("CARGO")
+            // Set, it stops cargo from rechecking unchanged crates, which
+            // then report nothing.
+            .env_remove("VERUS_Z3_PATH")
+            .envs(jobs.map(|jobs| ("CARGO_BUILD_JOBS", jobs)))
+            .env("CARGO_TARGET_DIR", target.join("verify"))
+            .current_dir(&root)
+            .stderr(Stdio::inherit())
+            .output()
+            .context("run cargo-verus through rustup")
+    };
+    let mut output = verify(None)?;
+    // The crates' reports share one stdout, where cargo mixes the lines of
+    // compilers that report at the same time.  One compiler at a time takes
+    // half as long again, so only an unreadable report pays for that.  Every
+    // run rechecks vstd, which cargo always finds changed, and with it the
+    // crates that use it, so the repeat reports them again.
+    if output.status.success() && guard::reports(&output.stdout).is_err() {
+        eprintln!("unreadable Verus reports: checking again, one crate at a time");
+        output = verify(Some("1"))?;
+    }
     if args
         .iter()
         .any(|arg| arg == "--output-json" || arg == "--time-expanded")
