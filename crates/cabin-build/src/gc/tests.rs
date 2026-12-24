@@ -403,6 +403,7 @@ fn a_missing_spelling_does_not_hide_an_existing_one_from_the_size_budget() {
 #[test]
 fn a_drive_relative_name_is_not_a_relative_path() {
     assert!(!is_valid_relative("dev/C:src/main.cpp"));
+    assert!(!is_valid_relative(r"dev/src\/main.cpp"));
     assert!(is_valid_relative("dev/src/main.cpp"));
 }
 
