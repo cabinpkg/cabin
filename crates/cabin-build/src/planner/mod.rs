@@ -1593,11 +1593,8 @@ fn emit_actions(
             // replays: a hit need not write the depfile, and Ninja reads
             // a missing depfile as no dependencies.
             compile.clang_depfile = sources::clang_depfile(&compile);
-            places[ps.index] = Place::At {
-                action: sources::target_actions(&actions, first_action).len(),
-                input: objects.len(),
-            };
-            sources::append_compile(&mut actions, &mut objects, compile, scan);
+            places[ps.index] =
+                sources::append_compile(&mut actions, first_action, &mut objects, compile, scan);
         }
         if req.pch.is_some() {
             for language in [SourceLanguage::C, SourceLanguage::Cxx] {

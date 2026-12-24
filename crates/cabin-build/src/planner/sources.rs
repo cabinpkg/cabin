@@ -593,14 +593,17 @@ pub(super) fn module_scan(
     }
 }
 
-/// Each object compile contributes one input to the final archive or
-/// link. Its optional module scan adds an action but no second input.
+/// Appends a compile and gives its [`Place`] in the target whose first
+/// action is `first`.  An object compile contributes one input to the
+/// final archive or link; its optional module scan adds an action but no
+/// second input.
 pub(super) fn append_compile(
     actions: &mut Vec<BuildAction>,
+    first: usize,
     objects: &mut Vec<Utf8PathBuf>,
     compile: CompileAction,
     scan: Option<CompileAction>,
-)
+) -> (place: Place)
     ensures
         final(objects)@ == old(objects)@.push(compile.object),
         ({
@@ -610,31 +613,40 @@ pub(super) fn append_compile(
                 None => next,
             }
         }),
-        compile.mode is Object ==> forall|first: int, target: Seq<BuildAction>|
-            0 <= first <= old(actions)@.len()
-            && #[trigger] final(actions)@.skip(first).is_prefix_of(target)
-            && ends_target(target.last())
-            && final(objects)@.is_prefix_of(edge_inputs(target.last()))
-            ==> placed_at(compile.source, target, old(actions)@.len() - first, old(objects)@.len() as int),
+        first <= old(actions)@.len() ==> {
+            &&& place == Place::At {
+                action: (old(actions)@.len() - first) as usize,
+                input: old(objects).len(),
+            }
+            &&& compile.mode is Object ==> forall|target: Seq<BuildAction>|
+                final(actions)@.skip(first as int).is_prefix_of(target)
+                && ends_target(target.last())
+                && final(objects)@.is_prefix_of(edge_inputs(target.last()))
+                ==> #[trigger] placed(compile.source, place, target)
+        },
 {
+    let place = Place::At {
+        action: target_actions(actions, first).len(),
+        input: objects.len(),
+    };
     objects.push(compile.object.clone());
     actions.push(BuildAction::Compile(compile));
     if let Some(scan) = scan {
         actions.push(BuildAction::Compile(scan));
     }
     proof {
-        let input = old(objects)@.len() as int;
-        assert forall|first: int, target: Seq<BuildAction>|
-            compile.mode is Object && 0 <= first <= old(actions)@.len()
-            && #[trigger] actions@.skip(first).is_prefix_of(target)
+        assert forall|target: Seq<BuildAction>|
+            compile.mode is Object && first <= old(actions)@.len()
+            && actions@.skip(first as int).is_prefix_of(target)
             && ends_target(target.last())
             && objects@.is_prefix_of(edge_inputs(target.last()))
-            implies placed_at(compile.source, target, old(actions)@.len() - first, input) by {
+            implies #[trigger] placed(compile.source, place, target) by {
             let action = old(actions)@.len() - first;
-            assert(target[action] == actions@.skip(first)[action]);
-            assert(edge_inputs(target.last())[input] == objects@[input]);
+            assert(target[action] == actions@.skip(first as int)[action]);
+            assert(edge_inputs(target.last())[old(objects)@.len() as int] == objects@[old(objects)@.len() as int]);
         }
-    };
+    }
+    place
 }
 
 /// The final consumer preserves each target slice and takes its
