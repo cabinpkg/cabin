@@ -272,15 +272,21 @@ fn exercise(cc: &Path, cxx: &Path, flags: &str) {
         .failure()
         .stdout(predicate::str::contains("main.cc"));
 
-    // `std` also contains the text of this header. Clang warns about a
-    // system header compiled on its own.
+    // Keep standard headers out of the unit: Clang 20 and older can refuse
+    // such a unit beside `std`.
     manifest
         .write_str(&format!(
-            "{MANIFEST}\n[target.answer.header-units]\n\"main.cc\" = [\"@system/vector\"]\n"
+            "{MANIFEST}\n[target.answer.header-units]\n\"main.cc\" = [\"two.hpp\"]\n"
         ))
         .unwrap();
-    main.write_str(&format!("import <vector>;\n{MAIN}"))
+    dir.child("two.hpp")
+        .write_str("#pragma once\ninline int two() { return 2; }\n")
         .unwrap();
+    main.write_str(&format!(
+        "import \"two.hpp\";\n{}",
+        MAIN.replace("40, 2", "40, two()")
+    ))
+    .unwrap();
     project(&dir, cc, cxx, &format!("{flags} -w"))
         .args(["run", "--build-dir", "units"])
         .assert()
