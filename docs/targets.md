@@ -764,8 +764,11 @@ For the same reason, put imports of header units before the `#include`s in a sou
 A source can use header units together with [`import std;`](#importing-the-standard-library).
 Clang 20 and older can reject that when a header unit contains standard library headers, as
 `@system/vector` does.  The errors name different definitions or an ambiguous reference in `std`.
-Clang 23 accepts it.  A header in this table cannot itself import `std` or another named module,
-so write `#include` there.
+Clang 23 accepts it.  With an older version, leave such a header out of the table: `import std;`
+already provides the standard library.
+
+A header in this table cannot itself import `std` or another named module, so write `#include`
+there.
 
 Cabin compiles each header separately with the importing source's settings.  Targets in one
 package with the same settings share the compiled header and must agree on its direct imports.

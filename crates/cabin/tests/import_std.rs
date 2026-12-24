@@ -272,28 +272,34 @@ fn exercise(cc: &Path, cxx: &Path, flags: &str) {
         .failure()
         .stdout(predicate::str::contains("main.cc"));
 
-    // Keep standard headers out of the unit: Clang 20 and older can refuse
-    // such a unit beside `std`.
-    manifest
+    header_unit(&dir, project(&dir, cc, cxx, &format!("{flags} -w")));
+    two_users(&dir, |command| run("both", &[command]));
+}
+
+// Keep standard headers out of the unit: Clang 20 and older can refuse
+// such a unit beside `std`. The command disables warnings because Clang
+// calls header units experimental.
+fn header_unit(dir: &TempDir, mut configured: Command) {
+    dir.child("cabin.toml")
         .write_str(&format!(
-            "{MANIFEST}\n[target.answer.header-units]\n\"main.cc\" = [\"two.hpp\"]\n"
+            r#"{MANIFEST}
+[target.answer.header-units]
+"main.cc" = ["two.hpp"]
+"#
         ))
         .unwrap();
     dir.child("two.hpp")
         .write_str("#pragma once\ninline int two() { return 2; }\n")
         .unwrap();
-    main.write_str(&format!(
-        "import \"two.hpp\";\n{}",
-        MAIN.replace("40, 2", "40, two()")
-    ))
-    .unwrap();
-    project(&dir, cc, cxx, &format!("{flags} -w"))
+    let main = MAIN.replace("40, 2", "40, two()");
+    dir.child("main.cc")
+        .write_str(&format!("import \"two.hpp\";\n{main}"))
+        .unwrap();
+    configured
         .args(["run", "--build-dir", "units"])
         .assert()
         .success()
         .stdout(predicate::str::ends_with("\n42\n"));
-
-    two_users(&dir, |command| run("both", &[command]));
 }
 
 fn two_users(dir: &TempDir, run: impl Fn(&str) -> assert_cmd::assert::Assert) {
