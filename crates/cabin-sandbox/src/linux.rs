@@ -24,6 +24,15 @@
 //! succeed without effect, so no descendant leaves the process group Cabin
 //! kills while callers such as ninja's `posix_spawn` still work.  It kills
 //! the process on any other system call ABI (i386 `socketcall`, x32).
+//!
+//! Before the program starts, the calling process stops being dumpable and
+//! stays so: a core dump would put its environment, which the program does
+//! not see, on disk, and before ABI 6 the program can signal it.  A core
+//! size limit of 0 would not stop a `core_pattern` that pipes, and every
+//! later child would inherit it; `execve` makes a child dumpable again.
+//! The process still reads its own `/proc/self/exe` and `status`, but no
+//! longer the files there that only their owner may open (`environ`,
+//! `mem`), and attaching a debugger to it takes privilege.
 
 use std::io;
 use std::path::PathBuf;
@@ -96,6 +105,10 @@ pub(crate) fn run(confinement: Confinement) -> Result<ExitStatus, SandboxError> 
         ))
     })?;
     let filter = seccomp_filter();
+    stop_dumping_core().map_err(|source| SandboxError::Run {
+        program: program.clone(),
+        source,
+    })?;
     let mut command = Command::new(&program);
     command.args(args);
     unix::configure(&mut command, &current_dir, env, stdout, stderr);
@@ -136,6 +149,15 @@ pub(crate) fn run(confinement: Confinement) -> Result<ExitStatus, SandboxError> 
         });
     }
     unix::run(command, &program)
+}
+
+fn stop_dumping_core() -> io::Result<()> {
+    const SUID_DUMP_DISABLE: libc::c_ulong = 0;
+    // SAFETY: plain system call.
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, SUID_DUMP_DISABLE) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// The system grants and the caller's, without the hidden paths.  The

@@ -2257,19 +2257,35 @@ mod enforced {
     }
 
     /// What a process was started with holds every secret its
-    /// environment did: a registry token Cabin was given, for one.
+    /// environment did: a registry token Cabin was given, for one.  The
+    /// process asked about is another one, since a run leaves this one
+    /// unreadable on Linux whether or not its program is confined.
     #[cfg(unix)]
     #[test]
     fn what_processes_outside_the_sandbox_were_started_with_is_out_of_reach() {
-        let me = format!("started:{}", std::process::id());
-        let unconfined = probe_command(&me).output().unwrap();
-        assert!(String::from_utf8_lossy(&unconfined.stdout).contains("started: ok"));
+        let mut outside = Command::new("sleep").arg("60").spawn().unwrap();
+        let other = format!("started:{}", outside.id());
+        let unconfined = probe_command(&other).output().unwrap();
         let asked = |action: &str| {
             let probed = confine(action, &[], &[]).unwrap();
             probed.outcome("started").to_owned()
         };
-        assert_eq!(asked(&me), "PermissionDenied");
+        let confined = asked(&other);
+        outside.kill().unwrap();
+        outside.wait().unwrap();
+        assert!(String::from_utf8_lossy(&unconfined.stdout).contains("started: ok"));
+        assert_eq!(confined, "PermissionDenied");
         assert_eq!(asked("started:self"), "ok");
+    }
+
+    /// A core would hold the environment of the process that ran the
+    /// program, which the program does not see.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_process_running_a_program_dumps_no_core() {
+        confine("exit:0", &[], &[]).unwrap();
+        // SAFETY: plain system call.
+        assert_eq!(unsafe { libc::prctl(libc::PR_GET_DUMPABLE) }, 0);
     }
 
     #[cfg(target_os = "macos")]
