@@ -104,7 +104,7 @@ pub proof fn lemma_reversed_order(graph: Seq<Vec<usize>>, order: Seq<usize>)
     }
 }
 
-proof fn lemma_reaches_self(graph: Seq<Vec<usize>>, node: usize)
+pub proof fn lemma_reaches_self(graph: Seq<Vec<usize>>, node: usize)
     ensures
         reaches(graph, node, node),
 {

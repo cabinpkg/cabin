@@ -16,6 +16,7 @@ guarded-modules = [
   "cabin-build/gc/select",
   "cabin-build/gc/stamp",
   "cabin-build/planner/lowering/names",
+  "cabin-build/planner/lowering/walk",
   "cabin-build/planner/std_module",
   "cabin-driver/conflict",
   "cabin-driver/std_module",

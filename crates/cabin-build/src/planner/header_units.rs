@@ -20,6 +20,8 @@ use crate::trusted::path_from;
 /// Walk only the imports of the active source. Inactive conditional
 /// sources may declare headers that are unavailable on this platform.
 ///
+/// Header names compare and hash by value, as the walk asks.
+///
 /// Verus has no model of `BTreeMap` lookups. That each header listed here
 /// gets a writer is tested by
 /// `targets_sharing_a_header_unit_must_agree_on_its_nested_imports`.
@@ -28,7 +30,7 @@ pub(super) fn reachable<'a>(
     imports: &'a [String],
     rows: &'a std::collections::BTreeMap<String, Vec<String>>,
 ) -> Result<Vec<&'a str>, crate::BuildError> {
-    super::lowering::try_reverse_postorder(imports.iter().map(String::as_str), &|header| {
+    super::lowering::try_reverse_postorder(imports.iter().map(String::as_str).collect(), |header| {
         rows.get(header)
             .into_iter()
             .flatten()
