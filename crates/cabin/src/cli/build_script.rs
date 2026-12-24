@@ -203,6 +203,7 @@ pub(crate) fn run(
             .join(cabin_build::layout::BUILD_SCRIPT_DIR);
             let run = cabin_build_script::Script {
                 package: &package.package,
+                registry: package.kind == cabin_workspace::PackageKind::Registry,
                 features: features.get(&script.package).unwrap_or(&empty),
                 root: utf8(&package.manifest_dir)?,
                 build_dir: build_root,

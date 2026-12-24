@@ -25,6 +25,13 @@
 //!   package's root as its working directory.  On Windows, `TEMP` and
 //!   `TMP` name a directory Windows makes for the run instead of `tmp`.
 //!
+//! A registry package's script may leave no entry whose name ends in
+//! `.gch`, in any letter case, in those four: GCC reads such a file in
+//! place of the header it is named after.  [`run`] refuses a run that
+//! leaves one.  A registry package's run that does not succeed leaves
+//! none of the four, and [`remove_unfinished`] removes them where a run
+//! never finished.
+//!
 //! Beside those four, [`Script::dir`] holds what the script cannot
 //! open: `stdout` and `stderr`, what the last run printed, and `stamp`,
 //! the last successful run's result under the key of what that run
@@ -62,7 +69,7 @@ use std::process::ExitStatus;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cabin_build::BuildScriptOutput;
-use cabin_build::layout::{BUILD_SCRIPT_OUT_DIR, BUILD_SCRIPT_STAMP};
+use cabin_build::layout::{BUILD_SCRIPT_DIR, BUILD_SCRIPT_OUT_DIR, BUILD_SCRIPT_STAMP};
 use cabin_core::hash::{hash_reader, hex_digest};
 use cabin_core::{
     Package, TargetPlatform, escape_control_chars, escape_control_chars_keeping_lines,
@@ -95,6 +102,9 @@ pub type Outputs = BTreeMap<String, BuildScriptOutput>;
 #[derive(Debug, Clone, Copy)]
 pub struct Script<'a> {
     pub package: &'a Package,
+    /// Whether the package comes from a registry, whose script may not
+    /// leave a `.gch` behind.
+    pub registry: bool,
     /// The features of the package this build enables.
     pub features: &'a BTreeSet<String>,
     /// The package's root, the directory of its manifest.
@@ -167,6 +177,17 @@ pub enum Error {
         shown(.0)
     )]
     Link(PathBuf),
+    #[error("{run}; what it left could not be removed")]
+    Left {
+        run: Box<Error>,
+        #[source]
+        removal: Box<Error>,
+    },
+    #[error(
+        "the build script left `{}`: nothing a registry package's build script leaves may have a name ending in `.gch`",
+        shown(.0)
+    )]
+    PrecompiledHeader(PathBuf),
     #[error("line {line} of the build script's result file: {invalid}")]
     Result { line: usize, invalid: Invalid },
 }
@@ -224,9 +245,10 @@ pub fn load(script: &Script<'_>) -> Option<Outputs> {
 /// # Errors
 /// [`Error::Sandbox`] when the script cannot be confined or started,
 /// [`Error::Failed`] when it does not exit successfully,
-/// [`Error::Link`] and [`Error::Result`] when what it left is refused,
+/// [`Error::Link`], [`Error::PrecompiledHeader`], and [`Error::Result`]
+/// when what it left is refused,
 /// [`Error::Env`] when two names would share one of its variables,
-/// [`Error::PackageInBuildDir`], and [`Error::Io`].
+/// [`Error::Left`], [`Error::PackageInBuildDir`], and [`Error::Io`].
 pub fn run(script: &Script<'_>) -> Result<Outputs, Error> {
     let dir = script.dir.as_std_path();
     fs::create_dir_all(dir).map_err(failed("create", dir))?;
@@ -237,16 +259,16 @@ pub fn run(script: &Script<'_>) -> Result<Outputs, Error> {
     removed(&stamp, fs::remove_file(&stamp))?;
     let before = snapshot(&regions.out);
     let owned = OWNED.map(|name| dir.join(name));
+    // Removed, not emptied: on Windows a program can leave a junction
+    // where a directory it wrote stood empty, and a run granted that
+    // path is granted where the junction leads.
+    remove_owned(dir)?;
     for path in &owned {
-        // Removed, not emptied: on Windows a program can leave a
-        // junction where a directory it wrote stood empty, and a run
-        // granted that path is granted where the junction leads.
-        removed(path, fs::remove_dir_all(path))?;
         fs::create_dir(path).map_err(failed("create", path))?;
     }
     let [stdout, stderr] = ["stdout", "stderr"].map(|name| dir.join(name));
     let create = |path: &Path| File::create(path).map_err(failed("write", path));
-    let status = cabin_sandbox::run(Confinement {
+    let confinement = Confinement {
         program: regions.executable.clone(),
         args: Vec::new(),
         current_dir: regions.root.clone(),
@@ -259,17 +281,47 @@ pub fn run(script: &Script<'_>) -> Result<Outputs, Error> {
         hidden: regions.hidden()?,
         stdout: create(&stdout)?,
         stderr: create(&stderr)?,
-    })?;
-    if !status.success() {
-        return Err(Error::Failed {
-            status,
-            stderr: tail(&stderr),
-            log: stderr,
+    };
+    let finished = cabin_sandbox::run(confinement)
+        .map_err(Error::from)
+        .and_then(|status| {
+            if !status.success() {
+                return Err(Error::Failed {
+                    status,
+                    stderr: tail(&stderr),
+                    log: stderr,
+                });
+            }
+            accept(script, &env, &regions, &before)
         });
+    match finished {
+        // No stamp keeps a compile from naming a file that stays.
+        Err(run) if script.registry => Err(match remove_owned(dir) {
+            Ok(()) => run,
+            Err(removal) => Error::Left {
+                run: Box::new(run),
+                removal: Box::new(removal),
+            },
+        }),
+        finished => finished,
     }
+}
+
+/// Check what a script that exited successfully left, and keep its
+/// result.
+fn accept(
+    script: &Script<'_>,
+    env: &BTreeMap<String, OsString>,
+    regions: &Regions,
+    before: &BTreeMap<PathBuf, (String, SystemTime)>,
+) -> Result<Outputs, Error> {
+    let owned = OWNED.map(|name| regions.dir.join(name));
     let [out, result_dir, ..] = &owned;
     scan(out)?;
     scan(result_dir)?;
+    if script.registry {
+        refuse_precompiled_headers(&owned)?;
+    }
     let result_file = result_dir.join(RESULT_FILE);
     let text = match fs::read(&result_file) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
@@ -277,13 +329,93 @@ pub fn run(script: &Script<'_>) -> Result<Outputs, Error> {
         }
         text => text.unwrap_or_default(),
     };
-    let report = result::parse(&text, script, &regions)
+    let report = result::parse(&text, script, regions)
         .map_err(|(line, invalid)| Error::Result { line, invalid })?;
-    restore(out, &before);
-    let key = key(&env, &regions, script.toolchain_identity, &report.inputs)?;
+    restore(out, before);
+    let key = key(env, regions, script.toolchain_identity, &report.inputs)?;
+    let stamp = regions.dir.join(BUILD_SCRIPT_STAMP);
     cabin_fs::write_atomic(&stamp, [key.as_bytes(), b"\n", &text].concat())
         .map_err(failed("write", &stamp))?;
     Ok(report.targets)
+}
+
+/// Remove, beneath the profile directory `profile_dir`, the four
+/// directories of each package's script, in either context, that holds
+/// no stamp: what a run that did not finish left.  The caller holds the
+/// profile directory's lock, so no script of it is running.
+///
+/// # Errors
+/// [`Error::Io`].
+pub fn remove_unfinished(profile_dir: &Path) -> Result<(), Error> {
+    for build_context in [false, true] {
+        let packages = cabin_build::layout::packages_dir(profile_dir, build_context);
+        for package in directories(&packages)? {
+            // A scoped package is one level further down, and its scope
+            // may share a name with a package.
+            let scoped = directories(&package)?;
+            for dir in std::iter::once(package).chain(scoped) {
+                let script = dir.join(BUILD_SCRIPT_DIR);
+                if fs::symlink_metadata(&script).is_ok()
+                    && fs::symlink_metadata(script.join(BUILD_SCRIPT_STAMP)).is_err()
+                {
+                    remove_owned(&script)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The directories in `dir` that can be a package's or a scope's, whose
+/// names start with no `.`; none when there is no `dir`.
+fn directories(dir: &Path) -> Result<Vec<PathBuf>, Error> {
+    let entries = match fs::read_dir(dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries.map_err(failed("read", dir))?,
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(failed("read", dir))?;
+        if entry.file_type().map_err(failed("read", dir))?.is_dir()
+            && !entry.file_name().as_encoded_bytes().starts_with(b".")
+        {
+            found.push(entry.path());
+        }
+    }
+    Ok(found)
+}
+
+/// Remove the directories a script writes in `dir`, a [`Script::dir`].
+/// Each is tried, and the first failure returned.
+fn remove_owned(dir: &Path) -> Result<(), Error> {
+    let mut first = Ok(());
+    for path in OWNED.map(|name| dir.join(name)) {
+        #[cfg(unix)]
+        make_listable(&path);
+        first = first.and(removed(&path, fs::remove_dir_all(&path)));
+    }
+    first
+}
+
+/// Give the owner back the access a removal needs to `dir` and every
+/// directory beneath it.  No link is followed, and what still cannot be
+/// removed is the removal's to report.
+#[cfg(unix)]
+fn make_listable(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Ok(metadata) = fs::symlink_metadata(dir) else {
+        return;
+    };
+    if !metadata.is_dir() {
+        return;
+    }
+    let mode = metadata.permissions().mode();
+    if mode & 0o700 != 0o700 {
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(mode | 0o700));
+    }
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        make_listable(&entry.path());
+    }
 }
 
 impl Script<'_> {
@@ -623,6 +755,27 @@ fn scan(dir: &Path) -> Result<(), Error> {
         &fs::symlink_metadata(dir).map_err(failed("read", dir))?,
     )?;
     walk(dir, &mut own)
+}
+
+/// Refuse an entry beneath `dirs` whose name is a precompiled header's.
+/// No link is followed.
+fn refuse_precompiled_headers(dirs: &[PathBuf]) -> Result<(), Error> {
+    let mut refuse = |path: &Path, _: &Metadata| {
+        // The lossy form keeps the ASCII suffix the rule looks at.
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if cabin_fs::path::is_precompiled_header_name(&name) {
+            return Err(Error::PrecompiledHeader(path.to_owned()));
+        }
+        Ok(true)
+    };
+    // A directory the script removed, or put something else in place
+    // of, holds nothing of its own.
+    for dir in dirs {
+        if fs::symlink_metadata(dir).is_ok_and(|metadata| metadata.is_dir()) {
+            walk(dir, &mut refuse)?;
+        }
+    }
+    Ok(())
 }
 
 /// The end of what the script wrote to `stderr`, escaped for the

@@ -565,6 +565,15 @@ fn a_failed_build_script_fails_the_build_and_runs_again() {
     mode.write_str("ok").unwrap();
     let assert = cabin_in(dir.path(), &["build"]).assert().success();
     assert!(printed(&assert).contains(RAN));
+
+    // What a run that never finished left goes when the next build
+    // starts, whether or not the package is still one.
+    let left = dir
+        .path()
+        .join("build/dev/packages/gone/.build-script/out/kept");
+    std::fs::create_dir_all(&left).unwrap();
+    cabin_in(dir.path(), &["build"]).assert().success();
+    assert!(!left.exists());
 }
 
 /// A script runs again when its source, its package's features, a file
