@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use xtask_dist::{check, package};
+use xtask_dist::{check, notices, package};
 
 /// Release packaging steps for .github/workflows/dist.yml, run from a
 /// workflow step through its Cargo alias.
@@ -17,12 +17,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Archive the binary, README, license and third-party notices and
-    /// print the archive's path (`cargo dist-package`).
+    /// Generate the third-party notices, archive them with the binary,
+    /// README and license, and print the archive's path (`cargo dist-package`).
     Package(PackageArgs),
     /// Unpack the archive, check its documents and run the binary
     /// (`cargo dist-check`).
     Check(CheckArgs),
+    /// Check that every release target's notices can be generated
+    /// (`cargo dist-notices`).
+    Notices,
 }
 
 /// The archive `package` printed and the run's ref, as the workflow
@@ -31,6 +34,9 @@ enum Command {
 struct CheckArgs {
     /// The archive path `package` printed.
     archive: std::path::PathBuf,
+    /// The target triple `package` was given.
+    #[arg(long)]
+    target: String,
     /// `$GITHUB_REF_NAME`, which a tag build requires to be the
     /// workspace version.
     #[arg(long)]
@@ -85,6 +91,9 @@ fn main() -> ExitCode {
 fn run(command: &Command) -> Result<()> {
     match command {
         Command::Package(args) => package::run(&args.into()),
-        Command::Check(args) => check::run(&args.archive, &args.ref_name, &args.ref_type),
+        Command::Check(args) => {
+            check::run(&args.archive, &args.target, &args.ref_name, &args.ref_type)
+        }
+        Command::Notices => notices::check(),
     }
 }

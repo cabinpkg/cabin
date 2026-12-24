@@ -20,7 +20,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// A tag that is not the workspace version, an archive that fails to
 /// unpack or match the release documents, or a binary that does not
 /// run and print `cabin <version>`.
-pub fn run(archive: &Path, ref_name: &str, ref_type: &str) -> Result<()> {
+pub fn run(archive: &Path, target: &str, ref_name: &str, ref_type: &str) -> Result<()> {
     if ref_type == "tag" {
         ensure!(
             ref_name == VERSION,
@@ -51,7 +51,7 @@ pub fn run(archive: &Path, ref_name: &str, ref_type: &str) -> Result<()> {
     ensure!(status.success(), "{} failed to unpack {name}", argv[0]);
 
     let directory = unpacked.join(package);
-    check_documents(&directory, &crate::package::documents()?)?;
+    check_documents(&directory, &crate::package::documents(target)?)?;
     let binary = directory.join(if windows { "cabin.exe" } else { "cabin" });
     let output = Command::new(&binary)
         .arg("--version")
@@ -183,7 +183,7 @@ mod tests {
 
     #[test]
     fn a_tag_other_than_the_workspace_version_is_refused_before_unpacking() {
-        let err = run(Path::new("missing.tar.xz"), "0.0.0-not-this", "tag").unwrap_err();
+        let err = run(Path::new("missing.tar.xz"), "", "0.0.0-not-this", "tag").unwrap_err();
         assert!(
             err.to_string().contains("is not the workspace version"),
             "{err}"

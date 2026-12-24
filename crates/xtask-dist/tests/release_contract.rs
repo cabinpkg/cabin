@@ -12,6 +12,15 @@ use std::process::Command;
 
 use assert_fs::prelude::*;
 
+/// The host, whose dependencies this workspace build has already fetched.
+const TARGET: &str = if cfg!(target_os = "macos") {
+    "aarch64-apple-darwin"
+} else if cfg!(target_arch = "aarch64") {
+    "aarch64-unknown-linux-gnu"
+} else {
+    "x86_64-unknown-linux-gnu"
+};
+
 fn tool(dir: &Path, arguments: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_xtask-dist"))
         .args(arguments)
@@ -23,9 +32,6 @@ fn tool(dir: &Path, arguments: &[&str]) -> std::process::Output {
 fn documents(root: &assert_fs::TempDir) {
     root.child("README.md").write_str("readme").unwrap();
     root.child("LICENSE").write_str("license").unwrap();
-    root.child("crates/xtask-dist/THIRD-PARTY-NOTICES.txt")
-        .write_str("notices")
-        .unwrap();
 }
 
 /// A tag build prints the archive path and includes exactly the binary
@@ -33,7 +39,9 @@ fn documents(root: &assert_fs::TempDir) {
 #[test]
 fn a_tag_build_packages_the_binary_and_notices() {
     let root = assert_fs::TempDir::new().unwrap();
-    let release = root.path().join("target/triple/release");
+    let package = format!("cabin-0.14.0-{TARGET}");
+    let archive = format!("{package}.tar.xz");
+    let release = root.path().join(format!("target/{TARGET}/release"));
     fs::create_dir_all(&release).unwrap();
     fs::write(release.join("cabin"), b"binary bytes").unwrap();
     fs::set_permissions(release.join("cabin"), fs::Permissions::from_mode(0o755)).unwrap();
@@ -54,7 +62,7 @@ fn a_tag_build_packages_the_binary_and_notices() {
         &[
             "package",
             "--target",
-            "triple",
+            TARGET,
             "--ref-name",
             "0.14.0",
             "--ref-type",
@@ -68,10 +76,7 @@ fn a_tag_build_packages_the_binary_and_notices() {
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    assert_eq!(
-        String::from_utf8_lossy(&run.stdout),
-        "cabin-0.14.0-triple.tar.xz\n"
-    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), format!("{archive}\n"));
 
     // Count AppleDouble entries too. macOS tar normally hides them.
     let (tar, options): (&str, &[&str]) = if cfg!(target_os = "macos") {
@@ -81,7 +86,7 @@ fn a_tag_build_packages_the_binary_and_notices() {
     };
     let listing = Command::new(tar)
         .args(options)
-        .args(["-tf", "cabin-0.14.0-triple.tar.xz"])
+        .args(["-tf", &archive])
         .current_dir(root.path())
         .output()
         .expect("tar is runnable");
@@ -94,13 +99,14 @@ fn a_tag_build_packages_the_binary_and_notices() {
     assert_eq!(
         entries,
         [
-            "cabin-0.14.0-triple/",
-            "cabin-0.14.0-triple/COPYRIGHT-library.html",
-            "cabin-0.14.0-triple/LICENSE",
-            "cabin-0.14.0-triple/README.md",
-            "cabin-0.14.0-triple/THIRD-PARTY-NOTICES.txt",
-            "cabin-0.14.0-triple/cabin",
+            "",
+            "COPYRIGHT-library.html",
+            "LICENSE",
+            "README.md",
+            "THIRD-PARTY-NOTICES.txt",
+            "cabin",
         ]
+        .map(|name| format!("{package}/{name}"))
     );
 
     // The executable bit rides the archive: cargo-binstall unpacks and
@@ -108,16 +114,23 @@ fn a_tag_build_packages_the_binary_and_notices() {
     let unpacked = root.path().join("unpacked");
     fs::create_dir(&unpacked).unwrap();
     let extract = Command::new("tar")
-        .args(["-xf", "../cabin-0.14.0-triple.tar.xz"])
+        .args(["-xf", &format!("../{archive}")])
         .current_dir(&unpacked)
         .status()
         .expect("tar is runnable");
     assert!(extract.success());
-    let mode = fs::metadata(unpacked.join("cabin-0.14.0-triple/cabin"))
+    let mode = fs::metadata(unpacked.join(&package).join("cabin"))
         .unwrap()
         .permissions()
         .mode();
     assert_ne!(mode & 0o111, 0, "the binary lost its executable bit");
+
+    let notices = fs::read_to_string(unpacked.join(&package).join("THIRD-PARTY-NOTICES.txt"));
+    assert!(
+        notices
+            .unwrap()
+            .ends_with(include_str!("../src/bundled-notices.txt"))
+    );
 }
 
 /// `check` unpacks what `package` made and runs the binary inside it:
@@ -128,7 +141,7 @@ fn check_runs_the_packaged_binary_and_compares_its_version() {
     let version = env!("CARGO_PKG_VERSION");
     for (prints, passes) in [(version, true), ("0.0.0", false)] {
         let root = assert_fs::TempDir::new().unwrap();
-        let release = root.path().join("target/triple/release");
+        let release = root.path().join(format!("target/{TARGET}/release"));
         fs::create_dir_all(&release).unwrap();
         fs::write(
             release.join("cabin"),
@@ -142,7 +155,7 @@ fn check_runs_the_packaged_binary_and_compares_its_version() {
             &[
                 "package",
                 "--target",
-                "triple",
+                TARGET,
                 "--ref-name",
                 "main",
                 "--sha",
@@ -154,7 +167,14 @@ fn check_runs_the_packaged_binary_and_compares_its_version() {
 
         let check = tool(
             root.path(),
-            &["check", archive.trim_end(), "--ref-name", "main"],
+            &[
+                "check",
+                archive.trim_end(),
+                "--target",
+                TARGET,
+                "--ref-name",
+                "main",
+            ],
         );
         let stderr = String::from_utf8_lossy(&check.stderr);
         assert_eq!(check.status.success(), passes, "{prints}: {stderr}");
@@ -163,7 +183,14 @@ fn check_runs_the_packaged_binary_and_compares_its_version() {
         root.child("LICENSE").write_str("changed").unwrap();
         let check = tool(
             root.path(),
-            &["check", archive.trim_end(), "--ref-name", "main"],
+            &[
+                "check",
+                archive.trim_end(),
+                "--target",
+                TARGET,
+                "--ref-name",
+                "main",
+            ],
         );
         let stderr = String::from_utf8_lossy(&check.stderr);
         assert!(!check.status.success());

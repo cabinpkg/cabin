@@ -80,6 +80,10 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+      - name: Third-party notices of every release target
+        if: needs.changes.outputs.rust == 'true'
+        run: cargo dist-notices
+
       - name: Filter coverage guard
         if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.filter-file == 'true'
         run: cargo workflow-filter-coverage

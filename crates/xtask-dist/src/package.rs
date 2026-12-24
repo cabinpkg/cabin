@@ -62,9 +62,11 @@ const BINARY_WINDOWS: &str = "cabin.exe";
 
 const SHORT_SHA: usize = 12;
 
-/// Run from the same checkout and with the same Rust toolchain that
-/// built the binary. The rustc component ships the library notices.
-pub(crate) fn documents() -> Result<[PathBuf; 4]> {
+/// The files an archive holds beside the binary. This generates the
+/// notices next to it. Run from the same checkout and with the same Rust
+/// toolchain that built the binary: the rustc component ships the
+/// library notices.
+pub(crate) fn documents(target: &str) -> Result<[PathBuf; 4]> {
     let output = Command::new("rustc")
         .args(["--print", "sysroot"])
         .output()
@@ -75,10 +77,13 @@ pub(crate) fn documents() -> Result<[PathBuf; 4]> {
         String::from_utf8_lossy(&output.stderr)
     );
     let sysroot = std::str::from_utf8(&output.stdout)?.trim_end();
+    let notices = PathBuf::from(format!("target/{target}/release/THIRD-PARTY-NOTICES.txt"));
+    std::fs::write(&notices, crate::notices::notices(target)?)
+        .with_context(|| format!("writing {}", notices.display()))?;
     Ok([
         PathBuf::from("README.md"),
         PathBuf::from("LICENSE"),
-        PathBuf::from("crates/xtask-dist/THIRD-PARTY-NOTICES.txt"),
+        notices,
         Path::new(sysroot).join("share/doc/rust/COPYRIGHT-library.html"),
     ])
 }
@@ -90,7 +95,14 @@ pub(crate) fn documents() -> Result<[PathBuf; 4]> {
 /// A source that could not be staged, or an archiver that failed to
 /// run or ran and failed.
 pub fn run(arguments: &Arguments) -> Result<()> {
-    let path = package(Path::new(""), arguments, cfg!(windows), &mut spawn)?;
+    let documents = documents(&arguments.target)?;
+    let path = package(
+        Path::new(""),
+        arguments,
+        &documents,
+        cfg!(windows),
+        &mut spawn,
+    )?;
     println!("{path}");
     Ok(())
 }
@@ -122,6 +134,7 @@ struct Plan {
 fn package(
     root: &Path,
     arguments: &Arguments,
+    documents: &[PathBuf],
     windows: bool,
     archive: &mut dyn FnMut(&[String]) -> io::Result<bool>,
 ) -> Result<String> {
@@ -148,7 +161,7 @@ fn package(
     }
     checked_file_count(&directory)?;
     copy_into(root, &directory, &[PathBuf::from(plan.binary)])?;
-    copy_into(root, &directory, &documents()?)?;
+    copy_into(root, &directory, documents)?;
 
     match archive(&plan.archiver) {
         Ok(true) => Ok(plan.package_path),
@@ -284,10 +297,11 @@ mod tests {
             .expect("the staged binary");
         root.child("README.md").write_str("readme").expect("README");
         root.child("LICENSE").write_str("license").expect("LICENSE");
-        root.child("crates/xtask-dist/THIRD-PARTY-NOTICES.txt")
-            .write_str("notices")
-            .expect("third-party notices");
         root
+    }
+
+    fn documents() -> [PathBuf; 2] {
+        ["README.md", "LICENSE"].map(PathBuf::from)
     }
 
     /// A scripted archiver: answers as told, and panics if run twice.
@@ -403,6 +417,7 @@ mod tests {
             let path = package(
                 root.path(),
                 &arguments("triple", "0.17.0", "tag", "abc"),
+                &documents(),
                 windows,
                 &mut archiver(Ok(true)),
             )
@@ -417,8 +432,6 @@ mod tests {
                 .assert("binary");
             staged.child("README.md").assert("readme");
             staged.child("LICENSE").assert("license");
-            staged.child("THIRD-PARTY-NOTICES.txt").assert("notices");
-            assert!(staged.child("COPYRIGHT-library.html").path().is_file());
         }
     }
 
@@ -429,6 +442,7 @@ mod tests {
             let error = package(
                 root.path(),
                 &arguments("triple", "1.2.3';calc;'", "tag", "abc"),
+                &documents(),
                 windows,
                 &mut |_: &[String]| panic!("the archiver ran"),
             )
@@ -442,6 +456,7 @@ mod tests {
         package(
             root.path(),
             &arguments("triple", "1.2.3';calc;'", "branch", "abc"),
+            &documents(),
             false,
             &mut archiver(Ok(true)),
         )
@@ -458,6 +473,7 @@ mod tests {
         package(
             root.path(),
             &arguments("triple", "0.17.0", "tag", "abc"),
+            &documents(),
             false,
             &mut |_| panic!("should fail before archiving"),
         )
@@ -474,6 +490,7 @@ mod tests {
         package(
             root.path(),
             &arguments("triple", "0.17.0", "tag", "abc"),
+            &documents(),
             false,
             &mut archiver(Ok(true)),
         )
@@ -488,6 +505,7 @@ mod tests {
         let error = package(
             root.path(),
             &arguments("triple", "0.17.0", "tag", "abc"),
+            &documents(),
             false,
             &mut archiver(Ok(true)),
         )
@@ -509,6 +527,7 @@ mod tests {
         let error = package(
             root.path(),
             &arguments("triple", "0.17.0", "tag", "abc"),
+            &documents(),
             false,
             &mut archiver(Ok(true)),
         )
@@ -524,6 +543,7 @@ mod tests {
         let error = package(
             root.path(),
             &arguments("triple", "0.17.0", "tag", "abc"),
+            &documents(),
             false,
             &mut archiver(Ok(true)),
         )
@@ -538,6 +558,7 @@ mod tests {
         let error = package(
             root.path(),
             &arguments("triple", "0.17.0", "tag", "abc"),
+            &documents(),
             false,
             &mut archiver(Ok(false)),
         )
@@ -555,6 +576,7 @@ mod tests {
         let error = package(
             root.path(),
             &arguments("triple", "0.17.0", "tag", "abc"),
+            &documents(),
             false,
             &mut archiver(Err(missing)),
         )

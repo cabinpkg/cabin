@@ -3662,6 +3662,8 @@ dependencies = [
  "anyhow",
  "assert_fs",
  "clap",
+ "serde_json",
+ "spdx",
  "vstd",
 ]
 
