@@ -96,8 +96,15 @@ impl DurableObject for Governor {
                     .map(|outcome| serde_json::to_string(&outcome).unwrap_or_default()),
                 Err(err) => return Response::error(format!("bad decision body: {err}"), 400),
             },
-            (Method::Get, "/usage") => governor::usage(&mut store)
-                .map(|snapshot| serde_json::to_string(&snapshot).unwrap_or_default()),
+            (Method::Get, "/usage") => {
+                // Every cron pass reads the usage, which also bounds how
+                // long the object keeps a principal.
+                if let Err(err) = governor::prune_principal_windows(&mut store, &now) {
+                    console_error!("governor pruning failed: {err}");
+                }
+                governor::usage(&mut store)
+                    .map(|snapshot| serde_json::to_string(&snapshot).unwrap_or_default())
+            }
             _ => return Response::error("unknown governor route", 404),
         };
         match result {
