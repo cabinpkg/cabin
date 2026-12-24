@@ -84,7 +84,9 @@ deps = ["greet", "fmt"]
 
 Inside a workspace, each of the four standard fields also accepts the `{ workspace = true }` opt-in
 form, inheriting the literal declared on the workspace root's `[workspace]` table - see
-[Language standards](language-standards.md).  `gnu-extensions` has no marker form.
+[Language standards](language-standards.md).  `gnu-extensions` has no marker form.  `version`,
+`license` and `repository` accept the same form and take their value from the root's
+`[workspace.package]` table - see [Workspace package fields](workspaces.md#workspace-package-fields).
 
 Source-language *classification* stays per-file (target kinds, `.c` vs `.cc` extensions - see
 [Targets](targets.md)); the standard each language compiles with is governed by the fields above and
@@ -500,6 +502,8 @@ The workspace table accepts these additional fields, all optional:
 - `[workspace.dependencies]` - shared version requirements and local paths that a member's
   `[dependencies]`, `[dev-dependencies]`, and `[build-dependencies]` entries reference with `dep = {
   workspace = true }`;
+- `[workspace.package]` - a shared `version`, `license` and `repository` that member packages opt
+  into per field with `version = { workspace = true }`;
 - `c-standard` - shared C implementation-standard default (literal value only) that member packages
   opt into per field with `c-standard = { workspace = true }`;
 - `cxx-standard` - shared C++ implementation-standard default (same opt-in form);

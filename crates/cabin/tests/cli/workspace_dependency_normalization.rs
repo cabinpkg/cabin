@@ -374,3 +374,50 @@ fn a_member_packages_from_its_directory_like_the_selected_member() {
         .failure()
         .stderr(predicate::str::contains("--package <name>"));
 }
+
+/// The fields of `[workspace.package]` reach the archive and its
+/// metadata as if the member had written them itself, a URL that the
+/// metadata normalizes included.
+#[test]
+fn packaged_member_with_shared_package_fields_matches_literal_twin() {
+    let package = |fields: &str| {
+        let ws = TempDir::new().unwrap();
+        write_workspace_root(
+            ws.path(),
+            r#"[workspace.package]
+version = "1.2.3"
+license = "MIT OR Apache-2.0"
+repository = "https://Example.org""#,
+        );
+        ws.child("packages/app/cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "app"
+# shared by every package
+{fields}
+cxx-standard = "c++17"
+"#
+            ))
+            .unwrap();
+        let dist = ws.path().join("dist");
+        cabin()
+            .args(["package", "--manifest-path"])
+            .arg(ws.path().join("cabin.toml"))
+            .args(["--package", "app", "--output-dir"])
+            .arg(&dist)
+            .assert()
+            .success();
+        ["app-1.2.3.zip", "app-1.2.3.json"].map(|artifact| fs::read(dist.join(artifact)).unwrap())
+    };
+    let literal = package(
+        r#"version = "1.2.3"
+license = "MIT OR Apache-2.0"
+repository = "https://Example.org""#,
+    );
+    for marker in [
+        "version.workspace = true\nlicense.workspace = true\nrepository.workspace = true",
+        "version = { workspace = true }\nlicense = { workspace = true }\nrepository = { workspace = true }",
+    ] {
+        assert!(package(marker) == literal, "{marker}");
+    }
+}

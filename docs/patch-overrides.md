@@ -68,6 +68,8 @@ Choose a fork that meets these requirements.
   for package <name> points to <path>, but that path does not contain a cabin.toml`.
 - The patched package's `[package].name` must equal the patch table key.  Mismatches surface `patch
   for package <name> points to package <actual>; patch package name must match <name>`.
+- The patched package must declare its own `version`.  One that it inherits surfaces `patch package
+  <name> sets version = { workspace = true }; a patch must declare its own version`.
 - For every active dependency edge that requests the patched name with a SemVer constraint, the
   patched package's `[package].version` must satisfy that constraint.  Mismatches surface `patch
   package <name> has version <ver>, which does not satisfy dependency requirement <req>`.

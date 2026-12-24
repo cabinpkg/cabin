@@ -1578,6 +1578,27 @@ fn a_dependency_cannot_say_workspace_false() {
 }
 
 #[test]
+fn an_invalid_shared_package_field_names_its_table() {
+    for (field, message) in [
+        (
+            "version = \"one\"",
+            "invalid version \"one\" in [workspace.package]",
+        ),
+        (
+            "license = \"Nope\"",
+            "invalid `[workspace.package] license`",
+        ),
+        (
+            "repository = \"http://example.org/code\"",
+            "invalid `[workspace.package] repository`",
+        ),
+    ] {
+        let err = parse_manifest_str(&format!("[workspace.package]\n{field}\n")).unwrap_err();
+        assert!(err.to_string().starts_with(message), "{err}");
+    }
+}
+
+#[test]
 fn workspace_dependencies_name_a_requirement_or_a_path() {
     let workspace = |entry: &str| {
         parse_manifest_str(&format!(
@@ -1620,6 +1641,25 @@ fn workspace_dependencies_name_a_requirement_or_a_path() {
         workspace(r#"lib = "one""#).unwrap_err(),
         ManifestError::InvalidDependencyRequirement { .. }
     );
+}
+
+#[test]
+fn package_field_markers_take_only_workspace_true() {
+    let package = |fields: &str| {
+        parse_manifest_str(&format!("[package]\nname = \"app\"\n{fields}\n"))
+            .map(|parsed| parsed.package.unwrap())
+    };
+    let both = package("version.workspace = true\nlicense = { workspace = true }").unwrap();
+    assert!(both.inherited.version && both.inherited.license);
+    assert_eq!(both.workspace_marker_field(), Some("version"));
+    for bad in [
+        "version = { workspace = false }",
+        "version = { workspace = true, value = \"1.0.0\" }",
+        "version = 1",
+        "version = {}",
+    ] {
+        assert_matches!(package(bad).unwrap_err(), ManifestError::Toml(_), "{bad}");
+    }
 }
 
 #[test]

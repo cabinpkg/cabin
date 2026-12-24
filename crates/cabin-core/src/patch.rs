@@ -178,6 +178,13 @@ pub enum PatchValidationError {
     )]
     PackageNameMismatch { package: String, actual: String },
 
+    /// The patched package leaves its version to a workspace, which
+    /// a patch does not load.
+    #[error(
+        "patch package `{package}` sets `version = {{ workspace = true }}`; a patch must declare its own version"
+    )]
+    InheritedVersion { package: String },
+
     /// The patched package's version does not satisfy the
     /// version requirement of an active dependency on it.
     #[error(

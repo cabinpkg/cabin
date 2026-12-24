@@ -141,7 +141,71 @@ pub(super) fn resolve_workspace_standards(
     Ok(package)
 }
 
+/// Fill in the `[package]` fields that `package` leaves to the
+/// workspace root's `[workspace.package]`.
+pub(super) fn resolve_workspace_package(
+    mut package: cabin_core::Package,
+    shared: &cabin_core::WorkspacePackage,
+    manifest_path: &Path,
+) -> Result<cabin_core::Package, WorkspaceError> {
+    let inherited = std::mem::take(&mut package.inherited);
+    let missing = |field| WorkspaceError::UnresolvedWorkspacePackageField {
+        package: package.name.as_str().to_owned(),
+        field,
+        path: manifest_path.to_path_buf(),
+    };
+    package.version = shared_or_own(
+        inherited.version,
+        shared.version.clone(),
+        package.version,
+        "version",
+    )
+    .map_err(missing)?;
+    package.license = shared_or_own(
+        inherited.license,
+        shared.license.clone().map(Some),
+        package.license,
+        "license",
+    )
+    .map_err(missing)?;
+    package.display.repository = shared_or_own(
+        inherited.repository,
+        shared.repository.clone().map(Some),
+        package.display.repository,
+        "repository",
+    )
+    .map_err(missing)?;
+    package.repository_spelling = shared_or_own(
+        inherited.repository,
+        shared.repository_spelling.clone().map(Some),
+        None,
+        "repository",
+    )
+    .map_err(missing)?;
+    Ok(package)
+}
+
 verus! {
+
+/// Only an explicit opt-in takes the shared value. A shared value the
+/// package does not ask for changes nothing.
+fn shared_or_own<T>(
+    inherited: bool,
+    shared: Option<T>,
+    own: T,
+    name: &'static str,
+) -> (result: Result<T, &'static str>)
+    ensures
+        result is Err <==> inherited && shared is None,
+        result matches Err(key) ==> key@ == name@,
+        result matches Ok(value) ==> if inherited { shared == Some(value) } else { value == own },
+{
+    if inherited {
+        shared.ok_or(name)
+    } else {
+        Ok(own)
+    }
+}
 
 spec fn missing<S>(field: Option<StandardDeclaration<S>>, default: Option<S>) -> bool {
     field matches Some(StandardDeclaration::Workspace) && default is None

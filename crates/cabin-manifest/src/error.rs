@@ -45,8 +45,9 @@ pub enum ManifestError {
     )]
     PackageTableWithoutPackage { table: String },
 
-    #[error("invalid version {value:?} in [package]: {source}")]
+    #[error("invalid version {value:?} in [{table}]: {source}")]
     Version {
+        table: &'static str,
         value: String,
         #[source]
         source: semver::Error,
@@ -64,15 +65,21 @@ pub enum ManifestError {
     },
 
     #[error(
-        "invalid `[package] license`: {source}; use identifiers exactly as listed at https://spdx.org/licenses/ joined by `AND`, `OR`, or `WITH` (for example \"MIT OR Apache-2.0\"), or `LicenseRef-<id>` for a license outside that list"
+        "invalid `[{table}] license`: {source}; use identifiers exactly as listed at https://spdx.org/licenses/ joined by `AND`, `OR`, or `WITH` (for example \"MIT OR Apache-2.0\"), or `LicenseRef-<id>` for a license outside that list"
     )]
     License {
+        table: &'static str,
         #[source]
         source: cabin_core::LicenseError,
     },
 
     #[error(transparent)]
     Display(#[from] cabin_core::display::DisplayError),
+
+    #[error(
+        "invalid `[workspace.package] repository`: expected a URL that `[package] repository` accepts"
+    )]
+    WorkspaceRepository,
 
     #[error(
         "unknown target type {value:?} for target {target:?} (expected one of: {})",

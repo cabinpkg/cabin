@@ -190,12 +190,13 @@ Before archive bytes are written, the packager validates:
   (`fmt = ">=10 <11"`); sibling keys such as `features` are preserved.  For a package outside any
   workspace, `cabin package` errors with `dependency 'foo' uses workspace = true, but package metadata
   was generated without workspace resolution`;
-- no `[package]`-level standard field uses `{ workspace = true }` without workspace context.  With
-  workspace context, the inherited value is baked into the canonical metadata and the marker-bearing
-  standard fields in the archived `cabin.toml` are rewritten to their resolved literals (see
-  [`language-standards.md`](language-standards.md)).  For a package outside any workspace, a
-  marker-bearing manifest errors with `` `cxx-standard` uses workspace = true, but package metadata
-  was generated without workspace resolution``;
+- no `[package]` field uses `{ workspace = true }` without workspace context.  With workspace
+  context, the inherited value is baked into the canonical metadata and the marker-bearing fields in
+  the archived `cabin.toml` are rewritten to their resolved literals (see
+  [`language-standards.md`](language-standards.md) and
+  [Workspace package fields](workspaces.md#workspace-package-fields)).  For a package outside any
+  workspace, a marker-bearing manifest errors with `` `cxx-standard` uses workspace = true, but
+  package metadata was generated without workspace resolution``;
 - target source paths stay inside the package root (lexically - `..` walking is rejected).  Target
   `include-dirs` are held to the same rule earlier, when the manifest loads, so every consumer of a
   published package gets it too and not only its publisher.
@@ -216,8 +217,8 @@ Before archive bytes are written, the packager validates:
   such file must be at most 1 MiB (the same cap the verifier applies), or staging fails with
   `upstream patch <path> is <n> bytes; at most <limit> are supported`.
 
-The two workspace-marker rewrites above (dependency entries and standard fields) are the only case
-where an archived `cabin.toml` differs from the on-disk bytes; packaging a workspace-inheriting
+The two workspace-marker rewrites above (dependency entries and `[package]` fields) are the only
+case where an archived `cabin.toml` differs from the on-disk bytes; packaging a workspace-inheriting
 member produces an archive byte-identical to a literal-declaring twin.
 
 Symlink / hard-link / unsupported file-type errors are raised later, during archive enumeration:

@@ -476,6 +476,14 @@ fn resolve_one_patch(
                     },
                 });
             }
+            if package.inherited.version {
+                return Err(PatchResolutionError::Validation {
+                    package: name.as_str().to_owned(),
+                    source: PatchValidationError::InheritedVersion {
+                        package: name.as_str().to_owned(),
+                    },
+                });
+            }
             // Canonicalize the manifest path so the workspace
             // loader's dedup-by-canonical-path machinery sees a
             // consistent value - via the project's single canonicalize
@@ -638,6 +646,22 @@ version = "bad"
                 "{message}"
             );
         }
+    }
+
+    #[test]
+    fn patch_with_an_inherited_version_is_refused() {
+        let dir = TempDir::new().unwrap();
+        let graph = fixture(&dir, "[dependencies]\nfmt = \">=0.1\"");
+        dir.child("fmt/cabin.toml")
+            .write_str("[package]\nname = \"fmt\"\nversion.workspace = true\n")
+            .unwrap();
+        assert_matches!(
+            resolve_with(&graph).unwrap_err(),
+            PatchResolutionError::Validation {
+                source: PatchValidationError::InheritedVersion { .. },
+                ..
+            }
+        );
     }
 
     #[test]

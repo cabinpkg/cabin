@@ -1070,26 +1070,44 @@ impl LanguageStandardSettings {
         self.interface_cxx_standard
             .and_then(StandardDeclaration::value)
     }
+}
+
+verus! {
+
+pub open spec fn is_marker<S>(field: Option<StandardDeclaration<S>>) -> bool {
+    field == Some(StandardDeclaration::<S>::Workspace)
+}
+
+impl LanguageStandardSettings {
+    pub open spec fn has_marker(self) -> bool {
+        ||| is_marker(self.c_standard)
+        ||| is_marker(self.cxx_standard)
+        ||| is_marker(self.interface_c_standard)
+        ||| is_marker(self.interface_cxx_standard)
+    }
 
     /// First field carrying the unresolved `{ workspace = true }`
     /// marker, for error reporting.
     #[must_use]
-    pub fn workspace_marker_field(&self) -> Option<&'static str> {
-        if self.c_standard == Some(StandardDeclaration::Workspace) {
-            return Some("c-standard");
+    pub fn workspace_marker_field(&self) -> (field: Option<&'static str>)
+        ensures
+            field is Some <==> self.has_marker(),
+    {
+        if matches!(self.c_standard, Some(StandardDeclaration::Workspace)) {
+            Some("c-standard")
+        } else if matches!(self.cxx_standard, Some(StandardDeclaration::Workspace)) {
+            Some("cxx-standard")
+        } else if matches!(self.interface_c_standard, Some(StandardDeclaration::Workspace)) {
+            Some("interface-c-standard")
+        } else if matches!(self.interface_cxx_standard, Some(StandardDeclaration::Workspace)) {
+            Some("interface-cxx-standard")
+        } else {
+            None
         }
-        if self.cxx_standard == Some(StandardDeclaration::Workspace) {
-            return Some("cxx-standard");
-        }
-        if self.interface_c_standard == Some(StandardDeclaration::Workspace) {
-            return Some("interface-c-standard");
-        }
-        if self.interface_cxx_standard == Some(StandardDeclaration::Workspace) {
-            return Some("interface-cxx-standard");
-        }
-        None
     }
 }
+
+} // verus!
 
 /// Effective `gnu-extensions` value for one target: target override
 /// ▶ package ▶ `false`.

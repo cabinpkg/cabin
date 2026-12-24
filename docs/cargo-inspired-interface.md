@@ -74,15 +74,15 @@ Read-side and write-side `CABIN_*` env vars mirror Cargo's `CARGO_*` shape (see
 ### Workspace inheritance
 
 Cabin adopts Cargo's per-field `{ workspace = true }` opt-in for shared workspace values: `dep = {
-workspace = true }` against `[workspace.dependencies]` from each of the three dependency tables, and
-the four language-standard fields (`c-standard`, `cxx-standard`, `interface-c-standard`,
-`interface-cxx-standard`) against literals declared directly on `[workspace]`.  Cabin hosts the
-shared standard values on the `[workspace]` table itself rather than a Cargo-style
-`[workspace.package]` subtable.  A non-member local path dependency loaded inside a workspace
+workspace = true }` against `[workspace.dependencies]` from each of the three dependency tables,
+`version`, `license` and `repository` against `[workspace.package]`, and the four language-standard
+fields (`c-standard`, `cxx-standard`, `interface-c-standard`, `interface-cxx-standard`) against
+literals declared directly on `[workspace]`.  The shared standard values stay on the `[workspace]`
+table itself, not in `[workspace.package]`.  A non-member local path dependency loaded inside a workspace
 resolves its opt-ins against the *consuming* workspace's declarations - Cargo resolves against the
 dependency's own workspace root.  As with Cargo's manifest normalization, `cabin package` rewrites
 the archived manifest so published packages are self-contained: `{ workspace = true }` dependency
-entries and the marker-bearing standard fields are rewritten to the workspace literals, with the
+entries and the marker-bearing `[package]` fields are rewritten to the workspace literals, with the
 dependency requirement spelling preserved exactly as the workspace table wrote it - as Cargo does.
 There is no `Cargo.toml.orig` analog.  See [`language-standards.md`](language-standards.md) and
 [`workspaces.md`](workspaces.md).

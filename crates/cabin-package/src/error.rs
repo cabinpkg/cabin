@@ -154,9 +154,9 @@ pub enum PackageError {
     UnresolvedWorkspaceDependency { name: String },
 
     #[error(
-        "`{field}` uses workspace = true, but package metadata was generated without workspace resolution; package this manifest from inside its workspace so the `[workspace]` standard defaults can be applied"
+        "`{field}` uses workspace = true, but package metadata was generated without workspace resolution; package this manifest from inside its workspace so the workspace's values can be applied"
     )]
-    UnresolvedWorkspaceStandard { field: &'static str },
+    UnresolvedWorkspaceField { field: &'static str },
 
     /// A target's implementation standard lies outside its declared
     /// interface range (below the minimum or above the maximum).
