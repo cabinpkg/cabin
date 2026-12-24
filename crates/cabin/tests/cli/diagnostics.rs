@@ -271,6 +271,44 @@ cxx-standard = "c++17"
     );
 }
 
+/// Ninja echoes each command under `-v` with its arguments as they are,
+/// so the control characters of a define are printed escaped, a color
+/// sequence too unless `CLICOLOR_FORCE` asks for color.  Unix only:
+/// `cl` may refuse a control character in a definition.
+#[cfg(unix)]
+#[test]
+fn an_echoed_command_has_its_control_characters_escaped() {
+    require_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    assert_fs::fixture::ChildPath::new(dir.path().join("cabin.toml"))
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+
+[target.app]
+type = "executable"
+sources = ["src/main.cc"]
+cxx-standard = "c++17"
+defines = ["MARK=\u001b[2K\u001b[8m\u0007"]
+"#,
+        )
+        .unwrap();
+    assert_fs::fixture::ChildPath::new(dir.path().join("src/main.cc"))
+        .write_str("int main() { return 0; }\n")
+        .unwrap();
+
+    cabin()
+        .args(["build", "-v", "--color", "never", "--manifest-path"])
+        .arg(dir.path().join("cabin.toml"))
+        .current_dir(dir.path())
+        .env_remove("CLICOLOR_FORCE")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(r"\u{1b}[2K\u{1b}[8m\u{7}"))
+        .stdout(predicate::str::contains("\u{1b}").not());
+}
+
 /// A dependency entry that still sets `system` asked pkg-config for a
 /// library.  Reading past the key would look its name up as a package
 /// of the registry.

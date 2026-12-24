@@ -113,12 +113,54 @@ pub(crate) fn msvc_overlay(
     }
 }
 
+/// A relayed line as the terminal gets it: its control characters
+/// escaped.  With `color`, which is what `CLICOLOR_FORCE` asks of
+/// Ninja, color sequences (`ESC [`, digits and semicolons, `m`) pass
+/// too, and a line that passed one ends with a reset.  GCC follows
+/// each with `ESC [ K` (erase to the end of the line), which is then
+/// dropped.
+fn terminal_line(line: &str, color: bool) -> String {
+    let escape = cabin_core::escape_control_chars_keeping_lines;
+    if !color {
+        return escape(line);
+    }
+    let mut out = String::new();
+    let mut pieces = line.split("\u{1b}[");
+    let mut pending = pieces.next().unwrap_or_default().to_owned();
+    let mut colored = false;
+    for piece in pieces {
+        let parameters = piece
+            .find(|c: char| !(c.is_ascii_digit() || c == ';'))
+            .unwrap_or(piece.len());
+        if piece[parameters..].starts_with('m') {
+            out += &escape(&pending);
+            out += "\u{1b}[";
+            out += &piece[..=parameters];
+            piece[parameters + 1..].clone_into(&mut pending);
+            colored = true;
+        } else if let Some(rest) = piece.strip_prefix('K') {
+            pending += rest;
+        } else {
+            pending += "\u{1b}[";
+            pending += piece;
+        }
+    }
+    out += &escape(&pending);
+    if colored {
+        out += "\u{1b}[m";
+    }
+    out
+}
+
 /// Run Ninja and filter its housekeeping lines (`ninja: Entering
 /// directory …`, `ninja: no work to do.`, `[N/M] …` progress)
 /// from stdout so the default surface stays terse.  Compiler
 /// warnings, errors, and any non-housekeeping line from Ninja or
-/// the toolchain pass through unchanged on stdout (Ninja funnels
-/// each action's own stdout/stderr onto its stdout stream).
+/// the toolchain pass through on stdout (Ninja funnels each
+/// action's own stdout/stderr onto its stdout stream).  What they
+/// quote can come from any source or manifest of the build, so every
+/// line reaches the terminal as [`terminal_line`] spells it; the
+/// returned [`NinjaRun`] holds it as Ninja wrote it.
 ///
 /// Verbose mode (`-v` / `-vv`) keeps every line; the `Compiling`
 /// banners still print, interleaved with Ninja's output.
@@ -150,6 +192,9 @@ pub(crate) fn run_ninja(
     // the planner rejects non-UTF-8 paths long before Ninja runs.
     let profile_root_str = profile_build_root.to_str();
 
+    // Ninja's own rule for keeping colors when its output is a pipe.
+    let color = std::env::var_os("CLICOLOR_FORCE").is_some_and(|force| force != "0");
+
     let mut child = cmd
         .stdout(Stdio::piped())
         // Streamed to the terminal and captured (see `NinjaRun`).
@@ -163,7 +208,7 @@ pub(crate) fn run_ninja(
         std::thread::spawn(move || {
             let mut captured = String::new();
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                let _ = writeln!(sink, "{line}");
+                let _ = writeln!(sink, "{}", terminal_line(&line, color));
                 captured.push_str(&line);
                 captured.push('\n');
             }
@@ -186,17 +231,17 @@ pub(crate) fn run_ninja(
                     announce_compiling(reporter, pkg);
                 }
                 if keep_ninja_chatter {
-                    let _ = writeln!(sink, "{line}");
+                    let _ = writeln!(sink, "{}", terminal_line(&line, color));
                 }
                 continue;
             }
             if is_ninja_chatter(&line) {
                 if keep_ninja_chatter {
-                    let _ = writeln!(sink, "{line}");
+                    let _ = writeln!(sink, "{}", terminal_line(&line, color));
                 }
                 continue;
             }
-            let _ = writeln!(sink, "{line}");
+            let _ = writeln!(sink, "{}", terminal_line(&line, color));
         }
     }
     let status = child.wait()?;
@@ -926,6 +971,31 @@ fn write_and_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_relayed_line_passes_only_color_and_only_when_asked() {
+        let colored = "\u{1b}[01;31m\u{1b}[Kerror:\u{1b}[m\u{1b}[K x\ty";
+        assert_eq!(
+            terminal_line(colored, true),
+            "\u{1b}[01;31merror:\u{1b}[m x\ty\u{1b}[m"
+        );
+        assert_eq!(
+            terminal_line(colored, false),
+            "\\u{1b}[01;31m\\u{1b}[Kerror:\\u{1b}[m\\u{1b}[K x\ty"
+        );
+        assert_eq!(
+            terminal_line("\u{1b}[8mgone", true),
+            "\u{1b}[8mgone\u{1b}[m"
+        );
+        for color in [false, true] {
+            assert_eq!(
+                terminal_line("a\u{1b}[2Kb\u{1b}]0;t\u{7}\u{9b}1m\r", color),
+                r"a\u{1b}[2Kb\u{1b}]0;t\u{7}\u{9b}1m\r"
+            );
+            assert_eq!(terminal_line("end\u{1b}[", color), r"end\u{1b}[");
+            assert_eq!(terminal_line("\u{1b}[?25l", color), r"\u{1b}[?25l");
+        }
+    }
 
     /// Only runs sharing the CPUs get a load limit: the CPU count, on
     /// Windows just under one more.
