@@ -11,7 +11,11 @@ use crate::manifest_model::{
 use crate::statement::{paths_of, reads_as_statements, resolves, spellable, statements_of};
 use cabin_driver::CompileAction;
 use cabin_driver::dialect::{arg_texts, rsp_line};
-use cabin_driver::lower::{compile_argv_words, compile_lowerable, texts};
+use cabin_driver::lower::{
+    compile_argv_words, compile_lowerable, msvc_compile_dep_words, msvc_compile_head_words,
+    msvc_compile_include_words, msvc_compile_mode_words, msvc_precompile_words, pch_option_words,
+    texts,
+};
 
 verus! {
 
@@ -109,6 +113,17 @@ proof fn lemma_argv(c: CompileAction)
     requires ordinary(c),
     ensures invocation(c),
 {
+    // Only the driver, the first word, and the closing words matter.
+    hide(msvc_compile_dep_words);
+    hide(msvc_compile_include_words);
+    hide(msvc_precompile_words);
+    hide(pch_option_words);
+    let argv = compile_argv_words(Dialect::Msvc, c);
+    let mode = msvc_compile_mode_words(c);
+    let start = argv.len() - mode.len();
+    assert(msvc_compile_head_words(c)[0] == path_text(c.compiler));
+    assert(argv.skip(start) =~= mode);
+    assert(argv[start] == mode[0] && argv[start + 1] == mode[1] && argv[start + 2] == mode[2]);
 }
 
 spec fn pair(line: Seq<char>, description: Seq<char>) -> Seq<(Seq<char>, Seq<char>)> {
