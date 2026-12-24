@@ -59,6 +59,10 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+#[vstd::prelude::verus_verify]
+mod hunks;
+use hunks::{Hunk, HunkLine, HunkLineKind, Refusal, TextLine, assemble, split_lines};
+
 /// Byte cap on any single file a patch reads from or creates in the
 /// tree.  16 MiB comfortably exceeds any real source a build-system
 /// or portability patch touches (the largest bundled amalgamation is
@@ -202,37 +206,6 @@ fn apply_with_budget(
     Ok(())
 }
 
-/// One line of a text file or hunk: its bytes without the `\n`
-/// terminator, plus whether the terminator was present.  The flag is
-/// part of byte-exact matching - a final line without a trailing
-/// newline only matches a hunk line marked `\ No newline at end of
-/// file`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TextLine<'a> {
-    bytes: &'a [u8],
-    newline: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HunkLineKind {
-    Context,
-    Remove,
-    Add,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct HunkLine<'a> {
-    kind: HunkLineKind,
-    line: TextLine<'a>,
-}
-
-#[derive(Debug)]
-struct Hunk<'a> {
-    old_start: usize,
-    old_count: usize,
-    lines: Vec<HunkLine<'a>>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FileOp {
     Create,
@@ -247,30 +220,6 @@ struct FileEntry<'a> {
     path: String,
     op: FileOp,
     hunks: Vec<Hunk<'a>>,
-}
-
-/// Split `bytes` after every `\n`.  A trailing byte run without a
-/// terminator becomes a final line with `newline: false`; an empty
-/// input yields no lines.
-fn split_lines(bytes: &[u8]) -> Vec<TextLine<'_>> {
-    let mut lines = Vec::new();
-    let mut start = 0;
-    for (index, byte) in bytes.iter().enumerate() {
-        if *byte == b'\n' {
-            lines.push(TextLine {
-                bytes: &bytes[start..index],
-                newline: true,
-            });
-            start = index + 1;
-        }
-    }
-    if start < bytes.len() {
-        lines.push(TextLine {
-            bytes: &bytes[start..],
-            newline: false,
-        });
-    }
-    lines
 }
 
 fn malformed(patch: &str, detail: &'static str) -> PatchError {
@@ -953,7 +902,7 @@ fn apply_file_entry(
                     file: entry.path.clone(),
                 });
             }
-            let content = assemble(patch, entry, &[])?;
+            let content = new_content(patch, entry, &[])?;
             check_output_size(patch, entry, &content, work)?;
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|source| PatchError::Io {
@@ -1035,7 +984,7 @@ fn apply_file_entry(
                 });
             }
             let old_lines = split_lines(&old_bytes);
-            let content = assemble(patch, entry, &old_lines)?;
+            let content = new_content(patch, entry, &old_lines)?;
             if entry.op == FileOp::Delete {
                 // The single deletion hunk must have consumed the
                 // whole file; leftover bytes mean the patch was
@@ -1249,71 +1198,21 @@ fn create_conflicts(root: &Path, rel: &str, folds: &mut Folds) -> io::Result<boo
     Ok(false)
 }
 
-/// Apply `entry`'s hunks over `old` and return the new file bytes.
-fn assemble(
+/// The new bytes of `entry`'s file, whose lines are `old`.
+fn new_content(
     patch: &str,
     entry: &FileEntry<'_>,
     old: &[TextLine<'_>],
 ) -> Result<Vec<u8>, PatchError> {
-    let mismatch = || PatchError::ContextMismatch {
-        patch: patch.to_owned(),
-        file: entry.path.clone(),
-    };
-    let mut out: Vec<TextLine<'_>> = Vec::new();
-    let mut cursor = 0usize;
-    for hunk in &entry.hunks {
-        // For a non-empty old side the header's start is the 1-based
-        // first matched line; for a pure insertion it is the line the
-        // insertion follows, so the anchor is the same expression's
-        // 0-based successor.
-        let anchor = if hunk.old_count == 0 {
-            hunk.old_start
-        } else {
-            hunk.old_start - 1
-        };
-        if anchor < cursor {
-            return Err(malformed(patch, "hunks overlap or are out of order"));
-        }
-        if anchor > old.len() {
-            return Err(mismatch());
-        }
-        out.extend_from_slice(&old[cursor..anchor]);
-        cursor = anchor;
-        for hunk_line in &hunk.lines {
-            match hunk_line.kind {
-                HunkLineKind::Context | HunkLineKind::Remove => {
-                    let Some(actual) = old.get(cursor) else {
-                        return Err(mismatch());
-                    };
-                    // Byte-exact: content and terminator presence
-                    // both match, or the patch does not apply.
-                    if *actual != hunk_line.line {
-                        return Err(mismatch());
-                    }
-                    cursor += 1;
-                    if hunk_line.kind == HunkLineKind::Context {
-                        out.push(hunk_line.line);
-                    }
-                }
-                HunkLineKind::Add => out.push(hunk_line.line),
-            }
-        }
-    }
-    out.extend_from_slice(&old[cursor..]);
-    // A line without a terminator is only coherent as the final line;
-    // an interior one means the patch's no-newline markers disagree
-    // with where the file actually ends.
-    if out.iter().rev().skip(1).any(|line| !line.newline) {
-        return Err(mismatch());
-    }
-    let mut bytes = Vec::new();
-    for line in &out {
-        bytes.extend_from_slice(line.bytes);
-        if line.newline {
-            bytes.push(b'\n');
-        }
-    }
-    Ok(bytes)
+    // `parse_hunk_header` refuses a zero start with a count, as
+    // `assemble` asks.
+    assemble(old, &entry.hunks).map_err(|refusal| match refusal {
+        Refusal::Order => malformed(patch, "hunks overlap or are out of order"),
+        Refusal::Mismatch => PatchError::ContextMismatch {
+            patch: patch.to_owned(),
+            file: entry.path.clone(),
+        },
+    })
 }
 
 #[cfg(test)]

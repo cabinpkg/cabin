@@ -13,6 +13,7 @@ publish = false
 [package.metadata]
 # Free-function leaves at crates/<crate>/src/<module>.rs.
 guarded-modules = [
+  "cabin-artifact/patch/hunks",
   "cabin-build/gc/select",
   "cabin-build/gc/stamp",
   "cabin-build/planner/lowering/interface",

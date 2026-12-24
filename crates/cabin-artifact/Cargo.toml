@@ -23,11 +23,15 @@ tar = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+vstd = { workspace = true }
 zip = { workspace = true }
 
 [dev-dependencies]
 assert_fs = { workspace = true }
 predicates = "3"
+
+[package.metadata.verus]
+verify = true
 
 [lints]
 workspace = true
