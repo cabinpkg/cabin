@@ -1,4 +1,5 @@
-//! One private provider of `std` per compatible compiler invocation.
+//! One private provider of `std` and `std.compat` per compatible compiler
+//! invocation.
 
 use super::lowering::side_path;
 use super::sources::prepare_scan;
@@ -6,11 +7,11 @@ use crate::{PlannedStandardError, StandardViolation};
 use cabin_core::{CxxStandard, LanguageStandard, TargetKind};
 #[cfg(verus_only)]
 use cabin_driver::lower::words;
-#[cfg(verus_only)]
-use cabin_driver::path_text;
 use cabin_driver::{
     ArchiveAction, BuildAction, CollateAction, CompileAction, ModuleFormat, ModuleSupport, path_str,
 };
+#[cfg(verus_only)]
+use cabin_driver::{CollateUnit, path_text};
 use camino::Utf8PathBuf;
 use vstd::prelude::*;
 
@@ -30,7 +31,7 @@ pub(super) fn request(
         return Ok(false);
     }
     if !matches!(standard, LanguageStandard::Cxx(level) if level >= CxxStandard::Cxx20) {
-        return Err("`import std;` needs C++20 or later");
+        return Err("`import-std` needs C++20 or later");
     }
     Ok(!provided)
 }
@@ -76,27 +77,42 @@ pub(super) open spec fn interface_at(path: Utf8PathBuf, object: Utf8PathBuf, sup
     &&& support.format is Msvc ==> path_text(path) == path_text(object) + ".ifc"@
 }
 
-/// The full result of a first attachment, including the exact scan for this writer.
-pub(super) open spec fn built_at(
-    actions: Seq<BuildAction>, i: int, compile: CompileAction, support: ModuleSupport, standard: String,
+/// The exact scan and compile of one module, which adds the last of `units`.
+pub(super) open spec fn written_by(
+    scan: BuildAction, provider: BuildAction, compile: CompileAction, earlier: Seq<CollateUnit>,
+    units: Seq<CollateUnit>, dyndep: Utf8PathBuf, support: ModuleSupport,
 ) -> bool {
-    &&& 2 <= i < actions.len()
-    &&& match (actions[i - 2], actions[i - 1], actions[i]) {
-        (BuildAction::Compile(scan), BuildAction::Compile(provider), BuildAction::Collate(c)) => {
+    match (scan, provider) {
+        (BuildAction::Compile(scan), BuildAction::Compile(provider)) => {
             let modules = *provider.modules.unwrap();
-            &&& super::sources::scanned(compile, seq![], provider, c.units@,
-                scan, modules, scan.depfile.unwrap(), c.units@[0].scan, support)
+            let report = units.last().scan;
+            &&& super::sources::scanned(compile, earlier, provider, units,
+                scan, modules, scan.depfile.unwrap(), report, support)
             &&& modules.interface matches Some(p) && interface_at(p, compile.object, support)
             &&& path_text(modules.map) == path_text(compile.object) + ".modmap"@
-            &&& path_text(c.units@[0].scan) == path_text(compile.object) + ".ddi"@
-            &&& path_text(scan.depfile.unwrap()) == path_text(c.units@[0].scan) + ".d"@
-            &&& path_text(c.dyndep) == path_text(compile.object) + ".modules.dd"@
-            &&& modules.dyndep == c.dyndep
-            &&& modules.format == support.format && c.format == support.format
-            &&& path_text(c.table) == path_text(compile.object) + ".modules.json"@
-            &&& c.standard == standard && c.target@ == "std"@ && c.dependencies@.len() == 0
+            &&& path_text(report) == path_text(compile.object) + ".ddi"@
+            &&& path_text(scan.depfile.unwrap()) == path_text(report) + ".d"@
+            &&& modules.dyndep == dyndep && modules.format == support.format
         },
         _ => false,
+    }
+}
+
+/// The full result of a first attachment. One collation has both modules,
+/// so `std.compat` finds the `std` that it exports.
+pub(super) open spec fn built_at(
+    actions: Seq<BuildAction>, i: int, std: CompileAction, compat: CompileAction,
+    support: ModuleSupport, standard: String,
+) -> bool {
+    &&& 4 <= i < actions.len()
+    &&& actions[i] matches BuildAction::Collate(c) && {
+        &&& c.units@.len() == 2
+        &&& written_by(actions[i - 4], actions[i - 3], std, seq![], c.units@.take(1), c.dyndep, support)
+        &&& written_by(actions[i - 2], actions[i - 1], compat, c.units@.take(1), c.units@, c.dyndep, support)
+        &&& path_text(c.dyndep) == path_text(std.object) + ".modules.dd"@
+        &&& c.format == support.format
+        &&& path_text(c.table) == path_text(std.object) + ".modules.json"@
+        &&& c.standard == standard && c.target@ == "std"@ && c.dependencies@.len() == 0
     }
 }
 
@@ -109,21 +125,21 @@ fn written(actions: &[BuildAction], table: &Utf8PathBuf) -> (found: bool)
 }
 
 /// Build the provider unless an earlier target of this plan already does.
-/// Its object's directory is the digest of the whole provider command,
-/// the module source and the toolchain, so equal objects have equal compiles.
+/// The directory of its objects is the digest of the whole provider command,
+/// the module sources and the toolchain, so equal objects have equal compiles.
 /// Fails with the module map's path if GCC cannot read that path.
 pub(super) fn attach(
     actions: &mut Vec<BuildAction>, dependencies: &mut Vec<(Utf8PathBuf, bool)>,
-    support: &ModuleSupport, compile: CompileAction, standard: String,
+    support: &ModuleSupport, std: CompileAction, compat: CompileAction, standard: String,
 ) -> (result: Result<(), Utf8PathBuf>)
     ensures
         ({
-            let table = path_text(compile.object) + ".modules.json"@;
+            let table = path_text(std.object) + ".modules.json"@;
             let before = old(actions)@;
             let after = final(actions)@;
-            &&& result is Err <==> support.format is Gcc
-                && super::sources::gcc_refuses(path_text(compile.object), true)
-                && !has_table(before, table)
+            &&& result is Err <==> support.format is Gcc && !has_table(before, table)
+                && (super::sources::gcc_refuses(path_text(std.object), true)
+                    || super::sources::gcc_refuses(path_text(compat.object), true))
             &&& match result {
                 Err(_) => after == before && *final(dependencies) == *old(dependencies),
                 Ok(()) => {
@@ -133,25 +149,29 @@ pub(super) fn attach(
                     &&& if has_table(before, table) {
                         after == before
                     } else {
-                        &&& after.len() == before.len() + 3
+                        &&& after.len() == before.len() + 5
                         &&& after.take(before.len() as int) == before
-                        &&& built_at(after, after.len() - 1, compile, *support, standard)
+                        &&& built_at(after, after.len() - 1, std, compat, *support, standard)
                         &&& has_table(after, table)
                     }
                 },
             }
         }),
 {
-    let table = side_path(&compile.object, ".modules.json");
+    let table = side_path(&std.object, ".modules.json");
     if !written(actions, &table) {
-        let ghost original = compile;
-        let ghost level = standard;
-        let mut provider = compile;
+        let ghost (first, second, level) = (std, compat, standard);
+        let (mut std, mut compat) = (std, compat);
         let mut units = Vec::new();
-        let dyndep = side_path(&provider.object, ".modules.dd");
-        let scan = prepare_scan(&mut provider, &mut units, support, true, dyndep.clone())?;
-        actions.push(BuildAction::Compile(scan));
-        actions.push(BuildAction::Compile(provider));
+        let dyndep = side_path(&std.object, ".modules.dd");
+        let std_scan = prepare_scan(&mut std, &mut units, support, true, dyndep.clone())?;
+        let ghost earlier = units@;
+        let compat_scan = prepare_scan(&mut compat, &mut units, support, true, dyndep.clone())?;
+        assert(units@.take(1) =~= earlier);
+        actions.push(BuildAction::Compile(std_scan));
+        actions.push(BuildAction::Compile(std));
+        actions.push(BuildAction::Compile(compat_scan));
+        actions.push(BuildAction::Compile(compat));
         actions.push(BuildAction::Collate(CollateAction {
             target: "std".to_owned(),
             format: support.format,
@@ -162,20 +182,34 @@ pub(super) fn attach(
             table: table.clone(),
             description: "MODULES std".to_owned(),
         }));
-        assert(built_at(actions@, actions@.len() - 1, original, *support, level));
+        assert(built_at(actions@, actions@.len() - 1, first, second, *support, level));
     }
     dependencies.push((table, true));
     Ok(())
 }
 
+/// The objects of `std` and `std.compat`, which a link takes together. The
+/// path of the first one identifies the provider.
+#[derive(Debug, PartialEq)]
+pub(super) struct Objects {
+    pub(super) std: Utf8PathBuf,
+    pub(super) compat: Utf8PathBuf,
+}
+
+fn copy(objects: &Objects) -> (copy: Objects)
+    ensures copy == *objects,
+{
+    Objects { std: objects.std.clone(), compat: objects.compat.clone() }
+}
+
 pub(super) struct Request {
-    pub(super) object: Utf8PathBuf,
+    pub(super) object: Objects,
     pub(super) loose: bool,
 }
 
 pub(super) enum Provider {
     Archive { library: Utf8PathBuf, request: Request },
-    Shared { table: Utf8PathBuf, standard: String, object: Utf8PathBuf },
+    Shared { table: Utf8PathBuf, standard: String, object: Objects },
 }
 
 pub(super) open spec fn archived(library: Utf8PathBuf) -> spec_fn(Request) -> Provider {
@@ -207,7 +241,7 @@ pub(super) fn archive(providers: &mut Vec<Provider>, library: &Utf8PathBuf, requ
 /// of its module needs its interface and runtime.
 pub(super) fn shared(
     providers: &mut Vec<Provider>, kind: TargetKind, declares: bool,
-    action: Option<&BuildAction>, object: Option<Utf8PathBuf>,
+    action: Option<&BuildAction>, object: Option<Objects>,
 )
     ensures
         final(providers)@ == match (action, object) {
@@ -237,7 +271,7 @@ pub(super) open spec fn linked(libs: Seq<Utf8PathBuf>, action: Option<&BuildActi
     }
 }
 
-pub(super) open spec fn direct(own: Option<Utf8PathBuf>) -> Seq<Request> {
+pub(super) open spec fn direct(own: Option<Objects>) -> Seq<Request> {
     match own {
         Some(object) => seq![Request { object, loose: true }],
         None => seq![],
@@ -248,7 +282,7 @@ pub(super) open spec fn direct(own: Option<Utf8PathBuf>) -> Seq<Request> {
 /// own sources pass the action at the point reserved for its collation.
 /// The scan establishes actual imports later, during the Ninja build.
 pub(super) fn requests(
-    own: Option<Utf8PathBuf>, libs: &[Utf8PathBuf], providers: &[Provider], action: Option<&BuildAction>,
+    own: Option<Objects>, libs: &[Utf8PathBuf], providers: &[Provider], action: Option<&BuildAction>,
 ) -> (needed: Vec<Request>)
     ensures
         needed@ == direct(own) + providers@.filter_map(linked(libs@, action)),
@@ -265,7 +299,7 @@ pub(super) fn requests(
         match entry {
             Provider::Archive { library, request } => {
                 if listed(libs, library) {
-                    needed.push(Request { object: request.object.clone(), loose: request.loose });
+                    needed.push(Request { object: copy(&request.object), loose: request.loose });
                 }
             },
             Provider::Shared { table, standard, object } => {
@@ -276,7 +310,7 @@ pub(super) fn requests(
                     {
                         dep.1 && path_str(&dep.0) == path_str(table)
                     }) {
-                    needed.push(Request { object: object.clone(), loose: false });
+                    needed.push(Request { object: copy(object), loose: false });
                 }
             },
         }
@@ -287,7 +321,7 @@ pub(super) fn requests(
 
 pub(super) open spec fn agree(requests: Seq<Request>) -> bool {
     forall|i: int| 0 <= i < requests.len() ==>
-        path_text((#[trigger] requests[i]).object) == path_text(requests[0].object)
+        path_text((#[trigger] requests[i]).object.std) == path_text(requests[0].object.std)
 }
 
 pub(super) open spec fn member(paths: Seq<Utf8PathBuf>, path: Utf8PathBuf) -> bool {
@@ -335,11 +369,11 @@ pub(super) open spec fn loose(requests: Seq<Request>) -> bool {
     exists|i: int| 0 <= i < requests.len() && (#[trigger] requests[i]).loose
 }
 
-/// The object to add to an installed link in its own companion archive,
-/// or to a direct link as a loose input. Shared-only requests have no object.
+/// The objects to add to an installed link in their own companion archive,
+/// or to a direct link as loose inputs. Shared-only requests have none.
 pub(super) fn companion(
     requests: &[Request], compatible_runtime: bool,
-) -> (result: Result<Option<Utf8PathBuf>, &'static str>)
+) -> (result: Result<Option<Objects>, &'static str>)
     ensures
         result is Ok <==> agree(requests@) && (requests@.len() == 0 || compatible_runtime),
         result matches Ok(chosen) ==> chosen == if loose(requests@) {
@@ -348,9 +382,9 @@ pub(super) fn companion(
 {
     let Some(first) = requests.first() else { return Ok(None) };
     if requests.iter().any(|entry: &Request| -> (other: bool)
-        ensures other == (path_text(entry.object) != path_text(first.object)),
+        ensures other == (path_text(entry.object.std) != path_text(first.object.std)),
     {
-        path_str(&entry.object) != path_str(&first.object)
+        path_str(&entry.object.std) != path_str(&first.object.std)
     }) {
         return Err("one link cannot combine incompatible `std` modules. Use the same C++ mode, macros that \
             start with `_` and compiler flags other than warnings. CPPFLAGS and CXXFLAGS only affect primary packages. \
@@ -364,7 +398,7 @@ pub(super) fn companion(
     if requests.iter().any(|entry: &Request| -> (add: bool)
         ensures add == entry.loose,
     { entry.loose }) {
-        return Ok(Some(first.object.clone()));
+        return Ok(Some(copy(&first.object)));
     }
     Ok(None)
 }
@@ -375,7 +409,7 @@ pub(super) fn companion(
 pub(super) fn link(
     objects: &mut Vec<Utf8PathBuf>, requests: &[Request], format: Option<ModuleFormat>,
     arguments: &mut Vec<String>, compatible_runtime: bool,
-) -> (result: Result<Option<Utf8PathBuf>, &'static str>)
+) -> (result: Result<Option<Objects>, &'static str>)
     ensures
         result is Ok <==> agree(requests@) && (requests@.len() == 0 ||
             (compatible_runtime && (format matches Some(f)
@@ -383,7 +417,7 @@ pub(super) fn link(
         result matches Ok(chosen) ==> chosen == if requests@.len() == 0 { None }
             else { Some(requests@[0].object) },
         final(objects)@ == if result is Ok && loose(requests@) {
-            old(objects)@.push(requests@[0].object)
+            old(objects)@.push(requests@[0].object.std).push(requests@[0].object.compat)
         } else { old(objects)@ },
         words(final(arguments)@) =~= if result is Ok && requests@.len() != 0 {
             cabin_driver::std_module::runtime_words(format->Some_0, old(arguments)@)
@@ -394,21 +428,22 @@ pub(super) fn link(
     let Some(format) = format else { return Err("missing C++ standard module support") };
     cabin_driver::std_module::link_library(format, arguments)?;
     if let Some(object) = object {
-        objects.push(object);
+        objects.push(object.std);
+        objects.push(object.compat);
     }
-    Ok(Some(first.object.clone()))
+    Ok(Some(copy(&first.object)))
 }
 
-pub(super) open spec fn holds_std(action: BuildAction, object: Utf8PathBuf) -> bool {
-    action matches BuildAction::Archive(a) && a.inputs@.len() == 1
-        && path_text(a.inputs@[0]) == path_text(object)
+pub(super) open spec fn holds_std(action: BuildAction, object: Objects) -> bool {
+    action matches BuildAction::Archive(a) && a.inputs@.len() == 2
+        && path_text(a.inputs@[0]) == path_text(object.std)
 }
 
 /// Put the provider last in an installed link, in its own archive.
 /// Embedding it in each library would duplicate the module initializer
 /// under whole-archive linking. Only this function archives std objects.
 pub(super) fn install_archive(
-    actions: &mut Vec<BuildAction>, object: Utf8PathBuf, output: Utf8PathBuf,
+    actions: &mut Vec<BuildAction>, object: Objects, output: Utf8PathBuf,
     archiver: Utf8PathBuf, windows_rsp_quoting: bool,
 ) -> (file: Utf8PathBuf)
     ensures
@@ -422,7 +457,7 @@ pub(super) fn install_archive(
             &&& file == output
             &&& final(actions)@ == old(actions)@.push(final(actions)@.last())
             &&& final(actions)@.last() matches BuildAction::Archive(a)
-                && a.inputs@ == seq![object] && a.output == file
+                && a.inputs@ == seq![object.std, object.compat] && a.output == file
                 && a.archiver == archiver && a.windows_rsp_quoting == windows_rsp_quoting
         },
 {
@@ -432,14 +467,14 @@ pub(super) fn install_archive(
             forall|i: int| 0 <= i < iter.index() ==> !holds_std(#[trigger] actions@[i], object),
     {
         let BuildAction::Archive(a) = action else { continue };
-        if a.inputs.len() == 1 && path_str(&a.inputs[0]) == path_str(&object) {
+        if a.inputs.len() == 2 && path_str(&a.inputs[0]) == path_str(&object.std) {
             return a.output.clone();
         }
     }
     let mut description = "AR ".to_owned();
     description.push_str(path_str(&output));
     super::sources::finish_archive(actions, ArchiveAction {
-        archiver, windows_rsp_quoting, output: output.clone(), inputs: vec![object], description,
+        archiver, windows_rsp_quoting, output: output.clone(), inputs: vec![object.std, object.compat], description,
     });
     output
 }
@@ -464,11 +499,17 @@ mod tests {
         assert_eq!(request(false, old, false), Ok(false));
     }
 
+    fn provider(dir: &str) -> Objects {
+        let object = |module: &str| Utf8PathBuf::from(format!("{dir}/{module}.o"));
+        Objects {
+            std: object("std"),
+            compat: object("std.compat"),
+        }
+    }
+
     #[test]
-    fn a_link_takes_one_object_for_all_users_or_fails_on_incompatible_requests() {
+    fn a_link_takes_one_provider_for_all_users_or_fails_on_incompatible_requests() {
         let mut inputs = vec![Utf8PathBuf::from("main.o")];
-        let first = Utf8PathBuf::from("a/std.o");
-        let other = Utf8PathBuf::from("b/std.o");
         // A static library imports a shared module. Its consumer still needs
         // the same runtime, even if the consumer itself scans no sources.
         let mut providers = vec![];
@@ -477,7 +518,7 @@ mod tests {
             &mut providers,
             &lib,
             vec![Request {
-                object: first.clone(),
+                object: provider("a"),
                 loose: false,
             }],
         );
@@ -489,47 +530,49 @@ mod tests {
         assert_eq!(companion(&needed(None), true), Ok(None));
         assert_eq!(
             link(&mut inputs, &needed(None), clang, &mut flags, true),
-            Ok(Some(first.clone()))
+            Ok(Some(provider("a")))
         );
         assert_eq!(flags, ["-stdlib=libc++"]);
-        assert!(link(&mut inputs, &needed(Some(other)), clang, &mut flags, true).is_err());
+        assert!(
+            link(
+                &mut inputs,
+                &needed(Some(provider("b"))),
+                clang,
+                &mut flags,
+                true
+            )
+            .is_err()
+        );
         assert_eq!(
             link(
                 &mut inputs,
-                &needed(Some(first.clone())),
+                &needed(Some(provider("a"))),
                 clang,
                 &mut flags,
                 true
             ),
-            Ok(Some(first))
+            Ok(Some(provider("a")))
         );
-        assert_eq!(inputs, ["main.o", "a/std.o"]);
+        assert_eq!(inputs, ["main.o", "a/std.o", "a/std.compat.o"]);
     }
 
     #[test]
     fn linked_archives_share_one_installed_provider() {
         let first = Utf8PathBuf::from("one.a");
         let other = Utf8PathBuf::from("two.a");
-        let provider = Utf8PathBuf::from("a/std.o");
         let mut libraries = vec![];
-        for (lib, object) in [(&first, provider.clone()), (&other, "b/std.o".into())] {
+        for (lib, object) in [(&first, provider("a")), (&other, provider("b"))] {
             let needed = requests(Some(object), &[], &libraries, None);
             archive(&mut libraries, lib, needed);
         }
         let needed = requests(None, &[first], &libraries, None);
-        assert_eq!(companion(&needed, true), Ok(Some(provider.clone())));
+        assert_eq!(companion(&needed, true), Ok(Some(provider("a"))));
         assert!(companion(&needed, false).is_err());
         assert!(requests(None, &[], &libraries, None).is_empty());
 
         let mut actions = vec![];
         let mut install = |name: &str| {
-            install_archive(
-                &mut actions,
-                provider.clone(),
-                name.into(),
-                "ar".into(),
-                false,
-            )
+            install_archive(&mut actions, provider("a"), name.into(), "ar".into(), false)
         };
         assert_eq!(install("libone+std.a"), "libone+std.a");
         assert_eq!(install("libtwo+std.a"), "libone+std.a");

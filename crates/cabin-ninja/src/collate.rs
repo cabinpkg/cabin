@@ -109,9 +109,13 @@ pub enum CollateError {
     Cycle { target: String, cycle: String },
 
     #[error(
-        "the installed standard module source `{source_file}` declares `{module}`, expected `std`"
+        "the installed standard module source `{source_file}` declares `{module}`, expected `{expected}`"
     )]
-    WrongStd { source_file: String, module: String },
+    WrongStd {
+        source_file: String,
+        module: String,
+        expected: &'static str,
+    },
 
     #[error(
         "`{target}` imports incompatible `std` modules, directly or through a named module. Use the same compiler flags for their providers"
@@ -1027,34 +1031,45 @@ fn read_inputs<E, S: Fn(&str) -> Result<Scan, E>, T: Fn(&str) -> Result<Table, E
     }
 }
 
-spec fn checked_std_name(target: Seq<char>, scanned: Seq<Scanned>, wrong: Option<(&str, &str)>) -> bool {
+/// The planner lists the source of `std` first and then the one of
+/// `std.compat`.
+spec fn std_name(i: int) -> Seq<char> {
+    if i == 0 { "std"@ } else { "std.compat"@ }
+}
+
+spec fn checked_std_name(target: Seq<char>, scanned: Seq<Scanned>, wrong: Option<(&str, &str, &str)>) -> bool {
     match wrong {
         None => forall|i: int| 0 <= i < scanned.len() && target == "std"@
-            && (#[trigger] scanned[i]).declares is Some ==> scanned[i].declares.unwrap().0@ == "std"@,
-        Some((source, name)) => target == "std"@ && name@ != "std"@
+            && (#[trigger] scanned[i]).declares is Some ==> scanned[i].declares.unwrap().0@ == std_name(i),
+        Some((source, name, expected)) => target == "std"@ && name@ != expected@
             && exists|i: int| 0 <= i < scanned.len()
-                && (#[trigger] scanned[i]).unit.source@ == source@
+                && (#[trigger] scanned[i]).unit.source@ == source@ && expected@ == std_name(i)
                 && scanned[i].declares is Some && scanned[i].declares.unwrap().0@ == name@,
     }
 }
 
 /// The planner names user targets `package:target` and the single
 /// installed provider `std`. Only its scan can confirm the metadata.
-fn wrong_std<'a>(target: &str, scanned: &'a [Scanned]) -> (wrong: Option<(&'a str, &'a str)>)
+fn wrong_std<'a>(target: &str, scanned: &'a [Scanned]) -> (wrong: Option<(&'a str, &'a str, &'static str)>)
     ensures checked_std_name(target@, scanned@, wrong),
 {
     if target == "std" {
+        let mut expected = "std";
         for unit in iter: scanned
             invariant
                 target@ == "std"@,
+                expected@ == std_name(iter.index()),
                 forall|i: int| 0 <= i < iter.index() && (#[trigger] scanned@[i]).declares is Some
-                    ==> scanned@[i].declares.unwrap().0@ == "std"@,
+                    ==> scanned@[i].declares.unwrap().0@ == std_name(i),
         {
-            let Some((name, _)) = &unit.declares else { continue; };
-            if name.as_str() != "std" {
-                assert(scanned@[iter.index()].unit.source@ == unit.unit.source@);
-                return Some((unit.unit.source.as_str(), name.as_str()));
+            match &unit.declares {
+                Some((name, _)) if name.as_str() != expected => {
+                    assert(scanned@[iter.index()].unit.source@ == unit.unit.source@);
+                    return Some((unit.unit.source.as_str(), name.as_str(), expected));
+                }
+                _ => {}
             }
+            expected = "std.compat";
         }
     }
     None
@@ -1175,12 +1190,12 @@ enum Refusal<'a> {
 }
 
 fn import_hint(module: &str) -> (hint: &'static str)
-    ensures hint@ == if module@ == "std"@ {
-        "; with LLVM Clang and libc++, set `import-std = true` on the importing target"@
+    ensures hint@ == if module@ == "std"@ || module@ == "std.compat"@ {
+        "; set `import-std = true` on the importing target"@
     } else { ""@ },
 {
-    if module == "std" {
-        "; with LLVM Clang and libc++, set `import-std = true` on the importing target"
+    if module == "std" || module == "std.compat" {
+        "; set `import-std = true` on the importing target"
     } else {
         ""
     }
@@ -1523,7 +1538,7 @@ enum ReadFailure<'a> {
     Duplicate((&'a String, &'a str, &'a str)),
     Resolve(Failure<Issue<'a>>),
     IncompatibleStd,
-    WrongStd(&'a str, &'a str),
+    WrongStd(&'a str, &'a str, &'static str),
 }
 
 spec fn valid_imports(tables: Seq<(Table, bool)>) -> bool {
@@ -1537,7 +1552,7 @@ spec fn answers(
     answer: Result<ReadMaps, ReadFailure>,
 ) -> bool {
     &&& checked_std_name(request.target@, local.scanned@, match answer {
-        Err(ReadFailure::WrongStd(source, name)) => Some((source, name)),
+        Err(ReadFailure::WrongStd(source, name, expected)) => Some((source, name, expected)),
         _ => None,
     })
     &&& valid_tables(&local.own, tables) ==> match answer {
@@ -1564,8 +1579,8 @@ fn module_reads<'a>(
             0 <= i < c@.len() ==> #[trigger] c@[i] < local.scanned@.len(),
         answers(request, local, tables@, answer),
 {
-    if let Some((source, name)) = wrong_std(request.target.as_str(), &local.scanned) {
-        return Err(ReadFailure::WrongStd(source, name));
+    if let Some((source, name, expected)) = wrong_std(request.target.as_str(), &local.scanned) {
+        return Err(ReadFailure::WrongStd(source, name, expected));
     }
     let theirs = match index_dependencies(request.target.as_str(), &local.own, tables) {
         Ok(providers) => providers,
@@ -1672,10 +1687,11 @@ fn request_reads<
 impl ReadFailure<'_> {
     fn diagnostic(self, request: &Request, scanned: &[Scanned<'_>]) -> CollateError {
         let error = match self {
-            Self::WrongStd(source_file, module) => {
+            Self::WrongStd(source_file, module, expected) => {
                 return CollateError::WrongStd {
                     source_file: source_file.to_owned(),
                     module: module.to_owned(),
+                    expected,
                 };
             }
             Self::IncompatibleStd => {
@@ -2052,14 +2068,36 @@ build /app/main.cc.o: dyndep | /base/base.cppm.o.pcm /greet/greet.cppm.o.pcm /gr
     }
 
     #[test]
-    fn undeclared_std_advice_identifies_supported_toolchains() {
+    fn an_undeclared_standard_module_names_the_manifest_key() {
         let dir = TempDir::new().unwrap();
-        let mut action = target(&dir, "app", &[("main.cc", None, &["std"])], &[]);
-        for format in [ModuleFormat::Clang, ModuleFormat::Gcc, ModuleFormat::Msvc] {
-            action.format = format;
+        for module in ["std", "std.compat"] {
+            let action = target(&dir, "app", &[("main.cc", None, &[module])], &[]);
             let error = collate(&dir, &action).unwrap_err().to_string();
-            assert!(error.contains("LLVM Clang and libc++"), "{error}");
             assert!(error.contains("import-std = true"), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_installed_provider_declares_std_and_then_std_compat() {
+        let dir = TempDir::new().unwrap();
+        let collated = |std: &str, compat: &str| {
+            let units: &[(&str, _, &[&str])] = &[
+                ("std.cppm", Some(std), &[]),
+                ("std.compat.cppm", Some(compat), &["std"]),
+            ];
+            let mut provider = target(&dir, "vendor", units, &[]);
+            provider.target = "std".to_owned();
+            collate(&dir, &provider)
+        };
+        collated("std", "std.compat").unwrap();
+        for (std, compat, wrong) in [
+            ("std.compat", "std", "std.compat"),
+            ("std", "other", "other"),
+        ] {
+            assert!(matches!(
+                collated(std, compat),
+                Err(CollateError::WrongStd { module, .. }) if module == wrong
+            ));
         }
     }
 

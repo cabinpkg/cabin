@@ -59,7 +59,7 @@ fn msvc_builds_the_installed_standard_module() {
     write(
         dir,
         "wide.cc",
-        "import std;\nint wide() { return std::max(-1, 0); }\n",
+        "import std.compat;\nint wide() { return std::max(::abs(0), 0); }\n",
     );
     write(
         dir,
@@ -167,7 +167,7 @@ cxx-standard = "c++20"
     write(
         dir,
         "values/values.cc",
-        "import std;\nint value() { return std::vector<int>{42}.front(); }\n",
+        "import std.compat;\nint value() { return std::vector<int>{::abs(-42)}.front(); }\n",
     );
     module_cabin("cl")
         .current_dir(dir)

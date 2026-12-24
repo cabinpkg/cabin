@@ -543,8 +543,8 @@ the selected library's module metadata. Cabin compares the macros from `<version
 and without the module's extra include directories. Use headers and module sources from
 the same installation. Matching macros alone cannot tell whether those directories
 override other headers such as `<vector>`. Cabin also asks the compiler which headers
-the module uses, so adding a header earlier in the search path can rebuild `std` even
-when the old header hasn't changed. With `cl.exe`, Cabin reads the module's preprocessed text
+the modules use, so adding a header earlier in the search path can rebuild them even
+when the old header hasn't changed. With `cl.exe`, Cabin reads the modules' preprocessed text
 instead, because Ninja does not track headers in Visual Studio's directories.
 
 ## Build configuration fingerprint

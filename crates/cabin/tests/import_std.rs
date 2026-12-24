@@ -448,11 +448,12 @@ export int number() { return std::vector<int>{stored()}.front(); }
     dir.child("reader.cc")
         .write_str("import numbers;\nint read_number() { return number(); }\n")
         .unwrap();
+    // Only `std.compat` has the global names of the C library.
     main.write_str(
-        r#"import std;
+        r#"import std.compat;
 import numbers;
 int read_number();
-int main() { std::printf("%d\n", number() + read_number()); }
+int main() { ::printf("%d\n", std::max(0, number() + read_number())); }
 "#,
     )
     .unwrap();
@@ -484,19 +485,23 @@ int main() { std::printf("%d\n", number() + read_number()); }
     run("run").success();
 }
 
+const PRIVATE_METADATA: &str = r#"{
+    "version": 1, "revision": 1,
+    "modules": [{
+        "logical-name": "std", "is-std-library": true, "source-path": "mock.cppm",
+        "local-arguments": {"system-include-directories": ["first"]}
+    }, {
+        "logical-name": "std.compat", "is-std-library": true, "source-path": "compat.cppm"
+    }]
+}"#;
+
 // -B makes the driver report a private installation. Nothing here
 // touches the installed metadata, headers or module source.
 fn changed_installation(toolchain: &Toolchain) {
     let dir = TempDir::new().unwrap();
     let vendor = dir.child("private vendor");
     let metadata = vendor.child(toolchain.metadata);
-    let json = r#"{
-        "version": 1, "revision": 1,
-        "modules": [{
-            "logical-name": "std", "is-std-library": true, "source-path": "mock.cppm",
-            "local-arguments": {"system-include-directories": ["first"]}
-        }]
-    }"#;
+    let json = PRIVATE_METADATA;
     metadata.write_str(json).unwrap();
     dir.child("cabin.toml").write_str(MANIFEST).unwrap();
     dir.child("main.cc")
@@ -526,6 +531,10 @@ export module std;
 export constexpr int base = VALUE;
 export int offset() { return 2; }
 ";
+    vendor
+        .child("compat.cppm")
+        .write_str("export module std.compat;\nexport import std;\n")
+        .unwrap();
     let module = vendor.child("mock.cppm");
     let header = vendor.child("first/vector");
     header
@@ -829,7 +838,7 @@ import-std = true"#,
     let manifest = dir.child("cabin.toml");
     manifest.write_str(&package).unwrap();
     dir.child("inner.cc")
-        .write_str("import std;\nint inner() { return offset(); }\n")
+        .write_str("import std.compat;\nint inner() { return offset(); }\n")
         .unwrap();
     dir.child("values.cc")
         .write_str("import std;\nint inner();\nint value() { return base + inner(); }\n")

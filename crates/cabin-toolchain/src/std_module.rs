@@ -175,25 +175,31 @@ fn discover_stl(
     let json = std::fs::read_to_string(&metadata).map_err(|e| format!("{metadata}: {e}"))?;
     let entries: StlMetadata =
         serde_json::from_str(&json).map_err(|e| format!("{metadata}: {e}"))?;
-    let name = select_stl(&entries).map_err(|e| format!("{metadata}: {e}"))?;
-    let source = canonical(&metadata.with_file_name(name))?;
+    let find = |name| {
+        let path = select_stl(&entries, name).map_err(|e| format!("{metadata}: `{name}`: {e}"))?;
+        canonical(&metadata.with_file_name(path))
+    };
+    let source = find("std.ixx")?;
+    let compat_source = find("std.compat.ixx")?;
     let mut provider = argv.to_vec();
     cabin_driver::std_module::provider_flags(&mut provider, &[]);
     // Ninja ignores the headers `cl.exe` reports from Visual Studio's
-    // directories, so the text of the module identifies them.
-    let text = query(runner, &provider, &["/EP", "/TP", source.as_str()])?;
+    // directories, so the text of the modules identifies them.
+    let sources = [source.as_str(), compat_source.as_str()];
+    let text = query(runner, &provider, &["/EP", "/TP", sources[0], sources[1]])?;
     let inputs = identity_inputs(
         &provider,
         &probe,
         &probe,
         (&metadata, &json),
-        &source,
+        [&source, &compat_source],
         &text,
     )?;
     let key = serde_json::to_vec(&inputs).expect("strings and UTF-8 paths serialize");
     Ok(StdModule {
         identity: Checksum::of_bytes(&key),
         source,
+        compat_source,
         system_include_dirs: Vec::new(),
     })
 }
@@ -246,8 +252,13 @@ fn discover(
     let metadata = metadata_path(queries, argv, runner)?;
     let json = std::fs::read_to_string(&metadata).map_err(|e| format!("{metadata}: {e}"))?;
     let entries: Metadata = serde_json::from_str(&json).map_err(|e| format!("{metadata}: {e}"))?;
-    let module = select(&entries).map_err(|e| format!("{metadata}: {e}"))?;
-    let (source, system_include_dirs) = installed_files(&metadata, module)?;
+    let mut system_include_dirs = Vec::new();
+    let mut find = |name| {
+        let module = select(&entries, name).map_err(|e| format!("{metadata}: `{name}`: {e}"))?;
+        installed_files(&metadata, module, &mut system_include_dirs)
+    };
+    let source = find("std")?;
+    let compat_source = find("std.compat")?;
     let mut provider = argv.to_vec();
     cabin_driver::std_module::provider_flags(&mut provider, &system_include_dirs);
     let effective = query(runner, &provider, &["-E", "-dM", "-x", "c++", "-"])?;
@@ -256,20 +267,31 @@ fn discover(
     let headers = query(
         runner,
         &provider,
-        &["-M", "-MT", "std", "-MF", "-", "-x", "c++", source.as_str()],
+        &[
+            "-M",
+            "-MT",
+            "std",
+            "-MF",
+            "-",
+            "-x",
+            "c++",
+            source.as_str(),
+            compat_source.as_str(),
+        ],
     )?;
     let inputs = identity_inputs(
         &provider,
         &probe,
         &effective,
         (&metadata, &json),
-        &source,
+        [&source, &compat_source],
         &headers,
     )?;
     let key = serde_json::to_vec(&inputs).expect("strings and UTF-8 paths serialize");
     Ok(StdModule {
         identity: Checksum::of_bytes(&key),
         source,
+        compat_source,
         system_include_dirs,
     })
 }
@@ -317,11 +339,12 @@ fn query(runner: &dyn ToolRunner, argv: &[String], options: &[&str]) -> Result<R
 }
 
 // Vendor paths are relative to the installed JSON, including the
-// search directories the compiler needs only for the module source.
+// search directories the compiler needs only for the module sources.
 fn installed_files(
     metadata: &Utf8Path,
     module: &Module,
-) -> Result<(Utf8PathBuf, Vec<Utf8PathBuf>), String> {
+    includes: &mut Vec<Utf8PathBuf>,
+) -> Result<Utf8PathBuf, String> {
     let base = metadata.parent().expect("absolute metadata file");
     let resolve = |path: &Utf8PathBuf| canonical(&base.join(path));
     let source = resolve(&module.source_path)?;
@@ -330,7 +353,6 @@ fn installed_files(
             "expected a standard module source file at `{source}`"
         ));
     }
-    let mut includes = Vec::new();
     for path in &module.local_arguments.system_include_directories {
         let directory = resolve(path)?;
         if !directory.is_dir() {
@@ -338,9 +360,11 @@ fn installed_files(
                 "expected a system include directory at `{directory}`"
             ));
         }
-        includes.push(directory);
+        if !includes.contains(&directory) {
+            includes.push(directory);
+        }
     }
-    Ok((source, includes))
+    Ok(source)
 }
 
 /// Serde encodes these fields before hashing. The compiler supplies the
@@ -352,7 +376,7 @@ struct IdentityInputs<'a> {
     macros: &'a str,
     toolchain: &'a str,
     metadata: (&'a Utf8PathBuf, &'a str),
-    source: &'a Utf8PathBuf,
+    sources: [&'a Utf8PathBuf; 2],
     headers: &'a str,
 }
 
@@ -470,12 +494,12 @@ fn metadata_answer<I: Iterator<Item = Answer>>(answers: I) -> (result: Result<Ut
 /// configuration from the one validated for the importer.
 fn identity_inputs<'a>(
     command: &'a [String], probe: &'a RunOutput, effective: &RunOutput,
-    metadata: (&'a Utf8PathBuf, &'a str), source: &'a Utf8PathBuf, headers: &'a RunOutput,
+    metadata: (&'a Utf8PathBuf, &'a str), sources: [&'a Utf8PathBuf; 2], headers: &'a RunOutput,
 ) -> (result: Result<IdentityInputs<'a>, &'static str>)
     ensures
         result is Ok <==> probe.stdout@ == effective.stdout@,
         result matches Ok(key) ==> key.command == command && key.metadata == metadata
-            && key.source == source && key.macros@ == probe.stdout@
+            && key.sources == sources && key.macros@ == probe.stdout@
             && key.toolchain@ == probe.stderr@ && key.headers@ == headers.stdout@,
 {
     if probe.stdout != effective.stdout {
@@ -483,7 +507,7 @@ fn identity_inputs<'a>(
     }
     Ok(IdentityInputs {
         command, macros: probe.stdout.as_str(), toolchain: probe.stderr.as_str(),
-        metadata, source, headers: headers.stdout.as_str(),
+        metadata, sources, headers: headers.stdout.as_str(),
     })
 }
 
@@ -527,23 +551,23 @@ fn metadata_queries(format: ModuleFormat) -> (
             "-print-file-name=c++/libc++.modules.json",
         ])),
         ModuleFormat::Gcc => Ok((Some("-fmodules-ts"), &["-print-file-name=libstdc++.modules.json"])),
-        ModuleFormat::ClangCl => Err("`import std;` is unsupported with clang-cl"),
+        ModuleFormat::ClangCl => Err("`import-std` is unsupported with clang-cl"),
         ModuleFormat::Msvc => Err("`cl.exe` cannot look up a file by name"),
     }
 }
 
 /// Metadata version and revision describe the schema.
-/// Accept exactly one entry named `std`, marked as a standard module.
-fn select(metadata: &Metadata) -> (result: Result<&Module, &'static str>)
+/// Accept exactly one entry named `name`, marked as a standard module.
+fn select<'a>(metadata: &'a Metadata, name: &str) -> (result: Result<&'a Module, &'static str>)
     ensures
         result is Ok <==> metadata.version == 1 && metadata.revision == 1
             && exists|i: int| 0 <= i < metadata.modules@.len()
                 && #[trigger] metadata.modules@[i].is_std_library
-                && metadata.modules@[i].logical_name@ == "std"@
+                && metadata.modules@[i].logical_name@ == name@
                 && forall|j: int| 0 <= j < metadata.modules@.len()
-                    && #[trigger] metadata.modules@[j].logical_name@ == "std"@ ==> j == i,
+                    && #[trigger] metadata.modules@[j].logical_name@ == name@ ==> j == i,
         result matches Ok(entry) ==> metadata.modules@.contains(*entry)
-            && entry.logical_name@ == "std"@ && entry.is_std_library,
+            && entry.logical_name@ == name@ && entry.is_std_library,
 {
     if metadata.version != 1 || metadata.revision != 1 {
         return Err("unsupported standard module metadata version (expected 1, revision 1)");
@@ -553,36 +577,35 @@ fn select(metadata: &Metadata) -> (result: Result<&Module, &'static str>)
         invariant
             match found {
                 None => forall|i: int| 0 <= i < iter.index() ==>
-                    #[trigger] metadata.modules@[i].logical_name@ != "std"@,
+                    #[trigger] metadata.modules@[i].logical_name@ != name@,
                 Some(m) => exists|i: int| 0 <= i < iter.index()
                     && #[trigger] metadata.modules@[i] == *m
-                    && m.logical_name@ == "std"@ && m.is_std_library
+                    && m.logical_name@ == name@ && m.is_std_library
                     && forall|j: int| 0 <= j < iter.index()
-                        && #[trigger] metadata.modules@[j].logical_name@ == "std"@ ==> j == i,
+                        && #[trigger] metadata.modules@[j].logical_name@ == name@ ==> j == i,
             },
     {
-        if entry.logical_name.as_str() == "std" {
+        if entry.logical_name.as_str() == name {
             if found.is_some() || !entry.is_std_library {
-                return Err("ambiguous or non-standard `std` module entry");
+                return Err("ambiguous or non-standard module entry");
             }
             found = Some(entry);
         }
     }
     match found {
         Some(entry) => Ok(entry),
-        None => Err("no `std` module entry"),
+        None => Err("no module entry"),
     }
 }
 
-/// The one module source of `std` itself. The metadata names each file
-/// after its module.
-fn select_stl(metadata: &StlMetadata) -> (result: Result<&Utf8PathBuf, &'static str>)
+/// The metadata names the source file of each module after it.
+fn select_stl<'a>(metadata: &'a StlMetadata, name: &str) -> (result: Result<&'a Utf8PathBuf, &'static str>)
     ensures
         result is Ok <==> metadata.version == 1 && metadata.revision == 0
             && metadata.library@ == "microsoft/STL"@
             && exists|i: int| 0 <= i < metadata.module_sources@.len()
-                && path_text(#[trigger] metadata.module_sources@[i]) == "std.ixx"@,
-        result matches Ok(path) ==> path_text(*path) == "std.ixx"@
+                && path_text(#[trigger] metadata.module_sources@[i]) == name@,
+        result matches Ok(path) ==> path_text(*path) == name@
             && metadata.module_sources@.contains(*path),
 {
     if metadata.version != 1 || metadata.revision != 0 || metadata.library.as_str() != "microsoft/STL" {
@@ -593,14 +616,14 @@ fn select_stl(metadata: &StlMetadata) -> (result: Result<&Utf8PathBuf, &'static 
             metadata.version == 1 && metadata.revision == 0,
             metadata.library@ == "microsoft/STL"@,
             forall|i: int| 0 <= i < iter.index() ==>
-                path_text(#[trigger] metadata.module_sources@[i]) != "std.ixx"@,
+                path_text(#[trigger] metadata.module_sources@[i]) != name@,
     {
         assert(metadata.module_sources@[iter.index()] == *path);
-        if path_str(path) == "std.ixx" {
+        if path_str(path) == name {
             return Ok(path);
         }
     }
-    Err("no `std.ixx` module source")
+    Err("no such module source")
 }
 
 /// Each compiler takes the library of its own release: libc++ from 18,
@@ -657,24 +680,24 @@ fn compatible(
         _ => false,
     };
     if !mode || gnu == headers.strict {
-        return Err("`import std;` needs C++20 or later with flags matching the target's language mode");
+        return Err("`import-std` needs C++20 or later with flags matching the target's language mode");
     }
     let selected = matching_library(format, headers);
     if matches!(format, ModuleFormat::Gcc) {
         return if selected { Ok(()) } else {
-            Err("`import std;` needs GCC 15 or later and the libstdc++ headers of the same release. Check the flags that select headers")
+            Err("`import-std` needs GCC 15 or later and the libstdc++ headers of the same release. Check the flags that select headers")
         };
     }
     if matches!(format, ModuleFormat::Msvc) {
         return if selected && headers.stl_module > 0 { Ok(()) } else {
-            Err("`import std;` needs Microsoft's STL of Visual Studio 2022 17.8 or later. Check the flags that select headers")
+            Err("`import-std` needs Microsoft's STL of Visual Studio 2022 17.8 or later. Check the flags that select headers")
         };
     }
     // The 18.1.2 minimum applies to Clang. libc++ 18 reports 180100
     // even when shipped with later Clang 18 patch releases.
     let (major, minor, patch) = headers.clang;
     if !selected || (major == 18 && (minor < 1 || (minor == 1 && patch < 2))) {
-        return Err("`import std;` needs LLVM Clang 18.1.2 or later and matching libc++ headers. Check `-stdlib=libc++` and the sysroot");
+        return Err("`import-std` needs LLVM Clang 18.1.2 or later and matching libc++ headers. Check `-stdlib=libc++` and the sysroot");
     }
     Ok(())
 }
@@ -729,9 +752,10 @@ mod tests {
                         "-x",
                         "c++",
                         source,
+                        compat,
                     ],
                 ) => {
-                    format!("std: {source} value.h")
+                    format!("std: {source} value.h\nstd: {compat}")
                 }
                 _ => panic!("unexpected probe: {args:?}"),
             };
@@ -795,8 +819,9 @@ mod tests {
                         self.values
                     )
                 }
-                ["/std:c++20", "-w", "/EP", "/TP", source] => {
+                ["/std:c++20", "-w", "/EP", "/TP", source, compat] => {
                     assert!(source.ends_with("std.ixx") && !source.starts_with(r"\\?\"));
+                    assert!(compat.ends_with("std.compat.ixx"));
                     self.text.to_owned()
                 }
                 _ => panic!("unexpected probe: {args:?}"),
@@ -836,8 +861,10 @@ mod tests {
         let metadata = tmp.child("modules/modules.json");
         metadata.write_str(json).unwrap();
         tmp.child("modules/std.ixx").touch().unwrap();
+        tmp.child("modules/std.compat.ixx").touch().unwrap();
         let found = find(VALUES, "one").unwrap();
         assert_eq!(found.source, root.join("modules/std.ixx"));
+        assert_eq!(found.compat_source, root.join("modules/std.compat.ixx"));
         assert_eq!(found.identity, find(VALUES, "one").unwrap().identity);
         // Ninja does not see a changed header of the STL.
         assert_ne!(found.identity, find(VALUES, "two").unwrap().identity);
@@ -852,6 +879,7 @@ mod tests {
             ("microsoft/STL", "other"),
             ("\"revision\": 0", "\"revision\": 1"),
             ("\"std.ixx\"", "\"other.ixx\""),
+            ("\"std.compat.ixx\"", "\"other.ixx\""),
         ] {
             metadata.write_str(&json.replace(old, new)).unwrap();
             assert!(find(VALUES, "one").is_err(), "{new}");
@@ -881,20 +909,26 @@ mod tests {
         ));
     }
 
+    const METADATA: &str = r#"{
+        "version": 1, "revision": 1,
+        "modules": [{
+            "logical-name": "std", "is-std-library": true,
+            "source-path": "../../share/libc++/v1/std.cppm",
+            "local-arguments": {"system-include-directories": ["../../share/libc++/v1"]}
+        }, {
+            "logical-name": "std.compat", "is-std-library": true,
+            "source-path": "../../share/libc++/v1/std.compat.cppm",
+            "local-arguments": {"system-include-directories": ["../../share/libc++/v1"]}
+        }]
+    }"#;
+
     #[test]
     fn metadata_is_located_by_the_driver_and_paths_are_relative_to_it() {
         let tmp = TempDir::new().unwrap();
         let root = canonical(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
         let file = root.join("lib/c++/libc++.modules.json");
         let source = root.join("share/libc++/v1/std.cppm");
-        let json = r#"{
-            "version": 1, "revision": 1,
-            "modules": [{
-                "logical-name": "std", "is-std-library": true,
-                "source-path": "../../share/libc++/v1/std.cppm",
-                "local-arguments": {"system-include-directories": ["../../share/libc++/v1"]}
-            }]
-        }"#;
+        let json = METADATA;
         let metadata = tmp.child(&file);
         metadata.write_str(json).unwrap();
         let driver = Driver {
@@ -923,6 +957,9 @@ mod tests {
         );
         assert!(native(&driver).unwrap_err().contains("std.cppm"));
         tmp.child(&source).touch().unwrap();
+        let compat = source.with_file_name("std.compat.cppm");
+        assert!(native(&driver).unwrap_err().contains("std.compat.cppm"));
+        tmp.child(&compat).touch().unwrap();
         let found = native(&driver).unwrap();
         // Failed queries may still print a usable path or macro dump.
         for option in [
@@ -943,7 +980,7 @@ mod tests {
                 "{error}"
             );
         }
-        assert_eq!(found.source, source);
+        assert_eq!((&found.source, &found.compat_source), (&source, &compat));
         assert_eq!(found.system_include_dirs, [source.parent().unwrap()]);
         assert_eq!(found.identity, native(&driver).unwrap().identity);
         for other in [
@@ -993,14 +1030,17 @@ mod tests {
             revision: 1,
             modules: vec![entry("std.compat")],
         };
-        assert!(select(&metadata).is_err());
+        assert!(select(&metadata, "std").is_err());
         metadata.modules.push(entry("std"));
-        assert_eq!(select(&metadata).unwrap().source_path, "std.cppm");
+        for name in ["std", "std.compat"] {
+            let module = select(&metadata, name).unwrap();
+            assert_eq!(module.source_path, format!("{name}.cppm"));
+        }
         metadata.modules.push(entry("std"));
-        assert!(select(&metadata).is_err());
+        assert!(select(&metadata, "std").is_err());
         metadata.modules.pop();
         metadata.modules[1].is_std_library = false;
-        assert!(select(&metadata).is_err());
+        assert!(select(&metadata, "std").is_err());
     }
 
     #[test]
