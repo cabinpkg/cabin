@@ -22,16 +22,16 @@ variable "ops_alert_email" {
 
 resource "cloudflare_notification_policy" "budget_alert" {
   for_each = {
-    "1"  = { name = "$1 Alert", description = null }
-    "5"  = { name = "$5 Alert", description = null }
-    "10" = { name = "Default budget alert (auto-created)", description = "Default budget alert policy automatically created by Cloudflare" }
+    "1"  = { name = "$1 Alert", description = null, dollars = ["1", "2", "5", "10"] }
+    "5"  = { name = "$5 Alert", description = null, dollars = ["5", "10", "25", "50"] }
+    "10" = { name = "Default budget alert (auto-created)", description = "Default budget alert policy automatically created by Cloudflare", dollars = ["10", "20", "50", "100"] }
   }
 
   account_id  = local.account_id
   name        = each.value.name
   description = each.value.description
   alert_type  = "billing_budget_alert"
-  filters     = { total_spend_dollars = [each.key] }
+  filters     = { total_spend_dollars = each.value.dollars }
   mechanisms  = { email = [{ id = var.billing_alert_email }] }
 }
 
