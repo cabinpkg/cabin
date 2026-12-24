@@ -9,7 +9,7 @@ use cabin_core::model::{matching_sources, platform_rows};
 use cabin_core::{
     AssemblySyntax, ConditionalSources, CxxStandard, InstructionSet, LanguageStandard,
     ResolvedToolchain, SourceLanguage, TargetPlatform, classify_assembly, classify_source,
-    is_module_source,
+    is_module_source, is_objective_cxx,
 };
 #[cfg(verus_only)]
 use cabin_core::{
@@ -143,21 +143,26 @@ pub(super) open spec fn source_kind(path: &Utf8Path) -> Option<SourceKind> {
     }
 }
 
-fn is_objective_c(path: &Utf8Path) -> (yes: bool)
-    ensures
-        yes == (extension(path) == Some("m"@)),
-{
-    matches!(path.extension(), Some(ext) if ext == "m")
+/// Sharing a compiler driver does not make a precompiled header of C or
+/// C++ compatible.
+pub(super) open spec fn objective_c_pch_text(path: &Utf8Path) -> Option<Seq<char>> {
+    if extension(path) == Some("m"@) {
+        Some("an Objective-C source cannot read a header precompiled as C"@)
+    } else if extension(path) == Some("mm"@) {
+        Some("an Objective-C++ source cannot read a header precompiled as C++"@)
+    } else {
+        None
+    }
 }
 
-/// Sharing a compiler driver does not make a C precompiled header compatible.
 pub(super) fn objective_c_pch_reason(path: &Utf8Path) -> (reason: Option<&'static str>)
     ensures
-        reason.is_some() == (extension(path) == Some("m"@)),
-        reason matches Some(text) ==> text@ == "an Objective-C source cannot read a header precompiled as C"@,
+        reason.deep_view() == objective_c_pch_text(path),
 {
-    if is_objective_c(path) {
+    if matches!(path.extension(), Some(ext) if ext == "m") {
         Some("an Objective-C source cannot read a header precompiled as C")
+    } else if is_objective_cxx(path) {
+        Some("an Objective-C++ source cannot read a header precompiled as C++")
     } else {
         None
     }
@@ -165,9 +170,11 @@ pub(super) fn objective_c_pch_reason(path: &Utf8Path) -> (reason: Option<&'stati
 
 pub(super) fn unsupported_objective_c(path: &Utf8Path, dialect: Dialect) -> (refuse: bool)
     ensures
-        refuse == (extension(path) == Some("m"@) && dialect is Msvc),
+        refuse == ((extension(path) == Some("m"@) || extension(path) == Some("mm"@))
+            && dialect is Msvc),
 {
-    is_objective_c(path) && matches!(dialect, Dialect::Msvc)
+    matches!(path.extension(), Some(ext) if ext == "m" || ext == "mm")
+        && matches!(dialect, Dialect::Msvc)
 }
 
 /// Classify the declared or reported path before resolving its directory.
@@ -264,7 +271,8 @@ pub(super) fn first_module(sources: &[PreparedSource]) -> (module: Option<&Prepa
 }
 
 /// None refuses a module source below C++20. A target's own
-/// interfaces and those of its dependencies trigger C++ scans.
+/// interfaces and those of its dependencies trigger C++ scans, but no
+/// compiler imports a C++ module into Objective-C++.
 pub(super) fn needs_scan(
     standard: LanguageStandard,
     source: &PreparedSource,
@@ -274,13 +282,13 @@ pub(super) fn needs_scan(
     ensures
         scan == match standard {
             LanguageStandard::Cxx(level) if level is Cxx20 || level is Cxx23 || level is Cxx26 =>
-                Some(module is Some || dependencies@.len() > 0),
+                Some(!source.objective_cxx && (module is Some || dependencies@.len() > 0)),
             _ => if source.importable { None } else { Some(false) },
         },
 {
     match standard {
         LanguageStandard::Cxx(level) if level >= CxxStandard::Cxx20 =>
-            Some(module.is_some() || !dependencies.is_empty()),
+            Some(!source.objective_cxx && (module.is_some() || !dependencies.is_empty())),
         _ if source.importable => None,
         _ => Some(false),
     }

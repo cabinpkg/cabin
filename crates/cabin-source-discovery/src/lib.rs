@@ -281,8 +281,8 @@ fn path_under_any(path: &Path, dirs: &BTreeSet<PathBuf>) -> bool {
 /// - C++ module source: `.cppm`, `.ccm`, `.cxxm`, `.c++m`, `.ixx`
 /// - C/C++ headers: `.h`, `.hh`, `.hpp`, `.hxx`
 ///
-/// Unlike the build planner, the directory walk skips `.m` to avoid
-/// treating MATLAB and Octave files as Objective-C.
+/// Unlike the build planner, the directory walk skips `.m` and `.mm`
+/// to avoid treating MATLAB, Octave and mind-map files as Objective-C.
 pub(crate) const RECOGNIZED_EXTENSIONS: &[&str] = &[
     "c", "cc", "cpp", "cxx", "c++", "C", "cppm", "ccm", "cxxm", "c++m", "ixx", "h", "hh", "hpp",
     "hxx",
@@ -398,6 +398,7 @@ mod tests {
         dir.child("README.md").touch().unwrap();
         dir.child("src/main.rs").touch().unwrap();
         dir.child("src/matrix.m").touch().unwrap();
+        dir.child("src/ideas.mm").touch().unwrap();
         dir.child("src/data.txt").touch().unwrap();
         dir.child("src/main.cc").touch().unwrap();
 

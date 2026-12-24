@@ -358,7 +358,7 @@ pub(crate) enum Command {
     Build(BuildArgs),
     /// Check a local package for errors.
     ///
-    /// Checks the selected packages' C, Objective-C and C++ sources in
+    /// Checks the selected packages' C, C++ and Objective-C sources in
     /// syntax-only mode (`-fsyntax-only`, or `/Zs` for MSVC) without assembling,
     /// archiving, or linking the selected targets. Compiles C++ module
     /// interfaces even in dependencies, and builds and runs any build

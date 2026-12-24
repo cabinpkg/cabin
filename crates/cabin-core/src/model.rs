@@ -610,6 +610,7 @@ fn validate_header_units(target: &Target) -> Result<(), ValidationError> {
     }
     let sources: HashMap<_, _> = target
         .declared_sources()
+        .filter(|path| !crate::is_objective_cxx(path))
         .map(|path| (path.as_str(), crate::classify_source(path)))
         .collect();
     let headers: Vec<_> = target

@@ -107,7 +107,7 @@ pub use profile::{
 };
 pub use source_language::{
     AssemblySyntax, MODULE_EXTENSIONS, SourceLanguage, classify_assembly, classify_source,
-    is_module_source, link_driver_language,
+    is_module_source, is_objective_cxx, link_driver_language,
 };
 pub use source_replacement::{
     SourceLocator, SourceReplacementEntry, SourceReplacementError, SourceReplacementResolution,

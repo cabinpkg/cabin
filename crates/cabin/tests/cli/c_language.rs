@@ -469,7 +469,7 @@ fn link_driver_path_matches_resolved_cc_path_for_pure_c_target() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn mixed_c_and_objective_c_calls_foundation() {
+fn mixed_c_and_objective_c_and_cxx_call_foundation() {
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")
@@ -478,20 +478,22 @@ fn mixed_c_and_objective_c_calls_foundation() {
 name = "app"
 version = "0.1.0"
 c-standard = "c11"
+cxx-standard = "c++17"
 
 [profile]
 frameworks = ["Foundation"]
 
 [target.app]
 type = "executable"
-sources = ["main.c", "text.m"]
+sources = ["main.c", "text.m", "text_cxx.mm"]
 "#,
         )
         .unwrap();
     dir.child("main.c")
         .write_str(
             r"int length(void);
-int main(void) { return length() != 5; }
+int cxx_length(void);
+int main(void) { return length() != 5 || cxx_length() != 5; }
 ",
         )
         .unwrap();
@@ -499,6 +501,14 @@ int main(void) { return length() != 5; }
         .write_str(
             r#"#import <Foundation/Foundation.h>
 int length(void) { return (int)[@"Cabin" length]; }
+"#,
+        )
+        .unwrap();
+    dir.child("text_cxx.mm")
+        .write_str(
+            r#"#import <Foundation/Foundation.h>
+#include <string>
+extern "C" int cxx_length() { return (int)std::string([@"Cabin" UTF8String]).size(); }
 "#,
         )
         .unwrap();

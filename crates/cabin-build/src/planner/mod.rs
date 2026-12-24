@@ -406,6 +406,7 @@ struct PreparedSource {
     object: Utf8PathBuf,
     language: SourceLanguage,
     importable: bool,
+    objective_cxx: bool,
     instruction_sets: Vec<cabin_core::InstructionSet>,
     header_units: Vec<String>,
     /// Named in `pch-exclude`.
@@ -938,6 +939,7 @@ fn emit_actions(
                         object,
                         language,
                         importable,
+                        objective_cxx: cabin_core::is_objective_cxx(source),
                         instruction_sets,
                         header_units: header_units::direct(
                             generated,
@@ -1201,7 +1203,8 @@ fn emit_actions(
                 description: format!("{} {}", dispatch.description_tag, ps.object),
             };
             if uses_std && ps.language == SourceLanguage::Cxx {
-                if std_module::request(target.language.import_std, standard, std_object.is_some())
+                let imports = target.language.import_std && !ps.objective_cxx;
+                if std_module::request(imports, standard, std_object.is_some())
                     .map_err(unsupported)?
                 {
                     std_module::validate(&standard_violations[first_violation..], &ps.object)?;

@@ -4698,7 +4698,7 @@ fn header_imports_name_cxx_sources_and_headers_inside_their_root() {
         cxx-standard = "c++20"
         [target.app]
         type = "executable"
-        sources = ["main.cc", "helper.c", "api.cppm"]
+        sources = ["main.cc", "helper.c", "api.cppm", "view.mm"]
         [target.'cfg(os = "linux")'.sources]
         app = ["linux.cc"]
         [target.app.header-units]
@@ -4716,12 +4716,13 @@ fn header_imports_name_cxx_sources_and_headers_inside_their_root() {
             "main.cc",
             "helper.c",
             "api.cppm",
+            "view.mm",
             "linux.cc",
             "local.hpp",
             "@systematic/tag"
         ]
     );
-    for key in ["missing.cc", "helper.c", "unused.hpp"] {
+    for key in ["missing.cc", "helper.c", "view.mm", "unused.hpp"] {
         let err = parse_project_err(&format!(r#"{base}"{key}" = ["a.h"]"#));
         assert_matches!(
             err,
