@@ -15,6 +15,8 @@ pub mod error;
 pub mod graph;
 pub mod loader;
 pub mod patch;
+#[vstd::prelude::verus_verify]
+mod reorder;
 pub mod selection;
 pub mod standards;
 #[vstd::prelude::verus_verify]
