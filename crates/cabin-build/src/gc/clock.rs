@@ -165,7 +165,7 @@ impl State {
         ensures
             found == recalls(self.plans@, plan@),
     {
-        let found = self.plans.as_slice().contains(plan);
+        let found = self.plans.contains(plan);
         proof {
             if found {
                 let p = choose|p: int|
