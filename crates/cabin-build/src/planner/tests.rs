@@ -147,6 +147,7 @@ fn target(name: &str, kind: TargetKind, sources: &[&str], deps: &[&str]) -> Core
         fp_contract: None,
         float_store: false,
         strict_aliasing: true,
+        wrapv: false,
         objc_arc: false,
         header_units: BTreeMap::new(),
         pch: cabin_core::PrecompiledHeaders::default(),
@@ -180,6 +181,7 @@ fn target_with_includes(
         fp_contract: None,
         float_store: false,
         strict_aliasing: true,
+        wrapv: false,
         objc_arc: false,
         header_units: BTreeMap::new(),
         pch: cabin_core::PrecompiledHeaders::default(),
@@ -623,6 +625,38 @@ fn objc_arc_reaches_only_its_targets_objective_c_sources() {
         .collect();
     counted.sort_unstable();
     assert_eq!(counted, [(true, "view.m"), (true, "view_cxx.mm")]);
+}
+
+#[test]
+fn wrapv_reaches_its_targets_c_sources_and_refuses_cxx() {
+    let plan_sources = |sources: &[&str]| {
+        let mut pq = target("pq", TargetKind::Library, sources, &[]);
+        pq.wrapv = true;
+        let app = target("app", TargetKind::Executable, &["src/main.cc"], &["pq"]);
+        let package = Package::new(pkg_name("app"), version(), vec![pq, app], Vec::new()).unwrap();
+        let graph = single_package_graph(package, "/abs/proj");
+        plan(&plan_request(
+            &graph,
+            &toolchain_with_cc(),
+            "/abs/proj/build",
+        ))
+    };
+    let bg = plan_sources(&["src/misc.c", "src/view.m"]).unwrap();
+    for compile in compile_actions(&bg) {
+        assert_eq!(
+            compile.arguments.wrapv,
+            compile.source.extension() != Some("cc"),
+            "{}",
+            compile.source
+        );
+    }
+    for source in ["src/misc.cc", "src/view.mm", "src/misc.cppm"] {
+        let err = plan_sources(&["src/misc.c", source]).unwrap_err();
+        assert!(
+            matches!(&err, BuildError::WrapvOnCxx { path, .. } if path == source),
+            "{err}"
+        );
+    }
 }
 
 #[test]
@@ -4145,6 +4179,7 @@ fn typed_settings_reach_a_module_scan_and_skip_a_build_script() {
     let mut app = target("app", TargetKind::Executable, &["src/main.c"], &[]);
     app.float_store = true;
     app.strict_aliasing = false;
+    app.wrapv = true;
     let app = Package::new(pkg_name("app"), version(), vec![app], Vec::new()).unwrap();
     let graph = graph_with(
         vec![make_pkg("app", "/abs/app", app, vec![])],
@@ -4163,6 +4198,7 @@ fn typed_settings_reach_a_module_scan_and_skip_a_build_script() {
     let script = compile_for(&bg, "/.build-script/");
     assert!(!script.arguments.float_store);
     assert!(script.arguments.strict_aliasing);
+    assert!(!script.arguments.wrapv);
 }
 
 /// A `clang-cl` compile writes its own depfile, unless a compiler

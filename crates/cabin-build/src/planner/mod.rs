@@ -926,6 +926,12 @@ fn emit_actions(
                     language,
                     importable,
                 } => {
+                    if sources::refuses_wrapv(target.wrapv, language) {
+                        return Err(BuildError::WrapvOnCxx {
+                            target: format_target_id(tid, req.graph),
+                            path: source.clone(),
+                        });
+                    }
                     let instruction_sets = sources::instruction_sets(
                         &req.platform,
                         req.dialect,
@@ -1190,6 +1196,7 @@ fn emit_actions(
                         ps.language,
                     ),
                     strict_aliasing: target.strict_aliasing,
+                    wrapv: target.wrapv,
                     objc_arc: sources::objc_arc(target.objc_arc, &ps.abs_source),
                     pic: pic.contains(tid),
                     dynamic_runtime,
@@ -2149,6 +2156,7 @@ fn executable_of(script: &BuildScript) -> Target {
         fp_contract: None,
         float_store: false,
         strict_aliasing: true,
+        wrapv: false,
         objc_arc: false,
         header_units: std::collections::BTreeMap::new(),
         pch: cabin_core::PrecompiledHeaders::default(),

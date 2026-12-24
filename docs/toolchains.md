@@ -567,6 +567,7 @@ folds in:
 | fp-contract              | Every target's [`fp-contract`](targets.md#floating-point-contraction) setting |
 | float-store              | Every target's [`float-store`](targets.md#excess-precision) setting |
 | no-strict-aliasing       | Every target that sets [`strict-aliasing`](targets.md#strict-aliasing) to `false` |
+| wrapv                    | Every target's [`wrapv`](targets.md#signed-overflow) setting |
 | objc-arc                 | Every target's [`objc-arc`](targets.md#cc-source-languages) setting |
 | header-units             | Every target's [header imports](targets.md#header-units), by importer and in declaration order |
 | pch                      | Every target's [precompiled headers](targets.md#precompiled-headers) and `pch-exclude`, as declared; none under `--no-pch` |

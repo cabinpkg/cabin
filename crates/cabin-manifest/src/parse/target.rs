@@ -36,6 +36,7 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
         fp_contract,
         float_store,
         strict_aliasing,
+        wrapv,
         objc_arc,
         header_units,
         c_pch,
@@ -65,13 +66,22 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
         return Err(ManifestError::HeaderOnlyDeclaresPch { target: name });
     }
     let strict_aliasing = strict_aliasing.unwrap_or(true);
-    if !takes_compile_settings(kind, fp_contract, float_store, strict_aliasing, objc_arc) {
+    if !takes_compile_settings(
+        kind,
+        fp_contract,
+        float_store,
+        strict_aliasing,
+        wrapv,
+        objc_arc,
+    ) {
         return Err(if fp_contract.is_some() {
             ManifestError::HeaderOnlyDeclaresFpContract { target: name }
         } else if float_store {
             ManifestError::HeaderOnlyDeclaresFloatStore { target: name }
         } else if !strict_aliasing {
             ManifestError::HeaderOnlyDeclaresStrictAliasing { target: name }
+        } else if wrapv {
+            ManifestError::HeaderOnlyDeclaresWrapv { target: name }
         } else {
             ManifestError::HeaderOnlyDeclaresObjcArc { target: name }
         });
@@ -149,6 +159,7 @@ pub(super) fn target_from_raw(name: String, raw: RawTarget) -> Result<Target, Ma
         fp_contract,
         float_store,
         strict_aliasing,
+        wrapv,
         objc_arc,
         header_units,
         pch,
@@ -175,19 +186,21 @@ fn check_interface_defines(target: &str, list: &[String]) -> Result<(), Manifest
 verus! {
 
 /// A `header-only` target compiles nothing these settings could reach.
+#[allow(clippy::fn_params_excessive_bools)]
 fn takes_compile_settings(
     kind: TargetKind,
     fp_contract: Option<FpContract>,
     float_store: bool,
     strict_aliasing: bool,
+    wrapv: bool,
     objc_arc: bool,
 ) -> (taken: bool)
     ensures
-        taken == (fp_contract is Some || float_store || !strict_aliasing || objc_arc
+        taken == (fp_contract is Some || float_store || !strict_aliasing || wrapv || objc_arc
             ==> !(kind is HeaderOnly)),
 {
     !kind.is_header_only()
-        || (fp_contract.is_none() && !float_store && strict_aliasing && !objc_arc)
+        || (fp_contract.is_none() && !float_store && strict_aliasing && !wrapv && !objc_arc)
 }
 
 fn valid_std_request(kind: TargetKind, enabled: bool) -> (valid: bool)

@@ -545,6 +545,8 @@ Common fields:
 - `strict-aliasing`: `false` tells the compiler that the target's own C, C++, Objective-C and
   Objective-C++ sources access objects through pointers of unrelated types; see
   [Strict aliasing](#strict-aliasing).
+- `wrapv`: `true` makes signed integers wrap around when they overflow in the target's own C and
+  Objective-C sources; see [Signed overflow](#signed-overflow).
 - `objc-arc`: `true` compiles the target's own Objective-C and Objective-C++ sources with automatic
   reference counting; see [C/C++ source languages](#cc-source-languages).
 - [`header-units`](#header-units) lists the headers each C++ source or header imports.
@@ -766,6 +768,30 @@ compile each of the target's own C, C++, Objective-C and Objective-C++ sources w
 default.  The setting reaches the same compiles as a [floating-point setting](#floating-point-settings),
 and like one it stays off consumers' compiles, inline functions of the target's headers included.
 The flag comes before the flags a build adds, so `-fstrict-aliasing` among those overrides it.
+
+### Signed overflow
+
+C leaves it undefined what happens when signed integer arithmetic overflows, so a compiler may
+remove a test that looks for an overflow after the fact, such as `size *= 2; if (size > 0)`.  A
+target with such code sets `wrapv`:
+
+```toml
+[target.pq]
+type = "library"
+sources = ["src/fe-misc.c"]
+wrapv = true
+```
+
+The value is a boolean; `false` is the same as leaving the field out.  With `true`, GCC and Clang
+compile each of the target's own C and Objective-C sources with `-fwrapv`, which makes the result
+wrap around.  `clang-cl` gets no flag, because it does this by default, and neither does `cl.exe`,
+which documents none.  Consumers' compiles never get the flag, and `-fno-wrapv` among the flags a
+build adds overrides it.
+
+The setting does not cover C++ or Objective-C++, partly because Clang refuses to import a C++ module
+compiled with the other setting.  A build is refused if a target that sets `wrapv` compiles such a
+source on the platform the build is for, a generated one included.  Move the C sources that need the
+setting into a target of their own.
 
 ### Header units
 

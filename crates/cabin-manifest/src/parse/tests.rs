@@ -4933,6 +4933,7 @@ fn compile_settings_outside_a_target_are_unknown_fields() {
             ("fp-contract", r#""off""#),
             ("float-store", "true"),
             ("strict-aliasing", "false"),
+            ("wrapv", "true"),
             ("objc-arc", "true"),
         ] {
             let err = parse_project_err(&format!(
@@ -5045,6 +5046,36 @@ fn strict_aliasing_defaults_to_true_and_needs_sources() {
             );
         }
     }
+}
+
+#[test]
+fn wrapv_defaults_to_false_and_needs_sources() {
+    let parse = |lines: &str| {
+        parse_manifest_str(&format!(
+            r#"
+                [package]
+                name = "pq"
+                version = "0.1.0"
+                c-standard = "c11"
+
+                [target.pq]
+                {lines}
+            "#
+        ))
+    };
+    for (line, wrapv) in [
+        ("", false),
+        ("wrapv = false", false),
+        ("wrapv = true", true),
+    ] {
+        let library = format!("type = \"library\"\nsources = [\"pq.c\"]\n{line}");
+        let package = parse(&library).unwrap().package.unwrap();
+        assert_eq!(package.targets[0].wrapv, wrapv, "{line}");
+    }
+    assert_matches!(
+        parse("type = \"header-only\"\ninterface-c-standard = \"c11\"\nwrapv = true").unwrap_err(),
+        ManifestError::HeaderOnlyDeclaresWrapv { target } if target == "pq"
+    );
 }
 
 #[test]

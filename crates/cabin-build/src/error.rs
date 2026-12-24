@@ -318,6 +318,11 @@ pub enum BuildError {
     )]
     UnrecognizedSourceExtension { target: String, path: Utf8PathBuf },
 
+    #[error(
+        "target {target:?} sets `wrapv`, which covers C and Objective-C sources only, but compiles `{path}`; move the C sources that need it into a target of their own"
+    )]
+    WrapvOnCxx { target: String, path: Utf8PathBuf },
+
     #[error("`{target}` uses C++ modules, which this build does not support: {reason}")]
     ModulesUnsupported { target: String, reason: String },
 

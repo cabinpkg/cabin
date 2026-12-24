@@ -1116,6 +1116,8 @@ impl<'de> Deserialize<'de> for TargetDep {
 }
 
 /// A buildable unit within a package.
+// Independent switches, each a field of the manifest.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Target {
     pub name: TargetName,
@@ -1218,6 +1220,12 @@ pub struct Target {
     /// Never reaches a consumer's compiles.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub strict_aliasing: bool,
+    /// Whether signed integers wrap around when they overflow in the
+    /// target's own C and Objective-C compiles, instead of leaving the
+    /// behavior undefined.  Refused beside C++ sources, and never
+    /// reaches a consumer's compiles.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub wrapv: bool,
     /// Whether the target's own Objective-C and Objective-C++ compiles
     /// use automatic reference counting.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -2609,6 +2617,7 @@ mod tests {
             fp_contract: None,
             float_store: false,
             strict_aliasing: true,
+            wrapv: false,
             objc_arc: false,
             header_units: BTreeMap::new(),
             pch: crate::PrecompiledHeaders::default(),

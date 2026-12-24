@@ -670,6 +670,10 @@ pub struct CompileArguments {
     /// `-fno-strict-aliasing`.  The MSVC dialect ignores it: `cl.exe`
     /// and `clang-cl` make no such assumption by default.
     pub strict_aliasing: bool,
+    /// Wrap signed integers around when they overflow, spelled
+    /// `-fwrapv`.  The MSVC dialect ignores it: `clang-cl` does so by
+    /// default, and `cl.exe` has no documented flag for it.
+    pub wrapv: bool,
     /// Count Objective-C references automatically (`objc-arc = true`),
     /// spelled `-fobjc-arc`.  The planner sets it only for an
     /// Objective-C or Objective-C++ source; the MSVC dialect ignores it.
