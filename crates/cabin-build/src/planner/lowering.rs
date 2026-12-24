@@ -27,7 +27,7 @@ use vstd::std_specs::hash::{hash_map_get_ensures, hash_map_insert_ensures};
 
 use super::{
     PlanRequest, SystemTargetInterface, TargetDepEdge, TargetId, find_target, format_target_id,
-    lookup_target,
+    lookup_target, settings,
 };
 
 /// Resolve one declared `deps` entry into a graph edge.  The alias
@@ -275,6 +275,7 @@ pub(super) struct CollectedInterface {
 /// Two visible dependencies defining one macro differently are recorded
 /// against `object`, one of `start`'s compiles, which the `cabin check`
 /// rewrite prunes the conflict with.
+/// [`settings::offer`] proves that it finds each of them.
 #[tracing::instrument(level = "debug", skip_all)]
 pub(super) fn collect_interface(
     start: &TargetId,
@@ -306,7 +307,8 @@ pub(super) fn collect_interface(
     // the paths a conflicting definition names.
     let reached_via: HashMap<&TargetId, &TargetId> =
         visits.iter().map(|visit| (visit.node, visit.via)).collect();
-    let mut define_origin: HashMap<&str, (&str, &TargetId)> = HashMap::new();
+    // The target each of `collected.defines` is from.
+    let mut origins: Vec<&TargetId> = Vec::new();
     for tid in visits.iter().map(|visit| visit.node) {
         let dep_pkg = &graph.packages[tid.0];
         let Some(dep_target) = find_target(&dep_pkg.package, &tid.1) else {
@@ -343,75 +345,60 @@ pub(super) fn collect_interface(
                         .map(|dir| (dir.clone(), true)),
                 )
             });
-            for (abs, system) in declared.chain(supplied) {
-                if !collected.user.contains(&abs) && !collected.system.contains(&abs) {
-                    if system {
-                        collected.system.push(abs);
-                    } else {
-                        collected.user.push(abs);
-                    }
-                }
-            }
+            settings::add_folders(
+                &mut collected.user,
+                &mut collected.system,
+                declared.chain(supplied).collect(),
+            );
             if let Some(system) = provided {
                 collected.args.extend(system.compile_args.iter().cloned());
             }
             let supplied_defines = provided.into_iter().flat_map(|system| &system.defines);
             let reported_defines = reported(tid).flat_map(|r| &r.interface_defines);
-            for define in dep_target
+            let offered: Vec<&String> = dep_target
                 .interface_defines_for(&req.platform)
                 .into_iter()
                 .filter(|_| built)
                 .chain(reported_defines)
                 .chain(supplied_defines)
-            {
-                let name = macro_name(define);
-                match define_origin.get(name) {
-                    None => {
-                        define_origin.insert(name, (define, tid));
-                        collected.defines.push(define.clone());
+                .collect();
+            let clashes = settings::offer(&mut collected.defines, &offered);
+            origins.resize(collected.defines.len(), tid);
+            for (at, k) in clashes {
+                let (first, origin, define) = (&collected.defines[at], origins[at], offered[k]);
+                let path_to = |end: &TargetId| {
+                    let mut hops = vec![format_target_id(end, graph)];
+                    let mut at = end;
+                    while let Some(prev) = reached_via.get(at) {
+                        hops.push(format_target_id(prev, graph));
+                        at = prev;
                     }
-                    Some((first, _)) if macro_value(first) == macro_value(define) => {}
-                    Some((first, origin)) => {
-                        let path_to = |end: &TargetId| {
-                            let mut hops = vec![format_target_id(end, graph)];
-                            let mut at = end;
-                            while let Some(prev) = reached_via.get(at) {
-                                hops.push(format_target_id(prev, graph));
-                                at = prev;
-                            }
-                            hops.reverse();
-                            hops.join(" -> ")
-                        };
-                        // Registry-supplied values: escape them before
-                        // they reach the terminal.
-                        violations.push(StandardViolation {
-                            object: object.to_owned(),
-                            error: PlannedStandardError::ConflictingInterfaceDefines {
-                                target: format_target_id(start, graph),
-                                name: name.to_owned(),
-                                first: format!(
-                                    "`{}` from {}",
-                                    cabin_core::escape_control_chars(first),
-                                    path_to(origin)
-                                ),
-                                second: format!(
-                                    "`{}` from {}",
-                                    cabin_core::escape_control_chars(define),
-                                    path_to(tid)
-                                ),
-                            },
-                        });
-                    }
-                }
+                    hops.reverse();
+                    hops.join(" -> ")
+                };
+                // Registry-supplied values: escape them before
+                // they reach the terminal.
+                violations.push(StandardViolation {
+                    object: object.to_owned(),
+                    error: PlannedStandardError::ConflictingInterfaceDefines {
+                        target: format_target_id(start, graph),
+                        name: macro_name(define).to_owned(),
+                        first: format!(
+                            "`{}` from {}",
+                            cabin_core::escape_control_chars(first),
+                            path_to(origin)
+                        ),
+                        second: format!(
+                            "`{}` from {}",
+                            cabin_core::escape_control_chars(define),
+                            path_to(tid)
+                        ),
+                    },
+                });
             }
         }
     }
     Ok(collected)
-}
-
-/// The value a `-D` entry gives its macro: a bare `NAME` means `1`.
-fn macro_value(define: &str) -> &str {
-    define.split_once('=').map_or("1", |(_, value)| value)
 }
 
 /// Every node reachable from `roots`, each before the nodes it
