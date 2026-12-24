@@ -56,6 +56,8 @@ use crate::graph::BuildGraph;
 
 #[cfg_attr(verus_only, verus::untrusted)]
 mod clock;
+#[verus_verify]
+mod group;
 mod lock;
 #[verus_verify]
 mod select;
@@ -534,8 +536,9 @@ pub fn collect(req: &CollectRequest<'_>) -> Result<CollectReport, GcError> {
     #[cfg(unix)]
     let mut repeated = BTreeSet::new();
     if select::needs_metadata(&entries, state.index, max_age, req.policy.max_size) {
-        // A new spelling can connect two groups, one by case and one
-        // by file identity (including short names on mounted volumes).
+        // The last entry of each name but for case, and of each file
+        // identity (including short names on mounted volumes).
+        let mut matches = Vec::with_capacity(names.len());
         let mut folded = BTreeMap::new();
         let mut files = BTreeMap::new();
         #[cfg(unix)]
@@ -577,22 +580,11 @@ pub fn collect(req: &CollectRequest<'_>) -> Result<CollectReport, GcError> {
                 None
             };
             let same_case = folded.insert(crate::trusted::fold(name), i);
-            group.push(i);
-            for mut previous in [same_file, same_case].into_iter().flatten() {
-                loop {
-                    let next = std::mem::replace(&mut group[previous], i);
-                    if previous == next {
-                        break;
-                    }
-                    previous = next;
-                }
-            }
+            matches.push((same_file, same_case));
         }
-        // Every link leads forward, so its destination already names
-        // the final representative on the reverse pass.
-        for i in (0..names.len()).rev() {
-            group[i] = group[group[i]];
-            entries[i].0 = &names[group[i]];
+        group = group::groups(&matches);
+        for (entry, &last) in entries.iter_mut().zip(&group) {
+            entry.0 = &names[last];
         }
     }
     let (ages, unused) = select::unused(&entries, state.index, max_age);
