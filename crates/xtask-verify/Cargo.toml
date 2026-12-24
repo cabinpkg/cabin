@@ -24,6 +24,7 @@ guarded-modules = [
   "cabin-ninja/statement",
   "cabin-package/scaffold/template",
   "cabin-publish/order",
+  "cabin-publish/queue",
   "cabin-workspace/reorder",
   "cabin-workspace/selection/dev",
   "cabin-workspace/topo",

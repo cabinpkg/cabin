@@ -37,7 +37,8 @@ use anyhow::{Context, Result, bail};
 use cabin_build::ManifestTargetSelector;
 use cabin_core::{DependencyKind, TargetKind};
 use cabin_package::StagedPackage;
-use cabin_publish::order::{Member, plan};
+use cabin_publish::order::Member;
+use cabin_publish::queue::{self, Step, schedule};
 use cabin_publish::{Built, GENERATED_CONSUMER};
 use camino::Utf8Path;
 
@@ -115,7 +116,7 @@ fn note(built: &mut Built, prepared: &PreparedWorkspace, package: &str, port: bo
 /// [`consumer_tests`] takes, and `test_timeout` limits each of them.
 ///
 /// With `keep_going`, a package that fails is reported and the others
-/// go on in the order of [`plan`], each waiting for the packages before
+/// go on in the order of [`schedule`], each waiting for the packages before
 /// it whose names it needs, and the first that waits for none still
 /// under way starting next; a package that depends on a name the batch
 /// failed to verify, any version of it, is skipped.
@@ -184,20 +185,16 @@ pub(super) fn verify(
         })
     };
     let workers = workers(batch.len())?;
-    let (order, waits) = if keep_going {
-        let members: Vec<_> = batch
-            .iter()
-            .map(|(staged, _, _)| Member {
-                name: staged.name.as_str(),
-                needs: needs(staged).collect(),
-            })
-            .collect();
-        plan(&members)
-    } else {
-        ((0..batch.len()).collect(), vec![Vec::new(); batch.len()])
-    };
+    let members: Vec<_> = batch
+        .iter()
+        .map(|(staged, _, _)| Member {
+            name: staged.name.as_str(),
+            needs: needs(staged).collect(),
+        })
+        .collect();
+    let (order, waits, places) = schedule(&members, keep_going);
     let queue = Mutex::new(Queue {
-        left: (0..order.len()).collect(),
+        places,
         outcomes: order.iter().map(|_| None).collect(),
         stop: false,
     });
@@ -208,7 +205,7 @@ pub(super) fn verify(
         // No worker takes a package before all have started.
         let mut starting = lock(&queue);
         for _ in 0..workers {
-            let (verify_one, order, waits) = (&verify_one, &order, &waits);
+            let (verify_one, members, order, waits) = (&verify_one, &members, &order, &waits);
             let (queue, changed, printing, dispatch) = (&queue, &changed, &printing, &dispatch);
             let spawned = std::thread::Builder::new().spawn_scoped(scope, move || {
                 tracing::dispatcher::with_default(dispatch, || {
@@ -216,23 +213,7 @@ pub(super) fn verify(
                     // waiting for what it was verifying.
                     let _wake = Wake(queue, changed);
                     loop {
-                        let (position, skipped) =
-                            take(queue, changed, waits, |position, outcomes| {
-                                let unverified: BTreeSet<&str> = waits[position]
-                                    .iter()
-                                    .filter(|&&earlier| {
-                                        !matches!(outcomes[earlier], Some(Outcome::Verified(_)))
-                                    })
-                                    .map(|&earlier| batch[order[earlier]].0.name.as_str())
-                                    .collect();
-                                needs(batch[order[position]].0)
-                                    .find(|name| unverified.contains(name))
-                                    .map(|dependency| {
-                                        format!(
-                                            "it depends on `{dependency}`, which was not verified"
-                                        )
-                                    })
-                            });
+                        let (position, skipped) = take(queue, changed, members, order, waits);
                         for (position, why) in skipped {
                             let staged = batch[order[position]].0;
                             let _printing = lock(printing);
@@ -288,6 +269,7 @@ pub(super) fn verify(
                             verified
                         };
                         let mut queue = lock(queue);
+                        queue::finish(&mut queue.places, position, verified.is_ok());
                         queue.outcomes[position] = Some(match verified {
                             Ok(built) => Outcome::Verified(built),
                             Err(error) => Outcome::Failed(error),
@@ -500,10 +482,9 @@ enum Outcome {
 }
 
 /// The packages left to verify and what became of the others, by their
-/// positions in `order`: the batch's own, or with `keep_going` its
-/// order [`plan`] gives.
+/// positions in the order [`schedule`] gives.
 struct Queue {
-    left: Vec<usize>,
+    places: queue::Queue,
     outcomes: Vec<Option<Outcome>>,
     /// Start nothing more: a package failed without `keep_going`, or a
     /// worker panicked.
@@ -526,38 +507,33 @@ impl Drop for Wake<'_> {
     }
 }
 
-/// Take the first position left whose `waits` are all done, waiting
-/// while none is, or `None` when nothing more is to start.  On the way,
-/// each position `skip` gives a reason for, from the outcomes so far, is
-/// done as skipped, and returned with it.
+/// Take the first position that [`queue::next`] starts, waiting
+/// while there is none, or `None` when nothing more is to start. Those
+/// it skips on the way are returned with it, each with the reason.
 fn take(
     queue: &Mutex<Queue>,
     changed: &Condvar,
+    batch: &[Member<'_>],
+    order: &[usize],
     waits: &[Vec<usize>],
-    skip: impl Fn(usize, &[Option<Outcome>]) -> Option<String>,
 ) -> (Option<usize>, Vec<(usize, String)>) {
     let mut skipped = Vec::new();
     let mut queue = lock(queue);
     loop {
-        if queue.stop || queue.left.is_empty() {
+        if queue.stop {
             return (None, skipped);
         }
-        let ready = queue.left.iter().position(|&position| {
-            waits[position]
-                .iter()
-                .all(|&earlier| queue.outcomes[earlier].is_some())
-        });
-        let Some(index) = ready else {
-            queue = changed.wait(queue).unwrap_or_else(PoisonError::into_inner);
-            continue;
-        };
-        let position = queue.left.remove(index);
-        let Some(why) = skip(position, &queue.outcomes) else {
-            return (Some(position), skipped);
-        };
-        queue.outcomes[position] = Some(Outcome::Skipped(why.clone()));
-        skipped.push((position, why));
-        changed.notify_all();
+        match queue::next(&mut queue.places, batch, order, waits) {
+            Step::Start(position) => return (Some(position), skipped),
+            Step::Skip(position, dependency) => {
+                let why = format!("it depends on `{dependency}`, which was not verified");
+                queue.outcomes[position] = Some(Outcome::Skipped(why.clone()));
+                skipped.push((position, why));
+                changed.notify_all();
+            }
+            Step::Wait => queue = changed.wait(queue).unwrap_or_else(PoisonError::into_inner),
+            Step::Finished => return (None, skipped),
+        }
     }
 }
 
