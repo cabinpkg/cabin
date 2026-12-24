@@ -273,12 +273,13 @@ pub fn stale_pending_alert(
 /// (`{"versions":[{"metadata":...}]}`).  A `null` row stays listed, so
 /// it can be rejected, and leaves every other row readable.
 pub fn listed_metadata(stored: &str) -> serde_json::Value {
+    // The nested parse first, its tree dropped before the second.
+    if serde_json::from_str::<serde_json::Value>(&format!("[[[{stored}]]]")).is_err() {
+        return serde_json::Value::Null;
+    }
     serde_json::from_str::<serde_json::Value>(stored)
         .ok()
-        .filter(|metadata| {
-            metadata.is_object()
-                && serde_json::from_str::<serde_json::Value>(&format!("[[[{stored}]]]")).is_ok()
-        })
+        .filter(serde_json::Value::is_object)
         .unwrap_or_default()
 }
 
