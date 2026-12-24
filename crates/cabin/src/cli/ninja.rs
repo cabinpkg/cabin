@@ -755,6 +755,27 @@ pub(crate) fn build_targets(
     write_and_run(req, Some(targets)).map(drop)
 }
 
+/// The variables through which `cl`, `clang-cl` and `link`, then GCC and
+/// Clang, take search paths, options, the SDK and the oldest macOS to run
+/// on.  `SOURCE_DATE_EPOCH` is not one: it is often set for each commit,
+/// and would then rebuild everything each time.
+const COMPILER_VARIABLES: [&str; 14] = [
+    "INCLUDE",
+    "EXTERNAL_INCLUDE",
+    "LIB",
+    "CL",
+    "_CL_",
+    "LINK",
+    "_LINK_",
+    "CPATH",
+    "C_INCLUDE_PATH",
+    "CPLUS_INCLUDE_PATH",
+    "OBJC_INCLUDE_PATH",
+    "LIBRARY_PATH",
+    "SDKROOT",
+    "MACOSX_DEPLOYMENT_TARGET",
+];
+
 /// Write the Ninja files and run Ninja on `targets`, or on the graph's
 /// defaults for `None`, the build's last run, which also records the
 /// plan's products as used.  Returns how long Ninja took and whether a
@@ -774,10 +795,9 @@ fn write_and_run(
     let stamp = profile_build_root.join(cabin_ninja::writer::TOOLCHAIN_STAMP);
     let ninja_env = msvc_overlay(req);
     let mut identity = req.detection.build_identity();
-    // `cl`, `clang-cl`, and `link` search `INCLUDE` and `LIB` for what no
-    // command names, so a change to either rebuilds every edge, as a new
-    // compiler does.
-    for key in ["INCLUDE", "LIB"] {
+    // No command names what a tool takes from these, so a change to one
+    // rebuilds every edge, as a new compiler does.
+    for key in COMPILER_VARIABLES {
         let value = ninja_env
             .iter()
             .find(|(name, _)| name == key)

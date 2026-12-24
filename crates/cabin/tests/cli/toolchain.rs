@@ -517,12 +517,88 @@ sources = ["src/main.cc"]
         .success();
 }
 
-/// `cl` searches `INCLUDE` and `link` searches `LIB`, which no command
-/// line names, so pointing either somewhere else rebuilds, and an
-/// unchanged environment rebuilds nothing.
+/// GCC and Clang search `CPATH` and its kin and read
+/// `MACOSX_DEPLOYMENT_TARGET`, which no command line names, so a new value
+/// rebuilds, and an unchanged environment rebuilds nothing.
+#[cfg(unix)]
+#[test]
+fn gcc_and_clang_variable_changes_rebuild() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "app"
+version = "0.1.0"
+c-standard = "c11"
+cxx-standard = "c++17"
+
+[target.app]
+type = "executable"
+sources = ["src/main.cc", "src/value.c"]
+"#,
+        )
+        .unwrap();
+    dir.child("src/value.c")
+        .write_str("#include <envdep.h>\nint c_value(void) { return ENVDEP; }\n")
+        .unwrap();
+    dir.child("src/main.cc")
+        .write_str(
+            r#"#include <cstdio>
+#include <envdep.h>
+#ifdef __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__
+constexpr int oldest = __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__;
+#else
+constexpr int oldest = 0;
+#endif
+extern "C" int c_value(void);
+int main() { std::printf("value=%d,%d oldest=%d\n", ENVDEP, c_value(), oldest); }
+"#,
+        )
+        .unwrap();
+    for (name, value) in [("one", 1), ("two", 2)] {
+        dir.child(format!("{name}/envdep.h"))
+            .write_str(&format!("#define ENVDEP {value}\n"))
+            .unwrap();
+    }
+    let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+    let (one, two) = (one.as_path(), two.as_path());
+    let cabin_with = |variables: &[(&str, &Path)], args: &[&str]| {
+        cabin()
+            .args(args)
+            .envs(variables.iter().copied())
+            .current_dir(dir.path())
+            .assert()
+            .success()
+    };
+    let cabin_run = |variables: &[(&str, &Path)], printed: &str| {
+        cabin_with(variables, &["run"]).stdout(predicate::str::contains(printed));
+    };
+    cabin_run(&[("CPATH", one)], "value=1,1");
+    cabin_run(&[("CPATH", two)], "value=2,2");
+    let each = |c, cxx| [("C_INCLUDE_PATH", c), ("CPLUS_INCLUDE_PATH", cxx)];
+    cabin_run(&each(one, two), "value=2,1");
+    cabin_run(&each(two, two), "value=2,2");
+    cabin_run(&each(two, one), "value=1,2");
+    let no_work = || predicate::str::contains("ninja: no work to do.");
+    cabin_with(&each(two, one), &["-v", "build"]).stdout(no_work());
+    let [c, cxx] = each(two, one);
+    let library_path = [c, cxx, ("LIBRARY_PATH", dir.path())];
+    cabin_with(&library_path, &["-v", "build"]).stdout(no_work().not());
+    if cfg!(target_os = "macos") {
+        for (version, oldest) in [("12.0", "oldest=120000"), ("13.0", "oldest=130000")] {
+            let version = Path::new(version);
+            cabin_run(&[c, cxx, ("MACOSX_DEPLOYMENT_TARGET", version)], oldest);
+        }
+    }
+}
+
+/// `cl` searches `INCLUDE` and `link` searches `LIB`, and both read more
+/// options from a variable, none of which a command line names, so a new
+/// value of one rebuilds, and an unchanged environment rebuilds nothing.
 #[cfg(windows)]
 #[test]
-fn msvc_include_and_lib_changes_rebuild() {
+fn msvc_variable_changes_rebuild() {
     require_c_and_cxx_build_tools();
     let (Some(include), Some(lib)) = (std::env::var_os("INCLUDE"), std::env::var_os("LIB")) else {
         eprintln!("skipping: no activated MSVC environment");
@@ -582,6 +658,15 @@ int main() { std::printf("value=%d,%d\n", ENVDEP, c_value()); }
         .stdout(predicate::str::contains("ninja: no work to do."));
     let other_lib = prepend(dir.path(), &lib);
     cabin_with("two", &other_lib, &["-v", "build"])
+        .stdout(predicate::str::contains("ninja: no work to do.").not());
+    cabin()
+        .args(["-v", "build"])
+        .env("INCLUDE", prepend(&dir.path().join("two"), &include))
+        .env("LIB", &other_lib)
+        .env("CL", "/DUNUSED")
+        .current_dir(dir.path())
+        .assert()
+        .success()
         .stdout(predicate::str::contains("ninja: no work to do.").not());
 }
 
