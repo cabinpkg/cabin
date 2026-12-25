@@ -719,7 +719,9 @@ fn parse_hunk<'a>(
 /// Parse `@@ -<start>[,<count>] +<start>[,<count>] @@...`.  Absent
 /// counts default to 1.
 fn parse_hunk_header(header: &[u8]) -> Option<Header> {
-    let text = std::str::from_utf8(header).ok()?;
+    // The section heading need not be UTF-8: GNU `diff -p` cuts it at a
+    // byte count.  Elsewhere the replacement character is refused.
+    let text = String::from_utf8_lossy(header);
     let rest = text.strip_prefix("@@ -")?;
     let (old, rest) = rest.split_once(" +")?;
     let (new, rest) = rest.split_once(" @@")?;
@@ -2348,5 +2350,35 @@ index 1111111..2222222 100644
         )
         .unwrap();
         assert_eq!(read(&dir, "f.c"), b"int f() { return 1; }\n");
+    }
+
+    #[test]
+    fn only_the_heading_of_a_hunk_header_may_be_other_than_utf8() {
+        let apply = |dir: &TempDir, header: &[u8]| {
+            let bytes = [b"--- a/a.txt\n+++ b/a.txt\n", header, b"\n-x\n+y\n"].concat();
+            apply_unified_patches(
+                dir.path(),
+                &[PatchInput {
+                    name: "patches/test.patch",
+                    bytes: &bytes,
+                }],
+            )
+        };
+        let dir = tree(&[("a.txt", "x\n")]);
+        for header in [
+            b"@@ -1,1\xc3 +1,1 @@".as_slice(),
+            b"@@ -1,1 +1,1\xc3 @@",
+            b"@@ -1,1 +1,1 @@\xc3",
+        ] {
+            assert_matches!(
+                apply(&dir, header).unwrap_err(),
+                PatchError::Malformed {
+                    detail: "invalid hunk header",
+                    ..
+                }
+            );
+        }
+        apply(&dir, b"@@ -1,1 +1,1 @@ f\xc3").unwrap();
+        assert_eq!(read(&dir, "a.txt"), b"y\n");
     }
 }
