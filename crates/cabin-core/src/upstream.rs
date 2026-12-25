@@ -26,6 +26,7 @@ use thiserror::Error;
 use url::Url;
 
 use crate::checksum::Checksum;
+use crate::userinfo::{redact_userinfo, url_contains_credentials};
 
 /// Why an upstream declaration was rejected.  The messages are
 /// user-facing sentences; `cabin-manifest` surfaces them with the
@@ -507,7 +508,7 @@ impl UpstreamProvenance {
         patches: Vec<String>,
     ) -> Result<Self, UpstreamError> {
         let parsed = Url::parse(url).map_err(|err| UpstreamError::InvalidUrl {
-            value: url.to_owned(),
+            value: redact_userinfo(url),
             message: err.to_string(),
         })?;
         // Checked on the normalized serialization (what metadata
@@ -519,12 +520,12 @@ impl UpstreamProvenance {
         }
         if parsed.scheme() != "https" {
             return Err(UpstreamError::InsecureUrl {
-                value: url.to_owned(),
+                value: redact_userinfo(url),
             });
         }
-        if !parsed.username().is_empty() || parsed.password().is_some() {
+        if url_contains_credentials(url) {
             return Err(UpstreamError::UrlWithCredentials {
-                value: url.to_owned(),
+                value: redact_userinfo(url),
             });
         }
         let checksum = Checksum::parse(checksum).map_err(UpstreamError::InvalidChecksum)?;
@@ -875,6 +876,7 @@ mod tests {
         for url in [
             "https://user@example.com/lib.tar.gz",
             "https://user:secret@example.com/lib.tar.gz",
+            r"https://DOMAIN\user:secret@example.com/lib.tar.gz",
         ] {
             let err =
                 UpstreamProvenance::new(url, CHECKSUM, "tar.gz", None, Vec::new(), Vec::new())
@@ -884,6 +886,20 @@ mod tests {
                 UpstreamError::UrlWithCredentials { .. },
                 "{url}: {err:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_refused_url_is_shown_without_its_credentials() {
+        for url in [
+            "https://user:secret@example.com/lib.tar.gz",
+            "http://user:secret@example.com/lib.tar.gz",
+            "https://user:secret@not a host/lib.tar.gz",
+        ] {
+            let err =
+                UpstreamProvenance::new(url, CHECKSUM, "tar.gz", None, Vec::new(), Vec::new())
+                    .unwrap_err();
+            assert!(!format!("{err} {err:?}").contains("secret"), "{err:?}");
         }
     }
 

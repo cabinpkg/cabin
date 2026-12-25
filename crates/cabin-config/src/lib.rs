@@ -47,5 +47,5 @@ pub use effective::{
     EffectiveToolchain, EffectiveVerbosity, merge_loaded_files,
 };
 pub use error::{ConfigError, ConfigParseError};
-pub use parse::{ParsedConfig, ParsedTerm, redact_userinfo, url_contains_credentials};
+pub use parse::{ParsedConfig, ParsedTerm};
 pub use source::{ConfigSource, LoadedConfigFile, SourcedValue};

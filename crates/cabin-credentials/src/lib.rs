@@ -41,6 +41,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use cabin_core::redact_userinfo;
 use etcetera::{BaseStrategy, choose_base_strategy};
 use serde::Deserialize;
 use thiserror::Error;
@@ -226,33 +227,6 @@ pub fn url_is_loopback(url: &str) -> bool {
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
         Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
         None => false,
-    }
-}
-
-/// Replace any `user:password@` authority prefix in a raw URL with
-/// `***@` so origin errors never leak credentials.  The authority
-/// starts after `://` for absolute URLs, after a leading `//` for
-/// scheme-relative ones, and at the start of the string otherwise -
-/// over-redacting a scheme-less paste is preferable to echoing one
-/// that carried a credential.
-fn redact_userinfo(raw: &str) -> String {
-    let authority_start = if raw.starts_with("//") {
-        2
-    } else if let Some(pos) = raw.find("://") {
-        pos + 3
-    } else {
-        0
-    };
-    let authority_end = raw[authority_start..]
-        .find(['/', '?', '#'])
-        .map_or(raw.len(), |pos| authority_start + pos);
-    match raw[authority_start..authority_end].rfind('@') {
-        Some(at) => format!(
-            "{}***@{}",
-            &raw[..authority_start],
-            &raw[authority_start + at + 1..]
-        ),
-        None => raw.to_owned(),
     }
 }
 

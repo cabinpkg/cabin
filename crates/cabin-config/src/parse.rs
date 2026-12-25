@@ -13,7 +13,7 @@ use camino::Utf8PathBuf;
 
 use cabin_core::{
     ColorChoice, CompilerWrapperRequest, IncompatibleStandards, PackageName, PatchSource,
-    SourceLocator, ToolSpec, Verbosity,
+    SourceLocator, ToolSpec, Verbosity, redact_userinfo, url_contains_credentials,
 };
 
 use crate::error::ConfigParseError;
@@ -436,7 +436,7 @@ fn parsed_upstream_from_raw(raw: RawUpstream) -> Result<Vec<String>, ConfigParse
             match url::Url::parse(&filled) {
                 Err(_) => Some("it is not a URL"),
                 Ok(url) if url.scheme() != "https" => Some("it must be an `https` URL"),
-                Ok(url) if !url.username().is_empty() || url.password().is_some() => {
+                Ok(_) if url_contains_credentials(&filled) => {
                     Some("it must not contain credentials")
                 }
                 Ok(url) if url.query().is_some() || url.fragment().is_some() => {
@@ -509,8 +509,10 @@ fn parsed_source_replacements_from_raw(
 ) -> Result<BTreeMap<SourceLocator, SourceLocator>, ConfigParseError> {
     let mut out = BTreeMap::new();
     for (raw_original, row) in rows {
-        reject_credentials_in_url(&raw_original, &raw_original)?;
         let original = locator_from_string(&raw_original);
+        if let SourceLocator::IndexUrl { url } = &original {
+            reject_credentials_in_url(url, url)?;
+        }
         let RawConfigSourceReplacement {
             index_path,
             index_url,
@@ -549,11 +551,18 @@ fn parsed_source_replacements_from_raw(
     Ok(out)
 }
 
-/// Distinguish a URL-shaped key from a path-shaped key.  URLs are
-/// identified by the presence of the `://` separator, which
-/// covers the supported schemes (`http`, `https`).
+/// Distinguish a URL-shaped key from a path-shaped key.
+///
+/// Without `://`, `url` decides: it finds a host in `https:/host`, a wrong
+/// one in `https:/not a host`, and none in `C:\path`.  Outside Verus, which
+/// has no specification of `url`.
 fn locator_from_string(raw: &str) -> SourceLocator {
-    if raw.contains("://") {
+    let is_url = raw.contains("://")
+        || match url::Url::parse(raw) {
+            Ok(url) => url.has_host(),
+            Err(err) => err != url::ParseError::RelativeUrlWithoutBase,
+        };
+    if is_url {
         SourceLocator::IndexUrl {
             url: raw.to_owned(),
         }
@@ -562,39 +571,6 @@ fn locator_from_string(raw: &str) -> SourceLocator {
             path: Utf8PathBuf::from(raw),
         }
     }
-}
-
-/// Replace the `userinfo` component of a URL with `***` so error
-/// messages never echo `user:password`.  Inputs
-/// that are not URL-shaped, or that have no userinfo, are returned
-/// unchanged.  The replacement keeps scheme, host, port, path, query,
-/// and fragment intact so the user can still identify the offending
-/// URL by host.
-pub fn redact_userinfo(raw: &str) -> String {
-    let Some((scheme, rest)) = raw.split_once("://") else {
-        return raw.to_owned();
-    };
-    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, tail) = rest.split_at(auth_end);
-    match authority.rsplit_once('@') {
-        Some((_userinfo, hostport)) => format!("{scheme}://***@{hostport}{tail}"),
-        None => raw.to_owned(),
-    }
-}
-
-/// Return `true` when `raw` carries `userinfo` in its authority
-/// (e.g. `https://user:pass@example.com/...`).  The check is a
-/// cheap structural lookahead so callers can pair it with a
-/// context-specific error variant.
-pub fn url_contains_credentials(raw: &str) -> bool {
-    if let Some(rest) = raw.split_once("://").map(|(_, rest)| rest) {
-        // The authority ends at the first `/`, `?`, or `#`, same as
-        // `redact_userinfo`; an `@` in a query or fragment is not
-        // userinfo.
-        let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        return rest[..auth_end].contains('@');
-    }
-    false
 }
 
 /// Reject URLs that carry `userinfo`; Cabin's source-replacement
@@ -677,6 +653,10 @@ mod tests {
                 "it must not contain credentials",
             ),
             (
+                r"https://DOMAIN\user:secret@a.example/{sha256}",
+                "it must not contain credentials",
+            ),
+            (
                 "https://a.example/{sha256}?sig=secret",
                 "it must not have a query or a fragment",
             ),
@@ -754,41 +734,6 @@ mod tests {
             }
             other => panic!("expected IndexUrlContainsCredentials, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn redact_userinfo_replaces_userinfo_with_marker() {
-        assert_eq!(
-            redact_userinfo("https://user:pass@example.com/index"),
-            "https://***@example.com/index"
-        );
-        assert_eq!(
-            redact_userinfo("http://only-user@host:8080/p?q#f"),
-            "http://***@host:8080/p?q#f"
-        );
-        // No userinfo → unchanged.
-        assert_eq!(
-            redact_userinfo("https://example.com/index"),
-            "https://example.com/index"
-        );
-        // Garbage with no scheme → unchanged.
-        assert_eq!(redact_userinfo("not a url"), "not a url");
-    }
-
-    #[test]
-    fn url_contains_credentials_checks_only_the_authority() {
-        assert!(url_contains_credentials("https://user:pass@example.com"));
-        assert!(url_contains_credentials("https://user@example.com?q=1"));
-        assert!(!url_contains_credentials("https://example.com/index"));
-        // An `@` in the query or fragment is not userinfo, even
-        // when the URL has no path component.
-        assert!(!url_contains_credentials(
-            "https://example.com?token=user@domain.com"
-        ));
-        assert!(!url_contains_credentials("https://example.com#a@b"));
-        assert!(!url_contains_credentials(
-            "https://example.com/path?token=a@b"
-        ));
     }
 
     #[test]
@@ -1189,6 +1134,38 @@ mod tests {
             !message.contains("user:pw"),
             "credentials must be redacted from error, got: {message}"
         );
+    }
+
+    #[test]
+    fn source_replacement_key_with_credentials_is_refused_when_mistyped() {
+        for key in [
+            "https:/user:pw@example.com/index",
+            "https:/user:pw@not a host/index",
+            "url: https://user:pw@example.com/index",
+        ] {
+            let err = parse_config_str(&format!(
+                "[source-replacement]\n'{key}' = {{ index-path = '../mirror' }}"
+            ))
+            .unwrap_err();
+            let message = crate::error::error_chain(&err);
+            assert!(
+                message.contains("must not contain credentials"),
+                "{message}"
+            );
+            assert!(!message.contains("user:pw"), "{message}");
+        }
+    }
+
+    #[test]
+    fn source_replacement_key_may_be_a_path_with_an_at_sign() {
+        for key in ["me@work/index", "/srv/me@work", r"C:\me@work\index"] {
+            let parsed = parse_config_str(&format!(
+                "[source-replacement]\n'{key}' = {{ index-path = '../mirror' }}"
+            ))
+            .unwrap();
+            let original = SourceLocator::IndexPath { path: key.into() };
+            assert!(parsed.source_replacements.contains_key(&original), "{key}");
+        }
     }
 
     #[test]

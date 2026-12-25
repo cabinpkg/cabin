@@ -662,7 +662,7 @@ version = "0.1.0"
 }
 
 #[test]
-fn source_replacement_credentials_in_url_yield_clear_error() {
+fn credentials_in_a_config_url_are_refused_and_not_shown() {
     let parent = TempDir::new().unwrap();
     let root = parent.path().join("app");
     write_root_manifest(
@@ -672,24 +672,35 @@ name = "app"
 version = "0.1.0"
 "#,
     );
-    write_workspace_config(
-        &root,
-        r#"[source-replacement]
-"https://user:pw@example.com/index" = { index-path = "../mirror" }
-"#,
-    );
     let user_home = TempDir::new().unwrap();
-    let assertion = cabin_with_config()
-        .args(["metadata", "--manifest-path"])
-        .arg(root.join("cabin.toml"))
-        .env("CABIN_CONFIG_HOME", user_home.path())
-        .assert()
-        .failure();
-    let stderr = stderr_with_wrapping_joined(&assertion);
-    assert!(
-        stderr.contains("mustnotcontaincredentials"),
-        "expected credential rejection, got: {stderr}"
-    );
+    // `url` reads one slash like two, and `DOMAIN` as the host.
+    for url in [
+        "https://user:pw@example.com/index",
+        "https:/user:pw@example.com/index",
+        r"https://DOMAIN\\user:pw@example.com/index",
+    ] {
+        for config in [
+            format!(r#"source-replacement."{url}" = {{ index-path = "../mirror" }}"#),
+            format!(
+                r#"source-replacement."https://example.com/index" = {{ index-url = "{url}" }}"#
+            ),
+            format!(r#"registry.index-url = "{url}""#),
+        ] {
+            write_workspace_config(&root, &config);
+            let assertion = cabin_with_config()
+                .args(["metadata", "--manifest-path"])
+                .arg(root.join("cabin.toml"))
+                .env("CABIN_CONFIG_HOME", user_home.path())
+                .assert()
+                .failure();
+            let stderr = stderr_with_wrapping_joined(&assertion);
+            assert!(
+                stderr.contains("mustnotcontaincredentials"),
+                "{config}: {stderr}"
+            );
+            assert!(!stderr.contains("user:pw"), "{config}: {stderr}");
+        }
+    }
 }
 
 /// Lock `app` (depending on `fmt`) once with no patches, then add a

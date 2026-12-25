@@ -455,6 +455,7 @@ version = "0.18.0"
 dependencies = [
  "assert_fs",
  "atomic-write-file",
+ "cabinpkg-core",
  "cabinpkg-env",
  "etcetera",
  "humantime",
