@@ -121,7 +121,7 @@ const editUrl = docEditUrl(id);
                                     href={`#${heading.slug}`}
                                     data-toc-link={heading.slug}
                                     class:list={[
-                                        "toc-link block border-l border-transparent py-1 text-sm text-ink-muted transition hover:border-steel hover:text-ink",
+                                        "toc-link block wrap-anywhere border-l border-transparent py-1 text-sm text-ink-muted transition hover:border-steel hover:text-ink",
                                         heading.depth === 3 ? "pl-6" : "pl-3",
                                     ]}
                                 >
