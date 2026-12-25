@@ -10,7 +10,7 @@ use cabin_driver::{
     PchFormat, PchUse, PrecompiledHeader,
 };
 use cabin_workspace::PackageGraph;
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use vstd::prelude::*;
@@ -511,9 +511,52 @@ fn plan_for(req: &PlanRequest<'_>, checking: Option<&[usize]>) -> Result<BuildGr
         req.graph,
         req.build_script_outputs,
     )?;
-    let graph = emit_actions(&selected, resolved, req, checking)?;
+    let mut graph = emit_actions(&selected, resolved, req, checking)?;
+    let profile_dir = crate::layout::profile_dir(&req.build_dir, &req.profile.name);
+    let profile_dir = promote_dir(&profile_dir)?;
+    // Most actions of a package share their flags.
+    let mut files = HashMap::new();
+    let mut named = |flags: &[String]| -> Vec<Utf8PathBuf> {
+        cabin_driver::flag_files(req.dialect, flags)
+            .into_iter()
+            .filter_map(|name| {
+                files
+                    .entry(name)
+                    .or_insert_with_key(|name| flag_file(name, profile_dir))
+                    .clone()
+            })
+            .collect()
+    };
+    for action in &mut graph.actions {
+        match action {
+            BuildAction::Compile(compile) => {
+                compile.flag_files = named(&compile.arguments.provider_flags);
+                compile
+                    .flag_files
+                    .extend(named(&compile.arguments.extra_flags));
+            }
+            BuildAction::Link(link) => link.flag_files = named(&link.arguments),
+            _ => {}
+        }
+    }
     tracing::Span::current().record("actions", graph.actions.len());
     Ok(graph)
+}
+
+/// The file that a flag names as `name`, if there is one and it is not
+/// Cabin's own empty header.  A tool runs in `profile_dir`, so a relative
+/// path starts there.  Ninja drops a `..` without looking at the file
+/// system, so none is left in a path it gets.
+fn flag_file(name: &str, profile_dir: &Utf8Path) -> Option<Utf8PathBuf> {
+    if name == crate::layout::EMPTY_HEADER {
+        return None;
+    }
+    let path = cabin_fs::resolve_dot_dots(profile_dir.join(name).as_std_path()).ok()?;
+    if path.is_file() {
+        Utf8PathBuf::from_path_buf(path).ok()
+    } else {
+        None
+    }
 }
 
 /// The packages [`plan`] plans a target of for `req`, by `graph.packages`

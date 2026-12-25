@@ -56,8 +56,8 @@ pub(super) enum Refusal {
 
 /// `action` compiles `source` of `target`. The planner adds modules, header
 /// units, a precompiled header and the empty `-imacros` of a compile
-/// without one, says whether Clang writes the depfile, and can drop the
-/// compiler wrapper.
+/// without one, and the files its flags name. It says whether Clang writes
+/// the depfile, and can drop the compiler wrapper.
 pub(super) open spec fn compiles(
     action: CompileAction, request: &PlanRequest, target: &Target, common: &Common,
     source: &PreparedSource, standard: LanguageStandard,
@@ -68,6 +68,7 @@ pub(super) open spec fn compiles(
     &&& action.description@ == (if source.language is C { "CC"@ } else { "CXX"@ }) + " "@
         + path_text(source.object)
     &&& action.header_units@.len() == 0
+    &&& action.flag_files@.len() == 0
     &&& arguments.include_dirs@ == common.include_dirs@
     &&& arguments.system_include_dirs@ == common.system_include_dirs@
     &&& arguments.defines.deep_view() == common.defines.deep_view()
@@ -116,6 +117,7 @@ pub(super) open spec fn compiles(
         header_units: action.header_units,
         header_map: None,
         pch: None,
+        flag_files: action.flag_files,
         description: action.description,
     })
 }
@@ -214,6 +216,7 @@ pub(super) fn compile_action(
         header_units: Vec::new(),
         header_map: None,
         pch: None,
+        flag_files: Vec::new(),
         description,
     };
     Ok(action)

@@ -8,7 +8,9 @@ use crate::lexer_model::Unit;
 use crate::manifest_model::{
     CommandSource, Statement, binds, edge_env, eval_paths, lookup_command, read_statements,
 };
-use crate::statement::{paths_of, reads_as_statements, resolves, spellable, statements_of};
+use crate::statement::{
+    all_spellable, paths_of, reads_as_statements, resolves, spellable, statements_of,
+};
 use cabin_driver::CompileAction;
 use cabin_driver::dialect::{arg_texts, rsp_line};
 use cabin_driver::lower::{
@@ -51,6 +53,7 @@ spec fn admitted(c: CompileAction) -> bool {
     &&& compile_lowerable(Dialect::Msvc, c)
     &&& spellable(path_text(c.source))
     &&& spellable(path_text(c.object))
+    &&& all_spellable(texts(c.flag_files@))
     &&& !has_bad(c.description@)
     &&& clean(compile_argv_words(Dialect::Msvc, c))
 }
@@ -83,7 +86,7 @@ spec fn interpreted(c: CompileAction, s: Statement, file: spec_fn(Seq<char>) -> 
     &&& file(pipe_name()) == seq!['|'] ==> {
         &&& eval_paths(s.line.outputs, env) == seq![path_text(c.object)]
         &&& eval_paths(s.line.explicit, env) == seq![path_text(c.source)]
-        &&& eval_paths(s.line.implicit, env) == seq![TOOLCHAIN_STAMP@]
+        &&& eval_paths(s.line.implicit, env) == seq![TOOLCHAIN_STAMP@] + texts(c.flag_files@)
         &&& eval_paths(s.line.order_only, env).len() == 0
     }
 }
@@ -244,9 +247,10 @@ proof fn lemma_spelling(c: CompileAction, edge: LoweredAction, b: Seq<(Variable,
     assert(texts(edge.inputs@) =~= seq![path_text(c.source)]);
     assert(texts(edge.outputs@)[0] == path_text(c.object));
     assert(texts(edge.inputs@)[0] == path_text(c.source));
-    assert(texts(edge.implicit_inputs@).len() == 0);
+    assert(texts(edge.implicit_inputs@) =~= texts(c.flag_files@));
     assert(edge.dyndep is None);
-    assert(edge_spellable(edge) == (spellable(path_text(c.object)) && spellable(path_text(c.source))));
+    assert(edge_spellable(edge) == (spellable(path_text(c.object)) && spellable(path_text(c.source))
+        && all_spellable(texts(c.flag_files@))));
     assert(named(edge.kind, b) == pair(line, c.description@));
     assert(named(edge.kind, b).len() == b.len());
     assert(b.len() == 2);
@@ -277,7 +281,7 @@ proof fn lemma_object(
     assert(printed(c, edge, b, line));
     lemma_binding(s, line, c.description@, |_: Seq<char>| seq![]);
     assert(admitted(c));
-    assert(seq![TOOLCHAIN_STAMP@] + texts(edge.implicit_inputs@) =~= seq![TOOLCHAIN_STAMP@]);
+    assert(texts(edge.implicit_inputs@) =~= texts(c.flag_files@));
     assert(edge.dyndep is None);
     assert(texts(edge.outputs@) =~= seq![path_text(c.object)]);
     assert(texts(edge.inputs@) =~= seq![path_text(c.source)]);

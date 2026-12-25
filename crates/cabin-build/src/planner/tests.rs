@@ -9842,3 +9842,47 @@ fn only_a_link_with_ldflags_depends_on_the_build_script() {
     req.build_script_outputs = &ran;
     assert_eq!(link_action(&plan(&req).unwrap()).rerun_stamp, None);
 }
+
+/// A compile or link depends on each file its flags name.  One that does
+/// not exist is left to the tool to report.
+#[test]
+fn compiles_and_links_depend_on_the_files_their_flags_name() {
+    let tmp = assert_fs::TempDir::new().unwrap();
+    let dir = Utf8PathBuf::from_path_buf(tmp.path().to_owned()).unwrap();
+    for file in ["c.txt", "cxx.txt", "all.txt", "link.txt"] {
+        std::fs::write(dir.join(file), "").unwrap();
+    }
+    let sources = &["src/main.c", "src/util.cc"];
+    let app = target("app", TargetKind::Executable, sources, &[]);
+    let package = Package::new(pkg_name("app"), version(), vec![app], Vec::new()).unwrap();
+    let graph = single_package_graph(package, "/abs/app");
+    let tc = toolchain_with_cc();
+    let flags = HashMap::from([(
+        0,
+        ResolvedProfileFlags {
+            extra_compile_args: vec![format!("@{dir}/all.txt")],
+            cflags: vec![format!("@{dir}/c.txt"), format!("@{dir}/missing.txt")],
+            cxxflags: vec![format!("@{dir}/cxx.txt")],
+            ldflags: vec![format!("-Wl,-T,{dir}/link.txt,-Map,{dir}/c.txt")],
+            ..Default::default()
+        },
+    )]);
+    let mut req = plan_request(&graph, &tc, dir.join("build").as_str());
+    req.build_flags = &flags;
+    let plan = plan(&req).unwrap();
+    let files = |names: &[&str]| -> Vec<Utf8PathBuf> {
+        names
+            .iter()
+            .map(|name| format!("{dir}/{name}").into())
+            .collect()
+    };
+    let compiles: Vec<CompileAction> = compile_actions(&plan).into_iter().cloned().collect();
+    for (language, named) in [
+        (SourceLanguage::C, ["all.txt", "c.txt"]),
+        (SourceLanguage::Cxx, ["all.txt", "cxx.txt"]),
+    ] {
+        let compile = compile_action_for(&compiles, language);
+        assert_eq!(compile.flag_files, files(&named));
+    }
+    assert_eq!(link_action(&plan).flag_files, files(&["link.txt"]));
+}

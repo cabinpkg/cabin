@@ -215,8 +215,33 @@ predicate does not match, so `--profile static` does not receive the flag.
 
 Cabin passes `ldflags` verbatim to the selected compiler driver's link command.  The build succeeds
 only if that driver supports `-static` and static versions of every required library are available.
-A file they name, such as a linker script, needs a build script that
-[watches it](build-scripts.md#a-file-the-linker-reads).
+
+### Files that flags name
+
+After an edit to a file that `cflags`, `cxxflags`, `ldflags`, or the
+[environment's flags](environment-variables.md#cppflags--cflags--cxxflags--ldflags) name, Cabin
+compiles or links again what the flag applies to.  So does `ninja` started by hand in the build
+directory.  Cabin sees a file named in one of these ways, inside `-Wl,` and after `-Xlinker` too:
+
+- as a response file: `@flags.rsp`;
+- as the value of an option that reads a file, such as `-specs=`, `--config=`, `-fprofile-use=`,
+  `-fplugin=`, `--version-script=`, `--dynamic-list=`, `-T`, `/DEF:`, or `/ORDER:@`;
+- as a word of its own, such as an object file, or the linker script of `-Wl,-T,layout.ld`.
+
+The tools run in `<build-dir>/<profile>/`, and read a relative path from there.  From the default
+build directory of a package that is its own workspace, `-Wl,-T,../../layout.ld` names a file in the
+package's root.  Under `--target` that directory is two levels deeper.
+
+Ninja goes by such a file's modification time, as it does for a source.  Saving the file builds
+again even if its content stays the same, and an older file put in its place goes unnoticed.  When
+the file is deleted, `ninja` stops with an error, but `cabin build` keeps what is built already.
+
+Cabin does not read the files, so it does not see what they name in turn, such as a script that a
+linker script includes.  Nor does it see a library that `-l` finds, a profile that `-fprofile-use=`
+finds in a directory, or the file of a rare option it does not know, such as
+`-fbasic-block-sections=list=`.  A build script can
+[watch such a file](build-scripts.md#a-file-the-linker-reads) for the linker.  Otherwise run
+`cabin clean` after changing one.
 
 ### `link-libs`
 

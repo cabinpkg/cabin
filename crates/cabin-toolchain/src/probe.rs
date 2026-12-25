@@ -292,6 +292,7 @@ fn probe_in(
         header_units: Vec::new(),
         header_map: None,
         pch: None,
+        flag_files: Vec::new(),
         description: String::new(),
     };
     let argv = cabin_driver::compile_argv(toolchain.dialect, &compile)?;
@@ -318,6 +319,7 @@ fn probe_in(
         link_libs: request.link_libs.clone(),
         frameworks: Vec::new(),
         rerun_stamp: None,
+        flag_files: Vec::new(),
         description: String::new(),
     });
     let argv = cabin_driver::lower(toolchain.dialect, &link)?.command;

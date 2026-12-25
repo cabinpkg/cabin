@@ -23,6 +23,7 @@ guarded-modules = [
   "cabin-build/planner/settings",
   "cabin-build/planner/std_module",
   "cabin-driver/conflict",
+  "cabin-driver/flag_files",
   "cabin-driver/std_module",
   "cabin-feature/closure",
   "cabin-fs/path/portable",

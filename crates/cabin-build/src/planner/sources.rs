@@ -426,9 +426,11 @@ pub(super) open spec fn reserved(
 pub(super) open spec fn copied(copy: CompileAction, compile: CompileAction) -> bool {
     &&& same_arguments(copy.arguments, compile.arguments)
     &&& copy.header_units@ == compile.header_units@
+    &&& copy.flag_files@ == compile.flag_files@
     &&& map_file(copy.header_map) == map_file(compile.header_map)
     &&& copy == (CompileAction {
         header_units: copy.header_units,
+        flag_files: copy.flag_files,
         header_map: copy.header_map,
         arguments: copy.arguments,
         ..compile
@@ -444,9 +446,11 @@ pub(super) open spec fn scans(
     &&& scan.description@ == "SCAN "@ + path_text(compile.object)
     &&& same_arguments(scan.arguments, compile.arguments)
     &&& scan.header_units@ == compile.header_units@
+    &&& scan.flag_files@ == compile.flag_files@
     &&& map_file(scan.header_map) == map_file(compile.header_map)
     &&& scan == (CompileAction {
         header_units: scan.header_units,
+        flag_files: scan.flag_files,
         header_map: scan.header_map,
         arguments: scan.arguments,
         clang_depfile: compile.clang_cl,

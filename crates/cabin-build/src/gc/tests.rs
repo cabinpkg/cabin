@@ -1168,6 +1168,7 @@ fn plan_products_lists_every_product_and_depfile() {
             header_units: Vec::new(),
             header_map: None,
             pch: None,
+            flag_files: Vec::new(),
             description: String::new(),
         })
     };
@@ -1258,6 +1259,7 @@ fn plan_products_lists_every_product_and_depfile() {
                 link_libs: vec![],
                 frameworks: vec![],
                 rerun_stamp: None,
+                flag_files: Vec::new(),
                 description: String::new(),
             }),
         ],

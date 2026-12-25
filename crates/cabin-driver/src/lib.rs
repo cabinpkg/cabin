@@ -42,6 +42,8 @@ pub mod argv_model;
 pub mod conflict;
 #[cfg_attr(verus_only, verus::untrusted)]
 pub mod dialect;
+#[vstd::prelude::verus_verify]
+pub mod flag_files;
 #[cfg(verus_only)]
 #[cfg_attr(verus_only, verus::untrusted)]
 pub mod gnu_model;
@@ -61,6 +63,7 @@ pub use action::{
 };
 pub use conflict::{OutputConflict, output_conflict};
 pub use dialect::{Dialect, NinjaDeps, join_args, windows_quote_arg};
+pub use flag_files::flag_files;
 pub use lower::{
     LoweredAction, LoweredActionKind, Unlowerable, compile_argv, lower, rescan_command,
 };
