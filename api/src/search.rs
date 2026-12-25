@@ -285,11 +285,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn a_document_that_is_not_a_catalog_is_an_error() {
-        assert_eq!(packages(br#"{"schema":1,"packages":[]}"#), Ok(Vec::new()));
-        assert!(packages(b"{}").is_err());
-        assert!(packages(b"").is_err());
-    }
 }

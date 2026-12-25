@@ -991,7 +991,7 @@ fn concurrency(
     smoke.wcheck(GOVERNOR, &[200])?;
     let (used_before, window_before) = ordinary_usage(&smoke.body)?;
     smoke.as_publisher();
-    let load_limit = used_before + HEADROOM;
+    let load_limit = used_before + 1 + HEADROOM;
     inputs.servers.stop_dev_servers();
     inputs.servers.rewrite_dev_vars_key(
         "GOVERNOR_R2_CLASS_B_ORDINARY_MONTH=",
@@ -999,6 +999,11 @@ fn concurrency(
     )?;
     inputs.servers.start_registry_dev()?;
     inputs.servers.start_web_dev()?;
+
+    // The one read more is this search's, whose catalog the Worker keeps.
+    let search = "/api/v1/packages?q=withdep";
+    smoke.wcheck(search, &[200])?;
+    let used_before = used_before + 1;
 
     step("concurrent downloads with retries never take the pool past its limit");
     d1_quiet(BURST_RESET)?;
@@ -1063,7 +1068,11 @@ fn concurrency(
         "    {successes}/5 distinct artifacts served, {refusals} refusal(s); \
          used {used_before} -> {used_after} (limit {load_limit})"
     );
-    verdicts(used_after, load_limit, delta, successes, refusals)
+    verdicts(used_after, load_limit, delta, successes, refusals)?;
+
+    step("a search answers from the Worker's copy when the pool refuses a fresh read");
+    smoke.wcheck(search, &[200])?;
+    smoke.expect_body(&format!(r#""name":"{}/{}""#, inputs.scope, inputs.name))
 }
 
 /// Every one of these is about the same ledger, so they are read as

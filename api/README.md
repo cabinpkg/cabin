@@ -652,3 +652,7 @@ These are accepted risks.
   upload in UPLOADS (`uploads/<upload_id>.zip`, the row's `upload_id`);
   copy it back once its size and SHA-256 match the row. Never delete an
   UPLOADS object by hand: a row may still name it.
+- The catalog: search answers `503` while INDEX has no `catalog.json`,
+  except where a Worker still holds a copy, and the log says that the
+  stored catalog is missing. The publish pass stores it only along with a
+  changed package, so yank any version and un-yank it.

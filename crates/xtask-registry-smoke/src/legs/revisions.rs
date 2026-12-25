@@ -485,6 +485,7 @@ fn reads_blocked(smoke: &mut Smoke, inputs: &RevisionInputs<'_>, source_path: &s
     }
     over_budget(smoke, "the read 503 must carry Retry-After: 900")?;
     smoke.wcheck("/api/v1/packages?q=withdep", &[503])?;
+    smoke.expect_body("registry_over_budget")?;
     // The artifact route is the verify scope's exemption, which the
     // session-shaped publisher token rides - the gated answer needs the
     // no-verify credential.  The static config.json is never gated.

@@ -46,26 +46,27 @@ pub(super) async fn search_response(
     }
 }
 
-/// The catalog's packages, or the refusal: of the bucket read they need,
-/// or of a search without any good catalog. An isolate that has read one
-/// keeps it while a later read fails, and asks again after the usual
-/// time.
+/// The catalog's packages. An isolate that has read a good catalog
+/// answers from it for as long as a later read is refused or fails;
+/// without one, that is the refusal, or a 503.
 async fn catalog(env: &Env, auth: &AuthContext) -> worker::Result<Result<Rc<[Package]>, Response>> {
     let now = now_epoch_ms();
-    if let Some((packages, until)) = CATALOG.with_borrow(Clone::clone)
+    let held = || CATALOG.with_borrow(Clone::clone);
+    if let Some((packages, until)) = held()
         && now < until
     {
         return Ok(Ok(packages));
     }
     if let Some(refusal) = charge_read(env, Some(auth), None).await? {
-        return Ok(Err(refusal));
+        // The copy stays due: the next caller may have a read left.
+        return Ok(held().map(|(packages, _)| packages).ok_or(refusal));
     }
     let index = env.bucket("INDEX")?;
     let packages = match read_catalog(&index).await {
         Ok(packages) => packages,
         Err(err) => {
             console_error!("search: {err}");
-            let Some((packages, _)) = CATALOG.with_borrow(Clone::clone) else {
+            let Some((packages, _)) = held() else {
                 return error_response(503, search::CATALOG_UNAVAILABLE).map(Err);
             };
             packages

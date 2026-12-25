@@ -462,11 +462,12 @@ a deadline: when the copy cannot be renewed or read, search goes on answering fr
 it has.
 
 Search is admitted like the package documents, with the `api` origin's uniform `401` for a request
-without a valid token.  It answers `400` for an invalid `q` or `limit`, and refuses as archive
-downloads do: `429` with `read_rate_limited`, `503` with `registry_over_budget`.  Without any good
-copy of the catalog - as before the registry's first package - it answers `503` without a code, never
-an empty `packages`: a `200` with `total` 0 means that nothing matched.  A registry without search
-answers `404`.
+without a valid token.  It answers `400` for an invalid `q` or `limit`, and a registry without search
+answers `404`.  When it holds no copy of the catalog, it refuses as archive downloads do: `429` with
+`read_rate_limited`, `503` with `registry_over_budget`.  While the registry's operator has paused
+reads, it answers that `503` with or without a copy.  When there is no good catalog at all, as
+before the registry's first package, it answers `503` without a code, never an empty `packages`: a
+`200` with `total` 0 means that nothing matched.
 
 ## Publish
 
@@ -1293,7 +1294,7 @@ registry serves to others.
 | `409` | Publish of different bytes for a version with a live revision and no `new-revision` opt-in; a `skip-existing` publish of a version the registry holds (code `version_exists`); a revision-id collision between two different archives; a revival that lost a race or whose timestamp is not later than the rejected revision's; a new upload under a `Cabin-Upload-Id` that already names a different upload, or whose upload was rejected or has expired; an upload the registry released before its archive was stored (retry it under the same id); or a conflicting [verdict](#admin-api-scope-verify). |
 | `413` | The uploaded archive exceeds the per-archive size limit, or the publish body is longer than any that frames an archive within it (envelope code `archive_too_large`). |
 | `429` | A rate limit: the publish token bucket is empty, or the per-client admission budget of the [trusted-publishing](#trusted-publishing) exchange, the verdict route, and the [login-session](#login-sessions) mint is spent (both code `rate_limited`); or the caller's daily allowance of registry-side storage reads is spent (code `read_rate_limited`); or a scope's daily limit of un-yanks or of invitations is reached (code `scope_rate_limited`).  Carries `Retry-After` (seconds) saying when the limit resets.  A publish is also refused while an upload allowance is spent: `daily_upload_limit_exceeded` carries `Retry-After` up to the next UTC midnight; `pending_limit_exceeded` carries none, because it clears as those uploads are verified or rejected.  The website's sign-in and claim callbacks draw on the same admission budget; when it is spent they answer `302` to their denial page instead. |
-| `503` | The registry is protecting its own infrastructure budget (the hosted service blocks itself before provider limits or real spend are reached): its service-wide breaker tripped, or its per-request cost governor refused - or could not be reached - for the specific resource the request needed.  Writes refuse first; archive downloads and [searches](#search) refuse when the registry's read allowance for fresh storage reads is exhausted (recently downloaded archives can keep serving from the registry's edge cache through that), or service-wide when the registry's operator has paused reads outright.  Carries `Retry-After` (seconds) and the envelope code `registry_over_budget`.  The refusal is operator-side and temporary, so it is a `503` rather than a `402`: nothing the caller can pay clears it, and `503` has explicit `Retry-After` semantics where `402` has none. |
+| `503` | The registry is protecting its own infrastructure budget (the hosted service blocks itself before provider limits or real spend are reached): its service-wide breaker tripped, or its per-request cost governor refused - or could not be reached - for the specific resource the request needed.  Writes refuse first; archive downloads and [searches](#search) refuse when the registry's read allowance for fresh storage reads is exhausted (recently downloaded archives, and searches of a catalog copy the registry still holds, can keep serving through that), or service-wide when the registry's operator has paused reads outright.  Carries `Retry-After` (seconds) and the envelope code `registry_over_budget`.  The refusal is operator-side and temporary, so it is a `503` rather than a `402`: nothing the caller can pay clears it, and `503` has explicit `Retry-After` semantics where `402` has none.  A search without any good catalog also answers `503`, with neither the header nor a code. |
 
 ## Error envelope
 
@@ -1315,7 +1316,7 @@ before.  The defined codes:
 | `code` | Status | Meaning |
 | --- | --- | --- |
 | `rate_limited` | `429` | The publish token bucket is empty, or the per-client admission budget of the exchange, verdict, and login-session mint routes is spent; `Retry-After` says when it refills. |
-| `read_rate_limited` | `429` | The caller's daily allowance of registry-side storage reads, by archive downloads and [searches](#search), is spent; `Retry-After` reaches the next UTC day.  Cached downloads are unaffected. |
+| `read_rate_limited` | `429` | The caller's daily allowance of registry-side storage reads, by archive downloads and [searches](#search), is spent; `Retry-After` reaches the next UTC day.  Cached downloads, and searches of a catalog copy the registry still holds, are unaffected. |
 | `scope_rate_limited` | `429` | A daily limit of [un-yanks](#yank) in the scope - the account's, or the scope's for all its accounts - or the scope's daily limit of invitations is reached; `Retry-After` reaches the next UTC day.  Yanks, revocations, acceptances, and removals are never limited. |
 | `daily_upload_limit_exceeded` | `429` | A daily upload allowance is spent: the caller's, or the registry's shared one.  The error also carries `limit_kind` (`user_bytes`, `user_count`, `shared_bytes`, or `shared_count`), `limit`, `used`, and `reset_at`, the next UTC midnight, which `Retry-After` counts down to. |
 | `pending_limit_exceeded` | `429` | Too many of the caller's uploads await verification.  The error also carries `limit` and `used`, and no `Retry-After`: the limit clears as those uploads are verified or rejected. |
