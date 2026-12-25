@@ -984,6 +984,22 @@ version = "0.1.0"
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn directories_that_share_a_manifest_are_one_member() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str("[workspace]\nmembers = [\"a\", \"b\"]\n")
+        .unwrap();
+    dir.child("a/cabin.toml")
+        .write_str("[package]\nname = \"a\"\nversion = \"0.1.0\"\n")
+        .unwrap();
+    dir.child("b").create_dir_all().unwrap();
+    std::os::unix::fs::symlink("../a/cabin.toml", dir.path().join("b/cabin.toml")).unwrap();
+    let graph = load_workspace(dir.path().join("cabin.toml")).unwrap();
+    assert_eq!(graph.primary_packages.len(), 1);
+}
+
 #[test]
 fn unused_exclude_pattern_errors() {
     let dir = TempDir::new().unwrap();
