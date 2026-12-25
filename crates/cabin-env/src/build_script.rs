@@ -1,9 +1,10 @@
 //! The environment a package's build script runs in.
 //!
 //! A build script is code a package supplies, so it sees none of
-//! Cabin's own environment but the variables [`PASSED_THROUGH`] names
-//! and those starting with [`CABIN_SDK_PREFIX`].  Everything else it
-//! sees, [`build_script_env`] sets.
+//! Cabin's own environment but the variables [`PASSED_THROUGH`] names,
+//! those starting with [`CABIN_SDK_PREFIX`], and, when it prepares for
+//! macOS, `MACOSX_DEPLOYMENT_TARGET`.  Everything else it sees,
+//! [`build_script_env`] sets.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -52,7 +53,7 @@ pub const CABIN_BIN_PREFIX: &str = "CABIN_BIN_";
 /// Each reaches every build script unchanged.
 pub const CABIN_SDK_PREFIX: &str = "CABIN_SDK_";
 
-/// The variables of Cabin's own environment a build script keeps: what
+/// The variables of Cabin's own environment every build script keeps: what
 /// finds programs, picks a locale, and locates the platform's SDK and
 /// system directories.  Windows matches the names in any case.
 pub const PASSED_THROUGH: &[&str] = &[
@@ -148,9 +149,14 @@ pub fn build_script_env(
     inherited: impl IntoIterator<Item = (OsString, OsString)>,
 ) -> Result<BTreeMap<String, OsString>, BuildScriptEnvError> {
     let mut env = BTreeMap::new();
+    // Without `--target`, the build's compilers read the oldest macOS to
+    // build for, so a script's do too.  With the SDK of another Apple
+    // platform it would turn a compile that names no target into one for
+    // macOS.
+    let for_macos = |name: &str| name == "MACOSX_DEPLOYMENT_TARGET" && inputs.target_os == "macos";
     for (name, value) in inherited {
         if let Ok(name) = name.into_string()
-            && passes_through(&name)
+            && (passes_through(&name) || for_macos(&name))
         {
             env.insert(name, value);
         }
@@ -360,6 +366,19 @@ mod tests {
         let env = build_script_env(&inputs, inherited()).unwrap();
         assert_eq!(env["SDKROOT"], "/sdks/chosen");
         assert!(!env.contains_key("CABIN_CXX"));
+    }
+
+    #[test]
+    fn only_a_script_for_macos_sees_the_oldest_macos() {
+        for (target_os, seen) in [("macos", true), ("ios", false), ("linux", false)] {
+            let inputs = BuildScriptEnvInputs {
+                target_os,
+                ..inputs(&[], &[])
+            };
+            let inherited = [("MACOSX_DEPLOYMENT_TARGET".into(), "13.0".into())];
+            let env = build_script_env(&inputs, inherited).unwrap();
+            assert_eq!(env.contains_key("MACOSX_DEPLOYMENT_TARGET"), seen);
+        }
     }
 
     /// Windows spells `PATH` as `Path`, and matches names in any case.

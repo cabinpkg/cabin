@@ -1862,7 +1862,8 @@ fn a_build_script_supplies_a_library_from_an_sdk() {
 
 /// A build script builds the library it supplies with the compiler and
 /// the archiver Cabin tells it the build runs, started directly: the
-/// program links what the script compiled against the system's headers.
+/// program links what the script compiled against the system's headers,
+/// for the same oldest macOS.
 #[test]
 fn a_build_script_builds_a_library_with_the_builds_own_tools() {
     require_c_and_cxx_build_tools();
@@ -1891,7 +1892,14 @@ deps = ["greet"]
         .write_str(
             r"#include <stdio.h>
 const char *greet(void);
-int main(void) { puts(greet()); return 0; }
+int greet_oldest_macos(void);
+int main(void) {
+#ifdef __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__
+    if (greet_oldest_macos() != __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) return 1;
+#endif
+    puts(greet());
+    return 0;
+}
 ",
         )
         .unwrap();
@@ -1899,6 +1907,9 @@ int main(void) { puts(greet()); return 0; }
         .write_str(
             r#"#include <stdio.h>
 const char *greet(void) { return "built by the script"; }
+#ifdef __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__
+int greet_oldest_macos(void) { return __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__; }
+#endif
 "#,
         )
         .unwrap();
@@ -1989,7 +2000,9 @@ int main(void) {
         )
         .unwrap();
 
-    let ran = printed(&cabin_in(dir.path(), &["run"]).assert().success());
+    let mut run = cabin_in(dir.path(), &["run"]);
+    run.env("MACOSX_DEPLOYMENT_TARGET", "13.0");
+    let ran = printed(&run.assert().success());
     assert!(ran.contains("\nbuilt by the script\n"), "{ran}");
 }
 
