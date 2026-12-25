@@ -293,6 +293,21 @@ proof fn lemma_read_reads(reads: Seq<Seq<char>>, rest: Seq<char>)
     lemma_token_newline(rest);
 }
 
+/// The pieces of a row's paths mean those paths, and no path is empty.
+proof fn lemma_row_means(row: Added)
+    requires
+        row_holdable(row),
+    ensures
+        eval(units(row.output, true), unbound()) == row.output,
+        eval_paths(pieces(row.writes), unbound()) == row.writes,
+        eval_paths(pieces(row.reads), unbound()) == row.reads,
+        no_empty_path(row),
+{
+    lemma_eval_paths(row.writes, unbound());
+    lemma_eval_paths(row.reads, unbound());
+    lemma_eval_units(row.output, true, unbound());
+}
+
 #[verifier::spinoff_prover]
 proof fn lemma_row_reads(row: Added, rest: Seq<char>)
     requires
@@ -313,6 +328,8 @@ proof fn lemma_row_reads(row: Added, rest: Seq<char>)
     hide(units);
     hide(spellable);
     hide(eval);
+    hide(eval_paths);
+    hide(no_empty_path);
     hide(list_text);
     hide(spaced);
     hide(is_name_char);
@@ -328,20 +345,7 @@ proof fn lemma_row_reads(row: Added, rest: Seq<char>)
         lemma_spaced_front(seq![row.output]);
         assert(seq![row.output].skip(1) =~= none);
     }
-    lemma_eval_paths(row.writes, unbound());
-    lemma_eval_paths(row.reads, unbound());
-    lemma_eval_units(row.output, true, unbound());
-    assert(no_empty_path(row)) by {
-        reveal(spellable);
-        assert(holdable(row.output));
-        assert forall|i: int| 0 <= i < row.writes.len() implies #[trigger] row.writes[i].len() > 0 by {
-            assert(holdable(row.writes[i]));
-        }
-        assert forall|i: int| 0 <= i < row.reads.len() implies #[trigger] row.reads[i].len() > 0 by {
-            assert(holdable(row.reads[i]));
-        }
-    }
-
+    lemma_row_means(row);
     let end = behind_reads(row, rest);
     let name = "dyndep"@ + end;
     let colon = behind_writes(row, rest);

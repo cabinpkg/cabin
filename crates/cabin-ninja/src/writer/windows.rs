@@ -294,6 +294,115 @@ proof fn lemma_object(
     }
 }
 
+/// One ordinary compile that stays inline is admitted exactly when the host
+/// callback succeeds and its statement can be spelled. Ninja then reads
+/// that statement as the compile's command and paths.
+#[verifier::spinoff_prover]
+proof fn lemma_command<Q, R>(
+    c: CompileAction, edge: LoweredAction, runner: &str, t: bool, limit: usize, shell: Q, request: R,
+    result: Result<Vec<(Variable, String)>, NinjaError>,
+) where
+    Q: Fn(&[String]) -> Result<String, NinjaError>,
+    R: Fn(&CollateAction) -> (String, String),
+    requires
+        ordinary(c),
+        inline(c, limit),
+        compile_lowerable(Dialect::Msvc, c),
+        lowers_with_description(Dialect::Msvc, BuildAction::Compile(c), edge),
+        host_bindings.ensures(
+            (&BuildAction::Compile(c), &edge, Dialect::Msvc, (runner, t), (true, limit), shell, request),
+            result,
+        ),
+    ensures
+        match result {
+            Ok(b) => {
+                &&& admitted(c) == (edge_spellable(edge) && values_spellable(b@))
+                &&& spelled(edge, b@) && resolved(statement_of(edge, b@), named(edge.kind, b@))
+                    ==> object(c, statement_of(edge, b@))
+            },
+            Err(_) => !admitted(c),
+        },
+{
+    lemma_print(c, edge, runner, t, limit, shell, request, result);
+    if let Ok(b) = result {
+        lemma_spelling(c, edge, b@);
+        if spelled(edge, b@) && resolved(statement_of(edge, b@), named(edge.kind, b@)) {
+            lemma_object(c, edge, b@);
+        }
+    }
+}
+
+#[verifier::spinoff_prover]
+proof fn lemma_written<T, B, Q, R>(
+    c: CompileAction, edge: LoweredAction, bindings: Seq<(Variable, String)>, runner: &str, limit: usize,
+    translate: T, bind: B, shell: Q, request: R,
+) where
+    T: Fn(&BuildAction) -> bool,
+    B: Fn(&BuildAction, &LoweredAction, bool) -> Result<Vec<(Variable, String)>, NinjaError>,
+    Q: Fn(&[String]) -> Result<String, NinjaError>,
+    R: Fn(&CollateAction) -> (String, String),
+    requires
+        ordinary(c),
+        inline(c, limit),
+        edge_written(Dialect::Msvc, translate, bind, BuildAction::Compile(c), edge, bindings),
+        lowers(Dialect::Msvc, BuildAction::Compile(c), edge)
+            ==> lowers_with_description(Dialect::Msvc, BuildAction::Compile(c), edge),
+        resolved(statement_of(edge, bindings), named(edge.kind, bindings)),
+        forall|a: &BuildAction, e: &LoweredAction, t: bool, r: Result<Vec<(Variable, String)>, NinjaError>|
+            #[trigger] bind.ensures((a, e, t), r) ==> host_bindings.ensures(
+                (a, e, Dialect::Msvc, (runner, t), (true, limit), shell, request), r,
+            ),
+    ensures
+        object(c, statement_of(edge, bindings)),
+{
+    let a = BuildAction::Compile(c);
+    let (t, values) = choose|t: bool, values: Vec<(Variable, String)>| {
+        &&& #[trigger] translate.ensures((&a,), t)
+        &&& lowerable(Dialect::Msvc, shown(a, t))
+        &&& lowers(Dialect::Msvc, shown(a, t), edge)
+        &&& #[trigger] bind.ensures((&shown(a, t), &edge, t), Ok(values))
+        &&& values@ == bindings
+    };
+    assert(shown(a, t) == a);
+    lemma_command(c, edge, runner, t, limit, shell, request, Ok(values));
+}
+
+#[verifier::spinoff_prover]
+proof fn lemma_refused<T, B, Q, R>(
+    c: CompileAction, error: NinjaError, runner: &str, limit: usize, translate: T, bind: B, shell: Q, request: R,
+) where
+    T: Fn(&BuildAction) -> bool,
+    B: Fn(&BuildAction, &LoweredAction, bool) -> Result<Vec<(Variable, String)>, NinjaError>,
+    Q: Fn(&[String]) -> Result<String, NinjaError>,
+    R: Fn(&CollateAction) -> (String, String),
+    requires
+        ordinary(c),
+        inline(c, limit),
+        edge_refused(Dialect::Msvc, translate, bind, BuildAction::Compile(c), error),
+        forall|a: &BuildAction, e: &LoweredAction, t: bool, r: Result<Vec<(Variable, String)>, NinjaError>|
+            #[trigger] bind.ensures((a, e, t), r) ==> host_bindings.ensures(
+                (a, e, Dialect::Msvc, (runner, t), (true, limit), shell, request), r,
+            ),
+    ensures
+        !admitted(c),
+{
+    let d = Dialect::Msvc;
+    let a = BuildAction::Compile(c);
+    if compile_lowerable(d, c) {
+        assert forall|t: bool, edge: LoweredAction, values: Vec<(Variable, String)>|
+            #[trigger] lowers_with_description(d, a, edge)
+            && #[trigger] bind.ensures((&a, &edge, t), Ok(values)) && statement_refused(edge, values@, error)
+            implies !admitted(c) by {
+            lemma_command(c, edge, runner, t, limit, shell, request, Ok(values));
+        }
+        assert forall|t: bool, edge: LoweredAction| #[trigger] lowers_with_description(d, a, edge)
+            && #[trigger] bind.ensures((&a, &edge, t), Err(error)) implies !admitted(c) by {
+            lemma_command(c, edge, runner, t, limit, shell, request, Err(error));
+        }
+        assert forall|t: bool| shown(a, t) == a by {}
+    }
+}
+
 /// Apply the actual host callback to both ways an action can reach
 /// the writer. Ordinary cl objects have no depfile to translate.
 #[verifier::spinoff_prover]
@@ -322,32 +431,12 @@ pub(super) proof fn lemma_commands<T, B, Q, R>(
             #[trigger] edge_refused(Dialect::Msvc, translate, bind, action, error)
                 ==> !accepted(action, limit),
 {
-    // The lemmas above state what this proof needs of these. With them
-    // open, the solver can run out of resources.
-    hide(object);
-    hide(inline);
-    hide(compile_argv_words);
-    hide(compile_lowerable);
-    hide(statement_of);
     let d = Dialect::Msvc;
-    assert forall|c: CompileAction, edge: LoweredAction, t: bool,
-        result: Result<Vec<(Variable, String)>, NinjaError>|
-        ordinary(c) && inline(c, limit) && compile_lowerable(d, c)
-        && lowers_with_description(d, BuildAction::Compile(c), edge)
-        && #[trigger] bind.ensures((&BuildAction::Compile(c), &edge, t), result)
-        implies match result {
-            Ok(b) => {
-                &&& admitted(c) == (edge_spellable(edge) && values_spellable(b@))
-                &&& spelled(edge, b@) && resolved(statement_of(edge, b@), named(edge.kind, b@))
-                    ==> object(c, statement_of(edge, b@))
-            },
-            Err(_) => !admitted(c),
-        } by {
-        lemma_print(c, edge, runner, t, limit, shell, request, result);
-        if let Ok(b) = result {
-            lemma_spelling(c, edge, b@);
-            if spelled(edge, b@) && resolved(statement_of(edge, b@), named(edge.kind, b@)) {
-                lemma_object(c, edge, b@);
+    assert forall|action: BuildAction, error: NinjaError|
+        #[trigger] edge_refused(d, translate, bind, action, error) implies !accepted(action, limit) by {
+        if let BuildAction::Compile(c) = action {
+            if ordinary(c) && inline(c, limit) {
+                lemma_refused(c, error, runner, limit, translate, bind, shell, request);
             }
         }
     }
@@ -366,7 +455,12 @@ pub(super) proof fn lemma_commands<T, B, Q, R>(
                 ordinary(c) && inline(c, limit) ==> object(c, ss[i])
             )
         ) by {
-            assert(edge_written(d, translate, bind, actions[i], edges[i], bindings[i]));
+            if let BuildAction::Compile(c) = actions[i] {
+                if ordinary(c) && inline(c, limit) {
+                    assert(shown(actions[i], false) == actions[i]);
+                    lemma_written(c, edges[i], bindings[i], runner, limit, translate, bind, shell, request);
+                }
+            }
         }
     }
 }
