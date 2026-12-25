@@ -144,14 +144,13 @@ function setupTocScrollSpy(): void {
 // On small screens wide tables become horizontally scrollable (see the
 // `.prose table` rule in global.css).  A scroll region with clipped content must
 // be keyboard-focusable to be reachable (WCAG 2.1.1), so mark the ones that
-// overflow.
+// overflow.  They keep the table role, which another one would replace along
+// with the row and column semantics.
 function setupScrollableTables(): void {
     const tables = document.querySelectorAll<HTMLTableElement>(".prose table");
     for (const table of tables) {
         if (table.scrollWidth > table.clientWidth) {
             table.setAttribute("tabindex", "0");
-            table.setAttribute("role", "region");
-            table.setAttribute("aria-label", "Scrollable table");
         }
     }
 }
