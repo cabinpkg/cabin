@@ -1873,10 +1873,11 @@ fn bare_dep_resolves_sole_header_only_target() {
 
 #[test]
 fn bare_dep_with_multiple_library_targets_is_ambiguous() {
-    // Two library-like targets leave no principled pick for a bare
-    // name - even when one of them is named after the package, the
-    // package name does not tie-break.  The error lists the
-    // qualified candidates in the package's target order.
+    // Two library-like targets without `required-features` leave no
+    // principled pick for a bare name - even when one of them is named
+    // after the package, the package name does not tie-break.  The
+    // error lists the qualified candidates in the package's target
+    // order.
     let greet_proj = Package::new(
         pkg_name("greet"),
         version(),

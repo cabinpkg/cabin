@@ -89,9 +89,10 @@ build's own compilers, or under `--target` the ones `HOST_CC`, `HOST_CXX`, and `
   script.  The environment's `CFLAGS` and the like reach the script of a workspace member, unless
   the build is for another platform (`--target`).
 - The script links the libraries of the package's `[build-dependencies]`, and may run their
-  executables.  Without `targets` on the entry, those are the dependency's executables, and its
-  library when it has exactly one; a dependency with several libraries fails the build until
-  `targets` names the ones the script uses.
+  executables.  Without `targets` on the entry, those are the dependency's executables and its
+  library, if it has one, leaving out targets whose `required-features` are not enabled; a
+  dependency left with several libraries fails the build until `targets` names the ones the script
+  uses.
 - A `build.cpp` does not make its package a C++ package: a C program whose build script is C++
   still compiles and links as C.
 

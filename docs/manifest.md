@@ -550,9 +550,10 @@ Inside a target's `deps` array, each entry is a reference string or a table wrap
   the only one without [`required-features`](features.md#feature-gated-targets), whichever features
   are enabled.  When several, or none, of them are without it, the bare name is ambiguous - a hard
   error listing the qualified candidates - and a dependency that declares no library has nothing a
-  bare name could link; both cases require the explicit `package:target` spelling.  A package whose
-  only library has `required-features` therefore changes what its bare name means when it adds one
-  without.
+  bare name could link; both cases require the explicit `package:target` spelling.  A package can
+  therefore change what its bare name means, or make it ambiguous, by adding or removing a library
+  or by changing which of its libraries have `required-features`.  Adding a library that has them
+  is safe while exactly one library is without them.
 - `"package:target"` - qualified reference.  The `package` part must be either the current package
   or a declared package dependency; the `target` part must exist in that package.  This is the
   only spelling for a non-library dependency target and for a library the bare name does not mean.
