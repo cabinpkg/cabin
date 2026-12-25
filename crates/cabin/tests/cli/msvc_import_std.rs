@@ -1,4 +1,6 @@
 //! `import std;` with `cl.exe` and Microsoft's STL.
+use std::fmt::Write as _;
+
 use super::cxx_modules::{module_cabin, msvc_modules, write};
 use super::*;
 
@@ -54,7 +56,15 @@ fn msvc_builds_the_installed_standard_module() {
     require_cxx_build_tools();
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path();
-    write(dir, "cabin.toml", MANIFEST);
+    // Too long for a Windows command line. The module's own compile gets
+    // the macros with reserved names too.
+    let mut long = String::new();
+    for i in 0..400 {
+        let _ = write!(long, ", \"/D_LONG_{i}={}\"", "x".repeat(90));
+    }
+    let manifest = MANIFEST.replace(", \"/WX\"", &format!(", \"/WX\"{long}"));
+    assert_ne!(manifest, MANIFEST);
+    write(dir, "cabin.toml", &manifest);
     write(dir, "main.cc", MAIN);
     write(
         dir,
@@ -131,7 +141,7 @@ export API int number() { return std::vector<int>{stored()}.front(); }
             "#pragma once\ninline int two() { return 2; }\n",
         );
         let units = "[target.app.header-units]\n\"main.cc\" = [\"two.hpp\", \"@system/vector\"]\n";
-        write(dir, "cabin.toml", &format!("{MANIFEST}\n{units}"));
+        write(dir, "cabin.toml", &format!("{manifest}\n{units}"));
         let main = MAIN.replace("{number(),", "{two(), number(),");
         let imports = "import \"two.hpp\";\nimport <vector>;\n";
         write(dir, "main.cc", &format!("{imports}{main}"));
@@ -140,14 +150,14 @@ export API int number() { return std::vector<int>{stored()}.front(); }
     }
 
     // The program and the DLL both use the module.
-    let shared = MANIFEST.replacen("\"library\"", "\"shared-library\"", 1);
+    let shared = manifest.replacen("\"library\"", "\"shared-library\"", 1);
     write(dir, "cabin.toml", &shared);
     let exported = "__declspec(dllexport) ";
     write(dir, "numbers.ixx", &numbers.replace("API ", exported));
     write(dir, "reader.cc", &reader.replace("API ", exported));
     prints(&["run"], 42);
 
-    let different = MANIFEST.replace("\"NUMBERS=21\"", "\"NUMBERS=21\", \"_DIFFERENT\"");
+    let different = manifest.replace("\"NUMBERS=21\"", "\"NUMBERS=21\", \"_DIFFERENT\"");
     write(dir, "cabin.toml", &different);
     app(&["build"])
         .failure()
