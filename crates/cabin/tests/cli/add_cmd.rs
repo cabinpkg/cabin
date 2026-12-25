@@ -83,6 +83,39 @@ fn add_takes_several_dependencies_or_adds_none() {
     ));
 }
 
+/// A dry run says and refuses what the command would, and writes nothing.
+#[test]
+fn a_dry_run_of_add_or_remove_leaves_the_manifest_alone() {
+    let dir = package_dir();
+    let manifest = dir.child("cabin.toml");
+    let dry_run = |args: &[&str]| {
+        cabin()
+            .current_dir(dir.path())
+            .args(args)
+            .arg("--dry-run")
+            .assert()
+    };
+    dry_run(&["add", "madler/zlib@^1"])
+        .success()
+        .stdout(predicate::str::contains(
+            "Adding madler/zlib@^1 to dependencies",
+        ))
+        .stderr("cabin: warning: aborting add due to dry run\n");
+    dry_run(&["add", "zlib@^1"]).failure();
+    dry_run(&["remove", "madler/zlib"]).failure();
+    manifest.assert(PACKAGE_MANIFEST);
+
+    let declared = format!("{PACKAGE_MANIFEST}\n[dependencies]\n\"madler/zlib\" = \"^1\"\n");
+    manifest.write_str(&declared).unwrap();
+    dry_run(&["remove", "madler/zlib"])
+        .success()
+        .stdout(predicate::str::contains(
+            "Removing madler/zlib from dependencies",
+        ))
+        .stderr("cabin: warning: aborting remove due to dry run\n");
+    manifest.assert(declared);
+}
+
 #[test]
 fn add_dev_targets_dev_dependencies() {
     let dir = package_dir();
