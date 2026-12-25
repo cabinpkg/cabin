@@ -175,33 +175,26 @@ fn discover_stl(
     let json = std::fs::read_to_string(&metadata).map_err(|e| format!("{metadata}: {e}"))?;
     let entries: StlMetadata =
         serde_json::from_str(&json).map_err(|e| format!("{metadata}: {e}"))?;
-    let find = |name| {
-        let path = select_stl(&entries, name).map_err(|e| format!("{metadata}: `{name}`: {e}"))?;
+    let files = stl_sources(&entries, &metadata, |path| {
         canonical(&metadata.with_file_name(path))
-    };
-    let source = find("std.ixx")?;
-    let compat_source = find("std.compat.ixx")?;
+    })?;
     let mut provider = argv.to_vec();
     cabin_driver::std_module::provider_flags(&mut provider, &[]);
     // Ninja ignores the headers `cl.exe` reports from Visual Studio's
     // directories, so the text of the modules identifies them.
-    let sources = [source.as_str(), compat_source.as_str()];
-    let text = query(runner, &provider, &["/EP", "/TP", sources[0], sources[1]])?;
+    let sources = [&files.0, &files.1];
+    let read = ["/EP", "/TP", sources[0].as_str(), sources[1].as_str()];
+    let text = query(runner, &provider, &read)?;
     let inputs = identity_inputs(
         &provider,
         &probe,
         &probe,
         (&metadata, &json),
-        [&source, &compat_source],
+        sources,
         &text,
     )?;
     let key = serde_json::to_vec(&inputs).expect("strings and UTF-8 paths serialize");
-    Ok(StdModule {
-        identity: Checksum::of_bytes(&key),
-        source,
-        compat_source,
-        system_include_dirs: Vec::new(),
-    })
+    Ok(provider_of(Checksum::of_bytes(&key), files, Vec::new()))
 }
 
 // The first line of a file follows `#line 1 "path"`, with each backslash
@@ -253,12 +246,10 @@ fn discover(
     let json = std::fs::read_to_string(&metadata).map_err(|e| format!("{metadata}: {e}"))?;
     let entries: Metadata = serde_json::from_str(&json).map_err(|e| format!("{metadata}: {e}"))?;
     let mut system_include_dirs = Vec::new();
-    let mut find = |name| {
-        let module = select(&entries, name).map_err(|e| format!("{metadata}: `{name}`: {e}"))?;
+    let files = module_sources(&entries, &metadata, |module| {
         installed_files(&metadata, module, &mut system_include_dirs)
-    };
-    let source = find("std")?;
-    let compat_source = find("std.compat")?;
+    })?;
+    let sources = [&files.0, &files.1];
     let mut provider = argv.to_vec();
     cabin_driver::std_module::provider_flags(&mut provider, &system_include_dirs);
     let effective = query(runner, &provider, &["-E", "-dM", "-x", "c++", "-"])?;
@@ -275,8 +266,8 @@ fn discover(
             "-",
             "-x",
             "c++",
-            source.as_str(),
-            compat_source.as_str(),
+            sources[0].as_str(),
+            sources[1].as_str(),
         ],
     )?;
     let inputs = identity_inputs(
@@ -284,16 +275,15 @@ fn discover(
         &probe,
         &effective,
         (&metadata, &json),
-        [&source, &compat_source],
+        sources,
         &headers,
     )?;
     let key = serde_json::to_vec(&inputs).expect("strings and UTF-8 paths serialize");
-    Ok(StdModule {
-        identity: Checksum::of_bytes(&key),
-        source,
-        compat_source,
+    Ok(provider_of(
+        Checksum::of_bytes(&key),
+        files,
         system_include_dirs,
-    })
+    ))
 }
 
 // The driver echoes the requested name when it cannot find the file.
@@ -556,18 +546,24 @@ fn metadata_queries(format: ModuleFormat) -> (
     }
 }
 
-/// Metadata version and revision describe the schema.
-/// Accept exactly one entry named `name`, marked as a standard module.
+/// Metadata version and revision describe the schema. Entry `i` is the
+/// only one named `name`, and marked as a standard module.
+spec fn is_entry(metadata: Metadata, name: Seq<char>, i: int) -> bool {
+    &&& metadata.version == 1 && metadata.revision == 1
+    &&& 0 <= i < metadata.modules@.len()
+    &&& metadata.modules@[i].is_std_library
+    &&& metadata.modules@[i].logical_name@ == name
+    &&& forall|j: int| 0 <= j < metadata.modules@.len()
+        && #[trigger] metadata.modules@[j].logical_name@ == name ==> j == i
+}
+
 fn select<'a>(metadata: &'a Metadata, name: &str) -> (result: Result<&'a Module, &'static str>)
     ensures
-        result is Ok <==> metadata.version == 1 && metadata.revision == 1
-            && exists|i: int| 0 <= i < metadata.modules@.len()
-                && #[trigger] metadata.modules@[i].is_std_library
-                && metadata.modules@[i].logical_name@ == name@
-                && forall|j: int| 0 <= j < metadata.modules@.len()
-                    && #[trigger] metadata.modules@[j].logical_name@ == name@ ==> j == i,
-        result matches Ok(entry) ==> metadata.modules@.contains(*entry)
-            && entry.logical_name@ == name@ && entry.is_std_library,
+        match result {
+            Ok(entry) => exists|i: int| #[trigger] is_entry(*metadata, name@, i)
+                && *entry == metadata.modules@[i],
+            Err(_) => forall|i: int| !#[trigger] is_entry(*metadata, name@, i),
+        },
 {
     if metadata.version != 1 || metadata.revision != 1 {
         return Err("unsupported standard module metadata version (expected 1, revision 1)");
@@ -593,9 +589,132 @@ fn select<'a>(metadata: &'a Metadata, name: &str) -> (result: Result<&'a Module,
         }
     }
     match found {
-        Some(entry) => Ok(entry),
+        Some(entry) => {
+            let ghost i = choose|i: int| 0 <= i < metadata.modules@.len()
+                && #[trigger] metadata.modules@[i] == *entry
+                && forall|j: int| 0 <= j < metadata.modules@.len()
+                    && #[trigger] metadata.modules@[j].logical_name@ == name@ ==> j == i;
+            assert(is_entry(*metadata, name@, i));
+            Ok(entry)
+        },
         None => Err("no module entry"),
     }
+}
+
+/// `text` says that the metadata in `file` gives no `name`.
+spec fn refuses(text: Seq<char>, file: Utf8PathBuf, name: Seq<char>) -> bool {
+    exists|reason: Seq<char>| text == #[trigger] refusal_text(file, name, reason)
+}
+
+spec fn refusal_text(file: Utf8PathBuf, name: Seq<char>, reason: Seq<char>) -> Seq<char> {
+    path_text(file) + ": `"@ + name + "`: "@ + reason
+}
+
+fn refusal(metadata: &Utf8PathBuf, name: &str, reason: &str) -> (text: String)
+    ensures text@ == refusal_text(*metadata, name@, reason@),
+{
+    let mut text = path_str(metadata).to_owned();
+    text.push_str(": `");
+    text.push_str(name);
+    text.push_str("`: ");
+    text.push_str(reason);
+    text
+}
+
+/// The files of `std` and of `std.compat`, each found by `resolve` from
+/// the entry of that module in the metadata, read from `file`. An error is
+/// that of `resolve`, or names the first module that has no usable entry.
+fn module_sources<'a, F: FnMut(&'a Module) -> Result<Utf8PathBuf, String>>(
+    metadata: &'a Metadata, file: &Utf8PathBuf, resolve: F,
+) -> (result: Result<(Utf8PathBuf, Utf8PathBuf), String>)
+    requires forall|module: &'a Module| #[trigger] resolve.requires((module,)),
+    ensures
+        result matches Ok(files) ==> exists|std: int, compat: int| {
+            &&& #[trigger] is_entry(*metadata, "std"@, std)
+            &&& #[trigger] is_entry(*metadata, "std.compat"@, compat)
+            &&& resolve.ensures((&metadata.modules@[std],), Ok(files.0))
+            &&& resolve.ensures((&metadata.modules@[compat],), Ok(files.1))
+        },
+        result matches Err(text) ==> {
+            ||| (forall|i: int| !#[trigger] is_entry(*metadata, "std"@, i)) && refuses(text@, *file, "std"@)
+            ||| (exists|i: int| #[trigger] is_entry(*metadata, "std"@, i))
+                && (forall|i: int| !#[trigger] is_entry(*metadata, "std.compat"@, i))
+                && refuses(text@, *file, "std.compat"@)
+            ||| exists|i: int| #[trigger] is_entry(*metadata, "std"@, i)
+                && resolve.ensures((&metadata.modules@[i],), Err(text))
+            ||| exists|i: int| #[trigger] is_entry(*metadata, "std.compat"@, i)
+                && resolve.ensures((&metadata.modules@[i],), Err(text))
+        },
+{
+    let mut resolve = resolve;
+    let std = match select(metadata, "std") {
+        Ok(entry) => resolve(entry)?,
+        Err(reason) => return Err(refusal(file, "std", reason)),
+    };
+    let compat = match select(metadata, "std.compat") {
+        Ok(entry) => resolve(entry)?,
+        Err(reason) => return Err(refusal(file, "std.compat", reason)),
+    };
+    Ok((std, compat))
+}
+
+spec fn lists(metadata: StlMetadata, name: Seq<char>, path: Utf8PathBuf) -> bool {
+    &&& metadata.version == 1 && metadata.revision == 0 && metadata.library@ == "microsoft/STL"@
+    &&& metadata.module_sources@.contains(path) && path_text(path) == name
+}
+
+/// [`module_sources`] for Microsoft's STL.
+fn stl_sources<'a, F: FnMut(&'a Utf8PathBuf) -> Result<Utf8PathBuf, String>>(
+    metadata: &'a StlMetadata, file: &Utf8PathBuf, resolve: F,
+) -> (result: Result<(Utf8PathBuf, Utf8PathBuf), String>)
+    requires forall|path: &'a Utf8PathBuf| #[trigger] resolve.requires((path,)),
+    ensures
+        result matches Ok(files) ==> exists|std: &'a Utf8PathBuf, compat: &'a Utf8PathBuf| {
+            &&& #[trigger] lists(*metadata, "std.ixx"@, *std)
+            &&& #[trigger] lists(*metadata, "std.compat.ixx"@, *compat)
+            &&& resolve.ensures((std,), Ok(files.0))
+            &&& resolve.ensures((compat,), Ok(files.1))
+        },
+        result matches Err(text) ==> {
+            ||| (forall|path: Utf8PathBuf| !#[trigger] lists(*metadata, "std.ixx"@, path))
+                && refuses(text@, *file, "std.ixx"@)
+            ||| (exists|path: Utf8PathBuf| #[trigger] lists(*metadata, "std.ixx"@, path))
+                && (forall|path: Utf8PathBuf| !#[trigger] lists(*metadata, "std.compat.ixx"@, path))
+                && refuses(text@, *file, "std.compat.ixx"@)
+            ||| exists|path: &'a Utf8PathBuf| #[trigger] lists(*metadata, "std.ixx"@, *path)
+                && resolve.ensures((path,), Err(text))
+            ||| exists|path: &'a Utf8PathBuf| #[trigger] lists(*metadata, "std.compat.ixx"@, *path)
+                && resolve.ensures((path,), Err(text))
+        },
+{
+    let mut resolve = resolve;
+    let std = match select_stl(metadata, "std.ixx") {
+        Ok(path) => {
+            assert(lists(*metadata, "std.ixx"@, *path));
+            resolve(path)?
+        },
+        Err(reason) => return Err(refusal(file, "std.ixx", reason)),
+    };
+    let compat = match select_stl(metadata, "std.compat.ixx") {
+        Ok(path) => {
+            assert(lists(*metadata, "std.compat.ixx"@, *path));
+            resolve(path)?
+        },
+        Err(reason) => return Err(refusal(file, "std.compat.ixx", reason)),
+    };
+    Ok((std, compat))
+}
+
+/// `files` are the sources of `std` and of `std.compat`.
+fn provider_of(
+    identity: Checksum, files: (Utf8PathBuf, Utf8PathBuf), system_include_dirs: Vec<Utf8PathBuf>,
+) -> (provider: StdModule)
+    ensures
+        provider == (StdModule {
+            identity, source: files.0, compat_source: files.1, system_include_dirs,
+        }),
+{
+    StdModule { identity, source: files.0, compat_source: files.1, system_include_dirs }
 }
 
 /// The metadata names the source file of each module after it.
@@ -875,14 +994,24 @@ mod tests {
         ] {
             assert!(find(&VALUES.replace(old, new), "one").is_err(), "{new}");
         }
-        for (old, new) in [
-            ("microsoft/STL", "other"),
-            ("\"revision\": 0", "\"revision\": 1"),
-            ("\"std.ixx\"", "\"other.ixx\""),
-            ("\"std.compat.ixx\"", "\"other.ixx\""),
+        let unsupported = "`std.ixx`: unsupported standard module metadata (expected version 1, revision 0 of microsoft/STL)";
+        for (old, new, reason) in [
+            ("microsoft/STL", "other", unsupported),
+            ("\"revision\": 0", "\"revision\": 1", unsupported),
+            (
+                "\"std.ixx\"",
+                "\"other.ixx\"",
+                "`std.ixx`: no such module source",
+            ),
+            (
+                "\"std.compat.ixx\"",
+                "\"other.ixx\"",
+                "`std.compat.ixx`: no such module source",
+            ),
         ] {
             metadata.write_str(&json.replace(old, new)).unwrap();
-            assert!(find(VALUES, "one").is_err(), "{new}");
+            let error = find(VALUES, "one").unwrap_err();
+            assert!(error.ends_with(&format!(": {reason}")), "{error}");
         }
     }
 
@@ -926,11 +1055,12 @@ mod tests {
     fn metadata_is_located_by_the_driver_and_paths_are_relative_to_it() {
         let tmp = TempDir::new().unwrap();
         let root = canonical(Utf8Path::from_path(tmp.path()).unwrap()).unwrap();
-        let file = root.join("lib/c++/libc++.modules.json");
+        // By component: a message prints it as the system spells it.
+        let file = root.join("lib").join("c++").join("libc++.modules.json");
         let source = root.join("share/libc++/v1/std.cppm");
         let json = METADATA;
-        let metadata = tmp.child(&file);
-        metadata.write_str(json).unwrap();
+        let write = |json: &str| tmp.child(&file).write_str(json).unwrap();
+        write(json);
         let driver = Driver {
             metadata: Some(&file),
             macros: MACROS,
@@ -997,24 +1127,26 @@ mod tests {
         ] {
             assert_ne!(found.identity, other.unwrap().identity);
         }
-        metadata
-            .write_str(&json.replace("v1/std.cppm", "v1/./std.cppm"))
-            .unwrap();
+        write(&json.replace("v1/std.cppm", "v1/./std.cppm"));
         let changed = native(&driver).unwrap();
         assert_eq!(found.source, changed.source);
         assert_ne!(found.identity, changed.identity);
-        metadata
-            .write_str(&json.replace("v1\"", "missing\""))
-            .unwrap();
+        write(&json.replace("v1\"", "missing\""));
         assert!(native(&driver).unwrap_err().contains("missing"));
-        metadata
-            .write_str(&json.replace("system-include-directories", "other"))
-            .unwrap();
+        write(&json.replace("system-include-directories", "other"));
         assert!(native(&driver).is_err());
-        metadata
-            .write_str(&json.replace("\"revision\": 1", "\"revision\": 2"))
-            .unwrap();
-        assert!(native(&driver).is_err());
+        write(&json.replace("\"revision\": 1", "\"revision\": 2"));
+        assert_eq!(
+            native(&driver).unwrap_err(),
+            format!(
+                "{file}: `std`: unsupported standard module metadata version (expected 1, revision 1)"
+            )
+        );
+        write(&json.replace("\"std.compat\"", "\"other\""));
+        assert_eq!(
+            native(&driver).unwrap_err(),
+            format!("{file}: `std.compat`: no module entry")
+        );
     }
 
     #[test]
