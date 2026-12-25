@@ -1,4 +1,4 @@
-//! `cabin add` - add a dependency to a `cabin.toml` manifest.
+//! `cabin add` - add dependencies to a `cabin.toml` manifest.
 //!
 //! Writes registry dependencies (`<scope>/<name>@<REQ>`), local path
 //! dependencies (`--path <dir>`), and for a name alone the source found
@@ -20,13 +20,13 @@ use crate::cli::term_verbosity::Reporter;
 
 #[derive(Debug, Args)]
 pub(crate) struct AddArgs {
-    /// Dependency to add.  A registry dependency is
+    /// Dependencies to add.  A registry dependency is
     /// `<scope>/<name>@<REQ>`.  Without `@<REQ>`, the source is the one
     /// this manifest or its workspace already gives the name, else the
     /// newest release in the index.  With `--path`, the name is omitted
     /// and taken from the depended-on package.
     #[arg(value_name = "DEP")]
-    pub dep: Option<String>,
+    pub deps: Vec<String>,
 
     /// Add a local path dependency rooted at <PATH>.  The entry names
     /// the directory relative to the manifest being edited.
@@ -43,10 +43,10 @@ pub(crate) struct AddArgs {
     #[arg(long)]
     pub build: bool,
 
-    /// Features to enable on the dependency.  Repeatable and/or
-    /// comma-separated (`--features a,b`).  An entry that keeps its
-    /// kind of source (registry, path, workspace) keeps the features
-    /// it lists.
+    /// Features to enable on the dependency, when only one is added.
+    /// Repeatable and/or comma-separated (`--features a,b`).  An entry
+    /// that keeps its kind of source (registry, path, workspace) keeps
+    /// the features it lists.
     #[arg(short = 'F', long, value_name = "FEATURES")]
     pub features: Vec<String>,
 
@@ -107,23 +107,39 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
     let table = DepTable::from_flags(args.dev, args.build);
     let features = split_features(&args.features);
 
-    let mut dep = if let Some(path) = &args.path {
-        if args.dep.is_some() {
+    if args.deps.len() > 1 && !features.is_empty() {
+        bail!(
+            "`--features` takes one dependency at a time, because a feature belongs to one \
+             package; run `cabin add` again for the others"
+        );
+    }
+
+    let mut deps = Vec::new();
+    if let Some(path) = &args.path {
+        if !args.deps.is_empty() {
             bail!(
                 "do not pass a dependency name with `--path`; the name is taken from the package \
                  at that path (Cabin does not support renamed dependencies)"
             );
         }
-        build_path_dependency(path, &manifest_path, &features)?
-    } else {
-        let spec = args
-            .dep
-            .as_deref()
-            .context("`cabin add` requires a dependency, e.g. `cabin add fmtlib/fmt@^10`")?;
+        deps.push(build_path_dependency(path, &manifest_path, &features)?);
+    } else if args.deps.is_empty() {
+        bail!("`cabin add` requires a dependency, e.g. `cabin add fmtlib/fmt@^10`");
+    }
+    for spec in &args.deps {
         let (name, req) = split_dep_spec(spec);
         let name = PackageName::new(name)
             .map_err(|err| anyhow::anyhow!("invalid package name `{name}`: {err}"))?;
-        if let Some(req) = req {
+        // The last of the two would win, whatever is reported for the first.
+        // Verus has no model of the name's type;
+        // `add_takes_several_dependencies_or_adds_none` covers it.
+        if deps
+            .iter()
+            .any(|dep: &NewDependency| dep.name == name.as_str())
+        {
+            bail!("`{}` is named more than once", name.as_str());
+        }
+        deps.push(if let Some(req) = req {
             require_scope(&name)?;
             parse_req(name.as_str(), req)?;
             NewDependency {
@@ -135,39 +151,53 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
             source
         } else {
             find_source(&name, &manifest_path, &features, args, reporter)?
-        }
-    };
-    dep.features = features;
-    dep.default_features = default_features(args);
-
-    // No two packages of one graph share a name, so an entry under the
-    // package's own name fails once something follows it, whatever source
-    // it gives.  The name is `toml_edit` text, which Verus has no model
-    // of; `add_refuses_the_package_itself` covers the comparison.
-    let package = doc.get("package").and_then(|package| package.get("name"));
-    if package.and_then(|name| name.as_str()) == Some(&dep.name) {
-        bail!("cannot add `{}` as a dependency to itself", dep.name);
+        });
     }
 
-    edit::upsert_dependency(&mut doc, table, &dep)?;
+    for dep in &mut deps {
+        dep.features.clone_from(&features);
+        dep.default_features = default_features(args);
+
+        // No two packages of one graph share a name, so an entry under the
+        // package's own name fails once something follows it, whatever source
+        // it gives.  The name is `toml_edit` text, which Verus has no model
+        // of; `add_refuses_the_package_itself` covers the comparison.
+        let package = doc.get("package").and_then(|package| package.get("name"));
+        if package.and_then(|name| name.as_str()) == Some(&dep.name) {
+            bail!("cannot add `{}` as a dependency to itself", dep.name);
+        }
+        edit::upsert_dependency(&mut doc, table, dep)?;
+    }
     super::manifest_edit::write_document(&manifest_path, &doc)?;
 
     let table_label = table.header();
-    let name = &dep.name;
-    let source = match &dep.version {
-        Some(req) => format!("@{req}"),
-        None if dep.workspace => " (workspace)".to_owned(),
-        None => " (local)".to_owned(),
-    };
-    reporter.status("Adding", format_args!("{name}{source} to {table_label}"));
-    // Declaring the dependency does not link it: in Cabin each target's
+    for dep in &deps {
+        let name = &dep.name;
+        let source = match &dep.version {
+            Some(req) => format!("@{req}"),
+            None if dep.workspace => " (workspace)".to_owned(),
+            None => " (local)".to_owned(),
+        };
+        reporter.status("Adding", format_args!("{name}{source} to {table_label}"));
+    }
+    // Declaring a dependency does not link it: in Cabin each target's
     // `deps` list is what pulls a dependency in.  Remind the
     // user of that follow-up step (mirrors the linker-error diagnostic
     // in `cabin-build`).  No target can link a build dependency.
     if table.links_to_targets() {
+        let list = |quote: char| {
+            let names: Vec<String> = deps
+                .iter()
+                .map(|dep| format!("{quote}{}{quote}", dep.name))
+                .collect();
+            names.join(", ")
+        };
+        let names = list('`');
         reporter.note(format_args!(
-            "`[{table_label}]` makes `{name}` available; add `{name}` to a target's `deps` to \
-             link it, e.g. `deps = [\"{name}\"]`"
+            "`[{table_label}]` makes {names} available; add {names} to a target's `deps` to \
+             link {}, e.g. `deps = [{}]`",
+            if deps.len() == 1 { "it" } else { "them" },
+            list('"'),
         ));
     }
     Ok(())

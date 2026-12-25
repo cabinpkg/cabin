@@ -311,7 +311,7 @@ pub(crate) enum Command {
     /// Scaffolds a new package at `<PATH>`.  The directory must
     /// not already exist.
     New(NewArgs),
-    /// Add a dependency to a cabin.toml manifest file.
+    /// Add dependencies to a cabin.toml manifest file.
     ///
     /// Edits the manifest in place, preserving its existing
     /// formatting and comments.  Use `<scope>/<name>@<req>` to add a
