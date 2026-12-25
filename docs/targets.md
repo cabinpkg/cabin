@@ -137,7 +137,7 @@ scan.
 | --- | --- |
 | LLVM Clang 16 or later, with its `clang-scan-deps` beside `clang++` or beside the file `clang++` links to | Built.  Tested with Clang 18 on Linux and Clang 20 on macOS. |
 | GCC 14 or later | Built.  CI tests GCC 14 on Linux. |
-| MSVC `cl.exe` 19.34 or later (Visual Studio 2022 17.4 or later) | Uses `/scanDependencies`. Tested with MSVC 19.52 on Windows x64 and ARM64. |
+| MSVC `cl.exe` 19.34 or later (Visual Studio 2022 17.4 or later) | Uses `/scanDependencies`. Tested with MSVC 19.44 on Windows x64, and 19.52 on x64 and ARM64. |
 | Apple Clang | Refused: Xcode ships no `clang-scan-deps`. |
 | `clang-cl` 20 or later on Windows | Requires the same LLVM release of `clang-scan-deps` beside the driver. |
 

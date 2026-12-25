@@ -848,7 +848,7 @@ explicitly selected toolset is honored.
   Without `--target`, `cfg(env = ...)` evaluates `msvc` on Windows whatever the compiler; with it,
   conditions evaluate for MinGW, and build dependencies then need `HOST_CC`, `HOST_CXX`, and
   `HOST_AR`, since the build machine's default is `cl`.  Clang targeting MinGW, MSYS2's other
-  environments, and build dependencies and `pkg-config` lines under MinGW are untested.
+  environments, and `pkg-config` lines under MinGW are untested.
 - **Batch-file tools are rejected.** A C compiler, C++ compiler, archiver, or compiler wrapper that
   resolves to a `.bat` or `.cmd` file (such as a `zig-cc.cmd` shim) fails resolution.  Windows runs
   a batch file through `cmd.exe`, which re-parses its command line and acts on `&`, `|`, `%`, and
@@ -863,7 +863,7 @@ explicitly selected toolset is honored.
 - **Very old MSVC is rejected, not supported.** A `cl` older than the `/std:` switch it would emit
   (Visual Studio 2017 15.3 for `/std:c++17`, Visual Studio 2019 16.8 for `/std:c11`) is refused at
   validation with a clear error rather than down-shifting the standard.  Cabin targets a current
-  Visual Studio (CI uses VS 2026).
+  Visual Studio (CI uses VS 2022 and VS 2026).
 
 ## Deferred / out of scope
 
