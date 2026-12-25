@@ -658,8 +658,8 @@ fn default_manifest_path_walks_up_to_workspace_root() {
     );
 }
 
-/// A workspace whose `inside` member is a symlink within it and whose
-/// `outside` member is a symlink out of it.
+/// Workspaces with a member that is a symlink within the workspace, and
+/// with members and manifests that are symlinks out of it.
 #[cfg(unix)]
 #[test]
 fn writing_commands_leave_members_outside_the_workspace_alone() {
@@ -706,6 +706,30 @@ fn writing_commands_leave_members_outside_the_workspace_alone() {
     assert_eq!(
         fs::read_to_string(dir.path().join("outside/cabin.toml")).unwrap(),
         before
+    );
+
+    // A member whose manifest is the link, selected by default.
+    let manifest_link = dir.path().join("manifest-link");
+    fs::create_dir_all(manifest_link.join("member")).unwrap();
+    std::os::unix::fs::symlink(
+        "../../outside/cabin.toml",
+        manifest_link.join("member/cabin.toml"),
+    )
+    .unwrap();
+    fs::write(
+        manifest_link.join("cabin.toml"),
+        "[workspace]\nmembers = [\"member\"]\ndefault-members = [\"member\"]\n",
+    )
+    .unwrap();
+    cabin()
+        .arg("fmt")
+        .current_dir(&manifest_link)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("outside the workspace"));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("outside/src/lib.cc")).unwrap(),
+        "int  f( );\n"
     );
 
     // A root manifest that is a link to another directory.
