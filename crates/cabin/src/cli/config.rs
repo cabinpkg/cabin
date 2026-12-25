@@ -514,8 +514,7 @@ fn resolve_build_dir_layered(
 ///
 /// Precedence: CLI `--jobs` > [`cabin_env::CABIN_BUILD_JOBS`]
 /// env var > `[build] jobs` config setting > backend default
-/// (`None` - the Ninja runner omits `-j` and Ninja picks its
-/// own default).
+/// (`None`).
 ///
 /// The env-var parser flows through the same typed
 /// [`cabin_core::BuildJobs`] validator the CLI uses so the

@@ -377,7 +377,7 @@ pub(super) fn spawn(template: &Command, dir: &Path, args: &[&str]) -> std::proce
 }
 
 /// Every file under `dir`, recursively.
-fn dir_files(dir: &Path) -> std::collections::BTreeSet<PathBuf> {
+pub(super) fn dir_files(dir: &Path) -> std::collections::BTreeSet<PathBuf> {
     let mut files = std::collections::BTreeSet::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(dir) = pending.pop() {

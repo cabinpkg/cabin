@@ -430,7 +430,8 @@ fn emit_sysroot_diagnostic(req: &NinjaInvocationRequest<'_>, profile_build_root:
             standard: compile.standard,
             gnu_extensions: compile.gnu_extensions,
             check: Check::Links("int main(void) { return 0; }\n".to_owned()),
-            arguments: compile.arguments.clone(),
+            // Not to write over the files this compile kept.
+            arguments: cabin_build::saved_temps::arguments_without_name(compile.clone()),
             link_flags: link.arguments.clone(),
             link_libs: Vec::new(),
         };
@@ -943,11 +944,16 @@ fn write_and_run(
         named.push(' ');
         named.push_str(target.as_str());
     }
+    let jobs = if req.plan_graph.needs_one_job() {
+        cabin_core::BuildJobs::new(1).ok()
+    } else {
+        req.jobs
+    };
     let load = ninja_load_arg();
     req.reporter.verbose(format_args!(
         "cabin: invoking {} {}{}{}-C {}{named}",
         req.ninja.display(),
-        ninja_jobs_echo(req.jobs),
+        ninja_jobs_echo(jobs),
         load.as_ref()
             .map_or_else(String::new, |load| format!("{load} ")),
         ninja_verbose_echo(ninja_verbose),
@@ -957,7 +963,7 @@ fn write_and_run(
     let mut ninja_cmd = std::process::Command::new(req.ninja);
     ninja_cmd.envs(ninja_env);
     without_credentials(&mut ninja_cmd);
-    if let Some(jobs) = req.jobs {
+    if let Some(jobs) = jobs {
         ninja_cmd.arg(ninja_jobs_arg(jobs));
     }
     ninja_cmd.args(load);

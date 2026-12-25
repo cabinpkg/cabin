@@ -108,14 +108,37 @@ error: invalid CABIN_BUILD_JOBS value "many": invalid jobs value "many"; expecte
 ```
 
 Cabin passes the resolved value to Ninja as `-jN` and does not otherwise modify the parallelism
-story for compilers or linkers, except that the builds `cabin publish` verifies side by side also
-pass Ninja `-l` with the CPU count, on Windows just under one more
-([package format](package-format.md#publish-verification)).
-For `cabin test` it limits the build phase only; how many test executables run at once is
+story for compilers or linkers, with two exceptions.  The builds `cabin publish` verifies side by
+side also pass Ninja `-l` with the CPU count, on Windows just under one more
+([package format](package-format.md#publish-verification)).  And the compiler flag
+[`-save-temps`](#the-compiler-flag--save-temps) can limit a build to one job at a time.
+For `cabin test` the job count limits the build phase only; how many test executables run at once is
 `--test-jobs`, which no environment variable or config setting changes (see
 [testing](testing.md#concurrency-and-timeouts)).
 
 `cabin tidy` forwards the resolved value to `run-clang-tidy` as `-j N`.
+
+#### The compiler flag `-save-temps`
+
+Compilers can name the files that `-save-temps` keeps after the source's file name alone, and
+compile what they read back from them.  Two compiles at once could then swap their sources, and a
+check could pass an invalid source.  When a compile gets this flag, Cabin prevents that:
+
+- With GCC 11 or newer, each compile keeps its files beside its own object in the build directory,
+  also with `-save-temps=cwd` or a `-dumpbase` of yours.  Beside `foo.cc.o` that is `foo.cc.ii`
+  and `foo.cc.s` for a build, and `foo.cc.o.syntax.ii` for a check.
+- Cabin cannot name the files of other compilers.  It runs one job at a time, whatever job count was
+  asked for, if two of their compiles would name them alike, as for `one/foo.c` and `two/foo.cc`.
+  In a build with `-save-temps=obj` that takes two sources in one directory, except with `clang-cl`.
+  Pass `-j1` yourself when you run Ninja directly.
+
+Set `CABIN_BUILD_JOBS=1` when Cabin does not see the flag, as in a response file or the `CL`
+variable of `clang-cl`.
+
+Leave the flag out of a project with [precompiled headers](targets.md#precompiled-headers),
+[modules](targets.md#c-modules) or [header units](targets.md#header-units), even with one job.  A
+compiler can then read preprocessed text that has lost its macros or belongs to another source, so
+the build can fail or give a wrong program.
 
 ### Standard-aware version preference (`CABIN_RESOLVER_INCOMPATIBLE_STANDARDS`)
 

@@ -278,8 +278,8 @@ pub(crate) struct MetadataInputs<'a> {
         cabin_core::IncompatibleStandards,
         cabin_core::ConfigValueSource,
     ),
-    /// Build-job count a build without `-j` would use, and its layer
-    /// (env > config); `None` leaves the count to the build backend.
+    /// Configured build-job count and its layer (env > config); `None`
+    /// when neither sets it.
     pub(crate) build_jobs: Option<(cabin_core::BuildJobs, cabin_core::ConfigValueSource)>,
     /// `config.paths`, from [`crate::cli::config::paths_view_json`].
     pub(crate) paths: serde_json::Value,

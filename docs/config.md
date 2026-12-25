@@ -194,14 +194,15 @@ Persistent defaults for build-time selectors that Cabin already exposes as CLI f
 
 `--profile <name>` or `--release` (not both) overrides `profile`; the default is `dev`.  `-j` /
 `--jobs <N>` and `CABIN_BUILD_JOBS` override `jobs`; when nothing sets it, the build backend picks
-the count.
-For `cabin test` it limits the build only; `--test-jobs` limits how many tests run at once.
+the count.  The compiler flag
+[`-save-temps`](environment-variables.md#the-compiler-flag--save-temps) can limit a build to one job.
+For `cabin test` the job count limits the build only; `--test-jobs` limits how many tests run at once.
 
 `cabin metadata` reports the configured profile as `config.build.profile` (`{"name",
 "value_source"}`, from config files only; the profile the command itself resolved, including
-`--profile`, is `profiles.selected`).  It reports the job count a build without `-j` would use as
+`--profile`, is `profiles.selected`).  It reports the configured job count as
 `config.build.jobs`: `{"value": 8, "value_source": "env"}` when `CABIN_BUILD_JOBS` sets it, a config
-source when `build.jobs` does, and `null` when neither does and the build backend picks the count.
+source when `build.jobs` does, and `null` when neither does.
 `-j` belongs to one `build`, `check`, `run`, `test`, or `tidy` invocation, so it never appears there,
 and an invalid `CABIN_BUILD_JOBS` fails `cabin metadata` the way it fails a build.
 
