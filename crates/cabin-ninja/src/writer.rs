@@ -1919,6 +1919,7 @@ mod tests {
             header_units: Vec::new(),
             header_map: None,
             pch: None,
+            flag_files: Vec::new(),
             description: "CXX /abs/build/main.o".into(),
         })
     }
@@ -1956,6 +1957,7 @@ mod tests {
             link_libs: vec![],
             frameworks: vec![],
             rerun_stamp: None,
+            flag_files: Vec::new(),
             description: "LINK /abs/build/hello".into(),
         })
     }
@@ -2001,6 +2003,7 @@ mod tests {
             header_units: Vec::new(),
             header_map: None,
             pch: None,
+            flag_files: Vec::new(),
             description: "CHECK /abs/build/main.o".into(),
         })
     }
@@ -3409,6 +3412,7 @@ build lib: cxx_archive
             link_libs: vec!["ws2_32".into()],
             frameworks: vec![],
             rerun_stamp: None,
+            flag_files: Vec::new(),
             description: "LINK C:/b/$app.exe".into(),
         });
         let body = render_with_inline_limit(

@@ -1468,6 +1468,7 @@ mod tests {
             header_units: Vec::new(),
             header_map: None,
             pch: None,
+            flag_files: Vec::new(),
             description: format!("CXX {object}"),
         })
     }
@@ -1496,6 +1497,7 @@ mod tests {
             link_libs: vec![],
             frameworks: vec![],
             rerun_stamp: None,
+            flag_files: Vec::new(),
             description: format!("LINK {exe}"),
         })
     }

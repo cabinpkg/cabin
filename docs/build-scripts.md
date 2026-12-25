@@ -303,17 +303,17 @@ includes it compiles again.
 
 ### A file the linker reads
 
-Cabin passes [`ldflags`](profiles.md#profilename-selectable-profile-definition) on without reading
-them, so it does not know of a file they name, such as a linker script or a list of exported
-symbols.  The package's build script can watch the file instead.  Whenever the script runs again,
+Cabin links again after an edit to a [file that `ldflags` name](profiles.md#files-that-flags-name),
+such as a linker script, but does not know of a file which that one includes.  The package's build
+script can watch such a file instead.  Whenever the script runs again,
 Cabin links the package's targets again if the package has `ldflags`, and compiles again only what
 the script's output changed.  The script does not have to generate anything.
 
 A script that reports no `rerun-if-changed` line already watches every file of the package it may
-read.  One that reports any names this file too, and each file it includes, beside its other inputs:
+read.  One that reports any names the included file too, beside its other inputs:
 
 ```c
-fprintf(result, "rerun-if-changed %s/layout.ld\n", getenv("CABIN_MANIFEST_DIR"));
+fprintf(result, "rerun-if-changed %s/memory.ld\n", getenv("CABIN_MANIFEST_DIR"));
 ```
 
 - The file lies in the package, or under a directory a `CABIN_SDK_*` variable names, like every
@@ -322,9 +322,6 @@ fprintf(result, "rerun-if-changed %s/layout.ld\n", getenv("CABIN_MANIFEST_DIR"))
   target link again.
 - Only Cabin runs build scripts: `ninja` started by hand in the build directory does not see the
   change.
-- The linker runs in `<build-dir>/<profile>/`, and reads a relative path from there.  From the
-  default build directory of a package that is its own workspace, `-Wl,-T,../../layout.ld` names a
-  file in the package's root.  Under `--target` that directory is two levels deeper.
 
 ## Confinement
 

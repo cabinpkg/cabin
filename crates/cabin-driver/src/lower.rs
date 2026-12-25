@@ -209,12 +209,11 @@ pub open spec fn edge_inputs(action: BuildAction) -> Seq<Utf8PathBuf> {
 
 /// The implicit inputs of `action`'s edge: the module map of a compile
 /// that is no scan, the precompiled header a compile reads in its
-/// binary form, the header map and the compiled header units in import
-/// order, the module tables of a collation's dependencies, and the stamp
-/// of a link that has one. The original headers a command reads are left to the
-/// depfile or `/showIncludes`.
-/// So is a file a user's flag names, which the compiler need not report
-/// (Clang leaves a response file out of its depfile).
+/// binary form, the files that its flags name, the header map and the
+/// compiled header units in import order, the module tables of a
+/// collation's dependencies, and the stamp of a link that has one with
+/// the files that its flags name. The original headers a command reads
+/// are left to the depfile or `/showIncludes`.
 pub open spec fn edge_implicit_inputs(action: BuildAction) -> Seq<Utf8PathBuf> {
     match action {
         BuildAction::Compile(compile) => {
@@ -226,12 +225,16 @@ pub open spec fn edge_implicit_inputs(action: BuildAction) -> Seq<Utf8PathBuf> {
                 Some(PchUse::Binary(pch)) => seq![pch.artifact],
                 _ => seq![],
             };
-            map + header + map_file(compile.header_map) + compile.header_units@
+            map + header + compile.flag_files@ + map_file(compile.header_map)
+                + compile.header_units@
         },
         BuildAction::Collate(collate) => tables(collate.dependencies@),
-        BuildAction::Link(link) => match link.rerun_stamp {
-            Some(stamp) => seq![stamp],
-            None => seq![],
+        BuildAction::Link(link) => {
+            let stamp = match link.rerun_stamp {
+                Some(stamp) => seq![stamp],
+                None => seq![],
+            };
+            stamp + link.flag_files@
         },
         _ => seq![],
     }
@@ -392,6 +395,8 @@ fn lower_compile(
     if let Some(PchUse::Binary(pch)) = &compile.pch {
         implicit_inputs.push(pch.artifact.clone());
     }
+    let mut files = compile.flag_files.clone();
+    implicit_inputs.append(&mut files);
     if let Some(map) = &compile.header_map {
         implicit_inputs.push(map.file.clone());
     }
@@ -3973,6 +3978,8 @@ fn lower_link(dialect: Dialect, link: &LinkAction, outputs: Vec<Utf8PathBuf>) ->
     if let Some(stamp) = &link.rerun_stamp {
         implicit_inputs.push(stamp.clone());
     }
+    let mut files = link.flag_files.clone();
+    implicit_inputs.append(&mut files);
     proof! {
         assert(implicit_inputs@ =~= edge_implicit_inputs(BuildAction::Link(*link)));
     }
@@ -4047,6 +4054,7 @@ mod tests {
             header_units: Vec::new(),
             header_map: None,
             pch: None,
+            flag_files: Vec::new(),
             description: "CXX /abs/build/main.o".to_owned(),
         }
     }
@@ -4719,6 +4727,7 @@ mod tests {
             link_libs: vec![],
             frameworks: vec![],
             rerun_stamp: None,
+            flag_files: Vec::new(),
             description: String::new(),
         });
         for action in [
@@ -4752,6 +4761,7 @@ mod tests {
                 link_libs: vec![],
                 frameworks: vec![],
                 rerun_stamp: None,
+                flag_files: Vec::new(),
                 description: String::new(),
             })
         };
@@ -4863,6 +4873,7 @@ mod tests {
             link_libs: vec![],
             frameworks: vec![],
             rerun_stamp: None,
+            flag_files: Vec::new(),
             description: String::new(),
         });
         assert_eq!(
@@ -5186,6 +5197,7 @@ mod tests {
             link_libs: vec![],
             frameworks: vec![],
             rerun_stamp: None,
+            flag_files: Vec::new(),
             description: "LINK /abs/build/app".to_owned(),
         });
         let lowered = lower(Dialect::GnuLike, &action);
@@ -5248,6 +5260,7 @@ mod tests {
             header_units: Vec::new(),
             header_map: None,
             pch: None,
+            flag_files: Vec::new(),
             description: "CXX C:/build/main.obj".to_owned(),
         }
     }
@@ -5760,6 +5773,7 @@ mod tests {
             link_libs: vec![],
             frameworks: vec![],
             rerun_stamp: None,
+            flag_files: Vec::new(),
             description: "LINK C:/build/app.exe".to_owned(),
         });
         let lowered = lower(Dialect::Msvc, &action);
@@ -5793,6 +5807,7 @@ mod tests {
             link_libs: vec![],
             frameworks: vec![],
             rerun_stamp: None,
+            flag_files: Vec::new(),
             description: "LINK C:/build/app.exe".to_owned(),
         });
         let lowered = lower(Dialect::Msvc, &action);
@@ -5827,6 +5842,7 @@ mod tests {
             link_libs: strs(&["pthread", "m"]),
             frameworks: strs(&["CoreFoundation"]),
             rerun_stamp: None,
+            flag_files: Vec::new(),
             description: "LINK /abs/build/app".to_owned(),
         });
         let lowered = lower(Dialect::GnuLike, &action);
@@ -5861,6 +5877,7 @@ mod tests {
             link_libs: strs(&["user32"]),
             frameworks: vec![],
             rerun_stamp: None,
+            flag_files: Vec::new(),
             description: "LINK C:/build/app.exe".to_owned(),
         });
         let lowered = lower(Dialect::Msvc, &action);

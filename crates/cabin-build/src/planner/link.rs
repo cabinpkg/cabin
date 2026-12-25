@@ -206,7 +206,7 @@ pub(super) enum Unlinkable {
 }
 
 /// `action` links `parts` into a target of `kind`. Its libraries come
-/// later, after the objects.
+/// later, after the objects, and so do the files its arguments name.
 pub(super) open spec fn links(
     action: LinkAction, request: &PlanRequest, kind: TargetKind, languages: Seq<SourceLanguage>,
     parts: Parts,
@@ -214,6 +214,7 @@ pub(super) open spec fn links(
     let os = request.platform.os@;
     &&& linker_path(languages, *request.toolchain) == Some(action.linker)
     &&& finds(action.rpath@, action.rpath_link@, parts.loaded_from@, kind, os, request.export)
+    &&& action.flag_files@.len() == 0
     &&& action.description@ == "LINK"@ + " "@ + path_text(parts.output)
     &&& action == (LinkAction {
         linker: action.linker,
@@ -228,6 +229,7 @@ pub(super) open spec fn links(
         link_libs: parts.link_libs,
         frameworks: parts.frameworks,
         rerun_stamp: parts.rerun_stamp,
+        flag_files: action.flag_files,
         description: action.description,
     })
 }
@@ -283,6 +285,7 @@ pub(super) fn link_action(
         link_libs: parts.link_libs,
         frameworks: parts.frameworks,
         rerun_stamp: parts.rerun_stamp,
+        flag_files: Vec::new(),
     })
 }
 

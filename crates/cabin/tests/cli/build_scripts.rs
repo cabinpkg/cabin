@@ -640,10 +640,10 @@ fn a_build_script_runs_again_only_when_what_it_depends_on_changes() {
     assert!(sdk.contains(RAN) && sdk.contains("\nv2:two\n"), "{sdk}");
 }
 
-/// Cabin does not see a file `ldflags` hand the linker.  When the build
-/// script watches it, a change of its content, even to a file with an
-/// older time, links the package's program again.  Nothing compiles,
-/// and another package's program is left alone.
+/// Cabin does not see a file that only a response file in `ldflags`
+/// names.  When the build script watches it, a change of its content,
+/// even to a file with an older time, links the package's program again.
+/// Nothing compiles, and another package's program is left alone.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_watched_file_the_linker_reads_links_the_package_again() {
@@ -661,18 +661,20 @@ fn a_watched_file_the_linker_reads_links_the_package_again() {
         ),
     );
     let layout = app.join("layout.ld");
+    // Cabin sees the response file, but not what it names.
+    let response = app.join("link.rsp");
+    let option = if cfg!(target_os = "macos") {
+        "-Wl,-sectcreate,__DATA,__layout,"
+    } else {
+        "-Wl,-T,"
+    };
+    fs::write(&response, format!("{option}{}\n", layout.display())).unwrap();
     let manifest = fs::read_to_string(app.join("cabin.toml")).unwrap();
     fs::write(
         app.join("cabin.toml"),
         format!(
-            r#"{manifest}
-[target.'cfg(os = "linux")'.profile]
-ldflags = ["-Wl,-T,{path}"]
-
-[target.'cfg(os = "macos")'.profile]
-ldflags = ["-Wl,-sectcreate,__DATA,__layout,{path}"]
-"#,
-            path = layout.display()
+            "{manifest}\n[profile]\nldflags = [\"@{}\"]\n",
+            response.display()
         ),
     )
     .unwrap();
