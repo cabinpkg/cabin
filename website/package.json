@@ -44,5 +44,14 @@
         "typescript": "^6.0.3",
         "wrangler": "^4.173.1"
     },
+    "overrides": {
+        "@tailwindcss/typography": {
+            "postcss-selector-parser": "^6.1.6"
+        },
+        "svgo": {
+            "css-select": "^7.0.0",
+            "css-what": "^8.1.0"
+        }
+    },
     "packageManager": "npm@11.17.0"
 }
