@@ -48,7 +48,7 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 | `--all-features` / `--no-default-features` | Feature selection | identical |
 | `-r`, `--release` | Compatibility alias for `--profile release` | identical |
 | `--profile <name>` | Build profile | identical |
-| `-n`, `--dry-run` | Say what `cabin clean` would remove, or check what `cabin publish` would publish, and stop there | identical |
+| `-n`, `--dry-run` | Report what `cabin add`, `cabin remove`, or `cabin clean` would change, or check what `cabin publish` would publish, and stop there | identical |
 | `-f`, `--force` | Let `cabin install` replace files in the way: another package's, or ones Cabin did not install ([`installing-programs.md`](installing-programs.md)) | matches Cargo's `cargo install --force` |
 | `-j`, `--jobs <N>` | Number of parallel jobs for the build backend | identical |
 | `--locked` / `--frozen` | Lockfile policy | same flags; what each requires of the lockfile is [Cabin's own](lockfile.md#commands) |

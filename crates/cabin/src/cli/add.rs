@@ -78,6 +78,10 @@ pub(crate) struct AddArgs {
     #[arg(long)]
     pub offline: bool,
 
+    /// Report the change without writing the manifest.
+    #[arg(short = 'n', long)]
+    pub dry_run: bool,
+
     /// Path to the cabin.toml manifest.  Defaults to the current
     /// package's manifest.
     #[arg(short = 'm', long, value_name = "PATH")]
@@ -168,7 +172,13 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
         }
         edit::upsert_dependency(&mut doc, table, dep)?;
     }
-    super::manifest_edit::write_document(&manifest_path, &doc)?;
+    // All the flag decides here is whether the file is written, an effect
+    // Verus has no model of.  That nothing else writes the manifest is
+    // assumed; `a_dry_run_of_add_or_remove_leaves_the_manifest_alone`
+    // covers both.
+    if !args.dry_run {
+        super::manifest_edit::write_document(&manifest_path, &doc)?;
+    }
 
     let table_label = table.header();
     for dep in &deps {
@@ -199,6 +209,9 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
             if deps.len() == 1 { "it" } else { "them" },
             list('"'),
         ));
+    }
+    if args.dry_run {
+        reporter.warning(format_args!("aborting add due to dry run"));
     }
     Ok(())
 }

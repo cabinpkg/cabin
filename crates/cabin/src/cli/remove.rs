@@ -30,6 +30,10 @@ pub(crate) struct RemoveArgs {
     #[arg(long)]
     pub build: bool,
 
+    /// Report the change without writing the manifest.
+    #[arg(short = 'n', long)]
+    pub dry_run: bool,
+
     /// Path to the cabin.toml manifest.  Defaults to the current
     /// package's manifest.
     #[arg(short = 'm', long, value_name = "PATH")]
@@ -68,10 +72,19 @@ pub(crate) fn remove(args: &RemoveArgs, reporter: Reporter) -> Result<()> {
         removed.extend(places.into_iter().map(|place| (dep, place)));
     }
 
-    super::manifest_edit::write_document(&manifest_path, &doc)?;
+    // All the flag decides here is whether the file is written, an effect
+    // Verus has no model of.  That nothing else writes the manifest is
+    // assumed; `a_dry_run_of_add_or_remove_leaves_the_manifest_alone`
+    // covers both.
+    if !args.dry_run {
+        super::manifest_edit::write_document(&manifest_path, &doc)?;
+    }
 
     for (dep, place) in removed {
         reporter.status("Removing", format_args!("{dep} from {place}"));
+    }
+    if args.dry_run {
+        reporter.warning(format_args!("aborting remove due to dry run"));
     }
     Ok(())
 }
