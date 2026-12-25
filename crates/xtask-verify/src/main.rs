@@ -110,10 +110,12 @@ fn metadata(root: &Path) -> Result<serde_json::Value> {
 
 /// The packages of `cargo metadata`'s answer that set
 /// `package.metadata.verus.verify`, and the crate that holds the proofs
-/// of each: its first target, the library if it has one.  `cargo verus`
-/// builds any other package without checking it, so one that depends on
-/// `vstd`, which this workspace takes `verus!` from, is refused: its
-/// proofs would pass unread.
+/// of each: its first target, the library if it has one.  A program of
+/// the same crate name must hold no proofs, since a report about it
+/// could pass for the library's.  `cargo verus` builds any other package
+/// without checking it, so one that depends on `vstd`, which this
+/// workspace takes `verus!` from, is refused: its proofs would pass
+/// unread.
 fn verified(metadata: &serde_json::Value) -> Result<(Vec<String>, Vec<String>)> {
     let (mut packages, mut crates) = (Vec::new(), Vec::new());
     for package in metadata["packages"].as_array().into_iter().flatten() {

@@ -29,12 +29,12 @@ needs.
 
 ## Formally verified code
 
-- In a crate that sets `package.metadata.verus.verify` (the threat model
-  lists them), keep every `ensures` at least as strong and every `requires` at
-  least as permissive. To make a patch verify, do not weaken an `ensures`,
-  narrow a `requires` to exclude the failing input, move a function out of
-  verification, add or widen a `verus::trusted` item, or call a function with
-  a `requires` from unverified code.
+- In a crate that sets `package.metadata.verus.verify`, keep every `ensures`
+  at least as strong and every `requires` at least as permissive. To make a
+  patch verify, do not weaken an `ensures`, narrow a `requires` to exclude the
+  failing input, move a function out of verification, add or widen a
+  `verus::trusted` item, or call a function with a `requires` from unverified
+  code.
 - If the fix must change a contract, state the old and the new property, and
   for a narrower `requires`, how every caller, verified or not, meets it.
 - `cargo verify` downloads Verus and does not run offline; say that it was not
