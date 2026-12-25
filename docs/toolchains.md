@@ -811,10 +811,11 @@ the example packages that need no outbound network on a `windows-2025-vs2026` ru
   rerun every compile that includes a Windows SDK header.  `compile_commands.json` records
   `/showIncludes` either way, which clang-tidy drops.
   A [C++ module](targets.md#c-modules) scan always writes a depfile because
-  `clang-scan-deps` does not print `/showIncludes` output.  Where a path sends that
-  depfile through `cabin depfile`, the scan of a source that includes a Windows SDK or
-  MSVC header reruns on every build.  Install the scanner from the same LLVM release as
-  `clang-cl`.  An ordinary build needs no scanner.
+  `clang-scan-deps` does not print `/showIncludes` output, and so does the compile of a system
+  [header unit](targets.md#header-units), whose own header that output leaves out.  Where a path
+  sends that depfile through `cabin depfile`, the scan or the unit reruns on every build if it
+  includes a Windows SDK or MSVC header, and so do the sources that import the unit.  Install the
+  scanner from the same LLVM release as `clang-cl`.  An ordinary build needs no scanner.
 - **MSVC version is validated.** Cabin checks every requested language standard against the detected
   `cl` version before the build - `/std:c++17` needs `cl` 19.11 (VS2017 15.3), `/std:c++20` needs
   `cl` 19.29 (VS2019 16.11), C++23 needs `cl` 19.52 (VS2026 18.12), `/std:c11` / `/std:c17` need

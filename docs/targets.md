@@ -795,9 +795,12 @@ setting into a target of their own.
 
 ### Header units
 
-With GCC 15 or later, LLVM Clang 18 or later, Apple Clang 21 or later, or MSVC `cl.exe` 19.44 or
-later (Visual Studio 2022 17.14), a C++20 or newer source can import a package header.  Cabin does
-not support `clang-cl` here.  Declare each direct import under the file that imports it.
+With GCC 15 or later, LLVM Clang 18 or later, Apple Clang 21 or later, `clang-cl` 20 or later, or
+MSVC `cl.exe` 19.44 or later (Visual Studio 2022 17.14), a C++20 or newer source can import a
+package header.  What this section says of Clang also applies to `clang-cl`, except that Cabin
+refuses `import std;` there, and what it says of MSVC is about `cl.exe` alone.  Microsoft's C++
+library can need a newer `clang-cl` for its own headers: that of MSVC 14.52 needs version 22.
+Declare each direct import under the file that imports it.
 A compiler's scan for named modules can omit header imports or need the compiled headers itself,
 so these declarations also work in a program with no named module and no scanner.
 

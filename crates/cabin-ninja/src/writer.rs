@@ -34,7 +34,7 @@ use crate::join::windows_join;
 #[cfg(verus_only)]
 use crate::manifest_model::{Statement, binds, edge_env, eval_paths};
 pub use crate::statement::TOOLCHAIN_STAMP;
-use crate::statement::{Variable, write_default, write_header, write_statements};
+use crate::statement::{Variable, keeps_depfile, write_default, write_header, write_statements};
 #[cfg(verus_only)]
 use crate::statement::{
     bound, default_text, described, dyndep_texts, edge_refused, edge_spellable, edge_written,
@@ -731,7 +731,7 @@ pub fn action_products(dialect: Dialect, action: &BuildAction) -> (files: Vec<&U
 {
     let fallback = matches!(dialect, Dialect::Msvc)
         && matches!(action, BuildAction::Compile(c)
-            if c.clang_depfile && !matches!(c.mode, CompileMode::Scan { .. }))
+            if c.clang_depfile && !keeps_depfile(&c.mode))
         && depfile_needs_translation(dialect, action);
     action.products_for(dialect, fallback)
 }
@@ -2200,6 +2200,28 @@ mod tests {
         assert!(edge.contains("/showIncludes"), "{edge}");
         assert!(!edge.contains("depfile"), "{edge}");
         assert!(edge.contains("-mavx2"), "{edge}");
+
+        // Only the depfile names the header of a system unit.
+        let system = compile_with(|c| {
+            c.clang_depfile = true;
+            c.clang_cl = true;
+            c.standard = cabin_core::LanguageStandard::Cxx(cabin_core::CxxStandard::Cxx20);
+            c.source = "vector".into();
+            c.arguments.include_dirs = vec!["/abs/it's/include".into()];
+            c.mode = CompileMode::HeaderUnit {
+                system: true,
+                linked: None,
+            };
+        });
+        let graph = msvc_graph_with(vec![system]);
+        let body = render(&graph).unwrap();
+        assert_eq!(
+            planned_files(&graph),
+            ["/abs/build/main.o", "/abs/build/main.o.d"]
+        );
+        let edge = body.split("build ").nth(1).expect("the compile edge");
+        assert!(edge.contains(" depfile /abs/build/main.o.d -- "), "{edge}");
+        assert!(!edge.contains("/showIncludes"), "{edge}");
     }
 
     #[test]

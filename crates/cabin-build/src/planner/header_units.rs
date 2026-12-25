@@ -260,12 +260,13 @@ pub(super) fn request<'a>(
                 Some(cxx) if cxx.version matches Some(version) && (
                     cxx.kind is Clang && version.major >= 18 ||
                     cxx.kind is AppleClang && version.major >= 21 ||
+                    cxx.kind is ClangCl && version.major >= 20 ||
                     cxx.kind is Gcc && version.major >= 15 ||
                     cxx.kind is Msvc && (version.major > 19
                         || version.major == 19 && (version.minor matches Some(m) && m >= 44))
                 ) => result == Ok(Some(cxx)),
                 _ => result matches Err(reason) && reason@ ==
-                    "Use GCC 15 or later, LLVM Clang 18 or later, Apple Clang 21 or later, or MSVC `cl.exe` 19.44 (Visual Studio 2022 17.14) or later."@,
+                    "Use GCC 15 or later, LLVM Clang 18 or later, Apple Clang 21 or later, `clang-cl` 20 or later, or MSVC `cl.exe` 19.44 (Visual Studio 2022 17.14) or later."@,
             }
         } else {
             result matches Err(reason) && reason@ == "Set `cxx-standard` to `c++20` or later."@
@@ -284,12 +285,13 @@ pub(super) fn request<'a>(
         Some(cxx) if matches!(&cxx.version, Some(v) if
             (cxx.kind == CompilerKind::Clang && v.major >= 18)
                 || (cxx.kind == CompilerKind::AppleClang && v.major >= 21)
+                || (cxx.kind == CompilerKind::ClangCl && v.major >= 20)
                 // GCC 14 rejects its own <memory> and <iostream> as units.
                 || (cxx.kind == CompilerKind::Gcc && v.major >= 15)
                 || (cxx.kind == CompilerKind::Msvc
                     && (v.major > 19 || (v.major == 19 && matches!(v.minor, Some(m) if m >= 44))))
         ) => Ok(Some(cxx)),
-        _ => Err("Use GCC 15 or later, LLVM Clang 18 or later, Apple Clang 21 or later, or MSVC `cl.exe` 19.44 (Visual Studio 2022 17.14) or later."),
+        _ => Err("Use GCC 15 or later, LLVM Clang 18 or later, Apple Clang 21 or later, `clang-cl` 20 or later, or MSVC `cl.exe` 19.44 (Visual Studio 2022 17.14) or later."),
     }
 }
 
@@ -309,7 +311,8 @@ pub(super) fn direct(generated: bool, row: Option<&Vec<String>>) -> (headers: &[
 }
 
 /// A unit is compiled independently of any named modules the importing
-/// file reads and its cache wrapper.
+/// file reads and its cache wrapper. Without that wrapper, `clang-cl` can
+/// write a depfile also where an object's compile prints `/showIncludes`.
 pub(super) fn configuration(
     consumer: CompileAction, compiler: &CompilerIdentity,
 ) -> (template: CompileAction)
@@ -326,6 +329,7 @@ pub(super) fn configuration(
             },
             source: template.source, object: template.object, description: template.description,
             depfile: None, compiler_wrapper: None, modules: None, pch: None, header_map: None,
+            clang_depfile: consumer.clang_cl,
             ..consumer
         }),
 {
@@ -334,6 +338,7 @@ pub(super) fn configuration(
         mode: CompileMode::HeaderUnit { system: false, linked: None },
         header_units: Vec::new(),
         header_map: None,
+        clang_depfile: consumer.clang_cl,
         arguments: CompileArguments {
             enable_cxx_modules: compiler.kind == CompilerKind::AppleClang,
             ..consumer.arguments

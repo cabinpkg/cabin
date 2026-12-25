@@ -2268,14 +2268,29 @@ pub fn write_statement(
 
 // Every action's statement.
 
+/// The compiles that report what they read only in a depfile. The scanner
+/// cannot print includes. `clang-cl` prints those of a system header unit,
+/// but not the header itself, which no input of the edge names. Where Ninja
+/// could split a path, one that reads a Windows SDK header therefore reruns
+/// on every build, and so do its importers: no edit is missed.
+pub open spec fn needs_depfile(mode: CompileMode) -> bool {
+    mode is Scan || mode matches CompileMode::HeaderUnit { system: true, .. }
+}
+
+pub(crate) fn keeps_depfile(mode: &CompileMode) -> (keeps: bool)
+    ensures
+        keeps == needs_depfile(*mode),
+{
+    matches!(mode, CompileMode::Scan { .. } | CompileMode::HeaderUnit { system: true, .. })
+}
+
 /// The action the writer lowers for `action`.  Through `cabin depfile`
 /// (`translate`), a `clang-cl` compile that includes a Windows SDK
 /// header would rerun on every build; `/showIncludes` keeps it
-/// incremental, though blind to that header. The scanner cannot print
-/// includes and must keep its depfile even on the translated path.
+/// incremental, though blind to that header.
 pub open spec fn shown(action: BuildAction, translate: bool) -> BuildAction {
     match action {
-        BuildAction::Compile(compile) => if compile.clang_depfile && translate && !(compile.mode is Scan) {
+        BuildAction::Compile(compile) => if compile.clang_depfile && translate && !needs_depfile(compile.mode) {
             BuildAction::Compile(CompileAction { clang_depfile: false, ..compile })
         } else {
             action
@@ -2656,7 +2671,7 @@ pub fn write_statements<G, S, T, B>(
         let show_includes_form;
         let action = match &actions[i] {
             BuildAction::Compile(compile) if compile.clang_depfile && translated
-                && !matches!(compile.mode, cabin_driver::CompileMode::Scan { .. }) => {
+                && !keeps_depfile(&compile.mode) => {
                 show_includes_form = BuildAction::Compile(show_includes(compile));
                 &show_includes_form
             },

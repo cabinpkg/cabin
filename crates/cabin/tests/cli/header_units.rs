@@ -34,6 +34,25 @@ fn is_clang(driver: &Path) -> bool {
     parse_cxx_version_output(&banner(driver)).kind == CompilerKind::Clang
 }
 
+/// Its banner is that of `clang++`.
+fn is_clang_cl(driver: &Path) -> bool {
+    driver.file_stem().is_some_and(|name| name == "clang-cl")
+}
+
+/// The Microsoft STL of the Windows runners needs a newer `clang-cl` than
+/// header units do.
+fn reads_the_cxx_library(driver: &Path) -> bool {
+    let version = parse_cxx_version_output(&banner(driver)).version;
+    let reads = !is_clang_cl(driver) || version.is_some_and(|version| version.major >= 22);
+    if !reads {
+        eprintln!(
+            "skipping units of the C++ library, which refuses {}",
+            driver.display()
+        );
+    }
+    reads
+}
+
 fn same_file(one: &Path, other: &Path) -> bool {
     one.canonicalize().unwrap() == other.canonicalize().unwrap()
 }
@@ -41,7 +60,7 @@ fn same_file(one: &Path, other: &Path) -> bool {
 fn compilers() -> Vec<PathBuf> {
     let mut drivers = Vec::new();
     let clang: &[&str] = if cfg!(windows) {
-        &[]
+        &["clang-cl"]
     } else {
         &["clang++", "clang++-18", "clang-scan-deps"]
     };
@@ -77,7 +96,8 @@ fn compilers() -> Vec<PathBuf> {
     drivers.retain(|driver| {
         let compiler = parse_cxx_version_output(&banner(driver));
         let major = compiler.version.map_or(0, |version| version.major);
-        matches!(compiler.kind, CompilerKind::Clang if major >= 18)
+        let oldest = if is_clang_cl(driver) { 20 } else { 18 };
+        matches!(compiler.kind, CompilerKind::Clang if major >= oldest)
             || matches!(compiler.kind, CompilerKind::AppleClang if major >= 21)
             || matches!(compiler.kind, CompilerKind::Gcc if major >= 15)
     });
@@ -88,6 +108,12 @@ fn compilers() -> Vec<PathBuf> {
     };
     if required("REQUIRE_GCC_HEADER_UNITS") {
         assert!(found(CompilerKind::Gcc), "this job requires GCC 15+");
+    }
+    if required("REQUIRE_CLANG_CL_MODULES") {
+        assert!(
+            drivers.iter().any(|driver| is_clang_cl(driver)),
+            "this job requires clang-cl 20+"
+        );
     }
     if required("REQUIRE_CLANG_HEADER_UNITS") {
         assert!(
@@ -105,7 +131,7 @@ fn compilers() -> Vec<PathBuf> {
     }
     if drivers.is_empty() {
         eprintln!(
-            "skipping header units without GCC 15+, LLVM Clang 18+, Apple Clang 21+ or MSVC 19.44+"
+            "skipping header units without GCC 15+, LLVM Clang 18+, Apple Clang 21+, clang-cl 20+ or MSVC 19.44+"
         );
     }
     drivers
@@ -128,6 +154,13 @@ fn run(dir: &Path, driver: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
     let mut cabin = if is_msvc(driver) {
         let mut cabin = module_cabin(MSVC);
         cabin.env("CXXFLAGS", "/W4 /WX");
+        cabin
+    } else if is_clang_cl(driver) {
+        let mut cabin = module_cabin("clang-cl");
+        cabin.env("CC", driver).env("CXX", driver).env(
+            "CXXFLAGS",
+            "/WX -Wno-experimental-header-units -Wno-pragma-system-header-outside-header",
+        );
         cabin
     } else {
         let mut cabin = cabin();
@@ -239,7 +272,7 @@ int main() { printf("%d\n", VALUE + angle() + two() + text() + plain()); }
     // Clang alone finds a unit by the file of its header, not by the path.
     let alias = "import \"../two/alias.hpp\";\n";
     assert!(main.contains(alias));
-    let main = if is_gcc(driver) || is_msvc(driver) {
+    let main = if cfg!(windows) || is_gcc(driver) {
         main.replace(alias, "")
     } else {
         main.to_owned()
@@ -363,9 +396,15 @@ fn quote_and_angle_imports_share_only_the_same_header_and_configuration() {
 fn system_header_search_uses_the_compiler_and_tracks_its_result() {
     require_cxx_build_tools();
     // `=` in a source does not affect the paths of the units it reads.
-    for driver in compilers() {
+    // Ninja can split a path at `'`, so there `clang-cl` prints includes
+    // where a depfile is not needed.
+    let compilers = compilers().into_iter().flat_map(|driver| {
+        let quoted = is_clang_cl(&driver).then(|| (driver.clone(), "it's"));
+        [(driver, "search")].into_iter().chain(quoted)
+    });
+    for (driver, name) in compilers {
         let tmp = TempDir::new().unwrap();
-        let dir = tmp.path();
+        let dir = &tmp.path().join(name);
         let manifest = r#"[package]
 name = "search"
 version = "0.1.0"
@@ -382,8 +421,14 @@ include-dirs = ["a", "b"]
 [target.search.header-units]
 "main=1.cc" = ["@system/vector", "@system/offset.h", "@system/raw.h"]
 "#
-        .replace("ROOT", dir.to_str().unwrap());
-        let manifest = if is_msvc(&driver) {
+        .replace("ROOT", tmp.path().to_str().unwrap());
+        let library = reads_the_cxx_library(&driver);
+        let manifest = if library {
+            manifest
+        } else {
+            manifest.replace("@system/vector", "@system/stddef.h")
+        };
+        let manifest = if is_msvc(&driver) || is_clang_cl(&driver) {
             let gnu = "'-isystem";
             assert!(manifest.contains(gnu));
             manifest
@@ -395,31 +440,42 @@ include-dirs = ["a", "b"]
         write(dir, "cabin.toml", &manifest);
         // The importer's warning options do not apply to a system header.
         write(
-            dir,
+            tmp.path(),
             "c/raw.h",
             "#define RAW 100\ninline void raw() { int unused; }\n",
         );
-        write(dir, "c/offset.h", "#error wrong search order\n");
+        write(tmp.path(), "c/offset.h", "#error wrong search order\n");
         write(dir, "a/base.h", "#define OFFSET 42\n");
-        write(dir, "b/offset.h", "#define OFFSET 51\n");
-        write(
-            dir,
-            "main=1.cc",
-            r#"#include <stdio.h>
+        // An importer can read a macro's text from the header, but a
+        // function only from the compiled unit.
+        let offset = "#define OFFSET offset()\ninline int offset() { return 50; }\n";
+        write(dir, "b/offset.h", offset);
+        let main = r#"#include <stdio.h>
 import <vector>;
 import <offset.h>;
 import <raw.h>;
 int main() { printf("%d\n", std::vector<int>{OFFSET + RAW}.front()); }
-"#,
-        );
+"#;
+        let main = if library {
+            main.to_owned()
+        } else {
+            main.replace("<vector>", "<stddef.h>")
+                .replace("std::vector<int>{OFFSET + RAW}.front()", "OFFSET + RAW")
+        };
+        write(dir, "main=1.cc", &main);
         let program = |expected: &str| prints(dir, &driver, &["run", "-j", "4"], expected);
+        program("150");
+        write(dir, "b/offset.h", &offset.replace("50", "51"));
         program("151");
         // A depfile cannot name a shadowing file which did not exist.
         write(dir, "a/offset.h", "#include \"base.h\"\n");
         program("142");
-        run(dir, &driver, &["-v", "build"])
-            .success()
-            .stdout(predicate::str::contains("ninja: no work to do."));
+        // There a unit that reads a header of the SDK reruns every time.
+        if name == "search" {
+            run(dir, &driver, &["-v", "build"])
+                .success()
+                .stdout(predicate::str::contains("ninja: no work to do."));
+        }
         write(dir, "a/base.h", "#define OFFSET 49\n");
         program("149");
         write(
@@ -592,6 +648,7 @@ fn generated_unit_precedes_named_module_scan() {
         } else {
             "clang-scan-deps"
         };
+        let scanner = format!("{scanner}{}", std::env::consts::EXE_SUFFIX);
         is_gcc(driver)
             || is_msvc(driver)
             || (is_clang(driver) && driver.with_file_name(scanner).is_file())
@@ -613,6 +670,15 @@ fn generated_unit_precedes_named_module_scan() {
 fn generated_unit_and_named_module(driver: &Path) {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path();
+    let library = reads_the_cxx_library(driver);
+    let write = |dir: &Path, path: &str, text: &str| {
+        if library {
+            write(dir, path, text);
+        } else {
+            let text = text.replace("cstddef", "stddef.h");
+            write(dir, path, &text.replace("std::size_t", "size_t"));
+        }
+    };
     write(
         dir,
         "lib/cabin.toml",
