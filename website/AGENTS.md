@@ -63,10 +63,14 @@ directory.
 ## Verification
 
 - The website gate referenced by the root `AGENTS.md` is `npm ci`,
-  `npm run lint`, `npm test`, and `npm run build:fixtures`.
+  `npm run lint`, `npm test`, `npm run build:fixtures`, and
+  `npm run test:browser`.
 - `npm run build:fixtures` runs type checking, then the Astro build and
   `npm run verify` once per catalog state. The verify scripts check the
   generated output for CSP, docs links, progressive independence,
   meaningful script-less content, and third-party notice links, with
   package-page expectations taken from the catalog the build read. `npm run build`, the deploy build, does the same
   for the live catalog into `dist/`.
+- `npm run test:browser` opens the fixture builds in Chromium. Keep there only
+  what needs a browser: layout, focus, scripts working together. Test logic
+  with `npm test`, and generated HTML with the verify scripts.

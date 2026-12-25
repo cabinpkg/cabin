@@ -62,6 +62,10 @@ jobs:
       - name: Build
         run: npm run build:fixtures
 
+      # Reads the builds of the step above.
+      - name: Test in a browser
+        run: npm run test:browser
+
   # Records demo.tape with the Cabin release that the committed
   # website/public/demo.gif shows (website/README.md, "Demo GIF").
   # Branch protection pins `build` below, never this job.
