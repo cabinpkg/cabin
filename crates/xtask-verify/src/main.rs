@@ -39,7 +39,7 @@ fn main() -> ExitCode {
 fn run() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let metadata = metadata(&root)?;
-    let packages = verified(&metadata)?;
+    let (packages, crates) = verified(&metadata)?;
     ensure!(
         !packages.is_empty(),
         "no package sets `package.metadata.verus.verify`, so Verus would check nothing"
@@ -93,7 +93,7 @@ fn run() -> Result<()> {
     {
         std::io::stdout().write_all(&output.stdout)?;
     }
-    guard::check(&required, &output)?;
+    guard::check(&crates, &required, &output)?;
     eprintln!("Verus checked the proofs and all guarded production functions");
     Ok(())
 }
@@ -109,16 +109,19 @@ fn metadata(root: &Path) -> Result<serde_json::Value> {
 }
 
 /// The packages of `cargo metadata`'s answer that set
-/// `package.metadata.verus.verify`.  `cargo verus` builds any other
-/// package without checking it, so one that depends on `vstd`, which
-/// this workspace takes `verus!` from, is refused: its proofs would
-/// pass unread.
-fn verified(metadata: &serde_json::Value) -> Result<Vec<String>> {
-    let mut packages = Vec::new();
+/// `package.metadata.verus.verify`, and the crate that holds the proofs
+/// of each: its first target, the library if it has one.  `cargo verus`
+/// builds any other package without checking it, so one that depends on
+/// `vstd`, which this workspace takes `verus!` from, is refused: its
+/// proofs would pass unread.
+fn verified(metadata: &serde_json::Value) -> Result<(Vec<String>, Vec<String>)> {
+    let (mut packages, mut crates) = (Vec::new(), Vec::new());
     for package in metadata["packages"].as_array().into_iter().flatten() {
         let name = package["name"].as_str().context("a package has no name")?;
         if package["metadata"]["verus"]["verify"] == true {
             packages.push(name.to_owned());
+            let target = package["targets"][0]["name"].as_str();
+            crates.push(target.context("a package has no target")?.replace('-', "_"));
         } else {
             let mut dependencies = package["dependencies"].as_array().into_iter().flatten();
             ensure!(
@@ -127,7 +130,7 @@ fn verified(metadata: &serde_json::Value) -> Result<Vec<String>> {
             );
         }
     }
-    Ok(packages)
+    Ok((packages, crates))
 }
 
 /// This host's release asset and its SHA-256, as the release lists them.
@@ -207,13 +210,16 @@ mod tests {
             serde_json::json!({
                 "name": name,
                 "dependencies": [{ "name": dependency }],
+                "targets": [{ "name": format!("{name}-crate") }],
                 "metadata": { "verus": { "verify": verify } },
             })
         };
         let plain = serde_json::json!({ "name": "plain", "dependencies": [], "metadata": null });
         let checked = package("checked", "vstd", true);
         let metadata = serde_json::json!({ "packages": [plain, checked] });
-        assert_eq!(verified(&metadata).unwrap(), ["checked"]);
+        let (packages, crates) = verified(&metadata).unwrap();
+        assert_eq!(packages, ["checked"]);
+        assert_eq!(crates, ["checked_crate"]);
 
         let unread = package("unread", "vstd", false);
         let metadata = serde_json::json!({ "packages": [plain, checked, unread] });

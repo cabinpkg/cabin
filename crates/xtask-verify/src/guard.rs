@@ -193,7 +193,9 @@ pub fn reports(stdout: &[u8]) -> Result<Vec<Value>> {
         .context("invalid Verus JSON report")
 }
 
-pub fn check(required: &[String], output: &Output) -> Result<()> {
+/// Demand a verified production function from each of `crates`, and every
+/// `required` one.
+pub fn check(crates: &[String], required: &[String], output: &Output) -> Result<()> {
     ensure!(
         output.status.success(),
         "cargo-verus failed with {}",
@@ -226,6 +228,16 @@ pub fn check(required: &[String], output: &Output) -> Result<()> {
             }
         }
     }
+    // A report names its crate only in the paths of its functions.
+    let reported = checked
+        .iter()
+        .filter_map(|function| Some(function.split_once("::")?.0.to_owned()))
+        .collect::<Vec<_>>();
+    require(
+        crates,
+        &reported,
+        "Verus reported no production function of the crate",
+    )?;
     require(
         required,
         &checked,
@@ -370,20 +382,45 @@ guarded-modules = ['a/leaf']",
                 {"function":"a::helper", "mode:":"proof", "success":true}
             ]}]}}
         });
+        let crates = ["a".to_owned()];
         let names = ["a::decision".to_owned(), "a::helper".to_owned()];
         let mut output = Command::new("git")
             .arg("--invalid-option")
             .output()
             .unwrap();
         output.stdout = serde_json::to_vec(&report).unwrap();
-        assert!(check(&names[..1], &output).is_err());
+        assert!(check(&crates, &names[..1], &output).is_err());
         output.status = std::process::ExitStatus::default();
-        check(&names[..1], &output).unwrap();
-        assert!(check(&names, &output).is_err());
+        check(&crates, &names[..1], &output).unwrap();
+        assert!(check(&crates, &names, &output).is_err());
         report["verification-results"]["is-verifying-entire-crate"] = false.into();
         output.stdout = serde_json::to_vec(&report).unwrap();
-        assert!(check(&names[..1], &output).is_err());
+        assert!(check(&crates, &names[..1], &output).is_err());
         output.stdout.clear();
-        assert!(check(&names, &output).is_err());
+        assert!(check(&crates, &names, &output).is_err());
+    }
+
+    #[test]
+    fn each_crate_needs_its_own_report() {
+        let report = |function: &str| {
+            serde_json::json!({
+                "verification-results": {"success":true, "is-verifying-entire-crate":true},
+                "times-ms":{"smt":{"smt-run-module-times":[{"function-breakdown":[
+                    {"function":function, "mode:":"exec", "success":true}
+                ]}]}}
+            })
+            .to_string()
+        };
+        let crates = ["guarded".to_owned(), "not_guarded".to_owned()];
+        let required = ["guarded::decision".to_owned()];
+        let mut output = Output {
+            status: std::process::ExitStatus::default(),
+            stdout: report("guarded::decision").into_bytes(),
+            stderr: Vec::new(),
+        };
+        let error = check(&crates, &required, &output).unwrap_err();
+        assert!(error.to_string().contains("`not_guarded`"), "{error}");
+        output.stdout.extend(report("not_guarded::helper").bytes());
+        check(&crates, &required, &output).unwrap();
     }
 }
