@@ -1,7 +1,7 @@
 //! `import std;` with `cl.exe` and Microsoft's STL.
 use std::fmt::Write as _;
 
-use super::cxx_modules::{module_cabin, msvc_modules, write};
+use super::cxx_modules::{module_cabin, msvc_at_least, msvc_modules, write};
 use super::*;
 
 // The warning flags also turn the compiler's report of a module built with
@@ -165,7 +165,7 @@ export API int number() { return std::vector<int>{stored()}.front(); }
 
     // An older `cl.exe` would only warn about the flag and compile as C++14.
     write(dir, "cabin.toml", &MANIFEST.replace("c++20", "c++23"));
-    if msvc_modules(52) {
+    if msvc_at_least(52) {
         let println = MAIN.replace(
             "int main() {",
             "int main() { std::println(\"C++{}\", __cplusplus);",
