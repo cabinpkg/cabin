@@ -858,16 +858,18 @@ pub fn request_device_authorization(
 /// (`POST <github>/login/oauth/access_token`, grant type
 /// `urn:ietf:params:oauth:grant-type:device_code`) until the user
 /// approves or the flow ends: `authorization_pending` keeps polling
-/// at the current interval, `slow_down` adds five seconds to it, and
-/// `expired_token` / `access_denied` end the flow with an actionable
-/// error.  `sleep` runs before every poll (tests inject a recorder);
-/// the loop gives up before the next poll once the slept time - or
-/// the real elapsed time, since slow responses consume lifetime no
-/// sleep accounts for - exceeds the device code's own lifetime, so a
-/// server that answers pending forever (or slowly) cannot hang the
-/// login.  A token the server does grant is still accepted: GitHub
-/// is the authority on the code's real lifetime.  The slept-time leg
-/// keeps the bound deterministic under the tests' no-op sleep.
+/// at the current interval, `slow_down` adds five seconds to it, as
+/// does a poll without an answer from GitHub itself (a dropped
+/// connection, a server error), and `expired_token` / `access_denied`
+/// end the flow with an actionable error.  `sleep` runs before every
+/// poll (tests inject a recorder); the loop gives up before the next
+/// poll once the slept time - or the real elapsed time, since slow
+/// responses consume lifetime no sleep accounts for - exceeds the
+/// device code's own lifetime, so a server that answers pending
+/// forever (or slowly) cannot hang the login.  A token the server does
+/// grant is still accepted: GitHub is the authority on the code's real
+/// lifetime.  The slept-time leg keeps the bound deterministic under
+/// the tests' no-op sleep.
 ///
 /// The returned GitHub access token is a secret: callers use it for
 /// exactly one [`exchange_login_session`] call and drop it - never
@@ -878,8 +880,7 @@ pub fn request_device_authorization(
 ///
 /// # Errors
 /// Returns [`RegistryApiError::GithubDeviceFlow`] naming the terminal
-/// outcome (expired, denied, transport failure, or an unexpected
-/// answer).
+/// outcome (expired, denied, or an unexpected answer).
 pub fn poll_device_token(
     github_url: &str,
     client_id: &str,
@@ -905,21 +906,32 @@ pub fn poll_device_token(
     let mut interval_secs = authorization.interval_secs.max(1);
     let mut slept_secs = 0u64;
     let started = std::time::Instant::now();
+    // Why the last poll got no answer.
+    let mut unanswered: Option<String> = None;
     loop {
         sleep(Duration::from_secs(interval_secs));
         slept_secs += interval_secs;
         if slept_secs > authorization.expires_in_secs
             || started.elapsed().as_secs() > authorization.expires_in_secs
         {
-            return Err(RegistryApiError::GithubDeviceFlow {
-                message: "the device code expired before the login was approved; run `cabin \
-                          login` again"
+            let message = match unanswered {
+                Some(cause) => format!(
+                    "the device code expired and the last poll of GitHub failed ({cause}); run \
+                     `cabin login` again"
+                ),
+                None => "the device code expired before the login was approved; run `cabin \
+                         login` again"
                     .to_owned(),
-            });
+            };
+            return Err(RegistryApiError::GithubDeviceFlow { message });
         }
         // GitHub signals the flow's own outcomes in the body under
-        // varying HTTP statuses, so a status error still carries the
-        // answer; only transport failures have no body to read.
+        // varying HTTP statuses, so a client error still carries the
+        // answer.  A server error or a failed connection says nothing
+        // about the login, and RFC 8628 asks to slow down after a
+        // timeout.  Verus has no model of the types of `ureq` and
+        // `serde_json`, which this and the next decision are made on;
+        // `poll_device_token_outlasts_a_failed_poll` covers it.
         let response = match agent
             .request("POST", &url)
             .set("Accept", "application/json")
@@ -928,18 +940,28 @@ pub fn poll_device_token(
                 ("device_code", &authorization.device_code),
                 ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
             ]) {
+            Err(err @ (ureq::Error::Status(500.., _) | ureq::Error::Transport(_))) => {
+                unanswered = Some(err.to_string());
+                interval_secs += 5;
+                continue;
+            }
             Ok(response) | Err(ureq::Error::Status(_, response)) => response,
-            Err(ureq::Error::Transport(transport)) => {
+        };
+        let body = response.into_reader().take(MAX_ERROR_BODY_BYTES as u64);
+        let parsed: DeviceTokenResponse = match serde_json::from_reader(body) {
+            Ok(parsed) => parsed,
+            Err(err) if err.is_io() => {
+                unanswered = Some(err.to_string());
+                interval_secs += 5;
+                continue;
+            }
+            Err(_) => {
                 return Err(RegistryApiError::GithubDeviceFlow {
-                    message: transport.to_string(),
+                    message: "GitHub's token response was not the expected JSON".to_owned(),
                 });
             }
         };
-        let parsed: DeviceTokenResponse =
-            serde_json::from_reader(response.into_reader().take(MAX_ERROR_BODY_BYTES as u64))
-                .map_err(|_| RegistryApiError::GithubDeviceFlow {
-                    message: "GitHub's token response was not the expected JSON".to_owned(),
-                })?;
+        unanswered = None;
         match (parsed.access_token, parsed.error.as_deref()) {
             // A token the server grants is accepted even when the
             // local deadline lapsed mid-poll: GitHub owns the device
@@ -1335,6 +1357,7 @@ pub enum RegistryApiError {
 mod tests {
     use super::*;
     use std::assert_matches;
+    use std::io::Write as _;
     use std::sync::Arc;
     use std::sync::mpsc;
     use std::thread::JoinHandle;
@@ -2789,6 +2812,55 @@ mod tests {
               grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code"
                 .as_slice()
         );
+    }
+
+    /// A poll that gets a gateway's error page or no answer at all does
+    /// not end the login, but an answer that is not GitHub's does.
+    #[test]
+    fn poll_device_token_outlasts_a_failed_poll() {
+        let page = "<html>Bad Gateway</html>".to_owned();
+        let granted = (200, r#"{"access_token":"gho_secret1"}"#.to_owned());
+        let mock = MockApi::respond_with_script(vec![(502, page.clone()), granted.clone()], &[]);
+        let mut slept = Vec::new();
+        let token = poll_device_token(&mock.url, "Ov23xTest", &authorization(5, 900), |pause| {
+            slept.push(pause.as_secs());
+        });
+        assert_eq!(token.unwrap(), "gho_secret1");
+        assert_eq!(slept, vec![5, 10]);
+
+        // One connection closes without an answer, one within it.
+        for answer in ["", "HTTP/1.1 200 OK\r\nContent-Length: 33\r\n\r\n{"] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let granted = granted.1.clone();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.write_all(answer.as_bytes()).unwrap();
+                stream.shutdown(std::net::Shutdown::Write).unwrap();
+                // Closing with unread input would reset the connection.
+                std::io::copy(&mut stream, &mut std::io::sink()).unwrap();
+                drop(stream);
+                let server = tiny_http::Server::from_listener(listener, None).unwrap();
+                let response = tiny_http::Response::from_string(granted);
+                server.recv().unwrap().respond(response).unwrap();
+            });
+            let token = poll_device_token(&url, "Ov23xTest", &authorization(5, 900), |_| {});
+            assert_eq!(token.unwrap(), "gho_secret1", "{answer}");
+            server.join().unwrap();
+        }
+
+        // A lasting outage is not blamed on the user.
+        let mock = MockApi::respond_with(502, page.clone());
+        let err =
+            poll_device_token(&mock.url, "Ov23xTest", &authorization(5, 12), |_| {}).unwrap_err();
+        assert!(err.to_string().contains("502"), "{err}");
+
+        for status in [200, 404] {
+            let mock = MockApi::respond_with(status, page.clone());
+            let err = poll_device_token(&mock.url, "Ov23xTest", &authorization(5, 900), |_| {})
+                .unwrap_err();
+            assert!(err.to_string().contains("not the expected JSON"), "{err}");
+        }
     }
 
     /// The two terminal refusals end the flow with actionable
