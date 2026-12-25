@@ -219,17 +219,6 @@ a token and treats a `503` with `registry_over_budget` as the signal
 `writes_blocked` shows in the alert mail and in
 `cargo registry-diagnose`).
 
-The catalog is composed in one piece, from at most 8 MiB of metadata
-(`documents::MAX_CATALOG_METADATA_BYTES`). Over that, `/catalog.json`
-fails, the publish pass completes no change, and the
-stalled-publication alert arrives; the Worker's log names the size.
-The package documents the Worker answers with are not affected. Those
-in the INDEX bucket still get new versions, but once 100 packages have
-an open change, a yank in a further one does not reach its document
-there: act soon. Yanked versions do not count, so yanking large ones
-brings the catalog back. Otherwise compose it in parts, or raise the
-limit after measuring.
-
 ### Secrets and provisioning
 
 `wrangler.jsonc` names the Worker secrets and what each is for. Put one
@@ -433,6 +422,25 @@ the next pass try again:
 node_modules/.bin/wrangler d1 execute DB --remote --command \
   "UPDATE alerts SET attempts = 0 WHERE attempts >= 4"
 ```
+
+#### The catalog's size
+
+The catalog is composed in one piece, from at most 8 MiB of metadata
+(`documents::MAX_CATALOG_METADATA_BYTES`). Over that, `/catalog.json`
+fails, the publish pass completes no change, and the
+stalled-publication alert arrives; the Worker's log names the size.
+Search goes on answering from the last stored catalog, without what
+changed since. The package documents the Worker answers with are not
+affected. Those in the INDEX bucket still get new versions, but once 100
+packages have an open change, a yank in a further one does not reach its
+document there: act soon.
+
+Yanked versions do not count, so yanking large ones, which takes a member
+of their scope, brings the catalog back with the next pass. Otherwise
+compose it in parts, or raise the limit after measuring. Both need a
+change to search too: it reads one stored document, and answers `503`
+once that is over its own limit (`search::MAX_CATALOG_BYTES`), of which
+no alert tells.
 
 #### Verification
 
@@ -666,4 +674,5 @@ These are accepted risks.
 - The catalog: search answers `503` while INDEX has no `catalog.json`,
   except where a Worker still holds a copy, and the log says that the
   stored catalog is missing. The publish pass stores it only along with a
-  changed package, so yank any version and un-yank it.
+  changed package, so yank any version and un-yank it. That does nothing
+  while the metadata is over the limit ("The catalog's size").
