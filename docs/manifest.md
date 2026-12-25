@@ -592,6 +592,14 @@ Visibility decides which compiles see a dependency's consumer interface - its `i
 - a **public** edge applies it there too and re-exports it to that target's consumers, and theirs,
   as long as the chain of edges stays public.
 
+In a target with both C and C++ sources, a library that is not for one of the languages (its
+interface standard for it is `"none"`, or it is a C++ library that declares no C interface) is
+visible to the sources in the other language only
+([details](language-standards.md#post-resolution-compatibility-errors)).  This lets C++ sources use a
+C++ library while a C or Objective-C source beside them compiles without its `include-dirs` and
+`interface-defines`. [Assembly sources](targets.md#assembly-sources) see every dependency, as does
+every source over an edge with [`ignore-interface-standard`](#ignore-interface-standard).
+
 So with `app -> net -> util` above, `app` compiles against `net`'s interface but not `util`'s,
 while `fmt`'s reaches `app` through the public edge.  Linking ignores visibility: every library in
 the dependency closure joins the final link of each executable that depends on it, private edges

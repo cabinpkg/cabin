@@ -87,7 +87,7 @@ pub enum CollateError {
     },
 
     #[error(
-        "`{source_file}` imports the module `{module}` of `{provider}`, which `{target}` reaches only through another target's private dependency; name `{provider}` in the `deps` of `{target}`"
+        "`{source_file}` imports the module `{module}` of `{provider}`, which `{target}` reaches only through another target's private dependency or a library that C++ cannot use; name `{provider}` in the `deps` of `{target}`"
     )]
     NotVisible {
         source_file: String,

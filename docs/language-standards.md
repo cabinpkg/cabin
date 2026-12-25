@@ -262,7 +262,7 @@ any Ninja file is written:
   package-level *interface* standard for it.  A package-level *implementation* default alone never
   creates relevance - a pure-C library whose package declares no C++ interface standard imposes
   no C++ requirement on C++ consumers.
-- The check applies only to languages the consumer compiles.
+- The check applies only to languages the consumer compiles and whose sources see the dependency.
 
 Because an omitted interface standard defaults to the effective implementation standard, a library
 declaring `cxx-standard = "c++20"` and nothing else implicitly requires C++20 from consumers;
@@ -308,18 +308,19 @@ for that target. The installed library's paths stay out of the fingerprint.
 ## Metadata
 
 `cabin metadata` reports the effective standards with provenance inside each declaring package's
-`configuration` block, and `cabin explain build-config <package>` renders the same shape:
+`configuration` block, and `cabin explain build-config <package> --format json` renders the same
+shape, here for a library `codec` with C and C++ sources:
 
 ```json
 "language": {
   "c":   { "standard": "c11",   "source": "package" },
   "cxx": { "standard": "c++17", "source": "package" },
   "targets": {
-    "core": {
+    "codec": {
       "c":   { "standard": "c11",   "source": "package" },
       "cxx": { "standard": "c++20", "source": "target" },
       "interface_c":   { "requirement": { "min": "c11" },                    "source": "compile-standard" },
-      "interface_cxx": { "requirement": { "min": "c++11", "max": "c++14" }, "source": "target" },
+      "interface_cxx": { "requirement": { "min": "c++11", "max": "c++20" }, "source": "target" },
       "gnu_extensions": true
     }
   }
@@ -328,11 +329,12 @@ for that target. The installed library's paths stay out of the fingerprint.
 
 Sources are `package` / `target` / `workspace`, plus `compile-standard` for an interface value
 defaulted from the effective implementation standard.  A language with no declaration anywhere
-reports no entry at all - there is no built-in default.  A workspace-inherited value reports
-`"source": "workspace"` - for implementation standards and for package-level inherited interface
-standards alike.  `interface_*` keys appear only on `library` / `shared-library` / `header-only` targets; their
-`requirement` is the `{ min, max }` pair (an explicit `"none"` reports as the string `"none"`),
-with `max` present exactly when the requirement is bounded.  `gnu_extensions` is the target's
+reports no entry at all - there is no built-in default - and neither does the C interface that a C++
+library leaves undeclared.  A workspace-inherited value reports `"source": "workspace"` - for
+implementation standards and for package-level inherited interface standards alike.  `interface_*`
+keys appear only on `library` / `shared-library` / `header-only` targets; their `requirement` is the
+`{ min, max }` pair (an explicit `"none"` reports as the string `"none"`), with `max` present
+exactly when the requirement is bounded.  `gnu_extensions` is the target's
 effective value as declared - `true` or `"if-available"` - and is omitted when `false`.
 `import_std` appears only on targets that enable it. The block
 is deterministic and additive to the stable metadata contract.
@@ -379,6 +381,15 @@ target level.  A target's effective requirement intersects its own requirement w
 requirements of the targets it depends on over public edges; private edges do not propagate.  Each
 edge is checked for every language the consuming target compiles, at that target's effective
 implementation standard, so a header-only consumer's own edges are never checked.
+
+A target that compiles both C and C++ can use a library whose own requirement accepts no consumer
+standard in one of the two.  Only its sources in the other language see that library's headers, and
+the edge is checked for that language alone (see [Edge visibility](manifest.md#edge-visibility)).
+A target that compiles only the language left out gets the error, and so does one whose dependency
+offers its headers to a language but re-exports a library that does not.  Declare `"none"` on such a
+dependency if its public headers are for the other language only.  The languages a target compiles
+are those of the sources its manifest lists, on every platform: a source listed only for another
+platform counts, and one that a build script generates does not.
 
 Any violation fails the command with exit code 1 after all diagnostics have rendered.  Each error
 renders the provenance chain with manifest `path:line` references - for example:
@@ -457,7 +468,8 @@ The workspace consumer standard used for the check is the Cargo-style approximat
 the minimum effective implementation standard declared across workspace member targets.  A
 candidate version's requirement is the intersection of every row of its index
 [`standards`](package-index.md#standard-metadata) table, so a stricter target the workspace never
-links can still hold a version back.  A locked version that still satisfies the version requirement
+links can still hold a version back, and so can a language whose sources would not see the
+dependency.  A locked version that still satisfies the version requirement
 is kept regardless of standards.  When no version in range is compatible, the
 newest is selected and the report names its unmet requirement.
 Preference is an ordering heuristic, never a hard constraint - it never introduces a resolution

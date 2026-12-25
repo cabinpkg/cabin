@@ -289,6 +289,60 @@ pub(super) fn first_module(sources: &[PreparedSource]) -> (module: Option<&Prepa
     })
 }
 
+/// Whether a source is in one of the languages asked for: C, C++.
+pub(super) open spec fn reads(source: PreparedSource, (c, cxx): (bool, bool)) -> bool {
+    match source.language { SourceLanguage::C => c, SourceLanguage::Cxx => cxx }
+}
+
+/// The source, among those in the languages asked for, whose compile a
+/// definition conflict is recorded against: a module source, which
+/// survives checking a dependency, or else the first one.
+pub(super) fn conflict_source(sources: &[PreparedSource], languages: (bool, bool)) -> (found: Option<
+    &PreparedSource,
+>)
+    ensures
+        match found {
+            None => forall|i: int| 0 <= i < sources@.len() ==> !reads(#[trigger] sources@[i], languages),
+            Some(source) => exists|i: int| {
+                &&& 0 <= i < sources@.len()
+                &&& #[trigger] sources@[i] == *source
+                &&& reads(*source, languages)
+                &&& forall|j: int| 0 <= j < (if source.importable { i } else { sources@.len() as int })
+                    ==> !(reads(#[trigger] sources@[j], languages) && sources@[j].importable)
+                &&& !source.importable ==> forall|j: int| 0 <= j < i ==> !reads(#[trigger] sources@[j], languages)
+            },
+        },
+{
+    let mut first: Option<&PreparedSource> = None;
+    for source in it: sources
+        invariant
+            forall|j: int| 0 <= j < it.index() ==> !(reads(#[trigger] sources@[j], languages)
+                && sources@[j].importable),
+            match first {
+                None => forall|j: int| 0 <= j < it.index() ==> !reads(#[trigger] sources@[j], languages),
+                Some(source) => exists|i: int| {
+                    &&& 0 <= i < it.index()
+                    &&& #[trigger] sources@[i] == *source
+                    &&& reads(*source, languages) && !source.importable
+                    &&& forall|j: int| 0 <= j < i ==> !reads(#[trigger] sources@[j], languages)
+                },
+            },
+    {
+        assert(sources@[it.index() as int] == *source);
+        let asked = match source.language {
+            SourceLanguage::C => languages.0,
+            SourceLanguage::Cxx => languages.1,
+        };
+        if asked && source.importable {
+            return Some(source);
+        }
+        if asked && first.is_none() {
+            first = Some(source);
+        }
+    }
+    first
+}
+
 /// None refuses a module source below C++20. A target's own
 /// interfaces and those of its dependencies trigger C++ scans, but no
 /// compiler imports a C++ module into Objective-C++.

@@ -979,6 +979,70 @@ pub struct ConsumerStandards {
     pub cxx: Option<CxxStandard>,
 }
 
+/// Which languages a dependency offers its headers to: those its own
+/// requirement (D9) is not `forbidden` for.  What it re-exports does not
+/// count: a library offered to C whose headers include one that is not
+/// contradicts itself, and D13 reports that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verus_verify]
+pub struct Offered {
+    pub c: bool,
+    pub cxx: bool,
+}
+
+#[must_use]
+#[verus_spec(offered =>
+    ensures
+        forall|r: Requirement<CStandard>| #[trigger] interface_rule(
+            dependency.kind, dependency.decl_c, dependency.impl_c, Requirement::Forbidden, r,
+        ) ==> offered.c == !(r is Forbidden),
+        forall|r: Requirement<CxxStandard>| #[trigger] interface_rule(
+            dependency.kind, dependency.decl_cxx, dependency.impl_cxx, Requirement::Unconstrained, r,
+        ) ==> offered.cxx == !(r is Forbidden),
+)]
+pub fn offered(dependency: &DependencyAttributes) -> Offered {
+    Offered {
+        c: !matches!(req_of_c(dependency), Requirement::Forbidden),
+        cxx: !matches!(req_of_cxx(dependency), Requirement::Forbidden),
+    }
+}
+
+/// The language of a consumer that an edge leaves out.  A consumer that
+/// compiles both languages can use a dependency offered to one of them:
+/// D13 checks the edge for that one, and the compiles of the other must
+/// not see the dependency.  An edge never loses the only language it
+/// could be checked for.
+#[must_use]
+#[verus_spec(language =>
+    ensures
+        match language {
+            Some(SourceLanguage::C) => compiles_c && compiles_cxx && !offered.c && offered.cxx,
+            Some(SourceLanguage::Cxx) => compiles_c && compiles_cxx && offered.c && !offered.cxx,
+            None => !(compiles_c && compiles_cxx) || offered.c == offered.cxx,
+        },
+)]
+pub fn left_out(compiles_c: bool, compiles_cxx: bool, offered: Offered) -> Option<SourceLanguage> {
+    match (offered.c, offered.cxx) {
+        (false, true) if compiles_c && compiles_cxx => Some(SourceLanguage::C),
+        (true, false) if compiles_c && compiles_cxx => Some(SourceLanguage::Cxx),
+        _ => None,
+    }
+}
+
+/// Whether an edge that leaves out `left_out` shows its dependency to a
+/// source in `language`, `None` for assembly.  D13 checks the edge for
+/// just the languages that see it, so none of those the consumer's
+/// manifest lists sources in sees headers unchecked.
+#[must_use]
+#[verus_spec(seen => ensures seen == (left_out is None || language != left_out))]
+pub fn sees(language: Option<SourceLanguage>, left_out: Option<SourceLanguage>) -> bool {
+    !matches!(
+        (language, left_out),
+        (Some(SourceLanguage::C), Some(SourceLanguage::C))
+            | (Some(SourceLanguage::Cxx), Some(SourceLanguage::Cxx))
+    )
+}
+
 /// The `[resolver] incompatible-standards` preference knob.
 ///
 /// The value vocabulary is deliberately identical to Cargo's
@@ -1071,9 +1135,10 @@ pub struct EffectiveRequirements {
 /// D13: edge compatibility - the conjunction, over every
 /// language the consumer compiles, of `satisfies(c, L, R_L(d))`.
 /// Languages the consumer does not compile impose nothing, so a
-/// header-only consumer (empty `langs(c)`) is compatible vacuously;
-/// the edge's own public/private classification does not appear in
-/// the condition.
+/// header-only consumer (empty `langs(c)`) is compatible vacuously.
+/// The caller leaves out of `consumer` a language that [`left_out`]
+/// takes off the edge.  The edge's own public/private classification
+/// does not appear in the condition.
 #[must_use]
 #[verus_spec(compatible =>
     ensures
@@ -1790,7 +1855,10 @@ mod tests {
         };
         assert!(edge_compatible(cxx_only, w_requirements));
         // The strict opposite direction: a compiled C++ library
-        // without `interface-c-standard` fails at every C level.
+        // without `interface-c-standard` fails at every C level.  The
+        // planner takes C off this edge before it asks ([`left_out`]);
+        // the resolver, which prefers a version that both languages can
+        // use, does not.
         let v = cxx_attrs(DependencyKind::Compiled, None, Some(CxxStandard::Cxx20));
         let v_requirements = EffectiveRequirements {
             c: req_of_c(&v),

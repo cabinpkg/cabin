@@ -484,7 +484,7 @@ fn a_module_of_a_private_dependency_is_not_importable() {
             .assert()
             .failure()
             .stdout(predicate::str::contains(
-                "imports the module `base` of `base:base`, which `greet:app` reaches only through another target's private dependency; name `base:base` in the `deps` of `greet:app`",
+                "imports the module `base` of `base:base`, which `greet:app` reaches only through another target's private dependency or a library that C++ cannot use; name `base:base` in the `deps` of `greet:app`",
             ));
     }
 }

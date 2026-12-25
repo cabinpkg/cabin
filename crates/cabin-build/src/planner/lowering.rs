@@ -8,6 +8,7 @@ mod walk;
 use crate::ModuleExport;
 use crate::error::BuildError;
 use crate::{CompileCommand, LibraryExport, PlannedStandardError, StandardViolation};
+use cabin_core::standard_compatibility::sees;
 use cabin_core::{ResolvedToolchain, SourceLanguage, Target, TargetKind, macro_name};
 #[cfg(verus_only)]
 use cabin_driver::lower::{compile_argv_words, compile_lowerable, words};
@@ -25,9 +26,11 @@ use vstd::prelude::*;
 #[cfg(verus_only)]
 use vstd::std_specs::hash::{hash_map_get_ensures, hash_map_insert_ensures};
 
+use super::compile::{ByReader, Interface};
+use super::sources::conflict_source;
 use super::{
-    PlanRequest, SystemTargetInterface, TargetDepEdge, TargetId, find_target, format_target_id,
-    lookup_target, settings,
+    PlanRequest, PreparedAssembly, PreparedSource, SystemTargetInterface, TargetDepEdge, TargetId,
+    find_target, format_target_id, lookup_target, settings,
 };
 
 /// Resolve one declared `deps` entry into a graph edge.  The alias
@@ -43,9 +46,11 @@ pub(super) fn resolve_target_dep_edge(
     req: &PlanRequest<'_>,
 ) -> Result<TargetDepEdge, BuildError> {
     let to = resolve_target_dep(&decl.reference, consumer, dev_deps_visible, req)?;
+    let left_out = crate::standard_compat::left_out(consumer, &to, req)?;
     Ok(TargetDepEdge {
         to,
         public: decl.public,
+        left_out,
     })
 }
 
@@ -250,26 +255,6 @@ pub(super) fn topo_sort_targets(
 // internal: include dir + link lib collection
 // ---------------------------------------------------------------------------
 
-/// What one target's compiles receive: its own include dirs plus the
-/// consumer interfaces of the dependency targets it sees.
-pub(super) struct CollectedInterface {
-    /// The target's own include dirs plus those contributed by
-    /// local dependency targets - code the user owns.
-    pub(super) user: Vec<Utf8PathBuf>,
-    /// Include dirs contributed by third-party dependency targets:
-    /// extracted registry packages.  Their headers are upstream code
-    /// the user cannot fix, so compiles mark them as system search
-    /// paths.
-    pub(super) system: Vec<Utf8PathBuf>,
-    /// The visible dependencies' `interface-defines`, in visit order.
-    pub(super) defines: Vec<String>,
-    /// The visible system-supplied targets' compile arguments, in
-    /// visit order.
-    pub(super) args: Vec<String>,
-    /// The visible library-like dependency targets, in visit order.
-    pub(super) visible: Vec<TargetId>,
-}
-
 /// Collect the consumer interface `start` compiles against: each
 /// direct dependency's, plus what that dependency re-exports through
 /// public edges, transitively.  A private edge's own dependencies stay
@@ -277,6 +262,8 @@ pub(super) struct CollectedInterface {
 /// compare and hash by value, as it asks.  It does not prove the order:
 /// the last-declared dependency comes first, the include search order
 /// Cabin has always emitted.
+/// `reader` is the language of the sources it is for, or `None` for those
+/// that see every dependency.
 /// Two visible dependencies whose `interface-defines`, of the manifest or
 /// of a build script, define one macro differently are recorded
 /// against `object`, one of `start`'s compiles, which the `cabin check`
@@ -288,13 +275,14 @@ pub(super) fn collect_interface(
     include_dirs: &[Utf8PathBuf],
     resolved: &HashMap<TargetId, Vec<TargetDepEdge>>,
     req: &PlanRequest<'_>,
+    reader: Option<SourceLanguage>,
     object: &Utf8Path,
     violations: &mut Vec<StandardViolation>,
-) -> Result<CollectedInterface, BuildError> {
+) -> Result<Interface, BuildError> {
     let graph = req.graph;
     let manifest_dir = promote_dir(&graph.packages[start.0].manifest_dir)?;
     let reported = |tid: &TargetId| req.build_script_outputs.get(tid).into_iter();
-    let mut collected = CollectedInterface {
+    let mut collected = Interface {
         user: include_dirs
             .iter()
             .map(|d| manifest_dir.join(d))
@@ -307,7 +295,10 @@ pub(super) fn collect_interface(
     };
     let visits = interface::visit(start, |tid| {
         let edges = resolved.get(tid).into_iter().flatten();
-        edges.map(|edge| (&edge.to, edge.public)).collect()
+        edges
+            .filter(|edge| tid != start || sees(reader, edge.left_out))
+            .map(|edge| (&edge.to, edge.public))
+            .collect()
     });
     // Each visited target and the target it was reached through, for
     // the paths a conflicting definition names.
@@ -403,6 +394,58 @@ pub(super) fn collect_interface(
         }
     }
     Ok(collected)
+}
+
+/// The interfaces the sources of `start` compile against, one for a
+/// language that an edge leaves out.  A definition conflict in one of
+/// these interfaces is recorded against one compile that reads it, that of
+/// a module source if there is one: the `cabin check` rewrite keeps a
+/// conflict only with its compile, and of a dependency it keeps only the
+/// compiles of module sources.
+pub(super) fn collect_interfaces(
+    start: &TargetId,
+    include_dirs: &[Utf8PathBuf],
+    (prepared, assembly): (&[PreparedSource], &[PreparedAssembly]),
+    resolved: &HashMap<TargetId, Vec<TargetDepEdge>>,
+    req: &PlanRequest<'_>,
+    violations: &mut Vec<StandardViolation>,
+) -> Result<ByReader<Interface>, BuildError> {
+    let narrowed = |language: SourceLanguage| {
+        let mut edges = resolved.get(start).into_iter().flatten();
+        edges.any(|edge| !sees(Some(language), edge.left_out))
+    };
+    let mut collect = |reader: Option<SourceLanguage>| -> Result<Interface, BuildError> {
+        let reads = |language| reader.map_or(!narrowed(language), |reader| reader == language);
+        let languages = (reads(SourceLanguage::C), reads(SourceLanguage::Cxx));
+        let object = conflict_source(prepared, languages)
+            .map(|source| &source.object)
+            .or(assembly.first().map(|source| &source.object));
+        let mut met = Vec::new();
+        let interface = collect_interface(
+            start,
+            include_dirs,
+            resolved,
+            req,
+            reader,
+            object.map_or(Utf8Path::new(""), |object| object),
+            &mut met,
+        )?;
+        if object.is_some() {
+            violations.append(&mut met);
+        }
+        Ok(interface)
+    };
+    let mut of = |language| {
+        narrowed(language)
+            .then(|| collect(Some(language)))
+            .transpose()
+    };
+    let (c, cxx) = (of(SourceLanguage::C)?, of(SourceLanguage::Cxx)?);
+    Ok(ByReader {
+        all: collect(None)?,
+        c,
+        cxx,
+    })
 }
 
 /// Every node reachable from `roots`, each before the nodes it
@@ -942,7 +985,7 @@ verus! {
 /// hasher assumptions as `visible_providers` below.
 pub(super) fn record_provider(
     tables: &mut HashMap<TargetId, ModuleExport>, id: TargetId,
-    module: Option<&super::PreparedSource>, provider: ModuleExport,
+    module: Option<&PreparedSource>, provider: ModuleExport,
 )
     ensures if module.is_some() {
         exists|previous| #[trigger] hash_map_insert_ensures(
@@ -1035,6 +1078,7 @@ pub(super) fn library_export(
     let edge = TargetDepEdge {
         to: tid.clone(),
         public: false,
+        left_out: None,
     };
     resolved.insert(dependent.clone(), vec![edge]);
     let mut conflicts = Vec::new();
@@ -1043,6 +1087,7 @@ pub(super) fn library_export(
         &[],
         &resolved,
         req,
+        None,
         Utf8Path::new(""),
         &mut conflicts,
     )?;

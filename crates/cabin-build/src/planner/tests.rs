@@ -2400,6 +2400,7 @@ fn dep_edge_visibility_survives_bare_dep_resolution() {
         TargetDepEdge {
             to: (0, "greet".to_owned()),
             public: true,
+            left_out: None,
         }
     );
 }
@@ -2419,6 +2420,7 @@ fn dep_edge_visibility_attaches_to_qualified_and_local_references() {
         TargetDepEdge {
             to: (0, "extras".to_owned()),
             public: true,
+            left_out: None,
         }
     );
     // Same-package bare name.
@@ -2432,6 +2434,7 @@ fn dep_edge_visibility_attaches_to_qualified_and_local_references() {
         TargetDepEdge {
             to: (1, "core".to_owned()),
             public: true,
+            left_out: None,
         }
     );
 }
@@ -2768,15 +2771,36 @@ fn check_prunes_a_dependency_definition_conflict() {
     mid.sources.push(Utf8PathBuf::from("src/m.cppm"));
     let cxx20 = cabin_core::StandardDeclaration::Declared(cabin_core::CxxStandard::Cxx20);
     mid.language.cxx_standard = Some(cxx20);
-    let mut req = plan_request(&graph, &tc, "/abs/build");
-    req.modules = Ok(cabin_driver::ModuleSupport {
-        format: cabin_driver::ModuleFormat::Clang,
-        scanner: None,
-        scan_compiler: None,
-    });
-    let bg = plan(&req).unwrap();
-    let checked = crate::into_check_graph(bg, &[PathBuf::from("/abs/build/dev/packages/top")]);
-    crate::validate_planned_standards(&checked).unwrap_err();
+    let checked = |graph: &PackageGraph| {
+        let mut req = plan_request(graph, &tc, "/abs/build");
+        req.modules = Ok(cabin_driver::ModuleSupport {
+            format: cabin_driver::ModuleFormat::Clang,
+            scanner: None,
+            scan_compiler: None,
+        });
+        let bg = plan(&req).unwrap();
+        crate::validate_planned_standards(&bg).unwrap_err();
+        let checked = crate::into_check_graph(bg, &[PathBuf::from("/abs/build/dev/packages/top")]);
+        crate::validate_planned_standards(&checked)
+    };
+    checked(&graph).unwrap_err();
+
+    // But not its C source, which alone sees libraries that are not
+    // offered to C++; the module alone sees those not offered to C.
+    for (source, seen_by_module) in [("src/lib.c", false), ("src/lib.cc", true)] {
+        let mut graph = graph.clone();
+        for library in &mut graph.packages[..2] {
+            let library = &mut library.package.targets[0];
+            library.sources = vec![source.into()];
+            library.language.cxx_standard = Some(cxx20);
+            if !seen_by_module {
+                library.language.interface_cxx_standard = Some(StandardDeclaration::Declared(
+                    cabin_core::InterfaceRequirement::None,
+                ));
+            }
+        }
+        assert_eq!(checked(&graph).is_err(), seen_by_module, "{source}");
+    }
 
     // The private provider keeps the C++ mode of an otherwise
     // pruned dependency even without a user-authored module.
@@ -6839,6 +6863,233 @@ fn standard_compat_reports_strict_cxx_to_c_default() {
     assert_eq!(w.language, SourceLanguage::C);
     assert_eq!(w.requirement, EdgeRequirement::Forbidden);
     assert_eq!(w.origin, RequirementOrigin::CrossLanguageDefault);
+}
+
+/// `app`, whose target compiles `sources`, depending on `c` (offered to C
+/// only), on `cxx` (offered to C++ only) and on `again`, which offers its
+/// own headers to both and depends on `c` over a public edge.  Each defines
+/// a macro for its consumers and has a folder of headers.
+fn split_graph(sources: &[&str], deps: &[&str], defines: [&str; 2]) -> PackageGraph {
+    use cabin_core::InterfaceRequirement::None as NotOffered;
+    let library = |name: &str, source: &str, define: &str, deps: &[cabin_core::TargetDep]| {
+        let mut lib = target_with_includes(name, TargetKind::Library, &[source], &["include"], &[]);
+        lib.interface_defines = vec![define.to_owned()];
+        lib.deps = deps.to_vec();
+        lib
+    };
+    let mut c = library("c", "src/c.c", defines[0], &[]);
+    c.language.interface_cxx_standard = Some(StandardDeclaration::Declared(NotOffered));
+    let mut cxx = library("cxx", "src/cxx.cc", defines[1], &[]);
+    cxx.language.interface_c_standard = Some(StandardDeclaration::Declared(NotOffered));
+    let public = cabin_core::TargetDep {
+        reference: "c".to_owned(),
+        public: true,
+    };
+    let again = library("again", "src/again.c", "AGAIN", &[public]);
+    let app = target("app", TargetKind::Executable, sources, deps);
+    let package = Package::new(
+        pkg_name("app"),
+        version(),
+        vec![c, cxx, again, app],
+        Vec::new(),
+    );
+    single_package_graph(package.unwrap(), "/abs/app")
+}
+
+/// A target of both languages uses a library offered to one of them: that
+/// language's compiles see it, the other's do not, and assembly sees every
+/// library.
+#[test]
+fn a_library_is_seen_by_the_language_it_is_offered_to() {
+    let sources = ["src/part.c", "src/main.cc", "src/jump.S"];
+    let graph = split_graph(&sources, &["c", "cxx"], ["C_ONLY", "CXX_ONLY"]);
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, "/abs/app/build");
+    req.standard_compat = true;
+    let bg = plan(&req).unwrap();
+    assert_eq!(bg.standard_compat_violations, []);
+    assert_eq!(bg.standard_violations, []);
+    assert_eq!(compile_for(&bg, "src/part.c").arguments.defines, ["C_ONLY"]);
+    assert_eq!(
+        compile_for(&bg, "src/main.cc").arguments.defines,
+        ["CXX_ONLY"]
+    );
+    let assembly = bg.actions.iter().find_map(|action| match action {
+        BuildAction::Assemble(assemble) => Some(&assemble.defines),
+        _ => None,
+    });
+    assert_eq!(assembly.unwrap(), &["CXX_ONLY", "C_ONLY"]);
+}
+
+/// Two libraries that no source sees together can define one macro
+/// differently, until a source sees both.
+#[test]
+fn definitions_conflict_only_where_a_source_sees_both() {
+    let tc = toolchain_with_cc();
+    for (sources, conflicts) in [
+        (&["src/part.c", "src/main.cc"][..], 0),
+        (&["src/part.c", "src/main.cc", "src/jump.S"], 1),
+    ] {
+        let graph = split_graph(sources, &["c", "cxx"], ["MODE=1", "MODE=2"]);
+        let bg = plan(&plan_request(&graph, &tc, "/abs/app/build")).unwrap();
+        assert_eq!(bg.standard_violations.len(), conflicts, "{sources:?}");
+    }
+}
+
+/// Leaving a language out of one edge does not let it reach the library
+/// over another: `again` offers its headers to C++ and re-exports `c`,
+/// which does not.
+#[test]
+fn a_reexport_to_a_language_the_library_is_not_offered_to_is_reported() {
+    let sources = ["src/part.c", "src/main.cc"];
+    let graph = split_graph(&sources, &["c", "again"], ["C_ONLY", "CXX_ONLY"]);
+    let violations = standard_compat_violations(&graph);
+    assert_eq!(violations.len(), 1);
+    let w = &violations[0];
+    assert_eq!(
+        (w.dependency.as_str(), w.language),
+        ("app:again", SourceLanguage::Cxx)
+    );
+    assert_eq!(w.requirement, EdgeRequirement::Forbidden);
+}
+
+/// A target with sources of one language keeps the check for it, whatever
+/// language the library is offered to.
+#[test]
+fn a_target_of_one_language_cannot_use_a_library_offered_to_the_other() {
+    for (sources, dependency, language) in [
+        (["src/part.c", "src/view.m"], "cxx", SourceLanguage::C),
+        (["src/main.cc", "src/view.mm"], "c", SourceLanguage::Cxx),
+    ] {
+        let graph = split_graph(&sources, &[dependency], ["C_ONLY", "CXX_ONLY"]);
+        let violations = standard_compat_violations(&graph);
+        assert_eq!(violations.len(), 1, "{sources:?}");
+        assert_eq!(violations[0].language, language);
+        assert_eq!(violations[0].requirement, EdgeRequirement::Forbidden);
+    }
+}
+
+/// What a library re-exports sets no standard for a language that does not
+/// see the library, and does for the other.
+#[test]
+fn a_language_does_not_reach_past_a_library_it_does_not_see() {
+    let tc = toolchain_with_cc();
+    for (between, seen) in [("src/between.c", "part.c"), ("src/between.cc", "main.cc")] {
+        let mut below = target("below", TargetKind::Library, &["src/below.c"], &[]);
+        below.language.c_standard = Some(StandardDeclaration::Declared(CStandard::C17));
+        below.language.interface_c_standard =
+            Some(StandardDeclaration::Declared(interface_req(CStandard::C17)));
+        below.language.interface_cxx_standard = Some(StandardDeclaration::Declared(interface_req(
+            CxxStandard::Cxx23,
+        )));
+        let mut middle = target("middle", TargetKind::Library, &[between], &[]);
+        middle.deps = vec![cabin_core::TargetDep {
+            reference: "below".to_owned(),
+            public: true,
+        }];
+        if seen == "part.c" {
+            middle.language.interface_cxx_standard = Some(StandardDeclaration::Declared(
+                cabin_core::InterfaceRequirement::None,
+            ));
+        }
+        let sources = ["src/part.c", "src/main.cc"];
+        let app = target("app", TargetKind::Executable, &sources, &["middle"]);
+        let targets = vec![below, middle, app];
+        let package = Package::new(pkg_name("p"), version(), targets, Vec::new()).unwrap();
+        let graph = single_package_graph(package, "/abs/p");
+        let bg = plan(&plan_request(&graph, &tc, "/abs/p/build")).unwrap();
+        let objects = bg.standard_violations.iter().map(|v| v.object.as_str());
+        let of_app: Vec<_> = objects.filter(|object| object.contains("/app/")).collect();
+        assert_eq!(of_app.len(), 1, "{of_app:?}");
+        assert!(of_app[0].contains(seen), "{of_app:?}");
+    }
+}
+
+/// Only C++ imports modules, so those of a library that is not offered to
+/// C++ are out of reach, though C sources see its headers.
+#[test]
+fn a_library_not_offered_to_cxx_offers_no_module() {
+    use cabin_core::InterfaceRequirement::None as NotOffered;
+    let cxx20 = Some(StandardDeclaration::Declared(CxxStandard::Cxx20));
+    let tc = toolchain_with_cc();
+    for offered in [true, false] {
+        let mut engine = target("engine", TargetKind::Library, &["src/engine.cppm"], &[]);
+        engine.language.cxx_standard = cxx20;
+        engine.language.interface_c_standard =
+            Some(StandardDeclaration::Declared(interface_req(CStandard::C11)));
+        if !offered {
+            engine.language.interface_cxx_standard =
+                Some(StandardDeclaration::Declared(NotOffered));
+        }
+        let sources = ["src/part.c", "src/main.cc"];
+        let mut app = target("app", TargetKind::Executable, &sources, &["engine"]);
+        app.language.cxx_standard = cxx20;
+        let targets = vec![engine, app];
+        let package = Package::new(pkg_name("app"), version(), targets, Vec::new()).unwrap();
+        let graph = single_package_graph(package, "/abs/app");
+        let mut req = plan_request(&graph, &tc, "/abs/app/build");
+        req.modules = Ok(cabin_driver::ModuleSupport {
+            format: cabin_driver::ModuleFormat::Clang,
+            scanner: Some(Utf8PathBuf::from("/usr/bin/clang-scan-deps")),
+            scan_compiler: None,
+        });
+        let bg = plan(&req).unwrap();
+        let reach = bg.actions.iter().find_map(|action| match action {
+            BuildAction::Collate(collate) if collate.target == "app:app" => {
+                Some(collate.dependencies.iter().map(|(_, visible)| *visible))
+            }
+            _ => None,
+        });
+        assert_eq!(reach.unwrap().collect::<Vec<_>>(), [offered]);
+    }
+}
+
+/// `ignore-interface-standard` shows the library, and what it re-exports,
+/// to every source, on a dev-dependency of a test as well.
+#[test]
+fn an_unchecked_edge_leaves_no_language_out() {
+    use cabin_core::DependencyKind::{Dev, Normal};
+    let library = |name: &str, sources: &[&str], define: &str| {
+        let mut lib = target(name, TargetKind::Library, sources, &[]);
+        lib.interface_defines = vec![define.to_owned()];
+        lib
+    };
+    let tc = toolchain_with_cc();
+    for (sources, user, kind) in [
+        (&["a.cc"][..], TargetKind::Executable, Normal),
+        (&["a.cc"], TargetKind::Test, Dev),
+        (&["a.c", "a.cc"], TargetKind::Executable, Normal),
+    ] {
+        let inner = library("inner", &["inner.cc"], "INNER");
+        let mut lib = library("lib", sources, "LIB");
+        lib.deps = vec![cabin_core::TargetDep {
+            reference: "inner".to_owned(),
+            public: true,
+        }];
+        let lib = Package::new(pkg_name("lib"), version(), vec![inner, lib], Vec::new()).unwrap();
+        // Hidden from C, so that the two languages see different libraries.
+        let beside = library("beside", &["beside.cc"], "BESIDE");
+        let app = target("app", user, &["main.c", "main.cc"], &["lib:lib", "beside"]);
+        let mut edge = dep("lib", "../lib");
+        edge.kind = kind;
+        edge.ignore_interface_standard = true;
+        let app = Package::new(pkg_name("app"), version(), vec![beside, app], vec![edge]);
+        let mut graph = app_dep_graph(app.unwrap(), lib, "lib");
+        graph.packages[0].deps[0].kind = kind;
+        graph.packages[0].deps[0].ignore_interface_standard = true;
+        let mut req = plan_request(&graph, &tc, "/abs/app/build");
+        req.selected = Some(vec![ManifestTargetSelector::parse("app:app")]);
+        req.standard_compat = true;
+        let bg = plan(&req).unwrap();
+        assert!(bg.standard_compat_violations.iter().all(|v| v.ignored));
+        for (source, seen) in [
+            ("main.c", &["LIB", "INNER"][..]),
+            ("main.cc", &["BESIDE", "LIB", "INNER"]),
+        ] {
+            let defines = &compile_for(&bg, source).arguments.defines;
+            assert_eq!(defines, seen, "{source}, {user:?}, {sources:?}");
+        }
+    }
 }
 
 /// D13's vacuous case plus D10 propagation: a header-only

@@ -523,6 +523,8 @@ pub struct BuildConfigurationInput<'a> {
     /// The package's targets, for the per-target settings the
     /// fingerprint covers.
     pub targets: &'a [crate::Target],
+    /// The package's declared dependencies, for the same.
+    pub dependencies: &'a [crate::Dependency],
 }
 
 impl BuildConfiguration {
@@ -532,25 +534,15 @@ impl BuildConfiguration {
     /// Returns [`ValidationError::UnknownFeature`] when the request names a
     /// feature not declared in `input.features`.
     pub fn resolve(input: BuildConfigurationInput<'_>) -> Result<Self, ValidationError> {
+        let enabled_features = resolve_features(input.package, input.features, input.request)?;
+        let fingerprint = compute_fingerprint(&input, &enabled_features);
         let BuildConfigurationInput {
-            package,
-            features,
-            request,
             profile,
             toolchain,
             build_flags,
             language,
-            targets,
+            ..
         } = input;
-        let enabled_features = resolve_features(package, features, request)?;
-        let fingerprint = compute_fingerprint(
-            &enabled_features,
-            &profile,
-            &toolchain,
-            &build_flags,
-            &language,
-            targets,
-        );
         Ok(Self {
             enabled_features,
             profile,
@@ -616,15 +608,22 @@ fn bool_bytes(b: bool) -> &'static [u8] {
 }
 
 fn compute_fingerprint(
-    features: &BTreeSet<String>,
-    profile: &ResolvedProfile,
-    toolchain: &ToolchainSummary,
-    build_flags: &ResolvedProfileFlags,
-    language: &LanguageStandardsSummary,
-    targets: &[crate::Target],
+    input: &BuildConfigurationInput<'_>,
+    enabled_features: &BTreeSet<String>,
 ) -> String {
     // Each struct is taken apart with no `..`, so a field added to one
     // does not compile until it is hashed below or left out on purpose.
+    let BuildConfigurationInput {
+        package: _,
+        features,
+        request: _,
+        profile,
+        toolchain,
+        build_flags,
+        language,
+        targets,
+        dependencies,
+    } = input;
     let ResolvedProfile {
         name,
         debug,
@@ -652,7 +651,7 @@ fn compute_fingerprint(
     } = build_flags;
 
     let mut hasher = Sha256::new();
-    hash_section(&mut hasher, "features", features);
+    hash_features(&mut hasher, features, enabled_features);
     hash_section(
         &mut hasher,
         "profile",
@@ -709,7 +708,52 @@ fn compute_fingerprint(
         language.fingerprint_lines(),
     );
     hash_target_sections(&mut hasher, targets);
+    hash_dependencies(&mut hasher, dependencies);
     crate::hash::hex_digest(&hasher.finalize())
+}
+
+/// The enabled features with what each enables, which can be an optional
+/// dependency.
+fn hash_features(hasher: &mut Sha256, declared: &Features, enabled: &BTreeSet<String>) {
+    for feature in enabled {
+        let entries = declared.features.get(feature).into_iter().flatten();
+        hash_section(hasher, "features", std::iter::once(feature).chain(entries));
+    }
+}
+
+/// Both languages of a target see a dependency that sets
+/// `ignore-interface-standard`.  All dependencies count, since one package
+/// can be declared in two tables and only one of the two decides: which one
+/// rests on the features too.  A build script links the `targets` of a build
+/// dependency.
+fn hash_dependencies(hasher: &mut Sha256, dependencies: &[crate::Dependency]) {
+    for dependency in dependencies {
+        // What it resolves to and the features it asks for are in the
+        // configuration of that package.
+        let crate::Dependency {
+            name,
+            source: _,
+            kind,
+            optional,
+            features: _,
+            default_features: _,
+            condition,
+            ignore_interface_standard,
+            targets,
+        } = dependency;
+        hash_section(
+            hasher,
+            "dependencies",
+            [
+                kind.manifest_table(condition.as_ref()).as_bytes(),
+                name.as_str().as_bytes(),
+                bool_bytes(*optional),
+                bool_bytes(*ignore_interface_standard),
+            ]
+            .into_iter()
+            .chain(targets.iter().map(|target| target.as_str().as_bytes())),
+        );
+    }
 }
 
 /// The sections that hold one target's fields.
@@ -1028,6 +1072,7 @@ mod tests {
         );
         f.validate().unwrap();
         let cfg = BuildConfiguration::resolve(BuildConfigurationInput {
+            dependencies: &[],
             targets: &[],
             package: "demo",
             features: &f,
@@ -1047,6 +1092,7 @@ mod tests {
         let f = feats(&["simd"], &[("simd", &[]), ("ssl", &[])]);
         f.validate().unwrap();
         let cfg = BuildConfiguration::resolve(BuildConfigurationInput {
+            dependencies: &[],
             targets: &[],
             package: "demo",
             features: &f,
@@ -1070,6 +1116,7 @@ mod tests {
         let mut req = SelectionRequest::default();
         req.features.insert("ssl".into());
         let cfg = BuildConfiguration::resolve(BuildConfigurationInput {
+            dependencies: &[],
             targets: &[],
             package: "demo",
             features: &f,
@@ -1089,6 +1136,7 @@ mod tests {
         let f = feats(&[], &[("simd", &[]), ("ssl", &[])]);
         f.validate().unwrap();
         let cfg = BuildConfiguration::resolve(BuildConfigurationInput {
+            dependencies: &[],
             targets: &[],
             package: "demo",
             features: &f,
@@ -1112,6 +1160,7 @@ mod tests {
         let mut req = SelectionRequest::default();
         req.features.insert("missing".into());
         match BuildConfiguration::resolve(BuildConfigurationInput {
+            dependencies: &[],
             targets: &[],
             package: "demo",
             features: &f,
@@ -1133,6 +1182,7 @@ mod tests {
         let f = feats(&["simd"], &[("simd", &[]), ("ssl", &[])]);
         f.validate().unwrap();
         let cfg1 = BuildConfiguration::resolve(BuildConfigurationInput {
+            dependencies: &[],
             targets: &[],
             package: "demo",
             features: &f,
@@ -1144,6 +1194,7 @@ mod tests {
         })
         .unwrap();
         let cfg2 = BuildConfiguration::resolve(BuildConfigurationInput {
+            dependencies: &[],
             targets: &[],
             package: "demo",
             features: &f,
@@ -1160,38 +1211,37 @@ mod tests {
 
     #[test]
     fn fingerprint_differs_when_features_change() {
-        let f = feats(&[], &[("simd", &[]), ("ssl", &[])]);
-        f.validate().unwrap();
-        let mut req = SelectionRequest::default();
-        let cfg_empty = BuildConfiguration::resolve(BuildConfigurationInput {
-            targets: &[],
-            package: "demo",
-            features: &f,
-            request: &req,
-            profile: dev(),
-            toolchain: ToolchainSummary::default(),
-            build_flags: ResolvedProfileFlags::default(),
-            language: LanguageStandardsSummary::default(),
-        })
-        .unwrap();
-        req.features.insert("simd".into());
-        let cfg_simd = BuildConfiguration::resolve(BuildConfigurationInput {
-            targets: &[],
-            package: "demo",
-            features: &f,
-            request: &req,
-            profile: dev(),
-            toolchain: ToolchainSummary::default(),
-            build_flags: ResolvedProfileFlags::default(),
-            language: LanguageStandardsSummary::default(),
-        })
-        .unwrap();
-        assert_ne!(cfg_empty.fingerprint, cfg_simd.fingerprint);
+        // What an enabled feature enables counts: it can be an optional
+        // dependency.  A feature that is not enabled does not.
+        let fingerprint = |simd: &[&str], ssl: &[&str], enabled: &[&str]| {
+            BuildConfiguration::resolve(BuildConfigurationInput {
+                dependencies: &[],
+                targets: &[],
+                package: "demo",
+                features: &feats(&[], &[("simd", simd), ("ssl", ssl)]),
+                request: &SelectionRequest {
+                    features: enabled.iter().map(|&name| name.to_owned()).collect(),
+                    ..SelectionRequest::default()
+                },
+                profile: dev(),
+                toolchain: ToolchainSummary::default(),
+                build_flags: ResolvedProfileFlags::default(),
+                language: LanguageStandardsSummary::default(),
+            })
+            .unwrap()
+            .fingerprint
+        };
+        let none = fingerprint(&[], &[], &[]);
+        let simd = fingerprint(&[], &[], &["simd"]);
+        assert_ne!(none, simd);
+        assert_ne!(simd, fingerprint(&["dep:engine"], &[], &["simd"]));
+        assert_eq!(simd, fingerprint(&[], &["dep:engine"], &["simd"]));
     }
     /// Helper: resolve a `BuildConfiguration` with the supplied
     /// build flags; every other input is the boring default.
     fn resolve_with_flags(flags: ResolvedProfileFlags) -> BuildConfiguration {
         BuildConfiguration::resolve(BuildConfigurationInput {
+            dependencies: &[],
             targets: &[],
             package: "demo",
             features: &Features::default(),
@@ -1209,6 +1259,7 @@ mod tests {
     /// default.
     fn resolve_with_language(language: LanguageStandardsSummary) -> BuildConfiguration {
         BuildConfiguration::resolve(BuildConfigurationInput {
+            dependencies: &[],
             targets: &[],
             package: "demo",
             features: &Features::default(),
@@ -1536,6 +1587,7 @@ mod tests {
                 pch: crate::PrecompiledHeaders::default(),
             };
             BuildConfiguration::resolve(BuildConfigurationInput {
+                dependencies: &[],
                 package: "demo",
                 features: &Features::default(),
                 request: &SelectionRequest::default(),
@@ -1581,6 +1633,7 @@ mod tests {
                 pch: crate::PrecompiledHeaders::default(),
             };
             BuildConfiguration::resolve(BuildConfigurationInput {
+                dependencies: &[],
                 package: "demo",
                 features: &Features::default(),
                 request: &SelectionRequest::default(),
@@ -1623,6 +1676,7 @@ mod tests {
                 .unwrap()
                 .extend(fields.as_object().unwrap().clone());
             BuildConfiguration::resolve(BuildConfigurationInput {
+                dependencies: &[],
                 package: "demo",
                 features: &Features::default(),
                 request: &SelectionRequest::default(),
@@ -1661,6 +1715,60 @@ mod tests {
     }
 
     #[test]
+    fn fingerprint_differs_when_a_dependency_ignores_the_interface_standard() {
+        let dep =
+            |name: &str, kind: &str, ignore: bool, condition: Option<&str>| -> crate::Dependency {
+                serde_json::from_value(serde_json::json!({
+                    "name": name,
+                    "source": { "version": "*" },
+                    "kind": kind,
+                    "ignore_interface_standard": ignore,
+                    "condition": condition,
+                }))
+                .unwrap()
+            };
+        let variants = [
+            &[dep("zlib", "normal", false, None)][..],
+            &[dep("zlib", "normal", true, None)],
+            &[dep("png", "normal", true, None)],
+            &[dep("zlib", "normal", true, Some(r#"os = "macos""#))],
+            &[dep("zlib", "dev", true, None)],
+            &[crate::Dependency {
+                optional: true,
+                ..dep("zlib", "normal", true, None)
+            }],
+            &[crate::Dependency {
+                targets: [crate::TargetName::new("z").unwrap()].into(),
+                ..dep("zlib", "build", false, None)
+            }],
+            &[dep("zlib", "build", false, None)],
+            // A test takes the entry of `[dependencies]` over the other.
+            &[
+                dep("zlib", "normal", false, None),
+                dep("zlib", "dev", true, None),
+            ],
+        ]
+        .map(|dependencies| {
+            BuildConfiguration::resolve(BuildConfigurationInput {
+                package: "demo",
+                features: &Features::default(),
+                request: &SelectionRequest::default(),
+                profile: dev(),
+                toolchain: ToolchainSummary::default(),
+                build_flags: ResolvedProfileFlags::default(),
+                language: LanguageStandardsSummary::default(),
+                targets: &[],
+                dependencies,
+            })
+            .unwrap()
+            .fingerprint
+        });
+        for (at, variant) in variants.iter().enumerate() {
+            assert!(!variants[..at].contains(variant), "variant {at}");
+        }
+    }
+
+    #[test]
     fn fingerprint_differs_when_interface_defines_change() {
         use crate::{Condition, ConditionalInterfaceDefines, TargetKind, TargetName};
         let resolve = |defines: &[&str], condition: &str, conditional: &[&str]| {
@@ -1691,6 +1799,7 @@ mod tests {
                 pch: crate::PrecompiledHeaders::default(),
             };
             BuildConfiguration::resolve(BuildConfigurationInput {
+                dependencies: &[],
                 package: "demo",
                 features: &Features::default(),
                 request: &SelectionRequest::default(),
@@ -1747,6 +1856,7 @@ mod tests {
                     pch: crate::PrecompiledHeaders::default(),
                 };
                 BuildConfiguration::resolve(BuildConfigurationInput {
+                    dependencies: &[],
                     package: "demo",
                     features: &Features::default(),
                     request: &SelectionRequest::default(),
@@ -1808,6 +1918,7 @@ mod tests {
                 pch,
             };
             BuildConfiguration::resolve(BuildConfigurationInput {
+                dependencies: &[],
                 package: "demo",
                 features: &Features::default(),
                 request: &SelectionRequest::default(),
@@ -1893,6 +2004,7 @@ mod tests {
     #[test]
     fn fingerprint_differs_when_profile_changes() {
         let dev_cfg = BuildConfiguration::resolve(BuildConfigurationInput {
+            dependencies: &[],
             targets: &[],
             package: "demo",
             features: &Features::default(),
@@ -1904,6 +2016,7 @@ mod tests {
         })
         .unwrap();
         let release_cfg = BuildConfiguration::resolve(BuildConfigurationInput {
+            dependencies: &[],
             targets: &[],
             package: "demo",
             features: &Features::default(),
@@ -1927,6 +2040,7 @@ mod tests {
         let mut tc_b = ToolchainSummary::default();
         tc_b.tools.insert("cxx".to_owned(), "clang++".to_owned());
         let cfg_a = BuildConfiguration::resolve(BuildConfigurationInput {
+            dependencies: &[],
             targets: &[],
             package: "demo",
             features: &Features::default(),
@@ -1938,6 +2052,7 @@ mod tests {
         })
         .unwrap();
         let cfg_b = BuildConfiguration::resolve(BuildConfigurationInput {
+            dependencies: &[],
             targets: &[],
             package: "demo",
             features: &Features::default(),
@@ -1964,6 +2079,7 @@ mod tests {
             ..ToolchainSummary::default()
         };
         let cfg_a = BuildConfiguration::resolve(BuildConfigurationInput {
+            dependencies: &[],
             targets: &[],
             package: "demo",
             features: &Features::default(),
@@ -1975,6 +2091,7 @@ mod tests {
         })
         .unwrap();
         let cfg_b = BuildConfiguration::resolve(BuildConfigurationInput {
+            dependencies: &[],
             targets: &[],
             package: "demo",
             features: &Features::default(),
@@ -1992,6 +2109,7 @@ mod tests {
     fn fingerprint_differs_when_target_changes() {
         let fingerprint = |target: Option<&str>| {
             BuildConfiguration::resolve(BuildConfigurationInput {
+                dependencies: &[],
                 targets: &[],
                 package: "demo",
                 features: &Features::default(),
@@ -2018,6 +2136,7 @@ mod tests {
     fn fingerprint_and_json_follow_the_chosen_sysroot() {
         let configuration = |sysroot: &str| {
             BuildConfiguration::resolve(BuildConfigurationInput {
+                dependencies: &[],
                 targets: &[],
                 package: "demo",
                 features: &Features::default(),
@@ -2041,6 +2160,7 @@ mod tests {
     fn as_json_renders_compiler_wrapper_summary() {
         let wrapper_json = |compiler_wrapper| {
             let cfg = BuildConfiguration::resolve(BuildConfigurationInput {
+                dependencies: &[],
                 targets: &[],
                 package: "demo",
                 features: &Features::default(),
