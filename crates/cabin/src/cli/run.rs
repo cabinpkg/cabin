@@ -123,7 +123,7 @@ pub(crate) struct RunArgs {
 
     /// Arguments forwarded to the executed program.  Everything
     /// after `--` is passed verbatim.
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    #[arg(trailing_var_arg = true)]
     pub args: Vec<String>,
 }
 
@@ -530,6 +530,27 @@ mod tests {
 
     use cabin_core::{PackageName, Target, TargetName};
     use cabin_workspace::{PackageKind, WorkspacePackage};
+
+    /// Parse `cabin run <tail>`.
+    fn parse(tail: &[&str]) -> Result<RunArgs, clap::Error> {
+        use clap::Parser as _;
+        let cli = crate::cli::Cli::try_parse_from(["cabin", "run"].iter().chain(tail))?;
+        match cli.command {
+            Some(crate::cli::Command::Run(args)) => Ok(args),
+            other => panic!("expected `cabin run`, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn options_before_the_arguments_are_cabins() {
+        let args = parse(&["-j2", "-papp", "one", "-j", "--", "-x"]).unwrap();
+        assert!(args.jobs.is_some());
+        assert_eq!(args.workspace_selection.package, ["app"]);
+        assert_eq!(args.args, ["one", "-j", "--", "-x"]);
+        assert_eq!(parse(&["--", "-j2"]).unwrap().args, ["-j2"]);
+        let err = parse(&["--unknown"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
 
     #[test]
     fn exit_code_byte_maps_out_of_range_codes_to_failure() {
