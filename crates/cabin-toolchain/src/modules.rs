@@ -85,48 +85,23 @@ pub fn module_support(report: &ToolchainDetectionReport) -> Result<ModuleSupport
     let Some(cxx) = &report.cxx else {
         return Err("it has no C++ compiler".to_owned());
     };
-    let older_than = |major: u32| {
-        cxx.identity
-            .version
-            .as_ref()
-            .filter(|version| version.major < major)
-    };
-    match cxx.identity.kind {
-        CompilerKind::Clang => {
-            if let Some(version) = older_than(16) {
-                return Err(format!("Clang {version} is older than Clang 16"));
-            }
-            let scanner = clang_scan_deps(&cxx.path).ok_or_else(|| {
-                format!(
-                    "`clang-scan-deps`, which finds the modules a source imports, is not installed beside `{}`",
-                    cxx.path
-                )
-            })?;
-            Ok(ModuleSupport {
-                format: ModuleFormat::Clang,
-                scanner: Some(scanner),
-                scan_compiler: cxx.path.canonicalize_utf8().ok(),
-            })
-        }
-        CompilerKind::Gcc => match older_than(14) {
-            Some(version) => Err(format!("GCC {version} is older than GCC 14")),
-            None => Ok(ModuleSupport {
-                format: ModuleFormat::Gcc,
-                scanner: None,
-                scan_compiler: None,
-            }),
-        },
-        CompilerKind::AppleClang => Err(
-            "Apple Clang comes without `clang-scan-deps`, which finds the modules a source imports; use LLVM's Clang or GCC"
-                .to_owned(),
+    // Only the LLVM drivers scan with a separate program. How each names
+    // the one of its own release differs.
+    let (scanner, scan_compiler) = match cxx.identity.kind {
+        CompilerKind::Clang => (
+            clang_scan_deps(&cxx.path),
+            cxx.path.canonicalize_utf8().ok(),
         ),
-        CompilerKind::ClangCl => clang_cl_support(&cxx.identity, clang_cl_scan_deps(&cxx.path))
-            .map_err(|reason| format!("{reason} (compiler `{}`)", cxx.path)),
-        CompilerKind::Msvc => {
-            msvc_support(&cxx.identity, CompilerVersion::to_display_string)
-        }
-        CompilerKind::Unknown => Err("Cabin does not know its C++ compiler".to_owned()),
-    }
+        CompilerKind::ClangCl => (clang_cl_scan_deps(&cxx.path), None),
+        _ => (None, None),
+    };
+    support_of(
+        &cxx.identity,
+        &cxx.path,
+        scanner,
+        scan_compiler,
+        CompilerVersion::to_display_string,
+    )
 }
 
 /// Check the version of the scanner actually used by clang-cl.
@@ -326,12 +301,109 @@ proof fn for_options()
     is_ascii_spec_bytes("-external:I");
 }
 
-/// The caller passes a clang-cl identity. Keep the invoked name.
-/// Resolving a clang-cl symlink to clang makes the scanner parse MSVC
-/// arguments in GNU mode.
+/// Whether Cabin builds modules with this kind and version of compiler.
+/// Clang and GCC may hide their version.
+spec fn builds_modules(compiler: CompilerIdentity) -> bool {
+    match (compiler.kind, compiler.version) {
+        (CompilerKind::Clang, Some(v)) => v.major >= 16,
+        (CompilerKind::Gcc, Some(v)) => v.major >= 14,
+        (CompilerKind::Clang | CompilerKind::Gcc, None) => true,
+        (CompilerKind::ClangCl, Some(v)) => v.major >= 20,
+        (CompilerKind::Msvc, Some(v)) => v.major > 19
+            || (v.major == 19 && (v.minor matches Some(m) && m >= 34)),
+        _ => false,
+    }
+}
+
+spec fn supported(
+    compiler: CompilerIdentity, scanner: Option<Utf8PathBuf>, scan_compiler: Option<Utf8PathBuf>,
+) -> Option<ModuleSupport> {
+    let llvm = compiler.kind is Clang || compiler.kind is ClangCl;
+    if !builds_modules(compiler) || (llvm && scanner is None) {
+        None
+    } else {
+        Some(ModuleSupport {
+            format: match compiler.kind {
+                CompilerKind::Clang => ModuleFormat::Clang,
+                CompilerKind::ClangCl => ModuleFormat::ClangCl,
+                CompilerKind::Gcc => ModuleFormat::Gcc,
+                _ => ModuleFormat::Msvc,
+            },
+            scanner: if llvm { scanner } else { None },
+            scan_compiler: if compiler.kind is Clang { scan_compiler } else { None },
+        })
+    }
+}
+
+/// How the C++ compiler at `path` builds modules. `scanner` is the
+/// `clang-scan-deps` found for it, and `scan_compiler` the file the `path`
+/// of a Clang leads to: [`module_support`] asks the file system for them,
+/// which `a_linked_clang_scans_as_the_file_it_is` and
+/// `clang_cl_scans_with_the_program_of_its_own_suffix` test. `display`
+/// formats a version, as for [`msvc_support`].
+fn support_of<F: Fn(&CompilerVersion) -> String>(
+    compiler: &CompilerIdentity, path: &Utf8PathBuf, scanner: Option<Utf8PathBuf>,
+    scan_compiler: Option<Utf8PathBuf>, display: F,
+) -> (result: Result<ModuleSupport, String>)
+    requires forall|v: &CompilerVersion| display.requires((v,)),
+    ensures
+        match result {
+            Ok(support) => Some(support) == supported(*compiler, scanner, scan_compiler),
+            Err(_) => supported(*compiler, scanner, scan_compiler) is None,
+        },
+{
+    match compiler.kind {
+        CompilerKind::Clang => {
+            match &compiler.version {
+                Some(v) if v.major < 16 => {
+                    return Err(around("Clang ", &display(v), " is older than Clang 16"));
+                },
+                _ => {},
+            }
+            if scanner.is_none() {
+                return Err(around(
+                    "`clang-scan-deps`, which finds the modules a source imports, is not installed beside `",
+                    path_str(path), "`",
+                ));
+            }
+            Ok(ModuleSupport { format: ModuleFormat::Clang, scanner, scan_compiler })
+        },
+        CompilerKind::Gcc => match &compiler.version {
+            Some(v) if v.major < 14 => Err(around("GCC ", &display(v), " is older than GCC 14")),
+            _ => Ok(ModuleSupport { format: ModuleFormat::Gcc, scanner: None, scan_compiler: None }),
+        },
+        CompilerKind::AppleClang => Err(
+            "Apple Clang comes without `clang-scan-deps`, which finds the modules a source imports; use LLVM's Clang or GCC"
+                .to_owned(),
+        ),
+        CompilerKind::ClangCl => match clang_cl_support(compiler, scanner) {
+            Ok(support) => Ok(support),
+            Err(reason) => {
+                let mut message = around(reason, " (compiler `", path_str(path));
+                message.push_str("`)");
+                Err(message)
+            },
+        },
+        CompilerKind::Msvc => msvc_support(compiler, display),
+        CompilerKind::Unknown => Err("Cabin does not know its C++ compiler".to_owned()),
+    }
+}
+
+fn around(before: &str, middle: &str, after: &str) -> (text: String)
+    ensures text@ == before@ + middle@ + after@,
+{
+    let mut text = before.to_owned();
+    text.push_str(middle);
+    text.push_str(after);
+    text
+}
+
+/// Keep the invoked name. Resolving a clang-cl symlink to clang makes the
+/// scanner parse MSVC arguments in GNU mode.
 fn clang_cl_support(
     compiler: &CompilerIdentity, scanner: Option<Utf8PathBuf>,
 ) -> (support: Result<ModuleSupport, &'static str>)
+    requires compiler.kind is ClangCl,
     ensures
         if compiler.version matches Some(v) && v.major >= 20 {
             match scanner {
@@ -419,8 +491,6 @@ pub fn tidy_module_support(support: ModuleSupport) -> (result: Result<ModuleSupp
     }
 }
 
-/// The caller passes an MSVC identity.
-///
 /// VS 17.3 could put `is-interface` on the scan rule. Cabin needs it
 /// on the provider to identify internal partitions, so it uses the
 /// same minimum as [CMake].
@@ -432,7 +502,9 @@ pub fn tidy_module_support(support: ModuleSupport) -> (result: Result<ModuleSupp
 fn msvc_support<F: Fn(&CompilerVersion) -> String>(
     compiler: &CompilerIdentity, display: F,
 ) -> (result: Result<ModuleSupport, String>)
-    requires forall|v: &CompilerVersion| display.requires((v,)),
+    requires
+        compiler.kind is Msvc,
+        forall|v: &CompilerVersion| display.requires((v,)),
     ensures
         result is Ok <==> (compiler.version matches Some(v)
             && (v.major > 19 || (v.major == 19 && (v.minor matches Some(m) && m >= 34)))),
@@ -542,24 +614,107 @@ mod tests {
         assert!(found.iter().all(|dir| dir.is_absolute()));
     }
 
+    fn support_at(path: Utf8PathBuf, cxx: &CompilerIdentity) -> Result<ModuleSupport, String> {
+        let ar = cabin_core::parse_ar_version_output("GNU ar 2.40");
+        module_support(&ToolchainDetectionReport {
+            cxx: Some(cabin_core::ToolDetection {
+                path,
+                capabilities: cabin_core::derive_cxx_capabilities(cxx),
+                identity: cxx.clone(),
+            }),
+            cc: None,
+            ar: cabin_core::ToolDetection {
+                path: "ar".into(),
+                capabilities: cabin_core::derive_ar_capabilities(&ar),
+                identity: ar,
+            },
+        })
+    }
+
+    #[test]
+    fn a_refusal_names_the_compiler_and_what_it_lacks() {
+        for (kind, version, expected) in [
+            (
+                CompilerKind::Clang,
+                "15.0.7",
+                "Clang 15.0.7 is older than Clang 16",
+            ),
+            (
+                CompilerKind::Clang,
+                "16.0.0",
+                "`clang-scan-deps`, which finds the modules a source imports, is not installed beside `missing/cxx`",
+            ),
+            (
+                CompilerKind::Gcc,
+                "13.2.0",
+                "GCC 13.2.0 is older than GCC 14",
+            ),
+            (
+                CompilerKind::AppleClang,
+                "17.0.0",
+                "Apple Clang comes without `clang-scan-deps`, which finds the modules a source imports; use LLVM's Clang or GCC",
+            ),
+            (
+                CompilerKind::ClangCl,
+                "19.1.0",
+                "C++ modules require clang-cl 20 or later (compiler `missing/cxx`)",
+            ),
+            (
+                CompilerKind::Unknown,
+                "1.0.0",
+                "Cabin does not know its C++ compiler",
+            ),
+        ] {
+            let mut cxx = cabin_core::parse_cxx_version_output(&format!("clang version {version}"));
+            cxx.kind = kind;
+            assert_eq!(
+                support_at("missing/cxx".into(), &cxx).unwrap_err(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn clang_cl_scans_with_the_program_of_its_own_suffix() {
+        let dir = TempDir::new().unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        dir.child("clang-scan-deps-20.exe").touch().unwrap();
+        let mut cxx = cabin_core::parse_cxx_version_output("clang version 20.1.8");
+        cxx.kind = CompilerKind::ClangCl;
+        assert_eq!(
+            support_at(root.join("clang-cl-20.exe"), &cxx),
+            Ok(ModuleSupport {
+                format: ModuleFormat::ClangCl,
+                scanner: Some(root.join("clang-scan-deps-20.exe")),
+                scan_compiler: None,
+            })
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_linked_clang_scans_as_the_file_it_is() {
+        let dir = TempDir::new().unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().canonicalize().unwrap()).unwrap();
+        for file in ["llvm/clang++", "llvm/clang-scan-deps"] {
+            dir.child(file).touch().unwrap();
+        }
+        let link = root.join("c++");
+        std::os::unix::fs::symlink(root.join("llvm/clang++"), &link).unwrap();
+        let cxx = cabin_core::parse_cxx_version_output("clang version 18.1.3");
+        assert_eq!(
+            support_at(link, &cxx),
+            Ok(ModuleSupport {
+                format: ModuleFormat::Clang,
+                scanner: Some(root.join("llvm/clang-scan-deps")),
+                scan_compiler: Some(root.join("llvm/clang++")),
+            })
+        );
+    }
+
     #[test]
     fn msvc_scans_require_a_known_toolset_and_microsoft_driver() {
-        let support = |compiler: &CompilerIdentity| {
-            let ar = cabin_core::parse_ar_version_output("GNU ar 2.40");
-            module_support(&ToolchainDetectionReport {
-                cxx: Some(cabin_core::ToolDetection {
-                    path: "cl.exe".into(),
-                    capabilities: cabin_core::derive_cxx_capabilities(compiler),
-                    identity: compiler.clone(),
-                }),
-                cc: None,
-                ar: cabin_core::ToolDetection {
-                    path: "ar".into(),
-                    capabilities: cabin_core::derive_ar_capabilities(&ar),
-                    identity: ar,
-                },
-            })
-        };
+        let support = |compiler: &CompilerIdentity| support_at("cl.exe".into(), compiler);
         let mut cl = cabin_core::parse_cxx_version_output(
             "Microsoft (R) C/C++ Optimizing Compiler Version 19.34.31937 for x64",
         );
