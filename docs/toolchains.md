@@ -711,7 +711,9 @@ precompiled headers, [module scans](targets.md#c-modules) and checks.  A compile
 that reads a module map keeps it on the command line
 alongside the response file for the remaining arguments (`cl @main.obj.modmap @main.obj.d`).
 Cabin can use the reserved `.d` path because `cl.exe` reports headers through `/showIncludes`.
-MSVC cannot expand a response file inside another one.  A scan needs no map.
+MSVC cannot expand a response file inside another one.  A scan needs no map.  For
+[`import-std`](targets.md#importing-the-standard-library), Cabin inspects the standard library with
+the same flags and always passes them in a response file.
 
 On Windows, `clang-cl` uses the same threshold for module scans and for compiles and checks
 of scanned sources.  It uses a separate `.rsp` file because the scanner writes a `.d` file.

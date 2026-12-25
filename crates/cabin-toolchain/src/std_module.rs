@@ -6,11 +6,12 @@ use std::process::Command;
 
 use crate::{ProcessRunner, RunError, RunOutput, ToolRunner};
 use cabin_core::{Checksum, CxxStandard, LanguageStandard, LanguageStandardSettings};
-use cabin_driver::path_str;
+#[cfg(verus_only)]
+use cabin_driver::dialect::rsp_encodes;
 #[cfg(verus_only)]
 use cabin_driver::path_text;
 use cabin_driver::std_module::StdModule;
-use cabin_driver::{CompileAction, Dialect, ModuleFormat};
+use cabin_driver::{CompileAction, Dialect, ModuleFormat, join_args, path_str};
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
 use vstd::prelude::*;
@@ -65,16 +66,28 @@ cabin_module __cpp_lib_modules
 cabin_compiler _MSC_FULL_VER
 ";
 
-/// Runs `cl.exe` in Ninja's directory.
+/// Runs `cl.exe` in Ninja's directory, whose lock keeps other commands
+/// away from the files there.
 struct ClProbe<'a>(&'a Utf8Path);
 
 impl ToolRunner for ClProbe<'_> {
     fn run(&self, path: &Path, args: &[&str]) -> Result<RunOutput, RunError> {
         let mut command = Command::new(path);
+        // The flags of a compile that Ninja passes in a response file are
+        // too long for this command line too. Short ones take the same way.
+        if let Some(text) = response_text(args) {
+            let file = ".std/probe.rsp";
+            std::fs::write(self.0.join(file), text).map_err(|source| RunError::Spawn {
+                path: path.to_owned(),
+                source,
+            })?;
+            command.arg(format!("@{file}"));
+        } else {
+            command.args(args);
+        }
         // Without a developer prompt, `cl.exe` finds no headers by itself.
         // Another toolset's headers would select that toolset's module.
         command
-            .args(args)
             .envs(crate::msvc_environment(crate::path_is_discovered_msvc_cl(
                 path,
             )))
@@ -456,6 +469,68 @@ impl Headers {
 
 verus! {
 
+/// `cl.exe` reads no response file from within another one, and a line
+/// break in one would start another option. Whether another control
+/// character does too is not documented.
+spec fn in_response(arg: Seq<char>) -> bool {
+    &&& arg.len() > 0 ==> arg[0] != '@'
+    &&& forall|i: int| 0 <= i < arg.len() ==> #[trigger] arg[i] >= ' '
+}
+
+fn fits_response(arg: &str) -> (fits: bool)
+    ensures fits == in_response(arg@),
+{
+    let mut first = true;
+    for c in chars: arg.chars()
+        invariant
+            chars.seq() == arg@,
+            first == (chars.index() == 0),
+            chars.index() > 0 ==> arg@[0] != '@',
+            forall|i: int| 0 <= i < chars.index() ==> #[trigger] arg@[i] >= ' ',
+    {
+        assert(arg@[chars.index()] == c);
+        if c < ' ' || first && c == '@' {
+            return false;
+        }
+        first = false;
+    }
+    true
+}
+
+/// The response file that passes `args` to `cl.exe`, or None if they can
+/// only be on its command line.
+fn response_text(args: &[&str]) -> (text: Option<String>)
+    ensures match text {
+        Some(text) => exists|words: Seq<String>, line: String| {
+            &&& #[trigger] rsp_encodes(true, words, line@)
+            &&& text@ == "\u{feff}"@ + line@
+            &&& words.len() == args.len()
+            &&& forall|i: int| 0 <= i < args.len() ==>
+                (#[trigger] words[i])@ == args@[i]@ && in_response(args@[i]@)
+        },
+        None => exists|i: int| 0 <= i < args.len() && !in_response(#[trigger] args@[i]@),
+    },
+{
+    let mut words = Vec::new();
+    for arg in rows: args
+        invariant
+            words.len() == rows.index(),
+            forall|i: int| 0 <= i < rows.index() ==>
+                (#[trigger] words@[i])@ == args@[i]@ && in_response(args@[i]@),
+    {
+        assert(args@[rows.index() as int] == *arg);
+        if !fits_response(arg) {
+            return None;
+        }
+        words.push((*arg).to_owned());
+    }
+    let line = join_args(true, &words);
+    let mut text = Dialect::Msvc.response_file_header().to_owned();
+    text.push_str(line.as_str());
+    assert(rsp_encodes(true, words@, line@));
+    Some(text)
+}
+
 fn checked(output: RunOutput) -> (result: Result<RunOutput, String>)
     ensures result == if output.status == 0 { Ok(output) } else { Err(output.stderr) },
 {
@@ -798,6 +873,16 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("unsupported with clang-cl"));
+    }
+
+    #[test]
+    fn an_option_after_a_line_break_stays_out_of_the_response_file() {
+        let text = |args: &[&str]| response_text(args);
+        let plain = "\u{feff}/E \"/DA=b c\" d.cpp";
+        assert_eq!(text(&["/E", "/DA=b c", "d.cpp"]).as_deref(), Some(plain));
+        for arg in ["/DA=1\n/Fob", "/DA=1\r/Fob", "/DA=1\u{b}/Fob", "@flags.rsp"] {
+            assert_eq!(text(&["/E", arg]), None, "{arg:?}");
+        }
     }
 
     /// `cl.exe` with the STL headers in `include`.
