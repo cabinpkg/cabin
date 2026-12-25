@@ -100,11 +100,10 @@ pub(crate) fn run(mut command: Command, program: &Path) -> Result<ExitStatus, Sa
         program: PathBuf::from(program),
         source,
     };
-    let slot = forward::reserve()
-        .ok_or_else(|| failed(io::Error::other("too many confined programs are running")))?;
+    let slot = forward::reserve().map_err(failed)?;
+    slot.enter_on_start(&mut command);
     let mut child = command.spawn().map_err(failed)?;
     let group = libc::pid_t::try_from(child.id()).expect("process ids fit pid_t");
-    slot.set(group);
     let exited = wait_without_reaping(group);
     // SAFETY: plain system call.  `group` is the unreaped leader's id, so
     // it still names this program's group.
@@ -139,57 +138,104 @@ fn wait_without_reaping(pid: libc::pid_t) -> io::Result<()> {
     }
 }
 
+/// Outside Verus: a signal handler and a forked child that meet in
+/// shared memory. [`Shared`] argues why at least one sees the other.
+/// `interrupting_the_parent_kills_the_confined_program` covers the
+/// handler's side and the test below the child's.
 mod forward {
+    use std::io;
+    use std::os::unix::process::CommandExt as _;
+    use std::process::Command;
     use std::sync::Once;
-    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
 
     /// Programs that may run at once: past that, [`reserve`] fails rather
     /// than start one an interrupt would not reach.
     const SLOTS: usize = 1024;
     const RESERVED: libc::pid_t = -1;
-    static GROUPS: [AtomicI32; SLOTS] = [const { AtomicI32::new(0) }; SLOTS];
-    static INSTALL: Once = Once::new();
     const SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 
-    pub(super) struct Slot(usize);
+    /// Memory that Cabin shares with the children it forks, until they
+    /// become the program: Cabin learns of a program only some time
+    /// after it runs, so the child enters its own group.
+    ///
+    /// The child stores its group and then reads `interrupted`; the
+    /// handler sets `interrupted` and then reads the groups. All four are
+    /// sequentially consistent, so if the handler misses the group, the
+    /// child sees the interrupt and does not become the program.
+    struct Shared {
+        interrupted: AtomicBool,
+        /// 0 is free. [`RESERVED`] until the child enters its group.
+        groups: [AtomicI32; SLOTS],
+    }
+
+    /// Null until [`install`] has mapped it; never unmapped.
+    static SHARED: AtomicPtr<Shared> = AtomicPtr::new(std::ptr::null_mut());
+    static INSTALL: Once = Once::new();
+
+    fn shared() -> Option<&'static Shared> {
+        // SAFETY: null, or the mapping `install` made: zeroed, which is a
+        // valid `Shared`, aligned to a page, and never unmapped.
+        unsafe { SHARED.load(Ordering::SeqCst).as_ref() }
+    }
+
+    pub(super) struct Slot {
+        shared: &'static Shared,
+        group: &'static AtomicI32,
+    }
 
     /// Install the handler and claim a slot, before the program exists.
-    pub(super) fn reserve() -> Option<Slot> {
+    pub(super) fn reserve() -> io::Result<Slot> {
         INSTALL.call_once(install);
-        GROUPS
+        let shared =
+            shared().ok_or_else(|| io::Error::other("cannot share memory with the program"))?;
+        shared
+            .groups
             .iter()
-            .position(|slot| {
-                slot.compare_exchange(0, RESERVED, Ordering::SeqCst, Ordering::SeqCst)
+            .find(|group| {
+                group
+                    .compare_exchange(0, RESERVED, Ordering::SeqCst, Ordering::SeqCst)
                     .is_ok()
             })
-            .map(Slot)
+            .map(|group| Slot { shared, group })
+            .ok_or_else(|| io::Error::other("too many confined programs are running"))
     }
 
     impl Slot {
-        pub(super) fn set(&self, group: libc::pid_t) {
-            GROUPS[self.0].store(group, Ordering::SeqCst);
+        /// Have the forked child, a group leader by then, enter its group,
+        /// and not become the program once Cabin has been interrupted.
+        pub(super) fn enter_on_start(&self, command: &mut Command) {
+            let Slot { shared, group } = *self;
+            // SAFETY: async-signal-safe: a system call, and atomics in
+            // memory mapped before the fork.
+            unsafe {
+                command.pre_exec(move || {
+                    group.store(libc::getpid(), Ordering::SeqCst);
+                    if shared.interrupted.load(Ordering::SeqCst) {
+                        return Err(io::Error::from_raw_os_error(libc::ECANCELED));
+                    }
+                    Ok(())
+                });
+            }
         }
     }
 
     impl Drop for Slot {
         fn drop(&mut self) {
-            GROUPS[self.0].store(0, Ordering::SeqCst);
+            self.group.store(0, Ordering::SeqCst);
         }
     }
 
-    /// Kill every running group, then die of `signal`.
-    ///
-    /// A program whose spawn has not yet returned is missed: its slot is
-    /// still `RESERVED`.  Waiting for it here could deadlock (the
-    /// interrupted thread may hold a lock `fork` needs), so a signal in
-    /// that window of microseconds leaves the program running, confined;
-    /// on Linux the parent-death signal still ends the program itself.
+    /// Kill every program's group, then die of `signal`.
     extern "C" fn on_signal(signal: libc::c_int) {
-        for slot in &GROUPS {
-            let group = slot.load(Ordering::SeqCst);
-            if group > 0 {
-                // SAFETY: async-signal-safe system call.
-                unsafe { libc::kill(-group, libc::SIGKILL) };
+        if let Some(shared) = shared() {
+            shared.interrupted.store(true, Ordering::SeqCst);
+            for group in &shared.groups {
+                let group = group.load(Ordering::SeqCst);
+                if group > 0 {
+                    // SAFETY: async-signal-safe system call.
+                    unsafe { libc::kill(-group, libc::SIGKILL) };
+                }
             }
         }
         // Then die of the signal as if this handler were not installed.
@@ -201,9 +247,25 @@ mod forward {
         }
     }
 
-    /// Install [`on_signal`] for the signals that end Cabin by default,
-    /// leaving any the user had ignored (`nohup`) or someone else handles.
+    /// Map [`Shared`], then install [`on_signal`] for the signals that end
+    /// Cabin by default, leaving any the user had ignored (`nohup`) or
+    /// someone else handles.
     fn install() {
+        // SAFETY: a new anonymous mapping.
+        let shared = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                std::mem::size_of::<Shared>(),
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if shared == libc::MAP_FAILED {
+            return;
+        }
+        SHARED.store(shared.cast(), Ordering::SeqCst);
         for signal in SIGNALS {
             // SAFETY: zeroed `sigaction` is a valid value; the pointers are
             // valid for the calls.
@@ -219,6 +281,27 @@ mod forward {
                 libc::sigemptyset(&raw mut action.sa_mask);
                 libc::sigaction(signal, &raw const action, std::ptr::null_mut());
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_program_does_not_start_once_cabin_is_interrupted() {
+            static INTERRUPTED: Shared = Shared {
+                interrupted: AtomicBool::new(true),
+                groups: [const { AtomicI32::new(0) }; SLOTS],
+            };
+            let slot = Slot {
+                shared: &INTERRUPTED,
+                group: &INTERRUPTED.groups[0],
+            };
+            let mut command = Command::new("true");
+            slot.enter_on_start(&mut command);
+            let error = command.spawn().unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(libc::ECANCELED));
         }
     }
 }
