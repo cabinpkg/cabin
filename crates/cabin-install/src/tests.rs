@@ -277,6 +277,22 @@ fn a_change_that_fails_puts_every_file_back() {
 }
 
 #[test]
+fn a_failed_installation_leaves_no_copies() {
+    let dir = TempDir::new().unwrap();
+    let state = dir.child("root/.cabin-install/tmp");
+    let root = Root::new(dir.path().join("root"));
+    let tool = built(&dir, "tool", "a's");
+    let missing = ("bin/missing".to_owned(), dir.path().join("missing"));
+    (root.install(package("a"), &[tool.clone(), missing], false, never_waits)).unwrap_err();
+    assert_eq!(fs::read_dir(state.path()).unwrap().count(), 0);
+
+    // `bin` cannot become a directory.
+    dir.child("root/bin").write_str("a file").unwrap();
+    (root.install(package("a"), &[tool], false, never_waits)).unwrap_err();
+    assert_eq!(fs::read_dir(state.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn a_change_waits_for_the_one_before_it() {
     let dir = TempDir::new().unwrap();
     let root = Root::new(dir.path().join("root"));

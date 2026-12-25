@@ -332,8 +332,8 @@ file system: uninstall the package that has the other one first.
 The build finishes before the root is touched, so a failed build changes nothing.  One command at
 a time changes a root, and a second one waits.  When changing the root fails partway, Cabin puts
 the files back.  When the command itself is interrupted, run it again; when it then reports files
-of the package's first installation as in the way, add `--force`.  A directory in the way is never
-replaced.
+that the interrupted command had added as in the way, add `--force`.  A directory in the way is
+never replaced.
 
 The root may be a link, as `~/.cabin` can be, but no link below it is followed: a command that
 would write or remove a file through one, such as a linked `<root>/bin` or `<root>/.cabin-install`,
