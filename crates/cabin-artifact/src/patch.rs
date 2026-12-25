@@ -93,11 +93,8 @@ pub const MAX_PATCH_WORK_BYTES: u64 = 128 * 1024 * 1024;
 /// carry.  The byte budget does not bound the entry *count*: minimal
 /// one-byte creations are ~40 bytes of diff each, so a 1 MiB patch
 /// holds tens of thousands and the 16-patch limit hundreds of
-/// thousands - each one a directory scan in
-/// [`create_would_conflict`], which makes same-directory creation
-/// quadratic.  1024 entries is orders of magnitude beyond any real
-/// build-system or portability correction and keeps that scan cost
-/// negligible.
+/// thousands, each a file to create.  1024 entries is well beyond any
+/// real build-system or portability correction.
 pub const MAX_PATCH_FILE_ENTRIES: usize = 1024;
 
 /// One declared patch: its declaration-order name (used in every
@@ -186,7 +183,7 @@ fn apply_with_budget(
     work: &mut u64,
 ) -> Result<(), PatchError> {
     let mut entry_count = 0usize;
-    let mut folds = Folds::default();
+    let mut listings = Listings::default();
     for patch in patches {
         let entries = parse_patch(patch.name, patch.bytes)?;
         // Counted before anything is applied, so an over-cap
@@ -200,7 +197,7 @@ fn apply_with_budget(
             });
         }
         for entry in &entries {
-            apply_file_entry(root, patch.name, entry, work, &mut folds)?;
+            apply_file_entry(root, patch.name, entry, work, &mut listings)?;
         }
     }
     Ok(())
@@ -884,7 +881,7 @@ fn apply_file_entry(
     patch: &str,
     entry: &FileEntry<'_>,
     work: &mut u64,
-    folds: &mut Folds,
+    listings: &mut Listings,
 ) -> Result<(), PatchError> {
     let target = root.join(Path::new(&entry.path));
     match entry.op {
@@ -892,7 +889,7 @@ fn apply_file_entry(
             // The tree holds no symlinks (extraction skips them), so
             // `create_would_conflict`'s per-component scan is sufficient.
             let conflict =
-                create_conflicts(root, &entry.path, folds).map_err(|source| PatchError::Io {
+                create_conflicts(root, &entry.path, listings).map_err(|source| PatchError::Io {
                     path: target.clone(),
                     source,
                 })?;
@@ -913,7 +910,9 @@ fn apply_file_entry(
             fs::write(&target, content).map_err(|source| PatchError::Io {
                 path: target,
                 source,
-            })
+            })?;
+            listings.created(root, &entry.path);
+            Ok(())
         }
         FileOp::Modify | FileOp::Delete => {
             // Case-exact existence: the Linux verifier looks the target
@@ -923,7 +922,7 @@ fn apply_file_entry(
             // preparation succeeds locally for a package the verifier
             // rejects.
             let exists =
-                path_is_case_exact(root, &entry.path).map_err(|source| PatchError::Io {
+                is_case_exact(root, &entry.path, listings).map_err(|source| PatchError::Io {
                     path: target.clone(),
                     source,
                 })?;
@@ -995,10 +994,12 @@ fn apply_file_entry(
                         file: entry.path.clone(),
                     });
                 }
-                return fs::remove_file(&target).map_err(|source| PatchError::Io {
+                fs::remove_file(&target).map_err(|source| PatchError::Io {
                     path: target,
                     source,
-                });
+                })?;
+                listings.deleted(root, &entry.path);
+                return Ok(());
             }
             // The output cap holds too: a patch that grows a
             // near-cap target past the limit (or many patches each
@@ -1079,10 +1080,15 @@ fn check_output_size(
 /// cannot be scanned - a filesystem fault the caller must treat as
 /// operational (leave pending), never as an absent component.
 pub fn path_is_case_exact(root: &Path, rel: &str) -> io::Result<bool> {
+    is_case_exact(root, rel, &mut Listings::default())
+}
+
+fn is_case_exact(root: &Path, rel: &str, listings: &mut Listings) -> io::Result<bool> {
     let mut current = root.to_path_buf();
     for component in rel.split('/') {
-        let entries = match fs::read_dir(&current) {
-            Ok(entries) => entries,
+        match listings.find(&current, component) {
+            Ok(Found::Exact) => current.push(component),
+            Ok(Found::Respelled | Found::Nothing) => return Ok(false),
             // A missing directory, or a non-directory on the path
             // (an earlier component is a regular file), means the
             // path deterministically does not exist - absent, not an
@@ -1097,26 +1103,82 @@ pub fn path_is_case_exact(root: &Path, rel: &str) -> io::Result<bool> {
                 return Ok(false);
             }
             Err(err) => return Err(err),
-        };
-        let mut present = false;
-        for entry in entries {
-            if entry?.file_name().as_encoded_bytes() == component.as_bytes() {
-                present = true;
-                break;
-            }
         }
-        if !present {
-            return Ok(false);
-        }
-        current.push(component);
     }
     Ok(true)
 }
 
-/// The collision folds of the directory-entry names compared so far.
-/// A fold depends on the name alone, and applying patches compares
-/// every creation with every name beside it, so each is folded once.
-type Folds = HashMap<String, String>;
+/// The names in each directory looked at so far, by their collision
+/// fold.  A directory is read once, and the patches' own changes are
+/// recorded, so the cost of a series does not grow with the files it
+/// touches times the files beside them.
+///
+/// Outside Verus: it has no specification for [`fs::read_dir`], a map
+/// keyed by [`PathBuf`], or the collision fold.  That a listing still
+/// names what the directory holds rests on every creation and removal
+/// in [`apply_file_entry`] being recorded, which
+/// `a_series_sees_the_names_it_created_and_deleted` tests.
+#[derive(Default)]
+struct Listings(HashMap<PathBuf, HashMap<String, Vec<String>>>);
+
+/// What a directory holds under one name.
+enum Found {
+    /// An entry spelled exactly so.
+    Exact,
+    /// Only entries whose names have the same collision fold.
+    Respelled,
+    Nothing,
+}
+
+impl Listings {
+    fn find(&mut self, dir: &Path, name: &str) -> io::Result<Found> {
+        if !self.0.contains_key(dir) {
+            let mut names = HashMap::<_, Vec<_>>::new();
+            for entry in fs::read_dir(dir)? {
+                // A non-UTF-8 name cannot collide with a validated UTF-8
+                // component under any folding.
+                if let Ok(name) = entry?.file_name().into_string() {
+                    names
+                        .entry(fold_for_collision(&name))
+                        .or_default()
+                        .push(name);
+                }
+            }
+            self.0.insert(dir.to_path_buf(), names);
+        }
+        Ok(match self.0[dir].get(&fold_for_collision(name)) {
+            Some(same) if same.iter().any(|entry| entry == name) => Found::Exact,
+            Some(same) if !same.is_empty() => Found::Respelled,
+            _ => Found::Nothing,
+        })
+    }
+
+    /// Record that `rel` and its missing ancestors were created under
+    /// `root`.  A directory not read yet needs no record.
+    fn created(&mut self, root: &Path, rel: &str) {
+        let mut dir = root.to_path_buf();
+        for component in rel.split('/') {
+            if let Some(names) = self.0.get_mut(&dir) {
+                let same = names.entry(fold_for_collision(component)).or_default();
+                if !same.iter().any(|entry| entry == component) {
+                    same.push(component.to_owned());
+                }
+            }
+            dir.push(component);
+        }
+    }
+
+    /// Record that the file `rel` under `root` was deleted.
+    fn deleted(&mut self, root: &Path, rel: &str) {
+        let file = root.join(rel);
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        if let Some(names) = file.parent().and_then(|dir| self.0.get_mut(dir))
+            && let Some(same) = names.get_mut(&fold_for_collision(name))
+        {
+            same.retain(|entry| entry != name);
+        }
+    }
+}
 
 /// The collision key: the package archive's case-conflict fold.  Its
 /// normalization step matters on macOS, whose filesystems resolve
@@ -1148,51 +1210,31 @@ fn fold_for_collision(name: &str) -> String {
 /// path cannot be inspected - an operational fault, never a "no
 /// conflict" and never a deterministic conflict.
 pub fn create_would_conflict(root: &Path, rel: &str) -> io::Result<bool> {
-    create_conflicts(root, rel, &mut Folds::default())
+    create_conflicts(root, rel, &mut Listings::default())
 }
 
-fn create_conflicts(root: &Path, rel: &str, folds: &mut Folds) -> io::Result<bool> {
+fn create_conflicts(root: &Path, rel: &str, listings: &mut Listings) -> io::Result<bool> {
     let mut current = root.to_path_buf();
-    let components: Vec<&str> = rel.split('/').collect();
-    for (index, component) in components.iter().enumerate() {
-        let folded_component = fold_for_collision(component);
-        let mut exact = false;
-        let mut case_collision = false;
-        for entry in fs::read_dir(&current)? {
-            let name = entry?.file_name();
-            if name.as_encoded_bytes() == component.as_bytes() {
-                exact = true;
-                break;
-            }
-            // A non-UTF-8 name cannot collide with a validated UTF-8
-            // component under any folding.
-            if let Some(name) = name.to_str() {
-                let folded = match folds.get(name) {
-                    Some(folded) => folded,
-                    None => folds
-                        .entry(name.to_owned())
-                        .or_insert_with(|| fold_for_collision(name)),
-                };
-                case_collision |= *folded == folded_component;
-            }
+    let mut components = rel.split('/').peekable();
+    while let Some(component) = components.next() {
+        match listings.find(&current, component)? {
+            Found::Exact => {}
+            // A case-only collision conflicts.
+            Found::Respelled => return Ok(true),
+            // This component and everything below it is new.
+            Found::Nothing => return Ok(false),
         }
-        if exact {
-            // The leaf already exists, or an ancestor does; descend and
-            // require each ancestor to be a directory.
-            if index == components.len() - 1 {
-                return Ok(true);
-            }
-            current.push(component);
-            // An explicit stat, not `is_dir()`: a failed lookup on an
-            // entry `read_dir` just produced is operational and must
-            // propagate, not report a deterministic conflict.
-            if !fs::metadata(&current)?.is_dir() {
-                return Ok(true);
-            }
-        } else {
-            // No exact entry: a case-only collision conflicts; a clean
-            // miss means this component and everything below it is new.
-            return Ok(case_collision);
+        // The leaf already exists, or an ancestor does; descend and
+        // require each ancestor to be a directory.
+        if components.peek().is_none() {
+            return Ok(true);
+        }
+        current.push(component);
+        // An explicit stat, not `is_dir()`: a failed lookup on an
+        // entry the listing holds is operational and must propagate,
+        // not report a deterministic conflict.
+        if !fs::metadata(&current)?.is_dir() {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -1366,6 +1408,63 @@ new file mode 100644 /*
         // A genuinely new path (exact-cased ancestor) is fine.
         assert!(!conflict("src/new.c"));
         assert!(!conflict("include/new.h"));
+    }
+
+    /// A directory is read once for a whole series, so what the series
+    /// itself creates and deletes there has to be seen.
+    #[test]
+    fn a_series_sees_the_names_it_created_and_deleted() {
+        let create = |path: &str| format!("--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+x\n");
+        let delete = |path: &str| format!("--- a/{path}\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n");
+        let modify = |path: &str| format!("--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-x\n+y\n");
+        let run = |patches: &[String]| {
+            let dir = tree(&[("src/old.c", "x\n"), ("src/keep.c", "x\n")]);
+            let patches: Vec<_> = patches
+                .iter()
+                .map(|patch| PatchInput {
+                    name: "patches/test.patch",
+                    bytes: patch.as_bytes(),
+                })
+                .collect();
+            apply_unified_patches(dir.path(), &patches)
+        };
+
+        // Another spelling of a file, and of a directory, just created.
+        for (first, second) in [("src/new.c", "src/New.c"), ("src/sub/a.c", "src/Sub/b.c")] {
+            let err = run(&[create(first), create(second)]).unwrap_err();
+            assert_matches!(err, PatchError::TargetConflict { .. }, "{second}");
+        }
+        // The same directory again, and the file it holds now.
+        run(&[create("src/sub/a.c"), create("src/sub/b.c")]).unwrap();
+        run(&[create("src/new.c"), modify("src/new.c")]).unwrap();
+        // A deleted name is free, however it is spelled, and gone.
+        run(&[delete("src/old.c"), create("src/Old.c")]).unwrap();
+        let err = run(&[delete("src/old.c"), modify("src/old.c")]).unwrap_err();
+        assert_matches!(err, PatchError::MissingTarget { .. });
+    }
+
+    /// Where the file system tells case apart, a directory can hold two
+    /// spellings of one name.  Recorded and not created, so that every
+    /// host checks it.
+    #[test]
+    fn a_listing_keeps_every_spelling_of_a_name() {
+        let dir = tree(&[]);
+        let root = dir.path();
+        let mut listings = Listings::default();
+        assert!(matches!(
+            listings.find(root, "a.c").unwrap(),
+            Found::Nothing
+        ));
+        listings.created(root, "A.c");
+        listings.created(root, "a.c");
+        assert!(matches!(listings.find(root, "A.c").unwrap(), Found::Exact));
+        assert!(matches!(listings.find(root, "a.c").unwrap(), Found::Exact));
+        listings.deleted(root, "a.c");
+        assert!(matches!(listings.find(root, "A.c").unwrap(), Found::Exact));
+        assert!(matches!(
+            listings.find(root, "a.c").unwrap(),
+            Found::Respelled
+        ));
     }
 
     #[test]
