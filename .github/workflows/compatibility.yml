@@ -1,0 +1,134 @@
+name: Compatibility
+
+# Compilers and platforms that rust.yml leaves out, once a day on main:
+# on every pull request they would only lengthen the queue for runners.
+# Never make this a required check.
+on:
+  pull_request:
+    paths:
+      - "crates/cabin/tests/foreign_targets.rs"
+      - ".github/workflows/compatibility.yml"
+  schedule:
+    - cron: "37 7 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  # rust.yml's Windows leg with Visual Studio 2022: cl 19.44, and a
+  # standard library that takes the image's clang-cl.
+  visual-studio-2022:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
+        with:
+          cache: false
+          rustflags: ""
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1.13.0
+      - name: Run Tests
+        run: cargo test --workspace --all-targets --all-features --locked --no-fail-fast --verbose -- --show-output
+        env:
+          REQUIRE_NATIVE_MSVC_MODULES: "true"
+          REQUIRE_CLANG_CL_MODULES: "true"
+
+  # MSYS2 has the MinGW-w64 14 headers that libstdc++'s `std` module
+  # needs; the image's own MinGW, which rust.yml tests, has older ones.
+  msys2:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
+        with:
+          cache: false
+          rustflags: ""
+      - name: Install GCC
+        run: C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --noconfirm mingw-w64-ucrt-x86_64-gcc"
+      - name: Put it first on PATH
+        shell: bash
+        run: printf '%s\n' 'C:\msys64\ucrt64\bin' >> "$GITHUB_PATH"
+      - name: Run the import std tests
+        run: cargo test -p cabinpkg --test import_std --locked --verbose -- --show-output gcc
+        env:
+          REQUIRE_GCC_IMPORT_STD: "true"
+      - name: Run the header-unit tests
+        run: cargo test -p cabinpkg --test cli --locked --verbose -- --show-output header_units
+        env:
+          REQUIRE_GCC_HEADER_UNITS: "true"
+      - name: Build cabin
+        run: cargo build --locked --bin cabin
+      # Its build script and the generator that runs are built for the
+      # build machine, whose default compiler would be cl.
+      - name: Run build-script-generator
+        working-directory: examples/build-script-generator
+        run: ..\..\target\debug\cabin run --target x86_64-w64-mingw32 --cxx g++
+        env:
+          HOST_CC: gcc
+          HOST_CXX: g++
+          HOST_AR: ar
+
+  # Programs for 32-bit x86, which the kernel runs, and for big-endian
+  # s390x, which QEMU does.
+  linux-targets:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
+        with:
+          cache: false
+          rustflags: ""
+      - name: Install the cross compilers and QEMU
+        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y g++-i686-linux-gnu g++-s390x-linux-gnu qemu-user
+      - name: Run the tests
+        run: cargo test -p cabinpkg --test foreign_targets --locked --verbose -- --show-output --ignored gcc_programs
+
+  # The oldest Android the test's target names, in the emulator, with the
+  # image's NDK.
+  android:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@v2.0.2
+        with:
+          cache: false
+          rustflags: ""
+      - name: Build the tests
+        run: cargo test -p cabinpkg --test foreign_targets --locked --verbose --no-run
+      - name: Let the emulator use KVM
+        run: sudo chmod 666 /dev/kvm
+      - name: Run the test on Android
+        uses: ReactiveCircus/android-emulator-runner@v2.38.0
+        with:
+          api-level: 24
+          arch: x86_64
+          script: cargo test -p cabinpkg --test foreign_targets --locked -- --show-output --ignored ndk_programs

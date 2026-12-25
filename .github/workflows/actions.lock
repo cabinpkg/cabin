@@ -14,6 +14,11 @@ workflows:
         - 'actions-rust-lang/setup-rust-toolchain@v2.0.2'
         - 'actions/checkout@v7.0.1'
         - 'github/codeql-action@v4.39.7'
+    '.github/workflows/compatibility.yml':
+        - 'actions-rust-lang/setup-rust-toolchain@v2.0.2'
+        - 'actions/checkout@v7.0.1'
+        - 'ilammy/msvc-dev-cmd@v1.13.0'
+        - 'reactivecircus/android-emulator-runner@v2.38.0'
     '.github/workflows/conventional-release-labels.yml':
         - 'bcoe/conventional-release-labels@v1.3.1'
     '.github/workflows/dist.yml':
@@ -181,6 +186,11 @@ dependencies:
         commit: 'sha1-0b201ec74fa43914dc39ae48a89fd1d8cb592756'
         owner_id: 1256587
         repo_id: 212181767
+    'reactivecircus/android-emulator-runner@v2.38.0':
+        ref: 'v2.38.0'
+        commit: 'sha1-a421e43855164a8197daf9d8d40fe71c6996bb0d'
+        owner_id: 51352484
+        repo_id: 219782401
     'softprops/action-gh-release@v3.0.6':
         ref: 'v3.0.6'
         commit: 'sha1-76df9a0d4636bcedaa4271df5a97749b18adabf5'
