@@ -273,10 +273,10 @@ pub(crate) fn explain(
             // Plain text quoting registry and manifest values; its line
             // breaks are layout.
             let rendered = cabin_explain::render_explanation_human(&explanation);
-            print!(
+            crate::print_stdout(format_args!(
                 "{}",
                 cabin_core::escape_control_chars_keeping_lines(&rendered)
-            );
+            ))?;
         }
         ResolveFormat::Json => {
             crate::print_pretty_json(&explanation, "failed to serialize explanation as JSON")?;
@@ -308,15 +308,15 @@ fn render_build_config(
             )?;
         }
         ResolveFormat::Human => {
-            println!("package: {name}");
-            println!("profile: {}", config.profile.name);
+            outln!("package: {name}")?;
+            outln!("profile: {}", config.profile.name)?;
             if let Some(c) = &config.language.c {
-                println!("c standard: {} ({})", c.standard, c.source.as_key());
+                outln!("c standard: {} ({})", c.standard, c.source.as_key())?;
             }
             if let Some(cxx) = &config.language.cxx {
-                println!("cxx standard: {} ({})", cxx.standard, cxx.source.as_key());
+                outln!("cxx standard: {} ({})", cxx.standard, cxx.source.as_key())?;
             }
-            println!("fingerprint: {}", config.fingerprint);
+            outln!("fingerprint: {}", config.fingerprint)?;
             // Stay terse - JSON is the contract for tooling.
         }
     }

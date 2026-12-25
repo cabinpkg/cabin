@@ -61,7 +61,7 @@ impl VersionInfo {
 
     /// Render the requested output mode into a fresh `String`.
     /// Trailing newline is included for both modes so a CLI
-    /// caller can write the result directly with `print!`.
+    /// caller can write the result as it is.
     pub(crate) fn format(&self, mode: VersionOutputMode) -> String {
         match mode {
             VersionOutputMode::Concise => format!("cabin {}\n", self.cabin_version),

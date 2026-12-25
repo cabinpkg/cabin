@@ -15,6 +15,7 @@
     // graph fixtures, where the typed-default suggestion is MaybeIncorrect.
     clippy::default_trait_access
 )]
+#![deny(clippy::print_stdout, reason = "it panics where `outln!` fails")]
 
 use std::process::ExitCode;
 
@@ -22,6 +23,14 @@ use clap::FromArgMatches;
 
 pub use crate::cli::Cli;
 use crate::term_setup::{EarlyTerminalState, resolve_early_terminal_state};
+
+/// `println!`, but a failed write, as into a closed pipe or a full
+/// disk, is an error where `println!` panics.
+macro_rules! outln {
+    ($($arg:tt)*) => {
+        $crate::print_stdout(format_args!("{}\n", format_args!($($arg)*)))
+    };
+}
 
 // `cli` stays private; integration tests reach `Cli` through the
 // crate-root re-export above.
@@ -44,6 +53,14 @@ pub(crate) fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
+pub(crate) fn print_stdout(text: std::fmt::Arguments<'_>) -> anyhow::Result<()> {
+    use anyhow::Context;
+    use std::io::Write;
+    std::io::stdout()
+        .write_fmt(text)
+        .context("failed to write to stdout")
+}
+
 /// Serialize `value` as pretty-printed JSON and write it to stdout
 /// followed by a newline. `error_context` is attached to any
 /// serialization failure, matching `anyhow::Context::context`.
@@ -53,8 +70,7 @@ where
 {
     use anyhow::Context;
     let body = serde_json::to_string_pretty(value).context(error_context)?;
-    println!("{}", cabin_core::escape_json_for_terminal(&body));
-    Ok(())
+    outln!("{}", cabin_core::escape_json_for_terminal(&body))
 }
 
 /// Serialize `value` as one compact JSON line.  The `publish` flows
@@ -69,8 +85,7 @@ where
 {
     use anyhow::Context;
     let body = serde_json::to_string(value).context(error_context)?;
-    println!("{}", cabin_core::escape_json_for_terminal(&body));
-    Ok(())
+    outln!("{}", cabin_core::escape_json_for_terminal(&body))
 }
 
 /// One top-level subcommand row: the canonical name first,

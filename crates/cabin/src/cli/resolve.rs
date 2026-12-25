@@ -756,11 +756,11 @@ fn print_resolve_human(output: &ResolveOutput) -> Result<()> {
                 "failed to render human resolve output: resolver output is missing a root package"
             )
         })?;
-    println!(
+    outln!(
         "Resolved dependencies for {} {}:",
         root.name.as_str(),
         root.version
-    );
+    )?;
     // Local selections (a `[patch]` fork reached through a registry
     // edge) are the workspace's own packages, not resolved ones.
     let mut others: Vec<&cabin_resolver::ResolvedPackage> = output
@@ -770,16 +770,16 @@ fn print_resolve_human(output: &ResolveOutput) -> Result<()> {
         .collect();
     others.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
     if others.is_empty() {
-        println!("  (no versioned dependencies)");
+        outln!("  (no versioned dependencies)")?;
     } else {
         for pkg in others {
-            println!("  {} {}", pkg.name.as_str(), pkg.version);
+            outln!("  {} {}", pkg.name.as_str(), pkg.version)?;
         }
     }
     if !output.held_back.is_empty() {
-        println!("Held back for standard compatibility:");
+        outln!("Held back for standard compatibility:")?;
         for held in &output.held_back {
-            println!("  {}", held.message());
+            outln!("  {}", held.message())?;
         }
     }
     Ok(())

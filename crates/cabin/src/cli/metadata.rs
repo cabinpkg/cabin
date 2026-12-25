@@ -685,7 +685,7 @@ pub(crate) fn metadata(args: &ManifestArgs, reporter: Reporter) -> Result<()> {
         ResolveFormat::Human => {
             // Minimal: JSON is the contract for tooling.
             for pkg in &view.packages {
-                println!(
+                outln!(
                     "{} {} ({})",
                     pkg.name,
                     pkg.version,
@@ -696,7 +696,7 @@ pub(crate) fn metadata(args: &ManifestArgs, reporter: Reporter) -> Result<()> {
                     } else {
                         "dep"
                     }
-                );
+                )?;
             }
         }
     }

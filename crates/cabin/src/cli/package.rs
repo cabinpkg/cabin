@@ -985,11 +985,11 @@ fn emit_skipped_output(
 ) -> Result<()> {
     match format {
         ResolveFormat::Human => {
-            println!(
+            outln!(
                 "Skipped {} {}: {registry} already holds it",
                 staged.name.as_str(),
                 staged.version
-            );
+            )?;
             Ok(())
         }
         ResolveFormat::Json => crate::print_json_line(
@@ -1012,7 +1012,7 @@ fn emit_remote_publish_output(
 ) -> Result<()> {
     match format {
         ResolveFormat::Human => {
-            print_remote_publish_human(report);
+            print_remote_publish_human(report)?;
             print_lint_warnings(reporter, &report.warnings);
             Ok(())
         }
@@ -1020,37 +1020,38 @@ fn emit_remote_publish_output(
     }
 }
 
-fn print_remote_publish_human(report: &RemotePublishReport) {
+fn print_remote_publish_human(report: &RemotePublishReport) -> Result<()> {
     if report.created {
-        println!(
+        outln!(
             "Published {} {} to {}",
             report.name.as_str(),
             report.version,
             report.registry
-        );
+        )?;
     } else {
         // Mirror the local flows' "re-running with identical input
         // succeeds" semantics: the bytes are already there, so the
         // run reports the no-op and exits successfully.
-        println!(
+        outln!(
             "{} {} is already published to {} with identical bytes; nothing to do",
             report.name.as_str(),
             report.version,
             report.registry
-        );
+        )?;
     }
-    println!("  checksum: {}", report.checksum);
+    outln!("  checksum: {}", report.checksum)?;
     if let Some(revision) = &report.revision {
-        println!("  revision: {revision}");
+        outln!("  revision: {revision}")?;
     }
     // A registry with the asynchronous verification lifecycle accepts
     // the upload as pending; say when it becomes resolvable.
     if report.verification.as_deref() == Some("pending") {
-        println!(
+        outln!(
             "  verification: pending (the version was accepted and becomes resolvable \
              after verification, typically within a few minutes)"
-        );
+        )?;
     }
+    Ok(())
 }
 
 fn print_remote_publish_json(report: &RemotePublishReport) -> Result<()> {
@@ -1073,25 +1074,23 @@ pub(super) fn emit_package_output(
     format: ResolveFormat,
 ) -> Result<()> {
     match format {
-        ResolveFormat::Human => {
-            print_package_human(artifact);
-            Ok(())
-        }
+        ResolveFormat::Human => print_package_human(artifact),
         ResolveFormat::Json => print_package_json(artifact),
     }
 }
 
-pub(super) fn print_package_human(artifact: &cabin_package::PackagedArtifact) {
-    println!("Packaged {} {}", artifact.name.as_str(), artifact.version);
-    println!(
+pub(super) fn print_package_human(artifact: &cabin_package::PackagedArtifact) -> Result<()> {
+    outln!("Packaged {} {}", artifact.name.as_str(), artifact.version)?;
+    outln!(
         "  archive: {}",
         cabin_core::escape_control_chars(&artifact.archive_path.display().to_string())
-    );
-    println!(
+    )?;
+    outln!(
         "  metadata: {}",
         cabin_core::escape_control_chars(&artifact.metadata_path.display().to_string())
-    );
-    println!("  checksum: {}", artifact.checksum);
+    )?;
+    outln!("  checksum: {}", artifact.checksum)?;
+    Ok(())
 }
 
 pub(super) fn print_package_json(artifact: &cabin_package::PackagedArtifact) -> Result<()> {
@@ -1112,7 +1111,7 @@ pub(super) fn emit_dry_run_output(
 ) -> Result<()> {
     match format {
         ResolveFormat::Human => {
-            print_dry_run_human(report);
+            print_dry_run_human(report)?;
             print_lint_warnings(reporter, &report.warnings);
             Ok(())
         }
@@ -1120,28 +1119,29 @@ pub(super) fn emit_dry_run_output(
     }
 }
 
-pub(super) fn print_dry_run_human(report: &cabin_publish::DryRunReport) {
-    println!(
+pub(super) fn print_dry_run_human(report: &cabin_publish::DryRunReport) -> Result<()> {
+    outln!(
         "Publish dry-run for {} {}",
         report.name.as_str(),
         report.version
-    );
-    println!();
-    println!("Generated:");
-    println!(
+    )?;
+    outln!("")?;
+    outln!("Generated:")?;
+    outln!(
         "  archive: {}",
         cabin_core::escape_control_chars(&report.archive_path.display().to_string())
-    );
-    println!(
+    )?;
+    outln!(
         "  metadata: {}",
         cabin_core::escape_control_chars(&report.metadata_path.display().to_string())
-    );
-    println!("  checksum: {}", report.checksum);
-    println!();
-    println!("This was a dry run. No registry was modified.");
+    )?;
+    outln!("  checksum: {}", report.checksum)?;
+    outln!("")?;
+    outln!("This was a dry run. No registry was modified.")?;
     if report.standards_check_skipped {
-        println!("Patch-release requirement check (PL3) skipped: no registry to compare against.");
+        outln!("Patch-release requirement check (PL3) skipped: no registry to compare against.")?;
     }
+    Ok(())
 }
 
 pub(super) fn print_dry_run_json(report: &cabin_publish::DryRunReport) -> Result<()> {
@@ -1166,7 +1166,7 @@ pub(super) fn emit_registry_publish_output(
 ) -> Result<()> {
     match format {
         ResolveFormat::Human => {
-            print_registry_publish_human(report);
+            print_registry_publish_human(report)?;
             print_lint_warnings(reporter, &report.warnings);
             Ok(())
         }
@@ -1184,53 +1184,56 @@ fn print_lint_warnings(reporter: Reporter, warnings: &[String]) {
     }
 }
 
-pub(super) fn print_registry_publish_human(report: &cabin_publish::RegistryPublishReport) {
+pub(super) fn print_registry_publish_human(
+    report: &cabin_publish::RegistryPublishReport,
+) -> Result<()> {
     if report.dry_run {
-        println!(
+        outln!(
             "Publish dry-run for {} {} against file registry",
             report.name.as_str(),
             report.version
-        );
+        )?;
     } else if report.no_op {
         // Mirror the remote flow's idempotent wording: the bytes are
         // already recorded under this revision, so the run succeeds
         // without rewriting anything.
-        println!(
+        outln!(
             "{} {} is already published to the file registry with identical bytes; nothing to do",
             report.name.as_str(),
             report.version
-        );
+        )?;
     } else {
-        println!(
+        outln!(
             "Published {} {} to file registry",
             report.name.as_str(),
             report.version
-        );
+        )?;
     }
-    println!(
+    outln!(
         "  registry: {}",
         cabin_core::escape_control_chars(&report.registry_dir.display().to_string())
-    );
-    println!(
+    )?;
+    outln!(
         "  package index: {}",
         cabin_core::escape_control_chars(&report.package_index_path.display().to_string())
-    );
-    println!(
+    )?;
+    outln!(
         "  artifact: {}",
         cabin_core::escape_control_chars(&report.artifact_path.display().to_string())
-    );
-    println!("  checksum: {}", report.checksum);
-    println!("  revision: {}", report.revision);
+    )?;
+    outln!("  checksum: {}", report.checksum)?;
+    outln!("  revision: {}", report.revision)?;
     if report.dry_run {
-        println!();
+        outln!("")?;
         if report.registry_initialized {
-            println!("Registry would be initialized at this path.");
+            outln!("Registry would be initialized at this path.")?;
         }
-        println!("This was a dry run. No registry was modified.");
+        outln!("This was a dry run. No registry was modified.")?;
     } else if report.registry_initialized {
-        println!();
-        println!("Registry was initialized at this path.");
+        outln!("")?;
+        outln!("Registry was initialized at this path.")?;
     }
+    Ok(())
 }
 
 pub(super) fn print_registry_publish_json(

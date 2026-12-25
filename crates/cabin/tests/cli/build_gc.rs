@@ -349,8 +349,9 @@ pub(super) fn spawn_cabin(dir: &Path, args: &[&str]) -> std::process::Child {
     spawn(&cabin(), dir, args)
 }
 
-/// [`spawn_cabin`] with `template`'s program and environment.
-pub(super) fn spawn(template: &Command, dir: &Path, args: &[&str]) -> std::process::Child {
+/// `template`'s program and environment, for a test that needs the
+/// child's streams itself.
+pub(super) fn std_command(template: &Command) -> std::process::Command {
     let mut cmd = std::process::Command::new(template.get_program());
     for (key, value) in template.get_envs() {
         match value {
@@ -358,7 +359,13 @@ pub(super) fn spawn(template: &Command, dir: &Path, args: &[&str]) -> std::proce
             None => cmd.env_remove(key),
         };
     }
-    cmd.args(args)
+    cmd
+}
+
+/// [`spawn_cabin`] with `template`'s program and environment.
+pub(super) fn spawn(template: &Command, dir: &Path, args: &[&str]) -> std::process::Child {
+    std_command(template)
+        .args(args)
         .arg("--manifest-path")
         .arg(dir.join("cabin.toml"))
         .arg("--build-dir")

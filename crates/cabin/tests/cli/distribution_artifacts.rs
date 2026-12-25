@@ -91,6 +91,36 @@ fn compgen_writes_single_shell_to_output_dir() {
     assert!(!out.join("cabin.bash").exists());
 }
 
+/// `/dev/full` fails every write, as a full disk does.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_write_to_stdout_is_an_error() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str("[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
+        .unwrap();
+    for args in [
+        vec!["compgen", "bash"],
+        vec!["tree"],
+        vec!["metadata", "--format", "json"],
+        vec!["version"],
+    ] {
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let output = super::build_gc::std_command(&cabin())
+            .args(&args)
+            .current_dir(dir.path())
+            .stdout(full)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(stderr.contains("failed to write"), "{args:?}: {stderr}");
+    }
+}
+
 #[test]
 fn mangen_writes_root_man_page_to_stdout() {
     let output = cabin()
