@@ -10,9 +10,9 @@
 //! replaces or removes there as well, renames the new files into
 //! place, and writes the record last.  A failure before the record is
 //! written renames everything back.  Nothing is journaled: running the
-//! command again completes a change that was interrupted.  Files a
-//! package's first installation had already put in place are then in
-//! the way like any the record does not name, and need `force`.
+//! command again completes a change that was interrupted.  Files that
+//! change had already added are then in the way like any the record
+//! does not name, and need `force`.
 //! Nothing but the record is synced, so a power loss can undo a change
 //! the record already holds.
 //!
@@ -410,21 +410,27 @@ impl Root {
         }
 
         let tmp = self.tmp()?;
-        let mut staged = Vec::new();
-        package.files.clear();
-        for (index, (name, built)) in files.iter().enumerate() {
-            let copy = tmp.join(format!("new-{index}"));
-            io_at(built, fs::copy(built, &copy))?;
-            let sha256 = io_at(&copy, sha256(&copy))?;
-            package.files.push(InstalledFile {
-                path: name.clone(),
-                sha256,
-            });
-            staged.push((copy, name.as_str()));
+        let staged: Vec<(PathBuf, &str)> = files
+            .iter()
+            .enumerate()
+            .map(|(index, (name, _))| (tmp.join(format!("new-{index}")), name.as_str()))
+            .collect();
+        let changed = copy_to(&staged, files).and_then(|installed| {
+            package.files = installed;
+            packages.push(package);
+            swap(dir, &tmp, &out, &staged, || self.write(packages))
+        });
+        // `tmp` is new and the lock is held, so nobody else has files of
+        // these names in it.  Verus has no model of the file system;
+        // `a_failed_installation_leaves_no_copies` covers this.
+        if changed.is_err() {
+            for (copy, _) in &staged {
+                let _ = fs::remove_file(copy);
+            }
+            // It stays with a replaced file that could not be put back.
+            let _ = fs::remove_dir(&tmp);
         }
-        package.files.sort_by(|a, b| a.path.cmp(&b.path));
-        packages.push(package);
-        swap(dir, &tmp, &out, &staged, || self.write(packages))?;
+        changed?;
         prune(dir, &done.removed);
         self.sweep();
         Ok(done)
@@ -610,6 +616,24 @@ fn prune(dir: &Path, paths: &[impl AsRef<str>]) {
             }
         }
     }
+}
+
+/// Copy the built file of each of `files` to its place in `staged`, and
+/// return what the record says of them.
+fn copy_to(
+    staged: &[(PathBuf, &str)],
+    files: &[(String, PathBuf)],
+) -> Result<Vec<InstalledFile>, Error> {
+    let mut installed = Vec::with_capacity(files.len());
+    for ((copy, _), (name, built)) in staged.iter().zip(files) {
+        io_at(built, fs::copy(built, copy))?;
+        installed.push(InstalledFile {
+            path: name.clone(),
+            sha256: io_at(copy, sha256(copy))?,
+        });
+    }
+    installed.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(installed)
 }
 
 /// Rename each of `out` from `dir` into `tmp` and each of `staged`
