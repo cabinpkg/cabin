@@ -3,6 +3,7 @@
 use cabin_core::{CompilerKind, parse_cxx_version_output};
 
 use super::build_gc::write;
+use super::clang_cl_modules::clang_tidy;
 use super::cxx_modules::{compile_commands, module_cabin, msvc_modules};
 use super::standard_compat::flat_contains;
 use super::*;
@@ -161,6 +162,9 @@ fn run(dir: &Path, driver: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
             "CXXFLAGS",
             "/WX -Wno-experimental-header-units -Wno-pragma-system-header-outside-header",
         );
+        if args[0] == "tidy" {
+            cabin.env("CABIN_TIDY", workspace_test_bin("cabin-tidy-fake-tidy"));
+        }
         cabin
     } else {
         let mut cabin = cabin();
@@ -359,7 +363,19 @@ fn quote_and_angle_imports_share_only_the_same_header_and_configuration() {
         assert!(modules("text.cc").is_empty() && modules("plain.c").is_empty());
 
         let compiler = parse_cxx_version_output(&banner(&driver));
-        if compiler.kind == CompilerKind::Clang
+        if is_clang_cl(&driver) {
+            let tidy = || {
+                cabin_in(&["tidy"]);
+            };
+            if driver.with_file_name("clang-tidy.exe").is_file()
+                || required("REQUIRE_CLANG_CL_MODULES")
+            {
+                clang_tidy(&driver, dir, tidy, &["one/main.cc", "two/value.cc"]);
+                eprintln!("checked header imports with clang-tidy.exe");
+            } else {
+                eprintln!("skipping clang-tidy.exe, which is not beside {driver:?}");
+            }
+        } else if compiler.kind == CompilerKind::Clang
             && let Ok(tidy) = which::which("clang-tidy")
             && command_exists("run-clang-tidy")
             && banner(&tidy).contains(&compiler.version.unwrap().raw)

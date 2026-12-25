@@ -74,6 +74,9 @@ jobs:
         run: cargo test -p cabinpkg --test import_std --locked --verbose -- --show-output gcc
         env:
           REQUIRE_GCC_IMPORT_STD: "true"
+      # For the clang-cl of the image, whose units those tests build too.
+      - name: Build the tests' stand-in for run-clang-tidy
+        run: cargo build --locked -p cabinpkg-tidy --features test-fake-tidy
       - name: Run the header-unit tests
         run: cargo test -p cabinpkg --test cli --locked --verbose -- --show-output header_units
         env:

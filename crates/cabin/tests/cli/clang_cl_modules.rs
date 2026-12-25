@@ -1,5 +1,5 @@
 //! The LLVM driver in cl mode produces PCMs and native objects.
-use super::cxx_modules::{compile_commands, module_cabin, write, write_packages};
+use super::cxx_modules::{compile_commands, module_cabin, msvc_at_least, write, write_packages};
 use super::*;
 
 #[cfg(unix)]
@@ -59,15 +59,85 @@ fn tools() -> Option<PathBuf> {
     Some(driver)
 }
 
-#[test]
-fn cross_package_clang_cl_modules_and_depfiles() {
-    let Some(driver) = tools() else {
+fn required_tools() -> Option<PathBuf> {
+    let driver = tools();
+    if driver.is_none() {
         assert_ne!(
             std::env::var("REQUIRE_CLANG_CL_MODULES").as_deref(),
             Ok("true"),
             "this job requires clang-cl 20+ with clang-scan-deps and clang-tidy"
         );
         eprintln!("skipping without clang-cl 20+, clang-scan-deps and clang-tidy");
+    }
+    driver
+}
+
+/// Windows cannot start the script `run-clang-tidy` by name. Read the
+/// database that `cabin_tidy` writes with the real clang-tidy instead. With
+/// `/WX`, it refuses unused arguments.
+pub(super) fn clang_tidy(driver: &Path, dir: &Path, cabin_tidy: impl Fn(), sources: &[&str]) {
+    let _ = fs::remove_file(dir.join("build/dev/compile_commands.json"));
+    cabin_tidy();
+    Command::new(driver.with_file_name("clang-tidy.exe"))
+        .current_dir(dir)
+        .args(["-p", "build/dev", "--checks=-*,clang-analyzer-core.*"])
+        .args(sources)
+        .assert()
+        .success()
+        // clang-tidy also succeeds when it skips a source.
+        .stderr(predicate::str::contains("Compile command not found").not());
+}
+
+/// Clang ignores the `/std:c++23` of `cl.exe`. The database has an older
+/// name of that flag, which Clang reads.
+#[test]
+fn clang_tidy_reads_the_cxx23_commands_of_cl() {
+    let Some(driver) = required_tools() else {
+        return;
+    };
+    if !msvc_at_least(52) {
+        eprintln!("skipping: C++23 needs cl.exe 19.52+");
+        return;
+    }
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    write(
+        dir,
+        "cabin.toml",
+        r#"[package]
+name = "app"
+version = "0.1.0"
+cxx-standard = "c++23"
+
+[target.app]
+type = "executable"
+sources = ["main.cc"]
+"#,
+    );
+    // No header, because the Microsoft library can refuse an older Clang.
+    write(
+        dir,
+        "main.cc",
+        "static_assert(__cplusplus == 202302L);\nint main() { return 0; }\n",
+    );
+    let tidy = || {
+        module_cabin("cl")
+            .current_dir(dir)
+            .env("CXXFLAGS", "/WX")
+            .env("CABIN_TIDY", workspace_test_bin("cabin-tidy-fake-tidy"))
+            .args(["tidy", "--build-dir", "build"])
+            .assert()
+            .success();
+    };
+    clang_tidy(&driver, dir, tidy, &["main.cc"]);
+    let db = compile_commands(&dir.join("build"));
+    let compiler = Path::new(db[0]["arguments"][0].as_str().unwrap());
+    assert!(compiler.ends_with("cl.exe"), "{compiler:?}");
+}
+
+#[test]
+fn cross_package_clang_cl_modules_and_depfiles() {
+    let Some(driver) = required_tools() else {
         return;
     };
     require_cxx_build_tools();
@@ -172,15 +242,10 @@ int main() { printf("%d %d\n", greet(), part()); }
     app(&["-v", "build"])
         .success()
         .stdout(predicate::str::contains("ninja: no work to do."));
-    // Windows has no `run-clang-tidy`. Read the database `cabin tidy` wrote
-    // with the real clang-tidy instead. With `/WX`, it refuses unused arguments.
-    app(&["tidy"]).success();
-    Command::new(driver.with_file_name("clang-tidy.exe"))
-        .current_dir(&dir)
-        .args(["-p", "build/dev", "--checks=-*,clang-analyzer-core.*"])
-        .arg("src/main.cc")
-        .assert()
-        .success();
+    let tidy = || {
+        app(&["tidy"]).success();
+    };
+    clang_tidy(&driver, &dir, tidy, &["src/main.cc"]);
     write(&dir, "src/choice.h", "#define VALUE 3\n");
     app(&["run", "-j", "4"])
         .success()
