@@ -179,6 +179,16 @@ pub(crate) fn render_to_string(diagnostic: &dyn miette::Diagnostic) -> String {
     out
 }
 
+/// A diagnostic without the credentials that its message repeats.  They are
+/// hidden before miette wraps the message, which can split them.
+#[derive(Debug, thiserror::Error, miette::Diagnostic)]
+#[error("{message}")]
+#[diagnostic(forward(inner))]
+struct WithoutCredentials<'a> {
+    message: String,
+    inner: &'a dyn miette::Diagnostic,
+}
+
 /// Render a [`miette::Diagnostic`] onto `writer`, emitting ANSI
 /// color when the writer reports it supports color.
 ///
@@ -198,6 +208,10 @@ pub(crate) fn render_to_string(diagnostic: &dyn miette::Diagnostic) -> String {
 /// fails (wrapped via `io::Error::other`), or if writing the
 /// rendered bytes to `writer` or flushing it fails.
 pub fn render(diagnostic: &dyn miette::Diagnostic, writer: &mut dyn WriteColor) -> io::Result<()> {
+    let diagnostic = &WithoutCredentials {
+        message: cabin_core::hide_credentials_in_message(&diagnostic.to_string()),
+        inner: diagnostic,
+    };
     let plain = render_with(GraphicalTheme::unicode_nocolor(), diagnostic)?;
     let escaped = cabin_core::escape_control_chars_keeping_lines(&plain);
     // The two themes differ only in styles, so the colored report is

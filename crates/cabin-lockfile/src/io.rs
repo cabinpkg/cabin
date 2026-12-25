@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use cabin_core::PackageName;
+use cabin_core::{PackageName, hide_credentials};
 use cabin_fs::write_atomic;
 use camino::Utf8PathBuf;
 use serde::Deserialize;
@@ -38,7 +38,9 @@ pub fn read_lockfile(path: impl AsRef<Path>) -> Result<Lockfile, LockfileError> 
 /// [`LockfileError::UnknownSourceLocatorKind`]) and any structural error
 /// from [`validate`].
 pub fn parse_lockfile_str(input: &str) -> Result<Lockfile, LockfileError> {
-    let raw: RawLockfile = toml::from_str(input)?;
+    // The parser quotes the file.
+    let raw: RawLockfile = toml::from_str(input)
+        .map_err(|err| LockfileError::Toml(hide_credentials(&err.to_string())))?;
     let lockfile = lockfile_from_raw(raw)?;
     validate(&lockfile)?;
     Ok(lockfile)

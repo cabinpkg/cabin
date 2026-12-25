@@ -55,12 +55,15 @@ fn deepest_diagnostic(error: &anyhow::Error) -> Option<DiagnosticCandidate<'_>> 
 
 /// Emit a plain `error: <message>` line, painting only the
 /// `error:` prefix.  The message is an error chain that may quote
-/// untrusted text, so its control characters are escaped.
+/// untrusted text and credentials, so its control characters are escaped
+/// and its credentials hidden.
 pub(crate) fn write_plain_error(
     stderr: &mut impl WriteColor,
     message: &str,
 ) -> std::io::Result<()> {
-    let message = cabin_core::escape_control_chars_keeping_lines(message);
+    let message = cabin_core::escape_control_chars_keeping_lines(
+        &cabin_core::hide_credentials_in_message(message),
+    );
 
     if stderr.supports_color() {
         let mut spec = termcolor::ColorSpec::new();
@@ -166,12 +169,12 @@ mod tests {
     }
 
     #[test]
-    fn plain_error_escapes_control_characters() {
+    fn plain_error_escapes_control_characters_and_hides_credentials() {
         let mut sink = termcolor::Ansi::new(Vec::new());
-        write_plain_error(&mut sink, "bad key `\u{1b}]0;title\u{7}`").unwrap();
+        write_plain_error(&mut sink, "bad key `\u{1b}]0;title\u{7}` https://u:pw@h").unwrap();
         let written = String::from_utf8(sink.into_inner()).unwrap();
         assert!(
-            written.ends_with(": bad key `\\u{1b}]0;title\\u{7}`\n"),
+            written.ends_with(": bad key `\\u{1b}]0;title\\u{7}` https://****@h\n"),
             "{written:?}"
         );
     }

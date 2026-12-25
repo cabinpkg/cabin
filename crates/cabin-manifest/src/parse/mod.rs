@@ -272,7 +272,7 @@ pub fn load_manifest(path: impl AsRef<Path>) -> Result<ParsedManifest, ManifestE
         .map_err(|source| io_error(std::io::Error::new(std::io::ErrorKind::InvalidData, source)))?;
     parse_manifest_str(&text).map_err(|err| match err {
         ManifestError::Toml(source) => ManifestError::TomlAt(Box::new(
-            crate::error::ManifestParseError::from_toml(path.to_path_buf(), text, source),
+            crate::error::ManifestParseError::from_toml(path.to_path_buf(), &text, source),
         )),
         other => invalid(other),
     })

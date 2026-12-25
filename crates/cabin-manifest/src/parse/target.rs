@@ -555,7 +555,7 @@ pub(super) fn parse_conditional_target_entry(
         raw_value.try_into().map_err(|err: toml::de::Error| {
             ManifestError::InvalidConditionalTargetTable {
                 raw: raw_target_name.to_owned(),
-                source: Box::new(err),
+                source: Box::new(err.into()),
             }
         })?;
     for source in typed.sources.values().flatten() {
@@ -597,7 +597,7 @@ fn parse_conditional_profile(
             let flags = value.try_into().map_err(|source| {
                 ManifestError::InvalidConditionalTargetTable {
                     raw: raw_target_name.to_owned(),
-                    source: Box::new(source),
+                    source: Box::new(source.into()),
                 }
             })?;
             named.push((profile, flags));
@@ -611,7 +611,7 @@ fn parse_conditional_profile(
         Some(toml::Value::Table(general).try_into().map_err(|source| {
             ManifestError::InvalidConditionalTargetTable {
                 raw: raw_target_name.to_owned(),
-                source: Box::new(source),
+                source: Box::new(source.into()),
             }
         })?)
     };
@@ -665,7 +665,7 @@ pub(super) fn parse_target_table(
 ) -> Result<BTreeMap<String, RawTarget>, ManifestError> {
     let mut out = BTreeMap::new();
     for (name, value) in raw {
-        let typed: RawTarget = value.try_into().map_err(ManifestError::Toml)?;
+        let typed: RawTarget = value.try_into().map_err(ManifestError::from)?;
         out.insert(name, typed);
     }
     Ok(out)

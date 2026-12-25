@@ -118,6 +118,10 @@ pub enum ConfigParseError {
     #[error("config key `registry.index-path` must be a non-empty path")]
     EmptyIndexPath,
 
+    /// An `index-path`, of `[registry]` or `[source-replacement]`, was a URL.
+    #[error("config key `{key}` must name a directory; use `index-url` for a URL")]
+    IndexPathIsUrl { key: String },
+
     /// `registry.index-url` was empty / whitespace.
     #[error("config key `registry.index-url` must be a non-empty URL")]
     EmptyIndexUrl,

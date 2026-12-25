@@ -1362,3 +1362,80 @@ index-path = "registry"
         .success();
     assert_eq!(fs::read_to_string(&lockfile).unwrap(), from_config);
 }
+
+/// Errors quote these files, so a mistake in one must not show the credentials
+/// that stand there, and still has to be easy to find.
+#[test]
+fn a_mistake_in_a_toml_file_is_shown_without_credentials() {
+    for (file, text, command, shown) in [
+        (
+            ".cabin/config.toml",
+            "registry.index-url = https://user:SECRET@example.com/index",
+            &["metadata"][..],
+            "line1,column22|1|registry.index-url=https://***********@example.com/index|^",
+        ),
+        // `\u` starts an escape.
+        (
+            ".cabin/config.toml",
+            r#"registry.index-url = "https://DOMAIN\user:SECRET@example.com/index""#,
+            &["metadata"],
+            "toofewunicodevaluedigits",
+        ),
+        (
+            ".cabin/config.toml",
+            r#"upstream.mirrors = "https://user:SECRET@example.com/{sha256}""#,
+            &["metadata"],
+            "expectedasequence",
+        ),
+        (
+            ".cabin/config.toml",
+            r#"registry.token = "cabin_ses_SECRET-SECRET-SECRET-SECRET-SECRET""#,
+            &["metadata"],
+            "unknownfield`token`",
+        ),
+        // The mistake is on the next line.
+        (
+            "cabin.toml",
+            "[package]\nhomepage = \"https://user:SECRET@example.com/\"\nlicense = MIT",
+            &["metadata"],
+            "stringvaluesmustbequoted",
+        ),
+        // A URL where another value belongs.
+        (
+            "cabin.toml",
+            r#"
+            package = { name = "app", version = "0.1.0" }
+            dependencies = { "a/b" = "https://user:SECRET@example.com/b.zip" }
+            "#,
+            &["metadata"],
+            "invalidversionrequirement",
+        ),
+        (
+            "cabin.lock",
+            "url = https://user:SECRET@example.com/",
+            &["tree"],
+            "line1,column7",
+        ),
+        // This is a warning.
+        (
+            "home/credentials.toml",
+            r#"registries."https://example.com" = "cabin_ses_SECRET-SECRET-SECRET-SECRET-SECRET""#,
+            &["logout", "--index-url", "https://example.com"],
+            "invalidtype",
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        dir.child("cabin.toml")
+            .write_str("[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
+            .unwrap();
+        dir.child(file).write_str(text).unwrap();
+        let assertion = cabin_with_config()
+            .args(command)
+            .current_dir(dir.path())
+            .env("CABIN_CONFIG_HOME", dir.path().join("home"))
+            .assert();
+        let stderr = stderr_with_wrapping_joined(&assertion);
+        assert!(stderr.contains(shown), "{text}: {stderr}");
+        assert!(!stderr.contains("SECRET"), "{text}: {stderr}");
+    }
+}
