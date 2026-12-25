@@ -844,7 +844,9 @@ the header and of a source that imports it can contain only ASCII characters oth
 and `?`.
 
 A source that imports header units and [named modules](#c-modules) needs `g++-mapper-server` with
-GCC.  It is part of GCC, and GCC finds it by itself.
+GCC.  It is part of GCC, and GCC finds it by itself.  GCC 16 or later cannot
+build such a source when its path below the package or that of the build directory contains a
+single or double quotation mark, or a backslash outside Windows.
 
 Two kinds of source cannot import header units, because of how Clang loads them.  Cabin refuses
 them with every compiler:
