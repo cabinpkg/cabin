@@ -18,7 +18,7 @@
 
 use cabin_core::{FeatureEntry, merge_names};
 use thiserror::Error;
-use toml_edit::{Array, Item, Key, RawString, Table, Value};
+use toml_edit::{Array, Decor, InlineTable, Item, Key, RawString, Table, Value};
 use vstd::prelude::*;
 
 pub use toml_edit::DocumentMut;
@@ -407,31 +407,97 @@ fn retain_named(list: &mut Item, keep: &dyn Fn(&str) -> bool) -> bool {
 }
 
 /// Remove one element, the comments above it and the one that ends its
-/// line.  TOML has the latter after the comma, so in front of the next
-/// element, and the one that ends the previous line in front of this.
+/// line.
 fn remove_with_comments(list: &mut Array, index: usize) {
-    let text = |raw: Option<&RawString>| raw.and_then(RawString::as_str).unwrap_or("").to_owned();
     let removed = list.remove(index);
     let before = text(removed.decor().prefix());
-    let previous_line = before.split_once('\n').map_or("", |(line, _)| line);
     if let Some(next) = list.get_mut(index) {
         let decor = next.decor_mut();
-        let after = text(decor.prefix());
-        decor.set_prefix(match after.find('\n') {
-            Some(end) => format!("{previous_line}{}", &after[end..]),
-            None => before,
-        });
+        decor.set_prefix(closed_up(&before, &text(decor.prefix())));
         return;
     }
     let mut after = text(Some(list.trailing()));
     if !list.trailing_comma() {
         after.insert_str(0, &text(removed.decor().suffix()));
     }
-    list.set_trailing(match after.find('\n') {
-        Some(end) => format!("{previous_line}{}", &after[end..]),
-        None if previous_line.trim().is_empty() => after,
-        None => format!("{previous_line}\n{after}"),
+    list.set_trailing(closed_up_at_end(&before, &after));
+}
+
+/// [`remove_with_comments`] for a field, except that the comment that
+/// ends the line stays with a field in front of it on that line.
+fn remove_field_with_comments(fields: &mut InlineTable, key: &str) {
+    let is_first = fields.iter().next().is_some_and(|(first, _)| first == key);
+    let mut keys = fields.iter().map(|(key, _)| key);
+    let next = keys.position(|it| it == key).and_then(|_| keys.next());
+    let next = next.map(str::to_owned);
+    drop(keys);
+    let Some((removed, value)) = fields.remove_entry(key) else {
+        return;
+    };
+    let before = text(removed.leaf_decor().prefix());
+    let shares_line = !is_first && !before.contains('\n');
+    if let Some(mut next) = next.and_then(|next| fields.key_mut(&next)) {
+        if !shares_line {
+            let decor = next.leaf_decor_mut();
+            decor.set_prefix(closed_up(&before, &text(decor.prefix())));
+        }
+        return;
+    }
+    let mut after = text(Some(fields.trailing()));
+    if !fields.trailing_comma() {
+        after.insert_str(0, &text(value.decor().suffix()));
+    }
+    fields.set_trailing(if shares_line {
+        after
+    } else {
+        closed_up_at_end(&before, &after)
     });
+}
+
+fn text(raw: Option<&RawString>) -> String {
+    raw.and_then(RawString::as_str).unwrap_or("").to_owned()
+}
+
+/// The text between two entries once the one between them is removed,
+/// which had `before` in front and `after` behind it.  TOML has the
+/// comment that ends an entry's line after the comma, so in front of the
+/// next entry: `before` starts with the previous entry's, and `after`
+/// with the removed one's.
+fn closed_up(before: &str, after: &str) -> String {
+    let previous_line = before.split_once('\n').map_or("", |(line, _)| line);
+    match after.find('\n') {
+        Some(end) => format!("{previous_line}{}", &after[end..]),
+        None => before.to_owned(),
+    }
+}
+
+/// [`closed_up`] for the last entry, with `after` up to the bracket.
+fn closed_up_at_end(before: &str, after: &str) -> String {
+    let previous_line = before.split_once('\n').map_or("", |(line, _)| line);
+    match after.find('\n') {
+        Some(end) => format!("{previous_line}{}", &after[end..]),
+        None if previous_line.trim().is_empty() => after.to_owned(),
+        None => format!("{previous_line}\n{after}"),
+    }
+}
+
+/// The text in front of a new last entry and behind it, where `tail`
+/// stood behind the last one: that one's comment stays on its line.
+fn opened_up_at_end<'a>(tail: &'a str, indent: &str) -> (String, &'a str) {
+    match tail.rfind('\n') {
+        Some(end) => (format!("{}\n{indent}", &tail[..end]), &tail[end..]),
+        None => (" ".to_owned(), tail),
+    }
+}
+
+/// The indentation of the last of `prefixes`, the texts in front of the
+/// entries, that starts a line: the last entry may follow another on its
+/// line.
+fn indent(prefixes: impl Iterator<Item = String>) -> String {
+    prefixes
+        .filter_map(|prefix| Some(prefix.rsplit_once('\n')?.1.to_owned()))
+        .last()
+        .unwrap_or_default()
 }
 
 /// Replace `{ workspace = true }` markers with workspace-resolved
@@ -770,9 +836,9 @@ fn dependency_value(dep: &NewDependency) -> Value {
         return Value::from(version.as_str());
     }
 
-    let mut table = toml_edit::InlineTable::new();
-    set_fields(&mut table, dep);
-    Value::InlineTable(table)
+    let mut entry = Item::Value(Value::InlineTable(InlineTable::new()));
+    set_fields(&mut entry, dep);
+    entry.into_value().expect("an inline table is a value")
 }
 
 /// The source `doc` already gives the dependency `name`: in `table`,
@@ -810,13 +876,12 @@ pub fn declared_source(doc: &DocumentMut, table: DepTable, name: &str) -> Option
 /// `ignore-interface-standard`, or `targets`, so an entry rebuilt from
 /// `dep` alone would silently lose them.
 fn update_dependency(entry: &mut Item, dep: &NewDependency) {
-    if let Some(fields) = entry.as_table_like_mut() {
-        set_fields(fields, dep);
+    if entry.is_table_like() {
+        set_fields(entry, dep);
         // A one-line inline table holds no comments, so this only
-        // evens the spacing around a key that arrived or left.  One
-        // that spans lines can hold them, and keeps its layout.
+        // evens the spacing around a key that arrived or left.
         if let Some(inline) = entry.as_inline_table_mut()
-            && !inline.to_string().contains('\n')
+            && !spans_lines(inline)
         {
             inline.fmt();
         }
@@ -826,44 +891,49 @@ fn update_dependency(entry: &mut Item, dep: &NewDependency) {
     }
 }
 
-/// Give `fields` the one source `dep` names and the fields it sets.
+/// Whether `table` can hold comments and has a layout to keep.
+fn spans_lines(table: &InlineTable) -> bool {
+    table.to_string().contains('\n')
+}
+
+/// Give the table `entry` the one source `dep` names and the fields it
+/// sets.
 ///
 /// [`same_kind`] decides whether the features merge.  Reading its inputs
 /// from the `toml_edit` table is outside Verus's model and covered by
 /// `another_kind_of_source_takes_the_named_features_alone`.
-fn set_fields(fields: &mut dyn toml_edit::TableLike, dep: &NewDependency) {
-    let inherited = fields.get("workspace").and_then(Item::as_bool) == Some(true);
+fn set_fields(entry: &mut Item, dep: &NewDependency) {
+    let inherited = entry.get("workspace").and_then(Item::as_bool) == Some(true);
     let same_kind = same_kind(
-        (inherited, fields.contains_key("path")),
+        (inherited, entry.get("path").is_some()),
         (dep.workspace, dep.path.is_some()),
     );
-    for (key, source) in [
+    let mut sources = [
         ("path", dep.path.as_deref().map(Value::from)),
         ("version", dep.version.as_deref().map(Value::from)),
         ("workspace", dep.workspace.then(|| Value::from(true))),
-    ] {
-        match source {
-            Some(source) => set(fields, key, source),
-            None => drop(fields.remove(key)),
-        }
+    ];
+    // The new source comes first: an entry that is empty in between has no
+    // layout to follow.
+    sources.sort_by_key(|(_, source)| source.is_none());
+    for (key, source) in sources {
+        set_field(entry, key, source);
     }
     if !dep.features.is_empty() {
         // Another kind of source may offer other features, so an entry
         // that changes kind takes the new list alone.
-        match fields.get_mut("features").and_then(Item::as_array_mut) {
+        match entry.get_mut("features").and_then(Item::as_array_mut) {
             Some(listed) if same_kind => add_names(listed, &dep.features),
             _ => {
                 let mut features = Array::new();
                 add_names(&mut features, &dep.features);
-                set(fields, "features", Value::Array(features));
+                set_field(entry, "features", Some(Value::Array(features)));
             }
         }
     }
     if let Some(enabled) = dep.default_features {
-        match default_features_key(enabled, dep.workspace) {
-            Some(value) => set(fields, "default-features", Value::from(value)),
-            None => drop(fields.remove("default-features")),
-        }
+        let value = default_features_key(enabled, dep.workspace);
+        set_field(entry, "default-features", value.map(Value::from));
     }
 }
 
@@ -909,13 +979,7 @@ fn add_names(list: &mut Array, wanted: &[String]) {
         .collect();
     let listed = names.len();
     merge_names(&mut names, wanted);
-    let text = |raw: Option<&RawString>| raw.and_then(RawString::as_str).unwrap_or("").to_owned();
-    // The last name may follow another on its line.
-    let prefixes = list.iter().map(|name| text(name.decor().prefix()));
-    let indent = prefixes
-        .filter_map(|prefix| Some(prefix.rsplit_once('\n')?.1.to_owned()))
-        .last()
-        .unwrap_or_default();
+    let indent = indent(list.iter().map(|name| text(name.decor().prefix())));
     for name in &names[listed..] {
         let mut value = Value::from(name.as_str());
         if let Some(last) = list.len().checked_sub(1) {
@@ -929,10 +993,7 @@ fn add_names(list: &mut Array, wanted: &[String]) {
             } else {
                 decor.suffix()
             });
-            let (prefix, tail) = match tail.rfind('\n') {
-                Some(end) => (format!("{}\n{indent}", &tail[..end]), &tail[end..]),
-                None => (" ".to_owned(), tail.as_str()),
-            };
+            let (prefix, tail) = opened_up_at_end(&tail, &indent);
             value.decor_mut().set_prefix(prefix);
             if comma {
                 list.set_trailing(tail);
@@ -944,6 +1005,50 @@ fn add_names(list: &mut Array, wanted: &[String]) {
         }
         list.push_formatted(value);
     }
+}
+
+/// Give the field `key` of the table `entry` the value `value`, or
+/// remove it.  The comments on the other fields stay with them.
+///
+/// Verus has no model of `toml_edit`'s tables and the text around their
+/// values; `updating_an_entry_that_spans_lines_keeps_the_comments_of_the_rest`
+/// covers it.
+fn set_field(entry: &mut Item, key: &str, value: Option<Value>) {
+    let has_key = entry.get(key).is_some();
+    if let Some(inline) = entry.as_inline_table_mut()
+        && spans_lines(inline)
+    {
+        match value {
+            None => return remove_field_with_comments(inline, key),
+            Some(value) if !has_key => return append_field(inline, key, value),
+            Some(_) => {}
+        }
+    }
+    let Some(fields) = entry.as_table_like_mut() else {
+        return;
+    };
+    match value {
+        Some(value) => set(fields, key, value),
+        None => drop(fields.remove(key)),
+    }
+}
+
+/// Append a field, on a line of its own when the last one ends its line.
+fn append_field(fields: &mut InlineTable, key: &str, mut value: Value) {
+    let keys = fields.iter().filter_map(|(key, _)| fields.key(key));
+    let indent = indent(keys.map(|key| text(key.leaf_decor().prefix())));
+    let mut tail = text(Some(fields.trailing()));
+    if !fields.trailing_comma()
+        && let Some((_, last)) = fields.iter_mut().last()
+    {
+        tail.insert_str(0, &text(last.decor().suffix()));
+        last.decor_mut().set_suffix("");
+    }
+    let (prefix, tail) = opened_up_at_end(&tail, &indent);
+    fields.set_trailing(tail);
+    *value.decor_mut() = Decor::new(" ", "");
+    let key = Key::new(key).with_leaf_decor(Decor::new(prefix, " "));
+    fields.insert_formatted(&key, value);
 }
 
 fn set(fields: &mut dyn toml_edit::TableLike, key: &str, value: Value) {
@@ -1295,6 +1400,96 @@ features = ["b"]
             upsert_dependency(&mut doc, DepTable::Normal, &fmt).unwrap();
             assert_eq!(doc.to_string(), expected);
         }
+    }
+
+    #[test]
+    fn updating_an_entry_that_spans_lines_keeps_the_comments_of_the_rest() {
+        let src = format!(
+            r#"{PACKAGE_ONLY}
+[dependencies]
+first = {{
+  # the oldest that works
+  version = "^1", # raise with care
+  default-features = false, # heavy
+  # above the last
+  ignore-interface-standard = true, # old headers
+}}
+last = {{
+  version = "^1", # raise with care
+  default-features = false # heavy
+}}
+new = {{
+  version = "^1", # raise with care
+  optional = true # only the viewer needs it
+}}
+shared = {{
+  version = "^1", default-features = false, # both of them
+  optional = true, # only the viewer needs it
+}}
+shared-last = {{
+  version = "^1", default-features = false # both of them
+}}
+source = {{
+  path = "../source", # the local copy
+  optional = true, # only the viewer needs it
+}}
+source-alone = {{
+  path = "../source-alone", # the local copy
+}}
+"#
+        );
+        let mut doc = parse_document(&src).unwrap();
+        for (name, default_features) in [
+            ("first", Some(true)),
+            ("last", Some(true)),
+            ("new", Some(false)),
+            ("shared", Some(true)),
+            ("shared-last", Some(true)),
+            ("source", None),
+            ("source-alone", None),
+        ] {
+            let dep = NewDependency {
+                default_features,
+                ..registry_dep(name, "^1")
+            };
+            upsert_dependency(&mut doc, DepTable::Normal, &dep).unwrap();
+        }
+        assert_eq!(
+            doc.to_string(),
+            format!(
+                r#"{PACKAGE_ONLY}
+[dependencies]
+first = {{
+  # the oldest that works
+  version = "^1", # raise with care
+  # above the last
+  ignore-interface-standard = true, # old headers
+}}
+last = {{
+  version = "^1" # raise with care
+}}
+new = {{
+  version = "^1", # raise with care
+  optional = true, # only the viewer needs it
+  default-features = false
+}}
+shared = {{
+  version = "^1", # both of them
+  optional = true, # only the viewer needs it
+}}
+shared-last = {{
+  version = "^1" # both of them
+}}
+source = {{
+  optional = true, # only the viewer needs it
+  version = "^1",
+}}
+source-alone = {{
+  version = "^1",
+}}
+"#
+            )
+        );
     }
 
     #[test]
