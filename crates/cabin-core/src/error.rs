@@ -135,6 +135,13 @@ pub enum ValidationError {
     )]
     TargetIncludeDirHasParent { target: String, path: String },
 
+    #[error("target {target:?} `{key}` entry {value:?} contains a control character")]
+    TargetControlCharacter {
+        target: String,
+        key: &'static str,
+        value: String,
+    },
+
     #[error("duplicate dependency {name:?} in {section}", section = kind.manifest_section())]
     DuplicateDependency { name: String, kind: DependencyKind },
 

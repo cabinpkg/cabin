@@ -290,7 +290,9 @@ version = "0.1.0"
 type = "executable"
 sources = ["src/main.cc"]
 cxx-standard = "c++17"
-defines = ["MARK=\u001b[2K\u001b[8m\u0007"]
+
+[profile]
+cxxflags = ["-DMARK=\u001b[2K\u001b[8m\u0007"]
 "#,
         )
         .unwrap();

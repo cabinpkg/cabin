@@ -2276,6 +2276,54 @@ fn refuse_include_dir(dir: &str) -> ValidationError {
 }
 
 #[test]
+fn defines_and_header_paths_take_no_control_character() {
+    const TARGET: &str = r#"[target.app]
+type = "executable"
+sources = ["a.c"]"#;
+    let define = (
+        r#"defines = ["OK=1", "A=b\u000Bc"]"#,
+        r#"`defines` entry "A=b\u{b}c""#,
+    );
+    let include_dir = (
+        r#"include-dirs = ["ok", "a\u009Bb"]"#,
+        r#"`include-dirs` entry "a\u{9b}b""#,
+    );
+    let c_pch = (r#"c-pch = "a\u000C.h""#, r#"`c-pch` entry "a\u{c}.h""#);
+    let cxx_pch = (r#"cxx-pch = "a\u007F.h""#, r#"`cxx-pch` entry "a\u{7f}.h""#);
+    for (table, entries) in [
+        (TARGET, &[define, include_dir, c_pch, cxx_pch][..]),
+        ("[profile]", &[define, include_dir]),
+        ("[profile.dev]", &[define, include_dir]),
+        (
+            r#"[target.'cfg(os = "linux")'.profile]"#,
+            &[define, include_dir],
+        ),
+        (
+            r#"[target.'cfg(os = "linux")'.profile.dev]"#,
+            &[define, include_dir],
+        ),
+    ] {
+        for (entry, shown) in entries {
+            let manifest = format!(
+                r#"[package]
+name = "app"
+version = "0.1.0"
+c-standard = "c11"
+
+{table}
+{entry}
+"#
+            );
+            let message = parse_manifest_str(&manifest).unwrap_err().to_string();
+            assert!(
+                message.contains(&format!("{shown} contains a control character")),
+                "{manifest}: {message}"
+            );
+        }
+    }
+}
+
+#[test]
 fn target_include_dirs_keep_package_relative_paths() {
     let manifest = r#"
             [package]

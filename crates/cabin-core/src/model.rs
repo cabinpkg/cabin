@@ -2349,6 +2349,8 @@ impl Package {
     /// [`ValidationError::TargetIncludeDirHasParent`] for a target
     /// include directory that is absolute or rooted, or has a `..`
     /// component;
+    /// [`ValidationError::TargetControlCharacter`] for a control character
+    /// in a target's define, include directory or precompiled header;
     /// [`ValidationError::InstructionSetsForUnknownSource`] for an
     /// `instruction-sets` key that is not a declared C or C++ source;
     /// [`ValidationError::InvalidHeaderUnitPath`],
@@ -2535,6 +2537,19 @@ impl Package {
                 });
             }
             validate_target_include_dirs(target)?;
+            let include_dirs = target.include_dirs.iter().map(|dir| ("include-dirs", dir));
+            let paths = include_dirs
+                .chain(target.pch.c.iter().map(|header| ("c-pch", header)))
+                .chain(target.pch.cxx.iter().map(|header| ("cxx-pch", header)));
+            if let Some((key, value)) =
+                crate::build_flags::with_control_character(&target.defines, paths)
+            {
+                return Err(ValidationError::TargetControlCharacter {
+                    target: target.name.as_str().to_owned(),
+                    key,
+                    value: value.to_owned(),
+                });
+            }
             validate_header_units(target)?;
             // Compared by spelling, not by path components.
             let declared: HashSet<&str> = target
