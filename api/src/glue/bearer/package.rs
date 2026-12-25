@@ -5,6 +5,7 @@
 //! store into UPLOADS that only an admitted upload reaches.
 
 use serde::Deserialize;
+use worker::js_sys::Uint8Array;
 use worker::{D1Database, Env, Request, Response, console_error};
 
 use crate::auth::{AuthContext, Scope};
@@ -161,12 +162,18 @@ pub(super) async fn publish_response(
     if let Err(detail) = publish::sanity_check_zip(frame.archive) {
         return error_response(400, detail);
     }
+    // The archive leaves the wasm memory before the first wait: the
+    // runtime hashes this copy in place, and makes one more to store
+    // it. Several uploads share the memory of one Worker instance.
+    let archive = Uint8Array::from(frame.archive);
+    let metadata_frame = frame.metadata.to_vec();
+    drop(body);
     // The digest comes before metadata validation: the revision id is
     // its leading hex prefix, and the canonical source path the
     // metadata must carry embeds it.
-    let checksum = crate::checksum::from_hex(&sha256_hex(frame.archive).await?);
+    let checksum = crate::checksum::from_hex(&sha256_hex(&archive).await?);
     let revision = crate::checksum::revision_id(&checksum);
-    let metadata = match publish::validate_metadata(scope, name, version, revision, frame.metadata)
+    let metadata = match publish::validate_metadata(scope, name, version, revision, &metadata_frame)
     {
         Ok(metadata) => metadata,
         Err(detail) => return error_response(400, detail),
@@ -176,7 +183,7 @@ pub(super) async fn publish_response(
     }
     // The frame parsed as JSON, so it is valid UTF-8; the stored column
     // is the uploaded document verbatim.
-    let Ok(metadata_text) = std::str::from_utf8(frame.metadata) else {
+    let Ok(metadata_text) = std::str::from_utf8(&metadata_frame) else {
         return error_response(400, publish::METADATA_NOT_JSON);
     };
 
@@ -193,7 +200,7 @@ pub(super) async fn publish_response(
         revision,
         checksum: &checksum,
         metadata_text,
-        archive: frame.archive,
+        archive: &archive,
         upload_id,
         opt_in: new_revision,
         skip_existing,
@@ -381,8 +388,8 @@ pub(super) async fn yank_response(
 /// would burn CPU budget instead. If per-request CPU ever nears the free
 /// plan's limit anyway, the next step is the runtime's `DigestStream`
 /// (hash while the body streams in, no full buffer).
-async fn sha256_hex(bytes: &[u8]) -> worker::Result<String> {
-    use worker::js_sys::{Function, Promise, Reflect, Uint8Array};
+async fn sha256_hex(bytes: &Uint8Array) -> worker::Result<String> {
+    use worker::js_sys::{Function, Promise, Reflect};
     use worker::wasm_bindgen::{JsCast, JsValue};
     use worker::wasm_bindgen_futures::JsFuture;
 
@@ -390,11 +397,7 @@ async fn sha256_hex(bytes: &[u8]) -> worker::Result<String> {
     let subtle = Reflect::get(&crypto, &JsValue::from_str("subtle"))?;
     let digest: Function = Reflect::get(&subtle, &JsValue::from_str("digest"))?.dyn_into()?;
     let promise: Promise = digest
-        .call2(
-            &subtle,
-            &JsValue::from_str("SHA-256"),
-            &Uint8Array::from(bytes),
-        )?
+        .call2(&subtle, &JsValue::from_str("SHA-256"), bytes)?
         .dyn_into()?;
     let buffer = JsFuture::from(promise).await?;
     Ok(crate::auth::hex(&Uint8Array::new(&buffer).to_vec()))
@@ -462,7 +465,7 @@ struct Submission<'a> {
     revision: &'a str,
     checksum: &'a str,
     metadata_text: &'a str,
-    archive: &'a [u8],
+    archive: &'a Uint8Array,
     upload_id: &'a str,
     /// The `new-revision` opt-in, re-enforced inside the admission.
     opt_in: bool,
@@ -472,7 +475,7 @@ struct Submission<'a> {
 
 impl Submission<'_> {
     fn archive_bytes(&self) -> u64 {
-        self.archive.len() as u64
+        u64::from(self.archive.length())
     }
 }
 
@@ -726,7 +729,7 @@ async fn admit_upload(
         now,
         ..
     } = *preflight;
-    let size = js_int(i64::try_from(request.archive.len()).unwrap_or(i64::MAX));
+    let size = js_int(i64::from(request.archive.length()));
     let gate = gate_binds(preflight, request, admit, &size);
     let charge_shared = || {
         db.prepare(sql::CHARGE_SHARED_DAILY_UPLOAD).bind(&[
@@ -888,7 +891,7 @@ async fn govern_store(env: &Env, head_first: bool) -> worker::Result<Option<Resp
 async fn store(
     env: &Env,
     upload_id: &str,
-    archive: &[u8],
+    archive: &Uint8Array,
     checksum: &str,
     head_first: bool,
     now: &str,
@@ -900,11 +903,13 @@ async fn store(
     }
     let digest = publication::digest(checksum)
         .ok_or_else(|| worker::Error::RustError("the checksum is not canonical".to_owned()))?;
-    bucket
-        .put(&key, archive.to_vec())
-        .sha256(digest)
-        .execute()
-        .await?;
+    // Bytes would go to R2 by way of the wasm memory. The body of a
+    // response is the runtime's own copy of the array, and has the
+    // known length R2 asks of a stream.
+    let body = worker::web_sys::Response::new_with_opt_js_u8_array(Some(archive))?
+        .body()
+        .ok_or_else(|| worker::Error::RustError("the archive made no body".to_owned()))?;
+    bucket.put(&key, body).sha256(digest).execute().await?;
     Ok(now.to_owned())
 }
 
