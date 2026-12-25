@@ -9278,7 +9278,12 @@ fn plan_request_with_pch<'a>(
 /// user's own flags.
 #[test]
 fn a_gnu_compile_without_a_cabin_pch_starts_with_the_empty_header() {
-    let graph = pch_graph();
+    let mut graph = pch_graph();
+    // Neither reads the target's precompiled header.
+    let objective_c = ["src/view.m", "src/view_cxx.mm"];
+    graph.packages[0].package.targets[0]
+        .sources
+        .extend(objective_c.map(Utf8PathBuf::from));
     let tc = toolchain_with_cc();
     let header = crate::layout::EMPTY_HEADER;
     let starts = |compile: &CompileAction| match compile.arguments.provider_flags.as_slice() {
@@ -9293,7 +9298,9 @@ fn a_gnu_compile_without_a_cabin_pch_starts_with_the_empty_header() {
         assert_eq!(starts(compile), expected, "{}", compile.object);
     }
     // `src/ex.cc` is in `pch-exclude`.
-    assert!(compile_actions(&bg).into_iter().any(starts));
+    for source in ["src/ex.cc"].into_iter().chain(objective_c) {
+        assert!(starts(compile_for(&bg, source)), "{source}");
+    }
 
     let user = ResolvedProfileFlags {
         cxxflags: vec!["-imacros".to_owned(), "mine.h".to_owned()],
