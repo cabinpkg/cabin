@@ -147,18 +147,22 @@ pub(crate) fn stored_document(key: &str, work: &Path) -> Result<Option<Vec<u8>>>
     stored_object(&format!("registry-index/{key}"), work)
 }
 
-/// A missing object is wrangler's non-zero exit; its streams are
-/// dropped because several callers expect exactly that.
+/// `None` only when wrangler says that the key does not exist. Any other
+/// failure is an error: taken for a missing object, it would pass the
+/// steps that want none stored.
 pub(crate) fn stored_object(object: &str, work: &Path) -> Result<Option<Vec<u8>>> {
     let out = work.join("stored-object.zip");
     let file = out.to_str().context("the work directory is not UTF-8")?;
     let got = wrangler(&["r2", "object", "get", object, "--file", file, "--local"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
+        .stderr(Stdio::piped())
+        .output()
         .context("run wrangler r2 object get")?;
-    if !got.success() {
-        return Ok(None);
+    if !got.status.success() {
+        let error = String::from_utf8_lossy(&got.stderr);
+        if error.contains("The specified key does not exist.") {
+            return Ok(None);
+        }
+        bail!("read {object} from local R2: {error}");
     }
     fs::read(&out)
         .map(Some)
