@@ -17,8 +17,8 @@ const NOW: &str = "2026-10-26T08:00:00.000Z";
 /// User 2 partway through a UTC day in scope `alpha`: package `lib`
 /// created today, holding a verified revision (`r1`), a stored pending
 /// one (`p1`), a rejected one (`rj`), and a released reservation
-/// (`rl`), the last three admitted today at 10 bytes each. User 3 owns
-/// `foo-bar` and has uploaded nothing.
+/// (`rl`, resumed once since its charge), the last three admitted today
+/// at 10 bytes each. User 3 owns `foo-bar` and has uploaded nothing.
 fn seeded() -> Connection {
     let conn = migrated_connection();
     conn.execute_batch(&format!(
@@ -44,7 +44,7 @@ fn seeded() -> Connection {
              'bad', NULL, '{DAY}T06:10:00.000Z', 'u-rj', '{DAY}T06:00:00.000Z', 'default',
              '{DAY}T06:00:01.000Z'),
             ('alpha', 'lib', '1.0.0', 'rl', 'rl', '{{}}', '{DAY}T06:30:00.000Z', 10, 2, 'rejected',
-             'upload_not_stored', NULL, '{DAY}T06:45:00.000Z', 'u-rl', '{DAY}T06:30:00.000Z',
+             'upload_not_stored', NULL, '{DAY}T06:45:00.000Z', 'u-rl', '{DAY}T06:00:00.000Z',
              'default', NULL);
         INSERT INTO user_daily_upload_usage (usage_date, user_id, bytes, uploads)
           VALUES ('{DAY}', 2, 30, 3);
@@ -326,9 +326,9 @@ fn every_other_condition_refuses_the_whole_batch() {
         ),
         (
             Gate::Resumed,
-            "the retry window has passed",
-            |op| op.stamp = "2026-11-09T06:30:00.001Z",
-            Some(|op| op.stamp = "2026-11-09T06:30:00.000Z"),
+            "the retry window, which an earlier resume does not extend, has passed",
+            |op| op.stamp = "2026-11-09T06:00:00.001Z",
+            Some(|op| op.stamp = "2026-11-09T06:00:00.000Z"),
         ),
     ];
     let limits = Limits::of("default");
@@ -507,7 +507,7 @@ fn each_admission_charges_what_it_takes_and_nothing_twice() {
     );
     assert_eq!(
         revision(&conn, "rl"),
-        reservation("u-rl", "2026-10-26T06:30:00.000Z")
+        reservation("u-rl", "2026-10-26T06:00:00.000Z")
     );
     assert_eq!(
         charges(&conn, 2, DAY),
@@ -1236,8 +1236,8 @@ fn the_existing_revisions_read_reports_stored_and_resumable() {
     };
     // `r1` was charged the day before `rl`: fourteen days after `rl`'s
     // charge to the millisecond, only `rl` is still inside the window.
-    at("2026-11-09T06:30:00.000Z", true);
-    at("2026-11-09T06:30:00.001Z", false);
+    at("2026-11-09T06:00:00.000Z", true);
+    at("2026-11-09T06:00:00.001Z", false);
     // A row whose operation was forgotten is not resumable.
     conn.execute(
         "UPDATE revisions SET upload_id = NULL, charged_at = NULL",
