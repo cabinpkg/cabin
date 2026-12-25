@@ -157,6 +157,65 @@ fn tree_kind_filter_restricts_to_normal_edges() {
     );
 }
 
+/// An optional dependency is an edge only where a feature enables it: not
+/// where another package brings it into the tree, nor where the feature
+/// is on only in the build for a build dependency.
+#[test]
+fn tree_shows_an_optional_dependency_only_in_the_build_that_enables_it() {
+    let dir = TempDir::new().unwrap();
+    for (name, rest) in [
+        (
+            "app",
+            r#"[dependencies]
+lib = { path = "../lib" }
+zlib = { path = "../zlib" }
+
+[build-dependencies]
+gen = { path = "../gen" }
+"#,
+        ),
+        (
+            "gen",
+            r#"[dependencies]
+lib = { path = "../lib", features = ["z"] }
+zlib = { path = "../zlib" }
+"#,
+        ),
+        (
+            "lib",
+            r#"[dependencies]
+zlib = { path = "../zlib", optional = true }
+
+[features]
+z = ["dep:zlib"]
+"#,
+        ),
+        ("zlib", ""),
+    ] {
+        dir.child(format!("{name}/cabin.toml"))
+            .write_str(&format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nc-standard = \"c11\"\n\n{rest}"
+            ))
+            .unwrap();
+    }
+    cabin()
+        .args(["tree", "--manifest-path"])
+        .arg(dir.path().join("app/cabin.toml"))
+        .assert()
+        .success()
+        .stdout(
+            "\
+app v0.1.0 (workspace)
+├── lib v0.1.0 [normal] (local path)
+├── zlib v0.1.0 [normal] (local path)
+└── gen v0.1.0 [build] (local path)
+    ├── lib v0.1.0 [normal] (local path)
+    │   └── zlib v0.1.0 [normal] (local path)
+    └── zlib v0.1.0 [normal] (local path) (*)
+",
+        );
+}
+
 #[test]
 fn explain_package_marks_selected_root() {
     let dir = TempDir::new().unwrap();

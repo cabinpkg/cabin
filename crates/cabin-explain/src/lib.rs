@@ -94,8 +94,9 @@ pub enum SourceProvenance {
 
 /// One node in a dependency tree rooted at a selected primary
 /// package.  Children are deduplicated per traversal: the first
-/// occurrence of a `(name, version)` carries the full subtree;
-/// subsequent occurrences are marked with [`TreeNode::repeated`].
+/// occurrence of a `(name, version)` in each of the two contexts of a
+/// [`PathScope`] carries the full subtree; subsequent occurrences are
+/// marked with [`TreeNode::repeated`].
 #[derive(Debug, Clone, Serialize)]
 pub struct TreeNode {
     /// `WorkspacePackage` name.
@@ -146,28 +147,14 @@ pub struct TreeInputs<'a> {
     /// Restrict the walk to a single dependency-kind edge.
     /// `None` walks every kind the graph carries.
     pub kind_filter: Option<DependencyKind>,
-    /// The packages feature resolution includes.  When set, the walk
-    /// skips the rest - optional dependencies no enabled feature turns
-    /// on, which the loader still loads.
-    pub included: Option<&'a BTreeSet<usize>>,
-    /// The platform feature resolution evaluated.  When set, the walk
-    /// skips edges whose `cfg(...)` it fails: the graph holds every
-    /// platform's edges.
-    pub platform: Option<&'a TargetPlatform>,
+    /// When set, the walk follows only the dependencies a build plans:
+    /// the graph holds every platform's edges and every optional
+    /// dependency's.
+    pub scope: Option<PathScope<'a>>,
 }
 
-/// Whether a walk scoped to `included` and `platform` follows `edge`.
-fn follows(
-    edge: &DependencyEdge,
-    included: Option<&BTreeSet<usize>>,
-    platform: Option<&TargetPlatform>,
-) -> bool {
-    included.is_none_or(|included| included.contains(&edge.index))
-        && platform.is_none_or(|platform| edge.matches_platform(platform))
-}
-
-/// One of the two contexts a build plans, as [`explain_package`] walks
-/// it.
+/// One of the two contexts a build plans, as [`build_tree`] and
+/// [`explain_package`] walk it.
 #[derive(Debug, Clone, Copy)]
 pub struct PathContext<'a> {
     /// The platform the context builds for.
@@ -177,10 +164,10 @@ pub struct PathContext<'a> {
     pub enabled_optional_deps: &'a HashMap<usize, BTreeSet<String>>,
 }
 
-/// The dependencies a build plans, which [`explain_package`]'s paths
-/// follow.  A path starts in `target`; a build edge enters `build` and
-/// the path stays there, as a build dependency and everything below it
-/// build for the build machine.
+/// The dependencies a build plans, which [`build_tree`] and
+/// [`explain_package`]'s paths follow.  A path starts in `target`; a
+/// build edge enters `build` and the path stays there, as a build
+/// dependency and everything below it build for the build machine.
 #[derive(Debug, Clone, Copy)]
 pub struct PathScope<'a> {
     pub target: PathContext<'a>,
@@ -238,8 +225,8 @@ pub fn build_tree(inputs: &TreeInputs<'_>) -> Vec<TreeNode> {
     let mut out: Vec<TreeNode> = roots
         .iter()
         .map(|&idx| {
-            let mut visited: HashSet<usize> = HashSet::new();
-            build_node(idx, None, inputs, &mut visited)
+            let mut visited: HashSet<PathNode> = HashSet::new();
+            build_node((idx, false), None, inputs, &mut visited)
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.version.cmp(&b.version)));
@@ -247,18 +234,18 @@ pub fn build_tree(inputs: &TreeInputs<'_>) -> Vec<TreeNode> {
 }
 
 fn build_node(
-    idx: usize,
+    node: PathNode,
     edge_kind: Option<DependencyKind>,
     inputs: &TreeInputs<'_>,
-    visited: &mut HashSet<usize>,
+    visited: &mut HashSet<PathNode>,
 ) -> TreeNode {
-    let pkg = &inputs.graph.packages[idx];
+    let pkg = &inputs.graph.packages[node.0];
     let name = pkg.package.name.as_str().to_owned();
     let version = pkg.package.version.to_string();
     let source = source_provenance_for(pkg, inputs);
     let edge_kind_label = edge_kind.map(DependencyKind::as_str);
 
-    let already_visited = !visited.insert(idx);
+    let already_visited = !visited.insert(node);
     if already_visited {
         return TreeNode {
             name,
@@ -271,16 +258,13 @@ fn build_node(
     }
 
     let mut children: Vec<TreeNode> = Vec::new();
-    for edge in &pkg.deps {
+    for (edge, next) in followed(inputs.graph, node, inputs.scope) {
         if let Some(filter) = inputs.kind_filter
             && edge.kind != filter
         {
             continue;
         }
-        if !follows(edge, inputs.included, inputs.platform) {
-            continue;
-        }
-        children.push(build_node(edge.index, Some(edge.kind), inputs, visited));
+        children.push(build_node(next, Some(edge.kind), inputs, visited));
     }
     children.sort_by(|a, b| {
         edge_kind_sort_key(a.edge_kind)
@@ -599,8 +583,7 @@ pub fn explain_package(
         lockfile,
         active_patches,
         kind_filter: None,
-        included: None,
-        platform: None,
+        scope: None,
     };
     let source = source_provenance_for(pkg, &inputs);
 
@@ -910,8 +893,7 @@ pub fn explain_source(
         lockfile,
         active_patches,
         kind_filter: None,
-        included: None,
-        platform: None,
+        scope: None,
     };
     let source = source_provenance_for(pkg, &inputs);
     let mut replacements: Vec<String> = source_replacements
@@ -1287,8 +1269,7 @@ mod tests {
             lockfile: None,
             active_patches: None,
             kind_filter: None,
-            included: None,
-            platform: None,
+            scope: None,
         });
         assert_eq!(forest.len(), 1);
         let root = &forest[0];
@@ -1307,30 +1288,11 @@ mod tests {
             lockfile: None,
             active_patches: None,
             kind_filter: Some(DependencyKind::Normal),
-            included: None,
-            platform: None,
+            scope: None,
         });
         let root = &forest[0];
         assert_eq!(root.children.len(), 1);
         assert_eq!(root.children[0].name, "lib");
-    }
-
-    #[test]
-    fn build_tree_skips_packages_outside_the_included_set() {
-        let graph = three_pkg_graph();
-        let included = BTreeSet::from([0, 1]);
-        let forest = build_tree(&TreeInputs {
-            graph: &graph,
-            roots: &[],
-            lockfile: None,
-            active_patches: None,
-            kind_filter: None,
-            included: Some(&included),
-            platform: None,
-        });
-        let lib = &forest[0].children[0];
-        assert_eq!(lib.name, "lib");
-        assert!(lib.children.is_empty());
     }
 
     #[test]
@@ -1342,8 +1304,7 @@ mod tests {
             lockfile: None,
             active_patches: None,
             kind_filter: None,
-            included: None,
-            platform: None,
+            scope: None,
         });
         let a = render_tree_human(&forest);
         let b = render_tree_human(&forest);
@@ -1382,18 +1343,17 @@ mod tests {
             targets: BTreeSet::new(),
         });
         let host = TargetPlatform::current();
+        let none = HashMap::new();
         let forest = build_tree(&TreeInputs {
             graph: &graph,
             roots: &[],
             lockfile: None,
             active_patches: None,
             kind_filter: None,
-            included: None,
-            platform: Some(&host),
+            scope: Some(on(&host, &none)),
         });
         let children: Vec<&str> = forest[0].children.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(children, ["lib"]);
-        let none = HashMap::new();
         let exp =
             explain_package(&graph, &[0], "util", None, None, Some(on(&host, &none))).unwrap();
         let names: Vec<Vec<&str>> = exp

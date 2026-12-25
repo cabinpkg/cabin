@@ -1594,7 +1594,7 @@ pub(crate) fn compute_feature_resolution(
 }
 
 /// The packages `features` includes plus the build context its
-/// build edges reach: what an inspection command shows.
+/// build edges reach.
 pub(crate) fn included_in_either_context(
     graph: &PackageGraph,
     features: &cabin_feature::FeatureResolution,
