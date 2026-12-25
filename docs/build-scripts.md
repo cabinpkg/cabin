@@ -115,6 +115,7 @@ else, whatever the platform:
 | `TMPDIR`, `TMP`, `TEMP` | A directory of the script's own for temporary files. |
 | `CABIN_SDK_*` | Every variable of yours whose name starts with `CABIN_SDK_`, unchanged. |
 | `PATH`, `LANG`, `LC_ALL`, `LC_CTYPE`, `DEVELOPER_DIR` | Yours, unchanged, but for `PATH` on Windows as told below. |
+| `MACOSX_DEPLOYMENT_TARGET` | Yours, unchanged, for a script that prepares for macOS: the oldest macOS to build for.  With `--target`, Clang ignores it in the build's own compiles unless the triple's system is `darwin`. |
 | `SDKROOT` | The Apple SDK Cabin builds the package against: the one it found for Apple Clang, or your sysroot for an Apple platform.  Without one, yours, unchanged. |
 | `SystemRoot`, `windir`, `SystemDrive`, `ComSpec`, `PATHEXT`, `NUMBER_OF_PROCESSORS`, `PROCESSOR_ARCHITECTURE`, `INCLUDE`, `LIB`, `LIBPATH` | Yours, unchanged, but for `INCLUDE` and `LIB` as told below: what Windows and its compilers read. |
 | `LOCALAPPDATA` | On Windows only, a directory Windows makes for the run. |

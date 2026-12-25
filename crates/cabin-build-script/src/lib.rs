@@ -135,7 +135,7 @@ pub struct Script<'a> {
     /// name.
     pub tools: &'a [(String, Utf8PathBuf)],
     /// Cabin's own environment, of which the script keeps what
-    /// [`cabin_env::build_script::PASSED_THROUGH`] names.
+    /// [`cabin_env::build_script::build_script_env`] passes on.
     pub inherited: &'a [(OsString, OsString)],
 }
 
