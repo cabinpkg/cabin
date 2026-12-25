@@ -521,9 +521,7 @@ pub struct BuildConfigurationInput<'a> {
     /// Already-resolved per-package language standards summary.
     pub language: LanguageStandardsSummary,
     /// The package's targets, for the per-target settings the
-    /// fingerprint covers (`interface-defines`, `instruction-sets`,
-    /// `fp-contract`, `float-store`, `strict-aliasing`, `wrapv`,
-    /// `objc-arc`, `header-units`, the precompiled headers).
+    /// fingerprint covers.
     pub targets: &'a [crate::Target],
 }
 
@@ -714,17 +712,28 @@ fn compute_fingerprint(
     crate::hash::hex_digest(&hasher.finalize())
 }
 
-/// The sections that come from the targets: their interface definitions,
+/// The sections that come from the targets: their types, their own
+/// definitions and include directories, their interface definitions,
 /// their per-source instruction sets, their `fp-contract`,
 /// `float-store`, `strict-aliasing`, `wrapv` and `objc-arc`, their
 /// header imports, and their precompiled headers.
 fn hash_target_sections(hasher: &mut Sha256, targets: &[crate::Target]) {
     for target in targets {
+        let name = target.name.as_str();
+        let dirs = target.include_dirs.iter().map(|dir| dir.as_str());
+        let loose = !target.strict_aliasing;
+        hash_section(hasher, "target-types", [name, target.kind.as_str()]);
+        hash_section(hasher, "target-defines", &target.defines);
+        hash_section(hasher, "target-include-dirs", dirs);
+        hash_section(hasher, "float-store", target.float_store.then_some(name));
+        hash_section(hasher, "no-strict-aliasing", loose.then_some(name));
+        hash_section(hasher, "wrapv", target.wrapv.then_some(name));
+        hash_section(hasher, "objc-arc", target.objc_arc.then_some(name));
         for (source, imports) in &target.header_units {
             hash_section(
                 hasher,
                 "header-units",
-                [target.name.as_str(), source.as_str()]
+                [name, source.as_str()]
                     .into_iter()
                     .chain(imports.iter().map(String::as_str)),
             );
@@ -765,38 +774,6 @@ fn hash_target_sections(hasher: &mut Sha256, targets: &[crate::Target]) {
                 crate::FpContract::Off => format!("{name}=off"),
             })
         }),
-    );
-    hash_section(
-        hasher,
-        "float-store",
-        targets
-            .iter()
-            .filter(|target| target.float_store)
-            .map(|target| target.name.as_str()),
-    );
-    hash_section(
-        hasher,
-        "no-strict-aliasing",
-        targets
-            .iter()
-            .filter(|target| !target.strict_aliasing)
-            .map(|target| target.name.as_str()),
-    );
-    hash_section(
-        hasher,
-        "wrapv",
-        targets
-            .iter()
-            .filter(|target| target.wrapv)
-            .map(|target| target.name.as_str()),
-    );
-    hash_section(
-        hasher,
-        "objc-arc",
-        targets
-            .iter()
-            .filter(|target| target.objc_arc)
-            .map(|target| target.name.as_str()),
     );
     hash_section(
         hasher,
@@ -1534,6 +1511,65 @@ mod tests {
             resolve(vec![InstructionSet::Avx2])
         );
         assert_ne!(resolve(Vec::new()), resolve(vec![InstructionSet::Avx2]));
+    }
+
+    #[test]
+    fn fingerprint_differs_when_a_targets_type_defines_or_include_dirs_change() {
+        let resolve = |kind, name: &str, defines: &[&str], include_dirs: &[&str]| {
+            let target = crate::Target {
+                name: crate::TargetName::new(name).unwrap(),
+                kind,
+                sources: vec![Utf8PathBuf::from("src/a.c")],
+                include_dirs: include_dirs.iter().map(Utf8PathBuf::from).collect(),
+                defines: defines.iter().map(|define| (*define).to_owned()).collect(),
+                deps: Vec::new(),
+                required_features: Vec::new(),
+                language: crate::LanguageStandardSettings::default(),
+                links: None,
+                interface_defines: Vec::new(),
+                conditional_sources: Vec::new(),
+                conditional_interface_defines: Vec::new(),
+                instruction_sets: BTreeMap::new(),
+                fp_contract: None,
+                float_store: false,
+                strict_aliasing: true,
+                wrapv: false,
+                objc_arc: false,
+                header_units: BTreeMap::new(),
+                pch: crate::PrecompiledHeaders::default(),
+            };
+            BuildConfiguration::resolve(BuildConfigurationInput {
+                package: "demo",
+                features: &Features::default(),
+                request: &SelectionRequest::default(),
+                profile: dev(),
+                toolchain: ToolchainSummary::default(),
+                build_flags: ResolvedProfileFlags::default(),
+                language: LanguageStandardsSummary::default(),
+                targets: &[target],
+            })
+            .unwrap()
+            .fingerprint
+        };
+        let fingerprint = |name: &str, defines: &[&str], include_dirs: &[&str]| {
+            resolve(crate::TargetKind::Library, name, defines, include_dirs)
+        };
+        let variants = [
+            fingerprint("app", &[], &[]),
+            resolve(crate::TargetKind::SharedLibrary, "app", &[], &[]),
+            fingerprint("app", &["A=1"], &[]),
+            fingerprint("app", &["A=2"], &[]),
+            fingerprint("app", &["A=1", "B"], &[]),
+            fingerprint("app", &["B", "A=1"], &[]),
+            fingerprint("lib", &["A=1"], &[]),
+            fingerprint("app", &[], &["include"]),
+            fingerprint("app", &[], &["include", "vendor"]),
+            fingerprint("app", &[], &["vendor", "include"]),
+            fingerprint("lib", &[], &["include"]),
+        ];
+        for (at, variant) in variants.iter().enumerate() {
+            assert!(!variants[..at].contains(variant), "variant {at}");
+        }
     }
 
     #[test]
