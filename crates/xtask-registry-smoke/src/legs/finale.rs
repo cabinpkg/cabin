@@ -1,5 +1,5 @@
 //! The run's tail: the breaker cron leg, the alert mail legs, the admin
-//! cron endpoint, the download-log pass, the strict zip-container profile, the governor's hard limits across two mid-run
+//! cron endpoint, the upload-limit and upload-cleanup legs, the download-log pass, the strict zip-container profile, the governor's hard limits across two mid-run
 //! dev-server restarts, the admin governor endpoint, the real
 //! verification driver's pass over two fresh versions (`driver_pass`),
 //! the bounded-concurrency leg, and the admission leg, after which the
@@ -25,7 +25,7 @@ use crate::bytes::{frame, replace_all, retarget_hash, revision_of, sha256_hex};
 use crate::context::{Base, Smoke};
 use crate::legs::anonymous::uniform_401_with;
 use crate::legs::session;
-use crate::servers::{DevServers, d1, d1_quiet, d1_rows, stored_upload};
+use crate::servers::{DevServers, d1, d1_quiet, d1_rows, delete_upload, stored_upload};
 use crate::step;
 use crate::text::{capture, contains, grep_anywhere, grep_lines, read, text, write};
 
@@ -176,6 +176,7 @@ pub fn run(smoke: &mut Smoke, inputs: &mut FinaleInputs<'_>) -> Result<()> {
     allowance_alert(smoke)?;
     admin_cron(smoke)?;
     upload_limits(smoke, inputs)?;
+    upload_cleanup(smoke, inputs)?;
     crate::legs::download_logs::run(smoke, inputs.scope, inputs.name, inputs.work)?;
     zip_profile(smoke, inputs)?;
     driver_pass(smoke, inputs)?;
@@ -508,6 +509,148 @@ fn upload_limits(smoke: &mut Smoke, inputs: &FinaleInputs<'_>) -> Result<()> {
         user_row(original_user),
         shared_row(original_shared),
     ))
+}
+
+/// The versions the cleanup leg publishes: one whose archive is lost
+/// before the cron looks for it, one whose archive the cron finds.
+const LOST_VERSION: &str = "0.18.0";
+const FOUND_VERSION: &str = "0.19.0";
+
+/// The users whose tallies differ from the rows they count
+/// (`api/README.md`, "Quota tallies").
+const TALLY_DRIFT: &str = "SELECT id, package_count, stored_bytes FROM users u \
+    WHERE package_count != (SELECT COUNT(*) FROM packages WHERE created_by = u.id) \
+       OR stored_bytes != (SELECT COALESCE(SUM(archive_size), 0) FROM revisions \
+                           WHERE published_by = u.id AND verification != 'rejected')";
+
+/// The cron settles what interrupted uploads leave behind. It only logs
+/// a failure, so the rows are the whole evidence. The first pass finds
+/// two expired reservations: the one without an object is released and
+/// refunded, the other becomes a stored upload as of its object's own
+/// time. The second pass times that upload out, forgets the released
+/// one's upload id and drops the allowance rows older than yesterday.
+/// The ages are written by SQL, since no run can wait for them.
+#[allow(clippy::too_many_lines)] // one seeded sequence, two passes of the cron
+fn upload_cleanup(smoke: &mut Smoke, inputs: &FinaleInputs<'_>) -> Result<()> {
+    let row = |version: &str| -> Result<Map<String, Value>> {
+        d1_rows(&format!(
+            "SELECT verification, verification_reason, stored_at, upload_id, \
+             strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS now FROM revisions \
+             WHERE scope = '{}' AND name = '{}' AND version = '{version}'",
+            inputs.scope, inputs.name
+        ))?
+        .pop()
+        .with_context(|| format!("{version} has no revision"))
+    };
+    let stored_bytes = || -> Result<i64> {
+        d1_rows("SELECT stored_bytes FROM users WHERE id = 2")?[0]["stored_bytes"]
+            .as_i64()
+            .context("the publisher's stored bytes")
+    };
+    let exact = |when: &str| -> Result<()> {
+        let drift = d1_rows(TALLY_DRIFT)?;
+        if !drift.is_empty() {
+            bail!("the quota tallies differ from their rows {when}: {drift:?}");
+        }
+        Ok(())
+    };
+
+    super::avoid_utc_midnight()?;
+    step("the cron releases an expired reservation without an object and confirms one with it");
+    exact("before the cleanup")?;
+    let before = stored_bytes()?;
+    let mut sizes = Vec::new();
+    for version in [LOST_VERSION, FOUND_VERSION] {
+        d1_quiet(BURST_RESET)?;
+        let zip = min_zip(&format!("cleanup{version}"));
+        let body = publish_payload(inputs, version, &zip);
+        let upload_id = smoke.publish(&publish_route(inputs, version), &body, &[201])?;
+        if version == LOST_VERSION {
+            delete_upload(&upload_id, inputs.work)?;
+        }
+        sizes.push(i64::try_from(zip.len())?);
+    }
+    let published = row(FOUND_VERSION)?;
+    d1_quiet(&format!(
+        "UPDATE revisions SET stored_at = NULL, \
+         published_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-16 minutes'), \
+         charged_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-16 minutes') \
+         WHERE scope = '{}' AND name = '{}' AND version IN ('{LOST_VERSION}', '{FOUND_VERSION}');",
+        inputs.scope, inputs.name
+    ))?;
+    let today = d1_rows(DAY_ROWS)?;
+    smoke.check(BREAKER_CRON, &[200])?;
+    let lost = row(LOST_VERSION)?;
+    if lost["verification"] != "rejected"
+        || lost["verification_reason"] != "upload_not_stored"
+        || !lost["stored_at"].is_null()
+        || lost["upload_id"].is_null()
+    {
+        bail!("the cron did not release the reservation without an object: {lost:?}");
+    }
+    // Both times are the stored ISO 8601 shape, which compares as text.
+    let found = row(FOUND_VERSION)?;
+    let uploaded = found["stored_at"].as_str().unwrap_or_default();
+    if found["verification"] != "pending"
+        || uploaded
+            < published["stored_at"]
+                .as_str()
+                .context("the store's time")?
+        || uploaded > published["now"].as_str().context("D1's time")?
+    {
+        bail!("the cron did not confirm the reservation as of its object's time: {found:?}");
+    }
+    let held = stored_bytes()?;
+    if held != before + sizes[1] {
+        bail!("the publisher is charged {held} bytes, not {before} and the found archive's");
+    }
+    if d1_rows(DAY_ROWS)? != today {
+        bail!("the cron changed the day's allowances with the release");
+    }
+    exact("after the reservation pass")?;
+
+    step("the cron times out an old upload, forgets a settled upload id and drops old allowances");
+    d1_quiet(&format!(
+        "UPDATE revisions SET stored_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-15 days') \
+           WHERE scope = '{scope}' AND name = '{name}' AND version = '{FOUND_VERSION}'; \
+         UPDATE revisions SET rejected_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-31 days') \
+           WHERE scope = '{scope}' AND name = '{name}' AND version = '{LOST_VERSION}'; \
+         INSERT OR REPLACE INTO user_daily_upload_usage VALUES \
+           (date('now', '-2 days'), 2, 1, 1), (date('now', '-1 day'), 2, 1, 1); \
+         INSERT OR REPLACE INTO shared_daily_upload_usage VALUES \
+           (date('now', '-2 days'), 'default', 1, 1), (date('now', '-1 day'), 'default', 1, 1);",
+        scope = inputs.scope,
+        name = inputs.name
+    ))?;
+    smoke.check(BREAKER_CRON, &[200])?;
+    let found = row(FOUND_VERSION)?;
+    if found["verification"] != "rejected"
+        || found["verification_reason"] != "verification_timeout"
+        || found["upload_id"].is_null()
+    {
+        bail!("the cron did not time out the old upload: {found:?}");
+    }
+    let lost = row(LOST_VERSION)?;
+    if !lost["upload_id"].is_null() {
+        bail!("the cron did not forget the settled upload id: {lost:?}");
+    }
+    let days = d1_rows(
+        "SELECT (SELECT MIN(usage_date) FROM user_daily_upload_usage) = date('now', '-1 day') \
+           AND (SELECT MIN(usage_date) FROM shared_daily_upload_usage) = date('now', '-1 day') \
+           AS kept",
+    )?;
+    if days[0]["kept"] != 1 || d1_rows(DAY_ROWS)? != today {
+        bail!("the cron did not drop exactly the allowance rows older than yesterday");
+    }
+    let left = stored_bytes()?;
+    if left != before {
+        bail!("the publisher is charged {left} bytes after both refunds, not {before}");
+    }
+    exact("after the sweep")?;
+    d1_quiet(
+        "DELETE FROM user_daily_upload_usage WHERE usage_date < date('now'); \
+         DELETE FROM shared_daily_upload_usage WHERE usage_date < date('now');",
+    )
 }
 
 /// A refusal's one error object, which must carry `code`.
