@@ -116,7 +116,7 @@ pub(crate) fn info(args: &InfoArgs, reporter: Reporter) -> Result<()> {
             .as_ref()
             .is_none_or(|wanted| wanted.matches(&package.version))
         {
-            print(&Details {
+            return print(&Details {
                 name: &name,
                 version: &package.version,
                 notes: vec![format!("from {}", local.manifest_dir.display())],
@@ -128,7 +128,6 @@ pub(crate) fn info(args: &InfoArgs, reporter: Reporter) -> Result<()> {
                 libraries: &StandardsMetadata::from_package(package),
                 features: &package.features,
             });
-            return Ok(());
         }
         if !name.is_scoped() {
             bail!(
@@ -219,26 +218,25 @@ pub(crate) fn info(args: &InfoArgs, reporter: Reporter) -> Result<()> {
             .map(|upstream| upstream.url().as_str()),
         libraries: &meta.standards,
         features: &meta.features,
-    });
-    Ok(())
+    })
 }
 
-fn print(package: &Details<'_>) {
-    let line = |text: &str| println!("{}", escape_control_chars(text));
-    line(package.name.as_str());
+fn print(package: &Details<'_>) -> Result<()> {
+    let line = |text: &str| outln!("{}", escape_control_chars(text));
+    line(package.name.as_str())?;
     line(&format!(
         "version: {} ({})",
         package.version,
         package.notes.join(", ")
-    ));
+    ))?;
     if let Some(license) = package.license {
-        line(&format!("license: {license}"));
+        line(&format!("license: {license}"))?;
     }
     if let Some(upstream) = package.upstream {
-        line(&format!("upstream: {upstream}"));
+        line(&format!("upstream: {upstream}"))?;
     }
     if !package.libraries.is_empty() {
-        line("libraries:");
+        line("libraries:")?;
         for (target, row) in &package.libraries.targets {
             let standards = [
                 standard("interface-c-standard", &row.interface_c),
@@ -249,19 +247,20 @@ fn print(package: &Details<'_>) {
             if !standards.is_empty() {
                 let _ = write!(text, " ({})", standards.join(", "));
             }
-            line(&text);
+            line(&text)?;
         }
     }
     let Features { default, features } = package.features;
     if !default.is_empty() || !features.is_empty() {
-        line("features:");
+        line("features:")?;
         if !default.is_empty() {
-            line(&format!("  default = [{}]", default.join(", ")));
+            line(&format!("  default = [{}]", default.join(", ")))?;
         }
         for (feature, enables) in features {
-            line(&format!("  {feature} = [{}]", enables.join(", ")));
+            line(&format!("  {feature} = [{}]", enables.join(", ")))?;
         }
     }
+    Ok(())
 }
 
 /// `field: requirement`, or nothing for a language left unconstrained.

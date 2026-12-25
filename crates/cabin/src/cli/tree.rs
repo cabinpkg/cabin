@@ -123,7 +123,7 @@ pub(crate) fn tree(args: &TreeArgs) -> Result<()> {
     match args.format {
         ResolveFormat::Human => {
             let rendered = cabin_explain::render_tree_human(&forest);
-            print!("{rendered}");
+            crate::print_stdout(format_args!("{rendered}"))?;
         }
         ResolveFormat::Json => {
             crate::print_pretty_json(&forest, "failed to serialize tree as JSON")?;

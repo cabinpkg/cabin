@@ -13,30 +13,28 @@ pub(crate) fn emit_fetch_output(
     manifest_path: &Path,
 ) -> Result<()> {
     match format {
-        ResolveFormat::Human => {
-            print_fetch_human(fetched, manifest_path);
-            Ok(())
-        }
+        ResolveFormat::Human => print_fetch_human(fetched, manifest_path),
         ResolveFormat::Json => print_fetch_json(fetched, manifest_path),
     }
 }
 
-fn print_fetch_human(fetched: &[FetchedPackage], manifest_path: &Path) {
+fn print_fetch_human(fetched: &[FetchedPackage], manifest_path: &Path) -> Result<()> {
     if fetched.is_empty() {
-        println!("Fetched artifacts:");
-        println!("  (no registry dependencies to fetch)");
-        return;
+        outln!("Fetched artifacts:")?;
+        outln!("  (no registry dependencies to fetch)")?;
+        return Ok(());
     }
-    println!("Fetched artifacts:");
+    outln!("Fetched artifacts:")?;
     for pkg in fetched {
         let source = display_relative(&pkg.source_dir, manifest_path);
-        println!(
+        outln!(
             "  {} {} -> {}",
             pkg.name.as_str(),
             pkg.version,
             cabin_core::escape_control_chars(&source)
-        );
+        )?;
     }
+    Ok(())
 }
 
 fn print_fetch_json(fetched: &[FetchedPackage], manifest_path: &Path) -> Result<()> {

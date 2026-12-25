@@ -204,7 +204,7 @@ pub(crate) fn test(
         )
         .is_empty()
         {
-            println!("cabin test: no test targets found");
+            outln!("cabin test: no test targets found")?;
             return Ok(());
         }
     }
@@ -252,10 +252,10 @@ pub(crate) fn test(
         );
         if test_selectors.is_empty() && !gated.is_empty() {
             if args.allow_no_tests {
-                println!(
+                outln!(
                     "cabin test: no runnable test targets ({} filtered out by required-features)",
                     gated.len()
-                );
+                )?;
                 return Ok(());
             }
             bail!(cabin_build::BuildError::AllTargetsOfKindRequireFeatures {
@@ -277,7 +277,7 @@ pub(crate) fn test(
 
     if test_selectors.is_empty() {
         if args.allow_no_tests {
-            println!("cabin test: no test targets found");
+            outln!("cabin test: no test targets found")?;
             return Ok(());
         }
         bail!(
@@ -317,7 +317,7 @@ pub(crate) fn test(
     )?;
     if test_plan.is_empty() {
         if args.allow_no_tests {
-            println!("cabin test: no test targets found");
+            outln!("cabin test: no test targets found")?;
             return Ok(());
         }
         bail!("no test targets were produced by the build graph; pass `--allow-no-tests` to skip");
@@ -341,11 +341,13 @@ pub(crate) fn test(
         stdout: std::io::stdout().lock(),
         stderr: std::io::stderr().lock(),
     });
-    println!(
+    writeln!(
+        sink.0.stdout,
         "\nrunning {} test{}",
         test_plan.len(),
         plural(test_plan.len())
-    );
+    )
+    .context("failed to write to stdout")?;
     let options = cabin_test::TestRunOptions {
         args: args.args.clone(),
         jobs: args.test_jobs,

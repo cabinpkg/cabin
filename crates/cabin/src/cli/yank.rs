@@ -123,7 +123,7 @@ pub(crate) fn yank(
     } else {
         "now yanked"
     };
-    println!("{}@{version} is {state}", name.as_str());
+    outln!("{}@{version} is {state}", name.as_str())?;
     Ok(())
 }
 

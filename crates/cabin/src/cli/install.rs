@@ -404,13 +404,13 @@ fn list(root: &Root) -> Result<()> {
         let source = shown(&package.source);
         // The record is a file: nothing in it reaches the terminal raw.
         let header = format!("{} v{} ({source}):", package.name, package.version);
-        println!("{}", cabin_core::escape_control_chars(&header));
+        outln!("{}", cabin_core::escape_control_chars(&header))?;
         for file in &package.files {
             // An executable by its name, as `--bin` takes it.
             let shown = file.path.strip_prefix("bin/").unwrap_or(&file.path);
             let interface = cabin_core::is_module_source(camino::Utf8Path::new(shown));
             if cabin_install::modules::listed(shown, interface) {
-                println!("    {}", cabin_core::escape_control_chars(shown));
+                outln!("    {}", cabin_core::escape_control_chars(shown))?;
             }
         }
     }

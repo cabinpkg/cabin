@@ -7,6 +7,7 @@
 //! directly.
 
 use std::fs;
+use std::io::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -66,7 +67,9 @@ pub(crate) fn run(args: &CompgenArgs) -> Result<()> {
     let shell = args.shell.expect("clap enforces required-unless-all");
     match args.output_dir.as_ref() {
         Some(dir) => write_one_to_dir(&mut cmd, shell, dir)?,
-        None => write_one_to_stdout(&mut cmd, shell),
+        None => std::io::stdout()
+            .write_all(&script(&mut cmd, shell))
+            .context("failed to write the completion script")?,
     }
     Ok(())
 }
@@ -86,14 +89,16 @@ fn write_one_to_dir(cmd: &mut clap::Command, shell: Shell, dir: &Path) -> Result
     let path = dir.join(filename_for(shell));
     let mut file =
         fs::File::create(&path).with_context(|| format!("failed to create {}", path.display()))?;
-    clap_complete::generate(shell, cmd, BIN_NAME, &mut file);
-    Ok(())
+    file.write_all(&script(cmd, shell))
+        .with_context(|| format!("failed to write {}", path.display()))
 }
 
-fn write_one_to_stdout(cmd: &mut clap::Command, shell: Shell) {
-    let stdout = std::io::stdout();
-    let mut handle = stdout.lock();
-    clap_complete::generate(shell, cmd, BIN_NAME, &mut handle);
+/// The script for `shell`, in memory: `generate` panics when it cannot
+/// write.
+fn script(cmd: &mut clap::Command, shell: Shell) -> Vec<u8> {
+    let mut script = Vec::new();
+    clap_complete::generate(shell, cmd, BIN_NAME, &mut script);
+    script
 }
 
 /// Filename `cabin compgen --output-dir <dir>` writes for each
