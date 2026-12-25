@@ -223,6 +223,20 @@ fn modules_build_rebuild_and_check_across_packages() {
             .success()
             .stdout(predicate::str::ends_with("\n43 3\n").normalize());
 
+        if cxx.starts_with("g++") {
+            // GCC compiles the source it saves in a second step, with most
+            // options of the first.
+            module_cabin(cxx)
+                .args(["run", "--build-dir", "saved"])
+                .env("CC", cc)
+                .env("CXX", cxx)
+                .env("CXXFLAGS", "-save-temps=obj")
+                .current_dir(dir.join("greet"))
+                .assert()
+                .success()
+                .stdout(predicate::str::ends_with("\n43 3\n").normalize());
+        }
+
         cabin_in("checked", &["check"]).success();
         write(
             &dir,

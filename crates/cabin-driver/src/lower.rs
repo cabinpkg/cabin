@@ -963,15 +963,7 @@ pub open spec fn gnu_named_module_words(compile: CompileAction) -> Seq<Seq<char>
             ModuleFormat::Gcc => seq!["-fmodules-ts"@, "-x"@, "c++"@] + (if scan {
                 seq![]
             } else {
-                seq!["-fmodule-mapper="@ + path_text(modules.map)] + (if compile.depfile is Some {
-                    seq![
-                        "-fdeps-format=p1689r5"@,
-                        "-fdeps-file="@ + null_device_text(),
-                        "-fdeps-target="@ + path_text(compile.object),
-                    ]
-                } else {
-                    seq![]
-                })
+                seq!["-fmodule-mapper="@ + path_text(modules.map), "-Mno-modules"@]
             }),
         },
     }
@@ -3248,19 +3240,9 @@ fn gnu_compile_modules(compile: &CompileAction) -> (command: Vec<String>)
                         &mut command,
                         prefixed("-fmodule-mapper=", path_string(&modules.map).as_str()),
                     );
-                    // Without it the depfile gains module rules, which
-                    // Ninja cannot read.  It needs `-MD`, and writes a
-                    // report of its own, which nothing reads.  GCC 14
-                    // derives a missing `-fdeps-target` from `-o` split at
-                    // its spaces.
-                    if compile.depfile.is_some() {
-                        push_word(&mut command, "-fdeps-format=p1689r5".to_owned());
-                        push_word(&mut command, prefixed("-fdeps-file=", NULL_DEVICE));
-                        push_word(
-                            &mut command,
-                            prefixed("-fdeps-target=", path_string(&compile.object).as_str()),
-                        );
-                    }
+                    // Keeps rules Ninja cannot read out of the depfile. The
+                    // dyndep file has the imports.
+                    push_word(&mut command, "-Mno-modules".to_owned());
                 }
             }
         }
@@ -4300,13 +4282,7 @@ mod tests {
                 "-x",
                 "c++",
                 "-fmodule-mapper=/abs/build/main.o.modmap",
-                "-fdeps-format=p1689r5",
-                if cfg!(windows) {
-                    "-fdeps-file=NUL"
-                } else {
-                    "-fdeps-file=/dev/null"
-                },
-                "-fdeps-target=/abs/build/main.o",
+                "-Mno-modules",
                 "-c",
                 "/abs/src/greet.cppm",
                 "-o",
