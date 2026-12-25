@@ -520,3 +520,36 @@ int main(void) {{ printf("value=%d\n", lib_{last}() + app_{last}()); return 0; }
         .success()
         .stdout(predicate::str::contains("ninja: no work to do."));
 }
+
+/// The fake Ninja does not say how it reads its files, like one older
+/// than 1.11, so Cabin must not run it on a path outside ASCII.
+#[cfg(windows)]
+#[test]
+fn a_ninja_that_may_misread_a_non_ascii_build_file_is_not_run() {
+    require_c_and_cxx_build_tools();
+    let tmp = TempDir::new().unwrap();
+    let record = tmp.path().join("ninja.log");
+    let build = |name: &str| {
+        let dir = tmp.path().join(name);
+        write_project(&dir);
+        cabin()
+            .arg("build")
+            .current_dir(&dir)
+            .env("NINJA", workspace_test_bin("cabin-ninja-fake-ninja"))
+            .env("CABIN_FAKE_NINJA_RECORD", &record)
+            .assert()
+    };
+    build("ascii").success();
+    let invocations = std::fs::read_to_string(&record).unwrap();
+    assert!(!invocations.contains("wincodepage"), "{invocations}");
+
+    std::fs::remove_file(&record).unwrap();
+    build("日本語")
+        .failure()
+        .stderr(predicate::str::contains("does not read as UTF-8"));
+    // Asked, and then not run.
+    assert_eq!(
+        std::fs::read_to_string(&record).unwrap(),
+        "-t\u{1f}wincodepage\n"
+    );
+}
