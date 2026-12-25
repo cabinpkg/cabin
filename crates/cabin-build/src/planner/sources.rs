@@ -16,6 +16,7 @@ use cabin_core::{
     language_standard::language_of,
     source_language::{c_extension, cxx_extension, extension, module_extension},
 };
+use cabin_driver::lower::msvc_arch_set;
 #[cfg(verus_only)]
 use cabin_driver::lower::{edge_inputs, msvc_arch_words};
 #[cfg(verus_only)]
@@ -212,7 +213,7 @@ pub(super) fn instruction_sets(
                 sets@ == active
             } else {
                 &&& (sets@.len() == 0 || sets@ == seq![InstructionSet::Avx]
-                    || sets@ == seq![InstructionSet::Avx2])
+                    || sets@ == seq![InstructionSet::Avx2] || sets@ == seq![InstructionSet::Avx512f])
                 &&& msvc_arch_words(sets@) == msvc_arch_words(active)
             }
         }),
@@ -226,10 +227,8 @@ pub(super) fn instruction_sets(
     }
     if matches!(dialect, Dialect::GnuLike) || clang_cl.contains(&language) {
         sets.clone()
-    } else if sets.contains(&InstructionSet::Avx2) {
-        vec![InstructionSet::Avx2]
-    } else if sets.contains(&InstructionSet::Avx) {
-        vec![InstructionSet::Avx]
+    } else if let Some(arch) = msvc_arch_set(sets) {
+        vec![arch]
     } else {
         Vec::new()
     }
@@ -1144,7 +1143,7 @@ mod tests {
 
     #[test]
     fn clang_cl_keeps_the_declared_order_while_cl_takes_the_highest_arch() {
-        use InstructionSet::{Avx, Avx2, Sse41};
+        use InstructionSet::{Avx, Avx2, Avx512f, Avx512vl, Fma, Sse41};
         use SourceLanguage::{C, Cxx};
 
         let platform = TargetPlatform::from_triple("x86_64-pc-windows-msvc").unwrap();
@@ -1161,6 +1160,17 @@ mod tests {
         };
         assert_eq!(sets(C, false), declared);
         assert_eq!(sets(Cxx, false), [Avx2]);
+        assert_eq!(
+            instruction_sets(
+                &platform,
+                Dialect::Msvc,
+                &[],
+                Cxx,
+                false,
+                Some(&vec![Fma, Avx512vl, Avx2]),
+            ),
+            [Avx512f]
+        );
         assert!(sets(C, true).is_empty());
         assert!(sets(Cxx, true).is_empty());
     }

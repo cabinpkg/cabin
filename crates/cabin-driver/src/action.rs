@@ -651,8 +651,8 @@ pub struct CompileArguments {
     pub defines: Vec<String>,
     /// Instruction sets this source may use beyond the platform
     /// baseline.  Spelled `-m<name>` each by GCC, Clang and `clang-cl`,
-    /// and by `cl.exe` as one `/arch:AVX2` or `/arch:AVX` for the
-    /// highest of the two the list names, or nothing for SSE alone.
+    /// and by `cl.exe` as the highest `/arch:` (`AVX512`, `AVX2` or
+    /// `AVX`) the list calls for, or nothing for SSE alone.
     pub instruction_sets: Vec<InstructionSet>,
     /// The target's `fp-contract` setting; `off` compiles without
     /// contracting floating-point operations.  Spelled `-ffp-contract=off`, and

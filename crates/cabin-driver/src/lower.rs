@@ -681,15 +681,48 @@ pub open spec fn isa_words(sets: Seq<InstructionSet>) -> Seq<Seq<char>> {
     sets.map_values(|isa: InstructionSet| isa_flag_text(isa))
 }
 
-/// The one `/arch:` word `cl` takes for `sets`: AVX2 over AVX, and
-/// none for SSE alone.
-pub open spec fn msvc_arch_words(sets: Seq<InstructionSet>) -> Seq<Seq<char>> {
-    if sets.contains(InstructionSet::Avx2) {
-        seq!["/arch:AVX2"@]
-    } else if sets.contains(InstructionSet::Avx) {
-        seq!["/arch:AVX"@]
+/// The set naming the `/arch:` that `cl` takes for `set`, if any:
+/// AVX-512's parts share one, and F16C and FMA, which extend AVX and
+/// have none of their own, take AVX's.
+pub open spec fn msvc_arch(set: InstructionSet) -> Option<InstructionSet> {
+    match set {
+        InstructionSet::Sse2 | InstructionSet::Sse3 | InstructionSet::Ssse3
+        | InstructionSet::Sse41 | InstructionSet::Sse42 => None,
+        InstructionSet::Avx | InstructionSet::F16c | InstructionSet::Fma => Some(
+            InstructionSet::Avx,
+        ),
+        InstructionSet::Avx2 => Some(InstructionSet::Avx2),
+        InstructionSet::Avx512f | InstructionSet::Avx512cd | InstructionSet::Avx512bw
+        | InstructionSet::Avx512dq | InstructionSet::Avx512vl => Some(InstructionSet::Avx512f),
+    }
+}
+
+/// Whether one of `sets` takes the `/arch:` that `arch` names.
+pub open spec fn takes_msvc_arch(sets: Seq<InstructionSet>, arch: InstructionSet) -> bool {
+    exists|i: int| 0 <= i < sets.len() && msvc_arch(#[trigger] sets[i]) == Some(arch)
+}
+
+/// The set naming the one `/arch:` that `cl` takes for `sets`, the
+/// highest: AVX-512 over AVX2 over AVX, and none for SSE alone.
+pub open spec fn highest_msvc_arch(sets: Seq<InstructionSet>) -> Option<InstructionSet> {
+    if takes_msvc_arch(sets, InstructionSet::Avx512f) {
+        Some(InstructionSet::Avx512f)
+    } else if takes_msvc_arch(sets, InstructionSet::Avx2) {
+        Some(InstructionSet::Avx2)
+    } else if takes_msvc_arch(sets, InstructionSet::Avx) {
+        Some(InstructionSet::Avx)
     } else {
-        seq![]
+        None
+    }
+}
+
+/// The one `/arch:` word `cl` takes for `sets`.
+pub open spec fn msvc_arch_words(sets: Seq<InstructionSet>) -> Seq<Seq<char>> {
+    match highest_msvc_arch(sets) {
+        Some(InstructionSet::Avx512f) => seq!["/arch:AVX512"@],
+        Some(InstructionSet::Avx2) => seq!["/arch:AVX2"@],
+        Some(_) => seq!["/arch:AVX"@],
+        None => seq![],
     }
 }
 
@@ -1843,6 +1876,8 @@ pub proof fn lemma_compile_source(dialect: Dialect, compile: CompileAction)
             },
         },
 {
+    hide(isa_words);
+    hide(msvc_isa_words);
     hide(gnu_compile_head_words);
     hide(gnu_compile_include_words);
     hide(gnu_compile_dep_words);
@@ -2170,6 +2205,7 @@ pub proof fn lemma_gnu_compile_order(compile: CompileAction)
                 + gnu_compile_module_words(compile) + gnu_compile_mode_words(compile),
         ),
 {
+    hide(isa_words);
     let args = compile.arguments;
     let head = gnu_compile_head_words(compile);
     let dep = gnu_compile_dep_words(compile);
@@ -2881,34 +2917,72 @@ fn isa_flags(sets: &[InstructionSet]) -> (items: Vec<String>)
     items
 }
 
-/// The `/arch:` flag `cl` takes for `sets`: the highest of AVX2 and
-/// AVX they name, and none for SSE alone.
-fn msvc_arch_flags(sets: &[InstructionSet]) -> (items: Vec<String>)
+/// The set naming the one `/arch:` that `cl` takes for `sets`.
+pub fn msvc_arch_set(sets: &[InstructionSet]) -> (arch: Option<InstructionSet>)
     ensures
-        words(items@) == msvc_arch_words(sets@),
+        arch == highest_msvc_arch(sets@),
 {
     let mut avx = false;
     let mut avx2 = false;
+    let mut avx512 = false;
     let mut done = 0;
     while done < sets.len()
         invariant
             done <= sets.len(),
-            avx == exists|i: int| 0 <= i < done && sets@[i] == InstructionSet::Avx,
-            avx2 == exists|i: int| 0 <= i < done && sets@[i] == InstructionSet::Avx2,
+            avx == takes_msvc_arch(sets@.take(done as int), InstructionSet::Avx),
+            avx2 == takes_msvc_arch(sets@.take(done as int), InstructionSet::Avx2),
+            avx512 == takes_msvc_arch(sets@.take(done as int), InstructionSet::Avx512f),
         decreases sets.len() - done,
     {
-        match sets[done] {
-            InstructionSet::Avx => avx = true,
+        let ghost before = sets@.take(done as int);
+        let set = sets[done];
+        match set {
+            InstructionSet::Sse2
+            | InstructionSet::Sse3
+            | InstructionSet::Ssse3
+            | InstructionSet::Sse41
+            | InstructionSet::Sse42 => {}
+            InstructionSet::Avx | InstructionSet::F16c | InstructionSet::Fma => avx = true,
             InstructionSet::Avx2 => avx2 = true,
-            _ => {}
+            InstructionSet::Avx512f
+            | InstructionSet::Avx512cd
+            | InstructionSet::Avx512bw
+            | InstructionSet::Avx512dq
+            | InstructionSet::Avx512vl => avx512 = true,
+        }
+        let ghost after = sets@.take(done + 1);
+        assert(after =~= before.push(set));
+        assert forall|arch: InstructionSet| #[trigger]
+            takes_msvc_arch(after, arch) == (takes_msvc_arch(before, arch) || msvc_arch(set)
+                == Some(arch)) by {
+            assert(after[before.len() as int] == set);
+            assert(forall|i: int| 0 <= i < before.len() ==> after[i] == before[i]);
         }
         done += 1;
     }
-    let mut items = Vec::new();
-    if avx2 {
-        items.push("/arch:AVX2".to_owned());
+    assert(sets@.take(done as int) =~= sets@);
+    if avx512 {
+        Some(InstructionSet::Avx512f)
+    } else if avx2 {
+        Some(InstructionSet::Avx2)
     } else if avx {
-        items.push("/arch:AVX".to_owned());
+        Some(InstructionSet::Avx)
+    } else {
+        None
+    }
+}
+
+/// The `/arch:` flag `cl` takes for `sets`.
+fn msvc_arch_flags(sets: &[InstructionSet]) -> (items: Vec<String>)
+    ensures
+        words(items@) == msvc_arch_words(sets@),
+{
+    let mut items = Vec::new();
+    match msvc_arch_set(sets) {
+        Some(InstructionSet::Avx512f) => items.push("/arch:AVX512".to_owned()),
+        Some(InstructionSet::Avx2) => items.push("/arch:AVX2".to_owned()),
+        Some(_) => items.push("/arch:AVX".to_owned()),
+        None => {}
     }
     assert(words(items@) =~= msvc_arch_words(sets@));
     items
@@ -4396,17 +4470,28 @@ mod tests {
         }
     }
 
-    /// `cl` takes one `/arch:` for the highest of AVX2 and AVX, where
-    /// the other compilers take `-m<name>`, and nothing for SSE alone.
+    /// `cl` takes one `/arch:` for the highest of AVX-512, AVX2 and AVX,
+    /// where the other compilers take `-m<name>`, and nothing for SSE alone.
     #[test]
-    fn cl_lowers_avx_and_avx2_to_one_arch_flag() {
-        use cabin_core::InstructionSet::{Avx, Avx2, Sse2, Sse41, Sse42};
+    fn cl_lowers_the_highest_avx_to_one_arch_flag() {
+        use cabin_core::InstructionSet::{
+            Avx, Avx2, Avx512bw, Avx512cd, Avx512dq, Avx512f, Avx512vl, F16c, Fma, Sse2, Sse41,
+            Sse42,
+        };
         for (sets, arch) in [
             (vec![Avx2], Some("/arch:AVX2")),
             (vec![Avx], Some("/arch:AVX")),
             (vec![Avx, Avx2], Some("/arch:AVX2")),
             (vec![Avx2, Avx], Some("/arch:AVX2")),
             (vec![Sse41, Avx], Some("/arch:AVX")),
+            (vec![F16c], Some("/arch:AVX")),
+            (vec![Fma, Sse42], Some("/arch:AVX")),
+            (vec![Fma, Avx2, F16c], Some("/arch:AVX2")),
+            (vec![Avx512f], Some("/arch:AVX512")),
+            (vec![Avx2, Avx512bw, Avx], Some("/arch:AVX512")),
+            (vec![Avx512cd], Some("/arch:AVX512")),
+            (vec![Avx512dq], Some("/arch:AVX512")),
+            (vec![Avx512vl], Some("/arch:AVX512")),
             (vec![Sse42], None),
             (vec![Sse2, Sse41, Sse42], None),
             (vec![], None),
@@ -4874,7 +4959,14 @@ mod tests {
             (Isa::Sse41, "-msse4.1"),
             (Isa::Sse42, "-msse4.2"),
             (Isa::Avx, "-mavx"),
+            (Isa::F16c, "-mf16c"),
+            (Isa::Fma, "-mfma"),
             (Isa::Avx2, "-mavx2"),
+            (Isa::Avx512f, "-mavx512f"),
+            (Isa::Avx512cd, "-mavx512cd"),
+            (Isa::Avx512bw, "-mavx512bw"),
+            (Isa::Avx512dq, "-mavx512dq"),
+            (Isa::Avx512vl, "-mavx512vl"),
         ] {
             assert_eq!(isa_flags(&[isa]), [flag]);
         }

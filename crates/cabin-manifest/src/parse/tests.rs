@@ -4651,7 +4651,7 @@ fn instruction_sets_key_plain_and_conditional_sources() {
         r#"{base}
 [target.sum.instruction-sets]
 "src/sum_sse41.c" = ["sse4.1"]
-"src/sum_avx2.c" = ["avx", "avx2"]
+"src/sum_avx2.c" = ["avx", "avx2", "fma", "f16c", "avx512f", "avx512cd", "avx512bw", "avx512dq", "avx512vl"]
 "#
     ));
     assert_eq!(
@@ -4659,7 +4659,17 @@ fn instruction_sets_key_plain_and_conditional_sources() {
         BTreeMap::from([
             (
                 Utf8PathBuf::from("src/sum_avx2.c"),
-                vec![InstructionSet::Avx, InstructionSet::Avx2]
+                vec![
+                    InstructionSet::Avx,
+                    InstructionSet::Avx2,
+                    InstructionSet::Fma,
+                    InstructionSet::F16c,
+                    InstructionSet::Avx512f,
+                    InstructionSet::Avx512cd,
+                    InstructionSet::Avx512bw,
+                    InstructionSet::Avx512dq,
+                    InstructionSet::Avx512vl,
+                ]
             ),
             (
                 Utf8PathBuf::from("src/sum_sse41.c"),
@@ -4682,7 +4692,7 @@ fn instruction_sets_key_plain_and_conditional_sources() {
     let err = parse_project_err(&format!(
         r#"{base}
 [target.sum.instruction-sets]
-"src/sum.c" = ["avx512f"]
+"src/sum.c" = ["avx512"]
 "#
     ));
     assert!(err.to_string().contains("unknown variant"), "{err:?}");
