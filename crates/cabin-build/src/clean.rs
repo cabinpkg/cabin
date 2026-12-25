@@ -23,7 +23,9 @@
 //!   still redirect it, which needs write access to the build
 //!   directory or the directory holding it.
 
+use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
@@ -281,21 +283,47 @@ pub fn execute_clean(plan: &CleanPlan) -> Result<CleanReport, CleanError> {
                 });
             }
         };
-        let file_type = metadata.file_type();
-        if file_type.is_dir() {
-            std::fs::remove_dir_all(path).map_err(|source| CleanError::Io {
-                path: path.clone(),
-                source,
-            })?;
+        let removal = if metadata.is_dir() {
+            retry_in_use(|| std::fs::remove_dir_all(path))
         } else {
-            std::fs::remove_file(path).map_err(|source| CleanError::Io {
-                path: path.clone(),
-                source,
-            })?;
-        }
+            retry_in_use(|| std::fs::remove_file(path))
+        };
+        removal.map_err(|source| CleanError::Io {
+            path: path.clone(),
+            source,
+        })?;
         removed.push(path.clone());
     }
     Ok(CleanReport { removed })
+}
+
+/// `remove`, tried again for two seconds when Windows reports a file in
+/// use.  It keeps a program's file a moment longer than the program runs,
+/// and a virus scanner may hold a file that was just written.
+///
+/// This rests on `io::Error::raw_os_error` and `Instant`, of which Verus
+/// has no model, and assumes that the two codes can mean a use that
+/// ends; where they do not, the error comes two seconds later.
+/// `execute_waits_for_a_program_about_to_exit` covers a use that ends.
+fn retry_in_use(remove: impl Fn() -> io::Result<()>) -> io::Result<()> {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let start = Instant::now();
+    loop {
+        match remove() {
+            Err(err)
+                if cfg!(windows)
+                    && matches!(
+                        err.raw_os_error(),
+                        Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+                    )
+                    && start.elapsed() < Duration::from_secs(2) =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Refuse a build directory that `cabin clean` - or a collection - must
@@ -617,6 +645,34 @@ mod tests {
         build_dir
             .child("release")
             .assert(predicate::path::missing());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn execute_waits_for_a_program_about_to_exit() {
+        use std::process::{Command, Stdio};
+
+        let tmp = TempDir::new().unwrap();
+        let build_dir = tmp.child("build");
+        populate_layout(&build_dir);
+        let program = build_dir.child("dev/packages/hello/hello.exe");
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        std::fs::copy(system.join(r"System32\sort.exe"), program.path()).unwrap();
+        // It runs until its standard input ends, which `wait` closes.
+        let mut running = Command::new(program.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(std::fs::remove_file(program.path()).is_err());
+        let exit = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            running.wait().unwrap();
+        });
+        let plan = plan_clean(&req(build_dir.path(), tmp.path(), CleanScope::Whole)).unwrap();
+        execute_clean(&plan).unwrap();
+        exit.join().unwrap();
+        build_dir.child("dev").assert(predicate::path::missing());
     }
 
     #[test]
