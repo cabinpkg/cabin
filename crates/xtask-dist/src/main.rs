@@ -23,9 +23,14 @@ enum Command {
     /// Unpack the archive, check its documents and run the binary
     /// (`cargo dist-check`).
     Check(CheckArgs),
-    /// Check that every release target's notices can be generated
-    /// (`cargo dist-notices`).
-    Notices,
+    /// Check that every release target's notices can be generated, and
+    /// that somebody has read what the linked crates' sources say about
+    /// code from elsewhere (`cargo dist-notices`).
+    Notices {
+        /// Record the present statements in `origins.lock`.
+        #[arg(long)]
+        accept_origins: bool,
+    },
 }
 
 /// The archive `package` printed and the run's ref, as the workflow
@@ -94,6 +99,6 @@ fn run(command: &Command) -> Result<()> {
         Command::Check(args) => {
             check::run(&args.archive, &args.target, &args.ref_name, &args.ref_type)
         }
-        Command::Notices => notices::check(),
+        Command::Notices { accept_origins } => notices::check(*accept_origins),
     }
 }

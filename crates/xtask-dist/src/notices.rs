@@ -69,12 +69,17 @@ address of its unmodified source code.
 ///
 /// # Errors
 ///
-/// Cargo failing, or a linked crate the module documentation rules out.
-pub fn check() -> Result<()> {
+/// Cargo failing, a linked crate the module documentation rules out, or
+/// one with a statement of origin that nobody has read
+/// (`crate::origins`); `accept_origins` records those as read.
+pub fn check(accept_origins: bool) -> Result<()> {
+    let mut crates = BTreeMap::new();
     for target in TARGETS {
-        notices(target).with_context(|| format!("the notices for {target}"))?;
+        let linked = linked_packages(target)?;
+        render(&linked).with_context(|| format!("the notices for {target}"))?;
+        crates.extend(linked.into_iter().map(|package| (id(&package), package)));
     }
-    Ok(())
+    crate::origins::check(crates.values(), accept_origins)
 }
 
 /// The notices for `target`'s binary.
@@ -83,33 +88,46 @@ pub fn check() -> Result<()> {
 ///
 /// Cargo failing, or a linked crate the module documentation rules out.
 pub(crate) fn notices(target: &str) -> Result<String> {
-    let metadata: Value = serde_json::from_str(&cargo(&[
+    render(&linked_packages(target)?)
+}
+
+/// The metadata of every crate from a registry that `target`'s binary links.
+fn linked_packages(target: &str) -> Result<Vec<Value>> {
+    let mut metadata: Value = serde_json::from_str(&cargo(&[
         "metadata",
         "--format-version=1",
         "--filter-platform",
         target,
     ])?)?;
-    let packages: BTreeMap<_, _> = metadata["packages"]
-        .as_array()
-        .context("cargo metadata lists no packages")?
-        .iter()
-        .map(|package| (id(package), package))
+    let Value::Array(packages) = metadata["packages"].take() else {
+        bail!("cargo metadata lists no packages");
+    };
+    let mut packages: BTreeMap<_, _> = packages
+        .into_iter()
+        .map(|package| (id(&package), package))
         .collect();
+    let mut linked_packages = Vec::new();
+    for linked in linked(target)? {
+        let package = packages
+            .remove(&linked)
+            .with_context(|| format!("cargo metadata does not list {linked}"))?;
+        if !package["source"].is_null() {
+            linked_packages.push(package);
+        }
+    }
+    Ok(linked_packages)
+}
 
+fn render(packages: &[Value]) -> Result<String> {
     let mut list = String::new();
     let mut texts = BTreeMap::<String, BTreeSet<String>>::new();
     let mut native = BTreeSet::new();
-    for linked in linked(target)? {
-        let package = packages
-            .get(&linked)
-            .with_context(|| format!("cargo metadata does not list {linked}"))?;
-        if package["source"].is_null() {
-            continue;
-        }
+    for package in packages {
+        let linked = id(package);
         let name = package["name"].as_str().unwrap_or_default();
+        let version = package["version"].as_str().unwrap_or_default();
         let license = license(package["license"].as_str().unwrap_or_default())
             .with_context(|| format!("the license of {linked}"))?;
-        let (_, version) = linked.split_once(' ').unwrap_or_default();
         writeln!(
             list,
             "{linked}  {license}  https://static.crates.io/crates/{name}/{name}-{version}.crate"

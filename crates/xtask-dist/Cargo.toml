@@ -18,6 +18,8 @@ verify = true
 [dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true }
+ignore = { workspace = true }
+regex = { workspace = true }
 serde_json = { workspace = true }
 spdx = { workspace = true }
 vstd = { workspace = true }

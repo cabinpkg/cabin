@@ -1,0 +1,815 @@
+adler2: This is a fork of the adler crate as the [original](https://github.com/jonas-schievink/adler) has been archived and is no longer updated by it's author
+aes: Based on Käsper-Schwabe, similar to https://github.com/Ko-/aes-armcortexm.
+aes: Copyright (c) 2018 Artyom Pavlov
+aes: Copyright (c) 2018-2024 The RustCrypto Project Developers
+aes: adapted from the C implementation.
+aho-corasick: 106, // '©'
+aho-corasick: Update the hash given based on removing `old_byte` at the beginning
+aho-corasick: file COPYING
+aho-corasick: https://github.com/jneem/teddy/blob/9ab5e899ad6ef6911aecd3cf1033f1abe6e1f66c/src/x86/teddy_simd.rs#L145-L184
+aho-corasick: which was taken from bytes `16` and `0`. Then the verification step pretty much
+anstyle-parse: [this was forked from](https://github.com/alacritty/vte/issues/82)
+anstyle-query: Assuming its CI based on presence because who would be setting `CI=false`?
+backtrace-ext: This example is based off of code found in `miette` (Apache-2.0), which itself
+backtrace: Search order is based on gdb, documented at: https://sourceware.org/gdb/onlinedocs/gdb/Separate-Debug-Files.html
+backtrace: Src: https://github.com/cygwin/cygwin/blob/718a15ba50e0d01c79800bd658c2477f9a603540/winsup/cygwin/path.cc#L3902
+backtrace: https://github.com/libunwind/libunwind/blob/d32956507cf29d9b1a98a8bce53c78623908f4fe/src/unwind/GetCFA.c#L28-L35
+base64: Create a new config based on `self` with an updated `decode_allow_trailing_bits` setting.
+base64: Create a new config based on `self` with an updated `decode_padding_mode` setting.
+base64: Create a new config based on `self` with an updated `padding` setting.
+base64: Encode the `input` bytes into the `output` buffer based on the mapping in `encode_table`.
+bitflags: Copyright 2014 The Rust Project Developers. See the COPYRIGHT
+bitflags: or they may fail to compile based on crate features
+bstr: A large part of the API surface area was taken from the standard library, so
+bstr: The UTF-8 decoder provided here is based on the one presented here: https://bjoern.hoehrmann.de/utf-8/decoder/dfa
+bstr: This is adapted from `fallback.rs` from rust-memchr. It's modified to return
+bstr: file COPYING
+bstr: https://github.com/BurntSushi/rust-memchr/blob/b0a29f267f4a7fad8ffcc8fe8377a06498202883/src/x86/sse2.rs#L19-L106
+byteorder: file COPYING
+camino: Adapted from https://github.com/dtolnay/syn/blob/a54fb0098c6679f1312113ae2eec0305c51c7390/build.rs.
+camino: Adapted from the source code for Option::unwrap_unchecked.
+camino: Copyright (c) The camino Contributors
+camino: This project's documentation is adapted from [The Rust Programming Language](https://github.com/rust-lang/rust/), which is available under the terms of either the [Apache 2.0 license](https://github.com/rust-lang/rust/blob/master/LICENSE-APACHE)
+camino: https://github.com/dtolnay/syn/blob/a54fb0098c6679f1312113ae2eec0305c51c7390/build.rs.
+cbc: Copyright (c) 2018 Artyom Pavlov
+cbc: Copyright (c) 2018-2022 RustCrypto Developers
+chacha20: Adapted from the Crypto++ `chacha_simd` implementation by Jack Lloyd and
+chacha20: To avoid this, use an [AEAD] mode based on ChaCha20, e.g. [`chacha20poly1305`].
+chacha20: https://github.com/floodyberry/chacha-opt/blob/0ab65cb99f5016633b652edebaf3691ceb4ff753/chacha_blocks_ssse3-64.S#L639-L643
+chrono: Apache 2.0 License [2]. Copyright (c) 2014--2026, Kang Seonghoon and
+chrono: Copyright (c) 2014, Kang Seonghoon.
+chrono: Copyright 2012-2014 The Rust Project Developers. See the COPYRIGHT
+chrono: Ported from: https://android.googlesource.com/platform/prebuilts/fullsdk/sources/+/refs/heads/androidx-appcompat-release/android-34/com/android/i18n/timezone/ZoneInfoDb.java
+chrono: Portions copyright (c) 2015, John Nagle.
+chrono: [reference](https://android.googlesource.com/platform/prebuilts/fullsdk/sources/+/refs/heads/androidx-appcompat-release/android-34/com/android/i18n/timezone/ZoneInfoDb.java#271)
+chrono: from the system timezone database directly. The code for this was forked from the [tz-rs crate]
+clap: Copyright ⓒ 2015-2016 Kevin B. Knapp and [`clap-rs` contributors](https://github.com/clap-rs/clap/graphs/contributors).
+clap_builder: Copyright ⓒ 2015-2016 Kevin B. Knapp and [`clap-rs` contributors](https://github.com/clap-rs/clap/graphs/contributors).
+clap_builder: Fork of `textwrap` crate
+clap_builder: The following were taken and adapted from vec_map source repo: https://github.com/contain-rs/vec-map
+clap_builder: characters such as '#' and '©'.
+clap_builder: license: MIT - Copyright (c) 2015 The Rust Project Developers
+clap_complete: Copyright ⓒ 2015-2018 Kevin B. Knapp
+core-foundation-sys: Copyright 2013 The Servo Project Developers. See the COPYRIGHT
+core-foundation-sys: Copyright 2013-2015 The Servo Project Developers. See the COPYRIGHT
+core-foundation-sys: Copyright 2016 The Servo Project Developers. See the COPYRIGHT
+core-foundation-sys: Copyright 2019 The Servo Project Developers. See the COPYRIGHT
+core-foundation-sys: Copyright 2023 The Servo Project Developers. See the COPYRIGHT
+core-foundation: Copyright 2013 The Servo Project Developers. See the COPYRIGHT
+core-foundation: Copyright 2016 The Servo Project Developers. See the COPYRIGHT
+core-foundation: Copyright 2019 The Servo Project Developers. See the COPYRIGHT
+cpubits: Copyright (c) 2014 Alex Crichton.
+cpubits: Copyright (c) 2014 Alex Crichton. Dual-licensed Apache 2.0 + MIT.
+crossbeam-epoch: Source: https://github.com/rust-lang/rust/blob/8e9c93df464b7ada3fc7a1c8ccddd9dcb24ee0a0/library/std/src/sync/once_lock.rs
+crossbeam-epoch: The given `raw` should have been derived from `Owned`, and one `raw` should not be converted
+crossbeam-epoch: originally derived from `*mut Box<F>`.
+crossbeam-utils: Source: https://github.com/rust-lang/rust/blob/8e9c93df464b7ada3fc7a1c8ccddd9dcb24ee0a0/library/std/src/sync/once_lock.rs
+crossbeam-utils: https://github.com/facebook/folly/blob/1b5288e6eea6df074758f877c849b6e73bbb9fbb/folly/lang/Align.h#L107
+crossbeam-utils: https://github.com/golang/go/blob/3dd58676054223962cd915bb0934d1f9f489d4d2/src/internal/cpu/cpu_arm.go#L7 https://github.com/golang/go/blob/3dd58676054223962cd915bb0934d1f9f489d4d2/src/internal/cpu/cpu_mips.go#L7
+crossbeam-utils: https://github.com/golang/go/blob/3dd58676054223962cd915bb0934d1f9f489d4d2/src/internal/cpu/cpu_mips.go#L7 https://github.com/golang/go/blob/3dd58676054223962cd915bb0934d1f9f489d4d2/src/internal/cpu/cpu_mipsle.go#L7
+crossbeam-utils: https://github.com/golang/go/blob/3dd58676054223962cd915bb0934d1f9f489d4d2/src/internal/cpu/cpu_mips64x.go#L9 https://github.com/torvalds/linux/blob/3516bd729358a2a9b090c1905bd2a3fa926e24c6/arch/sparc/include/asm/cache.h#L17
+crossbeam-utils: https://github.com/golang/go/blob/3dd58676054223962cd915bb0934d1f9f489d4d2/src/internal/cpu/cpu_mipsle.go#L7 https://github.com/golang/go/blob/3dd58676054223962cd915bb0934d1f9f489d4d2/src/internal/cpu/cpu_mips64x.go#L9
+crossbeam-utils: https://github.com/golang/go/blob/3dd58676054223962cd915bb0934d1f9f489d4d2/src/internal/cpu/cpu_ppc64x.go#L9 https://github.com/torvalds/linux/blob/3516bd729358a2a9b090c1905bd2a3fa926e24c6/arch/powerpc/include/asm/cache.h#L26
+crossbeam-utils: https://github.com/golang/go/blob/3dd58676054223962cd915bb0934d1f9f489d4d2/src/internal/cpu/cpu_s390x.go#L7 https://github.com/torvalds/linux/blob/3516bd729358a2a9b090c1905bd2a3fa926e24c6/arch/s390/include/asm/cache.h#L13
+crossbeam-utils: https://github.com/golang/go/blob/3dd58676054223962cd915bb0934d1f9f489d4d2/src/internal/cpu/cpu_wasm.go#L7 https://github.com/torvalds/linux/blob/3516bd729358a2a9b090c1905bd2a3fa926e24c6/arch/riscv/include/asm/cache.h#L10
+crossbeam-utils: https://github.com/golang/go/blob/dda2991c2ea0c5914714469c4defc2562a907230/src/internal/cpu/cpu_x86.go#L9 https://github.com/golang/go/blob/3dd58676054223962cd915bb0934d1f9f489d4d2/src/internal/cpu/cpu_wasm.go#L7
+crossbeam-utils: https://github.com/torvalds/linux/blob/3516bd729358a2a9b090c1905bd2a3fa926e24c6/arch/hexagon/include/asm/cache.h#L12
+crossbeam-utils: https://github.com/torvalds/linux/blob/3516bd729358a2a9b090c1905bd2a3fa926e24c6/arch/m68k/include/asm/cache.h#L9
+crossbeam-utils: https://github.com/torvalds/linux/blob/3516bd729358a2a9b090c1905bd2a3fa926e24c6/arch/powerpc/include/asm/cache.h#L26
+crossbeam-utils: https://github.com/torvalds/linux/blob/3516bd729358a2a9b090c1905bd2a3fa926e24c6/arch/riscv/include/asm/cache.h#L10 https://github.com/torvalds/linux/blob/3516bd729358a2a9b090c1905bd2a3fa926e24c6/arch/sparc/include/asm/cache.h#L19
+crossbeam-utils: https://github.com/torvalds/linux/blob/3516bd729358a2a9b090c1905bd2a3fa926e24c6/arch/s390/include/asm/cache.h#L13
+crossbeam-utils: https://github.com/torvalds/linux/blob/3516bd729358a2a9b090c1905bd2a3fa926e24c6/arch/sparc/include/asm/cache.h#L17 https://github.com/torvalds/linux/blob/3516bd729358a2a9b090c1905bd2a3fa926e24c6/arch/hexagon/include/asm/cache.h#L12
+crossbeam-utils: https://github.com/torvalds/linux/blob/3516bd729358a2a9b090c1905bd2a3fa926e24c6/arch/sparc/include/asm/cache.h#L19
+ctutils: Constant-time conditional assignment: assign a given value to another based on a [`Choice`].
+ctutils: Constant-time selection: choose between two values based on a given [`Choice`].
+ctutils: Select between `a` and `b` in constant-time based on `choice`.
+ctutils: Select between `self` and `other` based on `choice`, returning a copy of the value.
+ctutils: branches based on its value where it otherwise would if `bool` were used instead, but cannot
+ctutils: portable fallback implementation based on bitwise arithmetic and `black_box` is
+digest: Copyright (c) 2017 Artyom Pavlov
+digest: Copyright (c) 2017-2025 RustCrypto Developers
+digest: Xorshift RNG used for tests. Based on the `rand_xorshift` crate.
+dunce: Parsing is based on <https://msdn.microsoft.com/en-us/library/windows/desktop/aa365247(v=vs.85).aspx>
+dunce: Parsing is based on <https://msdn.microsoft.com/en-us/library/windows/desktop/aa365247(v=vs.85).aspx>.
+enumflags2: which is not an accessible type: https://github.com/rust-lang/rust/blob/d65e272a9fe3e61aa5f229c5358e35a909435575/src/libcore/fmt/mod.rs#L306 See also: https://github.com/rust-lang/rfcs/pull/2226
+errno: Adapted from `src/libstd/sys/unix/os.rs` in the Rust distribution.
+errno: Adapted from `src/libstd/sys/windows/os.rs` in the Rust distribution.
+errno: Adapted from `unix.rs`.
+errno: Copyright 2014 The Rust Project Developers. See the COPYRIGHT
+errno: Copyright 2015 The Rust Project Developers. See the COPYRIGHT
+errno: [errno]: https://en.wikipedia.org/wiki/Errno.h
+etcetera: Ref: https://github.com/rust-lang/cargo/blob/home-0.5.11/crates/home/src/windows.rs
+fastrand: Adapted from: https://docs.rs/rand/latest/rand/seq/trait.IteratorRandom.html#method.choose_multiple
+fastrand: Adapted from: https://lemire.me/blog/2016/06/30/fast-random-shuffling
+fastrand: Adapted from: https://stackoverflow.com/a/28904636
+fastrand: Constants for WyRand taken from: https://github.com/wangyi-fudan/wyhash/blob/master/wyhash.h#L151
+find-msvc-tools: Copyright 2015 The Rust Project Developers. See the COPYRIGHT
+find-msvc-tools: Copyright © 2015-2017 winapi-rs developers
+find-msvc-tools: Copyright © 2017 winapi-rs developers
+flate2: Copyright 2013 The Rust Project Developers. See the COPYRIGHT
+flate2: This crate by default uses the `miniz_oxide` crate, a port of `miniz.c` to pure
+flate2: crate which is a port of `miniz.c` to Rust. This feature does not
+form_urlencoded: Copyright 2013-2016 The rust-url developers.
+futures-core: Copyright (c) 2016 Alex Crichton
+futures-core: Copyright (c) 2017 The Tokio Authors
+futures-io: Copyright (c) 2016 Alex Crichton
+futures-io: Copyright (c) 2017 The Tokio Authors
+futures-task: Copyright (c) 2016 Alex Crichton
+futures-task: Copyright (c) 2017 The Tokio Authors
+futures-util: Based on `std::io::BufWriter`
+futures-util: Based on core::ptr::invalid_mut. Equivalent to `addr as *mut T`, but is strict-provenance compatible.
+futures-util: Copyright (c) 2016 Alex Crichton
+futures-util: Copyright (c) 2017 The Tokio Authors
+futures-util: This was written based on `std::io::LineWriter` which goes into further details
+futures-util: https://github.com/rust-lang/rust/blob/master/src/libstd/sys_common/io.rs#L1
+futures-util: which was taken from `std::io::LineWriter`
+getrandom: (e.g. a fork of this crate backported to have an MSRV lower than 1.76,
+getrandom: Adapted from Linux's test in arch/x86/kernel/cpu/rdrand.c
+getrandom: Based off of the DlsymWeak struct in libstd: https://github.com/rust-lang/rust/blob/1.61.0/library/std/src/sys/unix/weak.rs#L84
+getrandom: Based on `rustix` and `linux-raw-sys` code.
+getrandom: Based on the wasi code: https://docs.rs/wasi/0.11.0+wasi-snapshot-preview1/src/wasi/lib_generated.rs.html#2046-2062
+getrandom: Call to [`CCRandomGenerateBytes`](https://opensource.apple.com/source/CommonCrypto/CommonCrypto-60074/include/CommonRandom.h.auto.html) failed
+getrandom: Copyright (c) 2014 The Rust Project Developers
+getrandom: Copyright (c) 2018-2024 The rust-random Project Developers
+getrandom: Copyright (c) 2018-2026 The rust-random Project Developers
+getrandom: Note that the raw syscall backend may be slower than backends based on `libc::getrandom`,
+getrandom: Taken from https://www.npmjs.com/package/browser-or-node
+getrandom: This linking is vendored from the wasi crate: https://docs.rs/wasi/0.11.0+wasi-snapshot-preview1/src/wasi/lib_generated.rs.html#2344-2350
+getrandom: [19]: https://github.com/cygwin/cygwin/blob/main/winsup/cygwin/libc/getentropy.cc
+getrandom: [19]: https://github.com/vitasdk/newlib/blob/2d869fe47aaf02b8e52d04e9a2b79d5b210fd016/newlib/libc/sys/vita/getentropy.c [20]: https://github.com/cygwin/cygwin/blob/main/winsup/cygwin/libc/getentropy.cc
+getrandom: [20]: https://github.com/cygwin/cygwin/blob/main/winsup/cygwin/libc/getentropy.cc
+getrandom: [`CCRandomGenerateBytes`]: https://opensource.apple.com/source/CommonCrypto/CommonCrypto-60074/include/CommonRandom.h.auto.html [`cprng_draw`]: https://fuchsia.dev/fuchsia-src/zircon/syscalls/cprng_draw
+getrandom: [`sys_read_entropy`]: https://github.com/hermit-os/kernel/blob/315f58ff5efc81d9bf0618af85a59963ff55f8b1/src/syscalls/entropy.rs#L47-L55 [platform-support]: https://doc.rust-lang.org/stable/rustc/platform-support.html
+getrandom: https://docs.rs/hermit-abi/0.4.0/src/hermit_abi/errno.rs.html#400-532
+getrandom: https://docs.rs/wasi/0.11.0+wasi-snapshot-preview1/src/wasi/lib_generated.rs.html#2046-2062
+getrandom: https://docs.rs/wasi/0.11.0+wasi-snapshot-preview1/src/wasi/lib_generated.rs.html#2344-2350
+getrandom: https://github.com/hermit-os/kernel/blob/430da84/src/syscalls/entropy.rs#L62-L104
+getrandom: https://github.com/hermitcore/libhermit-rs/blob/main/src/errno.rs
+getrandom: https://github.com/rust-lang/rust/blob/1.61.0/library/std/src/sys/unix/weak.rs#L84
+getrandom: https://github.com/rust-lang/rust/blob/1.85.0/library/std/src/sys/pal/solid/error.rs#L5-L31
+getrandom: https://github.com/rust-lang/rust/blob/1.85.0/library/std/src/sys/pal/wasi/os.rs#L57-L67
+getrandom: will cause ESP-IDF to return pseudo-random numbers based on the voltage noise entropy, after the initial boot process: https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-reference/system/random.html
+getrandom: | Cygwin | `*-cygwin` | [`getrandom`][19] (based on [`RtlGenRandom`])
+getrandom: | Cygwin | `*-cygwin` | [`getrandom`][20] (based on [`RtlGenRandom`])
+gimli: Copyright 2016 The rust-dwarf Developers
+gimli: [A simple `.debug_info` parser](https://github.com/gimli-rs/gimli/blob/master/crates/examples/src/bin/simple.rs)
+gimli: [A simple `.debug_line` parser](https://github.com/gimli-rs/gimli/blob/master/crates/examples/src/bin/simple_line.rs)
+gimli: [`dwarf-validate`](https://github.com/gimli-rs/gimli/blob/master/crates/examples/src/bin/dwarf-validate.rs),
+gimli: based on null entries and the `has_children` field in the abbreviation.
+gimli: clone](https://github.com/gimli-rs/gimli/blob/master/crates/examples/src/bin/dwarfdump.rs)
+gimli: https://github.com/libunwind/libunwind/blob/11fd461095ea98f4b3e3a361f5a8a558519363fa/include/tdep-aarch64/dwarf-config.h#L32 https://github.com/libunwind/libunwind/blob/11fd461095ea98f4b3e3a361f5a8a558519363fa/include/tdep-arm/dwarf-config.h#L31
+gimli: https://github.com/libunwind/libunwind/blob/11fd461095ea98f4b3e3a361f5a8a558519363fa/include/tdep-arm/dwarf-config.h#L31 https://github.com/libunwind/libunwind/blob/11fd461095ea98f4b3e3a361f5a8a558519363fa/include/tdep-mips/dwarf-config.h#L31
+gimli: https://github.com/libunwind/libunwind/blob/11fd461095ea98f4b3e3a361f5a8a558519363fa/include/tdep-mips/dwarf-config.h#L31
+gimli: https://github.com/libunwind/libunwind/blob/11fd461095ea98f4b3e3a361f5a8a558519363fa/include/tdep-x86_64/dwarf-config.h#L36 https://github.com/libunwind/libunwind/blob/11fd461095ea98f4b3e3a361f5a8a558519363fa/include/tdep-aarch64/dwarf-config.h#L32
+globset: file COPYING
+hashbrown: Extracted from the scopeguard crate
+hashbrown: The safety rules are directly derived from the safety rules for [`RawTableInner::ctrl`] method.
+hashbrown: The safety rules are directly derived from the safety rules for [`RawTableInner::set_ctrl_hash`]
+hashbrown: The safety rules are directly derived from the safety rules for [`RawTableInner::set_ctrl`]
+hashbrown: This algorithm is derived from https://graphics.stanford.edu/~seander/bithacks.html##ValueInWord
+hashbrown: [here]: https://github.com/abseil/abseil-cpp/blob/master/absl/container/internal/raw_hash_set.h [CppCon talk]: https://www.youtube.com/watch?v=ncHmEUmJZf4
+hex: Copyright (c) 2013-2014 The Rust Project Developers.
+hex: Copyright (c) 2015-2020 The rust-hex Developers
+hex: Copyright (c) 2015-2020 The rust-hex Developers.
+hkdf: Copyright (c) 2015-2018 Vlad Filippov
+hkdf: Copyright (c) 2018-2021 RustCrypto Developers
+humantime: Copyright (c) 2016 Pyfisch
+humantime: Copyright (c) 2016 The humantime Developers
+humantime: Copyright © 2005-2013 Rich Felker
+icu_collections: 1. Why a direct algorithmic port of `umutablecptrie.cpp`:
+icu_collections: Copyright © 2020-2024 Unicode, Inc.
+icu_collections: ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+icu_locale_core: Copyright © 2020-2024 Unicode, Inc.
+icu_locale_core: ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+icu_locale_core: ICU4X changes this paradigm by accepting a `Preferences`, which can be extracted from a [`Locale`] and combined with
+icu_locale_core: The list is based on [`CLDR Calendars`](https://github.com/unicode-org/cldr/blob/main/common/bcp47/calendar.xml)
+icu_normalizer: Copyright © 2020-2024 Unicode, Inc.
+icu_normalizer: ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+icu_normalizer_data: Copyright © 2020-2024 Unicode, Inc.
+icu_normalizer_data: ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+icu_properties: Copyright © 2020-2024 Unicode, Inc.
+icu_properties: ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+icu_properties: Serde serializes based on variant name and index in the enum https://docs.rs/serde/latest/serde/trait.Serializer.html#tymethod.serialize_unit_variant
+icu_properties: The descriptions of most properties are taken from [`TR44`], the documentation for the
+icu_properties: [in ICU](https://github.com/unicode-org/icu/blob/main/icu4c/source/common/uprops.h):
+icu_properties_data: Copyright © 2020-2024 Unicode, Inc.
+icu_properties_data: ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+icu_provider: Copyright 2015 The Rust Project Developers. See the COPYRIGHT
+icu_provider: Copyright © 2020-2024 Unicode, Inc.
+icu_provider: ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+icu_provider: This code is adapted from https://github.com/rust-lang/rustc-hash,
+idna: Copyright 2013 The rust-url developers.
+idna: Copyright 2013-2014 The rust-url developers.
+idna: Copyright 2016 The rust-url developers.
+idna: Copyright The rust-url developers.
+idna_adapter: Copyright The rust-url developers.
+ignore: DirEntryRaw is essentially copied from the walkdir crate so that we can
+ignore: file COPYING
+indexmap: Generic slice equality -- copied from the standard library but adding a custom comparator,
+indexmap: This is based on the internal `serde::de::size_hint::cautious(hint)` function.
+indexmap: adapted from std's test for binary_search
+indexmap: adapted from std's test for partition_point
+inout: Copyright (c) 2022 Artyom Pavlov
+inout: Copyright (c) 2022-2025 The RustCrypto Project Developers
+is_ci: It is based on `@npmcli/ci-detect` which is released to the community under the [ISC License](https://github.com/npm/ci-detect/blob/main/LICENSE).
+is_ci: This crate is based on the [`@npmcli/ci-detect`](https://npm.im/@npmcli/ci-detect) package.
+itoa: [libcore]: https://github.com/rust-lang/rust/blob/1.92.0/library/core/src/fmt/num.rs#L190-L253 [`core::fmt::Formatter`]: https://doc.rust-lang.org/std/fmt/struct.Formatter.html
+itoa: [libcore]: https://github.com/rust-lang/rust/blob/1.92.0/library/core/src/fmt/num.rs#L190-L253 [`zmij`]: https://github.com/dtolnay/zmij
+keyring: [this reference](https://opensource.apple.com/source/libsecurity_keychain/libsecurity_keychain-78/lib/SecBase.h.auto.html)
+keyring: `target` (optional & taken from entry creation call, defaults to `default`)
+keyring: `username` (required & taken from entry creation call's `user` parameter)
+keyring: malformed sequences here taken from: https://www.cl.cam.ac.uk/~mgk25/ucs/examples/UTF-8-test.txt
+landlock: Set the remote port of a UDP socket with `connect(2)`, or send a datagram
+landlock: This is a helper to create rules based on paths. Here, `path_beneath_rules()` silently ignores
+landlock: and the [sandboxer example](https://github.com/landlock-lsm/rust-landlock/blob/master/examples/sandboxer.rs).
+landlock: file COPYRIGHT
+landlock: https://github.com/rust-lang/rust/blob/1.77.2/library/std/src/sys/pal/unix/mod.rs#L318-L329
+lazy_static: Copyright 2016 lazy-static.rs Developers
+lazy_static: [![License](https://img.shields.io/crates/l/lazy_static.svg)](https://github.com/rust-lang-nursery/lazy-static.rs#license)
+libc: (https://github.com/openbsd/src/blob/HEAD/sys/sys/resource.h)
+libc: <https://github.com/NetBSD/src/blob/master/include/utmp.h>
+libc: <https://github.com/NetBSD/src/blob/trunk/sys/sys/file.h>
+libc: <https://github.com/NetBSD/src/blob/trunk/sys/sys/ipc.h>
+libc: <https://github.com/NetBSD/src/blob/trunk/sys/sys/socket.h>
+libc: <https://github.com/NetBSD/src/blob/trunk/sys/sys/statvfs.h>
+libc: <https://github.com/NetBSD/src/blob/trunk/sys/sys/time.h>
+libc: <https://github.com/NetBSD/src/blob/trunk/sys/sys/types.h>
+libc: <https://github.com/NetBSD/src/tree/trunk/sys/sys/timex.h>
+libc: <https://github.com/NetBSD/src/tree/trunk/sys/timex.h>
+libc: <https://github.com/apple-oss-distributions/Libc/blob/main/include/signal.h>
+libc: <https://github.com/apple-oss-distributions/libpthread/blob/main/include/pthread/introspection.h>
+libc: <https://github.com/apple-oss-distributions/libpthread/blob/main/include/pthread/pthread.h>
+libc: <https://github.com/apple-oss-distributions/libpthread/blob/main/include/pthread/pthread_spis.h>
+libc: <https://github.com/apple-oss-distributions/libpthread/blob/main/include/pthread/qos.h>
+libc: <https://github.com/apple-oss-distributions/libpthread/blob/main/include/pthread/spawn.h>
+libc: <https://github.com/apple-oss-distributions/libpthread/blob/main/include/pthread/stack_np.h>
+libc: <https://github.com/apple-oss-distributions/libpthread/blob/main/include/sys/_pthread/_pthread_types.h>
+libc: <https://github.com/apple-oss-distributions/libpthread/blob/main/include/sys/qos.h>
+libc: <https://github.com/apple-oss-distributions/xnu/blob/main/bsd/arm/_mcontext.h>
+libc: <https://github.com/apple-oss-distributions/xnu/blob/main/bsd/i386/_mcontext.h>
+libc: <https://github.com/apple-oss-distributions/xnu/blob/main/bsd/net/bpf.h>
+libc: <https://github.com/apple-oss-distributions/xnu/blob/main/bsd/netinet/tcp.h>
+libc: <https://github.com/apple-oss-distributions/xnu/blob/main/bsd/netinet6/in6_var.h>
+libc: <https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/ioccom.h>
+libc: <https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/signal.h>
+libc: <https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/sockio.h>
+libc: <https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/ttycom.h>
+libc: <https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/mach/arm/_structs.h>
+libc: <https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/mach/i386/_structs.h>
+libc: <https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/mach/machine/_structs.h>
+libc: <https://github.com/freebsd/freebsd-src/blob/86691d52a6d3796ad36ba474cf0a9493f6d99202/sys/net/if_mib.h>
+libc: <https://github.com/freebsd/freebsd-src/blob/main/sys/net/dlt.h>
+libc: <https://github.com/freebsd/freebsd-src/blob/main/sys/net/route.h>
+libc: <https://github.com/freebsd/freebsd-src/blob/main/sys/netinet6/in6_var.h>
+libc: <https://github.com/freebsd/freebsd-src/blob/main/sys/sys/elf_common.h>
+libc: <https://github.com/freebsd/freebsd-src/blob/main/sys/sys/file.h>
+libc: <https://github.com/freebsd/freebsd-src/blob/main/sys/sys/ioccom.h>
+libc: <https://github.com/freebsd/freebsd-src/blob/main/sys/sys/socket.h>
+libc: <https://github.com/openbsd/src/blob/master/sys/sys/ipc.h>
+libc: <https://github.com/openbsd/src/blob/master/sys/sys/sensors.h>
+libc: <https://github.com/openbsd/src/blob/master/sys/sys/sysctl.h>
+libc: <https://github.com/sailfishos-mirror/glibc/blob/master/posix/unistd.h>
+libc: <https://github.com/sailfishos-mirror/glibc/blob/master/sysdeps/nptl/pthread.h>
+libc: <https://github.com/sailfishos-mirror/glibc/blob/master/sysdeps/unix/sysv/linux/bits/types/siginfo_t.h>
+libc: <https://github.com/sailfishos-mirror/glibc/blob/master/sysdeps/unix/sysv/linux/net/route.h>
+libc: Following definitions are based on NuttX 13.0.0. See https://github.com/apache/nuttx/tree/releases/13.0 for more details.
+libc: From https://cs.opensource.google/fuchsia/fuchsia/+/main:zircon/third_party/ulib/musl/include/bits/signal.h;l=20-21;drc=0827b18ab9540c46f8037f407d17ea15a79e9ba7
+libc: Header file: <https://github.com/HelenOS/helenos/tree/master/abi/include/abi/errno.h>
+libc: Header file: <https://github.com/HelenOS/helenos/tree/master/uspace/lib/c/include/dirent.h>
+libc: Header file: <https://github.com/HelenOS/helenos/tree/master/uspace/lib/c/include/errno.h>
+libc: Header file: <https://github.com/HelenOS/helenos/tree/master/uspace/lib/c/include/fibril.h>
+libc: Header file: <https://github.com/HelenOS/helenos/tree/master/uspace/lib/c/include/fibril_synch.h>
+libc: Header file: <https://github.com/HelenOS/helenos/tree/master/uspace/lib/c/include/loc.h>
+libc: Header file: <https://github.com/HelenOS/helenos/tree/master/uspace/lib/c/include/offset.h>
+libc: Header file: <https://github.com/HelenOS/helenos/tree/master/uspace/lib/c/include/stdio.h>
+libc: Header file: <https://github.com/HelenOS/helenos/tree/master/uspace/lib/c/include/time.h>
+libc: Header file: <https://github.com/HelenOS/helenos/tree/master/uspace/lib/c/include/vfs/vfs.h>
+libc: Header file: <https://github.com/HelenOS/helenos/tree/master/uspace/lib/inet/include/inet/addr.h>
+libc: Header file: <https://github.com/HelenOS/helenos/tree/master/uspace/lib/inet/include/inet/dnsr.h>
+libc: Header file: <https://github.com/HelenOS/helenos/tree/master/uspace/lib/inet/include/inet/endpoint.h>
+libc: Header file: <https://github.com/HelenOS/helenos/tree/master/uspace/lib/inet/include/inet/tcp.h>
+libc: Headers: <https://git.musl-libc.org/cgit/musl/blob/arch/include/sys/socket.h> (official) Headers: <https://github.com/kraj/musl/blob/kraj/master/include/sys/socket.h> (mirror)
+libc: Headers: <https://git.musl-libc.org/cgit/musl/blob/include/pthread.h> (official) Headers: <https://github.com/kraj/musl/blob/master/include/pthread.h> (mirror)
+libc: Headers: <https://git.musl-libc.org/cgit/musl/tree/include/signal.h> (official) Headers: <https://github.com/kraj/musl/blob/master/include/signal.h> (mirror)
+libc: Headers: <https://github.com/freebsd/freebsd-src/blob/main/sys/riscv/include/ucontext.h> Symbol map: <https://github.com/freebsd/freebsd-src/blob/main/lib/libc/gen/Symbol.map>
+libc: Headers: <https://github.com/kraj/musl/blob/kraj/master/include/sys/socket.h> (mirror)
+libc: Headers: <https://github.com/kraj/musl/blob/master/include/pthread.h> (mirror)
+libc: Headers: <https://github.com/kraj/musl/blob/master/include/signal.h> (mirror)
+libc: Headers: <https://github.com/wbx-github/uclibc-ng/blob/master/libc/sysdeps/linux/common/bits/siginfo.h> (mirror)
+libc: Headers: <https://gogs.waldemar-brodkorb.de/oss/uclibc-ng/src/master/libc/sysdeps/linux/common/bits/siginfo.h> (official) Headers: <https://github.com/wbx-github/uclibc-ng/blob/master/libc/sysdeps/linux/common/bits/siginfo.h> (mirror)
+libc: Note that The l4re port of uclibc doesn't yet support all `pthread_*` API that is
+libc: Representation based on the Nomicon: <https://doc.rust-lang.org/nomicon/ffi.html#representing-opaque-structs>.
+libc: See [`ci/verify-build.py`](https://github.com/rust-lang/libc/blob/HEAD/ci/verify-build.py) for
+libc: See https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/fcntl.h
+libc: Taken from `MaybeUninit`'s debug implementation
+libc: adapted from https://github.com/torvalds/linux/blob/8a696a29c6905594e4abf78eaafcb62165ac61f1/rust/kernel/ioctl.rs
+libc: from https://android.googlesource.com/platform/bionic/+/HEAD/libc/kernel/uapi/linux/if_ether.h
+libc: http://cvsweb.netbsd.org/bsdweb.cgi/src/include/dirent.h?rev=1.36
+libc: http://cvsweb.netbsd.org/bsdweb.cgi/src/sys/sys/un.h?annotate
+libc: http://fxr.watson.org/fxr/source/kern/kern_time.c?v=OPENBSD;im=excerpts#L161
+libc: https://git.musl-libc.org/cgit/musl/tree/include/shadow.h
+libc: https://github.com/DragonFlyBSD/DragonFlyBSD/blob/HEAD/sys/net/if.h#L101
+libc: https://github.com/NetBSD/src/blob/trunk/sys/net/if.h#L373
+libc: https://github.com/aosm/xnu/blob/HEAD/bsd/net/if.h#L140-L156
+libc: https://github.com/bminor/newlib/blob/HEAD/newlib/libc/sys/linux/include/net/if.h#L121
+libc: https://github.com/freebsd/freebsd/blob/HEAD/sys/net/bpf.h
+libc: https://github.com/haiku/haiku/blob/HEAD/headers/posix/net/if.h#L80
+libc: https://github.com/jsonn/src/blob/HEAD/sys/kern/subr_time.c#L222
+libc: https://github.com/openbsd/src/blob/HEAD/sys/net/if.h#L187
+libc: https://github.com/openbsd/src/blob/HEAD/sys/sys/mount.h
+libc: https://github.com/openbsd/src/blob/HEAD/sys/sys/syslimits.h#L44
+libc: https://github.com/openbsd/src/blob/HEAD/sys/sys/types.h#L134
+libc: https://github.com/openbsd/src/blob/f8a2f73b6503213f5eb24ca315ac7e1f9421c0c9/sys/net/if.h#L135
+libc: https://github.com/torvalds/linux/blob/b311c1b497e51a628aa89e7cb954481e5f9dced2/arch/mips/include/uapi/asm/ioctl.h
+libc: https://github.com/torvalds/linux/blob/b311c1b497e51a628aa89e7cb954481e5f9dced2/arch/powerpc/include/uapi/asm/ioctl.h https://github.com/torvalds/linux/blob/b311c1b497e51a628aa89e7cb954481e5f9dced2/arch/sparc/include/uapi/asm/ioctl.h
+libc: https://github.com/torvalds/linux/blob/b311c1b497e51a628aa89e7cb954481e5f9dced2/arch/sparc/include/uapi/asm/ioctl.h https://github.com/torvalds/linux/blob/b311c1b497e51a628aa89e7cb954481e5f9dced2/arch/mips/include/uapi/asm/ioctl.h
+libc: https://github.com/torvalds/linux/blob/b311c1b497e51a628aa89e7cb954481e5f9dced2/include/uapi/asm-generic/ioctl.h
+linux-raw-sys: file COPYRIGHT
+litemap: Copyright © 2020-2024 Unicode, Inc.
+litemap: ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+litemap: This is based on `std::slice::partition_dedup_by` (currently unstable) but retains the
+log: An implementation of `Value` based on a library called `value_bag`.
+log: Copyright 2014-2015 The Rust Project Developers. See the COPYRIGHT
+log: Copyright 2015 The Rust Project Developers. See the COPYRIGHT
+log: [simplelog]: https://github.com/drakulix/simplelog.rs [pretty_env_logger]: https://docs.rs/pretty_env_logger/*/pretty_env_logger
+log: based on the standard library's `TryInto` conversions, which need to be converted to `i32` or `u32`,
+memchr: 106, // '©'
+memchr: [std-sse2]: https://github.com/rust-lang/rust/blob/bf9229a2e366b4c311f059014a4aa08af16de5d8/library/core/src/str/pattern.rs#L1719-L1857 [std-sse2-pr]: https://github.com/rust-lang/rust/pull/103779
+memchr: file COPYING
+memchr: https://github.com/BurntSushi/aho-corasick/blob/3852632f10587db0ff72ef29e88d58bf305a0946/src/packed/rabinkarp.rs
+miette: Implementation based on `textwrap::indent`
+miette: It also includes code taken from [`eyre`](https://github.com/yaahc/eyre), and some from [`thiserror`](https://github.com/dtolnay/thiserror), also
+miette: Most of these characters were taken from https://github.com/zesterer/ariadne/blob/e3cb394cb56ecda116a0a1caecd385a49e7f6662/src/draw.rs
+miette: https://github.com/zesterer/ariadne/blob/e3cb394cb56ecda116a0a1caecd385a49e7f6662/src/draw.rs
+miette: under the Apache License. Some code is taken from [`ariadne`](https://github.com/zesterer/ariadne), which is MIT licensed.
+miniz_oxide: Copyright (c) 2017 Frommi
+miniz_oxide: Copyright (c) 2017-2024 oyvindln
+miniz_oxide: Copyright (c) 2020 Frommi
+miniz_oxide: Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
+miniz_oxide: Copyright 2013-2014 RAD Game Tools and Valve Software
+miniz_oxide: Port of inflate coverage tests from zlib-ng https://github.com/Dead2/zlib-ng/blob/develop/test/infcover.c
+miniz_oxide: The default setup uses the [adler2](https://crates.io/crates/adler2) crate which features no unsafe code. (a fork of the [adler](https://github.com/jonas-schievink/adler) crate as that crate is archived and no longer maintained.)
+miniz_oxide: https://github.com/Dead2/zlib-ng/blob/develop/test/infcover.c
+newtype-uuid: Copyright (c) 2016 Alex Crichton
+newtype-uuid: Copyright (c) 2017 The Tokio Authors
+nix: Creates a new timer based on the clock defined by `clockid`. The
+nix: Creates a new timer based on the clock defined by `clockid`. The details
+nix: Representation of a Group, based on `libc::group`
+nix: Representation of a User, based on `libc::passwd`
+nix: See https://elixir.bootlin.com/linux/v4.4/source/crypto/af_alg.c#L222
+nix: The passed `RawFd` should be valid since it is borrowed from `Fd: AsFd`.
+nix: [fdatasync](https://github.com/apple/darwin-xnu/blob/2ff845c2e033bd0ff64b5b6aa6063a1f8f65aa32/bsd/vfs/vfs_syscalls.c#L7728)
+nix: `BorrowedFd` as it is extracted from `&self`.
+nix: `tcsetattr()` reconfigures the given port based on a given `Termios` structure. This change
+nix: documentation. Otherwise it will be clear based on the macro used to generate the `ioctl`
+nix: f_bsize on linux: https://github.com/torvalds/linux/blob/master/fs/nfs/super.c#L471
+nix: fields are based on the user's locale, which could be non-UTF8, while other fields are guaranteed to conform to [`NAME_REGEX`](https://serverfault.com/a/73101/407341), which only
+nix: https://github.com/rust-lang/libc/blob/master/src/unix/linux_like/linux/gnu/mod.rs
+nu-ansi-term: Code liberally borrowed from here https://github.com/navierr/coloriz
+nu-ansi-term: Copyright (c) 2014 Benjamin Sago
+nu-ansi-term: Copyright (c) 2021-2022 The Nushell Project Developers
+nu-ansi-term: You can do this by chaining methods based on a new `Style`, created with
+nu-ansi-term: You can do this by chaining methods based on a new `Style`, created with `Style::new()`.
+num-bigint: (copied from the standard library's `borrowing_sub`)
+num-bigint: (copied from the standard library's `carrying_add`)
+num-bigint: Based on the inverse pseudocode listed here: https://en.wikipedia.org/wiki/Extended_Euclidean_algorithm#Modular_integers
+num-bigint: Copyright 2013-2014 The Rust Project Developers. See the COPYRIGHT
+num-bigint: `cautious` is based on the function of the same name in `serde`, but specialized to `u32`: https://github.com/dtolnay/serde/blob/399ef081ecc36d2f165ff1f6debdcbf6a1dc7efb/serde/src/private/size_hint.rs#L11-L22
+num-bigint: https://github.com/dtolnay/serde/blob/399ef081ecc36d2f165ff1f6debdcbf6a1dc7efb/serde/src/private/size_hint.rs#L11-L22
+num-complex: Copyright 2013 The Rust Project Developers. See the COPYRIGHT
+num-complex: Features based on `Float` types are only available when `std` or `libm` is
+num-complex: The test values below were taken from https://en.cppreference.com/w/cpp/numeric/complex/exp
+num-integer: Copyright 2013-2014 The Rust Project Developers. See the COPYRIGHT
+num-integer: Implementation based on Hacker's Delight `icbrt2`
+num-iter: Copyright 2013-2014 The Rust Project Developers. See the COPYRIGHT
+num-rational: Copyright 2013-2014 The Rust Project Developers. See the COPYRIGHT
+num-traits: Copyright 2013-2014 The Rust Project Developers. See the COPYRIGHT
+num: Copyright 2014-2016 The Rust Project Developers. See the COPYRIGHT
+object: Definitions from https://github.com/apple-oss-distributions/dyld/blob/dyld-1340/include/mach-o/dyld_cache_format.h
+object: Definitions from https://github.com/apple-oss-distributions/dyld/blob/dyld-1376.6/include/mach-o/fixup-chains.h
+object: Definitions from https://github.com/llvm/llvm-project/blob/llvmorg-22.1.3/clang/lib/Headers/ptrauth.h
+object: Definitions from https://opensource.apple.com/source/dyld/dyld-210.2.3/launch-cache/dyld_cache_format.h.auto.html
+object: This is derived from entries in the [`elf::SHT_GNU_VERDEF`] and [`elf::SHT_GNU_VERNEED`] sections.
+object: This is derived from entries in the [`elf::SHT_GNU_VERSYM`], [`elf::SHT_GNU_VERDEF`]
+object: https://github.com/apple-oss-distributions/xnu/blob/rel/xnu-12377/osfmk/kern/cs_blobs.h
+object: https://github.com/llvm/llvm-project/blob/e9b8cd0c8/llvm/lib/MC/MachObjectWriter.cpp#L1001-L1002
+once_cell: The implementation is based on the [`lazy_static`](https://github.com/rust-lang-nursery/lazy-static.rs/) and
+percent-encoding: Copyright 2013-2016 The rust-url developers.
+potential_utf: Copyright © 2020-2024 Unicode, Inc.
+potential_utf: ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+priority-queue: Copyright 2017 Gianmarco Garrisi
+priority-queue: Copyright 2017 Gianmarco Garrisi and contributors
+quick-junit: Copyright (c) The nextest Contributors
+quick-junit: The below is copied from guppy. TODO is to move it out into its own crate.
+quick-junit: [`fixture_tests.rs`](https://github.com/nextest-rs/quick-junit/blob/main/crates/quick-junit-tests/tests/integration/fixture_tests.rs).
+quick-xml: If feature [`encoding`] is enabled, this encoding taken from the `"encoding"`
+quick-xml: variant based on the tag name. If that is needed, then [`Content`] variant
+rand: Copyright (c) 2014 The Rust Project Developers
+rand: Copyright 2013-2017 The Rust Project Developers.
+rand: Copyright 2017 The Rust Project Developers.
+rand: Copyright 2018 Developers of the Rand project
+rand: Copyright 2018 Developers of the Rand project.
+rand: Copyright 2018-2020 Developers of the Rand project.
+rand: Copyright 2018-2023 Developers of the Rand project.
+rand: Copyright 2018-2024 Developers of the Rand project.
+rand: Copyright 2021 Developers of the Rand project.
+rand: The algorithm below is based on Durstenfeld's algorithm for the [Fisher–Yates shuffle](https://en.wikipedia.org/wiki/Fisher%E2%80%93Yates_shuffle#The_modern_algorithm)
+rand: The algorithm used here is translated from [the `xoshiro128plusplus.c` reference source code](https://xoshiro.di.unimi.it/xoshiro128plusplus.c) by
+rand: The algorithm used here is translated from [the `xoshiro256plusplus.c` reference source code](https://xoshiro.di.unimi.it/xoshiro256plusplus.c) by
+rand: This implementation is based on the algorithm A-ExpJ as found in [Efraimidis and Spirakis, 2005](https://doi.org/10.1016/j.ipl.2005.11.003).
+rand: file COPYRIGHT
+rand: https://xoshiro.di.unimi.it/xoshiro128plusplus.c
+rand: https://xoshiro.di.unimi.it/xoshiro256plusplus.c
+rand: reference source code](https://xoshiro.di.unimi.it/xoshiro128plusplus.c) by
+rand: reference source code](https://xoshiro.di.unimi.it/xoshiro256plusplus.c) by
+rand_core: file COPYRIGHT
+regex-automata: The algorithm implemented here is mostly taken from Wikipedia: https://en.wikipedia.org/wiki/DFA_minimization#Hopcroft's_algorithm
+regex-automata: The data structure is based on: https://research.swtch.com/sparse
+regex-automata: engine derived from the `NFA` will match at those positions by virtue of the
+regex-syntax: ('{', '©'),
+regex-syntax: ('¨', '©'),
+regex-syntax: ('©', '©'),
+regex-syntax: 106, // '©'
+regex-syntax: A single literal extracted from an [`Hir`] expression.
+regex-syntax: [Lucene](https://github.com/apache/lucene-solr/blob/ae93f4e7ac6a3908046391de35d4f50a0d3c59ca/lucene/core/src/java/org/apache/lucene/util/automaton/UTF32ToUTF8.java),
+regex-syntax: character class based on the value of `Dot`. There is no explicit "dot"
+regex-syntax: file src/unicode_tables/LICENSE-UNICODE
+regex-syntax: of it depends on how the `Seq` was extracted from the `Hir`.)
+regex-syntax: routine for building HIR values derived from the `.` regex.
+ring: Adapted from BoringSSL's crypto/poly1305/poly1305_test.cc.
+ring: Adapted from the BoringSSL crypto/chacha/chacha.c.
+ring: Adapted from the original x86_64 version and <appro@openssl.org>'s ARMv8
+ring: Adapted from the public domain, estream code by D. Bernstein.
+ring: Copyright (c) 2002, Oracle and/or its affiliates. All rights reserved.
+ring: Copyright (c) 2009 The Go Authors. All rights reserved.
+ring: Copyright (c) 2014, Google Inc.
+ring: Copyright (c) 2014, Intel Corporation.
+ring: Copyright (c) 2014, Intel Corporation. All Rights Reserved.
+ring: Copyright (c) 2015 CloudFlare, Inc.
+ring: Copyright (c) 2015, CloudFlare Ltd.
+ring: Copyright (c) 2015, Google Inc.
+ring: Copyright (c) 2015, Intel Inc.
+ring: Copyright (c) 2019, Google Inc.
+ring: Copyright (c) 2020, CloudFlare Ltd.
+ring: Copyright (c) 2022, ARM Inc.
+ring: Copyright 1995-2016 The OpenSSL Project Authors. All Rights Reserved.
+ring: Copyright 1995-2018 The OpenSSL Project Authors. All Rights Reserved.
+ring: Copyright 1999-2016 The OpenSSL Project Authors. All Rights Reserved.
+ring: Copyright 1999-2018 The OpenSSL Project Authors. All Rights Reserved.
+ring: Copyright 2001-2016 The OpenSSL Project Authors. All Rights Reserved.
+ring: Copyright 2002-2016 The OpenSSL Project Authors. All Rights Reserved.
+ring: Copyright 2005-2016 The OpenSSL Project Authors. All Rights Reserved.
+ring: Copyright 2007-2016 The OpenSSL Project Authors. All Rights Reserved.
+ring: Copyright 2009-2016 The OpenSSL Project Authors. All Rights Reserved.
+ring: Copyright 2010-2016 The OpenSSL Project Authors. All Rights Reserved.
+ring: Copyright 2010-2018 The OpenSSL Project Authors. All Rights Reserved.
+ring: Copyright 2011-2016 The OpenSSL Project Authors. All Rights Reserved.
+ring: Copyright 2012-2016 The OpenSSL Project Authors. All Rights Reserved.
+ring: Copyright 2013-2016 The OpenSSL Project Authors. All Rights Reserved.
+ring: Copyright 2014 The BoringSSL Authors
+ring: Copyright 2014-2016 The OpenSSL Project Authors. All Rights Reserved.
+ring: Copyright 2014-2020 The OpenSSL Project Authors. All Rights Reserved.
+ring: Copyright 2015 Brian Smith.
+ring: Copyright 2015 The BoringSSL Authors
+ring: Copyright 2015 The Chromium Authors. All rights reserved.
+ring: Copyright 2015-2016 Brian Smith.
+ring: Copyright 2015-2016 The OpenSSL Project Authors. All Rights Reserved.
+ring: Copyright 2015-2017 Brian Smith.
+ring: Copyright 2015-2019 Brian Smith.
+ring: Copyright 2015-2020 The OpenSSL Project Authors. All Rights Reserved.
+ring: Copyright 2015-2021 Brian Smith.
+ring: Copyright 2015-2022 Brian Smith.
+ring: Copyright 2015-2023 Brian Smith.
+ring: Copyright 2015-2024 Brian Smith.
+ring: Copyright 2015-2025 Brian Smith.
+ring: Copyright 2016 Brian Smith.
+ring: Copyright 2016 David Judd.
+ring: Copyright 2016 Simon Sapin.
+ring: Copyright 2016 The OpenSSL Project Authors. All Rights Reserved.
+ring: Copyright 2016-2017 Brian Smith.
+ring: Copyright 2016-2019 Brian Smith.
+ring: Copyright 2016-2021 Brian Smith.
+ring: Copyright 2016-2023 Brian Smith.
+ring: Copyright 2016-2024 Brian Smith.
+ring: Copyright 2016-2025 Brian Smith.
+ring: Copyright 2017 Brian Smith.
+ring: Copyright 2017-2023 Brian Smith.
+ring: Copyright 2017-2025 Brian Smith.
+ring: Copyright 2018 Brian Smith.
+ring: Copyright 2018 Trent Clarke.
+ring: Copyright 2018-2024 Brian Smith.
+ring: Copyright 2018-2025 Brian Smith.
+ring: Copyright 2019-2024 Brian Smith.
+ring: Copyright 2019-2025 Brian Smith.
+ring: Copyright 2020 Brian Smith.
+ring: Copyright 2020 The BoringSSL Authors
+ring: Copyright 2021 Brian Smith.
+ring: Copyright 2022 Brian Smith.
+ring: Copyright 2023 Brian Smith.
+ring: Copyright 2023 The BoringSSL Authors
+ring: Copyright 2024 Brian Smith.
+ring: Copyright 2024 The BoringSSL Authors
+ring: Copyright 2024-2025 Brian Smith.
+ring: Copyright 2025 Brian Smith.
+ring: Overhaul based on suggestions from Shay Gueron and Vlad Krasnov, http://rt.openssl.org/Ticket/Display.html?id=3021&user=guest&pass=guest.
+ring: Portions Copyright (c) 2014, 2015, Google Inc.
+ring: Portions Copyright (c) 2014, Google Inc.
+ring: Portions Copyright (c) 2016, Google Inc.
+ring: Portions Copyright 2020-2024 Brian Smith.
+ring: Some of this code is taken from the ref10 version of Ed25519 in SUPERCOP 20141124 (http://bench.cr.yp.to/supercop.html). That code is released as
+ring: The method is taken from: http://hyperelliptic.org/EFD/g1p/auto-shortw-jacobian-3.html#addition-add-2007-bl,
+ring: The method is taken from: http://hyperelliptic.org/EFD/g1p/auto-shortw-jacobian-3.html#doubling-dbl-2001-b
+ring: This file contains a implementation of GHASH based on the notes in https://bearssl.org/constanttime.html#ghash-for-gcm and the reduction
+ring: This file is taken from crypto_scalarmult/curve25519/neon2/scalarmult.s in SUPERCOP 20141124 (http://bench.cr.yp.to/supercop.html). That code is public
+ring: This function is adapted from gcm_init_v8. xC2 is t3.
+ring: This is derived from |xbinGCD| in Henry S. Warren, Jr.'s "Montgomery Multiplication" (http://www.hackersdelight.org/MontgomeryMultiplication.pdf).
+ring: derived from https://github.com/ARM-software/AArch64cryptolib, original
+ring: file src/polyfill/once_cell/LICENSE-APACHE
+ring: file src/polyfill/once_cell/LICENSE-MIT
+ring: file third_party/fiat/LICENSE
+ring: post-process before outputting. (This is adapted from ghash-armv4.pl.) Note,
+ring: where the counter is derived from the nonce `nonce`.
+rustc-demangle: Copied from the documentation of `char::is_ascii_alphanumeric`
+rustc-demangle: Copied from the documentation of `char::is_ascii_punctuation`
+rustix: <https://code.illumos.org/plugins/gitiles/illumos-gate/+/refs/heads/master/usr/src/uts/common/sys/timerfd.h#34>
+rustix: <https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/arch/arm64/kernel/sys32.c?h=v6.13#n70>
+rustix: <https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/arch/arm64/kernel/sys32.c?h=v6.13#n76>
+rustix: <https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/arch/arm64/kernel/sys32.c?h=v6.13#n89>
+rustix: <https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/fs/open.c?h=v6.13#n1423>
+rustix: <https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/if_xdp.h?h=v6.13#n101>
+rustix: <https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/if_xdp.h?h=v6.13#n154>
+rustix: <https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/if_xdp.h?h=v6.13#n15>
+rustix: <https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/if_xdp.h?h=v6.13#n48>
+rustix: <https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/if_xdp.h?h=v6.13#n59>
+rustix: <https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/if_xdp.h?h=v6.13#n66>
+rustix: <https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/if_xdp.h?h=v6.13#n79>
+rustix: <https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/if_xdp.h?h=v6.13#n92>
+rustix: <https://github.com/gcc-mirror/gcc/blob/28219f7f99a80519d1c6ab5e5dc83b4c7f8d7251/libsanitizer/include/sanitizer/msan_interface.h#L40>
+rustix: <https://github.com/illumos/illumos-gate/blob/fb2cb638e5604b214d8ea8d4f01ad2e77b437c17/usr/src/ucbhead/sys/fcntl.h#L64>
+rustix: <https://github.com/rust-lang/rust/blob/a00f8ba7fcac1b27341679c51bf5a3271fa82df3/library/std/src/sys/common/small_c_string.rs>
+rustix: <https://nxr.netbsd.org/xref/src/sys/sys/timerfd.h#44>
+rustix: All code in this subtree is derived from the standard library and licensed
+rustix: Copied from https://github.com/rust-lang/libc/blob/008f905256d27eb5dd416d0976678ee6c2855554/src/types.rs
+rustix: Implementation derived from `weak` in Rust's
+rustix: Taken from <https://github.com/rust-lang/rust/blob/a00f8ba7fcac1b27341679c51bf5a3271fa82df3/library/std/src/sys/common/small_c_string.rs>
+rustix: Taken from `MaybeUninit`'s debug implementation
+rustix: These functions are derived from Rust's library/std/src/sys/unix/fd.rs at
+rustix: [Linux INET header]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/in.h?h=v6.14#n135
+rustix: [Linux INET6 header]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/in6.h?h=v6.14#n185
+rustix: [io_uring header]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/include/uapi/linux/io_uring.h?h=v6.13 [rustix-uring]: https://crates.io/crates/rustix-uring
+rustix: [this commit]: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/tools/testing/selftests/vDSO/parse_vdso.c?id=0161bd38c24312853ed5ae9a425a1c41c4ac674a
+rustix: file COPYRIGHT
+rustls-pki-types: Adapted from `std::net::Ipv6Addr::new()`
+rustls-pki-types: Adapted from core, 2023-11-23
+rustls-pki-types: Ported from https://github.com/rust-lang/rust/blob/91cfcb021935853caa06698b759c293c09d1e96a/library/std/src/io/mod.rs#L1990 and
+rustls-pki-types: https://github.com/rust-lang/rust/blob/fc13ca6d70f7381513c22443fc5aaee1d151ea45/library/core/src/net/parser.rs#L34
+rustls-webpki: <https://github.com/golang/go/blob/ac17bb6f13979f2ab9fcd45f0758b43ed72d0973/src/crypto/x509/verify.go#L588-L592>
+rustls-webpki: <https://github.com/nss-dev/nss/blob/bb4a1d38dd9e92923525ac6b5ed0288479f3f3fc/lib/mozpkix/lib/pkixbuild.cpp#L381-L393>
+rustls-webpki: Copyright 2015 Brian Smith.
+rustls-webpki: Copyright 2015-2016 Brian Smith.
+rustls-webpki: Copyright 2015-2020 Brian Smith.
+rustls-webpki: Copyright 2015-2021 Brian Smith.
+rustls-webpki: Copyright 2022 Rafael Fernández López.
+rustls-webpki: Copyright 2023 Daniel McCarney.
+rustls-webpki: The following are adapted from the examples quoted from http://tools.ietf.org/html/rfc6125#section-6.4.3
+rustls-webpki: The rest of these are test cases adapted from Chromium's
+rustls-webpki: This is a fork of the [original webpki project](https://github.com/briansmith/webpki)
+rustls-webpki: This limit is taken from golang crypto/x509's default, see: <https://github.com/golang/go/blob/ac17bb6f13979f2ab9fcd45f0758b43ed72d0973/src/crypto/x509/verify.go#L588-L592>
+rustls-webpki: This limit is taken from mozilla::pkix, see: <https://github.com/nss-dev/nss/blob/bb4a1d38dd9e92923525ac6b5ed0288479f3f3fc/lib/mozpkix/lib/pkixbuild.cpp#L381-L393>
+rustls-webpki: https://mxr.mozilla.org/nss/source/lib/certdb/genname.c?rev=2a7348f013cb#1209
+rustls: <https://github.com/google/boringssl/blob/dec5989b793c56ad4dd32173bd2d8595ca78b398/ssl/tls13_both.cc#L35-L38>
+rustls: <https://github.com/google/boringssl/blob/dec5989b793c56ad4dd32173bd2d8595ca78b398/ssl/tls_record.cc#L124-L128>
+rustls: <https://github.com/google/boringssl/blob/dec5989b793c56ad4dd32173bd2d8595ca78b398/ssl/tls_record.cc#L137-L139>
+rustls: Chosen based on brotli `examples/compress.rs`.
+rustls: Creates a unique nonce based on the `iv` and sequence number `seq`.
+rustls: Creates a unique nonce based on the `iv`, the packet number `pn` and multipath `path_id`.
+rustls: Make a `MessageCipherPair` based on the given supported ciphersuite `self.suite`,
+rustls: Payloads are borrowed from `msg`.
+rustls: Payloads are borrowed from `payload`.
+rustls: See <https://github.com/private-octopus/picoquic/blob/be0d99e6d4f8759cb7920425351c06a1c6f4a958/picoquictest/multipath_test.c#L1537-L1606>
+rustls: This test is based on `multipath_aead_test` in `picoquictest/multipath_test.c`
+rustls: This test is based on picoquic's output for `multipath_aead_test` in
+rustls: [BoringSSL Implementation](https://github.com/google/boringssl/blob/583c60bd4bf76d61b2634a58bcda99a92de106cb/ssl/ssl_x509.cc#L1323)
+rustls: [OpenSSL Implementation](https://github.com/openssl/openssl/blob/45bb98bfa223efd3258f445ad443f878011450f0/ssl/statem/statem_lib.c#L1434) [BoringSSL Implementation](https://github.com/google/boringssl/blob/583c60bd4bf76d61b2634a58bcda99a92de106cb/ssl/ssl_x509.cc#L1323)
+rustls: [`ech-client.rs`]: https://github.com/rustls/rustls/blob/main/examples/src/bin/ech-client.rs
+rustls: [`unbuffered-client`]: https://github.com/rustls/rustls/blob/main/examples/src/bin/unbuffered-client.rs [`unbuffered-server`]: https://github.com/rustls/rustls/blob/main/examples/src/bin/unbuffered-server.rs
+rustls: [`unbuffered-server`]: https://github.com/rustls/rustls/blob/main/examples/src/bin/unbuffered-server.rs
+rustls: [ring-target-platforms]: https://github.com/briansmith/ring/blob/2e8363b433fa3b3962c877d9ed2e9145612f3160/include/ring-core/target.h#L18-L64
+rustls: [ring-target-platforms]: https://github.com/briansmith/ring/blob/2e8363b433fa3b3962c877d9ed2e9145612f3160/include/ring-core/target.h#L18-L64 [`crypto::CryptoProvider`]: https://docs.rs/rustls/latest/rustls/crypto/struct.CryptoProvider.html
+rustls: [rustls-cng-signer]: https://github.com/rustls/rustls-cng/blob/dev/src/signer.rs
+rustls: and TLS 1.3 has protocol-level downgrade protection based on the [ServerHello server random value](https://www.rfc-editor.org/rfc/rfc8446#section-4.1.3).
+rustls: and [`tlsclient-mio`](https://github.com/rustls/rustls/blob/main/examples/src/bin/tlsclient-mio.rs)
+rustls: based on the selection of the server expressed in `their_key_share`.
+rustls: directory, including [`tlsserver-mio`](https://github.com/rustls/rustls/blob/main/examples/src/bin/tlsserver-mio.rs) and [`tlsclient-mio`](https://github.com/rustls/rustls/blob/main/examples/src/bin/tlsclient-mio.rs)
+rustls: https://github.com/aws/aws-lc-rs/blob/0186ef7bb1a4d7e140bae8074a9871f49afedf1b/aws-lc-rs/src/cipher/chacha.rs#L13
+rustls: material derived from the master session secret using `label`
+rustls: see the [example code](https://github.com/rustls/rustls/blob/v/0.23.23/examples/src/bin/tlsclient-mio.rs#L338)_ `*`
+same-file: [`examples/is_stderr.rs`]: https://github.com/BurntSushi/same-file/blob/master/examples/is_same_file.rs
+same-file: file COPYING
+secret-service: from https://github.com/plietar/librespot/blob/master/core/src/util/mod.rs#L53
+security-framework: file THIRD_PARTY
+security-framework: https://github.com/datatheorem/TrustKit/blob/master/TrustKit/Pinning/TSKSPKIHashCache.m
+serde: borrowed from the resulting `Deserializer`. See the page [Understanding
+serde_core: borrowed from the resulting `Deserializer`. See the page [Understanding
+serde_json: Adapted from https://github.com/Alexhuszagh/rust-lexical.
+serde_json: The code in this module is derived from the `lexical` crate by @Alexhuszagh
+serde_json: This implementation is loosely based off the Golang implementation, found here: <https://golang.org/src/strconv/atof.go>
+serde_json: copyright Alexander Huszagh.
+serde_json: found here: <https://golang.org/src/strconv/atof.go>
+sha2: Copyright (c) 2006-2009 Graydon Hoare
+sha2: Copyright (c) 2009-2013 Mozilla Foundation
+sha2: Copyright (c) 2016 Artyom Pavlov
+sha2: Copyright (c) 2016-2026 The RustCrypto Project Developers
+sha2: Implementation adapted from mbedtls.
+sharded-slab: This is caculated automatically based on the `LEN` and `SHIFT` constants
+sharded-slab: This is computed automatically based on `Self::LEN`.
+sharded-slab: [benchmarks]: https://github.com/hawkw/sharded-slab/blob/master/benches/bench.rs [`criterion`]: https://crates.io/crates/criterion
+shared_child: [Repo](https://github.com/oconnor663/shared_child.rs)
+shared_child: https://github.com/opensource-apple/xnu/blob/0a798f6738bc1db01281fc08ae024145e84df927/bsd/kern/kern_exit.c#L2150-L2156
+shared_child: https://github.com/rust-lang/rust/blob/1.98.1/library/std/src/sys/pal/windows/mod.rs#L240-L254
+shlex: Copyright 2015 Nicholas Allegra (comex).
+simd-adler32: https://chromium.googlesource.com/chromium/src/third_party/+/main/zlib/adler32_simd.c
+smallvec: Copied from <https://github.com/rust-lang/rust/pull/36355>
+smallvec: https://github.com/rust-lang/rust/blob/1.44.0/src/liballoc/raw_vec.rs#L186
+spdx: %%Copyright: All rights reserved.\n\
+spdx: %%Copyright: Redistribution and use in source and binary forms, with or\n\
+spdx: Copyright 2018 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+spdx: Copyright 2018-2019 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+spdx: copy: Regex::new(r"[©Ⓒⓒ]").unwrap(),
+spdx: copyright 2012 person
+spdx: file src/text/licenses/ThirdEye
+stable_deref_trait: Copyright 2017 Robert Grosse
+strsim: Copyright (c) 2015 Danny Guo
+strsim: Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com>
+strsim: Copyright (c) 2018 Akash Kurdekar
+strsim: https://github.com/aceakash/string-similarity/blob/f83ba3cd7bae874c20c429774e911ae8cff8bced/src/index.js#L6
+strsim: https://github.com/aceakash/string-similarity/blob/f83ba3cd7bae874c20c429774e911ae8cff8bced/src/spec/index.spec.js#L11
+strsim: test cases taken from https://github.com/aceakash/string-similarity/blob/f83ba3cd7bae874c20c429774e911ae8cff8bced/src/spec/index.spec.js#L11
+subtle: Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence. All rights reserved.
+subtle: Copyright (c) 2016-2018 isis lovecruft, Henry de Valence
+subtle: Copyright (c) 2016-2024 Isis Agora Lovecruft. All rights reserved.
+subtle: based on Tim Maclean's [work on `rust-timing-shield`][rust-timing-shield],
+supports-color: This crate is a Rust port of [@sindresorhus](https://github.com/sindresorhus)' [NPM package by the same name](https://npm.im/supports-color).
+supports-unicode: From https://github.com/iarna/has-unicode/blob/master/index.js
+tempfile: Borrowed from the rust standard library.
+tempfile: Copyright 2015 The Rust Project Developers.
+termcolor: file COPYING
+textwrap: Eppstein](https://github.com/jfinkels/PADS/blob/master/pads/wrap.py).
+textwrap: [`examples/interactive.rs`]: https://github.com/mgeisler/textwrap/tree/master/examples/interactive.rs [api-docs]: https://docs.rs/textwrap
+textwrap: [`hyphenation` example]: https://github.com/mgeisler/textwrap/blob/master/examples/hyphenation.rs [`termwidth` example]: https://github.com/mgeisler/textwrap/blob/master/examples/termwidth.rs
+textwrap: [`termwidth` example]: https://github.com/mgeisler/textwrap/blob/master/examples/termwidth.rs [patterns]: https://github.com/tapeinosyne/hyphenation/tree/master/patterns
+textwrap: benchmark](https://github.com/mgeisler/textwrap/blob/master/benchmarks/linear.rs)
+textwrap: characters such as '#' and '©'.
+thread_local: Copyright 2017 Amanieu d'Antras
+tinystr: Copyright © 2020-2024 Unicode, Inc.
+tinystr: ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+toml: Copyright 2017 Serde Developers
+toml_edit: [on GitHub](https://github.com/toml-rs/toml/blob/main/crates/toml_edit/examples/visit.rs).
+toml_edit: copied from https://github.com/serde-rs/json/blob/master/src/value/index.rs
+toml_edit: https://github.com/serde-rs/json/blob/master/src/value/index.rs
+tracing-core: enabling different levels based on which module or crate a span or event is
+tracing-core: file src/spin/LICENSE
+tracing-subscriber: Copyright © 1993,2004 Sun Microsystems or
+tracing-subscriber: Copyright © 1994 David Burren. It is licensed under a BSD license.
+tracing-subscriber: Copyright © 1999-2019, Arm Limited.
+tracing-subscriber: Copyright © 2003-2009 Bruce D. Evans or
+tracing-subscriber: Copyright © 2003-2009 Steven G. Kargl or
+tracing-subscriber: Copyright © 2003-2011 David Schultz or
+tracing-subscriber: Copyright © 2005-2020 Rich Felker, et al.
+tracing-subscriber: Copyright © 2008 Stephen L. Moshier or
+tracing-subscriber: Copyright © 2017-2018 Arm Limited
+tracing-subscriber: Never disable based on event_enabled; we "disabled" it in `enabled`,
+tracing-subscriber: Setting a filter based on the value of the `RUST_LOG` environment
+tracing-subscriber: The ARM memcpy code (src/string/arm/memcpy.S) is Copyright © 2008
+tracing-subscriber: The smoothsort implementation (src/stdlib/qsort.c) is Copyright © 2011
+tracing-subscriber: This can be used to filter an output based on arbitrary [`Metadata`]
+tracing-subscriber: [1] http://git.musl-libc.org/cgit/musl/tree/src/time/__secs_to_tm.c [2] https://c2rust.com
+tracing-subscriber: [3] https://github.com/danburkert/kudu-rs/blob/c9660067e5f4c1a54143f169b5eeb49446f82e54/src/timestamp.rs#L5-L18 [4] https://github.com/tokio-rs/tracing/issues/1644#issuecomment-963888244
+tracing-subscriber: a span or event should be enabled, based on its [`Metadata`].
+tracing-subscriber: behaviors based on the span or event being written. The `MakeWriter`
+tracing-subscriber: filter events based on their [`Metadata`]. If an event can be disabled
+tracing-subscriber: filters based on the value of the [`RUST_LOG` environment variable],
+tracing-subscriber: filters based on the value of the [`RUST_LOG` environment variable].
+tracing-subscriber: if a span or event should be enabled, based on its [`Metadata`].
+tracing-subscriber: src/regex/tre*) is Copyright © 2001-2008 Ville Laurikari and licensed
+tracing-subscriber: taken from https://github.com/hyperium/http/blob/master/src/extensions.rs.
+tracing: (The examples below are borrowed from the `log` crate's yak-shaving [example](https://docs.rs/log/0.4.10/log/index.html#examples), modified to
+tracing: the notifications they receive based on [metadata] describing each `Span`
+typed-path: Converts a platform utf8 path (based on compilation family) into [`std::path::Path`].
+typed-path: Converts a platform utf8 pathbuf (based on compilation family) into [`std::path::PathBuf`].
+typed-path: Converts a platform utf8 pathbuf (based on compilation family) into [`std::path::Path`].
+typenum: Operators are evaluated based on the operator precedence outlined [here](https://doc.rust-lang.org/reference.html#operator-precedence).
+unicode-width: Copyright 2012-2015 The Rust Project Developers. See the COPYRIGHT
+unicode-width: Copyright 2012-2022 The Rust Project Developers. See the COPYRIGHT
+unicode-width: Copyright 2012-2025 The Rust Project Developers. See the COPYRIGHT
+unicode-width: file COPYRIGHT
+untrusted: Copyright 2015-2021 Brian Smith.
+untrusted: [`ring::der`](https://github.com/briansmith/ring/blob/main/src/io/der.rs),
+untrusted: [`ring::der`](https://github.com/briansmith/ring/blob/master/src/der.rs), is
+ureq: Copied from the BufReader implementation of `read()`.
+ureq: Copyright (c) 2014 Sean McArthur
+ureq: Copyright (c) 2015 The rust-chunked-transfer Contributors
+ureq: Copyright (c) 2015 The tiny-http Contributors
+ureq: Copyright 2015 The rust-chunked-transfer Contributors
+ureq: Copyright 2015 The tiny-http Contributors
+ureq: Determine how the body should be read, based on <https://datatracker.ietf.org/doc/html/rfc9112#name-message-body-length>
+ureq: This unit test is taken from from Hyper https://github.com/hyperium/hyper
+ureq: file src/chunked/LICENSE-APACHE
+ureq: file src/chunked/LICENSE-MIT
+url: Copyright 2013-2015 The rust-url developers.
+url: Copyright 2013-2016 The rust-url developers.
+url: Copyright 2016 The rust-url developers.
+url: URL library for Rust, based on the [URL Standard](https://url.spec.whatwg.org/).
+utf16_iter: (https://github.com/rust-lang/rust/blob/ab32548539ec38a939c1b58599249f3b54130026/library/core/src/str/iter.rs).
+utf16_iter: Copyright Mozilla Foundation
+utf16_iter: The code in this file was adapted from the CharIndices implementation of
+utf16_iter: file COPYRIGHT
+utf8_iter: (https://github.com/rust-lang/rust/blob/ab32548539ec38a939c1b58599249f3b54130026/library/core/src/str/iter.rs).
+utf8_iter: Copyright Mozilla Foundation
+utf8_iter: The code in this file was adapted from the CharIndices implementation of
+utf8_iter: file COPYRIGHT
+uuid: Copyright (c) 2014 The Rust Project Developers
+uuid: Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
+uuid: Copyright (c) 2018-2024 The rust-random Project Developers
+uuid: Copyright 2013-2014 The Rust Project Developers.
+uuid: Copyright 2018 The Uuid Project Developers.
+uuid: Vendored from `getrandom`: https://github.com/rust-random/getrandom/blob/ce3b017fdee0233c6ecd61e68b96a84bf6f911bf/src/backends/wasm_js.rs
+vstd: Copyright (c) 1986-2024,
+vstd: Copyright by the contributors to the Dafny Project
+vstd: Implementation of a [`Resource`] based on a [`ResourceAlgebra`]
+vstd: It's based on the following file from the Dafny math standard library:
+vstd: Modifications and Extensions: Copyright by the contributors to the Dafny Project
+vstd: Original: Copyright (c) Microsoft Corporation
+vstd: Storage protocols are based on [_Leaf: Modularity for Temporary Sharing in Separation Logic_](https://dl.acm.org/doi/10.1145/3622798).
+vstd: This construction is based off the [Iris from the Ground Up](https://people.mpi-sws.org/~dreyer/papers/iris-ground-up/paper.pdf)
+vstd: This library was originally ported from the [Dafny standard library for arithmetic](https://github.com/dafny-lang/dafny/tree/master/Source/DafnyStandardLibraries/src/Std/Arithmetic/).
+vstd: [`ProphecyGhost`], loosely based on the parametric prophecies developed in [_RustHornBelt: A Semantic Foundation for Functional Verification of Rust Programs with Unsafe Code_](https://people.mpi-sws.org/~dreyer/papers/rusthornbelt/paper.pdf), and later used in [_VerusBelt: A Semantic Foundation for Verus’s Proof-Oriented Extensions to the Rust Type System_](https://iris-project.org/pdfs/2026-pldi-verusbelt.pdf).
+vstd: [`Prophecy`], loosely based on the prophecy variables from [_The Future is Ours: Prophecy Variables in Separation Logic_](https://plv.mpi-sws.org/prophecies/paper.pdf) [`ProphecyGhost`], loosely based on the parametric prophecies developed in [_RustHornBelt: A Semantic Foundation for Functional Verification of Rust Programs with Unsafe Code_](https://people.mpi-sws.org/~dreyer/papers/rusthornbelt/paper.pdf), and later used in [_VerusBelt: A Semantic Foundation for Verus’s Proof-Oriented Extensions to the Rust Type System_](https://iris-project.org/pdfs/2026-pldi-verusbelt.pdf).
+vstd: [`RefCell`](https://github.com/verus-lang/verus/blob/main/examples/state_machines/tutorial/ref_cell.rs)).
+vte: [`perl script`]: https://github.com/ThomasDickey/xterm-snapshots/blob/master/vttests/modify-keys.pl [`output`]: https://github.com/alacritty/vte/blob/master/doc/modifyOtherKeys-example.txt
+walkdir: file COPYING
+winapi-util: file COPYING
+windows-sys: pub const AVIFILEINFO_COPYRIGHTED: u32 = 131072;
+windows-sys: pub const AVIFILEINFO_COPYRIGHTED: u32 = 131072u32;
+windows-sys: pub const MCI_INFO_COPYRIGHT: i32 = 8192;
+windows-sys: pub const MCI_INFO_COPYRIGHT: i32 = 8192i32;
+windows-sys: pub const MCI_SEQ_STATUS_COPYRIGHT: i32 = 16396;
+windows-sys: pub const MCI_SEQ_STATUS_COPYRIGHT: i32 = 16396i32;
+windows-sys: pub const PropertyTagCopyright: u32 = 33432;
+windows-sys: pub const PropertyTagCopyright: u32 = 33432u32;
+windows-sys: pub const PropertyTagThumbnailCopyRight: u32 = 20539;
+windows-sys: pub const PropertyTagThumbnailCopyRight: u32 = 20539u32;
+winnow: Taken from `core::num`
+winnow: The following is adapted from [the Python parser by Valentin Lorentz](https://github.com/ProgVal/rust-python-parser/blob/master/src/numbers.rs).
+winnow: `winnow` is a fork of the venerable [`nom`](https://crates.io/crates/nom). The difference
+write16: Copyright Mozilla Foundation
+write16: file COPYRIGHT
+writeable: Copyright © 2020-2024 Unicode, Inc.
+writeable: ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+yoke: Copyright © 2020-2024 Unicode, Inc.
+yoke: ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+zbus: Declared here rather than taken from libc, which a build with only zbus's `core` cargo feature
+zbus: Declared here rather than taken from the libc crate, which a build with only zbus's `core`
+zbus: Errors from <https://gitlab.freedesktop.org/dbus/dbus/-/blob/master/dbus/dbus-protocol.h>
+zbus: Implemented based on https://gitlab.gnome.org/GNOME/glib/-/blob/e1d47f0b0d0893ac9171e24cc7bf635495376546/glib/gvariant.c#L2213
+zbus: TODO: Blanket implementation for more types: https://github.com/serde-rs/serde/blob/master/serde/src/ser/impls.rs
+zbus: `proxy` macro creates `MyGreeterProxy` based on `MyGreeter` trait.
+zbus: https://github.com/serde-rs/serde/blob/9b868ef831c95f50dd4bde51a7eb52e3b9ee265a/serde/src/ser/impls.rs#L22
+zbus: https://github.com/serde-rs/serde/blob/9b868ef831c95f50dd4bde51a7eb52e3b9ee265a/serde/src/ser/impls.rs#L28
+zbus: https://github.com/serde-rs/serde/blob/9b868ef831c95f50dd4bde51a7eb52e3b9ee265a/serde/src/ser/impls.rs#L966
+zbus: https://github.com/time-rs/time/blob/f9398b9598757508ca3815694f23203843e0011b/src/serde/mod.rs#L119
+zbus: https://github.com/time-rs/time/blob/f9398b9598757508ca3815694f23203843e0011b/src/serde/mod.rs#L155
+zbus: https://github.com/time-rs/time/blob/f9398b9598757508ca3815694f23203843e0011b/src/serde/mod.rs#L200
+zbus: https://github.com/time-rs/time/blob/f9398b9598757508ca3815694f23203843e0011b/src/serde/mod.rs#L246
+zbus: https://github.com/time-rs/time/blob/f9398b9598757508ca3815694f23203843e0011b/src/serde/mod.rs#L282
+zbus: https://github.com/time-rs/time/blob/f9398b9598757508ca3815694f23203843e0011b/src/serde/mod.rs#L312
+zbus: https://github.com/time-rs/time/blob/f9398b9598757508ca3815694f23203843e0011b/src/serde/mod.rs#L337
+zbus: https://github.com/time-rs/time/blob/f9398b9598757508ca3815694f23203843e0011b/src/serde/mod.rs#L92
+zcheapstr: Status:** Stable. This code was extracted from (and is battle-tested in) the [zvariant] crate,
+zerofrom: Copyright © 2020-2024 Unicode, Inc.
+zerofrom: ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+zerotrie: Copyright © 2020-2024 Unicode, Inc.
+zerotrie: ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+zerotrie: instantiated and updated based on the length of `item_i`, and then only decremented.
+zerovec: 6. `NichedOptionULE` equality is based on ULE equality of the subfield, assuming that `NicheBytes`
+zerovec: Copyright © 2020-2024 Unicode, Inc.
+zerovec: ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+zip: For streaming output, run `ZipWriter::new_stream` on a dedicated thread and connect it to the async writer through a bounded channel. The channel bound applies backpressure, so the archive payload is not buffered in memory as a whole. See [`examples/async_bridge.rs`](https://github.com/zip-rs/zip2/tree/master/examples/async_bridge.rs).
+zip: How to [append a directory to an existing archive](https://github.com/zip-rs/zip2/tree/master/examples/append.rs) How to [stream ZIP output to an async runtime](https://github.com/zip-rs/zip2/tree/master/examples/async_bridge.rs) through a bounded channel.
+zip: How to [extract a single file from a zip](https://github.com/zip-rs/zip2/tree/master/examples/extract_lorem.rs). How to [read a zip from the standard input](https://github.com/zip-rs/zip2/tree/master/examples/stdin_info.rs).
+zip: How to [extract a zip file](https://github.com/zip-rs/zip2/tree/master/examples/extract.rs). How to [extract a single file from a zip](https://github.com/zip-rs/zip2/tree/master/examples/extract_lorem.rs).
+zip: How to [read a zip from the standard input](https://github.com/zip-rs/zip2/tree/master/examples/stdin_info.rs). How to [append a directory to an existing archive](https://github.com/zip-rs/zip2/tree/master/examples/append.rs)
+zip: How to [stream ZIP output to an async runtime](https://github.com/zip-rs/zip2/tree/master/examples/async_bridge.rs) through a bounded channel.
+zip: How to [write a directory of files to a zip](https://github.com/zip-rs/zip2/tree/master/examples/write_dir.rs) (using [walkdir](https://github.com/BurntSushi/walkdir)). How to [extract a zip file](https://github.com/zip-rs/zip2/tree/master/examples/extract.rs).
+zip: How to [write a file to a zip](https://github.com/zip-rs/zip2/tree/master/examples/write_sample.rs). How to [write a directory of files to a zip](https://github.com/zip-rs/zip2/tree/master/examples/write_dir.rs) (using [walkdir](https://github.com/BurntSushi/walkdir)).
+zip: The current implementation is based on [PKWARE's APPNOTE.TXT v6.3.9](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT)
+zip: header ID or length; those are derived from `header_id` and
+zip: https://github.com/kornelski/7z/blob/master/CPP/7zip/Crypto/ZipCrypto.cpp
+zmij: This Rust implementation is a line-by-line port of Victor Zverovich's implementation in C++, <https://github.com/vitaut/zmij>.
+zmij: This Rust implementation is a line-by-line port of Victor Zverovich's implementation in C++, [https://github.com/vitaut/zmij][upstream].
+zmij: [yy]: https://github.com/ibireme/c_numconv_benchmark/blob/master/vendor/yy_double/yy_double.c
+zruntime: A permit taken from a [`Semaphore`], held through an `Arc` of the semaphore instead of a borrow.
+zruntime: A permit taken from a [`Semaphore`]. The guard returns the permit when it is dropped.
+zruntime: Copyright (c) 2020 Yoshua Wuyts, Stjepan Glavina & Zeeshan Ali Khan
+zruntime: Copyright (c) 2026 Zeeshan Ali Khan & zruntime contributors
+zruntime: the clone is taken from `clone` if the caller has made it, and asked for otherwise. A

@@ -77,13 +77,14 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-musl date and time code in tracing-subscriber
----------------------------------------------
+musl date and time code in humantime and tracing-subscriber
+-----------------------------------------------------------
 
 musl as a whole is licensed under the following standard MIT license:
 
 ----------------------------------------------------------------------
 Copyright © 2005-2020 Rich Felker, et al.
+Copyright © 2005-2013 Rich Felker
 
 Permission is hereby granted, free of charge, to any person obtaining
 a copy of this software and associated documentation files (the

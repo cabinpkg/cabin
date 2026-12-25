@@ -60,6 +60,8 @@ use anyhow::{Context, Result, bail, ensure};
 const BINARY: &str = "cabin";
 const BINARY_WINDOWS: &str = "cabin.exe";
 
+pub(crate) const NOTICES: &str = "THIRD-PARTY-NOTICES.txt";
+
 const SHORT_SHA: usize = 12;
 
 /// The files an archive holds beside the binary. This generates the
@@ -77,7 +79,7 @@ pub(crate) fn documents(target: &str) -> Result<[PathBuf; 4]> {
         String::from_utf8_lossy(&output.stderr)
     );
     let sysroot = std::str::from_utf8(&output.stdout)?.trim_end();
-    let notices = PathBuf::from(format!("target/{target}/release/THIRD-PARTY-NOTICES.txt"));
+    let notices = PathBuf::from(format!("target/{target}/release/{NOTICES}"));
     std::fs::write(&notices, crate::notices::notices(target)?)
         .with_context(|| format!("writing {}", notices.display()))?;
     Ok([

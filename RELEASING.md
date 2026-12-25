@@ -35,14 +35,27 @@ rg 'x\.y\.z'  # must not show Cabin workspace version pins
 ## Check binary notices
 
 `cargo dist-package` generates each archive's `THIRD-PARTY-NOTICES.txt` from the locked dependencies
-of its target and the license files they ship, and `cargo dist-check` generates it again to compare.
-Both stop at a license outside the accepted list, a missing license text or a new crate with native
-code; CI and `cargo ci` check that for all targets with `cargo dist-notices`. Use the same checkout
-and Rust toolchain for the build, packaging and archive check.
+of its target and the license files they ship. `cargo dist-check` generates it again to compare, and
+stops if the binary names a crate that it lacks. Both also stop at a license outside the accepted list,
+a missing license text or a new crate with native code; CI and `cargo ci` check that for all targets
+with `cargo dist-notices`. Use the same checkout and Rust toolchain for the build, packaging and archive
+check.
 
-They cannot see code copied into a crate from another project. `bundled-notices.txt` in
-`crates/xtask-dist/src/` holds those notices. For each crate that is new or was updated since the last
-release, look for such code in its sources, and update that file.
+Code copied into a crate from another project can need a notice that the crate's license files lack.
+`bundled-notices.txt` in `crates/xtask-dist/src/` holds those notices. `cargo dist-notices` stops when
+the sources of a linked crate say something new about code from elsewhere. Read the lines it prints in
+the crate's sources, add a notice if the copied code's license asks for one, and record the lines as
+read:
+
+```sh
+cargo dist-notices --accept-origins
+```
+
+The command knows copyright lines, common phrases and links to source files in common languages. Phrases
+such as "taken from" count only with an address, a code span or a word such as "library" after them on the
+same line, or an address on the next one. So it misses a bare name ("taken from zlib"), other wording,
+tables generated from someone's data, and copies that no comment mentions. For each crate that is new or
+was updated since the last release, look for those in its sources.
 
 ## Run all required checks
 

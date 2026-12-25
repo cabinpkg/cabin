@@ -133,37 +133,52 @@ fn a_tag_build_packages_the_binary_and_notices() {
     );
 }
 
+/// Package `binary` and return the archive's path.
+fn package(root: &assert_fs::TempDir, binary: &str) -> String {
+    let cabin = root.child(format!("target/{TARGET}/release/cabin"));
+    cabin.write_str(binary).unwrap();
+    fs::set_permissions(cabin.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    let package = tool(
+        root.path(),
+        &[
+            "package",
+            "--target",
+            TARGET,
+            "--ref-name",
+            "main",
+            "--sha",
+            "0123456789abcdef",
+        ],
+    );
+    assert!(package.status.success());
+    String::from_utf8(package.stdout).unwrap()
+}
+
 /// `check` unpacks what `package` made and runs the binary inside it:
 /// one that reports the workspace version passes, any other fails. So
 /// does an archive whose documents differ from the checkout's.
 #[test]
 fn check_runs_the_packaged_binary_and_compares_its_version() {
     let version = env!("CARGO_PKG_VERSION");
+    let root = assert_fs::TempDir::new().unwrap();
+    documents(&root);
+    package(&root, "");
+    let notices = root.child(format!("target/{TARGET}/release/THIRD-PARTY-NOTICES.txt"));
+    let notices = fs::read_to_string(notices.path()).unwrap();
+    // A binary names its crates in the paths of its panic messages.
+    let listed = notices
+        .split('/')
+        .find_map(|part| part.split_once(".crate\n"))
+        .expect("the notices list a crate")
+        .0;
     for (prints, passes) in [(version, true), ("0.0.0", false)] {
-        let root = assert_fs::TempDir::new().unwrap();
-        let release = root.path().join(format!("target/{TARGET}/release"));
-        fs::create_dir_all(&release).unwrap();
-        fs::write(
-            release.join("cabin"),
-            format!("#!/bin/sh\necho 'cabin {prints}'\n"),
-        )
-        .unwrap();
-        fs::set_permissions(release.join("cabin"), fs::Permissions::from_mode(0o755)).unwrap();
         documents(&root);
-        let package = tool(
-            root.path(),
-            &[
-                "package",
-                "--target",
-                TARGET,
-                "--ref-name",
-                "main",
-                "--sha",
-                "0123456789abcdef",
-            ],
+        let archive = package(
+            &root,
+            &format!(
+                "#!/bin/sh\n# /registry/src/index/{listed}/src/lib.rs\necho 'cabin {prints}'\n"
+            ),
         );
-        assert!(package.status.success());
-        let archive = String::from_utf8(package.stdout).unwrap();
 
         let check = tool(
             root.path(),
