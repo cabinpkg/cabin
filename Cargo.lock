@@ -305,6 +305,7 @@ dependencies = [
  "cabinpkg-core",
  "cabinpkg-credentials",
  "cabinpkg-diagnostics",
+ "cabinpkg-driver",
  "cabinpkg-env",
  "cabinpkg-explain",
  "cabinpkg-feature",

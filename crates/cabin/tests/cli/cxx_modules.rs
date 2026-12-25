@@ -33,7 +33,7 @@ pub(super) fn module_compilers() -> Vec<[&'static str; 2]> {
     compilers
 }
 
-fn native_msvc_required() -> bool {
+pub(super) fn native_msvc_required() -> bool {
     std::env::var("REQUIRE_NATIVE_MSVC_MODULES").as_deref() == Ok("true")
 }
 

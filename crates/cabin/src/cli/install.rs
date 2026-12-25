@@ -308,8 +308,14 @@ pub(crate) fn install(
         .map(|p| (p.manifest_dir.as_path(), format!("deps/{}", p.package.name)))
         .chain([(build_dir.as_path(), "build".to_owned())])
         .collect::<Vec<_>>();
-    let exported =
-        cabin_install::modules::collect(exports, &plan_graph.actions, &roots, &mut installed)?;
+    let request = prepared.ninja_request(&plan_graph, jobs, reporter);
+    let exported = cabin_install::modules::collect(
+        exports,
+        &plan_graph.actions,
+        &roots,
+        &mut installed,
+        &|scan, list| super::ninja::rescan(&request, scan, list),
+    )?;
     files.extend(installed.paths);
     let headers = files.iter().any(|(path, _)| path.starts_with("include/"));
     let metadata = cabin_install::metadata::files(

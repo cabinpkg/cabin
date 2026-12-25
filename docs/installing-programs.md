@@ -104,7 +104,11 @@ $ CXX=g++-14 cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=/opt/greet
 $ cmake --build build --parallel
 ```
 
-Use GCC 14 or newer, or LLVM Clang 16 or newer with its matching `clang-scan-deps`.
+Use GCC 14 or newer, LLVM Clang 16 or newer with its matching `clang-scan-deps`, or MSVC
+`cl.exe` 19.34 or newer. With CMake 4.4 or newer, `clang-cl` 19.1 or newer with its matching
+`clang-scan-deps` works too. On Windows, build in a developer shell, and before `find_package`
+set `CMAKE_MSVC_RUNTIME_LIBRARY` to
+[the C runtime of the library](#finding-the-library-from-cmake-and-pkg-config).
 [CMake's module scanning](https://cmake.org/cmake/help/latest/manual/cmake-cxxmodules.7.html)
 must be enabled. The `Ninja Multi-Config` generator also works. Debug and Release build
 separate BMIs from the same sources. These tool requirements apply when any target in

@@ -6,6 +6,9 @@ use super::*;
 #[cfg(unix)]
 #[path = "install_modules.rs"]
 mod modules;
+#[cfg(windows)]
+#[path = "install_msvc_modules.rs"]
+mod msvc_modules;
 
 /// `cabin install --path <package> --root <root>`.
 fn install(package: &Path, root: &Path) -> Command {

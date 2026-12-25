@@ -28,6 +28,7 @@ use crate::trusted::{leaf_string, path_str};
 #[cfg(verus_only)]
 use crate::{
     action::{CollateUnit, CompileArguments},
+    dialect::{rsp_encodes, windows_rsp},
     products::{edge_outputs, map_file},
     trusted::{leaf_text, path_text, same_path},
 };
@@ -3498,6 +3499,64 @@ pub fn response_file_prefix(
         assert(words(prefix@) =~= response_prefix(dialect, *action, windows_host));
     }
     prefix
+}
+
+/// The option by which `cl` writes the files `action` reads to `list`.
+/// The command of `clang-cl` names a depfile for them already.
+pub open spec fn list_option(action: BuildAction, list: Seq<char>) -> Seq<Seq<char>> {
+    match action {
+        BuildAction::Compile(c) if c.clang_cl => seq![],
+        _ => seq!["/sourceDependencies"@, list],
+    }
+}
+
+/// The command that runs `scan`, a module scan planned for `cl` or
+/// `clang-cl`, again and has it write the files it reads: `cl` as JSON to
+/// `list`, `clang-cl` as the depfile that the scan names, which `list`
+/// must be then. The arguments can be longer than Windows allows, so they
+/// come second, as the contents for the file `response`. Another action
+/// can have an empty [`response_file_prefix`], and then the command names
+/// no program.
+///
+/// # Errors
+/// As for [`lower()`].
+pub fn rescan_command(
+    dialect: Dialect, scan: &BuildAction, list: &str, response: &str,
+) -> (result: Result<(Vec<String>, String), Unlowerable>)
+    ensures
+        match result {
+            Ok((command, contents)) => {
+                let prefix = response_prefix(dialect, *scan, true);
+                &&& lowerable(dialect, *scan)
+                &&& words(command@) =~= prefix.push("@"@ + response@)
+                &&& exists|args: Seq<String>, body: Seq<char>| {
+                    &&& words(args) =~= command_spec(dialect, *scan).skip(prefix.len() as int)
+                        + list_option(*scan, list@)
+                    &&& #[trigger] rsp_encodes(windows_rsp(dialect, *scan, true), args, body)
+                    &&& contents@ == (if dialect is Msvc { "\u{feff}"@ } else { ""@ }) + body
+                }
+            },
+            Err(_) => !lowerable(dialect, *scan),
+        },
+{
+    let mut all = lower(dialect, scan)?.command;
+    if !matches!(scan, BuildAction::Compile(c) if c.clang_cl) {
+        push_word(&mut all, "/sourceDependencies".to_owned());
+        push_word(&mut all, list.to_owned());
+    }
+    // Both compilers read a response file on any host.
+    let mut command = response_file_prefix(dialect, scan, true);
+    let args = &all[command.len()..];
+    let body = dialect.response_file_args(scan, true, args);
+    proof {
+        let n = command@.len() as int;
+        assert(words(args@) =~= words(all@).skip(n));
+        assert(words(all@) =~= command_spec(dialect, *scan) + list_option(*scan, list@));
+        assert(rsp_encodes(windows_rsp(dialect, *scan, true), args@, body@));
+    }
+    let contents = prefixed(dialect.response_file_header(), body.as_str());
+    push_word(&mut command, prefixed("@", response));
+    Ok((command, contents))
 }
 
 /// What an MSVC compile says before its dependency block: the driver,
