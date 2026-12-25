@@ -27,7 +27,9 @@ use vstd::prelude::*;
 use cabin_driver::{CollateAction, ModuleFormat};
 
 use crate::NinjaError;
-use crate::escape::escape_dyndep_path;
+#[cfg(verus_only)]
+use crate::dyndep::strings;
+use crate::dyndep::{self, Row};
 use crate::reads::{Declared, Failure, Import, ReadMaps, lookup, resolve};
 #[cfg(verus_only)]
 use crate::reads::{lemma_text_order, named_value, resolved, tables_sound};
@@ -1135,6 +1137,128 @@ pub fn collate_modules(request: &Path) -> Result<(), CollateError> {
     Ok(write(&request, &scanned, reads)?)
 }
 
+verus! {
+
+/// The dyndep file gives a compile the interfaces it reads, whatever
+/// the module names they go by. As in [`Collation::sound`], the walk over
+/// the map rests on the map's invariant and the order of its keys.
+spec fn orders(row: Row, source: Scanned, reads: BTreeMap<String, String>) -> bool {
+    &&& row.output@ == source.unit.output@
+    &&& match (row.writes, source.declares) {
+        (Some(path), Some((_, interface))) => path@ == interface@,
+        (None, None) => true,
+        _ => false,
+    }
+    &&& obeys_cmp::<String>() && btree_map_inv(&reads) ==> forall|file: Seq<char>|
+        #[trigger] strings(row.reads@).contains(file) <==> exists|name: String|
+            #[trigger] reads@.contains_key(name) && reads@[name]@ == file
+}
+
+/// The files of `reads`. Their order, that of the module names, is not in
+/// the contract: `a_compile_is_given_and_ordered_after_every_interface_it_reads`
+/// tests it.
+fn files(reads: &BTreeMap<String, String>) -> (files: Vec<&str>)
+    ensures
+        obeys_cmp::<String>() && btree_map_inv(reads) ==> forall|file: Seq<char>|
+            #[trigger] strings(files@).contains(file) <==> exists|name: String|
+                #[trigger] reads@.contains_key(name) && reads@[name]@ == file,
+{
+    let mut files: Vec<&str> = Vec::with_capacity(reads.len());
+    let mut entries = reads.iter();
+    let ghost all = entries.remaining();
+    let ghost valid = obeys_cmp::<String>() && btree_map_inv(reads);
+    // The finite count bounds the walk even without the map and order laws.
+    let count = reads.len();
+    for _seen in 0..count
+        invariant
+            valid == (obeys_cmp::<String>() && btree_map_inv(reads)),
+            valid ==> {
+                &&& all.len() == count
+                &&& entries.remaining() == all.skip(_seen as int)
+                &&& files@.len() == _seen
+                &&& forall|i: int| 0 <= i < _seen ==> (#[trigger] files@[i])@ == all[i].1@
+                &&& forall|k: String| #[trigger] reads@.contains_key(k) ==>
+                    all.contains((&k, &reads@[k]))
+                &&& forall|i: int| 0 <= i < all.len() ==>
+                    reads@.contains_key(*(#[trigger] all[i]).0) && reads@[*all[i].0] == *all[i].1
+            },
+    {
+        proof {
+            lemma_text_order();
+            reveal(vstd::laws_cmp::obeys_cmp_ord);
+        }
+        let Some((_, file)) = entries.next() else {
+            assert(!valid);
+            continue;
+        };
+        proof {
+            if valid {
+                assert(all.skip(_seen as int)[0] == all[_seen as int]);
+                assert(all.skip(_seen as int).drop_first() =~= all.skip(_seen + 1));
+            }
+        }
+        files.push(file.as_str());
+    }
+    proof {
+        if valid {
+            let texts = strings(files@);
+            assert forall|file: Seq<char>| #[trigger] texts.contains(file) <==> exists|name: String|
+                #[trigger] reads@.contains_key(name) && reads@[name]@ == file by {
+                if texts.contains(file) {
+                    let i = choose|i: int| 0 <= i < texts.len() && texts[i] == file;
+                    assert(files@[i]@ == all[i].1@);
+                    assert(reads@.contains_key(*all[i].0));
+                }
+                if exists|name: String| #[trigger] reads@.contains_key(name) && reads@[name]@ == file {
+                    let name = choose|name: String| #[trigger] reads@.contains_key(name)
+                        && reads@[name]@ == file;
+                    let i = choose|i: int| 0 <= i < all.len() && all[i] == (&name, &reads@[name]);
+                    assert(files@[i]@ == file);
+                    assert(texts[i] == file);
+                }
+            }
+        }
+    }
+    files
+}
+
+/// `reads` holds, for each of `scanned`, the compiled interfaces its
+/// compile reads, by module name.
+#[allow(clippy::manual_map, reason = "the proof does not see through a closure")]
+fn dyndep_rows<'a>(
+    scanned: &'a [Scanned<'a>], reads: &'a [BTreeMap<String, String>],
+) -> (rows: Vec<Row<'a>>)
+    ensures
+        scanned@.len() == reads@.len() ==> rows@.len() == scanned@.len()
+            && forall|i: int| 0 <= i < rows@.len() ==>
+                orders(#[trigger] rows@[i], scanned@[i], reads@[i]),
+{
+    let mut rows: Vec<Row> = Vec::with_capacity(scanned.len());
+    let mut i = 0;
+    while i < scanned.len() && i < reads.len()
+        invariant
+            i <= scanned.len(),
+            i <= reads.len(),
+            rows@.len() == i,
+            forall|j: int| 0 <= j < i ==> orders(#[trigger] rows@[j], scanned@[j], reads@[j]),
+        decreases scanned.len() - i,
+    {
+        let source = &scanned[i];
+        rows.push(Row {
+            output: source.unit.output.as_str(),
+            writes: match &source.declares {
+                Some((_, interface)) => Some(*interface),
+                None => None,
+            },
+            reads: files(&reads[i]),
+        });
+        i += 1;
+    }
+    rows
+}
+
+} // verus!
+
 /// Write what a collation found: `reads` holds, for each of `scanned`,
 /// the compiled interfaces its compile reads, by module name.
 fn write(
@@ -1142,7 +1266,7 @@ fn write(
     scanned: &[Scanned],
     reads: Vec<BTreeMap<String, String>>,
 ) -> Result<(), NinjaError> {
-    let mut dyndep = String::from("ninja_dyndep_version = 1\n");
+    let dyndep = dyndep::render(&dyndep_rows(scanned, &reads))?;
     let mut table = Table {
         target: request.target.clone(),
         standard: request.standard.clone(),
@@ -1153,7 +1277,7 @@ fn write(
         let declares = declares.map(|(name, interface)| (name.as_str(), *interface));
 
         // Verus has no model of the files this function writes. It assumes
-        // that a compile needs the rows of both its header units and its
+        // that a compile's module map needs both its header units and its
         // modules, as `generated_unit_precedes_named_module_scan` tests.
         let headers = source
             .unit
@@ -1168,19 +1292,6 @@ fn write(
             .format
             .map(declares, source.internal_partition, &imports);
         write_if_changed(Path::new(&source.unit.map), map.as_bytes())?;
-
-        dyndep.push_str("build ");
-        dyndep.push_str(&escape_dyndep_path(&source.unit.output)?);
-        if let Some((_, interface)) = declares {
-            dyndep.push_str(" | ");
-            dyndep.push_str(&escape_dyndep_path(interface)?);
-        }
-        dyndep.push_str(": dyndep");
-        for (position, interface) in reads.values().enumerate() {
-            dyndep.push_str(if position == 0 { " | " } else { " " });
-            dyndep.push_str(&escape_dyndep_path(interface)?);
-        }
-        dyndep.push('\n');
 
         if let Some((name, interface)) = declares {
             let module = Module {
@@ -2316,6 +2427,26 @@ build /app/main.cc.o: dyndep | /base/base.cppm.o.pcm /greet/greet.cppm.o.pcm /gr
                     if module == "z" && first == "first:first" && second == "third:third"
             ));
         }
+    }
+
+    /// The dyndep file is made first, so what it cannot hold leaves no
+    /// module map and no table that a later build would take as current.
+    #[test]
+    fn a_path_the_dyndep_file_cannot_hold_writes_nothing() {
+        let dir = TempDir::new().unwrap();
+        let mut action = target(&dir, "t", &[("a.cppm", Some("a"), &[])], &[]);
+        action.units[0].interface = Some(Utf8PathBuf::from("a|b.pcm"));
+        assert!(matches!(
+            collate(&dir, &action),
+            Err(CollateError::Write(NinjaError::DyndepPathHasPipe(_)))
+        ));
+        action.units[0].interface = Some(Utf8PathBuf::new());
+        assert!(matches!(
+            collate(&dir, &action),
+            Err(CollateError::Write(NinjaError::EmptyPath))
+        ));
+        assert!(!action.dyndep.exists() && !action.table.exists());
+        assert!(!action.units[0].map.exists());
     }
 
     #[test]

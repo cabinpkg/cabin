@@ -16,6 +16,8 @@ mod collate;
 pub mod compile_commands;
 #[cfg_attr(verus_only, verus::untrusted)]
 pub mod depfile;
+#[vstd::prelude::verus_verify]
+mod dyndep;
 #[cfg_attr(verus_only, verus::untrusted)]
 pub mod error;
 #[vstd::prelude::verus_verify]
