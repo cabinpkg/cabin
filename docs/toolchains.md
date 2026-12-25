@@ -562,6 +562,9 @@ folds in:
 | sysroot                  | the `--sysroot` or `[sysroot]` value as written; absent for none or a detected Apple SDK |
 | build-flags              | `defines`, `include-dirs`, `cflags`, `cxxflags`, `ldflags`, `link-libs`, `frameworks`, plus language-neutral compile args from the environment |
 | language-standards       | The effective C / C++ standards (package level plus every target, implementation and interface values), GNU extension mode and each target's `import-std` setting. Only the values affect the fingerprint. |
+| target-types             | Every target's [`type`](targets.md#supported-target-kinds) |
+| target-defines           | Every target's own `defines`, in declaration order |
+| target-include-dirs      | Every target's own `include-dirs`, in declaration order |
 | interface-defines        | Every target's `interface-defines` entries and each [platform-conditional](targets.md#platform-conditional-interface-defines) entry with its condition, as declared |
 | instruction-sets         | Every target's per-source [`instruction-sets`](targets.md#per-source-instruction-sets), as declared |
 | fp-contract              | Every target's [`fp-contract`](targets.md#floating-point-contraction) setting |
