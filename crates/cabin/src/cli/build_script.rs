@@ -154,7 +154,15 @@ pub(crate) fn run(
             })
             .map(Utf8PathBuf::as_path)
             .collect();
-        ninja::build_targets(&request, &targets)?;
+        ninja::build_targets(&request, &targets).with_context(|| {
+            let scripts: Vec<String> = (step.iter())
+                .map(|script| {
+                    let package = &prepared.graph.packages[script.package].package;
+                    format!("{} of package `{}`", script.source, package.name.as_str())
+                })
+                .collect();
+            format!("while building the build script {}", scripts.join(" or "))
+        })?;
         // A script starts the build's compilers in the environment Cabin
         // starts them in.  Windows matches a variable's name in any case.
         let overlay = ninja::msvc_overlay(&request);

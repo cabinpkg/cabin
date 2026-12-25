@@ -32,7 +32,8 @@ header), `build-script-helper-lib` (a C++ script that links a helper library),
 `build-script-sdk` (a script that takes a library from the system, or leaves Cabin to build it).
 
 A root holds `build.c` or `build.cpp`, not both: Cabin refuses a package with both.  The names are
-exact, so `build.cc` or `Build.c` is an ordinary file.
+exact, so `build.cc` or `Build.c` is an ordinary file.  Rename or move a root `build.c` or
+`build.cpp` that is something else, such as one of the package's sources.
 
 ## Which build scripts run
 
