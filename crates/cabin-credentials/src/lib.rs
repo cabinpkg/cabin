@@ -420,8 +420,13 @@ impl CredentialStore {
         })?;
         let mut credentials = Credentials::default();
         for (key, entry) in raw.registries {
-            if normalize_origin(&key)? != key {
-                return Err(CredentialsError::NonNormalizedKey { key });
+            // The check is `url`'s, of which Verus has no model;
+            // `an_unusable_key_reads_as_absent_and_is_replaced_by_store`
+            // covers it.
+            if !normalize_origin(&key).is_ok_and(|origin| origin == key) {
+                return Err(CredentialsError::NonNormalizedKey {
+                    key: redact_userinfo(&key),
+                });
             }
             credentials.set_session(
                 key,
@@ -899,10 +904,9 @@ fn token_from_env_value(env_value: Option<&OsStr>) -> Result<Option<Token>, Cred
 /// Rejects a malformed environment override with
 /// [`CredentialsError::InvalidToken`] rather than sending garbage
 /// bytes in an `Authorization` header.  Propagates
-/// [`CredentialsError::Io`] when the credentials file cannot be read
-/// and [`CredentialsError::InvalidOrigin`] when one of its keys is not
-/// a registry origin.  A file that is not UTF-8 TOML, or that holds an
-/// invalid token or a non-normalized key, reads as absent, with
+/// [`CredentialsError::Io`] when the credentials file cannot be read.
+/// A file that is not UTF-8 TOML, or that holds an invalid token or a
+/// key that is not a normalized origin, reads as absent, with
 /// [`TokenLookup::warning`] set.
 pub fn lookup_token(
     origin: &str,
@@ -1048,7 +1052,10 @@ pub enum CredentialsError {
         "credentials key `{key}` is not a normalized origin (scheme + host + port, no path, no \
          trailing slash)"
     )]
-    NonNormalizedKey { key: String },
+    NonNormalizedKey {
+        /// With any userinfo redacted.
+        key: String,
+    },
 
     #[error("cannot determine the user config home for credentials.toml")]
     NoConfigHome,
@@ -1962,6 +1969,40 @@ api-url = "{API}"
             SessionStore::load(&store, ORIGIN).unwrap().session.unwrap(),
             session()
         );
+    }
+
+    #[test]
+    fn an_unusable_key_reads_as_absent_and_is_replaced_by_store() {
+        let dir = TempDir::new().unwrap();
+        let store = CredentialStore::at(dir.path().join("credentials.toml"));
+        for (key, shown) in [
+            ("registry.example.com", "`registry.example.com`"),
+            ("https://example.com/index", "`https://example.com/index`"),
+            ("https://user:pw@example.com", "`https://***@example.com`"),
+        ] {
+            std::fs::write(
+                store.path(),
+                format!(
+                    r#"[registries."{key}"]
+token = "{SECRET}"
+expires-at = "{EXPIRES}"
+api-url = "{API}"
+"#
+                ),
+            )
+            .unwrap();
+            let err = CredentialStore::load(&store).unwrap_err();
+            assert!(!format!("{err:?}").contains("user:pw"), "{err:?}");
+            let load = SessionStore::load(&store, ORIGIN).unwrap();
+            assert_eq!(load.session, None);
+            let warning = load.warning.unwrap();
+            assert!(warning.contains(shown), "{warning}");
+
+            SessionStore::store(&store, ORIGIN, &session()).unwrap();
+            let load = SessionStore::load(&store, ORIGIN).unwrap();
+            assert_eq!(load.session, Some(session()));
+            assert_eq!(load.warning, None);
+        }
     }
 
     #[test]
