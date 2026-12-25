@@ -712,32 +712,80 @@ fn compute_fingerprint(
     crate::hash::hex_digest(&hasher.finalize())
 }
 
-/// The sections that come from the targets: their types, their own
-/// definitions and include directories, their interface definitions,
+/// The sections that hold one target's fields.
+fn hash_target(hasher: &mut Sha256, target: &crate::Target) {
+    // No `..`, as in `compute_fingerprint`. That one hashes `language`,
+    // `hash_target_sections` the other fields named `_`, except `links`,
+    // which changes no command.
+    let crate::Target {
+        name,
+        kind,
+        sources,
+        include_dirs,
+        defines,
+        interface_defines: _,
+        deps,
+        required_features,
+        language: _,
+        links: _,
+        conditional_sources,
+        conditional_interface_defines: _,
+        instruction_sets: _,
+        fp_contract: _,
+        float_store,
+        strict_aliasing,
+        wrapv,
+        objc_arc,
+        header_units,
+        pch: _,
+    } = target;
+    let name = name.as_str();
+    let paths = sources.iter().map(|source| source.as_str());
+    let dirs = include_dirs.iter().map(|dir| dir.as_str());
+    let loose = !strict_aliasing;
+    hash_section(hasher, "target-types", [name, kind.as_str()]);
+    hash_section(hasher, "target-sources", paths);
+    for list in conditional_sources {
+        hash_section(
+            hasher,
+            "conditional-sources",
+            std::iter::once(list.condition.to_string())
+                .chain(list.sources.iter().map(ToString::to_string)),
+        );
+    }
+    hash_section(
+        hasher,
+        "target-deps",
+        deps.iter()
+            .map(|dep| format!("{}={}", dep.reference, dep.public)),
+    );
+    hash_section(hasher, "target-required-features", required_features);
+    hash_section(hasher, "target-defines", defines);
+    hash_section(hasher, "target-include-dirs", dirs);
+    hash_section(hasher, "float-store", float_store.then_some(name));
+    hash_section(hasher, "no-strict-aliasing", loose.then_some(name));
+    hash_section(hasher, "wrapv", wrapv.then_some(name));
+    hash_section(hasher, "objc-arc", objc_arc.then_some(name));
+    for (source, imports) in header_units {
+        hash_section(
+            hasher,
+            "header-units",
+            [name, source.as_str()]
+                .into_iter()
+                .chain(imports.iter().map(String::as_str)),
+        );
+    }
+}
+
+/// The sections that come from the targets: their types, sources,
+/// dependencies and required features, their own definitions and
+/// include directories, their interface definitions,
 /// their per-source instruction sets, their `fp-contract`,
 /// `float-store`, `strict-aliasing`, `wrapv` and `objc-arc`, their
 /// header imports, and their precompiled headers.
 fn hash_target_sections(hasher: &mut Sha256, targets: &[crate::Target]) {
     for target in targets {
-        let name = target.name.as_str();
-        let dirs = target.include_dirs.iter().map(|dir| dir.as_str());
-        let loose = !target.strict_aliasing;
-        hash_section(hasher, "target-types", [name, target.kind.as_str()]);
-        hash_section(hasher, "target-defines", &target.defines);
-        hash_section(hasher, "target-include-dirs", dirs);
-        hash_section(hasher, "float-store", target.float_store.then_some(name));
-        hash_section(hasher, "no-strict-aliasing", loose.then_some(name));
-        hash_section(hasher, "wrapv", target.wrapv.then_some(name));
-        hash_section(hasher, "objc-arc", target.objc_arc.then_some(name));
-        for (source, imports) in &target.header_units {
-            hash_section(
-                hasher,
-                "header-units",
-                [name, source.as_str()]
-                    .into_iter()
-                    .chain(imports.iter().map(String::as_str)),
-            );
-        }
+        hash_target(hasher, target);
     }
     hash_section(
         hasher,
@@ -1567,6 +1615,52 @@ mod tests {
             fingerprint("app", &[], &["vendor", "include"]),
             fingerprint("lib", &[], &["include"]),
         ];
+        for (at, variant) in variants.iter().enumerate() {
+            assert!(!variants[..at].contains(variant), "variant {at}");
+        }
+    }
+
+    #[test]
+    fn fingerprint_differs_when_sources_deps_or_required_features_change() {
+        let fingerprint = |fields: serde_json::Value| {
+            let mut target = serde_json::json!({ "name": "app", "kind": "library" });
+            target
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            BuildConfiguration::resolve(BuildConfigurationInput {
+                package: "demo",
+                features: &Features::default(),
+                request: &SelectionRequest::default(),
+                profile: dev(),
+                toolchain: ToolchainSummary::default(),
+                build_flags: ResolvedProfileFlags::default(),
+                language: LanguageStandardsSummary::default(),
+                targets: &[serde_json::from_value(target).unwrap()],
+            })
+            .unwrap()
+            .fingerprint
+        };
+        let on = |condition: &str, sources: &[&str]| {
+            serde_json::json!({
+                "conditional_sources": [{ "condition": condition, "sources": sources }]
+            })
+        };
+        let variants = [
+            serde_json::json!({}),
+            serde_json::json!({ "sources": ["a.c"] }),
+            serde_json::json!({ "sources": ["a.c", "b.c"] }),
+            serde_json::json!({ "sources": ["b.c", "a.c"] }),
+            on(r#"os = "linux""#, &["a.c"]),
+            on(r#"os = "macos""#, &["a.c"]),
+            on(r#"os = "linux""#, &["a.c", "b.c"]),
+            serde_json::json!({ "deps": ["zlib"] }),
+            serde_json::json!({ "deps": [{ "name": "zlib", "public": true }] }),
+            serde_json::json!({ "deps": ["zlib", "png"] }),
+            serde_json::json!({ "deps": ["png", "zlib"] }),
+            serde_json::json!({ "required_features": ["zlib"] }),
+        ]
+        .map(fingerprint);
         for (at, variant) in variants.iter().enumerate() {
             assert!(!variants[..at].contains(variant), "variant {at}");
         }
