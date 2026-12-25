@@ -37,16 +37,20 @@ pub(super) fn native_msvc_required() -> bool {
     std::env::var("REQUIRE_NATIVE_MSVC_MODULES").as_deref() == Ok("true")
 }
 
-/// Whether `cl.exe` is at least version 19 with this minor version.
+/// Whether to run what needs `cl.exe` 19 with this minor version.
 pub(super) fn msvc_modules(minor: u32) -> bool {
     // The required run must build with Cabin's discovery even when the
     // developer shell has a different cl on PATH.
-    native_msvc_required()
-        || which::which("cl")
-            .ok()
-            .or_else(|| cabin_toolchain::msvc_tool_path("cl"))
-            .as_deref()
-            .is_some_and(|cl| msvc_module_toolset(cl, minor))
+    native_msvc_required() || msvc_at_least(minor)
+}
+
+/// Whether `cl.exe` is at least version 19 with this minor version.
+pub(super) fn msvc_at_least(minor: u32) -> bool {
+    which::which("cl")
+        .ok()
+        .or_else(|| cabin_toolchain::msvc_tool_path("cl"))
+        .as_deref()
+        .is_some_and(|cl| msvc_module_toolset(cl, minor))
 }
 
 fn msvc_module_toolset(cl: &Path, minor: u32) -> bool {

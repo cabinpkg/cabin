@@ -75,9 +75,7 @@ jobs:
         env:
           REQUIRE_GCC_IMPORT_STD: "true"
       - name: Run the header-unit tests
-        # GCC eats the backslashes of the path that the skipped test's
-        # scan gives its module mapper.
-        run: cargo test -p cabinpkg --test cli --locked --verbose -- --show-output header_units --skip generated_unit_precedes_named_module_scan
+        run: cargo test -p cabinpkg --test cli --locked --verbose -- --show-output header_units
         env:
           REQUIRE_GCC_HEADER_UNITS: "true"
       - name: Build cabin
