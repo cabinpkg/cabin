@@ -837,6 +837,13 @@ mod tests {
     }
 
     #[test]
+    fn a_catalog_over_the_limit_is_refused_with_its_size() {
+        assert_eq!(check_catalog_size(MAX_CATALOG_METADATA_BYTES), Ok(()));
+        let err = check_catalog_size(MAX_CATALOG_METADATA_BYTES + 1).unwrap_err();
+        assert!(err.contains("8388609 bytes"), "err: {err}");
+    }
+
+    #[test]
     fn package_json_rejects_non_object_metadata() {
         let err = package_json(
             "fmtlib",
