@@ -1,10 +1,11 @@
 //! The lines of a text file, and what the hunks of a patch make of them.
 //!
 //! [`patched`] says what hunks mean, and Verus proves that [`assemble`]
-//! does just that.  Reading a patch into hunks, checking the lines its
-//! headers give for the new file, and all file access are plain code in
-//! [`super`].
+//! does just that.  [`super::hunk`] reads the lines of a hunk.  Reading
+//! headers, checking the lines they give for the new file, and all file
+//! access are plain code in [`super`].
 
+use super::hunk::Hunk;
 use vstd::prelude::*;
 
 verus! {
@@ -31,13 +32,6 @@ pub(super) enum HunkLineKind {
 pub(super) struct HunkLine<'a> {
     pub(super) kind: HunkLineKind,
     pub(super) line: TextLine<'a>,
-}
-
-#[derive(Debug)]
-pub(super) struct Hunk<'a> {
-    pub(super) old_start: usize,
-    pub(super) old_count: usize,
-    pub(super) lines: Vec<HunkLine<'a>>,
 }
 
 /// Why hunks do not apply to a file.
@@ -97,7 +91,8 @@ pub(super) open spec fn new_side(ls: Seq<HunkLine<'_>>) -> Seq<Line>
 /// The lines in front of a hunk. The header's start is the 1-based first
 /// line it matches; with nothing to match it is the line it follows.
 pub(super) open spec fn anchor(hunk: Hunk<'_>) -> int {
-    if hunk.old_count == 0 { hunk.old_start as int } else { hunk.old_start - 1 }
+    let header = hunk.numbers();
+    if header.old_count == 0 { header.old_start as int } else { header.old_start - 1 }
 }
 
 /// What the hunks make of `old` from line `from` on: each finds its old
@@ -111,14 +106,14 @@ pub(super) open spec fn patched(old: Seq<Line>, hunks: Seq<Hunk<'_>>, from: int)
     } else {
         let hunk = hunks[0];
         let at = anchor(hunk);
-        let end = at + old_side(hunk.lines@).len();
+        let end = at + old_side(hunk.content()).len();
         if at < from {
             Err(Refusal::Order)
-        } else if end > old.len() || old.subrange(at, end) != old_side(hunk.lines@) {
+        } else if end > old.len() || old.subrange(at, end) != old_side(hunk.content()) {
             Err(Refusal::Mismatch)
         } else {
             match patched(old, hunks.skip(1), end) {
-                Ok(rest) => Ok(old.subrange(from, at) + new_side(hunk.lines@) + rest),
+                Ok(rest) => Ok(old.subrange(from, at) + new_side(hunk.content()) + rest),
                 Err(refusal) => Err(refusal),
             }
         }
@@ -238,8 +233,6 @@ fn joined(out: &[TextLine<'_>]) -> (result: Result<Vec<u8>, Refusal>)
 
 /// The new bytes of a file whose lines are `old`, with `hunks` applied.
 pub(super) fn assemble<'a>(old: &[TextLine<'a>], hunks: &[Hunk<'a>]) -> (result: Result<Vec<u8>, Refusal>)
-    requires
-        forall|i: int| 0 <= i < hunks.len() ==> (#[trigger] hunks[i]).old_count > 0 ==> hunks[i].old_start > 0,
     ensures
         match patched(lines(old@), hunks@, 0) {
             Err(refusal) => result == Err::<Vec<u8>, Refusal>(refusal),
@@ -261,7 +254,6 @@ pub(super) fn assemble<'a>(old: &[TextLine<'a>], hunks: &[Hunk<'a>]) -> (result:
             file == lines(old@),
             whole == patched(file, hunks@, 0),
             cursor <= old.len(),
-            forall|i: int| 0 <= i < hunks.len() ==> (#[trigger] hunks[i]).old_count > 0 ==> hunks[i].old_start > 0,
             whole == match patched(file, hunks@.skip(done.index() as int), cursor as int) {
                 Ok(rest) => Ok::<Seq<Line>, Refusal>(lines(out@) + rest),
                 Err(refusal) => Err(refusal),
@@ -276,7 +268,8 @@ pub(super) fn assemble<'a>(old: &[TextLine<'a>], hunks: &[Hunk<'a>]) -> (result:
         // first matched line; for a pure insertion it is the line the
         // insertion follows, so the anchor is the same expression's
         // 0-based successor.
-        let anchor = if hunk.old_count == 0 { hunk.old_start } else { hunk.old_start - 1 };
+        let header = hunk.header();
+        let anchor = if header.old_count == 0 { header.old_start } else { header.old_start - 1 };
         if anchor < cursor {
             return Err(Refusal::Order);
         }
@@ -289,15 +282,16 @@ pub(super) fn assemble<'a>(old: &[TextLine<'a>], hunks: &[Hunk<'a>]) -> (result:
         assert(lines(old@.subrange(start, anchor as int)) =~= file.subrange(start, anchor as int));
         cursor = anchor;
         let ghost kept = lines(out@);
-        let ghost side = old_side(hunk.lines@);
-        for hunk_line in seen: &hunk.lines
+        let found = hunk.lines();
+        let ghost side = old_side(found@);
+        for hunk_line in seen: found
             invariant
                 file == lines(old@),
                 anchor <= cursor <= old.len(),
-                cursor == anchor + old_side(hunk.lines@.take(seen.index() as int)).len(),
-                file.subrange(anchor as int, cursor as int) == old_side(hunk.lines@.take(seen.index() as int)),
-                lines(out@) == kept + new_side(hunk.lines@.take(seen.index() as int)),
-                side == old_side(hunk.lines@),
+                cursor == anchor + old_side(found@.take(seen.index() as int)).len(),
+                file.subrange(anchor as int, cursor as int) == old_side(found@.take(seen.index() as int)),
+                lines(out@) == kept + new_side(found@.take(seen.index() as int)),
+                side == old_side(found@),
                 whole == patched(file, hunks@, 0),
                 anchor as int == crate::patch::hunks::anchor(*hunk),
                 (anchor + side.len() > file.len() || file.subrange(anchor as int, anchor + side.len()) != side)
@@ -306,10 +300,10 @@ pub(super) fn assemble<'a>(old: &[TextLine<'a>], hunks: &[Hunk<'a>]) -> (result:
             let ghost n = seen.index() as int;
             let ghost sofar = lines(out@);
             proof {
-                let prefix = hunk.lines@.take(n + 1);
-                assert(prefix.drop_last() =~= hunk.lines@.take(n));
+                let prefix = found@.take(n + 1);
+                assert(prefix.drop_last() =~= found@.take(n));
                 assert(prefix.last() == *hunk_line);
-                lemma_old_side_prefix(hunk.lines@, n + 1);
+                lemma_old_side_prefix(found@, n + 1);
             }
             match hunk_line.kind {
                 HunkLineKind::Context | HunkLineKind::Remove => {
@@ -323,7 +317,7 @@ pub(super) fn assemble<'a>(old: &[TextLine<'a>], hunks: &[Hunk<'a>]) -> (result:
                             let end = anchor + side.len();
                             if end <= file.len() && file.subrange(anchor as int, end) == side {
                                 assert(file.subrange(anchor as int, end)[cursor - anchor] == side[cursor - anchor]);
-                                assert(side.take(old_side(hunk.lines@.take(n + 1)).len() as int)[cursor - anchor] == side[cursor - anchor]);
+                                assert(side.take(old_side(found@.take(n + 1)).len() as int)[cursor - anchor] == side[cursor - anchor]);
                             }
                         }
                         return Err(Refusal::Mismatch);
@@ -340,12 +334,12 @@ pub(super) fn assemble<'a>(old: &[TextLine<'a>], hunks: &[Hunk<'a>]) -> (result:
                     assert(lines(out@) =~= sofar.push(line(hunk_line.line)));
                 },
             }
-            assert(lines(out@) =~= kept + new_side(hunk.lines@.take(n + 1)));
+            assert(lines(out@) =~= kept + new_side(found@.take(n + 1)));
         }
         proof {
-            assert(hunk.lines@.take(hunk.lines@.len() as int) =~= hunk.lines@);
+            assert(found@.take(found@.len() as int) =~= found@);
             if let Ok(rest) = patched(file, left.skip(1), cursor as int) {
-                assert(before + (file.subrange(start, anchor as int) + new_side(hunk.lines@) + rest) =~= lines(out@) + rest);
+                assert(before + (file.subrange(start, anchor as int) + new_side(found@) + rest) =~= lines(out@) + rest);
             }
         }
         assert(cursor <= old.len());
