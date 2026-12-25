@@ -60,8 +60,11 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 #[vstd::prelude::verus_verify]
+mod hunk;
+#[vstd::prelude::verus_verify]
 mod hunks;
-use hunks::{Hunk, HunkLine, HunkLineKind, Refusal, TextLine, assemble, split_lines};
+use hunk::{Header, Hunk, is_no_newline_marker, read_hunk, strip_cr};
+use hunks::{Refusal, TextLine, assemble, split_lines};
 
 /// Byte cap on any single file a patch reads from or creates in the
 /// tree.  16 MiB comfortably exceeds any real source a build-system
@@ -399,27 +402,23 @@ fn parse_file_entry<'a>(
     // hand-edited `+start` would apply silently.
     let mut delta: i128 = 0;
     while index < lines.len() && lines[index].bytes.starts_with(b"@@ -") {
-        let (hunk, new_start, next) = parse_hunk(name, lines, index)?;
+        let (hunk, next) = parse_hunk(name, lines, index)?;
         index = next;
-        let new_count = hunk
-            .lines
-            .iter()
-            .filter(|line| line.kind != HunkLineKind::Remove)
-            .count();
-        let mut expected = hunk.old_start as i128 + delta;
-        if hunk.old_count == 0 {
+        let header = hunk.header();
+        let mut expected = header.old_start as i128 + delta;
+        if header.old_count == 0 {
             expected += 1;
         }
-        if new_count == 0 {
+        if header.new_count == 0 {
             expected -= 1;
         }
-        if new_start as i128 != expected {
+        if header.new_start as i128 != expected {
             return Err(malformed(
                 name,
                 "hunk new-side start disagrees with the cumulative line delta",
             ));
         }
-        delta += new_count as i128 - hunk.old_count as i128;
+        delta += header.new_count as i128 - header.old_count as i128;
         hunks.push(hunk);
     }
     validate_entry_shape(name, op, &hunks)?;
@@ -580,7 +579,7 @@ fn validate_entry_shape(name: &str, op: FileOp, hunks: &[Hunk<'_>]) -> Result<()
     };
     match op {
         FileOp::Create => {
-            if hunks.len() != 1 || first.old_count != 0 {
+            if hunks.len() != 1 || first.header().old_count != 0 {
                 return Err(malformed(
                     name,
                     "a file creation must be a single hunk against an empty file",
@@ -588,12 +587,7 @@ fn validate_entry_shape(name: &str, op: FileOp, hunks: &[Hunk<'_>]) -> Result<()
             }
         }
         FileOp::Delete => {
-            let new_count = first
-                .lines
-                .iter()
-                .filter(|line| line.kind != HunkLineKind::Remove)
-                .count();
-            if hunks.len() != 1 || new_count != 0 {
+            if hunks.len() != 1 || first.header().new_count != 0 {
                 return Err(malformed(
                     name,
                     "a file deletion must be a single hunk removing every line",
@@ -603,13 +597,6 @@ fn validate_entry_shape(name: &str, op: FileOp, hunks: &[Hunk<'_>]) -> Result<()
         FileOp::Modify => {}
     }
     Ok(())
-}
-
-/// Strip one trailing `\r`, so headers of a CRLF-encoded patch file
-/// parse.  Hunk *content* lines keep their `\r` bytes - byte-exact
-/// matching means a CRLF patch applies to CRLF content.
-fn strip_cr(line: &[u8]) -> &[u8] {
-    line.strip_suffix(b"\r").unwrap_or(line)
 }
 
 /// Parse a `---` / `+++` header path: everything up to the first tab
@@ -715,130 +702,23 @@ fn decode_git_quoted_path(raw: &[u8]) -> Option<(Vec<u8>, &[u8])> {
 }
 
 /// Parse the hunk starting at `lines[start]` (which begins with
-/// `@@ -`).  Returns the hunk, the header's new-side start (the
-/// caller validates it against the cumulative line delta), and the
-/// index of the first line after the hunk.
+/// `@@ -`).  Returns the hunk and the index of the first line after it.
 fn parse_hunk<'a>(
     patch: &str,
     lines: &[TextLine<'a>],
     start: usize,
-) -> Result<(Hunk<'a>, usize, usize), PatchError> {
-    let header = strip_cr(lines[start].bytes);
-    let (old_start, old_count, new_start, new_count) =
-        parse_hunk_header(header).ok_or_else(|| malformed(patch, "invalid hunk header"))?;
-
-    let mut body = Vec::new();
-    let mut old_seen = 0usize;
-    let mut new_seen = 0usize;
-    let mut index = start + 1;
-    while old_seen < old_count || new_seen < new_count {
-        let Some(line) = lines.get(index) else {
-            return Err(malformed(patch, "truncated hunk"));
-        };
-        index += 1;
-        let (marker, content) = match line.bytes.split_first() {
-            Some((marker, content)) => (*marker, content),
-            // `diff` always writes an explicit space marker on an
-            // empty context line; strictness rejects the bare-line
-            // spelling some tools tolerate.
-            None => {
-                return Err(malformed(
-                    patch,
-                    "hunk line must start with ' ', '+', '-', or '\\'",
-                ));
-            }
-        };
-        let kind = match marker {
-            b' ' if old_seen < old_count && new_seen < new_count => HunkLineKind::Context,
-            b'-' if old_seen < old_count => HunkLineKind::Remove,
-            b'+' if new_seen < new_count => HunkLineKind::Add,
-            b' ' | b'-' | b'+' => {
-                return Err(malformed(
-                    patch,
-                    "hunk line counts disagree with the header",
-                ));
-            }
-            b'\\' => {
-                // The only legal `\`-line is the exact no-newline
-                // marker; a `\ garbage` line is malformed, not a
-                // signal that the previous line lacks a terminator.
-                if !is_no_newline_marker(line.bytes) {
-                    return Err(malformed(patch, "invalid no-newline marker"));
-                }
-                mark_no_newline(patch, &mut body)?;
-                continue;
-            }
-            _ => {
-                return Err(malformed(
-                    patch,
-                    "hunk line must start with ' ', '+', '-', or '\\'",
-                ));
-            }
-        };
-        match kind {
-            HunkLineKind::Context => {
-                old_seen += 1;
-                new_seen += 1;
-            }
-            HunkLineKind::Remove => old_seen += 1,
-            HunkLineKind::Add => new_seen += 1,
-        }
-        body.push(HunkLine {
-            kind,
-            line: TextLine {
-                bytes: content,
-                newline: line.newline,
-            },
-        });
-    }
-    // A trailing marker applies to the hunk's final line.  A
-    // `\`-prefixed line here must be the exact no-newline marker; a
-    // `\ garbage` line is malformed.
-    if let Some(line) = lines.get(index)
-        && line.bytes.starts_with(b"\\")
-    {
-        if !is_no_newline_marker(line.bytes) {
-            return Err(malformed(patch, "invalid no-newline marker"));
-        }
-        mark_no_newline(patch, &mut body)?;
-        index += 1;
-    }
-    Ok((
-        Hunk {
-            old_start,
-            old_count,
-            lines: body,
-        },
-        new_start,
-        index,
-    ))
+) -> Result<(Hunk<'a>, usize), PatchError> {
+    let after = start + 1;
+    let header = parse_hunk_header(strip_cr(lines[start].bytes))
+        .ok_or_else(|| malformed(patch, "invalid hunk header"))?;
+    let (hunk, taken) =
+        read_hunk(header, &lines[after..]).map_err(|detail| malformed(patch, detail))?;
+    Ok((hunk, after + taken))
 }
 
-/// The exact `\ No newline at end of file` marker (a trailing `\r`
-/// from a CRLF-encoded patch is tolerated).  Anything else beginning
-/// with `\` is malformed.
-fn is_no_newline_marker(line: &[u8]) -> bool {
-    strip_cr(line) == b"\\ No newline at end of file"
-}
-
-fn mark_no_newline(patch: &str, body: &mut [HunkLine<'_>]) -> Result<(), PatchError> {
-    let Some(last) = body.last_mut() else {
-        return Err(malformed(patch, "misplaced no-newline marker"));
-    };
-    // A line takes at most one no-newline marker; a second (the line's
-    // terminator is already cleared) is a malformed duplicate.
-    if !last.line.newline {
-        return Err(malformed(patch, "duplicate no-newline marker"));
-    }
-    last.line.newline = false;
-    Ok(())
-}
-
-/// Parse `@@ -<start>[,<count>] +<start>[,<count>] @@...` into
-/// `(old_start, old_count, new_start, new_count)`.  Absent counts
-/// default to 1; a zero start is only meaningful with a zero count
-/// (pure insertion / deletion anchor).
-fn parse_hunk_header(header: &[u8]) -> Option<(usize, usize, usize, usize)> {
+/// Parse `@@ -<start>[,<count>] +<start>[,<count>] @@...`.  Absent
+/// counts default to 1.
+fn parse_hunk_header(header: &[u8]) -> Option<Header> {
     let text = std::str::from_utf8(header).ok()?;
     let rest = text.strip_prefix("@@ -")?;
     let (old, rest) = rest.split_once(" +")?;
@@ -850,17 +730,12 @@ fn parse_hunk_header(header: &[u8]) -> Option<(usize, usize, usize, usize)> {
     }
     let (old_start, old_count) = parse_range(old)?;
     let (new_start, new_count) = parse_range(new)?;
-    if (old_count > 0 && old_start == 0) || (new_count > 0 && new_start == 0) {
-        return None;
-    }
-    // A hunk that neither removes nor adds anything (`@@ -0,0 +0,0 @@`)
-    // is a no-op git never emits; accepting it would let a fake
-    // zero-length hunk create or delete an empty file, slipping past
-    // the hunkless-section guard.
-    if old_count == 0 && new_count == 0 {
-        return None;
-    }
-    Some((old_start, old_count, new_start, new_count))
+    Some(Header {
+        old_start,
+        old_count,
+        new_start,
+        new_count,
+    })
 }
 
 fn parse_range(range: &str) -> Option<(usize, usize)> {
@@ -1246,8 +1121,6 @@ fn new_content(
     entry: &FileEntry<'_>,
     old: &[TextLine<'_>],
 ) -> Result<Vec<u8>, PatchError> {
-    // `parse_hunk_header` refuses a zero start with a count, as
-    // `assemble` asks.
     assemble(old, &entry.hunks).map_err(|refusal| match refusal {
         Refusal::Order => malformed(patch, "hunks overlap or are out of order"),
         Refusal::Mismatch => PatchError::ContextMismatch {
@@ -2136,6 +2009,71 @@ int b;
         .unwrap_err();
         assert_matches!(err, PatchError::Malformed { .. });
         assert!(!dir.child("empty.txt").path().exists());
+    }
+
+    #[test]
+    fn a_malformed_hunk_says_what_is_wrong() {
+        let dir = tree(&[("a.txt", "x\n")]);
+        let marker = "\\ No newline at end of file\n";
+        for (hunk, expected) in [
+            ("@@ -0,1 +1,1 @@\n-x\n+y\n", "invalid hunk header"),
+            ("@@ -1,1 +0,1 @@\n-x\n+y\n", "invalid hunk header"),
+            ("@@ -0,0 +0,0 @@\n", "invalid hunk header"),
+            ("@@ -1,2 +1,1 @@\n-x\n+y\n", "truncated hunk"),
+            (
+                "@@ -1,1 +1,1 @@\n-x\n\n",
+                "hunk line must start with ' ', '+', '-', or '\\'",
+            ),
+            (
+                "@@ -1,1 +1,1 @@\n-x\n*y\n",
+                "hunk line must start with ' ', '+', '-', or '\\'",
+            ),
+            (
+                "@@ -1,1 +1,1 @@\n-x\n-y\n",
+                "hunk line counts disagree with the header",
+            ),
+            (
+                "@@ -1,1 +1,1 @@\n-x\n x\n",
+                "hunk line counts disagree with the header",
+            ),
+            (
+                "@@ -1,1 +1,1 @@\n-x\n\\ garbage\n+y\n",
+                "invalid no-newline marker",
+            ),
+            (
+                "@@ -1,1 +1,1 @@\n-x\n+y\n\\ garbage\n",
+                "invalid no-newline marker",
+            ),
+            (
+                &format!("@@ -1,1 +1,1 @@\n{marker}-x\n+y\n"),
+                "misplaced no-newline marker",
+            ),
+            (
+                &format!("@@ -1,1 +1,1 @@\n-x\n{marker}{marker}+y\n"),
+                "duplicate no-newline marker",
+            ),
+        ] {
+            let err = apply(&dir, &format!("--- a/a.txt\n+++ b/a.txt\n{hunk}")).unwrap_err();
+            let PatchError::Malformed { detail, .. } = err else {
+                panic!("{hunk}: {err:?}")
+            };
+            assert_eq!(detail, expected, "{hunk}");
+        }
+    }
+
+    #[test]
+    fn a_crlf_patch_marks_a_missing_newline() {
+        let dir = tree(&[("a.txt", "old\r")]);
+        let patch = r"--- a/a.txt
++++ b/a.txt
+@@ -1,1 +1,1 @@
+-old
+\ No newline at end of file
++new
+\ No newline at end of file
+";
+        apply(&dir, &patch.replace('\n', "\r\n")).unwrap();
+        assert_eq!(read(&dir, "a.txt"), b"new\r");
     }
 
     #[test]
