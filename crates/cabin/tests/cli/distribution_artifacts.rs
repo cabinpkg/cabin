@@ -148,6 +148,33 @@ fn mangen_writes_root_and_subcommand_pages_to_output_dir() {
     }
 }
 
+/// A page refers to a subcommand as `cabin\-explain\-package(1)`.
+#[test]
+fn mangen_writes_every_page_a_page_refers_to() {
+    let dir = TempDir::new().unwrap();
+    let out = dir.path().join("man");
+    cabin()
+        .args(["mangen", "--output-dir"])
+        .arg(&out)
+        .assert()
+        .success();
+    let mut referred = std::collections::BTreeSet::new();
+    for page in fs::read_dir(&out).unwrap() {
+        let body = fs::read_to_string(page.unwrap().path()).unwrap();
+        referred.extend(
+            (body.lines().filter_map(|line| line.strip_suffix("(1)")))
+                .filter(|name| name.starts_with("cabin"))
+                .map(|name| name.replace('\\', "")),
+        );
+    }
+    assert!(referred.contains("cabin-explain-package"), "{referred:?}");
+    // `cabin help` prints the help of other commands and has none itself.
+    assert!(!referred.contains("cabin-help"), "{referred:?}");
+    for name in referred {
+        assert!(out.join(format!("{name}.1")).is_file(), "{name}");
+    }
+}
+
 #[test]
 fn mangen_root_page_mentions_known_subcommands() {
     let dir = TempDir::new().unwrap();
