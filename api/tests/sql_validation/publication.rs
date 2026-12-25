@@ -117,16 +117,22 @@ fn a_verified_revision_is_served_only_once_its_archive_is_placed() {
 }
 
 /// A verified revision whose upload is lost is rejected and refunded,
-/// only while it is unplaced and still the generation the pass listed.
+/// and its metadata dropped, only while it is unplaced and still the generation the pass listed.
 #[test]
 fn only_the_unplaced_generation_the_pass_listed_is_rejected() {
     let conn = migrated_connection();
     seed_scope_collision(&conn);
+    let metadata = r#"{"schema":1}"#;
+    conn.execute(
+        "UPDATE revisions SET metadata_json = ?1 WHERE revision = 'bb'",
+        [metadata],
+    )
+    .expect("set the metadata");
     let state = |conn: &Connection| {
         rows(
             conn,
             "SELECT r.verification, r.verification_reason, r.verified_at, r.rejected_at, \
-             u.stored_bytes FROM revisions r JOIN users u ON u.id = r.published_by \
+             r.metadata_json, u.stored_bytes FROM revisions r JOIN users u ON u.id = r.published_by \
              WHERE r.revision = 'bb'",
         )
     };
@@ -143,7 +149,7 @@ fn only_the_unplaced_generation_the_pass_listed_is_rejected() {
     assert_eq!(
         state(&conn),
         [format!(
-            r#"Text("rejected") | Text("publication_source_lost") | Null | Text({NOW:?}) | Integer(10)"#
+            r#"Text("rejected") | Text("publication_source_lost") | Null | Text({NOW:?}) | Text("{{}}") | Integer(10)"#
         )],
         "the 20 bytes are refunded from the seed's 30"
     );

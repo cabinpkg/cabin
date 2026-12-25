@@ -511,12 +511,14 @@ Server-side behavior is part of the contract:
   A publish whose archive file name, `<scope>-<name>-<version>-<revision>.zip`, exceeds 247 bytes
   is a `400` (`package name and version are too long`): a path component holds 255 bytes on the
   common filesystems, and `cabin vendor` stages a copy under that name with eight bytes added.
-- **Package metadata limit.**  The metadata documents of all of one package's revisions, in every
-  verification state, hold at most 2 MiB (2,097,152 bytes, as uploaded) together, for every quota
-  class.  A publish that would pass the limit is a `403` coded `quota_package_metadata`, and nothing
+- **Package metadata limit.**  The metadata documents of all of one package's pending and verified
+  revisions hold at most 2 MiB (2,097,152 bytes, as uploaded) together, for every quota class.  A
+  publish that would pass the limit is a `403` coded `quota_package_metadata`, and nothing
   is stored and no allowance is charged.  A revival's metadata takes the place of the revision's
   previous one.  A retry of an upload already recorded stores no metadata and is not refused.
-  Neither waiting nor yanking clears the refusal: a yanked or rejected revision keeps counting.
+  Yanking does not clear the refusal: a yanked revision keeps counting.  A rejected revision stops
+  counting, except that an upload whose archive never arrived counts until thirty days after the
+  registry released it.
 - **Upload allowances.**  A publish that would store a new archive is admitted only while the
   publisher's daily upload allowance, the registry's shared daily capacity, and the number of the
   publisher's uploads awaiting verification all have room; otherwise it is a `429` coded
@@ -750,7 +752,9 @@ single JSON object, `{"versions":[...]}`.  Each entry carries `name`, `version`,
 `checksum` (the canonical `sha256:<64 lowercase hex>` value, exactly as stored), the
 publisher's registry-native user id as `published_by`,
 `published_at`, and the stored canonical metadata document as `metadata` (`null` for a stored
-document that is not a JSON object the listing can carry).  Deterministic:
+document that is not a JSON object the listing can carry; `{}` for a rejected revision, whose
+document is dropped at once, or thirty days after the release of an upload whose archive never
+arrived).  Deterministic:
 ordered by name, then version, then revision.  A `pending` listing leaves out an upload whose
 archive is not stored yet.
 

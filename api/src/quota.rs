@@ -106,11 +106,13 @@ const OPERATOR: ClassQuotas = ClassQuotas {
     source_reads_per_day: 2_000,
 };
 
-/// The metadata bytes all of one package's revisions may hold together,
-/// whatever their state. The Worker composes the package document in its
-/// 128 MB from every verified revision's metadata, which took up to 18
-/// times the stored bytes in the worst case measured on a 64-bit host,
-/// not counting the database result and the finished document's copies.
+/// The metadata bytes all of one package's revisions may hold together.
+/// A rejected revision's are dropped, a released reservation's only with
+/// its upload id (`crate::upload::UPLOAD_ID_RETENTION`), since a resume
+/// needs them. The Worker composes the package document in its 128 MB
+/// from every verified revision's metadata, which took up to 18 times
+/// the stored bytes in the worst case measured on a 64-bit host, not
+/// counting the database result and the finished document's copies.
 /// One for every quota class, because the document has to be served
 /// whoever published it.
 pub const MAX_PACKAGE_METADATA_BYTES: u64 = 2 * 1024 * 1024;
@@ -327,7 +329,7 @@ pub const QUOTA_VERSIONS_DAILY: Denial = Denial {
     code: "quota_versions_daily",
     detail: "daily per-package version quota exhausted",
 };
-/// [`MAX_PACKAGE_METADATA_BYTES`]; waiting does not clear it.
+/// [`MAX_PACKAGE_METADATA_BYTES`]; served revisions never leave it.
 pub const QUOTA_PACKAGE_METADATA: Denial = Denial {
     status: 403,
     code: "quota_package_metadata",

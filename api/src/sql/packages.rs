@@ -110,10 +110,14 @@ statements! {
          AND published_at = ?6";
 
     /// Applies a `rejected` verdict (`?8` the time) under the same
-    /// generation guards.
+    /// generation guards. No document is made of a rejected revision's
+    /// metadata - a revival brings its own - so it is dropped, and with it
+    /// the revision's share of the package's metadata limit
+    /// (`crate::quota::MAX_PACKAGE_METADATA_BYTES`). The empty object
+    /// keeps the column JSON for [`REVERSE_DEPENDENCIES`].
     MARK_REVISION_REJECTED =
         "UPDATE revisions SET verification = 'rejected', verification_reason = ?1, \
-         verified_at = NULL, rejected_at = ?8 \
+         verified_at = NULL, rejected_at = ?8, metadata_json = '{}' \
          WHERE scope = ?2 AND name = ?3 AND version = ?4 AND revision = ?7 \
          AND verification = 'pending' AND checksum = ?5 AND published_at = ?6";
 
