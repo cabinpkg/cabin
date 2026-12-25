@@ -28,6 +28,61 @@ pub const PER_PASS: u8 = 10;
 /// its age (`sql::NOTIFICATION_DELIVERY_STATE`).
 pub const SENT_META_KEY: &str = "notifications_sent_at";
 
+/// The `meta` key of the [`Round`] the last completed pass left.
+pub const ROUND_META_KEY: &str = "notifications_round";
+
+/// The accounts mailed so far in a round. In a round each account with
+/// a mail to send gets one before any gets its next, and a round goes
+/// on from pass to pass. So how long an account waits for its turn
+/// depends on how many others have mails to send, those that join
+/// while it waits included, and not on how many mails they have.
+pub struct Round {
+    served: Vec<i64>,
+    /// It began in an earlier pass.
+    resumed: bool,
+    /// A round began and ended in this pass.
+    filling: bool,
+}
+
+impl Round {
+    /// The round a pass left as [`Round::served`]. Without one, or with
+    /// a value that is none, a new round begins.
+    pub fn resume(stored: Option<&str>) -> Self {
+        let served: Vec<i64> = stored
+            .and_then(|served| serde_json::from_str(served).ok())
+            .unwrap_or_default();
+        Round {
+            resumed: !served.is_empty(),
+            served,
+            filling: false,
+        }
+    }
+
+    /// The accounts the next claim passes over, as the JSON array
+    /// `sql::CLAIM_NOTIFICATION` takes.
+    pub fn served(&self) -> String {
+        serde_json::json!(self.served).to_string()
+    }
+
+    /// Ends the round, since no account outside it has a mail to send
+    /// now. `false` when it had served none: then no account has one.
+    pub fn end(&mut self) -> bool {
+        self.filling = !self.resumed;
+        self.resumed = false;
+        !std::mem::take(&mut self.served).is_empty()
+    }
+
+    /// Records a mail to `account`. Once a whole round fitted into the
+    /// pass, each account has had its turn there, and the oldest mails
+    /// fill the places left without a record. So a pass makes at most
+    /// two claims that find nothing before its last.
+    pub fn serve(&mut self, account: i64) {
+        if !self.filling {
+            self.served.push(account);
+        }
+    }
+}
+
 /// The `failure` of a send whose error carries no code.
 pub const UNKNOWN: &str = "unknown";
 
