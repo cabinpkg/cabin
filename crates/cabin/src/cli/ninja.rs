@@ -956,12 +956,7 @@ fn write_and_run(
 
     let mut ninja_cmd = std::process::Command::new(req.ninja);
     ninja_cmd.envs(ninja_env);
-    // Registry credentials (the registry token and the GitHub
-    // Actions OIDC request token) are Cabin's input, not the build
-    // backend's: scrub them so Ninja and every compile / wrapper
-    // command it spawns can never read them.
-    ninja_cmd.env_remove(cabin_env::CABIN_REGISTRY_TOKEN);
-    ninja_cmd.env_remove(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN);
+    without_credentials(&mut ninja_cmd);
     if let Some(jobs) = req.jobs {
         ninja_cmd.arg(ninja_jobs_arg(jobs));
     }
@@ -992,6 +987,47 @@ fn write_and_run(
         anyhow::bail!("ninja exited with {}", run.status);
     }
     Ok((build_started.elapsed(), collection_due))
+}
+
+/// Registry credentials (the registry token and the GitHub Actions
+/// OIDC request token) are Cabin's input, not the build backend's:
+/// scrub them so Ninja and every compile / wrapper command it spawns
+/// can never read them.
+fn without_credentials(command: &mut std::process::Command) -> &mut std::process::Command {
+    command
+        .env_remove(cabin_env::CABIN_REGISTRY_TOKEN)
+        .env_remove(cabin_env::ACTIONS_ID_TOKEN_REQUEST_TOKEN)
+}
+
+/// Runs a scan of the finished build again as Ninja did, and has it
+/// write the files it reads to `list`.
+pub(crate) fn rescan(
+    req: &NinjaInvocationRequest<'_>,
+    scan: &cabin_build::CompileAction,
+    list: &camino::Utf8Path,
+) -> std::io::Result<()> {
+    let dialect = req.plan_graph.dialect;
+    let scan = cabin_build::BuildAction::Compile(scan.clone());
+    let response = format!("{list}.rsp");
+    let (argv, contents) = cabin_driver::rescan_command(dialect, &scan, list.as_str(), &response)
+        .map_err(std::io::Error::other)?;
+    std::fs::write(&response, contents)?;
+    let mut command = std::process::Command::new(&argv[0]);
+    command.args(&argv[1..]);
+    let output = without_credentials(&mut command)
+        .envs(msvc_overlay(req))
+        .current_dir(cabin_build::layout::profile_dir(
+            req.build_dir,
+            &req.profile.name,
+        ))
+        .output()?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let text = [output.stdout, output.stderr].concat();
+    Err(std::io::Error::other(
+        String::from_utf8_lossy(&text).into_owned(),
+    ))
 }
 
 #[cfg(test)]

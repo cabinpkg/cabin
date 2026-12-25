@@ -9,7 +9,7 @@
 
 use std::fmt::Write as _;
 
-use cabin_build::LibraryExport;
+use cabin_build::{LibraryExport, ModuleFormat};
 use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::Error;
@@ -241,6 +241,17 @@ fn cmake_modules(config: &mut String, target: &str, modules: &[Interface]) {
         );
     }
     config.push_str("  )\n");
+    // CMake before 4.5 compiles the BMI with the C runtime of this target,
+    // which an imported one does not take from the variable by itself.
+    if matches!(modules, [m, ..] if matches!(m.compiler, ModuleFormat::Msvc | ModuleFormat::ClangCl))
+    {
+        let _ = writeln!(
+            config,
+            "  if(DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)\n    \
+             set_property(TARGET {target} PROPERTY MSVC_RUNTIME_LIBRARY \"${{CMAKE_MSVC_RUNTIME_LIBRARY}}\")\n  \
+             endif()"
+        );
+    }
     for module in modules {
         let _ = writeln!(
             config,
@@ -259,15 +270,33 @@ fn cmake_modules(config: &mut String, target: &str, modules: &[Interface]) {
     }
 }
 
-fn cmake_module_tools(config: &mut String, package: &str, (id, version): (&str, u8)) {
+fn cmake_module_tools(config: &mut String, package: &str, format: ModuleFormat) {
+    // CMake's own requirements for scanning with each compiler, which a
+    // proof could only repeat. It calls `clang-cl` "Clang" with the
+    // command line of MSVC.
+    let (cmake, id, version, driver, name) = match format {
+        ModuleFormat::Gcc => ("3.28", "GNU", "14", "GNU", "GCC 14"),
+        ModuleFormat::Clang => ("3.28", "Clang", "16", "GNU", "LLVM Clang 16"),
+        ModuleFormat::Msvc => ("3.28", "MSVC", "19.34", "MSVC", "MSVC 19.34"),
+        ModuleFormat::ClangCl => ("4.4", "Clang", "19.1", "MSVC", "clang-cl 19.1"),
+    };
+    let scanner = if id == "Clang" {
+        "\n   OR NOT CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS"
+    } else {
+        ""
+    };
+    let also = if id == "Clang" {
+        " It requires clang-scan-deps."
+    } else {
+        ""
+    };
     let _ = writeln!(
         config,
-        r#"if(CMAKE_VERSION VERSION_LESS 3.28 OR NOT CMAKE_GENERATOR MATCHES "^Ninja( Multi-Config)?$"
+        r#"if(CMAKE_VERSION VERSION_LESS {cmake} OR NOT CMAKE_GENERATOR MATCHES "^Ninja( Multi-Config)?$"
    OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "{id}" OR CMAKE_CXX_COMPILER_VERSION VERSION_LESS {version}
-   OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC"
-   OR (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT CMAKE_CXX_COMPILER_CLANG_SCAN_DEPS))
+   OR NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "{driver}"{scanner})
   set({package}_FOUND FALSE)
-  set({package}_NOT_FOUND_MESSAGE "{package} exports C++ modules. Use CMake 3.28 or newer, Ninja or Ninja Multi-Config, and {id} C++ {version} or newer with module scanning enabled. Clang requires clang-scan-deps.")
+  set({package}_NOT_FOUND_MESSAGE "{package} exports C++ modules. Use CMake {cmake} or newer, Ninja or Ninja Multi-Config, and {name} or newer with module scanning enabled.{also}")
   return()
 endif()
 cmake_policy(GET CMP0155 _cabin_scan)

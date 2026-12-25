@@ -35,6 +35,7 @@ cabin-config = { workspace = true }
 cabin-core = { workspace = true }
 cabin-credentials = { workspace = true }
 cabin-diagnostics = { workspace = true }
+cabin-driver = { workspace = true }
 cabin-env = { workspace = true }
 cabin-explain = { workspace = true }
 cabin-feature = { workspace = true }

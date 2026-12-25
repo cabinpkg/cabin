@@ -2,9 +2,9 @@
 //! Only planned inputs can become installation sources. A compiler
 //! report is evidence about names and prerequisites, never a copy list.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use cabin_build::{BuildAction, CompileAction, LibraryExport, ModuleExport};
+use cabin_build::{BuildAction, CompileAction, LibraryExport, ModuleExport, ModuleFormat};
 use cabin_core::CxxStandard;
 use camino::Utf8Path;
 use vstd::prelude::verus_verify;
@@ -27,7 +27,7 @@ pub(crate) struct Interface {
     pub options: Vec<String>,
     pub includes: Vec<String>,
     pub standard: CxxStandard,
-    pub compiler: (&'static str, u8),
+    pub compiler: ModuleFormat,
 }
 
 fn refused(name: &str, reason: impl Into<String>) -> Error {
@@ -118,33 +118,109 @@ fn location(
     Ok(destination)
 }
 
-/// A missing source entry can indicate a truncated or placeholder
-/// depfile. Such a list cannot justify copying only public inputs.
-fn check_depfile(
+/// Runs a scan again without Ninja and has it write its inputs to the
+/// file. Ninja deletes the depfile of `clang-cl`, and its record of what
+/// `cl` prints leaves out every path that names `Program Files`.
+pub type Rescan<'a> = &'a dyn Fn(&CompileAction, &Utf8Path) -> std::io::Result<()>;
+
+/// What `cl /sourceDependencies` writes.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct SourceDependencies {
+    data: Dependencies,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Dependencies {
+    source: PathBuf,
+    includes: Vec<PathBuf>,
+}
+
+/// `cl` lists its inputs in lower case. Give those below one of `roots`
+/// that root's spelling, by which a link inside it is found. Verus models
+/// neither path components nor Unicode case: this assumes that `cl` folds
+/// case as Rust does. If it does not, a link that leads out of the package
+/// is missed, and its target passes for a system header. Without a link
+/// the canonical path decides.
+fn respelled<'a>(path: PathBuf, mut roots: impl Iterator<Item = &'a Path>) -> PathBuf {
+    let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+    let folded = lower(&path);
+    roots
+        .find_map(|root| Some(root.join(folded.strip_prefix(lower(root)).ok()?)))
+        .unwrap_or(path)
+}
+
+/// The files a scan read, its source among them. They come from another
+/// process through a file, so no proof covers that the list is complete:
+/// the installation test on Windows has `cl` and `clang-cl` report a
+/// private header.
+fn scan_inputs(
     name: &str,
-    depfile: &Path,
-    classify: impl Fn(&Path) -> Result<Input, Error>,
-) -> Result<(), Error> {
-    let mut dependencies = io_at(depfile, cabin_ninja::depfile::read_prerequisites(depfile))?;
+    scan: &CompileAction,
+    roots: &HeaderRoots<'_>,
+    rescan: Rescan<'_>,
+) -> Result<Vec<PathBuf>, Error> {
+    let depfile = scan
+        .depfile
+        .as_ref()
+        .ok_or_else(|| refused(name, "missing scan depfile"))?;
+    let format = scan.modules.as_ref().map(|modules| modules.format);
+    if matches!(format, Some(ModuleFormat::Msvc | ModuleFormat::ClangCl)) {
+        rescan(scan, depfile)
+            .map_err(|error| refused(name, format!("cannot list the files it reads: {error}")))?;
+    }
+    let depfile = depfile.as_std_path();
+    if matches!(format, Some(ModuleFormat::Msvc)) {
+        let text = io_at(depfile, std::fs::read(depfile))?;
+        let read: SourceDependencies = io_at(
+            depfile,
+            serde_json::from_slice(&text).map_err(std::io::Error::from),
+        )?;
+        let args = &scan.arguments;
+        let dirs = args.include_dirs.iter().chain(&args.system_include_dirs);
+        let inputs = std::iter::once(read.data.source).chain(read.data.includes);
+        return Ok(inputs
+            .map(|input| {
+                let dirs = dirs.clone().map(|dir| dir.as_std_path());
+                respelled(
+                    input,
+                    roots.project.iter().map(|(root, _)| *root).chain(dirs),
+                )
+            })
+            .collect());
+    }
+    let mut inputs = io_at(depfile, cabin_ninja::depfile::read_prerequisites(depfile))?;
     // Cabin's own option names this empty file, and no input of the package
     // is listed by a bare name.
-    dependencies.retain(|dependency| dependency != cabin_build::layout::EMPTY_HEADER.as_bytes());
-    let mut observed = Vec::with_capacity(dependencies.len());
-    for dependency in &dependencies {
-        let text = std::str::from_utf8(dependency)
-            .map_err(|_| refused(name, "a header path is not UTF-8"))?;
-        observed.push(classify(Path::new(text))?);
-    }
+    inputs.retain(|input| input != cabin_build::layout::EMPTY_HEADER.as_bytes());
+    let text = inputs.into_iter().map(String::from_utf8);
+    text.map(|text| text.map(PathBuf::from))
+        .collect::<Result<_, _>>()
+        .map_err(|_| refused(name, "a header path is not UTF-8"))
+}
+
+/// A missing source entry can indicate a truncated or placeholder
+/// depfile. Such a list cannot justify copying only public inputs.
+fn check_inputs(
+    name: &str,
+    source: &Utf8Path,
+    inputs: &[PathBuf],
+    classify: impl Fn(&Path) -> Result<Input, Error>,
+) -> Result<(), Error> {
+    let observed = inputs
+        .iter()
+        .map(|input| classify(input))
+        .collect::<Result<Vec<_>, _>>()?;
     requirements::check_inputs(&observed).map_err(|missing| {
         let reason = match missing {
-            requirements::Missing::Source => format!(
-                "the scan dependency list `{}` omits its source",
-                depfile.display()
-            ),
+            requirements::Missing::Source => {
+                format!("the dependency list of the scan of `{source}` omits its source")
+            }
             requirements::Missing::Private(i) => format!(
                 "`{}` is a private input, put it in a public include directory under a header \
                  name such as `.h` or `.hpp`",
-                String::from_utf8_lossy(&dependencies[i])
+                inputs[i].display()
             ),
         };
         refused(name, reason)
@@ -161,15 +237,13 @@ impl Files {
         scan: &CompileAction,
         roots: &HeaderRoots<'_>,
         provider: &ModuleExport,
+        rescan: Rescan<'_>,
         public: impl Fn(&Path) -> bool,
     ) -> Result<(), Error> {
-        let path = scan
-            .depfile
-            .as_ref()
-            .ok_or_else(|| refused(name, "missing scan depfile"))?;
+        let inputs = scan_inputs(name, scan, roots, rescan)?;
         let source_path = scan.source.as_std_path();
         let planned = io_at(source_path, cabin_fs::canonicalize(source_path))?;
-        check_depfile(name, path.as_std_path(), |path| {
+        check_inputs(name, &scan.source, &inputs, |path| {
             let input = io_at(path, cabin_fs::canonicalize(path))?;
             let under = |root: &Path| path.starts_with(root) || input.starts_with(root);
             let header = self.headers.get(path).or_else(|| self.headers.get(&input));
@@ -211,6 +285,7 @@ impl Files {
         entry: Option<&requirements::Candidate<'_>>,
         export: &LibraryExport,
         roots: &HeaderRoots<'_>,
+        rescan: Rescan<'_>,
     ) -> Result<Vec<String>, Error> {
         let dirs: Vec<_> = match entry {
             Some(entry) => entry
@@ -232,7 +307,7 @@ impl Files {
             requirements::exposed(&declared, &searched)
         };
         if let Some(entry) = entry {
-            self.check_headers(name, entry.scan, roots, entry.provider, public)?;
+            self.check_headers(name, entry.scan, roots, entry.provider, rescan, public)?;
         }
         let mut includes = vec![None; dirs.len()];
         for header in self.headers.iter().filter(|header| public(header)) {
@@ -272,6 +347,7 @@ pub fn collect<'a>(
     actions: &[BuildAction],
     roots: &[(&Path, String)],
     files: &mut Files,
+    rescan: Rescan<'_>,
 ) -> Result<Vec<Library<'a>>, Error> {
     // Use the same SDK identities for all providers, regardless of the
     // order in which a particular source searches those directories.
@@ -313,7 +389,8 @@ pub fn collect<'a>(
             let provider = binding.entry.provider;
             let name = &binding.entry.module.name;
             let path = location(name, Some(provider), &scan.source, None)?;
-            let includes = files.module_headers(name, Some(binding.entry), export, &roots)?;
+            let includes =
+                files.module_headers(name, Some(binding.entry), export, &roots, rescan)?;
             place(&mut files.paths, path.clone(), scan.source.as_std_path())?;
             library.modules.push(Interface {
                 name: name.clone(),
@@ -330,7 +407,8 @@ pub fn collect<'a>(
     // for each direct header across all of their search paths.
     if requirements::compiler(&libraries).is_some() {
         for library in &mut libraries {
-            library.includes = files.module_headers(library.name, None, library.export, &roots)?;
+            library.includes =
+                files.module_headers(library.name, None, library.export, &roots, rescan)?;
         }
     }
     Ok(libraries)
@@ -338,29 +416,36 @@ pub fn collect<'a>(
 
 #[cfg(test)]
 mod tests {
-    use assert_fs::prelude::*;
-
     use super::links::{File, Link, link};
     use super::requirements::{Field, Input, object_macro, representable};
 
     #[test]
-    fn a_depfile_must_name_its_source() {
-        let dir = assert_fs::TempDir::new().unwrap();
-        let file = dir.child("unit.d");
-        let classify = |path: &std::path::Path| {
-            Ok(if path == std::path::Path::new("api.cppm") {
-                Input::Source
-            } else {
-                Input::Header
+    fn a_path_in_lower_case_takes_the_spelling_of_its_root() {
+        let roots = ["/Users/o'x/Pkg", "/sdk"].map(std::path::Path::new);
+        let respelled = |path: &str| super::respelled(path.into(), roots.into_iter());
+        let inside = respelled("/users/o'x/pkg/src/a.hpp");
+        assert_eq!(inside, std::path::Path::new("/Users/o'x/Pkg/src/a.hpp"));
+        let beside = "/users/o'x/pkg2/a.hpp";
+        assert_eq!(respelled(beside), std::path::Path::new(beside));
+    }
+
+    #[test]
+    fn the_inputs_of_a_scan_must_name_its_source() {
+        let check = |inputs: &[&str]| {
+            let inputs: Vec<_> = inputs.iter().map(std::path::PathBuf::from).collect();
+            super::check_inputs("api", "api.cppm".into(), &inputs, |path| {
+                Ok(if path == std::path::Path::new("api.cppm") {
+                    Input::Source
+                } else {
+                    Input::Header
+                })
             })
         };
-        for data in ["unit.ddi:\n", "unit.ddi: detail.h\n"] {
-            file.write_str(data).unwrap();
-            let error = super::check_depfile("api", file.path(), classify).unwrap_err();
+        for inputs in [&[][..], &["detail.h"]] {
+            let error = check(inputs).unwrap_err();
             assert!(error.to_string().contains("omits its source"));
         }
-        file.write_str("unit.ddi: detail.h api.cppm\n").unwrap();
-        super::check_depfile("api", file.path(), classify).unwrap();
+        check(&["detail.h", "api.cppm"]).unwrap();
     }
 
     #[test]

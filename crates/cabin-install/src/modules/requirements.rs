@@ -2,7 +2,7 @@
 
 #[cfg(verus_only)]
 use cabin_build::CompileMode;
-use cabin_build::{BuildAction, CompileAction, CompileArguments, ModuleExport};
+use cabin_build::{BuildAction, CompileAction, CompileArguments, ModuleExport, ModuleFormat};
 #[cfg(verus_only)]
 use cabin_core::language_standard::cxx_place;
 use cabin_core::{CxxStandard, LanguageStandard};
@@ -148,38 +148,26 @@ pub(super) fn destination(owner: Option<&str>, kind: &str, relative: &str, safe:
     Some(to)
 }
 
-pub(super) open spec fn allowed(c: CompileAction) -> Option<(CxxStandard, (&'static str, u8))> {
+pub(super) open spec fn allowed(c: CompileAction) -> Option<(CxxStandard, ModuleFormat)> {
     match (c.modules, c.standard) {
-        (Some(m), LanguageStandard::Cxx(s)) if !c.clang_cl && c.pch.is_none()
+        (Some(m), LanguageStandard::Cxx(s)) if c.pch.is_none()
             && c.arguments.instruction_sets@.len() == 0
             && cabin_build::layout::only_empty_header(c.arguments.provider_flags@)
-            && c.arguments.extra_flags@.len() == 0 => {
-                if m.format is Gcc { Some((s, ("GNU", 14u8))) }
-                else if m.format is Clang { Some((s, ("Clang", 16u8))) }
-                else { None }
-            },
+            && c.arguments.extra_flags@.len() == 0 => Some((s, m.format)),
         _ => None,
     }
 }
 
 /// Only structured compile requirements have a relocatable representation.
 fn settings(c: &CompileAction)
-    -> (result: Option<(CxxStandard, (&'static str, u8))>)
+    -> (result: Option<(CxxStandard, ModuleFormat)>)
     ensures result == allowed(*c),
 {
     match (&c.modules, c.standard) {
-        (Some(m), LanguageStandard::Cxx(s)) if !c.clang_cl && c.pch.is_none()
+        (Some(m), LanguageStandard::Cxx(s)) if c.pch.is_none()
             && c.arguments.instruction_sets.is_empty()
             && cabin_build::layout::names_only_empty_header(&c.arguments.provider_flags)
-            && c.arguments.extra_flags.is_empty() => {
-                if matches!(m.format, cabin_build::ModuleFormat::Gcc) {
-                    Some((s, ("GNU", 14)))
-                } else if matches!(m.format, cabin_build::ModuleFormat::Clang) {
-                    Some((s, ("Clang", 16)))
-                } else {
-                    None
-                }
-            },
+            && c.arguments.extra_flags.is_empty() => Some((s, m.format)),
         _ => None,
     }
 }
@@ -260,7 +248,7 @@ pub(crate) fn consumer_properties(
 
 /// One plan selects one C++ compiler for all its libraries. Apply the
 /// consumer's module tool requirements only if it exports an interface.
-pub(crate) fn compiler(libraries: &[Library<'_>]) -> (result: Option<(&'static str, u8)>)
+pub(crate) fn compiler(libraries: &[Library<'_>]) -> (result: Option<ModuleFormat>)
     ensures match result {
         None => forall|i: int| 0 <= i < libraries.len() ==>
             (#[trigger] libraries@[i].modules@).len() == 0,
@@ -519,7 +507,7 @@ fn missing<'a>(modules: &'a [Candidate<'_>]) -> (missing: Option<(&'a str, &'a s
 pub(super) struct Binding<'a> {
     pub entry: &'a Candidate<'a>,
     pub standard: CxxStandard,
-    pub compiler: (&'static str, u8),
+    pub compiler: ModuleFormat,
 }
 
 pub(super) open spec fn unique_name(modules: Seq<Candidate>, i: int) -> bool {
