@@ -111,8 +111,8 @@ dev dependencies and unrelated workspace members unless you select those package
 
 ## Several projects in one directory
 
-On main, `--sync <PATH>` adds the project of another `cabin.toml` to the same vendor directory.
-Repeat the flag for more projects:
+On main, `-s <PATH>` or `--sync <PATH>` adds the project of another `cabin.toml` to the same vendor
+directory.  Repeat the flag for more projects:
 
 ```sh
 cabin vendor --sync ../tools/cabin.toml ../third-party

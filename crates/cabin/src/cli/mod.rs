@@ -1802,6 +1802,7 @@ mod tests {
                     Some("force") => 'f',
                     Some("manifest-path") => 'm',
                     Some("release") => 'r',
+                    Some("sync") => 's',
                     _ => continue,
                 };
                 let (command, arg_name) = (command.get_name(), arg.get_id());
@@ -1809,7 +1810,7 @@ mod tests {
                 found.insert(short);
             }
         }
-        assert_eq!(found.len(), 5);
+        assert_eq!(found.len(), 6);
     }
 
     // -------------------------------------------------------------
