@@ -1198,10 +1198,7 @@ fn with_detail(base: String, detail: Option<&String>) -> String {
 /// token-permission wording for registries that answer without an
 /// envelope.
 fn forbidden_message(origin: &str, detail: Option<&String>) -> String {
-    let reason = detail.map_or(
-        "the stored token does not have the required scope",
-        String::as_str,
-    );
+    let reason = detail.map_or("the token does not have the required scope", String::as_str);
     format!("registry API `{origin}` refused the request: {reason}")
 }
 
@@ -1241,13 +1238,13 @@ pub enum RegistryApiError {
 
     #[error(
         "authentication required by registry API `{origin}`; run `cabin login --index-url <URL>` \
-         to store a token for this registry"
+         to store a token for this registry, or unlock the system keychain if it holds one"
     )]
     AuthRequired { origin: String },
 
     #[error(
-        "registry API `{origin}` rejected the stored token (revoked or expired); re-run `cabin \
-         login --index-url <URL>` for this registry"
+        "registry API `{origin}` rejected the token (revoked or expired); run `cabin login \
+         --index-url <URL>` for this registry, or replace `CABIN_REGISTRY_TOKEN` if it is set"
     )]
     TokenRejected { origin: String },
 
@@ -1973,7 +1970,7 @@ mod tests {
         }
         assert!(
             err.to_string()
-                .contains("the stored token does not have the required scope"),
+                .contains("the token does not have the required scope"),
             "{err}"
         );
     }

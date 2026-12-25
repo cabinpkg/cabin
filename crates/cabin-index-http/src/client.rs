@@ -236,7 +236,7 @@ impl HttpClient {
             }),
             // Auth statuses are mapped on whether *this request*
             // carried a token: a 401 without one means the registry
-            // wants a login, a 401 despite one means the stored token
+            // wants a login, a 401 despite one means the token
             // is no longer valid, and a 403 despite one means the
             // token is valid but lacks the scope the route requires.
             // A tokenless 403 is *not* the protocol's missing-scope
@@ -837,7 +837,7 @@ mod tests {
                     "message must explain the rejection: {message}"
                 );
                 assert!(
-                    message.contains("re-run `cabin login"),
+                    message.contains("run `cabin login"),
                     "message must advise re-running cabin login: {message}"
                 );
                 assert!(

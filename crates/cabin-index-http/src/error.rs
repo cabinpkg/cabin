@@ -26,13 +26,13 @@ pub enum IndexHttpError {
 
     #[error(
         "authentication required by registry `{origin}`; run `cabin login --index-url {origin}` \
-         to store a token"
+         to store a token, or unlock the system keychain if it holds one"
     )]
     AuthRequired { origin: String },
 
     #[error(
-        "registry `{origin}` rejected the stored token (revoked or expired); re-run `cabin login \
-         --index-url {origin}`"
+        "registry `{origin}` rejected the token (revoked or expired); run `cabin login --index-url \
+         {origin}`, or replace `CABIN_REGISTRY_TOKEN` if it is set"
     )]
     TokenRejected { origin: String },
 
@@ -44,10 +44,7 @@ pub enum IndexHttpError {
     )]
     PrivateAlpha { origin: String },
 
-    #[error(
-        "registry `{origin}` refused the request: the stored token does not have the required \
-         scope"
-    )]
+    #[error("registry `{origin}` refused the request: the token does not have the required scope")]
     MissingScope { origin: String },
 
     #[error("{}", with_retry(
