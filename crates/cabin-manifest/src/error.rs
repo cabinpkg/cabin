@@ -90,9 +90,9 @@ pub enum ManifestError {
     Display(#[from] cabin_core::display::DisplayError),
 
     #[error(
-        "invalid `[workspace.package] repository`: expected a URL that `[package] repository` accepts"
+        "invalid `[workspace.package] {field}`: expected a value that `[package] {field}` accepts"
     )]
-    WorkspaceRepository,
+    WorkspaceDisplay { field: &'static str },
 
     #[error(
         "unknown target type {value:?} for target {target:?} (expected one of: {})",

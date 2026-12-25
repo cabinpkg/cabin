@@ -11,7 +11,9 @@ use std::marker::PhantomData;
 use camino::Utf8PathBuf;
 
 use serde::Deserialize;
-use serde::de::{Deserializer, MapAccess, Visitor, value::MapAccessDeserializer};
+use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
+use serde::de::{Deserializer, IntoDeserializer, MapAccess, SeqAccess, Visitor};
+use toml::Spanned;
 use vstd::prelude::verus_verify;
 
 #[derive(Debug, Deserialize)]
@@ -261,19 +263,19 @@ pub(crate) struct RawPackage {
     #[serde(default)]
     pub(crate) include: Vec<String>,
     #[serde(default)]
-    pub(crate) description: Option<String>,
+    pub(crate) description: Option<RawInheritable>,
     #[serde(default)]
     pub(crate) repository: Option<RawInheritable>,
     #[serde(default)]
-    pub(crate) homepage: Option<String>,
+    pub(crate) homepage: Option<RawInheritable>,
     #[serde(default)]
-    pub(crate) documentation: Option<String>,
+    pub(crate) documentation: Option<RawInheritable>,
     #[serde(default)]
     pub(crate) readme: Option<String>,
     #[serde(default, rename = "license-file")]
     pub(crate) license_file: Option<String>,
     #[serde(default)]
-    pub(crate) keywords: Vec<String>,
+    pub(crate) keywords: Option<RawInheritable<Vec<String>>>,
 }
 
 /// `[package.upstream]` table.  Field values are validated by
@@ -644,58 +646,88 @@ impl<'de> Deserialize<'de> for RawStandardField {
     }
 }
 
-/// A string `[package]` field, or `{ workspace = true }` to take the
-/// `[workspace.package]` value.
+/// The value of a `[package]` field, a string or a list of strings, or
+/// `{ workspace = true }` to take the `[workspace.package]` value.
 #[derive(Debug)]
 #[verus_verify]
-pub(crate) enum RawInheritable {
-    Value(String),
+pub(crate) enum RawInheritable<T = String> {
+    Value(T),
     Workspace,
 }
 
-// Hand-rolled for the same reason as [`RawStandardField`].
 impl<'de> Deserialize<'de> for RawInheritable {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct RawInheritableVisitor;
-
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Marker {
-            workspace: bool,
-        }
-
-        impl<'de> Visitor<'de> for RawInheritableVisitor {
-            type Value = RawInheritable;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a string or `{ workspace = true }`")
-            }
-
-            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                Ok(RawInheritable::Value(v.to_owned()))
-            }
-
-            fn visit_map<M>(self, map: M) -> Result<Self::Value, M::Error>
-            where
-                M: MapAccess<'de>,
-            {
-                let marker = Marker::deserialize(MapAccessDeserializer::new(map))?;
-                if marker.workspace {
-                    Ok(RawInheritable::Workspace)
-                } else {
-                    Err(serde::de::Error::custom("`workspace` cannot be false"))
-                }
-            }
-        }
-
-        deserializer.deserialize_any(RawInheritableVisitor)
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        inheritable(deserializer, "a string or `{ workspace = true }`")
     }
+}
+
+impl<'de> Deserialize<'de> for RawInheritable<Vec<String>> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        inheritable(
+            deserializer,
+            "an array of strings or `{ workspace = true }`",
+        )
+    }
+}
+
+// Hand-rolled for the same reason as [`RawStandardField`].
+fn inheritable<'de, T, D>(
+    deserializer: D,
+    expecting: &'static str,
+) -> Result<RawInheritable<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    struct InheritableVisitor<T> {
+        expecting: &'static str,
+        value: PhantomData<T>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Marker {
+        workspace: bool,
+    }
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for InheritableVisitor<T> {
+        type Value = RawInheritable<T>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.expecting)
+        }
+
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            T::deserialize(v.into_deserializer()).map(RawInheritable::Value)
+        }
+
+        fn visit_seq<S>(self, seq: S) -> Result<Self::Value, S::Error>
+        where
+            S: SeqAccess<'de>,
+        {
+            T::deserialize(SeqAccessDeserializer::new(seq)).map(RawInheritable::Value)
+        }
+
+        fn visit_map<M>(self, map: M) -> Result<Self::Value, M::Error>
+        where
+            M: MapAccess<'de>,
+        {
+            let marker = Marker::deserialize(MapAccessDeserializer::new(map))?;
+            if marker.workspace {
+                Ok(RawInheritable::Workspace)
+            } else {
+                Err(serde::de::Error::custom("`workspace` cannot be false"))
+            }
+        }
+    }
+
+    deserializer.deserialize_any(InheritableVisitor {
+        expecting,
+        value: PhantomData,
+    })
 }
 
 /// The `[workspace.package]` table: values that `[package]` fields
@@ -704,11 +736,19 @@ impl<'de> Deserialize<'de> for RawInheritable {
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawWorkspacePackage {
     #[serde(default)]
-    pub(crate) version: Option<String>,
+    pub(crate) version: Option<Spanned<String>>,
     #[serde(default)]
-    pub(crate) license: Option<String>,
+    pub(crate) license: Option<Spanned<String>>,
     #[serde(default)]
-    pub(crate) repository: Option<String>,
+    pub(crate) description: Option<Spanned<String>>,
+    #[serde(default)]
+    pub(crate) repository: Option<Spanned<String>>,
+    #[serde(default)]
+    pub(crate) homepage: Option<Spanned<String>>,
+    #[serde(default)]
+    pub(crate) documentation: Option<Spanned<String>>,
+    #[serde(default)]
+    pub(crate) keywords: Option<Spanned<Vec<String>>>,
 }
 
 #[derive(Debug, Deserialize)]

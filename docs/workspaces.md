@@ -108,8 +108,9 @@ cxx-standard = { workspace = true }
 
 ### Workspace package fields
 
-`[workspace.package]` holds a `version`, a `license`, and a `repository` that the packages of a
-workspace can share:
+`[workspace.package]` holds the fields that the packages of a workspace can share: `version`,
+`license`, `description`, `repository`, `homepage`, `documentation`, and `keywords`.  `readme` and
+`license-file` name files of one package, so each package declares its own.
 
 ```toml
 # Workspace root

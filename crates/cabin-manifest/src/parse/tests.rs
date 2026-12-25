@@ -1687,6 +1687,17 @@ fn an_invalid_shared_package_field_names_its_table() {
             "repository = \"http://example.org/code\"",
             "invalid `[workspace.package] repository`",
         ),
+        (
+            "description = \"\"",
+            "invalid `[workspace.package] description`",
+        ),
+        (
+            "keywords = [\"two words\"]",
+            "invalid `[workspace.package] keywords`",
+        ),
+        // Each names a file of one package.
+        ("readme = \"README.md\"", "failed to parse cabin.toml"),
+        ("license-file = \"LICENSE\"", "failed to parse cabin.toml"),
     ] {
         let err = parse_manifest_str(&format!("[workspace.package]\n{field}\n")).unwrap_err();
         assert!(err.to_string().starts_with(message), "{err}");
@@ -1754,10 +1765,19 @@ fn package_field_markers_take_only_workspace_true() {
     for bad in [
         "version = { workspace = false }",
         "version = { workspace = true, value = \"1.0.0\" }",
-        "version = 1",
         "version = {}",
     ] {
         assert_matches!(package(bad).unwrap_err(), ManifestError::Toml(_), "{bad}");
+    }
+    for (bad, expected) in [
+        ("version = 1", "expected a string or `{ workspace = true }`"),
+        (
+            "keywords = 1",
+            "expected an array of strings or `{ workspace = true }`",
+        ),
+    ] {
+        let err = package(bad).unwrap_err().to_string();
+        assert!(err.contains(expected), "{err}");
     }
 }
 

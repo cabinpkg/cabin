@@ -2217,22 +2217,28 @@ pub struct Package {
     /// this.
     #[serde(skip)]
     pub inherited: InheritedPackageFields,
-    /// How `[workspace.package]` spells a `repository` this package
-    /// takes from it, where [`Self::display`] has the normalized URL.
-    /// The archived manifest gets this spelling, as it keeps the one of
-    /// a package that declares the URL itself.
+    /// [`WorkspacePackage::spelling`] of the workspace this package
+    /// inherits a field from.  The archived manifest gets these
+    /// spellings, as it keeps those of a package that declares the
+    /// fields itself.
     #[serde(skip)]
-    pub repository_spelling: Option<String>,
+    pub shared_spelling: BTreeMap<&'static str, String>,
 }
 
 /// The `[package]` fields written `<field> = { workspace = true }`.
 /// While one is set, the matching [`Package`] field is a placeholder.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+// Independent marks, one for each field that can be shared.
+#[allow(clippy::struct_excessive_bools)]
 #[verus_verify]
 pub struct InheritedPackageFields {
     pub version: bool,
     pub license: bool,
+    pub description: bool,
     pub repository: bool,
+    pub homepage: bool,
+    pub documentation: bool,
+    pub keywords: bool,
 }
 
 verus! {
@@ -2242,19 +2248,38 @@ fn marker_field(
     language: &LanguageStandardSettings,
 ) -> (field: Option<&'static str>)
     ensures
-        field is Some <==> inherited.version || inherited.license || inherited.repository
-            || language.has_marker(),
-        inherited.version ==> field == Some("version"),
-        !inherited.version && inherited.license ==> field == Some("license"),
-        !inherited.version && !inherited.license && inherited.repository
-            ==> field == Some("repository"),
+        if inherited.version {
+            field == Some("version")
+        } else if inherited.license {
+            field == Some("license")
+        } else if inherited.description {
+            field == Some("description")
+        } else if inherited.repository {
+            field == Some("repository")
+        } else if inherited.homepage {
+            field == Some("homepage")
+        } else if inherited.documentation {
+            field == Some("documentation")
+        } else if inherited.keywords {
+            field == Some("keywords")
+        } else {
+            field is Some <==> language.has_marker()
+        },
 {
     if inherited.version {
         Some("version")
     } else if inherited.license {
         Some("license")
+    } else if inherited.description {
+        Some("description")
     } else if inherited.repository {
         Some("repository")
+    } else if inherited.homepage {
+        Some("homepage")
+    } else if inherited.documentation {
+        Some("documentation")
+    } else if inherited.keywords {
+        Some("keywords")
     } else {
         language.workspace_marker_field()
     }
@@ -2267,12 +2292,12 @@ fn marker_field(
 pub struct WorkspacePackage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<semver::Version>,
-    /// The normalized URL.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub repository: Option<String>,
-    /// `repository` as the manifest spells it.
+    /// The checked fields, with normalized URLs.  It never names files.
+    #[serde(flatten)]
+    pub display: crate::PackageDisplay,
+    /// The TOML source of the value of each declared field.
     #[serde(skip)]
-    pub repository_spelling: Option<String>,
+    pub spelling: BTreeMap<&'static str, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub license: Option<crate::LicenseExpression>,
 }
@@ -2364,7 +2389,7 @@ impl Package {
             display: crate::PackageDisplay::default(),
             include: Vec::new(),
             inherited: InheritedPackageFields::default(),
-            repository_spelling: None,
+            shared_spelling: BTreeMap::new(),
         })
     }
 

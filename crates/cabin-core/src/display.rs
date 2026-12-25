@@ -45,6 +45,18 @@ pub enum DisplayError {
     Keywords,
 }
 
+impl DisplayError {
+    /// The `[package]` field that is invalid.
+    #[must_use]
+    pub fn field(&self) -> &'static str {
+        match self {
+            Self::Description => "description",
+            Self::Url { field } | Self::File { field } => field,
+            Self::Keywords => "keywords",
+        }
+    }
+}
+
 impl PackageDisplay {
     /// Normalize public links and check the declarations. File paths follow
     /// the rules of `[package] include`. Archive membership is checked later.
