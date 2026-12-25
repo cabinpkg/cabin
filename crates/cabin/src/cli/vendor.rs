@@ -61,6 +61,7 @@ pub(crate) struct VendorArgs {
     /// own lockfile and config.  Repeat the flag for more projects.
     /// The lock, index, cache, and selection flags apply to each.
     #[arg(
+        short = 's',
         long,
         value_name = "PATH",
         conflicts_with_all = ["package", "exclude", "features"]
