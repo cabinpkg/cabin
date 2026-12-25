@@ -1081,6 +1081,54 @@ version = "0.1.0"
     assert_eq!(name, "a");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_default_member_can_have_a_linked_manifest() {
+    let dir = TempDir::new().unwrap();
+    dir.child("ws/cabin.toml")
+        .write_str(
+            r#"[workspace]
+members = ["packages/*"]
+default-members = ["packages/linked"]
+"#,
+        )
+        .unwrap();
+    let package = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n");
+    dir.child("ws/packages/other/cabin.toml")
+        .write_str(&package("other"))
+        .unwrap();
+    dir.child("outside/cabin.toml")
+        .write_str(&package("linked"))
+        .unwrap();
+    let linked = dir.child("ws/packages/linked");
+    linked.create_dir_all().unwrap();
+    std::os::unix::fs::symlink(
+        "../../../outside/cabin.toml",
+        linked.path().join("cabin.toml"),
+    )
+    .unwrap();
+
+    let graph = load_workspace(dir.path().join("ws/cabin.toml")).unwrap();
+    let names: Vec<&str> = graph
+        .default_members
+        .iter()
+        .map(|&i| graph.packages[i].package.name.as_str())
+        .collect();
+    assert_eq!(names, ["linked"]);
+
+    // A link to a package that `members` does not name makes no member.
+    dir.child("ws/cabin.toml")
+        .write_str(
+            r#"[workspace]
+members = ["packages/other"]
+default-members = ["packages/linked"]
+"#,
+        )
+        .unwrap();
+    let err = load_workspace(dir.path().join("ws/cabin.toml")).unwrap_err();
+    assert_matches!(err, WorkspaceError::DefaultMemberNotInMembers { .. });
+}
+
 #[test]
 fn workspace_dependency_inheritance() {
     let dir = TempDir::new().unwrap();

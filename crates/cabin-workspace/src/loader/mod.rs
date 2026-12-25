@@ -855,12 +855,14 @@ fn resolve_default_members(
         // Same path-safety rules as members/exclude - reject
         // absolute and `..` defaults before any filesystem walk.
         validate_workspace_pattern("workspace.default-members", entry)?;
-        let dir = root_dir.join(entry);
-        let canonical_dir =
-            canonicalize(&dir).map_err(|_| WorkspaceError::DefaultMemberNotInMembers {
+        // The manifest itself can be a link, and `members` follows it
+        // too.  The file system resolves it, of which Verus has no model;
+        // `a_default_member_can_have_a_linked_manifest` covers it.
+        let manifest = canonicalize(&root_dir.join(entry).join("cabin.toml")).map_err(|_| {
+            WorkspaceError::DefaultMemberNotInMembers {
                 member: entry.clone(),
-            })?;
-        let manifest = canonical_dir.join("cabin.toml");
+            }
+        })?;
         let idx = loader
             .manifest_index
             .get(&manifest)
