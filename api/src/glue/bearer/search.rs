@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use worker::{D1Database, Env, Request, Response};
+use worker::{Bucket, D1Database, Env, Request, Response, console_error};
 
 use crate::auth::AuthContext;
 use crate::glue::read::{charge_read, package_cache_ttl_secs};
@@ -14,9 +14,9 @@ use crate::publication;
 use crate::search::{self, Package};
 
 thread_local! {
-    /// What this isolate last read of the catalog, and until when
-    /// (epoch ms) it answers from that: one bucket read and one parse
-    /// serve every search in between.
+    /// The last good catalog this isolate read, and until when (epoch
+    /// ms) it answers from that without another read: one bucket read
+    /// and one parse serve every search in between.
     static CATALOG: RefCell<Option<(Rc<[Package]>, f64)>> = const { RefCell::new(None) };
 }
 
@@ -46,7 +46,10 @@ pub(super) async fn search_response(
     }
 }
 
-/// The catalog's packages, or the refusal of the bucket read they need.
+/// The catalog's packages, or the refusal: of the bucket read they need,
+/// or of a search without any good catalog. An isolate that has read one
+/// keeps it while a later read fails, and asks again after the usual
+/// time.
 async fn catalog(env: &Env, auth: &AuthContext) -> worker::Result<Result<Rc<[Package]>, Response>> {
     let now = now_epoch_ms();
     if let Some((packages, until)) = CATALOG.with_borrow(Clone::clone)
@@ -57,33 +60,39 @@ async fn catalog(env: &Env, auth: &AuthContext) -> worker::Result<Result<Rc<[Pac
     if let Some(refusal) = charge_read(env, Some(auth), None).await? {
         return Ok(Err(refusal));
     }
-    let catalog = env
-        .bucket("INDEX")?
-        .get(publication::CATALOG_KEY)
-        .execute()
-        .await?;
-    // No catalog is stored before the first package is served.
-    let packages: Rc<[Package]> = match catalog {
-        None => Rc::default(),
-        Some(catalog) => {
-            let size = catalog.size();
-            if size > search::MAX_CATALOG_BYTES {
-                return Err(worker::Error::RustError(format!(
-                    "the stored catalog has {size} bytes, too many to search"
-                )));
-            }
-            let Some(body) = catalog.body() else {
-                return Err(worker::Error::RustError(
-                    "the stored catalog has no body".to_owned(),
-                ));
+    let index = env.bucket("INDEX")?;
+    let packages = match read_catalog(&index).await {
+        Ok(packages) => packages,
+        Err(err) => {
+            console_error!("search: {err}");
+            let Some((packages, _)) = CATALOG.with_borrow(Clone::clone) else {
+                return error_response(503, search::CATALOG_UNAVAILABLE).map(Err);
             };
-            search::packages(&body.bytes().await?)
-                .map_err(worker::Error::RustError)?
-                .into()
+            packages
         }
     };
     #[allow(clippy::cast_precision_loss)]
     let until = now + package_cache_ttl_secs(env) as f64 * 1000.0;
     CATALOG.set(Some((Rc::clone(&packages), until)));
     Ok(Ok(packages))
+}
+
+/// The packages of the catalog INDEX holds. That none is stored is an
+/// error: the publish pass stores the first with the first package, and
+/// replaces it by one without packages once every version is yanked.
+async fn read_catalog(index: &Bucket) -> worker::Result<Rc<[Package]>> {
+    let unusable = |why: &str| worker::Error::RustError(format!("the stored catalog {why}"));
+    let catalog = index
+        .get(publication::CATALOG_KEY)
+        .execute()
+        .await?
+        .ok_or_else(|| unusable("is missing"))?;
+    let size = catalog.size();
+    if size > search::MAX_CATALOG_BYTES {
+        return Err(unusable(&format!("has {size} bytes, too many to search")));
+    }
+    let body = catalog.body().ok_or_else(|| unusable("has no body"))?;
+    let packages = search::packages(&body.bytes().await?)
+        .map_err(|err| unusable(&format!("is bad: {err}")))?;
+    Ok(packages.into())
 }

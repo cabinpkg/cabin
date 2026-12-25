@@ -32,7 +32,9 @@ use crate::legs::finale::BREAKER_CRON;
 use crate::legs::notifications::{expect_publications, expect_yank_sent};
 use crate::legs::revisions::{UNYANKED, YANKED};
 use crate::legs::session;
-use crate::servers::{d1, d1_quiet, d1_rows, delete_upload, stored_document, stored_upload};
+use crate::servers::{
+    d1, d1_quiet, d1_rows, delete_catalog, delete_upload, stored_document, stored_upload,
+};
 use crate::step;
 use crate::text::{capture, contains};
 
@@ -480,6 +482,9 @@ fn index_holds_served_documents(smoke: &mut Smoke, inputs: &BlobInputs<'_>) -> R
             bail!("a yank's request put its document into INDEX");
         }
         search_finds(smoke, flag == YANKED, "from the rows before the pass")?;
+        // The Worker keeps its last good copy; the pass stores a new one.
+        delete_catalog(inputs.work)?;
+        search_finds(smoke, flag == YANKED, "without the stored catalog")?;
         let purged = smoke.purged_urls()?.len();
         smoke.check(BREAKER_CRON, &[200])?;
         if open_jobs()?.is_empty() {

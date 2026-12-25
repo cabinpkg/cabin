@@ -458,12 +458,15 @@ The answer is for people to read; the [package document](#read-routes) says what
 Search covers the packages of a stored copy of the catalog, never one that was not served.  The
 hosted registry renews that copy every 15 minutes and may answer from the one before for another
 minute, so a new or yanked version usually shows within about 16 minutes.  That is an estimate, not
-a deadline: when the copy cannot be renewed, search goes on answering from the last one.
+a deadline: when the copy cannot be renewed or read, search goes on answering from the last good one
+it has.
 
 Search is admitted like the package documents, with the `api` origin's uniform `401` for a request
 without a valid token.  It answers `400` for an invalid `q` or `limit`, and refuses as archive
-downloads do: `429` with `read_rate_limited`, `503` with `registry_over_budget`.  A registry without
-search answers `404`.
+downloads do: `429` with `read_rate_limited`, `503` with `registry_over_budget`.  Without any good
+copy of the catalog - as before the registry's first package - it answers `503` without a code, never
+an empty `packages`: a `200` with `total` 0 means that nothing matched.  A registry without search
+answers `404`.
 
 ## Publish
 

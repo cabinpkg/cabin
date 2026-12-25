@@ -17,6 +17,11 @@ pub const MAX_LIMIT: usize = 100;
 
 pub const INVALID_LIMIT: &str = "the limit query parameter must be a number from 1 to 100";
 
+/// The detail of a search's 503 when there is no good catalog to answer
+/// from, which is not an answer that nothing matches.
+pub const CATALOG_UNAVAILABLE: &str =
+    "search is unavailable: the registry has no usable package catalog right now";
+
 /// The largest catalog search reads. Every request that finds no copy
 /// in its instance holds the whole document, in the memory all requests
 /// of the instance share. Parsing 9 MiB took 12 MiB of `WebAssembly`
@@ -83,8 +88,7 @@ struct CatalogVersion {
 ///
 /// When `catalog` is not a document `documents::catalog_json` writes.
 pub fn packages(catalog: &[u8]) -> Result<Vec<Package>, String> {
-    let catalog: Catalog =
-        serde_json::from_slice(catalog).map_err(|err| format!("the stored catalog: {err}"))?;
+    let catalog: Catalog = serde_json::from_slice(catalog).map_err(|err| err.to_string())?;
     Ok(catalog
         .packages
         .into_iter()
@@ -235,6 +239,14 @@ mod tests {
         );
         for other in ["old", "next"] {
             assert!(names(&packages, other).is_empty(), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_catalog_without_packages_is_good_and_anything_else_is_an_error() {
+        assert!(stored(&[]).is_empty());
+        for bad in ["", "{}", "[]", r#"{"schema":1,"packages":[{"name":"acme/a"#] {
+            assert!(packages(bad.as_bytes()).is_err(), "{bad}");
         }
     }
 
