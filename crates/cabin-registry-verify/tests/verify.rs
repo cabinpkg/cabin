@@ -337,6 +337,87 @@ fn benign_archive_verifies() {
     assert_eq!(verdict, Verdict::Verified);
 }
 
+/// A member's archive holds its own values in place of every
+/// `workspace = true`, so the verifier, which sees no workspace, reads
+/// the metadata the member was staged with.
+#[test]
+fn an_archive_of_a_workspace_member_verifies() {
+    let manifest = |package: &str, fmt: &str, ssl: &str, winonly: &str, catch2: &str| {
+        format!(
+            r#"[package]
+name = "demo"
+version = "1.2.3"
+license = "MIT OR Apache-2.0"
+repository = "https://Example.org"
+{package}
+
+[dependencies]
+fmt = {fmt}
+ssl = {ssl}
+
+[target.'cfg(os = "windows")'.dependencies]
+winonly = {winonly}
+
+[dev-dependencies]
+catch2 = {catch2}
+
+[features]
+tls = ["dep:ssl"]
+
+[target.demo]
+type = "library"
+sources = ["src/lib.c", "src/lib.cc"]
+"#
+        )
+    };
+    let marker = "{ workspace = true }";
+    let member = manifest(
+        r"c-standard.workspace = true
+cxx-standard.workspace = true
+interface-c-standard.workspace = true
+interface-cxx-standard.workspace = true",
+        marker,
+        r#"{ workspace = true, optional = true, features = ["alpn"] }"#,
+        marker,
+        marker,
+    );
+    // What the workspace loader makes of the member.
+    let resolved = manifest(
+        r#"c-standard = "c11"
+cxx-standard = "c++20"
+interface-c-standard = "c99"
+interface-cxx-standard = { min = "c++17", max = "c++23" }"#,
+        r#""1.2""#,
+        r#"{ version = "^3", optional = true, default-features = false, features = ["tls13", "alpn"] }"#,
+        r#""^1""#,
+        r#"{ version = "^3", features = ["main"] }"#,
+    );
+    let shared = cabin_manifest::parse_manifest_str(
+        r#"[workspace.dependencies]
+fmt = "1.2"
+ssl = { version = "^3", default-features = false, features = ["tls13"] }
+catch2 = { version = "^3", features = ["main"] }
+winonly = "^1"
+"#,
+    );
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml").write_str(&member).unwrap();
+    dir.child("src/lib.c").write_str("int f;\n").unwrap();
+    dir.child("src/lib.cc").write_str("int g;\n").unwrap();
+    let staged = cabin_package::stage_with_project(
+        dir.child("cabin.toml").path(),
+        cabin_manifest::parse_manifest_str(&resolved)
+            .unwrap()
+            .package,
+        None,
+        &shared.unwrap().workspace.unwrap().dependencies,
+    )
+    .unwrap();
+    let (archive, pending) = write_pending(&dir, &staged.archive_bytes, &staged);
+    let verdict = inspect(&archive, &pending, &Limits::default(), None).unwrap();
+    assert_eq!(verdict, Verdict::Verified);
+}
+
 /// A stored `links` table that disagrees with the one re-derived
 /// from the archived manifest - value, extra key, or absence - is a
 /// metadata mismatch: identities the index advertises must be
@@ -1127,6 +1208,24 @@ version = "1.2.3"
 
 [dependencies]
 local = { path = "../local" }
+"#,
+        // The workspace a marker refers to is not in the archive.
+        r#"[package]
+name = "demo"
+version = "1.2.3"
+
+[dependencies]
+fmt.workspace = true
+"#,
+        r#"[package]
+name = "demo"
+version = "1.2.3"
+license.workspace = true
+"#,
+        r#"[package]
+name = "demo"
+version = "1.2.3"
+c-standard.workspace = true
 "#,
     ] {
         let (archive, pending) =
