@@ -914,6 +914,16 @@ pub open spec fn gnu_compile_module_words(compile: CompileAction) -> Seq<Seq<cha
         + header_unit_words(compile)
 }
 
+pub open spec fn mapper_char(windows: bool, c: char) -> char {
+    if windows && c == '\\' { '/' } else { c }
+}
+
+/// How the command of a mapper program names a file. GCC 16 reads a
+/// backslash there as an escape, earlier versions do not.
+pub open spec fn mapper_text(windows: bool, file: Utf8PathBuf) -> Seq<char> {
+    path_text(file).map_values(|c: char| mapper_char(windows, c))
+}
+
 /// How a GNU compile finds its header units. GCC reads a single map, so
 /// a compile that reads named modules finds them in the collated one.
 /// Its scan runs before that exists and needs the units, whose macros can
@@ -926,7 +936,7 @@ pub open spec fn header_unit_words(compile: CompileAction) -> Seq<Seq<char>> {
             if compile.modules is None {
                 seq!["-fmodules-ts"@, "-Mno-modules"@, "-fmodule-mapper="@ + path_text(map.file)]
             } else if compile.mode is Scan {
-                seq!["-fmodule-mapper=|@g++-mapper-server -f - "@ + path_text(map.file)]
+                seq!["-fmodule-mapper=|@g++-mapper-server -f - "@ + mapper_text(cfg!(windows), map.file)]
             } else {
                 seq![]
             }
@@ -2504,6 +2514,21 @@ fn path_string(path: &Utf8PathBuf) -> (text: String)
     path_str(path).to_owned()
 }
 
+fn mapper_string(windows: bool, file: &Utf8PathBuf) -> (text: String)
+    ensures
+        text@ == mapper_text(windows, *file),
+{
+    let mut text = String::new();
+    for c in chars: path_str(file).chars()
+        invariant
+            chars.seq() == path_text(*file),
+            text@ =~= mapper_text(windows, *file).take(chars.index() as int),
+    {
+        text.push(if windows && c == '\\' { '/' } else { c });
+    }
+    text
+}
+
 fn push_word(command: &mut Vec<String>, word: String)
     ensures
         words(final(command)@) =~= words(old(command)@).push(word@),
@@ -3256,6 +3281,7 @@ fn gnu_compile_modules(compile: &CompileAction) -> (command: Vec<String>)
                 push_word(&mut command, "-Mno-modules".to_owned());
                 push_word(&mut command, prefixed("-fmodule-mapper=", file.as_str()));
             } else if scan {
+                let file = mapper_string(cfg!(windows), &map.file);
                 push_word(
                     &mut command,
                     prefixed("-fmodule-mapper=|@g++-mapper-server -f - ", file.as_str()),
@@ -4039,18 +4065,22 @@ mod tests {
         let named = module_compile(ModuleFormat::Gcc, false, CompileMode::Object);
         let scanned = module_compile(ModuleFormat::Gcc, false, scan);
         for (mut compile, mapper, written) in [
-            (plain, "-fmodule-mapper=main.o.headers", true),
+            (plain, r"-fmodule-mapper=obj\main.o.headers", true),
             (named, "-fmodule-mapper=/abs/build/main.o.modmap", true),
             (
                 scanned,
-                "-fmodule-mapper=|@g++-mapper-server -f - main.o.headers",
+                if cfg!(windows) {
+                    "-fmodule-mapper=|@g++-mapper-server -f - obj/main.o.headers"
+                } else {
+                    r"-fmodule-mapper=|@g++-mapper-server -f - obj\main.o.headers"
+                },
                 false,
             ),
         ] {
             compile.standard = LanguageStandard::Cxx(CxxStandard::Cxx20);
             compile.header_units = vec!["a.gcm".into()];
             compile.header_map = Some(Box::new(crate::HeaderMap {
-                file: "main.o.headers".into(),
+                file: r"obj\main.o.headers".into(),
                 rows: vec![("/abs/a.hpp".into(), "a.gcm".into())],
             }));
             let action = BuildAction::Compile(compile);
@@ -4062,10 +4092,10 @@ mod tests {
             );
             assert!(
                 edge.implicit_inputs
-                    .ends_with(&["main.o.headers".into(), "a.gcm".into()])
+                    .ends_with(&[r"obj\main.o.headers".into(), "a.gcm".into()])
             );
             let files = action.products();
-            assert_eq!(files.contains(&&"main.o.headers".into()), written);
+            assert_eq!(files.contains(&&r"obj\main.o.headers".into()), written);
         }
     }
 
