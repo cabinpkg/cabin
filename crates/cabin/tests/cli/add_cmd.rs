@@ -38,6 +38,51 @@ fn add_hints_to_link_the_dep_in_a_target() {
         .stdout(predicate::str::contains("deps = [\"fmtlib/fmt\"]"));
 }
 
+/// One write at the end, so a name that fails leaves the others out too.
+#[test]
+fn add_takes_several_dependencies_or_adds_none() {
+    let dir = package_dir();
+    let add = |args: &[&str]| {
+        cabin()
+            .current_dir(dir.path())
+            .arg("add")
+            .args(args)
+            .assert()
+    };
+    for (args, problem) in [
+        (
+            &["fmtlib/fmt@^10", "zlib@^1"][..],
+            "registry packages are named",
+        ),
+        (
+            &["fmtlib/fmt@^10", "madler/zlib@^1", "-F", "std"],
+            "`--features` takes one dependency at a time",
+        ),
+        (
+            &["fmtlib/fmt@^10", "fmtlib/fmt"],
+            "`fmtlib/fmt` is named more than once",
+        ),
+    ] {
+        add(args)
+            .failure()
+            .stderr(predicate::str::contains(problem));
+        dir.child("cabin.toml").assert(PACKAGE_MANIFEST);
+    }
+
+    add(&["madler/zlib@^1", "fmtlib/fmt@^10", "--no-default-features"])
+        .success()
+        .stdout(predicate::str::contains(
+            r#"deps = ["madler/zlib", "fmtlib/fmt"]"#,
+        ));
+    dir.child("cabin.toml").assert(format!(
+        r#"{PACKAGE_MANIFEST}
+[dependencies]
+"fmtlib/fmt" = {{ version = "^10", default-features = false }}
+"madler/zlib" = {{ version = "^1", default-features = false }}
+"#
+    ));
+}
+
 #[test]
 fn add_dev_targets_dev_dependencies() {
     let dir = package_dir();
