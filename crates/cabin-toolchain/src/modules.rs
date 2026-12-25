@@ -660,6 +660,11 @@ mod tests {
                 "C++ modules require clang-cl 20 or later (compiler `missing/cxx`)",
             ),
             (
+                CompilerKind::ClangCl,
+                "20.1.8",
+                "clang-cl needs clang-scan-deps beside the compiler (compiler `missing/cxx`)",
+            ),
+            (
                 CompilerKind::Unknown,
                 "1.0.0",
                 "Cabin does not know its C++ compiler",

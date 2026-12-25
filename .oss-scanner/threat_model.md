@@ -170,32 +170,42 @@ extracts side by side, a documented content-confusion hazard).
 
 ## Formal verification
 
-`cargo verify` (CI's required `verify` job) checks Verus contracts in
-`cabin-build`, `cabin-core`, `cabin-driver`, `cabin-ninja`, and
-`cabin-workspace`; the proved functions are the ones `cargo build` compiles,
-and the `requires` and `ensures` clauses are the record of what is proved.
-The security-relevant ones: `cabin-ninja`'s escapes refuse a newline, carriage
-return, or NUL (a dyndep path also `|`) and otherwise yield text Ninja's lexer
-reads back as the input; `cabin-driver`'s Windows quoting and response-file
-joins read back as the given arguments (for the GNU form, under the per-reader
-conditions on newlines and empty arguments in `join_args`'s `ensures`);
-`cabin-driver`'s output-conflict check reports a pair of outputs that are equal
-or nested as written whenever one exists; and the catalog collection in
-`cabin-build` never selects a recently used entry. The rest (dependency
-orders, standard requirements, command lowering) are correctness properties.
+`cargo verify` (CI's required `verify` job) checks Verus contracts in every
+crate that sets `package.metadata.verus.verify`; the proved functions are the
+ones `cargo build` compiles, and the `requires` and `ensures` clauses are the
+record of what is proved. Among the security-relevant ones: `cabin-ninja`'s
+escapes refuse a newline, carriage return, or NUL (a dyndep path also `|`) and
+otherwise yield text Ninja's lexer reads back as the input; `cabin-driver`'s
+Windows quoting and response-file joins read back as the given arguments (for
+the GNU form, under the per-reader conditions on newlines and empty arguments
+in `join_args`'s `ensures`); `cabin-driver`'s output-conflict check reports a
+pair of outputs that are equal or nested as written whenever one exists; the
+catalog collection in `cabin-build` never selects a recently used entry;
+`cabin-fs`'s checks of paths given as text (one component, a portable file
+path, a network or device path) decide exactly what their `ensures` say;
+`cabin-registry-verify` accepts a published archive only if each of its bytes
+has a place in the strict profile's layout (an upstream zip goes through the
+unproved extractor instead); `cabin-artifact` reads the lines of a patch hunk
+as the numbers of its header announce, and applies them as written; and
+`cabin-core` takes only definitions, include directories, libraries, and
+frameworks from a set of flags that its caller marks as untrusted. The rest
+(dependency orders, standard requirements, command lowering) are correctness
+properties.
 
 Each proof holds only under its assumptions: the hand-transcribed models of
 Ninja's lexer, the C runtime's argument splitting, and response-file readers
 (each cross-checked by a test against the real tool, the Windows one only on a
 Windows host; the response-file model stops at the split, and the real readers
 take an argument that begins with `@` as another response file); the items in
-each crate's `verus::trusted` module; and each
-`requires`, which unverified callers must meet. Nothing proves archive
-extraction, patch application, the safe-path predicates in `crates/cabin-fs`,
-the sandbox, credential handling, or any I/O, and comparisons are of paths as
-written, not as the filesystem resolves them. `api/` adds Kani harnesses for
-the publish quota and ranged source reads, and a TLA+ model of the publish and
-verification lifecycle whose abstractions `api/proofs/README.md` lists.
+each crate's `verus::trusted` module; and each `requires`, which unverified
+callers must meet. Nothing proves archive extraction, how a patch's headers are
+read and its files found and written, `cabin-fs`'s `is_safe_relative_path`,
+that `resolve_build_flags` marks every layer of an untrusted package as
+untrusted, the sandbox, credential handling beyond finding where the user name
+and password of a URL end, or any I/O, and comparisons are of paths as written,
+not as the filesystem resolves them. `api/` adds Kani harnesses for the publish
+quota and ranged source reads, and a TLA+ model of the publish and verification
+lifecycle whose abstractions `api/proofs/README.md` lists.
 Verified code is reviewed like any other: an input that violates an `ensures`,
 a real tool that disagrees with its model, a caller that breaks a `requires`,
 or a harmful behavior outside what is proved is a finding.

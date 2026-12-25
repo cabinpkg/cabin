@@ -340,7 +340,10 @@ spec fn grown<T: Clone>(before: Seq<T>, items: Seq<T>, after: Seq<T>) -> bool {
 }
 
 /// Append `items` into `target`, skipping any item already present,
-/// so the first occurrence wins and order is preserved.
+/// so the first occurrence wins and order is preserved.  The contract
+/// says only that `target` keeps what it had and gets nothing but
+/// copies of `items`; tests check that no item is lost, repeated or
+/// moved.
 fn extend_dedup_first_occurrence<T: PartialEq + Clone>(target: &mut Vec<T>, items: &[T])
     ensures grown(old(target)@, items@, final(target)@),
 {
