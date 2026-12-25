@@ -21,7 +21,9 @@ use common::*;
 ///
 /// `lost` returns 0 when the sum it stores in a variable is rounded to
 /// `double`, and 1 when the variable keeps excess precision.
+#[allow(clippy::too_many_lines)] // the files of one package
 fn write_probe(dir: &Path) {
+    require_c_and_cxx_build_tools();
     let write = |path: &str, body: &str| {
         assert_fs::fixture::ChildPath::new(dir.join(path))
             .write_str(body)
@@ -83,6 +85,8 @@ ldflags = ["-static-libstdc++"]
 #include <stdlib.h>
 
 int main(void) {
+    const int one = 1;
+    const char *order = *(const char *)&one == 1 ? "little" : "big";
     const char *out = getenv("CABIN_OUT_DIR");
     char path[4096];
     snprintf(path, sizeof path, "%s/script.h", out);
@@ -92,6 +96,7 @@ int main(void) {
         return 1;
     }
     fprintf(header, "#define SCRIPT_POINTER %d\n", (int)sizeof(void *));
+    fprintf(header, "#define SCRIPT_ENDIAN \"%s\"\n", order);
     fprintf(header, "#define SCRIPT_TARGET \"%s\"\n", getenv("CABIN_TARGET_ARCH"));
     fprintf(result, "include-dir probe %s\n", out);
     return fclose(header) != 0 || fclose(result) != 0;
@@ -126,6 +131,7 @@ int {name}(double big, double small) {{
     write(
         "src/main.cc",
         r#"#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -139,20 +145,21 @@ int {name}(double big, double small) {{
 #define COMPILED_OS "linux"
 #endif
 
-int main() {
+int main(int argc, char **argv) {
     const int one = 1;
     char first;
     std::memcpy(&first, &one, 1);
     std::printf("cfg %s %s %s\n", CFG_ARCH, CFG_OS, CFG_ENDIAN);
     std::printf("run %s pointer=%d %s\n", COMPILED_OS, static_cast<int>(sizeof(void *)),
                 first == 1 ? "little" : "big");
-    std::printf("script %s pointer=%d\n", SCRIPT_TARGET, SCRIPT_POINTER);
+    std::printf("script %s pointer=%d %s\n", SCRIPT_TARGET, SCRIPT_POINTER, SCRIPT_ENDIAN);
     std::printf("lost c=%d cxx=%d\n", lost_in_c(1e16, 1), lost_in_cxx(1e16, 1));
     try {
         throw std::runtime_error("thrown");
     } catch (const std::exception &error) {
         std::printf("caught %s\n", error.what());
     }
+    return argc > 1 ? std::atoi(argv[1]) : 0;
 }
 "#,
     );
@@ -194,17 +201,29 @@ impl Toolchain<'_> {
     }
 
     /// Runs the probe's program and its test, and expects the program
-    /// to find each line of `found`.
+    /// to find each line of `found`, and its exit status to come back.
     fn finds(&self, dir: &Path, found: &[&str]) {
         let mut run = self.cabin(dir, "run").assert().success();
         for line in found {
             run = run.stdout(predicate::str::contains(format!("{line}\n")));
         }
+        self.cabin(dir, "run").args(["--", "3"]).assert().code(3);
         self.cabin(dir, "test").assert().success();
     }
 }
 
-const SCRIPT_POINTER: usize = size_of::<usize>();
+/// What the build script finds on the build machine for `arch`.
+fn script(arch: &str) -> String {
+    let (pointer, order) = (
+        size_of::<usize>(),
+        if cfg!(target_endian = "big") {
+            "big"
+        } else {
+            "little"
+        },
+    );
+    format!("script {arch} pointer={pointer} {order}")
+}
 
 /// `g++-i686-linux-gnu`; an x86-64 kernel runs its programs itself.
 /// The control shows that `float-store` is what rounds the sums: GCC
@@ -226,7 +245,7 @@ fn gcc_programs_run_on_32_bit_x86() {
         &[
             "cfg x86 linux little",
             "run linux pointer=4 little",
-            &format!("script x86 pointer={SCRIPT_POINTER}"),
+            &script("x86"),
             "lost c=0 cxx=0",
             "caught thrown",
         ],
@@ -240,7 +259,13 @@ fn gcc_programs_run_on_32_bit_x86() {
         .assert()
         .success()
         .stdout(predicate::str::contains("lost c=1 cxx=1\n"));
-    toolchain.cabin(dir.path(), "test").assert().failure();
+    toolchain
+        .cabin(dir.path(), "test")
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains(
+            "test probe:sums_test ... FAILED (exit 2)",
+        ));
 }
 
 /// `g++-s390x-linux-gnu` and `qemu-user`.
@@ -261,7 +286,7 @@ fn gcc_programs_run_on_a_big_endian_machine() {
         &[
             "cfg s390x linux big",
             "run linux pointer=8 big",
-            &format!("script s390x pointer={SCRIPT_POINTER}"),
+            &script("s390x"),
             "lost c=0 cxx=0",
             "caught thrown",
         ],
@@ -278,7 +303,7 @@ fn ndk_programs_run_on_android() {
     let ndk = std::env::var("ANDROID_NDK_HOME").unwrap();
     let tool = |name: &str| format!("{ndk}/toolchains/llvm/prebuilt/linux-x86_64/bin/{name}");
     let runner = r#"adb push "$0" /data/local/tmp/probe >&2 &&
-adb shell chmod 755 /data/local/tmp/probe && adb shell /data/local/tmp/probe"#;
+adb shell chmod 755 /data/local/tmp/probe && adb shell /data/local/tmp/probe "$@""#;
     Toolchain {
         triple: "x86_64-linux-android24",
         cc: &tool("clang"),
@@ -291,7 +316,7 @@ adb shell chmod 755 /data/local/tmp/probe && adb shell /data/local/tmp/probe"#;
         &[
             "cfg x86_64 android little",
             "run android pointer=8 little",
-            &format!("script x86_64 pointer={SCRIPT_POINTER}"),
+            &script("x86_64"),
             "lost c=0 cxx=0",
             "caught thrown",
         ],
