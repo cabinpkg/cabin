@@ -124,7 +124,7 @@ pub(crate) struct RunArgs {
     /// Arguments forwarded to the executed program.  Everything
     /// after `--` is passed verbatim.
     #[arg(trailing_var_arg = true)]
-    pub args: Vec<String>,
+    pub args: Vec<OsString>,
 }
 
 /// Run `cabin run`: build and execute a selected binary target.
@@ -528,13 +528,18 @@ pub(crate) fn add_loaded_files(
 mod tests {
     use super::*;
 
+    use std::ffi::OsStr;
+
     use cabin_core::{PackageName, Target, TargetName};
     use cabin_workspace::{PackageKind, WorkspacePackage};
 
     /// Parse `cabin run <tail>`.
-    fn parse(tail: &[&str]) -> Result<RunArgs, clap::Error> {
+    fn parse(tail: &[impl AsRef<OsStr>]) -> Result<RunArgs, clap::Error> {
         use clap::Parser as _;
-        let cli = crate::cli::Cli::try_parse_from(["cabin", "run"].iter().chain(tail))?;
+        let head = ["cabin", "run"].map(OsStr::new);
+        let cli = crate::cli::Cli::try_parse_from(
+            head.into_iter().chain(tail.iter().map(AsRef::as_ref)),
+        )?;
         match cli.command {
             Some(crate::cli::Command::Run(args)) => Ok(args),
             other => panic!("expected `cabin run`, got {other:?}"),
@@ -550,6 +555,14 @@ mod tests {
         assert_eq!(parse(&["--", "-j2"]).unwrap().args, ["-j2"]);
         let err = parse(&["--unknown"]).unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn arguments_need_not_be_utf_8() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let raw = OsStr::from_bytes(b"\xff");
+        assert_eq!(parse(&[OsStr::new("--"), raw]).unwrap().args, [raw]);
     }
 
     #[test]
