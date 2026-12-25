@@ -46,6 +46,18 @@ pub open spec fn supported(r: Rule, gcc: bool) -> bool {
 
 /// Extra bytes the producer inserts before c. Spaces and GCC tabs
 /// double the preceding backslashes before adding the escape.
+pub open spec fn escape(c: u8, gcc: bool, preceding: nat) -> Seq<u8> {
+    if c == b' ' || (gcc && c == b'\t') {
+        Seq::new(preceding + 1, |_: int| b'\\')
+    } else if c == b'#' {
+        seq![b'\\']
+    } else if c == b'$' {
+        seq![b'$']
+    } else {
+        seq![]
+    }
+}
+
 pub open spec fn quote(name: Seq<u8>, gcc: bool, preceding: nat) -> Seq<u8>
     decreases name.len(),
 {
@@ -53,16 +65,8 @@ pub open spec fn quote(name: Seq<u8>, gcc: bool, preceding: nat) -> Seq<u8>
         seq![]
     } else {
         let c = name[0];
-        let extra = if c == b' ' || (gcc && c == b'\t') {
-            Seq::new(preceding + 1, |_: int| b'\\')
-        } else if c == b'#' {
-            seq![b'\\']
-        } else if c == b'$' {
-            seq![b'$']
-        } else {
-            seq![]
-        };
-        extra.push(c) + quote(name.skip(1), gcc, if c == b'\\' { preceding + 1 } else { 0 })
+        escape(c, gcc, preceding).push(c)
+            + quote(name.skip(1), gcc, if c == b'\\' { preceding + 1 } else { 0 })
     }
 }
 
@@ -143,7 +147,35 @@ proof fn lemma_slashes(rest: Seq<u8>, word: Seq<u8>, run: nat, n: nat, active: b
 }
 
 /// The parser delays each backslash run until it sees the following byte.
-#[verifier::spinoff_prover]
+proof fn lemma_byte(c: u8, gcc: bool, rest: Seq<u8>, word: Seq<u8>, run: nat, active: bool)
+    requires
+        !matches!(c, 0 | b'\\' | b'\r' | b'\n'),
+        run > 0 ==> c != b':' && (gcc || c != b'\t'),
+    ensures
+        remaining(escape(c, gcc, run).push(c) + rest, word, run, active)
+            == remaining(rest, (word + slashes(run)).push(c), 0, active),
+{
+    let bytes = escape(c, gcc, run).push(c) + rest;
+    let suffix = seq![c] + rest;
+    assert(suffix.skip(1) =~= rest);
+    if c == b' ' || (gcc && c == b'\t') {
+        assert(bytes =~= slashes(run + 1) + suffix);
+        lemma_slashes(suffix, word, run, run + 1, active);
+        assert((run + (run + 1)) / 2 == run);
+        assert(remaining(suffix, word, run + (run + 1), active)
+            == remaining(rest, (word + slashes(run)).push(c), 0, active));
+    } else if c == b'#' {
+        assert(bytes.skip(1) =~= suffix);
+        assert((word + slashes(run + 1)).drop_last() =~= word + slashes(run));
+        assert(remaining(suffix, word, run + 1, active)
+            == remaining(rest, (word + slashes(run)).push(c), 0, active));
+    } else if c == b'$' {
+        assert(bytes.skip(1) =~= suffix);
+    } else {
+        assert(bytes =~= suffix);
+    }
+}
+
 proof fn lemma_name(
     name: Seq<u8>, gcc: bool, rest: Seq<u8>, word: Seq<u8>, run: nat, active: bool,
 )
@@ -156,6 +188,7 @@ proof fn lemma_name(
             == remaining(rest, word + slashes(run) + name, 0, active),
     decreases name.len(),
 {
+    hide(remaining);
     if name.len() == 0 {
         assert(word + slashes(run) + name =~= word);
         return;
@@ -164,42 +197,30 @@ proof fn lemma_name(
     let tail = name.skip(1);
     let next = if c == b'\\' { run + 1 } else { 0nat };
     let more = quote(tail, gcc, next) + rest;
-    let bytes = quote(name, gcc, run) + rest;
     let head = word + slashes(run);
     assert(tail.len() > 0 ==> safe(tail, gcc)) by {
         assert forall|i: int| 0 <= i < tail.len() implies #[trigger] tail[i] == name[i + 1] by {}
     }
+    assert(quote(name, gcc, run) + rest =~= escape(c, gcc, run).push(c) + more);
     if c == b'\\' {
-        assert(bytes =~= seq![c] + more);
-        assert(bytes.skip(1) =~= more);
+        assert(escape(c, gcc, run).push(c) =~= slashes(1));
+        lemma_slashes(more, word, run, 1, active);
         assert(word + slashes(next) + tail =~= head + name);
         lemma_name(tail, gcc, rest, word, next, active);
     } else {
+        lemma_byte(c, gcc, more, word, run, active);
         assert(head.push(c) + slashes(0) + tail =~= head + name);
         lemma_name(tail, gcc, rest, head.push(c), 0, active);
-        if c == b' ' || (gcc && c == b'\t') {
-            let suffix = seq![c] + more;
-            assert(bytes =~= slashes(run + 1) + suffix);
-            lemma_slashes(suffix, word, run, run + 1, active);
-            assert(suffix.skip(1) =~= more);
-            assert((run + (run + 1)) / 2 == run);
-            assert(remaining(suffix, word, run + (run + 1), active)
-                == remaining(more, head.push(c), 0, active));
-        } else if c == b'#' {
-            assert(bytes =~= seq![b'\\', c] + more);
-            let suffix = bytes.skip(1);
-            assert(suffix.skip(1) =~= more);
-            assert((word + slashes(run + 1)).drop_last() =~= head);
-            assert(remaining(suffix, word, run + 1, active)
-                == remaining(more, head.push(c), 0, active));
-        } else if c == b'$' {
-            assert(bytes =~= seq![c, c] + more);
-            assert(bytes.skip(1).skip(1) =~= more);
-        } else {
-            assert(bytes =~= seq![c] + more);
-            assert(bytes.skip(1) =~= more);
-        }
     }
+}
+
+proof fn lemma_space(word: Seq<u8>, active: bool, rest: Seq<u8>)
+    ensures
+        remaining(seq![b' '] + rest, word, 0, active)
+            == complete(word, active) + remaining(rest, seq![], 0, after_word(word, active)),
+{
+    assert((seq![b' '] + rest).skip(1) =~= rest);
+    assert(word + slashes(0) =~= word);
 }
 
 proof fn lemma_gap(wrap: bool, f: Format, word: Seq<u8>, active: bool, rest: Seq<u8>)
@@ -207,15 +228,24 @@ proof fn lemma_gap(wrap: bool, f: Format, word: Seq<u8>, active: bool, rest: Seq
         remaining(gap(wrap, f) + rest, word, 0, active)
             == complete(word, active) + remaining(rest, seq![], 0, after_word(word, active)),
 {
-    let s = gap(wrap, f) + rest;
+    hide(remaining);
     if wrap {
-        reveal_with_fuel(remaining, 6);
-        let line = s.skip(1).skip(1);
-        let after = if f.crlf { line.skip(1).skip(1) } else { line.skip(1) };
-        assert(after.skip(1) =~= if f.gcc { rest } else { seq![b' '] + rest });
-        assert(!f.gcc ==> after.skip(1).skip(1) =~= rest);
+        let last = if f.gcc { rest } else { seq![b' '] + rest };
+        let after = seq![b' '] + last;
+        let line = seq![b'\\'] + newline(f.crlf) + after;
+        let next = after_word(word, active);
+        assert(gap(wrap, f) + rest =~= seq![b' '] + line);
+        lemma_space(word, active, line);
+        assert(remaining(line, seq![], 0, next) == remaining(after, seq![], 0, next)) by {
+            reveal_with_fuel(remaining, 3);
+            let end = line.skip(1);
+            assert((seq![] + slashes(1)).drop_last() =~= seq![]);
+            assert(if f.crlf { end.skip(1).skip(1) =~= after } else { end.skip(1) =~= after });
+        }
+        lemma_space(seq![], next, last);
+        lemma_space(seq![], next, rest);
     } else {
-        assert(s.skip(1) =~= rest);
+        lemma_space(word, active, rest);
     }
 }
 
@@ -244,6 +274,27 @@ proof fn lemma_targets(earlier: Seq<(Seq<u8>, bool)>, f: Format, rest: Seq<u8>)
     }
 }
 
+/// The end of a rule, or of a file without a final newline.
+proof fn lemma_end(f: Format, word: Seq<u8>, active: bool, end: bool, rest: Seq<u8>)
+    requires
+        active || (word.len() > 0 && word.last() == b':'),
+        !end ==> rest.len() == 0,
+    ensures
+        remaining((if end { newline(f.crlf) } else { seq![] }) + rest, word, 0, active)
+            == complete(word, active) + remaining(rest, seq![], 0, false),
+{
+    let suffix = (if end { newline(f.crlf) } else { seq![] }) + rest;
+    reveal_with_fuel(remaining, 3);
+    assert(word + slashes(0) =~= word);
+    if end {
+        if f.crlf {
+            assert(suffix.skip(1).skip(1) =~= rest);
+        } else {
+            assert(suffix.skip(1) =~= rest);
+        }
+    }
+}
+
 proof fn lemma_inputs(
     words: Seq<(bool, Seq<u8>)>, f: Format, word: Seq<u8>, active: bool, end: bool, rest: Seq<u8>,
 )
@@ -258,20 +309,17 @@ proof fn lemma_inputs(
                 + remaining(rest, seq![], 0, false),
     decreases words.len(),
 {
+    hide(remaining);
+    hide(gap);
+    hide(quote);
+    hide(newline);
     let newline = if end { newline(f.crlf) } else { seq![] };
     let suffix = newline + rest;
     assert(inputs(words, f) + newline + rest =~= inputs(words, f) + suffix);
     if words.len() == 0 {
         assert(words.map_values(|p: (bool, Seq<u8>)| p.1) =~= seq![]);
-        reveal_with_fuel(remaining, 3);
-        assert(word + slashes(0) =~= word);
-        if end {
-            if f.crlf {
-                assert(suffix.skip(1).skip(1) =~= rest);
-            } else {
-                assert(suffix.skip(1) =~= rest);
-            }
-        }
+        assert(inputs(words, f) + suffix =~= suffix);
+        lemma_end(f, word, active, end, rest);
     } else {
         let (wrap, name) = words[0];
         let tail = words.skip(1);
@@ -299,6 +347,10 @@ proof fn lemma_rules(rules: Seq<Rule>, f: Format)
         remaining(file(rules, f), seq![], 0, false) == expected(rules),
     decreases rules.len(),
 {
+    hide(targets);
+    hide(inputs);
+    hide(quote);
+    hide(newline);
     if rules.len() > 0 {
         let r = rules[0];
         let tail = rules.skip(1);
