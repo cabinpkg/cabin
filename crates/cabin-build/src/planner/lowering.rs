@@ -277,7 +277,8 @@ pub(super) struct CollectedInterface {
 /// compare and hash by value, as it asks.  It does not prove the order:
 /// the last-declared dependency comes first, the include search order
 /// Cabin has always emitted.
-/// Two visible dependencies defining one macro differently are recorded
+/// Two visible dependencies whose `interface-defines`, of the manifest or
+/// of a build script, define one macro differently are recorded
 /// against `object`, one of `start`'s compiles, which the `cabin check`
 /// rewrite prunes the conflict with.
 /// [`settings::offer`] proves that it finds each of them.
@@ -358,14 +359,12 @@ pub(super) fn collect_interface(
             if let Some(system) = provided {
                 collected.args.extend(system.compile_args.iter().cloned());
             }
-            let supplied_defines = provided.into_iter().flat_map(|system| &system.defines);
             let reported_defines = reported(tid).flat_map(|r| &r.interface_defines);
             let offered: Vec<&String> = dep_target
                 .interface_defines_for(&req.platform)
                 .into_iter()
                 .filter(|_| built)
                 .chain(reported_defines)
-                .chain(supplied_defines)
                 .collect();
             let clashes = settings::offer(&mut collected.defines, &offered);
             origins.resize(collected.defines.len(), tid);

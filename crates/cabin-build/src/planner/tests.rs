@@ -1622,9 +1622,8 @@ fn cross_package_path_dep_links_library() {
 /// What pkg-config gives a library a build script takes from the
 /// system reaches the C and C++ compiles that see the library like any
 /// library's interface, its compile arguments ahead of the consumer's
-/// own and its definitions under the conflict check, and its link
-/// arguments follow the package's `ldflags` in every link that reaches
-/// it, private edges included.
+/// own, and its link arguments follow the package's `ldflags` in every
+/// link that reaches it, private edges included.
 #[test]
 fn a_system_library_supplies_its_interface_and_link_arguments() {
     let zlib = Package::new(
@@ -1667,24 +1666,17 @@ fn a_system_library_supplies_its_interface_and_link_arguments() {
         vec![2],
         Some(2),
     );
-    let supplied = |target: (usize, &str), provided| {
-        let output = BuildScriptOutput {
-            external: true,
-            provided,
-            ..Default::default()
-        };
-        HashMap::from([((target.0, target.1.to_owned()), output)])
-    };
-    let outputs = supplied(
-        (0, "z"),
-        crate::SystemTargetInterface {
+    let output = BuildScriptOutput {
+        external: true,
+        provided: crate::SystemTargetInterface {
             include_dirs: vec![Utf8PathBuf::from("/usr/include")],
             system_include_dirs: vec![Utf8PathBuf::from("/opt/zlib/include")],
-            defines: vec!["ZLIB_CONST".to_owned()],
             compile_args: vec!["-pthread".to_owned()],
             link_args: vec!["-L/opt/zlib/lib".to_owned(), "-lz".to_owned()],
         },
-    );
+        ..Default::default()
+    };
+    let outputs = HashMap::from([((0, "z".to_owned()), output)]);
     let build_flags = HashMap::from([
         (
             1,
@@ -1732,7 +1724,6 @@ fn a_system_library_supplies_its_interface_and_link_arguments() {
             args.system_include_dirs,
             [Utf8PathBuf::from("/opt/zlib/include")]
         );
-        assert_eq!(args.defines, ["ZLIB_CONST"]);
         assert_eq!(args.provider_flags[2..], ["-pthread"]);
         assert_eq!(args.extra_flags, ["-Wlib"]);
     }
@@ -1746,16 +1737,15 @@ fn a_system_library_supplies_its_interface_and_link_arguments() {
         ["-Wl,--app", "-L/opt/zlib/lib", "-lz", "-fno-lto"]
     );
 
-    // A supplied definition that disagrees with a visible
+    // A definition its script reports that disagrees with a visible
     // `interface-defines` entry is a conflict.
     let graph = diamond_with_defines(&["ZLIB_CONST=1"], &[], &[]);
-    let outputs = supplied(
-        (1, "b"),
-        crate::SystemTargetInterface {
-            defines: vec!["ZLIB_CONST=2".to_owned()],
-            ..Default::default()
-        },
-    );
+    let output = BuildScriptOutput {
+        external: true,
+        interface_defines: vec!["ZLIB_CONST=2".to_owned()],
+        ..Default::default()
+    };
+    let outputs = HashMap::from([((1, "b".to_owned()), output)]);
     let mut req = plan_request(&graph, &tc, "/abs/build");
     req.build_script_outputs = &outputs;
     let err = crate::validate_planned_standards(&plan(&req).unwrap()).unwrap_err();
@@ -2638,7 +2628,7 @@ fn diamond_with_defines(a: &[&str], b: &[&str], app_defines: &[&str]) -> Package
 #[test]
 fn conflicting_interface_defines_name_both_paths() {
     let tc = toolchain_with_cc();
-    let graph = diamond_with_defines(&["MODE=1"], &["MODE=2"], &[]);
+    let graph = diamond_with_defines(&["MODE=1"], &["EXTRA", "MODE=2"], &[]);
     let bg = plan(&plan_request(&graph, &tc, "/abs/build")).unwrap();
     let err = crate::validate_planned_standards(&bg).unwrap_err();
     let BuildError::PlannedStandard(PlannedStandardError::ConflictingInterfaceDefines {
