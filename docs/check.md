@@ -71,8 +71,8 @@ cabin check --jobs 8
 Without a package selection flag, `cabin check` uses the
 [workspace defaults](workspaces.md#default-behavior-with-no-flags).  It checks the same
 [targets](targets.md#default-build-vs-explicit-selection) that `cabin build` selects.  Use
-`--lib`, `--bin`, `--test`, or `--example` to name particular targets, or `--all-targets` to check
-tests and examples too.
+`--lib`, `--bin`, `--test`, or `--example` to name particular targets, `--bins`, `--tests`, or
+`--examples` for every target of a kind, or `--all-targets` to check tests and examples too.
 
 ## What gets checked
 

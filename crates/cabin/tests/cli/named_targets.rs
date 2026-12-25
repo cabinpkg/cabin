@@ -1,7 +1,8 @@
 //! Choosing targets on the command line: `cabin run --example`, and
-//! `--lib` / `--bin` / `--test` / `--example` / `--all-targets` on
-//! `cabin build` and `cabin check`.  A selected test or example gets
-//! the selected packages' dev-dependencies.
+//! `--lib` / `--bin` / `--test` / `--example`, `--bins` / `--tests` /
+//! `--examples`, and `--all-targets` on `cabin build` and `cabin check`.
+//! A selected test or example gets the selected packages'
+//! dev-dependencies.
 
 use super::*;
 
@@ -152,21 +153,44 @@ fn build_builds_only_the_named_targets() {
         .success();
     assert!(built("app_test") && built("demo"));
     assert!(!built("other"), "`other` was not named");
+
+    cabin_in(&dir, "build", &manifest)
+        .args(["--bins", "--tests"])
+        .assert()
+        .success();
+    assert!(built("other"));
 }
 
 #[test]
-fn check_checks_a_named_example() {
+fn a_plural_flag_that_selects_no_target_is_an_error() {
+    let dir = TempDir::new().unwrap();
+    write_twin_members(dir.path());
+    cabin()
+        .current_dir(dir.path())
+        .args(["build", "--bins"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "the selected packages have no target for `--bins`",
+        ));
+}
+
+#[test]
+fn check_checks_selected_examples() {
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     let manifest = write_app(dir.path());
     // The default selection leaves examples out.
     cabin_in(&dir, "check", &manifest).assert().success();
-    cabin_in(&dir, "check", &manifest)
-        .args(["--example", "broken"])
-        .assert()
-        .failure()
-        // Ninja prints a failed command's output on its stdout.
-        .stdout(predicate::str::contains("broken.c"));
+    // `demo` plans only with the dev-dependency.
+    for selected in [&["--example", "broken"][..], &["--examples"]] {
+        cabin_in(&dir, "check", &manifest)
+            .args(selected)
+            .assert()
+            .failure()
+            // Ninja prints a failed command's output on its stdout.
+            .stdout(predicate::str::contains("broken.c"));
+    }
 }
 
 #[test]
@@ -263,7 +287,7 @@ fn database_sources(build_dir: &Path) -> Vec<String> {
 }
 
 #[test]
-fn all_targets_covers_the_enabled_targets_of_the_selected_packages() {
+fn plural_flags_cover_the_enabled_targets_of_the_selected_packages() {
     require_c_and_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     write_twin_members(dir.path());
@@ -283,6 +307,18 @@ fn all_targets_covers_the_enabled_targets_of_the_selected_packages() {
             &["--all-targets", "--all-features"],
             &["left_core.c", "left_demo.c", "left_gated.c", "left_unit.c"],
         ),
+        (&["--tests"], &["left_core.c", "left_unit.c"]),
+        (&["--examples"], &["left_core.c", "left_demo.c"]),
+        (&["--tests", "--examples", "--test", "unit"], left),
+        (
+            &["--tests", "--lib", "core", "-p", "right"],
+            &["right_core.cc", "right_unit.cc"],
+        ),
+        (&["--tests", "--workspace", "--example", "demo"], both),
+        (
+            &["--tests", "--all-features"],
+            &["left_core.c", "left_gated.c", "left_unit.c"],
+        ),
     ] {
         let build_dir = dir.path().join("build-ide");
         cabin()
@@ -295,6 +331,13 @@ fn all_targets_covers_the_enabled_targets_of_the_selected_packages() {
             .success();
         assert_eq!(database_sources(&build_dir), expected, "{args:?}");
     }
+    // `--tests` alone skips the target, and naming it still asks for it.
+    cabin()
+        .current_dir(dir.path())
+        .args(["check", "--tests", "--test", "gated"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("gated").and(predicate::str::contains("extra")));
 }
 
 /// `--all-targets` wins over a named target, as in Cargo.
@@ -350,13 +393,18 @@ required-features = ["tls"]
 "#,
         )
         .unwrap();
+    let test_gate = r#"`demo:tls_test` requires ["tls"]"#;
     cabin_in(&dir, "check", &dir.path().join("cabin.toml"))
         .arg("--all-targets")
         .assert()
         .failure()
         .stderr(predicate::str::contains(r#"`demo:tls` requires ["tls"]"#))
-        .stderr(predicate::str::contains(
-            r#"`demo:tls_test` requires ["tls"]"#,
-        ))
+        .stderr(predicate::str::contains(test_gate))
         .stderr(predicate::str::contains("--features"));
+    cabin_in(&dir, "check", &dir.path().join("cabin.toml"))
+        .arg("--tests")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(r"`demo:tls` requires").not())
+        .stderr(predicate::str::contains(test_gate));
 }

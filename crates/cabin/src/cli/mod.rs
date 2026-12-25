@@ -763,7 +763,8 @@ pub(crate) struct BuildArgs {
     /// Build only the named `library`, `shared-library`, `plugin`,
     /// or `header-only` target.
     /// `--lib`, `--bin`, `--test`, and `--example` may each be
-    /// passed multiple times and combined; without any of them or
+    /// passed multiple times and combined, also with `--bins`,
+    /// `--tests`, and `--examples`; without any of them or
     /// `--all-targets`, every library and executable of the
     /// selected packages is built.
     #[arg(long = "lib", value_name = "NAME")]
@@ -783,11 +784,28 @@ pub(crate) struct BuildArgs {
     #[arg(long = "example", value_name = "NAME")]
     pub example: Vec<String>,
 
+    /// Build every `executable` target of the selected packages.
+    /// Targets whose `required-features` are off are skipped.
+    #[arg(long)]
+    pub bins: bool,
+
+    /// Build every `test` target of the selected packages, with the
+    /// packages' dev-dependencies active.  Targets whose
+    /// `required-features` are off are skipped.
+    #[arg(long)]
+    pub tests: bool,
+
+    /// Build every `example` target of the selected packages, with
+    /// the packages' dev-dependencies active.  Targets whose
+    /// `required-features` are off are skipped.
+    #[arg(long)]
+    pub examples: bool,
+
     /// Build every target of the selected packages, tests and
     /// examples included, with the packages' dev-dependencies
     /// active.  Targets whose `required-features` are off are
-    /// skipped.  Takes precedence over `--lib`, `--bin`, `--test`,
-    /// and `--example`.
+    /// skipped.  Takes precedence over the other flags that select
+    /// targets.
     #[arg(long)]
     pub all_targets: bool,
 

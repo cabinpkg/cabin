@@ -42,6 +42,8 @@ pub(super) fn build(
             toolchain: &args.toolchain,
             dev: if cabin_workspace::selection::needs_dev(
                 args.all_targets,
+                args.tests,
+                args.examples,
                 &args.test,
                 &args.example,
             ) {
@@ -98,9 +100,10 @@ pub(super) fn build(
     Ok(())
 }
 
-/// The targets `--all-targets` enumerates, or those `--lib`, `--bin`,
-/// `--test`, and `--example` name, or `None`, the default selection,
-/// when none of them is given.
+/// The targets `--all-targets` enumerates, or those that `--lib`,
+/// `--bin`, `--test`, and `--example` name and `--bins`, `--tests`, and
+/// `--examples` enumerate, or `None`, the default selection, when none
+/// of them is given.
 fn selected_targets(
     args: &BuildArgs,
     prepared: &PreparedWorkspace,
@@ -120,7 +123,7 @@ fn selected_targets(
             BuildError::AllTargetsRequireFeatures { gated }
         });
     }
-    let flags: [(&str, &[TargetKind], &[String]); 4] = [
+    let flags: [(&str, &[TargetKind], &[String], bool); 4] = [
         (
             "--lib",
             &[
@@ -130,23 +133,58 @@ fn selected_targets(
                 TargetKind::HeaderOnly,
             ],
             &args.lib,
+            false,
         ),
-        ("--bin", &[TargetKind::Executable], &args.bin),
-        ("--test", &[TargetKind::Test], &args.test),
-        ("--example", &[TargetKind::Example], &args.example),
+        ("--bin", &[TargetKind::Executable], &args.bin, args.bins),
+        ("--test", &[TargetKind::Test], &args.test, args.tests),
+        (
+            "--example",
+            &[TargetKind::Example],
+            &args.example,
+            args.examples,
+        ),
     ];
-    if flags.iter().all(|(_, _, names)| names.is_empty()) {
+    if flags
+        .iter()
+        .all(|(_, _, names, every)| names.is_empty() && !every)
+    {
         return Ok(None);
     }
+    let packages = &prepared.resolved_selection.packages;
     let mut selected = Vec::new();
-    for (flag, kinds, names) in flags {
-        selected.extend(select_named_targets(
-            &prepared.graph,
-            &prepared.resolved_selection.packages,
-            kinds,
-            flag,
-            names,
-        )?);
+    let mut gated = Vec::new();
+    for (flag, kinds, names, every) in flags {
+        let named = select_named_targets(&prepared.graph, packages, kinds, flag, names)?;
+        if every {
+            let mut others: Vec<ManifestTargetSelector> = kinds
+                .iter()
+                .flat_map(|&kind| {
+                    cabin_build::select_targets_of_kind(&prepared.graph, Some(packages), kind)
+                })
+                .filter(|target| !named.contains(target))
+                .collect();
+            gated.extend(cabin_build::planner::filter_gated_targets(
+                &mut others,
+                &prepared.graph,
+                &prepared.enabled_features,
+            ));
+            selected.extend(others);
+        }
+        selected.extend(named);
     }
-    Ok(Some(selected))
+    if !selected.is_empty() {
+        return Ok(Some(selected));
+    }
+    if !gated.is_empty() {
+        bail!(BuildError::AllTargetsRequireFeatures { gated });
+    }
+    let given: Vec<String> = flags
+        .iter()
+        .filter(|(_, _, _, every)| *every)
+        .map(|(flag, ..)| format!("`{flag}s`"))
+        .collect();
+    bail!(
+        "the selected packages have no target for {}",
+        given.join(" or ")
+    );
 }
