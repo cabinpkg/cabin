@@ -157,6 +157,29 @@ fn tree_kind_filter_restricts_to_normal_edges() {
     );
 }
 
+#[test]
+fn tree_inverts_and_limits_its_depth() {
+    let dir = TempDir::new().unwrap();
+    write_app_with_path_dep(dir.path());
+    let tree = |args: &[&str]| {
+        cabin()
+            .current_dir(dir.path())
+            .arg("tree")
+            .args(args)
+            .assert()
+    };
+    tree(&["-i", "lib"]).success().stdout(
+        "lib v0.1.0 (workspace)\n\
+         └── app v0.1.0 [normal] (workspace)\n",
+    );
+    tree(&["-p", "app", "--depth", "0"])
+        .success()
+        .stdout("app v0.1.0 (workspace)\n");
+    tree(&["--invert", "missing"])
+        .failure()
+        .stderr(predicate::str::contains("`missing` was not found"));
+}
+
 /// An optional dependency is an edge only where a feature enables it: not
 /// where another package brings it into the tree, nor where the feature
 /// is on only in the build for a build dependency.

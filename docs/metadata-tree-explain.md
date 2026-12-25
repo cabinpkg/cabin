@@ -33,6 +33,7 @@ the package is not a local one.
 | Pipe the full state into `jq` or another tool | `cabin metadata --format json` |
 | See the dep graph at a glance | `cabin tree` |
 | Filter the tree to one dependency kind | `cabin tree --kind normal` |
+| See what depends on a package | `cabin tree --invert <name>` |
 | See why a package is in the closure | `cabin explain package <name>` |
 | See where a package's source bytes come from | `cabin explain source <name>` |
 | See a target's kind, language, and deps | `cabin explain target <name>` |
@@ -65,9 +66,9 @@ Rules:
   `--workspace` widens them.  Without a selection flag, they follow the
   [default selection](workspaces.md#default-behavior-with-no-flags).
 - Children sort by `(dependency_kind, name, version)`.  Normal edges sort before build edges.
-- Repeated `(name, version)` nodes are pruned with a `(*)` marker on the first re-occurrence, so
-  cyclic graphs render finitely.  A package that is also a build dependency, or below one, is shown
-  once more for the [build for the build machine](target-dependencies.md#evaluation-context), whose
+- A repeated `(name, version)` node is pruned and marked `(*)`: what is below it is shown where the
+  package first appears.  A package that is also a build dependency, or below one, is shown once
+  more for the [build for the build machine](target-dependencies.md#evaluation-context), whose
   features can differ.
 - Provenance labels are surfaced in parentheses: `workspace` for workspace members, `local path` for
   `path = "..."` dependencies outside the workspace, and `patched via <layer>` for active `[patch]`
@@ -84,6 +85,18 @@ Rules:
 Dev edges are declaration-only and never appear in the tree.  Only a command that builds or
 analyzes tests or examples activates dev-dependencies, for the selected primary packages.  The
 filter therefore exposes no `dev` value.
+
+`--invert <name>` (`-i`) roots the tree at the named package instead, and shows the packages that
+depend on it, directly and through others, below it.  They are the ones the tree without `--invert`
+shows, so selection, kind, and feature flags narrow them the same way.  An edge label, and
+`edge_kind` in the JSON document, is then the kind under which that package declares the one above
+it.  A package that nothing in the tree depends on, or that the tree does not show, is shown alone.
+One that is in both builds roots a tree for each.  Further down, such a package can stand twice
+below the same dependency, once for each build.
+
+`--depth <n>` shows at most `n` levels below the roots, and `--depth 0` only the roots.  Where the
+limit cuts off what is below a package, a later place that shows more of it is not pruned, and `(*)`
+means only that an earlier place shows as much.
 
 Feature flags (`--features`, `--all-features`, and `--no-default-features`) go through the same
 feature resolver used by `cabin metadata`, so unknown features and invalid `dep:` entries surface
