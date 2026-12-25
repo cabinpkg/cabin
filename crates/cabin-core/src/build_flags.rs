@@ -37,6 +37,7 @@ use crate::profile::{ProfileDefinition, ProfileName, ResolvedProfile};
 /// Every field is optional so omission means "no contribution at
 /// this layer".  The manifest parser rejects unknown fields.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct ProfileFlags {
     /// Preprocessor macro definitions, one per entry.  Each value
     /// is either `"NAME"` (defines without a value) or
@@ -300,13 +301,13 @@ pub fn resolve_build_flags(
 ) -> ResolvedProfileFlags {
     let mut out = ResolvedProfileFlags::default();
 
-    apply_package_layer(&mut out, &package.general, package_trusted);
+    apply_layer(&mut out, &package.general, package_trusted);
     for conditional in package
         .conditional
         .iter()
         .filter(|layer| layer.profile.is_none() && layer.condition.evaluate(ctx))
     {
-        apply_package_layer(&mut out, &conditional.flags, package_trusted);
+        apply_layer(&mut out, &conditional.flags, package_trusted);
     }
     if let Some(profile) = profile {
         for name in &profile.inherits_chain {
@@ -314,12 +315,12 @@ pub fn resolve_build_flags(
                 .get(name)
                 .and_then(|definition| definition.build.as_ref())
             {
-                apply_layer(&mut out, flags);
+                apply_layer(&mut out, flags, true);
             }
             for conditional in package.conditional.iter().filter(|layer| {
                 layer.profile.as_ref() == Some(name) && layer.condition.evaluate(ctx)
             }) {
-                apply_package_layer(&mut out, &conditional.flags, package_trusted);
+                apply_layer(&mut out, &conditional.flags, package_trusted);
             }
         }
     }
@@ -328,45 +329,71 @@ pub fn resolve_build_flags(
     out
 }
 
-fn apply_package_layer(
-    out: &mut ResolvedProfileFlags,
-    layer: &ProfileFlags,
-    package_trusted: bool,
-) {
-    if package_trusted {
-        apply_layer(out, layer);
-        return;
-    }
-    let mut safe = layer.clone();
-    safe.cflags.clear();
-    safe.cxxflags.clear();
-    safe.ldflags.clear();
-    apply_layer(out, &safe);
-}
+verus! {
 
-fn apply_layer(target: &mut ResolvedProfileFlags, layer: &ProfileFlags) {
-    // `defines` are appended verbatim here; `finalize` keeps the last
-    // entry per macro once at the end.
-    target.defines.extend(layer.defines.iter().cloned());
-    extend_dedup_first_occurrence(&mut target.include_dirs, &layer.include_dirs);
-    target.cflags.extend(layer.cflags.iter().cloned());
-    target.cxxflags.extend(layer.cxxflags.iter().cloned());
-    target.ldflags.extend(layer.ldflags.iter().cloned());
-    // `-l` resolution is order-sensitive, so link libraries keep
-    // first-occurrence order and drop repeats such as a second `-lm`.
-    extend_dedup_first_occurrence(&mut target.link_libs, &layer.link_libs);
-    extend_dedup_first_occurrence(&mut target.frameworks, &layer.frameworks);
+/// `after` is `before` and then only copies of `items`.
+#[verifier::prophetic]
+spec fn grown<T: Clone>(before: Seq<T>, items: Seq<T>, after: Seq<T>) -> bool {
+    &&& before.is_prefix_of(after)
+    &&& forall|i: int| before.len() <= i < after.len() ==>
+        exists|j: int| 0 <= j < items.len() && cloned(items[j], #[trigger] after[i])
 }
 
 /// Append `items` into `target`, skipping any item already present,
 /// so the first occurrence wins and order is preserved.
-fn extend_dedup_first_occurrence<T: PartialEq + Clone>(target: &mut Vec<T>, items: &[T]) {
-    for item in items {
-        if !target.iter().any(|existing| existing == item) {
+fn extend_dedup_first_occurrence<T: PartialEq + Clone>(target: &mut Vec<T>, items: &[T])
+    ensures grown(old(target)@, items@, final(target)@),
+{
+    for item in items
+        invariant grown(old(target)@, items@, target@),
+    {
+        if !target.contains(item) {
             target.push(item.clone());
         }
     }
 }
+
+/// Merge one layer. An untrusted one changes only the four lists that
+/// `!trusted` names, so a list of raw flags added to either type stays
+/// out until this contract says otherwise. No contract checks `trusted`
+/// itself: [`resolve_build_flags`] must pass `false` for every layer that
+/// an untrusted package owns.
+fn apply_layer(out: &mut ResolvedProfileFlags, layer: &ProfileFlags, trusted: bool)
+    ensures
+        final(out).defines.deep_view() == old(out).defines.deep_view() + layer.defines.deep_view(),
+        grown(old(out).include_dirs@, layer.include_dirs@, final(out).include_dirs@),
+        grown(old(out).link_libs@, layer.link_libs@, final(out).link_libs@),
+        grown(old(out).frameworks@, layer.frameworks@, final(out).frameworks@),
+        !trusted ==> *final(out) == (ResolvedProfileFlags {
+            defines: final(out).defines,
+            include_dirs: final(out).include_dirs,
+            link_libs: final(out).link_libs,
+            frameworks: final(out).frameworks,
+            ..*old(out)
+        }),
+        trusted ==> {
+            &&& final(out).cflags.deep_view() == old(out).cflags.deep_view() + layer.cflags.deep_view()
+            &&& final(out).cxxflags.deep_view() == old(out).cxxflags.deep_view() + layer.cxxflags.deep_view()
+            &&& final(out).ldflags.deep_view() == old(out).ldflags.deep_view() + layer.ldflags.deep_view()
+            &&& final(out).extra_compile_args == old(out).extra_compile_args
+        },
+{
+    // `defines` are appended verbatim here; `finalize` keeps the last
+    // entry per macro once at the end.
+    out.defines.extend_from_slice(&layer.defines);
+    extend_dedup_first_occurrence(&mut out.include_dirs, &layer.include_dirs);
+    // `-l` resolution is order-sensitive, so link libraries keep
+    // first-occurrence order and drop repeats such as a second `-lm`.
+    extend_dedup_first_occurrence(&mut out.link_libs, &layer.link_libs);
+    extend_dedup_first_occurrence(&mut out.frameworks, &layer.frameworks);
+    if trusted {
+        out.cflags.extend_from_slice(&layer.cflags);
+        out.cxxflags.extend_from_slice(&layer.cxxflags);
+        out.ldflags.extend_from_slice(&layer.ldflags);
+    }
+}
+
+} // verus!
 
 fn finalize(target: &mut ResolvedProfileFlags) {
     // Layers apply in rising precedence, so the last entry for a macro
