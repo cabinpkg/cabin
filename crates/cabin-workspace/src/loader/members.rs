@@ -87,6 +87,10 @@ pub(crate) fn expand_workspace_members(
         out.push(canonicalize(&manifest)?);
     }
     out.sort();
+    // Two directories can link to one manifest.  Verus has no model of
+    // `canonicalize` or `dedup`;
+    // `directories_that_share_a_manifest_are_one_member` covers this.
+    out.dedup();
     let excluded_paths: Vec<PathBuf> = excluded.into_iter().collect();
     Ok(WorkspaceMembers {
         included: out,
