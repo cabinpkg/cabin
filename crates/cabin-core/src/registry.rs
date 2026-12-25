@@ -71,7 +71,8 @@ pub fn remote_registry_command_error(command: &str) -> String {
 /// (`cabin-index-http`'s `parse_base_url`): `http` / `https` schemes
 /// only, a well-formed host, and no `userinfo` credentials.  Plain
 /// `http` beyond loopback is refused later, where a request would be
-/// sent (`cabin-registry-api`'s `RegistryApi::new`).  The message
+/// sent (`cabin-registry-api`'s `RegistryApi::new` and
+/// `cabin-index-http`'s `HttpIndex::search`).  The message
 /// never echoes the raw value (`url::ParseError` renders a static
 /// description), so a credential-bearing URL cannot leak into logs.
 #[must_use]

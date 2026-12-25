@@ -570,6 +570,7 @@ dependencies = [
  "cabinpkg-fs",
  "cabinpkg-index",
  "rand",
+ "semver",
  "serde",
  "serde_json",
  "thiserror",

@@ -123,6 +123,17 @@ impl HttpClient {
         self
     }
 
+    /// This client for the `api` origin of the registry its credential
+    /// belongs to: the one other place a token may go
+    /// (`docs/remote-registry.md`, "When the token is sent").
+    pub(crate) fn for_api(&self, api: &str) -> Result<Self, IndexHttpError> {
+        let mut client = self.clone();
+        if let Some(auth) = client.auth.take() {
+            client.auth = Some(RegistryAuth::for_index_url(api, auth.token)?);
+        }
+        Ok(client)
+    }
+
     /// Detach the credential, leaving a tokenless client.
     pub(crate) fn take_auth(&mut self) -> Option<RegistryAuth> {
         self.auth.take()
@@ -963,11 +974,11 @@ mod tests {
     }
 
     /// A 503 carrying the `registry_over_budget` code is the registry's
-    /// read-side budget breaker: the message says reads are paused and
+    /// read-side budget breaker: the message says requests are refused and
     /// carries the `Retry-After` seconds when the header is usable,
     /// degrading to "try again later" otherwise. The mapping is shared by
-    /// metadata reads and artifact downloads (`download_stream` remaps
-    /// only the 404).
+    /// metadata reads, search and artifact downloads (`download_stream`
+    /// remaps only the 404).
     #[test]
     fn get_bytes_maps_a_coded_503_to_registry_over_budget() {
         const ENVELOPE: &str = r#"{"errors":[{"detail":"registry downloads are temporarily disabled: the registry's read budget is exhausted","code":"registry_over_budget"}]}"#;
@@ -983,7 +994,7 @@ mod tests {
             other => panic!("expected RegistryOverBudget, got {other:?}"),
         }
         let message = err.to_string();
-        assert!(message.contains("downloads"), "{message}");
+        assert!(message.contains("refuses requests"), "{message}");
         assert!(message.contains("budget"), "{message}");
         assert!(
             message.contains("try again in 900 seconds"),

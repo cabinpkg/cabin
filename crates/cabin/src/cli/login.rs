@@ -601,7 +601,7 @@ pub(crate) struct EffectiveRegistryIndex {
 /// Config discovery for a command that may run outside any project:
 /// the workspace/package config applies when the current directory
 /// is inside one, and the user-level config always applies.
-fn effective_config_for_cwd() -> Result<cabin_config::EffectiveConfig> {
+pub(crate) fn effective_config_for_cwd() -> Result<cabin_config::EffectiveConfig> {
     let manifest_path = crate::cli::resolve_invocation_manifest(None)?;
     if manifest_path.is_file() {
         return crate::cli::config::load_effective_config_for_manifest(&manifest_path);

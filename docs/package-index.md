@@ -116,7 +116,8 @@ absolute base URL of the host that serves the archives over HTTP, see
 [Sparse HTTP index](#sparse-http-index)).  Both index loaders -
 this local loader and the sparse HTTP client - recognize the fields unconditionally, so a
 vendored or mirrored copy of a hosted registry loads like any other file registry; the read
-routes never consult `api` (only the experimental mutation commands do), and this local loader
+routes never consult `api` (only `cabin login`, `cabin search`, and the experimental mutation
+commands do), and this local loader
 reads archives from the directory whatever `dl` says.  See
 [`remote-registry.md`](remote-registry.md) for the full protocol.
 

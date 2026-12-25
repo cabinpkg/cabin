@@ -48,17 +48,26 @@ pub enum IndexHttpError {
     MissingScope { origin: String },
 
     #[error("{}", with_retry(
-        "the registry has temporarily disabled package downloads and index reads to stay within \
-         its infrastructure budget",
+        "the registry temporarily refuses requests like this one to stay within its \
+         infrastructure budget",
         *.retry_after_secs,
     ))]
     RegistryOverBudget { retry_after_secs: Option<u64> },
 
     #[error("{}", with_retry(
-        "the registry rate limited this download; the daily per-caller read allowance resets",
+        "the registry rate limited this request; the daily per-caller read allowance resets",
         *.retry_after_secs,
     ))]
     ReadRateLimited { retry_after_secs: Option<u64> },
+
+    #[error("the registry `{origin}` cannot search its packages right now; try again later")]
+    SearchUnavailable { origin: String },
+
+    #[error(
+        "the registry `{origin}` answered the search with a reply Cabin cannot read: {}",
+        escape_control_chars(message)
+    )]
+    InvalidSearchReply { origin: String, message: String },
 
     // The `message` of the three variants below can quote bytes the
     // queried registry chose, so each escapes it - see

@@ -51,9 +51,11 @@ When a command needs an index and neither the CLI (`--index-path` / `--index-url
 config (`[registry]`, see [`config.md`](config.md#registry)) names one, Cabin uses its default
 hosted-registry index origin, `https://registry.cabinpkg.com`.  The default behaves exactly like
 a config-supplied URL: `[source-replacement]` applies to it, and `--offline` and `--frozen` read
-[what an earlier run saved of it](package-index.md#offline-and-frozen-runs).  It only ever materializes when the selected closure actually has versioned dependencies, so dependency-free
-projects never observe it - and it never applies to `cabin publish` or `cabin yank`, which keep
-requiring an explicitly named source (`cabin login` / `cabin logout` do fall back to it, since they
+[what an earlier run saved of it](package-index.md#offline-and-frozen-runs).  Resolving a project uses it only
+when the selected closure has versioned dependencies; a command that looks up packages by itself, such
+as `cabin add`, `cabin info`, `cabin install` or `cabin search`, may ask it whatever the project
+depends on.  It never applies to `cabin publish` or `cabin yank`, which keep requiring an explicitly
+named source (`cabin login` / `cabin logout` do fall back to it, since they
 manage credentials for exactly that hosted registry).  During the
 private alpha, a project that needs the default registry fails with the
 [private-alpha refusal](#error-envelope) unless the caller is admitted.
@@ -78,13 +80,13 @@ the archives:
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `auth-required` | bool | `false` | When `true`, every request to this registry's index origin **except `config.json` itself** - package metadata and artifact downloads included - must carry `Authorization: Bearer <token>`.  Artifacts served from a `dl` on another origin are requested without it, and when the field is `false` or absent the client sends the index origin no credential at all.  `config.json` stays publicly readable so `cabin login` can discover the `api` origin before any credential exists: sessions are the only credential, so a registry that authenticated its own configuration could never be logged in to.  The hosted registry serves `true` during its private alpha (see [Read routes](#read-routes)); the declaration informs clients, and the server enforces it. |
-| `api` | string | absent | Absolute base URL of the registry's API origin - on the hosted registry the **website origin** `"https://cabinpkg.com"`, following crates.io's `"api": "https://crates.io"` discipline (see [One role per hostname](#one-role-per-hostname)).  Non-`http(s)` schemes and URLs with `userinfo` credentials are rejected, and `cabin publish` and `cabin login` refuse plain `http` for a host other than loopback, as the sparse HTTP client does for the index URL.  The read routes never consult it.  A loopback index (which project config or `[source-replacement]` can select) may only declare a loopback `api`: `cabin login`, the trusted-publishing exchange, `cabin publish` and `cabin yank` refuse any other before sending a credential, while reads of that index keep working.  When absent, `cabin publish` fails with an error naming the field: mutation requests are only ever sent to an explicitly declared API origin. |
+| `auth-required` | bool | `false` | When `true`, every request to this registry's index origin **except `config.json` itself** - package metadata and artifact downloads included - must carry `Authorization: Bearer <token>`.  Artifacts served from a `dl` on another origin are requested without it, and when the field is `false` or absent these requests carry no credential at all.  `config.json` stays publicly readable so `cabin login` can discover the `api` origin before any credential exists: sessions are the only credential, so a registry that authenticated its own configuration could never be logged in to.  The hosted registry serves `true` during its private alpha (see [Read routes](#read-routes)); the declaration informs clients, and the server enforces it. |
+| `api` | string | absent | Absolute base URL of the registry's API origin - on the hosted registry the **website origin** `"https://cabinpkg.com"`, following crates.io's `"api": "https://crates.io"` discipline (see [One role per hostname](#one-role-per-hostname)).  Non-`http(s)` schemes and URLs with `userinfo` credentials are rejected, and `cabin publish`, `cabin login` and `cabin search` refuse plain `http` for a host other than loopback, as the sparse HTTP client does for the index URL.  The read routes never consult it.  A loopback index (which project config or `[source-replacement]` can select) may only declare a loopback `api`: `cabin login`, `cabin search`, the trusted-publishing exchange, `cabin publish` and `cabin yank` refuse any other before sending a credential, while reads of that index keep working.  When absent, `cabin publish` fails with an error naming the field: mutation requests are only ever sent to an explicitly declared API origin. |
 
 Both index parsers (the local `--index-path` loader and the sparse HTTP client) recognize the
 fields unconditionally: a vendored or mirrored copy of a hosted registry loads like any other
-file registry, and the read routes never consult `api` - in `cabin`, only `cabin login` and the
-gated publish and yank commands use it to choose where to send a request.
+file registry, and the read routes never consult `api` - in `cabin`, only `cabin login`,
+`cabin search` and the gated publish and yank commands use it to choose where to send a request.
 
 ## One role per hostname
 
@@ -324,14 +326,14 @@ same run with `cabin publish --verified <path>`, which runs none of that code
 ### When the token is sent
 
 `config.json` is always requested without a credential: it is public by the protocol, and its
-[`auth-required`](#registry-configuration) field decides whether the index origin is sent one at
-all.  A stored token is sent to at most two destinations: (a) the index origin it is stored
+[`auth-required`](#registry-configuration) field decides whether the index's other requests carry
+one.  A stored token is sent to at most two destinations: (a) the index origin it is stored
 under, on package metadata and artifact requests, and only when that registry declares
 `auth-required`, and (b) the [`api`](#registry-configuration) origin declared by that index's
-`config.json`, where the mutation routes live - and nowhere else: a public registry's index
-serves its reads without it, and so does a `dl` host on another origin.  This mirrors Cargo,
-whose tokens go to the api host named in `config.json`.  The client follows no redirects: a `3xx` response fails the
-request.  Neither destination ever sees the token over plain `http` except loopback hosts
+`config.json`, where the mutation routes and [search](#search) live - and nowhere else: a public
+registry's index serves its reads without it, and so does a `dl` host on another origin.  This mirrors
+Cargo, whose tokens go to the api host named in `config.json`.  The client follows no redirects: a
+`3xx` response fails the request.  Neither destination ever sees the token over plain `http` except loopback hosts
 (`127.0.0.0/8`, `::1`, `localhost`), which keeps local testing possible.
 On the [trusted-publishing](#publishing-from-github-actions) leg the client has no token yet: it
 discovers `api` from the same `config.json` read and presents the run's OIDC token to that
@@ -436,8 +438,24 @@ catalog bytes.
 
 ## Search
 
-`GET <api>/api/v1/packages?q=<text>&limit=<n>`, on the [`api`](#registry-configuration) origin,
-finds packages by a text:
+`cabin search <text>` lists the packages whose name or description contains a text, each as a line for
+`[dependencies]`:
+
+```
+$ cabin search fmt --limit 2
+"fmtlib/fmt" = "12.1.0"       # A modern formatting library
+"acme/fmt-extra" = "0.3.0"
+```
+
+Several words are one text, joined by single spaces.  When more packages match than `--limit` lists, a
+note on stderr says how many.  The command asks the registry that `--index-url` or the
+[`[registry]`](config.md#registry) setting names, or else the [default one](#the-default-registry),
+and needs the network.  With `--index-url`, the `[registry]` and `[source-replacement]` settings do not
+apply.  A registry in a local directory has no search, and neither has one whose `config.json`
+declares no `api`.
+
+The route is `GET <api>/api/v1/packages?q=<text>&limit=<n>`, on the
+[`api`](#registry-configuration) origin:
 
 ```json
 {"schema":1,"total":2,"packages":[
@@ -1343,10 +1361,10 @@ not a login problem; a `401` despite a token stays a rejected token, so an admit
 an expired session is still told to log in again.  For the breaker it keys on the
 `registry_over_budget` code, not on the `503` alone - a `503` can also come from the hosting
 platform, and an outage must not be reported as a budget refusal; a `503` without the code stays
-a plain server error.  A coded `503` on the mutation routes reports the registry as temporarily
-not accepting publishes (over its free budget), a coded `503` on the read
-routes reports package downloads and index reads as temporarily disabled to stay within the
-registry's infrastructure budget, and the `429` reports the rate limit - each echoing
+a plain server error, which `cabin search` words as a registry that cannot search right now.  A
+coded `503` on the mutation routes reports the registry as temporarily not accepting publishes (over
+its free budget), a coded `503` on the read routes and on search reports the request as temporarily
+refused to stay within the registry's infrastructure budget, and the `429` reports the rate limit - each echoing
 `Retry-After` as a "try again in N seconds" hint when the header is usable; the `413` reports the
 archive as too large, appending the server's `detail`; and a `403` whose `code` starts with
 `quota_` surfaces the server's `detail` verbatim - for a per-user quota the detail itself embeds

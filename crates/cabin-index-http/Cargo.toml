@@ -16,6 +16,7 @@ cabin-credentials = { workspace = true }
 cabin-fs = { workspace = true }
 cabin-index = { workspace = true }
 rand = { workspace = true }
+semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

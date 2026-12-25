@@ -29,6 +29,7 @@ pub(crate) mod patch;
 pub(crate) mod pkg_config;
 pub(crate) mod remove;
 pub(crate) mod run;
+pub(crate) mod search;
 pub(crate) mod seed;
 pub(crate) mod source_tooling;
 pub(crate) mod standard_compat;
@@ -331,6 +332,13 @@ pub(crate) enum Command {
     /// registry.  Nothing but the registry's entry for the package is
     /// downloaded.
     Info(crate::cli::info::InfoArgs),
+    /// Search the registry for packages.
+    ///
+    /// Lists the packages whose name or description contains the
+    /// text, best match first, each as the line that `[dependencies]`
+    /// takes.  A version that was just published or yanked may not show
+    /// yet.
+    Search(crate::cli::search::SearchArgs),
     /// Output workspace metadata as JSON.
     ///
     /// Prints the loaded workspace graph, selected build
@@ -1402,6 +1410,9 @@ pub(crate) fn run(
         Command::Resolve(args) => resolve(&args, reporter).map(|()| ExitCode::SUCCESS),
         Command::Update(args) => update(&args, reporter).map(|()| ExitCode::SUCCESS),
         Command::Fetch(args) => fetch(&args, reporter).map(|()| ExitCode::SUCCESS),
+        Command::Search(args) => {
+            crate::cli::search::search(&args, reporter).map(|()| ExitCode::SUCCESS)
+        }
         Command::Vendor(args) => {
             crate::cli::vendor::vendor(&args, reporter).map(|()| ExitCode::SUCCESS)
         }
