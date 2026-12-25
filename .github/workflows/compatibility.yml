@@ -31,4 +31,6 @@ jobs:
     runs-on: b07-no-such-runner
     timeout-minutes: 5
     steps:
-      - run: "true"
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
