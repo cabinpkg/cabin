@@ -567,7 +567,7 @@ pub(crate) struct NewArgs {
 pub(crate) struct CleanArgs {
     /// Path to the cabin.toml manifest.  Same precedence rules
     /// as `cabin build`.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
     /// Build output directory.  Same precedence rules as
@@ -579,7 +579,7 @@ pub(crate) struct CleanArgs {
 
     /// Compatibility alias for `--profile release`.  Cannot be
     /// used together with `--profile`.
-    #[arg(long, conflicts_with = "profile")]
+    #[arg(short = 'r', long, conflicts_with = "profile")]
     pub release: bool,
 
     /// Limit the clean to the named build profile.  Without this
@@ -595,7 +595,7 @@ pub(crate) struct CleanArgs {
     /// Print the deletion plan without removing anything.  Output
     /// lists the paths that would be removed in deterministic
     /// order.
-    #[arg(long)]
+    #[arg(short = 'n', long)]
     pub dry_run: bool,
 
     /// Remove only the build outputs Cabin's usage records show
@@ -625,7 +625,7 @@ pub(crate) struct CleanArgs {
 pub(crate) struct ManifestArgs {
     /// Path to the cabin.toml manifest.  May be a single-package manifest
     /// or a workspace root.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
     /// Feature selection flags.  Empty by default.  When any
@@ -678,7 +678,7 @@ pub(crate) struct ManifestArgs {
 #[derive(Debug, Args)]
 pub(crate) struct BuildArgs {
     /// Path to the cabin.toml manifest.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
     /// Directory for build outputs (build.ninja, object files, binaries).
@@ -735,7 +735,7 @@ pub(crate) struct BuildArgs {
     /// Enable named features.  May be passed multiple times; values
     /// may also be comma-separated (`--features simd,ssl`).  The
     /// selection applies to the root package being built.
-    #[arg(long, value_name = "FEATURES")]
+    #[arg(short = 'F', long, value_name = "FEATURES")]
     pub features: Vec<String>,
 
     /// Enable every feature declared by the root package.  Combines
@@ -900,7 +900,7 @@ impl ToolchainSelectionArgs {
 #[derive(Debug, Args, Default)]
 pub(crate) struct ConfigSelectionArgs {
     /// Enable named features.  May be repeated and/or comma-separated.
-    #[arg(long, value_name = "FEATURES")]
+    #[arg(short = 'F', long, value_name = "FEATURES")]
     pub features: Vec<String>,
 
     /// Enable every declared feature.
@@ -985,7 +985,7 @@ impl WorkspaceSelectionArgs {
 #[derive(Debug, Args)]
 pub(crate) struct FetchArgs {
     /// Path to the cabin.toml manifest.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
     /// Path to a directory containing the local JSON package index.
@@ -1035,7 +1035,7 @@ pub(crate) struct PackageArgs {
     /// Path to the cabin.toml manifest.  Must point at a single
     /// package; pure-workspace roots are rejected unless the
     /// Workspace selects exactly one member with `--package`.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
     /// Directory for the generated archive and metadata.  Defaults to
@@ -1066,7 +1066,7 @@ pub(crate) struct PublishArgs {
     /// whole batch; the local `--registry-dir` flow writes each
     /// package in order.  Repeated paths are incompatible with the
     /// workspace selection flags.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Vec<PathBuf>,
 
     /// Read the manifest paths from this file, one a line, as if each
@@ -1086,7 +1086,7 @@ pub(crate) struct PublishArgs {
     /// Otherwise, stage the archive and metadata in `--output-dir`.
     /// The verification build may still fetch dependencies from
     /// the selected registry, including Cabin's default registry.
-    #[arg(long)]
+    #[arg(short = 'n', long)]
     pub dry_run: bool,
 
     /// Local file-registry root to publish into.  Without
@@ -1199,7 +1199,7 @@ pub(crate) struct PublishArgs {
 #[derive(Debug, Args)]
 pub(crate) struct ResolveArgs {
     /// Path to the cabin.toml manifest.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
     /// Path to a directory containing the local JSON package index.
@@ -1243,7 +1243,7 @@ pub(crate) struct ResolveArgs {
 
     /// Feature names to enable on selected root packages.
     /// Repeatable; values may also be comma-separated.
-    #[arg(long, value_name = "FEATURES")]
+    #[arg(short = 'F', long, value_name = "FEATURES")]
     pub features: Vec<String>,
 
     /// Enable every declared feature on selected root packages.
@@ -1264,7 +1264,7 @@ pub(crate) struct ResolveArgs {
 #[derive(Debug, Args)]
 pub(crate) struct UpdateArgs {
     /// Path to the cabin.toml manifest.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
     /// Path to a directory containing the local JSON package index.
@@ -1787,6 +1787,29 @@ mod tests {
             assert_eq!(package.targets.len(), 1);
             assert_eq!(package.targets[0].name.as_str(), "hello");
         }
+    }
+
+    #[test]
+    fn flags_shared_with_cargo_have_its_short_forms() {
+        use clap::CommandFactory;
+
+        let mut found = BTreeSet::new();
+        for command in Cli::command().get_subcommands() {
+            for arg in command.get_arguments() {
+                let short = match arg.get_long() {
+                    Some("dry-run") => 'n',
+                    Some("features") => 'F',
+                    Some("force") => 'f',
+                    Some("manifest-path") => 'm',
+                    Some("release") => 'r',
+                    _ => continue,
+                };
+                let (command, arg_name) = (command.get_name(), arg.get_id());
+                assert_eq!(arg.get_short(), Some(short), "{command} {arg_name}");
+                found.insert(short);
+            }
+        }
+        assert_eq!(found.len(), 5);
     }
 
     // -------------------------------------------------------------

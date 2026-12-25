@@ -47,7 +47,7 @@ pub(crate) struct TidyArgs {
     /// Path to the cabin.toml manifest.  Same precedence rules
     /// as `cabin build`: when omitted, Cabin walks upward from
     /// the current directory to find the nearest manifest.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
     /// Build output directory for the generated compile database.

@@ -43,11 +43,13 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 |---|---|---|
 | `-p`, `--package <name>` | Workspace package selection | identical |
 | `--workspace` / `--exclude <name>` | Workspace-wide selection | identical |
-| `--manifest-path <path>` | Manifest discovery | identical; the short form `-m` is for `cabin add` and `cabin remove` only |
-| `--features <names>` | Enable named features | identical; the short form `-F` is for `cabin add` only |
+| `-m`, `--manifest-path <path>` | Manifest discovery | identical |
+| `-F`, `--features <names>` | Enable named features | identical |
 | `--all-features` / `--no-default-features` | Feature selection | identical |
-| `--release` | Compatibility alias for `--profile release` | identical |
+| `-r`, `--release` | Compatibility alias for `--profile release` | identical |
 | `--profile <name>` | Build profile | identical |
+| `-n`, `--dry-run` | Say what `cabin clean` would remove, or check what `cabin publish` would publish, and stop there | identical |
+| `-f`, `--force` | Let `cabin install` replace files in the way: another package's, or ones Cabin did not install ([`installing-programs.md`](installing-programs.md)) | matches Cargo's `cargo install --force` |
 | `-j`, `--jobs <N>` | Number of parallel jobs for the build backend | identical |
 | `--locked` / `--frozen` | Lockfile policy | same flags; what each requires of the lockfile is [Cabin's own](lockfile.md#commands) |
 | `--offline` | Forbid network access | same flag; [`cabin fetch`](package-index.md#offline-and-frozen-runs) with the network, or [vendor](vendoring-offline.md) and pass `--index-path`, first |
