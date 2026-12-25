@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use cabin_core::PackageName;
 use cabin_core::registry::{
@@ -9,6 +10,7 @@ use serde::Deserialize;
 
 use crate::client::HttpClient;
 use crate::error::IndexHttpError;
+use crate::saved::{NOT_FOUND, SavedIndex};
 
 /// Package documents the dependency walk requests at once, so a wave
 /// of `n` packages waits about `n / 4` round trips rather than `n`.
@@ -86,8 +88,46 @@ pub struct HttpIndex {
     api: Option<String>,
     /// Set when the registry declares `dl`.
     download: Option<Download>,
-    client: HttpClient,
+    documents: Documents,
     keep_documents: bool,
+}
+
+/// Where an [`HttpIndex`] reads its documents.
+#[derive(Debug, Clone)]
+enum Documents {
+    /// From the registry, saving each one that is good if asked to.
+    Registry {
+        client: HttpClient,
+        saved: Option<SavedIndex>,
+    },
+    /// From what an earlier run saved.
+    Saved(SavedIndex),
+}
+
+impl Documents {
+    /// Read the document that is `relative` to a saved index and at
+    /// `url` in the registry, and `parse` it.
+    fn read<T>(
+        &self,
+        relative: &str,
+        url: &url::Url,
+        label: &str,
+        parse: impl FnOnce(&[u8]) -> Result<T, IndexHttpError>,
+    ) -> Result<T, IndexHttpError> {
+        match self {
+            Self::Registry { client, saved } => {
+                let body = client.get_bytes(url.as_str(), label)?;
+                let document = parse(&body)?;
+                if let Some(saved) = saved {
+                    saved.save(relative, &body);
+                }
+                Ok(document)
+            }
+            Self::Saved(saved) => {
+                parse(&saved.read(relative, label)?).map_err(|err| saved.unusable(relative, &err))
+            }
+        }
+    }
 }
 
 impl HttpIndex {
@@ -109,9 +149,50 @@ impl HttpIndex {
     /// valid JSON or its `schema`/`kind`/`packages`/`archives`/
     /// `auth-required`/`api`/`dl` fields fail validation.  Propagates the
     /// fetch errors of [`HttpClient::get_bytes`].
+    pub fn open(base_url: &str, client: HttpClient) -> Result<Self, IndexHttpError> {
+        Self::open_with(base_url, |_| Documents::Registry {
+            client,
+            saved: None,
+        })
+    }
+
+    /// [`HttpIndex::open`], and save each document read below the
+    /// `cache` directory for [`HttpIndex::open_saved`].
+    ///
+    /// # Errors
+    /// Those of [`HttpIndex::open`].
+    pub fn open_saving(
+        base_url: &str,
+        client: HttpClient,
+        cache: &Path,
+    ) -> Result<Self, IndexHttpError> {
+        Self::open_with(base_url, |base| Documents::Registry {
+            client,
+            saved: Some(SavedIndex::new(cache, base)),
+        })
+    }
+
+    /// The index at `base_url` as [`HttpIndex::open_saving`] last saved
+    /// it below `cache`, without the network.  Each document is held to
+    /// the rules of a downloaded one.
+    ///
+    /// # Errors
+    /// [`IndexHttpError::NotSaved`] or [`IndexHttpError::UnusableSave`]
+    /// for a `config.json` that cannot be used, and
+    /// [`IndexHttpError::InvalidUrl`] as for [`HttpIndex::open`].
+    pub fn open_saved(base_url: &str, cache: &Path) -> Result<Self, IndexHttpError> {
+        Self::open_with(base_url, |base| {
+            Documents::Saved(SavedIndex::new(cache, base))
+        })
+    }
+
     #[tracing::instrument(name = "open_http_index", level = "info", skip_all)]
-    pub fn open(base_url: &str, mut client: HttpClient) -> Result<Self, IndexHttpError> {
+    fn open_with(
+        base_url: &str,
+        documents: impl FnOnce(&url::Url) -> Documents,
+    ) -> Result<Self, IndexHttpError> {
         let base = parse_base_url(base_url)?;
+        let mut documents = documents(&base);
         let config_url = base
             .join("config.json")
             .map_err(|err| IndexHttpError::InvalidUrl {
@@ -119,16 +200,22 @@ impl HttpIndex {
                 message: format!("cannot append config.json: {err}"),
             })?;
 
-        let auth = client.take_auth();
-        let body = client.get_bytes(config_url.as_str(), "config")?;
-        let raw: RawRegistryConfig =
-            serde_json::from_slice(&body).map_err(|err| IndexHttpError::InvalidConfig {
-                base_url: base.to_string(),
-                message: format!("config.json is not valid JSON: {err}"),
-            })?;
-        let config = HttpIndexConfig::from_raw(raw, &base)?;
-        if let Some(auth) = auth.filter(|_| config.auth_required) {
-            client = client.with_auth(auth);
+        let auth = match &mut documents {
+            Documents::Registry { client, .. } => client.take_auth(),
+            Documents::Saved(_) => None,
+        };
+        let config = documents.read("config.json", &config_url, "config", |body| {
+            let raw: RawRegistryConfig =
+                serde_json::from_slice(body).map_err(|err| IndexHttpError::InvalidConfig {
+                    base_url: base.to_string(),
+                    message: format!("config.json is not valid JSON: {err}"),
+                })?;
+            HttpIndexConfig::from_raw(raw, &base)
+        })?;
+        if let Documents::Registry { client, .. } = &mut documents
+            && let Some(auth) = auth.filter(|_| config.auth_required)
+        {
+            *client = client.clone().with_auth(auth);
         }
 
         let packages_base = base.join(&format!("{}/", config.packages)).map_err(|err| {
@@ -152,7 +239,7 @@ impl HttpIndex {
             packages_base,
             api: config.api,
             download,
-            client,
+            documents,
             keep_documents: false,
         })
     }
@@ -166,9 +253,22 @@ impl HttpIndex {
 
     /// The client the index reads through, for the downloads that
     /// follow: its credential is the one [`HttpIndex::open`] kept.
+    /// `None` for [`HttpIndex::open_saved`].
     #[must_use]
-    pub fn client(&self) -> &HttpClient {
-        &self.client
+    pub fn client(&self) -> Option<&HttpClient> {
+        match &self.documents {
+            Documents::Registry { client, .. } => Some(client),
+            Documents::Saved(_) => None,
+        }
+    }
+
+    /// Why [`HttpIndex::open_saving`] could not save a document, if so.
+    #[must_use]
+    pub fn save_failure(&self) -> Option<&str> {
+        match &self.documents {
+            Documents::Registry { saved, .. } => saved.as_ref()?.failure(),
+            Documents::Saved(_) => None,
+        }
     }
 
     /// The registry's `api` base URL from `config.json`, when
@@ -212,7 +312,8 @@ impl HttpIndex {
     /// [`IndexHttpError::InvalidMetadata`] when the body is not valid
     /// UTF-8, fails to parse, or declares a mismatched name;
     /// [`IndexHttpError::Index`] wraps any other parse error.
-    /// Propagates the fetch errors of [`HttpClient::get_bytes`].
+    /// Propagates the fetch errors of [`HttpClient::get_bytes`], or for
+    /// [`HttpIndex::open_saved`] the errors reading a saved document.
     pub fn fetch_package(&self, name: &PackageName) -> Result<IndexEntry, IndexHttpError> {
         // Defense-in-depth at the URL boundary.
         // `PackageName::new` already rejects unsafe names, but
@@ -221,15 +322,36 @@ impl HttpIndex {
         // the configured packages directory through this fetch.
         ensure_path_safe(name.as_str())?;
         let package_url = self.package_url(name.as_str())?;
-        let body = self.client.get_bytes(package_url.as_str(), name.as_str())?;
-        let body = String::from_utf8(body).map_err(|err| IndexHttpError::InvalidMetadata {
+        let relative = format!("packages/{name}.json");
+        let entry = self
+            .documents
+            .read(&relative, &package_url, name.as_str(), |body| {
+                self.parse_package(name, &package_url, body)
+            });
+        if let Err(IndexHttpError::PackageNotFound { .. }) = &entry
+            && let Documents::Registry {
+                saved: Some(saved), ..
+            } = &self.documents
+        {
+            saved.save(&relative, NOT_FOUND);
+        }
+        entry
+    }
+
+    fn parse_package(
+        &self,
+        name: &PackageName,
+        package_url: &url::Url,
+        body: &[u8],
+    ) -> Result<IndexEntry, IndexHttpError> {
+        let body = std::str::from_utf8(body).map_err(|err| IndexHttpError::InvalidMetadata {
             name: name.as_str().to_owned(),
             message: format!("response body is not valid UTF-8: {err}"),
         })?;
 
-        let resolver = make_source_resolver(package_url, self.download.as_ref());
+        let resolver = make_source_resolver(package_url.clone(), self.download.as_ref());
         let context = SourceContext::HttpUrl(&resolver);
-        let mut entry = cabin_index::parse_package_entry(&body, Some(name.as_str()), &context, None)
+        let mut entry = cabin_index::parse_package_entry(body, Some(name.as_str()), &context, None)
             .map_err(|err| match err {
                 IndexError::Json { error, .. } => IndexHttpError::InvalidMetadata {
                     name: name.as_str().to_owned(),
@@ -245,7 +367,7 @@ impl HttpIndex {
                 },
                 other => IndexHttpError::Index(other),
             })?;
-        entry.document = self.keep_documents.then_some(body);
+        entry.document = self.keep_documents.then(|| body.to_owned());
         Ok(entry)
     }
 
@@ -1322,7 +1444,10 @@ mod tests {
             packages_base,
             api: None,
             download: None,
-            client: HttpClient::new(),
+            documents: Documents::Registry {
+                client: HttpClient::new(),
+                saved: None,
+            },
             keep_documents: false,
         };
         let url = idx.package_url("fmt").unwrap();
@@ -1375,14 +1500,18 @@ mod tests {
     }
 
     impl StaticRegistry {
-        fn start(config: &'static str, package_name: &'static str, package: &'static str) -> Self {
+        fn start(config: &'static str, package_name: &str, package: &'static str) -> Self {
+            Self::start_at(config, &format!("/packages/{package_name}.json"), package)
+        }
+
+        fn start_at(config: &'static str, package_path: &str, package: &'static str) -> Self {
             let server = std::sync::Arc::new(
                 tiny_http::Server::http("127.0.0.1:0").expect("bind tiny_http on loopback"),
             );
             let addr = server.server_addr().to_ip().expect("loopback addr");
             let url = format!("http://{addr}/");
             let server_for_thread = std::sync::Arc::clone(&server);
-            let package_path = format!("/packages/{package_name}.json");
+            let package_path = package_path.to_owned();
             let credentialed = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
             let credentialed_in_thread = std::sync::Arc::clone(&credentialed);
             let thread = std::thread::spawn(move || {
@@ -1642,6 +1771,137 @@ mod tests {
         assert!(!loaded.packages.contains_key(&ghost));
     }
 
+    /// A run without the network reads what the last run with it saw: a
+    /// document, and that a package was missing.  What was never read, or
+    /// is damaged, is an error and never a missing package.
+    #[test]
+    fn a_saved_index_replays_the_last_online_read() {
+        const CONFIG: &str = r#"{"schema":2,"kind":"file-registry","packages":"p","archives":"a"}"#;
+        const PACKAGE: &str = r#"{
+            "schema": 1,
+            "name": "fmt",
+            "versions": { "1.0.0": { "license": "MIT", "dependencies": { "ghost": "^1" } } }
+        }"#;
+        let cache = assert_fs::TempDir::new().unwrap();
+        let name = |name: &str| PackageName::new(name).unwrap();
+        let load = |index: &HttpIndex, root: &str| {
+            index.load_package_index(&[name(root)], &BTreeSet::new())
+        };
+        let server = StaticRegistry::start_at(CONFIG, "/p/fmt.json", PACKAGE);
+        let url = server.url.clone();
+        assert!(matches!(
+            HttpIndex::open_saved(&url, cache.path()),
+            Err(IndexHttpError::NotSaved { .. })
+        ));
+        let online = HttpIndex::open_saving(&url, HttpClient::new(), cache.path()).unwrap();
+        let read = load(&online, "fmt").unwrap();
+        drop(server);
+
+        let offline = HttpIndex::open_saved(&url, cache.path()).unwrap();
+        assert!(offline.client().is_none());
+        let saved = load(&offline, "fmt").unwrap();
+        assert_eq!(saved.packages, read.packages);
+        assert!(saved.packages[&name("ghost")].versions.is_empty());
+        assert!(matches!(
+            load(&offline, "never-read"),
+            Err(IndexHttpError::NotSaved { .. })
+        ));
+
+        // Another index does not see them.
+        assert!(HttpIndex::open_saved("https://example.com", cache.path()).is_err());
+
+        let key = cabin_core::Checksum::of_bytes(url.as_bytes());
+        let ghost = cache
+            .path()
+            .join(format!("index/{}/packages/ghost.json", key.hex()));
+        std::fs::write(&ghost, "").unwrap();
+        assert!(matches!(
+            load(&offline, "fmt"),
+            Err(IndexHttpError::UnusableSave { .. })
+        ));
+        std::fs::remove_file(&ghost).unwrap();
+        std::fs::create_dir(&ghost).unwrap();
+        assert!(matches!(
+            load(&offline, "fmt"),
+            Err(IndexHttpError::UnusableSave { .. })
+        ));
+    }
+
+    /// The cache may lie in a checkout, so a link below it is followed
+    /// neither to write nor to read, and an online run still succeeds.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_below_the_cache_is_not_followed() {
+        use std::os::unix::fs::symlink;
+        const CONFIG: &str =
+            r#"{"schema":2,"kind":"file-registry","packages":"packages","archives":"a"}"#;
+        const PACKAGE: &str = r#"{ "schema": 1, "name": "fmt", "versions": {} }"#;
+        let dir = assert_fs::TempDir::new().unwrap();
+        let fmt = PackageName::new("fmt").unwrap();
+        let server = StaticRegistry::start(CONFIG, "fmt", PACKAGE);
+        let open = |cache: &Path| HttpIndex::open_saving(&server.url, HttpClient::new(), cache);
+
+        // A cache that another run filled, reached through a link.
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        open(&elsewhere).unwrap();
+        let cache = dir.path().join("cache");
+        std::fs::create_dir(&cache).unwrap();
+        symlink(elsewhere.join("index"), cache.join("index")).unwrap();
+        assert!(matches!(
+            HttpIndex::open_saved(&server.url, &cache),
+            Err(IndexHttpError::UnusableSave { .. })
+        ));
+        let online = open(&cache).unwrap();
+        online.fetch_package(&fmt).unwrap();
+        assert!(
+            online
+                .save_failure()
+                .unwrap()
+                .contains("remove the symbolic link")
+        );
+        let key = cabin_core::Checksum::of_bytes(server.url.as_bytes());
+        let documents = |cache: &Path| cache.join("index").join(key.hex());
+        assert!(!documents(&elsewhere).join("packages").exists());
+
+        // A document that is a link itself.
+        let cache = dir.path().join("other");
+        open(&cache).unwrap();
+        let target = dir.path().join("target");
+        // Good to read, and not what the registry sends.
+        let kept = format!("{PACKAGE}\n");
+        std::fs::write(&target, &kept).unwrap();
+        std::fs::create_dir(documents(&cache).join("packages")).unwrap();
+        symlink(&target, documents(&cache).join("packages/fmt.json")).unwrap();
+        assert!(matches!(
+            HttpIndex::open_saved(&server.url, &cache)
+                .unwrap()
+                .fetch_package(&fmt),
+            Err(IndexHttpError::UnusableSave { .. })
+        ));
+        let online = open(&cache).unwrap();
+        online.fetch_package(&fmt).unwrap();
+        assert!(online.save_failure().is_some());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), kept);
+    }
+
+    /// The last online answer replaces the saved one, either way.
+    #[test]
+    fn a_saved_document_and_a_saved_absence_replace_each_other() {
+        let cache = assert_fs::TempDir::new().unwrap();
+        let base = url::Url::parse("https://example.com/").unwrap();
+        let saved = SavedIndex::new(cache.path(), &base);
+        for body in [&b"{}"[..], NOT_FOUND, b"{}"] {
+            saved.save("packages/fmt.json", body);
+            let read = saved.read("packages/fmt.json", "fmt");
+            if body == NOT_FOUND {
+                assert!(matches!(read, Err(IndexHttpError::PackageNotFound { .. })));
+            } else {
+                assert_eq!(read.unwrap(), body);
+            }
+        }
+    }
+
     /// A wave fails at the first error each of its threads meets: eight
     /// roots over four threads cost four failed requests, not eight.
     #[test]
@@ -1706,6 +1966,7 @@ mod tests {
             .unwrap();
         index
             .client()
+            .unwrap()
             .get_bytes(&format!("{}packages/fmt.json", server.url), "fmt")
             .unwrap();
 

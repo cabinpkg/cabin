@@ -103,9 +103,10 @@ from the flat `packages/<name>.json` /
 registry serves scoped routes only.  Which revision a read requests
 comes from the lockfile's checksum pin, not from resolution.
 
-The client is read-only.  It does not publish packages, mutate registry
-state, or persist HTTP metadata for offline use.  Commands that need an
-index source use `--index-path`, `--index-url`, a local config default,
+The client is read-only.  It does not publish packages or mutate
+registry state.  It saves the documents it read
+[for runs without the network](package-index.md#offline-and-frozen-runs).
+Commands that need an index source use `--index-path`, `--index-url`, a local config default,
 or - when none of those apply - Cabin's default hosted index origin
 ([`remote-registry.md`](remote-registry.md#the-default-registry)).
 
@@ -131,7 +132,6 @@ Cabin does not provide:
   side of the remote registry protocol above;
 - artifact signing policy;
 - Git repository indexes;
-- persistent HTTP metadata caching;
 - binary artifact caches or remote build caches.
 
 See [`package-index.md`](package-index.md),

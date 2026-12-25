@@ -15,6 +15,7 @@ use crate::error::ArtifactError;
 ///   upstream/sha256/<hex>.<format>
 ///   recipes/sha256/<hex>/cabin.toml
 ///                       /...
+///   index/<key>/
 /// ```
 ///
 /// No per-package or per-version directories appear at the top level,
@@ -22,7 +23,8 @@ use crate::error::ArtifactError;
 /// archive and the same extracted source tree.  An archive that is a
 /// recipe has its source tree under `recipes/`, rebuilt from the
 /// upstream archive its manifest pins, which `upstream/` holds under
-/// that archive's own digest.
+/// that archive's own digest.  `index/` belongs to `cabin-index-http`,
+/// which saves the documents of an HTTP index there.
 #[derive(Debug, Clone)]
 pub struct ArtifactCache {
     root: PathBuf,
@@ -34,6 +36,12 @@ impl ArtifactCache {
     /// demand.
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
+    }
+
+    /// The directory the cache is rooted at.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     /// Refuse a symlink at any existing component, below the root, of

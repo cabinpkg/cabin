@@ -195,7 +195,9 @@ revision id is its digest's first 16 hex characters.
 - Outside `cabin update`, a pinned revision or version the index no longer lists is an error naming
   `cabin update`, never a re-pin: published revisions are never removed (a version is only ever
   yanked), so a missing pin means the run is reading a different or tampered index, and adopting
-  its bytes takes the deliberate `cabin update`.  A pin the index still lists moves only when a
+  its bytes takes the deliberate `cabin update`.  With `--offline` or `--frozen` the
+  [saved copy of the index](package-index.md#offline-and-frozen-runs) may just be older than the
+  lockfile: run once with the network first, not `cabin update`.  A pin the index still lists moves only when a
   requirement or a requested feature in the resolved graph rules it out; `--locked` refuses every
   move.
 - `--locked`, `--frozen`, `--offline`, and a vendored index all reproduce the pinned revision
@@ -254,7 +256,8 @@ Use this in CI to verify that contributors didn't forget to commit their lockfil
 ### `cabin resolve --frozen`
 
 Checks the lockfile as [`--locked`](#cabin-resolve---locked) does.  If resolution needs an index,
-use a local one with `--index-path`.  `--frozen` rejects `--index-url`.
+use a local one with `--index-path`, or [one that an earlier run
+saved](package-index.md#offline-and-frozen-runs).
 
 Commands that need [artifacts](artifacts.md#--frozen) fail if a required archive or extracted
 source tree is missing from the cache.  Keep the output directory writable.  `cabin build` still

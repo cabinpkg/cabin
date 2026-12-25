@@ -82,10 +82,9 @@ pub(crate) struct VendorArgs {
     #[arg(long)]
     pub frozen: bool,
 
-    /// Forbid network access.  Cabin refuses to use an HTTP index
-    /// URL (`--index-url`, a `[registry] index-url` config setting,
-    /// or the default registry).  A local index can populate the
-    /// artifact cache unless `--frozen` is also set.
+    /// Forbid network access.  A URL index is read from the copy that
+    /// earlier runs saved in the cache, and every archive has to be in
+    /// the cache or in a local index.
     #[arg(long)]
     pub offline: bool,
 
@@ -190,7 +189,6 @@ pub(crate) fn vendor(
         args.index_url.as_deref(),
         &effective_config,
     )?;
-    crate::cli::config::enforce_offline_index_source(offline, resolved_index_source.as_ref())?;
     let resolved_cache_dir =
         crate::cli::config::resolve_cache_dir(args.cache_dir.as_deref(), &effective_config);
     let inputs = crate::cli::config::resolve_pipeline_inputs(
@@ -198,7 +196,6 @@ pub(crate) fn vendor(
         &effective_config,
         resolved_cache_dir.as_ref(),
         &initial_graph.root_dir,
-        offline,
         args.locked,
         args.frozen,
         args.no_patches,

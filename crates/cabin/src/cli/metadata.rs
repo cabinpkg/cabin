@@ -545,17 +545,9 @@ pub(crate) fn metadata(args: &ManifestArgs, reporter: Reporter) -> Result<()> {
         active_patches,
         graph,
     } = crate::cli::workspace_prep::load_workspace_and_patches(&manifest_path, args.no_patches)?;
-    // `cabin metadata` never reaches the network, but reject
-    // `--offline` paired with a URL registry source so the
-    // metadata view documents the same offline contract the
-    // build / fetch / resolve commands enforce.
-    let resolved_index_for_offline_check =
-        crate::cli::config::resolve_index_source(None, None, &effective_config)?;
-    let metadata_offline = crate::cli::config::effective_offline(args.offline)?;
-    crate::cli::config::enforce_offline_index_source(
-        metadata_offline,
-        resolved_index_for_offline_check.as_ref(),
-    )?;
+    // `cabin metadata` never reaches the network, but a malformed
+    // `CABIN_NET_OFFLINE` is an error here as in every other command.
+    crate::cli::config::effective_offline(args.offline)?;
     let lockfile_path = lockfile_path_for(&manifest_path);
     let lockfile = read_optional_lockfile(&lockfile_path)?;
     let request = build_selection_request(

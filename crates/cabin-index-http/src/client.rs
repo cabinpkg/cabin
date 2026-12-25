@@ -13,7 +13,7 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Maximum body size we will read for a single response.  Generous
 /// enough for a per-package metadata document or a typical source
 /// archive, conservative enough to refuse a runaway response.
-const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 /// Cap on how much of a non-2xx body is read looking for the error
 /// envelope's `code`.  Envelopes are tiny; a body bigger than this is a

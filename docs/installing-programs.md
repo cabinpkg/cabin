@@ -256,8 +256,9 @@ As `cabin build` builds it, build scripts confined the same way, with these diff
 
 `--features` and `--no-default-features` choose the package's features, and so does
 `--all-features` with `--path`.  `--offline` forbids network access: a registry package then
-installs only when your configuration names its registry by `index-path`, such as a
-[vendored](vendoring-offline.md) one, and not by URL.
+installs from a registry that your configuration names by `index-path`, such as a
+[vendored](vendoring-offline.md) one, or from what
+[earlier runs left in your cache](package-index.md#offline-and-frozen-runs).
 
 A registry package is built as a dependency is, so less of its manifest applies than with `--path`:
 

@@ -564,6 +564,7 @@ dependencies = [
  "assert_fs",
  "cabinpkg-core",
  "cabinpkg-credentials",
+ "cabinpkg-fs",
  "cabinpkg-index",
  "rand",
  "serde",

@@ -44,8 +44,9 @@ pub(crate) struct InfoArgs {
     #[arg(long, value_name = "URL")]
     pub index_url: Option<String>,
 
-    /// Forbid network access: only a local package or a local index
-    /// can be shown.
+    /// Forbid network access: only a local package, a local index, or
+    /// the copy of a URL index that earlier runs saved in the cache can
+    /// be shown.
     #[arg(long)]
     pub offline: bool,
 }
@@ -154,9 +155,9 @@ pub(crate) fn info(args: &InfoArgs, reporter: Reporter) -> Result<()> {
         }
         _ => None,
     };
-    let config = match workspace {
-        Some(workspace) => workspace.effective_config,
-        None => crate::cli::config::load_user_config()?,
+    let (config, root) = match workspace {
+        Some(workspace) => (workspace.effective_config, Some(workspace.graph.root_dir)),
+        None => (crate::cli::config::load_user_config()?, None),
     };
     let (index, entry) = super::resolve::read_index_entry(
         &name,
@@ -164,6 +165,7 @@ pub(crate) fn info(args: &InfoArgs, reporter: Reporter) -> Result<()> {
         args.index_url.as_deref(),
         offline,
         &config,
+        root.as_deref(),
         reporter,
     )?;
     let name = name.as_str();

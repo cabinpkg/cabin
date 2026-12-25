@@ -78,13 +78,7 @@ use crate::cli::term_color::CliColorChoice;
 use crate::cli::term_verbosity::Reporter;
 
 const LOCKED_HELP: &str = "Leave `cabin.lock` unchanged. Require it and use its pins when resolving registry dependencies";
-const FROZEN_HELP: &str =
-    "Like `--locked`, but resolve from a local index and use only cached artifacts";
-
-/// Bail message shared by the resolve paths when `--index-url` is
-/// combined with `--frozen`: there is no persistent HTTP index cache,
-/// so a frozen run cannot honor the URL without forbidden fetches.
-pub(crate) const FROZEN_INDEX_URL_ERR: &str = "cannot use --index-url with --frozen: there is no persistent HTTP index metadata cache, so a frozen run would have to perform network fetches it is not allowed to perform";
+const FROZEN_HELP: &str = "Like `--locked`, but use only a local index or a saved copy of a URL index, and cached artifacts";
 
 /// Cargo-style color palette for clap's help / error
 /// rendering.  Mirrors the ANSI sequences `cargo --help
@@ -675,10 +669,8 @@ pub(crate) struct ManifestArgs {
     #[arg(long)]
     pub no_patches: bool,
 
-    /// Forbid network access. `cabin metadata` rejects an HTTP
-    /// `--index-url` (or a `[registry] index-url` in the active
-    /// config) when this flag is set so the metadata view stays
-    /// fully local.
+    /// Forbid network access.  `cabin metadata` never uses the
+    /// network, with or without this flag.
     #[arg(long)]
     pub offline: bool,
 }
@@ -734,12 +726,9 @@ pub(crate) struct BuildArgs {
     #[arg(long, help = FROZEN_HELP)]
     pub frozen: bool,
 
-    /// Forbid network access.  Cabin refuses to use an HTTP index URL
-    /// (`--index-url`, a `[registry] index-url` config setting, or
-    /// the default registry) and expects every needed artifact to be
-    /// available from a local index (`--index-path`) or already in
-    /// the artifact cache.  Combine with `cabin vendor` to consume a
-    /// self-contained vendor directory.
+    /// Forbid network access.  A URL index is read from the copy that
+    /// earlier runs saved in the cache, and every archive has to be in
+    /// the cache or in a local index.
     #[arg(long)]
     pub offline: bool,
 
@@ -1020,10 +1009,9 @@ pub(crate) struct FetchArgs {
     #[arg(long, help = FROZEN_HELP)]
     pub frozen: bool,
 
-    /// Forbid network access.  Cabin refuses to use an HTTP index
-    /// URL (`--index-url`, a `[registry] index-url` config setting,
-    /// or the default registry) and expects every needed input to be
-    /// local or already cached.
+    /// Forbid network access.  A URL index is read from the copy that
+    /// earlier runs saved in the cache, and every archive has to be in
+    /// the cache or in a local index.
     #[arg(long)]
     pub offline: bool,
 
@@ -1235,14 +1223,14 @@ pub(crate) struct ResolveArgs {
     #[arg(long, conflicts_with = "frozen")]
     pub locked: bool,
 
-    /// Like `--locked`, but resolve only from a local index.
+    /// Like `--locked`, but resolve only from a local index or a saved
+    /// copy of a URL index.
     #[arg(long)]
     pub frozen: bool,
 
-    /// Forbid network access.  Cabin refuses to use an HTTP index
-    /// URL (`--index-url`, a `[registry] index-url` config setting,
-    /// or the default registry) and expects every needed input to be
-    /// local or already cached.
+    /// Forbid network access.  A URL index is read from the copy that
+    /// earlier runs saved in the cache, and every archive has to be in
+    /// the cache or in a local index.
     #[arg(long)]
     pub offline: bool,
 
@@ -1308,10 +1296,9 @@ pub(crate) struct UpdateArgs {
     #[arg(long, value_name = "FORMAT", default_value = "human")]
     pub format: ResolveFormat,
 
-    /// Forbid network access.  Cabin refuses to use an HTTP index
-    /// URL (`--index-url`, a `[registry] index-url` config setting,
-    /// or the default registry) and expects every needed input to be
-    /// local or already cached.
+    /// Forbid network access.  A URL index is read from the copy that
+    /// earlier runs saved in the cache, and every archive has to be in
+    /// the cache or in a local index.
     #[arg(long)]
     pub offline: bool,
 

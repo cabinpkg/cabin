@@ -44,8 +44,8 @@ hosted registry by default, which during its private alpha serves
 packages only to the accounts it admits, signed in with `cabin login`
 (see [`docs/remote-registry.md`](../../docs/remote-registry.md)).  Once
 the package is cached, later builds reuse the downloaded archive without
-re-fetching it.  Resolving still consults the registry index, so a fully
-offline build needs a local index; see
+re-fetching it.  Resolving still consults the registry index, or its
+saved copy with `--offline`.  To depend on neither, see
 [`docs/vendoring-offline.md`](../../docs/vendoring-offline.md) for the
 `cabin vendor` + `--offline --index-path` workflow.
 

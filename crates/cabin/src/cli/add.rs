@@ -73,7 +73,8 @@ pub(crate) struct AddArgs {
     pub index_url: Option<String>,
 
     /// Forbid network access: a release can be looked up only in a
-    /// local index.
+    /// local index, or in the copy of a URL index that earlier runs
+    /// saved in the cache.
     #[arg(long)]
     pub offline: bool,
 
@@ -225,6 +226,7 @@ fn find_source(
         args.index_url.as_deref(),
         crate::cli::config::effective_offline(args.offline)?,
         &workspace.effective_config,
+        Some(&workspace.graph.root_dir),
         reporter,
     )
     .with_context(|| {

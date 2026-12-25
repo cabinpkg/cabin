@@ -24,8 +24,10 @@
 //!   supplies a credential ([`HttpClient::with_auth`]), only to the
 //!   exact origin the credential is scoped to, and never over
 //!   cleartext `http` beyond loopback hosts;
-//! - it never honors redirects to alternate registries, never
-//!   persists a metadata cache;
+//! - it never honors redirects to alternate registries;
+//! - it saves the documents it reads below the cache when asked to
+//!   ([`HttpIndex::open_saving`]), and reads them back only for a run
+//!   without the network ([`HttpIndex::open_saved`]);
 //! - it produces the same [`cabin_index::IndexEntry`] / [`cabin_index::PackageIndex`]
 //!   shape as the local file index, so the resolver and lockfile
 //!   layers stay HTTP-free.
@@ -35,6 +37,7 @@
 
 pub mod client;
 pub mod error;
+mod saved;
 pub mod source;
 pub mod upstream;
 

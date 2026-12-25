@@ -1608,8 +1608,7 @@ spdlog = "*"
 
 /// With versioned deps and no index source configured, resolution
 /// targets the default hosted registry.  `--offline` makes that
-/// observable without network traffic: the refusal names the default
-/// URL and the `--index-path` escape.
+/// observable without network traffic: the error names the default URL.
 #[test]
 fn resolve_without_index_source_defaults_to_the_hosted_registry() {
     let dir = TempDir::new().unwrap();
@@ -1622,19 +1621,17 @@ fn resolve_without_index_source_defaults_to_the_hosted_registry() {
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
     assert!(
-        stderr.contains("default registry `https://registry.cabinpkg.com`"),
-        "expected the default registry in the offline refusal: {stderr}"
+        stderr.contains("`https://registry.cabinpkg.com/`"),
+        "expected the default registry in the offline error: {stderr}"
     );
-    assert!(stderr.contains("--index-path"), "{stderr}");
 }
 
-/// `--frozen` with versioned deps and no index source refuses the
-/// default registry: a frozen run may not perform the network
-/// fetches the default would need.  (The lockfile is created first
-/// from a local index - without one, the missing-lockfile error
-/// fires before index selection.)
+/// `--frozen` with versioned deps and no index source may not ask the
+/// default registry, of which nothing is saved.  (The lockfile is
+/// created first from a local index - without one, the missing-lockfile
+/// error fires before index selection.)
 #[test]
-fn resolve_frozen_without_index_source_refuses_the_default_registry() {
+fn resolve_frozen_without_index_source_does_not_ask_the_default_registry() {
     let dir = TempDir::new().unwrap();
     write_app_with_dep(dir.path(), r#"fmt = "^10""#);
     dir.child("index/fmt.json")
@@ -1657,7 +1654,7 @@ fn resolve_frozen_without_index_source_refuses_the_default_registry() {
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
     assert!(
-        stderr.contains("--frozen") && stderr.contains("https://registry.cabinpkg.com"),
+        stderr.contains("not use the network") && stderr.contains("https://registry.cabinpkg.com"),
         "expected the frozen refusal to name the default registry: {stderr}"
     );
 }
@@ -1706,7 +1703,7 @@ fn resolve_missing_package_fails_clearly() {
 
 /// The build pipeline shares the default-registry fallback: with a
 /// versioned dep and no index source, `cabin build --offline`
-/// refuses the default registry with the same actionable wording.
+/// names the default registry, of which nothing is saved.
 #[test]
 fn build_with_versioned_dependency_defaults_to_the_hosted_registry() {
     let dir = TempDir::new().unwrap();
@@ -1739,10 +1736,9 @@ sources = ["src/main.cc"]
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
     assert!(
-        stderr.contains("default registry `https://registry.cabinpkg.com`"),
-        "expected the default registry in the offline refusal: {stderr}"
+        stderr.contains("`https://registry.cabinpkg.com/`"),
+        "expected the default registry in the offline error: {stderr}"
     );
-    assert!(stderr.contains("--index-path"), "{stderr}");
 }
 
 #[test]

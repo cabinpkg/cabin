@@ -17,8 +17,8 @@ use cabin_workspace::{PackageGraph, RegistryPackageSource};
 
 use super::seed::{ResolutionSeed, SeedInputs};
 use super::{
-    Context, FROZEN_INDEX_URL_ERR, FetchArgs, Reporter, ResolveArgs, ResolveFormat, Result,
-    UpdateArgs, WorkspaceSelectionArgsForUpdate, absolutise, bail, build_selection_request,
+    Context, FetchArgs, Reporter, ResolveArgs, ResolveFormat, Result, UpdateArgs,
+    WorkspaceSelectionArgsForUpdate, absolutise, bail, build_selection_request,
     build_workspace_selection, emit_fetch_output, enabled_features_by_package,
     resolve_invocation_manifest,
 };
@@ -67,6 +67,29 @@ impl MetadataSource {
                     cabin_index::walk_dependencies(roots, known, |wave| self.read(wave))?;
                 Ok(index)
             }
+        }
+    }
+
+    /// Whether this is the saved copy of an HTTP index.
+    fn is_saved(&self) -> bool {
+        match self {
+            Self::File(_) => false,
+            Self::Http(index) => index.client().is_none(),
+            Self::Candidates { target, .. } => target.is_saved(),
+        }
+    }
+
+    /// Warn if a later run without the network will miss what this one
+    /// read.
+    fn warn_unsaved(&self, reporter: Reporter) {
+        match self {
+            Self::File(_) => {}
+            Self::Http(index) => {
+                if let Some(failure) = index.save_failure() {
+                    warn_unsaved(reporter, &failure);
+                }
+            }
+            Self::Candidates { target, .. } => target.warn_unsaved(reporter),
         }
     }
 
@@ -121,6 +144,7 @@ fn resolve_with_lazy_index(
     input: &ResolveInput,
     source: &MetadataSource,
     lean: bool,
+    reporter: Reporter,
 ) -> Result<(ResolveOutput, PackageIndex)> {
     let roots: Vec<PackageName> = input.root_dependencies.keys().cloned().collect();
     let mut known: BTreeSet<PackageName> = input.local_packages.keys().cloned().collect();
@@ -144,6 +168,14 @@ fn resolve_with_lazy_index(
                 index.packages.extend(loaded.packages);
             }
             result => {
+                source.warn_unsaved(reporter);
+                if result.is_err() && source.is_saved() {
+                    reporter.warning(format_args!(
+                        "without the network, the index is the copy that earlier runs saved, \
+                         which may be older than `cabin.lock`; run once with the network \
+                         before you update the lockfile"
+                    ));
+                }
                 let output = result.context("dependency resolution failed")?;
                 refuse_system_dependencies(&output, &index)?;
                 return Ok((output, index));
@@ -276,9 +308,6 @@ fn activated_patches(
 
 pub(super) fn resolve(args: &ResolveArgs, reporter: Reporter) -> Result<()> {
     let policy = LockPolicy::from_flags(args.locked, args.frozen);
-    if args.frozen && args.index_url.is_some() {
-        bail!(crate::cli::FROZEN_INDEX_URL_ERR);
-    }
     let manifest_path = resolve_invocation_manifest(args.manifest_path.as_deref())?;
     let workspace_selection = build_workspace_selection(&args.workspace_selection);
     let selection_request =
@@ -399,7 +428,6 @@ pub(super) fn fetch(args: &FetchArgs, reporter: Reporter) -> Result<()> {
         args.index_url.as_deref(),
         &effective_config,
     )?;
-    crate::cli::config::enforce_offline_index_source(offline, resolved_index_source.as_ref())?;
     let resolved_cache_dir =
         crate::cli::config::resolve_cache_dir(args.cache_dir.as_deref(), &effective_config);
     let inputs = crate::cli::config::resolve_pipeline_inputs(
@@ -407,7 +435,6 @@ pub(super) fn fetch(args: &FetchArgs, reporter: Reporter) -> Result<()> {
         &effective_config,
         resolved_cache_dir.as_ref(),
         &initial_graph.root_dir,
-        offline,
         args.locked,
         args.frozen,
         args.no_patches,
@@ -494,17 +521,12 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
         request.index_url,
         &effective_config,
     )?;
-    crate::cli::config::enforce_offline_index_source(
-        resolution_offline,
-        resolved_index_source.as_ref(),
-    )?;
     let (effective_index_source, index_user_chosen): (Option<cabin_core::SourceLocator>, bool) =
         match resolved_index_source.as_ref() {
             Some(source) => {
                 let (resolved, user_chosen) = crate::cli::config::resolve_index_locator(
                     source,
                     &effective_config,
-                    resolution_offline,
                     request.no_patches,
                 )?;
                 (Some(resolved.resolved), user_chosen)
@@ -516,15 +538,6 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
             // one.
             None => (None, false),
         };
-    if request.policy.frozen()
-        && matches!(
-            effective_index_source,
-            Some(cabin_core::SourceLocator::IndexUrl { .. })
-        )
-    {
-        bail!(crate::cli::FROZEN_INDEX_URL_ERR);
-    }
-
     // The seed folds the *referenced* patches' deps into the selected
     // packages' versioned deps, so `cabin resolve` (and `--package`
     // validation below) sees the same root set the artifact pipeline
@@ -637,17 +650,12 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
 
     // With versioned deps present and nothing configured, fall back
     // to the default hosted registry (subject to the same source
-    // replacement and offline / frozen rules as a config-supplied
-    // URL).  The fallback sits after the empty-resolution early
-    // return above, so dep-less runs never observe it.
+    // replacement as a config-supplied URL).  The fallback sits after
+    // the empty-resolution early return above, so dep-less runs never
+    // observe it.
     let effective_index_source = match effective_index_source {
         Some(locator) => locator,
-        None => crate::cli::config::default_index_locator(
-            resolution_offline,
-            request.policy.frozen(),
-            &effective_config,
-            request.no_patches,
-        )?,
+        None => crate::cli::config::default_index_locator(&effective_config, request.no_patches)?,
     };
     let mut input = resolve_input(
         &graph,
@@ -657,17 +665,14 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
         existing_lockfile.as_ref(),
         request.policy.resolve_mode(),
     );
-    let source = match &effective_index_source {
-        cabin_core::SourceLocator::IndexPath { path } => {
-            MetadataSource::File(open_local_index(path.as_std_path())?)
-        }
-        // The resolve pipeline performs no artifact downloads, so the
-        // HTTP client the helper returns for connection reuse is
-        // dropped here.
-        cabin_core::SourceLocator::IndexUrl { url } => MetadataSource::Http(Box::new(
-            open_http_index(url, index_user_chosen, None, reporter)?.0,
-        )),
-    };
+    let source = open_metadata(
+        &effective_index_source,
+        index_user_chosen,
+        resolution_offline || request.policy.frozen(),
+        &effective_config,
+        Some(&graph.root_dir),
+        reporter,
+    )?;
     // Standard-aware version preference: the workspace consumer
     // standards order candidates under `fallback` (the default); the
     // knob comes from `[resolver] incompatible-standards` / env.  Never
@@ -688,7 +693,7 @@ fn run_resolution(request: &ResolutionRequest<'_>, reporter: Reporter) -> Result
     input.incompatible_standards =
         crate::cli::config::resolve_incompatible_standards(&effective_config)?;
 
-    let (output, index) = resolve_with_lazy_index(&input, &source, false)?;
+    let (output, index) = resolve_with_lazy_index(&input, &source, false, reporter)?;
     ensure_registry_edges_link(&output, &input, &patched_names)?;
 
     let mut new_lockfile = lockfile_from_resolution(
@@ -908,9 +913,8 @@ pub(crate) struct ArtifactPipelineRequest<'a> {
     /// and artifact downloads this pipeline performs.
     pub(crate) index_user_chosen: bool,
     pub(crate) policy: LockPolicy,
-    /// Whether the run may not use the network.  An offline run has a
-    /// local index, so this only withholds the download of the
-    /// upstream archive a recipe pins.
+    /// Whether the run may not use the network: an HTTP index is then
+    /// read from the copy in `cache`, and nothing is downloaded.
     pub(crate) offline: bool,
     /// Whether the run also keeps what `cabin vendor` copies: every
     /// recipe's upstream archive, and [`ArtifactPipeline::documents`].
@@ -1000,10 +1004,11 @@ impl ArtifactPipeline {
 
 /// How [`build_fetch_plan`] reaches source archives: `Local` passes
 /// local paths through and refuses HTTP URLs; `Http` downloads
-/// through the index's client.
+/// through the index's client, and without one only the artifact cache
+/// has them.
 enum IndexAccess {
     Local,
-    Http(cabin_index_http::HttpClient),
+    Http(Option<cabin_index_http::HttpClient>),
 }
 
 /// Run the resolve → lockfile → fetch pipeline used by `cabin fetch`,
@@ -1059,7 +1064,8 @@ pub(crate) fn run_artifact_pipeline(
     let (source, access) = open_index_for_pipeline(
         request.index_source,
         request.index_user_chosen,
-        request.policy.frozen(),
+        request.offline || request.policy.frozen(),
+        request.cache,
         request.vendor,
         request.candidates.and_then(|candidates| candidates.token),
         request.reporter,
@@ -1105,7 +1111,7 @@ pub(crate) fn run_artifact_pipeline(
 
     // No pipeline caller renders `held_back`, so use the lean resolve
     // that skips the second `Allow`-mode solve behind the report.
-    let (output, index) = resolve_with_lazy_index(&input, &source, true)?;
+    let (output, index) = resolve_with_lazy_index(&input, &source, true, request.reporter)?;
     ensure_registry_edges_link(&output, &input, request.patched_names)?;
     let activated_patches = activated_patches(seed, &output, request.patched_names);
 
@@ -1199,12 +1205,14 @@ pub(crate) fn run_artifact_pipeline(
 
 /// Open `index_source` for an artifact-pipeline run: the metadata
 /// source the resolver reads and the [`IndexAccess`] the fetch plan
-/// uses.  `--frozen` refuses an HTTP index.  `keep_documents` keeps
-/// each package document read beside its parsed entry.
+/// uses.  The documents read from an HTTP index are saved in `cache`,
+/// and an `offline` run reads them there.  `keep_documents` keeps each
+/// package document read beside its parsed entry.
 fn open_index_for_pipeline(
     index_source: &cabin_core::SourceLocator,
     index_user_chosen: bool,
-    frozen: bool,
+    offline: bool,
+    cache: &ArtifactCache,
     keep_documents: bool,
     token: Option<&cabin_credentials::Token>,
     reporter: Reporter,
@@ -1217,45 +1225,98 @@ fn open_index_for_pipeline(
             IndexAccess::Local,
         )),
         cabin_core::SourceLocator::IndexUrl { url } => {
-            if frozen {
-                bail!(FROZEN_INDEX_URL_ERR);
-            }
-            let (http_index, client) = open_http_index(url, index_user_chosen, token, reporter)?;
+            let index = if offline {
+                cabin_index_http::HttpIndex::open_saved(url, cache.root())?
+            } else {
+                let client = http_client(url, index_user_chosen, token, reporter)?;
+                cabin_index_http::HttpIndex::open_saving(url, client, cache.root())?
+            };
+            let access = IndexAccess::Http(index.client().cloned());
             Ok((
-                MetadataSource::Http(Box::new(http_index.keep_documents(keep_documents))),
-                IndexAccess::Http(client),
+                MetadataSource::Http(Box::new(index.keep_documents(keep_documents))),
+                access,
             ))
         }
     }
 }
 
+/// Open `index_source` for a command that resolves or looks up but
+/// fetches nothing.  It saves and, if `offline`, reads the documents of
+/// an HTTP index like [`open_index_for_pipeline`], in the cache `config`
+/// names.  Having no other use for a cache, it works online without one.
+fn open_metadata(
+    index_source: &cabin_core::SourceLocator,
+    index_user_chosen: bool,
+    offline: bool,
+    config: &cabin_config::EffectiveConfig,
+    workspace_root: Option<&Path>,
+    reporter: Reporter,
+) -> Result<MetadataSource> {
+    use crate::cli::config::{artifact_cache, resolve_cache_dir};
+    let url = match index_source {
+        cabin_core::SourceLocator::IndexPath { path } => {
+            return Ok(MetadataSource::File(open_local_index(path.as_std_path())?));
+        }
+        cabin_core::SourceLocator::IndexUrl { url } => url,
+    };
+    let cache = artifact_cache(
+        config,
+        resolve_cache_dir(None, config).as_ref(),
+        workspace_root,
+    );
+    let index = if offline {
+        cabin_index_http::HttpIndex::open_saved(url, cache?.root())?
+    } else {
+        let client = http_client(url, index_user_chosen, None, reporter)?;
+        match cache {
+            Ok(cache) => cabin_index_http::HttpIndex::open_saving(url, client, cache.root())?,
+            Err(err) => {
+                warn_unsaved(reporter, &format_args!("{err:#}"));
+                cabin_index_http::HttpIndex::open(url, client)?
+            }
+        }
+    };
+    Ok(MetadataSource::Http(Box::new(index)))
+}
+
+fn warn_unsaved(reporter: Reporter, reason: &dyn std::fmt::Display) {
+    reporter.warning(format_args!(
+        "cannot save the index for runs without the network: {reason}"
+    ));
+}
+
 /// Read `name`'s entry from the index that commands given these flags
 /// resolve against, `None` when the index lacks the package, and say
-/// which index that was.  No other package is read.
+/// which index that was.  No other package is read.  `workspace_root` is
+/// `None` only outside a workspace.
 pub(crate) fn read_index_entry(
     name: &PackageName,
     index_path: Option<&Path>,
     index_url: Option<&str>,
     offline: bool,
     config: &cabin_config::EffectiveConfig,
+    workspace_root: Option<&Path>,
     reporter: Reporter,
 ) -> Result<(cabin_core::SourceLocator, Option<cabin_index::IndexEntry>)> {
     use crate::cli::config;
     let source = config::resolve_index_source(index_path, index_url, config)?;
-    config::enforce_offline_index_source(offline, source.as_ref())?;
     let (index, user_chosen) = match &source {
         Some(source) => {
-            let (resolved, user_chosen) =
-                config::resolve_index_locator(source, config, offline, false)?;
+            let (resolved, user_chosen) = config::resolve_index_locator(source, config, false)?;
             (resolved.resolved, user_chosen)
         }
-        None => (
-            config::default_index_locator(offline, false, config, false)?,
-            false,
-        ),
+        None => (config::default_index_locator(config, false)?, false),
     };
-    let (metadata, _) = open_index_for_pipeline(&index, user_chosen, false, false, None, reporter)?;
+    let metadata = open_metadata(
+        &index,
+        user_chosen,
+        offline,
+        config,
+        workspace_root,
+        reporter,
+    )?;
     let entry = metadata.read(std::slice::from_ref(name))?.pop().flatten();
+    metadata.warn_unsaved(reporter);
     Ok((index, entry))
 }
 
@@ -1270,9 +1331,7 @@ fn open_local_index(path: &Path) -> Result<cabin_index::FileIndex> {
         .with_context(|| format!("failed to load index at {}", index_path.display()))
 }
 
-/// Open a sparse HTTP index.  Returns the client too, so the fetch /
-/// build pipeline can reuse the connection for downloads; the resolve
-/// pipeline discards it.
+/// The client for the sparse HTTP index at `url`.
 ///
 /// On a registry that declares `auth-required` the client carries
 /// the stored credential (env override or `credentials.toml`) for
@@ -1284,13 +1343,13 @@ fn open_local_index(path: &Path) -> Result<cabin_index::FileIndex> {
 /// the origin-key-less `CABIN_REGISTRY_TOKEN` override, see
 /// [`index_origin_user_chosen`](crate::cli::config::index_origin_user_chosen).
 /// A `token` the caller holds for `url` takes the stored one's place.
-fn open_http_index(
+fn http_client(
     url: &str,
     user_chosen: bool,
     token: Option<&cabin_credentials::Token>,
     reporter: Reporter,
-) -> Result<(cabin_index_http::HttpIndex, cabin_index_http::HttpClient)> {
-    let mut client = cabin_index_http::HttpClient::new();
+) -> Result<cabin_index_http::HttpClient> {
+    let client = cabin_index_http::HttpClient::new();
     let auth = match token {
         Some(token) => Some(cabin_index_http::RegistryAuth::for_index_url(
             url,
@@ -1298,12 +1357,10 @@ fn open_http_index(
         )?),
         None => crate::cli::login::registry_auth_for_index_url(url, user_chosen, reporter)?,
     };
-    if let Some(auth) = auth {
-        client = client.with_auth(auth);
-    }
-    let http_index = cabin_index_http::HttpIndex::open(url, client)?;
-    let client = http_index.client().clone();
-    Ok((http_index, client))
+    Ok(match auth {
+        Some(auth) => client.with_auth(auth),
+        None => client,
+    })
 }
 
 /// Build a [`FetchPlan`] from a resolver output, the index it ran
@@ -1407,7 +1464,16 @@ fn build_fetch_plan(
                     path: p.clone(),
                 }
             }
-            (cabin_index::SourceLocation::HttpUrl(url), IndexAccess::Http(client)) => {
+            (cabin_index::SourceLocation::HttpUrl(_), IndexAccess::Http(None)) => {
+                cabin_artifact::FetchSource::Remote(std::sync::Arc::new(|| {
+                    Err(
+                        "it is not in the cache, and this run may not use the network; run \
+                         this command once with the network"
+                            .into(),
+                    )
+                }))
+            }
+            (cabin_index::SourceLocation::HttpUrl(url), IndexAccess::Http(Some(client))) => {
                 let label = format!("{} {}", resolved.name.as_str(), resolved.version);
                 let (client, url) = (client.clone(), url.clone());
                 cabin_artifact::FetchSource::Remote(std::sync::Arc::new(move || {

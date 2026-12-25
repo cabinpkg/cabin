@@ -82,8 +82,9 @@ pub(crate) struct TestArgs {
     #[arg(long, help = super::FROZEN_HELP)]
     pub frozen: bool,
 
-    /// Forbid network access.  Combine with `cabin vendor` to run
-    /// `cabin test` against a self-contained local index.
+    /// Forbid network access.  A URL index is read from the copy that
+    /// earlier runs saved in the cache, and every archive has to be in
+    /// the cache or in a local index.
     #[arg(long)]
     pub offline: bool,
 

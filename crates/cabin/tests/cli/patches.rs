@@ -1176,13 +1176,10 @@ fmt = "10.2.1"
 }
 
 #[test]
-fn offline_rejects_index_path_redirected_to_url_via_source_replacement() {
-    // `--offline` paired with `--index-path` is allowed up
-    // front, but a `[source-replacement]` entry can rewrite that
-    // path into a URL before the artifact pipeline opens the
-    // index.  The post-replacement check must catch the
-    // bypass and the error must blame the source-replacement
-    // entry so the user knows which knob to turn.
+fn offline_reads_the_saved_copy_of_a_url_that_replaces_an_index_path() {
+    // A `[source-replacement]` entry can turn the path given with
+    // `--index-path` into a URL.  Under `--offline` that is the saved
+    // copy, and the error names the URL that has none.
     let parent = TempDir::new().unwrap();
     let root = parent.path().join("app");
     write_root_manifest(
@@ -1216,11 +1213,7 @@ fmt = "10.2.1"
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(
-        stderr.contains("source-replacement"),
-        "expected source-replacement blame, got: {stderr}"
-    );
-    assert!(
-        stderr.contains("https://example.com/index"),
+        stderr.contains("`https://example.com/index/` was not saved"),
         "diagnostic should name the offending URL, got: {stderr}"
     );
 }
@@ -1361,7 +1354,7 @@ spdlog = ">=1.13.0 <2.0.0"
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(
-        stderr.contains("no index source is configured"),
+        stderr.contains("https://registry.cabinpkg.com/"),
         "patched manifest's registry deps should require an index: {stderr}"
     );
 }

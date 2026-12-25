@@ -1065,8 +1065,8 @@ index-path = "../config-index"
 fn no_index_anywhere_for_a_versioned_dep_uses_the_default_registry() {
     // When versioned deps need an index source and neither CLI nor
     // config supplies one, the default hosted registry applies.
-    // `--offline` observes that without network traffic: the refusal
-    // names the default URL and the `--index-path` escape.
+    // `--offline` observes that without network traffic: the error
+    // names the default URL.
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")
         .write_str(
@@ -1088,9 +1088,8 @@ fmt = ">=10.0.0 <11.0.0"
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(
-        stderr.contains("default registry `https://registry.cabinpkg.com`")
-            && stderr.contains("--index-path"),
-        "expected the offline refusal to name the default registry, got: {stderr}"
+        stderr.contains("`https://registry.cabinpkg.com/`"),
+        "expected the offline error to name the default registry, got: {stderr}"
     );
 }
 

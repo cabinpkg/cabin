@@ -665,64 +665,192 @@ fn relative_artifact_path_resolves_correctly() {
     );
 }
 
+/// After one run with the network, `--offline` and `--frozen` need the
+/// registry no more: they read the documents and archives that run left
+/// in the cache.  `cabin resolve` leaves no archives.
 #[test]
-fn frozen_with_index_url_fails_clearly() {
+fn a_fetched_url_index_is_used_without_the_network() {
     let dir = TempDir::new().unwrap();
     let registry = publish_scoped_fmt_to_registry(dir.path());
     write_app_using_scoped_fmt(dir.path(), None);
     let server = TestServer::serve(registry);
-    // Pre-populate a lockfile so `--frozen` reaches the
-    // documented HTTP-metadata-cache check rather than the
-    // "missing lockfile" path.
-    cabin()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-url")
-        .arg(server.url())
-        .assert()
-        .success();
     let cache = dir.path().join("cache");
-    cabin()
-        .args(["fetch", "--frozen", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .arg("--index-url")
-        .arg(server.url())
-        .arg("--cache-dir")
-        .arg(&cache)
-        .assert()
+    let run = |args: &[&str]| {
+        cabin()
+            .args(args)
+            .arg("--manifest-path")
+            .arg(dir.path().join("app/cabin.toml"))
+            .args(["--index-url", server.url()])
+            .env("CABIN_CACHE_DIR", &cache)
+            .assert()
+    };
+    let not_saved = predicate::str::contains("`config.json` of the index")
+        .and(predicate::str::contains("was not saved"));
+
+    let not_cached = predicate::str::contains("it is not in the cache");
+
+    run(&["resolve", "--offline"]).failure().stderr(not_saved);
+    run(&["resolve"]).success();
+    run(&["resolve", "--offline"]).success();
+    run(&["fetch", "--offline"])
         .failure()
-        .stderr(predicate::str::contains("--index-url"))
-        .stderr(predicate::str::contains("--frozen"));
+        .stderr(not_cached.clone());
+    run(&["fetch"]).success();
+    let online = server.requests();
+
+    for args in [
+        ["fetch", "--frozen"],
+        ["fetch", "--offline"],
+        ["resolve", "--frozen"],
+        ["update", "--offline"],
+    ] {
+        run(&args).success();
+    }
+    fs::remove_dir_all(cache.join("archives")).unwrap();
+    run(&["fetch", "--offline"]).failure().stderr(not_cached);
+    assert_eq!(server.requests(), online);
 }
 
+/// A checkout may carry a link where the user's cache directory points.
+/// A lookup then still works, and saves nothing behind the link.
+#[cfg(unix)]
 #[test]
-fn resolve_frozen_rejects_config_index_url() {
+fn a_lookup_saves_no_documents_through_a_link_in_the_checkout() {
+    let dir = TempDir::new().unwrap();
+    let registry = publish_scoped_fmt_to_registry(dir.path());
+    // `add` asks no index about a package the manifest names already.
+    dir.child("app/cabin.toml")
+        .write_str("[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
+        .unwrap();
+    let server = TestServer::serve(registry);
+    let app = dir.path().join("app");
+    let elsewhere = dir.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, app.join(".cache")).unwrap();
+    for command in ["info", "add"] {
+        let asked = server.requests().len();
+        cabin()
+            .args([command, "fmtlib/fmt", "--index-url", server.url()])
+            .current_dir(&app)
+            .env("CABIN_CACHE_DIR", app.join(".cache/cabin"))
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("cannot save the index"));
+        assert_eq!(server.requests().len(), asked + 2, "{command}");
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0, "{command}");
+    }
+}
+
+/// What an offline run locked is held against the registry later: when
+/// the registry no longer lists those bytes, a locked run fails.
+#[test]
+fn a_lockfile_written_offline_still_pins_the_archive() {
     let dir = TempDir::new().unwrap();
     let registry = publish_scoped_fmt_to_registry(dir.path());
     write_app_using_scoped_fmt(dir.path(), None);
-    let server = TestServer::serve(registry);
-    assert_fs::fixture::ChildPath::new(dir.path().join("app/.cabin/config.toml"))
-        .write_str(&format!("[registry]\nindex-url = \"{}\"\n", server.url()))
-        .unwrap();
-    let home = dir.path().join("config-home");
-    assert_fs::fixture::ChildPath::new(home.join("config.toml"))
-        .write_str(&trust_table(&dir.path().join("app")))
-        .unwrap();
-    cabin_with_config()
-        .args(["resolve", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .env("CABIN_CONFIG_HOME", &home)
-        .assert()
-        .success();
+    let server = TestServer::serve(registry.clone());
+    let run = |args: &[&str]| {
+        cabin()
+            .arg("fetch")
+            .args(args)
+            .arg("--manifest-path")
+            .arg(dir.path().join("app/cabin.toml"))
+            .args(["--index-url", server.url()])
+            .env("CABIN_CACHE_DIR", dir.path().join("cache"))
+            .assert()
+    };
+    run(&[]).success();
+    let lockfile = dir.path().join("app/cabin.lock");
+    let locked = fs::read(&lockfile).unwrap();
+    fs::remove_file(&lockfile).unwrap();
+    run(&["--offline"]).success();
+    assert_eq!(fs::read(&lockfile).unwrap(), locked);
 
-    cabin_with_config()
-        .args(["resolve", "--frozen", "--manifest-path"])
-        .arg(dir.path().join("app/cabin.toml"))
-        .env("CABIN_CONFIG_HOME", &home)
-        .assert()
+    let document = registry.join("packages/fmtlib/fmt.json");
+    let mut entry: serde_json::Value =
+        serde_json::from_slice(&fs::read(&document).unwrap()).unwrap();
+    let version = &mut entry["versions"]["10.2.1"];
+    let mut revision = version["revisions"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    let other = "0".repeat(64);
+    revision["checksum"] = format!("sha256:{other}").into();
+    version["revision"] = other[..16].into();
+    version["revisions"] = serde_json::json!({ &other[..16]: revision });
+    fs::write(&document, entry.to_string()).unwrap();
+    run(&["--locked"])
         .failure()
-        .stderr(predicate::str::contains("--index-url"))
-        .stderr(predicate::str::contains("--frozen"));
+        .stderr(predicate::str::contains(
+            "checksum mismatch for locked package",
+        ));
+    assert_eq!(fs::read(&lockfile).unwrap(), locked);
+}
+
+/// An offline conflict says how old the index it is about may be, and a
+/// name the registry did not have stays one that only matters when it
+/// is needed.
+#[test]
+fn an_offline_run_knows_the_index_as_it_was_last_read() {
+    let dir = TempDir::new().unwrap();
+    let index = dir.path().join("index");
+    dir.child("index/config.json")
+        .write_str(
+            r#"{"schema":2,"kind":"file-registry","packages":"packages","archives":"archives"}"#,
+        )
+        .unwrap();
+    let checksum = make_archive(
+        &index.join("archives/lib.zip"),
+        &[(
+            "cabin.toml",
+            "[package]\nname = \"lib\"\nversion = \"1.0.0\"\nlicense = \"MIT\"\n",
+        )],
+    );
+    write_index_entry(
+        &index.join("packages"),
+        "lib",
+        "1.0.0",
+        "{}",
+        &checksum,
+        "../archives/lib.zip",
+    );
+    // Another version needs a package that nobody published.
+    let document = index.join("packages/lib.json");
+    let mut entry: serde_json::Value =
+        serde_json::from_slice(&fs::read(&document).unwrap()).unwrap();
+    let mut other = entry["versions"]["1.0.0"].clone();
+    other["dependencies"] = serde_json::json!({ "ghost": "^1" });
+    entry["versions"]["0.9.0"] = other;
+    fs::write(&document, entry.to_string()).unwrap();
+
+    let server = TestServer::serve(index);
+    let fetch = |requirement: &str, flags: &[&str]| {
+        dir.child("app/cabin.toml")
+            .write_str(&format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nlib = \"{requirement}\"\n"
+            ))
+            .unwrap();
+        cabin()
+            .arg("fetch")
+            .args(flags)
+            .arg("--manifest-path")
+            .arg(dir.path().join("app/cabin.toml"))
+            .args(["--index-url", server.url()])
+            .env("CABIN_CACHE_DIR", dir.path().join("cache"))
+            .assert()
+    };
+    fetch("=1.0.0", &[]).success();
+    fetch("=1.0.0", &["--offline"]).success();
+    let failed = fetch("=0.9.0", &["--offline"]).failure();
+    let stderr = stderr_with_wrapping_joined(&failed);
+    assert!(stderr.contains("ghost"), "{stderr}");
+    assert!(
+        stderr.contains("runoncewiththenetworkbeforeyouupdatethelockfile"),
+        "{stderr}"
+    );
 }
 
 /// A fork dependency of a transitively-activated patch can name a

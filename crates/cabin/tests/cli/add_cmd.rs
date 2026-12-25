@@ -918,7 +918,7 @@ version = "0.1.0"
         (&["app"], "cannot add `app` as a dependency to itself"),
         (&["nope"], "`<scope>/<name>`"),
         // Only an index can answer, and none may be asked.
-        (&["example/other"], "offline"),
+        (&["example/other"], "may not use the network"),
     ] {
         offline(args)
             .failure()
