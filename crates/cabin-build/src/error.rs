@@ -30,9 +30,9 @@ pub enum BuildError {
     /// A target's `deps` entry names a package dependency by its
     /// bare name, but the dependency declares more than one library
     /// or header-only target.  A bare name resolves to the
-    /// dependency's *sole* library-like target; with several
-    /// candidates there is no principled pick, so the entry must be
-    /// qualified.
+    /// dependency's *sole* library-like target, or to the sole one
+    /// without `required-features`; otherwise there is no principled
+    /// pick, so the entry must be qualified.
     #[error(
         "`deps` entry {package:?} is ambiguous: package {package:?} declares more than one library or header-only target; pick one with an explicit `package:target`, e.g. `{}`",
         .candidates.join("` or `")
