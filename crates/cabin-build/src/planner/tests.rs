@@ -3128,6 +3128,71 @@ fn cross_package_dep_on_gated_target_builds_when_feature_enabled() {
 }
 
 #[test]
+fn bare_dep_with_gated_libraries_means_the_only_ungated_one() {
+    // Plans an app whose `deps` entry is a bare `foo`, a package with
+    // the given libraries, each with whether the `ssl` feature gates
+    // it.
+    let plan_app = |libraries: &[(&str, bool)], features: &[&str]| {
+        let library = |&(name, gated): &(&str, bool)| {
+            let required: &[&str] = if gated { &["ssl"] } else { &[] };
+            gated_target(name, TargetKind::Library, &["src/lib.cc"], &[], required)
+        };
+        let targets = libraries.iter().map(library).collect();
+        let foo = package_with_features("foo", targets, Vec::new(), &["ssl"]);
+        let app = target("app", TargetKind::Executable, &["src/main.cc"], &["foo"]);
+        let app = Package::new(
+            pkg_name("app"),
+            version(),
+            vec![app],
+            vec![dep("foo", "../foo")],
+        )
+        .unwrap();
+        let foo_pkg = make_pkg("foo", "/abs/foo", foo, vec![]);
+        let app_pkg = make_pkg("app", "/abs/app", app, vec![0]);
+        let graph = graph_with(vec![foo_pkg, app_pkg], vec![1], Some(1));
+        let (tc, features) = (toolchain(), enabled(&[(0, features)]));
+        let mut req = plan_request(&graph, &tc, "/abs/build");
+        req.enabled_features = Some(&features);
+        plan(&req)
+    };
+    let archive =
+        |name: &str| Utf8PathBuf::from("/abs/build/dev/packages/foo").join(format!("lib{name}.a"));
+
+    // Enabling the feature must not change what the entry means.
+    for features in [&[][..], &["ssl"]] {
+        for libraries in [
+            &[("http", false), ("tls", true)][..],
+            &[("dtls", true), ("http", false), ("tls", true)],
+        ] {
+            let graph = plan_app(libraries, features).unwrap();
+            let inputs = &link_action(&graph).inputs;
+            assert!(inputs.contains(&archive("http")), "{inputs:?}");
+            assert!(!inputs.contains(&archive("tls")), "{inputs:?}");
+        }
+
+        let two_ungated = &[("http", false), ("quic", false), ("tls", true)];
+        assert_matches!(
+            plan_app(two_ungated, features),
+            Err(BuildError::AmbiguousLibraryTargetInDependency { .. })
+        );
+        let all_gated = &[("dtls", true), ("tls", true)];
+        assert_matches!(
+            plan_app(all_gated, features),
+            Err(BuildError::AmbiguousLibraryTargetInDependency { .. })
+        );
+    }
+
+    // The only library is the one meant, gated or not.
+    let gated_only = &[("tls", true)];
+    assert_matches!(
+        plan_app(gated_only, &[]),
+        Err(BuildError::TargetDepRequiresFeatures { .. })
+    );
+    let graph = plan_app(gated_only, &["ssl"]).unwrap();
+    assert!(link_action(&graph).inputs.contains(&archive("tls")));
+}
+
+#[test]
 fn transitive_gate_inside_dependency_points_help_upstream() {
     // app -> foo:api (ungated) -> foo:tls (gated).  `foo` is not a
     // selected root, so `--features` on the CLI cannot enable its

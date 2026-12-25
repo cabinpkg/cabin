@@ -512,13 +512,11 @@ Common fields:
     `cabin-ports/zlib` package's sole `library`, `shared-library` or `header-only` target, whatever it is named -
     `cabin-ports/zlib:z` when `z` is the only one;
   - qualified `package:target`: `deps = ["fmt:fmt"]` - the only spelling for a non-library
-    dependency target (`deps = ["foo:opt"]`), and the required one when the dependency declares
-    several library / header-only targets.
+    dependency target (`deps = ["foo:opt"]`) and for a library the bare name does not mean.
 
-  A bare name resolves to a local target first, then as the dependency shorthand.  A dependency
-  with several library / header-only targets makes the bare name ambiguous - a hard error naming
-  the qualified candidates - and one with none has nothing a bare name could link; both cases
-  require the qualified spelling.
+  A bare name resolves to a local target first, then as the dependency shorthand.
+  [Target dependencies](manifest.md#target-dependencies) says which library it means when the
+  dependency has several, and when it is an error.
 
   `[dependencies]` only makes a package available; declaring it does not add it to any target's
   dependency graph, and an optional one is available only where a feature

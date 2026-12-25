@@ -247,8 +247,8 @@ rules a port's manifest must meet:
   package leaves out the table and the patch files, whose result its tree already holds.
 - **Dependencies.**  A published port names its dependencies as scoped registry packages
   (`cabin-ports/libpng` depends on `"cabin-ports/zlib" = "^1.3"`), and target `deps` references use
-  the bare-package shorthand when the dependency exposes exactly one library-like target, or an
-  explicit `package:target` selector otherwise.
+  the bare-package shorthand when [it means the library they need](manifest.md#target-dependencies),
+  or an explicit `package:target` selector otherwise.
 - **Order.**  The workflows upload a version after what it depends on.
 
 Provenance-shape diagnostics - an unparsable or non-HTTPS URL, a malformed SHA-256, an unsafe

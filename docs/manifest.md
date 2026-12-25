@@ -545,14 +545,16 @@ Inside a target's `deps` array, each entry is a reference string or a table wrap
   dependency, the entry resolves to *that dependency's sole `library`, `shared-library` or `header-only` target*,
   whatever it is named - `"zlib"` links `zlib:z` when `z` is the only library target `zlib`
   declares, and a scoped `"fmtlib/fmt"` resolves the same way.  Non-library targets (such as
-  executables) are never candidates.  A dependency that declares several library or header-only
-  targets makes the bare name ambiguous - a hard error listing the qualified candidates - and one
-  that declares none has nothing a bare name could link; both cases require the explicit
-  `package:target` spelling.
+  executables) are never candidates.  Of several library or header-only targets, the bare name means
+  the only one without [`required-features`](features.md#feature-gated-targets), whichever features
+  are enabled.  When several, or none, of them are without it, the bare name is ambiguous - a hard
+  error listing the qualified candidates - and a dependency that declares no library has nothing a
+  bare name could link; both cases require the explicit `package:target` spelling.  A package whose
+  only library has `required-features` therefore changes what its bare name means when it adds one
+  without.
 - `"package:target"` - qualified reference.  The `package` part must be either the current package
   or a declared package dependency; the `target` part must exist in that package.  This is the
-  only spelling for a non-library dependency target, and the required one when the dependency
-  declares several library or header-only targets.
+  only spelling for a non-library dependency target and for a library the bare name does not mean.
 - `{ name = "<reference>", public = <bool> }` - table form.  `name` takes either reference
   spelling above; `public` (default `false`) declares the edge's visibility.  A string entry is
   exactly equivalent to `{ name = "<reference>", public = false }`.
@@ -578,8 +580,8 @@ deps = [
 Rule of thumb: **an edge is public iff the target's public headers include headers of that
 dependency.**  If only the target's `.c` / `.cc` files include the dependency's headers, the edge
 is private.  Visibility applies to the resolved edge - the bare-name shorthand resolves first, so
-`{ name = "fmt", public = true }` declares a public edge to the `fmt` package's sole library
-target.
+`{ name = "fmt", public = true }` declares a public edge to the library target of the `fmt` package
+that the bare name means.
 
 Visibility decides which compiles see a dependency's consumer interface - its `include-dirs`,
 `interface-defines`, and interface standards ([Language standards](language-standards.md)):

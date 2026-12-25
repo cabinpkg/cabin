@@ -213,7 +213,10 @@ deps = ["foo:http", "foo:tls"]
 ```
 
 Dropping the `features = ["ssl"]` request fails the build with the `required-features` error
-above; dropping the `"foo:tls"` entry simply never links `tls`.  The runnable
+above; dropping the `"foo:tls"` entry simply never links `tls`.  `"foo:http"` can also be written
+`"foo"`, because `http` is the package's only library without `required-features`.  Such a package
+can add more gated libraries without changing
+[what its bare name means](manifest.md#target-dependencies).  The runnable
 [`feature-gated-targets`](https://github.com/cabinpkg/cabin/tree/main/examples/feature-gated-targets)
 example shows the full workspace shape.
 

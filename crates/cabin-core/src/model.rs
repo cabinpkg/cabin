@@ -1003,7 +1003,7 @@ impl std::fmt::Display for TargetKind {
 /// the table form (`{ name = "foo", public = true }`), which
 /// additionally sets the per-edge visibility.  Both forms keep the
 /// reference exactly as written; alias resolution (bare `foo` ->
-/// the `foo` dependency's sole library-like target) happens in
+/// a library-like target of the `foo` dependency) happens in
 /// `cabin-build` against a concrete package graph, and the resolved
 /// edge carries this declaration's visibility.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1139,13 +1139,14 @@ pub struct Target {
     /// Explicit references to the linked targets.  A bare name
     /// resolves to a same-package target first, then to a
     /// dependency package's *sole* library / header-only target,
-    /// whatever it is named; every other cross-package reference is
-    /// the qualified `package:target` form.  A dependency declaring
-    /// several library-like targets makes the bare form ambiguous
-    /// (a hard error naming the qualified candidates), and one
-    /// declaring none cannot be referenced bare at all.  Resolution
-    /// against a concrete package graph lives in `cabin-build`, not
-    /// here.
+    /// whatever it is named, or to the sole one of several that
+    /// declares no `required-features`; every other cross-package
+    /// reference is the qualified `package:target` form.  Any other
+    /// dependency declaring several library-like targets makes the
+    /// bare form ambiguous (a hard error naming the qualified
+    /// candidates), and one declaring none cannot be referenced bare
+    /// at all.  Resolution against a concrete package graph lives in
+    /// `cabin-build`, not here.
     ///
     /// References are stored as raw strings, not [`TargetName`], because
     /// the qualified `package:target` form contains a `:` that the

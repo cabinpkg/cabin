@@ -32,7 +32,7 @@ use super::{
 
 /// Resolve one declared `deps` entry into a graph edge.  The alias
 /// forms (`foo` as a same-package target or as a dependency
-/// package's sole library-like target) resolve *before* the declared
+/// package's library-like target) resolve *before* the declared
 /// visibility is attached, so the recorded edge always names the
 /// concrete (package, target) and downstream code never sees
 /// pre-alias names.
@@ -168,13 +168,14 @@ pub(super) fn resolve_target_dep(
     }
 
     // Otherwise a bare name that matches a visible dependency
-    // package resolves to that package's *sole* library-like target
+    // package resolves to one of that package's library-like targets
     // (library / header-only), whatever it is named
-    // (`deps = ["zlib"]` links `zlib:z`).  An executable contributes
-    // no include dirs or archives, so depending on one needs the
-    // explicit `package:target` spelling.  Several candidates are an
-    // error listing them in the package's target order (name-sorted
-    // for parsed manifests).
+    // (`deps = ["zlib"]` links `zlib:z`): the one [`bare_library`]
+    // picks.  An executable contributes no include dirs or archives,
+    // so depending on one needs the explicit `package:target`
+    // spelling.  Without a pick, several candidates are an error
+    // listing them in the package's target order (name-sorted for
+    // parsed manifests).
     if let Some(dep_idx) = find_dep_edge(raw) {
         let dep_pkg = &graph.packages[dep_idx];
         let candidates: Vec<&Target> = dep_pkg
@@ -183,12 +184,16 @@ pub(super) fn resolve_target_dep(
             .iter()
             .filter(|t| t.kind.is_library_like())
             .collect();
-        return match candidates.as_slice() {
-            [sole] => Ok((dep_idx, sole.name.as_str().to_owned())),
-            [] => Err(BuildError::NoLibraryTargetInDependency {
+        let gated: Vec<bool> = candidates
+            .iter()
+            .map(|t| !t.required_features.is_empty())
+            .collect();
+        return match bare_library(&gated) {
+            Some(at) => Ok((dep_idx, candidates[at].name.as_str().to_owned())),
+            None if candidates.is_empty() => Err(BuildError::NoLibraryTargetInDependency {
                 package: dep_pkg.package.name.as_str().to_owned(),
             }),
-            _ => Err(BuildError::AmbiguousLibraryTargetInDependency {
+            None => Err(BuildError::AmbiguousLibraryTargetInDependency {
                 package: dep_pkg.package.name.as_str().to_owned(),
                 candidates: candidates
                     .iter()
@@ -435,6 +440,52 @@ pub(super) fn link_follows_script(
     ensures follows == (ldflags@.len() > 0 && !of_script && script_ran),
 {
     !ldflags.is_empty() && !of_script && script_ran
+}
+
+/// Whether a bare dependency name means the library `at`, where
+/// `gated` tells of each library of the dependency whether it declares
+/// `required-features`: its only library, or else its only ungated one.
+spec fn is_bare_library(gated: Seq<bool>, at: int) -> bool {
+    &&& 0 <= at < gated.len()
+    &&& gated.len() == 1 || !gated[at]
+    &&& forall|other: int| 0 <= other < gated.len() && other != at ==> #[trigger] gated[other]
+}
+
+/// The library a bare dependency name means, if any.  `gated` is what
+/// the manifest declares, not which features are enabled: a feature,
+/// which any package of the graph may enable, must not change what
+/// another package's `deps` entry links or make it ambiguous.
+fn bare_library(gated: &[bool]) -> (library: Option<usize>)
+    ensures match library {
+        Some(at) => is_bare_library(gated@, at as int),
+        None => forall|at: int| !is_bare_library(gated@, at),
+    },
+{
+    if gated.len() == 1 {
+        return Some(0);
+    }
+    let mut ungated: Option<usize> = None;
+    let mut at = 0;
+    while at < gated.len()
+        invariant
+            gated.len() != 1,
+            at <= gated.len(),
+            match ungated {
+                Some(found) => found < at && !gated@[found as int] && forall|other: int|
+                    0 <= other < at && other != found ==> #[trigger] gated@[other],
+                None => forall|other: int| 0 <= other < at ==> #[trigger] gated@[other],
+            },
+        decreases gated.len() - at,
+    {
+        if !gated[at] {
+            if ungated.is_some() {
+                return None;
+            }
+            ungated = Some(at);
+        }
+        at += 1;
+    }
+    ungated
 }
 
 /// Keep the identity at each position of the reverse postorder. The

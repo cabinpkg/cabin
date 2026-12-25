@@ -358,7 +358,7 @@ pub(crate) fn emit_link_diagnostic_if_applicable(run: &NinjaRun, req: &NinjaInvo
             })
             .collect();
         // `target.deps` entries are either a bare name (same-package
-        // target or a dependency package's sole library-like target)
+        // target or a library-like target of a dependency package)
         // or a qualified `package:target` reference.  We only care
         // about whether the *package* appears, so the suffix gets
         // stripped.
