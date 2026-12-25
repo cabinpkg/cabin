@@ -19,7 +19,7 @@ pub enum ResolveError {
     #[diagnostic(
         code(cabin::resolver::error),
         help(
-            "check the dependency name in cabin.toml, verify it is published in the configured registry, and confirm the index source with `--index-path` or `--index-url`"
+            "check the package name, and verify that the registry in use has it: the one `--index-path` or `--index-url` names where the command takes them, else `[registry]` in the config, else the default registry"
         )
     )]
     UnknownPackage(String),
@@ -31,7 +31,7 @@ pub enum ResolveError {
     #[diagnostic(
         code(cabin::resolver::error),
         help(
-            "relax the version requirement in cabin.toml, publish a version that satisfies it, or update other dependencies whose constraints are tighter than necessary"
+            "relax the version requirement, publish a version that satisfies it, or update other dependencies whose constraints are tighter than necessary"
         )
     )]
     NoMatchingVersion {
