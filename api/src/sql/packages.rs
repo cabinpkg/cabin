@@ -178,6 +178,15 @@ statements! {
          JOIN versions v ON v.scope = c.scope AND v.name = c.name AND v.version = c.version \
          WHERE v.yanked = 0";
 
+    /// The bytes of metadata [`CATALOG_VERSIONS`] would read, asked for
+    /// ahead of it (`documents::check_catalog_size`): a second scan of
+    /// the same rows each time the catalog is composed.
+    CATALOG_METADATA_BYTES =
+        "SELECT COALESCE(SUM(length(CAST(c.metadata_json AS BLOB))), 0) AS n \
+         FROM current_revisions c \
+         JOIN versions v ON v.scope = c.scope AND v.name = c.name AND v.version = c.version \
+         WHERE v.yanked = 0";
+
     /// One visible package's verified versions with the stored
     /// metadata each carries: the session package-detail read.
     /// Served-revision-only like [`CURRENT_REVISIONS_BY_PACKAGE`], so a

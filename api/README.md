@@ -219,6 +219,17 @@ a token and treats a `503` with `registry_over_budget` as the signal
 `writes_blocked` shows in the alert mail and in
 `cargo registry-diagnose`).
 
+The catalog is composed in one piece, from at most 8 MiB of metadata
+(`documents::MAX_CATALOG_METADATA_BYTES`). Over that, `/catalog.json`
+fails, the publish pass completes no change, and the
+stalled-publication alert arrives; the Worker's log names the size.
+The package documents the Worker answers with are not affected. Those
+in the INDEX bucket still get new versions, but once 100 packages have
+an open change, a yank in a further one does not reach its document
+there: act soon. Yanked versions do not count, so yanking large ones
+brings the catalog back. Otherwise compose it in parts, or raise the
+limit after measuring.
+
 ### Secrets and provisioning
 
 `wrangler.jsonc` names the Worker secrets and what each is for. Put one

@@ -262,6 +262,29 @@ const DISPLAY_FIELDS: [&str; 7] = [
     "keywords",
 ];
 
+/// The most metadata the catalog is composed from. The rows and the
+/// document are held in memory together, and unlike a package's
+/// (`quota::MAX_PACKAGE_METADATA_BYTES`) their sum has no limit when a
+/// version is published. Composing at this limit peaked at 21 to 32 MiB
+/// in a native build; the runtime's own copies come on top, and all
+/// requests of an instance share its 128 MB.
+pub const MAX_CATALOG_METADATA_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Whether the catalog can be composed from `bytes` of metadata.
+///
+/// # Errors
+///
+/// When they are over [`MAX_CATALOG_METADATA_BYTES`].
+pub fn check_catalog_size(bytes: u64) -> Result<(), String> {
+    if bytes > MAX_CATALOG_METADATA_BYTES {
+        return Err(format!(
+            "the catalog's versions hold {bytes} bytes of metadata, over the limit of \
+             {MAX_CATALOG_METADATA_BYTES}"
+        ));
+    }
+    Ok(())
+}
+
 /// Composes `catalog.json`: every package with a verified, non-yanked
 /// version, by canonical name, each with `latest` and its versions in
 /// descending `SemVer` precedence.  `latest` is the greatest version

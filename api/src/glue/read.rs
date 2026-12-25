@@ -17,9 +17,9 @@ use crate::routes::{Route, match_route};
 use crate::{breaker, publication, quota, sql, telemetry, upload, verify};
 
 use super::{
-    Authn, authenticate, error_response, governor_refusal_response, has_verify_scope, js_int,
-    json_response, now_epoch_ms, private_alpha_response, read_gate, registry_unauthorized,
-    service_mode, web_origin,
+    Authn, CountRecord, authenticate, error_response, governor_refusal_response, has_verify_scope,
+    js_int, json_response, non_negative, now_epoch_ms, private_alpha_response, read_gate,
+    registry_unauthorized, service_mode, web_origin,
 };
 
 #[derive(Deserialize)]
@@ -256,15 +256,29 @@ pub(super) fn package_document(
 /// verified, non-yanked version's current revision, so it shows exactly
 /// what the package documents serve as resolvable.
 pub(super) async fn catalog_response(db: &D1Database) -> worker::Result<Response> {
+    check_catalog_size(db).await?;
     let rows: Vec<documents::CatalogRow> =
         db.prepare(sql::CATALOG_VERSIONS).all().await?.results()?;
-    match documents::catalog_json(&rows) {
+    let body = documents::catalog_json(&rows);
+    drop(rows);
+    match body {
         Ok(body) => json_response(&body),
         Err(detail) => {
             console_error!("catalog: {detail}");
             error_response(500, error::INTERNAL)
         }
     }
+}
+
+/// Fails when the catalog would take too much memory to compose
+/// ([`documents::check_catalog_size`]).
+pub(super) async fn check_catalog_size(db: &D1Database) -> worker::Result<()> {
+    let bytes: CountRecord = db
+        .prepare(sql::CATALOG_METADATA_BYTES)
+        .first(None)
+        .await?
+        .ok_or_else(|| worker::Error::RustError("empty SUM(...) result".to_owned()))?;
+    documents::check_catalog_size(non_negative(bytes.n)).map_err(worker::Error::RustError)
 }
 
 /// The synthetic edge-cache identity for immutable verified archives:

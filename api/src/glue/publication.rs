@@ -74,7 +74,7 @@ use crate::governor::{Consume, Decision, OpPool};
 use crate::governor_client::{self, Gate};
 use crate::{documents, publication, sql, upload};
 
-use super::read::package_document;
+use super::read::{check_catalog_size, package_document};
 use super::{
     changed_rows, iso8601_from_ms, js_int, non_negative, now_iso8601, post_json, web_origin,
 };
@@ -421,6 +421,9 @@ async fn try_publish(env: &Env, db: &D1Database) -> worker::Result<()> {
     if published.is_empty() {
         return Ok(());
     }
+    // Over the limit the changes stay open, which fires the publication
+    // alert, while their packages' documents are already in INDEX.
+    check_catalog_size(db).await?;
     let results = db
         .batch(vec![
             db.prepare(sql::CATALOG_GENERATION),
@@ -429,8 +432,10 @@ async fn try_publish(env: &Env, db: &D1Database) -> worker::Result<()> {
         .await?;
     let generation = generation(result(&results, 0)?)?;
     let rows: Vec<documents::CatalogRow> = result(&results, 1)?.results()?;
+    drop(results);
     let body = documents::catalog_json(&rows).map_err(worker::Error::RustError)?;
-    if !put_document(env, publication::CATALOG_KEY, &body, generation).await? {
+    drop(rows);
+    if !put_document(env, publication::CATALOG_KEY, body, generation).await? {
         return Ok(());
     }
     // A failure leaves the changes open: see the module comment.
@@ -493,7 +498,7 @@ async fn publish_package(
     )
     .map_err(worker::Error::RustError)?;
     let key = publication::document_key(scope, name);
-    Ok(put_document(env, &key, &body, generation)
+    Ok(put_document(env, &key, body, generation)
         .await?
         .then_some(generation))
 }
@@ -504,7 +509,7 @@ async fn publish_package(
 /// while its bytes are the ones the head saw, and created only while
 /// nothing is there. A later rendering with those same bytes can still
 /// be replaced: the module comment argues what holds all the same.
-async fn put_document(env: &Env, key: &str, body: &str, generation: i64) -> worker::Result<bool> {
+async fn put_document(env: &Env, key: &str, body: String, generation: i64) -> worker::Result<bool> {
     let index = env.bucket("INDEX")?;
     if let Gate::Refused(_) = governor_client::decide(env, &admission(1, 1)).await {
         console_error!("document publication: the governor refused the write of {key}");
@@ -528,7 +533,7 @@ async fn put_document(env: &Env, key: &str, body: &str, generation: i64) -> work
         },
     };
     let put = index
-        .put(key, body.to_owned())
+        .put(key, body)
         .http_metadata(HttpMetadata {
             content_type: Some("application/json".to_owned()),
             cache_control: Some(publication::DOCUMENT_CACHE_CONTROL.to_owned()),

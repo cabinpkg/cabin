@@ -311,7 +311,18 @@ fn search_rows_are_verified_only_and_terms_stay_literal() {
 #[test]
 fn catalog_rows_are_the_current_revisions_of_unyanked_verified_versions() {
     let conn = migrated_connection();
+    let asked = || -> i64 {
+        conn.query_row(sql::CATALOG_METADATA_BYTES, [], |row| row.get(0))
+            .expect("CATALOG_METADATA_BYTES")
+    };
+    assert_eq!(asked(), 0);
     seed_search_corpus(&conn);
+    // Bytes and characters differ in a served row.
+    conn.execute(
+        r#"UPDATE revisions SET metadata_json = '{"description":"語"}' WHERE revision = 'c04'"#,
+        [],
+    )
+    .expect("a description that is not ASCII");
     conn.execute(
         r#"INSERT INTO revisions (scope, name, version, revision, checksum, metadata_json,
                                 published_at, archive_size, published_by, verification)
@@ -341,6 +352,15 @@ fn catalog_rows_are_the_current_revisions_of_unyanked_verified_versions() {
         .collect::<Result<_, _>>()
         .expect("catalog rows");
     rows.sort();
+    // The size asked for ahead of the rows is theirs.
+    let sizes: i64 = statement
+        .query_map([], |row| {
+            Ok(i64::try_from(row.get::<_, String>(4)?.len()).expect("a length"))
+        })
+        .expect("run catalog")
+        .sum::<Result<_, _>>()
+        .expect("catalog sizes");
+    assert_eq!(asked(), sizes);
     assert_eq!(
         rows,
         [
