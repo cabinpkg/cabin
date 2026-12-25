@@ -170,7 +170,21 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    /// A Ninja that answers every question with `answer`.
+    fn answering_ninja(dir: &assert_fs::TempDir, name: &str, answer: &str, status: u8) -> PathBuf {
+        #[cfg(unix)]
+        let ninja = make_executable(dir, name);
+        #[cfg(windows)]
+        let ninja = dir.path().join(format!("{name}.bat"));
+        let script = if cfg!(windows) {
+            format!("@echo {answer}\r\n@exit /b {status}\r\n")
+        } else {
+            format!("#!/bin/sh\necho \"{answer}\"\nexit {status}\n")
+        };
+        std::fs::write(&ninja, script).unwrap();
+        ninja
+    }
+
     #[test]
     fn a_non_ascii_build_file_needs_a_ninja_that_reads_utf8() {
         let dir = assert_fs::TempDir::new().unwrap();
@@ -185,17 +199,12 @@ mod tests {
             "rsp_head = \u{feff}/nologo",
         ];
         let other = "build \u{e9}: b".as_bytes();
-        for (name, script, reads) in [
-            ("utf8", "echo 'Build file encoding: UTF-8'", true),
-            ("ansi", "echo 'Build file encoding: ANSI'", false),
-            (
-                "old",
-                "echo \"unknown tool 'wincodepage'\" >&2; exit 1",
-                false,
-            ),
+        for (name, answer, status, reads) in [
+            ("utf8", "Build file encoding: UTF-8", 0, true),
+            ("ansi", "Build file encoding: ANSI", 0, false),
+            ("old", "unknown tool 'wincodepage'", 1, false),
         ] {
-            let ninja = make_executable(&dir, name);
-            std::fs::write(&ninja, format!("#!/bin/sh\n{script}\n")).unwrap();
+            let ninja = answering_ninja(&dir, name, answer, status);
             assert!(ninja_reads_as_written(&ninja, ascii), "{name}");
             assert!(ninja_reads_as_written(&ninja, headed), "{name}");
             for text in elsewhere {

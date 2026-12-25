@@ -303,6 +303,44 @@ greet = {{ path = "{written}" }}
     }
 }
 
+/// A package on another Windows volume is written with its absolute
+/// path, so one on the network is refused.
+#[cfg(windows)]
+#[test]
+fn add_path_refuses_a_network_location() {
+    let dir = package_dir();
+    dir.child("mylib/cabin.toml")
+        .write_str(
+            r#"[package]
+name = "mylib"
+version = "0.2.0"
+"#,
+        )
+        .unwrap();
+    // The drive's administrative share names the same directory through
+    // this computer's own network name.  Only an administrator reads it,
+    // as CI does.
+    let local = cabin_fs::canonicalize(dir.path().join("mylib")).unwrap();
+    let share = local.to_str().unwrap().replacen(':', "$", 1);
+    let network = format!(r"\\localhost\{share}");
+    if !Path::new(&network).join("cabin.toml").is_file() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "{network} is not readable"
+        );
+        eprintln!("skipping: {network} is not readable");
+        return;
+    }
+    cabin()
+        .current_dir(dir.path())
+        .args(["add", "--path", &network])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("network location"));
+    let manifest = fs::read_to_string(dir.path().join("cabin.toml")).unwrap();
+    assert_eq!(manifest, PACKAGE_MANIFEST);
+}
+
 #[test]
 fn add_refuses_the_package_itself() {
     let dir = package_dir();
