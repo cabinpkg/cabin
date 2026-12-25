@@ -162,9 +162,16 @@ version = "0.1.0"
 
 [target.'cfg(family = "unix")'.dependencies]
 "example/poll" = "^1"
+
+[target.'cfg(family = "unix")'.build-dependencies]
+"example/gen" = "^1"
 "#;
     let (_dir, manifest) = manifest_with(body);
     for (dep, help) in [
+        (
+            "example/gen",
+            r#"help: pass `--build --platform 'cfg(family = "unix")'` to remove `example/gen` from `target.'cfg(family = "unix")'.build-dependencies`"#,
+        ),
         (
             "example/check",
             "help: pass `--dev` to remove `example/check` from `dev-dependencies`",
@@ -175,7 +182,7 @@ version = "0.1.0"
         ),
         (
             "example/poll",
-            r#"help: a dependency with the same name exists in `target.'cfg(family = "unix")'.dependencies`"#,
+            r#"help: pass `--platform 'cfg(family = "unix")'` to remove `example/poll` from `target.'cfg(family = "unix")'.dependencies`"#,
         ),
         (
             "check",

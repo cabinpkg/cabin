@@ -14,7 +14,7 @@ use clap::Args;
 use semver::VersionReq;
 
 use cabin_core::{DEFAULT_FEATURE_KEY, Features, PackageName};
-use cabin_manifest::edit::{self, DepTable, NewDependency};
+use cabin_manifest::edit::{self, NewDependency};
 
 use crate::cli::term_verbosity::Reporter;
 
@@ -42,6 +42,11 @@ pub(crate) struct AddArgs {
     /// `[dependencies]`.
     #[arg(long)]
     pub build: bool,
+
+    /// Add the entry only for the platforms that match <CFG>, such as
+    /// `cfg(os = "linux")`.
+    #[arg(long, value_name = "CFG")]
+    pub platform: Option<String>,
 
     /// Write `optional = true`, so that the dependency is used only
     /// where a feature enables it with `dep:<name>` or
@@ -120,7 +125,7 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
         );
     }
 
-    let table = DepTable::from_flags(args.dev, args.build);
+    let place = super::manifest_edit::place(&doc, args.dev, args.build, args.platform.as_deref())?;
     let features = split_features(&args.features);
 
     if args.deps.len() > 1 && !features.is_empty() {
@@ -163,7 +168,7 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
                 version: Some(req.to_owned()),
                 ..NewDependency::default()
             }
-        } else if let Some(source) = edit::declared_source(&doc, table, name.as_str()) {
+        } else if let Some(source) = edit::declared_source(&doc, &place, name.as_str()) {
             source
         } else {
             find_source(&name, &manifest_path, &features, args, reporter)?
@@ -184,7 +189,7 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
         if package.and_then(|name| name.as_str()) == Some(&dep.name) {
             bail!("cannot add `{}` as a dependency to itself", dep.name);
         }
-        edit::upsert_dependency(&mut doc, table, dep)?;
+        edit::upsert_dependency(&mut doc, place.clone(), dep)?;
         // All the flag decides here is whether the document is cleaned up,
         // an edit of `toml_edit`'s tree, which Verus has no model of.  That
         // the call above has removed the key by now is assumed;
@@ -194,6 +199,7 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
             removed.extend(places.into_iter().map(|place| (dep.name.clone(), place)));
         }
     }
+    edit::check_condition_order(&doc)?;
     // All the flag decides here is whether the file is written, an effect
     // Verus has no model of.  That nothing else writes the manifest is
     // assumed; `a_dry_run_of_add_or_remove_leaves_the_manifest_alone`
@@ -202,7 +208,6 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
         super::manifest_edit::write_document(&manifest_path, &doc)?;
     }
 
-    let table_label = table.header();
     for dep in &deps {
         let name = &dep.name;
         let source = match &dep.version {
@@ -210,7 +215,7 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
             None if dep.workspace => " (workspace)".to_owned(),
             None => " (local)".to_owned(),
         };
-        reporter.status("Adding", format_args!("{name}{source} to {table_label}"));
+        reporter.status("Adding", format_args!("{name}{source} to {place}"));
     }
     for (name, place) in removed {
         reporter.status("Removing", format_args!("dep:{name} from {place}"));
@@ -219,7 +224,7 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
     // `deps` list is what pulls a dependency in.  Remind the
     // user of that follow-up step (mirrors the linker-error diagnostic
     // in `cabin-build`).  No target can link a build dependency.
-    if table.links_to_targets() {
+    if place.table.links_to_targets() {
         let list = |quote: char| {
             let names: Vec<String> = deps
                 .iter()
@@ -229,10 +234,15 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
         };
         let names = list('`');
         reporter.note(format_args!(
-            "`[{table_label}]` makes {names} available; add {names} to a target's `deps` to \
-             link {}, e.g. `deps = [{}]`",
+            "`[{place}]` makes {names} available; add {names} to a target's `deps` to \
+             link {}, e.g. `deps = [{}]`{}",
             if deps.len() == 1 { "it" } else { "them" },
             list('"'),
+            if place.condition.is_some() {
+                "; that target then builds only for platforms with such an entry"
+            } else {
+                ""
+            },
         ));
     }
     if args.optional {

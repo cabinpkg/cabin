@@ -320,9 +320,10 @@ pub(crate) enum Command {
     /// Remove a dependency from a cabin.toml manifest file.
     ///
     /// Deletes the named `[dependencies]` entries (`[dev-dependencies]`
-    /// with `--dev`, `[build-dependencies]` with `--build`), and the
-    /// `[features]` entries and target `deps` that no longer work
-    /// without them.  The rest of the manifest stays intact.
+    /// with `--dev`, `[build-dependencies]` with `--build`, those for some
+    /// platforms with `--platform`), and the `[features]` entries and
+    /// target `deps` that no longer work without them.  The rest of the
+    /// manifest stays intact.
     Remove(crate::cli::remove::RemoveArgs),
     /// Show a package's version, license, libraries, and features.
     ///

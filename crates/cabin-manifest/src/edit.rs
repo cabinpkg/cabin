@@ -16,12 +16,14 @@
 //! the `{ workspace = true }` marker shapes it rewrites must stay in
 //! step with the marker shapes the parser accepts.
 
-use cabin_core::{FeatureEntry, merge_names};
+use cabin_core::{Condition, FeatureEntry, merge_names};
 use thiserror::Error;
 use toml_edit::{Array, Decor, InlineTable, Item, Key, RawString, Table, Value};
 use vstd::prelude::*;
 
 pub use toml_edit::DocumentMut;
+
+use crate::ManifestError;
 
 /// Errors returned while editing a manifest document.
 #[derive(Debug, Error)]
@@ -34,22 +36,29 @@ pub enum EditError {
     #[error("`{table}` exists in the manifest but is not a table")]
     NotATable {
         /// The offending table header.
-        table: &'static str,
+        table: String,
     },
-    /// A conditional table already declares the dependency.  Per kind,
-    /// a package declares a name once, whatever the conditions.
+    /// Another table of the same kind already declares the dependency.
+    /// Per kind, a package declares a name once, whatever the conditions.
     #[error(
-        "`{name}` is already declared in `[target.'{condition}'.{table}]`, and `[{table}]` cannot \
-         declare it again; edit that entry"
+        "`{name}` is already declared in `[{place}]`, and `[{wanted}]` cannot declare it again; \
+         edit that entry"
     )]
-    DeclaredConditionally {
+    DeclaredElsewhere {
         /// The dependency's name.
         name: String,
-        /// The condition of the table that declares it.
-        condition: String,
-        /// The header of the table the edit was for.
-        table: &'static str,
+        /// The table that declares it.
+        place: Place,
+        /// The table the edit was for.
+        wanted: Place,
     },
+    /// See [`check_condition_order`].
+    #[error(
+        "the edit would change the order in which the `cfg(...)` keys appear in the manifest, and \
+         so which of two conflicting settings applies; edit it by hand, and keep a header of each \
+         condition, such as an empty `[target.'cfg(...)'.dependencies]`, where it first appears"
+    )]
+    ReordersConditions,
     /// A `{ workspace = true }` `[package]` marker had no resolved
     /// value to substitute.  Indicates the package was staged
     /// without being loaded through `cabin-workspace`.
@@ -92,6 +101,98 @@ impl DepTable {
             DepTable::Dev => "dev-dependencies",
             DepTable::Build => "build-dependencies",
         }
+    }
+}
+
+/// A dependency table of a manifest: the one of its kind for every
+/// platform, or the one in a `[target.'cfg(..)']` table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub table: DepTable,
+    /// The key under `target`.
+    pub condition: Option<String>,
+}
+
+impl From<DepTable> for Place {
+    fn from(table: DepTable) -> Self {
+        Self {
+            table,
+            condition: None,
+        }
+    }
+}
+
+impl Place {
+    /// The table for the platforms that `condition`, a `cfg(..)`
+    /// expression, matches.  Where `doc` has tables for the same
+    /// condition, however it is spaced, it is one of them: the one with
+    /// this spelling, else the first.
+    ///
+    /// Verus proves which conditions reference a feature or a compiler.
+    /// It has no model of the parser and of the document, whose keys the
+    /// choice compares as text; `an_edit_goes_to_the_table_of_its_condition`
+    /// covers both.
+    ///
+    /// # Errors
+    /// Returns the error the manifest would fail to load with, when
+    /// `condition` does not parse or depends on a feature or a compiler.
+    pub fn on_platform(
+        table: DepTable,
+        condition: &str,
+        doc: &DocumentMut,
+    ) -> Result<Self, ManifestError> {
+        let wanted =
+            Condition::parse_cfg(condition).map_err(|source| ManifestError::InvalidTargetCfg {
+                raw: condition.to_owned(),
+                source,
+            })?;
+        if wanted.references_feature() {
+            return Err(ManifestError::FeatureConditionNotAllowedHere {
+                condition: wanted.to_string(),
+                table: table.header(),
+            });
+        }
+        if wanted.references_compiler() {
+            return Err(ManifestError::CompilerConditionNotAllowedHere {
+                condition: wanted.to_string(),
+                table: table.header(),
+            });
+        }
+        let targets = doc.get("target").and_then(Item::as_table_like);
+        let key = targets
+            .into_iter()
+            .flat_map(toml_edit::TableLike::iter)
+            .map(|(key, _)| key)
+            .filter(|key| Condition::parse_cfg(key).is_ok_and(|there| there == wanted))
+            .min_by_key(|key| *key != condition)
+            .unwrap_or(condition.trim());
+        Ok(Self {
+            table,
+            condition: Some(key.to_owned()),
+        })
+    }
+
+    /// The keys that lead to the table from the top of the document.
+    fn keys(&self) -> Vec<&str> {
+        let condition = self.condition.iter().flat_map(|key| ["target", key]);
+        condition.chain([self.table.header()]).collect()
+    }
+}
+
+/// The table's header, such as `dependencies` or
+/// `target.'cfg(family = "unix")'.dev-dependencies`.
+impl std::fmt::Display for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(condition) = &self.condition {
+            write!(f, "target.'{condition}'.")?;
+        }
+        f.write_str(self.table.header())
+    }
+}
+
+fn not_a_table(keys: &[&str]) -> EditError {
+    EditError::NotATable {
+        table: keys.join("."),
     }
 }
 
@@ -222,42 +323,51 @@ pub fn parse_document(text: &str) -> Result<DocumentMut, EditError> {
 /// # Errors
 /// Returns [`EditError::NotATable`] when the target table header is
 /// present but does not hold a table, and
-/// [`EditError::DeclaredConditionally`] when a `[target.'cfg(..)']` table
-/// of the same kind has the name.  Looking for that reads the `toml_edit`
-/// document, which Verus has no model of;
-/// `upsert_refuses_a_name_that_a_conditional_table_declares` covers it.
+/// [`EditError::DeclaredElsewhere`] when another table of the same kind
+/// has the name.  Comparing the names and places found there, and making
+/// a missing table the way those around it are written, is about the text
+/// of the `toml_edit` document, which Verus has no model of;
+/// `upsert_refuses_a_name_that_a_conditional_table_declares`,
+/// `an_edit_goes_to_the_table_of_its_condition` and
+/// `inline_target_tables_stay_inline` cover it.
 pub fn upsert_dependency(
     doc: &mut DocumentMut,
-    table: DepTable,
+    place: impl Into<Place>,
     dep: &NewDependency,
 ) -> Result<(), EditError> {
-    let header = table.header();
-    let targets = doc.get("target").and_then(Item::as_table_like);
-    for (condition, tables) in targets.into_iter().flat_map(|targets| targets.iter()) {
-        if tables
-            .get(header)
-            .and_then(|it| it.get(&dep.name))
-            .is_some()
-        {
-            return Err(EditError::DeclaredConditionally {
-                name: dep.name.clone(),
-                condition: condition.to_owned(),
-                table: header,
-            });
-        }
+    let place = place.into();
+    let declared = declarations(doc)
+        .into_iter()
+        .find(|it| it.name == dep.name && it.place.table == place.table && it.place != place);
+    if let Some(declared) = declared {
+        return Err(EditError::DeclaredElsewhere {
+            name: declared.name,
+            place: declared.place,
+            wanted: place,
+        });
     }
-    if doc.get(header).is_none() {
-        // A freshly created table renders its header flush against the
-        // preceding line; a blank-line prefix matches the spacing cabin
-        // scaffolds and cargo emits between tables.
-        let mut created = Table::new();
-        created.decor_mut().set_prefix("\n");
-        doc.insert(header, Item::Table(created));
+    let keys = place.keys();
+    let mut item = doc.as_item_mut();
+    for (depth, key) in keys.iter().enumerate() {
+        let inline = item.is_inline_table();
+        let tables = item
+            .as_table_like_mut()
+            .ok_or_else(|| not_a_table(&keys[..depth]))?;
+        item = tables.entry(key).or_insert_with(|| {
+            if inline {
+                return Item::Value(Value::InlineTable(toml_edit::InlineTable::new()));
+            }
+            // A freshly created table renders its header flush against
+            // the preceding line; a blank-line prefix matches the
+            // spacing cabin scaffolds and cargo emits between tables.
+            let mut created = Table::new();
+            created.decor_mut().set_prefix("\n");
+            // `[target]` and `[target.'cfg(..)']` get no header.
+            created.set_implicit(depth + 1 < keys.len());
+            Item::Table(created)
+        });
     }
-    let item = &mut doc[header];
-    let Some(tbl) = item.as_table_like_mut() else {
-        return Err(EditError::NotATable { table: header });
-    };
+    let tbl = item.as_table_like_mut().ok_or_else(|| not_a_table(&keys))?;
 
     if let Some(entry) = tbl.get_mut(&dep.name) {
         update_dependency(entry, dep);
@@ -282,50 +392,107 @@ pub fn upsert_dependency(
 ///
 /// Returns `true` when an entry was removed, `false` when it was
 /// absent.  If the table becomes empty, the table header itself is
-/// removed too (matching `cargo remove`).
-pub fn remove_dependency(doc: &mut DocumentMut, table: DepTable, name: &str) -> bool {
-    let header = table.header();
-    let Some(tbl) = doc.get_mut(header).and_then(Item::as_table_like_mut) else {
-        return false;
-    };
-    let removed = tbl.remove(name).is_some();
-    if removed && tbl.is_empty() {
-        doc.remove(header);
+/// removed too (matching `cargo remove`), and so is a `[target.'cfg(..)']`
+/// table that held nothing else.  An empty table stays where
+/// [`check_condition_order`] would otherwise fail.
+///
+/// Which tables are empty is read off the `toml_edit` document, which
+/// Verus has no model of; `remove_last_entry_drops_empty_table`,
+/// `an_edit_goes_to_the_table_of_its_condition` and
+/// `an_edit_keeps_the_order_of_the_conditions` cover it.
+pub fn remove_dependency(doc: &mut DocumentMut, place: impl Into<Place>, name: &str) -> bool {
+    fn drop_empty(tables: &mut dyn toml_edit::TableLike, keys: &[&str]) {
+        if let Some((key, below)) = keys.split_first()
+            && let Some(inner) = tables.get_mut(key).and_then(Item::as_table_like_mut)
+        {
+            drop_empty(inner, below);
+            if inner.is_empty() {
+                tables.remove(key);
+            }
+        }
     }
-    removed
+
+    let place = place.into();
+    let keys = place.keys();
+    let top: &mut dyn toml_edit::TableLike = doc.as_table_mut();
+    let table = keys
+        .iter()
+        .try_fold(top, |tables, key| tables.get_mut(key)?.as_table_like_mut());
+    if table.and_then(|table| table.remove(name)).is_none() {
+        return false;
+    }
+    let mut pruned = doc.clone();
+    drop_empty(pruned.as_table_mut(), &keys);
+    if check_condition_order(&pruned).is_ok() {
+        *doc = pruned;
+    }
+    true
+}
+
+/// Check that `doc`, once written, lists the conditions with settings in
+/// the order it has had them since it was parsed.  That order decides
+/// which of two settings applies, such as two `interface-defines` of one
+/// macro.  It changes when the entry goes that a condition first appears
+/// with, or when a condition gets a table before those of another.  Among
+/// dependencies the order means nothing.
+///
+/// The order is that of the keys of a `toml_edit` document, which Verus
+/// has no model of; `an_edit_keeps_the_order_of_the_conditions` covers
+/// it.
+///
+/// # Errors
+/// Returns [`EditError::ReordersConditions`] when the order differs.
+pub fn check_condition_order(doc: &DocumentMut) -> Result<(), EditError> {
+    let conditions = |doc: &DocumentMut| -> Vec<String> {
+        let targets = doc.get("target").and_then(Item::as_table_like);
+        let targets = targets.into_iter().flat_map(toml_edit::TableLike::iter);
+        let dependencies = [DepTable::Normal, DepTable::Dev, DepTable::Build].map(DepTable::header);
+        let has_settings = |tables: &Item| {
+            tables
+                .as_table_like()
+                .is_some_and(|it| it.iter().any(|(key, _)| !dependencies.contains(&key)))
+        };
+        targets
+            .filter(|(key, tables)| Condition::parse_cfg(key).is_ok() && has_settings(tables))
+            .map(|(key, _)| key.to_owned())
+            .collect()
+    };
+    if conditions(&parse_document(&doc.to_string())?) == conditions(doc) {
+        Ok(())
+    } else {
+        Err(EditError::ReordersConditions)
+    }
 }
 
 /// One entry of a dependency table.
 pub struct Declaration {
-    /// The header of its table, such as `dependencies` or
-    /// `target.'cfg(family = "unix")'.dev-dependencies`.
-    pub place: String,
+    pub place: Place,
     pub name: String,
-    table: DepTable,
     optional: bool,
 }
 
 /// Every dependency `doc` declares.
 pub fn declarations(doc: &DocumentMut) -> Vec<Declaration> {
     let mut found = Vec::new();
-    let mut scan = |under: &str, tables: &dyn toml_edit::TableLike| {
+    let mut scan = |condition: Option<&str>, tables: &dyn toml_edit::TableLike| {
         for table in [DepTable::Normal, DepTable::Dev, DepTable::Build] {
-            let header = table.header();
-            if let Some(entries) = tables.get(header).and_then(Item::as_table_like) {
+            if let Some(entries) = tables.get(table.header()).and_then(Item::as_table_like) {
                 found.extend(entries.iter().map(|(name, entry)| Declaration {
-                    place: format!("{under}{header}"),
+                    place: Place {
+                        table,
+                        condition: condition.map(str::to_owned),
+                    },
                     name: name.to_owned(),
-                    table,
                     optional: entry.get("optional").and_then(Item::as_bool) == Some(true),
                 }));
             }
         }
     };
-    scan("", doc.as_table());
+    scan(None, doc.as_table());
     if let Some(targets) = doc.get("target").and_then(Item::as_table_like) {
         for (key, item) in targets.iter() {
             if let Some(tables) = item.as_table_like() {
-                scan(&format!("target.'{key}'."), tables);
+                scan(Some(key), tables);
             }
         }
     }
@@ -395,7 +562,11 @@ pub fn remove_feature_uses(doc: &mut DocumentMut, name: &str) -> Vec<String> {
 fn served_by(doc: &DocumentMut, name: &str) -> impl Fn(Use) -> bool + use<> {
     let mut declared = declarations(doc);
     declared.retain(|declaration| declaration.name == name);
-    move |used| declared.iter().any(|it| it.table.serves(it.optional, used))
+    move |used| {
+        declared
+            .iter()
+            .any(|it| it.place.table.serves(it.optional, used))
+    }
 }
 
 /// Remove the entries of a list of names, or of tables with a `name`,
@@ -863,20 +1034,32 @@ fn dependency_value(dep: &NewDependency) -> Value {
     }
 }
 
-/// The source `doc` already gives the dependency `name`: in `table`,
+/// The source `doc` already gives the dependency `name`: in `place`,
 /// else in another table, `[target.'cfg(..)']` ones last.  Only the
 /// source fields of the result are set.
 ///
 /// That order and what counts as a source are read off the `toml_edit`
 /// document, which Verus has no model of;
-/// `another_table_lends_a_dependency_its_source` covers them.
-pub fn declared_source(doc: &DocumentMut, table: DepTable, name: &str) -> Option<NewDependency> {
-    let order = [table, DepTable::Normal, DepTable::Dev, DepTable::Build];
+/// `another_table_lends_a_dependency_its_source` and
+/// `the_table_of_a_condition_gives_the_source_first` cover them.
+pub fn declared_source(doc: &DocumentMut, place: &Place, name: &str) -> Option<NewDependency> {
+    let own = place
+        .keys()
+        .into_iter()
+        .try_fold(doc.as_item(), |item, key| item.get(key));
+    let order = [
+        place.table,
+        DepTable::Normal,
+        DepTable::Dev,
+        DepTable::Build,
+    ];
     let targets = doc.get("target").and_then(Item::as_table_like);
     let targets = targets.into_iter().flat_map(toml_edit::TableLike::iter);
-    std::iter::once(doc.as_table() as &dyn toml_edit::TableLike)
+    let entries = std::iter::once(doc.as_table() as &dyn toml_edit::TableLike)
         .chain(targets.filter_map(|(_, item)| item.as_table_like()))
-        .flat_map(|tables| order.map(|table| tables.get(table.header())))
+        .flat_map(|tables| order.map(|table| tables.get(table.header())));
+    std::iter::once(own)
+        .chain(entries)
         .filter_map(|entries| entries?.as_table_like()?.get(name))
         .map(|entry| {
             let field = |key| entry.get(key).and_then(Item::as_str).map(str::to_owned);
@@ -1329,7 +1512,7 @@ b = "3"
             ("no-source", DepTable::Normal, None),
             ("none", DepTable::Normal, None),
         ] {
-            let found = declared_source(&doc, table, name).map(|dep| {
+            let found = declared_source(&doc, &table.into(), name).map(|dep| {
                 assert!(dep.features.is_empty() && dep.default_features.is_none());
                 match (dep.version, dep.path, dep.workspace) {
                     (Some(req), None, false) => format!("version {req}"),
@@ -1702,8 +1885,8 @@ version = "0.1.0"
         assert_matches!(
             err,
             EditError::NotATable {
-                table: "dependencies"
-            },
+                ref table
+            } if table == "dependencies",
             "expected NotATable, got {err:?}"
         );
     }
@@ -1734,6 +1917,203 @@ dependencies = { "example/a" = "1" }
             upsert_dependency(&mut doc, DepTable::Dev, &dep).unwrap();
             assert!(doc.to_string().contains("[dev-dependencies]"));
         }
+    }
+
+    #[test]
+    fn an_edit_goes_to_the_table_of_its_condition() {
+        const LINUX: &str = r#"cfg(os = "linux")"#;
+        let place = |table, condition: &str, doc: &DocumentMut| {
+            Place::on_platform(table, condition, doc).unwrap()
+        };
+        let start = r#"[package]
+name = "demo"
+
+[target.demo]
+type = "executable"
+
+[features]
+"#;
+        let mut doc = parse_document(start).unwrap();
+        let linux = place(DepTable::Normal, LINUX, &doc);
+        upsert_dependency(&mut doc, linux, &registry_dep("example/a", "^1")).unwrap();
+        // However it is spelled, a condition has one table.
+        let linux = place(DepTable::Normal, " cfg( os=\"linux\" )", &doc);
+        upsert_dependency(&mut doc, linux.clone(), &registry_dep("example/b", "^1")).unwrap();
+        let added = r#"[package]
+name = "demo"
+
+[target.demo]
+type = "executable"
+
+[target.'cfg(os = "linux")'.dependencies]
+"example/a" = "^1"
+"example/b" = "^1"
+
+[features]
+"#;
+        assert_eq!(doc.to_string(), added);
+
+        // Nor can another table of the kind declare the name.
+        let dep = registry_dep("example/a", "^2");
+        let windows = place(DepTable::Normal, r#"cfg(os = "windows")"#, &doc);
+        for other in [windows.clone(), DepTable::Normal.into()] {
+            assert_matches!(
+                upsert_dependency(&mut doc, other, &dep),
+                Err(EditError::DeclaredElsewhere { place, .. }) if place == linux
+            );
+        }
+        assert_eq!(doc.to_string(), added);
+
+        assert!(!remove_dependency(&mut doc, windows, "example/a"));
+        assert!(remove_dependency(&mut doc, linux.clone(), "example/a"));
+        assert!(remove_dependency(&mut doc, linux, "example/b"));
+        assert_eq!(doc.to_string(), start);
+
+        // A manifest may spell it in several ways; each reaches its table.
+        let thrice = format!(
+            "[target.'{LINUX}'.profile]\n[target.'cfg(os=\"linux\")'.dependencies]\n[target.' {LINUX}'.profile]\n"
+        );
+        let doc = parse_document(&thrice).unwrap();
+        for (spelling, key) in [
+            (LINUX, LINUX),
+            (r#" cfg(os = "linux")"#, r#" cfg(os = "linux")"#),
+            (r#"cfg(os="linux")"#, r#"cfg(os="linux")"#),
+            (r#"cfg( os = "linux" )"#, LINUX),
+        ] {
+            let place = place(DepTable::Normal, spelling, &doc);
+            assert_eq!(place.condition.as_deref(), Some(key));
+        }
+        // A new table gets no spaces around its condition.
+        let new = place(DepTable::Normal, r#" cfg(os = "macos") "#, &doc);
+        assert_eq!(new.condition.as_deref(), Some(r#"cfg(os = "macos")"#));
+
+        for refused in [
+            "linux",
+            "cfg(linux",
+            // The manifest would take it for the name of a target.
+            r#"cfg (os = "linux")"#,
+            r#"cfg(feature = "x")"#,
+            r#"cfg(cxx = "gcc")"#,
+        ] {
+            assert!(Place::on_platform(DepTable::Normal, refused, &doc).is_err());
+        }
+    }
+
+    /// The last condition has no header of its own, so a table that it
+    /// gets is written before the second table of the first.
+    const UNIX_LAST: &str = r#"[target.'cfg(arch = "x86_64")'.profile]
+defines = ["LEVEL=1"]
+
+[target.'cfg(os = "linux")'.profile]
+defines = ["LEVEL=2"]
+
+[target.'cfg(arch = "x86_64")']
+dev-dependencies = {}
+
+[target]
+'cfg(family = "unix")'.profile.defines = ["LEVEL=3"]
+"#;
+
+    #[test]
+    fn an_edit_keeps_the_order_of_the_conditions() {
+        const UNIX: &str = r#"
+[target.'cfg(family = "unix")'.interface-defines]
+lib = ["LEVEL=2"]
+"#;
+        const LINUX: &str = r#"
+[target.'cfg(os = "linux")'.interface-defines]
+lib = ["LEVEL=1"]
+"#;
+        const LIB: &str = r#"
+[target.lib]
+type = "header-only"
+"#;
+        const TABLE: &str = r#"[target.'cfg(os = "linux")'.dependencies]
+"example/a" = "^1"
+"#;
+        const EMPTY: &str = r#"[target.'cfg(os = "linux")'.dependencies]
+"#;
+        const HEADED: &str = r#"[target.'cfg(os = "linux")'.dependencies."example/a"]
+version = "^1"
+"#;
+        const DOTTED: &str = r#"[target]
+'cfg(os = "linux")'.dependencies."example/a" = "^1"
+"#;
+        const HEADED_B: &str = r#"
+[target.'cfg(os = "linux")'.dependencies."example/b"]
+version = "^1"
+"#;
+        const UNIX_C: &str = r#"
+[target.'cfg(family = "unix")'.dependencies]
+"example/c" = "^1"
+"#;
+        let remove = |text: &str| {
+            let mut doc = parse_document(text).unwrap();
+            let linux = Place::on_platform(DepTable::Normal, r#"cfg(os = "linux")"#, &doc).unwrap();
+            assert!(remove_dependency(&mut doc, linux, "example/a"));
+            check_condition_order(&doc).map(|()| doc.to_string())
+        };
+        // The name of a target is no condition.
+        assert_eq!(
+            remove(&format!("{TABLE}{LIB}{LINUX}")).unwrap(),
+            format!("{LIB}{LINUX}")
+        );
+        assert_eq!(
+            remove(&format!("{TABLE}{UNIX}{LINUX}")).unwrap(),
+            format!("{EMPTY}{UNIX}{LINUX}")
+        );
+        for text in [
+            format!("{HEADED}{UNIX}{LINUX}"),
+            format!("{HEADED}{UNIX}{HEADED_B}{LINUX}"),
+            format!("{DOTTED}{UNIX}{LINUX}"),
+        ] {
+            assert_matches!(remove(&text), Err(EditError::ReordersConditions), "{text}");
+        }
+        // The order means nothing among dependencies.
+        for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            let rest = format!("{UNIX_C}{HEADED_B}").replace("dependencies", kind);
+            assert_eq!(remove(&format!("{HEADED}{rest}")).unwrap(), rest);
+        }
+
+        let add = |text: &str| {
+            let mut doc = parse_document(text).unwrap();
+            let unix =
+                Place::on_platform(DepTable::Normal, r#"cfg(family = "unix")"#, &doc).unwrap();
+            upsert_dependency(&mut doc, unix, &registry_dep("example/c", "^1")).unwrap();
+            check_condition_order(&doc)
+        };
+        // Both new tables land before the setting that `[target]` holds.
+        let linux = r#"[target]
+'cfg(os = "linux")'.profile.defines = ["LEVEL=1"]
+"#;
+        add(linux).unwrap();
+        assert_matches!(add(UNIX_LAST), Err(EditError::ReordersConditions));
+    }
+
+    #[test]
+    fn the_table_of_a_condition_gives_the_source_first() {
+        let text = r#"[dependencies]
+"example/a" = "^1"
+
+[target.'cfg(os = "linux")'.build-dependencies]
+"example/a" = "^1.2"
+"#;
+        let doc = parse_document(text).unwrap();
+        let linux = Place::on_platform(DepTable::Build, r#"cfg(os = "linux")"#, &doc).unwrap();
+        let source = declared_source(&doc, &linux, "example/a").unwrap();
+        assert_eq!(source.version.as_deref(), Some("^1.2"));
+    }
+
+    #[test]
+    fn inline_target_tables_stay_inline() {
+        let mut doc =
+            parse_document("target = { 'cfg(os = \"linux\")' = { profile = {} } }\n").unwrap();
+        let place = Place::on_platform(DepTable::Build, r#"cfg(os = "linux")"#, &doc).unwrap();
+        upsert_dependency(&mut doc, place, &registry_dep("a", "^1")).unwrap();
+        assert_eq!(
+            doc.to_string(),
+            "target = { 'cfg(os = \"linux\")' = { profile = {} , build-dependencies = { a = \"^1\" } } }\n"
+        );
     }
 
     #[test]

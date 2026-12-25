@@ -16,7 +16,7 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 | `cabin init` | `cargo init` | Create a [binary or library](new-and-init.md) in the current directory. C++17 is the default. Use `--c` for C17 or `--modules` for a C++20 module on `main`. |
 | `cabin new` | `cargo new` | Create a [binary or library](new-and-init.md) in a new directory with the same options as `cabin init`. |
 | `cabin add` | `cargo add` | Adds dependencies to `cabin.toml`, editing the manifest format-preservingly. Covers registry dependencies (`<scope>/<name>@<req>`), local path dependencies (`--path`), and [a name alone](dependency-kinds.md#a-name-without-a-requirement), whose source is looked up in the workspace and then the index.  A registry package is always `<scope>/<name>`. |
-| `cabin remove` | `cargo remove` | Removes `[dependencies]` (or, with `--dev` or `--build`, `[dev-dependencies]` or `[build-dependencies]`) entries from `cabin.toml`, and the [features and target `deps`](dependency-kinds.md) that no longer work without them. |
+| `cabin remove` | `cargo remove` | Removes `[dependencies]` (or, with `--dev` or `--build`, `[dev-dependencies]` or `[build-dependencies]`) entries from `cabin.toml`, or with `--platform` those for some platforms, and the [features and target `deps`](dependency-kinds.md) that no longer work without them. |
 | `cabin build` | `cargo build` | Plans + invokes Ninja |
 | [`cabin check`](check.md) | `cargo check` | Checks C, C++ and Objective-C sources without linking the selected targets. Module interfaces and build scripts can still require compilation. |
 | `cabin clean` | `cargo clean` | Removes Cabin-generated build artifacts; `--gc` removes only those unused for a while (see [`profiles.md`](profiles.md#unused-build-outputs)) |
@@ -52,6 +52,7 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 | `-f`, `--force` | Let `cabin install` replace files in the way: another package's, or ones Cabin did not install ([`installing-programs.md`](installing-programs.md)) | matches Cargo's `cargo install --force` |
 | `-j`, `--jobs <N>` | Number of parallel jobs for the build backend | identical |
 | `--locked` / `--frozen` | Lockfile policy | same flags; what each requires of the lockfile is [Cabin's own](lockfile.md#commands) |
+| `--platform <cfg>` | Edit the dependencies for the platforms that match `cfg(...)` (`cabin add` / `cabin remove`) | `cargo add --target`; in Cabin, `--target` only names the platform to build for |
 | `--offline` | Forbid network access | same flag; [`cabin fetch`](package-index.md#offline-and-frozen-runs) with the network, or [vendor](vendoring-offline.md) and pass `--index-path`, first |
 | `--bin <name>` | Pick an `executable` to run (`cabin run`), or the executables to build, check, install, or remove (`cabin build` / `cabin check` / `cabin install` / `cabin uninstall`; repeatable) | matches Cargo's `cargo run --bin`; Cabin does *not* offer a Cargo-style `--target <name>` manifest-target selector on `cabin build` / `cabin test` (see below) |
 | `--test <name>` | Run only the named `test` target(s) (`cabin test`), or build or check them (`cabin build` / `cabin check`); repeatable | matches Cargo's `--test` |
