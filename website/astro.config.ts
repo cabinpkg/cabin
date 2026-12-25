@@ -16,6 +16,14 @@ const proxyToProduction = {
     changeOrigin: true,
 };
 
+// Of the Nord colors that the docs use, the comment color and this blue have
+// less than the 4.5:1 contrast of WCAG 1.4.3 on the code surface. The
+// replacements are tokens of global.css.
+const READABLE_COLORS = new Map([
+    ["#616E88", "var(--color-ink-faint)"],
+    ["#5E81AC", "var(--color-steel)"],
+]);
+
 export default defineConfig({
     site: SITE_URL,
     output: "static",
@@ -37,7 +45,21 @@ export default defineConfig({
         // Cool terminal palette for code blocks, matching the site's
         // steel/pine color system (the block background itself is pinned to
         // the surface scale in global.css).
-        shikiConfig: { theme: "nord" },
+        shikiConfig: {
+            theme: "nord",
+            transformers: [
+                {
+                    name: "readable-colors",
+                    tokens(lines) {
+                        for (const token of lines.flat()) {
+                            token.color =
+                                READABLE_COLORS.get(token.color ?? "") ??
+                                token.color;
+                        }
+                    },
+                },
+            ],
+        },
         // The unified (remark/rehype) pipeline from `@astrojs/markdown-remark`
         // (GFM, Shiki, heading IDs) plus: a remark step mapping the docs'
         // relative `*.md` cross-links to `/docs/<slug>/`, and rehype steps
