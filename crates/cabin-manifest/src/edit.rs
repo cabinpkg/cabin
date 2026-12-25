@@ -195,6 +195,11 @@ pub struct NewDependency {
     /// with [`Self::workspace`], whose shared entry may disable them.
     /// `None` leaves an existing entry's key as it is.
     pub default_features: Option<bool>,
+    /// `Some(true)` writes `optional = true`, and `Some(false)` removes
+    /// the key: what enabled the dependency then no longer works, which
+    /// [`remove_feature_uses`] cleans up.  `None` leaves an existing
+    /// entry's key as it is.
+    pub optional: Option<bool>,
 }
 
 /// Parse manifest text into an editable document.
@@ -342,26 +347,11 @@ pub fn declarations(doc: &DocumentMut) -> Vec<Declaration> {
 /// around a removed entry read `toml_edit`'s tree, which it has no model
 /// of; the tests below that call this function cover them.
 pub fn remove_dependency_uses(doc: &mut DocumentMut, name: &str) -> Vec<String> {
-    let mut declared = declarations(doc);
-    declared.retain(|declaration| declaration.name == name);
-    let works = |used: Use| declared.iter().any(|it| it.table.serves(it.optional, used));
+    let mut changed = remove_feature_uses(doc, name);
+    let works = served_by(doc, name);
     let is_target = doc.get("target").is_some_and(|t| t.get(name).is_some());
     let package = doc.get("package").and_then(|p| p.get("name"));
     let is_package = package.and_then(Item::as_str) == Some(name);
-
-    let mut changed = Vec::new();
-    if let Some(features) = doc.get_mut("features").and_then(Item::as_table_like_mut) {
-        for (feature, list) in features.iter_mut() {
-            let keep = |entry: &str| match FeatureEntry::parse(entry) {
-                Ok(FeatureEntry::OptionalDep(dep)) if dep == name => works(Use::Enable),
-                Ok(FeatureEntry::DepFeature { dep, .. }) if dep == name => works(Use::Request),
-                _ => true,
-            };
-            if retain_named(list, &keep) {
-                changed.push(format!("features.{feature}"));
-            }
-        }
-    }
     if let Some(targets) = doc.get_mut("target").and_then(Item::as_table_like_mut) {
         for (target, item) in targets.iter_mut() {
             let kind = item.get("type").and_then(Item::as_str);
@@ -380,6 +370,32 @@ pub fn remove_dependency_uses(doc: &mut DocumentMut, name: &str) -> Vec<String> 
         }
     }
     changed
+}
+
+/// The part of [`remove_dependency_uses`] about `[features]`.
+pub fn remove_feature_uses(doc: &mut DocumentMut, name: &str) -> Vec<String> {
+    let works = served_by(doc, name);
+    let mut changed = Vec::new();
+    if let Some(features) = doc.get_mut("features").and_then(Item::as_table_like_mut) {
+        for (feature, list) in features.iter_mut() {
+            let keep = |entry: &str| match FeatureEntry::parse(entry) {
+                Ok(FeatureEntry::OptionalDep(dep)) if dep == name => works(Use::Enable),
+                Ok(FeatureEntry::DepFeature { dep, .. }) if dep == name => works(Use::Request),
+                _ => true,
+            };
+            if retain_named(list, &keep) {
+                changed.push(format!("features.{feature}"));
+            }
+        }
+    }
+    changed
+}
+
+/// Whether a declaration of `name` in `doc` serves a use.
+fn served_by(doc: &DocumentMut, name: &str) -> impl Fn(Use) -> bool + use<> {
+    let mut declared = declarations(doc);
+    declared.retain(|declaration| declaration.name == name);
+    move |used| declared.iter().any(|it| it.table.serves(it.optional, used))
 }
 
 /// Remove the entries of a list of names, or of tables with a `name`,
@@ -831,15 +847,20 @@ fn write_shared_settings(
 }
 
 /// Build the rendered value (bare string or inline table) for `dep`.
+/// The string is the shorter form of a table with only a `version`, so
+/// the choice does not change what is declared.
+///
+/// It rests on the fields of a `toml_edit` table, which Verus has no
+/// model of; `bare_version_when_only_version_is_set` and
+/// `upserts_features_and_no_default_features` cover it.
 fn dependency_value(dep: &NewDependency) -> Value {
-    let needs_table = !dep.features.is_empty() || dep.default_features == Some(false);
-    if !needs_table && let Some(version) = &dep.version {
-        return Value::from(version.as_str());
-    }
-
     let mut entry = Item::Value(Value::InlineTable(InlineTable::new()));
     set_fields(&mut entry, dep);
-    entry.into_value().expect("an inline table is a value")
+    let entry = entry.into_value().expect("an inline table is a value");
+    match (&dep.version, entry.as_inline_table()) {
+        (Some(version), Some(fields)) if fields.len() == 1 => Value::from(version.as_str()),
+        _ => entry,
+    }
 }
 
 /// The source `doc` already gives the dependency `name`: in `table`,
@@ -873,9 +894,9 @@ pub fn declared_source(doc: &DocumentMut, table: DepTable, name: &str) -> Option
         .find(|dep| dep.version.is_some() || dep.path.is_some() || dep.workspace)
 }
 
-/// Update an existing entry.  `cabin add` cannot spell `optional`,
-/// `ignore-interface-standard`, or `targets`, so an entry rebuilt from
-/// `dep` alone would silently lose them.
+/// Update an existing entry.  `dep` cannot spell
+/// `ignore-interface-standard` or `targets`, so an entry rebuilt from
+/// it alone would silently lose them.
 fn update_dependency(entry: &mut Item, dep: &NewDependency) {
     if entry.is_table_like() {
         set_fields(entry, dep);
@@ -902,7 +923,8 @@ fn spans_lines(table: &InlineTable) -> bool {
 ///
 /// [`same_kind`] decides whether the features merge.  Reading its inputs
 /// from the `toml_edit` table is outside Verus's model and covered by
-/// `another_kind_of_source_takes_the_named_features_alone`.
+/// `another_kind_of_source_takes_the_named_features_alone`; writing
+/// `optional` is too, and `add_sets_and_clears_optional` covers it.
 fn set_fields(entry: &mut Item, dep: &NewDependency) {
     let inherited = entry.get("workspace").and_then(Item::as_bool) == Some(true);
     let same_kind = same_kind(
@@ -936,9 +958,30 @@ fn set_fields(entry: &mut Item, dep: &NewDependency) {
         let value = default_features_key(enabled, dep.workspace);
         set_field(entry, "default-features", value.map(Value::from));
     }
+    if let Some(optional) = dep.optional {
+        set_field(entry, "optional", optional.then(|| Value::from(true)));
+    }
 }
 
 verus! {
+
+/// What a flag and its `--no-` counterpart, at most one of them given,
+/// ask of a field of [`NewDependency`]; `None` leaves it alone.
+#[must_use]
+pub fn switched(on: bool, off: bool) -> (switched: Option<bool>)
+    ensures
+        !on && !off ==> switched is None,
+        on && !off ==> switched == Some(true),
+        off && !on ==> switched == Some(false),
+{
+    if off {
+        Some(false)
+    } else if on {
+        Some(true)
+    } else {
+        None
+    }
+}
 
 /// The `default-features` key that makes an entry's setting `enabled`.
 /// No key means on, except where the entry is `inherited`: there it

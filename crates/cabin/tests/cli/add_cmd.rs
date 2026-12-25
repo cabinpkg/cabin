@@ -118,6 +118,70 @@ fn a_dry_run_of_add_or_remove_leaves_the_manifest_alone() {
 }
 
 #[test]
+fn add_sets_and_clears_optional() {
+    let package = PACKAGE_MANIFEST
+        .replace("cxx-standard = \"c++17\"", "c-standard = \"c11\"")
+        .replace("main.cc", "main.c");
+    let dir = TempDir::new().unwrap();
+    let manifest = dir.child("cabin.toml");
+    manifest.write_str(&package).unwrap();
+    let add = |args: &[&str]| {
+        cabin()
+            .current_dir(dir.path())
+            .arg("add")
+            .args(args)
+            .assert()
+    };
+    add(&["madler/zlib@^1", "--optional"])
+        .success()
+        .stdout(predicate::str::contains(r#"`extra = ["dep:madler/zlib"]`"#));
+    let optional = format!(
+        r#"{package}
+[dependencies]
+"madler/zlib" = {{ version = "^1", optional = true }}
+"#
+    );
+    manifest.assert(optional.as_str());
+
+    let features =
+        |zlib: &str| format!("\n[features]\nzlib = [{zlib}]\nstd = [\"madler/zlib/std\"]\n");
+    manifest
+        .write_str(&format!("{optional}{}", features("\"dep:madler/zlib\"")))
+        .unwrap();
+    // Without the flags, the key stays.
+    add(&["madler/zlib@^2"]).success();
+    manifest.assert(predicate::str::contains("\"^2\", optional = true"));
+    add(&["madler/zlib", "--no-optional"])
+        .success()
+        .stdout(predicate::str::contains(
+            "Removing dep:madler/zlib from features.zlib",
+        ));
+    manifest.assert(format!(
+        r#"{package}
+[dependencies]
+"madler/zlib" = {{ version = "^2" }}
+{}"#,
+        features("")
+    ));
+    // Without the flag, an entry that needs the key stays too.
+    let required = |version: &str| {
+        format!(
+            r#"{package}
+[dependencies]
+"madler/zlib" = "{version}"
+{}"#,
+            features("\"dep:madler/zlib\"")
+        )
+    };
+    manifest.write_str(&required("^1")).unwrap();
+    add(&["madler/zlib@^2"]).success();
+    manifest.assert(required("^2"));
+    // The manifest would not load.
+    add(&["madler/zlib@^1", "--dev", "--optional"]).failure();
+    add(&["madler/zlib@^1", "--dev", "--no-optional"]).failure();
+}
+
+#[test]
 fn add_dev_targets_dev_dependencies() {
     let dir = package_dir();
     let manifest = dir.path().join("cabin.toml");
