@@ -1081,6 +1081,50 @@ version = "0.1.0"
     assert_eq!(name, "a");
 }
 
+#[test]
+fn default_member_globs_take_the_members_they_match() {
+    let dir = TempDir::new().unwrap();
+    for name in ["a", "b", "old", "unlisted"] {
+        dir.child(format!("packages/{name}/cabin.toml"))
+            .write_str(&format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"
+            ))
+            .unwrap();
+    }
+    dir.child("packages/no-package").create_dir_all().unwrap();
+    let default_members = |entries: &str| {
+        dir.child("cabin.toml")
+            .write_str(&format!(
+                r#"[workspace]
+members = ["packages/a", "packages/b", "packages/old"]
+exclude = ["packages/old"]
+default-members = {entries}
+"#
+            ))
+            .unwrap();
+        let graph = load_workspace(dir.path().join("cabin.toml"))?;
+        let names = graph.default_members.iter();
+        let names = names.map(|&i| graph.packages[i].package.name.as_str().to_owned());
+        Ok::<_, WorkspaceError>(names.collect::<Vec<_>>())
+    };
+    assert_eq!(default_members(r#"["packages/*"]"#).unwrap(), ["a", "b"]);
+    assert_eq!(
+        default_members(r#"["packages/b", "packages/*"]"#).unwrap(),
+        ["b", "a"]
+    );
+    for entry in ["packages/o*", "packages/old", "packages/n*", "missing/*"] {
+        assert_matches!(
+            default_members(&format!("[\"packages/a\", \"{entry}\"]")),
+            Err(WorkspaceError::DefaultMemberNotInMembers { member }) if member == entry
+        );
+    }
+    assert_matches!(
+        default_members(r#"["**"]"#),
+        Err(WorkspaceError::UnsupportedWorkspacePattern { field, .. })
+            if field == "workspace.default-members"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_default_member_can_have_a_linked_manifest() {

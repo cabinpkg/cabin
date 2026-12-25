@@ -100,9 +100,12 @@ pub enum WorkspaceError {
     WorkspaceMemberMissing { pattern: String, root: PathBuf },
 
     #[error(
-        "workspace member pattern {pattern:?} is not supported; each component is a directory name or a glob of '*', '?' and '[...]' (for example: 'packages/*')"
+        "{field} entry {pattern:?} is not supported; each component is a directory name or a glob of '*', '?' and '[...]' (for example: 'packages/*')"
     )]
-    UnsupportedWorkspacePattern { pattern: String },
+    UnsupportedWorkspacePattern {
+        field: &'static str,
+        pattern: String,
+    },
 
     #[error(
         "{field} entry {pattern:?} must be relative to the workspace root; absolute paths and `..` components are rejected"
@@ -169,7 +172,7 @@ pub enum WorkspaceError {
     },
 
     #[error(
-        "workspace default member `{member}` is not a workspace member; name a member's directory, without a glob, that `members` includes and `exclude` does not remove"
+        "workspace default member `{member}` is not a workspace member; name a directory, or a glob for directories, that `members` includes and `exclude` does not remove"
     )]
     DefaultMemberNotInMembers { member: String },
 

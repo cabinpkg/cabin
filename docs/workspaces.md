@@ -41,14 +41,14 @@ fmt = { workspace = true }
 
 ### Rules
 
-- `members` and `exclude` entries are paths in which any component can be a glob of `*`, `?`, and
-  `[...]`, such as `libs/*`, `libs/net-*`, or `plugins/*/core`.  A glob stands for the matching
-  directories at its own level.  `**` is an error.  In a directory name that contains one of these
-  characters, write it as a class, such as `v[[]1]` for `v[1]`.
+- `members`, `exclude`, and `default-members` entries are paths in which any component can be a glob
+  of `*`, `?`, and `[...]`, such as `libs/*`, `libs/net-*`, or `plugins/*/core`.  A glob stands for
+  the matching directories at its own level.  `**` is an error.  In a directory name that contains
+  one of these characters, write it as a class, such as `v[[]1]` for `v[1]`.
 - Excluded paths are removed from the candidate set before any member is loaded.  An exclude pattern
   that does not drop at least one member is an error.
-- `default-members` entries are member directories, without globs.  An entry that is not a member, or
-  that `exclude` removes, is an error.
+- A `default-members` entry stands for the members it matches: a package that `members` does not name,
+  or that `exclude` removes, is not one.  An entry that matches no member is an error.
 - A member whose directory or `cabin.toml` is a symlink is the package that the link leads to.  It
   may lie outside the workspace directory and builds like any other, but `cabin add`,
   `cabin remove`, `cabin fmt` (without `--check`), and `cabin tidy --fix` refuse to modify it from
