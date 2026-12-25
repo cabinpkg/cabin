@@ -42,14 +42,15 @@ pub struct ProfileFlags {
     /// Preprocessor macro definitions, one per entry.  Each value
     /// is either `"NAME"` (defines without a value) or
     /// `"NAME=value"` (defines with an explicit value).  Parse time
-    /// rejects an empty entry and one with no name (`"=value"`); the
-    /// planner emits `-DNAME` / `-DNAME=value` directly.
+    /// rejects an empty entry, one with no name (`"=value"`) and one
+    /// with a control character; the planner emits `-DNAME` /
+    /// `-DNAME=value` directly.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub defines: Vec<String>,
     /// Additional include directories.  Paths are validated at
     /// parse time: absolute paths and any path containing a `..`
     /// component are rejected so include-search can never escape
-    /// a published source archive.
+    /// a published source archive, and so is a control character.
     #[serde(
         default,
         rename = "include-dirs",
@@ -110,13 +111,15 @@ impl ProfileFlags {
     /// - Defines must be non-empty and must not start with `=`.
     /// - Include directories must be relative and must not contain
     ///   any `..` component.
+    /// - Neither may contain a control character.
     /// - Link libraries and frameworks must be safe bare names (see
     ///   [`is_safe_link_lib`]).
     ///
     /// # Errors
     /// Returns [`BuildFlagsValidationError::EmptyDefine`] for an empty define,
     /// [`BuildFlagsValidationError::DefineMissingName`] for a define starting
-    /// with `=`, [`BuildFlagsValidationError::InvalidLinkLib`] for a malformed
+    /// with `=`, [`BuildFlagsValidationError::ControlCharacter`] for a control
+    /// character, [`BuildFlagsValidationError::InvalidLinkLib`] for a malformed
     /// link-library name, and propagates any error from validating an include
     /// directory (a non-relative directory or one containing a `..` component),
     /// and [`BuildFlagsValidationError::InvalidFramework`] for a malformed
@@ -134,6 +137,13 @@ impl ProfileFlags {
         }
         for dir in &self.include_dirs {
             validate_include_dir(dir)?;
+        }
+        let include_dirs = self.include_dirs.iter().map(|dir| ("include-dirs", dir));
+        if let Some((key, value)) = with_control_character(&self.defines, include_dirs) {
+            return Err(BuildFlagsValidationError::ControlCharacter {
+                key,
+                value: value.to_owned(),
+            });
         }
         for lib in &self.link_libs {
             if !is_safe_link_lib(lib) {
@@ -492,6 +502,26 @@ pub enum BuildFlagsValidationError {
         "[profile] include directory {path:?} must not contain `..`; include search paths cannot escape the package root"
     )]
     IncludeDirHasParent { path: String },
+    #[error("[profile] `{key}` entry {value:?} contains a control character")]
+    ControlCharacter { key: &'static str, value: String },
+}
+
+/// The first define or path with a control character, and its key.  These
+/// entries of a registry package reach compiler command lines and response
+/// files, and how `cl.exe` reads such a character there is not documented.
+///
+/// Outside Verus: `char::is_control` has no specification.
+/// `defines_and_header_paths_take_no_control_character` in `cabin-manifest`
+/// covers it.
+pub(crate) fn with_control_character<'a>(
+    defines: &'a [String],
+    paths: impl Iterator<Item = (&'static str, &'a Utf8PathBuf)>,
+) -> Option<(&'static str, &'a str)> {
+    defines
+        .iter()
+        .map(|define| ("defines", define.as_str()))
+        .chain(paths.map(|(key, path)| (key, path.as_str())))
+        .find(|(_, value)| value.contains(char::is_control))
 }
 
 /// How an include directory reaches outside the package that declared
