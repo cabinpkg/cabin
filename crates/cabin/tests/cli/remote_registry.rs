@@ -541,6 +541,34 @@ fn login_revokes_the_session_it_displaces() {
     assert!(!body.contains(TEST_TOKEN), "old session replaced: {body}");
 }
 
+/// A session that cannot be stored is revoked: no later `cabin logout`
+/// could reach it.
+#[test]
+fn login_revokes_a_session_it_cannot_store() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().join("config-home");
+    fs::create_dir_all(home.join("credentials.toml")).unwrap();
+    let github = GithubOauthServer::start();
+    let registry = SessionRegistryServer::start();
+    cabin()
+        .args(["login", "--index-url", &registry.url])
+        .env("CABIN_CONFIG_HOME", &home)
+        .env("CABIN_GITHUB_OAUTH_URL", &github.url)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "failed to access credentials file",
+        ));
+    let captured = registry.captured();
+    assert_eq!(captured.len(), 2, "one mint, then one revocation");
+    assert_eq!(captured[0].method, "PUT");
+    assert_eq!(captured[1].method, "DELETE");
+    assert_eq!(
+        captured[1].authorization.as_deref(),
+        Some(format!("Bearer {MINTED_SESSION}").as_str())
+    );
+}
+
 /// A first `cabin login` against an `auth-required` registry
 /// bootstraps from the public `config.json` alone: with sessions the
 /// only credential, discovery must precede authentication, so a login
