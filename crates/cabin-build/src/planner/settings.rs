@@ -448,23 +448,29 @@ pub open spec fn rooted(paths: Seq<Utf8PathBuf>, root: &Utf8Path, dirs: Seq<Utf8
     &&& forall|i: int| 0 <= i < dirs.len() ==> path_text(#[trigger] paths[i]) == joined_text(root, dirs[i])
 }
 
-/// The folders of a target's compiles: `user`, then those of its package,
-/// whose root is `root`, and apart from them the `system` ones.  A compiler
-/// that cannot tell system folders (`marks_system`) searches them last.  No
-/// folder is added twice.
+/// `dirs` are the folders of a target's compiles: `user`, then those of its
+/// package, whose root is `root`, and apart from them the `system` ones.  A
+/// compiler that cannot tell system folders (`marks_system`) searches them
+/// last.  No folder is added twice.
+pub(super) open spec fn gathers(
+    dirs: (Seq<Utf8PathBuf>, Seq<Utf8PathBuf>), user: Seq<Utf8PathBuf>, system: Seq<Utf8PathBuf>, root: &Utf8Path,
+    package: Seq<Utf8PathBuf>, marks_system: bool,
+) -> bool {
+    exists|paths: Seq<Utf8PathBuf>| {
+        let own = with_new(user, paths, system);
+        &&& #[trigger] rooted(paths, root, package)
+        &&& if marks_system {
+            dirs.0 == own && dirs.1 == system
+        } else {
+            dirs.0 == with_new(own, system, Seq::empty()) && dirs.1.len() == 0
+        }
+    }
+}
+
 pub(super) fn folders(
     mut user: Vec<Utf8PathBuf>, system: Vec<Utf8PathBuf>, root: &Utf8Path, package: &[Utf8PathBuf], marks_system: bool,
 ) -> (dirs: (Vec<Utf8PathBuf>, Vec<Utf8PathBuf>))
-    ensures
-        exists|paths: Seq<Utf8PathBuf>| {
-            let own = with_new(user@, paths, system@);
-            &&& #[trigger] rooted(paths, root, package@)
-            &&& if marks_system {
-                dirs.0@ == own && dirs.1@ == system@
-            } else {
-                dirs.0@ == with_new(own, system@, Seq::empty()) && dirs.1@.len() == 0
-            }
-        },
+    ensures gathers((dirs.0@, dirs.1@), user@, system@, root, package@, marks_system),
 {
     let mut paths = Vec::with_capacity(package.len());
     for dir in seen: package

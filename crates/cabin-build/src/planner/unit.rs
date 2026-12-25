@@ -87,39 +87,46 @@ pub(super) fn script_of<'a>(request: &PlanRequest<'a>, id: &TargetId) -> (script
     None
 }
 
+/// `unit` is what `request` says of the target `id`.
+pub(super) open spec fn says(unit: Unit, request: &PlanRequest, id: TargetId) -> bool {
+    &&& finds_script(unit.script, request.build_scripts@, id)
+    &&& maps_valid(request) ==> match unit.reported {
+        Some(reported) => of_target(request.build_script_outputs, id, *reported),
+        None => forall|value: BuildScriptOutput| !of_target(request.build_script_outputs, id, value),
+    }
+    &&& match unit.script {
+        Some(script) => {
+            &&& unit.flags == Some(&script.flags)
+            &&& unit.standards is None
+            &&& unit.conflicts@.len() == 0
+        },
+        None => maps_valid(request) ==> {
+            &&& match unit.flags {
+                Some(flags) => of_package(request.build_flags, id.0) == Some(*flags),
+                None => of_package(request.build_flags, id.0) is None,
+            }
+            &&& unit.standards == Some(match of_package(request.language_standards, id.0) {
+                Some(standards) => standards,
+                None => ResolvedLanguageStandards { c: None, cxx: None },
+            })
+            &&& unit.conflicts@ == match of_package(request.standard_flag_conflicts, id.0) {
+                Some(conflicts) => conflicts@,
+                None => Seq::empty(),
+            }
+        },
+    }
+}
+
 pub(super) fn unit<'a>(request: &PlanRequest<'a>, id: &TargetId) -> (unit: Unit<'a>)
     ensures
-        finds_script(unit.script, request.build_scripts@, *id),
-        maps_valid(request) ==> match unit.reported {
-            Some(reported) => of_target(request.build_script_outputs, *id, *reported),
-            None => forall|value: BuildScriptOutput| !of_target(request.build_script_outputs, *id, value),
-        },
-        match unit.script {
-            Some(script) => {
-                &&& unit.flags == Some(&script.flags)
-                &&& unit.standards is None
-                &&& unit.conflicts@.len() == 0
-            },
-            None => maps_valid(request) ==> {
-                &&& match unit.flags {
-                    Some(flags) => of_package(request.build_flags, id.0) == Some(*flags),
-                    None => of_package(request.build_flags, id.0) is None,
-                }
-                &&& unit.standards == Some(match of_package(request.language_standards, id.0) {
-                    Some(standards) => standards,
-                    None => ResolvedLanguageStandards { c: None, cxx: None },
-                })
-                &&& unit.conflicts@ == match of_package(request.standard_flag_conflicts, id.0) {
-                    Some(conflicts) => conflicts@,
-                    None => Seq::empty(),
-                }
-            },
-        },
+        says(unit, request, *id),
 {
     let reported = request.build_script_outputs.get(id);
+    let none: &'a [StandardFlagConflict] = &[];
+    assert(none@ =~= Seq::empty());
     if let Some(script) = script_of(request, id) {
         return Unit {
-            script: Some(script), reported, flags: Some(&script.flags), standards: None, conflicts: &[],
+            script: Some(script), reported, flags: Some(&script.flags), standards: None, conflicts: none,
         };
     }
     let standards = match request.language_standards.get(&id.0) {
@@ -128,7 +135,7 @@ pub(super) fn unit<'a>(request: &PlanRequest<'a>, id: &TargetId) -> (unit: Unit<
     };
     let conflicts: &'a [StandardFlagConflict] = match request.standard_flag_conflicts.get(&id.0) {
         Some(conflicts) => conflicts.as_slice(),
-        None => &[],
+        None => none,
     };
     Unit {
         script: None, reported, flags: request.build_flags.get(&id.0), standards: Some(standards), conflicts,

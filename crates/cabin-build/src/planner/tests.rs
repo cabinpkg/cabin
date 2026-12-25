@@ -6,6 +6,7 @@ use camino::Utf8Path;
 
 #[cfg(unix)]
 use super::lowering::promote_dir;
+use super::sources::check_manifest_sources;
 use super::*;
 use cabin_core::{
     Dependency, DependencySource, Package, PackageName, ProfileDefinition, ProfileName,
@@ -16,7 +17,7 @@ use camino::Utf8PathBuf;
 use std::collections::BTreeMap;
 
 use cabin_driver::{
-    LinkAction, LinkOutput, LoweredAction, LoweredActionKind, SharedLibraryFormat, lower,
+    LinkAction, LinkOutput, LoweredAction, LoweredActionKind, PchUse, SharedLibraryFormat, lower,
 };
 
 /// Wrap a single standard as the `{ min, max }` interface
