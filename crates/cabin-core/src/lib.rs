@@ -43,6 +43,7 @@ pub mod toolchain;
 #[verus::trusted]
 mod trusted;
 pub mod upstream;
+pub mod userinfo;
 pub mod version_req;
 
 pub use build_flags::{
@@ -130,3 +131,4 @@ pub use upstream::{
     MAX_COPY_STEPS, MAX_EMPTY_FILES, MAX_PATCH_BYTES, MAX_PATCH_FILES, MAX_URL_BYTES, UpstreamCopy,
     UpstreamError, UpstreamFormat, UpstreamProvenance,
 };
+pub use userinfo::{redact_userinfo, url_contains_credentials};

@@ -12,6 +12,7 @@ name = "cabin_credentials"
 
 [dependencies]
 atomic-write-file = { workspace = true }
+cabin-core = { workspace = true }
 cabin-env = { workspace = true }
 etcetera = { workspace = true }
 humantime = { workspace = true }

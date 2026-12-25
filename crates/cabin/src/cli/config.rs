@@ -220,10 +220,10 @@ pub(crate) fn resolve_index_source(
         }));
     }
     if let Some(url) = cli_index_url {
-        if cabin_config::url_contains_credentials(url) {
+        if cabin_core::url_contains_credentials(url) {
             bail!(
                 "`--index-url` must not contain credentials (userinfo): `{}`",
-                cabin_config::redact_userinfo(url)
+                cabin_core::redact_userinfo(url)
             );
         }
         return Ok(Some(ResolvedIndexSource {

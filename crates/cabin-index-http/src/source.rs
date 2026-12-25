@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 
-use cabin_core::PackageName;
 use cabin_core::registry::{
     REGISTRY_CONFIG_SCHEMA, REGISTRY_KIND, api_url_error, relative_subdir_is_safe,
 };
+use cabin_core::{PackageName, redact_userinfo};
 use cabin_index::{IndexEntry, IndexError, PackageIndex, SourceContext};
 use serde::Deserialize;
 
@@ -380,7 +380,7 @@ fn ensure_path_safe(name: &str) -> Result<(), IndexHttpError> {
 /// covers downloads too.
 pub(crate) fn parse_base_url(input: &str) -> Result<url::Url, IndexHttpError> {
     let mut parsed = url::Url::parse(input).map_err(|err| IndexHttpError::InvalidUrl {
-        url: input.to_owned(),
+        url: redact_userinfo(input),
         message: err.to_string(),
     })?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
@@ -402,7 +402,7 @@ pub(crate) fn parse_base_url(input: &str) -> Result<url::Url, IndexHttpError> {
         }
         other => {
             return Err(IndexHttpError::InvalidUrl {
-                url: input.to_owned(),
+                url: redact_userinfo(input),
                 message: format!("unsupported URL scheme {other:?}"),
             });
         }
@@ -446,7 +446,7 @@ fn resolve_source_url(
             name: "<source>".to_owned(),
             message: format!(
                 "cannot resolve {:?} against {}: {err}",
-                redact_raw_url_userinfo(raw),
+                redact_userinfo(raw),
                 redact_url_userinfo(package_url)
             ),
         })?;
@@ -516,29 +516,6 @@ fn same_origin(a: &url::Url, b: &url::Url) -> bool {
     a.scheme() == b.scheme()
         && a.host_str() == b.host_str()
         && a.port_or_known_default() == b.port_or_known_default()
-}
-
-pub(crate) fn redact_raw_url_userinfo(raw: &str) -> String {
-    let authority_start = if raw.starts_with("//") {
-        2
-    } else if let Some(pos) = raw.find("://") {
-        pos + 3
-    } else {
-        return raw.to_owned();
-    };
-    let authority_end = raw[authority_start..]
-        .find(['/', '?', '#'])
-        .map_or(raw.len(), |pos| authority_start + pos);
-    let authority = &raw[authority_start..authority_end];
-    let Some(at) = authority.rfind('@') else {
-        return raw.to_owned();
-    };
-    format!(
-        "{}***@{}{}",
-        &raw[..authority_start],
-        &authority[at + 1..],
-        &raw[authority_end..]
-    )
 }
 
 /// Build a closure suitable for [`SourceContext::HttpUrl`].
@@ -689,7 +666,7 @@ fn validate_subdir(base: &url::Url, field: &str, value: &str) -> Result<(), Inde
     if !relative_subdir_is_safe(value) || value.contains(['%', '\\', '?', '#']) {
         return Err(invalid(format!(
             "{field} must be a relative subdirectory, not {:?}",
-            redact_raw_url_userinfo(value)
+            redact_userinfo(value)
         )));
     }
     let joined = base
@@ -702,7 +679,7 @@ fn validate_subdir(base: &url::Url, field: &str, value: &str) -> Result<(), Inde
     {
         return Err(invalid(format!(
             "{field} must resolve under the index URL, not {:?}",
-            redact_raw_url_userinfo(value)
+            redact_userinfo(value)
         )));
     }
     Ok(())
@@ -765,6 +742,8 @@ mod tests {
     fn parse_base_url_rejects_garbage() {
         let err = parse_base_url("not a url").unwrap_err();
         assert_matches!(err, IndexHttpError::InvalidUrl { .. });
+        let err = parse_base_url("https://user:pw@not a host").unwrap_err();
+        assert!(!err.to_string().contains("user:pw"), "{err}");
     }
 
     #[test]

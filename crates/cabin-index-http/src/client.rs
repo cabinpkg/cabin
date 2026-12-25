@@ -394,8 +394,7 @@ fn envelope_code(response: ureq::Response) -> Option<String> {
 /// URLs) case where normalization refuses the URL - a raw fallback
 /// could echo a `user:pw@` credential into the diagnostic.
 fn origin_for_error(url: &str) -> String {
-    cabin_credentials::normalize_origin(url)
-        .unwrap_or_else(|_| crate::source::redact_raw_url_userinfo(url))
+    cabin_credentials::normalize_origin(url).unwrap_or_else(|_| cabin_core::redact_userinfo(url))
 }
 
 impl Default for HttpClient {
