@@ -5,7 +5,7 @@
 //!
 //! - [`build_tree`] returns a [`TreeNode`] forest of the packages
 //!   in the loaded [`PackageGraph`] reachable from the selected
-//!   primary packages,
+//!   primary packages, or of those that depend on a named one,
 //!   with edges tagged by [`cabin_core::DependencyKind`] and
 //!   provenance pulled from the lockfile / active patch set.
 //!   [`render_tree_human`] turns the typed tree into a stable
@@ -49,12 +49,16 @@
 //! - paths surfaced through the API are *not* normalized here -
 //!   that is the orchestration layer's job.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+#[vstd::prelude::verus_verify]
+mod depth;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::BuildHasher;
 use std::path::PathBuf;
 
 use cabin_core::{DependencyKind, TargetPlatform};
 use cabin_lockfile::Lockfile;
+use cabin_workspace::topo::postorder_from;
 use cabin_workspace::{DependencyEdge, PackageGraph, PackageKind, WorkspacePackage};
 use serde::Serialize;
 use thiserror::Error;
@@ -96,22 +100,25 @@ pub enum SourceProvenance {
 /// package.  Children are deduplicated per traversal: the first
 /// occurrence of a `(name, version)` in each of the two contexts of a
 /// [`PathScope`] carries the full subtree; subsequent occurrences are
-/// marked with [`TreeNode::repeated`].
+/// marked with [`TreeNode::repeated`].  Where a
+/// [depth limit](TreeInputs::depth) cuts the first one short, a later one
+/// that shows more carries children too.
 #[derive(Debug, Clone, Serialize)]
 pub struct TreeNode {
     /// `WorkspacePackage` name.
     pub name: String,
     /// Resolved package version.
     pub version: String,
-    /// How the parent reached this node.  `None` for the tree's
-    /// roots.
+    /// How the parent reached this node, or in an
+    /// [inverted](TreeInputs::invert) tree this node its parent.
+    /// `None` for the tree's roots.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edge_kind: Option<&'static str>,
     /// Provenance of this package's source bytes.
     pub source: SourceProvenance,
     /// `true` when this node was already expanded earlier in
-    /// the traversal - children were pruned to keep the tree
-    /// finite.
+    /// the traversal, at least as far as it would be here, and its
+    /// children were pruned.
     #[serde(skip_serializing_if = "is_false")]
     pub repeated: bool,
     /// Children, sorted by `(dependency_kind, name, version)`.
@@ -151,6 +158,11 @@ pub struct TreeInputs<'a> {
     /// the graph holds every platform's edges and every optional
     /// dependency's.
     pub scope: Option<PathScope<'a>>,
+    /// Name of the package to root the tree at instead, with the packages
+    /// that depend on it below it: those the tree from `roots` shows.
+    pub invert: Option<&'a str>,
+    /// How many levels to show below the roots.  `None` shows all.
+    pub depth: Option<usize>,
 }
 
 /// One of the two contexts a build plans, as [`build_tree`] and
@@ -203,95 +215,154 @@ fn followed<'g>(
         })
 }
 
-/// Build a deterministic [`TreeNode`] forest rooted at
-/// `inputs.roots` (the graph's primary packages when empty).
-/// Every level is sorted, so renderers iterate without
-/// re-sorting.
-pub fn build_tree(inputs: &TreeInputs<'_>) -> Vec<TreeNode> {
-    let roots: Vec<usize> = if inputs.roots.is_empty() {
-        inputs.graph.primary_packages.clone()
-    } else {
-        let mut owned = inputs.roots.to_vec();
-        owned.sort_by(|a, b| {
-            inputs.graph.packages[*a]
-                .package
-                .name
-                .as_str()
-                .cmp(inputs.graph.packages[*b].package.name.as_str())
-        });
-        owned.dedup();
-        owned
-    };
-    let mut out: Vec<TreeNode> = roots
-        .iter()
-        .map(|&idx| {
-            let mut visited: HashSet<PathNode> = HashSet::new();
-            build_node((idx, false), None, inputs, &mut visited)
-        })
-        .collect();
-    out.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.version.cmp(&b.version)));
-    out
+/// Which way a walk goes from a package.
+#[derive(Clone, Copy)]
+enum Direction<'a> {
+    Dependencies,
+    /// To those of these packages that depend on it.
+    Dependents(&'a BTreeSet<PathNode>),
 }
 
+/// Build a deterministic [`TreeNode`] forest rooted at
+/// `inputs.roots` (the graph's primary packages when empty), or at the
+/// package [`TreeInputs::invert`] names.  Every level is sorted, so
+/// renderers iterate without re-sorting.  The dependencies must not
+/// form a cycle, which the loader refuses.
+///
+/// # Errors
+/// [`ExplainError::PackageNotFound`] when `inputs.invert` names no
+/// package of the graph.
+///
+/// # Panics
+/// When a dependency edge names no package, which the loader rules out.
+pub fn build_tree(inputs: &TreeInputs<'_>) -> Result<Vec<TreeNode>, ExplainError> {
+    let selected = if inputs.roots.is_empty() {
+        &inputs.graph.primary_packages
+    } else {
+        inputs.roots
+    };
+    let mut roots: Vec<PathNode> = selected.iter().map(|&package| (package, false)).collect();
+    let shown;
+    let direction = if let Some(name) = inputs.invert {
+        let inverted = locate_package(inputs.graph, name)?;
+        shown = reached(&roots, inputs);
+        // One root for each build the package is in.
+        roots = vec![(inverted, false), (inverted, true)];
+        roots.retain(|root| shown.contains(root));
+        if roots.is_empty() {
+            roots.push((inverted, false));
+        }
+        Direction::Dependents(&shown)
+    } else {
+        Direction::Dependencies
+    };
+    roots.sort_by_key(|&(root, _)| inputs.graph.packages[root].package.name.as_str());
+    roots.dedup();
+    Ok(roots
+        .into_iter()
+        .map(|root| {
+            let mut listed = HashMap::new();
+            build_node(root, None, inputs, direction, inputs.depth, &mut listed)
+        })
+        .collect())
+}
+
+/// The edges out of `node` that the tree shows, each with its kind and
+/// the node it reaches.
+fn tree_edges<'g>(
+    node: PathNode,
+    inputs: &TreeInputs<'g>,
+) -> impl Iterator<Item = (DependencyKind, PathNode)> + use<'g> {
+    let filter = inputs.kind_filter;
+    followed(inputs.graph, node, inputs.scope)
+        .map(|(edge, next)| (edge.kind, next))
+        .filter(move |&(kind, _)| filter.is_none_or(|filter| kind == filter))
+}
+
+/// Every node of the tree from `roots`, which [`postorder_from`] is
+/// verified to list.
+fn reached(roots: &[PathNode], inputs: &TreeInputs<'_>) -> BTreeSet<PathNode> {
+    let number = |(package, in_build): PathNode| 2 * package + usize::from(in_build);
+    let node = |number: usize| (number / 2, number % 2 == 1);
+    let edges: Vec<Vec<usize>> = (0..2 * inputs.graph.packages.len())
+        .map(|from| {
+            let below = tree_edges(node(from), inputs);
+            below.map(|(_, next)| number(next)).collect()
+        })
+        .collect();
+    let roots: Vec<usize> = roots.iter().copied().map(number).collect();
+    postorder_from(&edges, &roots)
+        .expect("each root and dependency edge names a package")
+        .expect("the loader refuses a dependency cycle")
+        .into_iter()
+        .map(node)
+        .collect()
+}
+
+/// The [`TreeNode`] of `node` with `levels` levels below it, all without
+/// a limit.  `listed` holds what [`depth::recorded`] gives for each node
+/// listed so far.
+///
+/// Verus has no model of the [`PackageGraph`] this walks, whose edges it
+/// takes to be those a build follows.
+/// `an_inverted_tree_shows_the_dependents_that_the_tree_reaches` and
+/// `an_inverted_tree_keeps_the_two_builds_apart` cover turning them
+/// round.  How far the walk goes is decided in [`depth`].
 fn build_node(
     node: PathNode,
     edge_kind: Option<DependencyKind>,
     inputs: &TreeInputs<'_>,
-    visited: &mut HashSet<PathNode>,
+    direction: Direction<'_>,
+    levels: Option<usize>,
+    listed: &mut HashMap<PathNode, Option<usize>>,
 ) -> TreeNode {
     let pkg = &inputs.graph.packages[node.0];
-    let name = pkg.package.name.as_str().to_owned();
-    let version = pkg.package.version.to_string();
-    let source = source_provenance_for(pkg, inputs);
-    let edge_kind_label = edge_kind.map(DependencyKind::as_str);
-
-    let already_visited = !visited.insert(node);
-    if already_visited {
-        return TreeNode {
-            name,
-            version,
-            edge_kind: edge_kind_label,
-            source,
-            repeated: true,
-            children: Vec::new(),
+    let repeated = listed
+        .get(&node)
+        .is_some_and(|&before| depth::covers(before, levels));
+    let mut children = Vec::new();
+    if !repeated {
+        let mut below: Vec<(DependencyKind, PathNode)> = match direction {
+            Direction::Dependencies => tree_edges(node, inputs).collect(),
+            Direction::Dependents(shown) => shown
+                .iter()
+                .flat_map(|&user| {
+                    tree_edges(user, inputs)
+                        .filter(move |&(_, next)| next == node)
+                        .map(move |(kind, _)| (kind, user))
+                })
+                .collect(),
         };
-    }
-
-    let mut children: Vec<TreeNode> = Vec::new();
-    for (edge, next) in followed(inputs.graph, node, inputs.scope) {
-        if let Some(filter) = inputs.kind_filter
-            && edge.kind != filter
-        {
-            continue;
+        // No two packages of a graph share a name.
+        below.sort_by_key(|&(kind, (next, _))| {
+            (kind, inputs.graph.packages[next].package.name.as_str())
+        });
+        let mut recorded = Vec::new();
+        for (kind, next) in below {
+            if levels == Some(0) {
+                recorded.push(levels);
+                continue;
+            }
+            let levels = levels.map(|levels| levels - 1);
+            children.push(build_node(
+                next,
+                Some(kind),
+                inputs,
+                direction,
+                levels,
+                listed,
+            ));
+            recorded.push(listed[&next]);
         }
-        children.push(build_node(next, Some(edge.kind), inputs, visited));
+        listed.insert(node, depth::recorded(levels, &recorded));
     }
-    children.sort_by(|a, b| {
-        edge_kind_sort_key(a.edge_kind)
-            .cmp(&edge_kind_sort_key(b.edge_kind))
-            .then_with(|| a.name.cmp(&b.name))
-            .then_with(|| a.version.cmp(&b.version))
-    });
-
     TreeNode {
-        name,
-        version,
-        edge_kind: edge_kind_label,
-        source,
-        repeated: false,
+        name: pkg.package.name.as_str().to_owned(),
+        version: pkg.package.version.to_string(),
+        edge_kind: edge_kind.map(DependencyKind::as_str),
+        source: source_provenance_for(pkg, inputs),
+        repeated,
         children,
-    }
-}
-
-fn edge_kind_sort_key(label: Option<&'static str>) -> u8 {
-    // Same canonical order `cabin metadata` already documents:
-    // normal → dev → build.  Roots have no edge kind; sort them first.
-    match label {
-        None => 0,
-        Some("normal") => 1,
-        Some("dev") => 2,
-        Some("build") => 3,
-        Some(_) => 99,
     }
 }
 
@@ -584,6 +655,8 @@ pub fn explain_package(
         active_patches,
         kind_filter: None,
         scope: None,
+        invert: None,
+        depth: None,
     };
     let source = source_provenance_for(pkg, &inputs);
 
@@ -894,6 +967,8 @@ pub fn explain_source(
         active_patches,
         kind_filter: None,
         scope: None,
+        invert: None,
+        depth: None,
     };
     let source = source_provenance_for(pkg, &inputs);
     let mut replacements: Vec<String> = source_replacements
@@ -1260,17 +1335,24 @@ mod tests {
         }
     }
 
-    #[test]
-    fn build_tree_orders_children_by_kind_then_name() {
-        let graph = three_pkg_graph();
-        let forest = build_tree(&TreeInputs {
-            graph: &graph,
+    /// Every package and edge of `graph`, from its primary packages.
+    fn whole(graph: &PackageGraph) -> TreeInputs<'_> {
+        TreeInputs {
+            graph,
             roots: &[],
             lockfile: None,
             active_patches: None,
             kind_filter: None,
             scope: None,
-        });
+            invert: None,
+            depth: None,
+        }
+    }
+
+    #[test]
+    fn build_tree_orders_children_by_kind_then_name() {
+        let graph = three_pkg_graph();
+        let forest = build_tree(&whole(&graph)).unwrap();
         assert_eq!(forest.len(), 1);
         let root = &forest[0];
         assert_eq!(root.name, "app");
@@ -1283,13 +1365,10 @@ mod tests {
     fn build_tree_filters_by_dependency_kind() {
         let graph = three_pkg_graph();
         let forest = build_tree(&TreeInputs {
-            graph: &graph,
-            roots: &[],
-            lockfile: None,
-            active_patches: None,
             kind_filter: Some(DependencyKind::Normal),
-            scope: None,
-        });
+            ..whole(&graph)
+        })
+        .unwrap();
         let root = &forest[0];
         assert_eq!(root.children.len(), 1);
         assert_eq!(root.children[0].name, "lib");
@@ -1298,14 +1377,7 @@ mod tests {
     #[test]
     fn render_tree_human_is_deterministic_and_uses_box_chars() {
         let graph = three_pkg_graph();
-        let forest = build_tree(&TreeInputs {
-            graph: &graph,
-            roots: &[],
-            lockfile: None,
-            active_patches: None,
-            kind_filter: None,
-            scope: None,
-        });
+        let forest = build_tree(&whole(&graph)).unwrap();
         let a = render_tree_human(&forest);
         let b = render_tree_human(&forest);
         assert_eq!(a, b, "render must be deterministic");
@@ -1313,6 +1385,144 @@ mod tests {
         assert!(a.contains("lib v0.2.0 [normal]"));
         // `util` is `lib`'s only, hence last, child.
         assert!(a.contains("└── util"));
+    }
+
+    /// Loading keeps the order of the manifest, where an entry for one
+    /// platform comes after the unconditional ones whatever its name.
+    #[test]
+    fn a_package_is_expanded_where_the_tree_first_shows_it() {
+        let mut graph = three_pkg_graph();
+        graph.packages[0]
+            .deps
+            .insert(0, edge(2, DependencyKind::Normal, None));
+        assert_eq!(
+            render_tree_human(&build_tree(&whole(&graph)).unwrap()),
+            "\
+app v0.1.0 (workspace)
+├── lib v0.2.0 [normal] (local path)
+│   └── util v0.3.0 [normal] (local path)
+└── util v0.3.0 [normal] (local path) (*)
+"
+        );
+    }
+
+    #[test]
+    fn an_inverted_tree_shows_the_dependents_that_the_tree_reaches() {
+        // app -> lib -> util, app -> util for the build, and other -> util,
+        // which `app` does not reach.
+        let mut graph = three_pkg_graph();
+        graph.packages[0]
+            .deps
+            .push(edge(2, DependencyKind::Build, None));
+        let mut other = make_pkg("other", "0.4.0", &[]);
+        other.deps.push(edge(2, DependencyKind::Normal, None));
+        graph.packages.push(other);
+        let inverted = |invert, kind_filter| {
+            build_tree(&TreeInputs {
+                invert: Some(invert),
+                kind_filter,
+                ..whole(&graph)
+            })
+        };
+        assert_eq!(
+            render_tree_human(&inverted("util", None).unwrap()),
+            "\
+util v0.3.0 (local path)
+├── lib v0.2.0 [normal] (local path)
+│   └── app v0.1.0 [normal] (workspace)
+└── app v0.1.0 [build] (workspace) (*)
+"
+        );
+        assert_eq!(
+            render_tree_human(&inverted("util", Some(DependencyKind::Normal)).unwrap()),
+            "\
+util v0.3.0 (local path)
+└── lib v0.2.0 [normal] (local path)
+    └── app v0.1.0 [normal] (workspace)
+"
+        );
+        assert_eq!(
+            render_tree_human(&inverted("app", None).unwrap()),
+            "app v0.1.0 (workspace)\n"
+        );
+        assert_matches!(
+            inverted("missing", None),
+            Err(ExplainError::PackageNotFound { .. })
+        );
+    }
+
+    #[test]
+    fn an_inverted_tree_keeps_the_two_builds_apart() {
+        // app -> util, and app -> lib -> util for the build.
+        let mut graph = three_pkg_graph();
+        graph.packages[0].deps = vec![
+            edge(1, DependencyKind::Build, None),
+            edge(2, DependencyKind::Normal, None),
+        ];
+        let forest = build_tree(&TreeInputs {
+            scope: Some(on(&TargetPlatform::current(), &HashMap::new())),
+            invert: Some("util"),
+            ..whole(&graph)
+        })
+        .unwrap();
+        assert_eq!(
+            render_tree_human(&forest),
+            "\
+util v0.3.0 (local path)
+└── app v0.1.0 [normal] (workspace)
+
+util v0.3.0 (local path)
+└── lib v0.2.0 [normal] (local path)
+    └── app v0.1.0 [build] (workspace)
+"
+        );
+    }
+
+    #[test]
+    fn a_depth_limit_hides_only_what_is_below_it() {
+        // app -> lib -> util -> leaf, and app -> util: `leaf` is two
+        // levels down, though the tree shows `util` at the limit first.
+        let mut graph = three_pkg_graph();
+        graph.packages[0]
+            .deps
+            .push(edge(2, DependencyKind::Normal, None));
+        graph.packages[2]
+            .deps
+            .push(edge(3, DependencyKind::Normal, None));
+        graph.packages.push(make_pkg("leaf", "0.4.0", &[]));
+        let limited = |depth| {
+            render_tree_human(
+                &build_tree(&TreeInputs {
+                    depth: Some(depth),
+                    ..whole(&graph)
+                })
+                .unwrap(),
+            )
+        };
+        // A limit that cuts nothing changes nothing.
+        assert_eq!(
+            limited(3),
+            render_tree_human(&build_tree(&whole(&graph)).unwrap())
+        );
+        assert_eq!(limited(0), "app v0.1.0 (workspace)\n");
+        assert_eq!(
+            limited(1),
+            "\
+app v0.1.0 (workspace)
+├── lib v0.2.0 [normal] (local path)
+└── util v0.3.0 [normal] (local path)
+"
+        );
+        assert_eq!(
+            limited(2),
+            "\
+app v0.1.0 (workspace)
+├── lib v0.2.0 [normal] (local path)
+│   └── util v0.3.0 [normal] (local path)
+└── util v0.3.0 [normal] (local path)
+    └── leaf v0.4.0 [normal] (local path)
+"
+        );
     }
 
     #[test]
@@ -1345,13 +1555,10 @@ mod tests {
         let host = TargetPlatform::current();
         let none = HashMap::new();
         let forest = build_tree(&TreeInputs {
-            graph: &graph,
-            roots: &[],
-            lockfile: None,
-            active_patches: None,
-            kind_filter: None,
             scope: Some(on(&host, &none)),
-        });
+            ..whole(&graph)
+        })
+        .unwrap();
         let children: Vec<&str> = forest[0].children.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(children, ["lib"]);
         let exp =

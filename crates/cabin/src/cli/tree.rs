@@ -60,6 +60,15 @@ pub(crate) struct TreeArgs {
     #[arg(long, value_name = "KIND", default_value = "all")]
     pub kind: TreeKindFilter,
 
+    /// Root the tree at this package, and show the packages that depend
+    /// on it below it.
+    #[arg(short = 'i', long, value_name = "NAME", value_parser = crate::cli::parse_package_name)]
+    pub invert: Option<String>,
+
+    /// Show at most this many levels below the roots.
+    #[arg(long, value_name = "DEPTH")]
+    pub depth: Option<usize>,
+
     /// Workspace package-selection flags.  Same semantics as
     /// `cabin metadata` and `cabin build`.
     #[command(flatten)]
@@ -136,8 +145,10 @@ pub(crate) fn tree(args: &TreeArgs) -> Result<()> {
             target: context(&target),
             build: context(&build),
         }),
+        invert: args.invert.as_deref(),
+        depth: args.depth,
     };
-    let forest = cabin_explain::build_tree(&inputs);
+    let forest = cabin_explain::build_tree(&inputs)?;
 
     match args.format {
         ResolveFormat::Human => {

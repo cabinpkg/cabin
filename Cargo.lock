@@ -507,6 +507,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "vstd",
 ]
 
 [[package]]
