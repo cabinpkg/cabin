@@ -512,11 +512,8 @@ version = "0.1.0"
     vendor(&["--locked", "--sync", "b/cabin.toml"])
         .failure()
         .stderr(
-            predicate::str::contains(format!(
-                "{}` needs",
-                Path::new("b").join("cabin.toml").display()
-            ))
-            .and(predicate::str::contains(
+            // The path as given, on Windows too.
+            predicate::str::contains("b/cabin.toml` needs").and(predicate::str::contains(
                 "cabin.lock has no entry for required package \"three\"",
             )),
         );
