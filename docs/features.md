@@ -188,7 +188,8 @@ required-features = ["ssl"]
 
 The gating rules are:
 
-- **Default enumeration skips gated targets.**  `cabin build` (and `cabin test`'s no-`--test`
+- **Default enumeration skips gated targets.**  `cabin build`, also with `--bins`, `--tests`,
+  `--examples`, or `--all-targets` (and `cabin test`'s no-`--test`
   enumeration, `cabin run`'s single-executable pick, and `cabin tidy`) simply does not select a
   target whose required features are not all enabled.  When *every* candidate is gated off, the
   command fails with an error naming the gated targets and their missing features instead of

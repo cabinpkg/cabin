@@ -224,7 +224,7 @@ pub enum BuildError {
     },
 
     #[error(
-        "every target in the selected packages requires features that are not enabled ({}). Enable them with `--features <name>`. In a workspace, select the package with `-p <package>`",
+        "every selected target requires features that are not enabled ({}). Enable them with `--features <name>`. In a workspace, select the package with `-p <package>`",
         format_gated_targets(.gated)
     )]
     AllTargetsRequireFeatures { gated: Vec<(String, Vec<String>)> },

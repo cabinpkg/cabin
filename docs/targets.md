@@ -558,7 +558,7 @@ Common fields:
 Cross-package deps must reach the consumer through a `[dependencies]` edge.  `[dev-dependencies]`
 are never linked into ordinary targets; the dev-only kinds (`test`, `example`) may additionally
 reference the owning package's `[dev-dependencies]`, which `cabin test`, `cabin tidy`, and a
-`cabin build`, `cabin check`, or `cabin run` that names a test or an example, activate for the
+`cabin build`, `cabin check`, or `cabin run` that selects a test or an example, activate for the
 selected packages (see [`testing.md`](testing.md)).  An ordinary target referencing a dev dependency - or a dev-only
 target referencing one outside that activation - fails with a diagnostic naming the
 `[dev-dependencies]` policy.
@@ -987,7 +987,8 @@ enumeration; they reach the build graph in three ways:
 - `cabin test` selects every `test` target in the selected packages, or only the named ones when
   `--test <NAME>` is given, builds the chosen test executables, and runs them;
 - `cabin build` and `cabin check` take the ones `--test <NAME>` and `--example <NAME>` name, or
-  every one with `--all-targets`, and `cabin run --example <NAME>` builds and runs one example;
+  every one with `--tests`, `--examples`, or `--all-targets`, and `cabin run --example <NAME>` builds
+  and runs one example;
 - any `test` or `example` target may appear in another target's `target.<X>.deps`, in which case it
   is pulled into the build closure as a transitive dependency.
 
@@ -999,8 +1000,13 @@ each flag may be repeated, and they combine.  `--lib` names a `library`, `shared
 with that kind is an error.  On `cabin test`, `--test <NAME>` selects individual `test` targets the same way (see
 [`testing.md`](testing.md)).
 
+`--bins`, `--tests`, and `--examples` on `cabin build` and `cabin check` select every `executable`,
+`test`, or `example` target of the selected packages.  They combine with each other and with the
+flags that name targets.  A target whose `required-features` are off is skipped unless a flag names
+it.  The command fails when the flags leave no target.
+
 `--all-targets` on `cabin build` and `cabin check` selects every target of the selected packages,
-tests and examples included, and takes precedence over the flags that name targets.  It selects no
+tests and examples included, and takes precedence over the flags above.  It selects no
 further packages: combine it with `--workspace` for every member.  It enables no features either,
 though the dev dependencies it activates can request some, as under `cabin test`.  A target whose
 `required-features` are off is still skipped, and when that leaves no target, the command fails and
@@ -1043,7 +1049,7 @@ writes anything (see [target names](manifest.md#targetname)).
 | `[dev-dependencies]`   | declaration-only | included for selected packages |
 
 `cabin test` activates the selected packages' `[dev-dependencies]` as real graph edges, and so do
-`cabin tidy` and a `cabin build`, `cabin check`, or `cabin run` that names a test or an example.
+`cabin tidy` and a `cabin build`, `cabin check`, or `cabin run` that selects a test or an example.
 The activation never propagates: a transitive dep's own dev-deps stay declaration-only.  Any other `cabin build`
 ignores all dev-deps, so ordinary builds are unaffected.
 
