@@ -217,7 +217,10 @@ Dropping the `features = ["ssl"]` request fails the build with the `required-fea
 above; dropping the `"foo:tls"` entry simply never links `tls`.  `"foo:http"` can also be written
 `"foo"`, because `http` is the package's only library without `required-features`.  Such a package
 can add more gated libraries without changing
-[what its bare name means](manifest.md#target-dependencies).  The runnable
+[what its bare name means](manifest.md#target-dependencies).  A gated library can also be a
+replacement for the ungated one, such as the same library built with TLS, instead of an addition to
+it like `tls` here.  The bare name still means the ungated one, so link the replacement as
+`package:target`.  The runnable
 [`feature-gated-targets`](https://github.com/cabinpkg/cabin/tree/main/examples/feature-gated-targets)
 example shows the full workspace shape.
 
