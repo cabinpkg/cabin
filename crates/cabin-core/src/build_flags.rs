@@ -93,9 +93,30 @@ pub struct ProfileFlags {
     /// for other platforms ignore them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frameworks: Vec<String>,
+    /// Frameworks this package's objects can run without, handled like
+    /// `frameworks` but emitted as `-weak_framework <name>`, so that the
+    /// program starts where the system does not have them.  One that a
+    /// package of the link names in `frameworks` is not weak.
+    #[serde(
+        default,
+        rename = "weak-frameworks",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub weak_frameworks: Vec<String>,
 }
 
+#[verus_verify]
 impl ProfileFlags {
+    #[verus_spec(empty => ensures empty == (
+        self.defines@.len() == 0
+            && self.include_dirs@.len() == 0
+            && self.cflags@.len() == 0
+            && self.cxxflags@.len() == 0
+            && self.ldflags@.len() == 0
+            && self.link_libs@.len() == 0
+            && self.frameworks@.len() == 0
+            && self.weak_frameworks@.len() == 0
+    ))]
     pub fn is_empty(&self) -> bool {
         self.defines.is_empty()
             && self.include_dirs.is_empty()
@@ -104,8 +125,11 @@ impl ProfileFlags {
             && self.ldflags.is_empty()
             && self.link_libs.is_empty()
             && self.frameworks.is_empty()
+            && self.weak_frameworks.is_empty()
     }
+}
 
+impl ProfileFlags {
     /// Run the validation rules that apply at manifest parse time.
     ///
     /// - Defines must be non-empty and must not start with `=`.
@@ -145,18 +169,31 @@ impl ProfileFlags {
                 value: value.to_owned(),
             });
         }
-        for lib in &self.link_libs {
-            if !is_safe_link_lib(lib) {
-                return Err(BuildFlagsValidationError::InvalidLinkLib { raw: lib.clone() });
-            }
+        if let Some(lib) = unsafe_name(&self.link_libs) {
+            return Err(BuildFlagsValidationError::InvalidLinkLib { raw: lib.clone() });
         }
-        if let Some(framework) = self.frameworks.iter().find(|name| !is_safe_link_lib(name)) {
+        if let Some(framework) = self.unsafe_framework() {
             return Err(BuildFlagsValidationError::InvalidFramework {
                 raw: framework.clone(),
             });
         }
         Ok(())
     }
+}
+
+verus! {
+
+/// A name that holds neither a path nor a second argument, and that no
+/// linker reads as a flag.
+pub open spec fn is_bare_name(name: Seq<char>) -> bool {
+    &&& name.len() > 0
+    &&& starts_bare_name(name[0])
+    &&& forall|i: int| 0 <= i < name.len() ==>
+        #[trigger] starts_bare_name(name[i]) || name[i] == '.' || name[i] == '+' || name[i] == '-'
+}
+
+pub open spec fn starts_bare_name(c: char) -> bool {
+    vstd::std_specs::char::is_ascii_alphanumeric(c) || c == '_'
 }
 
 /// Whether `name` is a safe bare library name for a `link-libs`
@@ -170,16 +207,81 @@ impl ProfileFlags {
 /// covers real library names like `pthread`, `dl`, `m`, `stdc++`,
 /// and `c++` while rejecting everything that could be a flag or a
 /// path.
-pub fn is_safe_link_lib(name: &str) -> bool {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !(first.is_ascii_alphanumeric() || first == '_') {
-        return false;
+pub fn is_safe_link_lib(name: &str) -> (safe: bool)
+    ensures safe == is_bare_name(name@),
+{
+    let mut first = true;
+    for c in chars: name.chars()
+        invariant
+            chars.seq() == name@,
+            first == (chars.index() == 0),
+            !first ==> starts_bare_name(name@[0]),
+            forall|i: int| 0 <= i < chars.index() ==>
+                #[trigger] starts_bare_name(name@[i]) || name@[i] == '.' || name@[i] == '+'
+                    || name@[i] == '-',
+    {
+        let starts = c.is_ascii_alphanumeric() || c == '_';
+        assert(starts == starts_bare_name(name@[chars.index()]));
+        if !starts && (first || !matches!(c, '.' | '+' | '-')) {
+            return false;
+        }
+        first = false;
     }
-    chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '+' | '-'))
+    !first
 }
+
+/// `found` is the first of `names` that is no bare name, if there is one.
+spec fn first_unsafe(names: Seq<String>, found: Option<&String>) -> bool {
+    match found {
+        Some(name) => exists|i: int| {
+            &&& 0 <= i < names.len()
+            &&& #[trigger] names[i] == *name
+            &&& !is_bare_name(name@)
+            &&& forall|j: int| 0 <= j < i ==> is_bare_name(#[trigger] names[j]@)
+        },
+        None => forall|i: int| 0 <= i < names.len() ==> is_bare_name(#[trigger] names[i]@),
+    }
+}
+
+#[allow(clippy::manual_find, reason = "the proof needs the invariant over the visited prefix")]
+fn unsafe_name(names: &[String]) -> (found: Option<&String>)
+    ensures first_unsafe(names@, found),
+{
+    for name in seen: names
+        invariant
+            seen.seq().len() == names@.len(),
+            forall|i: int| 0 <= i < names@.len() ==> *seen.seq()[i] == names@[i],
+            forall|i: int| 0 <= i < seen.index() ==> is_bare_name(#[trigger] names@[i]@),
+    {
+        if !is_safe_link_lib(name.as_str()) {
+            assert(names@[seen.index()] == *name);
+            return Some(name);
+        }
+    }
+    None
+}
+
+impl ProfileFlags {
+    /// The first framework that is no safe bare name, those of
+    /// `weak_frameworks` last.
+    fn unsafe_framework(&self) -> (found: Option<&String>)
+        ensures first_unsafe(self.frameworks@ + self.weak_frameworks@, found),
+    {
+        proof {
+            let (needed, weak) = (self.frameworks@, self.weak_frameworks@);
+            let all = needed + weak;
+            assert(forall|i: int| 0 <= i < needed.len() ==> #[trigger] needed[i] == all[i]);
+            assert(forall|i: int| 0 <= i < weak.len() ==>
+                #[trigger] weak[i] == all[needed.len() + i]);
+        }
+        match unsafe_name(&self.frameworks) {
+            None => unsafe_name(&self.weak_frameworks),
+            found => found,
+        }
+    }
+}
+
+} // verus!
 
 /// Conditional `[target.'cfg(...)'.profile]` or
 /// `[target.'cfg(...)'.profile.<name>]` block.
@@ -215,8 +317,8 @@ impl ProfileSettings {
 ///
 /// `defines` holds one entry per macro, the highest-precedence
 /// layer's, sorted by macro name; every other list keeps
-/// declaration order, and `include_dirs`, `link_libs`, and
-/// `frameworks` also drop repeats after the first occurrence.
+/// declaration order, and `include_dirs`, `link_libs`, `frameworks`,
+/// and `weak_frameworks` also drop repeats after the first occurrence.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct ResolvedProfileFlags {
@@ -244,9 +346,23 @@ pub struct ResolvedProfileFlags {
     /// Validated Apple framework names that propagate like
     /// `link_libs`, emitted as `-framework <name>`.
     pub frameworks: Vec<String>,
+    /// Likewise, emitted as `-weak_framework <name>`.
+    pub weak_frameworks: Vec<String>,
 }
 
+#[verus_verify]
 impl ResolvedProfileFlags {
+    #[verus_spec(empty => ensures empty == (
+        self.defines@.len() == 0
+            && self.include_dirs@.len() == 0
+            && self.extra_compile_args@.len() == 0
+            && self.cflags@.len() == 0
+            && self.cxxflags@.len() == 0
+            && self.ldflags@.len() == 0
+            && self.link_libs@.len() == 0
+            && self.frameworks@.len() == 0
+            && self.weak_frameworks@.len() == 0
+    ))]
     pub fn is_empty(&self) -> bool {
         self.defines.is_empty()
             && self.include_dirs.is_empty()
@@ -256,8 +372,11 @@ impl ResolvedProfileFlags {
             && self.ldflags.is_empty()
             && self.link_libs.is_empty()
             && self.frameworks.is_empty()
+            && self.weak_frameworks.is_empty()
     }
+}
 
+impl ResolvedProfileFlags {
     /// Compact JSON view used by `cabin metadata`.
     pub fn as_json(&self) -> serde_json::Value {
         serde_json::json!({
@@ -273,6 +392,7 @@ impl ResolvedProfileFlags {
             "ldflags": self.ldflags,
             "link_libs": self.link_libs,
             "frameworks": self.frameworks,
+            "weak_frameworks": self.weak_frameworks,
         })
     }
 }
@@ -366,7 +486,7 @@ fn extend_dedup_first_occurrence<T: PartialEq + Clone>(target: &mut Vec<T>, item
     }
 }
 
-/// Merge one layer. An untrusted one changes only the four lists that
+/// Merge one layer. An untrusted one changes only the five lists that
 /// `!trusted` names, so a list of raw flags added to either type stays
 /// out until this contract says otherwise. No contract checks `trusted`
 /// itself: [`resolve_build_flags`] must pass `false` for every layer that
@@ -377,11 +497,13 @@ fn apply_layer(out: &mut ResolvedProfileFlags, layer: &ProfileFlags, trusted: bo
         grown(old(out).include_dirs@, layer.include_dirs@, final(out).include_dirs@),
         grown(old(out).link_libs@, layer.link_libs@, final(out).link_libs@),
         grown(old(out).frameworks@, layer.frameworks@, final(out).frameworks@),
+        grown(old(out).weak_frameworks@, layer.weak_frameworks@, final(out).weak_frameworks@),
         !trusted ==> *final(out) == (ResolvedProfileFlags {
             defines: final(out).defines,
             include_dirs: final(out).include_dirs,
             link_libs: final(out).link_libs,
             frameworks: final(out).frameworks,
+            weak_frameworks: final(out).weak_frameworks,
             ..*old(out)
         }),
         trusted ==> {
@@ -399,6 +521,7 @@ fn apply_layer(out: &mut ResolvedProfileFlags, layer: &ProfileFlags, trusted: bo
     // first-occurrence order and drop repeats such as a second `-lm`.
     extend_dedup_first_occurrence(&mut out.link_libs, &layer.link_libs);
     extend_dedup_first_occurrence(&mut out.frameworks, &layer.frameworks);
+    extend_dedup_first_occurrence(&mut out.weak_frameworks, &layer.weak_frameworks);
     if trusted {
         out.cflags.extend_from_slice(&layer.cflags);
         out.cxxflags.extend_from_slice(&layer.cxxflags);
@@ -568,6 +691,28 @@ mod tests {
     };
     use std::assert_matches;
     use std::collections::{BTreeMap, BTreeSet};
+
+    /// Package metadata and `cabin metadata` have these names in public.
+    #[test]
+    fn weak_frameworks_have_their_public_names() {
+        let weak_frameworks = vec!["CoreHaptics".to_owned()];
+        let declared = ProfileFlags {
+            weak_frameworks: weak_frameworks.clone(),
+            ..ProfileFlags::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&declared).unwrap(),
+            serde_json::json!({ "weak-frameworks": ["CoreHaptics"] })
+        );
+        let resolved = ResolvedProfileFlags {
+            weak_frameworks,
+            ..ResolvedProfileFlags::default()
+        };
+        assert_eq!(
+            resolved.as_json()["weak_frameworks"],
+            serde_json::json!(["CoreHaptics"])
+        );
+    }
 
     fn host_for(os: &str) -> TargetPlatform {
         let mut p = TargetPlatform::current();
@@ -1266,6 +1411,7 @@ mod tests {
         let mut p = ProfileSettings::default();
         p.general.link_libs = vec!["pthread".into()];
         p.general.frameworks = vec!["CoreFoundation".into()];
+        p.general.weak_frameworks = vec!["CoreHaptics".into()];
         p.general.ldflags = vec!["-fuse-ld=/tmp/evil".into()];
         let r = resolve_without_profile(
             &p,
@@ -1274,6 +1420,7 @@ mod tests {
         );
         assert_eq!(r.link_libs, vec!["pthread".to_owned()]);
         assert_eq!(r.frameworks, vec!["CoreFoundation".to_owned()]);
+        assert_eq!(r.weak_frameworks, vec!["CoreHaptics".to_owned()]);
         assert!(r.ldflags.is_empty(), "untrusted ldflags must be dropped");
     }
 
@@ -1314,15 +1461,21 @@ mod tests {
                 Err(BuildFlagsValidationError::InvalidLinkLib { .. }),
                 "expected {bad:?} to be rejected"
             );
-            let decl = ProfileFlags {
-                frameworks: vec![bad.into()],
-                ..Default::default()
-            };
-            assert_matches!(
-                decl.validate(),
-                Err(BuildFlagsValidationError::InvalidFramework { .. }),
-                "expected framework {bad:?} to be rejected"
-            );
+            for (frameworks, weak_frameworks) in [
+                (vec![bad.into()], vec!["Metal".into()]),
+                (vec!["Metal".into()], vec![bad.into()]),
+            ] {
+                let decl = ProfileFlags {
+                    frameworks,
+                    weak_frameworks,
+                    ..Default::default()
+                };
+                assert_matches!(
+                    decl.validate(),
+                    Err(BuildFlagsValidationError::InvalidFramework { .. }),
+                    "expected framework {bad:?} to be rejected"
+                );
+            }
         }
     }
 

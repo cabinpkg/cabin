@@ -1,6 +1,7 @@
 use crate::error::ManifestError;
 use cabin_core::{Features, PackageName};
 use std::collections::BTreeMap;
+use vstd::prelude::*;
 
 /// Validate every `[profile.<name>]` table and convert it into a
 /// typed [`cabin_core::ProfileDefinition`].
@@ -66,6 +67,29 @@ pub(super) fn parse_tool_spec(raw: &str) -> Result<cabin_core::ToolSpec, Manifes
     cabin_core::ToolSpec::parse_non_empty(raw).ok_or(ManifestError::EmptyToolSpec)
 }
 
+/// Whether a `[profile.<name>]` table declares a list of flags, be it an
+/// empty one.
+#[verus_spec(declares => ensures declares == (
+    raw.defines.is_some()
+        || raw.include_dirs.is_some()
+        || raw.cflags.is_some()
+        || raw.cxxflags.is_some()
+        || raw.ldflags.is_some()
+        || raw.link_libs.is_some()
+        || raw.frameworks.is_some()
+        || raw.weak_frameworks.is_some()
+))]
+fn declares_flags(raw: &crate::raw::RawProfile) -> bool {
+    raw.defines.is_some()
+        || raw.include_dirs.is_some()
+        || raw.cflags.is_some()
+        || raw.cxxflags.is_some()
+        || raw.ldflags.is_some()
+        || raw.link_libs.is_some()
+        || raw.frameworks.is_some()
+        || raw.weak_frameworks.is_some()
+}
+
 /// Build a per-profile [`cabin_core::ProfileFlags`] from the flag
 /// fields declared directly on a `[profile.<name>]` table, or `None`
 /// when it declares none.  Undeclared fields become empty lists:
@@ -75,14 +99,7 @@ pub(super) fn parse_tool_spec(raw: &str) -> Result<cabin_core::ToolSpec, Manifes
 pub(super) fn profile_flags_from_overrides(
     raw: &crate::raw::RawProfile,
 ) -> Result<Option<cabin_core::ProfileFlags>, ManifestError> {
-    if raw.defines.is_none()
-        && raw.include_dirs.is_none()
-        && raw.cflags.is_none()
-        && raw.cxxflags.is_none()
-        && raw.ldflags.is_none()
-        && raw.link_libs.is_none()
-        && raw.frameworks.is_none()
-    {
+    if !declares_flags(raw) {
         return Ok(None);
     }
     let decl = cabin_core::ProfileFlags {
@@ -93,6 +110,7 @@ pub(super) fn profile_flags_from_overrides(
         ldflags: raw.ldflags.clone().unwrap_or_default(),
         link_libs: raw.link_libs.clone().unwrap_or_default(),
         frameworks: raw.frameworks.clone().unwrap_or_default(),
+        weak_frameworks: raw.weak_frameworks.clone().unwrap_or_default(),
     };
     decl.validate().map_err(ManifestError::InvalidBuildFlags)?;
     Ok(Some(decl))
@@ -109,6 +127,7 @@ pub(super) fn build_flags_decl_from_raw_ref(
         ldflags: raw.ldflags.clone(),
         link_libs: raw.link_libs.clone(),
         frameworks: raw.frameworks.clone(),
+        weak_frameworks: raw.weak_frameworks.clone(),
     };
     decl.validate().map_err(ManifestError::InvalidBuildFlags)?;
     Ok(decl)

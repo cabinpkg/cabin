@@ -638,6 +638,80 @@ int count(void) { return [@"one two three" countWords]; }
     }
 }
 
+/// Without the framework, a program that names it in `weak-frameworks`
+/// starts and one that names it in `frameworks` does not.  Only that key
+/// differs between the builds, so each has to link again.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_program_starts_without_its_weak_frameworks() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let framework = dir.child("Extra.framework");
+    let library = framework.child("Extra");
+    dir.child("extra.c")
+        .write_str("int extra(void) { return 7; }\n")
+        .unwrap();
+    framework.create_dir_all().unwrap();
+    let compiled = std::process::Command::new("cc")
+        .args(["-dynamiclib", "extra.c", "-install_name"])
+        .arg(library.path())
+        .arg("-o")
+        .arg(library.path())
+        .current_dir(dir.path())
+        .status();
+    assert!(compiled.unwrap().success());
+    dir.child("main.c")
+        .write_str(
+            r"int extra(void);
+int main(int argc, char **argv) {
+    (void)argv;
+    return argc > 1 ? extra() : 0;
+}
+",
+        )
+        .unwrap();
+
+    for (key, starts) in [
+        ("frameworks", false),
+        ("weak-frameworks", true),
+        ("frameworks", false),
+    ] {
+        dir.child("cabin.toml")
+            .write_str(&format!(
+                r#"[package]
+name = "app"
+version = "0.1.0"
+c-standard = "c11"
+
+[profile]
+{key} = ["Extra"]
+ldflags = ["-F{}"]
+
+[target.app]
+type = "executable"
+sources = ["main.c"]
+"#,
+                dir.path().display()
+            ))
+            .unwrap();
+        cabin()
+            .current_dir(dir.path())
+            .args(["build", "--build-dir", "build"])
+            .assert()
+            .success();
+        let program = dir.child("build/dev/packages/app/app");
+        let run = |arguments: &[&str]| {
+            let mut command = std::process::Command::new(program.path());
+            command.args(arguments).output().unwrap().status
+        };
+        assert_eq!(run(&["call"]).code(), Some(7), "{key}");
+        let away = dir.path().join("away");
+        fs::rename(framework.path(), &away).unwrap();
+        assert_eq!(run(&[]).success(), starts, "{key}");
+        fs::rename(&away, framework.path()).unwrap();
+    }
+}
+
 #[test]
 fn cabin_test_runs_pure_c_test_executable() {
     require_c_and_cxx_build_tools();

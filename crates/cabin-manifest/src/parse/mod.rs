@@ -315,6 +315,7 @@ fn split_profile_table(
         ldflags: t.ldflags,
         link_libs: t.link_libs,
         frameworks: t.frameworks,
+        weak_frameworks: t.weak_frameworks,
     };
     (base, t.variants)
 }

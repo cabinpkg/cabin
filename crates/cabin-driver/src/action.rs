@@ -837,6 +837,10 @@ pub struct LinkAction {
     /// `-framework <name>` after `link_libs`.  The planner fills it
     /// only for Apple platforms, which MSVC never targets.
     pub frameworks: Vec<String>,
+    /// Those the output can run without, lowered to
+    /// `-weak_framework <name>`.  None of them is in `frameworks`: the
+    /// linker would link it weakly there too.
+    pub weak_frameworks: Vec<String>,
     /// A file written anew whenever this link has to run again though
     /// nothing its command names has changed.  The command does not name
     /// it.

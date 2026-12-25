@@ -618,6 +618,12 @@ fn parse_conditional_profile(
     Ok((general, named))
 }
 
+/// The keys that `[target.'cfg(...)'.profile.<name>]` may hold.
+///
+/// Verus has no model of the parsed table.  Of its keys,
+/// `target_named_profile_overlay_accepts_all_array_fields` covers those that
+/// pass, `target_named_profile_overlay_rejects_definition_and_unknown_fields`
+/// the others.
 fn validate_named_overlay_fields(
     raw_target_name: &str,
     profile: &cabin_core::ProfileName,
@@ -627,7 +633,7 @@ fn validate_named_overlay_fields(
     for field in fields.keys() {
         match field.as_str() {
             "defines" | "include-dirs" | "cflags" | "cxxflags" | "ldflags" | "link-libs"
-            | "frameworks" => {}
+            | "frameworks" | "weak-frameworks" => {}
             "inherits" => {
                 return Err(ManifestError::NamedTargetProfileInherits {
                     table,

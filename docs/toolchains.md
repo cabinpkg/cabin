@@ -341,13 +341,14 @@ ldflags = ["-static"]
 | `ldflags` | `Array<String>` | Escape hatch.  Passed verbatim to the link command. |
 | `link-libs` | `Array<String>` | Validated bare system-library names.  Propagated transitively to final link commands. |
 | `frameworks` | `Array<String>` | Validated bare Apple framework names.  Propagated like `link-libs`, emitted as `-framework <name>`; ignored for non-Apple platforms. |
+| `weak-frameworks` | `Array<String>` | Like `frameworks`, for those the program can run without; the linker gets `-weak_framework <name>` ([details](profiles.md#weak-frameworks)). |
 
 CFLAGS and CXXFLAGS spaces are kept strictly separate: a flag in `cflags` never reaches the C++
 compile line, and a flag in `cxxflags` never reaches the C compile line.
 
 Unknown fields - `compiler`, `toolchain`, etc. - are rejected at parse time.
 `[target.'cfg(...)'.profile.<name>]` is a named conditional flag overlay, not a profile definition.
-It accepts only the seven array fields above; `inherits`, `debug`, `opt-level`, `assertions`, and
+It accepts only the eight array fields above; `inherits`, `debug`, `opt-level`, `assertions`, and
 `toolchain` are rejected.  See [Build profiles](profiles.md) for its inheritance-chain semantics.
 
 ### Layer order
@@ -378,7 +379,7 @@ requires a deliberate schema decision and is deferred.
 | `cxxflags` | Same as `cflags`, applied only to C++ compiles. |
 | `ldflags` | Same as `cflags`, applied only to link commands. |
 | `link-libs` | Concatenated in layer order, deduplicated keeping the first occurrence, then propagated to final link commands in link order ([`link-libs`](profiles.md#link-libs)). |
-| `frameworks` | Same as `link-libs`. |
+| `frameworks`, `weak-frameworks` | Same as `link-libs`. |
 
 Per-package include directories declared under `[profile]`, `[target.'cfg(...)'.profile]`, or
 `[target.'cfg(...)'.profile.<name>]` are resolved against the package manifest directory before
@@ -560,7 +561,7 @@ folds in:
 | compiler-wrapper         | kind, spec, version (or `none`)                                                         |
 | target                   | the `--target` triple; absent for a build-machine build                                 |
 | sysroot                  | the `--sysroot` or `[sysroot]` value as written; absent for none or a detected Apple SDK |
-| build-flags              | `defines`, `include-dirs`, `cflags`, `cxxflags`, `ldflags`, `link-libs`, `frameworks`, plus language-neutral compile args from the environment |
+| build-flags              | `defines`, `include-dirs`, `cflags`, `cxxflags`, `ldflags`, `link-libs`, `frameworks`, `weak-frameworks`, plus language-neutral compile args from the environment |
 | language-standards       | The effective C / C++ standards (package level plus every target, implementation and interface values), GNU extension mode and each target's `import-std` setting. Only the values affect the fingerprint. |
 | target-types             | Every target's [`type`](targets.md#supported-target-kinds) |
 | target-sources, conditional-sources | Every target's sources, and those of each [platform-conditional](targets.md#platform-conditional-sources) table with its condition, as declared |

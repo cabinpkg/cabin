@@ -1258,6 +1258,7 @@ fn plan_products_lists_every_product_and_depfile() {
                 arguments: vec![],
                 link_libs: vec![],
                 frameworks: vec![],
+                weak_frameworks: vec![],
                 rerun_stamp: None,
                 flag_files: Vec::new(),
                 description: String::new(),

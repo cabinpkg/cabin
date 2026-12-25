@@ -57,7 +57,8 @@ impl<'a> Library<'a> {
     fn check(&self) -> Result<(), Error> {
         let export = self.export;
         let values = export.defines.iter().chain(&export.link_libs);
-        for value in values.chain(&export.frameworks) {
+        let values = values.chain(&export.frameworks);
+        for value in values.chain(&export.weak_frameworks) {
             // CMake expands `$<...>` wherever a property holds it, and
             // a `\`, a bracket, or a `#` changes where it splits a list.
             // The pkg-config programs disagree on how a `$` is written,
@@ -447,11 +448,10 @@ fn cmake_config(package: &str, libraries: &[Library<'_>], headers: bool) -> Stri
                 }
             });
         }
-        let frameworks = export.frameworks.iter();
         let links: Vec<String> = files
             .into_iter()
             .chain(export.link_libs.iter().map(|lib| cmake_list([lib])))
-            .chain(frameworks.map(|framework| cmake_list([format!("-framework {framework}")])))
+            .chain(framework_options(export).map(|option| cmake_list([option])))
             .chain(export.objective_c.map(str::to_owned))
             .map(|link| link.trim_matches('"').to_owned())
             .collect();
@@ -465,6 +465,22 @@ fn cmake_config(package: &str, libraries: &[Library<'_>], headers: bool) -> Stri
     }
     config.push_str("\nunset(_cabin_root)\n");
     config
+}
+
+/// The options that name the frameworks of a link, whose names need no
+/// quoting ([`cabin_core::ProfileFlags::validate`]).  A weak one is a
+/// single argument: pkgconf knows that `-framework` takes a value, but of
+/// two `-weak_framework` options in `Libs` it can drop the first, as a
+/// repeated flag.
+///
+/// Verus has no model of `format!`, nor of pkg-config.
+/// `values_are_escaped_for_each_format` covers the options in both files,
+/// `pkg_config_keeps_every_weak_framework` what a real one makes of them.
+fn framework_options(export: &LibraryExport) -> impl Iterator<Item = String> {
+    let needed = export.frameworks.iter();
+    let weak = export.weak_frameworks.iter();
+    let needed = needed.map(|name| format!("-framework {name}"));
+    needed.chain(weak.map(|name| format!("-Wl,-weak_framework,{name}")))
 }
 
 /// `<package>ConfigVersion.cmake`: `find_package` accepts the
@@ -549,7 +565,6 @@ fn pkg_config(
         .chain(headers.then(|| "-I${includedir}".to_owned()))
         .chain(defines.map(|define| pc_argument(&format!("-D{define}"))))
         .collect();
-    let frameworks = export.frameworks.iter();
     let rest: Vec<String> = rest
         .map(in_lib)
         .chain(
@@ -558,7 +573,7 @@ fn pkg_config(
                 .iter()
                 .map(|lib| pc_argument(&format!("-l{lib}"))),
         )
-        .chain(frameworks.map(|framework| format!("-framework {}", pc_argument(framework))))
+        .chain(framework_options(export))
         .chain(export.objective_c.map(str::to_owned))
         .collect();
     let mut pc = format!(
@@ -596,6 +611,7 @@ mod tests {
             defines: vec!["GREETING=\"hi; you\"".to_owned(), "PLAIN".to_owned()],
             link_libs: vec!["m".to_owned()],
             frameworks: vec!["CoreFoundation".to_owned()],
+            weak_frameworks: vec!["CoreHaptics".to_owned(), "Metal".to_owned()],
             objective_c: Some("-Wl,-ObjC"),
             c_standard: Some(cabin_core::CStandard::C11),
             cxx_standard: None,
@@ -632,7 +648,8 @@ mod tests {
         assert!(pc.contains("Libs: ${libdir}/libgreet.a\n"), "{pc}");
         assert!(
             pc.contains(
-                "Libs.private: ${libdir}/libbase.a -lm -framework CoreFoundation -Wl,-ObjC\n"
+                "Libs.private: ${libdir}/libbase.a -lm -framework CoreFoundation \
+                 -Wl,-weak_framework,CoreHaptics -Wl,-weak_framework,Metal -Wl,-ObjC\n"
             ),
             "{pc}"
         );
@@ -643,7 +660,7 @@ mod tests {
         );
         assert!(
             cmake.contains(
-                r#"INTERFACE_LINK_LIBRARIES "${_cabin_root}/lib/libbase.a;m;-framework CoreFoundation;-Wl,-ObjC""#
+                r#"INTERFACE_LINK_LIBRARIES "${_cabin_root}/lib/libbase.a;m;-framework CoreFoundation;-Wl,-weak_framework,CoreHaptics;-Wl,-weak_framework,Metal;-Wl,-ObjC""#
             ),
             "{cmake}"
         );
@@ -667,6 +684,32 @@ mod tests {
             "{}",
             files[2].1
         );
+    }
+
+    /// With this `Libs`, pkgconf takes a second `-weak_framework` option for
+    /// a repeated flag.
+    #[cfg(unix)]
+    #[test]
+    fn pkg_config_keeps_every_weak_framework() {
+        use assert_fs::prelude::*;
+
+        let mut export = export();
+        export.own_file = false;
+        export.frameworks.clear();
+        let root = assert_fs::TempDir::new().unwrap();
+        let (path, text) = &written("headers", &export)[0];
+        root.child(path).write_str(text).unwrap();
+        let asked = std::process::Command::new("pkg-config")
+            .args(["--libs", "greet-headers"])
+            .env("PKG_CONFIG_PATH", root.path().join("lib/pkgconfig"))
+            .output();
+        let Ok(answer) = asked else {
+            eprintln!("skipping: pkg-config is not on PATH");
+            return;
+        };
+        let flags = String::from_utf8_lossy(&answer.stdout);
+        let expected = "-Wl,-weak_framework,CoreHaptics -Wl,-weak_framework,Metal";
+        assert!(flags.contains(expected), "{answer:?}");
     }
 
     /// pkg-config reads a line as one only up to a length, so neither

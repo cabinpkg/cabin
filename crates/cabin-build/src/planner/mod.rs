@@ -1748,7 +1748,7 @@ fn emit_actions(
                 });
                 let lto = link_asks_for_lto(tid, pkg_flags, &resolved_deps, req);
                 let link_arguments = with_lto_default(req.dialect, lto, link_arguments);
-                let (link_libs, frameworks) = collect_link_names(
+                let system = collect_link_names(
                     tid,
                     script.map(|script| &script.flags),
                     &resolved_deps,
@@ -1768,8 +1768,7 @@ fn emit_actions(
                     objects,
                     loaded_from: dirs.map(camino::Utf8Path::to_owned).collect(),
                     arguments: link_arguments,
-                    link_libs,
-                    frameworks,
+                    system,
                     rerun_stamp: follows
                         .then(|| script_dir.join(crate::layout::BUILD_SCRIPT_STAMP)),
                 };
