@@ -2,12 +2,12 @@
 //!
 //! Like `compgen`, this module derives every byte of output from the
 //! canonical [`clap::Command`] tree exposed by `Cli::command()`.
-//! Every top-level subcommand - including ones hidden from
-//! `cabin --help` such as `compgen` and `mangen` - gets its own
-//! `cabin-<sub>.1` page so downstream packagers ship a complete
-//! manual set.  The root `cabin.1` page mirrors `cabin --help` and
-//! therefore omits hidden subcommands from its SUBCOMMANDS section;
-//! the per-subcommand pages cover them.
+//! Every subcommand but `help` - including ones hidden from
+//! `cabin --help` such as `compgen` and `mangen`, and nested ones such
+//! as `explain package` - gets its own `cabin-<sub>.1` page so
+//! downstream packagers ship a complete manual set.  The root `cabin.1`
+//! page mirrors `cabin --help` and therefore omits hidden subcommands
+//! from its SUBCOMMANDS section; the per-subcommand pages cover them.
 
 use std::fs;
 use std::path::Path;
@@ -30,8 +30,9 @@ pub(crate) struct MangenArgs {
 
 pub(crate) fn run(args: &MangenArgs) -> Result<()> {
     // Building propagates the global options (`--verbose`, `-Z`, ...)
-    // into every subcommand, as clap does before parsing.
-    let mut cmd = Cli::command();
+    // into every subcommand, as clap does before parsing.  The pages
+    // document `--help`, and `cabin help` has none of its own.
+    let mut cmd = Cli::command().disable_help_subcommand(true);
     cmd.build();
     match args.output_dir.as_deref() {
         None => write_root_to_stdout(&cmd)?,
@@ -52,48 +53,42 @@ fn write_root_to_stdout(cmd: &clap::Command) -> Result<()> {
 fn write_to_dir(cmd: &clap::Command, dir: &Path) -> Result<()> {
     fs::create_dir_all(dir)
         .with_context(|| format!("failed to create man-page output dir {}", dir.display()))?;
+    write_page(cmd, &dir.join("cabin.1"))?;
+    write_subcommand_pages(cmd, dir)
+}
 
-    let root_path = dir.join("cabin.1");
-    let mut file = fs::File::create(&root_path)
-        .with_context(|| format!("failed to create {}", root_path.display()))?;
-    Man::new(cmd.clone())
-        .render(&mut file)
-        .with_context(|| format!("failed to render {}", root_path.display()))?;
-
-    // Each page renders in the conventional `cabin-build(1)` form:
-    // `build()` already titled it `cabin-<sub>`, the name fills the
-    // `.TH` source field, and the bin name keeps the SYNOPSIS from
-    // reading `cabin <sub>`.
+/// Write the page of each subcommand of `cmd`, at every level: the page
+/// of `cmd` refers to all it does not hide.
+fn write_subcommand_pages(cmd: &clap::Command, dir: &Path) -> Result<()> {
     for sub in cmd.get_subcommands() {
-        // Skip clap's auto-injected `help` pseudo-subcommand: the root
-        // page already documents `--help`.
-        if sub.get_name() == "help" {
-            continue;
-        }
+        // Each page renders in the conventional `cabin-build(1)` form:
+        // `build()` already titled it `cabin-<sub>`, the name fills the
+        // `.TH` source field, and the bin name keeps the SYNOPSIS from
+        // reading `cabin <sub>`.
+        //
         // clap's `Command::name` requires `&'static str`; leak the
-        // freshly-built display name once per subcommand.  The CLI
-        // process exits right after `mangen` returns, so the leak is
-        // bounded.
-        let display_name: &'static str =
-            Box::leak(format!("cabin-{}", sub.get_name()).into_boxed_str());
+        // display name once per subcommand.  The CLI process exits
+        // right after `mangen` returns, so the leak is bounded.
+        let title = sub.get_display_name().expect("`build()` set it");
+        let title: &'static str = Box::leak(title.to_owned().into_boxed_str());
         // Clear the hidden flag for the per-page render so the
         // page includes the command's arguments and options; the
         // root `cabin(1)` page still observes the original hidden
         // status and omits the command from its SUBCOMMANDS list
         // to match `cabin --help`.
-        let renamed = sub
-            .clone()
-            .name(display_name)
-            .bin_name(display_name)
-            .hide(false);
-        let path = dir.join(format!("{display_name}.1"));
-        let mut file = fs::File::create(&path)
-            .with_context(|| format!("failed to create {}", path.display()))?;
-        Man::new(renamed)
-            .render(&mut file)
-            .with_context(|| format!("failed to render {}", path.display()))?;
+        let page = sub.clone().name(title).bin_name(title).hide(false);
+        write_page(&page, &dir.join(format!("{title}.1")))?;
+        write_subcommand_pages(sub, dir)?;
     }
     Ok(())
+}
+
+fn write_page(cmd: &clap::Command, path: &Path) -> Result<()> {
+    let mut file =
+        fs::File::create(path).with_context(|| format!("failed to create {}", path.display()))?;
+    Man::new(cmd.clone())
+        .render(&mut file)
+        .with_context(|| format!("failed to render {}", path.display()))
 }
 
 #[cfg(test)]

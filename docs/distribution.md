@@ -3,7 +3,7 @@
 Cabin ships two CLI subcommands that emit artifacts package managers usually want:
 
 - `cabin compgen` - shell completion scripts (bash, zsh, fish, powershell, elvish);
-- `cabin mangen` - man pages (`cabin(1)` plus one `cabin-<sub>(1)` per top-level subcommand).
+- `cabin mangen` - man pages (`cabin(1)` plus one `cabin-<sub>(1)` per subcommand).
 
 Both commands derive every byte of output from Cabin's own command-line definition.  There are no
 hand-written completion scripts and no hand-written man pages.
@@ -74,9 +74,10 @@ Behavior:
 
 - Without `--output-dir`, `cabin mangen` writes the root `cabin(1)` man page (ROFF) to stdout.
 - With `--output-dir <dir>`, the directory is created if needed and populated with `cabin.1` (the
-  root page) plus `cabin-<sub>.1` for every top-level subcommand.  Hidden subcommands such as
-  `compgen` and `mangen` still receive their own per-command pages; the root `cabin.1` page mirrors
-  `cabin --help` and therefore omits the hidden subcommands from its SUBCOMMANDS section.
+  root page) plus `cabin-<sub>.1` for every subcommand but `help`, a nested one such as
+  `cabin-explain-package.1` included.  Hidden subcommands such as `compgen` and `mangen` still
+  receive their own per-command pages; the root `cabin.1` page mirrors `cabin --help` and therefore
+  omits the hidden subcommands from its SUBCOMMANDS section.
 - Aliases do not get separate pages.
 - Existing files in the output directory are overwritten.
 
