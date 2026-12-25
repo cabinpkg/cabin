@@ -1,7 +1,8 @@
 terraform {
   required_version = "~> 1.17.0"
 
-  # The one state is on the operator's Mac (api/README.md, "Infrastructure").
+  # Holds a run's private copy. The one state is in the operators' password
+  # manager (api/README.md, "Infrastructure").
   backend "local" {}
 
   required_providers {
