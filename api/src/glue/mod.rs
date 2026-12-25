@@ -147,6 +147,10 @@ pub(crate) async fn bounded_body(
             while let Some(Ok(_)) = stream.next().await {}
             return Ok(None);
         }
+        if chunk.len() > body.capacity() - body.len() {
+            // Doubled, as `extend_from_slice` would, but not past the limit.
+            body.reserve_exact(chunk.len().max(body.len()).min(limit - body.len()));
+        }
         body.extend_from_slice(&chunk);
     }
     Ok(Some(body))
