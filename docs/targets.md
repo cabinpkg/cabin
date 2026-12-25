@@ -637,18 +637,20 @@ sum = ["src/sum_sse41.c", "src/sum_avx2.c"]
 "src/sum_avx2.c" = ["avx2"]
 ```
 
-The names are `sse2`, `sse3`, `ssse3`, `sse4.1`, `sse4.2`, `avx`, and `avx2`, and each key must be
-one of the target's C or C++ sources, from `sources` or a conditional list.  The instruction sets
-reach that source's compile only, never the target's other sources or its consumers, so code built
-with them must run only after a runtime CPU check: here `src/sum.c` would pick a variant by the CPU
-it runs on.  In C++, keep such a source out of inline functions and templates that other sources
-also use: the linker keeps one copy of each, and it may be the one built with the instruction set.
-GCC, Clang, and `clang-cl` compile the source with `-m<name>` (`-msse4.1`); `cl.exe` compiles it
-with `/arch:AVX2` when the list names `avx2`, else with `/arch:AVX` when it names `avx`, and with
-no flag for SSE alone.  Off x86 (an `arch` other than `x86`
-and `x86_64`) the table is ignored, like a non-matching `cfg`, so a source that guards its
-intrinsics with `#ifdef` builds on every platform.  The names are typed, so registry packages keep
-them, unlike raw `cflags`.
+The names are `sse2`, `sse3`, `ssse3`, `sse4.1`, `sse4.2`, `avx`, `f16c`, `fma`, `avx2`, `avx512f`,
+`avx512cd`, `avx512bw`, `avx512dq`, and `avx512vl`, and each key must be one of the target's C or
+C++ sources, from `sources` or a conditional list.  The instruction sets reach that source's compile
+only, never the target's other sources or its consumers, so code built with them must run only
+after a runtime CPU check: here `src/sum.c` would pick a variant by the CPU it runs on.  In C++,
+keep such a source out of inline functions and templates that other sources also use: the linker
+keeps one copy of each, and it may be the one built with the instruction set.  GCC, Clang, and
+`clang-cl` compile the source with `-m<name>` (`-msse4.1`); `cl.exe` compiles it with the highest
+`/arch:` the list calls for, and with no flag for SSE alone: `/arch:AVX512` for any `avx512` name,
+which turns on all five, so the CPU check must cover them all; `/arch:AVX2` for `avx2`; and
+`/arch:AVX` for `avx`, and for `f16c` and `fma`, which have no `/arch:` of their own.  Off x86 (an
+`arch` other than `x86` and `x86_64`) the table is ignored, like a non-matching `cfg`, so a source
+that guards its intrinsics with `#ifdef` builds on every platform.  The names are typed, so registry
+packages keep them, unlike raw `cflags`.
 
 ### Floating-point settings
 

@@ -1295,7 +1295,14 @@ pub enum InstructionSet {
     #[serde(rename = "sse4.2")]
     Sse42,
     Avx,
+    F16c,
+    Fma,
     Avx2,
+    Avx512f,
+    Avx512cd,
+    Avx512bw,
+    Avx512dq,
+    Avx512vl,
 }
 
 verus! {
@@ -1319,7 +1326,14 @@ pub open spec fn instruction_set_name(set: InstructionSet) -> Seq<char> {
         InstructionSet::Sse41 => "sse4.1"@,
         InstructionSet::Sse42 => "sse4.2"@,
         InstructionSet::Avx => "avx"@,
+        InstructionSet::F16c => "f16c"@,
+        InstructionSet::Fma => "fma"@,
         InstructionSet::Avx2 => "avx2"@,
+        InstructionSet::Avx512f => "avx512f"@,
+        InstructionSet::Avx512cd => "avx512cd"@,
+        InstructionSet::Avx512bw => "avx512bw"@,
+        InstructionSet::Avx512dq => "avx512dq"@,
+        InstructionSet::Avx512vl => "avx512vl"@,
     }
 }
 
@@ -1335,7 +1349,14 @@ impl InstructionSet {
             InstructionSet::Sse41 => "sse4.1",
             InstructionSet::Sse42 => "sse4.2",
             InstructionSet::Avx => "avx",
+            InstructionSet::F16c => "f16c",
+            InstructionSet::Fma => "fma",
             InstructionSet::Avx2 => "avx2",
+            InstructionSet::Avx512f => "avx512f",
+            InstructionSet::Avx512cd => "avx512cd",
+            InstructionSet::Avx512bw => "avx512bw",
+            InstructionSet::Avx512dq => "avx512dq",
+            InstructionSet::Avx512vl => "avx512vl",
         }
     }
 }
