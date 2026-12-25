@@ -109,6 +109,14 @@ Use GCC 14 or newer, or LLVM Clang 16 or newer with its matching `clang-scan-dep
 must be enabled. The `Ninja Multi-Config` generator also works. Debug and Release build
 separate BMIs from the same sources. These tool requirements apply when any target in
 the installed CMake package exports a module. All configurations link the same installed library.
+
+Your own CMake library can import an installed module in the interfaces it exports, and be
+installed with `install(EXPORT)`. A project that uses such a library through
+`Ninja Multi-Config` needs CMake 4.4.1 or newer. Older versions find the library's imports only
+for the first configuration in `CMAKE_CONFIGURATION_TYPES`, `Debug` by default, and the others
+fail with a missing module. With an older version, use the `Ninja` generator, or put the one
+configuration you build at the front of that list.
+
 If you install a module provider and a target that forwards it in one command, you can link
 both CMake targets. They share one copy of the library on the link line.
 
