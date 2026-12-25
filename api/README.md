@@ -81,9 +81,9 @@ migrations" below).
 ## Operations
 
 What a maintainer needs to change and run the service safely. The
-production-specific procedures (where the credentials and the Terraform
-state live, how plans are run and backed up) are kept privately by the
-operators.
+production-specific procedures (where the credentials are, and the
+commands that plan, apply and store the Terraform state) are kept
+privately by the operators.
 
 ### Who owns what
 
@@ -116,10 +116,15 @@ it (`registry.yml`'s `terraform` job). After the merge an operator plans
 `main` against the one canonical state, reads the plan, and applies
 exactly that saved plan. Nothing plans or applies production anywhere
 else: no second state, no separate `terraform import`, and no dashboard
-edit to make a plan match. That state is local to the operator, in the
-workspace `cabin-core-prod`, which `versions.tf` requires; the commands
-that initialize, plan, apply and back it up are in the operators'
-private notes.
+edit to make a plan match. That state is the newest copy in the
+operators' password manager, and only a run replaces it. A run downloads
+it into a private directory outside every checkout and works there, in
+the workspace `cabin-core-prod`, which `versions.tf` requires. After any
+apply, a failed or interrupted one included, it uploads the new state,
+reads it back, compares it, and only then deletes the directory. Nothing
+locks the state, so start no run while another is open on any machine: a
+run is open until its directory is gone. The commands are in the
+operators' private notes.
 
 - Stop at a plan that creates, deletes or replaces anything the change
   did not mean to, that undoes a dashboard edit, that changes an

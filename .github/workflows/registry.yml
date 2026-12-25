@@ -373,8 +373,8 @@ jobs:
         run: cargo check-tlc-witnesses --jar api/proofs/tla2tools.jar api/proofs/RegistryLifecycle.tla api/proofs/RegistryLifecycle_witness.cfg api/proofs/RegistryLifecycleShared_witness.cfg
         working-directory: .
 
-  # Static checks of infra/: no state, credential, or plan, which run
-  # only on the operator's Mac (api/README.md, "Infrastructure").
+  # Static checks of infra/: no state or credential, and no plan or apply,
+  # which run only on an operator's machine (api/README.md, "Infrastructure").
   # Branch protection pins `registry-build`, never this job.
   terraform:
     needs: changes
