@@ -102,11 +102,7 @@ pub(crate) fn logout(args: &LogoutArgs, reporter: Reporter) -> Result<()> {
     // revocation would orphan it server-side until expiry.
     if !crate::cli::config::effective_offline(false)? {
         for session in storage.load_each(&origin)? {
-            if let Ok(api) =
-                cabin_registry_api::RegistryApi::new(&session.api_url, Some(session.token))
-            {
-                let _ = api.revoke_session();
-            }
+            revoke(&session);
         }
     }
     let removal = storage.remove(&origin)?;
@@ -236,12 +232,13 @@ pub(crate) fn run_login_flow(index_url: &str, origin: &str, reporter: Reporter) 
     // Collected before the store, revoked best-effort (like logout)
     // only after the new session is safely stored.
     let displaced = storage.load_each(origin).unwrap_or_default();
-    let stored_in = storage.store(origin, &session)?;
+    // A session that could not be stored is out of reach as well.
+    let stored_in = storage
+        .store(origin, &session)
+        .inspect_err(|_| revoke(&session))?;
     for old in displaced {
-        if old.token != session.token
-            && let Ok(api) = cabin_registry_api::RegistryApi::new(&old.api_url, Some(old.token))
-        {
-            let _ = api.revoke_session();
+        if old.token != session.token {
+            revoke(&old);
         }
     }
     if stored_in == StoredIn::FileFallback {
@@ -251,6 +248,15 @@ pub(crate) fn run_login_flow(index_url: &str, origin: &str, reporter: Reporter) 
         ));
     }
     Ok(session)
+}
+
+/// Revoke `session` on its registry, best-effort.
+fn revoke(session: &Session) {
+    if let Ok(api) =
+        cabin_registry_api::RegistryApi::new(&session.api_url, Some(session.token.clone()))
+    {
+        let _ = api.revoke_session();
+    }
 }
 
 /// When an authenticated command (publish, yank) resolved no usable
