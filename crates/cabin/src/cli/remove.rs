@@ -72,6 +72,10 @@ pub(crate) fn remove(args: &RemoveArgs, reporter: Reporter) -> Result<()> {
         removed.extend(places.into_iter().map(|place| (dep, place)));
     }
 
+    // All the flag decides here is whether the file is written, an effect
+    // Verus has no model of.  That nothing else writes the manifest is
+    // assumed; `a_dry_run_of_add_or_remove_leaves_the_manifest_alone`
+    // covers both.
     if !args.dry_run {
         super::manifest_edit::write_document(&manifest_path, &doc)?;
     }

@@ -83,7 +83,8 @@ fn add_takes_several_dependencies_or_adds_none() {
     ));
 }
 
-/// A dry run says and refuses what the command would, and writes nothing.
+/// A dry run says and refuses what the command would, and leaves the
+/// manifest alone.
 #[test]
 fn a_dry_run_of_add_or_remove_leaves_the_manifest_alone() {
     let dir = package_dir();
