@@ -596,8 +596,10 @@ included, in dependency order (dependents first).  A
 the shared library's private dependencies again.  A [plugin](targets.md#plugins) is the other: no
 link takes it, nor a library reached only through it.
 
-Two dependencies that reach one compile with different values for the same macro fail the build,
-naming both dependency paths; agreeing values (`FOO` and `FOO=1`) count once.  A target's own
+Two dependencies whose `interface-defines` reach one compile with different values for the same
+macro fail the build, naming both dependency paths; agreeing values (`FOO` and `FOO=1`) count once.
+Cabin does not compare the macros among
+[the flags pkg-config answers](system-dependencies.md#what-cabin-asks-pkg-config).  A target's own
 `defines` and its package's `[profile]` `defines` override an incoming interface definition of the
 same macro.
 

@@ -93,11 +93,9 @@ pub struct SystemTargetInterface {
     /// Include dirs passed as system search paths (`-isystem` /
     /// `/external:I`), like a registry package's.
     pub system_include_dirs: Vec<Utf8PathBuf>,
-    /// Preprocessor definitions for consumers' compiles, with the
-    /// conflict check `interface-defines` get.
-    pub defines: Vec<String>,
     /// Other arguments every consumer's compiles take, verbatim, ahead
-    /// of the consumer's standard, profile, and own flags.
+    /// of the consumer's standard, profile, and own flags.  Macros among
+    /// them do not get the conflict check of `interface-defines`.
     pub compile_args: Vec<String>,
     /// Arguments every link that reaches the target takes, verbatim and
     /// in the provider's order, after the archives and the linking
