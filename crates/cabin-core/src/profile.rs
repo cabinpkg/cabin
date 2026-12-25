@@ -398,6 +398,7 @@ impl ProfileSelection {
 /// Where a [`ResolvedProfile`] originated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub enum ProfileSource {
     /// One of `dev` / `release` with no manifest entry.
     Builtin,
@@ -411,6 +412,7 @@ pub enum ProfileSource {
 
 /// Fully resolved profile.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct ResolvedProfile {
     pub name: ProfileName,
     pub debug: bool,

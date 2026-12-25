@@ -1117,19 +1117,25 @@ impl LanguageStandardSettings {
 
 } // verus!
 
+verus! {
+
 /// Effective `gnu-extensions` value for one target: target override
 /// ▶ package ▶ `false`.
 #[must_use]
-pub fn effective_gnu_extensions(
-    package: &LanguageStandardSettings,
-    target: &Target,
-) -> GnuExtensions {
-    target
-        .language
-        .gnu_extensions
-        .or(package.gnu_extensions)
-        .unwrap_or_default()
+pub fn effective_gnu_extensions(package: &LanguageStandardSettings, target: &Target) -> (value: GnuExtensions)
+    ensures
+        value == match (target.language.gnu_extensions, package.gnu_extensions) {
+            (Some(value), _) | (None, Some(value)) => value,
+            (None, None) => GnuExtensions::Off,
+        },
+{
+    match (target.language.gnu_extensions, package.gnu_extensions) {
+        (Some(value), _) | (None, Some(value)) => value,
+        (None, None) => GnuExtensions::Off,
+    }
 }
+
+} // verus!
 
 /// Literal `[workspace]`-level standard default values that member
 /// packages opt into per field with `<field> = { workspace = true }`
@@ -1167,6 +1173,7 @@ impl WorkspaceStandardDefaults {
 /// Provenance of an effective implementation standard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub enum LanguageStandardSource {
     Package,
     Target,
@@ -1209,6 +1216,7 @@ impl InterfaceStandardSource {
 
 /// A resolved implementation standard plus where it came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct ResolvedStandard<S> {
     pub standard: S,
     pub source: LanguageStandardSource,
@@ -1227,6 +1235,7 @@ pub struct InterfaceStandard<S> {
 /// target that compiles the language without an effective standard
 /// is rejected at manifest load.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct ResolvedLanguageStandards {
     pub c: Option<ResolvedStandard<CStandard>>,
     pub cxx: Option<ResolvedStandard<CxxStandard>>,
@@ -1269,41 +1278,69 @@ pub fn resolve_language_standards(package: &LanguageStandardSettings) -> Resolve
     }
 }
 
+verus! {
+
+/// The target's own declaration ▶ the package's standard.
+pub open spec fn effective<S>(
+    package: Option<ResolvedStandard<S>>, target: Option<StandardDeclaration<S>>,
+) -> Option<ResolvedStandard<S>> {
+    match target {
+        Some(StandardDeclaration::Declared(standard) | StandardDeclaration::Inherited(standard)) => {
+            Some(ResolvedStandard { standard, source: LanguageStandardSource::Target })
+        },
+        // Manifest loading accepts no marker on a target.
+        Some(StandardDeclaration::Workspace) | None => package,
+    }
+}
+
+fn effective_of<S: Copy>(
+    package: Option<ResolvedStandard<S>>, target: Option<StandardDeclaration<S>>,
+) -> (standard: Option<ResolvedStandard<S>>)
+    ensures standard == effective(package, target),
+{
+    match target {
+        Some(StandardDeclaration::Declared(standard) | StandardDeclaration::Inherited(standard)) => {
+            Some(ResolvedStandard { standard, source: LanguageStandardSource::Target })
+        },
+        Some(StandardDeclaration::Workspace) | None => package,
+    }
+}
+
 /// Effective C implementation standard for one target:
 /// target override ▶ package (literal or workspace-inherited).
 /// `None` when neither tier declares one.
 #[must_use]
-pub fn effective_c(
-    package: &ResolvedLanguageStandards,
-    target: &Target,
-) -> Option<ResolvedStandard<CStandard>> {
-    target
-        .language
-        .c_standard_value()
-        .map_or(package.c, |standard| {
-            Some(ResolvedStandard {
-                standard,
-                source: LanguageStandardSource::Target,
-            })
-        })
+pub fn effective_c(package: &ResolvedLanguageStandards, target: &Target) -> (standard: Option<ResolvedStandard<CStandard>>)
+    ensures standard == effective(package.c, target.language.c_standard),
+{
+    effective_of(package.c, target.language.c_standard)
 }
 
 /// Effective C++ implementation standard for one target.
 #[must_use]
-pub fn effective_cxx(
-    package: &ResolvedLanguageStandards,
-    target: &Target,
-) -> Option<ResolvedStandard<CxxStandard>> {
-    target
-        .language
-        .cxx_standard_value()
-        .map_or(package.cxx, |standard| {
-            Some(ResolvedStandard {
-                standard,
-                source: LanguageStandardSource::Target,
-            })
-        })
+pub fn effective_cxx(package: &ResolvedLanguageStandards, target: &Target) -> (standard: Option<ResolvedStandard<CxxStandard>>)
+    ensures standard == effective(package.cxx, target.language.cxx_standard),
+{
+    effective_of(package.cxx, target.language.cxx_standard)
 }
+
+/// The standard of `target`'s sources in `language`.
+pub open spec fn standard_for(
+    package: ResolvedLanguageStandards, target: Target, language: SourceLanguage,
+) -> Option<LanguageStandard> {
+    match language {
+        SourceLanguage::C => match effective(package.c, target.language.c_standard) {
+            Some(resolved) => Some(LanguageStandard::C(resolved.standard)),
+            None => None,
+        },
+        SourceLanguage::Cxx => match effective(package.cxx, target.language.cxx_standard) {
+            Some(resolved) => Some(LanguageStandard::Cxx(resolved.standard)),
+            None => None,
+        },
+    }
+}
+
+} // verus!
 
 /// Map a package-level *interface* declaration to its provenance:
 /// literal → `package`, workspace-inherited → `workspace`.

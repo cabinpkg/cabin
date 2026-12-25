@@ -19,6 +19,7 @@ use camino::Utf8PathBuf;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use vstd::prelude::verus_verify;
 
 use crate::compiler::CompilerVersion;
 use crate::toolchain::ToolSpec;
@@ -26,6 +27,11 @@ use crate::toolchain::ToolSpec;
 /// Executable-family label reported in metadata and fingerprints.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
+#[verus_verify(
+    external_derive(Hash),
+    external_derive(Serialize),
+    external_derive(Deserialize)
+)]
 pub struct CompilerWrapperKind(String);
 
 impl CompilerWrapperKind {
@@ -112,6 +118,11 @@ pub enum CompilerWrapperParseError {
 /// show the precedence without re-deriving it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[verus_verify(
+    external_derive(Hash),
+    external_derive(Serialize),
+    external_derive(Deserialize)
+)]
 pub enum CompilerWrapperSource {
     /// Set by the `--compiler-wrapper` / `--no-compiler-wrapper`
     /// CLI flag.
@@ -158,6 +169,7 @@ impl fmt::Display for CompilerWrapperSource {
 /// output.  Populated by `cabin-toolchain`'s `resolve_compiler_wrapper`
 /// and surfaced through metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct CompilerWrapperIdentity {
     pub kind: CompilerWrapperKind,
     /// Parsed numeric version (`Some` when the wrapper printed a
@@ -190,6 +202,7 @@ impl CompilerWrapperIdentity {
 /// requested executable without leaking the resolved machine-specific
 /// path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct ResolvedCompilerWrapper {
     pub kind: CompilerWrapperKind,
     pub path: Utf8PathBuf,

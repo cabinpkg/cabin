@@ -1007,6 +1007,7 @@ impl std::fmt::Display for TargetKind {
 /// `cabin-build` against a concrete package graph, and the resolved
 /// edge carries this declaration's visibility.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct TargetDep {
     /// Raw target reference exactly as written in the manifest -
     /// a bare name or a qualified `package:target`.  See
@@ -1119,6 +1120,7 @@ impl<'de> Deserialize<'de> for TargetDep {
 // Independent switches, each a field of the manifest.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct Target {
     pub name: TargetName,
     pub kind: TargetKind,
@@ -1245,6 +1247,7 @@ pub struct Target {
 /// than those `exclude` names, compiles after.  Private to the target:
 /// no dependent sees them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct PrecompiledHeaders {
     /// `c-pch`, relative to the package root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1522,6 +1525,7 @@ impl<'a> Iterator for Sources<'a> {
 /// where `condition` holds.  The condition is platform-only; the parser
 /// rejects feature and compiler leaves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[verus_verify(external_derive(Serialize), external_derive(Deserialize))]
 pub struct ConditionalInterfaceDefines {
     pub condition: Condition,
     pub defines: Vec<String>,
