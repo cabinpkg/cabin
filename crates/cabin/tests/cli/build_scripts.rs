@@ -822,6 +822,21 @@ fn check_runs_a_build_script_and_inspection_does_not() {
         ));
 }
 
+/// A root `build.c` meant as an ordinary source has no `main`, and the
+/// linker's error alone would not say why Cabin links it.
+#[test]
+fn a_build_script_that_does_not_build_is_named() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    write_app(dir.path(), "int build(void) { return 0; }\n");
+    cabin_in(dir.path(), &["build"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "while building the build script build.c of package `app`: ninja exited",
+        ));
+}
+
 /// Each half of the plan can be the only one that needs the C compiler.
 #[test]
 fn a_build_script_rejects_an_unknown_c_compiler_before_ninja() {
