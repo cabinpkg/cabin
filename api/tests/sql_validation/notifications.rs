@@ -3,7 +3,7 @@
 //! claim.
 
 use cabin_api_worker::notifications::{
-    ATTEMPTS, BACKOFF_MINUTES, SENT_META_KEY, account_created, mail,
+    ATTEMPTS, BACKOFF_MINUTES, PER_PASS, Round, SENT_META_KEY, account_created, mail,
 };
 use cabin_api_worker::quota::{SCOPE_GRANT_MAILS_PER_DAY, SCOPE_UNYANK_MAILS_PER_DAY};
 use cabin_api_worker::sql;
@@ -1204,6 +1204,80 @@ fn a_claim_passes_over_the_served_accounts() {
         NONE
     );
     assert_eq!(claim(&conn, 0), [format!("{mona} mona@example.com")]);
+}
+
+/// One pass at `minutes`, as `glue::cron` runs it: the accounts it
+/// mails, in order, and the round it leaves in `stored`.
+fn pass(conn: &Connection, minutes: u32, stored: &mut String) -> Vec<i64> {
+    let mut round = Round::resume(Some(stored));
+    let mut mailed = Vec::new();
+    for _ in 0..PER_PASS {
+        let mut claimed = claim_passing_over(conn, minutes, &round.served());
+        if claimed.is_empty() && round.end() {
+            claimed = claim_passing_over(conn, minutes, &round.served());
+        }
+        let Some(row) = claimed.first() else { break };
+        let account = row.split_once(' ').unwrap().0.parse().unwrap();
+        round.serve(account);
+        mailed.push(account);
+    }
+    *stored = round.served();
+    mailed
+}
+
+/// `mails` more mails like the one `account` is owed, each older than
+/// any recorded after it.
+fn owe(conn: &Connection, account: i64, mails: u32) {
+    for n in 0..mails {
+        conn.execute(
+            "INSERT INTO notifications (kind, event, recipient, detail, created_at) \
+             SELECT kind, 'more' || ?2, recipient, detail, created_at FROM notifications \
+             WHERE recipient = ?1 AND event NOT LIKE 'more%'",
+            (account, n),
+        )
+        .expect("one more mail");
+    }
+}
+
+/// A round goes on from pass to pass, so what an account waits for is
+/// one mail to each other, however many the others are owed.
+#[test]
+fn accounts_take_turns_across_passes() {
+    let conn = migrated_connection();
+    let places = u32::from(PER_PASS);
+    // The first is owed the oldest mails, more than a pass sends.
+    let busy: Vec<i64> = (0..places)
+        .map(|n| {
+            let account = addressed_account(&conn, &format!("{}", 1000 + n), &format!("busy{n}"));
+            owe(&conn, account, if n == 0 { 3 * places } else { 2 });
+            account
+        })
+        .collect();
+
+    // As many accounts as a pass has places get one each in every pass.
+    let mut round = String::from("[]");
+    assert_eq!(pass(&conn, 0, &mut round), busy);
+    assert_eq!(pass(&conn, 1, &mut round), busy);
+
+    // One more account is first in the next pass, then the next round
+    // begins, whose last turn is left for the pass after it.
+    let mona = addressed_account(&conn, "424242", "mona");
+    let mailed = pass(&conn, 2, &mut round);
+    assert_eq!(mailed[0], mona);
+    assert_eq!(mailed[1..], busy[..busy.len() - 1]);
+    let mailed = pass(&conn, 3, &mut round);
+    assert_eq!(mailed[0], busy[busy.len() - 1]);
+    // The others are owed nothing more, and the first fills the pass.
+    assert_eq!(mailed[1..], vec![busy[0]; busy.len() - 1]);
+    assert_eq!(round, "[]");
+}
+
+/// An array SQLite reads with a null in it would pass over every row.
+#[test]
+fn a_damaged_round_begins_a_new_one() {
+    for stored in [None, Some(""), Some("{}"), Some("[null]"), Some(r#"["1"]"#)] {
+        assert_eq!(Round::resume(stored).served(), "[]", "{stored:?}");
+    }
 }
 
 /// A pass gives up the mails of accounts with no address, so an address

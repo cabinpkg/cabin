@@ -11,6 +11,7 @@ use worker::{
 use crate::catalog_refresh::{self, Target};
 use crate::governor::OpPool;
 use crate::governor_client::{self, Gate};
+use crate::notifications::Round;
 use crate::routes::Route;
 use crate::{
     alerts, analytics, auth, breaker, notifications, publication, quota, sql, upload,
@@ -535,10 +536,10 @@ pub(super) async fn deliver_notifications(env: &Env, db: &D1Database) {
 }
 
 /// Gives up the rows of accounts with no address, then sends up to
-/// `notifications::PER_PASS` mails, one row at a time: in each pass an
-/// account gets a second mail only once no unserved account is owed
-/// one. It claims a row, sends its mail, and records what the mail service
-/// answered before it claims the next. The claim reads the address, so
+/// `notifications::PER_PASS` mails, one row at a time, to the accounts
+/// in turn (`notifications::Round`). It claims a row, sends its mail,
+/// and records what the mail service answered before it claims the
+/// next. The claim reads the address, so
 /// a mail goes to the one on file as it is sent, and a pass that dies
 /// holds one row. The record follows the send, so a pass that dies
 /// between the two leaves a row whose next claim sends its mail again,
@@ -559,20 +560,15 @@ async fn try_deliver_notifications(env: &Env, db: &D1Database) -> worker::Result
     let origin = web_origin(env)?;
     let binding = env.send_email("NOTIFY_EMAIL")?;
     let sender = EmailAddress::new(alerts::SENDER_NAME, alerts::SENDER);
-    // The accounts this pass passes over, until no other is owed a mail.
-    let mut served = Vec::new();
-    let mut one_each = true;
+    let stored = read_meta(db, notifications::ROUND_META_KEY).await?;
+    let mut round = Round::resume(stored.as_deref());
     for _ in 0..notifications::PER_PASS {
-        let mut claimed = claim_notification(db, &served).await?;
-        if claimed.is_none() && !served.is_empty() {
-            served.clear();
-            one_each = false;
-            claimed = claim_notification(db, &served).await?;
+        let mut claimed = claim_notification(db, &round).await?;
+        if claimed.is_none() && round.end() {
+            claimed = claim_notification(db, &round).await?;
         }
         let Some(row) = claimed else { break };
-        if one_each {
-            served.push(row.recipient);
-        }
+        round.serve(row.recipient);
         let outcome = match notifications::mail(&row.kind, &row.detail, &origin) {
             Some(mail) => {
                 let message = SendEmailBuilder::builder_with_email_address_and_str(
@@ -628,22 +624,26 @@ async fn try_deliver_notifications(env: &Env, db: &D1Database) -> worker::Result
             );
         }
     }
+    let served = round.served();
+    if stored.as_deref().unwrap_or("[]") != served {
+        upsert_meta(db, notifications::ROUND_META_KEY, &served)?
+            .run()
+            .await?;
+    }
     Ok(())
 }
 
-/// The next mail to send, passing over the accounts in `served`
-/// (`sql::CLAIM_NOTIFICATION`).
+/// The next mail to send in `round` (`sql::CLAIM_NOTIFICATION`).
 async fn claim_notification(
     db: &D1Database,
-    served: &[i64],
+    round: &Round,
 ) -> worker::Result<Option<notifications::Claimed>> {
-    let served = serde_json::to_string(served)?;
     db.prepare(sql::CLAIM_NOTIFICATION)
         .bind(&[
             now_iso8601().into(),
             notifications::ATTEMPTS.into(),
             notifications::BACKOFF_MINUTES.into(),
-            served.into(),
+            round.served().into(),
         ])?
         .first(None)
         .await

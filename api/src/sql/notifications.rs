@@ -131,9 +131,9 @@ statements! {
     /// Claims the one mail a pass sends next at `?1`, the oldest row
     /// that is owed one, counting the attempt before the send, and
     /// answers the row with its recipient and the address that account
-    /// has now. The rows of the accounts in the JSON array `?4` are
-    /// passed over: each pass claims one mail per account before it
-    /// claims a second for any. A row is owed a mail while it is
+    /// has now. The rows of the accounts in the JSON array `?4`, those
+    /// [`Round`](crate::notifications::Round) has served, are passed
+    /// over. A row is owed a mail while it is
     /// neither sent nor given up and its recipient has a notification
     /// address. Nor is a row
     /// owed its mail while the publication job of the generation its

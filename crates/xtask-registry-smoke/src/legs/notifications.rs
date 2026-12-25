@@ -53,6 +53,10 @@ const OF_VERSION: &str = "notifications.detail ->> '$.scope' = v.scope \
                           AND notifications.detail ->> '$.name' = v.name \
                           AND notifications.detail ->> '$.version' = v.version";
 
+/// The `meta` key of the round of turns a pass leaves
+/// (`notifications::ROUND_META_KEY`).
+const ROUND: &str = "notifications_round";
+
 /// A kind the Worker has no mail for.
 const UNREADABLE: &str = "smoke";
 
@@ -93,10 +97,11 @@ pub fn run(smoke: &mut Smoke) -> Result<()> {
     claims_leg_mails_went_out()?;
 
     step("a mail whose record fails stays owed, and the pass goes on to its limit");
-    // The created account's row is the oldest, so it takes the first of
-    // the pass's places and the seeded account's fixtures the others:
-    // there is one fixture more than those, and after it a row of a
-    // kind the Worker cannot write a mail for.
+    // The created account's row is the oldest, but it had its turn in
+    // the round the pass goes on with, so it takes the second of the
+    // pass's places and the seeded account's fixtures the others: there
+    // is one fixture more than those, and after it a row of a kind the
+    // Worker cannot write a mail for.
     d1(&format!(
         "UPDATE users SET notification_email = 'smoke@example.com' WHERE id = {CREATED};
          UPDATE notifications SET failure = NULL, failed_at = NULL WHERE recipient = {CREATED};
@@ -105,7 +110,9 @@ pub fn run(smoke: &mut Smoke) -> Result<()> {
            SELECT '{ACCOUNT}', 'smoke-' || i, {SEEDED}, '{{\"login\":\"smoke\"}}',
                   '2026-01-01T00:00:00.000Z' FROM fixture;
          INSERT INTO notifications (kind, event, recipient, detail, created_at)
-           SELECT '{UNREADABLE}', '', {SEEDED}, '{{}}', '2026-01-01T00:00:00.000Z'"
+           SELECT '{UNREADABLE}', '', {SEEDED}, '{{}}', '2026-01-01T00:00:00.000Z';
+         INSERT OR REPLACE INTO meta (key, value)
+           SELECT '{ROUND}', json_array({CREATED})"
     ))?;
     d1(&format!(
         "CREATE TRIGGER smoke_refuse_sent BEFORE UPDATE OF sent_at ON notifications \
@@ -121,6 +128,18 @@ pub fn run(smoke: &mut Smoke) -> Result<()> {
         "owed, with no outcome recorded",
     )?;
     expect_fixtures_sent(PER_PASS - 1)?;
+    let turns = d1_rows(&format!(
+        "SELECT (SELECT value FROM meta WHERE key = '{ROUND}') AS round, \
+                (SELECT MIN(attempted_at) FROM notifications WHERE recipient = {SEEDED} \
+                 AND kind = '{ACCOUNT}') < attempted_at AS second \
+         FROM notifications WHERE kind = '{ACCOUNT}' AND recipient = {CREATED}"
+    ))?;
+    if turns[0]["round"] != "[]" || turns[0]["second"] != 1 {
+        bail!(
+            "the pass did not go on with the stored round: {}",
+            render(&turns[0])
+        );
+    }
     expect(UNREADABLE, SEEDED, "attempts = 0", "past the pass's limit")?;
 
     step("the cron waits before it sends that mail again, and records a failed one");
