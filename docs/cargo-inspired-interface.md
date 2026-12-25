@@ -30,7 +30,7 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 | `cabin tree` | `cargo tree` | Resolved dependency tree |
 | [`cabin info`](metadata-tree-explain.md#cabin-info) | `cargo info` | Shows a package's version, license, libraries, and features from its manifest or registry entry, without downloading the archive |
 | `cabin explain` | (no direct analogue) | Typed answers about the resolved graph |
-| [`cabin vendor`](vendoring-offline.md) | `cargo vendor` | Copies the locked registry closure into a file registry, from a local or an HTTP index |
+| [`cabin vendor`](vendoring-offline.md) | `cargo vendor` | Copies the locked registry closure into a file registry, from a local or an HTTP index; `--sync` adds more projects |
 | `cabin package` | `cargo package` | Source-archive + canonical metadata |
 | `cabin publish` | `cargo publish` | Local file-registry publish; remote publish behind `-Z remote-registry` |
 | `cabin fmt` | `cargo fmt` | Formats the selected packages' C/C++ sources with `clang-format` |

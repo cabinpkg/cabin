@@ -423,6 +423,121 @@ deps = ["fmt"]
     assert_eq!(fs::metadata(&lock).unwrap().modified().unwrap(), stamp);
 }
 
+/// Two projects share a directory: each resolves by its own config and
+/// lockfile, and then from the directory alone.  A run that no longer
+/// names the second project drops what only that one needed.
+#[test]
+fn sync_vendors_several_projects_into_one_directory() {
+    let dir = TempDir::new().unwrap();
+    // The index of each project lacks what the other one needs.
+    for (project, dependency) in [("a", "one"), ("b", "two")] {
+        let index = dir.path().join(project).join("index");
+        assert_fs::fixture::ChildPath::new(index.join("config.json"))
+            .write_str(
+                r#"{"schema":2,"kind":"file-registry","packages":"packages","archives":"archives"}"#,
+            )
+            .unwrap();
+        for (name, requirement, dependencies) in [
+            ("base", "", "{}"),
+            (dependency, r#"base = "^1""#, r#"{ "base": "^1" }"#),
+            ("three", "", "{}"),
+        ] {
+            let checksum = make_archive(
+                &index.join(format!("archives/{name}.zip")),
+                &[(
+                    "cabin.toml",
+                    &format!(
+                        r#"[package]
+name = "{name}"
+version = "1.0.0"
+license = "MIT"
+
+[dependencies]
+{requirement}
+"#
+                    ),
+                )],
+            );
+            write_index_entry(
+                &index.join("packages"),
+                name,
+                "1.0.0",
+                dependencies,
+                &checksum,
+                &format!("../archives/{name}.zip"),
+            );
+        }
+        dir.child(format!("{project}/.cabin/config.toml"))
+            .write_str("[registry]\nindex-path = \"../index\"\n")
+            .unwrap();
+        dir.child(format!("{project}/cabin.toml"))
+            .write_str(&format!(
+                r#"[package]
+name = "{project}"
+version = "0.1.0"
+
+[dependencies]
+{dependency} = "^1"
+"#
+            ))
+            .unwrap();
+    }
+    let vendor = |extra: &[&str]| {
+        cabin_with_config()
+            .current_dir(dir.path())
+            .args(["vendor", "--manifest-path", "a/cabin.toml", "shared"])
+            .args(["--cache-dir", "stage"])
+            .args(extra)
+            .assert()
+    };
+
+    vendor(&["--sync", "b/cabin.toml"]).success();
+    for project in ["a", "b"] {
+        cabin()
+            .current_dir(dir.path().join(project))
+            .args(["fetch", "--locked", "--offline"])
+            .args(["--index-path", "../shared", "--cache-dir", "cold"])
+            .assert()
+            .success();
+    }
+
+    // The lock flags hold for the second project too, and its failure
+    // comes with its name.
+    let manifest = dir.child("b/cabin.toml");
+    let before = fs::read_to_string(manifest.path()).unwrap();
+    manifest
+        .write_str(&format!("{before}three = \"^1\"\n"))
+        .unwrap();
+    let summary = fs::read(dir.path().join("shared/cabin-vendor.json")).unwrap();
+    vendor(&["--locked", "--sync", "b/cabin.toml"])
+        .failure()
+        .stderr(
+            // The path as given, on Windows too.
+            predicate::str::contains("b/cabin.toml` needs").and(predicate::str::contains(
+                "cabin.lock has no entry for required package \"three\"",
+            )),
+        );
+    assert_eq!(
+        fs::read(dir.path().join("shared/cabin-vendor.json")).unwrap(),
+        summary
+    );
+
+    vendor(&[]).success();
+    dir.child("shared/packages/one.json")
+        .assert(predicate::path::is_file());
+    dir.child("shared/packages/base.json")
+        .assert(predicate::path::is_file());
+    dir.child("shared/packages/two.json")
+        .assert(predicate::path::missing());
+
+    // These flags name packages or features of one project.
+    for flag in [["-p", "a"], ["--exclude", "a"], ["--features", "x"]] {
+        vendor(&["--sync", "b/cabin.toml", flag[0], flag[1]])
+            .failure()
+            .stderr(predicate::str::contains("cannot be used with"));
+    }
+}
+
 #[test]
 fn vendor_with_no_versioned_deps_writes_skeleton_only() {
     let dir = TempDir::new().unwrap();
