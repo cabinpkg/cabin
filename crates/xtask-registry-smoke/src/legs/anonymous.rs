@@ -175,6 +175,7 @@ fn mutation_surface(smoke: &mut Smoke) -> Result<()> {
         &[],
         Some(b"{}"),
     )?;
+    uniform_401(smoke, Base::Web, "/api/v1/packages?q=withdep")?;
     // The trusted-publishing exchange is auth-exempt (the JWT in the
     // body is the credential), but an unverifiable JWT - or no JSON at
     // all - is an absent credential and must answer the same bytes.

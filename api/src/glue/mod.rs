@@ -366,7 +366,7 @@ const SERVICE_MODE_TTL_SECS: f64 = 60.0;
 /// flip modes without waiting it out). The fail direction is the
 /// caller's: writes fail closed - a missing or unknown
 /// `meta.service_mode` parses to `WritesBlocked` here, and a D1 failure
-/// propagates into [`write_gate`]'s 500 - while the read gate drops the
+/// propagates into [`write_gate`]'s 500 - while [`read_gate`] drops the
 /// error with `.ok()` and refuses only on an affirmatively read
 /// `ReadsBlocked` (`breaker::read_gate_refuses`), which the fail-closed
 /// parse can never produce. `read::count_download`'s deferred task follows
@@ -400,6 +400,22 @@ async fn write_gate(env: &Env, db: &D1Database) -> worker::Result<Option<Respons
         return Ok(Some(error_response_with_code(
             breaker::OVER_BUDGET_STATUS,
             breaker::OVER_BUDGET_DETAIL,
+            breaker::OVER_BUDGET_CODE,
+            Some(breaker::OVER_BUDGET_RETRY_AFTER_SECS),
+        )?));
+    }
+    Ok(None)
+}
+
+/// `Some(503)` when the budget breaker has reads blocked. Fail-open on
+/// the mode lookup (`.ok()`): only an affirmatively read
+/// `reads_blocked` refuses, so reads keep working through an outage of
+/// the breaker itself.
+async fn read_gate(env: &Env, db: &D1Database, exempt: bool) -> worker::Result<Option<Response>> {
+    if breaker::read_gate_refuses(service_mode(env, db).await.ok(), exempt) {
+        return Ok(Some(error_response_with_code(
+            breaker::OVER_BUDGET_STATUS,
+            breaker::OVER_BUDGET_READS_DETAIL,
             breaker::OVER_BUDGET_CODE,
             Some(breaker::OVER_BUDGET_RETRY_AFTER_SECS),
         )?));

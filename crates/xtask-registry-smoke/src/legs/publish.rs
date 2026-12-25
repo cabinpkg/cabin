@@ -603,6 +603,7 @@ fn closed_to_outsiders(smoke: &mut Smoke, inputs: &PublishInputs<'_>) -> Result<
         (Base::Registry, "GET", "/config.json"),
         (Base::Web, "PUT", inputs.publish_path),
         (Base::Web, "GET", "/api/v1/stats"),
+        (Base::Web, "GET", "/api/v1/packages?q=withdep"),
     ] {
         let url = smoke.url(at, path);
         let body: Option<&[u8]> = (method == "PUT").then_some(b"x");

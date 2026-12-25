@@ -38,7 +38,8 @@ pub enum OpPool {
     APublish,
     /// Class A for infrastructure: the publication passes' puts.
     AInfra,
-    /// Class B (reads) for ordinary artifact downloads (cache misses).
+    /// Class B (reads) for ordinary artifact downloads (cache misses)
+    /// and for search's reads of the catalog.
     BOrdinary,
     /// Class B for the source viewer's ranged reads.
     BSource,

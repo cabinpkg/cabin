@@ -169,15 +169,24 @@ pub(crate) fn stored_object(object: &str, work: &Path) -> Result<Option<Vec<u8>>
         .with_context(|| format!("read {}", out.display()))
 }
 
-/// Deletes one upload's archive from local R2 and reads it back
-/// through `work`: the callers assert that a later request stores it
-/// again, which an object that survived would satisfy.
+/// Deletes one upload's archive from local R2: [`delete_object`].
 pub(crate) fn delete_upload(upload_id: &str, work: &Path) -> Result<()> {
-    let object = upload_object(upload_id);
+    delete_object(&upload_object(upload_id), work)
+}
+
+/// Deletes the catalog INDEX holds from local R2: [`delete_object`].
+pub(crate) fn delete_catalog(work: &Path) -> Result<()> {
+    delete_object("registry-index/catalog.json", work)
+}
+
+/// Deletes an object from local R2 and reads it back through `work`: the
+/// callers assert what the Worker does without it, or that a later
+/// request stores it again, which an object that survived would satisfy.
+fn delete_object(object: &str, work: &Path) -> Result<()> {
     output(&mut wrangler(&[
-        "r2", "object", "delete", &object, "--local",
+        "r2", "object", "delete", object, "--local",
     ]))?;
-    if stored_upload(upload_id, work)?.is_some() {
+    if stored_object(object, work)?.is_some() {
         bail!("{object} is still stored after its delete");
     }
     Ok(())

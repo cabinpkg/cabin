@@ -643,11 +643,16 @@ These are accepted risks.
   undelete. A restore moves D1 alone: check the rows against UPLOADS and
   ARCHIVES, and after restoring to a point before launch, run the launch
   checklist's `UPDATE` again at once, or the guard would let a wipe
-  through. INDEX is not restored either: its documents can record
-  generations the restored database has not reached, and the publish
-  pass leaves a document alone for a change numbered at or below them.
+  through. INDEX is not restored either: its documents, the catalog that
+  search answers from among them, can record generations the restored
+  database has not reached, and the publish pass leaves a document alone
+  for a change numbered at or below them.
 - R2: republishing the same bytes does not bring an archive back. For 14
   days after its upload, an archive lost from ARCHIVES still has its
   upload in UPLOADS (`uploads/<upload_id>.zip`, the row's `upload_id`);
   copy it back once its size and SHA-256 match the row. Never delete an
   UPLOADS object by hand: a row may still name it.
+- The catalog: search answers `503` while INDEX has no `catalog.json`,
+  except where a Worker still holds a copy, and the log says that the
+  stored catalog is missing. The publish pass stores it only along with a
+  changed package, so yank any version and un-yank it.

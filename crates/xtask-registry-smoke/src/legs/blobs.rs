@@ -32,7 +32,9 @@ use crate::legs::finale::BREAKER_CRON;
 use crate::legs::notifications::{expect_publications, expect_yank_sent};
 use crate::legs::revisions::{UNYANKED, YANKED};
 use crate::legs::session;
-use crate::servers::{d1, d1_quiet, d1_rows, delete_upload, stored_document, stored_upload};
+use crate::servers::{
+    d1, d1_quiet, d1_rows, delete_catalog, delete_upload, stored_document, stored_upload,
+};
 use crate::step;
 use crate::text::{capture, contains};
 
@@ -437,7 +439,8 @@ fn cron_records_placed_archives(smoke: &mut Smoke) -> Result<()> {
 /// pass whose purge failed.  A served revision's mail to its publisher
 /// waits for that completion: no pass tries the mail while its change
 /// is open, and the pass that completes the changes sends it.  A yank's
-/// own mail goes out with the next pass.
+/// own mail goes out with the next pass.  Search answers from the
+/// catalog in INDEX, so a yank shows there with the pass and not before.
 fn index_holds_served_documents(smoke: &mut Smoke, inputs: &BlobInputs<'_>) -> Result<()> {
     step("INDEX holds the documents the read plane serves");
     let open_jobs = || d1_rows("SELECT 1 FROM publication_jobs WHERE completed_at IS NULL");
@@ -457,6 +460,15 @@ fn index_holds_served_documents(smoke: &mut Smoke, inputs: &BlobInputs<'_>) -> R
         "/api/v1/packages/{}/{}/{}/yank",
         inputs.scope, inputs.name, inputs.version
     );
+    let search_finds = |smoke: &mut Smoke, expected: bool, when: &str| {
+        let (scope, name, version) = (inputs.scope, inputs.name, inputs.version);
+        smoke.wcheck(&format!("/api/v1/packages?q={scope}/{name}"), &[200])?;
+        let hit = format!(r#"{{"name":"{scope}/{name}","version":"{version}""#);
+        if contains(&smoke.body, hit.as_bytes()) != expected {
+            bail!("search answered {when}: {}", capture(&smoke.body));
+        }
+        Ok(())
+    };
     for (flag, mail) in [(YANKED, "version_yanked"), (UNYANKED, "version_unyanked")] {
         let recorded = open_jobs()?.len();
         smoke.wrequest("PATCH", &yank_path, flag, &[200])?;
@@ -469,6 +481,10 @@ fn index_holds_served_documents(smoke: &mut Smoke, inputs: &BlobInputs<'_>) -> R
         if stored_document(document, inputs.work)?.as_ref() == Some(&served) {
             bail!("a yank's request put its document into INDEX");
         }
+        search_finds(smoke, flag == YANKED, "from the rows before the pass")?;
+        // The Worker keeps its last good copy; the pass stores a new one.
+        delete_catalog(inputs.work)?;
+        search_finds(smoke, flag == YANKED, "without the stored catalog")?;
         let purged = smoke.purged_urls()?.len();
         smoke.check(BREAKER_CRON, &[200])?;
         if open_jobs()?.is_empty() {
@@ -483,6 +499,7 @@ fn index_holds_served_documents(smoke: &mut Smoke, inputs: &BlobInputs<'_>) -> R
         if stored_document("catalog.json", inputs.work)?.as_deref() != Some(&smoke.body[..]) {
             bail!("INDEX does not hold the catalog the read plane serves");
         }
+        search_finds(smoke, flag == UNYANKED, "without the pass's change")?;
         // A yank places nothing, so only the publish pass purged these.
         let purged = smoke.purged_urls()?.split_off(purged);
         for key in [document, "catalog.json"] {
@@ -491,6 +508,7 @@ fn index_holds_served_documents(smoke: &mut Smoke, inputs: &BlobInputs<'_>) -> R
             }
         }
     }
+    smoke.wcheck("/api/v1/packages", &[400])?;
     smoke.check("/config.json", &[200])?;
     if stored_document("config.json", inputs.work)?.as_deref() != Some(&smoke.body[..]) {
         bail!("INDEX does not hold the configuration the read plane serves");

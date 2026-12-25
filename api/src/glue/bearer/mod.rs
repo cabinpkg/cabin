@@ -1,13 +1,14 @@
 //! The website origin's Bearer mutation and admin planes: the route
 //! dispatch and the helpers more than one plane needs. The planes
 //! themselves: [`package`] (publish, yank, and the publish write
-//! phase), [`tokens`] (the trusted-publishing exchange, the session
-//! mint, self-revocation), [`verifier`] (the verifier's work lists and
-//! verdict, and the cron's state it checks), and [`governor`] (the
-//! operator's ledger surface).
+//! phase), [`search`] (package search), [`tokens`] (the
+//! trusted-publishing exchange, the session mint, self-revocation),
+//! [`verifier`] (the verifier's work lists and verdict, and the cron's
+//! state it checks), and [`governor`] (the operator's ledger surface).
 
 mod governor;
 mod package;
+mod search;
 mod tokens;
 mod verifier;
 
@@ -25,6 +26,7 @@ use super::{
 
 use governor::admin_governor_usage_response;
 use package::{publish_response, yank_response};
+use search::search_response;
 use tokens::{self_revoke_response, session_mint_response, trustpub_exchange_response};
 use verifier::{
     admin_cron_response, admin_packages_response, admin_versions_response, verdict_authn,
@@ -117,10 +119,11 @@ pub(super) async fn handle_website(
     }
 
     let response = match req.method() {
-        // The admin listings, the governor snapshot and the cron's
-        // state are the only API routes read with GET; anything else is
-        // an authenticated 404.
+        // The search, the admin listings, the governor snapshot and the
+        // cron's state are the only API routes read with GET; anything
+        // else is an authenticated 404.
         Method::Get => match match_api_route(path) {
+            Some(ApiRoute::Search) => search_response(req, env, &db, &auth).await?,
             Some(ApiRoute::AdminVersions) => admin_versions_response(req, &db, &auth).await?,
             Some(ApiRoute::AdminPackages) => admin_packages_response(&db, &auth).await?,
             Some(ApiRoute::AdminGovernor) => admin_governor_usage_response(env, &auth).await?,

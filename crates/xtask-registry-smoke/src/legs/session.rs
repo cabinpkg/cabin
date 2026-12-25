@@ -20,6 +20,7 @@ use tempfile::TempDir;
 use crate::bytes::{revision_of, sha256_hex};
 use crate::context::{Base, Smoke};
 use crate::legs::anonymous::uniform_401_with;
+use crate::servers::delete_catalog;
 use crate::step;
 use crate::text::{contains, read};
 
@@ -214,6 +215,12 @@ pub fn read_plane(smoke: &mut Smoke, setup: &Setup) -> Result<()> {
         None,
     )?;
     uniform_401_with(smoke, at, "GET", "/api/v1/user", &bearer, None)?;
+
+    // The Worker has just started and has no copy from before either.
+    step("search without a stored catalog is a 503, not an empty answer");
+    delete_catalog(setup.work.path())?;
+    smoke.wcheck("/api/v1/packages?q=withdep", &[503])?;
+    smoke.expect_body("search is unavailable")?;
 
     step("the read plane is absent on the website origin");
     smoke.wcheck("/config.json", &[404])?;
