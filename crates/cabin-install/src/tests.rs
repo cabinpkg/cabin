@@ -391,6 +391,22 @@ fn a_record_naming_a_path_no_package_may_own_is_refused() {
     outside.assert("contents");
 }
 
+/// Opening a FIFO to write waits for a reader that never comes.
+#[cfg(unix)]
+#[test]
+fn a_fifo_in_place_of_the_lock_is_refused() {
+    let dir = TempDir::new().unwrap();
+    let root = Root::new(dir.path().join("root"));
+    let lock = root.dir().join(".cabin-install/lock");
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&lock).status();
+    assert!(made.unwrap().success());
+    let refused = root
+        .install(package("a"), &[], false, never_waits)
+        .unwrap_err();
+    assert_matches!(refused, Error::Io { path, .. } if path == lock);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_below_the_root_is_not_followed() {

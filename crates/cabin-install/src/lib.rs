@@ -27,7 +27,7 @@
 //! [`metadata::files`] describes the result to other build systems.
 
 use std::collections::HashMap;
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -528,14 +528,7 @@ impl Root {
         let path = state.join("lock");
         self.refuse_links(&path)?;
         io_at(&state, fs::create_dir_all(&state))?;
-        let file = io_at(
-            &path,
-            OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(&path),
-        )?;
+        let file = io_at(&path, cabin_fs::open_lock_file(&path))?;
         let locked = match file.try_lock() {
             Ok(()) => Ok(()),
             Err(TryLockError::WouldBlock) => {
