@@ -490,15 +490,18 @@ pub(super) fn folders(
 
 /// The package's extra flags for a compile of `language`: those for both
 /// languages come first, so that those for one have the last word.
-pub(super) fn extra_flags(package: Option<&ResolvedProfileFlags>, language: SourceLanguage) -> (flags: Vec<String>)
-    ensures
-        flags.deep_view() == match package {
-            None => Seq::empty(),
-            Some(package) => package.extra_compile_args.deep_view() + match language {
-                SourceLanguage::C => package.cflags.deep_view(),
-                SourceLanguage::Cxx => package.cxxflags.deep_view(),
-            },
+pub open spec fn package_flags(package: Option<&ResolvedProfileFlags>, language: SourceLanguage) -> Seq<Seq<char>> {
+    match package {
+        None => Seq::empty(),
+        Some(package) => package.extra_compile_args.deep_view() + match language {
+            SourceLanguage::C => package.cflags.deep_view(),
+            SourceLanguage::Cxx => package.cxxflags.deep_view(),
         },
+    }
+}
+
+pub(super) fn extra_flags(package: Option<&ResolvedProfileFlags>, language: SourceLanguage) -> (flags: Vec<String>)
+    ensures flags.deep_view() == package_flags(package, language),
 {
     let Some(package) = package else {
         let none: Vec<String> = Vec::new();

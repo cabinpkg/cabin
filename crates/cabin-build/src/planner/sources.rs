@@ -234,10 +234,13 @@ pub(super) fn instruction_sets(
     }
 }
 
+pub(super) open spec fn is_objective_c(path: &Utf8Path) -> bool {
+    extension(path) == Some("m"@) || extension(path) == Some("mm"@)
+}
+
 /// `objc-arc` covers the target's Objective-C and Objective-C++ sources.
 pub(super) fn objc_arc(declared: bool, path: &Utf8Path) -> (arc: bool)
-    ensures
-        arc == (declared && (extension(path) == Some("m"@) || extension(path) == Some("mm"@))),
+    ensures arc == (declared && is_objective_c(path)),
 {
     declared && matches!(path.extension(), Some(ext) if ext == "m" || ext == "mm")
 }

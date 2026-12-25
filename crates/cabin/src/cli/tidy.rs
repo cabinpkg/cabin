@@ -297,7 +297,7 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
             .as_ref()
             .and_then(|r| r.cxx.as_ref())
             .map(|cxx| &cxx.identity),
-        include_dirs: super::build_prep::include_dirs,
+        probes: super::build_prep::PROBES,
         build_flags: &build_flags,
         language_standards: &language_standards,
         standard_flag_conflicts: &standard_flag_conflicts,
@@ -346,8 +346,6 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
                 .and_then(cabin_toolchain::tidy_module_support),
             None => Err("Cabin does not know its C++ compiler".to_owned()),
         },
-        std_module: cabin_toolchain::standard_module,
-        std_runtime: cabin_toolchain::standard_runtime,
         pch: (!args.no_pch).then(|| {
             detection_report
                 .as_ref()

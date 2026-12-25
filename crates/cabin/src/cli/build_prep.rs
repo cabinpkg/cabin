@@ -1423,11 +1423,14 @@ pub(crate) fn plan_target_context(
     }
 }
 
-/// [`cabin_build::PlanRequest::include_dirs`].
-pub(crate) fn include_dirs(
-    format: cabin_build::ModuleFormat,
-    command: &[String],
-) -> Vec<camino::Utf8PathBuf> {
+pub(crate) const PROBES: cabin_build::Probes = cabin_build::Probes {
+    include_dirs,
+    std_module: cabin_toolchain::standard_module,
+    std_runtime: cabin_toolchain::standard_runtime,
+};
+
+/// [`cabin_build::Probes::include_dirs`].
+fn include_dirs(format: cabin_build::ModuleFormat, command: &[String]) -> Vec<camino::Utf8PathBuf> {
     if format == cabin_build::ModuleFormat::Msvc {
         return cabin_toolchain::msvc_include_dirs(command);
     }
@@ -1452,7 +1455,7 @@ fn target_request<'a>(
             .cxx
             .as_ref()
             .map(|cxx| &cxx.identity),
-        include_dirs,
+        probes: PROBES,
         build_flags: &prepared.prep.build_flags,
         language_standards: &prepared.language_standards,
         standard_flag_conflicts: &prepared.prep.standard_flag_conflicts,
@@ -1480,8 +1483,6 @@ fn target_request<'a>(
         clang_cl: cabin_build::clang_cl_languages(&prepared.detection_report),
         gcc: cabin_build::gcc_languages(&prepared.detection_report),
         modules: cabin_toolchain::module_support(&prepared.detection_report),
-        std_module: cabin_toolchain::standard_module,
-        std_runtime: cabin_toolchain::standard_runtime,
         pch: (!prepared.no_pch).then(|| cabin_build::pch_formats(&prepared.detection_report)),
         enabled_features: Some(&prepared.enabled_features),
         enabled_optional_deps: Some(&prepared.enabled_optional_deps),
@@ -1506,7 +1507,7 @@ pub(crate) fn plan_build_context(
         graph: &prepared.graph,
         toolchain: &context.toolchain,
         cxx_identity: context.detection_report.cxx.as_ref().map(|cxx| &cxx.identity),
-        include_dirs,
+        probes: PROBES,
         build_flags: &context.build_flags,
         language_standards: &prepared.language_standards,
         standard_flag_conflicts: &context.standard_flag_conflicts,
@@ -1544,8 +1545,6 @@ pub(crate) fn plan_build_context(
         clang_cl: cabin_build::clang_cl_languages(&context.detection_report),
         gcc: cabin_build::gcc_languages(&context.detection_report),
         modules: cabin_toolchain::module_support(&context.detection_report),
-        std_module: cabin_toolchain::standard_module,
-        std_runtime: cabin_toolchain::standard_runtime,
         pch: (!prepared.no_pch).then(|| cabin_build::pch_formats(&context.detection_report)),
         enabled_features: Some(&context.enabled_features),
         enabled_optional_deps: Some(&context.enabled_optional_deps),

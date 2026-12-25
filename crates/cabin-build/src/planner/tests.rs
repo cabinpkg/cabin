@@ -15,7 +15,9 @@ use cabin_workspace::{PackageGraph, PackageKind, WorkspacePackage};
 use camino::Utf8PathBuf;
 use std::collections::BTreeMap;
 
-use cabin_driver::{LoweredAction, LoweredActionKind, lower};
+use cabin_driver::{
+    LinkAction, LinkOutput, LoweredAction, LoweredActionKind, SharedLibraryFormat, lower,
+};
 
 /// Wrap a single standard as the `{ min, max }` interface
 /// requirement shape the interface fields carry.
@@ -258,7 +260,11 @@ fn plan_request<'a>(
         graph,
         toolchain: tc,
         cxx_identity: None,
-        include_dirs: |_, _| Vec::new(),
+        probes: Probes {
+            include_dirs: |_, _| Vec::new(),
+            std_module: |_, _, _| panic!("the project did not request std"),
+            std_runtime: |_, _, _| panic!("the project did not link std"),
+        },
         build_flags: &EMPTY_BUILD_FLAGS,
         language_standards: &NO_LANGUAGE_STANDARDS,
         standard_flag_conflicts: &NO_FLAG_CONFLICTS,
@@ -280,8 +286,6 @@ fn plan_request<'a>(
         clang_cl: Vec::new(),
         gcc: Vec::new(),
         modules: Err("the test names none".to_owned()),
-        std_module: |_, _, _| panic!("the project did not request std"),
-        std_runtime: |_, _, _| panic!("the project did not link std"),
         pch: None,
         enabled_features: None,
         enabled_optional_deps: None,
@@ -870,8 +874,8 @@ fn import_std_scans_only_cxx_and_separates_the_two_build_contexts() {
         scan_compiler: None,
     });
     req.clang_target = Some(req.platform.target.clone());
-    req.std_runtime = |_, _, _| true;
-    req.std_module = |format, compile, directory| {
+    req.probes.std_runtime = |_, _, _| true;
+    req.probes.std_module = |format, compile, directory| {
         assert_eq!(directory, "/abs/proj/build/dev");
         assert_eq!(format, ModuleFormat::Clang);
         assert!(compile.source.ends_with("main.cc"));
@@ -920,9 +924,9 @@ fn import_std_scans_only_cxx_and_separates_the_two_build_contexts() {
             .collect();
     let mut other = plan_request(&mixed, &tc, "/abs/proj/build");
     other.modules = req.modules.clone();
-    other.std_module = req.std_module;
+    other.probes.std_module = req.probes.std_module;
     other.clang_target = req.clang_target.clone();
-    other.std_runtime = |_, command, _| !command.iter().any(|word| word == "-mavx2");
+    other.probes.std_runtime = |_, command, _| !command.iter().any(|word| word == "-mavx2");
     assert!(crate::validate_planned_standards(&plan(&other).unwrap()).is_err());
     req.build_context = true;
     assert_ne!(target, provider(plan(&req).unwrap()));
@@ -980,7 +984,7 @@ fn import_std_ignores_settings_that_a_module_need_not_share() {
         scanner: Some("/llvm/bin/clang-scan-deps".into()),
         scan_compiler: None,
     });
-    req.std_module = |_, compile, _| {
+    req.probes.std_module = |_, compile, _| {
         let command = cabin_driver::lower::probe_argv(Dialect::GnuLike, compile)
             .unwrap()
             .join(" ");
@@ -993,7 +997,7 @@ fn import_std_ignores_settings_that_a_module_need_not_share() {
     };
     // The runtime check sees each source's own command: a header that its
     // flags name can depend on its private settings.
-    req.std_runtime = |_, command, _| {
+    req.probes.std_runtime = |_, command, _| {
         let own = ["-DGREET=1", "-mavx2", "-DALONE=1"];
         command.iter().any(|word| own.contains(&word.as_str()))
     };
@@ -1390,6 +1394,34 @@ fn a_generated_module_alone_requires_scanning() {
             && scan.object == unit.output
             && matches!(&scan.mode, CompileMode::Scan { report, .. } if report == &unit.scan)
     }));
+}
+
+/// The manifest loader cannot refuse a source that a build script writes.
+#[test]
+fn a_generated_source_without_a_standard_names_the_field_to_set() {
+    let tc = toolchain_with_cc();
+    for (listed, generated, name, missing) in [
+        ("lib.c", "generated.cc", "C++", "cxx-standard"),
+        ("lib.cc", "generated.c", "C", "c-standard"),
+    ] {
+        let lib = target("lib", TargetKind::Library, &[listed], &[]);
+        let package = Package::new(pkg_name("demo"), version(), vec![lib], Vec::new()).unwrap();
+        let graph = single_package_graph(package, "/abs/demo");
+        let outputs = HashMap::from([(
+            (0, "lib".to_owned()),
+            BuildScriptOutput {
+                sources: vec![Utf8PathBuf::from(generated)],
+                ..Default::default()
+            },
+        )]);
+        let mut req = plan_request(&graph, &tc, "/abs/build");
+        req.build_script_outputs = &outputs;
+        assert_matches!(
+            plan(&req),
+            Err(BuildError::MissingLanguageStandard { target, language, field })
+                if target == "demo:lib" && language == name && field == missing
+        );
+    }
 }
 
 /// A module source needs a C++ standard that has modules and a
@@ -8262,7 +8294,9 @@ fn a_windows_shared_library_is_linked_by_its_import_library() {
     let dir = shared_dir("proj", "engine");
 
     let engine = link_of(&bg, "engine.dll");
-    assert_eq!(engine.import_library(), Some(&dir.join("engine.lib")));
+    let import_library = dir.join("engine.lib");
+    let format = SharedLibraryFormat::Coff { import_library };
+    assert_eq!(engine.produces, LinkOutput::SharedLibrary(format));
     assert!(engine.rpath.is_empty());
     let app = link_of(&bg, "app.exe");
     assert_eq!(
@@ -8318,8 +8352,8 @@ fn an_elf_run_path_directory_the_loader_would_misread_is_refused() {
     for build_dir in ["/abs/bu:ild", "/abs/$LIB/build"] {
         let err = plan(&plan_request(&graph, &tc, build_dir)).unwrap_err();
         assert_matches!(
-            err,
-            BuildError::RunPathDirectory { .. },
+            &err,
+            BuildError::RunPathDirectory { dir } if dir.starts_with(build_dir),
             "{build_dir}: {err:?}"
         );
     }
@@ -8869,7 +8903,7 @@ fn msvc_links_the_object_of_each_header_unit_and_gets_the_file_of_a_system_heade
         let mut req = plan_request(&graph, &tc, dir);
         req.dialect = Dialect::Msvc;
         req.cxx_identity = Some(&msvc);
-        req.include_dirs = |format, command| {
+        req.probes.include_dirs = |format, command| {
             assert_eq!(format, ModuleFormat::Msvc);
             let dirs = command.windows(2).filter(|words| words[0] == "/I");
             dirs.map(|words| words[1].as_str().into()).collect()

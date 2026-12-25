@@ -4,22 +4,24 @@ use cabin_core::{
     AssemblySyntax, InterfaceStandardSource, LanguageStandard, Package, ResolvedCompilerWrapper,
     ResolvedLanguageStandards, ResolvedProfile, ResolvedProfileFlags, ResolvedToolchain,
     SourceLanguage, StandardFlagConflict, Target, TargetKind, classify_source,
-    link_driver_language,
 };
 use cabin_driver::{
-    ArchiveAction, AssembleAction, BuildAction, CollateAction, CollateUnit, CompileAction,
-    CompileArguments, CompileMode, Dialect, LinkAction, LinkOutput, ModuleFormat, PchFormat,
-    PchUse, PrecompiledHeader, SharedLibraryFormat,
+    BuildAction, CollateAction, CollateUnit, CompileAction, CompileMode, Dialect, ModuleFormat,
+    PchFormat, PchUse, PrecompiledHeader,
 };
 use cabin_workspace::PackageGraph;
 use camino::Utf8PathBuf;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
-use vstd::prelude::verus_verify;
+use vstd::prelude::*;
 
 mod build_dependencies;
 #[cfg_attr(verus_only, verus::untrusted)]
+mod compile;
+#[cfg_attr(verus_only, verus::untrusted)]
 mod header_units;
+#[cfg_attr(verus_only, verus::untrusted)]
+mod link;
 mod lowering;
 #[cfg_attr(verus_only, verus::untrusted)]
 mod scopes;
@@ -29,6 +31,8 @@ mod settings;
 mod sources;
 #[vstd::prelude::verus_verify]
 mod std_module;
+#[cfg_attr(verus_only, verus::untrusted)]
+mod unit;
 
 pub use build_dependencies::{
     BuildScriptInputs, build_script_inputs, select_build_dependency_targets,
@@ -39,13 +43,14 @@ mod tests;
 
 use self::lowering::{
     collect_interface, collect_link_libs, collect_link_names, collect_system_link_args,
-    compile_dispatch, dependencies_of, depfile_path, is_plugin, kind_of, library_export,
-    link_asks_for_lto, link_closure, loaded_libraries, object_path, promote_dir, record_command,
+    dependencies_of, depfile_path, is_plugin, kind_of, library_export, link_asks_for_lto,
+    link_closure, loaded_libraries, object_path, promote_dir, record_command,
     resolve_target_dep_edge, topo_sort_targets, with_empty_imacros, with_lto_default,
 };
 use self::sources::{Place, SourceKind, check_manifest_sources, classify};
 #[cfg(verus_only)]
 pub use self::sources::{placed_at, planned, planned_paths, requested_paths};
+use self::unit::{Unit, script_of};
 
 /// Reference to a manifest target - one of the `[target.<name>]`
 /// declarations in a package's `cabin.toml`.  May be qualified
@@ -56,6 +61,7 @@ pub use self::sources::{placed_at, planned, planned_paths, requested_paths};
 /// with the platform target a `--target` triple (e.g.
 /// `x86_64-unknown-linux-gnu`) names.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify]
 pub struct ManifestTargetSelector {
     pub package: Option<String>,
     pub name: String,
@@ -116,6 +122,7 @@ pub struct SystemTargetInterface {
 /// `"none"`, and under a script written in C, a C++ library that
 /// declares no C interface.
 #[derive(Debug)]
+#[verus_verify]
 pub struct BuildScript {
     /// Index in `graph.packages`.
     pub package: usize,
@@ -134,10 +141,18 @@ pub struct BuildScript {
     pub flags: ResolvedProfileFlags,
 }
 
+verus! {
+
+pub open spec fn script_label(build_context: bool) -> Seq<char> {
+    if build_context { "build script (build machine)"@ } else { "build script"@ }
+}
+
 /// [`BuildScript::name`] of the script preparing units of the build
 /// context, or of the target context.
 #[must_use]
-pub fn script_name(build_context: bool) -> &'static str {
+pub fn script_name(build_context: bool) -> (name: &'static str)
+    ensures name@ == script_label(build_context),
+{
     if build_context {
         "build script (build machine)"
     } else {
@@ -145,11 +160,15 @@ pub fn script_name(build_context: bool) -> &'static str {
     }
 }
 
+} // verus!
+
+#[verus_verify]
 impl BuildScript {
     /// What names the script beside its package: in
     /// [`BuildGraph::target_outputs`], where its executable is, and in
     /// diagnostics.  The space keeps it apart from every target name.
     #[must_use]
+    #[verus_spec(name => ensures name@ == script_label(self.build_context))]
     pub fn name(&self) -> &'static str {
         script_name(self.build_context)
     }
@@ -201,10 +220,33 @@ pub struct BuildScriptOutput {
     pub provided: SystemTargetInterface,
 }
 
+/// What the planner asks the compiler. Verus supports no function
+/// pointer, so the proofs know nothing of the answers.
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(verus_only, verifier::external_body)]
+#[verus_verify(external_derive(Debug), external_derive(Clone), external_derive(Copy))]
+pub struct Probes {
+    /// The absolute directories where GCC or MSVC searches for headers
+    /// under the settings in a command, in order. Asked only for header units, which these
+    /// name by where they find the header.
+    pub include_dirs: fn(ModuleFormat, &[String]) -> Vec<Utf8PathBuf>,
+    /// Discover the installed standard module for compiles with the given
+    /// [`cabin_driver::std_module::settings`] in Ninja's working directory.
+    /// Read only when a planned target enables `import-std`.
+    pub std_module: fn(
+        cabin_driver::ModuleFormat,
+        &CompileAction,
+        &camino::Utf8Path,
+    ) -> Result<cabin_driver::std_module::StdModule, String>,
+    /// Does this C++ compile select the library used by the standard module?
+    pub std_runtime: fn(cabin_driver::ModuleFormat, &[String], &camino::Utf8Path) -> bool,
+}
+
 /// Inputs to the build planner.
 // Independent inputs that happen to be booleans, not a state machine.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug)]
+#[verus_verify]
 pub struct PlanRequest<'a> {
     pub graph: &'a PackageGraph,
     /// Resolved C/C++ toolchain.  The planner picks the compile
@@ -218,10 +260,7 @@ pub struct PlanRequest<'a> {
     /// The detected C++ compiler. Header units need a known one even without
     /// a named-module scanner, and only some take the C++23 flag of MSVC.
     pub cxx_identity: Option<&'a cabin_core::CompilerIdentity>,
-    /// The absolute directories where GCC or MSVC searches for headers
-    /// under the settings in a command, in order. Asked only for header units, which these
-    /// name by where they find the header.
-    pub include_dirs: fn(ModuleFormat, &[String]) -> Vec<Utf8PathBuf>,
+    pub probes: Probes,
     /// Per-package resolved build flags.  Missing entries fall
     /// back to an empty [`ResolvedProfileFlags`]; the planner does
     /// not require every package to be present so consumers can
@@ -329,16 +368,6 @@ pub struct PlanRequest<'a> {
     /// How the C++ compiler builds C++ modules, or why it cannot.
     /// Read only when a planned target declares or imports one.
     pub modules: Result<cabin_driver::ModuleSupport, String>,
-    /// Discover the installed standard module for compiles with the given
-    /// [`cabin_driver::std_module::settings`] in Ninja's working directory.
-    /// Read only when a planned target enables `import-std`.
-    pub std_module: fn(
-        cabin_driver::ModuleFormat,
-        &CompileAction,
-        &camino::Utf8Path,
-    ) -> Result<cabin_driver::std_module::StdModule, String>,
-    /// Does this C++ compile select the library used by the standard module?
-    pub std_runtime: fn(cabin_driver::ModuleFormat, &[String], &camino::Utf8Path) -> bool,
     /// How each language's compiler precompiles a header
     /// ([`crate::pch_formats`]); `None` under `--no-pch`, when no
     /// compile reads one or names one.
@@ -416,6 +445,7 @@ struct PreparedSource {
     index: usize,
 }
 
+#[verus_verify]
 struct PreparedAssembly {
     abs_source: Utf8PathBuf,
     object: Utf8PathBuf,
@@ -769,9 +799,9 @@ fn emit_actions(
                 own.iter()
                     .chain(std_module::library_commands(libraries, libs))
                     .all(|command| {
-                        *runtimes
-                            .entry(command.clone())
-                            .or_insert_with_key(|argv| (req.std_runtime)(format, argv, profile_dir))
+                        *runtimes.entry(command.clone()).or_insert_with_key(|argv| {
+                            (req.probes.std_runtime)(format, argv, profile_dir)
+                        })
                     })
             })
     };
@@ -820,7 +850,13 @@ fn emit_actions(
     }
 
     for tid in &topo {
-        let script = script_of(req, tid);
+        let Unit {
+            script,
+            reported,
+            flags: pkg_flags,
+            standards,
+            conflicts,
+        } = unit::unit(req, tid);
         let script_target;
         let target = if let Some(script) = script {
             script_target = executable_of(script);
@@ -828,7 +864,6 @@ fn emit_actions(
         } else {
             lookup_target(tid, req.graph)?
         };
-        let reported = req.build_script_outputs.get(tid);
 
         let pkg = &req.graph.packages[tid.0];
         let package_dir = promote_dir(&crate::layout::package_dir(
@@ -990,13 +1025,9 @@ fn emit_actions(
             object,
             &mut standard_violations,
         )?;
-        let pkg_standards = if script.is_some() {
-            script_standards(&collected.visible, req)?
-        } else {
-            req.language_standards
-                .get(&tid.0)
-                .copied()
-                .unwrap_or_default()
+        let pkg_standards = match standards {
+            Some(standards) => standards,
+            None => script_standards(&collected.visible, req)?,
         };
         enforce_interface_standards(
             tid,
@@ -1007,15 +1038,6 @@ fn emit_actions(
             req,
             &mut standard_violations,
         )?;
-
-        // Per-package resolved build flags from the manifest's
-        // `[profile]`, `[target.'cfg(...)'.profile]`, and the active
-        // `[profile.<name>]` table, plus any `CPPFLAGS` / `CFLAGS` /
-        // `CXXFLAGS` / `LDFLAGS` layers the CLI applies.
-        let pkg_flags = match script {
-            Some(script) => Some(&script.flags),
-            None => req.build_flags.get(&tid.0),
-        };
 
         // An MSVC toolchain that predates `/external:I` cannot spell
         // the system bucket, so those folders get plain `/I`.
@@ -1072,34 +1094,40 @@ fn emit_actions(
         // Each set of compile flags the target's compiles of a language
         // share, with the header precompiled for it.
         let mut precompiled: Vec<(CompileAction, Box<PrecompiledHeader>)> = Vec::new();
+        let common = compile::Common {
+            package: pkg_flags,
+            standards: pkg_standards,
+            include_dirs: &include_dirs,
+            system_include_dirs: &system_include_dirs,
+            defines: &defines,
+            provider_flags: &collected.args,
+            gnu_extensions,
+            pic: pic.contains(tid),
+            dynamic_runtime,
+        };
         for ps in &prepared {
-            let depfile = depfile_path(&ps.object);
-            let dispatch = compile_dispatch(ps.language, req.toolchain)
-                .map_err(|err| err.attach_target_path(tid, req.graph, &ps.abs_source))?;
-            let extra_flags = settings::extra_flags(pkg_flags, ps.language);
-            let compiler_wrapper = req.compiler_wrapper.map(|wrapper| wrapper.path.clone());
-            // Manifest loading rejects targets whose listed sources
-            // compile a language without an effective standard, so a
-            // `None` here is a source a build script generated, or a
-            // package that bypassed the parser - reject it with the
-            // same actionable message.
-            let missing_standard = |field: &'static str| BuildError::MissingLanguageStandard {
-                target: format_target_id(tid, req.graph),
-                language: ps.language.human_label(),
-                field,
-            };
-            let standard = match ps.language {
-                SourceLanguage::C => LanguageStandard::C(
-                    cabin_core::effective_c(&pkg_standards, target)
-                        .ok_or_else(|| missing_standard("c-standard"))?
-                        .standard,
-                ),
-                SourceLanguage::Cxx => LanguageStandard::Cxx(
-                    cabin_core::effective_cxx(&pkg_standards, target)
-                        .ok_or_else(|| missing_standard("cxx-standard"))?
-                        .standard,
-                ),
-            };
+            let mut compile =
+                compile::compile_action(req, target, &common, ps).map_err(|refusal| {
+                    match refusal {
+                        compile::Refusal::Compiler(err) => {
+                            err.attach_target_path(tid, req.graph, &ps.abs_source)
+                        }
+                        // Manifest loading rejects targets whose listed sources
+                        // compile a language without an effective standard, so
+                        // this is a source a build script generated, or a
+                        // package that bypassed the parser - reject it with the
+                        // same actionable message.
+                        compile::Refusal::Standard => BuildError::MissingLanguageStandard {
+                            target: format_target_id(tid, req.graph),
+                            language: ps.language.human_label(),
+                            field: match ps.language {
+                                SourceLanguage::C => "c-standard",
+                                SourceLanguage::Cxx => "cxx-standard",
+                            },
+                        },
+                    }
+                })?;
+            let standard = compile.standard;
             // A different standard cannot make this driver compile Objective-C.
             // Report the language first if the compile survives check pruning.
             let unsupported_objc = sources::unsupported_objective_c(&ps.abs_source, req.dialect);
@@ -1154,70 +1182,21 @@ fn emit_actions(
             // Escape-hatch conflicts: a candidate covers this
             // compile when its language matches and its scope is the
             // whole package or this specific target.
-            if script.is_none()
-                && let Some(candidates) = req.standard_flag_conflicts.get(&tid.0)
-            {
-                for candidate in candidates {
-                    let covers = candidate.language == ps.language
-                        && candidate
-                            .target
-                            .as_deref()
-                            .is_none_or(|t| t == tid.1.as_str());
-                    if covers {
-                        standard_violations.push(StandardViolation {
-                            object: ps.object.clone(),
-                            error: PlannedStandardError::StandardFlagConflict(Box::new(
-                                candidate.clone(),
-                            )),
-                        });
-                    }
+            for candidate in conflicts {
+                let covers = candidate.language == ps.language
+                    && candidate
+                        .target
+                        .as_deref()
+                        .is_none_or(|t| t == tid.1.as_str());
+                if covers {
+                    standard_violations.push(StandardViolation {
+                        object: ps.object.clone(),
+                        error: PlannedStandardError::StandardFlagConflict(Box::new(
+                            candidate.clone(),
+                        )),
+                    });
                 }
             }
-            let mut compile = CompileAction {
-                standard,
-                gnu_extensions,
-                source: ps.abs_source.clone(),
-                object: ps.object.clone(),
-                mode: CompileMode::Object,
-                depfile: Some(depfile),
-                clang_depfile: false,
-                module_response: None,
-                clang_cl: req.clang_cl.contains(&ps.language),
-                compiler: dispatch.driver.clone(),
-                target: req.clang_target.clone(),
-                sysroot: req.sysroot.clone(),
-                compiler_wrapper,
-                arguments: CompileArguments {
-                    opt_level: req.profile.opt_level,
-                    debug_info: req.profile.debug,
-                    define_ndebug: !req.profile.assertions,
-                    include_dirs: include_dirs.clone(),
-                    system_include_dirs: system_include_dirs.clone(),
-                    defines: defines.clone(),
-                    instruction_sets: ps.instruction_sets.clone(),
-                    fp_contract: target.fp_contract,
-                    float_store: sources::float_store(
-                        target.float_store,
-                        &req.platform,
-                        &req.gcc,
-                        ps.language,
-                    ),
-                    strict_aliasing: target.strict_aliasing,
-                    wrapv: target.wrapv,
-                    objc_arc: sources::objc_arc(target.objc_arc, &ps.abs_source),
-                    pic: pic.contains(tid),
-                    dynamic_runtime,
-                    zc_cplusplus: req.zc_cplusplus,
-                    enable_cxx_modules: false,
-                    provider_flags: collected.args.clone(),
-                    extra_flags,
-                },
-                modules: None,
-                header_units: Vec::new(),
-                header_map: None,
-                pch: None,
-                description: format!("{} {}", dispatch.description_tag, ps.object),
-            };
             if uses_std && ps.language == SourceLanguage::Cxx {
                 let imports = target.language.import_std && !ps.objective_cxx;
                 if std_module::request(imports, standard, std_object.is_some())
@@ -1241,7 +1220,7 @@ fn emit_actions(
                     let provider = if let Some(known) = std_modules.get(&command) {
                         known.clone()
                     } else {
-                        let found = (req.std_module)(support.format, &shared, profile_dir)
+                        let found = (req.probes.std_module)(support.format, &shared, profile_dir)
                             .map_err(|e| unsupported(&e))?;
                         std_modules.insert(command, found.clone());
                         found
@@ -1436,7 +1415,8 @@ fn emit_actions(
                     ),
                 };
                 if format != ModuleFormat::Clang && !include_dirs_of.contains_key(&dir) {
-                    include_dirs_of.insert(dir.clone(), (req.include_dirs)(format, &command));
+                    include_dirs_of
+                        .insert(dir.clone(), (req.probes.include_dirs)(format, &command));
                 }
                 let dirs = include_dirs_of.get(&dir).map_or(&[][..], Vec::as_slice);
                 let refused = |path| BuildError::HeaderUnitPath {
@@ -1674,22 +1654,7 @@ fn emit_actions(
                 places[asm.index] = Place::Unassembled { violation };
                 continue;
             };
-            let action = AssembleAction {
-                assembler,
-                target: req.clang_target.clone(),
-                sysroot: req.sysroot.clone(),
-                source: asm.abs_source.clone(),
-                object: asm.object.clone(),
-                depfile: Some(depfile_path(&asm.object)),
-                include_dirs: include_dirs
-                    .iter()
-                    .chain(&system_include_dirs)
-                    .cloned()
-                    .collect(),
-                defines: defines.clone(),
-                pic: pic.contains(tid),
-                description: format!("AS {}", asm.object),
-            };
+            let action = compile::assemble_action(req, &common, asm, assembler);
             places[asm.index] =
                 sources::place_assembly(&mut actions, first_action, &mut objects, action);
         }
@@ -1705,13 +1670,7 @@ fn emit_actions(
                 let needed = std_module::requests(std_object, &[], &std_providers, collation);
                 std_module::archive(&mut std_providers, &lib_path, needed);
                 library_commands.extend(commands.into_iter().map(|c| (lib_path.clone(), c)));
-                let archive = ArchiveAction {
-                    archiver: req.toolchain.ar.path().to_path_buf(),
-                    windows_rsp_quoting: req.archiver_windows_rsp_quoting,
-                    output: lib_path.clone(),
-                    inputs: objects,
-                    description: format!("AR {lib_path}"),
-                };
+                let archive = link::archive_action(req, lib_path.clone(), objects);
                 sources::finish_archive(&mut actions, archive);
                 output_for_target.insert(tid.clone(), lib_path);
             }
@@ -1723,32 +1682,23 @@ fn emit_actions(
                 let apple = matches!(req.platform.os.as_str(), "macos" | "ios");
                 let name = target.name.as_str();
                 let plugin = target.kind == TargetKind::Plugin;
-                let (exe_path, produces) = if target.kind.is_loaded() {
+                let (exe_path, import_library) = if target.kind.is_loaded() {
                     let dir = if plugin {
                         crate::layout::PLUGIN_DIR
                     } else {
                         crate::layout::SHARED_LIBRARY_DIR
                     };
                     let dir = pkg_build_dir.join(dir).join(name);
-                    let format = match req.dialect.import_library_name(name, &req.platform) {
-                        Some(import_library) => SharedLibraryFormat::Coff {
-                            import_library: dir.join(import_library),
-                        },
-                        None if apple && plugin => SharedLibraryFormat::MachOBundle,
-                        None if apple => SharedLibraryFormat::MachO,
-                        None => SharedLibraryFormat::Elf,
-                    };
+                    let import_library = req.dialect.import_library_name(name, &req.platform);
                     let file = if plugin {
                         req.dialect.plugin_name(name, &req.platform)
                     } else {
                         req.dialect.shared_library_name(name, &req.platform)
                     };
-                    (dir.join(file), LinkOutput::SharedLibrary(format))
+                    (dir.join(file), import_library.map(|file| dir.join(file)))
                 } else {
-                    (
-                        pkg_build_dir.join(req.dialect.executable_name(name, &req.platform)),
-                        LinkOutput::Executable,
-                    )
+                    let file = req.dialect.executable_name(name, &req.platform);
+                    (pkg_build_dir.join(file), None)
                 };
                 let lib_paths = collect_link_libs(tid, &resolved_deps, req, &output_for_target);
 
@@ -1802,82 +1752,35 @@ fn emit_actions(
                     apple,
                 );
 
-                // Link-driver pick: C++ if any of this target's
-                // own objects came from a C++ source, or if any
-                // transitively reachable object did, or if none came
-                // from C either (assembly only).  Otherwise the C
-                // compiler drives the link, which keeps pure-C
-                // executables off the C++ runtime.
-                let languages_slice: Vec<SourceLanguage> = languages_here.iter().copied().collect();
-                let driver_language = link_driver_language(&languages_slice);
-                let driver_path = match driver_language {
-                    // A C++ object was compiled with `cxx`, so the lead is
-                    // `cxx`; an assembly-only closure links with either.
-                    SourceLanguage::Cxx => req.toolchain.lead().path(),
-                    // Only a lowered C source puts C in the manifest, and
-                    // `compile_dispatch` fails its compile without `cc`.
-                    SourceLanguage::C => req
-                        .toolchain
-                        .cc
-                        .as_ref()
-                        .expect("a C object in the link closure was compiled with `cc`")
-                        .path(),
-                };
                 let loaded = loaded_libraries(tid, &resolved_deps, req, &output_for_target)?;
-                // Windows has no run path: `shared_libraries` instead.
                 let dirs = loaded.iter().filter_map(|file| file.parent());
-                let mut dirs: Vec<Utf8PathBuf> = dirs
-                    .filter(|_| !windows)
-                    .map(camino::Utf8Path::to_owned)
-                    .collect();
-                // An ELF loader, and a linker that reads the same list,
-                // splits it at each `:` and expands `$ORIGIN`, `$LIB`
-                // and `$PLATFORM` in it.
-                if !apple
-                    && let Some(dir) = dirs.iter().find(|dir| dir.as_str().contains([':', '$']))
-                {
-                    return Err(BuildError::RunPathDirectory { dir: dir.clone() });
-                }
-                let mut rpath_link = Vec::new();
-                if req.export && !dirs.is_empty() {
-                    let origin = if apple { "@loader_path" } else { "$ORIGIN" };
-                    let lib = if target.kind.produces_shared_library() {
-                        origin.to_owned()
-                    } else {
-                        format!("{origin}/../lib")
-                    };
-                    // The link still finds in the build what the
-                    // installed file finds beside itself.
-                    rpath_link = std::mem::replace(&mut dirs, vec![lib.into()]);
-                    if apple {
-                        rpath_link.clear();
-                    }
-                }
-                let rpath = dirs;
                 let script_ran = req
                     .build_script_outputs
                     .contains_key(&(tid.0, script_name(req.build_context).to_owned()));
                 let follows = lowering::link_follows_script(ldflags, script.is_some(), script_ran);
-                let link = LinkAction {
-                    linker: driver_path.to_path_buf(),
-                    target: req.clang_target.clone(),
-                    sysroot: req.sysroot.clone(),
-                    output: exe_path.clone(),
-                    produces,
-                    rpath,
-                    rpath_link,
-                    inputs: objects,
+                let parts = link::Parts {
+                    output: exe_path,
+                    import_library,
+                    objects,
+                    loaded_from: dirs.map(camino::Utf8Path::to_owned).collect(),
                     arguments: link_arguments,
                     link_libs,
                     frameworks,
                     rerun_stamp: follows
                         .then(|| script_dir.join(crate::layout::BUILD_SCRIPT_STAMP)),
-                    description: format!("LINK {exe_path}"),
                 };
-                // A dependent's link takes the import library, and no
-                // link takes a plugin.
-                let import_library = link.import_library().filter(|_| !plugin);
-                let linked_as = import_library.unwrap_or(&exe_path).clone();
+                // Of this target's own objects and of those it reaches.
+                let languages: Vec<SourceLanguage> = languages_here.iter().copied().collect();
+                let link = link::link_action(req, target.kind, &languages, parts);
+                let link = link.map_err(|reason| match reason {
+                    link::Unlinkable::RunPath(dir) => BuildError::RunPathDirectory { dir },
+                    // Only a lowered C source puts C in the manifest, and
+                    // `compile_dispatch` fails its compile without `cc`.
+                    link::Unlinkable::Driver => {
+                        unreachable!("a C object in the link closure was compiled with `cc`")
+                    }
+                })?;
+                let linked_as = link::linked_as(&link, target.kind);
                 std_module::shared(
                     &mut std_providers,
                     target.kind,
@@ -2131,13 +2034,6 @@ pub(crate) fn lookup_target<'a>(
         package: pkg.package.name.as_str().to_owned(),
         target: tid.1.clone(),
     })
-}
-
-/// The build script `tid` names, when it names one and not a target.
-fn script_of<'a>(req: &PlanRequest<'a>, tid: &TargetId) -> Option<&'a BuildScript> {
-    req.build_scripts
-        .iter()
-        .find(|script| script.package == tid.0 && script.name() == tid.1)
 }
 
 /// The executable target `script` is lowered as.

@@ -841,17 +841,3 @@ pub struct LinkAction {
     /// Human-readable description (`LINK app`).
     pub description: String,
 }
-
-impl LinkAction {
-    /// The import library the link writes beside [`Self::output`], if
-    /// it produces a Windows shared library.
-    #[must_use]
-    pub fn import_library(&self) -> Option<&Utf8PathBuf> {
-        match &self.produces {
-            LinkOutput::SharedLibrary(SharedLibraryFormat::Coff { import_library }) => {
-                Some(import_library)
-            }
-            _ => None,
-        }
-    }
-}

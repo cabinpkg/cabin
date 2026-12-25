@@ -39,6 +39,14 @@ impl From<cabin_manifest::RootSettings> for RootSettings {
 /// Packages appear in topological order: a package's dependencies
 /// always appear before the package itself in [`PackageGraph::packages`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+// The proofs that take a graph never look inside.
+#[cfg_attr(verus_only, verifier::external_body)]
+#[verus_verify(
+    external_derive(Debug),
+    external_derive(Clone),
+    external_derive(PartialEq),
+    external_derive(Eq)
+)]
 pub struct PackageGraph {
     /// Path to the manifest the user passed (canonicalized to absolute).
     pub root_manifest_path: PathBuf,
