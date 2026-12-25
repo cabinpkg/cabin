@@ -113,8 +113,8 @@ fn has_only_release_files(entries: usize, documents: usize) -> bool {
     entries > 0 && entries - 1 == documents
 }
 
-/// The packager's archivers, reversed: `tar` on Unix and PowerShell's
-/// `Expand-Archive` for the `Compress-Archive` zip on Windows.
+/// `tar` on Unix. On Windows the `Expand-Archive` of Windows PowerShell 5.1,
+/// not the packager's `pwsh`: it is the one that every Windows has.
 fn unpack_argv(archive: &Path, into: &Path, windows: bool) -> Vec<String> {
     let (archive, into) = (archive.display().to_string(), into.display().to_string());
     if windows {
