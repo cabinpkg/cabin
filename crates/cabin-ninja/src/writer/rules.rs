@@ -149,6 +149,7 @@ proof fn lemma_prepend(
 {
     hide(token);
     hide(read);
+    hide(read_let);
     hide(esc);
     hide(units);
     let behind = tail + rest;
