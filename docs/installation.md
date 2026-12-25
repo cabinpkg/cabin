@@ -46,9 +46,17 @@ The installed command is `cabin`.
 
 ## Runtime Requirements
 
-`cabin` itself has no required runtime dependencies, but the subcommands that drive the C/C++
-toolchain need the relevant tools installed on `$PATH`.  Each tool only matters for the subcommand
-it backs:
+The prebuilt binaries need:
+
+- **Linux:** glibc 2.39 or newer (Ubuntu 24.04, Debian 13).  On an older distribution, build from
+  source with `cargo install cabinpkg` instead.
+- **macOS:** macOS 11 or newer on Apple silicon.
+- **Windows:** Windows 10 or newer and the [Microsoft Visual C++
+  Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist), which
+  Visual Studio and its Build Tools install with the C++ toolset.
+
+The subcommands that drive the C/C++ toolchain also need the relevant tools installed on `$PATH`.
+Each tool only matters for the subcommand it backs:
 
 | Tool | Required by | Override |
 | --- | --- | --- |
