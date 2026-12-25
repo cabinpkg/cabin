@@ -154,6 +154,7 @@ pub(crate) fn stored_object(object: &str, work: &Path) -> Result<Option<Vec<u8>>
     let out = work.join("stored-object.zip");
     let file = out.to_str().context("the work directory is not UTF-8")?;
     let got = wrangler(&["r2", "object", "get", object, "--file", file, "--local"])
+        .stderr(Stdio::piped())
         .output()
         .context("run wrangler r2 object get")?;
     if !got.status.success() {
