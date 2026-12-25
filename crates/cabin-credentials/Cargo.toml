@@ -32,5 +32,8 @@ zruntime = { workspace = true }
 [dev-dependencies]
 assert_fs = { workspace = true }
 
+[target.'cfg(not(any(target_os = "macos", windows)))'.dev-dependencies]
+zbus = { workspace = true, features = ["p2p", "service"] }
+
 [lints]
 workspace = true
