@@ -7,7 +7,7 @@ use cabin_core::{
 };
 use cabin_driver::{
     BuildAction, CollateAction, CollateUnit, CompileAction, CompileMode, Dialect, ModuleFormat,
-    PchFormat, PchUse, PrecompiledHeader,
+    PchFormat, PrecompiledHeader,
 };
 use cabin_workspace::PackageGraph;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -16,13 +16,15 @@ use std::path::PathBuf;
 use vstd::prelude::*;
 
 mod build_dependencies;
-#[cfg_attr(verus_only, verus::untrusted)]
+#[vstd::prelude::verus_verify]
 mod compile;
 #[cfg_attr(verus_only, verus::untrusted)]
 mod header_units;
-#[cfg_attr(verus_only, verus::untrusted)]
+#[vstd::prelude::verus_verify]
 mod link;
 mod lowering;
+#[cfg_attr(verus_only, verus::untrusted)]
+mod plan;
 #[cfg_attr(verus_only, verus::untrusted)]
 mod scopes;
 #[vstd::prelude::verus_verify]
@@ -31,7 +33,7 @@ mod settings;
 mod sources;
 #[vstd::prelude::verus_verify]
 mod std_module;
-#[cfg_attr(verus_only, verus::untrusted)]
+#[vstd::prelude::verus_verify]
 mod unit;
 
 pub use build_dependencies::{
@@ -44,10 +46,11 @@ mod tests;
 use self::lowering::{
     collect_interface, collect_link_libs, collect_link_names, collect_system_link_args,
     dependencies_of, depfile_path, is_plugin, kind_of, library_export, link_asks_for_lto,
-    link_closure, loaded_libraries, object_path, promote_dir, record_command,
-    resolve_target_dep_edge, topo_sort_targets, with_empty_imacros, with_lto_default,
+    link_closure, loaded_libraries, object_path, promote_dir, resolve_target_dep_edge,
+    topo_sort_targets, with_lto_default,
 };
-use self::sources::{Place, SourceKind, check_manifest_sources, classify};
+use self::plan::Plan;
+use self::sources::{Place, SourceKind, classify};
 #[cfg(verus_only)]
 pub use self::sources::{placed_at, planned, planned_paths, requested_paths};
 use self::unit::{Unit, script_of};
@@ -813,7 +816,24 @@ fn emit_actions(
     let profile_dir = crate::layout::profile_dir(&req.build_dir, &req.profile.name);
     let profile_dir = promote_dir(&profile_dir)?;
 
-    let mut actions: Vec<BuildAction> = Vec::new();
+    let scripts: Vec<(TargetId, Target)> = req
+        .build_scripts
+        .iter()
+        .map(|script| {
+            (
+                (script.package, script.name().to_owned()),
+                executable_of(script),
+            )
+        })
+        .collect();
+    let order = topo
+        .iter()
+        .map(|tid| match scripts.iter().find(|(id, _)| id == tid) {
+            Some((_, target)) => Ok((tid, target)),
+            None => Ok((tid, lookup_target(tid, req.graph)?)),
+        })
+        .collect::<Result<Vec<_>, BuildError>>()?;
+    let mut planned = Plan::new(req, &order);
     let mut compile_commands: Vec<CompileCommand> = Vec::new();
     let mut standard_violations: Vec<StandardViolation> = Vec::new();
     let mut pch_notes: Vec<crate::PchNote> = Vec::new();
@@ -890,7 +910,7 @@ fn emit_actions(
         });
     }
 
-    for tid in &topo {
+    for &(tid, target) in &order {
         let Unit {
             script,
             reported,
@@ -898,14 +918,6 @@ fn emit_actions(
             standards,
             conflicts,
         } = unit::unit(req, tid);
-        let script_target;
-        let target = if let Some(script) = script {
-            script_target = executable_of(script);
-            &script_target
-        } else {
-            lookup_target(tid, req.graph)?
-        };
-
         let pkg = &req.graph.packages[tid.0];
         let package_dir = promote_dir(&crate::layout::package_dir(
             profile_dir.as_std_path(),
@@ -948,6 +960,7 @@ fn emit_actions(
         // the manifest passes on.
         if target.kind.is_header_only() {
             target_languages.insert(tid.clone(), linked_through);
+            planned.pass();
             continue;
         }
         // A library a build script supplies was compiled elsewhere, from
@@ -961,12 +974,10 @@ fn emit_actions(
                 linked.insert(SourceLanguage::Cxx);
             }
             target_languages.insert(tid.clone(), linked);
+            planned.pass();
             continue;
         }
 
-        // Another target may compile the same path with different flags.
-        // A placement can only refer to an action of this target.
-        let first_action = actions.len();
         let mut prepared: Vec<PreparedSource> = Vec::new();
         let mut assembly: Vec<PreparedAssembly> = Vec::new();
         let out_dir = script_dir.join(crate::layout::BUILD_SCRIPT_OUT_DIR);
@@ -1058,7 +1069,7 @@ fn emit_actions(
             .or(prepared.first())
             .map_or_else(|| &assembly[0].object, |source| &source.object);
         let first_violation = standard_violations.len();
-        let collected = collect_interface(
+        let mut collected = collect_interface(
             tid,
             &target.include_dirs,
             &resolved_deps,
@@ -1080,39 +1091,28 @@ fn emit_actions(
             &mut standard_violations,
         )?;
 
-        // An MSVC toolchain that predates `/external:I` cannot spell
-        // the system bucket, so those folders get plain `/I`.
-        let (include_dirs, system_include_dirs) = settings::folders(
-            collected.user,
-            collected.system,
-            manifest_dir,
-            pkg_flags.map_or(&[], |flags| &flags.include_dirs),
-            req.dialect != Dialect::Msvc || req.msvc_external_includes,
-        );
-        let defines = settings::macros(
-            target.defines.clone(),
-            reported.map_or(&[], |output| &output.defines),
-            pkg_flags.map_or(&[], |flags| &flags.defines),
-            &collected.defines,
-        );
         let ldflags: &[String] = pkg_flags.map_or(&[], |f| f.ldflags.as_slice());
 
-        // Strictly per-target: two targets in one build may differ in
-        // both level and `gnu-extensions`.  `true` stays requested on
-        // the MSVC dialect, where the check below refuses it.
-        let gnu_extensions = match cabin_core::effective_gnu_extensions(
-            &req.graph.packages[tid.0].package.language,
-            target,
-        ) {
-            cabin_core::GnuExtensions::Off => false,
-            cabin_core::GnuExtensions::On => true,
-            cabin_core::GnuExtensions::IfAvailable => req.dialect == Dialect::GnuLike,
-        };
+        let visible = std::mem::take(&mut collected.visible);
+        planned.begin(compile::Given {
+            language: &pkg.package.language,
+            dirs: (manifest_dir, out_dir.clone()),
+            script_standards: pkg_standards,
+            pic: pic.contains(tid),
+            dynamic_runtime,
+            interface: compile::Interface {
+                user: collected.user,
+                system: collected.system,
+                defines: collected.defines,
+                args: collected.args,
+            },
+        });
+        let gnu_extensions = planned.common().gnu_extensions;
         let mut module_dependencies: Vec<(Utf8PathBuf, bool)> =
             dependencies_of(tid, &resolved_deps, req)
                 .into_iter()
                 .filter_map(|dep| {
-                    let visible = collected.visible.contains(dep);
+                    let visible = visible.contains(dep);
                     Some((module_tables.get(dep)?.table.clone(), visible))
                 })
                 .collect();
@@ -1135,40 +1135,26 @@ fn emit_actions(
         // Each set of compile flags the target's compiles of a language
         // share, with the header precompiled for it.
         let mut precompiled: Vec<(CompileAction, Box<PrecompiledHeader>)> = Vec::new();
-        let common = compile::Common {
-            package: pkg_flags,
-            standards: pkg_standards,
-            include_dirs: &include_dirs,
-            system_include_dirs: &system_include_dirs,
-            defines: &defines,
-            provider_flags: &collected.args,
-            gnu_extensions,
-            pic: pic.contains(tid),
-            dynamic_runtime,
-        };
         for ps in &prepared {
-            let mut compile =
-                compile::compile_action(req, target, &common, ps).map_err(|refusal| {
-                    match refusal {
-                        compile::Refusal::Compiler(err) => {
-                            err.attach_target_path(tid, req.graph, &ps.abs_source)
-                        }
-                        // Manifest loading rejects targets whose listed sources
-                        // compile a language without an effective standard, so
-                        // this is a source a build script generated, or a
-                        // package that bypassed the parser - reject it with the
-                        // same actionable message.
-                        compile::Refusal::Standard => BuildError::MissingLanguageStandard {
-                            target: format_target_id(tid, req.graph),
-                            language: ps.language.human_label(),
-                            field: match ps.language {
-                                SourceLanguage::C => "c-standard",
-                                SourceLanguage::Cxx => "cxx-standard",
-                            },
-                        },
-                    }
-                })?;
-            let standard = compile.standard;
+            planned.draft(ps).map_err(|refusal| match refusal {
+                compile::Refusal::Compiler(err) => {
+                    err.attach_target_path(tid, req.graph, &ps.abs_source)
+                }
+                // Manifest loading rejects targets whose listed sources
+                // compile a language without an effective standard, so
+                // this is a source a build script generated, or a
+                // package that bypassed the parser - reject it with the
+                // same actionable message.
+                compile::Refusal::Standard => BuildError::MissingLanguageStandard {
+                    target: format_target_id(tid, req.graph),
+                    language: ps.language.human_label(),
+                    field: match ps.language {
+                        SourceLanguage::C => "c-standard",
+                        SourceLanguage::Cxx => "cxx-standard",
+                    },
+                },
+            })?;
+            let standard = planned.compile().standard;
             // A different standard cannot make this driver compile Objective-C.
             // Report the language first if the compile survives check pruning.
             let unsupported_objc = sources::unsupported_objective_c(&ps.abs_source, req.dialect);
@@ -1253,7 +1239,7 @@ fn emit_actions(
                     })?;
                     let shared = cabin_driver::std_module::settings(
                         req.dialect,
-                        compile.clone(),
+                        planned.compile().clone(),
                         req.dialect == Dialect::GnuLike && !windows,
                     );
                     let command = cabin_driver::lower::probe_argv(req.dialect, &shared)
@@ -1289,17 +1275,18 @@ fn emit_actions(
                         std: std.object.clone(),
                         compat: compat.object.clone(),
                     });
-                    std_module::attach(
-                        &mut actions,
-                        &mut module_dependencies,
-                        support,
-                        std,
-                        compat,
-                        cabin_driver::lower::module_standard(standard, gnu_extensions),
-                    )
-                    .map_err(|path| BuildError::ModuleMapPath { path })?;
+                    planned
+                        .standard_module(
+                            &mut module_dependencies,
+                            support,
+                            std,
+                            compat,
+                            cabin_driver::lower::module_standard(standard, gnu_extensions),
+                        )
+                        .map_err(|path| BuildError::ModuleMapPath { path })?;
                 }
-                if let Some(command) = cabin_driver::lower::probe_argv(req.dialect, &compile)
+                if let Some(command) =
+                    cabin_driver::lower::probe_argv(req.dialect, planned.compile())
                     && !commands.contains(&command)
                 {
                     commands.push(command);
@@ -1359,7 +1346,7 @@ fn emit_actions(
                             .iter()
                             .any(|p| flag.starts_with(p)),
                     };
-                    let arguments = &compile.arguments;
+                    let arguments = &planned.compile().arguments;
                     let mut flags = arguments
                         .provider_flags
                         .iter()
@@ -1379,14 +1366,14 @@ fn emit_actions(
                         .compiler_wrapper
                         .is_some_and(|wrapper| wrapper.kind.as_key() == "ccache");
                     if format == PchFormat::Gcc && !ccache {
-                        compile.compiler_wrapper = None;
+                        planned.drop_wrapper();
                     }
                     let key = CompileAction {
                         source: Utf8PathBuf::new(),
                         object: Utf8PathBuf::new(),
                         depfile: None,
                         description: String::new(),
-                        ..compile.clone()
+                        ..planned.compile().clone()
                     };
                     let found = precompiled.iter().find(|(flags, _)| *flags == key);
                     let pch = if let Some((_, pch)) = found {
@@ -1411,11 +1398,11 @@ fn emit_actions(
                         if format == PchFormat::Msvc {
                             objects.push(action.object.clone());
                         }
-                        actions.push(BuildAction::Compile(action));
+                        planned.precompile(action, pch.clone());
                         precompiled.push((key, pch.clone()));
                         pch
                     };
-                    compile.pch = Some(PchUse::Binary(pch));
+                    planned.read_header(pch);
                 } else if let Some(reason) = unread {
                     pch_notes.push(crate::PchNote {
                         target: format_target_id(tid, req.graph),
@@ -1428,9 +1415,10 @@ fn emit_actions(
             }
             // A standard without a flag has its violation above.
             if let Some(compiler) = header_compiler
-                && let Some(command) = cabin_driver::lower::probe_argv(req.dialect, &compile)
+                && let Some(command) =
+                    cabin_driver::lower::probe_argv(req.dialect, planned.compile())
             {
-                let template = header_units::configuration(compile.clone(), compiler);
+                let template = header_units::configuration(planned.compile().clone(), compiler);
                 let dir = header_units::directory(
                     &pkg_build_dir,
                     compiler,
@@ -1522,8 +1510,8 @@ fn emit_actions(
                     header_units::reachable(&ps.abs_source, imports, &target.header_units)
                 };
                 let headers = reach(&ps.header_units)?;
-                let all = map(&compile.object, &headers)?;
-                header_units::consume(&mut compile, inputs(&ps.header_units)?, all, &template);
+                let all = map(&ps.object, &headers)?;
+                planned.import_units(inputs(&ps.header_units)?, all, &template);
                 for header in headers {
                     let nested = target
                         .header_units
@@ -1543,57 +1531,35 @@ fn emit_actions(
                     }
                     template.header_map = map(&object, &own)?;
                     let linked = header_units::linked(&object, format, &mut objects);
-                    header_units::attach(
-                        &mut actions,
-                        template,
-                        locate(header)?,
-                        object,
-                        system,
-                        linked,
-                        inputs(nested)?,
-                    )
-                    .map_err(|path| BuildError::HeaderUnitConflict { path })?;
+                    planned
+                        .header_unit(
+                            template,
+                            locate(header)?,
+                            object,
+                            system,
+                            linked,
+                            inputs(nested)?,
+                        )
+                        .map_err(|path| BuildError::HeaderUnitConflict { path })?;
                 }
             }
-            compile.arguments.provider_flags = with_empty_imacros(
-                req.dialect,
-                compile.pch.is_some(),
-                crate::layout::EMPTY_HEADER.to_owned(),
-                std::mem::take(&mut compile.arguments.provider_flags),
-            );
-            let scan = if modular {
-                Some(
-                    sources::prepare_scan(
-                        &mut compile,
-                        &mut units,
-                        support()?,
-                        importable,
-                        collated("modules.dd"),
-                    )
-                    .map_err(|path| BuildError::ModuleMapPath { path })?,
-                )
+            let modules = if modular {
+                Some((support()?, importable, collated("modules.dd")))
             } else {
                 None
             };
             // A skipped import has no PCM. Don't advertise a command
             // missing its required arguments to editor tools.
-            if !unsupported_objc && !skip_units {
-                record_command(
+            let recorded = !unsupported_objc && !skip_units;
+            places[ps.index] = planned
+                .place(
+                    &mut objects,
+                    &mut units,
+                    modules,
                     &mut compile_commands,
-                    profile_dir.to_path_buf(),
-                    req.dialect,
-                    &mut compile,
-                );
-            }
-            // Only after the database entry, which keeps `/showIncludes`:
-            // clang-tidy drops that from a database command but not
-            // `/clang:-MD`, whose depfile it would write.  A compiler
-            // wrapper keeps `/showIncludes` too, which its cache hit
-            // replays: a hit need not write the depfile, and Ninja reads
-            // a missing depfile as no dependencies.
-            compile.clang_depfile = sources::clang_depfile(&compile);
-            places[ps.index] =
-                sources::append_compile(&mut actions, first_action, &mut objects, compile, scan);
+                    recorded.then(|| profile_dir.to_path_buf()),
+                )
+                .map_err(|path| BuildError::ModuleMapPath { path })?;
         }
         if req.pch.is_some() {
             for language in [SourceLanguage::C, SourceLanguage::Cxx] {
@@ -1633,7 +1599,7 @@ fn emit_actions(
         let mut collation = None;
         let needed = !units.is_empty() || module_dependencies.len() > 1;
         if let (true, Ok(support)) = (needed, &req.modules) {
-            collation = Some(actions.len());
+            collation = Some(planned.actions().len());
             let table = collated("modules.json");
             let dyndep = collated("modules.dd");
             let name = format_target_id(tid, req.graph);
@@ -1649,7 +1615,7 @@ fn emit_actions(
                     generated_root: out_dir.clone(),
                 },
             );
-            actions.push(BuildAction::Collate(CollateAction {
+            planned.collate(CollateAction {
                 format: support.format,
                 standard: cabin_core::effective_cxx(&pkg_standards, target).map_or_else(
                     String::new,
@@ -1666,7 +1632,7 @@ fn emit_actions(
                 description: format!("MODULES {name}"),
                 target: name,
                 units,
-            }));
+            });
         }
         for asm in &assembly {
             // The lead compiler is the one the dialect was detected
@@ -1695,15 +1661,13 @@ fn emit_actions(
                 places[asm.index] = Place::Unassembled { violation };
                 continue;
             };
-            let action = compile::assemble_action(req, &common, asm, assembler);
-            places[asm.index] =
-                sources::place_assembly(&mut actions, first_action, &mut objects, action);
+            places[asm.index] = planned.assemble(&mut objects, asm, assembler);
         }
 
         let mut languages_here = linked_through.clone();
         languages_here.extend(prepared.iter().map(|p| p.language));
 
-        let collation = collation.map(|index| &actions[index]);
+        let collation = collation.map(|index| &planned.actions()[index]);
         match target.kind {
             TargetKind::Library => {
                 let lib_path =
@@ -1711,8 +1675,7 @@ fn emit_actions(
                 let needed = std_module::requests(std_object, &[], &std_providers, collation);
                 std_module::archive(&mut std_providers, &lib_path, needed);
                 library_commands.extend(commands.into_iter().map(|c| (lib_path.clone(), c)));
-                let archive = link::archive_action(req, lib_path.clone(), objects);
-                sources::finish_archive(&mut actions, archive);
+                planned.archive(lib_path.clone(), objects);
                 output_for_target.insert(tid.clone(), lib_path);
             }
             TargetKind::Executable
@@ -1812,16 +1775,6 @@ fn emit_actions(
                 };
                 // Of this target's own objects and of those it reaches.
                 let languages: Vec<SourceLanguage> = languages_here.iter().copied().collect();
-                let link = link::link_action(req, target.kind, &languages, parts);
-                let link = link.map_err(|reason| match reason {
-                    link::Unlinkable::RunPath(dir) => BuildError::RunPathDirectory { dir },
-                    // Only a lowered C source puts C in the manifest, and
-                    // `compile_dispatch` fails its compile without `cc`.
-                    link::Unlinkable::Driver => {
-                        unreachable!("a C object in the link closure was compiled with `cc`")
-                    }
-                })?;
-                let linked_as = link::linked_as(&link, target.kind);
                 std_module::shared(
                     &mut std_providers,
                     target.kind,
@@ -1829,7 +1782,15 @@ fn emit_actions(
                     collation,
                     linked_std,
                 );
-                sources::finish_link(&mut actions, link, lib_paths);
+                let linked_as = planned.link(&languages, parts, lib_paths);
+                let linked_as = linked_as.map_err(|reason| match reason {
+                    link::Unlinkable::RunPath(dir) => BuildError::RunPathDirectory { dir },
+                    // Only a lowered C source puts C in the manifest, and
+                    // `compile_dispatch` fails its compile without `cc`.
+                    link::Unlinkable::Driver => {
+                        unreachable!("a C object in the link closure was compiled with `cc`")
+                    }
+                })?;
                 output_for_target.insert(tid.clone(), linked_as);
                 // In the order of `deps`, which the manifest keeps.
                 let named = resolved_deps.get(tid).into_iter().flatten();
@@ -1852,18 +1813,7 @@ fn emit_actions(
         }
         let assembler = req.dialect.assembly_syntax(req.toolchain.lead().path());
         assert_eq!(
-            check_manifest_sources(
-                (&target.sources, &target.conditional_sources, &req.platform),
-                reported,
-                (manifest_dir, out_dir.as_path()),
-                &places,
-                (
-                    sources::target_actions(&actions, first_action),
-                    &standard_violations,
-                ),
-                req.toolchain,
-                assembler,
-            ),
+            planned.end(&places, &standard_violations, assembler),
             None,
             "the archive or link of `{}` takes in an object of each of its sources",
             format_target_id(tid, req.graph),
@@ -1881,6 +1831,10 @@ fn emit_actions(
         };
         target_languages.insert(tid.clone(), linked);
     }
+
+    let mut actions = planned
+        .finish(&standard_violations)
+        .expect("each target was planned, and no violation was lost");
 
     // First what every compiled interface is written with: Ninja learns
     // which compile writes one only from a compile it was asked for,
@@ -1984,6 +1938,7 @@ fn emit_actions(
 }
 
 /// The compile, with `flags`, that precompiles `header` into `dir`.
+/// [`Plan::precompile`] sets its mode.
 fn precompile(
     flags: &CompileAction,
     format: PchFormat,
@@ -2030,7 +1985,6 @@ fn precompile(
         source,
         depfile: Some(depfile_path(&object)),
         object,
-        mode: CompileMode::Precompile(pch.clone()),
         clang_depfile: req.clang_cl.contains(&language) && req.compiler_wrapper.is_none(),
         description: format!("PCH {artifact}"),
         ..flags.clone()

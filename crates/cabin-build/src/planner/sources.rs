@@ -943,11 +943,11 @@ fn map_sources<I: Iterator, T, F: FnMut(I::Item) -> T>(iter: I, f: F) -> (values
 /// prepared. Script entries count even when their spelling repeats a
 /// declaration: their directory is the script's output directory.
 pub open spec fn requested_paths(
-    declared: (&[Utf8PathBuf], &[ConditionalSources], &TargetPlatform),
+    declared: (Seq<Utf8PathBuf>, Seq<ConditionalSources>, TargetPlatform),
     reported: Option<&BuildScriptOutput>,
     dirs: (&Utf8Path, &Utf8Path),
 ) -> Seq<Seq<char>> {
-    let manifest = declared.0@.as_ref() + matching_sources(declared.1@, 0, *declared.2);
+    let manifest = declared.0.as_ref() + matching_sources(declared.1, 0, declared.2);
     let generated = match reported { Some(report) => report.sources@, None => Seq::empty() };
     manifest.map_values(|path: &Utf8PathBuf| crate::trusted::joined_text(dirs.0, *path))
         + generated.map_values(|path: Utf8PathBuf| crate::trusted::joined_text(dirs.1, path))
@@ -977,7 +977,9 @@ pub(super) fn check_manifest_sources<'a>(
 ) -> (first: Option<usize>)
     ensures
         platform_rows(declared.1@) && first is None && graph.1@.len() == 0 ==>
-            planned_paths(requested_paths(declared, reported, dirs), graph.0@),
+            planned_paths(
+                requested_paths((declared.0@, declared.1@, *declared.2), reported, dirs), graph.0@,
+            ),
         platform_rows(declared.1@) ==> exists|sources: Seq<Source>| {
             &&& #[trigger] requested(
                 sources, declared.0@.as_ref() + matching_sources(declared.1@, 0, *declared.2),
@@ -994,7 +996,7 @@ pub(super) fn check_manifest_sources<'a>(
             let sources = choose|sources: Seq<Source>|
                 #[trigger] requested(sources, manifest, reported, dirs)
                     && placement_result(sources, places@, graph.0@, graph.1@, *tools, assembler, first);
-            let needed = requested_paths(declared, reported, dirs);
+            let needed = requested_paths((declared.0@, declared.1@, *declared.2), reported, dirs);
             assert forall|i: int| 0 <= i < needed.len() implies
                 planned_path(#[trigger] needed[i], graph.0@) by {
                 if i < manifest.len() {
