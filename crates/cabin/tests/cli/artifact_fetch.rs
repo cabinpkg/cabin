@@ -608,6 +608,56 @@ version = "10.1.0"
         .stderr(predicate::str::contains("contains package"));
 }
 
+/// Cabin 0.18 accepted `workspace = false` beside a version, so a
+/// registry can hold a package that says it.
+#[test]
+fn fetch_refuses_an_archive_whose_dependency_says_workspace_false() {
+    let dir = TempDir::new().unwrap();
+    write_app_using_fmt(dir.path(), Some(APP_MAIN));
+    let index = dir.path().join("index");
+    let zlib = make_archive(
+        &index.join("archives/zlib-1.3.0.zip"),
+        &[("cabin.toml", &manifest_for("zlib", "1.3.0", &[]))],
+    );
+    write_index_entry(
+        &index,
+        "zlib",
+        "1.3.0",
+        "{}",
+        &zlib,
+        "archives/zlib-1.3.0.zip",
+    );
+    let fetch = |fmt_dependency: &str| {
+        let manifest = format!("{FMT_PKG_MANIFEST}\n[dependencies]\nzlib = {fmt_dependency}\n");
+        let mut entries = fmt_archive_entries();
+        entries[0].1 = &manifest;
+        let fmt = make_archive(&index.join("archives/fmt-10.2.1.zip"), &entries);
+        write_index_entry(
+            &index,
+            "fmt",
+            "10.2.1",
+            r#"{"zlib": "^1.3"}"#,
+            &fmt,
+            "archives/fmt-10.2.1.zip",
+        );
+        let _ = fs::remove_file(dir.path().join("app/cabin.lock"));
+        cabin()
+            .args(["fetch", "--manifest-path"])
+            .arg(dir.path().join("app/cabin.toml"))
+            .arg("--index-path")
+            .arg(&index)
+            .arg("--cache-dir")
+            .arg(dir.path().join("cache"))
+            .assert()
+    };
+    fetch(r#"{ version = "^1.3" }"#).success();
+    fetch(r#"{ version = "^1.3", workspace = false }"#)
+        .failure()
+        .stderr(predicate::str::contains(
+            r#"dependency "zlib" sets `workspace = false`"#,
+        ));
+}
+
 #[test]
 fn fetch_with_no_versioned_deps_succeeds() {
     let dir = TempDir::new().unwrap();
