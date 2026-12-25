@@ -167,6 +167,36 @@ inherits = "release" # invalid
 opt-level = "z" # invalid
 ```
 
+### Flags for one target
+
+A target has no `cflags`, `cxxflags`, or `ldflags` of its own.  To give one program or library its
+own optimization level, warning flags, or linker arguments, make it a [workspace](workspaces.md)
+member of its own, and write the flags in that member's `[profile]` table, or in a
+`[target.'cfg(...)'.profile]` or `[target.'cfg(...)'.profile.<name>]` one.  `[profile.<name>]` does
+not serve here: only the workspace root [may hold it](#workspace-scope), and its flags reach every
+package.
+
+```toml
+# hot/cabin.toml
+[package]
+name = "hot"
+version = "0.1.0"
+c-standard = "c11"
+
+[target.'cfg(any(cc = "gcc", cc = "clang", cc = "apple-clang"))'.profile]
+cflags = ["-O3", "-Wconversion"]
+
+[target.'cfg(any(cc = "msvc", cc = "clang-cl"))'.profile]
+cflags = ["/O2", "/W4"]
+
+[target.hot]
+type = "library"
+sources = ["src/hot.c"]
+```
+
+The flags come after the optimization level of the selected profile, so theirs applies.  For C++
+sources, use `cxxflags` and test `cxx`.
+
 ### Linux-only static linking
 
 Define a release-derived profile, then put the platform-specific flag on the release overlay:

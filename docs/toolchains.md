@@ -765,7 +765,8 @@ the example packages that need no outbound network on a `windows-2025-vs2026` ru
   that member in, otherwise fails with LNK1561.
   Every executable therefore links as a console program, as CMake and Meson default to.  A
   `WinMain` executable passes `/SUBSYSTEM:WINDOWS` in `ldflags`, which comes later and wins but
-  applies to every executable in the package.
+  applies to every executable in the package; to set it for one, see
+  [Flags for one target](profiles.md#flags-for-one-target).
   `/utf-8` pins the source and execution character sets to UTF-8, matching the GCC/Clang default -
   without it `cl` interprets sources in the machine's active code page, and UTF-8-requiring headers
   (such as {fmt}'s) fail to compile.  With it `/showIncludes` names headers in UTF-8 too, which
