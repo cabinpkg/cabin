@@ -66,7 +66,9 @@ Rules:
   [default selection](workspaces.md#default-behavior-with-no-flags).
 - Children sort by `(dependency_kind, name, version)`.  Normal edges sort before build edges.
 - Repeated `(name, version)` nodes are pruned with a `(*)` marker on the first re-occurrence, so
-  cyclic graphs render finitely.
+  cyclic graphs render finitely.  A package that is also a build dependency, or below one, is shown
+  once more for the [build for the build machine](target-dependencies.md#evaluation-context), whose
+  features can differ.
 - Provenance labels are surfaced in parentheses: `workspace` for workspace members, `local path` for
   `path = "..."` dependencies outside the workspace, and `patched via <layer>` for active `[patch]`
   overrides.  Registry-versioned dependencies are not materialized into `cabin tree` nodes; inspect
@@ -85,8 +87,8 @@ filter therefore exposes no `dev` value.
 
 Feature flags (`--features`, `--all-features`, and `--no-default-features`) go through the same
 feature resolver used by `cabin metadata`, so unknown features and invalid `dep:` entries surface
-here too, and a package that only optional dependencies no enabled feature turns on reach is left
-out of the tree.
+here too, and an optional dependency is shown below a package only where an enabled feature turns it
+on.
 
 ## `cabin explain`
 
