@@ -171,15 +171,23 @@ fn a_bin_directory_missing_from_path_gets_what_to_add() {
 
     let root = dir.path().join("root");
     let bin = root.join("bin");
-    let path = std::env::join_paths(
-        std::iter::once(bin.clone())
-            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-    )
-    .unwrap();
-    let on_path = stderr_of(install(tools.path(), &root).env("PATH", path));
-    assert!(!on_path.contains("is not in your PATH"), "{on_path}");
+    let path_with = |first: &Path| {
+        let path = std::env::var_os("PATH").unwrap();
+        std::env::join_paths(std::iter::once(first.to_owned()).chain(std::env::split_paths(&path)))
+            .unwrap()
+    };
+    for root in [&root, &tools.path().join("..").join("root")] {
+        let on_path = stderr_of(install(tools.path(), root).env("PATH", path_with(&bin)));
+        assert!(!on_path.contains("is not in your PATH"), "{on_path}");
+    }
 
-    let custom = stderr_of(install(tools.path(), &root).env("SHELL", "bash"));
+    // A relative entry is `bin` only from this directory.
+    let custom = stderr_of(
+        install(tools.path(), &root)
+            .current_dir(&root)
+            .env("PATH", path_with(Path::new("bin")))
+            .env("SHELL", "bash"),
+    );
     let warning = format!("cabin: warning: {} is not in your PATH.\n", bin.display());
     assert!(custom.contains(&warning), "{custom}");
     let default = stderr_of(
