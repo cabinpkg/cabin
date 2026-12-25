@@ -395,12 +395,16 @@ fn a_record_naming_a_path_no_package_may_own_is_refused() {
 #[cfg(unix)]
 #[test]
 fn a_fifo_in_place_of_the_lock_is_refused() {
+    use std::os::unix::ffi::OsStrExt as _;
+
     let dir = TempDir::new().unwrap();
     let root = Root::new(dir.path().join("root"));
     let lock = root.dir().join(".cabin-install/lock");
     fs::create_dir_all(lock.parent().unwrap()).unwrap();
-    let made = std::process::Command::new("mkfifo").arg(&lock).status();
-    assert!(made.unwrap().success());
+    // Not with `mkfifo(1)`: until it runs, a new process has a copy of
+    // every open file, and so keeps the locks the other tests let go.
+    let path = std::ffi::CString::new(lock.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
     let refused = root
         .install(package("a"), &[], false, never_waits)
         .unwrap_err();
