@@ -184,8 +184,10 @@ fn plan(arguments: &Arguments, windows: bool) -> Plan {
         format!("{package}.tar.xz")
     };
     let archiver = if windows {
+        // Not Windows PowerShell 5.1 (`powershell`): it stores the names with
+        // `\`, and the zip format asks for `/`.
         vec![
-            "powershell".to_owned(),
+            "pwsh".to_owned(),
             "-NoProfile".to_owned(),
             "-Command".to_owned(),
             format!("Compress-Archive -Path '{package}' -DestinationPath '{package_path}' -Force"),
@@ -402,7 +404,7 @@ mod tests {
         assert_eq!(
             windows.archiver,
             [
-                "powershell",
+                "pwsh",
                 "-NoProfile",
                 "-Command",
                 "Compress-Archive -Path 'cabin-0.17.0-triple' -DestinationPath 'cabin-0.17.0-triple.zip' -Force",
