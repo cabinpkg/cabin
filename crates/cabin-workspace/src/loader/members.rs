@@ -320,12 +320,10 @@ fn inherit_standards(
 /// The rule rests on how [`std::path`] splits a pattern on each
 /// platform, which Verus has no model of.  The `member_pattern_with_*`
 /// tests cover it.
-pub(super) fn validate_workspace_pattern(
-    field: &'static str,
-    pattern: &str,
-) -> Result<(), WorkspaceError> {
+fn validate_workspace_pattern(field: &'static str, pattern: &str) -> Result<(), WorkspaceError> {
     if pattern.is_empty() {
         return Err(WorkspaceError::UnsupportedWorkspacePattern {
+            field,
             pattern: pattern.to_owned(),
         });
     }
@@ -411,25 +409,26 @@ fn classify_component(name: &str) -> (kind: PatternComponent)
 
 }
 
-/// Resolve a `[workspace.members]` or `[workspace.exclude]` pattern
-/// to a sorted list of candidate paths.  Each component of the pattern
-/// is a name, or a glob of `*`, `?` and `[...]` that stands for the
-/// matching directories at its level.  `**` is refused, because it
+/// Resolve a `[workspace]` `members`, `exclude`, or `default-members`
+/// pattern to a sorted list of candidate paths.  Each component of the
+/// pattern is a name, or a glob of `*`, `?` and `[...]` that stands for
+/// the matching directories at its level.  `**` is refused, because it
 /// would take in every package vendored or generated below a member.
 ///
 /// A glob that matches nothing expands to nothing.  The caller requires
-/// each member pattern to hit a manifest and each exclude pattern to
-/// hit at least one declared member.
+/// each member pattern to hit a manifest and each exclude or default
+/// member pattern to hit at least one declared member.
 ///
 /// Listing directories and matching with [`globset`] have no Verus
 /// model; `member_globs_match_one_level_per_component` covers them.
-fn expand_pattern(
+pub(super) fn expand_pattern(
     workspace_dir: &Path,
     pattern: &str,
     field: &'static str,
 ) -> Result<Vec<PathBuf>, WorkspaceError> {
     validate_workspace_pattern(field, pattern)?;
     let unsupported = || WorkspaceError::UnsupportedWorkspacePattern {
+        field,
         pattern: pattern.to_owned(),
     };
 

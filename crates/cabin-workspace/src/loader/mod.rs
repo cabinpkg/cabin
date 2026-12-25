@@ -4,7 +4,7 @@ use crate::reorder::reorder;
 use cabin_core::{DependencyKind, DependencySource, PackageName};
 use cabin_manifest::ParsedManifest;
 use camino::Utf8Path;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 mod members;
@@ -14,8 +14,8 @@ mod topo;
 
 pub(crate) use self::members::{WorkspaceMembers, expand_workspace_members};
 use self::members::{
-    resolve_workspace_dependencies, resolve_workspace_package, resolve_workspace_standards,
-    validate_workspace_pattern,
+    expand_pattern, resolve_workspace_dependencies, resolve_workspace_package,
+    resolve_workspace_standards,
 };
 use self::topo::topo_sort;
 
@@ -839,9 +839,14 @@ fn apply_topo_order(
     Ok((sorted, new_position))
 }
 
-/// Validate that every `workspace.default-members` entry resolves
-/// to a primary package, then map them to graph indices.  The
-/// default order matches the manifest, with stable deduplication.
+/// The members that each `workspace.default-members` entry matches, in
+/// the order of the entries and sorted within one, each once.  An entry
+/// that matches none is an error.
+///
+/// Which directories a glob matches and which manifest a path leads to
+/// rests on `read_dir`, `globset` and `canonicalize`, of which Verus has
+/// no model; `default_member_globs_take_the_members_they_match` and
+/// `a_default_member_can_have_a_linked_manifest` cover it.
 fn resolve_default_members(
     entries: &[String],
     root_dir: &Path,
@@ -850,34 +855,23 @@ fn resolve_default_members(
     primary_packages: &[usize],
 ) -> Result<Vec<usize>, WorkspaceError> {
     let mut default_members: Vec<usize> = Vec::new();
-    let mut seen_default: HashSet<usize> = HashSet::new();
     for entry in entries {
-        // Same path-safety rules as members/exclude - reject
-        // absolute and `..` defaults before any filesystem walk.
-        validate_workspace_pattern("workspace.default-members", entry)?;
-        // The manifest itself can be a link, and `members` follows it
-        // too.  The file system resolves it, of which Verus has no model;
-        // `a_default_member_can_have_a_linked_manifest` covers it.
-        let manifest = canonicalize(&root_dir.join(entry).join("cabin.toml")).map_err(|_| {
-            WorkspaceError::DefaultMemberNotInMembers {
-                member: entry.clone(),
-            }
-        })?;
-        let idx = loader
-            .manifest_index
-            .get(&manifest)
-            .copied()
-            .ok_or_else(|| WorkspaceError::DefaultMemberNotInMembers {
-                member: entry.clone(),
-            })?;
-        let new_idx = new_position[idx];
-        if !primary_packages.contains(&new_idx) {
+        let members: Vec<usize> = expand_pattern(root_dir, entry, "workspace.default-members")?
+            .into_iter()
+            // The manifest itself can be a link, and `members` follows it too.
+            .filter_map(|dir| canonicalize(&dir.join("cabin.toml")).ok())
+            .filter_map(|manifest| Some(new_position[*loader.manifest_index.get(&manifest)?]))
+            .filter(|package| primary_packages.contains(package))
+            .collect();
+        if members.is_empty() {
             return Err(WorkspaceError::DefaultMemberNotInMembers {
                 member: entry.clone(),
             });
         }
-        if seen_default.insert(new_idx) {
-            default_members.push(new_idx);
+        for member in members {
+            if !default_members.contains(&member) {
+                default_members.push(member);
+            }
         }
     }
     Ok(default_members)

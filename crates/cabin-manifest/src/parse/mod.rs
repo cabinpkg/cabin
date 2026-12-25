@@ -212,7 +212,7 @@ pub struct WorkspaceTable {
     pub exclude: Vec<String>,
     /// Subset of `members` operated on by default when the
     /// user passes no package-selection flags at the workspace root.
-    /// Each entry must resolve to a member after `members`/`exclude`
+    /// Each entry must match a member after `members`/`exclude`
     /// expansion - `cabin-workspace` enforces this.
     #[serde(
         default,
