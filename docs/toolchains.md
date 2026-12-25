@@ -563,6 +563,9 @@ folds in:
 | build-flags              | `defines`, `include-dirs`, `cflags`, `cxxflags`, `ldflags`, `link-libs`, `frameworks`, plus language-neutral compile args from the environment |
 | language-standards       | The effective C / C++ standards (package level plus every target, implementation and interface values), GNU extension mode and each target's `import-std` setting. Only the values affect the fingerprint. |
 | target-types             | Every target's [`type`](targets.md#supported-target-kinds) |
+| target-sources, conditional-sources | Every target's sources, and those of each [platform-conditional](targets.md#platform-conditional-sources) table with its condition, as declared |
+| target-deps              | Every target's `deps` in declaration order, and whether each is public |
+| target-required-features | Every target's `required-features`, in declaration order |
 | target-defines           | Every target's own `defines`, in declaration order |
 | target-include-dirs      | Every target's own `include-dirs`, in declaration order |
 | interface-defines        | Every target's `interface-defines` entries and each [platform-conditional](targets.md#platform-conditional-interface-defines) entry with its condition, as declared |
@@ -605,6 +608,8 @@ an input:
   change the compile / link argv, so they are not in the fingerprint either.
 - A detected Apple SDK is reported (`toolchain.sysroot`) but not hashed: like a resolved tool path,
   it differs between machines, and a change still reaches every compile and link argv.
+- A target's `links` value only decides whether two packages may be built together.  It changes no
+  command.
 
 ### Direct `ninja` invocation
 
