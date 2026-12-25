@@ -318,6 +318,13 @@ pub(super) proof fn lemma_commands<T, B, Q, R>(
             #[trigger] edge_refused(Dialect::Msvc, translate, bind, action, error)
                 ==> !accepted(action, limit),
 {
+    // The lemmas above state what this proof needs of these. With them
+    // open, the solver can run out of resources.
+    hide(object);
+    hide(inline);
+    hide(compile_argv_words);
+    hide(compile_lowerable);
+    hide(statement_of);
     let d = Dialect::Msvc;
     assert forall|c: CompileAction, edge: LoweredAction, t: bool,
         result: Result<Vec<(Variable, String)>, NinjaError>|
