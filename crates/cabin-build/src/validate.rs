@@ -1095,8 +1095,8 @@ mod tests {
         // The backend shape is fine, and the default request passes...
         validate_toolchain_for_backend(&toolchain, &report).unwrap();
         validate_toolchain_standards(&toolchain, &report, &requested_defaults(false)).unwrap();
-        // ...but a planned c++23 compile is rejected: cl has no
-        // stable flag for it.
+        // ...but a planned c++23 compile is rejected: this cl
+        // predates the flag.
         let err = validate_toolchain_standards(
             &toolchain,
             &report,

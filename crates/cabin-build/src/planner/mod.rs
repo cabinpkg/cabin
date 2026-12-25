@@ -215,7 +215,8 @@ pub struct PlanRequest<'a> {
     /// compiler).
     /// `toolchain.ar.path()` drives archive commands.
     pub toolchain: &'a ResolvedToolchain,
-    /// Header units need a known C++ driver even without a named-module scanner.
+    /// The detected C++ compiler. Header units need a known one even without
+    /// a named-module scanner, and only some take the C++23 flag of MSVC.
     pub cxx_identity: Option<&'a cabin_core::CompilerIdentity>,
     /// The absolute directories where GCC or MSVC searches for headers
     /// under the settings in a command, in order. Asked only for header units, which these
@@ -1112,16 +1113,22 @@ fn emit_actions(
                 });
             }
             // An MSVC-dialect compile whose standard has no stable
-            // `/std:` flag cannot be lowered.  Record the violation
-            // instead of failing eagerly: the `cabin check` rewrite
+            // `/std:` flag cannot be lowered, and a compiler without
+            // the one of C++23 warns and compiles as C++14.  Record the
+            // violation instead of failing eagerly: the `cabin check` rewrite
             // prunes dependency compiles after planning, and a
             // pruned compile must not gate the command.  The CLI
             // surfaces surviving violations through
             // `validate_planned_standards` before anything is
             // written.
-            let msvc_spelling_missing =
-                req.dialect == Dialect::Msvc && standard.msvc_spelling().is_none();
-            if msvc_spelling_missing {
+            let cxx23 = cabin_core::CxxStandard::Cxx23;
+            let msvc_flag_missing = req.dialect == Dialect::Msvc
+                && (standard.msvc_spelling().is_none()
+                    || standard == LanguageStandard::Cxx(cxx23)
+                        && req.cxx_identity.is_some_and(|cxx| {
+                            !cabin_core::cxx_standard_capability(cxx, cxx23).supported
+                        }));
+            if msvc_flag_missing {
                 standard_violations.push(StandardViolation {
                     object: ps.object.clone(),
                     error: PlannedStandardError::StandardUnsupportedOnMsvcDialect {

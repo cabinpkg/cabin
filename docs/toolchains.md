@@ -811,7 +811,8 @@ the example packages that need no outbound network on a `windows-2025-vs2026` ru
   `clang-cl`.  An ordinary build needs no scanner.
 - **MSVC version is validated.** Cabin checks every requested language standard against the detected
   `cl` version before the build - `/std:c++17` needs `cl` 19.11 (VS2017 15.3), `/std:c++20` needs
-  `cl` 19.29 (VS2019 16.11), `/std:c11` / `/std:c17` need `cl` 19.28 (VS2019 16.8), and standards
+  `cl` 19.29 (VS2019 16.11), C++23 needs `cl` 19.52 (VS2026 18.12), `/std:c11` / `/std:c17` need
+  `cl` 19.28 (VS2019 16.8), and standards
   with no stable `/std:` flag are rejected outright - so a `cl` too old for the standard it would
   emit fails with a clear error up front rather than at the first compile.  A target with
   [`fp-contract = "off"`](targets.md#floating-point-contraction) likewise needs `cl` 19.30 (VS2022

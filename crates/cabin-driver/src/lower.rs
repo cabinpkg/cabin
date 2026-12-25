@@ -4916,7 +4916,7 @@ mod tests {
             (cxx(CxxStandard::Cxx14), "c++14", "gnu++14", Some("c++14")),
             (cxx(CxxStandard::Cxx17), "c++17", "gnu++17", Some("c++17")),
             (cxx(CxxStandard::Cxx20), "c++20", "gnu++20", Some("c++20")),
-            (cxx(CxxStandard::Cxx23), "c++23", "gnu++23", None),
+            (cxx(CxxStandard::Cxx23), "c++23", "gnu++23", Some("c++23")),
             (cxx(CxxStandard::Cxx26), "c++26", "gnu++26", None),
         ] {
             let mut compile = cxx_compile(CompileMode::Object);

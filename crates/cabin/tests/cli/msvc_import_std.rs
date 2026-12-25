@@ -153,11 +153,23 @@ export API int number() { return std::vector<int>{stored()}.front(); }
         .failure()
         .stderr(predicate::str::contains("incompatible `std` modules"));
 
-    // `cl.exe` has no stable C++23 mode, although its STL has the module.
+    // An older `cl.exe` would only warn about the flag and compile as C++14.
     write(dir, "cabin.toml", &MANIFEST.replace("c++20", "c++23"));
-    let refused = app(&["build"]).failure();
-    let stderr = stderr_with_wrapping_joined(&refused);
-    assert!(stderr.contains("c++23"), "{stderr}");
+    if msvc_modules(52) {
+        let println = MAIN.replace(
+            "int main() {",
+            "int main() { std::println(\"C++{}\", __cplusplus);",
+        );
+        write(dir, "main.cc", &println);
+        prints(&["run"], 42);
+        app(&["run"])
+            .success()
+            .stdout(predicate::str::contains("C++202302"));
+    } else {
+        let refused = app(&["build"]).failure();
+        let stderr = stderr_with_wrapping_joined(&refused);
+        assert!(stderr.contains("c++23"), "{stderr}");
+    }
 }
 
 // A program that uses no modules links an installed library together with

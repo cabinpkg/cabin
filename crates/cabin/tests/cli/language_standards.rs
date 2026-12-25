@@ -637,7 +637,7 @@ fn explain_build_config_reports_effective_standards() {
 fn sibling_target_standard_does_not_gate_selected_target() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    // `exotic` declares c++23 (no stable MSVC flag), but
+    // `exotic` declares c++26 (no stable MSVC flag), but
     // `cabin run --bin app` never plans it. Toolchain validation must
     // check the planned graph's standards, not the package-level set.
     assert_fs::fixture::ChildPath::new(dir.path().join("cabin.toml"))
@@ -654,7 +654,7 @@ sources = ["src/main.cc"]
 [target.exotic]
 type = "executable"
 sources = ["src/exotic.cc"]
-cxx-standard = "c++23"
+cxx-standard = "c++26"
 "#,
         )
         .unwrap();
@@ -677,7 +677,7 @@ cxx-standard = "c++23"
 fn check_ignores_dependency_implementation_standards() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    // The path dependency is implemented as c++23 (which MSVC has no
+    // The path dependency is implemented as c++26 (which MSVC has no
     // stable flag for) but exposes a c++17 interface. `cabin check`
     // drops dependency compiles, so checking the consumer must
     // succeed everywhere - including the MSVC leg, where the dep's
@@ -692,7 +692,7 @@ version = "0.1.0"
 type = "library"
 sources = ["src/dep.cc"]
 include-dirs = ["include"]
-cxx-standard = "c++23"
+cxx-standard = "c++26"
 interface-cxx-standard = "c++17"
 "#,
         )
@@ -1342,7 +1342,7 @@ fn msvc_dialect_rejects_gnu_extensions_end_to_end() {
 fn msvc_dialect_rejects_unstable_standard_end_to_end() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
-    write_lib_and_app(dir.path(), "cxx-standard = \"c++23\"", "", "");
+    write_lib_and_app(dir.path(), "cxx-standard = \"c++26\"", "", "");
     let assertion = cabin()
         .args(["build", "--manifest-path"])
         .arg(dir.path().join("cabin.toml"))
@@ -1352,7 +1352,7 @@ fn msvc_dialect_rejects_unstable_standard_end_to_end() {
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(
-        stderr.contains("c++23") && stderr.contains("no stable MSVC"),
+        stderr.contains("c++26") && stderr.contains("no stable MSVC"),
         "expected the MSVC no-stable-flag diagnostic, got: {stderr}"
     );
     assert!(

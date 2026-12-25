@@ -1196,6 +1196,36 @@ pub(super) open spec fn database_compile(compile: CompileAction) -> CompileActio
     }
 }
 
+/// Clang's `cl` driver ignores `/std:c++23` and then reads the source as
+/// C++14. It knows the name the flag had before `cl` 19.52.
+pub(super) open spec fn clang_word(word: Seq<char>) -> Seq<char> {
+    if word == "/std:c++23"@ { "/std:c++23preview"@ } else { word }
+}
+
+fn clang_words(arguments: Vec<String>) -> (result: Vec<String>)
+    ensures
+        words(result@) == words(arguments@).map_values(|word| clang_word(word)),
+{
+    let ghost all = arguments@;
+    let mut result = Vec::with_capacity(arguments.len());
+    for word in rows: arguments
+        invariant
+            rows.seq() == all,
+            result.len() == rows.index(),
+            forall|i: int| 0 <= i < rows.index() ==>
+                (#[trigger] result@[i])@ == clang_word(all[i]@),
+    {
+        assert(all[rows.index() as int] == word);
+        if word.as_str() == "/std:c++23" {
+            result.push("/std:c++23preview".to_owned());
+        } else {
+            result.push(word);
+        }
+    }
+    assert(words(result@) =~= words(all).map_values(|word| clang_word(word)));
+    result
+}
+
 /// Append the unwrapped command, leaving the build action intact. The
 /// planner passes the object compile before enabling clang-cl depfiles
 /// and records MSVC-dialect violations separately.
@@ -1218,8 +1248,10 @@ pub(super) fn record_command(
                 &&& after.last().directory == directory
                 &&& after.last().file == original.source
                 &&& after.last().output == original.object
-                &&& words(after.last().arguments@)
-                    == compile_argv_words(dialect, database_compile(original))
+                &&& words(after.last().arguments@) == compile_argv_words(
+                    dialect,
+                    database_compile(original),
+                ).map_values(|word| clang_word(word))
             }
         }),
 {
@@ -1237,7 +1269,7 @@ pub(super) fn record_command(
         commands.push(CompileCommand {
             directory,
             file: compile.source.clone(),
-            arguments,
+            arguments: clang_words(arguments),
             output: compile.object.clone(),
         });
     }

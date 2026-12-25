@@ -146,7 +146,7 @@ On Windows, prefer the [default MSVC toolchain](installation.md). Cabin must be 
 its version. MinGW-w64 GCC and the `clang++` driver take the same path as on Unix.  CI tests
 modules with MinGW-w64 GCC 15, but not with `clang++` on Windows.
 
-With `cl.exe`, set `cxx-standard = "c++20"`. Use `.ixx` or `.cppm` for interfaces, including
+With `cl.exe`, set `cxx-standard = "c++20"`, or `"c++23"` from version 19.52. Use `.ixx` or `.cppm` for interfaces, including
 interface partitions. Use `.cppm` for internal partitions (`module greet:part;`). MSVC
 reserves `.ixx` for interfaces and rejects an internal partition in that file with C7622.
 Cabin writes a compiled interface (`.obj.ifc`) beside each provider's object in the selected
@@ -226,9 +226,9 @@ module sources and module metadata.
   expose a "TU-local entity".
 - **MSVC of Visual Studio 2022 17.8 or later with its own
   [STL](https://learn.microsoft.com/cpp/cpp/tutorial-import-stl-named-module)** needs no
-  flags, only `cxx-standard = "c++20"`: `cl.exe` has
-  [no stable C++23 mode](language-standards.md#not-supported). C++20 leaves out the parts
-  of the library that are new in C++23, such as `std::println`. The installed metadata is
+  flags. C++20 leaves out the parts of the library that are new in C++23, such as
+  `std::println`. `cxx-standard = "c++23"` needs
+  [`cl` 19.52 or later](language-standards.md#toolchain-validation). The installed metadata is
   `modules\modules.json` in the directory that `%VCToolsInstallDir%` names.
 
 In each source, put the `#include`s of standard headers before these imports,

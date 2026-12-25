@@ -5281,7 +5281,7 @@ fn msvc_dialect_rejects_standards_without_stable_flag() {
             &["src/main.cc"],
             &[],
             LanguageStandardSettings {
-                cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx23)),
+                cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx26)),
                 ..Default::default()
             },
         )],
@@ -5298,7 +5298,7 @@ fn msvc_dialect_rejects_standards_without_stable_flag() {
     assert_matches!(
         bg.standard_violations[0].error,
         PlannedStandardError::StandardUnsupportedOnMsvcDialect {
-            standard: "c++23",
+            standard: "c++26",
             ..
         }
     );
@@ -5312,7 +5312,7 @@ fn msvc_dialect_rejects_standards_without_stable_flag() {
             standard,
             ..
         }) => {
-            assert_eq!(standard, "c++23");
+            assert_eq!(standard, "c++26");
         }
         other => panic!("expected StandardUnsupportedOnMsvcDialect, got {other}"),
     }
@@ -5498,6 +5498,63 @@ fn gnu_extensions_if_available_spells_gnu_only_where_the_dialect_has_it() {
         flags(Dialect::Msvc),
         ("/std:c++17".to_owned(), "/std:c11".to_owned())
     );
+}
+
+/// Clang reads the database and does not know the flag `cl` needs.
+#[test]
+fn the_database_spells_msvc_cxx23_for_clang() {
+    use cabin_core::{
+        CompilerKind, CxxStandard, LanguageStandardSettings, StandardDeclaration,
+        parse_cxx_version_output,
+    };
+    let package = Package::new(
+        pkg_name("demo"),
+        version(),
+        vec![target_with_language(
+            "app",
+            TargetKind::Executable,
+            &["main.cc"],
+            &[],
+            LanguageStandardSettings {
+                cxx_standard: Some(StandardDeclaration::Declared(CxxStandard::Cxx23)),
+                ..Default::default()
+            },
+        )],
+        Vec::new(),
+    )
+    .unwrap();
+    let graph = single_package_graph(package, "/abs/proj");
+    let bg = plan_with_standards(&graph, Dialect::Msvc).unwrap();
+    let built = cabin_driver::compile_argv(Dialect::Msvc, compile_for(&bg, "/main.cc")).unwrap();
+    let mut recorded = bg.compile_commands[0].arguments.clone();
+    assert!(
+        recorded.contains(&"/std:c++23preview".to_owned()),
+        "{recorded:?}"
+    );
+    for word in &mut recorded {
+        if word == "/std:c++23preview" {
+            "/std:c++23".clone_into(word);
+        }
+    }
+    assert_eq!(recorded, built);
+
+    // The other compilers of this dialect only warn about the flag.
+    let toolchain = toolchain();
+    for (kind, version, refused) in [
+        (CompilerKind::Msvc, "19.52.36530", 0),
+        (CompilerKind::Msvc, "19.51.36248", 1),
+        (CompilerKind::ClangCl, "23.1.7", 1),
+    ] {
+        let identity = cabin_core::CompilerIdentity {
+            kind,
+            ..parse_cxx_version_output(&format!("clang version {version}"))
+        };
+        let mut req = plan_request(&graph, &toolchain, "/abs/build");
+        req.dialect = Dialect::Msvc;
+        req.cxx_identity = Some(&identity);
+        let planned = plan(&req).unwrap();
+        assert_eq!(planned.standard_violations.len(), refused, "{identity:?}");
+    }
 }
 
 #[test]
@@ -8803,8 +8860,8 @@ fn msvc_links_the_object_of_each_header_unit_and_gets_the_file_of_a_system_heade
     app.header_units
         .insert("b=1.cc".into(), vec!["@system/none.h".into()]);
     assert_matches!(build(&app, "/abs/build"), Err(BuildError::HeaderUnitMissing { header, .. }) if header == "none.h");
-    // cl has no flag for C++23, which the plan reports for each source.
-    app.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx23));
+    // cl has no flag for C++26, which the plan reports for each source.
+    app.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx26));
     let refused = build(&app, "/abs/build").unwrap();
     assert_eq!(refused.standard_violations.len(), 2);
 }

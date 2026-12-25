@@ -4,13 +4,15 @@
 
 use crate::compiler::identity::CompilerVersion;
 
+/// The first dotted number on a line that names the vendor. The word
+/// before it depends on the language of the tool.
 pub(super) fn parse_version(lines: &[&str]) -> Option<CompilerVersion> {
-    let joined = lines.join(" ");
-    let lower = joined.to_ascii_lowercase();
-    let idx = lower.find("version ")?;
-    let after = &joined[idx + "version ".len()..];
-    let token = after.split_whitespace().next().unwrap_or("");
-    CompilerVersion::parse(token)
+    lines
+        .iter()
+        .filter(|line| line.contains("Microsoft"))
+        .flat_map(|line| line.split_whitespace())
+        .filter(|word| word.contains('.'))
+        .find_map(CompilerVersion::parse)
 }
 
 /// The triple named by the `cl.exe` banner's trailing architecture
