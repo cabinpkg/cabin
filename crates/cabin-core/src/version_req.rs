@@ -1,10 +1,15 @@
-//! Lenient `SemVer` version-requirement parsing.
+//! Lenient `SemVer` version-requirement parsing, and the versions that a
+//! requirement's comparators allow.
 //!
 //! `semver::VersionReq` only accepts comma-separated comparator
 //! lists.  Cabin manifests and index entries follow the
 //! npm-flavored form where space and comma are both accepted.
 
 use vstd::prelude::*;
+
+#[verus_verify]
+mod span;
+pub use span::{Edge, Span};
 
 /// Parse `raw` as a `SemVer` requirement, accepting either comma-
 /// or space-separated comparator lists.  Bare operators (`>= 1.2`)
@@ -52,6 +57,28 @@ pub(crate) fn normalize(input: &str) -> String {
         i += 1;
     }
     comparators.join(", ")
+}
+
+/// The versions `comparator` allows.  This is exact for releases only: the
+/// span may hold pre-releases that `comparator` does not match.  `None`
+/// when `semver`, whose operators may grow, adds one that Cabin does not
+/// know.
+#[must_use]
+pub fn allowed(comparator: &semver::Comparator) -> Option<Span> {
+    let op = match comparator.op {
+        semver::Op::Exact | semver::Op::Wildcard => span::Operator::Exact,
+        semver::Op::Greater => span::Operator::Greater,
+        semver::Op::GreaterEq => span::Operator::GreaterEq,
+        semver::Op::Less => span::Operator::Less,
+        semver::Op::LessEq => span::Operator::LessEq,
+        semver::Op::Tilde => span::Operator::Tilde,
+        semver::Op::Caret => span::Operator::Caret,
+        _ => return None,
+    };
+    // The parser gives only a full version a pre-release tag, as `span` asks.
+    let tagged = !comparator.pre.is_empty();
+    let (major, minor, patch) = (comparator.major, comparator.minor, comparator.patch);
+    Some(span::span(op, major, minor, patch, tagged))
 }
 
 verus! {

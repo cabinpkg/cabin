@@ -1,5 +1,7 @@
 //! Bind the protected source files to whole-crate Verus results. The
 //! comparison only looks backwards at modules already protected on the base.
+//! Such a module may move with its file name to a place of its own, in any
+//! crate, if it is protected there and keeps its functions.
 
 use std::fs;
 use std::path::Path;
@@ -84,6 +86,21 @@ fn require(required: &[String], present: &[String], problem: &str) -> Result<()>
     Ok(())
 }
 
+fn distinct(names: &[String], problem: &str) -> Result<()> {
+    if let Some(name) = coverage::repeated(names) {
+        anyhow::bail!("{problem}: `{name}`");
+    }
+    Ok(())
+}
+
+fn rust_path(name: &str) -> String {
+    name.replace('-', "_").replace('/', "::")
+}
+
+fn source(name: &str) -> String {
+    format!("crates/{}.rs", name.replacen('/', "/src/", 1))
+}
+
 // Cargo selects the actual root. A stale src/lib.rs may still exist when
 // a manifest changes the target path.
 fn crate_root<'a>(metadata: &'a Value, dir: &str) -> Result<&'a Path> {
@@ -135,6 +152,7 @@ fn crate_root<'a>(metadata: &'a Value, dir: &str) -> Result<&'a Path> {
 pub fn required(root: &Path, metadata: &Value, base: Option<&str>) -> Result<Vec<String>> {
     let guarded = modules(&fs::read_to_string(root.join(MANIFEST))?)?;
     ensure!(!guarded.is_empty(), "no guarded verification modules");
+    distinct(&guarded, "module guarded twice")?;
     let mut required = Vec::new();
     for name in &guarded {
         let (dir, path) = name.split_once('/').context("expected crate/module")?;
@@ -150,23 +168,34 @@ pub fn required(root: &Path, metadata: &Value, base: Option<&str>) -> Result<Vec
                 file = parent.join("mod.rs");
             }
         }
-        let module = name.replace('-', "_").replace('/', "::");
         let source = fs::read_to_string(&file)
             .with_context(|| format!("expected guarded leaf {}", file.display()))?;
-        let current = items::functions(&module, &source)
+        let current = items::functions(&rust_path(name), &source)
             .with_context(|| format!("check {}", file.display()))?;
         required.extend(current);
     }
     if let Some(base) = base {
         let blob = |path: &str| git(root, &["cat-file", "blob", &format!("{base}:{path}")]);
         let previous = modules(&blob(MANIFEST)?)?;
-        require(&previous, &guarded, "removed verification guard")?;
-        for name in previous {
-            let (dir, path) = name.split_once('/').context("expected crate/module")?;
-            let old = blob(&format!("crates/{dir}/src/{path}.rs"))?;
-            let module = name.replace('-', "_").replace('/', "::");
+        // Propose where each module is now. A copy beside the original is no
+        // move. `coverage` decides whether each has a guarded place of its own.
+        let places = previous
+            .iter()
+            .map(|name| {
+                let file = Path::new(name).file_name();
+                guarded
+                    .iter()
+                    .filter(|_| !guarded.contains(name) && !root.join(source(name)).exists())
+                    .find(|new| !previous.contains(new) && Path::new(new).file_name() == file)
+                    .unwrap_or(name)
+                    .clone()
+            })
+            .collect::<Vec<_>>();
+        require(&places, &guarded, "removed verification guard")?;
+        distinct(&places, "two guarded modules moved to one place")?;
+        for (name, place) in previous.iter().zip(&places) {
             require(
-                &items::functions(&module, &old)?,
+                &items::functions(&rust_path(place), &blob(&source(name))?)?,
                 &required,
                 "lost guarded function",
             )?;
@@ -250,30 +279,95 @@ mod tests {
     use super::*;
     use assert_fs::prelude::*;
 
+    // Isolate the fixture from the caller's Git hooks, identity and signing.
+    fn fixture(root: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_TEMPLATE_DIR")
+            .env_remove("GIT_CONFIG_COUNT")
+            .env("GIT_CONFIG_GLOBAL", root.join("absent"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "cabin test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+            .env("GIT_COMMITTER_NAME", "cabin test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn metadata(root: &Path) -> Value {
+        serde_json::json!({
+            "workspace_root": root,
+            "packages": [{
+                "manifest_path": root.join("crates/a/Cargo.toml"),
+                "targets": [{"name":"a", "kind":["lib"], "src_path":root.join("crates/a/src/lib.rs")}],
+                "metadata": {"verus": {"verify": true}}
+            }]
+        })
+    }
+
+    #[test]
+    fn a_guarded_module_may_move_to_a_place_of_its_own() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let write = |path: &str, text: &str| root.child(path).write_str(text).unwrap();
+        let guard = |list: &str| {
+            write(
+                MANIFEST,
+                &format!("[package.metadata]\nguarded-modules = [{list}]"),
+            );
+        };
+        let remove = |path: &str| fs::remove_file(root.join(path)).unwrap();
+        let one = "verus! { fn one() -> u8 returns 1 { 1 } }";
+        let both = format!("{one}verus! {{ fn two() -> u8 returns 2 {{ 2 }} }}");
+        write("crates/a/src/lib.rs", "mod x; mod y; mod z;");
+        for module in ["x", "y", "z"] {
+            write(
+                &format!("crates/a/src/{module}.rs"),
+                "#[verus_verify] mod leaf; #[verus_verify] mod other;",
+            );
+            write(&format!("crates/a/src/{module}/leaf.rs"), &both);
+            write(&format!("crates/a/src/{module}/other.rs"), &both);
+        }
+        guard("'a/x/leaf', 'a/y/leaf'");
+        fixture(&root, &["init", "-q", "-b", "main", "."]);
+        fixture(&root, &["add", "."]);
+        fixture(&root, &["commit", "-qm", "test: guard two modules"]);
+        let base = fixture(&root, &["rev-parse", "HEAD"]);
+        let check =
+            || required(&root, &metadata(&root), Some(&base)).map_err(|error| error.to_string());
+
+        guard("'a/x/leaf', 'a/y/leaf', 'a/x/leaf'");
+        assert!(check().unwrap_err().contains("twice: `a/x/leaf`"));
+        // A copy, a removal, a move, a move that loses a function, and two
+        // modules in one place.
+        guard("'a/y/leaf', 'a/z/leaf'");
+        assert!(check().unwrap_err().contains("guard: `a/x/leaf`"));
+        remove("crates/a/src/x/leaf.rs");
+        guard("'a/y/leaf', 'a/z/other'");
+        assert!(check().unwrap_err().contains("guard: `a/x/leaf`"));
+        guard("'a/y/leaf', 'a/z/leaf'");
+        assert_eq!(
+            check().unwrap()[2..],
+            ["a::z::leaf::one", "a::z::leaf::two"]
+        );
+        write("crates/a/src/z/leaf.rs", one);
+        assert!(check().unwrap_err().contains("function: `a::z::leaf::two`"));
+        write("crates/a/src/z/leaf.rs", &both);
+        remove("crates/a/src/y/leaf.rs");
+        guard("'a/z/leaf'");
+        assert!(check().unwrap_err().contains("one place: `a/z/leaf`"));
+    }
+
     #[test]
     fn checked_tree_is_compared_with_the_event_base_even_after_an_intermediate_commit() {
         let root = assert_fs::TempDir::new().unwrap();
-        // Isolate the fixture from the caller's Git hooks, identity and signing.
-        let fixture = |args: &[&str]| {
-            let out = Command::new("git")
-                .args(args)
-                .current_dir(root.path())
-                .env_remove("GIT_DIR")
-                .env_remove("GIT_WORK_TREE")
-                .env_remove("GIT_INDEX_FILE")
-                .env_remove("GIT_TEMPLATE_DIR")
-                .env_remove("GIT_CONFIG_COUNT")
-                .env("GIT_CONFIG_GLOBAL", root.join("absent"))
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_AUTHOR_NAME", "cabin test")
-                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-                .env("GIT_COMMITTER_NAME", "cabin test")
-                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{args:?}: {out:?}");
-            String::from_utf8(out.stdout).unwrap().trim().to_owned()
-        };
+        let fixture = |args: &[&str]| fixture(&root, args);
         fixture(&["init", "-q", "-b", "main", "."]);
         assert!(local_base(&root).is_none());
         root.child(MANIFEST)
@@ -308,14 +402,7 @@ guarded-modules = ['a/leaf']",
         assert!(event_base(&root, "1".repeat(40), &head).is_err());
         let base = event_base(&root, base, &head).unwrap();
         let base = Some(base.as_str());
-        let metadata = serde_json::json!({
-            "workspace_root": root.path(),
-            "packages": [{
-                "manifest_path": root.join("crates/a/Cargo.toml"),
-                "targets": [{"name":"a", "kind":["lib"], "src_path":root.join("crates/a/src/lib.rs")}],
-                "metadata": {"verus": {"verify": true}}
-            }]
-        });
+        let metadata = metadata(&root);
         assert_eq!(required(&root, &metadata, None).unwrap(), ["a::leaf::one"]);
         let err = required(&root, &metadata, base).unwrap_err();
         assert!(err.to_string().contains("a::leaf::two"), "{err}");

@@ -2,17 +2,17 @@
 //!
 //! `means` gives the meaning of each operator for release versions, by
 //! component, and Verus proves that [`span`] agrees with it on every one.
-//! What a span holds of pre-releases and builds, and the library's ranges,
-//! are for [`super`].
+//! What a span holds of pre-releases and builds is for its users: the
+//! resolver's ranges and the bounds given to pkg-config.
 
-use cabin_core::version_req::caret_upper_bound;
+use super::caret_upper_bound;
 use vstd::prelude::*;
 
 verus! {
 
 /// A comparator's operator.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Operator {
+pub(crate) enum Operator {
     /// `=`, and `*` in a component's place.
     Exact,
     Greater,
@@ -25,7 +25,7 @@ pub(super) enum Operator {
 
 /// A bound, by major, minor and patch.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Edge {
+pub enum Edge {
     /// This release.
     Release(u64, u64, u64),
     /// The version the comparator names, its pre-release tag included.
@@ -37,7 +37,7 @@ pub(super) enum Edge {
 /// The versions from `Between`'s and `From`'s first edge on, up to but
 /// without the second or `Below`'s.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Span {
+pub enum Span {
     All,
     Nothing,
     From(Edge),
@@ -47,16 +47,16 @@ pub(super) enum Span {
 
 /// A release version: major, minor and patch.
 #[cfg(verus_only)]
-pub(super) type Release = (u64, u64, u64);
+pub(crate) type Release = (u64, u64, u64);
 
-pub(super) open spec fn before(a: Release, b: Release) -> bool {
+pub(crate) open spec fn before(a: Release, b: Release) -> bool {
     a.0 < b.0 || a.0 == b.0 && (a.1 < b.1 || a.1 == b.1 && a.2 < b.2)
 }
 
 /// `release` is at or above `edge`, in the order of versions, where a
 /// release is above its own pre-releases. `tagged`: the comparator names a
 /// pre-release.
-pub(super) open spec fn reaches(edge: Edge, tagged: bool, release: Release) -> bool {
+pub(crate) open spec fn reaches(edge: Edge, tagged: bool, release: Release) -> bool {
     match edge {
         Edge::Release(major, minor, patch) => !before(release, (major, minor, patch)),
         Edge::Named(major, minor, patch) => !before(release, (major, minor, patch)),
@@ -68,7 +68,7 @@ pub(super) open spec fn reaches(edge: Edge, tagged: bool, release: Release) -> b
     }
 }
 
-pub(super) open spec fn holds(span: Span, tagged: bool, release: Release) -> bool {
+pub(crate) open spec fn holds(span: Span, tagged: bool, release: Release) -> bool {
     match span {
         Span::All => true,
         Span::Nothing => false,
@@ -79,14 +79,14 @@ pub(super) open spec fn holds(span: Span, tagged: bool, release: Release) -> boo
 }
 
 /// `release` has the components given: `1.2` means every `1.2.*`.
-pub(super) open spec fn has(major: u64, minor: Option<u64>, patch: Option<u64>, release: Release) -> bool {
+pub(crate) open spec fn has(major: u64, minor: Option<u64>, patch: Option<u64>, release: Release) -> bool {
     &&& release.0 == major
     &&& minor matches Some(minor) ==> release.1 == minor
     &&& minor is Some && patch is Some ==> release.2 == patch->Some_0
 }
 
 /// `release` is above every version with the components given.
-pub(super) open spec fn above(major: u64, minor: Option<u64>, patch: Option<u64>, release: Release) -> bool {
+pub(crate) open spec fn above(major: u64, minor: Option<u64>, patch: Option<u64>, release: Release) -> bool {
     ||| release.0 > major
     ||| release.0 == major && (minor matches Some(minor) && (release.1 > minor
         || release.1 == minor && (patch matches Some(patch) && release.2 > patch)))
@@ -95,7 +95,7 @@ pub(super) open spec fn above(major: u64, minor: Option<u64>, patch: Option<u64>
 /// What the documentation of `semver::Op` says a comparator means, for
 /// releases. `tagged`: it names a pre-release of its version, which that
 /// release is above.
-pub(super) open spec fn means(
+pub(crate) open spec fn means(
     op: Operator, major: u64, minor: Option<u64>, patch: Option<u64>, tagged: bool, release: Release,
 ) -> bool {
     let equal = has(major, minor, patch, release) && !tagged;
@@ -119,7 +119,7 @@ pub(super) open spec fn means(
 }
 
 /// `release` is at or above this edge, if there is one.
-pub(super) open spec fn past(edge: Option<Edge>, release: Release) -> bool {
+pub(crate) open spec fn past(edge: Option<Edge>, release: Release) -> bool {
     edge matches Some(edge) && reaches(edge, false, release)
 }
 
@@ -159,7 +159,7 @@ fn between(low: Edge, high: Option<Edge>) -> (span: Span)
 
 /// The span of a comparator, whose patch counts only behind a minor.
 /// `tagged`: it names a pre-release, which only a full version can.
-pub(super) fn span(op: Operator, major: u64, minor: Option<u64>, patch: Option<u64>, tagged: bool) -> (span: Span)
+pub(crate) fn span(op: Operator, major: u64, minor: Option<u64>, patch: Option<u64>, tagged: bool) -> (span: Span)
     requires tagged ==> minor is Some && patch is Some,
     ensures forall|release: Release| #[trigger] holds(span, tagged, release) == means(op, major, minor, patch, tagged, release),
 {
