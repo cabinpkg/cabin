@@ -284,3 +284,100 @@ deps = ["blas"]
         }
     }
 }
+
+/// Code built with `fp-contract = "off"` rounds a product before it adds
+/// to it, even where the compiler may use FMA instructions.  With `e` =
+/// 2^-27, `(1 + e) * (1 - e) - 1` is then 0, and -2^-54 when fused.  The
+/// second build allows contraction through the environment, which shows
+/// that the compiler does fuse this code once it may.  Without GNU
+/// extensions, GCC would not fuse C by default.
+#[test]
+fn fp_contract_off_rounds_each_product() {
+    require_c_and_cxx_build_tools();
+    #[cfg(target_arch = "x86_64")]
+    let fma =
+        std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma");
+    // Every 64-bit Arm CPU has FMA instructions, but the compiler that
+    // Windows on Arm runs in CI builds for x64.
+    #[cfg(not(target_arch = "x86_64"))]
+    let fma = cfg!(target_arch = "aarch64") && !cfg!(windows);
+    if !fma {
+        eprintln!("skipping: this CPU has no FMA instructions, or the compiler targets another");
+        return;
+    }
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    write(
+        dir,
+        "cabin.toml",
+        r#"[package]
+name = "demo"
+version = "0.1.0"
+c-standard = "c11"
+cxx-standard = "c++17"
+gnu-extensions = "if-available"
+
+[target.demo]
+type = "executable"
+sources = ["src/main.c", "src/fused.c", "src/fused.cc"]
+fp-contract = "off"
+
+[target.demo.instruction-sets]
+"src/fused.c" = ["avx2", "fma"]
+"src/fused.cc" = ["avx2", "fma"]
+"#,
+    );
+    write(
+        dir,
+        "src/main.c",
+        r#"#include <stdio.h>
+double c_mul_add(double, double, double);
+double cxx_mul_add(double, double, double);
+int main(void) {
+  double e = 1.0 / (1 << 27);
+  printf("C %s, C++ %s\n", c_mul_add(1 + e, 1 - e, -1) == 0 ? "rounded" : "fused",
+         cxx_mul_add(1 + e, 1 - e, -1) == 0 ? "rounded" : "fused");
+  return 0;
+}
+"#,
+    );
+    write(
+        dir,
+        "src/fused.c",
+        "double c_mul_add(double a, double b, double c) { return a * b + c; }\n",
+    );
+    write(
+        dir,
+        "src/fused.cc",
+        "extern \"C\" double cxx_mul_add(double a, double b, double c) { return a * b + c; }\n",
+    );
+    let clang_cl = (cfg!(windows) && command_exists("clang-cl")).then_some("clang-cl");
+    for compiler in std::iter::once(None).chain(clang_cl.map(Some)) {
+        let cabin_run = |contract: Option<&str>| {
+            let mut run = cabin();
+            run.args(["run", "--release", "--manifest-path"])
+                .arg(dir.join("cabin.toml"))
+                .arg("--build-dir")
+                .arg(dir.join(compiler.unwrap_or("build")));
+            if let Some(compiler) = compiler {
+                run.env("CC", compiler).env("CXX", compiler);
+            }
+            if let Some(flag) = contract {
+                run.env("CFLAGS", flag).env("CXXFLAGS", flag);
+            }
+            let output = run.assert().success();
+            String::from_utf8_lossy(&output.get_output().stdout).into_owned()
+        };
+        let ran = cabin_run(None);
+        assert!(ran.contains("C rounded, C++ rounded"), "{ran}");
+        let allowed = if compiler.is_some() {
+            "/clang:-ffp-contract=fast"
+        } else if cfg!(windows) {
+            "/fp:contract"
+        } else {
+            "-ffp-contract=fast"
+        };
+        let ran = cabin_run(Some(allowed));
+        assert!(ran.contains("C fused, C++ fused"), "{ran}");
+    }
+}
