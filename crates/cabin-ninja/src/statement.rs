@@ -682,9 +682,13 @@ proof fn lemma_read_implicit(action: LoweredAction, rest: Seq<char>)
     let end = from_order_only(action, rest);
     let tail = from_stamp(action, rest);
     lemma_stamp();
-    lemma_read_order_only(action, rest);
-    lemma_spelling_starts(stamp, spaced(implicit) + pad + end);
-    assert(tail =~= stamp + (spaced(implicit) + pad + end));
+    assert(end.len() > 0 && ends_list(end[0])) by {
+        lemma_read_order_only(action, rest);
+    }
+    assert(eat_whitespace(tail) == 0) by {
+        lemma_spelling_starts(stamp, spaced(implicit) + pad + end);
+        assert(tail =~= stamp + (spaced(implicit) + pad + end));
+    }
     lemma_token_pipe(tail);
     lemma_read_paths(stamp, implicit, pad, end);
     assert(from_pipe(action, rest).skip(2) =~= tail);
