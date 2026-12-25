@@ -37,61 +37,73 @@ if (results) {
 const total = nodesByHref.size;
 
 let query = new URLSearchParams(window.location.search).get("q")?.trim() ?? "";
-let docsSearch: DocsSearch | null = null;
+let docsSearch: DocsSearch;
 
 if (input instanceof HTMLInputElement) {
-    input.value = query;
-    input.addEventListener("input", debounce(handleInput, INPUT_DEBOUNCE_MS));
+    // Preserve edits made before the script arrived, including a cleared field.
+    input.defaultValue = query;
+}
+if (count) {
+    count.textContent = "Loading documentation search…";
 }
 
-// On non-results pages the header search is a plain GET form.  Here the page
-// owns the input, so suppress the navigation and search in place.
-if (form instanceof HTMLFormElement) {
-    form.addEventListener("submit", (event) => {
-        event.preventDefault();
-    });
-}
-
-updateTitle(query);
-
+// Until the index arrives the header search stays a plain GET form, which
+// also serves as the retry after a failure.
 fetchDocsIndex()
     .then((items) => {
         docsSearch = createDocsSearch(items);
-        render();
-    })
-    .catch((error: Error) => {
-        // Mirror the package /search failure path: the live search is dead, so
-        // clear the now-misleading browse list and announce the error through
-        // the aria-live empty-state region rather than the silent count line.
-        results?.replaceChildren();
-        if (count) {
-            count.textContent = "Unable to load the documentation index.";
+        input?.addEventListener(
+            "input",
+            debounce(handleInput, INPUT_DEBOUNCE_MS),
+        );
+        input?.addEventListener("keydown", (event) => {
+            // Finish replacing results before focus moves to a link.
+            if (event.key === "Tab") handleInput();
+        });
+        form?.addEventListener("submit", (event) => {
+            event.preventDefault();
+            applyQuery(currentQuery());
+        });
+        // A slow response can arrive while someone is already browsing.
+        if (results?.contains(document.activeElement)) {
+            if (count) {
+                count.textContent =
+                    "Browse all pages below or submit a search.";
+            }
+        } else {
+            applyQuery(currentQuery());
         }
-        if (emptyState && emptyMessage) {
-            emptyState.classList.remove("hidden");
-            emptyMessage.textContent = `Loading the docs index failed: ${error.message}`;
+    })
+    .catch(() => {
+        // Keep the static list for browsing.
+        if (count) {
+            count.textContent =
+                "Search is unavailable. Browse below or submit your search again.";
         }
     });
 
+function currentQuery() {
+    return input instanceof HTMLInputElement ? input.value.trim() : query;
+}
+
 function handleInput() {
-    if (!(input instanceof HTMLInputElement)) {
-        return;
-    }
-    applyQuery(input.value.trim());
+    // An edit that leaves the query unchanged, or one that a submit already
+    // applied, must not replace the results and announce them again.
+    const next = currentQuery();
+    if (next !== query) applyQuery(next);
 }
 
 function applyQuery(next: string) {
-    query = next;
-    history.replaceState(null, "", searchUrl(query));
-    if (input instanceof HTMLInputElement && input.value !== query) {
-        input.value = query;
+    if (next !== query) {
+        query = next;
+        history.replaceState(null, "", searchUrl(query));
     }
     updateTitle(query);
     render();
 }
 
 function render() {
-    if (!docsSearch || !results) {
+    if (!results) {
         return;
     }
 
