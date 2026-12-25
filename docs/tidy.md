@@ -189,11 +189,17 @@ The walk skips the same directories `cabin fmt` skips:
   `run-clang-tidy` command so the driver's own progress output appears.
 - `-vv` (or `-v -v`) additionally echoes the spawned tidy command line.
 
+## Dev dependencies
+
+Tests and examples are analyzed too, so the local path packages under `[dev-dependencies]` of the
+selected packages are loaded as `cabin test` loads them, whether or not a target uses them.  One
+that `cabin test` cannot load, such as one whose directory is missing, fails `cabin tidy` as well.
+
 ## Versioned dependencies
 
-`cabin tidy` does not run Cabin's artifact pipeline.  When a package in the selected closure has a
-versioned registry dependency (`dep = "1.2"`) in `[dependencies]`, Cabin refuses to plan a tidy run
-and surfaces a clear diagnostic:
+`cabin tidy` does not run Cabin's artifact pipeline.  When a package in the selected closure, a
+local dev dependency included, has a versioned registry dependency (`dep = "1.2"`) in
+`[dependencies]`, Cabin refuses to plan a tidy run and surfaces a clear diagnostic:
 
 ```text
 error: package `hello` declares versioned registry dependencies; `cabin tidy` does not run
@@ -201,4 +207,5 @@ the artifact pipeline, so registry-backed selections are not supported
 ```
 
 `cabin build` and `cabin fetch` can still materialize those dependencies for build workflows, but
-they do not make a registry-backed selection usable with `cabin tidy`.
+they do not make a registry-backed selection usable with `cabin tidy`.  A versioned entry in the
+`[dev-dependencies]` of a selected package is an error only when a test or example uses it.
