@@ -18,7 +18,7 @@
 use base64ct::{Base64UrlUnpadded, Encoding as _};
 use rsa::pkcs1v15::{Signature, VerifyingKey};
 use rsa::signature::Verifier as _;
-use rsa::{BoxedUint, RsaPublicKey};
+use rsa::{BoxedUint, PublicKey};
 use serde::Deserialize;
 use sha2::Sha256;
 
@@ -391,7 +391,7 @@ fn verifying_key(jwk: &Jwk) -> Result<VerifyingKey<Sha256>, VerifyError> {
     };
     let n = BoxedUint::from_be_slice_vartime(&component(&jwk.n)?);
     let e = BoxedUint::from_be_slice_vartime(&component(&jwk.e)?);
-    let key = RsaPublicKey::new(n, e).map_err(|_| VerifyError::Key)?;
+    let key = PublicKey::new(n, e).map_err(|_| VerifyError::Key)?;
     Ok(VerifyingKey::new(key))
 }
 
@@ -603,7 +603,7 @@ mod tests {
     use super::*;
     use crate::test_db::migrated_connection;
     use crate::{auth, sql};
-    use rsa::RsaPrivateKey;
+    use rsa::PrivateKey;
     use rsa::pkcs1v15::SigningKey;
     use rsa::signature::{SignatureEncoding as _, Signer as _};
     use rsa::traits::PublicKeyParts as _;
@@ -639,8 +639,8 @@ mod tests {
     fn generate_key(kid: &str, seed: u8) -> TestKey {
         use rand::SeedableRng as _;
         let mut rng = rand::rngs::ChaCha8Rng::from_seed([seed; 32]);
-        let private = RsaPrivateKey::new(&mut rng, 2048).expect("keygen");
-        let public = RsaPublicKey::from(&private);
+        let private = PrivateKey::new(&mut rng, 2048).expect("keygen");
+        let public = PublicKey::from(&private);
         // JWK carries minimal big-endian bytes; BoxedUint pads to limb
         // precision, so strip the leading zeros it adds.
         let minimal = |bytes: &[u8]| {
