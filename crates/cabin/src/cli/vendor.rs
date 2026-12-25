@@ -57,6 +57,16 @@ pub(crate) struct VendorArgs {
     #[arg(long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
+    /// Also vendor what the project of this cabin.toml needs, by its
+    /// own lockfile and config.  Repeat the flag for more projects.
+    /// The lock, index, cache, and selection flags apply to each.
+    #[arg(
+        long,
+        value_name = "PATH",
+        conflicts_with_all = ["package", "exclude", "features"]
+    )]
+    pub sync: Vec<PathBuf>,
+
     /// Path to a directory containing the local JSON package index.
     /// Overrides the `[registry]` config setting and the default
     /// registry.  Mutually exclusive with `--index-url`.
@@ -116,8 +126,8 @@ pub(crate) struct VendorArgs {
 }
 
 /// Run `cabin vendor`: resolve the selected external registry
-/// dependency closure, fetch its archives into the artifact
-/// cache, then materialize a deterministic file-registry
+/// dependency closure of each project, fetch the archives into the
+/// artifact cache, then materialize one deterministic file-registry
 /// directory.
 pub(crate) fn vendor(
     args: &VendorArgs,
@@ -126,27 +136,79 @@ pub(crate) fn vendor(
     let manifest_path = resolve_invocation_manifest(args.manifest_path.as_deref())?;
     // Read before the workspace load: `CABIN_NET_OFFLINE` is validated
     // by reading it, and a malformed value must fail ahead of any
-    // manifest diagnosis - and ahead of the empty-plan arm below,
-    // which returns before ever reaching the artifact pipeline.
+    // manifest diagnosis - and for a project with nothing to vendor,
+    // which never reaches the artifact pipeline.
     let offline = crate::cli::config::effective_offline(args.offline)?;
+    let mut projects = vec![manifest_path];
+    for synced in &args.sync {
+        projects.push(resolve_invocation_manifest(Some(synced))?);
+    }
+    let mut entries = Vec::new();
+    for project in &projects {
+        let found = vendor_entries(args, project, offline, reporter);
+        entries.extend(if args.sync.is_empty() {
+            found?
+        } else {
+            found.map_err(|error| in_project(project, error, reporter))?
+        });
+    }
+
+    // An empty plan still writes the file-registry skeleton and the
+    // summary, so a follow-up `cabin build --offline --index-path
+    // ./vendor` has a valid target.
+    let plan = VendorPlan::new(entries).map_err(vendor_error)?;
+    let report = vendor_materialize(
+        &plan,
+        &resolve_vendor_dir(args, &projects[0])?,
+        &VendorOptions {
+            frozen: args.frozen,
+            explicit_vendor_dir: args.path.is_some(),
+        },
+    )
+    .map_err(vendor_error)?;
+    emit_vendor_summary(&report, reporter);
+    Ok(())
+}
+
+/// `error`, with the project it is about.  A typed diagnostic is shown
+/// without the context around it, so a line before it names the project.
+fn in_project(
+    manifest_path: &std::path::Path,
+    error: anyhow::Error,
+    reporter: crate::cli::term_verbosity::Reporter,
+) -> anyhow::Error {
+    let what = format!("failed to vendor what `{}` needs", manifest_path.display());
+    if crate::error_rendering::shows_only_a_diagnostic(&error) {
+        reporter.warning(format_args!("{what}"));
+    }
+    error.context(what)
+}
+
+/// Resolve and fetch what the project at `manifest_path` needs, and
+/// pair each package with its index entry.
+fn vendor_entries(
+    args: &VendorArgs,
+    manifest_path: &std::path::Path,
+    offline: bool,
+    reporter: crate::cli::term_verbosity::Reporter,
+) -> Result<Vec<VendorEntry>> {
     let crate::cli::workspace_prep::WorkspacePrep {
         effective_config,
         active_patches,
         graph: initial_graph,
         ..
-    } = crate::cli::workspace_prep::load_workspace_and_patches(&manifest_path, args.no_patches)?;
+    } = crate::cli::workspace_prep::load_workspace_and_patches(manifest_path, args.no_patches)?;
     let patched_names = active_patches.owned_patched_names();
 
     // The seed scopes the index requirement to the user's chosen
     // packages, exactly like `cabin fetch` does, and validates local
-    // claims, including activated patch forks', before the
-    // empty-plan arm below can short-circuit without ever reaching
-    // the artifact pipeline.
+    // claims, including activated patch forks', even when nothing is
+    // versioned and the artifact pipeline is never reached.
     let workspace_selection = build_workspace_selection(&args.workspace_selection);
     let selection_request =
         build_selection_request(&args.features, args.all_features, args.no_default_features);
     let (initial_graph, dev_for) = super::workspace_prep::probe_workspace(
-        &manifest_path,
+        manifest_path,
         initial_graph,
         &workspace_selection,
         &active_patches.workspace_sources(),
@@ -160,29 +222,15 @@ pub(crate) fn vendor(
         active_patches: &active_patches,
         dev_for: &dev_for,
     })?;
-    let has_versioned = seed.has_versioned_deps();
-
-    let vendor_dir = resolve_vendor_dir(args, &manifest_path)?;
-    let options = VendorOptions {
-        frozen: args.frozen,
-        explicit_vendor_dir: args.path.is_some(),
-    };
-
-    if !has_versioned {
+    if !seed.has_versioned_deps() {
         enforce_locked_patch_state(
-            &manifest_path,
+            manifest_path,
             &LockPolicy::from_flags(args.locked, args.frozen),
             &active_patches,
             &effective_config.source_replacements,
             args.no_patches,
         )?;
-        // Empty plan: still write the file-registry skeleton
-        // and the summary so a follow-up `cabin build
-        // --offline --index-path ./vendor` has a valid target.
-        let plan = VendorPlan::default();
-        let report = vendor_materialize(&plan, &vendor_dir, &options).map_err(vendor_error)?;
-        emit_vendor_summary(&report, reporter);
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     let resolved_index_source = crate::cli::config::resolve_index_source(
@@ -205,7 +253,7 @@ pub(crate) fn vendor(
     )?;
 
     let pipeline = run_artifact_pipeline(&ArtifactPipelineRequest {
-        manifest_path: &manifest_path,
+        manifest_path,
         initial_graph: &initial_graph,
         index_source: &inputs.index_source,
         index_user_chosen: inputs.index_user_chosen,
@@ -230,10 +278,7 @@ pub(crate) fn vendor(
         candidates: None,
     })?;
 
-    let plan = build_vendor_plan(&pipeline)?;
-    let report = vendor_materialize(&plan, &vendor_dir, &options).map_err(vendor_error)?;
-    emit_vendor_summary(&report, reporter);
-    Ok(())
+    pair_with_index_entries(&pipeline)
 }
 
 fn resolve_vendor_dir(args: &VendorArgs, manifest_path: &std::path::Path) -> Result<PathBuf> {
@@ -257,10 +302,9 @@ fn vendor_error(err: cabin_vendor::VendorError) -> anyhow::Error {
     }
 }
 
-/// Build a [`VendorPlan`] that pairs each fetched package's verified
-/// archive in the cache with its version's entry in the index document
-/// the pipeline resolved it from.
-fn build_vendor_plan(pipeline: &ArtifactPipeline) -> Result<VendorPlan> {
+/// Pair each fetched package's verified archive in the cache with its
+/// version's entry in the index document the pipeline resolved it from.
+fn pair_with_index_entries(pipeline: &ArtifactPipeline) -> Result<Vec<VendorEntry>> {
     let mut entries: Vec<VendorEntry> = Vec::with_capacity(pipeline.fetched.len());
     for pkg in &pipeline.fetched {
         let mut document: serde_json::Value = serde_json::from_str(&pipeline.documents[&pkg.name])
@@ -291,7 +335,7 @@ fn build_vendor_plan(pipeline: &ArtifactPipeline) -> Result<VendorPlan> {
             license,
         });
     }
-    VendorPlan::new(entries).map_err(|err| anyhow::anyhow!(err.to_string()))
+    Ok(entries)
 }
 
 fn emit_vendor_summary(

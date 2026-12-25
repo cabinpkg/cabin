@@ -91,6 +91,40 @@ pub struct VendorEntry {
     pub license: cabin_core::LicenseExpression,
 }
 
+impl VendorEntry {
+    /// The version's entry in the vendored index: the source's entry
+    /// verbatim, but with its revision axis reduced to exactly the
+    /// vendored revision (a vendor directory reproduces the pinned
+    /// revision; other revisions' artifacts are not there) and that
+    /// revision's `source.path` pointing at `relative`.
+    fn vendored_metadata(&self, relative: &str) -> Result<serde_json::Value, VendorError> {
+        let mut value = self.index_entry.clone();
+        rewrite_vendored_revision(
+            &mut value,
+            self.checksum.revision_id(),
+            relative,
+            self.license.as_str(),
+            &self.name,
+            &self.version,
+        )?;
+        Ok(value)
+    }
+}
+
+/// The fields of a version's index entry that resolution reads, which a
+/// revision's own `resolution` replaces.  Honest indexes agree on them
+/// for one archive.  They may differ in the others, which describe the
+/// current revision, are not in every registry, or, like the publish
+/// time and a yank, are the registry's own.
+const RESOLUTION_FIELDS: [&str; 6] = [
+    "dependencies",
+    "build-dependencies",
+    "build-script",
+    "features",
+    "standards",
+    "links",
+];
+
 /// A recipe's upstream archive to copy into the vendor directory.
 #[derive(Debug, Clone)]
 pub struct VendorUpstream {
@@ -113,13 +147,21 @@ impl VendorPlan {
     /// Construct a plan from a list of entries, sorting by
     /// `(name, version)` ascending so the plan's iteration
     /// order matches the deterministic `cabin metadata` /
-    /// lockfile order.  Duplicate `(name, version)` pairs are
-    /// rejected: a single vendor invocation must not write the
-    /// same package version twice.
+    /// lockfile order.  Projects that share a vendor directory may
+    /// list the same package more than once: the first entry is kept,
+    /// and is yanked if any of them is.
+    ///
+    /// Outside Verus: the order of `semver::Version` and the equality
+    /// of JSON values have no specification.  This assumes that the
+    /// sort puts equal versions side by side and that the comparison
+    /// finds a difference; `plan_holds_one_entry_per_version` covers
+    /// both.
     ///
     /// # Errors
-    /// Returns [`VendorError::DuplicateEntry`] if two entries
-    /// share the same `(name, version)` pair.
+    /// Returns [`VendorError::ConflictingRevisions`] if two entries
+    /// share a `(name, version)` pair but not the checksum, and
+    /// [`VendorError::ConflictingMetadata`] if they would not resolve
+    /// alike: the directory holds one of each per version.
     pub fn new(mut entries: Vec<VendorEntry>) -> Result<Self, VendorError> {
         entries.sort_by(|a, b| {
             a.name
@@ -127,15 +169,39 @@ impl VendorPlan {
                 .cmp(b.name.as_str())
                 .then_with(|| a.version.cmp(&b.version))
         });
-        for window in entries.windows(2) {
-            if window[0].name == window[1].name && window[0].version == window[1].version {
-                return Err(VendorError::DuplicateEntry {
-                    name: window[0].name.as_str().to_owned(),
-                    version: window[0].version.to_string(),
+        let mut plan: Vec<VendorEntry> = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let Some(kept) = plan
+                .last_mut()
+                .filter(|kept| kept.name == entry.name && kept.version == entry.version)
+            else {
+                plan.push(entry);
+                continue;
+            };
+            if kept.checksum != entry.checksum {
+                return Err(VendorError::ConflictingRevisions {
+                    name: entry.name.as_str().to_owned(),
+                    version: entry.version.to_string(),
+                    first: kept.checksum.clone(),
+                    second: entry.checksum,
                 });
             }
+            let (first, second) = (kept.vendored_metadata("")?, entry.vendored_metadata("")?);
+            if let Some(field) = RESOLUTION_FIELDS
+                .into_iter()
+                .find(|field| first.get(field) != second.get(field))
+            {
+                return Err(VendorError::ConflictingMetadata {
+                    name: entry.name.as_str().to_owned(),
+                    version: entry.version.to_string(),
+                    field,
+                });
+            }
+            if entry.index_entry["yanked"] == true {
+                kept.index_entry["yanked"] = true.into();
+            }
         }
-        Ok(Self { entries })
+        Ok(Self { entries: plan })
     }
 
     /// Iterate entries in deterministic order.
@@ -326,22 +392,10 @@ pub fn materialize(
             )?;
             copy_upstream(&vendor_dir, entry)?;
 
-            // Build the per-version JSON: copy the source's entry
-            // verbatim, then reduce its revision axis to exactly the
-            // vendored revision (a vendor directory reproduces the
-            // pinned revision; other revisions' artifacts are not
-            // here) and point that revision's `source.path` at the
-            // vendor-relative artifact path.
-            let mut version_value = entry.index_entry.clone();
-            rewrite_vendored_revision(
-                &mut version_value,
-                revision,
-                &artifact_relative,
-                entry.license.as_str(),
-                &entry.name,
-                &entry.version,
-            )?;
-            version_entries.insert(entry.version.to_string(), version_value);
+            version_entries.insert(
+                entry.version.to_string(),
+                entry.vendored_metadata(&artifact_relative)?,
+            );
 
             outcomes.push(VendorOutcomeEntry {
                 // Reuse the group key: every entry in this group has
@@ -486,9 +540,27 @@ pub struct VendorSummaryEntry {
 /// substrings.
 #[derive(Debug, Error)]
 pub enum VendorError {
-    /// The plan listed the same `(name, version)` pair twice.
-    #[error("vendor plan duplicates package `{name}` version `{version}`")]
-    DuplicateEntry { name: String, version: String },
+    /// Two entries of the plan are different packaging revisions of one
+    /// version.
+    #[error(
+        "the projects need two packaging revisions of `{name} {version}`, `{first}` and `{second}`, and a vendor directory holds one per version; if both come from one index, `cabin update` in each project selects the current one, otherwise vendor the projects into separate directories"
+    )]
+    ConflictingRevisions {
+        name: String,
+        version: String,
+        first: cabin_core::Checksum,
+        second: cabin_core::Checksum,
+    },
+
+    /// Two indexes describe the same archive in different ways.
+    #[error(
+        "the indexes of the projects disagree about the `{field}` of `{name} {version}`, whose archive is the same in both; name one index for all projects with `--index-path` or `--index-url`, or vendor the projects into separate directories"
+    )]
+    ConflictingMetadata {
+        name: String,
+        version: String,
+        field: &'static str,
+    },
 
     /// The on-disk archive's SHA-256 did not match the plan's
     /// recorded checksum.  The destination is left untouched.
@@ -742,14 +814,7 @@ fn rewrite_vendored_revision(
         .as_object_mut()
         .and_then(|rev| rev.shift_remove("resolution"))
     {
-        for field in [
-            "dependencies",
-            "build-dependencies",
-            "build-script",
-            "features",
-            "standards",
-            "links",
-        ] {
+        for field in RESOLUTION_FIELDS {
             match resolution.get(field) {
                 Some(value) => obj.insert(field.to_owned(), value.clone()),
                 None => obj.shift_remove(field),
@@ -1024,21 +1089,45 @@ mod tests {
     }
 
     #[test]
-    fn plan_rejects_duplicate_name_version_pairs() {
+    fn plan_holds_one_entry_per_version() {
         let dir = assert_fs::TempDir::new().unwrap();
         let (a, c) = write_archive(&dir, "fmt", "10.2.1", b"a");
-        let err = VendorPlan::new(vec![
-            entry("fmt", "10.2.1", a.clone(), &c),
-            entry("fmt", "10.2.1", a, &c),
-        ])
-        .unwrap_err();
-        match err {
-            VendorError::DuplicateEntry { name, version } => {
-                assert_eq!(name, "fmt");
-                assert_eq!(version, "10.2.1");
-            }
-            other => panic!("expected DuplicateEntry, got {other:?}"),
-        }
+        let first = entry("fmt", "10.2.1", a, &c);
+        let revision = rev(&c);
+        let (gtest, gtest_sum) = write_archive(&dir, "gtest", "1.0.0", b"g");
+        let and = |other: VendorEntry| {
+            let between = entry("gtest", "1.0.0", gtest.clone(), &gtest_sum);
+            VendorPlan::new(vec![first.clone(), between, other])
+        };
+        // An honest mirror: another path and publish time, one more
+        // revision, fields only it lists, and a yank the first has not
+        // seen.
+        let mut mirrored = first.clone();
+        mirrored.index_entry["yanked"] = true.into();
+        mirrored.index_entry["upstream"] = serde_json::json!({ "url": "https://example.com" });
+        mirrored.index_entry["language"] = serde_json::json!({ "cxx-standard": "c++20" });
+        mirrored.index_entry["dev-dependencies"] = serde_json::json!({ "gtest": "*" });
+        let revisions = &mut mirrored.index_entry["revisions"];
+        revisions[revision]["source"]["path"] = "elsewhere.zip".into();
+        revisions[revision]["published-at"] = "2026-02-01T00:00:00Z".into();
+        revisions["bbbbbbbbbbbbbbbb"] = revisions[revision].clone();
+        let plan = and(mirrored).unwrap();
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan.iter().next().unwrap().index_entry["yanked"], true);
+
+        let mut other = first.clone();
+        other.index_entry["dependencies"] = serde_json::json!({ "evil": "*" });
+        let err = and(other).unwrap_err().to_string();
+        assert!(err.contains("the `dependencies` of `fmt 10.2.1`"), "{err}");
+        let mut other = first.clone();
+        other.index_entry["links"] = "fmt".into();
+        let err = and(other).unwrap_err().to_string();
+        assert!(err.contains("the `links` of `fmt 10.2.1`"), "{err}");
+
+        let (b, d) = write_archive(&dir, "fmt", "10.2.1", b"b");
+        let err = and(entry("fmt", "10.2.1", b, &d)).unwrap_err().to_string();
+        assert!(err.contains("`fmt 10.2.1`"), "{err}");
+        assert!(err.contains(&c) && err.contains(&d), "{err}");
     }
 
     #[test]

@@ -326,6 +326,28 @@ fn vendor_reproduces_the_pinned_revision_after_a_respin() {
             .join(format!("archives/sha256/{pinned_hex}.zip"))
             .is_file()
     );
+
+    // A project that locks the respin cannot share the directory: it
+    // holds one revision per version.
+    let newer = write_consumer(&dir.path().join("newer"));
+    let summary = fs::read(vendor_dir.join("cabin-vendor.json")).unwrap();
+    cabin()
+        .args(["vendor", "--manifest-path"])
+        .arg(&manifest)
+        .arg("--sync")
+        .arg(&newer)
+        .arg("--index-path")
+        .arg(&registry)
+        .arg("--cache-dir")
+        .arg(&cache)
+        .arg(&vendor_dir)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("two packaging revisions"));
+    assert_eq!(
+        fs::read(vendor_dir.join("cabin-vendor.json")).unwrap(),
+        summary
+    );
 }
 
 /// Publish `acme/b 1.0.0`, a header-only C library.

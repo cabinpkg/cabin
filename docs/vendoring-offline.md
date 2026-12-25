@@ -65,8 +65,8 @@ or remove.
 On main, a later run into the same directory removes the package files and source archives the
 previous `cabin-vendor.json` lists and the new selection no longer needs.  It keeps every other file,
 including upstream archives.  A listed package file belongs to `cabin vendor`: anything published
-into it since goes with it.  Vendor two projects into two directories, since the second run into a
-shared one would remove what only the first project needs.
+into it since goes with it.  A separate run for a second project would therefore remove what only
+the first one needs: name both projects [in one run](#several-projects-in-one-directory).
 
 A vendor directory reproduces **exactly the [packaging revision](package-index.md#packaging-revisions)
 the lockfile pins**, including one that has since been superseded upstream.  Each vendored version
@@ -108,6 +108,38 @@ as `cabin build` does.  `--include-dev` also follows those packages' `[dev-depen
 [`cabin test`](testing.md) does.  For example, if a local test helper depends on a registry
 library, Cabin vendors the library.  Keep the helper on disk.  Cabin skips the helper's own
 dev dependencies and unrelated workspace members unless you select those packages too.
+
+## Several projects in one directory
+
+On main, `--sync <PATH>` adds the project of another `cabin.toml` to the same vendor directory.
+Repeat the flag for more projects:
+
+```sh
+cabin vendor --sync ../tools/cabin.toml ../third-party
+```
+
+Cabin resolves each project by itself, with its own `cabin.lock`, config, and patches, as if
+`cabin vendor` ran there.  `--locked`, `--frozen`, `--offline`, the index and cache flags, and the
+selection flags apply to every project.  `--package`, `--exclude`, and `--features` name things in
+one project, so `--sync` refuses them.  Without a path argument the directory is `vendor/` next to
+the first project's manifest.
+
+Name every project in every run, since a run removes what the projects it names no longer need.
+Commit the lockfiles and build with `--locked`: without a pin, a project may resolve to a newer
+version that only another project needed.
+
+The directory holds one packaging revision per version, with one index entry.  When two projects
+need different revisions of the same version, `cabin vendor` fails.  If both come from one index,
+`cabin update` in each project selects the current revision; otherwise give the projects separate
+directories.  It also fails when the projects use different indexes that disagree about what the same
+archive needs, such as its dependencies or features: name one index for all projects, or use
+separate directories.
+A version that any of the indexes lists as yanked is yanked in the vendor directory.  Fields that do
+not affect a build, such as the publish time, come from the first project that needs the package,
+starting with the current one.
+
+A run that fails for one project, or for such a conflict, leaves the vendor directory as it was, but
+keeps the lockfiles it already updated.  With `--locked` it updates none.
 
 ## Locked, frozen, and offline semantics
 
