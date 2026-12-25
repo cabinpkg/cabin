@@ -2388,27 +2388,48 @@ fn package_fields_are_inherited_only_where_asked() {
                 app.license
                     .as_ref()
                     .map(|license| license.as_str().to_owned()),
-                app.display.repository.clone(),
+                app.display.clone(),
             )
         })
     };
     let url = "https://example.org/code";
-    let shared = format!("version = \"1.2.3\"\nlicense = \"MIT\"\nrepository = \"{url}\"");
+    let shared = format!(
+        r#"version = "1.2.3"
+license = "MIT"
+description = "Text tools."
+repository = "{url}"
+homepage = "{url}/home"
+documentation = "{url}/docs"
+keywords = ["text", "utf8"]"#
+    );
+    let display = cabin_core::PackageDisplay {
+        description: Some("Text tools.".to_owned()),
+        repository: Some(url.to_owned()),
+        homepage: Some(format!("{url}/home")),
+        documentation: Some(format!("{url}/docs")),
+        keywords: vec!["text".to_owned(), "utf8".to_owned()],
+        ..Default::default()
+    };
     assert_eq!(
         load(
             &shared,
-            "version.workspace = true\nlicense.workspace = true\nrepository.workspace = true"
+            "version.workspace = true\nlicense.workspace = true\ndescription.workspace = true\n\
+             repository.workspace = true\nhomepage.workspace = true\n\
+             documentation.workspace = true\nkeywords.workspace = true"
         )
         .unwrap(),
-        (
-            "1.2.3".to_owned(),
-            Some("MIT".to_owned()),
-            Some(url.to_owned())
-        )
+        ("1.2.3".to_owned(), Some("MIT".to_owned()), display)
     );
     assert_eq!(
-        load(&shared, "version = \"0.1.0\"").unwrap(),
-        ("0.1.0".to_owned(), None, None)
+        load(&shared, "version = \"0.1.0\"\nkeywords = [\"own\"]").unwrap(),
+        (
+            "0.1.0".to_owned(),
+            None,
+            cabin_core::PackageDisplay {
+                keywords: vec!["own".to_owned()],
+                ..Default::default()
+            }
+        )
     );
     for (shared, member, missing) in [
         ("license = \"MIT\"", "version.workspace = true", "version"),
@@ -2421,6 +2442,11 @@ fn package_fields_are_inherited_only_where_asked() {
             "version = \"1.2.3\"",
             "version.workspace = true\nrepository.workspace = true",
             "repository",
+        ),
+        (
+            "version = \"1.2.3\"",
+            "version = \"1.2.3\"\nkeywords.workspace = true",
+            "keywords",
         ),
     ] {
         assert_matches!(

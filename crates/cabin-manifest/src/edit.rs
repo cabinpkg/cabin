@@ -501,19 +501,20 @@ fn substitute_package_markers_in(
         return Ok(false);
     };
     let language = &resolved.language;
-    let fields: [(&'static str, Option<toml_edit::Value>); 7] = [
-        ("version", Some(resolved.version.to_string().into())),
-        (
-            "license",
-            resolved
-                .license
-                .as_ref()
-                .map(|license| license.as_str().into()),
-        ),
-        (
-            "repository",
-            resolved.repository_spelling.as_deref().map(Into::into),
-        ),
+    let shared = [
+        "version",
+        "license",
+        "description",
+        "repository",
+        "homepage",
+        "documentation",
+        "keywords",
+    ]
+    .map(|field| {
+        let spelling = resolved.shared_spelling.get(field);
+        (field, spelling.and_then(|value| value.parse().ok()))
+    });
+    let standards: [(&'static str, Option<Value>); 4] = [
         (
             "c-standard",
             language
@@ -540,7 +541,7 @@ fn substitute_package_markers_in(
         ),
     ];
     let mut changed = false;
-    for (key, literal) in fields {
+    for (key, literal) in shared.into_iter().chain(standards) {
         let Some(item) = package.get(key) else {
             continue;
         };

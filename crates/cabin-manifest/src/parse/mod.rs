@@ -284,7 +284,7 @@ pub fn load_manifest(path: impl AsRef<Path>) -> Result<ParsedManifest, ManifestE
 pub fn parse_manifest_str(input: &str) -> Result<ParsedManifest, ManifestError> {
     check_manifest_size(input.len())?;
     let raw: RawManifest = toml::from_str(input)?;
-    parsed_from_raw(raw)
+    parsed_from_raw(raw, input)
 }
 
 /// Split the `[profile]` table into `(base flags, named profiles)`.
@@ -312,7 +312,7 @@ fn split_profile_table(
 }
 
 #[allow(clippy::too_many_lines)] // one independent conversion per manifest table
-fn parsed_from_raw(raw: RawManifest) -> Result<ParsedManifest, ManifestError> {
+fn parsed_from_raw(raw: RawManifest, input: &str) -> Result<ParsedManifest, ManifestError> {
     let RawManifest {
         package,
         target,
@@ -430,7 +430,9 @@ fn parsed_from_raw(raw: RawManifest) -> Result<ParsedManifest, ManifestError> {
         None
     };
 
-    let workspace = workspace.map(workspace_table_from_raw).transpose()?;
+    let workspace = workspace
+        .map(|workspace| workspace_table_from_raw(workspace, input))
+        .transpose()?;
 
     Ok(ParsedManifest {
         package,
@@ -737,7 +739,6 @@ fn project_from_raw(input: ProjectFromRawInput) -> Result<Package, ManifestError
     let license = own_value(license, &mut inherited.license)
         .map(|license| parse_license("package", license))
         .transpose()?;
-    let repository = own_value(repository, &mut inherited.repository);
     // The same canonical relative spelling archive entries use, so an
     // entry compares against walked paths byte for byte.
     if let Some(value) = include
@@ -749,13 +750,13 @@ fn project_from_raw(input: ProjectFromRawInput) -> Result<Package, ManifestError
         });
     }
     let display = cabin_core::PackageDisplay {
-        description,
-        repository,
-        homepage,
-        documentation,
+        description: own_value(description, &mut inherited.description),
+        repository: own_value(repository, &mut inherited.repository),
+        homepage: own_value(homepage, &mut inherited.homepage),
+        documentation: own_value(documentation, &mut inherited.documentation),
         readme,
         license_file,
-        keywords,
+        keywords: own_value(keywords, &mut inherited.keywords).unwrap_or_default(),
     }
     .checked()?;
     Ok(Package::with_config(cabin_core::PackageConfigInput {
@@ -788,7 +789,7 @@ fn project_from_raw(input: ProjectFromRawInput) -> Result<Package, ManifestError
         },
         *final(inherited) == (*old(inherited) || field == Some(RawInheritable::Workspace)),
 )]
-fn own_value(field: Option<RawInheritable>, inherited: &mut bool) -> Option<String> {
+fn own_value<T>(field: Option<RawInheritable<T>>, inherited: &mut bool) -> Option<T> {
     match field? {
         RawInheritable::Value(value) => Some(value),
         RawInheritable::Workspace => {
@@ -1034,8 +1035,33 @@ pub(crate) fn language_settings_from_raw(
 /// [`WorkspaceTable`], validating the optional standard fields.
 fn workspace_table_from_raw(
     raw: crate::raw::RawWorkspace,
+    input: &str,
 ) -> Result<WorkspaceTable, ManifestError> {
+    /// The value of `field`, whose source goes into `spelling`.
+    fn read<T>(
+        name: &'static str,
+        field: Option<toml::Spanned<T>>,
+        input: &str,
+        spelling: &mut BTreeMap<&'static str, String>,
+    ) -> Option<T> {
+        let field = field?;
+        spelling.insert(name, input[field.span()].to_owned());
+        Some(field.into_inner())
+    }
+
     let standards = workspace_standards_from_raw(&raw)?;
+    let mut spelling = BTreeMap::new();
+    let mut text = |name, field| read(name, field, input, &mut spelling);
+    let version = text("version", raw.package.version);
+    let license = text("license", raw.package.license);
+    let display = cabin_core::PackageDisplay {
+        description: text("description", raw.package.description),
+        repository: text("repository", raw.package.repository),
+        homepage: text("homepage", raw.package.homepage),
+        documentation: text("documentation", raw.package.documentation),
+        keywords: read("keywords", raw.package.keywords, input, &mut spelling).unwrap_or_default(),
+        ..Default::default()
+    };
     Ok(WorkspaceTable {
         members: raw.members,
         exclude: raw.exclude,
@@ -1048,20 +1074,16 @@ fn workspace_table_from_raw(
             .map_err(|source| ManifestError::InvalidWorkspaceDependency(Box::new(source)))?,
         standards,
         package: cabin_core::WorkspacePackage {
-            version: (raw.package.version)
+            version: version
                 .map(|version| parse_package_version("workspace.package", version))
                 .transpose()?,
-            license: (raw.package.license)
+            license: license
                 .map(|license| parse_license("workspace.package", license))
                 .transpose()?,
-            repository_spelling: raw.package.repository.clone(),
-            repository: cabin_core::PackageDisplay {
-                repository: raw.package.repository,
-                ..Default::default()
-            }
-            .checked()
-            .map_err(|_| ManifestError::WorkspaceRepository)?
-            .repository,
+            display: display
+                .checked()
+                .map_err(|err| ManifestError::WorkspaceDisplay { field: err.field() })?,
+            spelling,
         },
     })
 }

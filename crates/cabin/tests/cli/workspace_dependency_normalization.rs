@@ -414,25 +414,43 @@ fn a_member_packages_from_its_directory_like_the_selected_member() {
 }
 
 /// The fields of `[workspace.package]` reach the archive and its
-/// metadata as if the member had written them itself, a URL that the
-/// metadata normalizes included.
+/// metadata as if the member had written them itself, in any TOML
+/// spelling and with URLs that the metadata normalizes.
 #[test]
 fn packaged_member_with_shared_package_fields_matches_literal_twin() {
-    let package = |fields: &str| {
+    for (description, keywords) in [
+        (r#""Text tools.""#, r#"["text", "utf8"]"#),
+        (r#""\"Text\" \u0074ools""#, r#"['text',"utf8",]"#),
+        (
+            "'Text tools.'",
+            "[\n  \"text\", # what it handles\n  \"utf8\",\n]",
+        ),
+        ("\"Text tools.\"", "[]"),
+    ] {
+        matches_literal_twin(&format!(
+            r#"version = "1.2.3"
+license = 'MIT OR Apache-2.0'
+description = {description}
+repository = "https://Example.org"
+homepage = "https://Example.org/home"
+documentation = "https://Example.org/docs"
+keywords = {keywords}"#
+        ));
+    }
+}
+
+/// Package a member that declares `fields`, one on each line, and one
+/// that takes them from the workspace.
+fn matches_literal_twin(fields: &str) {
+    let package = |own: &str| {
         let ws = TempDir::new().unwrap();
-        write_workspace_root(
-            ws.path(),
-            r#"[workspace.package]
-version = "1.2.3"
-license = "MIT OR Apache-2.0"
-repository = "https://Example.org""#,
-        );
+        write_workspace_root(ws.path(), &format!("[workspace.package]\n{fields}"));
         ws.child("packages/app/cabin.toml")
             .write_str(&format!(
                 r#"[package]
 name = "app"
 # shared by every package
-{fields}
+{own}
 cxx-standard = "c++17"
 "#
             ))
@@ -447,15 +465,14 @@ cxx-standard = "c++17"
             .success();
         ["app-1.2.3.zip", "app-1.2.3.json"].map(|artifact| fs::read(dist.join(artifact)).unwrap())
     };
-    let literal = package(
-        r#"version = "1.2.3"
-license = "MIT OR Apache-2.0"
-repository = "https://Example.org""#,
-    );
-    for marker in [
-        "version.workspace = true\nlicense.workspace = true\nrepository.workspace = true",
-        "version = { workspace = true }\nlicense = { workspace = true }\nrepository = { workspace = true }",
-    ] {
-        assert!(package(marker) == literal, "{marker}");
+    let literal = package(fields);
+    for marker in [".workspace = true", " = { workspace = true }"] {
+        let markers = (fields.lines())
+            .filter_map(|line| line.split_once(" = "))
+            .map(|(key, _)| format!("{key}{marker}\n"));
+        assert!(
+            package(markers.collect::<String>().trim_end()) == literal,
+            "{marker}"
+        );
     }
 }

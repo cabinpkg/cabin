@@ -171,20 +171,46 @@ pub(super) fn resolve_workspace_package(
         "license",
     )
     .map_err(missing)?;
-    package.display.repository = shared_or_own(
-        inherited.repository,
-        shared.repository.clone().map(Some),
-        package.display.repository,
-        "repository",
+    let own = &mut package.display;
+    for (inherited, own, shared, name) in [
+        (
+            inherited.description,
+            &mut own.description,
+            &shared.display.description,
+            "description",
+        ),
+        (
+            inherited.repository,
+            &mut own.repository,
+            &shared.display.repository,
+            "repository",
+        ),
+        (
+            inherited.homepage,
+            &mut own.homepage,
+            &shared.display.homepage,
+            "homepage",
+        ),
+        (
+            inherited.documentation,
+            &mut own.documentation,
+            &shared.display.documentation,
+            "documentation",
+        ),
+    ] {
+        *own = shared_or_own(inherited, shared.clone().map(Some), own.take(), name)
+            .map_err(missing)?;
+    }
+    own.keywords = shared_or_own(
+        inherited.keywords,
+        (shared.spelling.contains_key("keywords")).then(|| shared.display.keywords.clone()),
+        std::mem::take(&mut own.keywords),
+        "keywords",
     )
     .map_err(missing)?;
-    package.repository_spelling = shared_or_own(
-        inherited.repository,
-        shared.repository_spelling.clone().map(Some),
-        None,
-        "repository",
-    )
-    .map_err(missing)?;
+    if inherited != cabin_core::InheritedPackageFields::default() {
+        package.shared_spelling.clone_from(&shared.spelling);
+    }
     Ok(package)
 }
 

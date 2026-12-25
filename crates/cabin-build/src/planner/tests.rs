@@ -4411,7 +4411,7 @@ fn target_dep_cycle_within_package_is_reported() {
         display: Default::default(),
         include: Vec::new(),
         inherited: Default::default(),
-        repository_spelling: None,
+        shared_spelling: Default::default(),
     };
     let graph = single_package_graph(package, "/abs/proj");
     let tc = toolchain();
