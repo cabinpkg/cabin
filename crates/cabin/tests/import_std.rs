@@ -273,7 +273,10 @@ fn gcc_libstdcxx() {
 fn mingw(gcc: &Toolchain) {
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml").write_str(MANIFEST).unwrap();
-    dir.child("main.cc").write_str(MAIN).unwrap();
+    let main = MAIN
+        .replace("import std;", "import std.compat;")
+        .replace("std::printf", "::printf");
+    dir.child("main.cc").write_str(&main).unwrap();
     cabin()
         .current_dir(&dir)
         .args(["run", "--target", "x86_64-w64-mingw32", "--cxx"])
