@@ -515,6 +515,7 @@ pub open spec fn msvc_std_text(standard: LanguageStandard) -> Seq<char> {
         LanguageStandard::Cxx(CxxStandard::Cxx14) => "/std:c++14"@,
         LanguageStandard::Cxx(CxxStandard::Cxx17) => "/std:c++17"@,
         LanguageStandard::Cxx(CxxStandard::Cxx20) => "/std:c++20"@,
+        LanguageStandard::Cxx(CxxStandard::Cxx23) => "/std:c++23"@,
         _ => seq![],
     }
 }
@@ -522,7 +523,7 @@ pub open spec fn msvc_std_text(standard: LanguageStandard) -> Seq<char> {
 pub open spec fn msvc_has_std(standard: LanguageStandard) -> bool {
     match standard {
         LanguageStandard::C(s) => s is C11 || s is C17,
-        LanguageStandard::Cxx(s) => s is Cxx14 || s is Cxx17 || s is Cxx20,
+        LanguageStandard::Cxx(s) => s is Cxx14 || s is Cxx17 || s is Cxx20 || s is Cxx23,
     }
 }
 
@@ -547,7 +548,7 @@ impl LanguageStandard {
 
     /// The `/std:` value `cl.exe` accepts for this standard, when a
     /// stable one exists.  `None` marks the MSVC-dialect gaps
-    /// (C89/C99/C23, C++98/11/23/26); the MSVC lowering refuses
+    /// (C89/C99/C23, C++98/11/26); the MSVC lowering refuses
     /// those, which the planner records as violations.
     #[verus_spec(spelling =>
         ensures
@@ -561,10 +562,9 @@ impl LanguageStandard {
             Self::Cxx(CxxStandard::Cxx14) => Some("/std:c++14"),
             Self::Cxx(CxxStandard::Cxx17) => Some("/std:c++17"),
             Self::Cxx(CxxStandard::Cxx20) => Some("/std:c++20"),
+            Self::Cxx(CxxStandard::Cxx23) => Some("/std:c++23"),
             Self::C(CStandard::C89 | CStandard::C99 | CStandard::C23)
-            | Self::Cxx(
-                CxxStandard::Cxx98 | CxxStandard::Cxx11 | CxxStandard::Cxx23 | CxxStandard::Cxx26,
-            ) => None,
+            | Self::Cxx(CxxStandard::Cxx98 | CxxStandard::Cxx11 | CxxStandard::Cxx26) => None,
         }
     }
 }
@@ -2056,7 +2056,7 @@ mod tests {
         assert_eq!(LanguageStandard::C(CStandard::C99).msvc_spelling(), None);
         assert_eq!(
             LanguageStandard::Cxx(CxxStandard::Cxx23).msvc_spelling(),
-            None
+            Some("/std:c++23")
         );
         assert_eq!(
             LanguageStandard::Cxx(CxxStandard::Cxx26).msvc_spelling(),

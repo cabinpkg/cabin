@@ -47,6 +47,18 @@ fn parses_msvc_first_line() {
 }
 
 #[test]
+fn reads_the_version_of_a_localized_cl() {
+    for banner in [
+        "用于 x64 的 Microsoft (R) C/C++ 优化编译器 19.44.35209 版\n",
+        "shim 2.1.0\nMicrosoft (R) C/C++-Optimierungscompiler Version 19.44.35209 für x64\n",
+    ] {
+        let id = parse_cxx_version_output(banner);
+        assert_eq!(id.kind, CompilerKind::Msvc);
+        assert_eq!(id.version, CompilerVersion::parse("19.44.35209"));
+    }
+}
+
+#[test]
 fn unknown_when_unrecognized() {
     let id = parse_cxx_version_output("My funky compiler 0.0\n");
     assert_eq!(id.kind, CompilerKind::Unknown);
@@ -367,13 +379,8 @@ fn msvc_std_capabilities_are_version_gated() {
 
 #[test]
 fn msvc_has_no_stable_flag_for_old_or_new_standards() {
-    let cl = msvc_identity("19.39.33523");
-    for standard in [
-        CxxStandard::Cxx98,
-        CxxStandard::Cxx11,
-        CxxStandard::Cxx23,
-        CxxStandard::Cxx26,
-    ] {
+    let cl = msvc_identity("19.52.36530");
+    for standard in [CxxStandard::Cxx98, CxxStandard::Cxx11, CxxStandard::Cxx26] {
         let cap = cxx_standard_capability(&cl, standard);
         assert!(!cap.supported, "{standard} must be unsupported on cl");
         assert_eq!(cap.source, CapabilitySource::Unsupported);
@@ -384,6 +391,10 @@ fn msvc_has_no_stable_flag_for_old_or_new_standards() {
         assert_eq!(cap.source, CapabilitySource::Unsupported);
     }
     assert!(c_standard_capability(&cl, CStandard::C17).supported);
+    assert!(cxx_standard_capability(&cl, CxxStandard::Cxx23).supported);
+    let before = cxx_standard_capability(&msvc_identity("19.51.36248"), CxxStandard::Cxx23);
+    assert!(!before.supported);
+    assert_eq!(before.source, CapabilitySource::Version);
 }
 
 #[test]

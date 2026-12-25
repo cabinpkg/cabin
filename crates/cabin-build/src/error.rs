@@ -465,10 +465,10 @@ pub enum PlannedStandardError {
     #[error(transparent)]
     IncompatibleLanguageStandard(Box<IncompatibleLanguageStandardError>),
 
-    /// An MSVC-dialect compile requests a standard `cl.exe` has no
-    /// stable `/std:` flag for, so the planner cannot lower it.
+    /// An MSVC-dialect compile requests a standard the compiler has no
+    /// stable `/std:` flag for.
     #[error(
-        "target `{target}` requests {language} standard `{standard}`, which has no stable MSVC `/std:` flag; use a standard cl.exe supports (c11, c17, c++14, c++17, c++20) or build with a GCC/Clang toolchain"
+        "target `{target}` requests {language} standard `{standard}`, for which this compiler has no stable MSVC `/std:` flag; use c11, c17, c++14, c++17, c++20 or, with cl 19.52 or later, c++23, or build with a GCC/Clang toolchain"
     )]
     StandardUnsupportedOnMsvcDialect {
         target: String,

@@ -183,11 +183,11 @@ The standard never appears in `[profile]` flags; the dialect layer spells it:
 | Dialect | Spelling |
 | --- | --- |
 | GCC / Clang | `-std=<value>` (e.g. `-std=c++20`); with `gnu-extensions = true` or `"if-available"`, the GNU spelling of the same ISO level (`-std=gnu++20`, `-std=gnu17`) |
-| MSVC (`cl` / `clang-cl`) | `/std:<value>` - only `c11`, `c17`, `c++14`, `c++17`, `c++20` have stable flags; `gnu-extensions = "if-available"` adds nothing |
+| MSVC (`cl` / `clang-cl`) | `/std:<value>` - only `c11`, `c17`, `c++14`, `c++17`, `c++20` and, on `cl`, `c++23` have stable flags; `gnu-extensions = "if-available"` adds nothing |
 
 The GNU spelling is produced by the dialect layer at lowering time from the target's ISO level and
 its effective `gnu-extensions` value - strictly per target, so two targets in one build may differ
-in both.  Standards without a stable MSVC flag (C89/C99/C23, C++98/11/23/26) are rejected before
+in both.  Standards without a stable MSVC flag (C89/C99/C23, C++98/11/26, and C++23 on `clang-cl`) are rejected before
 the build on the MSVC dialect, as is any compile of a target with `gnu-extensions = true` (`cl.exe` has no GNU
 dialect mode; remove the field, use `"if-available"` if the sources also build without GNU
 extensions, or build with GCC/Clang).  A C++ compile on `cl` also passes
@@ -195,7 +195,9 @@ extensions, or build with GCC/Clang).  A C++ compile on `cl` also passes
 [Windows / MSVC](toolchains.md#windows--msvc) for the `cl` versions it needs).
 `compile_commands.json` records the same
 per-file standard the build uses, so
-clangd and `cabin tidy` see exactly how each translation unit compiles.  Changing a standard changes
+clangd and `cabin tidy` see exactly how each translation unit compiles.  It spells C++23 for `cl` as
+`/std:c++23preview`, the older name of the flag, because Clang ignores `/std:c++23` and falls back
+to C++14.  Changing a standard changes
 the lowered command, so Ninja rebuilds exactly the affected translation units.
 
 ## Toolchain validation
@@ -223,16 +225,16 @@ target compiles against their respective compilers.  The thresholds gate accepta
 | `c++14` | 5 | always | always | always | 19.10 |
 | `c++17` | 5 | always | always | always | 19.11 |
 | `c++20` | 10 | 10 | 12 | 13 | 19.29 |
-| `c++23` | 11 | 17 | 16 | n/a | n/a |
+| `c++23` | 11 | 17 | 16 | n/a | 19.52 |
 | `c++26` | 14 | 17 | 16 | n/a | n/a |
 
 `always` means any recognized version; `n/a` means no stable flag exists and the request is rejected
 on that compiler with an actionable error.  A compiler whose version banner cannot be parsed fails
 open (`assumed-default`), matching the rest of capability detection.  The planner additionally
-records any MSVC-dialect compile whose standard has no stable `/std:` flag (no compile-commands
-entry will be generated); the build is rejected if that compile survives into the final graph - so a
-dependency compile `cabin check` drops never gates the check, while `cabin build` / `run` / `test` /
-`tidy` still fail fast on real violations.
+records any MSVC-dialect compile whose standard has no stable `/std:` flag, or that uses C++23 with
+a compiler that lacks the flag; the build is rejected if that compile survives into the final
+graph - so a dependency compile `cabin check` drops never gates the check, while `cabin build` /
+`run` / `test` / `tidy` still fail fast on real violations.
 
 ## Interface enforcement
 

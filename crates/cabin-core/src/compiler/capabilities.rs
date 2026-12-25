@@ -255,6 +255,17 @@ pub fn c_standard_capability(identity: &CompilerIdentity, standard: CStandard) -
 
 /// C++ twin of [`c_standard_capability`].
 #[must_use]
+#[verus_spec(capability =>
+    ensures
+        standard is Cxx23 ==> match identity.kind {
+            CompilerKind::ClangCl => !capability.supported,
+            CompilerKind::Msvc => capability.supported == match identity.version {
+                Some(version) => at_least(version, 19, 52),
+                None => true,
+            },
+            _ => true,
+        },
+)]
 pub fn cxx_standard_capability(identity: &CompilerIdentity, standard: CxxStandard) -> Capability {
     use CxxStandard::{Cxx11, Cxx14, Cxx17, Cxx20, Cxx23, Cxx26, Cxx98};
     let version = identity.version.as_ref();
@@ -295,9 +306,10 @@ pub fn cxx_standard_capability(identity: &CompilerIdentity, standard: CxxStandar
             Cxx14 | Cxx17 => always,
             // Conservative: `/std:c++20` is present by Clang 13.
             Cxx20 => version_gated_capability(version, 13, 0),
-            // No stable `/std:c++23` / `/std:c++26` exists as of
-            // Clang 22 (only `c++23preview` / `c++latest`), and no
-            // `/std:` spelling for the pre-C++14 standards.
+            // Cabin does not offer C++23 here: Clang 20 and 21 take
+            // `/std:c++23preview` but cannot import a named module
+            // with it. C++26 only exists as `c++latest`, and the
+            // pre-C++14 standards have no `/std:` spelling.
             Cxx98 | Cxx11 | Cxx23 | Cxx26 => no_flag,
         },
         CompilerKind::Msvc => match standard {
@@ -311,10 +323,12 @@ pub fn cxx_standard_capability(identity: &CompilerIdentity, standard: CxxStandar
             Cxx14 => version_gated_capability(version, 19, 10),
             Cxx17 => version_gated_capability(version, 19, 11),
             Cxx20 => version_gated_capability(version, 19, 29),
+            // An older `cl` only warns about `/std:c++23` and then
+            // compiles as C++14.
+            Cxx23 => version_gated_capability(version, 19, 52),
             // No stable flag: C++98/11 predate `/std:`, and
-            // `/std:c++23` / `/std:c++26` only exist as
-            // `c++23preview` / `c++latest`.
-            Cxx98 | Cxx11 | Cxx23 | Cxx26 => no_flag,
+            // C++26 only exists as `c++latest`.
+            Cxx98 | Cxx11 | Cxx26 => no_flag,
         },
         CompilerKind::Unknown => Capability::unsupported_from(CapabilitySource::AssumedDefault),
     }
