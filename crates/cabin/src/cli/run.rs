@@ -32,7 +32,7 @@ use crate::cli::{ToolchainSelectionArgs, WorkspaceSelectionArgs};
 #[derive(Debug, Args)]
 pub(crate) struct RunArgs {
     /// Path to the cabin.toml manifest.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
     /// Build output directory.  Same precedence rules as
@@ -87,7 +87,7 @@ pub(crate) struct RunArgs {
     pub offline: bool,
 
     /// Enable named features.
-    #[arg(long, value_name = "FEATURES")]
+    #[arg(short = 'F', long, value_name = "FEATURES")]
     pub features: Vec<String>,
 
     /// Enable every declared feature.

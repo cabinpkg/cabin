@@ -72,7 +72,7 @@ pub(crate) struct InstallArgs {
     pub profile: Option<String>,
 
     /// Enable named features.
-    #[arg(long, value_name = "FEATURES")]
+    #[arg(short = 'F', long, value_name = "FEATURES")]
     pub features: Vec<String>,
 
     /// Enable every declared feature.
@@ -94,7 +94,7 @@ pub(crate) struct InstallArgs {
 
     /// Replace files in the way: another package's executables, and
     /// files Cabin did not install.
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
 }
 

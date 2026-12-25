@@ -38,7 +38,7 @@ use crate::plural;
 #[derive(Debug, Args)]
 pub(crate) struct TestArgs {
     /// Path to the cabin.toml manifest.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
     /// Directory for build outputs (build.ninja, object files,
@@ -88,7 +88,7 @@ pub(crate) struct TestArgs {
     pub offline: bool,
 
     /// Enable named features for the selected packages.
-    #[arg(long, value_name = "FEATURES")]
+    #[arg(short = 'F', long, value_name = "FEATURES")]
     pub features: Vec<String>,
 
     /// Enable every feature declared by selected packages.

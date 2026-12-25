@@ -54,7 +54,7 @@ pub(crate) struct VendorArgs {
     pub path: Option<PathBuf>,
 
     /// Path to the cabin.toml manifest.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
     /// Path to a directory containing the local JSON package index.
@@ -98,7 +98,7 @@ pub(crate) struct VendorArgs {
     pub include_dev: bool,
 
     /// Enable named features for the selected packages.
-    #[arg(long, value_name = "FEATURES")]
+    #[arg(short = 'F', long, value_name = "FEATURES")]
     pub features: Vec<String>,
 
     /// Enable every declared feature on selected packages.

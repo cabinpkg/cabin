@@ -47,7 +47,7 @@ impl TreeKindFilter {
 #[derive(Debug, Args)]
 pub(crate) struct TreeArgs {
     /// Path to the cabin.toml manifest.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
     /// Output format. `human` is a Unicode-drawing tree (the

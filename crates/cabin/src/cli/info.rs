@@ -30,7 +30,7 @@ pub(crate) struct InfoArgs {
     /// Path to the cabin.toml manifest whose workspace and
     /// `cabin.lock` are consulted first.  Defaults to the manifest
     /// discovered from the current directory, if any.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
     /// Path to a directory containing the local JSON package index.
