@@ -40,6 +40,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Ubuntu sets the oldest glibc the Linux binaries run on, which
+          # docs/installation.md names.
           - target: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04
 
