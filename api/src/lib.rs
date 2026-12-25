@@ -25,6 +25,7 @@ pub mod publication;
 pub mod publish;
 pub mod quota;
 pub mod routes;
+pub mod search;
 pub mod session;
 pub mod session_tokens;
 pub mod signup;

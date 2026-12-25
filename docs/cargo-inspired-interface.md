@@ -171,8 +171,9 @@ These are Cargo / Rust concepts that do not (yet) translate to Cabin's C/C++ sco
 
 - `cargo doc` - Cabin has no doc generator yet; rustdoc has no C/C++ equivalent that would justify
   the surface.
-- `cargo search` / `cargo owner` - registry-server search / ownership surfaces are not
-  implemented.  (`cabin login` / `cabin logout` are stable; `cabin yank` exists behind the
+- `cargo search` / `cargo owner` - Cabin has neither command.  The hosted registry answers a
+  [package search](remote-registry.md#search), and its [scopes](remote-registry.md#scopes) carry
+  ownership.  (`cabin login` / `cabin logout` are stable; `cabin yank` exists behind the
   experimental `-Z remote-registry` flag; see [`remote-registry.md`](remote-registry.md).)
 - `cargo rustc` / `cargo rustdoc` / `cargo fix` - Rust-specific.
 - `cargo bench` - Cabin has no benchmark target kind and no benchmark harness model.  Users who need

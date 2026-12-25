@@ -17,9 +17,9 @@ use crate::routes::{Route, match_route};
 use crate::{breaker, publication, quota, sql, telemetry, upload, verify};
 
 use super::{
-    Authn, authenticate, error_response, error_response_with_code, governor_refusal_response,
-    has_verify_scope, js_int, json_response, now_epoch_ms, private_alpha_response,
-    registry_unauthorized, service_mode, web_origin,
+    Authn, authenticate, error_response, governor_refusal_response, has_verify_scope, js_int,
+    json_response, now_epoch_ms, private_alpha_response, read_gate, registry_unauthorized,
+    service_mode, web_origin,
 };
 
 #[derive(Deserialize)]
@@ -95,22 +95,14 @@ pub(super) async fn handle_registry(
 
     // The read-side budget gate, past authentication, so this plane
     // tells the service mode only to admitted callers: the public
-    // `config.json` is static and exempt. Fail-open on the mode lookup
-    // (`.ok()`): only an affirmatively read `reads_blocked` refuses, so downloads keep
-    // working through an outage of the breaker itself. The verifier's
-    // artifact fetches - never the package documents - are exempt too:
-    // it must be able to drain the pending queue while reads are
-    // blocked, and its spend is negligible.
+    // `config.json` is static and exempt. The verifier's artifact
+    // fetches - never the package documents - are exempt too: it must be
+    // able to drain the pending queue while reads are blocked, and its
+    // spend is negligible.
     let exempt = matches!(route, Route::Config)
         || (auth.as_ref().is_some_and(has_verify_scope) && matches!(route, Route::Artifact { .. }));
-    let mode = service_mode(env, &db).await.ok();
-    let response = if breaker::read_gate_refuses(mode, exempt) {
-        error_response_with_code(
-            breaker::OVER_BUDGET_STATUS,
-            breaker::OVER_BUDGET_READS_DETAIL,
-            breaker::OVER_BUDGET_CODE,
-            Some(breaker::OVER_BUDGET_RETRY_AFTER_SECS),
-        )?
+    let response = if let Some(refusal) = read_gate(env, &db, exempt).await? {
+        refusal
     } else {
         match route {
             Route::Config => json_response(&documents::config_json(&web_origin(env)?))?,
@@ -166,11 +158,7 @@ async fn cached_document(
     cache_url: &str,
     compose: impl Future<Output = worker::Result<Response>>,
 ) -> worker::Result<Response> {
-    let ttl_secs = env
-        .var("PACKAGE_CACHE_TTL_SECS")
-        .ok()
-        .and_then(|var| var.to_string().parse::<u64>().ok())
-        .unwrap_or(documents::PACKAGE_CACHE_TTL_SECS);
+    let ttl_secs = package_cache_ttl_secs(env);
     let cache = worker::Cache::default();
     if ttl_secs > 0
         && let Ok(Some(cached)) = cache.get(cache_url, false).await
@@ -190,6 +178,15 @@ async fn cached_document(
     }
     response.headers_mut().set("cache-control", "no-store")?;
     Ok(response)
+}
+
+/// How long the edge may answer with a composed document, and search
+/// with the catalog it read.
+pub(super) fn package_cache_ttl_secs(env: &Env) -> u64 {
+    env.var("PACKAGE_CACHE_TTL_SECS")
+        .ok()
+        .and_then(|var| var.to_string().parse().ok())
+        .unwrap_or(documents::PACKAGE_CACHE_TTL_SECS)
 }
 
 /// `GET /packages/<scope>/<name>.json`: composed from **verified**
@@ -476,24 +473,18 @@ async fn verified_artifact_response(
     result
 }
 
-/// The cache-miss path: charge one ordinary Class B read immediately
-/// before the R2 `get`, then serve and fill the edge cache. Every
-/// miss lands in a per-caller daily fairness window - the token's
-/// user for a tokened caller, the edge client IP for an anonymous
-/// one ([`quota::artifact_read_fairness`]) - so no single caller can
-/// drain the shared pool and turn everyone else's uncached downloads
-/// into `503`s.
-#[allow(clippy::too_many_arguments)] // the caller identity plus the artifact triple
-async fn charged_blob_read(
+/// Charges one ordinary Class B read, immediately before its R2 `get`;
+/// `Some` is the refusal to answer with instead. Every read lands in a
+/// per-caller daily fairness window - the token's user for a tokened
+/// caller, the edge client IP for an anonymous one
+/// ([`quota::artifact_read_fairness`]) - so no single caller can drain
+/// the shared pool and turn everyone else's uncached downloads into
+/// `503`s.
+pub(super) async fn charge_read(
     env: &Env,
     auth: Option<&AuthContext>,
     client_ip: Option<&str>,
-    key: &str,
-    cache_url: &str,
-    scope: &str,
-    name: &str,
-    version: &str,
-) -> worker::Result<Response> {
+) -> worker::Result<Option<Response>> {
     let quotas = quota::quotas_for_class(
         auth.map_or(quota::DEFAULT_CLASS_NAME, |auth| auth.quota_class.as_str()),
     );
@@ -508,8 +499,26 @@ async fn charged_blob_read(
         }],
     };
     match governor_client::decide(env, &decision).await {
-        Gate::Allowed => {}
-        Gate::Refused(refusal) => return governor_refusal_response(refusal.as_ref(), false),
+        Gate::Allowed => Ok(None),
+        Gate::Refused(refusal) => governor_refusal_response(refusal.as_ref(), false).map(Some),
+    }
+}
+
+/// The cache-miss path: charge the read ([`charge_read`]), then serve
+/// and fill the edge cache.
+#[allow(clippy::too_many_arguments)] // the caller identity plus the artifact triple
+async fn charged_blob_read(
+    env: &Env,
+    auth: Option<&AuthContext>,
+    client_ip: Option<&str>,
+    key: &str,
+    cache_url: &str,
+    scope: &str,
+    name: &str,
+    version: &str,
+) -> worker::Result<Response> {
+    if let Some(refusal) = charge_read(env, auth, client_ip).await? {
+        return Ok(refusal);
     }
 
     let Some(object) = env.bucket("ARCHIVES")?.get(key).execute().await? else {

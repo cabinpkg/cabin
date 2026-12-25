@@ -95,7 +95,7 @@ UI plus the entire API, glued together by `config.json`'s `dl`/`api` fields):
 | Hostname | Role |
 | --- | --- |
 | `registry.cabinpkg.com` | The machine read plane **only**: `config.json`, package metadata, the [catalog](#the-catalog), artifact downloads, and `/healthz`.  During the private alpha only `config.json` and the bodyless `/healthz` answer without an admitted credential.  The hosted registry keeps artifacts on the index host and declares no `dl`, so this one hostname covers what crates.io splits across `index.crates.io` and `static.crates.io`. |
-| `cabinpkg.com` | The website, plus everything else the registry serves: the browser sign-in flow, the session-cookie user API, the Bearer mutation routes, `GET /api/v1/stats`, aggregate download/package totals, and `GET /api/v1/stats/packages/<scope>/<name>`, one package's download total and its downloads on each UTC day from where counting started, at most the last 90 (service-local; not part of the client protocol; during the private alpha Bearer routes like the others).  `config.json`'s [`api`](#registry-configuration) field names this origin. |
+| `cabinpkg.com` | The website, plus everything else the registry serves: the browser sign-in flow, the session-cookie user API, the Bearer mutation routes, [package search](#search), `GET /api/v1/stats`, aggregate download/package totals, and `GET /api/v1/stats/packages/<scope>/<name>`, one package's download total and its downloads on each UTC day from where counting started, at most the last 90 (service-local; not part of the client protocol; during the private alpha Bearer routes like the others).  `config.json`'s [`api`](#registry-configuration) field names this origin. |
 
 On the index host, every path outside the read plane - the mutation routes included - answers
 the same uniform `401` as a missing token, whatever credential comes along: the mutation
@@ -433,6 +433,37 @@ such interval plus a website build plus the route's 60-second edge cache; this i
 a deadline.  `https://cabinpkg.com/catalog-provenance.json` records which catalog the deployed
 pages show: its `state` (`available` or `unavailable`) and, when available, the SHA-256 of the
 catalog bytes.
+
+## Search
+
+`GET <api>/api/v1/packages?q=<text>&limit=<n>`, on the [`api`](#registry-configuration) origin,
+finds packages by a text:
+
+```json
+{"schema":1,"total":2,"packages":[
+  {"name":"fmtlib/fmt","version":"12.1.0","description":"A modern formatting library"},
+  {"name":"acme/fmt-extra","version":"0.3.0"}]}
+```
+
+- `q` is 1 to 64 characters, not counting surrounding whitespace.  A package matches when its name
+  or its description contains the text; ASCII letters match in either case.
+- `limit`, from 1 to 100 and 10 by default, bounds `packages`.  `total` counts every match; there is
+  no way to ask for the ones left out.
+- Packages whose name is the text come first, with or without the scope, then those whose name
+  starts with it, then the others, each group by name.
+- `version` is the package's `latest` in the [catalog](#the-catalog), and `description` is that
+  version's, absent when it has none.
+
+The answer is for people to read; the [package document](#read-routes) says what can be resolved.
+Search covers the packages of a stored copy of the catalog, never one that was not served.  The
+hosted registry renews that copy every 15 minutes and may answer from the one before for another
+minute, so a new or yanked version usually shows within about 16 minutes.  That is an estimate, not
+a deadline: when the copy cannot be renewed, search goes on answering from the last one.
+
+Search is admitted like the package documents, with the `api` origin's uniform `401` for a request
+without a valid token.  It answers `400` for an invalid `q` or `limit`, and refuses as archive
+downloads do: `429` with `read_rate_limited`, `503` with `registry_over_budget`.  A registry without
+search answers `404`.
 
 ## Publish
 
@@ -1252,14 +1283,14 @@ registry serves to others.
 | `200` | Success that created no registry content: an idempotent no-op (byte-identical re-publish, or a yank set to the state the version already has), a granted [trusted-publishing exchange](#trusted-publishing) (which consumes the JWT's `jti` and mints its token, but publishes nothing), or a granted [login-session mint](#login-sessions). |
 | `201` | Publish that created a packaging revision - a first publish of the version, an opted-in respin, or the revival of a rejected revision. |
 | `204` | A [trusted-publishing](#revoking-the-exchanged-token) or [session](#revoking-a-session-token) revocation that deleted the presented token. |
-| `400` | Malformed request: bad framing, an oversized body or metadata frame, invalid metadata, a version carrying build metadata, an invalid JSON body, a `new-revision` or `skip-existing` query value other than `true` (or both at once), or a missing or malformed `Cabin-Upload-Id`. |
+| `400` | Malformed request: bad framing, an oversized body or metadata frame, invalid metadata, a version carrying build metadata, an invalid JSON body, a `new-revision` or `skip-existing` query value other than `true` (or both at once), a missing or malformed `Cabin-Upload-Id`, or an invalid [search](#search) parameter. |
 | `401` | An invalid token, or a missing token on a surface that requires one - the mutation routes, every non-read-plane path of the index host (never reveals whether anything exists there), and on the hosted registry every read but `config.json` - and every [trusted-publishing](#trusted-publishing) exchange, [login-session](#login-sessions) mint (unadmitted identities excepted), or revocation failure.  Carries the [login-URL challenge](#the-login-url-challenge); on the hosted registry's index host, also the `registry_private_alpha` code. |
 | `403` | Valid token, but the scope the route requires is missing; on publish and yank, the token's user is not a member of the route's `<scope>` (or the token is confined to a different scope), answered with one byte-identical refusal whether or not the scope exists and before the request body or the version is consulted; or a quota refusal, distinguished by the envelope's [`code`](#error-envelope) field; or, on the hosted registry, a valid token or proven GitHub identity whose account the private alpha does not admit (code `registry_private_alpha`), on every route except the [trusted-publishing](#trusted-publishing) exchange, which keeps its uniform `401`. |
 | `404` | Request for an unknown package, version, or revision - including revisions that are not [served](#verification-lifecycle), which are indistinguishable from unknown ones: only a pending revision answers a token with the `verify` scope. |
 | `409` | Publish of different bytes for a version with a live revision and no `new-revision` opt-in; a `skip-existing` publish of a version the registry holds (code `version_exists`); a revision-id collision between two different archives; a revival that lost a race or whose timestamp is not later than the rejected revision's; a new upload under a `Cabin-Upload-Id` that already names a different upload, or whose upload was rejected or has expired; an upload the registry released before its archive was stored (retry it under the same id); or a conflicting [verdict](#admin-api-scope-verify). |
 | `413` | The uploaded archive exceeds the per-archive size limit, or the publish body is longer than any that frames an archive within it (envelope code `archive_too_large`). |
-| `429` | A rate limit: the publish token bucket is empty, or the per-client admission budget of the [trusted-publishing](#trusted-publishing) exchange, the verdict route, and the [login-session](#login-sessions) mint is spent (both code `rate_limited`); or the caller's daily allowance of registry-side archive reads is spent (code `read_rate_limited`); or a scope's daily limit of un-yanks or of invitations is reached (code `scope_rate_limited`).  Carries `Retry-After` (seconds) saying when the limit resets.  A publish is also refused while an upload allowance is spent: `daily_upload_limit_exceeded` carries `Retry-After` up to the next UTC midnight; `pending_limit_exceeded` carries none, because it clears as those uploads are verified or rejected.  The website's sign-in and claim callbacks draw on the same admission budget; when it is spent they answer `302` to their denial page instead. |
-| `503` | The registry is protecting its own infrastructure budget (the hosted service blocks itself before provider limits or real spend are reached): its service-wide breaker tripped, or its per-request cost governor refused - or could not be reached - for the specific resource the request needed.  Writes refuse first; archive downloads refuse when the registry's read allowance for fresh storage reads is exhausted (recently downloaded archives can keep serving from the registry's edge cache through that), or service-wide when the registry's operator has paused reads outright.  Carries `Retry-After` (seconds) and the envelope code `registry_over_budget`.  The refusal is operator-side and temporary, so it is a `503` rather than a `402`: nothing the caller can pay clears it, and `503` has explicit `Retry-After` semantics where `402` has none. |
+| `429` | A rate limit: the publish token bucket is empty, or the per-client admission budget of the [trusted-publishing](#trusted-publishing) exchange, the verdict route, and the [login-session](#login-sessions) mint is spent (both code `rate_limited`); or the caller's daily allowance of registry-side storage reads is spent (code `read_rate_limited`); or a scope's daily limit of un-yanks or of invitations is reached (code `scope_rate_limited`).  Carries `Retry-After` (seconds) saying when the limit resets.  A publish is also refused while an upload allowance is spent: `daily_upload_limit_exceeded` carries `Retry-After` up to the next UTC midnight; `pending_limit_exceeded` carries none, because it clears as those uploads are verified or rejected.  The website's sign-in and claim callbacks draw on the same admission budget; when it is spent they answer `302` to their denial page instead. |
+| `503` | The registry is protecting its own infrastructure budget (the hosted service blocks itself before provider limits or real spend are reached): its service-wide breaker tripped, or its per-request cost governor refused - or could not be reached - for the specific resource the request needed.  Writes refuse first; archive downloads and [searches](#search) refuse when the registry's read allowance for fresh storage reads is exhausted (recently downloaded archives can keep serving from the registry's edge cache through that), or service-wide when the registry's operator has paused reads outright.  Carries `Retry-After` (seconds) and the envelope code `registry_over_budget`.  The refusal is operator-side and temporary, so it is a `503` rather than a `402`: nothing the caller can pay clears it, and `503` has explicit `Retry-After` semantics where `402` has none. |
 
 ## Error envelope
 
@@ -1281,7 +1312,7 @@ before.  The defined codes:
 | `code` | Status | Meaning |
 | --- | --- | --- |
 | `rate_limited` | `429` | The publish token bucket is empty, or the per-client admission budget of the exchange, verdict, and login-session mint routes is spent; `Retry-After` says when it refills. |
-| `read_rate_limited` | `429` | The caller's daily allowance of registry-side archive reads is spent; `Retry-After` reaches the next UTC day.  Cached downloads are unaffected. |
+| `read_rate_limited` | `429` | The caller's daily allowance of registry-side storage reads, by archive downloads and [searches](#search), is spent; `Retry-After` reaches the next UTC day.  Cached downloads are unaffected. |
 | `scope_rate_limited` | `429` | A daily limit of [un-yanks](#yank) in the scope - the account's, or the scope's for all its accounts - or the scope's daily limit of invitations is reached; `Retry-After` reaches the next UTC day.  Yanks, revocations, acceptances, and removals are never limited. |
 | `daily_upload_limit_exceeded` | `429` | A daily upload allowance is spent: the caller's, or the registry's shared one.  The error also carries `limit_kind` (`user_bytes`, `user_count`, `shared_bytes`, or `shared_count`), `limit`, `used`, and `reset_at`, the next UTC midnight, which `Retry-After` counts down to. |
 | `pending_limit_exceeded` | `429` | Too many of the caller's uploads await verification.  The error also carries `limit` and `used`, and no `Retry-After`: the limit clears as those uploads are verified or rejected. |

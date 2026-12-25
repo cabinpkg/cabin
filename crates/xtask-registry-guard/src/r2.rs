@@ -32,8 +32,8 @@ const PIN_SITE: &str = "crates/xtask-registry-guard/src/r2.rs";
 
 /// (reported path) => \[(enclosing fn, sanctioned acquisition count)\].
 ///
-/// `glue/read.rs`: each acquisition is immediately preceded by a
-/// governor decide.  `store`'s head and put are admitted by its caller,
+/// `glue/read.rs` and search's `catalog`: each acquisition is
+/// immediately preceded by a governor decide.  `store`'s head and put are admitted by its caller,
 /// before the D1 admission.  The cron's reservation pass admits each
 /// head before making it, and the download-log pass admits each list
 /// and each read before making it.  The archive placement's caller admits the
@@ -41,12 +41,13 @@ const PIN_SITE: &str = "crates/xtask-registry-guard/src/r2.rs";
 /// the publish pass admits the head and the put of each attempt at a
 /// document, and the read and the put of the configuration.
 /// `web_glue`'s source viewer admits before every billable call.
-const SANCTIONED: [(&str, &[(&str, usize)]); 6] = [
+const SANCTIONED: [(&str, &[(&str, usize)]); 7] = [
     (
         "src/glue/read.rs",
         &[("artifact_response", 1), ("charged_blob_read", 1)],
     ),
     ("src/glue/bearer/package.rs", &[("store", 1)]),
+    ("src/glue/bearer/search.rs", &[("catalog", 1)]),
     ("src/glue/cron.rs", &[("settle_reservations", 1)]),
     ("src/glue/download_log.rs", &[("try_count_downloads", 1)]),
     (

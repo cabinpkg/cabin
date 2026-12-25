@@ -341,8 +341,9 @@ fn catalog_entry(name: &str, row: &CatalogRow) -> Result<Map<String, Value>, Str
 /// [`package_cache_url`], no route serves it.
 pub const CATALOG_CACHE_URL: &str = "https://registry.cabinpkg.com/__cache/catalog.json";
 
-/// The package documents' and the catalog's edge-cache TTL unless the
-/// `PACKAGE_CACHE_TTL_SECS` env var overrides it (0 disables the cache;
+/// The package documents' and the catalog's edge-cache TTL, and how long
+/// an instance answers searches from the catalog it read, unless the
+/// `PACKAGE_CACHE_TTL_SECS` env var overrides it (0 disables both;
 /// the smoke test pins 0 to observe verdicts and yanks immediately).
 /// The Cache API is per colo and nothing purges it, so this bounds how
 /// long a colo can keep serving a document that predates a yank or
