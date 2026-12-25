@@ -40,8 +40,8 @@ use cabin_driver::{
 use crate::error::NinjaError;
 #[cfg(verus_only)]
 use crate::escape::{
-    bad, esc, esc_char, has_bad, lemma_eval_units, lemma_read_ends, lemma_reads_back, pipe_name,
-    units,
+    bad, esc, esc_char, has_bad, has_pipe, lemma_eval_units, lemma_read_ends, lemma_reads_back,
+    pipe_name, units,
 };
 use crate::escape::{escape_path, escape_value};
 #[cfg(verus_only)]
@@ -170,7 +170,7 @@ proof fn lemma_units_len(s: Seq<char>)
     }
 }
 
-proof fn lemma_spaced_front(paths: Seq<Seq<char>>)
+pub(crate) proof fn lemma_spaced_front(paths: Seq<Seq<char>>)
     requires
         paths.len() > 0,
     ensures
@@ -191,7 +191,7 @@ proof fn lemma_spaced_front(paths: Seq<Seq<char>>)
 
 /// At a character that ends a list, the parser reads the empty path
 /// that ends it and consumes nothing.
-proof fn lemma_read_no_paths(rest: Seq<char>)
+pub(crate) proof fn lemma_read_no_paths(rest: Seq<char>)
     requires
         rest.len() > 0,
         ends_list(rest[0]),
@@ -225,7 +225,7 @@ proof fn lemma_read_path(first: Seq<char>, behind: Seq<char>)
 }
 
 /// The spelling of a path is no whitespace.
-proof fn lemma_spelling_starts(s: Seq<char>, behind: Seq<char>)
+pub(crate) proof fn lemma_spelling_starts(s: Seq<char>, behind: Seq<char>)
     requires
         spellable(s),
     ensures
@@ -278,7 +278,7 @@ proof fn lemma_pieces_front(paths: Seq<Seq<char>>)
 
 /// The parser reads a path, the spaced paths behind it, and at most
 /// one more space as those paths, up to a character that ends a list.
-proof fn lemma_read_paths(
+pub(crate) proof fn lemma_read_paths(
     first: Seq<char>,
     more: Seq<Seq<char>>,
     pad: Seq<char>,
@@ -359,7 +359,7 @@ proof fn lemma_read_paths(
 }
 
 /// A list of at least one path, behind the space the reader skipped.
-proof fn lemma_read_spaced(paths: Seq<Seq<char>>, pad: Seq<char>, rest: Seq<char>)
+pub(crate) proof fn lemma_read_spaced(paths: Seq<Seq<char>>, pad: Seq<char>, rest: Seq<char>)
     requires
         paths.len() > 0,
         all_spellable(paths),
@@ -390,7 +390,7 @@ pub open spec fn solid(c: char) -> bool {
     c != ' ' && c != '$'
 }
 
-proof fn lemma_eat_solid(text: Seq<char>)
+pub(crate) proof fn lemma_eat_solid(text: Seq<char>)
     requires
         text.len() > 0,
         solid(text[0]),
@@ -408,7 +408,7 @@ proof fn lemma_no_spaces(text: Seq<char>)
 {
 }
 
-proof fn lemma_token_colon(tail: Seq<char>)
+pub(crate) proof fn lemma_token_colon(tail: Seq<char>)
     requires
         eat_whitespace(tail) == 0,
     ensures
@@ -420,7 +420,7 @@ proof fn lemma_token_colon(tail: Seq<char>)
     lemma_eat_space(tail);
 }
 
-proof fn lemma_token_pipe(tail: Seq<char>)
+pub(crate) proof fn lemma_token_pipe(tail: Seq<char>)
     requires
         eat_whitespace(tail) == 0,
     ensures
@@ -762,7 +762,7 @@ pub proof fn lemma_build_text_reads(action: LoweredAction)
     }
 }
 
-proof fn lemma_skip_on(input: Seq<char>, n: nat, from_n: Seq<char>, k: nat, from_k: Seq<char>)
+pub(crate) proof fn lemma_skip_on(input: Seq<char>, n: nat, from_n: Seq<char>, k: nat, from_k: Seq<char>)
     requires
         n <= input.len(),
         input.skip(n as int) == from_n,
@@ -1393,7 +1393,7 @@ pub(crate) proof fn lemma_read_assignment(
 }
 
 /// The parser reads a binding's line behind its indent as the binding.
-proof fn lemma_read_let(name: Seq<char>, value: Seq<char>, rest: Seq<char>)
+pub(crate) proof fn lemma_read_let(name: Seq<char>, value: Seq<char>, rest: Seq<char>)
     requires
         is_name(name),
         !has_bad(value),
@@ -2004,9 +2004,10 @@ proof fn lemma_pipe_stands(
     }
 }
 
-proof fn lemma_eval_paths(paths: Seq<Seq<char>>, env: spec_fn(Seq<char>) -> Seq<char>)
+pub(crate) proof fn lemma_eval_paths(paths: Seq<Seq<char>>, env: spec_fn(Seq<char>) -> Seq<char>)
     requires
-        env(pipe_name()) == seq!['|'],
+        forall|i: int| 0 <= i < paths.len() && has_pipe(#[trigger] paths[i])
+            ==> env(pipe_name()) == seq!['|'],
     ensures
         eval_paths(pieces(paths), env) == paths,
 {

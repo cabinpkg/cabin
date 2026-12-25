@@ -26,6 +26,7 @@ guarded-modules = [
   "cabin-driver/std_module",
   "cabin-feature/closure",
   "cabin-fs/path/portable",
+  "cabin-ninja/dyndep",
   "cabin-ninja/escape",
   "cabin-ninja/join",
   "cabin-ninja/reads",
