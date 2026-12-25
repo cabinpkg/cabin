@@ -7,7 +7,7 @@ use rusqlite::{Connection, params};
 
 use crate::common::{
     Limits, Op, admit_new, admit_resumed, admit_revival, authorize, confirm, footprint,
-    migrated_connection, reject, release, rows, sweep,
+    migrated_connection, reject, release, rows, sweep, upload_records,
 };
 
 const EARLIER: &str = "2026-10-25T08:00:00.000Z";
@@ -1619,17 +1619,20 @@ fn a_rejected_revision_gives_back_its_metadata_s_room() {
         revision: "p1",
         ..next
     };
+    let records = upload_records(&conn);
     assert_eq!(reject(&conn, &pending, "2026-10-26T07:00:00.000Z", NOW), 1);
     assert_eq!(metadata_held(&conn), [100, 2, 400, 800]);
+    assert_eq!(upload_records(&conn), records);
     assert_admitted(Gate::New, &conn, &next, &limits, "after the verdict");
 }
 
 /// The cron drops a timed-out upload's metadata with the upload, and a
 /// released reservation's with the upload id a resumption needs. A
-/// verified revision keeps its own.
+/// verified revision keeps its own, and every upload its record.
 #[test]
 fn the_sweep_drops_metadata_no_upload_can_use_again() {
     let conn = holding_metadata();
+    let records = upload_records(&conn);
     for (now, held) in [
         ("2026-11-09T07:00:00.000Z", [100, 200, 400, 800]),
         ("2026-11-09T07:00:02.000Z", [100, 2, 400, 800]),
@@ -1638,7 +1641,20 @@ fn the_sweep_drops_metadata_no_upload_can_use_again() {
     ] {
         sweep(&conn, now);
         assert_eq!(metadata_held(&conn), held, "{now}");
+        assert_eq!(upload_records(&conn), records, "{now}");
     }
+    assert_eq!(
+        rows(
+            &conn,
+            "SELECT revision, verification_reason, rejected_at FROM revisions \
+             WHERE verification = 'rejected' ORDER BY revision"
+        ),
+        [
+            r#"Text("p1") | Text("verification_timeout") | Text("2026-11-09T07:00:02.000Z")"#,
+            r#"Text("rj") | Text("bad") | Text("2026-10-26T06:10:00.000Z")"#,
+            r#"Text("rl") | Text("upload_not_stored") | Text("2026-10-26T06:45:00.000Z")"#,
+        ]
+    );
 }
 
 /// Releasing a reservation keeps its metadata, since resuming it stores

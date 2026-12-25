@@ -8,7 +8,8 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 
 use crate::common::{
-    authorize, batch, migrated_connection, rows, seed_scope_collision, sweep, verify_beta,
+    authorize, batch, migrated_connection, rows, seed_scope_collision, sweep, upload_records,
+    verify_beta,
 };
 
 const NOW: &str = "2026-07-16T00:00:00.000Z";
@@ -117,17 +118,19 @@ fn a_verified_revision_is_served_only_once_its_archive_is_placed() {
 }
 
 /// A verified revision whose upload is lost is rejected and refunded,
-/// and its metadata dropped, only while it is unplaced and still the generation the pass listed.
+/// and its metadata dropped but not its record, only while it is
+/// unplaced and still the generation the pass listed.
 #[test]
 fn only_the_unplaced_generation_the_pass_listed_is_rejected() {
     let conn = migrated_connection();
     seed_scope_collision(&conn);
     let metadata = r#"{"schema":1}"#;
     conn.execute(
-        "UPDATE revisions SET metadata_json = ?1 WHERE revision = 'bb'",
+        "UPDATE revisions SET metadata_json = ?1, stored_at = published_at WHERE revision = 'bb'",
         [metadata],
     )
     .expect("set the metadata");
+    let records = upload_records(&conn);
     let state = |conn: &Connection| {
         rows(
             conn,
@@ -153,6 +156,7 @@ fn only_the_unplaced_generation_the_pass_listed_is_rejected() {
         )],
         "the 20 bytes are refunded from the seed's 30"
     );
+    assert_eq!(upload_records(&conn), records);
     assert_eq!(reject_unarchived(&conn, PUBLISHED), [0, 0], "once");
 
     // A served revision is never rejected.

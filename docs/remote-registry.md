@@ -708,8 +708,11 @@ publish (201) --> pending --verdict: verified--> verified --archive placed--> se
   invisible as a pending one.  One whose uploaded archive can no longer be read back intact is
   rejected instead.
 - **rejected** - the revision never became part of the registry: the publisher's storage quota
-  is refunded (the day's upload allowance is not).  Republishing the identical bytes revives that
-  revision to `pending` for a fresh verdict; different bytes create a new revision, needing the
+  is refunded (the day's upload allowance is not).  The registry keeps a record of the upload - its
+  name, version, revision, checksum, size, publisher, and times, and the reason of the rejection -
+  but drops its metadata document.  Republishing the identical bytes revives that
+  revision to `pending` for a fresh verdict, and the new upload's record replaces the old one,
+  publisher, times, and reason included; different bytes create a new revision, needing the
   opt-in only while some other revision of the version is still live.
 
 A version's **current** revision - the one the composed document's `revision` field names - is the
