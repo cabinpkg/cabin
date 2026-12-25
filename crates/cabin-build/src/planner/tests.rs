@@ -3927,6 +3927,194 @@ fn frameworks_reach_apple_links_only() {
     assert!(link_action(&bg).frameworks.is_empty());
 }
 
+/// Whether each link of `bg` loads Objective-C classes and categories from
+/// the archives it takes, by its file.
+fn objective_c_loads(bg: &BuildGraph) -> std::collections::BTreeMap<String, bool> {
+    let links = bg.actions.iter().filter_map(|action| match action {
+        BuildAction::Link(link) => Some(link),
+        _ => None,
+    });
+    let loads = links.map(|link| {
+        let flags = link.arguments.iter().filter(|flag| *flag == "-Wl,-ObjC");
+        let count = flags.count();
+        assert!(count <= 1, "{link:?}");
+        (link.output.file_name().unwrap().to_owned(), count == 1)
+    });
+    loads.collect()
+}
+
+/// An Apple link that takes in an archive with Objective-C objects loads
+/// them all, however far down its dependencies the archive is, and so does
+/// the link of an installed library.  Its own objects need nothing.
+#[test]
+fn apple_links_load_objective_c_from_archives() {
+    for (os, source, own, loads) in [
+        ("macos", "src/view.m", "src/main.c", true),
+        ("ios", "src/view.mm", "src/main.c", true),
+        ("macos", "src/view.c", "src/main.m", false),
+        ("linux", "src/view.m", "src/main.c", false),
+    ] {
+        let user = |name: &str, kind, deps: &[&str]| target(name, kind, &[own], deps);
+        let package = Package::new(
+            pkg_name("p"),
+            version(),
+            vec![
+                target("view", TargetKind::Library, &["src/base.c", source], &[]),
+                target("headers", TargetKind::HeaderOnly, &[], &["view"]),
+                target("mid", TargetKind::Library, &["src/mid.c"], &["headers"]),
+                user("app", TargetKind::Executable, &["mid"]),
+                user("lib", TargetKind::SharedLibrary, &["mid"]),
+                user("plug", TargetKind::Plugin, &["mid"]),
+                user("alone", TargetKind::SharedLibrary, &[]),
+                user("over-alone", TargetKind::Executable, &["alone"]),
+            ],
+            Vec::new(),
+        );
+        let graph = single_package_graph(package.unwrap(), "/abs/p");
+        let tc = toolchain_with_cc();
+        let mut req = plan_request(&graph, &tc, "/abs/build");
+        req.platform.os = os.to_owned();
+        req.export = true;
+        let bg = plan(&req).unwrap();
+        for (library, loads) in [
+            ("view", loads),
+            ("mid", loads),
+            ("lib", false),
+            ("alone", false),
+        ] {
+            let installed = &bg.exports[&("p".to_owned(), library.to_owned())];
+            let argument = loads.then_some("-Wl,-ObjC");
+            assert_eq!(installed.objective_c, argument, "{os} {source} {library}");
+        }
+        let links = objective_c_loads(&bg);
+        assert_eq!(links.len(), 5);
+        for (file, found) in links {
+            let expected = loads && !file.contains("alone");
+            assert_eq!(found, expected, "{os} {source} {file}");
+        }
+    }
+}
+
+/// The sources that count are those the target compiles: the platform's own
+/// and those of its build script as well, and none for another platform.
+#[test]
+fn objective_c_of_a_platform_or_a_build_script_counts() {
+    let conditional = |os: &str| cabin_core::ConditionalSources {
+        condition: cabin_core::Condition::parse_cfg(&format!(r#"cfg(os = "{os}")"#)).unwrap(),
+        sources: vec![Utf8PathBuf::from("src/view.m")],
+    };
+    let generated = BuildScriptOutput {
+        sources: vec![Utf8PathBuf::from("view.m")],
+        ..Default::default()
+    };
+    let supplied = BuildScriptOutput {
+        external: true,
+        link_files: vec![Utf8PathBuf::from("/sdk/lib/libview.a")],
+        ..Default::default()
+    };
+    for (source, rows, script, loads) in [
+        ("src/base.c", vec![conditional("macos")], None, true),
+        ("src/base.c", vec![conditional("ios")], None, false),
+        ("src/base.c", Vec::new(), Some(generated), true),
+        ("src/base.m", Vec::new(), Some(supplied), true),
+    ] {
+        let mut view = target("view", TargetKind::Library, &[source], &[]);
+        view.conditional_sources = rows;
+        let app = target(
+            "app",
+            TargetKind::Executable,
+            &["src/main.c"],
+            &["kit:view"],
+        );
+        let app = Package::new(
+            pkg_name("app"),
+            version(),
+            vec![app],
+            vec![dep("kit", "../kit")],
+        );
+        let kit = Package::new(pkg_name("kit"), version(), vec![view], Vec::new());
+        let graph = app_dep_graph(app.unwrap(), kit.unwrap(), "kit");
+        let tc = toolchain_with_cc();
+        let outputs = script.map(|script| ((1, "view".to_owned()), script));
+        let outputs = outputs.into_iter().collect();
+        let mut req = plan_request(&graph, &tc, "/abs/build");
+        req.platform.os = "macos".to_owned();
+        req.build_script_outputs = &outputs;
+        assert_eq!(objective_c_loads(&plan(&req).unwrap())["app"], loads);
+    }
+}
+
+/// A link loads the Objective-C archives that it reaches without passing a
+/// shared library, and uses the classes of the library for any other.
+#[test]
+fn objective_c_behind_a_shared_library_is_not_loaded_again() {
+    let shared = |name: &str, deps: &[(&str, bool)]| {
+        let source = format!("src/{name}.c");
+        let mut shared = target(name, TargetKind::SharedLibrary, &[&source], &[]);
+        let deps = deps.iter().map(|&(dep, public)| cabin_core::TargetDep {
+            reference: dep.to_owned(),
+            public,
+        });
+        shared.deps = deps.collect();
+        shared
+    };
+    let app = |name: &str, deps: &[&str]| {
+        let source = format!("src/{name}.c");
+        target(name, TargetKind::Executable, &[&source], deps)
+    };
+    let kit = Package::new(
+        pkg_name("kit"),
+        version(),
+        vec![
+            target("plug", TargetKind::Plugin, &["src/plug.c"], &["view"]),
+            target("view", TargetKind::Library, &["src/view.m"], &[]),
+            target("more", TargetKind::Library, &["src/more.m"], &[]),
+            shared("inner", &[("view", false)]),
+            shared("outer", &[("inner", false)]),
+            shared("open", &[("view", true)]),
+            shared("again", &[("open", true)]),
+            shared("both", &[("open", false), ("view", true)]),
+        ],
+        Vec::new(),
+    );
+    let apps = Package::new(
+        pkg_name("app"),
+        version(),
+        vec![
+            app("over-inner", &["kit:inner"]),
+            app("beside-inner", &["kit:inner", "kit:view"]),
+            app("beside-outer", &["kit:outer", "kit:view"]),
+            app("beside-plugin", &["kit:plug"]),
+            app("over-open", &["kit:open"]),
+            app("beside-open", &["kit:view", "kit:open"]),
+            app("over-again", &["kit:again"]),
+            app("over-both", &["kit:both"]),
+            app("with-more", &["kit:open", "kit:more"]),
+        ],
+        vec![dep("kit", "../kit")],
+    );
+    let graph = app_dep_graph(apps.unwrap(), kit.unwrap(), "kit");
+    let tc = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.platform.os = "macos".to_owned();
+    let loads = objective_c_loads(&plan(&req).unwrap());
+    let loading: Vec<&str> = loads
+        .iter()
+        .filter_map(|(file, loads)| loads.then_some(file.as_str()))
+        .collect();
+    let expected = [
+        "beside-inner",
+        "beside-open",
+        "beside-outer",
+        "libboth.dylib",
+        "libinner.dylib",
+        "libopen.dylib",
+        "plug.so",
+        "with-more",
+    ];
+    assert_eq!(loading, expected);
+}
+
 /// `sum` compiles `src/sum_avx2.c` and `src/sum_avx2.cc` with AVX2
 /// and `app` links it, planned for `arch` with the given dialect and
 /// `clang-cl` languages.

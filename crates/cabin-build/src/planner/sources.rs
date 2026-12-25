@@ -238,11 +238,17 @@ pub(super) open spec fn is_objective_c(path: &Utf8Path) -> bool {
     extension(path) == Some("m"@) || extension(path) == Some("mm"@)
 }
 
+pub(super) fn objective_c(path: &Utf8Path) -> (objective_c: bool)
+    ensures objective_c == is_objective_c(path),
+{
+    matches!(path.extension(), Some(ext) if ext == "m" || ext == "mm")
+}
+
 /// `objc-arc` covers the target's Objective-C and Objective-C++ sources.
 pub(super) fn objc_arc(declared: bool, path: &Utf8Path) -> (arc: bool)
     ensures arc == (declared && is_objective_c(path)),
 {
-    declared && matches!(path.extension(), Some(ext) if ext == "m" || ext == "mm")
+    declared && objective_c(path)
 }
 
 /// `wrapv` covers C and Objective-C sources only: Clang refuses to import

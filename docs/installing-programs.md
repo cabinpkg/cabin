@@ -191,8 +191,10 @@ $ PKG_CONFIG_PATH=/opt/greet/lib/pkgconfig pkg-config --static --cflags --libs g
   modules and multiple installed targets, an `INTERFACE` target can forward the library.
   Each target carries the include directories, the library's
   [`interface-defines`](targets.md) and those its public dependencies pass on, every library file
-  and [`link-libs`](profiles.md#link-libs) or `frameworks` name a link needs, and the oldest C and
-  C++ standard the headers and module interfaces need as `c_std_*` and `cxx_std_*` compile features.
+  and [`link-libs`](profiles.md#link-libs) or `frameworks` name a link needs, `-Wl,-ObjC` if an
+  Apple link has to [load Objective-C categories](targets.md#cc-source-languages), and the oldest C
+  and C++ standard the headers and module interfaces need as `c_std_*` and `cxx_std_*` compile
+  features.
   `find_package(<package> <version>)` accepts an installed version that is not older than the one
   asked for and starts with the same number, and not one past the end of a range; a pre-release
   counts as older than its release.  If any installed target brings C++ objects into the

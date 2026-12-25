@@ -452,6 +452,7 @@ fn cmake_config(package: &str, libraries: &[Library<'_>], headers: bool) -> Stri
             .into_iter()
             .chain(export.link_libs.iter().map(|lib| cmake_list([lib])))
             .chain(frameworks.map(|framework| cmake_list([format!("-framework {framework}")])))
+            .chain(export.objective_c.map(str::to_owned))
             .map(|link| link.trim_matches('"').to_owned())
             .collect();
         if !links.is_empty() {
@@ -558,6 +559,7 @@ fn pkg_config(
                 .map(|lib| pc_argument(&format!("-l{lib}"))),
         )
         .chain(frameworks.map(|framework| format!("-framework {}", pc_argument(framework))))
+        .chain(export.objective_c.map(str::to_owned))
         .collect();
     let mut pc = format!(
         "# Written by `cabin install`.\n\
@@ -594,6 +596,7 @@ mod tests {
             defines: vec!["GREETING=\"hi; you\"".to_owned(), "PLAIN".to_owned()],
             link_libs: vec!["m".to_owned()],
             frameworks: vec!["CoreFoundation".to_owned()],
+            objective_c: Some("-Wl,-ObjC"),
             c_standard: Some(cabin_core::CStandard::C11),
             cxx_standard: None,
             links_cxx: true,
@@ -628,7 +631,9 @@ mod tests {
         );
         assert!(pc.contains("Libs: ${libdir}/libgreet.a\n"), "{pc}");
         assert!(
-            pc.contains("Libs.private: ${libdir}/libbase.a -lm -framework CoreFoundation\n"),
+            pc.contains(
+                "Libs.private: ${libdir}/libbase.a -lm -framework CoreFoundation -Wl,-ObjC\n"
+            ),
             "{pc}"
         );
         assert!(pc.contains("Version: 1.2.3-rc.1\n"), "{pc}");
@@ -638,7 +643,7 @@ mod tests {
         );
         assert!(
             cmake.contains(
-                r#"INTERFACE_LINK_LIBRARIES "${_cabin_root}/lib/libbase.a;m;-framework CoreFoundation""#
+                r#"INTERFACE_LINK_LIBRARIES "${_cabin_root}/lib/libbase.a;m;-framework CoreFoundation;-Wl,-ObjC""#
             ),
             "{cmake}"
         );

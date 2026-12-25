@@ -183,6 +183,9 @@ pub struct LibraryExport {
     pub link_libs: Vec<String>,
     /// The Apple frameworks a link names, by bare name.
     pub frameworks: Vec<String>,
+    /// The argument that has a link load its Objective-C classes and
+    /// categories, if it takes in any.
+    pub objective_c: Option<&'static str>,
     /// The oldest C standard its dependents may compile its headers
     /// with, when it declares one.
     pub c_standard: Option<cabin_core::CStandard>,

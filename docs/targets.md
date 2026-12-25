@@ -64,6 +64,25 @@ supports the language, so keep them off MSVC and `clang-cl` with
 cannot import a [C++ module](#c-modules), `std` included, or a [header unit](#header-units): neither
 GCC nor Clang supports it.
 
+On Apple platforms, a link that takes in a static library with Objective-C or Objective-C++ sources
+passes `-Wl,-ObjC`, so the program finds the categories of the library, which no symbol refers to.
+With that option the linker takes each object that defines a class or category from every static
+library of the link, used or not:
+
+- Declare the frameworks and libraries that all of those objects need.
+- A class can have only one definition among the objects and static libraries of a link.
+- A program and a shared library that both depend on the static library each get a copy of its
+  classes.  If the program reaches it only through the shared library, as that library's public
+  dependency, Cabin leaves the option out and the program uses the shared library's copy, unless
+  another static library with Objective-C sources brings the option back for the whole link.  To have
+  one copy, make the static library a private dependency of the shared library and of nothing else.
+- If the classes are hidden in the shared library (`-fvisibility=hidden` for the static library's
+  sources), such a program takes its own copy of each class that it names, without the categories in
+  objects that it needs for nothing else.  Name the static library in the program's own `deps` then.
+
+Linkers for other platforms have no such option: there, put a category in a source that also defines
+a function or class the program uses.
+
 Set `objc-arc = true` on a target whose Objective-C and Objective-C++ sources rely on automatic
 reference counting.  Its own compiles of them get `-fobjc-arc`, before the flags a build adds, so
 that `-fno-objc-arc` in `cflags` or `cxxflags` overrides the setting.  GCC rejects the flag, and so
@@ -336,7 +355,8 @@ targets whose headers the dependent may include itself.
 - A private static dependency stays inside the shared library.  Its consumers do not link it.
 - A public static dependency is given to the link of the shared library and to the link of each of
   its consumers, with every library that static library itself depends on.  A consumer's linker
-  takes from the archive the code the shared library does not already give it, so the consumer can
+  takes from the archive the code the shared library does not already give it, and on Apple platforms
+  sometimes [all of its Objective-C classes](#cc-source-languages), so the consumer can
   end up with its own copy of that code and of any global state in it.  Keep a static library with
   state private, and reach it through the shared library's own functions.
 - A public shared dependency is linked by each consumer as well.

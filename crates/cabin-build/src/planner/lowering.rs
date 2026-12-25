@@ -27,7 +27,8 @@ use vstd::prelude::*;
 use vstd::std_specs::hash::{hash_map_get_ensures, hash_map_insert_ensures};
 
 use super::compile::{ByReader, Interface, has_own_interface};
-use super::sources::conflict_object;
+use super::link::objective_c_argument;
+use super::sources::{conflict_object, target_sources};
 use super::{
     PlanRequest, PreparedAssembly, PreparedSource, SystemTargetInterface, TargetDepEdge, TargetId,
     find_target, format_target_id, lookup_target, settings,
@@ -686,6 +687,47 @@ pub(super) fn link_closure<'a>(
     reverse_postorder(successors(start), &successors)
 }
 
+/// The sources of the archives that the link of `start` takes for itself:
+/// those it reaches without passing a shared library.  Of the shared
+/// libraries on the way to any other archive, the last one takes it for
+/// itself.  It is in this link too, ahead of the archive, so on its own the
+/// archive is no reason to load the classes a second time.
+///
+/// The walk is proven, and so is [`objective_c_argument`] for the sources
+/// that this returns.  That they are those of the right archives is not:
+/// Verus has no model of the package graph, where the closure that the
+/// walk asks for successors looks targets up.  The planner tests
+/// `apple_links_load_objective_c_from_archives`,
+/// `objective_c_behind_a_shared_library_is_not_loaded_again` and
+/// `objective_c_of_a_platform_or_a_build_script_counts` cover it.
+pub(super) fn archived_sources<'a>(
+    start: &'a TargetId,
+    resolved: &'a HashMap<TargetId, Vec<TargetDepEdge>>,
+    req: &'a PlanRequest<'_>,
+) -> Vec<&'a Utf8Path> {
+    let successors = link_successors(start, resolved, req);
+    let archives = reverse_postorder(successors(start), |tid| {
+        if is_shared_library(req, tid) {
+            Vec::new()
+        } else {
+            successors(tid)
+        }
+    });
+    archives
+        .into_iter()
+        .filter_map(|tid| {
+            let target = find_target(&req.graph.packages[tid.0].package, &tid.1)?;
+            target.kind.produces_archive().then_some((tid, target))
+        })
+        .flat_map(|(tid, target)| {
+            let reported = req.build_script_outputs.get(tid);
+            let conditional = &target.conditional_sources;
+            target_sources(&target.sources, conditional, &req.platform, reported)
+        })
+        .map(|(source, _)| source.as_path())
+        .collect()
+}
+
 /// The link reaches packages through linked targets only, dependents
 /// before dependencies. A script contributes its own names first, then
 /// its package's only if the link reaches one of the package's targets.
@@ -1127,6 +1169,7 @@ pub(super) fn library_export(
     // As the link of a program names them.
     let apple = matches!(req.platform.os.as_str(), "macos" | "ios");
     let (link_libs, frameworks) = collect_link_names(&dependent, None, &resolved, req, apple);
+    let archived = archived_sources(&dependent, &resolved, req);
     Ok(LibraryExport {
         libraries: collect_link_libs(&dependent, &resolved, req, output_for_target),
         modules: modules.into_iter().cloned().collect(),
@@ -1134,6 +1177,7 @@ pub(super) fn library_export(
         defines: interface.defines,
         link_libs,
         frameworks,
+        objective_c: objective_c_argument(&req.platform.os, &archived),
         c_standard,
         cxx_standard,
         links_cxx,
