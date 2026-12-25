@@ -4,6 +4,8 @@ name: Compatibility
 # on every pull request they would only lengthen the queue for runners.
 # Never make this a required check.
 on:
+  push:
+    branches: [probe/b07-compatibility]
   pull_request:
     paths:
       - "crates/cabin/tests/foreign_targets.rs"
