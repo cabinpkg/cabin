@@ -640,8 +640,19 @@ fn path_source(dir: &Path) -> Result<Source> {
     Ok(Source::Path(dir))
 }
 
+/// Whether `bin` is a directory of `PATH`, whichever way either spells
+/// it.  A relative entry names another directory after each `cd`, so it
+/// is none.
+///
+/// This rests on `split_paths` and `canonicalize`, which Verus has no
+/// model of, and assumes no link changes meanwhile;
+/// `a_bin_directory_missing_from_path_gets_what_to_add` covers it.
 fn on_path(bin: &Path) -> bool {
-    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir == bin))
+    let bin = cabin_fs::canonicalize_or_input(bin);
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path)
+            .any(|dir| dir.is_absolute() && cabin_fs::canonicalize_or_input(&dir) == bin)
+    })
 }
 
 /// How to put `bin` on `PATH`, for the warning that it is not there.
