@@ -745,9 +745,10 @@ pub open spec fn pch_lowerable(pch: PchUse) -> bool {
     }
 }
 
-/// GCC reads header units through a map and Clang without one. cl does
-/// through a map too, writes an object beside each unit, and takes the path
-/// of its header. Only cl scans and reads IFCs, and it runs its own scanner.
+/// GCC reads header units through a map and Clang without one, also as
+/// clang-cl. cl does through a map too, writes an object beside each unit,
+/// and takes the path of its header. Only cl scans and reads IFCs, and it
+/// runs its own scanner.
 pub open spec fn module_dialect(dialect: Dialect, compile: CompileAction) -> bool {
     &&& (compile.mode is HeaderUnit || compile.header_units@.len() > 0 || compile.header_map is Some
         || compile.arguments.enable_cxx_modules) ==> {
@@ -763,10 +764,19 @@ pub open spec fn module_dialect(dialect: Dialect, compile: CompileAction) -> boo
                     &&& compile.mode matches CompileMode::HeaderUnit { linked, .. } ==> linked is None
                 },
                 Dialect::Msvc => {
-                    &&& !compile.clang_cl && !compile.arguments.enable_cxx_modules
-                    &&& compile.header_units@.len() > 0 ==> compile.header_map is Some
+                    &&& !compile.arguments.enable_cxx_modules
+                    &&& if compile.clang_cl {
+                        compile.header_map is None
+                    } else {
+                        compile.header_units@.len() > 0 ==> compile.header_map is Some
+                    }
                     &&& compile.mode matches CompileMode::HeaderUnit { system, linked }
-                        ==> !system && linked is Some
+                        ==> if compile.clang_cl {
+                            // Only the depfile names the header of a system unit.
+                            linked is None && (system ==> compile.clang_depfile && compile.depfile is Some)
+                        } else {
+                            !system && linked is Some
+                        }
                 },
             }
             &&& compile.mode is HeaderUnit ==> compile.modules is None && compile.pch is None
@@ -967,6 +977,16 @@ pub open spec fn gnu_named_module_words(compile: CompileAction) -> Seq<Seq<char>
     }
 }
 
+/// How GCC and Clang are told that the input is a header, or the name of a
+/// system one, to compile into a unit.
+pub open spec fn header_unit_kind_words(system: bool) -> Seq<Seq<char>> {
+    seq![
+        "-x"@,
+        if system { "c++-system-header"@ } else { "c++-header"@ },
+        if system { "-fmodule-header=system"@ } else { "-fmodule-header"@ },
+    ]
+}
+
 /// The source and what the mode does with it, at the end of a GNU
 /// compile.
 pub open spec fn gnu_compile_mode_words(compile: CompileAction) -> Seq<Seq<char>> {
@@ -987,10 +1007,8 @@ pub open spec fn gnu_compile_mode_words(compile: CompileAction) -> Seq<Seq<char>
             compiled
         },
         CompileMode::Object => compiled,
-        CompileMode::HeaderUnit { system, .. } => flag_if(compile.header_map is Some, "-c"@) + seq![
-            "-x"@,
-            if system { "c++-system-header"@ } else { "c++-header"@ },
-            if system { "-fmodule-header=system"@ } else { "-fmodule-header"@ },
+        CompileMode::HeaderUnit { system, .. } => flag_if(compile.header_map is Some, "-c"@)
+            + header_unit_kind_words(system) + seq![
             path_text(compile.source),
             "-o"@,
             path_text(compile.object),
@@ -1125,6 +1143,8 @@ pub open spec fn msvc_compile_mode_words(compile: CompileAction) -> Seq<Seq<char
         } else {
             seq![source]
         }) + seq!["/Fo"@ + path_text(compile.object)],
+        CompileMode::HeaderUnit { system, .. } if compile.clang_cl => header_unit_kind_words(system)
+            + seq![path_text(compile.source), "/clang:-o"@ + path_text(compile.object)],
         CompileMode::HeaderUnit { linked, .. } => seq![
             "/exportHeader"@, path_text(compile.source),
             "/ifcOutput"@, path_text(compile.object), "/c"@,
@@ -1136,13 +1156,23 @@ pub open spec fn msvc_compile_mode_words(compile: CompileAction) -> Seq<Seq<char
     }
 }
 
+/// The header units that `clang-cl` reads. `cl` finds them in the map that
+/// [`msvc_driver_words`] names.
+pub open spec fn clang_cl_unit_words(compile: CompileAction) -> Seq<Seq<char>> {
+    if compile.clang_cl {
+        wrapped("-fmodule-file="@, texts(compile.header_units@), ""@)
+    } else {
+        seq![]
+    }
+}
+
 /// The words of an MSVC compile.
 pub open spec fn msvc_compile_words(compile: CompileAction) -> Seq<Seq<char>> {
     msvc_compile_head_words(compile) + msvc_compile_dep_words(compile) + msvc_compile_include_words(
         compile,
     ) + pch_option_words(Dialect::Msvc, compile.pch) + msvc_precompile_words(compile) + words(
         compile.arguments.extra_flags@,
-    ) + msvc_compile_mode_words(compile)
+    ) + clang_cl_unit_words(compile) + msvc_compile_mode_words(compile)
 }
 
 /// The words of a compile's compiler command line, without a scanner
@@ -1585,7 +1615,7 @@ pub proof fn lemma_msvc_compile_depfile(compile: CompileAction)
             Dialect::Msvc,
             compile.pch,
         ) + msvc_precompile_words(compile) + words(compile.arguments.extra_flags@)
-            + msvc_compile_mode_words(compile);
+            + clang_cl_unit_words(compile) + msvc_compile_mode_words(compile);
         let run = if compile.clang_depfile {
             seq!["/clang:-MD"@, "/clang:-MF"@ + path_text(depfile)]
         } else {
@@ -1602,16 +1632,17 @@ pub proof fn lemma_msvc_compile_depfile(compile: CompileAction)
     }
 }
 
-/// An object, precompiled header or GNU header unit is the first output of
-/// the edge and its name ends the command: `-o <object>` on GNU/Clang,
-/// the one word `/Fo<object>` on MSVC. GCC and cl name the scan
-/// report on the command line. Clang's scanner writes it to stdout.
+/// An object, precompiled header or header unit other than cl's is the
+/// first output of the edge and its name ends the command: `-o <object>` on
+/// GNU/Clang, the one word `/Fo<object>` on MSVC, or `/clang:-o<object>` for
+/// clang-cl's unit. GCC and cl name the scan report on the command line.
+/// Clang's scanner writes it to stdout.
 pub proof fn lemma_compile_output(dialect: Dialect, compile: CompileAction)
     requires
         compile_lowerable(dialect, compile),
     ensures
         (compile.mode is Object || compile.mode is Precompile
-            || (compile.mode is HeaderUnit && dialect is GnuLike)) ==> {
+            || (compile.mode is HeaderUnit && (dialect is GnuLike || compile.clang_cl))) ==> {
             &&& edge_outputs(BuildAction::Compile(compile))[0] == compile.object
             &&& match dialect {
                 Dialect::GnuLike => has_suffix(
@@ -1620,7 +1651,8 @@ pub proof fn lemma_compile_output(dialect: Dialect, compile: CompileAction)
                 ),
                 Dialect::Msvc => has_suffix(
                     compile_command_words(dialect, compile),
-                    seq!["/Fo"@ + path_text(compile.object)],
+                    seq![(if compile.mode is HeaderUnit { "/clang:-o"@ } else { "/Fo"@ })
+                        + path_text(compile.object)],
                 ),
             }
         },
@@ -1659,7 +1691,8 @@ pub proof fn lemma_compile_output(dialect: Dialect, compile: CompileAction)
             + words(compile.arguments.extra_flags@) + gnu_compile_module_words(compile),
         Dialect::Msvc => msvc_compile_head_words(compile) + msvc_compile_dep_words(compile)
             + msvc_compile_include_words(compile) + pch_option_words(dialect, compile.pch)
-            + msvc_precompile_words(compile) + words(compile.arguments.extra_flags@),
+            + msvc_precompile_words(compile) + words(compile.arguments.extra_flags@)
+            + clang_cl_unit_words(compile),
     };
     let mode = match dialect {
         Dialect::GnuLike => gnu_compile_mode_words(compile),
@@ -1672,8 +1705,9 @@ pub proof fn lemma_compile_output(dialect: Dialect, compile: CompileAction)
                 let run = seq!["-o"@, path_text(compile.object)];
                 lemma_command_suffix(dialect, compile, before + mode.take(n - 2), run);
             },
-            Dialect::Msvc => if !(compile.mode is HeaderUnit) {
-                let run = seq!["/Fo"@ + path_text(compile.object)];
+            Dialect::Msvc => if !(compile.mode is HeaderUnit) || compile.clang_cl {
+                let run = seq![(if compile.mode is HeaderUnit { "/clang:-o"@ } else { "/Fo"@ })
+                    + path_text(compile.object)];
                 lemma_command_suffix(dialect, compile, before + mode.take(mode.len() - 1), run);
             },
         },
@@ -1697,6 +1731,7 @@ pub proof fn lemma_msvc_header_unit(compile: CompileAction)
     requires
         compile_lowerable(Dialect::Msvc, compile),
         compile.mode is HeaderUnit,
+        !compile.clang_cl,
     ensures
         compile.mode matches CompileMode::HeaderUnit { linked: Some(linked), .. } && {
             &&& edge_outputs(BuildAction::Compile(compile)) == seq![compile.object, linked]
@@ -1841,7 +1876,7 @@ pub proof fn lemma_msvc_syntax_only_stamp(compile: CompileAction)
     let pre = msvc_compile_head_words(compile) + first;
     let post = msvc_compile_include_words(compile) + pch_option_words(Dialect::Msvc, compile.pch)
         + msvc_precompile_words(compile) + words(compile.arguments.extra_flags@)
-        + msvc_compile_mode_words(compile);
+        + clang_cl_unit_words(compile) + msvc_compile_mode_words(compile);
     assert(dep =~= first + run);
     assert(msvc_compile_words(compile) =~= pre + run + post);
     lemma_command_run(Dialect::Msvc, compile, pre, run, post);
@@ -1862,7 +1897,9 @@ pub proof fn lemma_compile_source(dialect: Dialect, compile: CompileAction)
             Dialect::GnuLike => compile_command_words(dialect, compile).contains(
                 path_text(compile.source),
             ),
-            Dialect::Msvc => if compile.mode is HeaderUnit {
+            Dialect::Msvc => if compile.mode is HeaderUnit && compile.clang_cl {
+                compile_command_words(dialect, compile).contains(path_text(compile.source))
+            } else if compile.mode is HeaderUnit {
                 has_run(compile_command_words(dialect, compile),
                     seq!["/exportHeader"@, path_text(compile.source)])
             } else if (compile.mode is Scan && !compile.clang_cl) || (!(compile.mode is SyntaxOnly)
@@ -1925,7 +1962,10 @@ pub proof fn lemma_compile_source(dialect: Dialect, compile: CompileAction)
             let command = compile_command_words(dialect, compile);
             let start = command.len() - mode.len();
             assert(command.skip(start) =~= mode);
-            if compile.mode is HeaderUnit {
+            if compile.mode is HeaderUnit && compile.clang_cl {
+                assert(mode[3] == path_text(compile.source));
+                assert(command[start + 3] == mode[3]);
+            } else if compile.mode is HeaderUnit {
                 let run = seq!["/exportHeader"@, path_text(compile.source)];
                 assert(mode.subrange(0, 2) =~= run);
                 assert(command.subrange(start, start + 2) =~= run);
@@ -1971,7 +2011,10 @@ pub proof fn lemma_header_units(dialect: Dialect, compile: CompileAction)
                     &&& edge_implicit_inputs(BuildAction::Compile(compile)).contains(map.file)
                     &&& compile_command_words(dialect, compile).contains("@"@ + path_text(map.file))
                 },
-                None => compile.header_units@.len() == 0,
+                None => {
+                    &&& compile.clang_cl || compile.header_units@.len() == 0
+                    &&& has_run(compile_command_words(dialect, compile), clang_cl_unit_words(compile))
+                },
             },
         },
 {
@@ -1995,6 +2038,8 @@ pub proof fn lemma_header_units(dialect: Dialect, compile: CompileAction)
             assert(driver[i] == "@"@ + path_text(map.file));
             assert(msvc_compile_words(compile)[i] == driver[i]);
             assert(compile_command_words(dialect, compile)[front.len() + i] == driver[i]);
+        } else {
+            lemma_clang_cl_units(compile);
         }
         return;
     }
@@ -2157,9 +2202,13 @@ pub proof fn lemma_compile_inputs(dialect: Dialect, compile: CompileAction)
                     pch,
                     msvc_precompile_words(compile),
                     extra,
-                    msvc_compile_mode_words(compile),
+                    clang_cl_unit_words(compile) + msvc_compile_mode_words(compile),
                     run,
                 );
+                assert(msvc_compile_words(compile) =~= msvc_compile_head_words(compile)
+                    + msvc_compile_dep_words(compile) + msvc_compile_include_words(compile) + pch
+                    + msvc_precompile_words(compile) + extra + (clang_cl_unit_words(compile)
+                    + msvc_compile_mode_words(compile)));
                 lemma_command_has_run(dialect, compile, run);
             },
             _ => {},
@@ -2326,7 +2375,7 @@ pub proof fn lemma_msvc_compile_order(compile: CompileAction)
         "/clang:-ffp-contract=off"@,
     ) + pch_option_words(Dialect::Msvc, compile.pch) + msvc_precompile_words(compile) + words(
         args.extra_flags@,
-    ) + msvc_compile_mode_words(compile);
+    ) + clang_cl_unit_words(compile) + msvc_compile_mode_words(compile);
     lemma_command_run(Dialect::Msvc, compile, pre, dirs, post);
 }
 
@@ -2364,7 +2413,8 @@ pub proof fn lemma_msvc_compile_fp_contract(compile: CompileAction)
     ) + pch_option_words(Dialect::Msvc, compile.pch) + msvc_precompile_words(compile) + words(
         args.extra_flags@,
     );
-    lemma_command_run(Dialect::Msvc, compile, pre, run, msvc_compile_mode_words(compile));
+    let post = clang_cl_unit_words(compile) + msvc_compile_mode_words(compile);
+    lemma_command_run(Dialect::Msvc, compile, pre, run, post);
 }
 
 /// `run` is found in `w` at `k`.
@@ -2472,23 +2522,43 @@ pub proof fn lemma_msvc_compile_standard(compile: CompileAction)
     lemma_run_right(r3, msvc_precompile_words(compile), run);
     let r5 = r4 + words(args.extra_flags@);
     lemma_run_right(r4, words(args.extra_flags@), run);
-    lemma_run_right(r5, msvc_compile_mode_words(compile), run);
+    lemma_run_right(r5, clang_cl_unit_words(compile), run);
+    let r6 = r5 + clang_cl_unit_words(compile);
+    lemma_run_right(r6, msvc_compile_mode_words(compile), run);
     lemma_command_has_run(Dialect::Msvc, compile, run);
 }
 
+/// The command names each header unit that clang-cl reads.
+proof fn lemma_clang_cl_units(compile: CompileAction)
+    ensures
+        has_run(compile_command_words(Dialect::Msvc, compile), clang_cl_unit_words(compile)),
+{
+    hide(msvc_compile_head_words);
+    hide(msvc_compile_dep_words);
+    hide(msvc_compile_include_words);
+    hide(msvc_precompile_words);
+    hide(msvc_compile_mode_words);
+    let pre = msvc_compile_head_words(compile) + msvc_compile_dep_words(compile)
+        + msvc_compile_include_words(compile) + pch_option_words(Dialect::Msvc, compile.pch)
+        + msvc_precompile_words(compile) + words(compile.arguments.extra_flags@);
+    let units = clang_cl_unit_words(compile);
+    lemma_command_run(Dialect::Msvc, compile, pre, units, msvc_compile_mode_words(compile));
+}
+
 /// The precompiled header's flags, then the `-Yc` of a precompile,
-/// then `extra_flags`, then the source.
+/// then `extra_flags`, then clang-cl's header units, then the source.
 pub proof fn lemma_msvc_compile_tail(compile: CompileAction)
     ensures
         has_run(
             compile_command_words(Dialect::Msvc, compile),
             pch_option_words(Dialect::Msvc, compile.pch) + msvc_precompile_words(compile) + words(
                 compile.arguments.extra_flags@,
-            ) + msvc_compile_mode_words(compile),
+            ) + clang_cl_unit_words(compile) + msvc_compile_mode_words(compile),
         ),
 {
     let tail = pch_option_words(Dialect::Msvc, compile.pch) + msvc_precompile_words(compile)
-        + words(compile.arguments.extra_flags@) + msvc_compile_mode_words(compile);
+        + words(compile.arguments.extra_flags@) + clang_cl_unit_words(compile)
+        + msvc_compile_mode_words(compile);
     let pre = msvc_compile_head_words(compile) + msvc_compile_dep_words(compile)
         + msvc_compile_include_words(compile);
     lemma_command_run(Dialect::Msvc, compile, pre, tail, seq![]);
@@ -3266,6 +3336,22 @@ fn gnu_compile_modules(compile: &CompileAction) -> (command: Vec<String>)
     command
 }
 
+fn header_unit_kind(system: bool) -> (command: Vec<String>)
+    ensures
+        words(command@) =~= header_unit_kind_words(system),
+{
+    let (kind, flag) = if system {
+        ("c++-system-header", "-fmodule-header=system")
+    } else {
+        ("c++-header", "-fmodule-header")
+    };
+    let mut command = Vec::new();
+    push_word(&mut command, "-x".to_owned());
+    push_word(&mut command, kind.to_owned());
+    push_word(&mut command, flag.to_owned());
+    command
+}
+
 /// The source and what the mode does with it, at the end of a GNU compile.
 fn gnu_compile_mode(compile: &CompileAction) -> (command: Vec<String>)
     ensures
@@ -3306,19 +3392,12 @@ fn gnu_compile_mode(compile: &CompileAction) -> (command: Vec<String>)
             push_word(&mut command, "-fsyntax-only".to_owned());
         }
         CompileMode::HeaderUnit { system, .. } => {
-            let (kind, flag) = if *system {
-                ("c++-system-header", "-fmodule-header=system")
-            } else {
-                ("c++-header", "-fmodule-header")
-            };
             // With `-w`, GCC links what it wrote unless told not to.
             // Clang warns that it does not use the option here.
             if compile.header_map.is_some() {
                 push_word(&mut command, "-c".to_owned());
             }
-            push_word(&mut command, "-x".to_owned());
-            push_word(&mut command, kind.to_owned());
-            push_word(&mut command, flag.to_owned());
+            push_all(&mut command, header_unit_kind(*system));
             push_word(&mut command, path_string(&compile.source));
             push_word(&mut command, "-o".to_owned());
             push_word(&mut command, path_string(&compile.object));
@@ -3639,6 +3718,11 @@ fn msvc_compile_mode(compile: &CompileAction) -> (command: Vec<String>)
             }
             push_word(&mut command, prefixed("/Fo", path_string(&compile.object).as_str()));
         }
+        CompileMode::HeaderUnit { system, .. } if compile.clang_cl => {
+            push_all(&mut command, header_unit_kind(*system));
+            push_word(&mut command, path_string(&compile.source));
+            push_word(&mut command, prefixed("/clang:-o", path_str(&compile.object)));
+        }
         CompileMode::HeaderUnit { linked, .. } => {
             push_word(&mut command, "/exportHeader".to_owned());
             push_word(&mut command, path_string(&compile.source));
@@ -3679,6 +3763,12 @@ fn compile_argv_msvc(compile: &CompileAction) -> (command: Vec<String>)
         push_word(&mut command, prefixed("/Fp", path_string(&pch.artifact).as_str()));
     }
     push_all(&mut command, compile.arguments.extra_flags.clone());
+    if compile.clang_cl {
+        push_all(
+            &mut command,
+            wrap_each(&path_words(&compile.header_units), "-fmodule-file=", ""),
+        );
+    }
     push_all(&mut command, msvc_compile_mode(compile));
     command
 }
@@ -3714,10 +3804,16 @@ fn compile_refusal(dialect: Dialect, compile: &CompileAction) -> (refusal: Optio
                 } else {
                     !matches!(m.format, ModuleFormat::Clang)
                 }) || matches!(compile.mode, CompileMode::HeaderUnit { linked: Some(_), .. }),
-                Dialect::Msvc => compile.clang_cl || compile.arguments.enable_cxx_modules
-                    || (!compile.header_units.is_empty() && compile.header_map.is_none())
-                    || matches!(compile.mode, CompileMode::HeaderUnit { system: true, .. }
-                        | CompileMode::HeaderUnit { linked: None, .. }),
+                Dialect::Msvc => compile.arguments.enable_cxx_modules || if compile.clang_cl {
+                    compile.header_map.is_some()
+                        || matches!(compile.mode, CompileMode::HeaderUnit { linked: Some(_), .. })
+                        || (matches!(compile.mode, CompileMode::HeaderUnit { system: true, .. })
+                            && (!compile.clang_depfile || compile.depfile.is_none()))
+                } else {
+                    (!compile.header_units.is_empty() && compile.header_map.is_none())
+                        || matches!(compile.mode, CompileMode::HeaderUnit { system: true, .. }
+                            | CompileMode::HeaderUnit { linked: None, .. })
+                },
             }
             || (matches!(compile.mode, CompileMode::HeaderUnit { .. })
                 && (compile.modules.is_some() || compile.pch.is_some()))
@@ -4163,6 +4259,61 @@ mod tests {
                 Err(Unlowerable::ModuleDialect)
             );
         }
+    }
+
+    #[test]
+    fn clang_cl_names_header_units_itself() {
+        let unit = |system, source: &str| CompileAction {
+            clang_cl: true,
+            clang_depfile: true,
+            depfile: Some("C:/build/a.pcm.d".into()),
+            source: source.into(),
+            object: "C:/build/a.pcm".into(),
+            header_units: vec!["C:/build/b.pcm".into()],
+            ..msvc_cxx20(CompileMode::HeaderUnit {
+                system,
+                linked: None,
+            })
+        };
+        let edge = lower(
+            Dialect::Msvc,
+            &BuildAction::Compile(unit(false, "C:/src/a.hpp")),
+        );
+        assert_eq!(edge.inputs, ["C:/src/a.hpp"]);
+        assert_eq!(edge.outputs, ["C:/build/a.pcm"]);
+        assert_eq!(edge.implicit_inputs, ["C:/build/b.pcm"]);
+        assert_eq!(edge.depfile.as_deref(), Some("C:/build/a.pcm.d".into()));
+        assert_eq!(
+            tail_from(&edge.command, "-fmodule-file=C:/build/b.pcm"),
+            [
+                "-fmodule-file=C:/build/b.pcm",
+                "-x",
+                "c++-header",
+                "-fmodule-header",
+                "C:/src/a.hpp",
+                "/clang:-oC:/build/a.pcm",
+            ]
+        );
+        let untracked = CompileAction {
+            clang_depfile: false,
+            ..unit(true, "vector")
+        };
+        assert_eq!(
+            super::compile_argv(Dialect::Msvc, &untracked),
+            Err(Unlowerable::ModuleDialect)
+        );
+        let edge = lower(Dialect::Msvc, &BuildAction::Compile(unit(true, "vector")));
+        assert!(edge.inputs.is_empty());
+        assert_eq!(
+            tail_from(&edge.command, "-x"),
+            [
+                "-x",
+                "c++-system-header",
+                "-fmodule-header=system",
+                "vector",
+                "/clang:-oC:/build/a.pcm",
+            ]
+        );
     }
 
     #[test]

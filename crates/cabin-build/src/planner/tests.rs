@@ -8599,7 +8599,7 @@ fn header_units_follow_source_flags_and_build_context_without_a_scanner() {
     tc.cxx.as_mut().unwrap().path = "/usr/bin/clang++".into();
     let clang = parse_cxx_version_output("clang version 18.1.3");
     for (kind, banner) in [
-        (CompilerKind::ClangCl, "clang version 22.1.8"),
+        (CompilerKind::ClangCl, "clang version 19.1.7"),
         (CompilerKind::AppleClang, "clang version 20.1.8"),
         (CompilerKind::Gcc, "clang version 14.3.0"),
         (CompilerKind::Msvc, "clang version 19.43.1"),
@@ -8714,6 +8714,47 @@ fn maps_give_a_unit_its_own_imports_and_a_source_all_it_reaches() {
     for dir in ["/abs/my build", "/abs/build?"] {
         assert_matches!(build(&app, dir), Err(BuildError::HeaderUnitPath { path, .. }) if path.starts_with(dir));
     }
+}
+
+#[test]
+fn clang_cl_header_units_are_named_on_the_command_and_have_no_object() {
+    use cabin_core::{CompilerKind, CxxStandard, StandardDeclaration, parse_cxx_version_output};
+    let mut app = target("app", TargetKind::Executable, &["a.cc"], &[]);
+    app.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx20));
+    app.header_units = BTreeMap::from([
+        ("a.cc".into(), vec!["one.h".into()]),
+        ("one.h".into(), vec!["deep.h".into()]),
+    ]);
+    let package = Package::new(pkg_name("app"), version(), vec![app], vec![]).unwrap();
+    let graph = single_package_graph(package, "/abs/proj");
+    let tc = toolchain_with_cc();
+    let clang_cl = cabin_core::CompilerIdentity {
+        kind: CompilerKind::ClangCl,
+        ..parse_cxx_version_output("clang version 20.1.8")
+    };
+    let mut req = plan_request(&graph, &tc, "/abs/build");
+    req.dialect = Dialect::Msvc;
+    req.clang_cl = vec![SourceLanguage::C, SourceLanguage::Cxx];
+    req.cxx_identity = Some(&clang_cl);
+    let planned = plan(&req).unwrap();
+
+    let deep = compile_for(&planned, "deep.h");
+    let one = compile_for(&planned, "one.h");
+    let source = compile_for(&planned, "a.cc");
+    assert_eq!(one.header_units, std::slice::from_ref(&deep.object));
+    // The compiled `one.h` names the file of `deep.h`.
+    assert_eq!(source.header_units, std::slice::from_ref(&one.object));
+    for compile in [deep, one, source] {
+        assert!(compile.header_map.is_none() && compile.clang_depfile);
+        let argv = cabin_driver::compile_argv(Dialect::Msvc, compile).unwrap();
+        for unit in &compile.header_units {
+            assert!(argv.contains(&format!("-fmodule-file={unit}")), "{argv:?}");
+        }
+    }
+    let BuildAction::Link(link) = planned.actions.last().unwrap() else {
+        panic!()
+    };
+    assert_eq!(link.inputs, std::slice::from_ref(&source.object));
 }
 
 /// cl writes an object beside each unit, which the target links once, and
