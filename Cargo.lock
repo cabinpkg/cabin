@@ -587,6 +587,7 @@ dependencies = [
  "cabinpkg-fs",
  "cabinpkg-ninja",
  "camino",
+ "libc",
  "predicates",
  "semver",
  "serde",
