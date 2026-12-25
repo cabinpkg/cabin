@@ -2973,18 +2973,19 @@ deps = ["{dependency}"]
         })
     );
 
-    // Offline, a dry-run cannot read that dependency over HTTP.
-    let assertion = publish()
-        .env("CABIN_NET_OFFLINE", "1")
-        .args(["--dry-run", "--output-dir"])
-        .arg(dir.path().join("staging"))
-        .assert()
-        .failure();
+    // Offline, a dry-run reads that dependency from the cache alone.
+    let offline = |cache: &str| {
+        publish()
+            .env("CABIN_NET_OFFLINE", "1")
+            .env("CABIN_CACHE_DIR", dir.path().join(cache))
+            .args(["--dry-run", "--output-dir"])
+            .arg(dir.path().join("staging"))
+            .assert()
+    };
+    offline("cache").success();
+    let assertion = offline("empty").failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-    assert!(
-        flat_contains(&stderr, "--offline forbids network access"),
-        "{stderr}"
-    );
+    assert!(flat_contains(&stderr, "was not saved"), "{stderr}");
 }
 
 /// The full upload path: the PUT hits the registry's `api` origin on

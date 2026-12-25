@@ -628,8 +628,6 @@ pub(crate) fn prepare_workspace_with(
     let patched_names = active_patches.owned_patched_names();
     let configured_index_source;
     let resolved_index_source = if let Some(candidates) = candidates {
-        // Read only for a registry dependency, so the offline rule
-        // waits for one (`resolve_pipeline_inputs`).
         Some(candidates.target)
     } else {
         configured_index_source = super::config::resolve_index_source(
@@ -637,7 +635,6 @@ pub(crate) fn prepare_workspace_with(
             args.index_url,
             &effective_config,
         )?;
-        super::config::enforce_offline_index_source(offline, configured_index_source.as_ref())?;
         configured_index_source.as_ref()
     };
     let resolved_cache_dir = super::config::resolve_cache_dir(args.cache_dir, &effective_config);
@@ -675,7 +672,6 @@ pub(crate) fn prepare_workspace_with(
                 &effective_config,
                 resolved_cache_dir.as_ref(),
                 &probe_graph.root_dir,
-                offline,
                 args.locked,
                 args.frozen,
                 args.no_patches,

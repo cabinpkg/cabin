@@ -115,8 +115,8 @@ dev dependencies and unrelated workspace members unless you select those package
 | ------------ | -------------- | -------------- | ------------------------- | --------------------------- |
 | (default)    | written        | populated      | written                   | allowed                     |
 | `--locked`   | required, kept | populated      | written                   | allowed                     |
-| `--frozen`   | required, kept | not populated  | written (explicit output) | not used; HTTP index rejected |
-| `--offline`  | written        | populated      | written                   | **forbidden** |
+| `--frozen`   | required, kept | not populated  | written (explicit output) | not used; HTTP index read from its saved copy |
+| `--offline`  | written        | populated      | written                   | not used; HTTP index read from its saved copy |
 
 `--locked` and `--frozen` require a lockfile
 [when `cabin resolve --locked` requires one](lockfile.md#cabin-resolve---locked).
@@ -126,10 +126,10 @@ neither the artifact cache nor the index directory holds it.  `--frozen` and `--
 download it, so with either flag `cabin vendor` fails for a recipe whose upstream archive is in
 neither place - under `--frozen`, in the cache.
 
-The network rules apply to the index source left after `[source-replacement]`, and a URL they
-refuse is refused before any request.  Under `--offline` a configured `index-url` is refused even
-when a replacement maps it to a local `index-path`, as for every other command, so pass the local
-index with `--index-path` instead.
+Without the network, the index at a URL is
+[what an earlier run saved of it](package-index.md#offline-and-frozen-runs).  The flags apply to the
+index source left after `[source-replacement]`, so a URL that a replacement maps to a local
+`index-path` needs no saved copy.
 
 `cabin vendor --frozen` is the documented "rebuild a vendor directory from the existing artifact
 cache without touching the lockfile or refreshing the cache" flow.  The vendor directory is the
@@ -196,9 +196,7 @@ environment policy.
 
 | Symptom                                                                         | Likely cause                                                               | Fix                                                                                       |
 | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `--offline forbids network access, but the resolved index source is the URL …` | A `[registry] index-url` config setting is active.                         | Pass `--index-path <vendor-dir>` or remove the URL setting from the active config.        |
-| `--offline forbids network access, but no index source is configured, so versioned dependencies would resolve through the default registry …` | Nothing names an index, so the default hosted registry applies.            | Pass `--index-path <vendor-dir>` (a `cabin vendor` output) and re-run.                     |
-| `cannot use --index-url with --frozen …`                                        | The index source left after `[source-replacement]` is a URL.                | Pass `--index-path`, or use `--locked` to keep the lockfile and allow the network.        |
+| ``this run may not use the network, and `<document>` of the index `<url>` was not saved …`` | The index is a URL (the default registry if nothing names an index), and no earlier run with this cache directory read that document. | Pass `--index-path <vendor-dir>`, or run the command [once with the network](package-index.md#offline-and-frozen-runs). |
 | `vendor directory already contains <path> with checksum sha256:… which does not match …` | A previous run left a stale archive on disk.                               | Delete the file the message names and re-run. |
 | `refusing to vendor through symlink <path> inside the vendor directory …`       | A symlink inside the vendor directory, or a default `vendor/` that is itself a symlink (for example one a checkout shipped). | Remove the symlink and re-run.  To vendor into a symlinked directory on purpose, [name it](#what-cabin-vendor-produces). |
 | `checksum mismatch while vendoring …`                                           | The artifact in the cache no longer matches the index's recorded checksum. | Clear the cache (`--cache-dir <new-dir>`) or refresh the index, then re-run `cabin vendor`. |

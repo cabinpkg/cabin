@@ -503,11 +503,11 @@ fn build_index_source(
         match crate::cli::config::resolve_index_source(None, cli_index_url, &config)? {
             Some(source) => {
                 let (resolution, user_chosen) =
-                    crate::cli::config::resolve_index_locator(&source, &config, false, false)?;
+                    crate::cli::config::resolve_index_locator(&source, &config, false)?;
                 (resolution.resolved, user_chosen)
             }
             None => (
-                crate::cli::config::default_index_locator(false, false, &config, false)?,
+                crate::cli::config::default_index_locator(&config, false)?,
                 false,
             ),
         };

@@ -245,21 +245,17 @@ pub fn stderr_with_wrapping_joined(assert: &assert_cmd::assert::Assert) -> Strin
     String::from_utf8_lossy(&assert.get_output().stderr).replace(['\r', '\n', '│', ' '], "")
 }
 
-/// Pin `CABIN_CACHE_HOME` to a deterministic temp path.  Tests
+/// Pin `CABIN_CACHE_HOME` to an empty temp directory.  Tests
 /// routinely strip `HOME` for config isolation, which would
 /// otherwise leave the user-global cache fallback
 /// (`$CABIN_CACHE_HOME` ▶ `$XDG_CACHE_HOME/cabin` ▶
 /// `$HOME/.cache/cabin`) with nothing to resolve to in CI,
-/// where `XDG_CACHE_HOME` is unset.  Every test process shares this
-/// path, and two processes extracting the same archive at once take
-/// turns only where the file system has file locks (see
-/// `cabin_artifact`'s `ensure_source`), so a test that fetches passes
-/// its own `--cache-dir`, which takes precedence.
+/// where `XDG_CACHE_HOME` is unset.  A command that reads an index over
+/// HTTP saves its documents there, so no two tests may share it.
 pub fn pin_test_cache_home(cmd: &mut Command) {
-    cmd.env(
-        "CABIN_CACHE_HOME",
-        std::env::temp_dir().join("cabin-tests-cache-home"),
-    );
+    CACHE_HOME.with(|home| {
+        cmd.env("CABIN_CACHE_HOME", home.path());
+    });
 }
 
 thread_local! {
@@ -272,6 +268,9 @@ thread_local! {
     /// directories behind.
     static USER_CONFIG_HOME: TempDir =
         TempDir::new().expect("create the test config home");
+
+    /// The pinned cache home, in the same way.
+    static CACHE_HOME: TempDir = TempDir::new().expect("create the test cache home");
 }
 
 /// Pin `CABIN_CONFIG_HOME` to an empty temp directory so the

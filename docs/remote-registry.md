@@ -50,9 +50,8 @@ token handling - `cabin login` / `cabin logout` plus
 When a command needs an index and neither the CLI (`--index-path` / `--index-url`) nor the
 config (`[registry]`, see [`config.md`](config.md#registry)) names one, Cabin uses its default
 hosted-registry index origin, `https://registry.cabinpkg.com`.  The default behaves exactly like
-a config-supplied URL: `[source-replacement]` applies to it, `--offline` refuses it (pass
-`--index-path`, e.g. a `cabin vendor` output), and `--frozen` refuses a URL terminal.  It only
-ever materializes when the selected closure actually has versioned dependencies, so dependency-free
+a config-supplied URL: `[source-replacement]` applies to it, and `--offline` and `--frozen` read
+[what an earlier run saved of it](package-index.md#offline-and-frozen-runs).  It only ever materializes when the selected closure actually has versioned dependencies, so dependency-free
 projects never observe it - and it never applies to `cabin publish` or `cabin yank`, which keep
 requiring an explicitly named source (`cabin login` / `cabin logout` do fall back to it, since they
 manage credentials for exactly that hosted registry).  During the

@@ -502,25 +502,36 @@ Error mapping:
 - Mismatched checksum on a downloaded archive -> the same artifact error (`checksum mismatch for
   ...`).
 
-### Frozen / offline limits
+### Offline and frozen runs
 
-There is no persistent HTTP metadata cache.  Combining `--frozen` with an effective HTTP index URL,
-whether from `--index-url`, `[registry] index-url`, or source replacement, therefore fails with a
-clear message:
+Every command that resolves dependencies or looks up a package in an HTTP index saves the
+`config.json` and the package documents it read in the [cache directory](artifacts.md#cache-layout).  Under `--offline` or `--frozen` Cabin reads that
+copy and sends no request.  A run that may use the network never reads it.  This is on main; Cabin
+0.18.0 refuses an HTTP index under either flag.
+
+The copy belongs to one index URL, the one left after source replacement, and to one cache
+directory.  So a run with the network followed by the same command with `--offline` works, unless
+the second run needs a package or an archive that the first did not:
 
 ```
-cannot use --index-url with --frozen: there is no persistent HTTP index metadata cache,
-so a frozen run would have to perform network fetches it is not allowed to perform
+this run may not use the network, and `packages/fmtlib/fmt.json` of the index `https://registry.example.com/` was not saved
 ```
 
-With no index source configured at all, the [default registry](remote-registry.md#the-default-registry)
-would apply.  Source replacement applies to it first, exactly like a config URL; a default that
-still resolves to a URL is refused with its own wording (`cannot resolve versioned dependencies
-with --frozen: no index source is configured, ...`), pointing at `--index-path`.
+To prepare for offline work, run the same command with the same features once with the network, such
+as `cabin test`, which also needs the dev dependencies.  `cabin fetch` leaves what a plain
+`cabin build` needs.  `cabin resolve`, `cabin update`, `cabin add`, and `cabin info` leave no
+archives.
 
-`--locked --index-url` does work - the lockfile lives on the local filesystem, and the resolver can
-validate fetched metadata against it.  Full offline / vendoring workflows are separate commands
-documented in [`vendoring-offline.md`](vendoring-offline.md).
+An offline run knows each package as it was when a run last read it from the registry.  It does not
+see later releases or yanks, and without a lockfile it can select a version whose archive is not in
+the cache, which then fails.  A lockfile written offline pins checksums like any other, so a later
+run with the network fails if the registry does not list those archives.
+
+To move a project to a machine without the network, or to keep its dependencies with it, use
+[`cabin vendor`](vendoring-offline.md) instead.
+
+`--locked --index-url` uses the network: the lockfile lives on the local filesystem, and the
+resolver validates the fetched metadata against it.
 
 ### End-to-end example
 

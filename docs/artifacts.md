@@ -96,7 +96,7 @@ Cabin rebuilds the source tree on the machine that builds the package:
    [`include`](manifest.md#package) applies - and require what packaging requires: every declared
    source and patch is among them.
 
-`--offline` never downloads, so the upstream archive has to be in the cache or in the local index.
+`--offline` never downloads, so the upstream archive has to be in the cache or in a local index.
 `cabin vendor` copies a recipe as it is, and its upstream archive to `upstream/sha256/` of the
 vendor directory ([`vendoring-offline.md`](vendoring-offline.md#what-cabin-vendor-produces)).
 
@@ -125,6 +125,10 @@ system; see the precedence chain below):
         cabin.toml
         include/
         src/
+  index/
+    <hex>/
+      config.json
+      packages/
 ```
 
 - The archive cache key is the lower-case hex of the archive's SHA-256.
@@ -132,6 +136,9 @@ system; see the precedence chain below):
 - The tree rebuilt from a [recipe](#recipes) lives at `recipes/sha256/<hex>/` instead, under the
   recipe archive's hex.  The upstream archive it pins is kept under that archive's own SHA-256 and
   declared format (`.tar.gz` or `.zip`), and is hashed again before each use.
+- The documents of an HTTP index are saved at `index/<hex>/` for
+  [runs without the network](package-index.md#offline-and-frozen-runs), under the SHA-256 of the
+  index URL.
 - If a cached archive's bytes still hash to the expected value, it is reused as-is.
 - If a cached source directory exists and its `cabin.toml` matches the resolved name and version, it
   is reused as-is.
@@ -152,9 +159,10 @@ materialize at the same on-disk path regardless of which project triggered them.
 
 Cabin creates, reads, and writes no cache entry through a symlink below the cache directory, in
 any cache, your own included: the `sha256` directories, each archive and source tree, and its `.ok`
-and `.lock` files.  It fails instead.  To keep part of a cache on another disk, put the whole cache
-there with `--cache-dir`, `CABIN_CACHE_DIR`, or `CABIN_CACHE_HOME`.  Links inside an extracted
-source tree are not checked.
+and `.lock` files.  It fails instead.  The saved index documents follow the same rule, except that a
+run with the network only warns that it cannot save them.  To keep part of a cache on another disk,
+put the whole cache there with `--cache-dir`, `CABIN_CACHE_DIR`, or `CABIN_CACHE_HOME`.  Links
+inside an extracted source tree are not checked.
 
 Cabin removes each `..` from the cache directory's path together with the name before it, and uses
 the result.  The directory itself may be a link, or be reached through one, with one exception.  If
@@ -272,29 +280,10 @@ already-extracted artifacts may be reused.  If a required archive or source tree
 cached, the run fails with `cannot fetch artifact for `fmt 10.2.1` because --frozen was specified
 and the artifact is not cached`.
 
-For HTTP indexes, `--frozen` always fails when the effective index source is a URL, whether it came
-from `--index-url`, `[registry] index-url`, or source replacement, because the HTTP index loader has
-no persistent metadata cache.  The error message is:
+With an HTTP index, `--frozen` reads the
+[copy that an earlier run saved](package-index.md#offline-and-frozen-runs), as `--offline` does.
 
-```
-cannot use --index-url with --frozen: there is no persistent HTTP index metadata cache,
-so a frozen run would have to perform network fetches it is not allowed to perform
-```
-
-With no index source configured at all, the default hosted registry
-([`remote-registry.md`](remote-registry.md#the-default-registry)) would apply.  Source replacement
-applies to it first, exactly like a config URL - a `[source-replacement]` entry that rewrites the
-default origin to a local path keeps `--frozen` working - and a default that still resolves to a
-URL is refused with its own wording:
-
-```
-cannot resolve versioned dependencies with --frozen: no index source is configured, and the
-default registry `https://registry.cabinpkg.com` would require network fetches; pass
-`--index-path <dir>` (e.g. a `cabin vendor` output)
-```
-
-To run frozen from a hosted registry, [vendor](vendoring-offline.md) from its URL first, then pass
-the vendor directory as `--index-path` with the same artifact cache.  With an empty cache, use
+To run frozen from a [vendor directory](vendoring-offline.md) with an empty cache, use
 `--locked --offline` instead: it fills the cache from the vendor directory.
 
 ## Limitations

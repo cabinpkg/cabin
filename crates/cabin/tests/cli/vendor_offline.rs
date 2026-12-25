@@ -424,37 +424,6 @@ deps = ["fmt"]
 }
 
 #[test]
-fn offline_rejects_index_url() {
-    let dir = TempDir::new().unwrap();
-    dir.child("cabin.toml")
-        .write_str(
-            r#"[package]
-name = "lone"
-version = "0.1.0"
-"#,
-        )
-        .unwrap();
-    let assertion = cabin()
-        .args(["build", "--offline", "--manifest-path"])
-        .arg(dir.path().join("cabin.toml"))
-        .arg("--index-url")
-        .arg("https://example.com/index")
-        .arg("--build-dir")
-        .arg(dir.path().join("build"))
-        .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
-    assert!(
-        stderr.contains("--offline forbids network access"),
-        "expected offline rejection, got: {stderr}"
-    );
-    assert!(
-        stderr.contains("https://example.com/index"),
-        "diagnostic should name the rejected URL, got: {stderr}"
-    );
-}
-
-#[test]
 fn vendor_with_no_versioned_deps_writes_skeleton_only() {
     let dir = TempDir::new().unwrap();
     dir.child("cabin.toml")
@@ -610,8 +579,8 @@ sources = ["src/lib.cc"]
 
 /// `cabin vendor` reads the index left after `[source-replacement]`,
 /// a URL or a directory, from whichever kind the config names.  Under
-/// `--offline` or `--frozen` a URL is refused before any request, on
-/// either side of the replacement.
+/// `--offline` or `--frozen` a URL stands for its saved copy, and is
+/// asked nothing.
 #[test]
 fn vendor_follows_source_replacement_to_either_kind_of_index() {
     let dir = TempDir::new().unwrap();
@@ -652,18 +621,20 @@ index-path = '{0}'
         elsewhere.display()
     );
 
-    vendor(&to_local, &[]).success();
-    assert!(vendored());
-    for (config, flag, reason) in [
-        (&direct, "--offline", "--offline forbids network access"),
-        (&to_local, "--offline", "--offline forbids network access"),
-        (&to_url, "--offline", "`[source-replacement]` redirected"),
-        (&direct, "--frozen", "with --frozen"),
-        (&to_url, "--frozen", "with --frozen"),
+    // The directory is read under either flag, whatever named it first.
+    for flags in [&[][..], &["--offline"], &["--frozen"]] {
+        vendor(&to_local, flags).success();
+        assert!(vendored());
+    }
+    for (config, flag) in [
+        (&direct, "--offline"),
+        (&to_url, "--offline"),
+        (&direct, "--frozen"),
+        (&to_url, "--frozen"),
     ] {
         vendor(config, &[flag])
             .failure()
-            .stderr(predicate::str::contains(reason));
+            .stderr(predicate::str::contains("was not saved"));
         assert!(!vendored());
     }
     assert!(server.requests().is_empty(), "{:?}", server.requests());
@@ -673,7 +644,15 @@ index-path = '{0}'
         vendor(config, &[]).success();
         assert!(vendored());
     }
-    assert!(!server.requests().is_empty());
+    let online = server.requests();
+    assert!(!online.is_empty());
+    for config in [&direct, &to_url] {
+        for flag in ["--offline", "--frozen"] {
+            vendor(config, &[flag]).success();
+            assert!(vendored());
+        }
+    }
+    assert_eq!(server.requests(), online);
 }
 
 /// A vendor directory written over sparse HTTP is all a cold machine

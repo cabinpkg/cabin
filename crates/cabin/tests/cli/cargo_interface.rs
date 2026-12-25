@@ -459,7 +459,7 @@ fmt = ">=10.0.0 <11.0.0"
         .failure();
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     assert!(
-        stderr.contains("--offline forbids network access"),
+        stderr.contains("may not use the network"),
         "expected offline diagnostic, got: {stderr}"
     );
 }

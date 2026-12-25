@@ -260,40 +260,18 @@ pub(crate) fn default_index_source() -> ResolvedIndexSource {
 }
 
 /// Materialize the default hosted-registry index source for a
-/// resolve / fetch pipeline, mirroring how a config-supplied URL
-/// behaves: refuse under `--offline` before source replacement (a
-/// configured URL is refused pre-replacement too), apply
-/// `[source-replacement]`, and refuse a URL terminal under
-/// `--frozen` (a replacement that rewrites the default origin to a
-/// local path keeps frozen runs working, exactly like a config URL).
+/// resolve / fetch pipeline, with `[source-replacement]` applied as to
+/// a config-supplied URL.
 pub(crate) fn default_index_locator(
-    offline: bool,
-    frozen: bool,
     effective_config: &EffectiveConfig,
     no_patches: bool,
 ) -> Result<cabin_core::SourceLocator> {
-    let default_url = cabin_core::registry::DEFAULT_INDEX_URL;
-    if offline {
-        bail!(
-            "--offline forbids network access, but no index source is configured, so versioned dependencies would resolve through the default registry `{default_url}`; pass `--index-path <dir>` and re-run with a local index (e.g. a `cabin vendor` output)"
-        );
-    }
     let resolution = crate::cli::patch::apply_source_replacement(
         index_source_kind_to_locator(&default_index_source().kind),
         false,
         effective_config,
         no_patches,
     )?;
-    if frozen
-        && matches!(
-            resolution.resolved,
-            cabin_core::SourceLocator::IndexUrl { .. }
-        )
-    {
-        bail!(
-            "cannot resolve versioned dependencies with --frozen: no index source is configured, and the default registry `{default_url}` would require network fetches; pass `--index-path <dir>` (e.g. a `cabin vendor` output)"
-        );
-    }
     Ok(resolution.resolved)
 }
 
@@ -325,67 +303,11 @@ pub(crate) fn effective_offline(cli: bool) -> Result<bool> {
     Ok(false)
 }
 
-/// Reject any resolved-index-source that would require network
-/// access when the caller passed `--offline`.  An HTTP index URL is
-/// the only network input the read path recognizes.
-/// [`enforce_offline_post_replacement`] repeats the check after
-/// `[source-replacement]`.
-///
-/// Returns `Ok(())` when offline is satisfied (no source, or a
-/// path source); otherwise returns an actionable error that
-/// names the URL and tells the user how to switch to a local
-/// index or a vendor directory.
-pub(crate) fn enforce_offline_index_source(
-    offline: bool,
-    resolved: Option<&ResolvedIndexSource>,
-) -> Result<()> {
-    if !offline {
-        return Ok(());
-    }
-    if let Some(ResolvedIndexSource {
-        kind: IndexSourceKind::Url(url),
-        ..
-    }) = resolved
-    {
-        bail!(
-            "--offline forbids network access, but the resolved index source is the URL `{url}`; pass `--index-path <dir>` or remove `[registry] index-url` from the active config and re-run with a local index (e.g. a `cabin vendor` output)"
-        );
-    }
-    Ok(())
-}
-
-/// Companion to [`enforce_offline_index_source`] that runs *after*
-/// `apply_source_replacement`: a `[source-replacement]` entry can
-/// rewrite an `index-path` into an `index-url` the pre-check never
-/// sees.  A non-empty `hops` list means replacement fired, so the
-/// error names the `[source-replacement]` config to revisit.
-pub(crate) fn enforce_offline_post_replacement(
-    offline: bool,
-    resolution: &cabin_core::SourceReplacementResolution,
-) -> Result<()> {
-    if !offline {
-        return Ok(());
-    }
-    let cabin_core::SourceLocator::IndexUrl { url } = &resolution.resolved else {
-        return Ok(());
-    };
-    if resolution.hops.is_empty() {
-        bail!(
-            "--offline forbids network access, but the resolved index source is the URL `{url}`; pass `--index-path <dir>` or remove `[registry] index-url` from the active config and re-run with a local index (e.g. a `cabin vendor` output)"
-        );
-    }
-    bail!(
-        "--offline forbids network access, but `[source-replacement]` redirected the index to the URL `{url}`; remove the offending source-replacement entry, pass `--no-patches`, or drop `--offline`"
-    );
-}
-
-/// Locate a resolved index source after source-replacement, enforce
-/// the post-replacement offline rule, and report whether the final
-/// origin is [user-chosen](index_origin_user_chosen).
+/// Locate a resolved index source after source-replacement, and report
+/// whether the final origin is [user-chosen](index_origin_user_chosen).
 pub(crate) fn resolve_index_locator(
     source: &ResolvedIndexSource,
     effective_config: &EffectiveConfig,
-    offline: bool,
     no_patches: bool,
 ) -> Result<(cabin_core::SourceReplacementResolution, bool)> {
     let resolved = crate::cli::patch::apply_source_replacement(
@@ -394,7 +316,6 @@ pub(crate) fn resolve_index_locator(
         effective_config,
         no_patches,
     )?;
-    enforce_offline_post_replacement(offline, &resolved)?;
     let user_chosen = index_origin_user_chosen(source, &resolved);
     Ok((resolved, user_chosen))
 }
@@ -417,21 +338,17 @@ pub(crate) struct PipelineInputs {
 /// once versioned dependencies force an index: derive the lock
 /// policy, open the cache ([`artifact_cache`] for the workspace at
 /// `workspace_root`), convert the source to a
-/// [`cabin_core::SourceLocator`],
-/// apply source-replacement, and enforce the post-replacement
-/// offline rule.  A `None` source falls back to the default hosted registry via
+/// [`cabin_core::SourceLocator`], and apply source-replacement.  A
+/// `None` source falls back to the default hosted registry via
 /// [`default_index_locator`].
 ///
-/// Callers keep their own `resolve_index_source` /
-/// `enforce_offline_index_source` / `resolve_cache_dir` preamble
-/// (which runs unconditionally, before the has-versioned gate).
-#[allow(clippy::fn_params_excessive_bools, clippy::too_many_arguments)]
+/// Callers keep their own `resolve_index_source` / `resolve_cache_dir`
+/// preamble (which runs unconditionally, before the has-versioned gate).
 pub(crate) fn resolve_pipeline_inputs(
     index_source: Option<&ResolvedIndexSource>,
     effective_config: &EffectiveConfig,
     resolved_cache_dir: Option<&(PathBuf, ConfigValueSource)>,
     workspace_root: &Path,
-    offline: bool,
     locked: bool,
     frozen: bool,
     no_patches: bool,
@@ -441,16 +358,13 @@ pub(crate) fn resolve_pipeline_inputs(
     let (index_source, index_user_chosen) = match index_source {
         Some(source) => {
             let (resolved_locator, user_chosen) =
-                resolve_index_locator(source, effective_config, offline, no_patches)?;
+                resolve_index_locator(source, effective_config, no_patches)?;
             (resolved_locator.resolved, user_chosen)
         }
         // The default hosted registry passes the override gate on
         // origin equality, so it needs no provenance of its own - and
         // a replacement that rewrites it onto loopback must not.
-        None => (
-            default_index_locator(offline, frozen, effective_config, no_patches)?,
-            false,
-        ),
+        None => (default_index_locator(effective_config, no_patches)?, false),
     };
     Ok(PipelineInputs {
         policy,
@@ -980,15 +894,6 @@ mod tests {
         );
     }
 
-    fn path_resolution(path: &str) -> SourceReplacementResolution {
-        SourceReplacementResolution {
-            resolved: SourceLocator::IndexPath {
-                path: Utf8PathBuf::from(path),
-            },
-            hops: Vec::new(),
-        }
-    }
-
     fn url_resolution_with_hops(
         url: &str,
         hops: Vec<SourceLocator>,
@@ -999,62 +904,6 @@ mod tests {
             },
             hops,
         }
-    }
-
-    #[test]
-    fn enforce_offline_post_replacement_allows_when_not_offline() {
-        let resolution = url_resolution_with_hops(
-            "https://example.com/idx",
-            vec![SourceLocator::IndexPath {
-                path: Utf8PathBuf::from("./mirror"),
-            }],
-        );
-        enforce_offline_post_replacement(false, &resolution)
-            .expect("non-offline must always succeed");
-    }
-
-    #[test]
-    fn enforce_offline_post_replacement_allows_path_terminal() {
-        let resolution = path_resolution("./mirror");
-        enforce_offline_post_replacement(true, &resolution)
-            .expect("offline + path terminal is the supported combination");
-    }
-
-    #[test]
-    fn enforce_offline_post_replacement_blames_source_replacement_when_hops_present() {
-        let resolution = url_resolution_with_hops(
-            "https://example.com/idx",
-            vec![SourceLocator::IndexPath {
-                path: Utf8PathBuf::from("./mirror"),
-            }],
-        );
-        let err = enforce_offline_post_replacement(true, &resolution)
-            .expect_err("offline + url-after-replacement must bail");
-        let message = err.to_string();
-        assert!(
-            message.contains("source-replacement"),
-            "message must blame source-replacement, got: {message}"
-        );
-        assert!(
-            message.contains("https://example.com/idx"),
-            "message must name the offending URL, got: {message}"
-        );
-    }
-
-    #[test]
-    fn enforce_offline_post_replacement_falls_back_to_pre_check_wording_without_hops() {
-        let resolution = url_resolution_with_hops("https://example.com/idx", Vec::new());
-        let err = enforce_offline_post_replacement(true, &resolution)
-            .expect_err("defensive: offline + url terminal still bails");
-        let message = err.to_string();
-        assert!(
-            message.contains("--offline"),
-            "message must reference --offline, got: {message}"
-        );
-        assert!(
-            message.contains("https://example.com/idx"),
-            "message must name the offending URL, got: {message}"
-        );
     }
 
     fn cfg_with_cache_dir(value: &str, source: ConfigSource) -> EffectiveConfig {
