@@ -669,8 +669,9 @@ fn batch_steps(history: u32) -> (Vec<i32>, i32) {
 /// publisher's pending uploads: both must cost the rows they count,
 /// never the package's or the publisher's history, or a long-lived
 /// package's every publish grows with it. The one exception is the
-/// sum of the package's metadata, which the metadata limit bounds: the
-/// two gates grow by no more than that sum does.
+/// sum of the package's metadata, which reads all of its revisions; the
+/// daily per-package version quota bounds how fast they grow. The two
+/// gates grow by no more than that sum does.
 #[test]
 fn the_publish_batch_cost_grows_with_the_package_history_only_by_the_metadata_sum() {
     let (mut short, short_sum) = batch_steps(10);

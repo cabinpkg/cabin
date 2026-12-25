@@ -7,7 +7,7 @@ use rusqlite::{Connection, params};
 
 use crate::common::{
     Limits, Op, admit_new, admit_resumed, admit_revival, authorize, confirm, footprint,
-    migrated_connection, reject, release, rows, sweep,
+    migrated_connection, reject, release, rows, sweep, upload_records,
 };
 
 const EARLIER: &str = "2026-10-25T08:00:00.000Z";
@@ -1593,6 +1593,96 @@ fn a_revival_s_metadata_takes_the_place_of_the_rejected_one_s() {
         "full package",
     );
     assert_eq!(other_metadata_bytes(&conn, "none", "none"), 1_500);
+}
+
+/// The metadata bytes of each of [`HELD`]'s revisions, in its order.
+fn metadata_held(conn: &Connection) -> [i64; 4] {
+    HELD.map(|(revision, _)| {
+        conn.query_row(
+            "SELECT length(metadata_json) FROM revisions WHERE revision = ?1",
+            [revision],
+            |row| row.get(0),
+        )
+        .expect("the revision's metadata")
+    })
+}
+
+#[test]
+fn a_rejected_revision_gives_back_its_metadata_s_room() {
+    let conn = holding_metadata();
+    let metadata = metadata_of(198);
+    let limits = metadata_limit(1_500);
+    let next = new_revision("3.0.0", &metadata);
+    assert_refused(Gate::New, &conn, &next, &limits, "full package");
+    let pending = Op {
+        version: "2.0.0",
+        revision: "p1",
+        ..next
+    };
+    let records = upload_records(&conn);
+    assert_eq!(reject(&conn, &pending, "2026-10-26T07:00:00.000Z", NOW), 1);
+    assert_eq!(metadata_held(&conn), [100, 2, 400, 800]);
+    assert_eq!(upload_records(&conn), records);
+    assert_admitted(Gate::New, &conn, &next, &limits, "after the verdict");
+}
+
+/// The cron drops a timed-out upload's metadata with the upload, and a
+/// released reservation's with the upload id a resumption needs. A
+/// verified revision keeps its own, and every upload its record.
+#[test]
+fn the_sweep_drops_metadata_no_upload_can_use_again() {
+    let conn = holding_metadata();
+    let records = upload_records(&conn);
+    for (now, held) in [
+        ("2026-11-09T07:00:00.000Z", [100, 200, 400, 800]),
+        ("2026-11-09T07:00:02.000Z", [100, 2, 400, 800]),
+        ("2026-11-25T06:40:00.000Z", [100, 2, 2, 800]),
+        ("2026-11-25T06:50:00.000Z", [100, 2, 2, 2]),
+    ] {
+        sweep(&conn, now);
+        assert_eq!(metadata_held(&conn), held, "{now}");
+        assert_eq!(upload_records(&conn), records, "{now}");
+    }
+    assert_eq!(
+        rows(
+            &conn,
+            "SELECT revision, verification_reason, rejected_at FROM revisions \
+             WHERE verification = 'rejected' ORDER BY revision"
+        ),
+        [
+            r#"Text("p1") | Text("verification_timeout") | Text("2026-11-09T07:00:02.000Z")"#,
+            r#"Text("rj") | Text("bad") | Text("2026-10-26T06:10:00.000Z")"#,
+            r#"Text("rl") | Text("upload_not_stored") | Text("2026-10-26T06:45:00.000Z")"#,
+        ]
+    );
+}
+
+/// Releasing a reservation keeps its metadata, since resuming it stores
+/// none, and no sweep drops it before the last moment it can be resumed.
+#[test]
+fn a_resumed_reservation_still_has_its_metadata() {
+    let conn = holding_metadata();
+    let metadata = metadata_of(50);
+    let op = new_revision("3.0.0", &metadata);
+    assert_admitted(Gate::New, &conn, &op, &metadata_limit(1_550), "admitted");
+    assert_eq!(release(&conn, &op, NOW, "2026-10-26T08:20:00.000Z"), 1);
+    let last = "2026-11-09T08:00:00.000Z";
+    sweep(&conn, last);
+    let resumed = Op { stamp: last, ..op };
+    assert_admitted(
+        Gate::Resumed,
+        &conn,
+        &resumed,
+        &metadata_limit(0),
+        "resumed",
+    );
+    assert_eq!(
+        rows(
+            &conn,
+            "SELECT metadata_json FROM revisions WHERE version = '3.0.0'"
+        ),
+        [format!("Text({metadata:?})")]
+    );
 }
 
 /// A retry of an accepted upload stores no metadata: it confirms its

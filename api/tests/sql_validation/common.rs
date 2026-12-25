@@ -677,3 +677,13 @@ pub fn remove(
         ],
     )
 }
+
+/// What a rejection leaves of an upload: its checksum and size, its
+/// publisher, and its times.
+pub fn upload_records(conn: &Connection) -> Vec<String> {
+    rows(
+        conn,
+        "SELECT scope, name, version, revision, checksum, archive_size, published_by, \
+         published_at, stored_at FROM revisions ORDER BY revision",
+    )
+}

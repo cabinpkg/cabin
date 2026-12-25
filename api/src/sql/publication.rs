@@ -33,12 +33,13 @@ statements! {
     /// verified bytes (`?1` the reason, `?2` the time), guarded on the
     /// publish event the pass listed (`?7`, its `published_at`): a row
     /// rejected, revived, and verified again meanwhile is another
-    /// generation and is left alone.
+    /// generation and is left alone. Its metadata goes as in
+    /// [`MARK_REVISION_REJECTED`](super::packages::MARK_REVISION_REJECTED).
     /// [`REFUND_USER_STORED_BYTES`](super::quota::REFUND_USER_STORED_BYTES)
     /// follows in the same batch.
     REJECT_UNARCHIVED_REVISION =
         "UPDATE revisions SET verification = 'rejected', verification_reason = ?1, \
-         verified_at = NULL, rejected_at = ?2 \
+         verified_at = NULL, rejected_at = ?2, metadata_json = '{}' \
          WHERE scope = ?3 AND name = ?4 AND version = ?5 AND revision = ?6 \
          AND verification = 'verified' AND archived_at IS NULL AND published_at = ?7";
 

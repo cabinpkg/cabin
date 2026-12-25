@@ -262,7 +262,8 @@ statements! {
          ORDER BY published_at LIMIT 50";
 
     /// Releases one expired reservation whose object is not in UPLOADS,
-    /// guarded on the listed generation (`?6`). The pending slot is
+    /// guarded on the listed generation (`?6`). It keeps its metadata,
+    /// which [`RESUME_RELEASED_UPLOAD`] takes up again. The pending slot is
     /// freed by the row leaving `pending`;
     /// [`REFUND_USER_STORED_BYTES`](super::quota::REFUND_USER_STORED_BYTES)
     /// follows in the same batch. The daily allowances stay charged.
@@ -288,9 +289,12 @@ statements! {
     /// `SQLite` time modifier, `crate::upload::PENDING_TIMEOUT`): its
     /// object is about to leave UPLOADS, so it can no longer be
     /// verified. A verdict racing this loses its own `pending` guard.
+    /// The metadata goes as in
+    /// [`MARK_REVISION_REJECTED`](super::packages::MARK_REVISION_REJECTED).
     TIME_OUT_PENDING_UPLOADS =
         "UPDATE revisions SET verification = 'rejected', \
-         verification_reason = 'verification_timeout', rejected_at = ?1 \
+         verification_reason = 'verification_timeout', rejected_at = ?1, \
+         metadata_json = '{}' \
          WHERE verification = 'pending' \
          AND stored_at < strftime('%Y-%m-%dT%H:%M:%fZ', ?1, ?2)";
 
@@ -305,9 +309,11 @@ statements! {
     /// Forgets the upload operation of every row that turned terminal
     /// longer ago than `?2` (an `SQLite` time modifier,
     /// `crate::upload::UPLOAD_ID_RETENTION`). Pending rows have no
-    /// terminal time and are never selected.
+    /// terminal time and are never selected. A released reservation
+    /// cannot be resumed without its id, so its metadata goes too.
     PRUNE_SETTLED_UPLOAD_IDS =
-        "UPDATE revisions SET upload_id = NULL, charged_at = NULL, charged_class = NULL \
+        "UPDATE revisions SET upload_id = NULL, charged_at = NULL, charged_class = NULL, \
+         metadata_json = CASE verification WHEN 'rejected' THEN '{}' ELSE metadata_json END \
          WHERE upload_id IS NOT NULL \
          AND COALESCE(verified_at, rejected_at) < strftime('%Y-%m-%dT%H:%M:%fZ', ?1, ?2)";
 }

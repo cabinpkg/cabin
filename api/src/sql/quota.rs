@@ -59,8 +59,8 @@ statements! {
          WHERE scope = ?1 AND name = ?2 AND published_at >= ?3 \
                AND published_at < substr(?3, 1, 10) || 'U'";
 
-    /// The metadata bytes of every revision of `(?1, ?2)`, whatever its
-    /// state, apart from the one `(?3, ?4)` names, whose metadata a
+    /// The metadata bytes every revision of `(?1, ?2)` still stores,
+    /// apart from the one `(?3, ?4)` names, whose metadata a
     /// publish of it would replace
     /// (`crate::quota::MAX_PACKAGE_METADATA_BYTES`, which the admission
     /// gates re-enforce). It reads all of the package's revisions.
