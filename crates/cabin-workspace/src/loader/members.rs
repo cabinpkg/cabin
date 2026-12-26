@@ -364,6 +364,7 @@ verus! {
 /// What one component of a member pattern stands for.
 enum PatternComponent {
     Name,
+    All,
     Glob,
     Unsupported,
 }
@@ -389,6 +390,8 @@ fn classify_component(name: &str) -> (kind: PatternComponent)
                 PatternComponent::Name
             } else if unsupported {
                 PatternComponent::Unsupported
+            } else if name@ == "*"@ {
+                PatternComponent::All
             } else {
                 PatternComponent::Glob
             }
@@ -416,6 +419,8 @@ fn classify_component(name: &str) -> (kind: PatternComponent)
         PatternComponent::Name
     } else if unsupported {
         PatternComponent::Unsupported
+    } else if name == "*" {
+        PatternComponent::All
     } else {
         PatternComponent::Glob
     }
@@ -450,7 +455,7 @@ pub(super) fn expand_pattern(
     let mut paths = vec![workspace_dir.to_path_buf()];
     for component in Path::new(pattern).components() {
         let name = component.as_os_str().to_str().ok_or_else(unsupported)?;
-        match classify_component(name) {
+        let glob = match classify_component(name) {
             PatternComponent::Name => {
                 for path in &mut paths {
                     path.push(name);
@@ -458,11 +463,15 @@ pub(super) fn expand_pattern(
                 continue;
             }
             PatternComponent::Unsupported => return Err(unsupported()),
-            PatternComponent::Glob => {}
-        }
-        let glob = globset::Glob::new(name)
-            .map_err(|_| unsupported())?
-            .compile_matcher();
+            // A whole `*` component matches every file name at this level.
+            // Only the directory check remains.
+            PatternComponent::All => None,
+            PatternComponent::Glob => Some(
+                globset::Glob::new(name)
+                    .map_err(|_| unsupported())?
+                    .compile_matcher(),
+            ),
+        };
         let mut matched = Vec::new();
         for dir in paths.iter().filter(|dir| dir.is_dir()) {
             let io_error = |source| WorkspaceError::Io {
@@ -472,7 +481,11 @@ pub(super) fn expand_pattern(
             for entry in std::fs::read_dir(dir).map_err(io_error)? {
                 let entry = entry.map_err(io_error)?;
                 let path = entry.path();
-                if glob.is_match(entry.file_name()) && path.is_dir() {
+                if glob
+                    .as_ref()
+                    .is_none_or(|glob| glob.is_match(entry.file_name()))
+                    && path.is_dir()
+                {
                     matched.push(path);
                 }
             }
