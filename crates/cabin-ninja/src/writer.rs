@@ -1759,6 +1759,32 @@ spec fn rsp_body(dialect: Dialect, windows: bool, args: Seq<String>, out: Seq<ch
     exists|body: Seq<char>| #[trigger] rsp_encodes(windows, args, body) && out == header + body
 }
 
+spec fn is_unicode_space(c: char) -> bool {
+    c > '\x7f' && vstd::std_specs::char::is_white_space(c)
+}
+
+/// Whether a path has a space for which Ninja does not quote it.  `cl` ends an
+/// argument in a response file at nearly all of them.
+spec fn unicode_space_in(path: Seq<char>) -> bool {
+    exists|i: int| 0 <= i < path.len() && is_unicode_space(#[trigger] path[i])
+}
+
+spec fn any_unicode_space(paths: Seq<Utf8PathBuf>) -> bool {
+    exists|i: int| 0 <= i < paths.len() && unicode_space_in(path_text(#[trigger] paths[i]))
+}
+
+fn have_unicode_space(paths: &[Utf8PathBuf]) -> (found: bool)
+    ensures found == any_unicode_space(paths@),
+{
+    paths.iter().any(|path: &Utf8PathBuf| -> (found: bool)
+        ensures found == unicode_space_in(path_text(*path)),
+    {
+        path_str(path).chars().any(|c: char| -> (space: bool)
+            ensures space == is_unicode_space(c),
+        { c > '\x7f' && c.is_whitespace() })
+    })
+}
+
 /// Only archive and link rules on Windows MSVC expand `$in_newline`.
 /// A compile must keep its source in the response file.
 spec fn rsp_bindings(
@@ -1771,7 +1797,8 @@ spec fn rsp_bindings(
     bindings: Seq<(Variable, String)>,
 ) -> bool {
     let windows = windows_rsp(dialect, action, windows_host);
-    let lines = windows_host && dialect == Dialect::Msvc && !(action is Compile);
+    let lines = windows_host && dialect == Dialect::Msvc && !(action is Compile)
+        && !any_unicode_space(inputs);
     if lines && exists|k: int| input_run(args, inputs, k) {
         &&& bindings.len() == 3
         &&& bindings[0] == (Variable::RspFile, path)
@@ -1805,7 +1832,7 @@ fn response_file_bindings(
 {
     let mut head = dialect.response_file_header().to_owned();
     let split = if windows_host && dialect.response_file_input_lines()
-        && !matches!(build_action, BuildAction::Compile(_)) {
+        && !matches!(build_action, BuildAction::Compile(_)) && !have_unicode_space(inputs) {
         first_input_run(args, inputs)
     } else {
         None
@@ -3413,6 +3440,16 @@ build lib: cxx_archive
             };
             assert_eq!(content, "\u{feff}a.obj /x");
         }
+
+        let accented = ["é.obj".into()];
+        assert_eq!(bindings(&accented, &["/x", "é.obj"]).len(), 3);
+        // Ninja would not quote the second one.
+        let spaced = ["a.obj".into(), "a\u{3000}/b.obj".into()];
+        let flat = bindings(&spaced, &["/x", "a.obj", "a\u{3000}/b.obj"]);
+        let [(Variable::Rspfile, _), (Variable::RspfileContent, content)] = flat.as_slice() else {
+            panic!("expected a flat response file");
+        };
+        assert_eq!(content, "\u{feff}/x a.obj \"a\u{3000}/b.obj\"");
     }
 
     #[test]
