@@ -123,12 +123,44 @@ fn header_edit_rebuilds_even_when_the_split_name_exists() {
 #[test]
 fn header_edit_rebuilds_when_ninja_would_strip_a_colon() {
     require_c_and_cxx_build_tools();
-    let project = || {
-        let tmp = TempDir::new().unwrap();
-        let dir = tmp.path();
-        write_project(dir);
-        write(dir, "include/fx/inner.h", "#include \"value:\"\n");
+    check_header_edit("native", "value:", "include/fx/value:", |dir| {
         write(dir, "include/fx/value", "#define FX_INNER 9\n");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn header_edit_rebuilds_when_parent_traversal_crosses_a_symlink() {
+    require_c_and_cxx_build_tools();
+    // The compiler walks up from real/sub/in. Ninja would cancel
+    // link/in/../.. and track the existing header next to the link.
+    for name in ["native", "translated;"] {
+        check_header_edit(
+            name,
+            "link/in/../../choice.h",
+            "include/real/choice.h",
+            |dir| {
+                write(dir, "include/fx/choice.h", "#define FX_INNER 9\n");
+                std::fs::create_dir_all(dir.join("include/real/sub/in")).unwrap();
+                std::os::unix::fs::symlink("../real/sub", dir.join("include/fx/link")).unwrap();
+            },
+        );
+    }
+}
+
+#[cfg(unix)]
+fn check_header_edit(name: &str, header: &str, actual: &str, setup: impl Fn(&Path)) {
+    let tmp = TempDir::new().unwrap();
+    let project = |leg: &str| {
+        let path = tmp.path().join(leg).join(name);
+        let dir = path.as_path();
+        write_project(dir);
+        write(
+            dir,
+            "include/fx/inner.h",
+            &format!("#include \"{header}\"\n"),
+        );
+        setup(dir);
         write(
             dir,
             "app/main.cc",
@@ -137,27 +169,61 @@ fn header_edit_rebuilds_when_ninja_would_strip_a_colon() {
 int main() { printf("read=%d,%d\n", fx_a(), fx_b()); }
 "#,
         );
-        tmp
+        path
     };
-    let check = |dir: &Path, value: i32| {
-        write(
-            dir,
-            "include/fx/value:",
-            &format!("#define FX_INNER {value}\n"),
-        );
-        cabin()
-            .current_dir(dir)
+    let run = |dir: &Path| {
+        let mut cmd = cabin();
+        cmd.current_dir(dir)
             .env("CABIN_CACHE_HOME", dir.join("cache"))
             .env("CABIN_CONFIG_HOME", dir.join("config"))
-            .arg("run")
+            .args(["-v", "run"]);
+        cmd
+    };
+    let check = |dir: &Path, value: i32| {
+        write(dir, actual, &format!("#define FX_INNER {value}\n"));
+        let result = run(dir)
             .assert()
             .success()
             .stdout(predicate::str::contains(format!("read={value},{value}")));
+        super::build_scripts::printed(&result).1
     };
-    let incremental = project();
-    check(incremental.path(), 1);
-    check(incremental.path(), 2);
-    check(project().path(), 2);
+    let incremental = project("incremental");
+    check(&incremental, 1);
+    let compiled = |log: &str, name: &str| {
+        log.lines()
+            .any(|line| line.contains(" -c ") && line.contains(name))
+    };
+    let check_edit = |value| {
+        let log = check(&incremental, value);
+        for object in ["a.cc.o", "b.c.o", "main.cc.o"] {
+            assert!(compiled(&log, object), "{log}");
+        }
+        assert!(!compiled(&log, "plain.cc.o"), "{log}");
+    };
+    check_edit(2);
+    check(&project("fresh"), 2);
+
+    std::fs::remove_file(incremental.join(actual)).unwrap();
+    let missing = project("missing");
+    for dir in [&incremental, &missing] {
+        let (stdout, failure) = super::build_scripts::printed(&run(dir).assert().failure());
+        assert!(failure.contains(header), "{failure}");
+        assert!(
+            !stdout.lines().any(|line| line.starts_with("read=")),
+            "{stdout}"
+        );
+    }
+    check_edit(3);
+    check(&project("restored"), 3);
+
+    // Translation can track a final colon. The temporary directory's
+    // own name can select that channel even in the native fixture.
+    let repeat = run(&incremental)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("read=3,3"));
+    let (_, log) = super::build_scripts::printed(&repeat);
+    assert!(!compiled(&log, "plain.cc.o"), "{log}");
 }
 
 #[test]

@@ -13,7 +13,153 @@ pub fn read_prerequisites(path: &std::path::Path) -> std::io::Result<Vec<Vec<u8>
     Ok(depfile_prerequisites(&std::fs::read(path)?))
 }
 
+/// Ninja cancels an interior `..` against the previous component. On Unix
+/// the compiler follows symlinks first. Compare the canonical paths through
+/// the last such traversal, since even two mounts of the same directory can
+/// give different meanings to a relative symlink in the remaining suffix.
+///
+/// The callback accepts arbitrary bytes. Verus has no specifications for
+/// filesystem resolution or Path. We rely on stable paths during the
+/// compile, so a repeated prefix can reuse its first observation.
+#[cfg(unix)]
+fn for_ninja(inputs: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>, &'static [u8]> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let seen = std::cell::RefCell::new(std::collections::HashMap::new());
+    checked_inputs(inputs, |path| {
+        let mut seen = seen.borrow_mut();
+        if let Some(&same) = seen.get(path) {
+            return same;
+        }
+        let prefix = std::path::Path::new(std::ffi::OsStr::from_bytes(path));
+        let actual = prefix.canonicalize().ok();
+        let lexical = std::path::absolute(prefix)
+            .and_then(|abs| cabin_fs::without_dot_dots(&abs).canonicalize())
+            .ok();
+        let same = same_directory(
+            actual.as_deref().map(|p| p.as_os_str().as_bytes()),
+            lexical.as_deref().map(|p| p.as_os_str().as_bytes()),
+        );
+        seen.insert(path.to_vec(), same);
+        same
+    })
+}
+
 verus! {
+
+#[cfg(unix)]
+fn same_directory(actual: Option<&[u8]>, lexical: Option<&[u8]>) -> (same: bool)
+    ensures
+        same <==> actual is Some && lexical is Some && actual.unwrap()@ == lexical.unwrap()@,
+{
+    match (actual, lexical) {
+        (Some(a), Some(b)) => {
+            let same = a.len() == b.len() && a.starts_with(b);
+            proof {
+                if same {
+                    assert(a@ =~= b@);
+                } else if a@ == b@ {
+                    assert forall|i: int| 0 <= i < b.len() implies #[trigger] a@[i] == b@[i] by {}
+                }
+            }
+            same
+        },
+        _ => false,
+    }
+}
+
+#[cfg(unix)]
+spec fn parent_at(path: Seq<u8>, end: int) -> bool {
+    &&& 4 <= end <= path.len()
+    &&& path[end - 4] == b'/'
+    &&& path[end - 3] == b'.'
+    &&& path[end - 2] == b'.'
+    &&& path[end - 1] == b'/'
+}
+
+#[cfg(unix)]
+fn parent_prefix(path: &[u8]) -> (prefix: Option<&[u8]>)
+    ensures
+        prefix.is_some() == (exists|end: int| parent_at(path@, end)),
+        prefix matches Some(p) ==> {
+            &&& parent_at(path@, p@.len() as int)
+            &&& p@ == path@.take(p@.len() as int)
+            &&& forall|end: int| parent_at(path@, end) ==> end <= p@.len()
+        },
+{
+    let mut end = path.len();
+    while end >= 4
+        invariant
+            end <= path.len(),
+            forall|i: int| parent_at(path@, i) ==> i <= end,
+        decreases end,
+    {
+        if path[end - 1] == b'/' && path[end - 2] == b'.'
+            && path[end - 3] == b'.' && path[end - 4] == b'/'
+        {
+            assert(parent_at(path@, end as int));
+            let p = &path[..end];
+            assert(p@ =~= path@.take(end as int));
+            return Some(p);
+        }
+        end -= 1;
+    }
+    None
+}
+
+#[cfg(unix)]
+#[verifier::prophetic]
+spec fn observed<F: Fn(&[u8]) -> bool>(read: F, path: Seq<u8>, ok: bool) -> bool {
+    exists|p: &[u8]| {
+        &&& #[trigger] read.ensures((p,), ok)
+        &&& parent_at(path, p@.len() as int)
+        &&& p@ == path.take(p@.len() as int)
+        &&& forall|end: int| parent_at(path, end) ==> end <= p@.len()
+    }
+}
+
+#[cfg(unix)]
+#[verifier::prophetic]
+spec fn trackable<F: Fn(&[u8]) -> bool>(read: F, path: Seq<u8>) -> bool {
+    (exists|end: int| parent_at(path, end)) ==> observed(read, path, true)
+}
+
+/// Only return the decoded list if every parent traversal was checked.
+/// Both the native and translated channel force a retry on an error.
+#[cfg(unix)]
+fn checked_inputs<F: Fn(&[u8]) -> bool>(
+    inputs: Vec<Vec<u8>>, read: F,
+) -> (out: Result<Vec<Vec<u8>>, &'static [u8]>)
+    requires
+        forall|p: &[u8]| read.requires((p,)),
+    ensures
+        out matches Ok(kept) ==> {
+            &&& kept == inputs
+            &&& forall|i: int| 0 <= i < inputs.len() ==> trackable(read, #[trigger] inputs@[i]@)
+        },
+        out matches Err(bytes) ==> {
+            &&& bytes@ == b"cabin: cabin-untracked-dependency\n"@
+            &&& exists|i: int| 0 <= i < inputs.len() && observed(read, #[trigger] inputs@[i]@, false)
+        },
+{
+    for path in iter: &inputs
+        invariant
+            forall|p: &[u8]| read.requires((p,)),
+            forall|i: int| 0 <= i < iter.index() ==> trackable(read, #[trigger] inputs@[i]@),
+    {
+        if let Some(prefix) = parent_prefix(path) {
+            if !read(prefix) {
+                assert(read.ensures((prefix,), false));
+                assert(observed(read, inputs@[iter.index()]@, false));
+                return Err(b"cabin: cabin-untracked-dependency\n");
+            }
+            assert(read.ensures((prefix,), true));
+            assert(observed(read, path@, true));
+        }
+        assert(trackable(read, path@));
+    }
+    Ok(inputs)
+}
 
 /// Ninja 1.10's depfile word alphabet, plus space, hash, dollar and
 /// backslash for the compiler's escapes. This only checks the alphabet,
@@ -50,16 +196,16 @@ pub closed spec fn colon_prerequisite(content: Seq<u8>) -> bool {
 /// An empty slice also covers a wrapper that omitted the file.
 /// Ninja's gcc dependency reader uses the prerequisites, ignoring the
 /// target. While this relative name stays absent the edge stays dirty.
-#[must_use]
-pub fn gcc_depfile_fallback(content: &[u8]) -> (fallback: Option<&'static [u8]>)
+fn gcc_inputs(content: &[u8]) -> (result: Result<Vec<Vec<u8>>, &'static [u8]>)
     ensures
-        fallback.is_some() == (content.len() == 0 || colon_prerequisite(content@)
+        result.is_err() == (content.len() == 0 || colon_prerequisite(content@)
             || exists|i: int| 0 <= i < content.len() && !path_byte(#[trigger] content@[i])
                 && content@[i] != b'\r' && content@[i] != b'\n'),
-        fallback matches Some(bytes) ==> bytes@ == b"cabin: cabin-untracked-dependency\n"@,
+        result matches Ok(kept) ==> paths(kept@) == remaining(content@, Seq::empty(), 0, false),
+        result matches Err(bytes) ==> bytes@ == b"cabin: cabin-untracked-dependency\n"@,
 {
     if content.is_empty() {
-        return Some(b"cabin: cabin-untracked-dependency\n");
+        return Err(b"cabin: cabin-untracked-dependency\n");
     }
     for byte in iter: content
         invariant
@@ -68,7 +214,7 @@ pub fn gcc_depfile_fallback(content: &[u8]) -> (fallback: Option<&'static [u8]>)
     {
         let b = *byte;
         if b != b'\r' && b != b'\n' && splits_path(b) {
-            return Some(b"cabin: cabin-untracked-dependency\n");
+            return Err(b"cabin: cabin-untracked-dependency\n");
         }
     }
     // Ninja strips a final colon even from a prerequisite. Use the same
@@ -82,11 +228,11 @@ pub fn gcc_depfile_fallback(content: &[u8]) -> (fallback: Option<&'static [u8]>)
     {
         if !path.is_empty() && path[path.len() - 1] == b':' {
             assert(ends_in_colon(paths(inputs@)[iter.index()]));
-            return Some(b"cabin: cabin-untracked-dependency\n");
+            return Err(b"cabin: cabin-untracked-dependency\n");
         }
     }
     assert(!colon_prerequisite(content@));
-    None
+    Ok(inputs)
 }
 
 /// CLParser::IsSystemInclude in Ninja's src/clparser.cc compares
@@ -206,9 +352,30 @@ fn report_paths(paths: &[Vec<u8>], prefix: &[u8], windows: bool) -> (out: Vec<u8
 
 } // verus!
 
+/// The replacement for a depfile Ninja's GCC reader cannot track.
+///
+/// On Unix, call this in the directory where Ninja ran the compiler
+/// while paths are still stable. It resolves relative prerequisites
+/// from there. If a prefix through the last `..` resolves differently
+/// with Ninja's lexical cancellation, or cannot be checked, replace
+/// the entire list with a missing prerequisite.
+#[must_use]
+pub fn gcc_depfile_fallback(content: &[u8]) -> Option<&'static [u8]> {
+    let inputs = gcc_inputs(content);
+    #[cfg(unix)]
+    let inputs = inputs.and_then(for_ninja);
+    inputs.err()
+}
+
 /// What `cabin depfile` prints for Ninja's `deps = msvc`: a line of
 /// [`DEPFILE_DEPS_PREFIX`] and the path for each prerequisite of the
 /// depfile `content`.
+///
+/// On Unix, as for [`gcc_depfile_fallback`], call this in the directory
+/// where Ninja ran the compiler while paths are still stable. Relative
+/// paths are resolved from there. A parent traversal that Ninja would
+/// resolve differently or that cannot be checked replaces the entire
+/// list with the missing prerequisite.
 ///
 /// Ninja drops a dependency whose path contains `program files` or
 /// `microsoft visual studio` as a system header, and on Windows rejects
@@ -218,11 +385,10 @@ fn report_paths(paths: &[Vec<u8>], prefix: &[u8], windows: bool) -> (out: Vec<u8
 /// every build.
 #[must_use]
 pub fn msvc_deps_report(content: &[u8]) -> Vec<u8> {
-    report_paths(
-        &depfile_prerequisites(content),
-        DEPFILE_DEPS_PREFIX.as_bytes(),
-        cfg!(windows),
-    )
+    let inputs = depfile_prerequisites(content);
+    #[cfg(unix)]
+    let inputs = for_ninja(inputs).unwrap_or_default();
+    report_paths(&inputs, DEPFILE_DEPS_PREFIX.as_bytes(), cfg!(windows))
 }
 
 verus! {
@@ -413,9 +579,30 @@ mod tests {
             .collect()
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_traversable_parent_preserves_the_depfile() {
+        let dir = assert_fs::TempDir::new().unwrap();
+        let sub = dir.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let path = sub
+            .join("../header.h")
+            .into_os_string()
+            .into_encoded_bytes();
+        let inputs = vec![path];
+        assert_eq!(for_ninja(inputs.clone()).unwrap(), inputs);
+        std::fs::remove_dir(sub).unwrap();
+        assert!(for_ninja(inputs).is_err());
+    }
+
     #[test]
     fn only_a_final_colon_on_an_input_needs_the_fallback() {
-        assert!(gcc_depfile_fallback(b"x.o: src.c value:\n").is_some());
+        let colon = b"x.o: src.c value:\n";
+        assert!(gcc_depfile_fallback(colon).is_some());
+        assert_eq!(
+            msvc_deps_report(colon),
+            b"cabin-depfile: src.c\ncabin-depfile: value:\n"
+        );
         assert!(gcc_depfile_fallback(b"x.o: src.c \\\r\n value: next.h").is_some());
         assert!(
             gcc_depfile_fallback(b"x.o: C:/src.c dir:a/h.h\nC:/src.c:\ndir:a/h.h:\n").is_none()

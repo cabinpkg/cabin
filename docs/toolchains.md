@@ -667,6 +667,13 @@ prerequisite ending in a colon, the compile reruns on the next build.  Both help
 previous depfile before the compiler runs.  If a compiler wrapper leaves the file empty or
 missing, the compile reruns on the next build.
 
+On Linux and macOS, the compiler follows symbolic links before walking up a directory with
+`..`.  Ninja cancels the preceding component without following links.  If the two paths through
+the last `..` in a prerequisite reach different directories, or Cabin cannot confirm they reach
+the same one, the compile reruns on the next build.  This check runs when compiling.  Run
+`cabin clean` if an earlier build tracked the wrong header, or after removing a directory that
+Ninja canceled or redirecting a link.  Ninja can miss those changes.
+
 Keep `cabin-untracked-dependency` absent from the directory where Ninja runs (normally
 `build/dev`).  Both helpers use this missing prerequisite to force a rebuild when Ninja cannot
 track a dependency.
