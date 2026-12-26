@@ -951,10 +951,9 @@ pub enum TestRunError {
 mod tests {
     use super::*;
     use assert_fs::TempDir;
-    use std::assert_matches;
-    // The prelude is only used by the Unix-only fixture tests below.
-    #[cfg(unix)]
     use assert_fs::prelude::*;
+    use std::assert_matches;
+    use std::collections::BTreeSet;
 
     // The fixture-based tests below run a fake test executable.  On Unix
     // that fixture is a `#!/bin/sh` script marked executable; Windows
@@ -981,27 +980,89 @@ mod tests {
 
     #[test]
     fn plan_orders_executables_by_package_then_target() {
-        let plan = TestPlan {
-            executables: vec![
-                TestExecutable {
-                    package: "alpha".into(),
-                    target: "z_test".into(),
-                    executable: PathBuf::from("/tmp/x"),
-                    working_dir: PathBuf::from("/tmp"),
-                    env: BTreeMap::new(),
-                },
-                TestExecutable {
-                    package: "alpha".into(),
-                    target: "a_test".into(),
-                    executable: PathBuf::from("/tmp/x"),
-                    working_dir: PathBuf::from("/tmp"),
-                    env: BTreeMap::new(),
-                },
-            ],
+        let dir = TempDir::new().unwrap();
+        dir.child("cabin.toml")
+            .write_str(
+                r#"[workspace]
+members = ["alpha", "beta"]
+"#,
+            )
+            .unwrap();
+        for name in ["alpha", "beta"] {
+            dir.child(format!("{name}/cabin.toml"))
+                .write_str(&format!(
+                    r#"[package]
+name = "{name}"
+version = "1.0.0"
+c-standard = "c11"
+cxx-standard = "c++17"
+
+[target.utility]
+type = "library"
+sources = ["lib.c"]
+
+[target.zeta]
+type = "test"
+sources = ["test.c"]
+
+[target.middle]
+type = "test"
+sources = ["test.cc"]
+"#
+                ))
+                .unwrap();
+        }
+        let mut packages = cabin_workspace::load_workspace(dir.join("cabin.toml")).unwrap();
+        let alpha = packages.index_of("alpha").unwrap();
+        let beta = packages.index_of("beta").unwrap();
+        packages.primary_packages = vec![beta, alpha];
+        // Supply both dimensions in reverse order, regardless of manifest ordering.
+        for package in &mut packages.packages {
+            package.package.targets.sort_by(|a, b| b.name.cmp(&a.name));
+        }
+        let graph = BuildGraph {
+            dialect: cabin_build::Dialect::GnuLike,
+            actions: vec![],
+            default_outputs: vec![],
+            target_outputs: BTreeMap::from([
+                (("alpha".into(), "utility".into()), "lib.a".into()),
+                (("alpha".into(), "zeta".into()), "first-c".into()),
+                (("alpha".into(), "middle".into()), "first-cxx".into()),
+                (("beta".into(), "middle".into()), "second-cxx".into()),
+            ]),
+            shared_libraries: BTreeMap::new(),
+            exports: BTreeMap::new(),
+            plugins: BTreeMap::new(),
+            planned_packages: BTreeSet::new(),
+            build_context_packages: BTreeSet::new(),
+            compile_commands: vec![],
+            standard_violations: vec![],
+            standard_compat_violations: vec![],
+            pch_notes: vec![],
         };
-        // sanity: TestPlan does not reorder; ordering is the
-        // plan_tests() job.  We test here that summary_line is
-        // stable for a known shape.
+        let expected = |idx: usize, target: &str, path: &str| TestExecutable {
+            package: packages.packages[idx].package.name.to_string(),
+            target: target.to_owned(),
+            executable: path.into(),
+            working_dir: packages.packages[idx].manifest_dir.clone(),
+            env: BTreeMap::new(),
+        };
+        let all = [
+            expected(alpha, "middle", "first-cxx"),
+            expected(alpha, "zeta", "first-c"),
+            expected(beta, "middle", "second-cxx"),
+        ];
+        assert_eq!(plan_tests(&packages, &graph, None).executables, all);
+        packages.primary_packages = vec![beta];
+        assert_eq!(plan_tests(&packages, &graph, None).executables, all[2..]);
+        assert!(
+            plan_tests(&packages, &graph, Some(&[]))
+                .executables
+                .is_empty()
+        );
+        let plan = plan_tests(&packages, &graph, Some(&[alpha]));
+        assert_eq!(plan.executables, all[..2]);
+
         let summary = TestSummary {
             results: plan
                 .executables
