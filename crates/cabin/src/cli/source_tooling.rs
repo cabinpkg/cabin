@@ -131,16 +131,6 @@ pub(crate) fn describe_packages(names: &[String]) -> String {
     }
 }
 
-/// Resolve `path` against `base` when relative; leave absolute
-/// paths untouched.
-pub(crate) fn absolutize(base: &Path, path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        base.join(path)
-    }
-}
-
 /// Render `path` relative to the workspace root for reporter
 /// output, falling back to the absolute path when it is not a
 /// descendant of the workspace.

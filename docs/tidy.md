@@ -73,7 +73,7 @@ cabin tidy --exclude src/generated.cc --exclude vendored/
 ```
 
 `--exclude` may be repeated.  Each argument is a file or directory path resolved against the current
-working directory; a directory entry skips every descendant.
+working directory; a directory entry skips every descendant.  A path that does not exist is an error.
 
 ### Including VCS-ignored files
 
@@ -82,8 +82,8 @@ cabin tidy --no-ignore-vcs
 ```
 
 By default `cabin tidy` honors `.gitignore`, `.ignore`, parent-directory ignore files, and global
-git excludes.  `--no-ignore-vcs` disables only the VCS ignore layer; Cabin's built-in build / cache
-/ vendor exclusions still apply.
+git excludes.  `--no-ignore-vcs` disables only the VCS ignore layer; Cabin's built-in build and
+cache exclusions still apply.
 
 ### Workspace selection
 

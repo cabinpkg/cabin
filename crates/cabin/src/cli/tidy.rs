@@ -32,7 +32,7 @@ use cabin_tidy::{
 use cabin_workspace::PackageGraph;
 
 use crate::cli::source_tooling::{
-    absolutize, describe_packages, discover_selected_sources, display_workspace_relative,
+    describe_packages, discover_selected_sources, display_workspace_relative,
     ensure_inside_workspace, package_selection_from_flags,
 };
 use crate::cli::term_verbosity::Reporter;
@@ -71,7 +71,7 @@ pub(crate) struct TidyArgs {
 
     /// Disable VCS ignore handling so files that are normally
     /// hidden by `.gitignore` are also analyzed.  Cabin's
-    /// built-in build / cache / vendor exclusions still apply.
+    /// built-in build and cache exclusions still apply.
     #[arg(long)]
     pub no_ignore_vcs: bool,
 
@@ -178,8 +178,7 @@ pub(crate) fn tidy(args: &TidyArgs, reporter: Reporter) -> Result<ExitCode> {
     )?;
 
     let cwd = std::env::current_dir().context("failed to determine current directory")?;
-    let absolute_excludes: Vec<PathBuf> =
-        args.exclude.iter().map(|p| absolutize(&cwd, p)).collect();
+    let absolute_excludes = cabin_source_discovery::resolve_excludes(&cwd, &args.exclude)?;
 
     let executable = resolve_tidy_executable(|key| std::env::var_os(key));
     let tidy_verbosity = match reporter.verbosity() {
