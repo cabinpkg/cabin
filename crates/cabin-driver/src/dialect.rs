@@ -344,7 +344,8 @@ verus! {
 /// Append one argument to `out`, quoted for a Windows command line.
 ///
 /// An argument is emitted verbatim unless it is empty or contains a
-/// space, tab, or double-quote - so backslash-laden Windows paths like
+/// space, tab, double-quote, or a character outside ASCII, which can be a
+/// space for `cl` - so backslash-laden Windows paths like
 /// `/FoC:\build\main.obj` pass through untouched, while
 /// `C:\Program Files\…\cl.exe` is wrapped in double quotes.  Inside a
 /// quoted argument, a run of N backslashes is doubled to 2N when it
@@ -422,8 +423,8 @@ pub fn windows_quote_arg(arg: &str, out: &mut String)
     assert(old(out)@ + (seq!['"'] + body(arg@, 0)) =~= old(out)@ + seq!['"'] + body(arg@, 0));
 }
 
-/// Whether `arg` is emitted as it is: not empty, and no space, tab, or
-/// double-quote.
+/// Whether `arg` is emitted as it is: not empty, and all ASCII without a
+/// space, tab, or double-quote.
 fn is_verbatim(arg: &str) -> (verbatim: bool)
     ensures
         verbatim == (arg@.len() > 0 && plain(arg@)),
@@ -433,7 +434,7 @@ fn is_verbatim(arg: &str) -> (verbatim: bool)
             iter.seq() == arg@,
             forall|i: int| 0 <= i < iter.index() ==> !special(#[trigger] arg@[i]),
     {
-        if c == ' ' || c == '\t' || c == '"' {
+        if c == ' ' || c == '\t' || c == '"' || c > '\x7f' {
             assert(special(arg@[iter.index() as int]));
             return false;
         }
@@ -885,6 +886,13 @@ mod tests {
         let mut out = String::new();
         windows_quote_arg(r"C:\dir with space\", &mut out);
         assert_eq!(out, "\"C:\\dir with space\\\\\"");
+    }
+
+    #[test]
+    fn windows_quote_wraps_an_argument_with_a_unicode_space() {
+        let mut out = String::new();
+        windows_quote_arg("/Dx=a\u{3000}/b", &mut out);
+        assert_eq!(out, "\"/Dx=a\u{3000}/b\"");
     }
 
     #[test]

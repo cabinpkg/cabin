@@ -12,11 +12,14 @@
 //! inside quotes a quote followed by a quote is one literal quote, and an
 //! odd `n` makes it a literal quote; any other backslash is literal; the
 //! argument ends at a space or tab outside quotes, or at the end of the
-//! input.  The program name, the first token, follows other rules and is
-//! not modeled.  The model is transcribed by hand: the proof shows
-//! agreement with these rules as written, and a CLI test passes defines
-//! with spaces, quotes, and backslashes to the compiler a Windows host
-//! selects.
+//! input.  `cl` reads a response file by the same rules, but there other
+//! Unicode spaces, such as U+3000, end an argument too.  The model lets
+//! every character outside ASCII end one, so the proof holds for any reader
+//! that takes some of them for a space.  The program name, the first token,
+//! follows other rules and is not modeled.  The model is transcribed by
+//! hand: the proof shows agreement with these rules as written, and CLI
+//! tests pass defines with spaces, quotes, and backslashes, and a directory
+//! with U+3000 in a response file, to the compiler a Windows host selects.
 
 use vstd::prelude::*;
 
@@ -36,7 +39,7 @@ pub open spec fn rep(c: char, n: nat) -> Seq<char>
 }
 
 pub open spec fn is_blank(c: char) -> bool {
-    c == ' ' || c == '\t'
+    c == ' ' || c == '\t' || c > '\x7f'
 }
 
 /// What reading one argument does with the input `s` after `pending`
@@ -70,14 +73,14 @@ pub open spec fn scan(s: Seq<char>, pending: nat, quoted: bool) -> (Seq<char>, n
     }
 }
 
-/// The first argument of `s`, which starts at a character that is not a
-/// space or tab, and the number of characters it takes.
+/// The first argument of `s`, which starts at a character that is not
+/// blank, and the number of characters it takes.
 pub open spec fn read(s: Seq<char>) -> (Seq<char>, nat) {
     scan(s, 0, false)
 }
 
 /// `s` splits into `args` under the model of the C runtime's rules for
-/// arguments: reading starts at a character that is not a space or tab,
+/// arguments: reading starts at a character that is not blank,
 /// gives the first argument, and ends at a space that begins the rest,
 /// or at the end of `s` after the last argument.  The first token of a
 /// real command line, the program name, is read by other rules; this
@@ -106,7 +109,7 @@ pub open spec fn splits_to(s: Seq<char>, args: Seq<Seq<char>>) -> bool
 
 /// Whether `c` makes an argument need quotes.
 pub open spec fn special(c: char) -> bool {
-    c == ' ' || c == '\t' || c == '"'
+    c == ' ' || c == '\t' || c == '"' || c > '\x7f'
 }
 
 pub open spec fn plain(s: Seq<char>) -> bool {
@@ -140,7 +143,7 @@ pub open spec fn quoted(arg: Seq<char>) -> Seq<char> {
 }
 
 /// `q` read back: an argument starts at `q`, and whatever
-/// space-or-tab-led text, or none, follows it, the model reads `arg`
+/// blank-led text, or none, follows it, the model reads `arg`
 /// from `q` and consumes exactly `q`.
 pub open spec fn reads_back(q: Seq<char>, arg: Seq<char>) -> bool {
     &&& q.len() > 0 && !is_blank(q[0])
@@ -194,8 +197,8 @@ proof fn lemma_scan_run(m: nat, s: Seq<char>, pending: nat, quoted: bool)
     }
 }
 
-/// What follows an argument, which is nothing or a space or tab, ends
-/// it where it stands.
+/// What follows an argument, which is nothing or a blank, ends it where
+/// it stands.
 proof fn lemma_scan_rest(rest: Seq<char>, pending: nat)
     requires
         rest.len() == 0 || is_blank(rest[0]),

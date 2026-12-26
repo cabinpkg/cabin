@@ -716,8 +716,12 @@ an `llvm-ar` whose version it could not read is taken to be 11 or later, and an 
 the option instead of misreading the file.  MSVC tools read it like a command line, as UTF-8
 marked by a byte order mark, and reject a line of 128 KiB or more (LNK1170), so their inputs go one
 per line through Ninja's `$in_newline`, with the options around them, `/link` and the linker options
-it starts last, on the first and last lines.  Other hosts limit only the total argument size, and
-the `ar` of macOS and the BSDs reads no response files, so commands there stay inline.
+it starts last, on the first and last lines.  In a response file `cl` also ends an unquoted argument
+at other Unicode spaces, such as U+3000, for which Ninja does not quote an input.  So if any input
+has a Unicode space in its path, Cabin quotes the inputs itself, on one line to which the 128 KiB
+limit applies.
+Other hosts limit only the total argument size, and the `ar` of macOS and the BSDs reads no response
+files, so commands there stay inline.
 
 On Windows, direct `cl.exe` invocations also use the 24 KiB threshold for C and C++ compiles,
 precompiled headers, [module scans](targets.md#c-modules) and checks.  A compile or check

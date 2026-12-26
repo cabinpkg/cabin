@@ -391,6 +391,55 @@ int main(void) {
     }
 }
 
+/// `cl` ends an argument in a response file at more spaces than on a
+/// command line.
+#[test]
+fn directories_with_unicode_spaces_reach_a_long_compile() {
+    require_c_and_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    let spaces = "\u{a0}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\
+                  \u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}";
+    let (mut include_dirs, mut includes) = (Vec::new(), Vec::new());
+    for (i, space) in spaces.chars().enumerate() {
+        let header = dir.child(format!("a{space}b/{i}.h"));
+        header.write_str("\n").unwrap();
+        include_dirs.push(format!("'a{space}b'"));
+        includes.push(format!("#include \"{i}.h\"\n"));
+    }
+    // More than the 24 KiB from which `cl` gets a response file.
+    let defines: Vec<String> = (0..500)
+        .map(|i| format!("'A_DEFINE_THAT_MAKES_THE_COMMAND_LONG_ENOUGH_{i}=1'"))
+        .collect();
+    dir.child("cabin.toml")
+        .write_str(&format!(
+            r#"[package]
+name = "spaces"
+version = "0.1.0"
+c-standard = "c11"
+cxx-standard = "c++17"
+
+[target.spaces]
+type = "library"
+sources = ["one.c", "two.cc"]
+include-dirs = [{}]
+defines = [{}]
+"#,
+            include_dirs.join(","),
+            defines.join(","),
+        ))
+        .unwrap();
+    for source in ["one.c", "two.cc"] {
+        dir.child(source).write_str(&includes.concat()).unwrap();
+    }
+    cabin()
+        .args(["build", "--manifest-path"])
+        .arg(dir.path().join("cabin.toml"))
+        .arg("--build-dir")
+        .arg(dir.path().join("build"))
+        .assert()
+        .success();
+}
+
 #[test]
 fn build_mixed_project_uses_cxx_link_driver_when_any_object_is_cxx() {
     require_c_and_cxx_build_tools();
