@@ -498,6 +498,9 @@ pub fn plan(req: &PlanRequest<'_>) -> Result<BuildGraph, BuildError> {
 /// The planning errors of [`plan`] for the requested check.
 pub fn plan_check(req: &PlanRequest<'_>) -> Result<Option<BuildGraph>, BuildError> {
     let packages = req.selected_packages.unwrap_or(&req.graph.primary_packages);
+    if !cabin_workspace::topo::all_below(packages, req.graph.packages.len()) {
+        return Ok(None);
+    }
     let graph = plan_for(req, Some(packages))?;
     let profile_dir = crate::layout::profile_dir(&req.build_dir, &req.profile.name);
     Ok(crate::check::check_selected(

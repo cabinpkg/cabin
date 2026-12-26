@@ -687,7 +687,7 @@ fn walk_all(graph: &[Vec<usize>]) -> (result: Result<Vec<usize>, Vec<usize>>)
 }
 
 /// Whether each of `indices` is below `bound`.
-fn all_below(indices: &[usize], bound: usize) -> (below: bool)
+pub fn all_below(indices: &[usize], bound: usize) -> (below: bool)
     ensures
         below == forall|k: int| 0 <= k < indices@.len() ==> #[trigger] indices@[k] < bound,
 {
