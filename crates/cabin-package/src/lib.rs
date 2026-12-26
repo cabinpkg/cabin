@@ -1165,7 +1165,8 @@ dep = { workspace = true }
             .unwrap();
         assert_matches!(
             cabin_manifest::load_manifest(&path),
-            Err(cabin_manifest::ManifestError::TooLarge { .. })
+            Err(cabin_manifest::ManifestError::Invalid { error, .. })
+                if matches!(*error, cabin_manifest::ManifestError::TooLarge { .. })
         );
     }
 

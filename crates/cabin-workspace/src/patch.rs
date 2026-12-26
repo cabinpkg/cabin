@@ -559,15 +559,11 @@ pub enum PatchManifestLoadError {
 
 impl PatchManifestLoadError {
     fn location(&self, path: &Path) -> String {
-        if let Self::Parse(err) = self
-            && matches!(
-                err.as_ref(),
-                ManifestError::Io { .. } | ManifestError::TomlAt(_)
-            )
-        {
-            return String::new();
+        match self {
+            // The manifest's own error names the path.
+            Self::Parse(_) => String::new(),
+            Self::Canonicalize(_) => format!(" at {}", path.display()),
         }
-        format!(" at {}", path.display())
     }
 }
 
