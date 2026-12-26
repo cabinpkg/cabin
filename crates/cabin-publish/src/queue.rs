@@ -459,3 +459,42 @@ pub fn finish(queue: &mut Queue, place: usize, verified: bool)
 }
 
 } // verus!
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skip_names_the_first_failed_dependency_in_the_members_order() {
+        let batch = [
+            Member {
+                name: "app",
+                needs: vec!["external", "ok", "b", "a"],
+            },
+            Member {
+                name: "ok",
+                needs: vec![],
+            },
+            Member {
+                name: "a",
+                needs: vec![],
+            },
+            Member {
+                name: "b",
+                needs: vec![],
+            },
+        ];
+        let (order, waits, mut queue) = schedule(&batch, true);
+        assert_eq!(order, [1, 2, 3, 0]);
+        let take = |queue: &mut Queue| next(queue, &batch, &order, &waits);
+        for place in 0..3 {
+            assert!(matches!(take(&mut queue), Step::Start(p) if p == place));
+        }
+        finish(&mut queue, 1, false);
+        finish(&mut queue, 0, true);
+        assert!(matches!(take(&mut queue), Step::Wait));
+        finish(&mut queue, 2, false);
+        assert!(matches!(take(&mut queue), Step::Skip(3, "b")));
+        assert!(matches!(take(&mut queue), Step::Finished));
+    }
+}
