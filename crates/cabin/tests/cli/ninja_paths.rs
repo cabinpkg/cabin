@@ -119,6 +119,47 @@ fn header_edit_rebuilds_even_when_the_split_name_exists() {
     assert!(!plan.contains("plain.cc.o"), "{plan}");
 }
 
+#[cfg(unix)]
+#[test]
+fn header_edit_rebuilds_when_ninja_would_strip_a_colon() {
+    require_c_and_cxx_build_tools();
+    let project = || {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        write_project(dir);
+        write(dir, "include/fx/inner.h", "#include \"value:\"\n");
+        write(dir, "include/fx/value", "#define FX_INNER 9\n");
+        write(
+            dir,
+            "app/main.cc",
+            r#"#include "fx/a.hpp"
+#include <stdio.h>
+int main() { printf("read=%d,%d\n", fx_a(), fx_b()); }
+"#,
+        );
+        tmp
+    };
+    let check = |dir: &Path, value: i32| {
+        write(
+            dir,
+            "include/fx/value:",
+            &format!("#define FX_INNER {value}\n"),
+        );
+        cabin()
+            .current_dir(dir)
+            .env("CABIN_CACHE_HOME", dir.join("cache"))
+            .env("CABIN_CONFIG_HOME", dir.join("config"))
+            .arg("run")
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(format!("read={value},{value}")));
+    };
+    let incremental = project();
+    check(incremental.path(), 1);
+    check(incremental.path(), 2);
+    check(project().path(), 2);
+}
+
 #[test]
 fn special_character_paths_rebuild_only_what_changed() {
     require_c_and_cxx_build_tools();

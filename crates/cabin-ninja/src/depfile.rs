@@ -37,6 +37,15 @@ pub(crate) fn splits_path(b: u8) -> (split: bool)
         | b'?' | b'^' | b'`' | b'|')
 }
 
+spec fn ends_in_colon(path: Seq<u8>) -> bool {
+    path.len() > 0 && path.last() == b':'
+}
+
+pub closed spec fn colon_prerequisite(content: Seq<u8>) -> bool {
+    let inputs = remaining(content, Seq::empty(), 0, false);
+    exists|i: int| 0 <= i < inputs.len() && ends_in_colon(#[trigger] inputs[i])
+}
+
 /// A header name can introduce a delimiter absent from the command.
 /// An empty slice also covers a wrapper that omitted the file.
 /// Ninja's gcc dependency reader uses the prerequisites, ignoring the
@@ -44,8 +53,9 @@ pub(crate) fn splits_path(b: u8) -> (split: bool)
 #[must_use]
 pub fn gcc_depfile_fallback(content: &[u8]) -> (fallback: Option<&'static [u8]>)
     ensures
-        fallback.is_some() == (content.len() == 0 || exists|i: int| 0 <= i < content.len()
-            && !path_byte(#[trigger] content@[i]) && content@[i] != b'\r' && content@[i] != b'\n'),
+        fallback.is_some() == (content.len() == 0 || colon_prerequisite(content@)
+            || exists|i: int| 0 <= i < content.len() && !path_byte(#[trigger] content@[i])
+                && content@[i] != b'\r' && content@[i] != b'\n'),
         fallback matches Some(bytes) ==> bytes@ == b"cabin: cabin-untracked-dependency\n"@,
 {
     if content.is_empty() {
@@ -61,6 +71,21 @@ pub fn gcc_depfile_fallback(content: &[u8]) -> (fallback: Option<&'static [u8]>)
             return Some(b"cabin: cabin-untracked-dependency\n");
         }
     }
+    // Ninja strips a final colon even from a prerequisite. Use the same
+    // decoder as the translated channel to exclude targets (including
+    // -MP rules) and leave embedded colons such as drive letters alone.
+    let inputs = depfile_prerequisites(content);
+    for path in iter: &inputs
+        invariant
+            paths(inputs@) == remaining(content@, Seq::empty(), 0, false),
+            forall|i: int| 0 <= i < iter.index() ==> !ends_in_colon(#[trigger] inputs@[i]@),
+    {
+        if !path.is_empty() && path[path.len() - 1] == b':' {
+            assert(ends_in_colon(paths(inputs@)[iter.index()]));
+            return Some(b"cabin: cabin-untracked-dependency\n");
+        }
+    }
+    assert(!colon_prerequisite(content@));
     None
 }
 
@@ -386,6 +411,15 @@ mod tests {
             .into_iter()
             .map(|p| String::from_utf8(p).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn only_a_final_colon_on_an_input_needs_the_fallback() {
+        assert!(gcc_depfile_fallback(b"x.o: src.c value:\n").is_some());
+        assert!(gcc_depfile_fallback(b"x.o: src.c \\\r\n value: next.h").is_some());
+        assert!(
+            gcc_depfile_fallback(b"x.o: C:/src.c dir:a/h.h\nC:/src.c:\ndir:a/h.h:\n").is_none()
+        );
     }
 
     #[test]
