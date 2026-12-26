@@ -155,6 +155,47 @@ fn a_name_in_use_is_refused_unless_forced() {
 }
 
 #[test]
+fn forcing_one_path_preserves_the_previous_owners_other_files() {
+    let dir = TempDir::new().unwrap();
+    let root = Root::new(dir.path().join("root"));
+    let files = [
+        built(&dir, "tool", "original"),
+        built(&dir, "helper", "keep"),
+    ];
+    root.install(package("a"), &files, false, never_waits)
+        .unwrap();
+    assert_eq!(
+        owners(&root),
+        [(
+            "a".to_owned(),
+            vec!["bin/helper".to_owned(), "bin/tool".to_owned()]
+        )]
+    );
+    let replacement = [built(&dir, "tool", "replacement")];
+    let done = root
+        .install(package("b"), &replacement, true, never_waits)
+        .unwrap();
+    assert_eq!(done.replaced, ["bin/tool"]);
+    assert_eq!(
+        owners(&root),
+        [
+            ("a".to_owned(), vec!["bin/helper".to_owned()]),
+            ("b".to_owned(), vec!["bin/tool".to_owned()]),
+        ]
+    );
+    assert_eq!(read(&root, "helper"), "keep");
+    assert_eq!(
+        root.uninstall("a", &[], never_waits).unwrap(),
+        ["bin/helper"]
+    );
+    assert!(!root.bin().join("helper").exists());
+    assert_eq!(read(&root, "tool"), "replacement");
+    assert_eq!(root.uninstall("b", &[], never_waits).unwrap(), ["bin/tool"]);
+    assert!(!root.bin().join("tool").exists());
+    assert!(owners(&root).is_empty());
+}
+
+#[test]
 fn installing_a_package_again_replaces_its_installation() {
     let dir = TempDir::new().unwrap();
     let root = Root::new(dir.path().join("root"));
