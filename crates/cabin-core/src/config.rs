@@ -607,6 +607,11 @@ fn bool_bytes(b: bool) -> &'static [u8] {
     if b { b"true" } else { b"false" }
 }
 
+/// Verus has no model of `Sha256`, so neither this nor a `hash_*` function
+/// is proven.  All that they decide is what to leave out: a field that a
+/// pattern names `_` and nothing else hashes, what a feature that is off
+/// enables, and a setting at its default.  That the rest changes the hash is
+/// for the `fingerprint_*` tests to show.
 fn compute_fingerprint(
     input: &BuildConfigurationInput<'_>,
     enabled_features: &BTreeSet<String>,
@@ -715,8 +720,13 @@ fn compute_fingerprint(
 /// The enabled features with what each enables, which can be an optional
 /// dependency.
 fn hash_features(hasher: &mut Sha256, declared: &Features, enabled: &BTreeSet<String>) {
+    // `default` counts through `enabled`.
+    let Features {
+        default: _,
+        features,
+    } = declared;
     for feature in enabled {
-        let entries = declared.features.get(feature).into_iter().flatten();
+        let entries = features.get(feature).into_iter().flatten();
         hash_section(hasher, "features", std::iter::once(feature).chain(entries));
     }
 }
