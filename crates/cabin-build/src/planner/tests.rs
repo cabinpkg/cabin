@@ -2100,13 +2100,10 @@ fn check_selects_the_scoped_package_but_not_its_sibling() {
     let mut req = plan_request(&graph, &tc, "/abs/build");
     req.selected_packages = Some(&[0]);
     let build = plan(&req).unwrap();
-    let profile = crate::layout::profile_dir(&req.build_dir, &req.profile.name);
-    let selected = crate::layout::package_dir(&profile, false, &graph.packages[0].package.name);
-
     let full = compile_actions(&build);
     assert_eq!(full.len(), 3);
     assert!(full.iter().any(|c| c.source.ends_with("kit.c")));
-    let check = crate::into_check_graph(build, &[selected]);
+    let check = plan_check(&req).unwrap().unwrap();
     let checks = compile_actions(&check);
     assert_eq!(checks.len(), 2);
     assert_eq!(check.default_outputs.len(), 2);
@@ -5163,6 +5160,18 @@ fn graph_with_mixed_sources() -> PackageGraph {
     )
     .unwrap();
     single_package_graph(package, "/abs/mixed")
+}
+
+#[test]
+fn check_rejects_unknown_package_indices_before_resolving_targets() {
+    let graph = graph_with_mixed_sources();
+    let tools = toolchain_with_cc();
+    let mut req = plan_request(&graph, &tools, "/abs/mixed/build");
+    req.selected_packages = Some(&[0, 1]);
+    assert!(plan_check(&req).unwrap().is_none());
+
+    req.selected = Some(vec![ManifestTargetSelector::parse("mixed")]);
+    assert!(plan_check(&req).unwrap().is_none());
 }
 
 #[test]
