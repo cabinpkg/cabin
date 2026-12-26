@@ -626,6 +626,9 @@ pub fn collect(req: &CollectRequest<'_>) -> Result<CollectReport, GcError> {
         )));
     }
 
+    // Release the per-entry selection data before the report accumulates
+    // a full path for every collected product.
+    drop((entries, group, sizes, ages, unused));
     if req.dry_run {
         // A real removal makes later aliases disappear.
         let mut seen = BTreeSet::new();
@@ -710,7 +713,7 @@ pub fn collect(req: &CollectRequest<'_>) -> Result<CollectReport, GcError> {
     }
     report.collected.sort_by(|a, b| a.path.cmp(&b.path));
     let span = tracing::Span::current();
-    span.record("tracked", entries.len());
+    span.record("tracked", names.len());
     span.record("collected", report.collected.len());
     span.record("bytes", report.collected_bytes());
     span.record("failed", report.failed.len());
