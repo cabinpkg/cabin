@@ -693,9 +693,9 @@ impl Drop for DevServers {
     }
 }
 
-/// The verifier's GitHub App, as the mock plays it: ids the deployed
-/// vars leave empty, and the key the mock generated for this run
-/// (`/__app/key`). With these set, every cron pass of the run that
+/// The verifier's GitHub App, as the mock plays it: its own ids in
+/// place of the deployed ones, and the key the mock generated for this
+/// run (`/__app/key`). With these set, every cron pass of the run that
 /// finds an upload pending dispatches to the mock.
 fn app_dev_vars(github_port: &str) -> Result<String> {
     let url = format!("http://127.0.0.1:{github_port}/__app/key");
