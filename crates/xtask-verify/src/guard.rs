@@ -183,19 +183,22 @@ pub fn required(root: &Path, metadata: &Value, base: Option<&str>) -> Result<Vec
             .cloned()
             .collect::<Vec<_>>();
         require(&unmoved, &guarded, "removed verification guard")?;
-        // The file name only finds a place to propose. `coverage` decides, for
-        // any proposal, that every module has a guarded place of its own.
-        let places = previous
-            .iter()
-            .map(|name| {
-                let file = Path::new(name).file_name();
-                let found = guarded
-                    .iter()
-                    .find(|new| !previous.contains(new) && Path::new(new).file_name() == file)
-                    .filter(|_| !guarded.contains(name));
-                found.unwrap_or(name).clone()
-            })
-            .collect::<Vec<_>>();
+        // The file name only finds a place to propose, for modules that share
+        // one in the order listed. `coverage` decides, for any proposal, that
+        // every module has a guarded place of its own.
+        let mut places = Vec::<String>::new();
+        for name in &previous {
+            let file = Path::new(name).file_name();
+            let found = guarded
+                .iter()
+                .find(|new| {
+                    !previous.contains(new)
+                        && !places.contains(new)
+                        && Path::new(new).file_name() == file
+                })
+                .filter(|_| !guarded.contains(name));
+            places.push(found.unwrap_or(name).clone());
+        }
         require(&places, &guarded, "removed verification guard")?;
         distinct(&places, "two guarded modules moved to one place")?;
         for (name, place) in previous.iter().zip(&places) {
@@ -349,8 +352,8 @@ mod tests {
 
         guard("'a/x/leaf', 'a/y/leaf', 'a/x/leaf'");
         assert!(check().unwrap_err().contains("twice: `a/x/leaf`"));
-        // A copy, a removal, a move, a move that loses a function, and two
-        // modules in one place.
+        // A copy, a removal, a move, a move that loses a function, two modules
+        // in one place, and two that move at once.
         guard("'a/y/leaf', 'a/z/leaf'");
         assert!(check().unwrap_err().contains("guard: `a/x/leaf`"));
         remove("crates/a/src/x/leaf.rs");
@@ -366,7 +369,12 @@ mod tests {
         write("crates/a/src/z/leaf.rs", &both);
         remove("crates/a/src/y/leaf.rs");
         guard("'a/z/leaf'");
-        assert!(check().unwrap_err().contains("one place: `a/z/leaf`"));
+        assert!(check().unwrap_err().contains("guard: `a/y/leaf`"));
+        write("crates/a/src/lib.rs", "mod w; mod x; mod y; mod z;");
+        write("crates/a/src/w.rs", "#[verus_verify] mod leaf;");
+        write("crates/a/src/w/leaf.rs", &both);
+        guard("'a/z/leaf', 'a/w/leaf'");
+        assert_eq!(check().unwrap().len(), 4);
     }
 
     #[test]
