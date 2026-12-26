@@ -54,9 +54,9 @@ pub enum EditError {
     },
     /// See [`check_condition_order`].
     #[error(
-        "the edit would change the order in which the `cfg(...)` keys appear in the manifest, and \
-         so which of two conflicting settings applies; edit it by hand, and keep a header of each \
-         condition, such as an empty `[target.'cfg(...)'.dependencies]`, where it first appears"
+        "the edit would change the order of the `cfg(...)` keys in the manifest, which decides \
+         between conflicting settings; edit it by hand, and keep a header of each condition, such \
+         as an empty `[target.'cfg(...)'.dependencies]`, where it first appears"
     )]
     ReordersConditions,
     /// A `{ workspace = true }` `[package]` marker had no resolved
@@ -432,9 +432,9 @@ pub fn remove_dependency(doc: &mut DocumentMut, place: impl Into<Place>, name: &
 /// Check that `doc`, once written, lists the conditions with settings in
 /// the order it has had them since it was parsed.  That order decides
 /// which of two settings applies, such as two `interface-defines` of one
-/// macro.  It changes when the entry goes that a condition first appears
-/// with, or when a condition gets a table before those of another.  Among
-/// dependencies the order means nothing.
+/// macro.  It can change when the entry goes that a condition first
+/// appears with, or when a condition gets a table before those of
+/// another.  Among dependencies the order means nothing to a build.
 ///
 /// The order is that of the keys of a `toml_edit` document, which Verus
 /// has no model of; `an_edit_keeps_the_order_of_the_conditions` covers

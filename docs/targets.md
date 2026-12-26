@@ -600,11 +600,12 @@ thread = ["src/win32/thread.cc"]
 thread = ["src/pthread/thread.cc"]
 ```
 
-The build compiles the target's `sources` plus the list of every matching table, in manifest
-order.  Predicates may test only the platform keys (`os`, `arch`, `family`, `env`, `abi`, `endian`,
-`target`; see [the `cfg` grammar](target-dependencies.md#supported-cfg-grammar)), because a target's
-sources must not depend on its features or the detected compiler.  A table that names an unknown
-target, or a `header-only` one, is a manifest error.
+The build compiles the target's `sources` plus the list of every matching table, in the
+[order of the conditions](target-dependencies.md#order-of-the-conditions).  Predicates may test only
+the platform keys (`os`, `arch`, `family`, `env`, `abi`, `endian`, `target`; see
+[the `cfg` grammar](target-dependencies.md#supported-cfg-grammar)), because a target's sources must
+not depend on its features or the detected compiler.  A table that names an unknown target, or a
+`header-only` one, is a manifest error.
 
 Only the build selects by platform.  Everything else treats every conditional list as declared:
 `cabin package` archives the files, the registry verifier requires them, and the language-standard
@@ -627,11 +628,11 @@ asock = ["WIN32"]
 
 A compile that sees the target's interface ([Edge visibility](manifest.md#edge-visibility)) gets its
 `interface-defines` followed by the list of every table whose predicate matches the platform that
-compile is for, in the order the tables' `cfg(...)` keys first appear in the manifest; when two of
-these define one macro, the later entry's value applies.  A table that names an unknown target or
-another kind, or lists an entry `interface-defines` would refuse, is a manifest error.  As for
-[platform-conditional sources](#platform-conditional-sources), predicates may test only the platform
-keys, and only the build selects by platform.
+compile is for, in the [order of the conditions](target-dependencies.md#order-of-the-conditions);
+when two of these define one macro, the later entry's value applies.  A table that names an unknown
+target or another kind, or lists an entry `interface-defines` would refuse, is a manifest error.  As
+for [platform-conditional sources](#platform-conditional-sources), predicates may test only the
+platform keys, and only the build selects by platform.
 
 Use it for a macro upstream's own build defines for consumers on that platform, such as the `WIN32`
 that CMake's default MSVC flags pass and that neither `cl` nor GCC and Clang under a strict `-std=`
