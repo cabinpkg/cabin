@@ -2005,6 +2005,7 @@ pub(crate) type TargetId = (usize, String);
 /// pass, which propagates interface requirements along public edges
 /// (D5).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[verus_verify(external_derive(Clone))]
 pub(crate) struct TargetDepEdge {
     pub(crate) to: TargetId,
     pub(crate) public: bool,

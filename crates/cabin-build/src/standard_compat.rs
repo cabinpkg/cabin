@@ -16,6 +16,10 @@
 //! but its violations are marked [`StandardCompatViolation::ignored`]
 //! so the CLI downgrades them to unchecked-edge notes.
 //!
+//! The rules are proven in `cabin_core::standard_compatibility`.  That the
+//! pass applies them to the right edge is not, since Verus has no model of
+//! the package graph: the `standard_compat_*` planner tests cover that.
+//!
 //! The pass runs strictly after resolution (fresh or
 //! lockfile-seeded - both produce the same loaded graph) and never
 //! feeds back into version selection.  Its defaults deliberately
@@ -411,8 +415,10 @@ fn package_edge<'a>(
 /// The language of `consumer` whose compiles must not see
 /// `dependency`.  [`cabin_core::standard_compatibility::left_out`]
 /// decides it and is proven; this looks up what it asks for.  Verus has no
-/// model of the package graph, so the planner tests check that the facts
-/// are those of this edge.
+/// model of the package graph, so the planner tests
+/// `an_unchecked_edge_leaves_no_language_out` and
+/// `standard_compat_matches_override_to_the_selected_edge` check that the
+/// facts are those of this edge.
 pub(crate) fn left_out(
     consumer: &TargetId,
     dependency: &TargetId,

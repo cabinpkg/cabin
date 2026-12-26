@@ -6936,6 +6936,34 @@ fn definitions_conflict_only_where_a_source_sees_both() {
     }
 }
 
+/// Assembly sees every library, so a conflict that only it meets is not
+/// recorded a second time for C, which has a source on Windows alone.
+#[test]
+fn a_conflict_that_only_assembly_sees_is_recorded_once() {
+    let tc = toolchain_with_cc();
+    let sources = ["src/main.cc", "src/jump.S", "src/part.c"];
+    let deps = ["c", "cxx", "again"];
+    let mut graph = split_graph(&sources, &deps, ["MODE=1", "CXX_ONLY"]);
+    let [_, _, again, app] = &mut graph.packages[0].package.targets[..] else {
+        panic!("four targets");
+    };
+    again.interface_defines = vec!["MODE=2".to_owned()];
+    again.language.interface_cxx_standard = Some(StandardDeclaration::Declared(
+        cabin_core::InterfaceRequirement::None,
+    ));
+    let windows = cabin_core::ConditionalSources {
+        condition: cabin_core::Condition::parse_cfg(r#"cfg(family = "windows")"#).unwrap(),
+        sources: vec![app.sources.pop().unwrap()],
+    };
+    app.conditional_sources.push(windows);
+    for (family, conflicts) in [("unix", 1), ("windows", 2)] {
+        let mut request = plan_request(&graph, &tc, "/abs/app/build");
+        request.platform.family = family.to_owned();
+        let violations = plan(&request).unwrap().standard_violations;
+        assert_eq!(violations.len(), conflicts, "{family}: {violations:?}");
+    }
+}
+
 /// Leaving a language out of one edge does not let it reach the library
 /// over another: `again` offers its headers to C++ and re-exports `c`,
 /// which does not.

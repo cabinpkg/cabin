@@ -4,6 +4,7 @@
 
 #[cfg(verus_only)]
 use cabin_core::language_standard::standard_for;
+use cabin_core::standard_compatibility::sees;
 use cabin_core::{
     GnuExtensions, LanguageStandard, LanguageStandardSettings, ResolvedLanguageStandards,
     SourceLanguage, Target, effective_c, effective_cxx, effective_gnu_extensions,
@@ -27,7 +28,7 @@ use super::sources::{float_store, objc_arc};
 #[cfg(verus_only)]
 use super::unit::says;
 use super::unit::{Unit, unit};
-use super::{PlanRequest, TargetId, settings};
+use super::{PlanRequest, TargetDepEdge, TargetId, settings};
 use super::{PreparedAssembly, PreparedSource};
 #[cfg(verus_only)]
 use crate::trusted::borrowed;
@@ -71,11 +72,14 @@ pub(super) struct Interface {
 
 /// What a target has for its sources, which can differ by language: an edge
 /// can leave one out ([`cabin_core::standard_compatibility::left_out`]).
-/// No proof covers how the planner fills this for [`Given::interfaces`]
-/// ([`collect_interfaces`](super::lowering::collect_interfaces)), nor which
-/// part it reads for a target's modules and for the standards of what the
-/// target sees: Verus cannot read the package graph those walk. The planner
-/// tests about languages that see a library, or do not, cover them.
+/// Which languages have their own ([`has_own_interface`]) and which part a
+/// source reads ([`part`]) is proven. That an interface holds what its
+/// readers see, and which one the planner asks about modules and standards,
+/// is not, since Verus has no model of the package graph:
+/// `a_library_is_seen_by_the_language_it_is_offered_to`,
+/// `an_unchecked_edge_leaves_no_language_out`,
+/// `a_library_not_offered_to_cxx_offers_no_module` and
+/// `a_language_does_not_reach_past_a_library_it_does_not_see` test it.
 pub(super) struct ByReader<T> {
     /// For assembly, and for a language without its own.
     pub(super) all: T,
@@ -100,6 +104,22 @@ pub(super) fn part<T>(parts: &ByReader<T>, language: Option<SourceLanguage>) -> 
         (Some(SourceLanguage::Cxx), _, Some(cxx)) => cxx,
         _ => &parts.all,
     }
+}
+
+/// Whether the sources of `language` need an interface of their own: an
+/// edge of their target leaves them out.
+pub(super) fn has_own_interface(edges: &[TargetDepEdge], language: SourceLanguage) -> (own: bool)
+    ensures own == exists|i: int| 0 <= i < edges@.len() && (#[trigger] edges@[i]).left_out == Some(language),
+{
+    for edge in it: edges
+        invariant forall|i: int| 0 <= i < it.index() ==> (#[trigger] edges@[i]).left_out != Some(language),
+    {
+        assert(edges@[it.index() as int] == *edge);
+        if !sees(Some(language), edge.left_out) {
+            return true;
+        }
+    }
+    false
 }
 
 /// What sources that see one interface share.

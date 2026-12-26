@@ -34,7 +34,7 @@ use vstd::std_specs::iter::IteratorSpec;
 #[cfg(verus_only)]
 use super::lowering::compiler_path;
 use super::lowering::{compile_dispatch, depfile_path, side_path};
-use super::{BuildScriptOutput, PreparedSource};
+use super::{BuildScriptOutput, PreparedAssembly, PreparedSource};
 use crate::{PlannedStandardError, StandardViolation};
 
 verus! {
@@ -289,58 +289,69 @@ pub(super) fn first_module(sources: &[PreparedSource]) -> (module: Option<&Prepa
     })
 }
 
-/// Whether a source is in one of the languages asked for: C, C++.
-pub(super) open spec fn reads(source: PreparedSource, (c, cxx): (bool, bool)) -> bool {
-    match source.language { SourceLanguage::C => c, SourceLanguage::Cxx => cxx }
+/// Whether a source reads the interface for `reader`: that of its own
+/// language if `own` says that there is one (for C, for C++), or else the
+/// one that sees every library, `None`.
+pub(super) open spec fn reads(source: PreparedSource, reader: Option<SourceLanguage>, own: (bool, bool)) -> bool {
+    let has_own = match source.language { SourceLanguage::C => own.0, SourceLanguage::Cxx => own.1 };
+    reader == if has_own { Some(source.language) } else { None }
 }
 
-/// The source, among those in the languages asked for, whose compile a
-/// definition conflict is recorded against: a module source, which
-/// survives checking a dependency, or else the first one.
-pub(super) fn conflict_source(sources: &[PreparedSource], languages: (bool, bool)) -> (found: Option<
-    &PreparedSource,
->)
+/// The object of the compile that a definition conflict in the interface
+/// for `reader` is recorded against.  Of the sources that read it, that is
+/// a module source, which survives checking a dependency, or else the first
+/// one. Assembly reads the interface that sees every library. `None` if
+/// nothing reads it.
+pub(super) fn conflict_object<'a>(
+    sources: &'a [PreparedSource], assembly: &'a [PreparedAssembly], reader: Option<SourceLanguage>, own: (bool, bool),
+) -> (object: Option<&'a Utf8PathBuf>)
     ensures
-        match found {
-            None => forall|i: int| 0 <= i < sources@.len() ==> !reads(#[trigger] sources@[i], languages),
-            Some(source) => exists|i: int| {
-                &&& 0 <= i < sources@.len()
-                &&& #[trigger] sources@[i] == *source
-                &&& reads(*source, languages)
-                &&& forall|j: int| 0 <= j < (if source.importable { i } else { sources@.len() as int })
-                    ==> !(reads(#[trigger] sources@[j], languages) && sources@[j].importable)
-                &&& !source.importable ==> forall|j: int| 0 <= j < i ==> !reads(#[trigger] sources@[j], languages)
-            },
+        (forall|i: int| 0 <= i < sources@.len() ==> !reads(#[trigger] sources@[i], reader, own)) ==> object
+            == if reader is None && assembly@.len() > 0 { Some(&assembly@[0].object) } else { None },
+        (exists|i: int| 0 <= i < sources@.len() && reads(#[trigger] sources@[i], reader, own)) ==> exists|i: int| {
+            &&& 0 <= i < sources@.len()
+            &&& reads(#[trigger] sources@[i], reader, own)
+            &&& object == Some(&sources@[i].object)
+            &&& forall|j: int| 0 <= j < (if sources@[i].importable { i } else { sources@.len() as int })
+                ==> !(reads(#[trigger] sources@[j], reader, own) && sources@[j].importable)
+            &&& !sources@[i].importable ==> forall|j: int| 0 <= j < i ==> !reads(#[trigger] sources@[j], reader, own)
         },
 {
     let mut first: Option<&PreparedSource> = None;
     for source in it: sources
         invariant
-            forall|j: int| 0 <= j < it.index() ==> !(reads(#[trigger] sources@[j], languages)
+            forall|j: int| 0 <= j < it.index() ==> !(reads(#[trigger] sources@[j], reader, own)
                 && sources@[j].importable),
             match first {
-                None => forall|j: int| 0 <= j < it.index() ==> !reads(#[trigger] sources@[j], languages),
+                None => forall|j: int| 0 <= j < it.index() ==> !reads(#[trigger] sources@[j], reader, own),
                 Some(source) => exists|i: int| {
                     &&& 0 <= i < it.index()
                     &&& #[trigger] sources@[i] == *source
-                    &&& reads(*source, languages) && !source.importable
-                    &&& forall|j: int| 0 <= j < i ==> !reads(#[trigger] sources@[j], languages)
+                    &&& reads(*source, reader, own) && !source.importable
+                    &&& forall|j: int| 0 <= j < i ==> !reads(#[trigger] sources@[j], reader, own)
                 },
             },
     {
         assert(sources@[it.index() as int] == *source);
-        let asked = match source.language {
-            SourceLanguage::C => languages.0,
-            SourceLanguage::Cxx => languages.1,
+        let reads = match (reader, source.language) {
+            (None, SourceLanguage::C) => !own.0,
+            (None, SourceLanguage::Cxx) => !own.1,
+            (Some(SourceLanguage::C), SourceLanguage::C) => own.0,
+            (Some(SourceLanguage::Cxx), SourceLanguage::Cxx) => own.1,
+            _ => false,
         };
-        if asked && source.importable {
-            return Some(source);
+        if reads && source.importable {
+            return Some(&source.object);
         }
-        if asked && first.is_none() {
+        if reads && first.is_none() {
             first = Some(source);
         }
     }
-    first
+    match (first, reader, assembly.first()) {
+        (Some(source), ..) => Some(&source.object),
+        (None, None, Some(source)) => Some(&source.object),
+        _ => None,
+    }
 }
 
 /// None refuses a module source below C++20. A target's own

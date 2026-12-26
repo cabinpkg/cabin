@@ -26,8 +26,8 @@ use vstd::prelude::*;
 #[cfg(verus_only)]
 use vstd::std_specs::hash::{hash_map_get_ensures, hash_map_insert_ensures};
 
-use super::compile::{ByReader, Interface};
-use super::sources::conflict_source;
+use super::compile::{ByReader, Interface, has_own_interface};
+use super::sources::conflict_object;
 use super::{
     PlanRequest, PreparedAssembly, PreparedSource, SystemTargetInterface, TargetDepEdge, TargetId,
     find_target, format_target_id, lookup_target, settings,
@@ -410,16 +410,13 @@ pub(super) fn collect_interfaces(
     req: &PlanRequest<'_>,
     violations: &mut Vec<StandardViolation>,
 ) -> Result<ByReader<Interface>, BuildError> {
-    let narrowed = |language: SourceLanguage| {
-        let mut edges = resolved.get(start).into_iter().flatten();
-        edges.any(|edge| !sees(Some(language), edge.left_out))
-    };
+    let edges = resolved.get(start).map_or(&[][..], Vec::as_slice);
+    let own = (
+        has_own_interface(edges, SourceLanguage::C),
+        has_own_interface(edges, SourceLanguage::Cxx),
+    );
     let mut collect = |reader: Option<SourceLanguage>| -> Result<Interface, BuildError> {
-        let reads = |language| reader.map_or(!narrowed(language), |reader| reader == language);
-        let languages = (reads(SourceLanguage::C), reads(SourceLanguage::Cxx));
-        let object = conflict_source(prepared, languages)
-            .map(|source| &source.object)
-            .or(assembly.first().map(|source| &source.object));
+        let object = conflict_object(prepared, assembly, reader, own);
         let mut met = Vec::new();
         let interface = collect_interface(
             start,
@@ -435,16 +432,16 @@ pub(super) fn collect_interfaces(
         }
         Ok(interface)
     };
-    let mut of = |language| {
-        narrowed(language)
-            .then(|| collect(Some(language)))
-            .transpose()
-    };
-    let (c, cxx) = (of(SourceLanguage::C)?, of(SourceLanguage::Cxx)?);
     Ok(ByReader {
+        c: own
+            .0
+            .then(|| collect(Some(SourceLanguage::C)))
+            .transpose()?,
+        cxx: own
+            .1
+            .then(|| collect(Some(SourceLanguage::Cxx)))
+            .transpose()?,
         all: collect(None)?,
-        c,
-        cxx,
     })
 }
 
