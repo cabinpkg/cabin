@@ -142,7 +142,8 @@ struct Dependencies {
 /// neither path components nor Unicode case: this assumes that `cl` folds
 /// case as Rust does. If it does not, a link that leads out of the package
 /// is missed, and its target passes for a system header. Without a link
-/// the canonical path decides.
+/// the canonical path decides. The installation test on Windows has `cl`
+/// name a header behind such a link, with ASCII names only.
 fn respelled<'a>(path: PathBuf, mut roots: impl Iterator<Item = &'a Path>) -> PathBuf {
     let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
     let folded = lower(&path);
