@@ -254,19 +254,27 @@ fn turns(binaries: usize, scenario: usize, round: usize) -> Vec<usize> {
     order
 }
 
+// Each tracked product can hold an absolute path. Keep those paths equally
+// long even when the report labels differ. Decimal padding to the width
+// of the count covers every zero-based index.
+fn work_dirs(out: &Path, count: usize) -> Vec<PathBuf> {
+    let root = out.join("work");
+    let width = count.to_string().len();
+    (0..count)
+        .map(|index| root.join(format!("run{index:0width$}")))
+        .collect()
+}
+
 /// Prepare and check `scenario` for `binary`: the result so far, and
 /// what timing it needs when the check passed.
 fn checked(
     ctx: &Harness,
     scenario: &Scenario,
     binary: &Binary,
+    dir: &Path,
     schedule: &Schedule,
 ) -> (ScenarioResult, Option<(Prepared, Duration)>) {
-    let work = ctx
-        .out
-        .join("work")
-        .join(&binary.label)
-        .join(scenario.slug());
+    let work = dir.join(scenario.slug());
     let mut result = ScenarioResult {
         name: scenario.name.clone(),
         valid: false,
@@ -820,11 +828,12 @@ pub fn suite(
             scenarios: Vec::new(),
         })
         .collect();
+    let dirs = work_dirs(&ctx.out, binaries.len());
     for (index, scenario) in scenarios.iter().enumerate() {
         let mut results = Vec::new();
         let mut ready = Vec::new();
-        for binary in binaries {
-            let (result, prepared) = checked(ctx, scenario, binary, schedule);
+        for (binary, dir) in binaries.iter().zip(&dirs) {
+            let (result, prepared) = checked(ctx, scenario, binary, dir, schedule);
             if !result.valid {
                 eprintln!(
                     "perf: {} [{}] FAILED its check: {}",
@@ -894,6 +903,14 @@ mod tests {
         // would start inside the new action and miss it.
         let compacted = b"# ninja log v7\n0\t9\t1\t/b/old.o\taa\n5\t20\t2\t/b/longer-name.o\tbb\n";
         assert!(ninja_actions(before, compacted).is_err());
+    }
+
+    #[test]
+    fn work_paths_are_distinct_and_equal_in_length() {
+        let dirs = work_dirs(Path::new("out"), 12);
+        assert_eq!(dirs.iter().collect::<BTreeSet<_>>().len(), 12);
+        let len = dirs[0].as_os_str().len();
+        assert!(dirs.iter().all(|dir| dir.as_os_str().len() == len));
     }
 
     #[test]
