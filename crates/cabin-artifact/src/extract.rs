@@ -1388,12 +1388,8 @@ pub(crate) fn validate_extracted(
             version: version.to_string(),
         });
     }
-    let parsed = cabin_manifest::load_manifest(&manifest_path).map_err(|source| {
-        ArtifactError::Manifest {
-            path: manifest_path.clone(),
-            source: Box::new(source),
-        }
-    })?;
+    let parsed = cabin_manifest::load_manifest(&manifest_path)
+        .map_err(|source| ArtifactError::manifest(name, version, source))?;
     let package = parsed
         .package
         .ok_or_else(|| ArtifactError::MissingArchiveManifest {
