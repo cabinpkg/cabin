@@ -62,7 +62,7 @@ pub enum IndexHttpError {
 
     #[error(
         "registry `{origin}` names the API `{api}`, but the stored session was made for \
-         `{}`, so its token was not sent; if the registry has moved, run `cabin login --index-url \
+         `{}`, so its token was not sent there; if the registry has moved, run `cabin login --index-url \
          {origin}` for a new session",
         escape_control_chars(minted_for)
     )]

@@ -82,7 +82,7 @@ pub(crate) fn yank(
     if let Some(warning) = lookup.warning {
         reporter.warning(format_args!("{warning}"));
     }
-    let mut token = lookup.token;
+    let (mut token, mut minted_for) = (lookup.token, lookup.api_url);
     if token.is_none() {
         // No stored credential (or an expired session): an
         // interactive terminal is offered the login flow inline (for
@@ -93,16 +93,18 @@ pub(crate) fn yank(
         if lookup.expired_at.is_none() {
             crate::cli::login::warn_if_env_token_withheld(&index_url, &origin, eligible, reporter);
         }
-        token = crate::cli::login::offer_interactive_login(
+        if let Some(session) = crate::cli::login::offer_interactive_login(
             &index_url,
             &origin,
             lookup.expired_at.as_deref(),
             index.user_chosen,
             reporter,
-        )?;
+        )? {
+            (token, minted_for) = (Some(session.token), Some(session.api_url));
+        }
     }
     let index = cabin_index_http::HttpIndex::open(&index_url, cabin_index_http::HttpClient::new())?;
-    let Some(api) = index.api()? else {
+    let Some(api) = index.api_for(minted_for.as_deref())? else {
         bail!(
             "registry `{origin}` does not declare an `api` URL in its config.json; yanking needs \
              one to locate the registry API origin"

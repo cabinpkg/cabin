@@ -710,7 +710,7 @@ fn publish_batch_to_remote_registry(
     // returned guard owns the minted token for exactly this function:
     // dropping it on any exit path best-effort revokes.
     let origin = cabin_credentials::normalize_origin(index_url)?;
-    let (exchanged, token, index) = match crate::cli::trustpub::publish_credential(
+    let (exchanged, token, minted_for, index) = match crate::cli::trustpub::publish_credential(
         index_url,
         &origin,
         registry.user_chosen,
@@ -726,12 +726,15 @@ fn publish_batch_to_remote_registry(
             (
                 Some(exchanged),
                 Some(token),
+                None,
                 cabin_index_http::HttpIndex::open(index_url, client)?,
             )
         }
         credential => {
-            let token = match credential {
-                crate::cli::trustpub::PublishCredential::Token(token) => Some(token),
+            let (token, minted_for) = match credential {
+                crate::cli::trustpub::PublishCredential::Token { token, api_url } => {
+                    (Some(token), api_url)
+                }
                 crate::cli::trustpub::PublishCredential::None { expired_at } => {
                     // No stored credential (or an expired session):
                     // an interactive terminal is offered the login
@@ -748,6 +751,8 @@ fn publish_batch_to_remote_registry(
                         registry.user_chosen,
                         reporter,
                     )?
+                    .map(|session| (session.token, session.api_url))
+                    .unzip()
                 }
                 crate::cli::trustpub::PublishCredential::NeedsExchange => {
                     unreachable!("handled by the arm above")
@@ -762,6 +767,7 @@ fn publish_batch_to_remote_registry(
             (
                 None,
                 token,
+                minted_for,
                 cabin_index_http::HttpIndex::open(index_url, client)?,
             )
         }
@@ -774,7 +780,7 @@ fn publish_batch_to_remote_registry(
     // origin.
     let api = match &exchanged {
         Some(exchanged) => exchanged.api_url(),
-        None => match index.api()? {
+        None => match index.api_for(minted_for.as_deref())? {
             Some(api) => api,
             None => bail!(no_api(&origin)),
         },

@@ -237,8 +237,20 @@ const DEVICE_USER_CODE: &str = "ABCD-1234";
 
 /// Seed `home/credentials.toml` with a session for `origin`, exactly
 /// as a `cabin login` against it would leave it, with `origin` as the
-/// `api-url` revocation origin and mode 0600.
+/// `api-url` too and mode 0600.
 fn write_session_credentials_full(home: &Path, origin: &str, token: &str, expires_at: &str) {
+    write_session_credentials_for_api(home, origin, origin, token, expires_at);
+}
+
+/// [`write_session_credentials_full`] for a registry whose API is at
+/// `api_url`.
+fn write_session_credentials_for_api(
+    home: &Path,
+    origin: &str,
+    api_url: &str,
+    token: &str,
+    expires_at: &str,
+) {
     fs::create_dir_all(home).unwrap();
     let credentials_path = home.join("credentials.toml");
     fs::write(
@@ -247,7 +259,7 @@ fn write_session_credentials_full(home: &Path, origin: &str, token: &str, expire
             r#"[registries."{origin}"]
 token = "{token}"
 expires-at = "{expires_at}"
-api-url = "{origin}"
+api-url = "{api_url}"
 "#
         ),
     )
@@ -3110,7 +3122,13 @@ fn publish_sends_the_token_to_the_config_declared_api_origin() {
     // The credential is stored under the *index* origin, exactly as
     // `cabin login` would leave it.
     let home = dir.path().join("config-home");
-    write_session_credentials(&home, &index_server.url, TEST_TOKEN);
+    write_session_credentials_for_api(
+        &home,
+        &index_server.url,
+        &api_server.url,
+        TEST_TOKEN,
+        TEST_EXPIRES_AT,
+    );
 
     // `-v` names the discovered api origin, so the destination is
     // visible from the client side too.
@@ -3146,6 +3164,50 @@ fn publish_sends_the_token_to_the_config_declared_api_origin() {
         index_server.puts.lock().unwrap().is_empty(),
         "the index origin must never receive the mutation"
     );
+}
+
+/// A stored session is good for the API it was made for: when
+/// `config.json` names another, that one gets no request.
+#[test]
+fn publish_and_yank_send_a_session_only_to_the_api_it_was_made_for() {
+    let dir = TempDir::new().unwrap();
+    write_scoped_publishable_package(dir.path());
+    let home = dir.path().join("config-home");
+    let run = |args: &[&str], made_for: Option<&str>| {
+        let api = RemoteRegistryServer::start(false, false, &[200]);
+        let index = RemoteRegistryServer::start_with_api_origin(api.url.clone(), false, &[500]);
+        let made_for = made_for.unwrap_or(&api.url);
+        write_session_credentials_for_api(&home, &index.url, made_for, TEST_TOKEN, TEST_EXPIRES_AT);
+        let assertion = cabin()
+            .current_dir(dir.path())
+            .args(["-Z", "remote-registry"])
+            .args(args)
+            .args(["--index-url", &index.url])
+            .env("CABIN_CONFIG_HOME", &home)
+            .assert();
+        let sent: Vec<_> = api.puts.lock().unwrap().drain(..).collect();
+        assert!(index.puts.lock().unwrap().is_empty());
+        (assertion, sent)
+    };
+    for args in [["publish", "--no-verify"], ["yank", "fmtlib/fmt@10.2.1"]] {
+        for made_for in ["http://127.0.0.1:1", "not a URL"] {
+            let (refused, sent) = run(&args, Some(made_for));
+            let stderr =
+                String::from_utf8_lossy(&refused.failure().get_output().stderr).to_string();
+            assert!(
+                flat_contains(&stderr, &format!("made for `{made_for}`")),
+                "{stderr}"
+            );
+            assert!(sent.is_empty(), "{args:?} reached another API");
+        }
+
+        let (accepted, sent) = run(&args, None);
+        accepted.success();
+        assert_eq!(
+            sent[0].authorization.as_deref(),
+            Some(format!("Bearer {TEST_TOKEN}").as_str())
+        );
+    }
 }
 
 /// Re-publishing identical bytes is the idempotent `200` no-op, and
