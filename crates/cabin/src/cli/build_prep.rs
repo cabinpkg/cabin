@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use cabin_workspace::PackageGraph;
+use cabin_workspace::{PackageGraph, loader::needs_registry_reload};
 
 use crate::cli::term_verbosity::Reporter;
 
@@ -573,18 +573,18 @@ pub(crate) struct BuildContextPrep {
 }
 
 /// The shared `build` / `run` / `test` preamble: workspace
-/// resolution, the artifact pipeline, the strict re-load, toolchain
+/// resolution, the artifact pipeline, registry linking, toolchain
 /// resolution + detection + validation, profile choice, feature
 /// resolution, and [`resolve_build_prep`] - everything up to (but
 /// not including) command-specific target selection and planning.
 ///
 /// The per-command policy is [`DevActivation`] and
-/// [`WorkspacePipelineArgs::build_context`].  With dev deps
-/// activated the pipeline adds the two extra dev-aware loads
-/// `cabin test` needs (the pre-resolution probe graph and the
-/// strict-set skeleton); with them disabled those loads collapse to
-/// the initial graph and the pipeline is exactly the `build` / `run`
-/// preamble.
+/// [`WorkspacePipelineArgs::build_context`]. The probe includes the
+/// selected packages' dev dependencies for `cabin test`. Without
+/// resolution or patches the probe is also the final graph. When
+/// linking registry packages or patches, tests need a dev-aware
+/// skeleton to determine which packages must satisfy the strict
+/// policy during the final load.
 #[tracing::instrument(level = "info", skip_all)]
 pub(crate) fn prepare_workspace(
     args: &WorkspacePipelineArgs<'_>,
@@ -738,71 +738,75 @@ pub(crate) fn prepare_workspace_with(
             )
         };
 
-    // Re-load the workspace, this time stitching in the resolved
-    // registry packages plus active patches.
-    //
-    // `strict_packages` controls which packages require their
-    // versioned deps to be satisfied.  The set is the
-    // selection's closure plus every package the resolver fetched
-    // into `registry`.  The closure alone misses any package
-    // reached only after resolution - in particular, transitive
-    // registry packages a patched manifest pulled in via a version
-    // dep that did not exist on the upstream package.  Without the
-    // registry extension those packages would parent a
-    // missing-registry edge under the scoped policy
-    // and silently drop it, leaving the build to fail later with a
-    // less actionable diagnostic.  Activated patched names are
-    // folded in explicitly: a transitively-discovered patch is
-    // reached through registry metadata, not the local closure
-    // walk.  Dormant patches stay out - their versioned deps are
-    // deliberately never resolved, so requiring them would fail
-    // the build over a patch nothing uses.
-    //
-    // Under dev activation the strict set must additionally cover
-    // every package reachable from the selected test runners *with
-    // their dev-dependencies activated* - otherwise a transitive
-    // path-dep that only becomes an active graph edge through a
-    // dev edge would be missing from the strict set, and its
-    // broken registry edge would silently drop instead of
-    // surfacing the typed diagnostic.  The pre-resolution probe
-    // graph carries dev edges but not the resolver's registry, so
-    // the closure walks a permissive dev-aware skeleton loaded with
-    // the full registry + active patches instead.
-    let mut strict_packages: BTreeSet<String> = if include_dev {
-        let dev_aware_skeleton = cabin_workspace::load_workspace_with_options(
+    let reloaded = if needs_registry_reload(has_versioned, patched_sources.len()) {
+        // `strict_packages` controls which packages require their
+        // versioned deps to be satisfied.  The set is the
+        // selection's closure plus every package the resolver fetched
+        // into `registry`.  The closure alone misses any package
+        // reached only after resolution - in particular, transitive
+        // registry packages a patched manifest pulled in via a version
+        // dep that did not exist on the upstream package.  Without the
+        // registry extension those packages would parent a
+        // missing-registry edge under the scoped policy
+        // and silently drop it, leaving the build to fail later with a
+        // less actionable diagnostic.  Activated patched names are
+        // folded in explicitly: a transitively-discovered patch is
+        // reached through registry metadata, not the local closure
+        // walk.  Dormant patches stay out - their versioned deps are
+        // deliberately never resolved, so requiring them would fail
+        // the build over a patch nothing uses.
+        //
+        // Under dev activation the strict set must additionally cover
+        // every package reachable from the selected test runners *with
+        // their dev-dependencies activated* - otherwise a transitive
+        // path-dep that only becomes an active graph edge through a
+        // dev edge would be missing from the strict set, and its
+        // broken registry edge would silently drop instead of
+        // surfacing the typed diagnostic.  The pre-resolution probe
+        // graph carries dev edges but not the resolver's registry, so
+        // the closure walks a permissive dev-aware skeleton loaded with
+        // the full registry + active patches instead.
+        let mut strict_packages: BTreeSet<String> = if include_dev {
+            let dev_aware_skeleton = cabin_workspace::load_workspace_with_options(
+                &manifest_path,
+                &cabin_workspace::WorkspaceLoadOptions {
+                    registry: &registry,
+                    patches: &patched_sources,
+                    registry_policy: cabin_workspace::RegistryPolicy::StrictFor(&BTreeSet::new()),
+                    include_dev_for: &dev_for,
+                },
+            )?;
+            let dev_aware_selection = cabin_workspace::resolve_package_selection(
+                &dev_aware_skeleton,
+                &workspace_selection,
+            )?;
+            dev_aware_selection.closure_package_names(&dev_aware_skeleton)
+        } else {
+            seed.resolved_selection.closure_package_names(&probe_graph)
+        };
+        // The closure also follows optional path edges no feature enables;
+        // resolution fetched none of those packages' registry dependencies.
+        let seed_included = seed.included();
+        for (idx, pkg) in probe_graph.packages.iter().enumerate() {
+            if !seed_included.contains(&idx) {
+                strict_packages.remove(pkg.package.name.as_str());
+            }
+        }
+        strict_packages.extend(activated_patches.iter().cloned());
+        strict_packages.extend(registry.iter().map(|r| r.name.as_str().to_owned()));
+        Some(cabin_workspace::load_workspace_with_options(
             &manifest_path,
             &cabin_workspace::WorkspaceLoadOptions {
                 registry: &registry,
                 patches: &patched_sources,
-                registry_policy: cabin_workspace::RegistryPolicy::StrictFor(&BTreeSet::new()),
+                registry_policy: cabin_workspace::RegistryPolicy::StrictFor(&strict_packages),
                 include_dev_for: &dev_for,
             },
-        )?;
-        let dev_aware_selection =
-            cabin_workspace::resolve_package_selection(&dev_aware_skeleton, &workspace_selection)?;
-        dev_aware_selection.closure_package_names(&dev_aware_skeleton)
+        )?)
     } else {
-        seed.resolved_selection.closure_package_names(&probe_graph)
+        None
     };
-    // The closure also follows optional path edges no feature enables;
-    // resolution fetched none of those packages' registry dependencies.
-    let seed_included = seed.included();
-    for (idx, pkg) in probe_graph.packages.iter().enumerate() {
-        if !seed_included.contains(&idx) {
-            strict_packages.remove(pkg.package.name.as_str());
-        }
-    }
-    strict_packages.extend(activated_patches.iter().cloned());
-    strict_packages.extend(registry.iter().map(|r| r.name.as_str().to_owned()));
-    let graph = cabin_workspace::load_workspace_with_options(
-        &manifest_path,
-        &cabin_workspace::WorkspaceLoadOptions {
-            registry: &registry,
-            patches: &patched_sources,
-            registry_policy: cabin_workspace::RegistryPolicy::StrictFor(&strict_packages),
-            include_dev_for: &dev_for,
-        },
-    )?;
+    let graph = reloaded.as_ref().unwrap_or(&probe_graph);
 
     // Resolve the workspace package selection up-front.  The planner
     // consumes the selected indices through `PlanRequest::selected_packages`
@@ -811,7 +815,7 @@ pub(crate) fn prepare_workspace_with(
     // selected closure so an unselected member's C source never gates
     // the command.
     let resolved_selection =
-        cabin_workspace::resolve_package_selection(&graph, &workspace_selection)?;
+        cabin_workspace::resolve_package_selection(graph, &workspace_selection)?;
     // Resolve features for the selected closure before toolchain
     // detection and build-flag derivation: the links check below
     // must not hide behind an environment-dependent failure, and
@@ -820,7 +824,7 @@ pub(crate) fn prepare_workspace_with(
     let selection_request =
         super::build_selection_request(args.features, args.all_features, args.no_default_features);
     let feature_resolution = super::compute_feature_resolution(
-        &graph,
+        graph,
         &resolved_selection,
         &selection_request,
         Some(&platform),
@@ -828,14 +832,14 @@ pub(crate) fn prepare_workspace_with(
     )?;
     let build_machine = cabin_core::TargetPlatform::current();
     let build_features = cabin_feature::resolve_build_context_features(
-        &graph,
+        graph,
         &feature_resolution,
         Some(&platform),
         Some(&build_machine),
     )?;
-    // The reload skips an optional registry dependency resolution
-    // left out, so one these features enable would otherwise build
-    // without its edge.
+    // The loader skips an optional registry dependency that resolution
+    // left out. If these features enable one, the build would otherwise
+    // proceed without its edge.
     if let Some(name) = feature_resolution
         .versioned_requests
         .keys()
@@ -862,8 +866,8 @@ pub(crate) fn prepare_workspace_with(
             selected_edges.extend(features.enabled_optional_edges(&probe_graph, None));
         }
         if let Some((package, kind, dependency)) = feature_resolution
-            .enabled_optional_edges(&graph, Some(&platform))
-            .chain(build_features.enabled_optional_edges(&graph, Some(&build_machine)))
+            .enabled_optional_edges(graph, Some(&platform))
+            .chain(build_features.enabled_optional_edges(graph, Some(&build_machine)))
             .find(|edge| !selected_edges.contains(edge))
         {
             bail!(cabin_feature::FeatureResolverError::UnselectedDependency {
@@ -874,11 +878,12 @@ pub(crate) fn prepare_workspace_with(
         }
         // A fetched manifest can reach a local fork absent from the index graph.
         crate::cli::patch::validate_patch_versions(
-            &graph,
+            graph,
             &active_patches,
             feature_resolution.included.union(&build_features.included),
         )?;
     }
+    let graph = reloaded.unwrap_or(probe_graph);
 
     // The exact links-uniqueness check.  The final graph is the
     // only place every claimant exists as a loaded manifest -
