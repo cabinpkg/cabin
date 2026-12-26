@@ -644,10 +644,17 @@ mod tests {
 
     #[test]
     fn detect_identity_keeps_unknown_version_when_status_is_nonzero() {
-        let runner = FakeRunner::new().with("/usr/bin/ccache", &["--version"], "", "boom\n", 1);
-        let identity =
-            detect_identity(kind("ccache"), Path::new("/usr/bin/ccache"), &runner).unwrap();
-        assert!(identity.version.is_none());
+        for (stdout, stderr, line) in [
+            ("", "boom\n", "boom"),
+            ("ccache version 4.10.2\n", "", "ccache version 4.10.2"),
+        ] {
+            let runner =
+                FakeRunner::new().with("/usr/bin/ccache", &["--version"], stdout, stderr, 1);
+            let identity =
+                detect_identity(kind("ccache"), Path::new("/usr/bin/ccache"), &runner).unwrap();
+            assert!(identity.version.is_none(), "{line}");
+            assert_eq!(identity.raw_version_line, line);
+        }
     }
 
     #[test]
