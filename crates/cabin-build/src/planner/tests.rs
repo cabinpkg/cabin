@@ -9702,6 +9702,25 @@ fn gcc_header_units_have_a_row_for_each_path_gcc_may_use() {
 }
 
 #[test]
+fn header_unit_cycles_must_be_reachable_from_the_source() {
+    let source = Utf8Path::new("src/app.cc");
+    let rows = BTreeMap::from([
+        ("start.h".into(), vec!["a.h".into()]),
+        ("a.h".into(), vec!["b.h".into()]),
+        ("b.h".into(), vec!["a.h".into()]),
+    ]);
+    assert_eq!(
+        header_units::reachable(source, &["leaf.h".into()], &rows).unwrap(),
+        ["leaf.h"]
+    );
+    assert_matches!(
+        header_units::reachable(source, &["start.h".into()], &rows),
+        Err(BuildError::HeaderUnitCycle { source_path, cycle })
+            if source_path == source && cycle == ["a.h", "b.h", "a.h"]
+    );
+}
+
+#[test]
 fn targets_sharing_a_header_unit_must_agree_on_its_nested_imports() {
     use cabin_core::{CxxStandard, StandardDeclaration, parse_cxx_version_output};
     let app = |name: &str, source: &str| {
