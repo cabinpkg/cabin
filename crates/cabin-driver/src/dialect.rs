@@ -864,6 +864,29 @@ mod tests {
         assert_eq!(Dialect::GnuLike.executable_name("app", &mingw), "app.exe");
         let msvc = TargetPlatform::from_triple("x86_64-pc-windows-msvc").unwrap();
         assert_eq!(Dialect::Msvc.executable_name("app", &msvc), "app.exe");
+
+        let macos = TargetPlatform::from_triple("aarch64-apple-darwin").unwrap();
+        let ios = TargetPlatform::from_triple("arm64-apple-ios17.0-simulator").unwrap();
+        for (dialect, platform, shared, import, plugin) in [
+            (Dialect::GnuLike, &linux, "libz.so", None, "z.so"),
+            (Dialect::GnuLike, &macos, "libz.dylib", None, "z.so"),
+            (Dialect::GnuLike, &ios, "libz.dylib", None, "z.so"),
+            (
+                Dialect::GnuLike,
+                &mingw,
+                "libz.dll",
+                Some("libz.dll.a"),
+                "z.dll",
+            ),
+            (Dialect::Msvc, &msvc, "z.dll", Some("z.lib"), "z.dll"),
+        ] {
+            assert_eq!(dialect.shared_library_name("z", platform), shared);
+            assert_eq!(
+                dialect.import_library_name("z", platform).as_deref(),
+                import
+            );
+            assert_eq!(dialect.plugin_name("z", platform), plugin);
+        }
     }
 
     #[test]
