@@ -18,7 +18,7 @@ export const buttonVariantClasses = {
         "border border-line-strong px-5 py-3 text-ink hover:border-steel hover:text-steel-bright",
     ghost: "border border-transparent px-3 py-2 text-ink-muted hover:border-line hover:bg-night-lifted hover:text-ink",
 } as const;
-export const iconButtonClass = "h-10 w-10 px-0 py-0";
+export const iconButtonClass = "h-10 w-10 p-0!";
 
 export const badgeToneClasses = {
     default: "border-steel/35 bg-steel/10 text-steel-bright",

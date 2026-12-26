@@ -62,6 +62,7 @@ fn website_steps() -> ExitCode {
         &["run", "lint"],
         &["test"],
         &["run", "build:fixtures"],
+        &["run", "test:browser"],
     ] {
         match Command::new(npm).args(step).current_dir(&website).status() {
             Ok(status) if status.success() => {}
@@ -329,7 +330,7 @@ fn website(
 ) -> Result<()> {
     if surfaces.website {
         gate.launch(
-            "npm ci && npm run lint && npm test && npm run build:fixtures (website/)",
+            "npm ci && npm run lint && npm test && npm run build:fixtures && npm run test:browser (website/)",
             Command::new(gate_binary).arg(format!("--{WEBSITE_STEPS}")),
         )?;
     } else {

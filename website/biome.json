@@ -6,6 +6,7 @@
             "!.claude/**/*",
             "!.astro/**/*",
             "!.catalog/**/*",
+            "!.wrangler/**/*",
             "!dist/**/*",
             "!dist-fixtures/**/*",
             "!node_modules/**/*",

@@ -54,6 +54,16 @@ and verifies the output, inline scripts and docs links included. It needs
 network access to the registry. A pull request's checks are the ones
 [`AGENTS.md`](AGENTS.md) ("Verification") lists.
 
+`npm run test:browser` runs `browser-tests/` in Chromium against the fixture
+builds, so run `npm run build:fixtures` first. Playwright downloads its browser
+once. wrangler serves the pages with the production headers, and the tests
+answer the registry's API themselves. To test the other engines as well:
+
+```bash
+npx playwright install firefox webkit
+npx playwright test
+```
+
 Biome is used for TypeScript, JavaScript, CSS, and config files. Astro component
 files are excluded from Biome because this setup relies on Astro's own parser and
 type checker for `.astro`; run `npm run typecheck` directly, or rely on `npm run build`,
