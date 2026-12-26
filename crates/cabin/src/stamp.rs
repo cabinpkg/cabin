@@ -19,6 +19,8 @@
 //! which prints the depfile's prerequisites in the line format of
 //! Ninja's `deps = msvc` after the compiler succeeds. Other depfiles
 //! run through `cabin gcc-depfile` to catch unanticipated delimiters.
+//! On Unix both guard against a parent traversal Ninja would resolve
+//! differently from the compiler.
 //!
 //! `clang-scan-deps` prints the report of a C++ module scan, which
 //! `cabin capture <file> -- <argv…>` writes to the file Ninja waits
@@ -96,7 +98,9 @@ pub(crate) fn dispatch(argv: &[OsString]) -> Option<ExitCode> {
 /// `cabin depfile <FILE> -- <COMMAND>…`: run `COMMAND`; on a zero exit,
 /// print the prerequisites of the depfile `FILE` it wrote.
 /// `cabin gcc-depfile` instead leaves `FILE` for Ninja to read, replacing
-/// it with a missing prerequisite if Ninja could split a path.
+/// it with a missing prerequisite if Ninja could misread a path.
+/// On Unix both helpers use that missing prerequisite if they cannot
+/// confirm that Ninja resolves a parent traversal as the compiler did.
 /// `cabin capture <FILE> -- <COMMAND>…`: run `COMMAND`, writing what it
 /// prints to its standard output to `FILE`.
 #[derive(Parser)]
