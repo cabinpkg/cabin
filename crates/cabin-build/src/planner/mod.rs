@@ -50,6 +50,8 @@ use self::lowering::{
     topo_sort_targets, with_lto_default,
 };
 use self::plan::Plan;
+#[cfg(verus_only)]
+pub use self::plan::{Named, builds, fulfills, lemma_builds, made_for, needed, needs_nothing};
 use self::sources::{Place, SourceKind, classify};
 #[cfg(verus_only)]
 pub use self::sources::{placed_at, planned, planned_paths, requested_paths};
@@ -517,7 +519,8 @@ fn plan_for(req: &PlanRequest<'_>, checking: Option<&[usize]>) -> Result<BuildGr
     let mut graph = emit_actions(&selected, resolved, req, checking)?;
     let profile_dir = crate::layout::profile_dir(&req.build_dir, &req.profile.name);
     let profile_dir = promote_dir(&profile_dir)?;
-    // Most actions of a package share their flags.
+    // Most actions of a package share their flags, and a scan has to name
+    // the same files as its compile (`plan::lemma_finished`).
     let mut files = HashMap::new();
     let mut named = |flags: &[String]| -> Vec<Utf8PathBuf> {
         cabin_driver::flag_files(req.dialect, flags)

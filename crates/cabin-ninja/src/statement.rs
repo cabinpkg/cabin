@@ -11,16 +11,24 @@
 //! `/showIncludes` form of it, with the bindings the writer answers
 //! for that edge; and, of a source `cabin_build`'s planner placed in a
 //! target, the statement that compiles it and the one that archives or
-//! links its object, when the graph written still has that planner's
-//! actions (`cabin check` rewrites the target context's); and the
-//! `default` statement, which the parser reads as the paths it was
-//! written of.
+//! links its object, and of each target of a plan
+//! (`cabin_build::planner::fulfills`) the statements that build it, when
+//! the graph written still has that planner's actions (`cabin check`
+//! rewrites the target context's); and the `default` statement, which the
+//! parser reads as the paths it was written of.
 
+#[cfg(verus_only)]
+use camino::Utf8Path;
 use camino::Utf8PathBuf;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
-use cabin_build::planner::{placed_at, planned, planned_paths};
+use cabin_build::planner::{
+    Named, builds, fulfills, lemma_builds, made_for, needed, needs_nothing, placed_at, planned,
+    planned_paths,
+};
+#[cfg(verus_only)]
+use cabin_build::{BuildScriptOutput, PlanRequest};
 #[cfg(verus_only)]
 use cabin_driver::conflict::{
     all_products, conflict, covers, edge_files, key, lemma_edges_write_apart,
@@ -2640,7 +2648,7 @@ pub fn write_statements<G, S, T, B>(
                     statement_of(edges[i], bindings[i]), edges[i].kind, bindings[i],
                 ))
                 && placements_written(actions@, edges)
-                && target_paths_written(actions@, edges)
+                && plans_written(actions@, edges)
                 && writes_apart(actions@, edges)
                 && described(dialect, actions@, edges)
                 && reads_as_statements(final(out)@.skip(old(out)@.len() as int), edges, bindings)
@@ -2750,7 +2758,7 @@ pub fn write_statements<G, S, T, B>(
         lemma_statements_read(edges, bindings);
         assert(out@.skip(old(out)@.len() as int) =~= statements_text(edges, bindings));
         lemma_placements_written(dialect, translate, bind, actions@, edges, bindings);
-        lemma_target_paths_written(actions@, edges);
+        lemma_plans_written(actions@, edges);
         lemma_writes_apart(dialect, translate, bind, actions@, edges, bindings);
     }
     Ok(())
@@ -2798,7 +2806,7 @@ pub open spec fn path_written(
 
 /// Within a target's checked action slice, each required path has an
 /// object statement and an archive or link that reads its output.
-pub open spec fn target_paths_written(actions: Seq<BuildAction>, edges: Seq<LoweredAction>) -> bool {
+spec fn target_paths_written(actions: Seq<BuildAction>, edges: Seq<LoweredAction>) -> bool {
     forall|paths: Seq<Seq<char>>, start: int, end: int, i: int|
         #![trigger planned_paths(paths, actions.subrange(start, end)), paths[i]]
         0 <= start <= end <= actions.len() && 0 <= i < paths.len()
@@ -2823,6 +2831,96 @@ proof fn lemma_target_paths_written(actions: Seq<BuildAction>, edges: Seq<Lowere
         let (action, input) = choose|action: int, input: int| #[trigger]
             placed_at(source, target, action, input);
         assert(source_written(source, edges, start, end, start + action, input));
+    }
+}
+
+/// Of a plan's `actions`, those from `from` up to `end` were made for the
+/// target `named`. Among their statements, each source it needs has one that
+/// makes its object, and the target's archive or link takes that object.
+/// That each statement is that of its action is for [`written`] to say.
+pub open spec fn target_written(
+    request: &PlanRequest, named: Named, clean: bool, actions: Seq<BuildAction>,
+    edges: Seq<LoweredAction>, from: int, end: int,
+) -> bool {
+    &&& from <= end
+    &&& from == end && needs_nothing(request, named) || exists|reported: Option<&BuildScriptOutput>, dirs: (&Utf8Path, &Utf8Path)| {
+        &&& #[trigger] made_for(request, named, actions, from, end, reported, dirs)
+        &&& forall|i: int| 0 <= i < needed(request, named, clean, reported, dirs).len()
+            ==> path_written(#[trigger] needed(request, named, clean, reported, dirs)[i], edges, from, end)
+    }
+}
+
+/// The statements of a plan of `order`, target by target.
+pub open spec fn plan_written(
+    request: &PlanRequest, order: Seq<Named>, clean: bool, actions: Seq<BuildAction>,
+    edges: Seq<LoweredAction>,
+) -> bool {
+    exists|ends: Seq<int>| #[trigger] written_up_to(ends, request, order, clean, actions, edges)
+}
+
+/// The statements of each target in `order` end where `ends` says and
+/// those of the next begin.
+pub open spec fn written_up_to(
+    ends: Seq<int>, request: &PlanRequest, order: Seq<Named>, clean: bool, actions: Seq<BuildAction>,
+    edges: Seq<LoweredAction>,
+) -> bool {
+    &&& ends.len() == order.len() + 1 && ends[0] == 0 && ends.last() == edges.len()
+    &&& forall|k: int| 0 <= k < order.len() ==> #[trigger] target_written(
+        request, order[k], clean, actions, edges, ends[k], ends[k + 1],
+    )
+}
+
+/// Wherever `actions` hold the plan of a request, their statements are those
+/// of its targets. A graph can hold more than one plan, and an export's
+/// archive can follow a plan. `cabin_build` keeps the definitions of
+/// [`fulfills`], [`made_for`] and [`needs_nothing`] to itself.
+pub open spec fn plans_written(actions: Seq<BuildAction>, edges: Seq<LoweredAction>) -> bool {
+    forall|request: &PlanRequest, order: Seq<Named>, clean: bool, first: int, last: int|
+        0 <= first <= last <= actions.len()
+            && #[trigger] fulfills(request, order, clean, actions.subrange(first, last))
+            ==> plan_written(request, order, clean, actions.subrange(first, last), edges.subrange(first, last))
+}
+
+proof fn lemma_plans_written(actions: Seq<BuildAction>, edges: Seq<LoweredAction>)
+    requires
+        edges.len() == actions.len(),
+        placements_written(actions, edges),
+    ensures
+        plans_written(actions, edges),
+{
+    assert forall|
+        request: &PlanRequest, order: Seq<Named>, clean: bool, first: int, last: int,
+    |
+        0 <= first <= last <= actions.len()
+            && #[trigger] fulfills(request, order, clean, actions.subrange(first, last))
+        implies plan_written(request, order, clean, actions.subrange(first, last), edges.subrange(first, last)) by {
+        let (plan, lines) = (actions.subrange(first, last), edges.subrange(first, last));
+        lemma_part_placed(actions, edges, first, last);
+        lemma_target_paths_written(plan, lines);
+        let ends = lemma_builds(request, order, clean, plan);
+        assert forall|k: int| 0 <= k < order.len() implies #[trigger] target_written(
+               request, order[k], clean, plan, lines, ends[k], ends[k + 1]) by {
+            assert(builds(request, order[k], clean, plan, ends[k], ends[k + 1]));
+        }
+        assert(written_up_to(ends, request, order, clean, plan, lines));
+    }
+}
+
+proof fn lemma_part_placed(actions: Seq<BuildAction>, edges: Seq<LoweredAction>, first: int, last: int)
+    requires
+        0 <= first <= last <= actions.len() == edges.len(),
+        placements_written(actions, edges),
+    ensures
+        placements_written(actions.subrange(first, last), edges.subrange(first, last)),
+{
+    let (part, lines) = (actions.subrange(first, last), edges.subrange(first, last));
+    assert forall|source: Utf8PathBuf, start: int, end: int, action: int, input: int|
+        0 <= start < end <= part.len() && #[trigger] placed_at(source, part.subrange(start, end), action, input)
+        implies source_written(source, lines, start, end, start + action, input) by {
+        assert(part.subrange(start, end) =~= actions.subrange(first + start, first + end));
+        assert(source_written(source, edges, first + start, first + end, first + start + action, input));
+        assert(lines[start + action] == edges[first + start + action]);
+        assert(lines[end - 1] == edges[first + end - 1]);
     }
 }
 

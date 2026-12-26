@@ -9928,3 +9928,58 @@ fn compiles_and_links_depend_on_the_files_their_flags_name() {
     }
     assert_eq!(link_action(&plan).flag_files, files(&["link.txt"]));
 }
+
+/// The proof that a finished plan is still that of its request
+/// (`plan::lemma_finished`) assumes this of the loop in `plan_for`.
+#[test]
+fn a_scan_depends_on_the_files_of_its_compile() {
+    use cabin_core::{Checksum, CxxStandard, StandardDeclaration};
+    use cabin_driver::{ModuleFormat, ModuleSupport, std_module::StdModule};
+
+    let tmp = assert_fs::TempDir::new().unwrap();
+    let dir = Utf8PathBuf::from_path_buf(tmp.path().to_owned()).unwrap();
+    std::fs::write(dir.join("all.txt"), "").unwrap();
+    let mut app = target("app", TargetKind::Executable, &["main.cc"], &[]);
+    app.language.cxx_standard = Some(StandardDeclaration::Declared(CxxStandard::Cxx23));
+    app.language.import_std = true;
+    let package = Package::new(pkg_name("app"), version(), vec![app], Vec::new()).unwrap();
+    let graph = single_package_graph(package, "/abs/app");
+    let tc = toolchain_with_cc();
+    let flags = HashMap::from([(
+        0,
+        ResolvedProfileFlags {
+            extra_compile_args: vec![format!("@{dir}/all.txt")],
+            ..Default::default()
+        },
+    )]);
+    let mut req = plan_request(&graph, &tc, dir.join("build").as_str());
+    req.build_flags = &flags;
+    req.modules = Ok(ModuleSupport {
+        format: ModuleFormat::Clang,
+        scanner: Some("/llvm/bin/clang-scan-deps".into()),
+        scan_compiler: None,
+    });
+    req.probes.std_runtime = |_, _, _| true;
+    req.probes.std_module = |_, _, _| {
+        Ok(StdModule {
+            identity: Checksum::of_bytes(b"toolchain"),
+            source: "/llvm/std.cppm".into(),
+            compat_source: "/llvm/std.compat.cppm".into(),
+            system_include_dirs: Vec::new(),
+        })
+    };
+    let plan = plan(&req).unwrap();
+    let (scans, compiles): (Vec<_>, Vec<_>) = compile_actions(&plan)
+        .into_iter()
+        .partition(|c| matches!(c.mode, CompileMode::Scan { .. }));
+    assert_eq!((scans.len(), compiles.len()), (3, 3));
+    // Equal paths can be spelled differently, which the proof does not allow.
+    let files = |c: &CompileAction| -> Vec<String> {
+        c.flag_files.iter().map(ToString::to_string).collect()
+    };
+    for scan in scans {
+        let compile = compiles.iter().find(|c| c.source == scan.source).unwrap();
+        assert_eq!(files(scan), files(compile));
+        assert_eq!(files(scan), [format!("{dir}/all.txt")]);
+    }
+}

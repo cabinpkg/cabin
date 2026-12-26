@@ -39,9 +39,9 @@ use crate::statement::{Variable, keeps_depfile, write_default, write_header, wri
 use crate::statement::{
     bound, default_text, described, dyndep_texts, edge_refused, edge_spellable, edge_written,
     expanded_defaults, for_modules, lemma_command_selected, lemma_variable_is_name, named,
-    paths_of, pieces, placements_written, reads_as_statements, resolved, shown, spelled,
-    statement_of, statement_refused, statements_of, statements_text, target_paths_written,
-    uses_modules, values_spellable, variable_text, writes_apart, written,
+    paths_of, pieces, placements_written, plans_written, reads_as_statements, resolved, shown,
+    spelled, statement_of, statement_refused, statements_of, statements_text, uses_modules,
+    values_spellable, variable_text, writes_apart, written,
 };
 #[cfg(verus_only)]
 use cabin_driver::LoweredActionKind;
@@ -955,7 +955,7 @@ fn write_graph_statements<G, S, Q, R>(
                 statement_of(edges[i], bindings[i]), named(edges[i].kind, bindings[i]),
             )
             &&& placements_written(graph.actions@, edges)
-            &&& target_paths_written(graph.actions@, edges)
+            &&& plans_written(graph.actions@, edges)
             &&& writes_apart(graph.actions@, edges)
             &&& reads_as_statements(
                 final(out)@.skip(old(out)@.len() as int), edges, bindings,
@@ -1234,11 +1234,17 @@ proof fn lemma_dyndep_is_input(edge: LoweredAction, bindings: Seq<(Variable, Str
 ///
 /// Where the planner placed the object of a source in the archive or link
 /// of its target, the edges do too: one makes the object from that source,
-/// and the target's takes it in.
+/// and the target's takes it in. Where the graph's actions hold the plan
+/// of a request, the edges are those of its targets, in the plan's order and
+/// made from the request. If the plan is clean, that covers each source
+/// the targets need (`cabin_build::planner::fulfills` says what of a request
+/// the planner's proof covers).
 ///
 /// Not part of this: that two spellings Ninja takes for one file, such as
-/// `o` and `./o`, are not both written, and that an edge names each
-/// default output.
+/// `o` and `./o`, are not both written, that an edge names each default
+/// output, and that the defaults ask for what a request selects. That the
+/// graph holds the plan of the request, and a clean one, rests on the plain
+/// code that hands it over.
 #[verifier::prophetic]
 spec fn whole<Q, R>(
     text: Seq<char>, graph: &BuildGraph, quoted: Seq<char>, runner: &str, host: (bool, usize), shell: Q, request: R,
@@ -1267,7 +1273,7 @@ spec fn whole<Q, R>(
         &&& forall|i: int, env: spec_fn(Seq<char>) -> Seq<char>| 0 <= i < edges.len() && env(pipe_name()) == seq!['|']
             ==> #[trigger] dyndep_is_input(statement_of(edges[i], bindings[i]), env)
         &&& placements_written(graph.actions@, edges)
-        &&& target_paths_written(graph.actions@, edges)
+        &&& plans_written(graph.actions@, edges)
         &&& writes_apart(graph.actions@, edges)
     }
 }
@@ -1317,7 +1323,7 @@ proof fn lemma_whole<Q, R>(
             &&& #[trigger] graph_edges(graph, runner, host, shell, request, graph.actions@, edges, bindings)
             &&& reads_as_statements(body, edges, bindings)
             &&& placements_written(graph.actions@, edges)
-            &&& target_paths_written(graph.actions@, edges)
+            &&& plans_written(graph.actions@, edges)
             &&& writes_apart(graph.actions@, edges)
         },
         text == start + body + default_text(texts(graph.default_outputs@)),
@@ -1339,7 +1345,7 @@ proof fn lemma_whole<Q, R>(
     hide(file::in_order);
     hide(file::variables);
     hide(placements_written);
-    hide(target_paths_written);
+    hide(plans_written);
     hide(writes_apart);
     hide(reads_as_statements);
     hide(default_text);
@@ -1353,7 +1359,7 @@ proof fn lemma_whole<Q, R>(
         &&& #[trigger] graph_edges(graph, runner, host, shell, request, actions, edges, bindings)
         &&& reads_as_statements(body, edges, bindings)
         &&& placements_written(actions, edges)
-        &&& target_paths_written(actions, edges)
+        &&& plans_written(actions, edges)
         &&& writes_apart(actions, edges)
     };
     let rules = table::every(graph.dialect, assembles, modules, by_line, quoted);

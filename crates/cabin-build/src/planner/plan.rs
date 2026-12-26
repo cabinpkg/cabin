@@ -13,10 +13,14 @@ use cabin_driver::{
     ModuleSupport, PchUse, PrecompiledHeader,
 };
 #[cfg(verus_only)]
-use cabin_driver::{CompileArguments, LinkAction};
+use cabin_driver::{CompileArguments, LinkAction, path_text};
+#[cfg(verus_only)]
+use camino::Utf8Path;
 use camino::Utf8PathBuf;
 use vstd::prelude::*;
 
+#[cfg(verus_only)]
+use super::BuildScriptOutput;
 use super::compile::{Common, Given, Refusal, assemble_action, common, compile_action};
 #[cfg(verus_only)]
 use super::compile::{assembles, compiles, puts_together};
@@ -29,7 +33,9 @@ use super::sources::{
     place_assembly, prepare_scan, target_actions,
 };
 #[cfg(verus_only)]
-use super::sources::{ends_target, makes_object, planned_paths, requested_paths};
+use super::sources::{
+    ends_target, makes_object, placed_at, planned, planned_path, planned_paths, requested_paths,
+};
 #[cfg(verus_only)]
 use super::std_module::built_at;
 use super::unit::unit;
@@ -227,14 +233,16 @@ pub(super) ghost struct Row<'a> {
     pub(super) clean: bool,
 }
 
-pub(super) type Named<'a> = (&'a TargetId, &'a Target);
+pub type Named<'a> = (&'a TargetId, &'a Target);
 
 pub(super) open spec fn stands_for(common: Common, request: &PlanRequest, named: Named) -> bool {
     exists|given: Given| #[trigger] puts_together(common, request, *named.0, named.1, given)
 }
 
-/// A header-only target, or one that a build script supplies.
-pub(super) open spec fn needs_nothing(request: &PlanRequest, named: Named) -> bool {
+/// A header-only target, or one that a build script supplies. Only
+/// [`maps_valid`](super::unit::maps_valid) ties the second to the request:
+/// without it, any target passes for such a one.
+pub closed spec fn needs_nothing(request: &PlanRequest, named: Named) -> bool {
     ||| named.1.kind is HeaderOnly
     ||| exists|unit: Unit| #[trigger] says(unit, request, *named.0)
         && (unit.reported matches Some(reported) && reported.external)
@@ -273,6 +281,9 @@ pub(super) open spec fn served(
 /// `actions` is the plan of `order`, one target after the other
 /// ([`served`]). `clean` is whether the planner recorded no violation. If
 /// it recorded one, any target can lack an action for a source, or have none.
+/// [`crate::validate_planned_standards`] refuses a graph that still holds
+/// one. `cabin check` drops some before that, and that it is called before a
+/// plan is written rests on plain code.
 ///
 /// No proof covers what the planner finds: `order` and what [`Given`]
 /// holds; the object, language and instruction sets of a source; what a
@@ -282,9 +293,10 @@ pub(super) open spec fn served(
 /// link. Nor does one cover that each compile or assembly is of a source
 /// the target has, nor what the standard module and an [`Origin::Beside`]
 /// are made from. The files that flags name are open too, so that this still
-/// holds of the finished plan, to which `plan_for` adds them. What the
-/// request's maps hold rests on [`maps_valid`](super::unit::maps_valid).
-pub(super) open spec fn fulfills(
+/// holds once `plan_for` has added them ([`lemma_finished`]). What the
+/// request's maps hold rests on [`maps_valid`](super::unit::maps_valid), and
+/// with it whether a target needs any action ([`needs_nothing`]).
+pub closed spec fn fulfills(
     request: &PlanRequest, order: Seq<Named>, clean: bool, actions: Seq<BuildAction>,
 ) -> bool {
     exists|rows: Seq<Row>, origins: Seq<Origin>| {
@@ -303,6 +315,216 @@ pub(super) open spec fn all_served(
     request: &PlanRequest, order: Seq<Named>, actions: Seq<BuildAction>, rows: Seq<Row>, origins: Seq<Origin>,
 ) -> bool {
     forall|k: int| 0 <= k < rows.len() ==> #[trigger] served(request, order[k], actions, rows, origins, k)
+}
+
+/// `actions` from `from` up to `end` are those of the target `named`, made
+/// from the request and from the settings the target's compiles share, as
+/// far as [`fulfills`] says.
+/// `reported` is what its build script reported, as far as
+/// [`maps_valid`](super::unit::maps_valid) holds. `dirs` are the directories
+/// of its manifest and of that script's output, as the planner found them:
+/// no proof covers that these directories are those of its package.
+pub closed spec fn made_for(
+    request: &PlanRequest, named: Named, actions: Seq<BuildAction>, from: int, end: int,
+    reported: Option<&BuildScriptOutput>, dirs: (&Utf8Path, &Utf8Path),
+) -> bool {
+    exists|common: Common, origins: Seq<Origin>| {
+        &&& stands_for(common, request, named)
+        &&& reported == common.unit.reported
+        &&& dirs == (common.dirs.0, crate::trusted::borrowed(&common.dirs.1))
+        &&& #[trigger] all_asked(request, common, actions, origins, from, end)
+    }
+}
+
+spec fn all_asked(
+    request: &PlanRequest, common: Common, actions: Seq<BuildAction>, origins: Seq<Origin>, from: int, end: int,
+) -> bool {
+    forall|i: int| from <= i < end ==> #[trigger] asked(request, common, actions, origins, i)
+}
+
+/// The sources that a plan has of the target `named`: those its manifest
+/// has for the platform and those its build script reported. They are none
+/// here if the planner recorded a violation, which lets it leave one out, or
+/// if a source depends on more than the platform, which no manifest has.
+pub open spec fn needed(
+    request: &PlanRequest, named: Named, clean: bool, reported: Option<&BuildScriptOutput>, dirs: (&Utf8Path, &Utf8Path),
+) -> Seq<Seq<char>> {
+    if clean && platform_rows(named.1.conditional_sources@) {
+        requested_paths((named.1.sources@, named.1.conditional_sources@, request.platform), reported, dirs)
+    } else {
+        Seq::empty()
+    }
+}
+
+/// Of a plan, `actions` from `from` up to `end` are those of `named`. Each
+/// source it needs has an action that makes its object, and the last of
+/// these actions takes that object.
+pub open spec fn builds(
+    request: &PlanRequest, named: Named, clean: bool, actions: Seq<BuildAction>, from: int,
+    end: int,
+) -> bool {
+    &&& 0 <= from <= end <= actions.len()
+    &&& from == end && needs_nothing(request, named)
+        || exists|reported: Option<&BuildScriptOutput>, dirs: (&Utf8Path, &Utf8Path)| {
+            &&& #[trigger] made_for(request, named, actions, from, end, reported, dirs)
+            &&& planned_paths(needed(request, named, clean, reported, dirs), actions.subrange(from, end))
+        }
+}
+
+/// Each target of a plan has its actions, after those of the target
+/// before it.
+pub proof fn lemma_builds(
+    request: &PlanRequest, order: Seq<Named>, clean: bool, actions: Seq<BuildAction>,
+) -> (ends: Seq<int>)
+    requires
+        fulfills(request, order, clean, actions),
+    ensures
+        ends.len() == order.len() + 1,
+        ends[0] == 0,
+        ends.last() == actions.len(),
+        forall|k: int| 0 <= k < order.len()
+            ==> #[trigger] builds(request, order[k], clean, actions, ends[k], ends[k + 1]),
+{
+    let (rows, origins) = choose|rows: Seq<Row>, origins: Seq<Origin>| {
+        &&& rows.len() == order.len()
+        &&& start(rows, rows.len() as int) == actions.len()
+        &&& clean ==> all_clean(rows)
+        &&& #[trigger] all_served(request, order, actions, rows, origins)
+    };
+    let ends = Seq::new(order.len() + 1, |k: int| start(rows, k));
+    assert forall|k: int| 0 <= k < order.len() implies
+        #[trigger] builds(request, order[k], clean, actions, ends[k], ends[k + 1]) by {
+        assert(served(request, order[k], actions, rows, origins, k));
+        assert(ends[k + 1] == rows[k].end);
+        if let Some(common) = rows[k].common {
+            let dirs = (common.dirs.0, crate::trusted::borrowed(&common.dirs.1));
+            assert(all_asked(request, common, actions, origins, ends[k], ends[k + 1]));
+            assert(made_for(request, order[k], actions, ends[k], ends[k + 1], common.unit.reported, dirs));
+        }
+    }
+    ends
+}
+
+/// `after` is `before` with the files that its flags name, which `files`
+/// has for the `provider_flags` and the `extra_flags` of a compile. Those of
+/// a link are open.
+spec fn names_files(
+    before: BuildAction, after: BuildAction, files: spec_fn(Seq<String>, Seq<String>) -> Seq<Utf8PathBuf>,
+) -> bool {
+    match (before, after) {
+        (BuildAction::Compile(plain), BuildAction::Compile(named)) => {
+            &&& named == (CompileAction { flag_files: named.flag_files, ..plain })
+            &&& named.flag_files@ == files(plain.arguments.provider_flags@, plain.arguments.extra_flags@)
+        },
+        (BuildAction::Link(plain), BuildAction::Link(named)) =>
+            named == (LinkAction { flag_files: named.flag_files, ..plain }),
+        _ => after == before,
+    }
+}
+
+/// A plan is still the plan of the request once `plan_for` has named those
+/// files. The writer's theorem is about the actions after that. No proof
+/// covers that the loop in `plan_for` does what [`names_files`] says.
+proof fn lemma_finished(
+    request: &PlanRequest, order: Seq<Named>, clean: bool, actions: Seq<BuildAction>, finished: Seq<BuildAction>,
+    files: spec_fn(Seq<String>, Seq<String>) -> Seq<Utf8PathBuf>,
+)
+    requires
+        fulfills(request, order, clean, actions),
+        finished.len() == actions.len(),
+        forall|i: int| 0 <= i < actions.len() ==> names_files(actions[i], #[trigger] finished[i], files),
+    ensures
+        fulfills(request, order, clean, finished),
+{
+    let (rows, origins) = choose|rows: Seq<Row>, origins: Seq<Origin>| {
+        &&& rows.len() == order.len()
+        &&& start(rows, rows.len() as int) == actions.len()
+        &&& clean ==> all_clean(rows)
+        &&& #[trigger] all_served(request, order, actions, rows, origins)
+    };
+    let sources = Seq::new(actions.len(), |i: int| finished_origin(origins[i], finished));
+    assert forall|k: int| 0 <= k < rows.len() implies
+        #[trigger] served(request, order[k], finished, rows, sources, k) by {
+        assert(served(request, order[k], actions, rows, origins, k));
+        let (from, end) = (start(rows, k), rows[k].end);
+        if let Some(common) = rows[k].common {
+            assert forall|i: int| from <= i < end implies #[trigger] asked(request, common, finished, sources, i) by {
+                assert(asked(request, common, actions, origins, i));
+                lemma_finished_asked(request, common, actions, origins, finished, sources, files, i);
+            }
+            let (part, named) = (actions.subrange(from, end), finished.subrange(from, end));
+            assert forall|paths: Seq<Seq<char>>| #[trigger] planned_paths(paths, part) implies
+                planned_paths(paths, named) by {
+                lemma_finished_paths(paths, part, named, files);
+            }
+        }
+    }
+    assert(all_served(request, order, finished, rows, sources));
+}
+
+spec fn finished_origin(origin: Origin, finished: Seq<BuildAction>) -> Origin {
+    match origin {
+        Origin::Standard { last, std, compat, support, standard } => Origin::Standard {
+            last,
+            std: with_files_of(std, finished[last - 3]),
+            compat: with_files_of(compat, finished[last - 1]),
+            support,
+            standard,
+        },
+        origin => origin,
+    }
+}
+
+spec fn with_files_of(plain: CompileAction, action: BuildAction) -> CompileAction {
+    match action {
+        BuildAction::Compile(named) => CompileAction { flag_files: named.flag_files, ..plain },
+        _ => plain,
+    }
+}
+
+proof fn lemma_finished_asked(
+    request: &PlanRequest, common: Common, actions: Seq<BuildAction>, origins: Seq<Origin>,
+    finished: Seq<BuildAction>, sources: Seq<Origin>,
+    files: spec_fn(Seq<String>, Seq<String>) -> Seq<Utf8PathBuf>, i: int,
+)
+    requires
+        0 <= i < actions.len() == finished.len(),
+        asked(request, common, actions, origins, i),
+        sources[i] == finished_origin(origins[i], finished),
+        forall|i: int| 0 <= i < actions.len() ==> names_files(actions[i], #[trigger] finished[i], files),
+    ensures
+        asked(request, common, finished, sources, i),
+{
+    assert(names_files(actions[i], finished[i], files));
+    if let Origin::Standard { last, .. } = origins[i] {
+        assert(names_files(actions[last], finished[last], files));
+        assert(names_files(actions[last - 1], finished[last - 1], files));
+        assert(names_files(actions[last - 2], finished[last - 2], files));
+        assert(names_files(actions[last - 3], finished[last - 3], files));
+        assert(names_files(actions[last - 4], finished[last - 4], files));
+    }
+}
+
+proof fn lemma_finished_paths(
+    paths: Seq<Seq<char>>, part: Seq<BuildAction>, named: Seq<BuildAction>,
+    files: spec_fn(Seq<String>, Seq<String>) -> Seq<Utf8PathBuf>,
+)
+    requires
+        planned_paths(paths, part),
+        named.len() == part.len(),
+        forall|i: int| 0 <= i < part.len() ==> names_files(part[i], #[trigger] named[i], files),
+    ensures
+        planned_paths(paths, named),
+{
+    assert forall|i: int| 0 <= i < paths.len() implies planned_path(#[trigger] paths[i], named) by {
+        assert(planned_path(paths[i], part));
+        let source = choose|source: Utf8PathBuf| path_text(source) == paths[i] && #[trigger] planned(source, part);
+        let (action, input) = choose|action: int, input: int| #[trigger] placed_at(source, part, action, input);
+        assert(names_files(part[action], named[action], files));
+        assert(names_files(part.last(), named[named.len() - 1], files));
+        assert(placed_at(source, named, action, input));
+        assert(planned(source, named));
+    }
 }
 
 /// Later actions change nothing about a row.
@@ -407,7 +629,8 @@ impl<'a> Plan<'a> {
         }
     }
 
-    /// Each function here keeps this, and no other code can change a plan.
+    /// Each function here keeps this. The plain ones below only read a plan:
+    /// one that changed it could break this without failing a proof.
     pub(super) closed spec fn holds(self) -> bool {
         exists|by: Evidence| self.backed(by)
     }
