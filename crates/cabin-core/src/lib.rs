@@ -132,5 +132,6 @@ pub use upstream::{
     UpstreamError, UpstreamFormat, UpstreamProvenance,
 };
 pub use userinfo::{
-    hide_credentials, hide_credentials_in_message, redact_userinfo, url_contains_credentials,
+    hide_credentials, hide_credentials_in_message, hide_credentials_in_value, redact_userinfo,
+    url_contains_credentials,
 };

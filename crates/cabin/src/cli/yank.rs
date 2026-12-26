@@ -47,7 +47,7 @@ pub(crate) fn yank(
     }
     // As in `add::dep_spec_name`; no exact version has a `*` either.
     let (name, version) = parse_spec(&args.spec)
-        .or_else(|_| parse_spec(&cabin_core::hide_credentials_in_message(&args.spec)))?;
+        .or_else(|_| parse_spec(&cabin_core::hide_credentials_in_value(&args.spec)))?;
     // Registry packages are always `<scope>/<name>`: fail a bare name
     // here, before credentials, config.json reads, or the API call.
     if !name.is_scoped() {

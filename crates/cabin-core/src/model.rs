@@ -82,10 +82,7 @@ impl PackageName {
             return Err(ValidationError::PackageNameTooManySlashes(value));
         }
         if !is_valid_package_scope(scope) {
-            return Err(ValidationError::InvalidPackageScope {
-                scope: scope.to_owned(),
-                name: value,
-            });
+            return Err(ValidationError::InvalidPackageScope { name: value });
         }
         if !is_valid_package_base_name(base) {
             return Err(ValidationError::InvalidPackageName(value));

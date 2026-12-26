@@ -44,7 +44,8 @@ impl LicenseExpression {
         match spdx::Expression::parse_mode(&value, MODE) {
             Ok(_) => Ok(Self(value)),
             Err(err) => {
-                let reason = match value.get(err.span.clone()) {
+                let shown = crate::hide_credentials_in_value(&value);
+                let reason = match shown.get(err.span.clone()) {
                     Some(term) if !term.is_empty() => {
                         format!("{} (at {term:?}, byte {})", err.reason, err.span.start)
                     }
@@ -150,6 +151,15 @@ mod tests {
         );
         assert!(
             rendered.ends_with(r#"(at "Apache2", byte 7)"#),
+            "{rendered}"
+        );
+
+        // The term is no URL by itself.
+        let rendered = LicenseExpression::new("u:SECRET@h")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            rendered.ends_with(r#"(at "u:******", byte 0)"#),
             "{rendered}"
         );
     }

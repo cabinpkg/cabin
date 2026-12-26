@@ -1468,6 +1468,56 @@ fn a_mistake_on_the_command_line_is_shown_without_credentials() {
             &["info", "https://example.com/https://user:SECRET@h"],
             "name`https://example.com/https://***********`",
         ),
+        // A password with a space, a URL without its scheme, and values of
+        // which an error shows a part.
+        (
+            &["info", "https://user:SECRET SECRET@h"],
+            "name`https://******************`",
+        ),
+        (
+            &[
+                "-Z",
+                "remote-registry",
+                "yank",
+                "https://user:SECRET SECRET@h",
+            ],
+            "spec`https://******************@h`",
+        ),
+        (
+            &["build", "--target", " https://user:SECRET SECRET@h"],
+            "https://******************@h",
+        ),
+        (
+            &[
+                "install",
+                "--path",
+                ".",
+                "-F",
+                "https://user:SECRET,SECRET@h",
+            ],
+            "https://******************@h",
+        ),
+        (
+            &["build", "-F", "https://user:SECRET,SECRET@h"],
+            "https://******************@h",
+        ),
+        (
+            &["explain", "feature", "https://user:SECRET/x@h"],
+            "https:/",
+        ),
+        (
+            &["new", "https://user:SECRET/x@h"],
+            "directoryof`https://*************@h`",
+        ),
+        (
+            &["info", "a/b@https://user:SECRET SECRET@h"],
+            "version`https://******************@h`",
+        ),
+        (&["info", "user:SECRET@h/x"], "name`user:******`"),
+        (
+            &["init", "--name", r"https:\\user:SECRET/x@h"],
+            "thescopeof",
+        ),
         // Neither has a password.
         (&["info", "fmtlib::fmt@10"], "name`fmtlib::fmt`"),
         (

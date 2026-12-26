@@ -182,6 +182,7 @@ pub(crate) fn explain(
             cabin_explain::Explanation::Source(exp)
         }
         ExplainCommand::Feature { query } => {
+            let query = &super::names_without_credentials(query).into_owned();
             // Split on the last `/` to mirror `explain_feature`:
             // the package part of the query may itself be scoped.
             let pkg_name = query

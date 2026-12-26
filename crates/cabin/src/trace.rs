@@ -305,16 +305,10 @@ impl TraceSession {
             });
 
         match failure {
-            None => {
-                if reporter.verbosity().shows_status() {
-                    // Like the reporter, never fail a command over stderr.
-                    let _ = writeln!(
-                        io::stderr(),
-                        "cabin: wrote trace {}",
-                        cabin_core::escape_control_chars(&trace_path.display().to_string())
-                    );
-                }
-            }
+            None => reporter.on_stderr().note(format_args!(
+                "cabin: wrote trace {}",
+                cabin_core::escape_control_chars(&trace_path.display().to_string())
+            )),
             Some(err) => reporter.warning(format_args!(
                 "trace capture failed, {} is incomplete: {err}",
                 partial_path.display()

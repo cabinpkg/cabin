@@ -460,7 +460,7 @@ pub(super) fn dep_spec_name(spec: &str) -> Result<PackageName> {
         PackageName::new(name)
             .map_err(|err| anyhow::anyhow!("invalid package name `{name}`: {err}"))
     };
-    parse(spec).or_else(|_| parse(&cabin_core::hide_credentials_in_message(spec)))
+    parse(spec).or_else(|_| parse(&cabin_core::hide_credentials_in_value(spec)))
 }
 
 /// Split a `<name>@<req>` dependency spec; `<name>` alone yields no
@@ -482,9 +482,11 @@ pub(super) fn parse_req(name: &str, raw: &str) -> Result<VersionReq> {
 /// Flatten repeated and comma/space-separated `--features` values into a
 /// single list, dropping empty entries.
 pub(super) fn split_features(raw: &[String]) -> Vec<String> {
-    raw.iter()
-        .flat_map(|value| value.split([',', ' ']))
-        .filter(|feature| !feature.is_empty())
-        .map(str::to_owned)
-        .collect()
+    let mut features = Vec::new();
+    for value in raw {
+        let value = super::names_without_credentials(value);
+        let names = value.split([',', ' ']).filter(|name| !name.is_empty());
+        features.extend(names.map(str::to_owned));
+    }
+    features
 }
