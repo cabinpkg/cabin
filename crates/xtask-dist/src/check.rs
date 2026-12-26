@@ -2,11 +2,13 @@
 //! release attests and publishes must include the release documents
 //! and a binary that reports the workspace version on its own target.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail, ensure};
+use regex::bytes::Regex;
 use vstd::prelude::*;
 
 /// The workspace version this tool was built from - the one `cabin` was
@@ -18,8 +20,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// # Errors
 ///
 /// A tag that is not the workspace version, an archive that fails to
-/// unpack or match the release documents, or a binary that does not
-/// run and print `cabin <version>`.
+/// unpack or match the release documents, or a binary that names a crate
+/// its notices lack or does not run and print `cabin <version>`.
 pub fn run(archive: &Path, target: &str, ref_name: &str, ref_type: &str) -> Result<()> {
     if ref_type == "tag" {
         ensure!(
@@ -53,6 +55,9 @@ pub fn run(archive: &Path, target: &str, ref_name: &str, ref_type: &str) -> Resu
     let directory = unpacked.join(package);
     check_documents(&directory, &crate::package::documents(target)?)?;
     let binary = directory.join(if windows { "cabin.exe" } else { "cabin" });
+    let program = fs::read(&binary).with_context(|| format!("reading {}", binary.display()))?;
+    let notices = fs::read_to_string(directory.join(crate::package::NOTICES))?;
+    check_crates(&program, &notices)?;
     let output = Command::new(&binary)
         .arg("--version")
         .output()
@@ -103,6 +108,40 @@ fn check_documents(directory: &Path, sources: &[PathBuf]) -> Result<()> {
 )]
 fn document_matches(expected: &[u8], actual: &[u8]) -> bool {
     !expected.is_empty() && actual == expected
+}
+
+/// Compare the notices' crates, which `cargo tree` lists, with those the
+/// program names in the source paths of its panic messages. That finds a
+/// crate the list lacks, but does not prove the list complete: a crate
+/// without such a message leaves no path. Paths of the standard library's
+/// crates have no `src` there; the toolchain's own notices cover them.
+///
+/// Verus proves [`crate::origins::missing`]. It has no specifications
+/// for `regex` and string splitting, which a test covers.
+fn check_crates(program: &[u8], notices: &str) -> Result<()> {
+    let path = Regex::new(
+        r"registry[/\\]src[/\\][^/\\\x00]+[/\\]([A-Za-z0-9_-]+)-(\d+\.\d+\.\d+[^/\\\x00]*)[/\\]",
+    )?;
+    let named: BTreeSet<_> = path
+        .captures_iter(program)
+        .map(|path| {
+            let part = |group| String::from_utf8_lossy(&path[group]).into_owned();
+            format!("{} {}", part(1), part(2))
+        })
+        .collect();
+    ensure!(!named.is_empty(), "the binary names no crate's source path");
+    // `name version  license  address`, the lines of the notices' list.
+    let listed: Vec<_> = notices
+        .lines()
+        .filter_map(|line| Some(line.split_once("  ")?.0.to_owned()))
+        .collect();
+    let named: Vec<_> = named.into_iter().collect();
+    let missing = crate::origins::missing(&named, &listed);
+    ensure!(
+        missing.is_empty(),
+        "the binary contains crates that its notices lack: {missing:?}"
+    );
+    Ok(())
 }
 
 /// The documents have distinct names and the binary is checked separately.
@@ -167,6 +206,20 @@ mod tests {
         assert!(check().is_err());
         fs::remove_file(copy.path()).unwrap();
         assert!(check().unwrap_err().to_string().contains("NOTICE"));
+    }
+
+    #[test]
+    fn the_notices_list_every_crate_the_binary_names() {
+        let notices = "list:\n\none-two 1.0.2  MIT  address\nthree 0.1.0+4  MIT  address\n";
+        let unix = b"\0/home/me/.cargo/registry/src/index.crates.io-1/one-two-1.0.2/src/lib.rs\0";
+        let windows = br"C:\cargo\registry\src\index.crates.io-1\three-0.1.0+4\src\lib.rs";
+        let std = b"/cargo/registry/25cdd57fae9f0462/gimli-0.34.0/src/lib.rs";
+        check_crates(&[&unix[..], windows, std].concat(), notices).unwrap();
+        for lacking in ["", "\none-two 1.0.20  MIT\n", "\ntwo 1.0.2  MIT\n"] {
+            let error = check_crates(unix, lacking).unwrap_err().to_string();
+            assert!(error.contains("one-two 1.0.2"), "{error}");
+        }
+        assert!(check_crates(std, notices).is_err());
     }
 
     #[test]

@@ -109,6 +109,7 @@ predicates = "3"
 pubgrub = "0.4"
 quick-junit = "0.9"
 rand = "0.10"
+regex = "1"
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
