@@ -576,6 +576,56 @@ fn a_failed_build_script_fails_the_build_and_runs_again() {
     assert!(!left.exists());
 }
 
+#[test]
+fn a_changed_or_truncated_script_report_is_not_reused() {
+    require_c_and_cxx_build_tools();
+    let project = || {
+        let dir = TempDir::new().unwrap();
+        let root = dir.child("app");
+        write_app(
+            root.path(),
+            &header_script(r#""ok""#, r#"fprintf(file, "define app LEVEL=3\n");"#),
+        );
+        root.child("src/main.c")
+            .write_str(
+                r#"#include <stdio.h>
+#include "generated.h"
+#ifndef LEVEL
+#define LEVEL 7
+#endif
+int main(void) { printf("%s=%d\n", VALUE, LEVEL); }
+"#,
+            )
+            .unwrap();
+        dir
+    };
+    let run = |dir: &Path| {
+        let ran = cabin_in(&dir.join("app"), &["run"])
+            .env("CABIN_CACHE_HOME", dir.join("cache"))
+            .env("CABIN_CONFIG_HOME", dir.join("config"))
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("ok=3"));
+        let output = ran.get_output();
+        [&output.stdout, &output.stderr]
+            .iter()
+            .any(|stream| String::from_utf8_lossy(stream).contains(RAN))
+    };
+    let dir = project();
+    assert!(run(dir.path()));
+    assert!(!run(dir.path()));
+    let stamp = dir.join("app/build/dev/packages/app/.build-script/stamp");
+    let valid = fs::read_to_string(&stamp).unwrap();
+    // Either edit still parses and names the same watched files.
+    let prefix = valid.trim_end().strip_suffix("define app LEVEL=3").unwrap();
+    for tail in ["define app LEVEL=9\n", ""] {
+        fs::write(&stamp, format!("{prefix}{tail}")).unwrap();
+        assert!(run(dir.path()));
+        assert!(run(project().path()));
+        assert!(!run(dir.path()));
+    }
+}
+
 /// A script runs again when its source, its package's features, a file
 /// it named, or a `CABIN_SDK_*` variable changes, and not otherwise;
 /// when it writes what it wrote before, nothing compiles again.

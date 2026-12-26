@@ -82,6 +82,9 @@ use cabin_sandbox::{Confinement, SandboxError};
 use camino::{Utf8Path, Utf8PathBuf};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
+use vstd::prelude::verus;
+#[cfg(verus_only)]
+use vstd::prelude::{SpecAdd, SpecOrd, View, int};
 
 use result::{Invalid, Regions, left_out};
 
@@ -222,6 +225,33 @@ pub fn find(root: &Utf8Path) -> Result<Option<&'static str>, Error> {
     Ok(found)
 }
 
+verus! {
+
+/// `load` parses and hashes the suffix after `end`. Reuse requires the
+/// entire stamp to be that report under its recomputed key.
+fn matches_key(stamp: &[u8], end: usize, key: &[u8]) -> (reuse: bool)
+    ensures
+        reuse <==> end < stamp.len() && end == key.len()
+            && stamp@ == key@.push(b'\n') + stamp@.skip(end + 1),
+{
+    if end >= stamp.len() || end != key.len() || stamp[end] != b'\n' {
+        return false;
+    }
+    let same = stamp.starts_with(key);
+    proof {
+        if same {
+            assert(stamp@ =~= key@.push(b'\n') + stamp@.skip(end + 1));
+        } else if stamp@ == key@.push(b'\n') + stamp@.skip(end + 1) {
+            assert forall|i: int| 0 <= i < end implies #[trigger] stamp@[i] == key@[i] by {
+                assert(stamp@[i] == key@.push(b'\n')[i]);
+            }
+        }
+    }
+    same
+}
+
+} // verus!
+
 /// What `script` reported when it last ran, while that still holds:
 /// the run succeeded, and since then neither Cabin, the script's
 /// executable, its environment, an executable it may run, the compilers
@@ -234,9 +264,17 @@ pub fn load(script: &Script<'_>) -> Option<Outputs> {
     let stamp = fs::read(script.dir.join(BUILD_SCRIPT_STAMP)).ok()?;
     let end = stamp.iter().position(|byte| *byte == b'\n')?;
     let (env, regions) = script.prepare().ok()?;
-    let report = result::parse(&stamp[end + 1..], script, &regions).ok()?;
-    let key = key(&env, &regions, script.toolchain_identity, &report.inputs).ok()?;
-    (key.as_bytes() == &stamp[..end]).then_some(report.targets)
+    let text = &stamp[end + 1..];
+    let report = result::parse(text, script, &regions).ok()?;
+    let key = key(
+        &env,
+        &regions,
+        script.toolchain_identity,
+        &report.inputs,
+        text,
+    )
+    .ok()?;
+    matches_key(&stamp, end, key.as_bytes()).then_some(report.targets)
 }
 
 /// Run `script` confined and return what it reported.  [`load`] answers
@@ -332,7 +370,13 @@ fn accept(
     let report = result::parse(&text, script, regions)
         .map_err(|(line, invalid)| Error::Result { line, invalid })?;
     restore(out, before);
-    let key = key(env, regions, script.toolchain_identity, &report.inputs)?;
+    let key = key(
+        env,
+        regions,
+        script.toolchain_identity,
+        &report.inputs,
+        &text,
+    )?;
     let stamp = regions.dir.join(BUILD_SCRIPT_STAMP);
     cabin_fs::write_atomic(&stamp, [key.as_bytes(), b"\n", &text].concat())
         .map_err(failed("write", &stamp))?;
@@ -585,6 +629,7 @@ fn key(
     regions: &Regions,
     toolchain_identity: &str,
     inputs: &[PathBuf],
+    report: &[u8],
 ) -> Result<String, Error> {
     let mut key = Sha256::new();
     add(&mut key, env!("CARGO_PKG_VERSION"));
@@ -639,6 +684,10 @@ fn key(
             walk(path, &mut entry)?;
         }
     }
+    // A changed or truncated report can still parse and name the same
+    // inputs. Bind its exact bytes to the run. With a fixed-width suffix,
+    // distinct reports require distinct keys absent a SHA-256 collision.
+    key.update(Sha256::digest(report));
     Ok(hex_digest(&key.finalize()))
 }
 
