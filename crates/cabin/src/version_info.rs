@@ -6,7 +6,7 @@
 //! - the verbose form (`cabin version -v`, or the global
 //!   `cabin -v version`) prints a cargo-style key/value block.
 //!
-//! Runtime metadata (the OS identity) is probed through `sw_vers`
+//! Only verbose output probes the OS identity, through `sw_vers`
 //! on macOS and through the `os_info` crate elsewhere, which reads
 //! OS release files and runs platform tools (`lsb_release`,
 //! `getconf`, …). Neither touches the network.
@@ -25,37 +25,22 @@ pub(crate) enum VersionOutputMode {
     Verbose,
 }
 
-/// Typed snapshot of Cabin's version-relevant metadata.
+/// Inputs for Cabin's version output.
 #[derive(Debug, Clone)]
 pub(crate) struct VersionInfo {
     /// Always present - driven by the workspace's
     /// `[workspace.package] version` field.
     cabin_version: String,
-    /// Human-readable OS identity (`Mac OS 26.4.1 [64-bit]`,
-    /// `Ubuntu 24.04 [64-bit]`, …) captured at runtime; `Unknown`
-    /// when the OS cannot be identified.
-    os: String,
+    /// Probing the OS can spawn platform tools. Only the verbose
+    /// formatter needs it.
+    detect_os: fn() -> String,
 }
 
 impl VersionInfo {
-    /// Snapshot of the binary that is currently running.
-    /// The runtime OS string is probed once on demand.
     pub(crate) fn current() -> Self {
         Self {
             cabin_version: env!("CARGO_PKG_VERSION").to_owned(),
-            os: detect_os_string(),
-        }
-    }
-
-    /// Build a [`VersionInfo`] from explicit fields.  Tests use
-    /// this constructor to exercise the formatter against a
-    /// controlled snapshot; production code calls
-    /// [`VersionInfo::current`].
-    #[cfg(test)]
-    fn for_tests(cabin_version: &str, os: &str) -> Self {
-        Self {
-            cabin_version: cabin_version.to_owned(),
-            os: os.to_owned(),
+            detect_os: detect_os_string,
         }
     }
 
@@ -74,7 +59,7 @@ impl VersionInfo {
 
         let _ = writeln!(out, "cabin {}", self.cabin_version);
         let _ = writeln!(out, "release: {}", self.cabin_version);
-        let _ = writeln!(out, "os: {}", self.os);
+        let _ = writeln!(out, "os: {}", (self.detect_os)());
         out
     }
 }
@@ -126,19 +111,21 @@ fn detect_os_string() -> String {
 mod tests {
     use super::*;
 
-    fn full() -> VersionInfo {
-        VersionInfo::for_tests("x.y.z", "Ubuntu 24.04 [64-bit]")
-    }
-
     #[test]
-    fn concise_format_is_single_line_with_release_name() {
-        let info = full();
+    fn concise_format_prints_the_release_without_probing_the_os() {
+        let info = VersionInfo {
+            cabin_version: "x.y.z".to_owned(),
+            detect_os: || panic!("concise output must not probe the OS"),
+        };
         assert_eq!(info.format(VersionOutputMode::Concise), "cabin x.y.z\n");
     }
 
     #[test]
     fn verbose_format_emits_release_and_os() {
-        let info = full();
+        let info = VersionInfo {
+            cabin_version: "x.y.z".to_owned(),
+            detect_os: || "Ubuntu 24.04 [64-bit]".to_owned(),
+        };
         let out = info.format(VersionOutputMode::Verbose);
         let expected = "\
 cabin x.y.z
