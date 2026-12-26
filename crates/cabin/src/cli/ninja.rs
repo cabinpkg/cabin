@@ -869,7 +869,13 @@ fn write_and_run(
             .map(|(_, value)| value.clone())
             .or_else(|| std::env::var_os(key));
         if let Some(value) = value {
-            identity[key] = value.to_string_lossy().into();
+            // The old top-level fields could contain lossy text, indistinguishable
+            // from a literal replacement character. Serde encodes non-Unicode
+            // OsStrings as tagged Unix bytes or Windows code units, distinct
+            // from JSON strings. Neither conversion has a Verus specification.
+            identity["environment"][key] = value
+                .into_string()
+                .map_or_else(serde_json::to_value, |text| Ok(text.into()))?;
         }
     }
     // A run that plans no build context (`cabin check`, a narrower
