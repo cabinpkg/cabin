@@ -270,9 +270,9 @@ Commands that work on the packages of a workspace, such as `cabin build`, `cabin
   packages reachable from the selected closure.  Versioned deps of unrelated workspace members (or
   unrelated path-deps) are silently skipped, so `cabin resolve -p app` does not require the index
   to know about an unrelated member's dependency on `spdlog`.  The lockfile, by contrast, is still
-  workspace-wide once produced - a member-scoped run rewrites the entries its closure resolves and
-  keeps the rest (only a selection covering every member, root package included, prunes), so
-  selection only affects what the loader has to materialize *for this command*.
+  workspace-wide once produced - a run that leaves some packages out rewrites the entries its
+  closure resolves and [keeps the rest](lockfile.md#cabin-resolve), so selection only affects what
+  the loader has to materialize *for this command*.
 
 Pure workspace roots (no `[package]`) work too: `cabin resolve --workspace` over a workspace root
 that only has members with `[dependencies]` produces a lockfile rooted at a synthetic

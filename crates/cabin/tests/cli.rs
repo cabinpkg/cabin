@@ -2413,6 +2413,9 @@ mod search;
 #[path = "cli/sparse_http.rs"]
 mod sparse_http;
 
+#[path = "cli/lockfile_pins.rs"]
+mod lockfile_pins;
+
 #[path = "cli/registry_ports.rs"]
 mod registry_ports;
 

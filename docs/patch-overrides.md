@@ -112,8 +112,8 @@ Once patches are validated, Cabin treats them as *synthesized local-path package
   to the fork, and the optional dependencies those features enable are selected and checked for
   [`links`](manifest.md#links) collisions like any other, the versioned ones fetched and locked
   too.  A patch nothing local references is activated only when the solution selects its fork; a
-  patched name that only a version the solution rejected would reach stays dormant and contributes
-  nothing.
+  patched name that only a version the solution rejected would reach stays dormant and adds nothing
+  to the solution.
 
 ## Source replacement syntax
 
@@ -192,9 +192,8 @@ When preparing dependencies with `--locked` or `--frozen`, Cabin rejects a lockf
 arrays differ from the active policy.  To refresh it, omit both flags and keep the same policy.
 Include the required packages and features.  Run `cabin resolve` for regular dependencies.
 For example, if a locked install needs an optional dependency enabled by `ssl`, use
-`cabin resolve --features ssl` to keep its lockfile entry.  To keep dev dependencies that
-`cabin resolve` would omit, run `cabin test` for tests or `cabin build --example <name>`
-for an example.
+`cabin resolve --features ssl` to lock it.  `cabin resolve` does not lock dev dependencies: run
+`cabin test` for tests or `cabin build --example <name>` for an example.
 
 These commands leave the lockfile alone if the selected packages and features have no
 versioned dependencies left to resolve.  If `--no-default-features` disabled the only

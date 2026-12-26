@@ -85,7 +85,7 @@ dependencies = ["fmt"]
 | `version` | package | yes | Resolved SemVer version. |
 | `source` | package | yes | Where the package came from.  `"index"` is the only accepted value; patches and source replacements are recorded in the top-level arrays below. |
 | `checksum` | package | no | `sha256:<hex>` digest of the source archive's bytes, and thereby the packaging-revision pin - the revision id is this digest's leading 16 hex characters.  Strictly validated: exactly `sha256:` followed by 64 lowercase hex characters; any other spelling fails lockfile validation (delete the lockfile and re-run `cabin resolve`).  In `--locked` mode the resolver fails on lockfile-vs-index disagreement; in `cabin fetch` / `cabin build` the same value selects the revision to fetch and verifies the archive's content as it is copied into the cache. |
-| `dependencies` | package | no (only emitted when non-empty) | The locked packages among the version's declared dependencies, sorted alphabetically. |
+| `dependencies` | package | no (only emitted when non-empty) | Locked packages among the version's declared dependencies, sorted alphabetically.  One can be [missing](#features-and-the-selected-closure) until a run selects both packages. |
 
 Local path packages are deliberately **not** recorded in `cabin.lock`; they are resolved from the
 manifests on every load.
@@ -160,18 +160,24 @@ arrays the renderer emits, so it is deterministic.
 
 The lockfile records the registry packages the selection reaches under its feature requests, and
 nothing about the features themselves: every run recomputes them from the manifests and the index
-(see [`features.md`](features.md#registry-packages)).  An optional dependency, local or registry,
-is locked only while a feature enables it, and an edge onto a name a local package supplies (a
-workspace member, path dependency, or `[patch]` fork) is never a `[[package]]` entry or a
-`dependencies` item.  Consequences:
+(see [`features.md`](features.md#registry-packages)).  What an optional dependency needs from the
+registry enters it by a run whose features enable that dependency, and what a dev dependency needs
+by `cabin test`; [`cabin resolve`](#cabin-resolve) says which later runs keep the entries.  No run
+adds a `[[package]]` entry or a `dependencies` item for a name that a local package supplies (a
+workspace member, path dependency, or `[patch]` fork).  Consequences:
 
-- a feature change that adds a registry package fails every `--locked` run with `cabin.lock has no
-  entry for required package ...`; one that drops a package fails only `cabin resolve --locked`,
-  which compares the lockfile it would write, while `cabin fetch`, `cabin build`, and the other
-  artifact commands accept the leftover entry.  A run without `--locked` records the change (a
-  dropped entry is pruned subject to the workspace rule under [`cabin resolve`](#cabin-resolve)).
-  If the change leaves no versioned dependency to resolve, no command compares or records the
-  dropped entry ([`cabin resolve --locked`](#cabin-resolve---locked));
+- a `--locked` run fails, usually with `cabin.lock has no entry for required package ...`, when it
+  needs a package that no earlier run locked.  For CI, run every command of the CI, with its own
+  packages and features, without `--locked` first; then check that all of them pass with it, and
+  commit that lockfile.  `cabin install` never writes it: see
+  [its lockfile](installing-programs.md#the-lockfile);
+- `cabin resolve --locked` can also fail for features that no run has combined yet, when they add an
+  item to a `dependencies` list; a run without `--locked` records it;
+- an entry that nothing needs any more fails a `cabin resolve --locked` that [would drop
+  it](#cabin-resolve), as that command compares the lockfile it would write; `cabin fetch`, `cabin
+  build`, and the other artifact commands accept the entry.  If no versioned dependency is left to
+  resolve, no command compares or drops the entry
+  ([`cabin resolve --locked`](#cabin-resolve---locked));
 - under `--locked`, a locked version whose index entry does not declare a requested feature fails
   with `locked package ... does not declare the requested feature ...`; `cabin update` re-selects;
 - a lockfile written before registry feature resolution may list a `[patch]`ed name reached only
@@ -233,10 +239,19 @@ Default mode.  Reads `cabin.lock` if it exists.  Resolves with the locked versio
 (newest compatible if the locked version no longer satisfies; a locked version the
 index no longer lists fails, see [packaging revisions](#packaging-revisions)).  Writes the new lockfile if it
 differs from the existing one.  In a workspace, a run that selects only some members rewrites the
-entries its closure resolves and keeps every other entry verbatim; only a selection covering every
-member (and the root package, when the root manifest is one) prunes entries nothing needs.  The
-artifact commands (`cabin fetch`, `cabin vendor`, and `cabin build` / `run` / `test`) and `cabin
-update` write the lockfile the same way.
+entries its closure resolves and keeps every other entry verbatim.
+
+A run over the whole workspace keeps the other entries too when another run may need them, so that a
+build does not drop what `cabin test` locked for itself.  That is so when it leaves out a locked
+registry package that a package it loads or selects still declares and that no local package
+supplies, such as an optional dependency that no feature enables.  Dev dependencies count for the
+root package and the members only; a path package among them counts whenever the run does not load
+it.  As such a run cannot tell which entries are obsolete, the entry of a dependency that you
+removed stays, unused, until a run that leaves nothing out, or [`cabin update`](#cabin-update),
+drops the entries that nothing needs.
+
+The artifact commands (`cabin fetch`, `cabin vendor`, and `cabin build` / `run` / `test`) write the
+lockfile the same way.
 
 ### `cabin resolve --locked`
 
@@ -267,14 +282,22 @@ still writes the vendor directory.
 ### `cabin update`
 
 Re-resolves everything, ignoring the locked map.  Writes the new lockfile.  A member-scoped run
-keeps the unselected members' entries exactly as `cabin resolve` does.
+keeps the unselected members' entries exactly as `cabin resolve` does.  A run over the whole
+workspace drops every entry it does not select, those of dev dependencies and of disabled optional
+dependencies included: the next `cabin test`, or build with the feature, chooses their versions anew.
 
-With nothing left to resolve - every versioned dependency of the selection is patched - `cabin
+`cabin update --workspace` updates the dependencies of every member, where `cargo update
+--workspace` targets the workspace's own packages and keeps every other locked version that still
+fits.
+
+With nothing left to resolve - every versioned dependency of the selection is patched, or a dev or
+disabled optional dependency - `cabin
 update` only reconciles the recorded `[[patch]]` and `[[source-replacement]]` arrays with the active
 policy.  That is metadata reconciliation, not resolution: every `[[package]]` entry is kept
 verbatim, obsolete ones included, because a run that resolved nothing cannot tell which entries
 another workspace member or a dev / optional dependency activation still needs; a later run that
-does resolve rewrites them.  A record that already matches is not rewritten, and a missing lockfile
+does resolve rewrites them.  To choose the versions of a package with dev dependencies only anew,
+delete `cabin.lock`.  A record that already matches is not rewritten, and a missing lockfile
 is not created.
 
 ### `cabin update --package <name>`

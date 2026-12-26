@@ -1278,8 +1278,8 @@ pub(crate) struct UpdateArgs {
 
     /// Update only the named **dependency** (and any of its
     /// transitive deps that must change to satisfy the new
-    /// constraints).  Without this flag every locked package is
-    /// re-resolved.
+    /// constraints).  Without this flag every dependency that
+    /// the run selects is resolved again.
     ///
     /// `--package` here means "refresh this direct versioned
     /// dependency", *not* "scope to this workspace member".

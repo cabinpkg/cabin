@@ -19,6 +19,12 @@ use crate::topo::postorder_from;
 mod dev;
 pub use dev::{dev_primaries, needs_dev};
 #[verus_verify]
+mod lock;
+pub use lock::{
+    LockedEntry, Supply, dependency_applies, entry_stays, keeps_unselected_entries,
+    lists_dependency,
+};
+#[verus_verify]
 mod one;
 pub use one::OnePackage;
 

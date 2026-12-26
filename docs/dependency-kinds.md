@@ -218,7 +218,8 @@ Only the last one reads an index: the one [resolution uses](remote-registry.md#t
 or the one `--index-path` or `--index-url` names, and only this package's entry, without its archive.
 `<name>@<req>`, `<name>@*` for any version, and `--path` never read one.  Where Cabin reads the package
 or its entry, a name in `--features` that the package does not declare is an error.  `cabin add` does
-not touch `cabin.lock`; the next command that resolves updates it.
+not touch `cabin.lock`; a registry dependency enters it once a command that
+[writes the lockfile](lockfile.md#cabin-resolve) resolves it.
 
 ## Package and index metadata
 
@@ -260,9 +261,9 @@ openssl = { version = "^3", optional = true }
 
 Optional dependencies only enter ordinary resolution / fetch / build when a feature enables them via
 `dep:<name>` or `<name>/<feature>` from `[features]`.  Until then they appear in package / index
-metadata but never in the resolver's selection or the lockfile.  Per-edge `features = [...]` and
-`default-features = false` are also supported and are applied additively across all dependency edges
-that include the same package - see [`features.md`](features.md) for the full feature-resolution
+metadata, but the declaration selects, fetches and locks nothing.  Per-edge `features = [...]`
+and `default-features = false` are also supported and are applied additively across all dependency
+edges that include the same package - see [`features.md`](features.md) for the full feature-resolution
 behavior.  Naming an optional dependency in a target's `deps` does not enable it; see
 [Targets that use an optional dependency](features.md#targets-that-use-an-optional-dependency).
 
