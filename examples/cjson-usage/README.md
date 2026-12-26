@@ -6,14 +6,12 @@ published from the curated
 package directory.  The program links against cJSON, parses a small JSON
 document, and prints a field plus `cJSON_Version()`.
 
-This is **not** itself a port and does not vendor or copy cJSON
-sources.  It demonstrates depending on a published registry package
-from a normal Cabin package.  The first `cabin build` resolves
-`"cabin-ports/cjson" = "=1.7.18"` against the registry index,
-downloads the package's [recipe](../../docs/artifacts.md#recipes)
-and the upstream archive it pins, verifies both checksums, rebuilds
-the source tree under Cabin's cache, and then builds normally;
-subsequent builds reuse the cache.
+This is **not** itself a port and does not vendor or copy cJSON sources.
+It demonstrates depending on a published registry package from a normal
+Cabin package.  The first `cabin build` resolves
+`"cabin-ports/cjson" = "=1.7.18"` against the registry index, downloads
+the package, verifies its checksum, and then builds normally; subsequent
+builds reuse the cache.
 
 ## Build and run
 

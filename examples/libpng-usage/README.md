@@ -58,10 +58,10 @@ zlib version: 1.4
 ## Prebuilt configuration, no configure step
 
 libpng normally generates `pnglibconf.h` during its build.  Cabin never runs a port's upstream build
-system, so the libpng package uses a declarative `[[package.upstream.copy]]` step to place the
+system, so the libpng port uses a declarative `[[package.upstream.copy]]` step to place the
 upstream **prebuilt**
 config (`scripts/pnglibconf.h.prebuilt`) at `pnglibconf.h`.  Per-architecture `sources` and defines
-in the package's manifest add the SIMD code that upstream's CMake build enables by default, such as
+in the port's manifest add the SIMD code that upstream's CMake build enables by default, such as
 SSE2 on x86 and NEON on AArch64.
 
 ## Caching and offline
@@ -69,10 +69,9 @@ SSE2 on x86 and NEON on AArch64.
 Registry dependencies resolve through the hosted registry by default, which during its private alpha
 serves packages only to the accounts it admits, signed in with `cabin login` (see
 [`docs/remote-registry.md`](../../docs/remote-registry.md)).  The first `cabin build` downloads the
-libpng and zlib [recipes](../../docs/artifacts.md#recipes) and the upstream archive each pins,
-verifies their checksums, rebuilds the source trees under Cabin's cache, and builds.  Subsequent
-builds reuse the cached archives without re-fetching them.  Resolving still consults the registry
-index, or its saved copy with `--offline`.  To depend on neither, see
+libpng and zlib packages, verifies their checksums, and builds.  Subsequent builds reuse the cached
+archives without re-fetching them.  Resolving still consults the registry index, or its saved copy
+with `--offline`.  To depend on neither, see
 [`docs/vendoring-offline.md`](../../docs/vendoring-offline.md) for the `cabin vendor` +
 `--offline --index-path` workflow.
 

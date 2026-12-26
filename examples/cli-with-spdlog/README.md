@@ -10,17 +10,14 @@ Each one is an ordinary scoped registry package, published to the Cabin registry
 port directory it links to by the `cabin-ports/ports` publisher.  See
 [`docs/foundation-ports.md`](../../docs/foundation-ports.md).
 
-The spdlog package is header-only and defaults to its **bundled** {fmt} copy.  Cabin propagates
-include dirs across dependency edges but not defines, so the opt-in to the external fmt package
-happens in this package's own manifest: `defines = ["SPDLOG_FMT_EXTERNAL"]` on the executable
-target reaches every translation unit that includes spdlog's headers, and all three libraries end
-up sharing the single fmt package.
+The spdlog package is header-only and uses its **bundled** {fmt} copy.  This example opts in to the
+external fmt package in its own manifest: `defines = ["SPDLOG_FMT_EXTERNAL"]` on the executable
+target reaches every translation unit that includes spdlog's headers, so the app and spdlog share
+the single fmt package.
 
-This is **not** itself a port and does not vendor any sources.  The first `cabin build` resolves
-the three pinned dependencies against the registry index, downloads each package's
-[recipe](../../docs/artifacts.md#recipes) and the upstream archive it pins, verifies their
-checksums, rebuilds the source trees under Cabin's cache, and then builds normally; subsequent
-builds reuse the cache.
+This is **not** itself a port and does not vendor any sources.  The first `cabin build` resolves the
+three pinned dependencies against the registry index, downloads each package, verifies its checksum,
+and then builds normally; subsequent builds reuse the cache.
 
 ## Build and run
 

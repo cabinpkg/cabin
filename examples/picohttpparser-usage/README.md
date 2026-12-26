@@ -12,14 +12,12 @@ upstream commit by its immutable tarball URL and SHA-256, and the
 published package's version is that commit's date spelled as SemVer
 (`2026.4.6`).
 
-This is **not** itself a port and does not vendor or copy
-picohttpparser sources.  It demonstrates depending on a curated C
-library through an ordinary scoped registry package.  The first
-`cabin build` resolves the dependency against the registry index,
-downloads the package's [recipe](../../docs/artifacts.md#recipes)
-and the upstream archive it pins, verifies both checksums,
-rebuilds the source tree under Cabin's cache, and then builds
-normally; subsequent builds reuse the cache.
+This is **not** itself a port and does not vendor or copy picohttpparser
+sources.  It demonstrates depending on a curated C library through an
+ordinary scoped registry package.  The first `cabin build` resolves the
+dependency against the registry index, downloads the package, verifies
+its checksum, and then builds normally; subsequent builds reuse the
+cache.
 
 ## Build and run
 
