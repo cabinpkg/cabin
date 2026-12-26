@@ -326,6 +326,7 @@ mod tests {
             name: pkg(name),
             version: ver(version),
             archive_bytes: body.to_vec(),
+            unlisted_files: Vec::new(),
             checksum: checksum.clone(),
             package: cabin_core::Package::new(pkg(name), ver(version), Vec::new(), Vec::new())
                 .unwrap(),

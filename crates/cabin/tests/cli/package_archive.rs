@@ -56,6 +56,73 @@ fn read_archive_entries(archive: &Path) -> BTreeSet<String> {
     out
 }
 
+/// The archive takes every file of the package directory, also a secret
+/// that git ignores, so both commands that write one say so.
+#[test]
+fn packaging_warns_about_files_that_git_ignores() {
+    let dir = TempDir::new().unwrap();
+    let package = dir.path().join("fmt");
+    write_scoped_package(&package);
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    fs::write(dir.path().join(".gitignore"), ".env\n").unwrap();
+    fs::write(package.join(".env"), "secret\n").unwrap();
+    let run = |args: &[&str]| cabin().current_dir(&package).args(args).assert().success();
+    let stderr = stderr_with_wrapping_joined(&run(&["package", "--output-dir", "../one"]));
+    let one = "thearchiveof`acme/fmt10.2.1`holdsfilesthatgitignores:.env;";
+    assert!(stderr.contains(one), "{stderr}");
+
+    fs::create_dir(package.join("keys")).unwrap();
+    fs::write(package.join("keys/.gitignore"), "*.key\n!public.key\n").unwrap();
+    for key in ["a", "b", "c", "d", "e", "f", "public"] {
+        fs::write(package.join(format!("keys/{key}.key")), "secret\n").unwrap();
+    }
+    let named = ":.env,keys/a.key,keys/b.key,keys/c.key,keys/d.key,and2more;";
+    let publish = ["publish", "--dry-run", "--no-verify"];
+    for args in [&["package"][..], &publish] {
+        let stderr = stderr_with_wrapping_joined(&run(args));
+        assert!(stderr.contains(named), "{stderr}");
+    }
+    let archived = read_archive_entries(&package.join("dist/acme-fmt-10.2.1.zip"));
+    assert!(archived.contains("keys/a.key"), "{archived:?}");
+
+    // A link to the manifest packages the directory that it leads to.
+    #[cfg(unix)]
+    {
+        let link = TempDir::new().unwrap();
+        std::os::unix::fs::symlink(package.join("cabin.toml"), link.path().join("cabin.toml"))
+            .unwrap();
+        let linked = cabin().current_dir(&link).arg("package").assert().success();
+        let stderr = stderr_with_wrapping_joined(&linked);
+        assert!(stderr.contains(named), "{stderr}");
+    }
+
+    // Also when the archive cannot join the older metadata beside it.
+    fs::remove_file(package.join("dist/acme-fmt-10.2.1.zip")).unwrap();
+    fs::write(package.join("dist/acme-fmt-10.2.1.json"), "{}").unwrap();
+    let failed = cabin()
+        .current_dir(&package)
+        .arg("package")
+        .assert()
+        .failure();
+    let stderr = stderr_with_wrapping_joined(&failed);
+    assert!(stderr.contains(named), "{stderr}");
+
+    // A manifest that lists its files means them.
+    let manifest = fs::read_to_string(package.join("cabin.toml")).unwrap();
+    fs::write(
+        package.join("cabin.toml"),
+        manifest.replace(
+            "license = \"MIT\"\n",
+            "license = \"MIT\"\ninclude = [\"include\", \"src\", \"keys\"]\n",
+        ),
+    )
+    .unwrap();
+    fs::remove_dir_all(package.join("dist")).unwrap();
+    for args in [&["package"][..], &publish] {
+        run(args).stderr(predicate::str::contains("git ignores").not());
+    }
+}
+
 #[test]
 fn package_display_matches_metadata_and_references_only_shipped_files() {
     let dir = TempDir::new().unwrap();
@@ -607,14 +674,18 @@ patches = ["patches/0001-fix-msvc-build.patch"]
 ",
         )
         .unwrap();
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    fs::write(dir.path().join(".gitignore"), "patches\n").unwrap();
     let dist = dir.path().join("dist");
+    // No warning that git ignores the patch: the manifest asks for it.
     cabin()
         .args(["package", "--manifest-path"])
         .arg(&manifest_path)
         .arg("--output-dir")
         .arg(&dist)
         .assert()
-        .success();
+        .success()
+        .stderr("");
 
     let body = fs::read_to_string(dist.join("fmt-10.2.1.json")).unwrap();
     let value: serde_json::Value = serde_json::from_str(&body).unwrap();
