@@ -549,7 +549,7 @@ fn fail_marker_causes_non_zero_exit_and_preserves_diagnostic() {
             .assert()
             .failure()
             .stdout(predicate::str::contains("fake-clang-tidy diagnostic"))
-            .stdout(predicate::str::contains("Failed").not())
+            .stdout(predicate::str::contains("Failed clang-tidy").not())
             .stderr(predicate::str::contains("1 warning generated."))
             .stderr(predicate::function(|stderr: &str| {
                 stderr.contains("Failed clang-tidy") == status

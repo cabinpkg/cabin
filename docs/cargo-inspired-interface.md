@@ -78,11 +78,12 @@ Only `-q`, `-v`, `--color` and `-Z` also work before it.
 
 Stdout holds what a command was asked for: the output of the program `cabin run` starts, the results
 of `cabin test`, and what commands like `cabin metadata` and `cabin tree` list.  Cabin's status
-lines, warnings and errors, and everything the compilers and linkers print go to stderr, so `cabin
-run > out.txt` keeps only the program's own output, and a failing build still explains itself on the
-terminal.  Two exceptions: `cabin tidy` also leaves what `run-clang-tidy` prints on stdout there,
-its progress with the findings, and a command that prints JSON may list its warnings
-[in the document](language-standards.md#publish-checks) instead.
+lines, warnings and errors, and what the compilers and linkers of a build print go to stderr, so
+`cabin run > out.txt` keeps only the program's own output, and a failing build still explains itself
+on the terminal.  What a build script prints
+[goes to files](build-scripts.md#when-a-script-runs).  Two exceptions: `cabin tidy` also leaves what
+`run-clang-tidy` prints on stdout there, its progress with the findings, and a command that prints
+JSON may list its warnings [in the document](language-standards.md#publish-checks) instead.
 
 ### Environment variables
 
