@@ -1364,6 +1364,38 @@ mod tests {
     }
 
     #[test]
+    fn registry_checksum_belongs_only_to_the_locked_version() {
+        let mut graph = three_pkg_graph();
+        graph.packages[1].kind = PackageKind::Registry;
+        let checksum = format!("sha256:{}", "ab".repeat(32));
+        let lock = cabin_lockfile::io::parse_lockfile_str(&format!(
+            r#"version = 1
+
+[[package]]
+name = "lib"
+version = "0.2.0"
+source = "index"
+checksum = "{checksum}"
+"#
+        ))
+        .unwrap();
+        let source = |graph: &PackageGraph| {
+            let inputs = TreeInputs {
+                lockfile: Some(&lock),
+                ..whole(graph)
+            };
+            let tree = build_tree(&inputs).unwrap();
+            serde_json::to_value(&tree[0].children[0].source).unwrap()
+        };
+        assert_eq!(
+            source(&graph),
+            serde_json::json!({"kind":"registry", "checksum":checksum})
+        );
+        graph.packages[1].package.version = semver::Version::new(0, 2, 1);
+        assert_eq!(source(&graph), serde_json::json!({"kind":"registry"}));
+    }
+
+    #[test]
     fn build_tree_filters_by_dependency_kind() {
         let graph = three_pkg_graph();
         let forest = build_tree(&TreeInputs {
