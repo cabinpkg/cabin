@@ -331,6 +331,22 @@ the one session that carries the `verify` scope.
 dashboard keeps about one request in ten (`head_sampling_rate`). To end
 every browser session of an account (a stolen cookie), delete its rows:
 `DELETE FROM browser_sessions WHERE provider_account_id = '<github id>'`.
+To end its registry tokens (a stolen one), the trusted-publishing ones it
+backs included, revoke them:
+
+```sql
+UPDATE tokens SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+WHERE revoked_at IS NULL AND user_id = (
+  SELECT user_id FROM identities
+  WHERE provider = 'github' AND provider_account_id = '<github id>');
+```
+
+A workflow can get a new one at once: to stop it, suspend the account. To
+do that, take the account's id out of `ALLOWED_GITHUB_IDS` and deploy: every
+request with its sessions or tokens checks the list. Once that is live, end
+those too, or the unexpired ones work again when the id is back. The
+operator's account backs the verifier and the ports' uploads, which stop
+while it is out.
 
 #### Service mode
 
@@ -546,21 +562,25 @@ a suppressed recipient is given up at once (`src/notifications.rs`), and so
 is one owed to an account with no notification address
 (`failure` is `no_address`); `sent` means the mail service accepted it, and
 the dashboard's Email Sending log has the delivery. Once what stopped
-the mails is fixed, this has the next pass try the given-up ones again,
-leaving alone any that a pass claimed in the last 30 minutes:
+the mails is fixed, this has the next passes try the given-up ones again,
+at most ten mails each, leaving alone any that a pass claimed in the last 30
+minutes and any never tried for want of an address. Put in the time the
+trouble began, in UTC: rows are never deleted, so an earlier time also sends
+mails given up long ago for another reason:
 
 ```sh
 node_modules/.bin/wrangler d1 execute DB --remote --command "
   UPDATE notifications
   SET attempts = 0, attempted_at = NULL, failure = NULL, failed_at = NULL
   WHERE sent_at IS NULL AND failed_at IS NOT NULL
+    AND attempted_at >= '<YYYY-MM-DDTHH:MM>'
     AND attempted_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 minutes');"
 ```
 
 A row still retrying waits out its backoff, up to 32 hours, and the
 `registry-verify` check reports it from its fourth try; the same
 statement with `failed_at IS NULL AND attempts > 0` in place of
-`failed_at IS NOT NULL` has the next pass try those rows.
+`failed_at IS NOT NULL` has the next passes try those rows.
 
 #### Download statistics
 
@@ -648,10 +668,18 @@ The all-zero revision in the rule names no package: request it the same way
 to test the rule itself.
 
 The index still names a blocked revision. While it is the version's current
-one, new resolutions pick it and fail to download it, until a member of the
-scope yanks the version, or publishes another revision and it is verified.
-The bytes stay in the locked bucket, and copies already downloaded stay with
-their users.
+one, the catalog names it too, and new resolutions pick it and fail to
+download it, until a member of the scope yanks the version, or publishes
+another revision and it is served. The bytes stay in the locked bucket, and
+copies already downloaded stay with their users.
+
+To lift a block, take its lines out the same way, but keep the source
+viewer's while another revision of the package is blocked: it covers them
+all. Then check, with a token while reads need one, that the archive
+downloads with the SHA-256 its package document lists. If you took the
+source viewer's line out too, its URL answers 401 again without signing in.
+A yank made for the block stays, for a later revision too, until a member of
+the scope undoes it.
 
 ### Disaster recovery
 
