@@ -1,5 +1,6 @@
 //! A file that a flag names is an input of the commands that read it.
 
+use super::build_scripts::printed;
 use super::*;
 
 fn write(dir: &Path, path: &str, body: &str) {
@@ -78,26 +79,23 @@ int main(void) {
     write(dir, "cxx.txt", "-DANSWER=1\n");
     write(dir, "link.txt", link);
 
-    let cabin_in = |args: &[&str]| {
-        let output = cabin().current_dir(dir).args(args).assert().success();
-        String::from_utf8_lossy(&output.get_output().stdout).into_owned()
-    };
-    let ran = cabin_in(&["run"]);
-    assert!(ran.contains("C 1, C++ 1"), "{ran}");
+    let cabin_in = |args: &[&str]| printed(&cabin().current_dir(dir).args(args).assert().success());
+    let (ran, _) = cabin_in(&["run"]);
+    assert_eq!(ran, "C 1, C++ 1\n");
     let idle = "ninja: no work to do.";
     for (file, text) in [
         ("c.txt", "-DANSWER=2\n"),
         ("cxx.txt", "-DANSWER=3\n"),
         ("link.txt", other_link),
     ] {
-        let unchanged = cabin_in(&["-v", "build"]);
+        let (_, unchanged) = cabin_in(&["-v", "build"]);
         assert!(unchanged.contains(idle), "before {file}: {unchanged}");
         write(dir, file, text);
-        let edited = cabin_in(&["-v", "build"]);
+        let (_, edited) = cabin_in(&["-v", "build"]);
         assert!(!edited.contains(idle), "{file}: {edited}");
     }
-    let ran = cabin_in(&["run"]);
-    assert!(ran.contains("C 2, C++ 3"), "{ran}");
+    let (ran, _) = cabin_in(&["run"]);
+    assert_eq!(ran, "C 2, C++ 3\n");
 
     // Ninja started by hand sees the edit too.  On Windows it would need
     // the compiler's environment, which Cabin finds by itself.
@@ -109,7 +107,7 @@ int main(void) {
             .assert()
             .success()
             .stdout(predicate::str::contains(idle).not());
-        let ran = cabin_in(&["run"]);
-        assert!(ran.contains("C 4, C++ 3"), "{ran}");
+        let (ran, _) = cabin_in(&["run"]);
+        assert_eq!(ran, "C 4, C++ 3\n");
     }
 }

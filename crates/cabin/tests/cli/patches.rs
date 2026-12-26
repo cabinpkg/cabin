@@ -2000,7 +2000,10 @@ source = "^1"
             .assert()
     };
     build("1.2.0").success();
-    let failed = build("1.2.0-beta.1").failure().stdout("");
+    let failed = build("1.2.0-beta.1")
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::contains("Compiling").not());
     let stderr = stderr_with_wrapping_joined(&failed);
     assert_eq!(
         stderr

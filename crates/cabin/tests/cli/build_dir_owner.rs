@@ -154,16 +154,16 @@ fn a_clean_that_waited_for_the_lock_refuses_a_claim_made_meanwhile() {
     // directory is removed and a first build of `b` claims it.
     let lock = BuildDirLock::shared(&build, || {}).unwrap();
     let mut clean = super::build_gc::spawn_cabin(&a, &["clean"]);
-    let mut stdout = BufReader::new(clean.stdout.take().unwrap());
+    let mut stderr = BufReader::new(clean.stderr.take().unwrap());
     let mut line = String::new();
-    stdout.read_line(&mut line).unwrap();
+    stderr.read_line(&mut line).unwrap();
     assert!(line.contains("Blocking"), "{line}");
     fs::remove_dir(build.join("dev")).unwrap();
     fs::remove_file(build.join(cabin_build::owner::OWNER_FILENAME)).unwrap();
     cabin_build::owner::claim(&build, &b).unwrap();
     fs::create_dir(build.join("dev")).unwrap();
     drop(lock);
-    stdout.read_to_string(&mut line).unwrap();
+    stderr.read_to_string(&mut line).unwrap();
     assert!(!clean.wait().unwrap().success(), "{line}");
     assert!(build.join("dev").exists());
 }
@@ -255,7 +255,10 @@ fn an_unreadable_owner_record_shows_its_cause_once() {
     write_workspace(&ws, true);
     let build = tmp.path().join("build");
     fs::create_dir_all(build.join(".cabin-workspace")).unwrap();
-    let assert = cabin_in(&ws, &["clean"], &build).failure().stdout("");
+    let assert = cabin_in(&ws, &["clean"], &build)
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::starts_with("error: "));
     let stderr = stderr_with_wrapping_joined(&assert);
     assert_eq!(stderr.matches("(oserror").count(), 1, "{stderr}");
 }

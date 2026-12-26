@@ -740,7 +740,8 @@ fn init_io_errors_show_each_cause_once() {
         .args(["init", "--name", "hello"])
         .assert()
         .failure()
-        .stdout("");
+        .stdout("")
+        .stderr(predicate::str::starts_with("error: "));
     let stderr = stderr_with_wrapping_joined(&assertion);
     assert_eq!(stderr.matches("(oserror").count(), 1, "{stderr}");
 }

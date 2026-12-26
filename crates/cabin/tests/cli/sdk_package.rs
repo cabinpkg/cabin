@@ -121,7 +121,7 @@ fn a_feature_chooses_between_the_systems_zlib_and_the_packages_sources() {
         for package in ["app", "appxx"] {
             let mut cmd = run(dir.path(), package, vendored);
             cmd.env("CABIN_SDK_ZLIB_DIR", sdk);
-            let output = printed(&cmd.assert().success());
+            let (output, _) = printed(&cmd.assert().success());
             assert!(says(&output, version), "{package}: {output}");
             let packed = format!("packed by zlib 1.3.1, unpacked by zlib {version} ");
             assert!(
@@ -150,7 +150,7 @@ fn a_system_zlib_that_cannot_be_used_fails_the_build() {
     let refused = |sdk: &Path, phrase: &str| {
         let mut cmd = run(dir.path(), "app", false);
         cmd.env("CABIN_SDK_ZLIB_DIR", sdk);
-        let output = printed(&cmd.assert().failure());
+        let (_, output) = printed(&cmd.assert().failure());
         assert!(
             crate::standard_compat::flat_contains(&output, phrase),
             "{phrase}: {output}"
@@ -192,7 +192,7 @@ fn a_system_zlib_that_cannot_be_used_fails_the_build() {
     if cfg!(windows) {
         // The default Windows toolchain is MSVC, whose libraries
         // pkg-config does not describe.
-        let output = printed(&run(dir.path(), "app", false).assert().failure());
+        let (_, output) = printed(&run(dir.path(), "app", false).assert().failure());
         let phrase = "zlib: pkg-config does not describe libraries for an MSVC-style build";
         assert!(
             crate::standard_compat::flat_contains(&output, phrase),
@@ -206,7 +206,7 @@ fn a_system_zlib_that_cannot_be_used_fails_the_build() {
         cmd.current_dir(dir.path())
             .args(["run", "-p", "app"])
             .env_remove("CABIN_SDK_ZLIB_DIR");
-        printed(&cmd.assert().failure())
+        printed(&cmd.assert().failure()).1
     };
     let missing = asked();
     assert!(
@@ -242,7 +242,7 @@ fn the_systems_zlib_comes_from_pkg_config_and_needs_no_cxx_compiler() {
     };
 
     for package in ["app", "appxx"] {
-        let output = printed(&asked(package).assert().success());
+        let (output, _) = printed(&asked(package).assert().success());
         assert!(says(&output, "1.3.1-sdk"), "{package}: {output}");
     }
 
@@ -255,7 +255,7 @@ fn the_systems_zlib_comes_from_pkg_config_and_needs_no_cxx_compiler() {
         cmd.arg("--build-dir")
             .arg(&build_dir)
             .env("PATH", c_only.path());
-        let output = printed(&cmd.assert().success());
+        let (output, _) = printed(&cmd.assert().success());
         assert!(says(&output, version), "{output}");
     }
 }
@@ -328,7 +328,7 @@ int main(void) {
 
     let mut cmd = run(dir.path(), "diamond", false);
     cmd.env("CABIN_SDK_ZLIB_DIR", &sdk);
-    let output = printed(&cmd.assert().success());
+    let (output, _) = printed(&cmd.assert().success());
     assert!(
         output.contains("packer: zlib 1.3.1 (header 1.3.1), checksum: zlib 1.3.1\n"),
         "{output}"
@@ -382,7 +382,7 @@ deps = ["zlib:z", "other:other"]
         cmd.current_dir(dir.path())
             .args(["build", "-p", "both"])
             .args(features);
-        let output = printed(&cmd.assert().failure());
+        let (_, output) = printed(&cmd.assert().failure());
         let phrase = r#"native library "z" is claimed by multiple packages"#;
         assert!(
             crate::standard_compat::flat_contains(&output, phrase),

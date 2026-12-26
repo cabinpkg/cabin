@@ -90,7 +90,7 @@ fn a_nested_cabin_under_target_builds_in_the_same_build_dir() {
             .args(["build", "-v", "--target", &triple])
             .assert()
             .success()
-            .stdout(predicate::str::contains("ninja: no work to do."));
+            .stderr(predicate::str::contains("ninja: no work to do."));
     }
 }
 

@@ -68,7 +68,7 @@ fn cabin_at(dir: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
 fn assert_up_to_date(dir: &Path, args: &[&str]) {
     cabin_at(dir, &[&["-v"], args].concat())
         .success()
-        .stdout(predicate::str::contains("ninja: no work to do."));
+        .stderr(predicate::str::contains("ninja: no work to do."));
 }
 
 #[test]

@@ -202,7 +202,7 @@ int main() { printf("%d %d\n", greet(), part()); }
     };
     app(&["run", "-j", "4"])
         .success()
-        .stdout(predicate::str::ends_with("\n42 2\n").normalize());
+        .stdout(predicate::str::diff("42 2\n").normalize());
 
     let mut providers = Vec::new();
     let mut partition = None;
@@ -241,7 +241,7 @@ int main() { printf("%d %d\n", greet(), part()); }
     assert_eq!(providers, ["base", "greet", "greet:part"]);
     app(&["-v", "build"])
         .success()
-        .stdout(predicate::str::contains("ninja: no work to do."));
+        .stderr(predicate::str::contains("ninja: no work to do."));
     let tidy = || {
         app(&["tidy"]).success();
     };
@@ -249,14 +249,14 @@ int main() { printf("%d %d\n", greet(), part()); }
     write(&dir, "src/choice.h", "#define VALUE 3\n");
     app(&["run", "-j", "4"])
         .success()
-        .stdout(predicate::str::ends_with("\n43 3\n").normalize());
+        .stdout(predicate::str::diff("43 3\n").normalize());
     app(&["check"]).success();
     // The changed include must also invalidate the scan. Only collation
     // knows that base is a private dependency of the library.
     write(&dir, "src/choice.h", "#define VALUE 4\n");
     app(&["build"])
         .failure()
-        .stdout(predicate::str::contains("private dependency"));
+        .stderr(predicate::str::contains("private dependency"));
     write(&dir, "src/choice.h", "#define VALUE 2\n");
     build_gc::pass_active_days(&dir, 3);
     fs::rename(dir.join("src/part.ixx"), dir.join("src/part.cppm")).unwrap();
@@ -267,12 +267,12 @@ int main() { printf("%d %d\n", greet(), part()); }
     );
     app(&["run", "-j", "4"])
         .success()
-        .stdout(predicate::str::ends_with("\n42 2\n").normalize());
+        .stdout(predicate::str::diff("42 2\n").normalize());
     app(&["clean", "--gc", "--max-age", "2"]).success();
     assert!(!partition.unwrap().exists());
     app(&["-v", "build"])
         .success()
-        .stdout(predicate::str::contains("ninja: no work to do."));
+        .stderr(predicate::str::contains("ninja: no work to do."));
     app(&["clean"]).success();
     app(&["check", "-j", "4"]).success();
 }

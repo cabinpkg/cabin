@@ -621,7 +621,8 @@ fn vendor_registry_error_shows_its_cause_once() {
         .arg(&vendor)
         .assert()
         .failure()
-        .stdout("");
+        .stdout("")
+        .stderr(predicate::str::starts_with("error: "));
     let stderr = stderr_with_wrapping_joined(&assertion);
     assert_eq!(stderr.matches("(oserror").count(), 1, "{stderr}");
 }

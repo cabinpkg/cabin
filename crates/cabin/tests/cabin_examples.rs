@@ -171,11 +171,10 @@ fn precompiled_headers_builds_and_runs_with_and_without_them() {
         }
         let output = cmd.assert().success().get_output().clone();
         let stdout = String::from_utf8(output.stdout).expect("stdout is utf-8");
-        assert!(
-            stdout
-                .replace("\r\n", "\n")
-                .ends_with("word counts:\nbuild 1\nfast 1\npch 2\nchecksum 844\n"),
-            "--no-pch: {no_pch}: stdout = {stdout}"
+        assert_eq!(
+            stdout.replace("\r\n", "\n"),
+            "word counts:\nbuild 1\nfast 1\npch 2\nchecksum 844\n",
+            "--no-pch: {no_pch}"
         );
     }
 }

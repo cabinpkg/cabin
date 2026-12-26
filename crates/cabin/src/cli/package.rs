@@ -326,11 +326,6 @@ pub(super) fn publish(
             }
             candidates.push((staged, manifest_path.as_path(), dependencies));
         }
-        // The JSON report owns stdout.
-        let reporter = match args.format {
-            ResolveFormat::Human => reporter,
-            ResolveFormat::Json => reporter.on_stderr(),
-        };
         if args.fetch_first {
             let staged: Vec<_> = batch.iter().map(|(staged, _)| staged).collect();
             super::publish_verify::fetch_upstreams(&staged, reporter, color)?;
@@ -777,7 +772,7 @@ fn publish_batch_to_remote_registry(
             None => bail!(no_api(&origin)),
         },
     };
-    reporter.aux_verbose(format_args!(
+    reporter.verbose(format_args!(
         "cabin: registry api = {}",
         cabin_core::escape_control_chars(api)
     ));

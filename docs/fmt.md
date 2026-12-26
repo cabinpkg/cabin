@@ -39,9 +39,8 @@ src/main.cc:5:1: error: code should be clang-formatted [-Wclang-format-violation
    Failed `cabin fmt --check`: at least one of 17 files would be reformatted (re-run without --check to apply)
 ```
 
-`clang-format`'s per-file errors are forwarded on stderr (the same shape `cargo fmt --check` uses
-to forward rustfmt's diff) and the Cabin-owned summary banner reports the file count on stdout.  Use
-this in CI to enforce a clean tree.  When `clang-format` fails without reporting a formatting
+`clang-format`'s per-file errors and Cabin's own summary go to stderr.  Use this in CI to enforce a
+clean tree.  When `clang-format` fails without reporting a formatting
 violation, for example on an unreadable file or an invalid `.clang-format`, the command reports an
 error with `clang-format`'s output instead.
 

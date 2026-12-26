@@ -94,14 +94,12 @@ pub(crate) fn search(args: &SearchArgs, reporter: Reporter) -> Result<()> {
     }
     let listed = rows.len() as u64;
     if found.total > listed {
-        reporter.on_stderr().note(format_args!(
+        reporter.note(format_args!(
             "{listed} of {} matching packages listed; `--limit` takes up to {MAX_RESULTS}",
             found.total
         ));
     } else if listed == 0 {
-        reporter
-            .on_stderr()
-            .note(format_args!("no package matches"));
+        reporter.note(format_args!("no package matches"));
     }
     Ok(())
 }

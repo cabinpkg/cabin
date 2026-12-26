@@ -220,17 +220,10 @@ sources = ["src/main.cc"]
 
     // The failure must be the compiler's diagnostic naming the
     // identifier, not a non-zero exit from some unrelated error.
-    // Ninja forwards the failed command's output on its stdout, so
-    // check both streams.
-    let out = assert.get_output();
-    let combined = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     assert!(
-        combined.contains("undeclared_symbol"),
-        "expected the compiler's semantic diagnostic in the output, got:\n{combined}"
+        stderr.contains("undeclared_symbol"),
+        "expected the compiler's semantic diagnostic on stderr, got:\n{stderr}"
     );
 
     let files = collect_files(&dir.path().join("build"));

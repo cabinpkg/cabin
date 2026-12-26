@@ -112,32 +112,30 @@ fn apply_to_primary_packages(
     }
 }
 
-// Both loggers write to stderr (`aux_*`): this path also runs under
-// `cabin metadata`, whose stdout is reserved for its JSON document.
 fn log_verbose(parsed: &EnvBuildFlags, reporter: Reporter) {
     if !parsed.cppflags.is_empty() {
-        reporter.aux_verbose(format_args!(
+        reporter.verbose(format_args!(
             "cabin: applying CPPFLAGS ({} arg{})",
             parsed.cppflags.len(),
             plural(parsed.cppflags.len()),
         ));
     }
     if !parsed.cflags.is_empty() {
-        reporter.aux_verbose(format_args!(
+        reporter.verbose(format_args!(
             "cabin: applying CFLAGS ({} arg{})",
             parsed.cflags.len(),
             plural(parsed.cflags.len()),
         ));
     }
     if !parsed.cxxflags.is_empty() {
-        reporter.aux_verbose(format_args!(
+        reporter.verbose(format_args!(
             "cabin: applying CXXFLAGS ({} arg{})",
             parsed.cxxflags.len(),
             plural(parsed.cxxflags.len()),
         ));
     }
     if !parsed.ldflags.is_empty() {
-        reporter.aux_verbose(format_args!(
+        reporter.verbose(format_args!(
             "cabin: applying LDFLAGS ({} arg{})",
             parsed.ldflags.len(),
             plural(parsed.ldflags.len()),
@@ -147,16 +145,16 @@ fn log_verbose(parsed: &EnvBuildFlags, reporter: Reporter) {
 
 fn log_very_verbose(parsed: &EnvBuildFlags, reporter: Reporter) {
     if !parsed.cppflags.is_empty() {
-        reporter.aux_very_verbose(format_args!("cabin: CPPFLAGS = {}", join(&parsed.cppflags)));
+        reporter.very_verbose(format_args!("cabin: CPPFLAGS = {}", join(&parsed.cppflags)));
     }
     if !parsed.cflags.is_empty() {
-        reporter.aux_very_verbose(format_args!("cabin: CFLAGS = {}", join(&parsed.cflags)));
+        reporter.very_verbose(format_args!("cabin: CFLAGS = {}", join(&parsed.cflags)));
     }
     if !parsed.cxxflags.is_empty() {
-        reporter.aux_very_verbose(format_args!("cabin: CXXFLAGS = {}", join(&parsed.cxxflags)));
+        reporter.very_verbose(format_args!("cabin: CXXFLAGS = {}", join(&parsed.cxxflags)));
     }
     if !parsed.ldflags.is_empty() {
-        reporter.aux_very_verbose(format_args!("cabin: LDFLAGS = {}", join(&parsed.ldflags)));
+        reporter.very_verbose(format_args!("cabin: LDFLAGS = {}", join(&parsed.ldflags)));
     }
 }
 

@@ -260,11 +260,11 @@ pub(crate) fn clean_gc(request: &CollectRequest<'_>, reporter: Reporter) -> Resu
     }
     if request.dry_run {
         for collected in &report.collected {
-            reporter.note(format_args!(
+            outln!(
                 "  {} ({})",
-                collected.path.display(),
+                cabin_core::escape_control_chars(&collected.path.display().to_string()),
                 describe(collected.reason)
-            ));
+            )?;
         }
     }
     warn_about(&report, request.policy, reporter);

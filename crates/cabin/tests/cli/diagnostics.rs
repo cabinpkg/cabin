@@ -307,8 +307,8 @@ cxxflags = ["-DMARK=\u001b[2K\u001b[8m\u0007"]
         .env_remove("CLICOLOR_FORCE")
         .assert()
         .success()
-        .stdout(predicate::str::contains(r"\u{1b}[2K\u{1b}[8m\u{7}"))
-        .stdout(predicate::str::contains("\u{1b}").not());
+        .stderr(predicate::str::contains(r"\u{1b}[2K\u{1b}[8m\u{7}"))
+        .stderr(predicate::str::contains("\u{1b}").not());
 }
 
 /// A dependency entry that still sets `system` asked pkg-config for a

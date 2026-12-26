@@ -677,7 +677,7 @@ fn new_creates_directory_with_manifest_and_main_cc() {
         .args(["new", "hello"])
         .assert()
         .success()
-        .stdout(predicate::str::contains(
+        .stderr(predicate::str::contains(
             "Created binary (application) `hello` package",
         ));
 
@@ -903,22 +903,22 @@ fn new_verbose_lists_created_files() {
         .success()
         .get_output()
         .clone();
-    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
-        stdout.contains("cabin: wrote cabin.toml"),
-        "verbose stdout missing cabin.toml: {stdout}"
+        stderr.contains("cabin: wrote cabin.toml"),
+        "verbose stderr missing cabin.toml: {stderr}"
     );
     assert!(
-        stdout.contains("cabin: wrote include/verb/verb.hpp"),
-        "verbose stdout missing header path: {stdout}"
+        stderr.contains("cabin: wrote include/verb/verb.hpp"),
+        "verbose stderr missing header path: {stderr}"
     );
     assert!(
-        stdout.contains("cabin: wrote src/verb.cc"),
-        "verbose stdout missing source path: {stdout}"
+        stderr.contains("cabin: wrote src/verb.cc"),
+        "verbose stderr missing source path: {stderr}"
     );
     assert!(
-        stdout.contains("cabin: wrote .gitignore"),
-        "verbose stdout missing .gitignore: {stdout}"
+        stderr.contains("cabin: wrote .gitignore"),
+        "verbose stderr missing .gitignore: {stderr}"
     );
     assert!(target.join("cabin.toml").exists());
 }

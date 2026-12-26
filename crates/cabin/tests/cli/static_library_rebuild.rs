@@ -74,7 +74,7 @@ int main(void) { return keep_fn() + gone_fn() == 3 ? 0 : 1; }
     for build_dir in ["build", "build-clean"] {
         cabin_in(dir, build_dir, &["build"])
             .failure()
-            .stdout(predicate::str::contains("gone_fn"));
+            .stderr(predicate::str::contains("gone_fn"));
     }
 }
 
@@ -117,12 +117,12 @@ int main(void) { return keep_fn() + gone_fn() == 3 ? 0 : 1; }
     assert!(!scratch.join("build").exists());
     cabin_in(dir, build_dir, &["-v", "build"])
         .success()
-        .stdout(predicate::str::contains("ninja: no work to do."));
+        .stderr(predicate::str::contains("ninja: no work to do."));
 
     write(dir, "cabin.toml", &stale_manifest(r#""src/keep.c""#));
     cabin_in(dir, build_dir, &["build"])
         .failure()
-        .stdout(predicate::str::contains("gone_fn"));
+        .stderr(predicate::str::contains("gone_fn"));
 }
 
 #[test]
@@ -177,5 +177,5 @@ int main() { std::printf("value=%d\n", keep_fn() + version()); }
     // archive nor the link that consumes it.
     cabin_in(dir, "build", &["-v", "build"])
         .success()
-        .stdout(predicate::str::contains("ninja: no work to do."));
+        .stderr(predicate::str::contains("ninja: no work to do."));
 }

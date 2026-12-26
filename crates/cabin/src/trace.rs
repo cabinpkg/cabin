@@ -305,7 +305,7 @@ impl TraceSession {
             });
 
         match failure {
-            None => reporter.on_stderr().note(format_args!(
+            None => reporter.note(format_args!(
                 "cabin: wrote trace {}",
                 cabin_core::escape_control_chars(&trace_path.display().to_string())
             )),

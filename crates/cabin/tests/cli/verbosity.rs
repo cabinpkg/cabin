@@ -26,8 +26,8 @@ fn read_fake_ninja_argvs(record: &Path) -> Vec<Vec<String>> {
 #[test]
 fn quiet_suppresses_status_without_suppressing_the_operation() {
     let dir = TempDir::new().unwrap();
-    let (stdout, _) = run_capture(dir.path(), &["init", "--name", "hello", "--quiet"]);
-    assert!(!stdout.contains("Created binary"));
+    let output = run_capture(dir.path(), &["init", "--name", "hello", "--quiet"]);
+    assert_eq!(output, (String::new(), String::new()));
     assert!(dir.path().join("cabin.toml").exists());
 }
 
@@ -56,14 +56,45 @@ fn quiet_and_verbose_are_rejected_together() {
         .failure();
 }
 
+/// A caller may capture what the program prints, so nothing of the
+/// build before it is on stdout.
+#[test]
+fn run_leaves_stdout_to_the_program() {
+    require_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    write_hello_project(dir.path());
+    let (stdout, stderr) = run_capture(dir.path(), &["run"]);
+    assert_eq!(stdout.replace("\r\n", "\n"), "Hello from Cabin\n");
+    for status in ["Compiling hello", "Finished", "Running"] {
+        assert!(stderr.contains(status), "no `{status}` in: {stderr}");
+    }
+}
+
+#[test]
+fn a_quiet_run_reports_a_compiler_error_on_stderr() {
+    require_cxx_build_tools();
+    let dir = TempDir::new().unwrap();
+    write_hello_project(dir.path());
+    dir.child("src/main.cc")
+        .write_str("int main() { return undeclared_symbol; }\n")
+        .unwrap();
+    cabin()
+        .current_dir(dir.path())
+        .args(["run", "-q"])
+        .assert()
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::contains("undeclared_symbol"));
+}
+
 #[test]
 fn a_build_names_the_package_it_compiles() {
     require_cxx_build_tools();
     let dir = TempDir::new().unwrap();
     write_hello_project(dir.path());
     // The first `packages` in the path is not Cabin's own.
-    let (stdout, _) = run_capture(dir.path(), &["build", "--build-dir", "packages/other"]);
-    assert!(stdout.contains("Compiling hello v"), "{stdout}");
+    let (_, stderr) = run_capture(dir.path(), &["build", "--build-dir", "packages/other"]);
+    assert!(stderr.contains("Compiling hello v"), "{stderr}");
 }
 
 #[test]
@@ -72,7 +103,7 @@ fn verbose_build_reports_resolved_context() {
     let dir = TempDir::new().unwrap();
     write_hello_project(dir.path());
     let build_dir = dir.path().join("build");
-    let (stdout, _) = run_capture(
+    let (stdout, stderr) = run_capture(
         dir.path(),
         &[
             "build",
@@ -81,10 +112,11 @@ fn verbose_build_reports_resolved_context() {
             build_dir.to_str().unwrap(),
         ],
     );
-    assert!(stdout.contains("cabin: profile = "));
-    assert!(stdout.contains("cabin: build dir = "));
-    assert!(stdout.contains("cabin: c++ compiler = "));
-    assert!(!stdout.contains("cabin: archiver = "));
+    assert_eq!(stdout, "");
+    assert!(stderr.contains("cabin: profile = "));
+    assert!(stderr.contains("cabin: build dir = "));
+    assert!(stderr.contains("cabin: c++ compiler = "));
+    assert!(!stderr.contains("cabin: archiver = "));
 }
 
 #[test]
@@ -93,11 +125,11 @@ fn very_verbose_build_reports_the_archiver() {
     let dir = TempDir::new().unwrap();
     write_hello_project(dir.path());
     let build_dir = dir.path().join("build");
-    let (stdout, _) = run_capture(
+    let (_, stderr) = run_capture(
         dir.path(),
         &["build", "-vv", "--build-dir", build_dir.to_str().unwrap()],
     );
-    assert!(stdout.contains("cabin: archiver = "));
+    assert!(stderr.contains("cabin: archiver = "));
 }
 
 #[test]
@@ -152,8 +184,8 @@ fn environment_can_enable_verbose_output() {
         .success()
         .get_output()
         .clone();
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("cabin: profile = "));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("cabin: profile = "));
 }
 
 #[test]

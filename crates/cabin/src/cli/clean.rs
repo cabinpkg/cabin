@@ -166,7 +166,12 @@ pub(super) fn clean(args: &CleanArgs, reporter: Reporter) -> Result<()> {
                 build_dir.display(),
             ),
         );
-        print_plan_paths(&plan, reporter);
+        for path in &plan.removals {
+            outln!(
+                "  {}",
+                cabin_core::escape_control_chars(&path.display().to_string())
+            )?;
+        }
         return Ok(());
     }
 
@@ -203,12 +208,6 @@ pub(super) fn clean_protected_source_paths(graph: &cabin_workspace::PackageGraph
     paths.sort();
     paths.dedup();
     paths
-}
-
-pub(super) fn print_plan_paths(plan: &cabin_build::clean::CleanPlan, reporter: Reporter) {
-    for path in &plan.removals {
-        reporter.note(format_args!("  {}", path.display()));
-    }
 }
 
 /// Names of every profile this workspace knows about: the two

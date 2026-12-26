@@ -72,16 +72,12 @@ fn cabin_in(root: &Path, args: &[&str]) -> Command {
     cmd
 }
 
-/// What `cabin` printed: status lines and the program's own output on
-/// standard output, then diagnostics on standard error.
-pub(crate) fn printed(assert: &assert_cmd::assert::Assert) -> String {
+/// What `cabin` printed: the program's own output on standard output,
+/// and status lines and diagnostics on standard error.
+pub(crate) fn printed(assert: &assert_cmd::assert::Assert) -> (String, String) {
     let output = assert.get_output();
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
-    .replace("\r\n", "\n")
+    let text = |stream: &[u8]| String::from_utf8_lossy(stream).replace("\r\n", "\n");
+    (text(&output.stdout), text(&output.stderr))
 }
 
 /// `lib` says "HELLO" when its build script, seeing the feature `loud`,
@@ -169,18 +165,18 @@ int main(void) { printf("%s %s\n", greeting(), VALUE); return 0; }
         .unwrap();
 
     let app = root.path().join("app");
-    let printed = printed(&cabin_in(&app, &["run"]).assert().success());
+    let (stdout, stderr) = printed(&cabin_in(&app, &["run"]).assert().success());
+    assert_eq!(stdout, "hello HELLO\n");
     let at = |line: &str| {
-        printed
+        stderr
             .find(line)
-            .unwrap_or_else(|| panic!("no `{line}` in: {printed}"))
+            .unwrap_or_else(|| panic!("no `{line}` in: {stderr}"))
     };
-    at("\nhello HELLO\n");
     // The script of the build machine's `lib` ran before the script
     // that links that `lib`.
     assert!(
         at("Running build script (build machine) of lib") < at("Running build script of app"),
-        "{printed}"
+        "{stderr}"
     );
     at("Running build script of lib");
     let profile = app.join("build/dev");
@@ -310,7 +306,7 @@ int main() { std::cout << "c++ " << greeting() << "\n"; }
         )
         .unwrap();
     let run = |cwd: &str, package: &str| {
-        printed(
+        let (stdout, _) = printed(
             &cabin_in(
                 &dir.path().join(cwd),
                 &["run", "-p", package, "--build-dir"],
@@ -318,12 +314,11 @@ int main() { std::cout << "c++ " << greeting() << "\n"; }
             .arg(dir.path().join("build"))
             .assert()
             .success(),
-        )
+        );
+        stdout
     };
-    let output = run("c-app", "c-app");
-    assert!(output.contains("HELLO hello\n"), "{output}");
-    let output = run(".", "cxx-app");
-    assert!(output.contains("c++ hello\n"), "{output}");
+    assert_eq!(run("c-app", "c-app"), "HELLO hello\n");
+    assert_eq!(run(".", "cxx-app"), "c++ hello\n");
 }
 
 /// An optional build dependency is built, and its executable offered
@@ -417,12 +412,11 @@ gen = {{ path = "../gen", optional = true }}
             .join(host_exe(package))
     };
 
-    let printed_by = |args: &[&str]| printed(&cabin_in(&app, args).assert().success());
-    assert!(printed_by(&["run"]).contains("\nnone\n"));
+    let printed_by = |args: &[&str]| printed(&cabin_in(&app, args).assert().success()).0;
+    assert_eq!(printed_by(&["run"]), "none\n");
     assert!(!built("gen").exists());
     for (feature, says) in [("codegen", "quiet"), ("loud", "LOUD")] {
-        let printed = printed_by(&["run", "--features", feature]);
-        assert!(printed.contains("\ntool\n"), "{printed}");
+        assert_eq!(printed_by(&["run", "--features", feature]), "tool\n");
         let output = std::process::Command::new(built("gen")).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), says);
         assert_eq!(built("helper").exists(), feature == "loud");
@@ -536,9 +530,9 @@ fn a_failed_build_script_fails_the_build_and_runs_again() {
 
     mode.write_str("fail").unwrap();
     for _ in 0..2 {
-        let printed = printed(&cabin_in(dir.path(), &["build"]).assert().failure());
+        let (_, stderr) = printed(&cabin_in(dir.path(), &["build"]).assert().failure());
         for expected in [RAN, "cabin::build_script::error", "the widget is missing"] {
-            assert!(printed.contains(expected), "{printed}");
+            assert!(stderr.contains(expected), "{stderr}");
         }
         assert!(!stamp.exists());
     }
@@ -563,8 +557,10 @@ fn a_failed_build_script_fails_the_build_and_runs_again() {
     assert!(!stamp.exists());
 
     mode.write_str("ok").unwrap();
-    let assert = cabin_in(dir.path(), &["build"]).assert().success();
-    assert!(printed(&assert).contains(RAN));
+    cabin_in(dir.path(), &["build"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(RAN));
 
     // What a run that never finished left goes when the next build
     // starts, whether or not the package is still one.
@@ -603,41 +599,38 @@ fn a_build_script_runs_again_only_when_what_it_depends_on_changes() {
         printed(&cmd.assert().success())
     };
 
-    let first = build(&["run"], None);
-    assert!(
-        first.contains(RAN) && first.contains("\nv1:none\n"),
-        "{first}"
-    );
+    let (stdout, first) = build(&["run"], None);
+    assert_eq!(stdout, "v1:none\n");
+    assert!(first.contains(RAN), "{first}");
 
-    let unchanged = build(&["build"], None);
+    let (_, unchanged) = build(&["build"], None);
     assert!(
         !unchanged.contains(RAN) && !unchanged.contains("Compiling"),
         "{unchanged}"
     );
 
     dir.child("notes.txt").write_str("unwatched").unwrap();
-    let unwatched = build(&["build"], None);
+    let (_, unwatched) = build(&["build"], None);
     assert!(!unwatched.contains(RAN), "{unwatched}");
 
     dir.child("watched.txt").write_str("two").unwrap();
-    let watched = build(&["build"], None);
+    let (_, watched) = build(&["build"], None);
     assert!(
         watched.contains(RAN) && !watched.contains("Compiling"),
         "{watched}"
     );
 
-    let feature = build(&["build", "--features", "extra"], None);
+    let (_, feature) = build(&["build", "--features", "extra"], None);
     assert!(feature.contains(RAN), "{feature}");
 
     dir.child("build.c").write_str(&script("v2")).unwrap();
-    let source = build(&["run", "--features", "extra"], None);
-    assert!(
-        source.contains(RAN) && source.contains("\nv2:none\n"),
-        "{source}"
-    );
+    let (stdout, source) = build(&["run", "--features", "extra"], None);
+    assert_eq!(stdout, "v2:none\n");
+    assert!(source.contains(RAN), "{source}");
 
-    let sdk = build(&["run", "--features", "extra"], Some("two"));
-    assert!(sdk.contains(RAN) && sdk.contains("\nv2:two\n"), "{sdk}");
+    let (stdout, sdk) = build(&["run", "--features", "extra"], Some("two"));
+    assert_eq!(stdout, "v2:two\n");
+    assert!(sdk.contains(RAN), "{sdk}");
 }
 
 /// Cabin does not see a file that only a response file in `ldflags`
@@ -724,7 +717,8 @@ sources = ["main.c"]
         let build = cabin_in(dir.path(), &["build", "--workspace", "-v"])
             .assert()
             .success();
-        printed(&build)
+        let (_, stderr) = printed(&build);
+        stderr
             .lines()
             .filter(|line| line.starts_with('['))
             .map(str::to_owned)
@@ -802,7 +796,7 @@ fn check_runs_a_build_script_and_inspection_does_not() {
     cabin_in(dir.path(), &["publish", "--dry-run"])
         .assert()
         .failure()
-        .stdout(predicate::str::contains("this is not to be compiled"));
+        .stderr(predicate::str::contains("this is not to be compiled"));
     cabin_in(dir.path(), &["publish", "--no-verify", "--dry-run"])
         .assert()
         .success();
@@ -1244,14 +1238,14 @@ fn a_published_packages_build_script_runs_for_its_dependents() {
             .arg(dir.path().join(cache))
             .assert()
             .success();
-        let printed = printed(&assert);
+        let (stdout, stderr) = printed(&assert);
+        assert_eq!(stdout, "hello HELLO tool\n");
         for line in [
-            "\nhello HELLO tool\n",
             "Running build script of acme/helper",
             "Running build script (build machine) of acme/helper",
             "Running build script of acme/lib",
         ] {
-            assert!(printed.contains(line), "no `{line}` in: {printed}");
+            assert!(stderr.contains(line), "no `{line}` in: {stderr}");
         }
     };
 
@@ -1319,7 +1313,7 @@ fn a_respin_that_drops_the_build_script_leaves_old_pins_running_it() {
             .success();
         printed(&assert)
     };
-    assert!(run(&[]).contains("\nhello HELLO tool\n"));
+    assert_eq!(run(&[]).0, "hello HELLO tool\n");
 
     let helper = dir.path().join("helper");
     fs::remove_file(helper.join("build.c")).unwrap();
@@ -1343,8 +1337,8 @@ fn a_respin_that_drops_the_build_script_leaves_old_pins_running_it() {
 
     // A build directory of its own, so the pinned revision builds
     // from nothing.
-    let pinned = run(&["--locked", "--build-dir", "pinned"]);
-    assert!(pinned.contains("\nhello HELLO tool\n"), "{pinned}");
+    let (stdout, pinned) = run(&["--locked", "--build-dir", "pinned"]);
+    assert_eq!(stdout, "hello HELLO tool\n");
     assert!(
         pinned.contains("Running build script of acme/helper"),
         "{pinned}"
@@ -1354,8 +1348,8 @@ fn a_respin_that_drops_the_build_script_leaves_old_pins_running_it() {
         .arg(&registry)
         .assert()
         .success();
-    let updated = run(&[]);
-    assert!(updated.contains("\nquiet quiet tool\n"), "{updated}");
+    let (stdout, updated) = run(&[]);
+    assert_eq!(stdout, "quiet quiet tool\n");
     assert!(!updated.contains("of acme/helper"), "{updated}");
 }
 
@@ -1425,7 +1419,7 @@ deps = ["dep:dep"]
             .arg(dir.path().join("cache"))
             .assert()
     };
-    assert!(!printed(&run().success()).contains(RAN));
+    run().success().stderr(predicate::str::contains(RAN).not());
 
     entry_file
         .write_str(&entry.replace(
@@ -1533,7 +1527,9 @@ fn builds_at_once_share_a_build_scripts_run() {
     write_app(dir.path(), &header_script("\"made\"", ""));
     let runs: usize = std::thread::scope(|scope| {
         let builds: Vec<_> = (0..2)
-            .map(|_| scope.spawn(|| printed(&cabin_in(dir.path(), &["build"]).assert().success())))
+            .map(|_| {
+                scope.spawn(|| printed(&cabin_in(dir.path(), &["build"]).assert().success()).1)
+            })
             .collect();
         builds
             .into_iter()
@@ -1852,28 +1848,23 @@ fn a_build_script_supplies_a_library_from_an_sdk() {
     };
 
     for bin in ["app", "appxx"] {
-        let bundled = run(bin, false);
-        assert!(
-            bundled.contains("\nthe bundled bundled: bundled\n"),
-            "{bundled}"
-        );
+        let (stdout, _) = run(bin, false);
+        assert_eq!(stdout, "the bundled bundled: bundled\n");
     }
 
     build_greet_sdk(dir.path(), "sdk", "one", None);
     for bin in ["app", "appxx"] {
-        let supplied = run(bin, true);
-        assert!(supplied.contains("\nan sdk: one\n"), "{supplied}");
+        let (stdout, _) = run(bin, true);
+        assert_eq!(stdout, "an sdk: one\n");
     }
 
     // The SDK's library, all that changed, is an input of the link, not
     // of the script.
     build_greet_sdk(dir.path(), "sdk", "two", None);
     for bin in ["app", "appxx"] {
-        let relinked = run(bin, true);
-        assert!(
-            relinked.contains("\nan sdk: two\n") && !relinked.contains(RAN),
-            "{relinked}"
-        );
+        let (stdout, relinked) = run(bin, true);
+        assert_eq!(stdout, "an sdk: two\n");
+        assert!(!relinked.contains(RAN), "{relinked}");
     }
 }
 
@@ -2019,8 +2010,8 @@ int main(void) {
 
     let mut run = cabin_in(dir.path(), &["run"]);
     run.env("MACOSX_DEPLOYMENT_TARGET", "13.0");
-    let ran = printed(&run.assert().success());
-    assert!(ran.contains("\nbuilt by the script\n"), "{ran}");
+    let (stdout, _) = printed(&run.assert().success());
+    assert_eq!(stdout, "built by the script\n");
 }
 
 /// A build needs the scripts of what it builds, and no other is built,
@@ -2133,14 +2124,12 @@ sources = ["src/another.c"]
             .unwrap();
     }
 
-    let checked = printed(
-        &cabin_in(dir.path(), &["check", "-p", "app"])
-            .assert()
-            .success(),
-    );
-    assert!(!checked.contains(RAN), "{checked}");
+    cabin_in(dir.path(), &["check", "-p", "app"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(RAN).not());
 
-    let ran = printed(
+    let (_, ran) = printed(
         &cabin_in(dir.path(), &["run", "--bin", "app"])
             .assert()
             .success(),
@@ -2151,13 +2140,13 @@ sources = ["src/another.c"]
     );
     assert!(!ran.contains("build script of"), "{ran}");
 
-    let made = printed(
+    let (stdout, made) = printed(
         &cabin_in(dir.path(), &["run", "--bin", "made"])
             .assert()
             .success(),
     );
     assert!(made.contains("Running build script of made"), "{made}");
-    assert!(made.contains("\nmade\n"), "{made}");
+    assert_eq!(stdout, "made\n");
 
     // No target of `gated` is built without its feature, which leaves
     // these two nothing to build for the build machine.
@@ -2221,7 +2210,7 @@ fn a_build_script_supplies_a_library_from_pkg_config() {
     if cfg!(windows) {
         // The default Windows toolchain is MSVC, which takes none of
         // pkg-config's flags.
-        let refused = printed(&run("app", &app("app")).failure());
+        let (_, refused) = printed(&run("app", &app("app")).failure());
         let phrase = "`pkg-config` does not apply to an MSVC-style build";
         assert!(
             crate::standard_compat::flat_contains(&refused, phrase),
@@ -2229,7 +2218,7 @@ fn a_build_script_supplies_a_library_from_pkg_config() {
         );
         return;
     }
-    let missing = printed(&run("app", &app("app")).failure());
+    let (_, missing) = printed(&run("app", &app("app")).failure());
     assert!(
         missing.contains("cabin::system_deps::package_not_found"),
         "{missing}"
@@ -2238,12 +2227,12 @@ fn a_build_script_supplies_a_library_from_pkg_config() {
     build_greet_sdk(dir.path(), "sdk", "one", None);
     write_greet_module(&fixtures, dir.path(), "sdk", "1.2.3");
     for bin in ["app", "appxx"] {
-        let supplied = printed(&run("app", &app(bin)).success());
-        assert!(supplied.contains("\nan sdk: one\n"), "{supplied}");
+        let (stdout, _) = printed(&run("app", &app(bin)).success());
+        assert_eq!(stdout, "an sdk: one\n");
     }
 
     write_greet_module(&fixtures, dir.path(), "sdk", "1.1.0");
-    let old = printed(&run("app", &app("app")).failure());
+    let (_, old) = printed(&run("app", &app("app")).failure());
     assert!(
         old.contains("cabin::system_deps::version_mismatch") && !old.contains(RAN),
         "{old}"
@@ -2251,13 +2240,11 @@ fn a_build_script_supplies_a_library_from_pkg_config() {
 
     build_greet_sdk(dir.path(), "sdk-two", "two", None);
     write_greet_module(&fixtures, dir.path(), "sdk-two", "1.2.3");
-    let moved = printed(&run("app", &app("app")).success());
-    assert!(
-        moved.contains("\nan sdk: two\n") && !moved.contains(RAN),
-        "{moved}"
-    );
+    let (stdout, moved) = printed(&run("app", &app("app")).success());
+    assert_eq!(stdout, "an sdk: two\n");
+    assert!(!moved.contains(RAN), "{moved}");
 
     write_greet_consumer(dir.path());
-    let said = printed(&run("consumer", &[]).success());
-    assert!(said.contains("\ntwo\n"), "{said}");
+    let (stdout, _) = printed(&run("consumer", &[]).success());
+    assert_eq!(stdout, "two\n");
 }

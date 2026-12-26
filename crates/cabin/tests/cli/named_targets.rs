@@ -88,7 +88,10 @@ int main(int argc, char** argv) {
 }
 "#,
     );
-    file("app/src/broken.c", "int main(void) { return missing; }\n");
+    file(
+        "app/src/broken.c",
+        "int main(void) { return undeclared_symbol; }\n",
+    );
     root.join("app/cabin.toml")
 }
 
@@ -188,8 +191,7 @@ fn check_checks_selected_examples() {
             .args(selected)
             .assert()
             .failure()
-            // Ninja prints a failed command's output on its stdout.
-            .stdout(predicate::str::contains("broken.c"));
+            .stderr(predicate::str::contains("undeclared_symbol"));
     }
 }
 
@@ -350,7 +352,7 @@ fn all_targets_builds_tests_and_examples_with_dev_dependencies() {
         .arg("--all-targets")
         .assert()
         .failure()
-        .stdout(predicate::str::contains("broken.c"));
+        .stderr(predicate::str::contains("undeclared_symbol"));
 
     fs::write(
         dir.path().join("app/src/broken.c"),

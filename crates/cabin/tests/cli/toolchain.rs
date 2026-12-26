@@ -581,10 +581,10 @@ int main() { std::printf("value=%d,%d oldest=%d\n", ENVDEP, c_value(), oldest); 
     cabin_run(&each(two, two), "value=2,2");
     cabin_run(&each(two, one), "value=1,2");
     let no_work = || predicate::str::contains("ninja: no work to do.");
-    cabin_with(&each(two, one), &["-v", "build"]).stdout(no_work());
+    cabin_with(&each(two, one), &["-v", "build"]).stderr(no_work());
     let [c, cxx] = each(two, one);
     let library_path = [c, cxx, ("LIBRARY_PATH", dir.path())];
-    cabin_with(&library_path, &["-v", "build"]).stdout(no_work().not());
+    cabin_with(&library_path, &["-v", "build"]).stderr(no_work().not());
     if cfg!(target_os = "macos") {
         for (version, oldest) in [("12.0", "oldest=120000"), ("13.0", "oldest=130000")] {
             let version = Path::new(version);
@@ -655,10 +655,10 @@ int main() { std::printf("value=%d,%d\n", ENVDEP, c_value()); }
     cabin_with("one", &lib, &["run"]).stdout(predicate::str::contains("value=1,1"));
     cabin_with("two", &lib, &["run"]).stdout(predicate::str::contains("value=2,2"));
     cabin_with("two", &lib, &["-v", "build"])
-        .stdout(predicate::str::contains("ninja: no work to do."));
+        .stderr(predicate::str::contains("ninja: no work to do."));
     let other_lib = prepend(dir.path(), &lib);
     cabin_with("two", &other_lib, &["-v", "build"])
-        .stdout(predicate::str::contains("ninja: no work to do.").not());
+        .stderr(predicate::str::contains("ninja: no work to do.").not());
     cabin()
         .args(["-v", "build"])
         .env("INCLUDE", prepend(&dir.path().join("two"), &include))
@@ -667,7 +667,7 @@ int main() { std::printf("value=%d,%d\n", ENVDEP, c_value()); }
         .current_dir(dir.path())
         .assert()
         .success()
-        .stdout(predicate::str::contains("ninja: no work to do.").not());
+        .stderr(predicate::str::contains("ninja: no work to do.").not());
 }
 
 /// A fake tool that records each run beside itself (`<path>.ran`), so

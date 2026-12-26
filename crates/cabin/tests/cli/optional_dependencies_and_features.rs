@@ -1248,7 +1248,11 @@ c-standard = "c11"
             ]);
             cmd
         };
-        let failed = build().assert().failure().stdout("");
+        let failed = build()
+            .assert()
+            .failure()
+            .stdout("")
+            .stderr(predicate::str::starts_with("cabin::"));
         let stderr = stderr_with_wrapping_joined(&failed);
         assert_eq!(
             stderr.matches("cabin::feature::error").count(),

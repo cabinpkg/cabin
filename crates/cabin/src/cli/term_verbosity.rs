@@ -11,16 +11,12 @@
 //!   so the verbosity check does not have to be re-implemented
 //!   per call site.
 //!
-//! Stream policy: human-facing commands (`cabin build`, `cabin
-//! run`, `cabin test`, `cabin clean`, `cabin vendor`, `cabin
-//! init`, `cabin new`, `cabin package`, `cabin publish`) emit
-//! status to **stdout**; JSON-emitting commands (`cabin resolve
-//! --format json`, `cabin update --format json`, …) emit
-//! progress to **stderr** so the JSON document on stdout stays
-//! machine-parseable.  The reporter's status method only takes
-//! the stdout-bound, banner-formatted spelling - JSON-emitting
-//! commands surface progress through `aux_verbose` instead so
-//! the default-verbosity stdout stays empty.
+//! Stream policy: stdout holds what a command was asked for (a
+//! report, a listing, a document, the output of the program or the
+//! tests it runs), and stderr everything else: status, progress,
+//! warnings, and what the compilers and linkers of a build print.  So a
+//! redirected stdout never mixes the two, and a failing build explains
+//! itself on the terminal.  A [`Reporter`] writes to stderr only.
 //!
 //! Work that runs beside other work on threads of its own can have
 //! what its reporters write [`capture`]d and written in one piece once
@@ -138,13 +134,6 @@ where
     }
 }
 
-/// Stream the [`Reporter`] should send a single line to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stream {
-    Stdout,
-    Stderr,
-}
-
 thread_local! {
     static CAPTURE: RefCell<Option<Arc<Captured>>> = const { RefCell::new(None) };
 }
@@ -153,11 +142,9 @@ thread_local! {
 #[derive(Debug, Default)]
 pub(crate) struct Captured(Mutex<Vec<Chunk>>);
 
-/// Writes [`capture`] collected one after another, all bound for
-/// `stream` and all checked alike.
+/// Writes [`capture`] collected one after another, all checked alike.
 #[derive(Debug)]
 struct Chunk {
-    stream: Stream,
     checked: Checked,
     bytes: Vec<u8>,
 }
@@ -174,27 +161,18 @@ pub(crate) enum Checked {
 }
 
 impl Captured {
-    /// Write what was collected to the streams it was bound for, and
-    /// fail if what a [`Reporter::checked`] or [`diagnostic_stderr`]
-    /// wrote was not written, with whose write was lost first.
+    /// Write what was collected to stderr, and fail if what a
+    /// [`Reporter::checked`] or [`diagnostic_stderr`] wrote was not
+    /// written, with whose write was lost first.
     pub(crate) fn replay(&self) -> Result<(), (Checked, io::Error)> {
-        let (stdout, stderr) = (io::stdout(), io::stderr());
-        self.replay_to(&mut stdout.lock(), &mut stderr.lock())
+        self.replay_to(&mut io::stderr().lock())
     }
 
-    fn replay_to(
-        &self,
-        stdout: &mut impl Write,
-        stderr: &mut impl Write,
-    ) -> Result<(), (Checked, io::Error)> {
+    fn replay_to(&self, stderr: &mut impl Write) -> Result<(), (Checked, io::Error)> {
         let chunks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let mut lost = None;
         for chunk in chunks.iter() {
-            let written = match chunk.stream {
-                // Flushed, so a terminal shows both streams in order.
-                Stream::Stdout => stdout.write_all(&chunk.bytes).and_then(|()| stdout.flush()),
-                Stream::Stderr => stderr.write_all(&chunk.bytes),
-            };
+            let written = stderr.write_all(&chunk.bytes);
             if let (true, Err(error)) = (chunk.checked != Checked::No, written) {
                 lost.get_or_insert((chunk.checked, error));
             }
@@ -218,10 +196,9 @@ pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, Arc<Captured>) {
     (f(), captured)
 }
 
-/// Writes bound for `stream`, into what [`capture`] collects.
+/// Writes bound for stderr, into what [`capture`] collects.
 struct CaptureWriter {
     captured: Arc<Captured>,
-    stream: Stream,
     checked: Checked,
 }
 
@@ -233,11 +210,10 @@ impl Write for CaptureWriter {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         match chunks.last_mut() {
-            Some(last) if last.stream == self.stream && last.checked == self.checked => {
+            Some(last) if last.checked == self.checked => {
                 last.bytes.extend_from_slice(buf);
             }
             _ => chunks.push(Chunk {
-                stream: self.stream,
                 checked: self.checked,
                 bytes: buf.to_vec(),
             }),
@@ -245,28 +221,14 @@ impl Write for CaptureWriter {
         Ok(buf.len())
     }
 
-    // Formatted whole first, so a line another thread writes meanwhile,
-    // to the other stream, does not split it.
+    // Formatted whole first, so a line another thread writes meanwhile
+    // does not split it.
     fn write_fmt(&mut self, args: std::fmt::Arguments<'_>) -> io::Result<()> {
         self.write_all(args.to_string().as_bytes())
     }
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
-    }
-}
-
-/// A writer for `stream`: into what [`capture`] collects on this
-/// thread, when it runs, and otherwise the process's own.
-fn sink(stream: Stream, checked: Checked) -> Box<dyn Write + Send> {
-    match (CAPTURE.with_borrow(Clone::clone), stream) {
-        (Some(captured), stream) => Box::new(CaptureWriter {
-            captured,
-            stream,
-            checked,
-        }),
-        (None, Stream::Stdout) => Box::new(io::stdout()),
-        (None, Stream::Stderr) => Box::new(io::stderr()),
     }
 }
 
@@ -281,7 +243,6 @@ pub(crate) fn diagnostic_stderr(choice: cabin_core::ColorChoice) -> Box<dyn term
     };
     let writer = CaptureWriter {
         captured,
-        stream: Stream::Stderr,
         checked: Checked::Diagnostic,
     };
     if emits_ansi(&stream) {
@@ -306,34 +267,27 @@ fn emits_ansi(stream: &termcolor::StandardStream) -> bool {
 const COLUMN_WIDTH: usize = 12;
 
 /// Display context every subcommand uses to print Cabin-owned
-/// status and verbose / very-verbose context lines.
+/// status and verbose / very-verbose context lines, all on stderr.
 ///
 /// It holds the resolved verbosity and styling, not a writer;
-/// each write locks the process's stdout or stderr handle.
-
+/// each write locks the process's stderr handle.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Reporter {
     verbosity: Verbosity,
-    /// Whether styled writes to each stream may emit ANSI escape
-    /// sequences; `false` guarantees plain text.  Either stream can
-    /// be redirected without the other, so each is decided alone.
-    stdout_styled: bool,
-    stderr_styled: bool,
-    /// See [`Reporter::on_stderr`].
-    on_stderr: bool,
+    /// Whether styled writes may emit ANSI escape sequences; `false`
+    /// guarantees plain text.
+    styled: bool,
     /// See [`Reporter::checked`].
     checked: Checked,
 }
 
 impl Reporter {
-    /// Build a reporter that styles each stream as the diagnostic
+    /// Build a reporter that styles its lines as the diagnostic
     /// renderer would for the resolved [`cabin_core::ColorChoice`].
     pub(crate) fn with_color(verbosity: Verbosity, color: cabin_core::ColorChoice) -> Self {
         Self {
             verbosity,
-            stdout_styled: emits_ansi(&crate::term_setup::stdout_stream(color)),
-            stderr_styled: emits_ansi(&crate::term_setup::stderr_stream(color)),
-            on_stderr: false,
+            styled: emits_ansi(&crate::term_setup::stderr_stream(color)),
             checked: Checked::No,
         }
     }
@@ -348,34 +302,17 @@ impl Reporter {
         }
     }
 
-    /// This reporter with every line it would write to stdout, and
-    /// the output of a build it reports, on stderr instead: for a
-    /// build inside a command whose stdout is a machine-readable
-    /// document.
-    pub(crate) fn on_stderr(self) -> Self {
-        Self {
-            stdout_styled: self.stderr_styled,
-            on_stderr: true,
-            ..self
-        }
-    }
-
-    /// Where status lines and a build's output go: stdout, unless
-    /// [`Reporter::on_stderr`] moved them.  Each write locks the
-    /// stream for its own length.
-    pub(crate) fn out(self) -> Box<dyn Write + Send> {
-        let stream = if self.on_stderr {
-            Stream::Stderr
-        } else {
-            Stream::Stdout
-        };
-        sink(stream, self.checked)
-    }
-
-    /// Where warnings and the diagnostics of a build go: stderr.  Each
-    /// write locks the stream for its own length.
+    /// Where every line goes, and the output of the builds it reports:
+    /// stderr, or what [`capture`] collects on this thread when it runs.
+    /// Each write locks the stream for its own length.
     pub(crate) fn err(self) -> Box<dyn Write + Send> {
-        sink(Stream::Stderr, self.checked)
+        match CAPTURE.with_borrow(Clone::clone) {
+            Some(captured) => Box::new(CaptureWriter {
+                captured,
+                checked: self.checked,
+            }),
+            None => Box::new(io::stderr()),
+        }
     }
 
     /// The resolved verbosity.
@@ -383,7 +320,7 @@ impl Reporter {
         self.verbosity
     }
 
-    /// Emit a Cabin-owned status banner on stdout: `<verb> <rest>`,
+    /// Emit a Cabin-owned status banner: `<verb> <rest>`,
     /// where the verb (`Compiling`, `Finished`, `Created`, …) is
     /// right-aligned to [`COLUMN_WIDTH`] as in cargo's banner, and
     /// renders bold green when the reporter is styled and as plain
@@ -397,8 +334,8 @@ impl Reporter {
         // alignment is plain text; only the verb itself carries
         // the ANSI escape.
         let padding = COLUMN_WIDTH.saturating_sub(verb.len());
-        let mut handle = self.out();
-        let _ = if self.stdout_styled {
+        let mut handle = self.err();
+        let _ = if self.styled {
             // SGR 1 (bold) + 32 (green foreground), reset
             // afterwards so the rest of the line stays plain.
             writeln!(
@@ -412,20 +349,19 @@ impl Reporter {
         };
     }
 
-    /// Emit a plain stdout line at the same verbosity gate as
+    /// Emit a plain line at the same verbosity gate as
     /// [`Reporter::status`].  Used for continuation lines and
     /// follow-up instructions that pair with a status banner but
-    /// don't carry a verb of their own (the `cabin clean
-    /// --dry-run` path list, the `To build offline, run: …` hint
-    /// after `cabin vendor`).  Suppressed under `--quiet` so
+    /// don't carry a verb of their own (the `To build offline,
+    /// run: …` hint after `cabin vendor`).  Suppressed under `--quiet` so
     /// quiet runs stay silent end-to-end.
     pub(crate) fn note(self, args: fmt::Arguments<'_>) {
         if self.verbosity.shows_status() {
-            self.write(Stream::Stdout, args);
+            self.write(args);
         }
     }
 
-    /// Emit a user-facing warning on stderr.  Warnings are not
+    /// Emit a user-facing warning.  Warnings are not
     /// verbosity-gated: they report a degraded or partial result
     /// rather than ordinary progress.
     pub(crate) fn warning(self, args: fmt::Arguments<'_>) {
@@ -472,7 +408,7 @@ impl Reporter {
         let body = escaped(format_args!("{body}"));
         let mut lines = body.lines();
         if let Some(first) = lines.next() {
-            if self.stderr_styled {
+            if self.styled {
                 // SGR 1 (bold) + 36 (cyan foreground), reset
                 // afterwards so the body stays plain.
                 let _ = writeln!(block, "\x1b[1;36mhelp:\x1b[0m {first}");
@@ -490,52 +426,26 @@ impl Reporter {
         let _ = self.err().write_all(&block);
     }
 
-    /// Verbose-only status line on stdout.  Suppressed below
+    /// Verbose-only status line.  Suppressed below
     /// `Verbose`.  Used to surface the resolved profile, build
     /// directory, and similar Cabin-owned context.
     pub(crate) fn verbose(self, args: fmt::Arguments<'_>) {
         if self.verbosity.shows_verbose() {
-            self.write(Stream::Stdout, args);
+            self.write(args);
         }
     }
 
-    /// Same as [`Reporter::verbose`] but routes to stderr for
-    /// shared orchestration paths that may run under
-    /// machine-readable stdout commands.
-    pub(crate) fn aux_verbose(self, args: fmt::Arguments<'_>) {
-        if self.verbosity.shows_verbose() {
-            self.write(Stream::Stderr, args);
-        }
-    }
-
-    /// Very-verbose status line on stdout.  Suppressed below
+    /// Very-verbose status line.  Suppressed below
     /// `VeryVerbose`.  Used for executed command lines and
     /// similar local-build diagnostics.
     pub(crate) fn very_verbose(self, args: fmt::Arguments<'_>) {
         if self.verbosity.shows_very_verbose() {
-            self.write(Stream::Stdout, args);
+            self.write(args);
         }
     }
 
-    /// Same as [`Reporter::very_verbose`] but routes to stderr for
-    /// shared orchestration paths that may run under
-    /// machine-readable stdout commands.
-    pub(crate) fn aux_very_verbose(self, args: fmt::Arguments<'_>) {
-        if self.verbosity.shows_very_verbose() {
-            self.write(Stream::Stderr, args);
-        }
-    }
-
-    fn write(self, stream: Stream, args: fmt::Arguments<'_>) {
-        let args = escaped(args);
-        match stream {
-            Stream::Stdout => {
-                let _ = writeln!(self.out(), "{args}");
-            }
-            Stream::Stderr => {
-                let _ = writeln!(self.err(), "{args}");
-            }
-        }
+    fn write(self, args: fmt::Arguments<'_>) {
+        let _ = writeln!(self.err(), "{}", escaped(args));
     }
 }
 
@@ -556,9 +466,8 @@ fn escaped(args: fmt::Arguments<'_>) -> String {
 mod tests {
     use super::*;
 
-    /// A stream that stops taking writes stops only its own replay.
     #[test]
-    fn replay_writes_on_to_the_stream_that_still_takes_writes() {
+    fn replay_writes_on_after_a_lost_write() {
         /// Refuses the first `refusals` writes, each with its count, and
         /// takes the rest.
         struct Flaky {
@@ -594,37 +503,38 @@ mod tests {
                 "",
             ),
             (1, Checked::Reporter, None, "23"),
+            (
+                2,
+                Checked::Reporter,
+                Some((Checked::Reporter, "refusal 2")),
+                "3",
+            ),
         ] {
             let captured = Captured(Mutex::new(
                 [
-                    (Stream::Stdout, "1", Checked::No),
-                    (Stream::Stderr, "a", Checked::No),
-                    (Stream::Stdout, "2", checked),
-                    (Stream::Stderr, "b", Checked::Reporter),
-                    (Stream::Stdout, "3", Checked::Diagnostic),
+                    ("1", Checked::No),
+                    ("2", checked),
+                    ("3", Checked::Diagnostic),
                 ]
-                .map(|(stream, text, checked)| Chunk {
-                    stream,
+                .map(|(text, checked)| Chunk {
                     checked,
                     bytes: text.as_bytes().to_vec(),
                 })
                 .into(),
             ));
-            let mut stdout = Flaky {
+            let mut stderr = Flaky {
                 refusals,
                 refused: 0,
                 taken: Vec::new(),
             };
-            let mut stderr = Vec::new();
-            let replayed = captured.replay_to(&mut stdout, &mut stderr);
+            let replayed = captured.replay_to(&mut stderr);
             let replayed = replayed.err().map(|(by, error)| (by, error.to_string()));
             assert_eq!(
                 replayed.as_ref().map(|(by, error)| (*by, error.as_str())),
                 error,
                 "{refusals} {checked:?}"
             );
-            assert_eq!(stdout.taken, taken.as_bytes());
-            assert_eq!(stderr, b"ab");
+            assert_eq!(stderr.taken, taken.as_bytes());
         }
     }
 
@@ -642,22 +552,27 @@ mod tests {
                 Ok(())
             }
         }
-        let ((), captured) = capture(|| {
-            write!(diagnostic_stderr(cabin_core::ColorChoice::Never), "note").unwrap();
+        let lost_by = |write: fn(Reporter)| {
             let reporter = Reporter::with_color(Verbosity::Normal, cabin_core::ColorChoice::Never);
-            // Unchecked, so it must not take in the checked write after it.
-            write!(reporter.out(), "status").unwrap();
-            write!(reporter.checked().out(), "result").unwrap();
-        });
-        assert!(captured.replay_to(&mut Vec::new(), &mut io::sink()).is_ok());
-        assert!(matches!(
-            captured.replay_to(&mut Vec::new(), &mut Full),
-            Err((Checked::Diagnostic, _))
-        ));
-        assert!(matches!(
-            captured.replay_to(&mut Full, &mut io::sink()),
-            Err((Checked::Reporter, _))
-        ));
+            let ((), captured) = capture(|| {
+                // Unchecked, so it must not take in the checked write after it.
+                reporter.err().write_all(b"status").unwrap();
+                write(reporter);
+            });
+            assert!(captured.replay_to(&mut Vec::new()).is_ok());
+            captured.replay_to(&mut Full).unwrap_err().0
+        };
+        assert_eq!(
+            lost_by(|reporter| reporter.checked().err().write_all(b"result").unwrap()),
+            Checked::Reporter
+        );
+        assert_eq!(
+            lost_by(|_| {
+                let mut note = diagnostic_stderr(cabin_core::ColorChoice::Never);
+                note.write_all(b"note").unwrap();
+            }),
+            Checked::Diagnostic
+        );
     }
 
     #[test]

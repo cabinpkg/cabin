@@ -318,9 +318,8 @@ fn test_hint_omits_dev_dependencies_for_a_library() {
         .arg(dir.path().join("build"))
         .assert()
         .failure();
-    let output = assertion.get_output();
-    assert!(String::from_utf8_lossy(&output.stdout).contains("harness.h"));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+    assert!(stderr.contains("harness.h"), "{stderr}");
     assert!(!stderr.contains("does not list it in `deps`"), "{stderr}");
 }
 

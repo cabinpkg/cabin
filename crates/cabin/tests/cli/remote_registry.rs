@@ -471,7 +471,7 @@ fn login_and_logout_need_no_experimental_flag() {
         .env("CABIN_GITHUB_OAUTH_URL", &github.url)
         .assert()
         .success()
-        .stdout(predicate::str::contains(format!(
+        .stderr(predicate::str::contains(format!(
             "session for `{}` saved",
             registry.url
         )));
@@ -505,7 +505,7 @@ fn login_and_logout_need_no_experimental_flag() {
         .env("CABIN_CONFIG_HOME", &home)
         .assert()
         .success()
-        .stdout(predicate::str::contains(format!(
+        .stderr(predicate::str::contains(format!(
             "session for `{}` removed",
             registry.url
         )));
@@ -598,7 +598,7 @@ fn login_bootstraps_an_auth_required_registry() {
         .env("CABIN_GITHUB_OAUTH_URL", &github.url)
         .assert()
         .success()
-        .stdout(predicate::str::contains(format!(
+        .stderr(predicate::str::contains(format!(
             "session for `{}` saved",
             registry.url
         )));
@@ -618,7 +618,7 @@ fn bare_logout_targets_the_default_registry() {
         .env("CABIN_CONFIG_HOME", dir.path().join("empty-home"))
         .assert()
         .success()
-        .stdout(predicate::str::contains(
+        .stderr(predicate::str::contains(
             "no session was stored for `https://registry.cabinpkg.com`",
         ));
 }
@@ -860,7 +860,7 @@ version = "0.1.0"
         .env("CABIN_NET_OFFLINE", "1")
         .assert()
         .failure()
-        .stdout(predicate::str::contains(
+        .stderr(predicate::str::contains(
             "logging in to `https://registry.cabinpkg.com`",
         ));
     assert!(
@@ -916,7 +916,7 @@ fn login_stores_the_session_keyed_by_normalized_origin() {
         .env("CABIN_GITHUB_OAUTH_URL", &github.url)
         .assert()
         .success()
-        .stdout(predicate::str::contains(format!(
+        .stderr(predicate::str::contains(format!(
             "session for `{base}` saved"
         )));
 
@@ -1106,7 +1106,7 @@ fn login_resolves_the_registry_from_config_and_rejects_local_paths() {
         .env("CABIN_GITHUB_OAUTH_URL", &github.url)
         .assert()
         .success()
-        .stdout(predicate::str::contains(format!(
+        .stderr(predicate::str::contains(format!(
             "session for `{base}` saved"
         )));
 
@@ -1146,7 +1146,7 @@ fn login_resolves_the_registry_from_config_and_rejects_local_paths() {
         .env("CABIN_GITHUB_OAUTH_URL", &github.url)
         .assert()
         .success()
-        .stdout(predicate::str::contains(format!(
+        .stderr(predicate::str::contains(format!(
             "session for `{mirror}` saved"
         )));
 }
@@ -1194,7 +1194,7 @@ api-url = "https://registry.example.com"
         .env("CABIN_NET_OFFLINE", "1")
         .assert()
         .success()
-        .stdout(predicate::str::contains(
+        .stderr(predicate::str::contains(
             "session for `https://registry.example.com` removed",
         ));
     let body = fs::read_to_string(&credentials_path).unwrap();
@@ -1212,7 +1212,7 @@ api-url = "https://registry.example.com"
         .env("CABIN_CONFIG_HOME", &home)
         .assert()
         .success()
-        .stdout(predicate::str::contains(
+        .stderr(predicate::str::contains(
             "no session was stored for `https://registry.example.com`",
         ));
 }
@@ -1440,7 +1440,8 @@ fn credentials_io_errors_show_each_cause_once() {
         .env("CABIN_CONFIG_HOME", &home)
         .assert()
         .failure()
-        .stdout("");
+        .stdout("")
+        .stderr(predicate::str::starts_with("error: "));
     let stderr = stderr_with_wrapping_joined(&assertion);
     assert_eq!(stderr.matches("(oserror").count(), 1, "{stderr}");
 }
@@ -1468,7 +1469,7 @@ fn login_replaces_an_unreadable_legacy_credentials_file() {
         .env("CABIN_GITHUB_OAUTH_URL", &github.url)
         .assert()
         .success()
-        .stdout(predicate::str::contains(format!(
+        .stderr(predicate::str::contains(format!(
             "session for `{base}` saved"
         )));
     let body = fs::read_to_string(home.join("credentials.toml")).unwrap();
@@ -2140,7 +2141,7 @@ fn login_with_explicit_index_url_ignores_broken_config() {
         .env("CABIN_GITHUB_OAUTH_URL", &github.url)
         .assert()
         .success()
-        .stdout(predicate::str::contains(format!(
+        .stderr(predicate::str::contains(format!(
             "session for `{base}` saved"
         )));
 }
@@ -2759,8 +2760,8 @@ sources = ["tool.c"]
         .arg(&record)
         .assert()
         .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).to_string();
-    assert!(stdout.contains("test probe:probe ... ok"), "{stdout}");
+    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
+    assert!(stderr.contains("test probe:probe ... ok"), "{stderr}");
     // The record says what was built: with which compilers, from which
     // upstream archive, and the tree a consumer rebuilds from the
     // recipe - the upstream files, patched, under the recipe's own.
@@ -2862,8 +2863,8 @@ sources = ["tool.c"]
         .env("GITHUB_RUN_ATTEMPT", "2")
         .assert()
         .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).to_string();
-    assert!(!stdout.contains("Verifying"), "{stdout}");
+    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
+    assert!(!stderr.contains("Verifying"), "{stderr}");
     let puts = api.puts.lock().unwrap();
     assert_eq!(puts.len(), 1);
     assert_eq!(puts[0].path, "/api/v1/packages/cabin-ports/answer/1.0.0");
@@ -3001,7 +3002,7 @@ deps = ["{dependency}"]
     publish()
         .assert()
         .success()
-        .stdout(predicate::str::contains("Verifying acme/app 0.1.0"));
+        .stderr(predicate::str::contains("Verifying acme/app 0.1.0"));
     {
         let puts = api.puts.lock().unwrap();
         assert_eq!(puts.len(), 1);
@@ -3780,7 +3781,7 @@ index-url = "https://upstream.example.com/index"
         .env("CABIN_GITHUB_OAUTH_URL", &github.url)
         .assert()
         .success()
-        .stdout(predicate::str::contains(format!(
+        .stderr(predicate::str::contains(format!(
             "session for `{mirror}` saved"
         )));
     let body = fs::read_to_string(home.join("credentials.toml")).unwrap();

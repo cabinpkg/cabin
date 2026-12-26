@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 /// Sentinel that the bundled fake tidy recognizes: a source
 /// file whose contents contain this marker triggers a
-/// non-zero exit and a fake clang-tidy diagnostic on stderr.
+/// non-zero exit and a fake clang-tidy diagnostic on stdout.
 const FAIL_MARKER: &str = "// CABIN-TIDY-FAIL";
 
 /// A stand-in compiler that exists on every host (the bundled fake
@@ -70,14 +70,14 @@ fn tidy_waits_for_a_build_of_its_profile() {
     // Stands in for a build running Ninja in the `dev` tree.
     let tree = cabin_build::gc::BuildDirLock::exclusive(&build.join("dev"), || {}).unwrap();
     let mut tidy = super::build_gc::spawn(&cabin_with_fake_tidy(), dir.path(), &["tidy"]);
-    let mut stdout = std::io::BufReader::new(tidy.stdout.take().unwrap());
+    let mut stderr = std::io::BufReader::new(tidy.stderr.take().unwrap());
     let mut line = String::new();
-    std::io::BufRead::read_line(&mut stdout, &mut line).unwrap();
+    std::io::BufRead::read_line(&mut stderr, &mut line).unwrap();
     assert!(line.contains("Blocking"), "{line}");
     assert!(!build.join("dev/compile_commands.json").exists());
 
     drop(tree);
-    std::io::Read::read_to_string(&mut stdout, &mut line).unwrap();
+    std::io::Read::read_to_string(&mut stderr, &mut line).unwrap();
     assert!(tidy.wait().unwrap().success(), "{line}");
     assert!(line.contains("Checked 1 file"), "{line}");
 }
@@ -92,7 +92,7 @@ fn clean_project_tidies_successfully() {
         .arg("tidy")
         .assert()
         .success()
-        .stdout(predicate::str::contains("Checked 1 file"));
+        .stderr(predicate::str::contains("Checked 1 file"));
 }
 
 /// A test may use a dev dependency, so tidy activates those of the
@@ -145,7 +145,7 @@ include-dirs = ["include"]
         .arg("tidy")
         .assert()
         .success()
-        .stdout(predicate::str::contains("Checked 1 file"));
+        .stderr(predicate::str::contains("Checked 1 file"));
     let db = fs::read_to_string(dir.path().join("app/build/dev/compile_commands.json")).unwrap();
     assert!(normalize(&db).contains("helper/include"), "{db}");
 }
@@ -194,7 +194,7 @@ deps = ["demo"]
         .arg("tidy")
         .assert()
         .success()
-        .stdout(predicate::str::contains("Checked 3 files"));
+        .stderr(predicate::str::contains("Checked 3 files"));
 }
 
 /// `cabin tidy` runs no build script, so it takes a library that lists
@@ -254,7 +254,7 @@ deps = ["zlib-sys"]
         .args(["tidy", "--workspace"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Checked 1 file"));
+        .stderr(predicate::str::contains("Checked 1 file"));
 
     // Without a build script nothing supplies the library.
     fs::remove_file(script.path()).unwrap();
@@ -302,7 +302,7 @@ required-features = ["ssl"]
         .arg("tidy")
         .assert()
         .success()
-        .stdout(predicate::str::contains("Checked 1 file"));
+        .stderr(predicate::str::contains("Checked 1 file"));
 
     // With *every* target gated, tidy must fail loudly instead of
     // reporting a clean empty run.
@@ -524,7 +524,7 @@ version = "0.1.0"
         .arg("tidy")
         .assert()
         .success()
-        .stdout(predicate::str::contains("no C/C++ source files"));
+        .stderr(predicate::str::contains("no C/C++ source files"));
 
     cabin_with_fake_tidy()
         .current_dir(dir.path())
@@ -542,16 +542,19 @@ fn fail_marker_causes_non_zero_exit_and_preserves_diagnostic() {
         .write_str(&format!("{FAIL_MARKER}\nint main() {{}}\n"))
         .unwrap();
 
-    let assertion = cabin_with_fake_tidy()
-        .current_dir(dir.path())
-        .arg("tidy")
-        .assert()
-        .failure();
-    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
-    assert!(
-        stderr.contains("fake-clang-tidy diagnostic"),
-        "clang-tidy diagnostic must reach stderr unchanged, got: {stderr}"
-    );
+    for (args, status) in [(&["tidy"][..], true), (&["tidy", "--quiet"], false)] {
+        cabin_with_fake_tidy()
+            .current_dir(dir.path())
+            .args(args)
+            .assert()
+            .failure()
+            .stdout(predicate::str::contains("fake-clang-tidy diagnostic"))
+            .stdout(predicate::str::contains("Failed").not())
+            .stderr(predicate::str::contains("1 warning generated."))
+            .stderr(predicate::function(|stderr: &str| {
+                stderr.contains("Failed clang-tidy") == status
+            }));
+    }
 }
 
 #[test]
@@ -994,24 +997,17 @@ fn clang_tidy_config_survives_unmodified_after_tidy() {
 }
 
 #[test]
-fn quiet_mode_suppresses_cabin_status_but_not_tidy_output() {
+fn quiet_mode_suppresses_cabin_status() {
     let dir = TempDir::new().unwrap();
     write_minimal_project(dir.path());
 
-    let assertion = cabin_with_fake_tidy()
+    cabin_with_fake_tidy()
         .current_dir(dir.path())
         .args(["tidy", "--quiet"])
         .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).to_string();
-    assert!(
-        !stdout.contains("cabin: running clang-tidy"),
-        "quiet mode must suppress Cabin status: {stdout}"
-    );
-    assert!(
-        !stdout.contains("cabin: checked"),
-        "quiet mode must suppress Cabin summary: {stdout}"
-    );
+        .success()
+        .stdout("")
+        .stderr("");
 }
 
 #[test]
@@ -1024,18 +1020,18 @@ fn verbose_mode_lists_selected_package_and_file_count() {
         .args(["tidy", "--verbose"])
         .assert()
         .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).to_string();
+    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
     assert!(
-        stdout.contains("tidying 1 file"),
-        "verbose tidy should report file count: {stdout}"
+        stderr.contains("tidying 1 file"),
+        "verbose tidy should report file count: {stderr}"
     );
     assert!(
-        stdout.contains("hello"),
-        "verbose tidy should name the selected package: {stdout}"
+        stderr.contains("hello"),
+        "verbose tidy should name the selected package: {stderr}"
     );
     assert!(
-        stdout.contains("compile database ="),
-        "verbose tidy should show compile DB path: {stdout}"
+        stderr.contains("compile database ="),
+        "verbose tidy should show compile DB path: {stderr}"
     );
 }
 
@@ -1049,20 +1045,20 @@ fn very_verbose_lists_command_line() {
         .args(["tidy", "-vv"])
         .assert()
         .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).to_string();
+    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
     assert!(
-        stdout.contains("cabin-tidy-fake-tidy"),
-        "very-verbose tidy should echo the executable: {stdout}"
+        stderr.contains("cabin-tidy-fake-tidy"),
+        "very-verbose tidy should echo the executable: {stderr}"
     );
     assert!(
-        stdout.contains("-p "),
-        "very-verbose tidy should echo the -p flag: {stdout}"
+        stderr.contains("-p "),
+        "very-verbose tidy should echo the -p flag: {stderr}"
     );
     // `-vv` spawns the driver without `-quiet`, so the echo must omit
     // it too.
     assert!(
-        !stdout.contains("-quiet"),
-        "very-verbose tidy should echo the spawned argv: {stdout}"
+        !stderr.contains("-quiet"),
+        "very-verbose tidy should echo the spawned argv: {stderr}"
     );
 }
 

@@ -202,7 +202,7 @@ fn modules_build_rebuild_and_check_across_packages() {
 
         cabin_in("build", &["run", "-j", "4"])
             .success()
-            .stdout(predicate::str::ends_with("\n42 2\n").normalize());
+            .stdout(predicate::str::diff("42 2\n").normalize());
         let commands = compile_commands(&dir.join("greet/build"));
         let compiler = &commands[0]["arguments"][0];
         eprintln!("cross-package module compiler: {compiler}");
@@ -214,7 +214,7 @@ fn modules_build_rebuild_and_check_across_packages() {
         }
         cabin_in("build", &["-v", "build"])
             .success()
-            .stdout(predicate::str::contains("ninja: no work to do."));
+            .stderr(predicate::str::contains("ninja: no work to do."));
 
         // Both callers evaluate `part` at compile time. Relinking with
         // a new object alone cannot make either result change.
@@ -225,7 +225,7 @@ fn modules_build_rebuild_and_check_across_packages() {
         );
         cabin_in("build", &["run"])
             .success()
-            .stdout(predicate::str::ends_with("\n43 3\n").normalize());
+            .stdout(predicate::str::diff("43 3\n").normalize());
 
         if cxx.starts_with("g++") {
             // GCC compiles the source it saves in a second step, with most
@@ -238,19 +238,18 @@ fn modules_build_rebuild_and_check_across_packages() {
                 .current_dir(dir.join("greet"))
                 .assert()
                 .success()
-                .stdout(predicate::str::ends_with("\n43 3\n").normalize());
+                .stdout(predicate::str::diff("43 3\n").normalize());
         }
 
         cabin_in("checked", &["check"]).success();
         write(
             &dir,
             "greet/src/main.cc",
-            &MAIN.replace("part()", "part(1)"),
+            &MAIN.replace("part()", "undeclared_symbol"),
         );
-        // Ninja prints what a failed command wrote to either stream.
         cabin_in("checked", &["check"])
             .failure()
-            .stdout(predicate::str::contains("main.cc"));
+            .stderr(predicate::str::contains("undeclared_symbol"));
     }
 }
 
@@ -352,7 +351,7 @@ int main() { std::printf("%s %d\n", CABIN_LABEL, answer() + offset()); }
     app(&["check"]).success();
     app(&["run", "-j", "4"])
         .success()
-        .stdout(predicate::str::ends_with("\nmy build\\app 11\n").normalize());
+        .stdout(predicate::str::diff("my build\\app 11\n").normalize());
     let commands = compile_commands(&dir.join("my build"));
     assert_eq!(commands.len(), 7);
     for command in &commands {
@@ -399,16 +398,16 @@ int main() { std::printf("%s %d\n", CABIN_LABEL, answer() + offset()); }
     }
     app(&["-v", "build"])
         .success()
-        .stdout(predicate::str::contains("ninja: no work to do."));
+        .stderr(predicate::str::contains("ninja: no work to do."));
     write(dir, "src/select.h", "#define SELECT 2\n");
     app(&["run"])
         .success()
-        .stdout(predicate::str::ends_with("\nmy build\\app 12\n").normalize());
+        .stdout(predicate::str::diff("my build\\app 12\n").normalize());
     app(&["check"]).success();
     write(dir, "src/select.h", "#define SELECT 3\n");
     app(&["build"])
         .failure()
-        .stdout(predicate::str::contains("imports the module `missing`"));
+        .stderr(predicate::str::contains("imports the module `missing`"));
 
     // Between Cabin's 24 KiB threshold and the Windows limit, keep the
     // user's response file inline. Both scan and compile need PAD639.
@@ -423,7 +422,7 @@ int main() { std::printf("%s %d\n", CABIN_LABEL, answer() + offset()); }
     write(dir, "src/select.h", "#define SELECT 1\n");
     app(&["run"])
         .success()
-        .stdout(predicate::str::ends_with("\nmy build\\app 11\n").normalize());
+        .stdout(predicate::str::diff("my build\\app 11\n").normalize());
     // The compiler need not report the user's response file as an input.
     write(dir, "my options.rsp", "/DPAD318_EXTRA\n");
     app(&["clean"]).success();
@@ -433,7 +432,7 @@ int main() { std::printf("%s %d\n", CABIN_LABEL, answer() + offset()); }
     }
     app(&["build"])
         .failure()
-        .stdout(predicate::str::contains("imports the module `missing`"));
+        .stderr(predicate::str::contains("imports the module `missing`"));
 }
 
 /// What `cabin new --modules` writes builds as it is: a program that
@@ -483,7 +482,7 @@ fn a_module_of_a_private_dependency_is_not_importable() {
             .current_dir(tmp.path().join("greet"))
             .assert()
             .failure()
-            .stdout(predicate::str::contains(
+            .stderr(predicate::str::contains(
                 "imports the module `base` of `base:base`, which `greet:app` reaches only through another target's private dependency or a library that C++ cannot use; name `base:base` in the `deps` of `greet:app`",
             ));
     }
@@ -567,7 +566,7 @@ sources = ["src/greet.cppm", "src/part.cppm", "src/impl.cc"]
         );
         publish()
             .success()
-            .stdout(predicate::str::contains("Verifying acme/greet 0.1.0"));
+            .stderr(predicate::str::contains("Verifying acme/greet 0.1.0"));
         fs::remove_dir_all(dir.join("greet")).unwrap();
 
         write(
@@ -627,11 +626,11 @@ int main(void) {
                 .assert()
                 .success()
         };
-        cabin_app(&["run"]).stdout(predicate::str::ends_with("\n43\n").normalize());
+        cabin_app(&["run"]).stdout(predicate::str::diff("43\n").normalize());
         // The build script's program is a run of Ninja of its own, and
         // the script runs outside of both.
         let unchanged = cabin_app(&["-v", "build"]);
-        let unchanged = String::from_utf8_lossy(&unchanged.get_output().stdout);
+        let unchanged = String::from_utf8_lossy(&unchanged.get_output().stderr);
         let runs = unchanged.matches("ninja: Entering directory").count();
         assert!(
             runs > 0
@@ -706,15 +705,15 @@ int main() { std::printf("%d\n", answer()); }
                 .assert()
                 .success()
         };
-        let expected = if gcc { "\n42\n" } else { "\n43\n" };
-        let output = run(&[]).stdout(predicate::str::ends_with(expected).normalize());
+        let expected = if gcc { "42\n" } else { "43\n" };
+        let output = run(&[]).stdout(predicate::str::diff(expected).normalize());
         let stderr = String::from_utf8_lossy(&output.get_output().stderr).into_owned();
         assert_eq!(
             stderr.contains("which no compile reads"),
             gcc,
             "{cc}: {stderr}"
         );
-        run(&["--no-pch"]).stdout(predicate::str::ends_with("\n42\n").normalize());
+        run(&["--no-pch"]).stdout(predicate::str::diff("42\n").normalize());
     }
 }
 

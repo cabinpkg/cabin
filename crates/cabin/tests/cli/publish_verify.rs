@@ -122,7 +122,7 @@ deps = ["demo"]
             .arg(pkg.join("cabin.toml"))
             .assert()
             .success()
-            .stdout(predicate::str::contains("Verifying acme/demo 0.1.0"));
+            .stderr(predicate::str::contains("Verifying acme/demo 0.1.0"));
     }
     assert!(staging.join("acme-demo-0.1.0.zip").is_file());
     assert!(registry.join("packages/acme/demo.json").is_file());
@@ -371,7 +371,7 @@ fn a_staging_dry_run_reads_dependencies_from_the_configured_index() {
         .arg(app.join("cabin.toml"))
         .assert()
         .success()
-        .stdout(predicate::str::contains("Verifying acme/app 0.1.0"));
+        .stderr(predicate::str::contains("Verifying acme/app 0.1.0"));
     assert!(dir.path().join("staging/acme-app-0.1.0.zip").is_file());
 
     let replaced = dir.path().join("replaced");
@@ -469,7 +469,7 @@ sources = ["src/child.c"]
         .arg(root.join("cabin.toml"))
         .assert()
         .failure()
-        .stdout(predicate::str::contains(
+        .stderr(predicate::str::contains(
             "the staged package is the one built",
         ));
 }
@@ -623,7 +623,7 @@ fn publish_runs_the_consumer_tests_of_a_port() {
             .assert()
             .success();
         assert_eq!(registry.exists(), mode.len() == 1);
-        let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).replace("\r\n", "\n");
+        let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
         for expected in [
             "Verifying cabin-ports/answer 1.0.0",
             "test cabin-publish-consumer:c ... ok",
@@ -631,8 +631,8 @@ fn publish_runs_the_consumer_tests_of_a_port() {
             "test probe:probe ... ok",
         ] {
             assert!(
-                stdout.contains(expected),
-                "expected `{expected}` in: {stdout}"
+                stderr.contains(expected),
+                "expected `{expected}` in: {stderr}"
             );
         }
     }
@@ -880,7 +880,7 @@ int main() {
         .arg(port.join("cabin.toml"))
         .assert()
         .success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).replace("\r\n", "\n");
+    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
     let (tested, untested): (&[&str], &[&str]) = if cfg!(windows) {
         (
             &[
@@ -910,14 +910,14 @@ int main() {
     };
     for expected in tested {
         assert!(
-            stdout.contains(expected),
-            "expected `{expected}` in: {stdout}"
+            stderr.contains(expected),
+            "expected `{expected}` in: {stderr}"
         );
     }
     for unexpected in untested {
         assert!(
-            !stdout.contains(unexpected),
-            "unexpected `{unexpected}` in: {stdout}"
+            !stderr.contains(unexpected),
+            "unexpected `{unexpected}` in: {stderr}"
         );
     }
 }
@@ -1099,23 +1099,18 @@ default-members = ["tests/child"]
                 .arg(port.join("cabin.toml"))
                 .assert()
                 .failure();
-            let output = assertion.get_output();
-            let all = format!(
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
+            let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
             for expected in [
                 "failed to verify `cabin-ports/answer 1.0.0` by running its consumer tests",
                 expected,
             ] {
                 assert!(
-                    crate::standard_compat::flat_contains(&all, expected),
-                    "{case}: expected `{expected}` in: {all}"
+                    crate::standard_compat::flat_contains(&stderr, expected),
+                    "{case}: expected `{expected}` in: {stderr}"
                 );
             }
             if case == "hanging" {
-                assert!(all.contains("timed out after 1s"), "{all}");
+                assert!(stderr.contains("timed out after 1s"), "{stderr}");
             }
             assert!(
                 !target.exists(),
@@ -1192,10 +1187,10 @@ fn publish_runs_the_chosen_consumer_tests_of_any_package() {
     }
     fs::write(&main, passing).unwrap();
     let assertion = publish("../checks").assert().success();
-    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).to_string();
+    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
     assert!(
-        stdout.contains("test cabin-publish-consumer:c ... ok"),
-        "{stdout}"
+        stderr.contains("test cabin-publish-consumer:c ... ok"),
+        "{stderr}"
     );
     assert!(registry.join("packages/acme/answer.json").is_file());
 }
@@ -1296,23 +1291,19 @@ fn a_port_without_a_library_is_tested_by_a_consumer_package_that_runs_here() {
     )
     .unwrap();
     let assertion = dry_run().assert().failure();
-    let output = assertion.get_output();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    let stderr = String::from_utf8_lossy(&assertion.get_output().stderr).to_string();
     assert!(
         crate::standard_compat::flat_contains(&stderr, nothing_runs),
         "{stderr}"
     );
-    assert!(
-        String::from_utf8_lossy(&output.stdout).contains("Skipping"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("Skipping"), "{stderr}");
 
     // A dev-dependency on the port is one, too.
     write_consumer_package(&port, "here", "[dev-dependencies]", false);
     dry_run()
         .assert()
         .success()
-        .stdout(predicate::str::contains("test here:here ... ok"));
+        .stderr(predicate::str::contains("test here:here ... ok"));
 }
 
 /// `acme/<name> 1.0.0`: a C library compiled from `source`, which
@@ -1402,12 +1393,11 @@ fn keep_going_verifies_what_a_failure_does_not_reach() {
         .stderr(predicate::str::contains("cannot be used with"));
 
     let output = dry_run(&all).arg("--keep-going").output().unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{stderr}");
-    assert!(stdout.contains("Verifying acme/other 1.0.0"), "{stdout}");
-    assert!(!stdout.contains("Verifying acme/top"), "{stdout}");
-    assert!(!stdout.contains("Verifying acme/user"), "{stdout}");
+    assert!(stderr.contains("Verifying acme/other 1.0.0"), "{stderr}");
+    assert!(!stderr.contains("Verifying acme/top"), "{stderr}");
+    assert!(!stderr.contains("Verifying acme/user"), "{stderr}");
     let summary = stderr
         .split_once("error: 5 of the 6 packages were not verified:\n")
         .unwrap_or_else(|| panic!("no summary in {stderr}"))
@@ -1427,10 +1417,10 @@ fn keep_going_verifies_what_a_failure_does_not_reach() {
 
     // One at a time, nothing after `dep` starts.
     let output = dry_run(&all).env("CABIN_BUILD_JOBS", "1").output().unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success());
-    assert!(stdout.contains("Verifying acme/top 1.0.0"), "{stdout}");
-    assert!(!stdout.contains("Verifying acme/other"), "{stdout}");
+    assert!(stderr.contains("Verifying acme/top 1.0.0"), "{stderr}");
+    assert!(!stderr.contains("Verifying acme/other"), "{stderr}");
     assert!(!record.exists());
     // Side by side, the failures under way are reported too, the first
     // in the batch's order last.
@@ -1525,10 +1515,9 @@ fn fetch_first_builds_nothing_until_every_upstream_archive_is_cached() {
     copy("lost", "lost.invalid", &ones);
     copy("twin", "elsewhere.invalid", &zeros);
     let output = dry_run(&["--fetch-first"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
     assert!(!output.status.success(), "{stderr}");
-    assert!(!stdout.contains("Verifying"), "{stdout}");
+    assert!(!stderr.contains("Verifying"), "{stderr}");
     for (archive, reports) in [("elsewhere", 1), ("lost", 1), ("ports", 0)] {
         let unavailable =
             format!("this run may not download https://{archive}.invalid/answer-1.0.tar.gz");
@@ -1553,11 +1542,11 @@ fn fetch_first_builds_nothing_until_every_upstream_archive_is_cached() {
     assert!(!record.exists());
 
     let output = dry_run(&["--keep-going"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success());
     assert!(
-        stdout.contains("Verifying cabin-ports/answer 1.0.0"),
-        "{stdout}"
+        stderr.contains("Verifying cabin-ports/answer 1.0.0"),
+        "{stderr}"
     );
     assert!(!record.exists());
 
@@ -1568,18 +1557,14 @@ fn fetch_first_builds_nothing_until_every_upstream_archive_is_cached() {
     let late_manifest = dir.path().join("late/port/cabin.toml");
     fs::write(&late_manifest, late.replace(&zeros, &pin)).unwrap();
     let output = dry_run(&["--fetch-first"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
     for expected in [
         "Fetched upstream archives: 0 downloaded (0 B), 2 already cached",
         "Verifying cabin-ports/answer 1.0.0",
         "Verifying cabin-ports/late 1.0.0",
     ] {
-        assert!(stdout.contains(expected), "{stdout}");
+        assert!(stderr.contains(expected), "{stderr}");
     }
     assert!(record.is_file());
     fs::remove_file(&record).unwrap();
@@ -1600,7 +1585,6 @@ fn fetch_first_builds_nothing_until_every_upstream_archive_is_cached() {
         .unwrap();
     }
     let output = dry_run(&["--fetch-first", "--keep-going"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
     assert!(!output.status.success(), "{stderr}");
     for expected in [
@@ -1608,9 +1592,9 @@ fn fetch_first_builds_nothing_until_every_upstream_archive_is_cached() {
         "Verifying cabin-ports/answer 1.0.0",
         "Verifying cabin-ports/late 1.0.0",
     ] {
-        assert!(stdout.contains(expected), "{stdout}");
+        assert!(stderr.contains(expected), "{stderr}");
     }
-    assert!(!stdout.contains("Verifying cabin-ports/user"), "{stdout}");
+    assert!(!stderr.contains("Verifying cabin-ports/user"), "{stderr}");
     let summary = stderr
         .split_once("error: 2 of the 3 packages were not verified:\n")
         .unwrap_or_else(|| panic!("no summary in {stderr}"))
@@ -1653,27 +1637,23 @@ fn packages_verify_side_by_side_and_report_in_one_piece() {
             .arg(dir.path().join(name).join("cabin.toml"));
     }
     let output = cmd.output().unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "{stdout}{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
     // Each package's lines follow its own `Verifying` line, written once.
     for name in std::iter::once("dep").chain(names) {
         let verifying = format!("Verifying acme/{name} 1.0.0");
-        assert_eq!(stdout.matches(&verifying).count(), 1, "{stdout}");
+        assert_eq!(stderr.matches(&verifying).count(), 1, "{stderr}");
     }
     let mut verifying = None;
     let mut compiled = Vec::new();
-    for line in stdout.lines() {
+    for line in stderr.lines() {
         if let Some(package) = line.trim_start().strip_prefix("Verifying acme/") {
             verifying = package.split(' ').next();
         } else if let Some((_, package)) = line.split_once("compiling-") {
             let package = package.split(|c: char| !c.is_ascii_alphanumeric()).next();
             assert!(
                 package == verifying || package == Some("dep"),
-                "{line} while verifying {verifying:?}:\n{stdout}"
+                "{line} while verifying {verifying:?}:\n{stderr}"
             );
             compiled.extend(package.filter(|&package| package == verifying.unwrap_or_default()));
         }
@@ -1682,7 +1662,11 @@ fn packages_verify_side_by_side_and_report_in_one_piece() {
     compiled.dedup();
     let mut expected = Vec::from_iter(std::iter::once("dep").chain(names));
     expected.sort_unstable();
-    assert_eq!(compiled, expected, "{stdout}");
+    assert_eq!(compiled, expected, "{stderr}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for progress in ["Verifying", "compiling-"] {
+        assert!(!stdout.contains(progress), "{stdout}");
+    }
 }
 
 /// Builds that verify side by side hold back jobs under load (Ninja's
@@ -1809,23 +1793,18 @@ fn ports_verify_at_once() {
         .arg("--keep-going")
         .output()
         .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "{stdout}{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    for result in ["c", "cxx"].map(|test| format!("test cabin-publish-consumer:{test} ... ok")) {
-        assert_eq!(stdout.matches(&result).count(), 2, "{stdout}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    // Both started before either tested, yet the results of each follow
+    // its own `Verifying` line.
+    let ports: Vec<_> = stderr.split("Verifying cabin-ports/").skip(1).collect();
+    assert_eq!(ports.len(), 2, "{stderr}");
+    for port in ports {
+        for test in ["c", "cxx"] {
+            let result = format!("test cabin-publish-consumer:{test} ... ok");
+            assert_eq!(port.matches(&result).count(), 1, "{stderr}");
+        }
     }
-    // Both started before either tested, yet the first to finish wrote
-    // its tests' results before the other's `Verifying` line.
-    let second = stdout.match_indices("Verifying cabin-ports/").nth(1);
-    let tested = stdout.find("test cabin-publish-consumer:c ... ok");
-    assert!(
-        matches!((tested, second), (Some(tested), Some((second, _))) if tested < second),
-        "{stdout}"
-    );
 }
 
 /// Without `--keep-going`, ports that fail at once are each named just
@@ -1841,10 +1820,9 @@ fn ports_that_fail_at_once_are_each_reported() {
         write_meeting_port(dir.path(), "three", "one", PASSES),
     ];
     let output = publish_two_at_a_time(dir.path(), &ports).output().unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success());
-    assert!(!stdout.contains("Verifying cabin-ports/three"), "{stdout}");
+    assert!(!stderr.contains("Verifying cabin-ports/three"), "{stderr}");
     for (name, code) in [("one", 17), ("two", 42)] {
         let named = stderr.find(&format!("failed to verify `cabin-ports/{name} 1.0.0`"));
         let before = &stderr[..named.unwrap_or_default()];

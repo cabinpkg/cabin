@@ -37,7 +37,7 @@ fn remove_deletes_entry_and_reports_status() {
         .arg(&manifest)
         .assert()
         .success()
-        .stdout(predicate::str::contains(
+        .stderr(predicate::str::contains(
             "Removing cabin-ports/zlib from dependencies",
         ));
 
@@ -113,7 +113,7 @@ version = "0.1.0"
         .arg(&manifest)
         .assert()
         .success()
-        .stdout(predicate::str::contains(
+        .stderr(predicate::str::contains(
             "Removing cabin-ports/tinyxml2 from dev-dependencies",
         ));
 
@@ -144,7 +144,7 @@ version = "0.1.0"
         .arg(&manifest)
         .assert()
         .success()
-        .stdout(predicate::str::contains(
+        .stderr(predicate::str::contains(
             "Removing example/embed from build-dependencies",
         ));
     assert_eq!(std::fs::read_to_string(&manifest).unwrap(), package);
@@ -286,7 +286,7 @@ version = "0.1.0"
     let read = || std::fs::read_to_string(&manifest).unwrap();
 
     // What is left is for tests, so only a test can name it.
-    remove(&["example/fast"]).success().stdout(
+    remove(&["example/fast"]).success().stderr(
         predicate::str::contains("Removing example/fast from dependencies")
             .and(predicate::str::contains(
                 "Removing example/fast from features.simd",
@@ -302,7 +302,7 @@ version = "0.1.0"
     assert!(read().contains(r#"deps = ["example/fast"]"#));
     remove(&["example/fast", "--dev"])
         .success()
-        .stdout(predicate::str::contains(
+        .stderr(predicate::str::contains(
             "Removing example/fast from target.check.deps",
         ));
     // `log` is a target of this package too, which is what `deps` means.
@@ -419,7 +419,7 @@ version = "0.1.0"
         .arg(&root)
         .assert()
         .success()
-        .stdout(predicate::str::contains(
+        .stderr(predicate::str::contains(
             "Removing cabin-ports/zlib from dependencies",
         ));
 
