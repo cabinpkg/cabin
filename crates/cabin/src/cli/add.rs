@@ -149,8 +149,7 @@ pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
     }
     for spec in &args.deps {
         let (name, req) = split_dep_spec(spec);
-        let name = PackageName::new(name)
-            .map_err(|err| anyhow::anyhow!("invalid package name `{name}`: {err}"))?;
+        let name = parse_name(name)?;
         // The last of the two would win, whatever is reported for the first.
         // Verus has no model of the name's type;
         // `add_takes_several_dependencies_or_adds_none` covers it.
@@ -456,6 +455,15 @@ fn relative_to_manifest(path: &Path, manifest_path: &Path) -> std::io::Result<Pa
 /// `a_mistake_on_the_command_line_is_shown_without_credentials` covers it.
 pub(super) fn split_spec(spec: &str) -> Option<(&str, &str)> {
     spec.split_once('@').filter(|(name, _)| !name.contains(':'))
+}
+
+/// The package that `name` names.  The error hides the password of a URL given
+/// by mistake.
+pub(super) fn parse_name(name: &str) -> Result<PackageName> {
+    PackageName::new(name).map_err(|err| {
+        let [name, err] = [name, &err.to_string()].map(cabin_core::hide_credentials);
+        anyhow::anyhow!("invalid package name `{name}`: {err}")
+    })
 }
 
 /// Split a `<name>@<req>` dependency spec; `<name>` alone yields no

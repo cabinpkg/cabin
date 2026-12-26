@@ -19,7 +19,7 @@ use clap::Args;
 use clap_complete::Shell;
 
 use cabin_build::{BuildAction, ManifestTargetSelector};
-use cabin_core::{PackageName, TargetKind};
+use cabin_core::TargetKind;
 use cabin_install::{Dependency, Root, Source, Toolchain};
 use cabin_manifest::edit::{self, DepTable, NewDependency};
 use cabin_workspace::PackageKind;
@@ -443,8 +443,7 @@ const DEPENDENT: &str = "cabin-install";
 /// Return that package's name.
 fn write_dependent(dir: &Path, spec: &str, args: &InstallArgs) -> Result<String> {
     let (name, requirement) = crate::cli::add::split_dep_spec(spec);
-    let name = PackageName::new(name)
-        .map_err(|err| anyhow::anyhow!("invalid package name `{name}`: {err}"))?;
+    let name = crate::cli::add::parse_name(name)?;
     if !name.is_scoped() {
         let name = name.as_str();
         bail!(

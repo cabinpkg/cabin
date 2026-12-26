@@ -135,8 +135,9 @@ pub(crate) fn yank(
 fn parse_spec(spec: &str) -> Result<(PackageName, semver::Version)> {
     let Some((name, version)) = super::add::split_spec(spec) else {
         bail!(
-            "invalid package spec `{spec}`: expected `<name>@<version>` with an exact SemVer \
-             version, e.g. `fmtlib/fmt@10.2.1`"
+            "invalid package spec `{}`: expected `<name>@<version>` with an exact SemVer \
+             version, e.g. `fmtlib/fmt@10.2.1`",
+            cabin_core::hide_credentials(spec)
         );
     };
     let name = PackageName::new(name)

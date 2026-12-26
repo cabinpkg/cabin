@@ -1449,7 +1449,7 @@ fn a_mistake_in_a_toml_file_is_shown_without_credentials() {
 /// The same for a value on the command line.
 #[test]
 fn a_mistake_on_the_command_line_is_shown_without_credentials() {
-    let url = "https://user:SECRET@example.com/a/b";
+    let url = "https://me@example.com:SECRET SECRET@example.com/a/b";
     let token = "cabin_ses_SECRET-SECRET-SECRET-SECRET-SECRET";
     for (args, shown) in [
         (&["add", url][..], "invalidpackagename"),
@@ -1457,7 +1457,10 @@ fn a_mistake_on_the_command_line_is_shown_without_credentials() {
         (&["install", url], "invalidpackagename"),
         (&["-Z", "remote-registry", "yank", url], "<name>@<version>"),
         // These errors are clap's.
-        (&["build", "--target", url], "https://***********@example"),
+        (
+            &["build", "--target", "https://user:SECRET@example.com/a/b"],
+            "https://***********@example",
+        ),
         (&["login", token], "unexpectedargument'cabin_"),
         (&["--color", "always", "login", token], "unexpectedargument"),
     ] {

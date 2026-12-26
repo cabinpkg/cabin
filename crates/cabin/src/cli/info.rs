@@ -66,8 +66,7 @@ struct Details<'a> {
 pub(crate) fn info(args: &InfoArgs, reporter: Reporter) -> Result<()> {
     let offline = crate::cli::config::effective_offline(args.offline)?;
     let (name, version) = super::add::split_dep_spec(&args.package);
-    let name = PackageName::new(name)
-        .map_err(|err| anyhow::anyhow!("invalid package name `{name}`: {err}"))?;
+    let name = super::add::parse_name(name)?;
     let wanted = version
         .map(|version| {
             // `=1.2` is every 1.2.z.  A comma would add another condition.
