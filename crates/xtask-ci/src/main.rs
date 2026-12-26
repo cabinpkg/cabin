@@ -295,8 +295,7 @@ fn cargo() -> Command {
 /// doctests either way, via `--all-targets`) but schedules each test
 /// in its own process instead of one binary at a time, which is the
 /// bulk of this phase's wall clock.  It is an optional accelerator:
-/// without it the phase runs CI's command plus the `--jobs` and
-/// `--test-threads` caps.
+/// without it the phase runs CI's command with the same parallelism caps.
 fn test_phase(nextest: bool, target: std::path::PathBuf, jobs: &str) -> Command {
     let mut command = cargo();
     command
@@ -317,7 +316,9 @@ fn test_phase(nextest: bool, target: std::path::PathBuf, jobs: &str) -> Command 
             .args(["test", "--workspace", "--all-targets"])
             .args(["--all-features", "--locked", "--no-fail-fast", "--verbose"])
             .args(["--jobs", jobs])
-            .args(["--", "--show-output", "--test-threads", jobs]);
+            .args(["--", "--show-output"])
+            // --all-targets also runs Criterion, which rejects --test-threads.
+            .env("RUST_TEST_THREADS", jobs);
     }
     command
 }
@@ -444,8 +445,14 @@ mod tests {
                 "8"
             ]
         );
+        let fallback = test_phase(false, "t".into(), "8");
+        assert!(
+            fallback
+                .get_envs()
+                .any(|(key, value)| key == "RUST_TEST_THREADS" && value == Some("8".as_ref()))
+        );
         assert_eq!(
-            argv(&test_phase(false, "t".into(), "8")),
+            argv(&fallback),
             [
                 "test",
                 "--workspace",
@@ -457,9 +464,7 @@ mod tests {
                 "--jobs",
                 "8",
                 "--",
-                "--show-output",
-                "--test-threads",
-                "8"
+                "--show-output"
             ]
         );
     }
