@@ -1855,7 +1855,9 @@ fn command_line(args: &[String]) -> Result<String, NinjaError> {
 ///
 /// Each argument is quoted via [`shlex::try_join`] so a value
 /// containing spaces, quotes, dollar signs, backslashes, or other shell
-/// metacharacters round-trips back through `sh` to the same argv.  Returns
+/// metacharacters round-trips back through `sh` to the same argv.
+/// `shlex` is not part of the proofs, so that rests on
+/// `a_shell_reads_the_arguments_that_shell_join_was_given`.  Returns
 /// [`NinjaError::UnquotableArgument`] when `shlex` refuses an argument
 /// (in practice, a NUL byte).
 fn shell_join(args: &[String]) -> Result<String, NinjaError> {
@@ -2694,37 +2696,37 @@ build lib: cxx_archive
         );
     }
 
+    #[cfg(unix)]
     #[test]
-    fn shell_join_quotes_argument_with_space() {
-        let joined = shell_join(&["with space".into()]).unwrap();
-        // Round-trip back through `shlex::split` recovers the
-        // exact argv, regardless of whether the formatter chose
-        // single or double quotes.
-        assert_eq!(shlex::split(&joined).unwrap(), vec!["with space"]);
-    }
-
-    #[test]
-    fn shell_join_quotes_argument_with_dollar_or_metacharacters() {
-        for arg in ["$VAR", "a;b", "a|b", "a&b", "*.cc", "`echo`"] {
-            let joined = shell_join(&[arg.into()]).unwrap();
-            assert_eq!(
-                shlex::split(&joined).unwrap(),
-                vec![arg.to_owned()],
-                "{arg:?} must round-trip through shell quoting",
-            );
+    fn a_shell_reads_the_arguments_that_shell_join_was_given() {
+        let marks = " \t\n!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~\u{1}\u{7f}0a\u{e9}";
+        // Unquoted, `sr[c]` and `*.toml` name files of this crate.
+        let words = [
+            "",
+            "a b",
+            "it's a \"b\"",
+            "$HOME",
+            "$(id)",
+            "`id`",
+            "~/a",
+            "a;b",
+            "sr[c]",
+            "*.toml",
+            "{a,b}",
+            "{1..3}",
+        ];
+        let mut args: Vec<String> = words.map(str::to_owned).into();
+        for first in marks.chars() {
+            args.push(first.into());
+            args.extend(marks.chars().map(|second| format!("{first}{second}")));
         }
-    }
-
-    #[test]
-    fn shell_join_quotes_argument_with_single_quote() {
-        let joined = shell_join(&["it's".into()]).unwrap();
-        assert_eq!(shlex::split(&joined).unwrap(), vec!["it's"]);
-    }
-
-    #[test]
-    fn shell_join_handles_empty_argument() {
-        let joined = shell_join(&[String::new()]).unwrap();
-        assert_eq!(shlex::split(&joined).unwrap(), vec![""]);
+        let command = [&["printf".into(), r"%s\0".into()], args.as_slice()].concat();
+        let shell = assert_cmd::Command::new("/bin/sh")
+            .args(["-c", &shell_join(&command).unwrap()])
+            .assert()
+            .success();
+        let read = std::str::from_utf8(&shell.get_output().stdout).unwrap();
+        assert_eq!(read.split_terminator('\0').collect::<Vec<_>>(), args);
     }
 
     #[test]
