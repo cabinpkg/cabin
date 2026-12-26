@@ -878,8 +878,15 @@ explicitly selected toolset is honored.
   `ld`, and GCC before 13, read their command line in the system code page, for which Windows can
   replace a character by another one.  Cabin therefore refuses to build a registry package's target
   if its table or the package's `[profile]` holds non-ASCII text.  Build it for an MSVC target with
-  `cl` or `clang-cl` instead.  A local package is not checked, so keep its names to characters of the
-  system code page.
+  `cl` or `clang-cl` instead.  A local package is not checked, so keep its names, and those of the
+  directories it is in, to characters of the system code page.  For an archive or link command that
+  needs a [response file](#long-command-lines) they have to be ASCII, because `ar` and `ld` read that
+  UTF-8 file in the system code page too.
+- **A long link with `clang-cl` cannot have every character.** On Windows, `clang-cl` starts the linker
+  with a UTF-16 file if the linker's command has 32,000 characters or more, and writes each byte `0A`
+  in it wrongly.  Cabin therefore refuses a link by `clang-cl` whose own command has more than 24,576
+  characters if one of them has that byte, such as U+4E0A, U+300A, or U+200A.  Compile and link with
+  `cl` instead, or rename the file or directory.
 - **pkg-config is not asked under MSVC.** A build script's `pkg-config` line is refused in a build
   with an MSVC toolchain: the MSVC `cl` / `link` command line cannot consume pkg-config's GNU-style
   `-L` / `-lfoo` / `-pthread` output, and on Windows the `.pc` files come from MinGW/msys2 and

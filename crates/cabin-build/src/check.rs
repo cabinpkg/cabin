@@ -1486,6 +1486,7 @@ mod tests {
     fn link(object_input: &str, exe: &str) -> BuildAction {
         BuildAction::Link(LinkAction {
             linker: Utf8PathBuf::from("/usr/bin/c++"),
+            clang_cl: false,
             target: None,
             sysroot: None,
             output: Utf8PathBuf::from(exe),
