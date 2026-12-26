@@ -119,9 +119,8 @@ pub(crate) open spec fn bumped(major: u64, minor: u64, patch: u64) -> Option<(u6
 /// non-zero segment and zero out everything to its right, per the
 /// Cargo/npm caret rule.
 ///
-/// [`span::span`] widens *partial* comparators (an absent minor or patch,
-/// e.g. `^0` or `^0.0`) itself, because those forms are not expressible as
-/// a leftmost-non-zero bump of a single triple.
+/// [`span::span`] handles *partial* comparators (an absent minor or patch)
+/// itself: filled up with zeros, `^0` and `^0.0` would allow only `0.0.0`.
 ///
 /// Returns `None` when the bump has no representable result.  The
 /// major is the leftmost segment, so a major already at the `u64`

@@ -183,9 +183,10 @@ pub fn required(root: &Path, metadata: &Value, base: Option<&str>) -> Result<Vec
             .cloned()
             .collect::<Vec<_>>();
         require(&unmoved, &guarded, "removed verification guard")?;
-        // The file name only finds a place to propose, for modules that share
-        // one in the order listed. `coverage` decides, for any proposal, that
-        // every module has a guarded place of its own.
+        // The file name only finds a place to propose. Modules with the same
+        // file name take the new places in the order listed. `coverage`
+        // decides, for any proposal, that every module has a guarded place of
+        // its own.
         let mut places = Vec::<String>::new();
         for name in &previous {
             let file = Path::new(name).file_name();
@@ -375,6 +376,11 @@ mod tests {
         write("crates/a/src/w/leaf.rs", &both);
         guard("'a/z/leaf', 'a/w/leaf'");
         assert_eq!(check().unwrap().len(), 4);
+        // A listed module answers for itself, whatever a new one beside it has.
+        write("crates/a/src/x/leaf.rs", one);
+        write("crates/a/src/y/leaf.rs", &both);
+        guard("'a/x/leaf', 'a/y/leaf', 'a/z/leaf'");
+        assert!(check().unwrap_err().contains("function: `a::x::leaf::two`"));
     }
 
     #[test]
