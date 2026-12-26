@@ -16,9 +16,13 @@
 //! but its violations are marked [`StandardCompatViolation::ignored`]
 //! so the CLI downgrades them to unchecked-edge notes.
 //!
-//! The rules are proven in `cabin_core::standard_compatibility`.  That the
-//! pass applies them to the right edge is not, since Verus has no model of
-//! the package graph: the `standard_compat_*` planner tests cover that.
+//! The rules for one edge are proven in
+//! `cabin_core::standard_compatibility`.  Which edges and standards the
+//! pass applies them to is not, since Verus has no model of the package
+//! graph.  The `standard_compat_*` planner tests cover that, and
+//! `a_library_is_seen_by_the_language_it_is_offered_to` and
+//! `a_reexport_to_a_language_the_library_is_not_offered_to_is_reported`
+//! cover which languages it leaves unchecked.
 //!
 //! The pass runs strictly after resolution (fresh or
 //! lockfile-seeded - both produce the same loaded graph) and never
@@ -416,6 +420,8 @@ fn package_edge<'a>(
 /// `dependency`.  [`cabin_core::standard_compatibility::left_out`]
 /// decides it and is proven; this looks up what it asks for.  Verus has no
 /// model of the package graph, so the planner tests
+/// `an_executable_dependency_leaves_no_language_out`,
+/// `a_library_is_offered_as_its_package_declares`,
 /// `an_unchecked_edge_leaves_no_language_out` and
 /// `standard_compat_matches_override_to_the_selected_edge` check that the
 /// facts are those of this edge.

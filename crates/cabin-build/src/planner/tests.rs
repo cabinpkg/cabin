@@ -7122,6 +7122,56 @@ fn an_unchecked_edge_leaves_no_language_out() {
     }
 }
 
+/// Only a library is offered to a language: what an executable re-exports
+/// stays checked for both.
+#[test]
+fn an_executable_dependency_leaves_no_language_out() {
+    let sources = ["src/part.c", "src/main.cc"];
+    let mut graph = split_graph(&sources, &["tool"], ["C_ONLY", "CXX_ONLY"]);
+    let mut tool = target("tool", TargetKind::Executable, &["src/tool.cc"], &[]);
+    tool.deps = vec![cabin_core::TargetDep {
+        reference: "cxx".to_owned(),
+        public: true,
+    }];
+    graph.packages[0].package.targets.push(tool);
+    let violations = standard_compat_violations(&graph);
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert_eq!(violations[0].dependency, "app:tool");
+    assert_eq!(violations[0].language, SourceLanguage::C);
+}
+
+/// Which languages a library is offered to follows the standards and the
+/// interface that its own package declares.
+#[test]
+fn a_library_is_offered_as_its_package_declares() {
+    use cabin_core::LanguageStandardSettings;
+    let mut lib = target("lib", TargetKind::Library, &["lib.c"], &[]);
+    lib.language = LanguageStandardSettings::default();
+    lib.interface_defines = vec!["LIB".to_owned()];
+    let lib = Package::new(pkg_name("lib"), version(), vec![lib], Vec::new());
+    let lib = lib.unwrap().with_language(LanguageStandardSettings {
+        c_standard: Some(StandardDeclaration::Declared(CStandard::C11)),
+        interface_cxx_standard: Some(StandardDeclaration::Declared(
+            cabin_core::InterfaceRequirement::None,
+        )),
+        ..LanguageStandardSettings::default()
+    });
+    let sources = ["part.c", "main.cc"];
+    let app = target("app", TargetKind::Executable, &sources, &["lib"]);
+    let edges = vec![dep("lib", "../lib")];
+    let app = Package::new(pkg_name("app"), version(), vec![app], edges).unwrap();
+    let graph = app_dep_graph(app, lib, "lib");
+    let (tc, standards) = (toolchain_with_cc(), standards_for(&graph));
+    let mut req = plan_request(&graph, &tc, "/abs/app/build");
+    req.language_standards = &standards;
+    req.standard_compat = true;
+    let bg = plan(&req).unwrap();
+    assert_eq!(bg.standard_compat_violations, []);
+    assert_eq!(compile_for(&bg, "part.c").arguments.defines, ["LIB"]);
+    let none: [&str; 0] = [];
+    assert_eq!(compile_for(&bg, "main.cc").arguments.defines, none);
+}
+
 /// D13's vacuous case plus D10 propagation: a header-only
 /// consumer's own edges never violate, but requirements flow
 /// through it to the compiling consumer above, chain included.

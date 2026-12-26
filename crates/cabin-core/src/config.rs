@@ -738,7 +738,7 @@ fn hash_features(hasher: &mut Sha256, declared: &Features, enabled: &BTreeSet<St
 /// dependency.
 fn hash_dependencies(hasher: &mut Sha256, dependencies: &[crate::Dependency]) {
     for dependency in dependencies {
-        // What it resolves to and the features it asks for are in the
+        // What it resolves to and the features it asks for belong to the
         // configuration of that package.
         let crate::Dependency {
             name,

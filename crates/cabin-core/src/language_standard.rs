@@ -1747,9 +1747,9 @@ pub struct LanguageStandardsSummary {
 }
 
 /// Effective standards for one target.  Interface entries are
-/// present only for `library` / `header-only` kinds.  A C++ library has a
-/// C one only if it declares it: that lets its C consumers see it, so it
-/// must differ from the default.
+/// present only for library-like kinds.  A C++ library has a C one only if
+/// it declares one: that can let C sources see it, so it must differ from
+/// the default.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TargetStandardsSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
