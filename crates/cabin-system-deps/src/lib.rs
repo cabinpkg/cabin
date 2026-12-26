@@ -581,9 +581,9 @@ fn convert_requirement(raw: &str) -> Option<Vec<(String, String)>> {
 /// What [`bounds`] gives for `comp`, in pkg-config's operators and text.
 /// The bounds are proven for releases by number.  pkg-config compares text,
 /// segment by segment.  That it agrees where the requirement names no
-/// pre-release is for `pkg_config_accepts_the_releases_that_a_requirement_does`.
-/// It has no `SemVer` pre-release ordering, so a pre-release is kept as
-/// written.
+/// pre-release is for `pkg_config_accepts_the_releases_that_a_requirement_does`,
+/// which also names the exception.  pkg-config has no `SemVer` pre-release
+/// ordering, so a pre-release is kept as written.
 fn comparator_to_pkg_config(comp: &semver::Comparator) -> Vec<(&'static str, String)> {
     let Some((low, high)) = bounds(comp) else {
         // Above the last major.  The bound is only text, so the one after
@@ -938,12 +938,15 @@ mod tests {
                     .args(&argv)
                     .env("PKG_CONFIG_PATH", dir.path())
                     .status();
-                let Ok(answer) = answer else {
+                if answer
+                    .as_ref()
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                {
                     eprintln!("skipping: pkg-config is not on PATH");
                     return;
-                };
+                }
                 assert_eq!(
-                    answer.success(),
+                    answer.unwrap().success(),
                     allowed.matches(&release.parse().unwrap()),
                     "installed {version}, required {requirement}"
                 );
