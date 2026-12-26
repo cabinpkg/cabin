@@ -1080,6 +1080,36 @@ mod tests {
     }
 
     #[test]
+    fn usage_clamps_negative_counts_but_rejects_an_unreadable_row() {
+        const INSERT_USAGE: &str =
+            "INSERT INTO op_windows (pool, window, used) VALUES (?1, ?2, ?3)";
+        let mut store = Sqlite::new();
+        store
+            .exec(
+                INSERT_USAGE,
+                &["a_publish".into(), "2026-07".into(), (-1).into()],
+            )
+            .unwrap();
+        let snapshot = usage(&mut store).unwrap();
+        let [row] = snapshot.ops.as_slice() else {
+            panic!("expected one operation window, got {snapshot:?}");
+        };
+        assert_eq!(row.pool, "a_publish");
+        assert_eq!(row.window, "2026-07");
+        assert_eq!(row.used, 0);
+
+        // SQLite accepts nonnumeric text in an INTEGER column. Returning
+        // just the preceding valid row would understate the ledger.
+        store
+            .exec(
+                INSERT_USAGE,
+                &["b_source".into(), "2026-07".into(), "bad".into()],
+            )
+            .unwrap();
+        assert!(usage(&mut store).is_err());
+    }
+
+    #[test]
     fn usage_surfaces_storage_failure() {
         // During a storage incident usage() must return Err, not an
         // empty snapshot: the object then answers 500, so the admin
