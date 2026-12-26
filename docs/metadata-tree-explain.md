@@ -31,7 +31,8 @@ the package is not a local one.
 | Want to... | Use |
 |---|---|
 | Pipe the full state into `jq` or another tool | `cabin metadata --format json` |
-| See the dep graph at a glance | `cabin tree` |
+| See how the local packages depend on each other | `cabin tree` |
+| See the locked registry packages and their versions | `cabin.lock`, or `lockfile.packages` in `cabin metadata` |
 | Filter the tree to one dependency kind | `cabin tree --kind normal` |
 | See what depends on a package | `cabin tree --invert <name>` |
 | See why a package is in the closure | `cabin explain package <name>` |

@@ -429,13 +429,11 @@ pub(crate) enum Command {
     /// subsequent commands.
     #[command(hide = true)]
     Vendor(crate::cli::vendor::VendorArgs),
-    /// Display the dependency tree.
+    /// Display the dependency tree of the local packages.
     ///
-    /// Renders the loaded workspace / local-path dependency
-    /// graph as a tree (human or JSON).  Workspace, feature,
-    /// kind-filter, and patch flags affect this view; option and
-    /// variant selectors are build-configuration inputs and do
-    /// not change the tree.
+    /// Shows the selected packages with their path dependencies
+    /// and patches.  Registry packages and dev-dependencies are
+    /// left out.
     #[command(hide = true)]
     Tree(crate::cli::tree::TreeArgs),
     /// Explain a loaded package, target, source, or feature.

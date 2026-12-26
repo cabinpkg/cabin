@@ -40,8 +40,10 @@ is analyzed without the library's `include-dirs` and `interface-defines` and wit
 script would report.  An executable, test, or example whose every source a build script generates
 is refused as having no source.
 
-`cabin tidy` exits non-zero whenever `run-clang-tidy` exits non-zero, which is the standard way
-clang-tidy signals that at least one file produced a diagnostic.
+`cabin tidy` exits non-zero whenever `run-clang-tidy` does: for a compile error, and for a finding
+of a check that `WarningsAsErrors` in `.clang-tidy` names. Other findings are printed as warnings,
+and the exit code stays 0. For a CI job that must fail on every finding, set `WarningsAsErrors:
+'*'`.
 
 ### Applying fixes
 
