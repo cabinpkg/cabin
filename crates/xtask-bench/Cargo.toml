@@ -27,6 +27,7 @@ tiny_http = { workspace = true }
 vstd = { workspace = true }
 
 [dev-dependencies]
+assert_fs = { workspace = true }
 cabin-artifact = { workspace = true }
 cabin-feature = { workspace = true }
 cabin-index = { workspace = true }

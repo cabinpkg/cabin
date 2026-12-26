@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use anyhow::{Context, Result};
+use vstd::prelude::*;
 
 /// Bumped whenever a generator's output changes, so results from
 /// different inputs are never compared silently.
@@ -544,22 +545,89 @@ pub fn cache_root(base: &Path) -> Result<PathBuf> {
 /// # Errors
 /// Returns the generator's failure or a file-system one.
 pub fn cached(dir: &Path, generate: impl FnOnce(&Path) -> Result<()>) -> Result<PathBuf> {
-    if !dir.exists() {
-        let mut staging = dir.as_os_str().to_owned();
-        staging.push(format!(".tmp-{}", std::process::id()));
-        let staging = PathBuf::from(staging);
-        if staging.exists() {
-            fs::remove_dir_all(&staging)?;
-        }
-        fs::create_dir_all(&staging)?;
-        generate(&staging).with_context(|| format!("generating {}", dir.display()))?;
-        if fs::rename(&staging, dir).is_err() && dir.exists() {
-            // Another process finished first; its copy is identical.
-            fs::remove_dir_all(&staging)?;
-        }
+    match probe(dir, true)? {
+        CacheAction::Reuse => return Ok(dir.to_path_buf()),
+        CacheAction::Reject => anyhow::bail!("{} is not a fixture directory", dir.display()),
+        CacheAction::Generate => {}
+    }
+    let mut staging = dir.as_os_str().to_owned();
+    staging.push(format!(".tmp-{}", std::process::id()));
+    let staging = PathBuf::from(staging);
+    if staging.exists() {
+        fs::remove_dir_all(&staging)?;
+    }
+    fs::create_dir_all(&staging)?;
+    generate(&staging).with_context(|| format!("generating {}", dir.display()))?;
+    if let Err(error) = fs::rename(&staging, dir) {
+        let installed = probe(dir, false);
+        let cleanup = fs::remove_dir_all(&staging).map_err(anyhow::Error::from);
+        let failure = anyhow::Error::new(error).context(format!("installing {}", dir.display()));
+        finish_install(&installed, failure, cleanup)?;
     }
     Ok(dir.to_path_buf())
 }
+
+// File type and error kind come from one metadata lookup. A directory
+// stands for a complete fixture because generators publish by rename.
+fn probe(dir: &Path, can_generate: bool) -> std::io::Result<CacheAction> {
+    let observed = fs::metadata(dir)
+        .map(|meta| meta.is_dir())
+        .map_err(|error| {
+            let missing = error.kind() == std::io::ErrorKind::NotFound;
+            (error, missing)
+        });
+    cache_action(observed, can_generate)
+}
+
+verus! {
+
+enum CacheAction {
+    Reuse,
+    Generate,
+    Reject,
+}
+
+/// Only the initial probe can start generation. After a failed rename,
+/// the cache must already be a directory to stand in for our copy.
+fn cache_action<E>(
+    directory: Result<bool, (E, bool)>, can_generate: bool,
+) -> (action: Result<CacheAction, E>)
+    ensures
+        match directory {
+            Ok(true) => action == Ok(CacheAction::Reuse),
+            Ok(false) => action == Ok(CacheAction::Reject),
+            Err((error, false)) => action == Err(error),
+            Err((_, true)) => action == if can_generate {
+                Ok(CacheAction::Generate)
+            } else {
+                Ok(CacheAction::Reject)
+            },
+        },
+{
+    match directory {
+        Ok(true) => Ok(CacheAction::Reuse),
+        Err((error, false)) => Err(error),
+        Err((_, true)) if can_generate => Ok(CacheAction::Generate),
+        _ => Ok(CacheAction::Reject),
+    }
+}
+
+// A competing installation makes cleanup the only remaining obligation.
+// Otherwise neither an inspection error nor cleanup may mask the rename.
+fn finish_install<P, E>(
+    installed: &Result<CacheAction, P>, failure: E, cleanup: Result<(), E>,
+) -> (result: Result<(), E>)
+    ensures
+        *installed == Ok(CacheAction::Reuse) ==> result == cleanup,
+        *installed != Ok(CacheAction::Reuse) ==> result == Err(failure),
+{
+    match installed {
+        Ok(CacheAction::Reuse) => cleanup,
+        _ => Err(failure),
+    }
+}
+
+} // verus!
 
 /// An include-guarded header with C linkage, so C and C++ sources can
 /// define and call each other's functions.
@@ -588,4 +656,104 @@ fn write(dir: &Path, relative: &str, contents: &str) -> Result<()> {
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
     fs::write(&path, contents).with_context(|| format!("writing {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_completed_fixture_is_reused_without_regeneration() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let dir = root.join("cache");
+        let installed = cached(&dir, |staging| write(staging, "marker", "first")).unwrap();
+        assert_eq!(installed, dir);
+        let reused = cached(&dir, |_| panic!("regenerated the fixture")).unwrap();
+        assert_eq!(fs::read_to_string(reused.join("marker")).unwrap(), "first");
+    }
+
+    #[test]
+    fn an_installation_error_takes_precedence_over_probe_and_cleanup_errors() {
+        use std::io::ErrorKind;
+        let result = finish_install(
+            &Err(ErrorKind::PermissionDenied),
+            ErrorKind::AlreadyExists,
+            Err(ErrorKind::NotFound),
+        );
+        assert_eq!(result, Err(ErrorKind::AlreadyExists));
+    }
+
+    #[test]
+    fn a_competing_installation_still_requires_cleanup() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let dir = root.join("cache");
+        let error = cached(&dir, |staging| {
+            fs::rename(staging, root.join("moved"))?;
+            write(&dir, "marker", "theirs")
+        })
+        .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert_eq!(fs::read_to_string(dir.join("marker")).unwrap(), "theirs");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_fixture_is_not_a_cache_miss() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let dir = root.join("cache");
+        std::os::unix::fs::symlink("cache", &dir).unwrap();
+        let kind = fs::metadata(&dir).unwrap_err().kind();
+        let error = cached(&dir, |_| panic!("generated after a failed lookup")).unwrap_err();
+        assert_eq!(error.downcast_ref::<std::io::Error>().unwrap().kind(), kind);
+    }
+
+    #[test]
+    fn a_failed_rename_requires_another_completed_fixture() {
+        let root = assert_fs::TempDir::new().unwrap();
+        let dir = root.join("cache");
+        let error = cached(&dir, |staging| {
+            fs::rename(staging, root.join("moved")).unwrap();
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::NotFound
+        );
+
+        assert_eq!(error.to_string(), format!("installing {}", dir.display()));
+
+        let mut staged = None;
+        let error = cached(&dir, |staging| {
+            staged = Some(staging.to_owned());
+            write(staging, "marker", "ours")?;
+            fs::write(&dir, "a file")?;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(error.is::<std::io::Error>());
+        assert_eq!(error.to_string(), format!("installing {}", dir.display()));
+        assert_eq!(fs::read_to_string(&dir).unwrap(), "a file");
+        assert!(!staged.unwrap().try_exists().unwrap());
+
+        assert!(cached(&dir, |_| panic!("generated over a file")).is_err());
+        assert_eq!(fs::read_to_string(&dir).unwrap(), "a file");
+        fs::remove_file(&dir).unwrap();
+
+        let mut staged = None;
+        let selected = cached(&dir, |staging| {
+            staged = Some(staging.to_owned());
+            write(staging, "marker", "ours")?;
+            write(&dir, "marker", "theirs")
+        })
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(selected.join("marker")).unwrap(),
+            "theirs"
+        );
+        assert!(!staged.unwrap().try_exists().unwrap());
+    }
 }
