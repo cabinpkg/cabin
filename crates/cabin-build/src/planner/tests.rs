@@ -3632,6 +3632,61 @@ fn registry_dep_include_dir_shadowing_a_standard_header_is_refused() {
 }
 
 #[test]
+fn a_registry_package_has_only_ascii_names_for_gnu_tools_on_windows() {
+    type Change = fn(&mut Package);
+    let changes: [Change; 7] = [
+        |package| package.targets[0].sources = vec!["src/gr\u{fc}n.cc".into()],
+        |package| {
+            package.targets[0].conditional_sources = vec![cabin_core::ConditionalSources {
+                condition: cabin_core::Condition::parse_cfg(r#"cfg(os = "windows")"#).unwrap(),
+                sources: vec!["src/gr\u{fc}n.cc".into()],
+            }];
+        },
+        |package| package.targets[0].include_dirs = vec!["gr\u{fc}n".into()],
+        |package| package.targets[0].defines = vec!["NAME=\"\u{ff02}\"".to_owned()],
+        |package| package.targets[0].interface_defines = vec!["NAME=\u{3000}".to_owned()],
+        |package| package.targets[0].pch.cxx = Some("gr\u{fc}n.h".into()),
+        |package| package.build.general.defines = vec!["NAME=gr\u{fc}n".to_owned()],
+    ];
+    let scripts = [build_script(0, "build.cpp", &[])];
+    let refused = |kind, dialect, change: Change| {
+        let mut graph = provenance_graph(kind);
+        change(&mut graph.packages[0].package);
+        let tc = toolchain();
+        let mut req = plan_request(&graph, &tc, "/abs/build");
+        req.build_scripts = &scripts;
+        req.dialect = dialect;
+        match plan(&req) {
+            Err(BuildError::NonAsciiNamesForGnuTools { target }) => {
+                assert_eq!(target, "greet:greet");
+                true
+            }
+            other => {
+                other.unwrap();
+                false
+            }
+        }
+    };
+    for change in changes {
+        let mut package = provenance_graph(PackageKind::Registry)
+            .packages
+            .remove(0)
+            .package;
+        assert!(has_ascii_names(&package, &package.targets[0]));
+        change(&mut package);
+        assert!(!has_ascii_names(&package, &package.targets[0]));
+
+        assert_eq!(
+            refused(PackageKind::Registry, Dialect::GnuLike, change),
+            cfg!(windows)
+        );
+        assert!(!refused(PackageKind::Registry, Dialect::Msvc, change));
+        assert!(!refused(PackageKind::Local, Dialect::GnuLike, change));
+    }
+    assert!(!refused(PackageKind::Registry, Dialect::GnuLike, |_| ()));
+}
+
+#[test]
 fn msvc_with_external_support_keeps_system_includes() {
     let graph = provenance_graph(PackageKind::Registry);
     let bg = plan_provenance_graph(&graph, Dialect::Msvc, true);

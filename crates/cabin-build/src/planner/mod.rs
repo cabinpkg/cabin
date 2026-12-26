@@ -9,7 +9,7 @@ use cabin_driver::{
     BuildAction, CollateAction, CollateUnit, CompileAction, CompileMode, Dialect, ModuleFormat,
     PchFormat, PrecompiledHeader,
 };
-use cabin_workspace::PackageGraph;
+use cabin_workspace::{PackageGraph, PackageKind};
 use camino::{Utf8Path, Utf8PathBuf};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -481,7 +481,8 @@ struct PreparedAssembly {
 /// [`BuildError::DependencyCycle`]
 /// when the target dependency graph contains a cycle;
 /// [`BuildError::StandardHeaderShadowing`] when a registry dependency's
-/// include dir holds a file named like a standard header; and per-target
+/// include dir holds a file named like a standard header;
+/// [`BuildError::NonAsciiNamesForGnuTools`]; and per-target
 /// source errors ([`BuildError::UnrecognizedSourceExtension`],
 /// [`BuildError::InvalidSourcePath`], [`BuildError::EmptyTargetSources`],
 /// [`BuildError::MissingLanguageStandard`], [`BuildError::MissingCCompiler`],
@@ -548,6 +549,38 @@ fn plan_for(req: &PlanRequest<'_>, checking: Option<&[usize]>) -> Result<BuildGr
     }
     tracing::Span::current().record("actions", graph.actions.len());
     Ok(graph)
+}
+
+verus! {
+
+/// Whether the names and defines of a target must be ASCII.
+///
+/// GNU `ar`, `as` and `ld` on Windows, and GCC before 13, take their command
+/// line in the code page of the machine, for which Windows can replace a
+/// character by another one.  The names in a local package are the user's own,
+/// and the target of a build script has a name of Cabin's.
+fn needs_ascii_names(windows: bool, dialect: Dialect, registry: bool, build_script: bool) -> (needs:
+    bool)
+    ensures
+        needs <==> windows && dialect == Dialect::GnuLike && registry && !build_script,
+{
+    windows && matches!(dialect, Dialect::GnuLike) && registry && !build_script
+}
+
+} // verus!
+
+/// Whether every name and define that `target` of `package` can give a command
+/// line is ASCII.
+///
+/// Outside Verus: `serde_json` has no specification.  Assumed is that it keeps
+/// a character outside ASCII as it is, and that the package gives a command
+/// line no other text of its own but names that are ASCII and what its build
+/// script reports, which runs its own code anyway.
+/// `a_registry_package_has_only_ascii_names_for_gnu_tools_on_windows` covers it.
+fn has_ascii_names(package: &cabin_core::Package, target: &cabin_core::Target) -> bool {
+    serde_json::to_string(&(target, &package.build))
+        .expect("a manifest serializes")
+        .is_ascii()
 }
 
 /// The file that a flag names as `name`, if there is one and it is not
@@ -924,6 +957,14 @@ fn emit_actions(
             conflicts,
         } = unit::unit(req, tid);
         let pkg = &req.graph.packages[tid.0];
+        let registry = pkg.kind == PackageKind::Registry;
+        if needs_ascii_names(cfg!(windows), req.dialect, registry, script.is_some())
+            && !has_ascii_names(&pkg.package, target)
+        {
+            return Err(BuildError::NonAsciiNamesForGnuTools {
+                target: format_target_id(tid, req.graph),
+            });
+        }
         let package_dir = promote_dir(&crate::layout::package_dir(
             profile_dir.as_std_path(),
             req.build_context,
