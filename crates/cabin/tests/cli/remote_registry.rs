@@ -3247,13 +3247,15 @@ fn publish_reports_no_op_and_conflict_outcomes() {
     write_scoped_publishable_package(dir.path());
 
     let server = RemoteRegistryServer::start(true, false, &[201, 200]);
-    for _ in 0..2 {
-        cabin()
+    for no_op in [false, true] {
+        let assertion = cabin()
             .args([
                 "-Z",
                 "remote-registry",
                 "publish",
                 "--no-verify",
+                "--format",
+                "json",
                 "--index-url",
             ])
             .arg(&server.url)
@@ -3262,6 +3264,10 @@ fn publish_reports_no_op_and_conflict_outcomes() {
             .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
             .assert()
             .success();
+        let report: serde_json::Value =
+            serde_json::from_slice(&assertion.get_output().stdout).unwrap();
+        assert_eq!(report["published"], true);
+        assert_eq!(report["no_op"], no_op);
     }
     drop(server);
 
@@ -4942,6 +4948,83 @@ fn a_skip_existing_batch_skips_what_the_registry_holds() {
             .all(|put| put.path.ends_with("?skip-existing=true")),
         "{:?}",
         puts.iter().map(|put| &put.path).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_skip_existing_batch_reports_one_json_line_per_package() {
+    let server = RemoteRegistryServer::start(true, false, &[409, 201]);
+    let dir = TempDir::new().unwrap();
+    let zlib = dir.child("zlib");
+    write_scoped_zlib_package(zlib.path());
+    let demo = dir.child("demo");
+    demo.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "acme/demo"
+version = "0.1.0"
+license = "MIT"
+cxx-standard = "c++17"
+
+[target.demo]
+type = "library"
+sources = ["src/demo.cc"]
+"#,
+        )
+        .unwrap();
+    demo.child("src/demo.cc")
+        .write_str("int demo() { return 0; }\n")
+        .unwrap();
+
+    let assertion = cabin()
+        .args([
+            "-Z",
+            "remote-registry",
+            "publish",
+            "--no-verify",
+            "--skip-existing",
+            "--format",
+            "json",
+            "--index-url",
+        ])
+        .arg(&server.url)
+        .arg("--manifest-path")
+        .arg(zlib.child("cabin.toml").path())
+        .arg("--manifest-path")
+        .arg(demo.child("cabin.toml").path())
+        .env("CABIN_REGISTRY_TOKEN", TEST_TOKEN)
+        .assert()
+        .success();
+    let stdout = std::str::from_utf8(&assertion.get_output().stdout).unwrap();
+    let reports = stdout
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    let puts = server.puts.lock().unwrap();
+    assert_eq!(puts.len(), 2);
+    let (_, archive) = decode_publish_frame(&puts[1].body);
+    assert_eq!(
+        reports,
+        [
+            serde_json::json!({
+                "published": false,
+                "skipped": true,
+                "name": "acme/zlib",
+                "version": "1.3.1",
+                "registry": server.url,
+            }),
+            serde_json::json!({
+                "published": true,
+                "no_op": false,
+                "name": "acme/demo",
+                "version": "0.1.0",
+                "registry": server.url,
+                "checksum": cabin_core::Checksum::of_bytes(&archive),
+                "revision": null,
+                "verification": null,
+                "warnings": [],
+            }),
+        ]
     );
 }
 
