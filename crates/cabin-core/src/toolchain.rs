@@ -460,6 +460,16 @@ fn env_var_for(kind: ToolKind) -> &'static str {
     }
 }
 
+/// How a diagnostic names `source`: for the command line, the flag that
+/// selects a tool of this kind.
+#[verus_spec(label =>
+    ensures
+        source == ToolSource::Cli ==> label@ == match kind {
+            ToolKind::CCompiler => "--cc"@,
+            ToolKind::CxxCompiler => "--cxx"@,
+            ToolKind::Archiver => "--ar"@,
+        },
+)]
 fn source_label(kind: ToolKind, source: ToolSource) -> &'static str {
     match source {
         ToolSource::Cli => match kind {
