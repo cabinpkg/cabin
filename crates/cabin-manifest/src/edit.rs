@@ -2747,6 +2747,19 @@ cxx-standard = "c++20"
     }
 
     #[test]
+    fn a_shared_path_has_no_version_to_substitute_for_a_marker() {
+        let text = r"[dependencies]
+fmt = { workspace = true }
+";
+        let dependencies = shared_dependencies(r#"fmt = { path = "lib/fmt" }"#);
+        let package = package_with(cabin_core::LanguageStandardSettings::default());
+        assert_matches!(
+            normalize_workspace_markers(text, &package, &dependencies),
+            Err(EditError::MissingWorkspaceDependency { name }) if name == "fmt"
+        );
+    }
+
+    #[test]
     fn normalize_collapses_marker_only_dependency_to_bare_string() {
         let text = r#"[package]
 name = "app"
