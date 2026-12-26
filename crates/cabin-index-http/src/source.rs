@@ -251,6 +251,11 @@ impl HttpIndex {
         self
     }
 
+    /// The URL of the index, which its documents are read below.
+    pub(crate) fn base_url(&self) -> &str {
+        self.base.as_str()
+    }
+
     /// The client the index reads through, for the downloads that
     /// follow: its credential is the one [`HttpIndex::open`] kept.
     /// `None` for [`HttpIndex::open_saved`].
@@ -272,12 +277,13 @@ impl HttpIndex {
     }
 
     /// The registry's `api` base URL from `config.json`, when
-    /// declared.  This is the origin the (experimental) publish /
-    /// yank routes live on; the read routes never consult it.
+    /// declared.  This is the origin the search route and the
+    /// (experimental) publish / yank routes live on; the read routes
+    /// never consult it.
     ///
     /// Every credential-bearing request (login's GitHub grant, the
-    /// trusted-publishing OIDC JWT, publish and yank bearer tokens)
-    /// goes to this origin, and a loopback index is user-selectable
+    /// trusted-publishing OIDC JWT, search, publish and yank bearer
+    /// tokens) goes to this origin, and a loopback index is user-selectable
     /// (project config, `[source-replacement]`) and may answer with
     /// any `config.json`.  So a loopback index may only name a
     /// loopback API; reads of such an index stay allowed.
@@ -1438,6 +1444,30 @@ mod tests {
             url.as_str(),
             "http://localhost/registry/packages/fmtlib/fmt.json"
         );
+    }
+
+    /// Nothing is sent to an `api` over cleartext `http`, and the error
+    /// blames the registry's setting without quoting it.
+    #[test]
+    fn search_refuses_a_cleartext_api() {
+        let base = url::Url::parse("https://registry.invalid/").unwrap();
+        let index = HttpIndex {
+            packages_base: base.clone(),
+            base,
+            api: Some("http://api.invalid/\nforged".to_owned()),
+            download: None,
+            documents: Documents::Registry {
+                client: HttpClient::new(),
+                saved: None,
+            },
+            keep_documents: false,
+        };
+        let err = index.search(&HttpClient::new(), "fmt", 1).unwrap_err();
+        assert_matches!(
+            &err,
+            IndexHttpError::InvalidConfig { message, .. } if message.contains("loopback")
+        );
+        assert!(!err.to_string().contains("forged"), "{err}");
     }
 
     // -----------------------------------------------------------------

@@ -2407,6 +2407,9 @@ mod resolver_incompatible_standards;
 // cabin <cmd> --index-url against a static HTTP registry
 // ---------------------------------------------------------------------------
 
+#[path = "cli/search.rs"]
+mod search;
+
 #[path = "cli/sparse_http.rs"]
 mod sparse_http;
 

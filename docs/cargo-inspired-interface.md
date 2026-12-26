@@ -29,6 +29,7 @@ what it intentionally leaves out, and where to look for the rule when in doubt.
 | `cabin metadata` | `cargo metadata` | Deterministic JSON state |
 | `cabin tree` | `cargo tree` | Resolved dependency tree |
 | [`cabin info`](metadata-tree-explain.md#cabin-info) | `cargo info` | Shows a package's version, license, libraries, and features from its manifest or registry entry, without downloading the archive |
+| [`cabin search`](remote-registry.md#search) | `cargo search` | Lists the registry's packages whose name or description contains a text |
 | `cabin explain` | (no direct analogue) | Typed answers about the resolved graph |
 | [`cabin vendor`](vendoring-offline.md) | `cargo vendor` | Copies the locked registry closure into a file registry, from a local or an HTTP index; `--sync` adds more projects |
 | `cabin package` | `cargo package` | Source-archive + canonical metadata |
@@ -174,10 +175,9 @@ These are Cargo / Rust concepts that do not (yet) translate to Cabin's C/C++ sco
 
 - `cargo doc` - Cabin has no doc generator yet; rustdoc has no C/C++ equivalent that would justify
   the surface.
-- `cargo search` / `cargo owner` - Cabin has neither command.  The hosted registry answers a
-  [package search](remote-registry.md#search), and its [scopes](remote-registry.md#scopes) carry
-  ownership.  (`cabin login` / `cabin logout` are stable; `cabin yank` exists behind the
-  experimental `-Z remote-registry` flag; see [`remote-registry.md`](remote-registry.md).)
+- `cargo owner` - the hosted registry's [scopes](remote-registry.md#scopes) carry ownership.
+  (`cabin login` / `cabin logout` are stable; `cabin yank` exists behind the experimental
+  `-Z remote-registry` flag; see [`remote-registry.md`](remote-registry.md).)
 - `cargo rustc` / `cargo rustdoc` / `cargo fix` - Rust-specific.
 - `cargo bench` - Cabin has no benchmark target kind and no benchmark harness model.  Users who need
   to time a binary declare an `executable` and run it themselves.

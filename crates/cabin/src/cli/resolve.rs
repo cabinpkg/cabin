@@ -1333,17 +1333,18 @@ fn open_local_index(path: &Path) -> Result<cabin_index::FileIndex> {
 
 /// The client for the sparse HTTP index at `url`.
 ///
-/// On a registry that declares `auth-required` the client carries
-/// the stored credential (env override or `credentials.toml`) for
-/// the index origin, so package metadata and artifact downloads
-/// authenticate; on any other registry, and without a credential,
-/// the client is tokenless.
+/// The client carries the stored credential (env override or
+/// `credentials.toml`) for the index origin, if there is one.
+/// `HttpIndex::open` keeps it for package metadata and artifact
+/// downloads only on a registry that declares `auth-required`;
+/// `HttpIndex::search` sends it to the registry's API on any, though a
+/// stored session only to the API it was made for.
 ///
 /// `user_chosen` reports how the caller arrived at `url`; it gates
 /// the origin-key-less `CABIN_REGISTRY_TOKEN` override, see
 /// [`index_origin_user_chosen`](crate::cli::config::index_origin_user_chosen).
 /// A `token` the caller holds for `url` takes the stored one's place.
-fn http_client(
+pub(crate) fn http_client(
     url: &str,
     user_chosen: bool,
     token: Option<&cabin_credentials::Token>,

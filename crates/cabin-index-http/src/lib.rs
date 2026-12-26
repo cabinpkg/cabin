@@ -15,15 +15,17 @@
 //! The crate is intentionally narrow:
 //!
 //! - it issues `GET` requests for `config.json`, `packages/<name>.json`,
-//!   and (when the CLI calls [`HttpClient::download_stream`]) artifact URLs;
+//!   (when the CLI calls [`HttpClient::download_stream`]) artifact URLs, and
+//!   (for [`HttpIndex::search`]) the search route of the registry's API;
 //! - it downloads a `[package.upstream]` archive from the URL a
 //!   manifest pins ([`upstream::fetch`]), on an agent of its own that
 //!   holds no credential, retrying a failure that may pass;
 //! - it never POSTs, PUTs, or otherwise mutates a remote registry;
 //! - it attaches `Authorization: Bearer <token>` only when the caller
 //!   supplies a credential ([`HttpClient::with_auth`]), only to the
-//!   exact origin the credential is scoped to, and never over
-//!   cleartext `http` beyond loopback hosts;
+//!   exact origin the credential is scoped to and, for a search, the
+//!   `api` origin its registry declares, and never over cleartext
+//!   `http` beyond loopback hosts;
 //! - it never honors redirects to alternate registries;
 //! - it saves the documents it reads below the cache when asked to
 //!   ([`HttpIndex::open_saving`]), and reads them back only for a run
@@ -38,6 +40,7 @@
 pub mod client;
 pub mod error;
 mod saved;
+pub mod search;
 pub mod source;
 pub mod upstream;
 

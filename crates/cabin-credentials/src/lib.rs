@@ -273,6 +273,9 @@ pub struct LoadedCredentials {
 #[derive(Debug)]
 pub struct TokenLookup {
     pub token: Option<Token>,
+    /// The API a stored session's token was minted for
+    /// ([`Session::api_url`]).  The environment override names none.
+    pub api_url: Option<String>,
     /// Set (to the stored `expires_at`) when a session was stored for
     /// the origin but has expired; the token is withheld so callers
     /// can say "expired at ..., run `cabin login`" instead of sending
@@ -905,6 +908,7 @@ pub fn lookup_token_with_env(
     if let Some(token) = gated_env_token(env_value, allow_env_override)? {
         return Ok(TokenLookup {
             token: Some(token),
+            api_url: None,
             expired_at: None,
             warning: None,
         });
@@ -952,17 +956,21 @@ fn stored_token_in(
     if origin.starts_with("http://") && !url_is_loopback(origin) {
         return Ok(TokenLookup {
             token: None,
+            api_url: None,
             expired_at: None,
             warning: load.warning,
         });
     }
-    let (token, expired_at) = match load.session {
-        Some(session) if session.expired_at(SystemTime::now()) => (None, Some(session.expires_at)),
-        Some(session) => (Some(session.token), None),
-        None => (None, None),
+    let (token, api_url, expired_at) = match load.session {
+        Some(session) if session.expired_at(SystemTime::now()) => {
+            (None, None, Some(session.expires_at))
+        }
+        Some(session) => (Some(session.token), Some(session.api_url), None),
+        None => (None, None, None),
     };
     Ok(TokenLookup {
         token,
+        api_url,
         expired_at,
         warning: load.warning,
     })
