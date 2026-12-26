@@ -4639,6 +4639,48 @@ fn conditional_interface_defines_attach_to_the_named_target() {
 }
 
 #[test]
+fn a_cfg_key_stands_at_its_own_header_or_where_it_is_first_named() {
+    let order = |last: &str| {
+        let package = parse_project(&format!(
+            r#"
+            [target.'cfg(family = "unix")'.dependencies]
+            zlib = "1"
+
+            [target.'cfg(os = "linux")'.interface-defines]
+            lib = ["LEVEL=1"]
+
+            [package]
+            name = "lib"
+            version = "0.1.0"
+
+            [target.lib]
+            type = "header-only"
+            interface-c-standard = "c11"
+
+            {last}
+            "#
+        ));
+        let defines = &package.targets[0].conditional_interface_defines;
+        let defines: Vec<_> = defines.iter().map(|it| it.defines[0].clone()).collect();
+        defines
+    };
+    assert_eq!(
+        order(
+            r#"[target.'cfg(family = "unix")'.interface-defines]
+            lib = ["LEVEL=2"]"#
+        ),
+        ["LEVEL=2", "LEVEL=1"]
+    );
+    assert_eq!(
+        order(
+            r#"[target.'cfg(family = "unix")']
+            interface-defines.lib = ["LEVEL=2"]"#
+        ),
+        ["LEVEL=1", "LEVEL=2"]
+    );
+}
+
+#[test]
 fn conditional_interface_defines_need_a_library_a_valid_list_and_a_platform_condition() {
     let base = r#"
             [package]

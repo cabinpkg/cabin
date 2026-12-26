@@ -66,6 +66,20 @@ features, from the workspace with `{ workspace = true }`, as an unconditional on
 condition stays with the member: `[workspace.dependencies]` itself holds no conditions.  See
 [Workspace dependency inheritance](dependency-kinds.md#workspace-dependency-inheritance).
 
+### Order of the conditions
+
+When several `cfg(...)` keys match, the order of the keys in the manifest decides which of their
+tables goes first.  Among `toolchain` tables, each tool comes from the first matching one that sets
+it.  The `sources` of a target, its `interface-defines`, and the flags of each
+[profile layer](toolchains.md#layer-order) follow one another in that order, and within such a list
+the last definition of a macro applies.
+
+A key's place is where its own `[target.'cfg(...)']` header stands.  Without such a header, it is
+where the manifest first names the key, in whichever of its tables: a
+`[target.'cfg(...)'.dependencies]` counts for the place of a later `[target.'cfg(...)'.profile]`.
+Two spellings of one condition, even if they differ only in spaces, are two keys, each with its own
+place.
+
 ## Supported `cfg` grammar
 
 A predicate is one of:

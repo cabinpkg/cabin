@@ -326,8 +326,8 @@ The full effective order of array-flag layers, top to bottom in the resulting ar
 ```
 
 The profile chain is resolved root to selected.  At each step, ordinary profile flags are appended
-before matching named overlays for that profile.  Multiple matching target tables retain manifest
-order.
+before matching named overlays for that profile.  Multiple matching target tables apply in the
+[order of the conditions](target-dependencies.md#order-of-the-conditions).
 
 So with
 

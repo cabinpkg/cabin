@@ -139,8 +139,9 @@ yields a value:
 3. **`[toolchain]` config-file layer** - `[toolchain]` in `<root>/.cabin/config.toml` (workspace or
    project) or `~/.config/cabin/config.toml` (user).  See [`config.md`](config.md) for the full
    file-discovery rules.
-4. **Matching `[target.'cfg(...)'.toolchain]`** - the first conditional toolchain block whose
-   predicate evaluates to `true` for the platform the build is for (the build machine, or the
+4. **Matching `[target.'cfg(...)'.toolchain]`** - the first conditional toolchain block, in the
+   [order of the conditions](target-dependencies.md#order-of-the-conditions), that sets the tool and
+   whose predicate evaluates to `true` for the platform the build is for (the build machine, or the
    `--target` platform).
 5. **`[toolchain]`** - the workspace root manifest's general toolchain table.
 6. **Built-in defaults** - the tool beside the compiler chosen for the other language, if any (see
@@ -360,10 +361,11 @@ field):
    [Language standards](language-standards.md)) and the profile's `-O0`, `-g`, etc. come from their
    own layers, not from `[profile]`).
 2. The package's own general `[profile]` table.
-3. The package's matching `[target.'cfg(...)'.profile]` blocks.
+3. The package's matching `[target.'cfg(...)'.profile]` blocks, in the
+   [order of the conditions](target-dependencies.md#order-of-the-conditions).
 4. For each profile in the selected inheritance chain, root to leaf:
    1. that profile's `[profile.<name>]` array flags from the workspace root;
-   2. the package's matching `[target.'cfg(...)'.profile.<name>]` blocks, in manifest order.
+   2. the package's matching `[target.'cfg(...)'.profile.<name>]` blocks, in the same order.
 
 CLI flags for `[profile]` fields are not exposed in this step; adding `--define` / `--include-dir`
 requires a deliberate schema decision and is deferred.
