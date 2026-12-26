@@ -635,6 +635,36 @@ fn small_compressible_archive_stays_within_the_ratio_floor() {
     assert_eq!(verdict, Verdict::Verified);
 }
 
+#[test]
+fn decompressed_budget_uses_permitted_entries_and_the_whole_archive() {
+    let dir = TempDir::new().unwrap();
+    // Two entries fill the floor for three permitted entries exactly.
+    let total = 4 * 1024 * 1024 + 3 * 2048;
+    let table = vec![b' '; total - MINIMAL_MANIFEST.len()];
+    let entries = [
+        Entry::deflated("cabin.toml", MINIMAL_MANIFEST.as_bytes()),
+        Entry::deflated("src/table.h", &table),
+    ];
+    let (archive, pending) = hand_pending(&dir, &entries, MINIMAL_MANIFEST);
+    let mut limits = Limits {
+        ratio_cap: 1,
+        max_entries: 3,
+        ..Limits::default()
+    };
+    let check = |limits: &Limits| inspect(&archive, &pending, limits, None).unwrap();
+    let over = Verdict::Rejected(vec![Reason::DecompressedTooLarge]);
+    assert_eq!(check(&limits), Verdict::Verified);
+    limits.max_entries = 2;
+    assert_eq!(check(&limits), over);
+
+    // Now only the ratio can admit the same archive, including its zip framing.
+    let compressed = fs::metadata(&archive).unwrap().len();
+    limits.ratio_cap = (total as u64).div_ceil(compressed);
+    assert_eq!(check(&limits), Verdict::Verified);
+    limits.ratio_cap -= 1;
+    assert_eq!(check(&limits), over);
+}
+
 /// The profile permits the store method (0) as well as deflate; the
 /// real packager only emits deflate, so a hand-built stored entry is
 /// the only exercise of that decode branch and its CRC check.
