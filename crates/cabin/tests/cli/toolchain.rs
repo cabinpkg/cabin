@@ -160,8 +160,8 @@ version = "0.1.0"
         "expected toolchain error mentioning the spec, got: {stderr}",
     );
     assert!(
-        stderr.contains("could not be found"),
-        "expected `could not be found` wording, got: {stderr}",
+        stderr.contains("requested by --cxx but could not be found"),
+        "expected the flag and `could not be found`, got: {stderr}",
     );
 }
 

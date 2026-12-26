@@ -399,7 +399,7 @@ pub enum ToolchainResolutionError {
     #[error(
         "{label} `{spec}` was requested by {source_label} but could not be found",
         label = kind.human_label(),
-        source_label = source_label(*selected_from)
+        source_label = source_label(*kind, *selected_from)
     )]
     ToolNotFound {
         kind: ToolKind,
@@ -435,7 +435,7 @@ pub enum ToolchainResolutionError {
     #[error(
         "{label} `{path}` selected by {source_label} is a batch file; Windows runs batch files through `cmd.exe`, which re-parses their arguments, so Cabin cannot pass them safely; use an executable (`.exe`) instead",
         label = kind.human_label(),
-        source_label = source_label(*selected_from)
+        source_label = source_label(*kind, *selected_from)
     )]
     BatchFile {
         kind: ToolKind,
@@ -460,9 +460,23 @@ fn env_var_for(kind: ToolKind) -> &'static str {
     }
 }
 
-fn source_label(source: ToolSource) -> &'static str {
+/// How a diagnostic names `source`: for the command line, the flag that
+/// selects a tool of this kind.
+#[verus_spec(label =>
+    ensures
+        source == ToolSource::Cli ==> label@ == match kind {
+            ToolKind::CCompiler => "--cc"@,
+            ToolKind::CxxCompiler => "--cxx"@,
+            ToolKind::Archiver => "--ar"@,
+        },
+)]
+fn source_label(kind: ToolKind, source: ToolSource) -> &'static str {
     match source {
-        ToolSource::Cli => "--cli",
+        ToolSource::Cli => match kind {
+            ToolKind::CCompiler => "--cc",
+            ToolKind::CxxCompiler => "--cxx",
+            ToolKind::Archiver => "--ar",
+        },
         ToolSource::Env => "an environment variable",
         ToolSource::UserConfig => "the user `[toolchain]` config table",
         ToolSource::WorkspaceConfig => "the workspace `[toolchain]` config table",
@@ -491,6 +505,23 @@ mod tests {
         match ToolSpec::parse("./bin/clang++") {
             ToolSpec::Path(p) => assert_eq!(p, Utf8PathBuf::from("./bin/clang++")),
             ToolSpec::Name(n) => panic!("expected path, got {n:?}"),
+        }
+    }
+
+    #[test]
+    fn a_missing_tool_names_the_flag_that_asked_for_it() {
+        for (kind, flag) in [
+            (ToolKind::CCompiler, "--cc"),
+            (ToolKind::CxxCompiler, "--cxx"),
+            (ToolKind::Archiver, "--ar"),
+        ] {
+            let error = ToolchainResolutionError::ToolNotFound {
+                kind,
+                spec: "nosuch".to_owned(),
+                selected_from: ToolSource::Cli,
+            };
+            let expected = format!("was requested by {flag} but could not be found");
+            assert!(error.to_string().ends_with(&expected), "{error}");
         }
     }
 
