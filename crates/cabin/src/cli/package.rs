@@ -28,8 +28,7 @@ fn resolve_output_dir(chosen: Option<&Path>) -> Result<PathBuf> {
 
 pub(super) fn package(args: &PackageArgs, _reporter: Reporter) -> Result<()> {
     let invocation = resolve_invocation(args.manifest_path.as_deref())?;
-    let selected =
-        select_single_package_manifest(&invocation, &args.workspace_selection, "package")?;
+    let selected = select_single_package_manifest(&invocation, args.package.as_deref(), "package")?;
     let output_dir = resolve_output_dir(args.output_dir.as_deref())?;
     let artifact = cabin_package::package_with_project(
         cabin_package::PackageRequest {
@@ -98,19 +97,12 @@ pub(super) fn publish(
         None => args.manifest_path.clone(),
     };
     // Repeated `--manifest-path` names an explicit, ordered batch;
-    // the workspace selection flags answer the different question
-    // "which member of THIS workspace" and cannot combine with it.
-    let selection = &args.workspace_selection;
-    if manifest_paths.len() > 1
-        && (selection.workspace
-            || selection.default_members
-            || !selection.package.is_empty()
-            || !selection.exclude.is_empty())
-    {
+    // `--package` answers the different question "which member of THIS
+    // workspace" and cannot combine with it.
+    if manifest_paths.len() > 1 && args.package.is_some() {
         bail!(
-            "repeated `--manifest-path` names an explicit batch of packages; the workspace \
-             selection flags (`--workspace`, `--package`, `--default-members`, `--exclude`) are \
-             not valid with it"
+            "repeated `--manifest-path` names an explicit batch of packages; `--package` is not \
+             valid with it"
         );
     }
     // Resolve every named manifest up front, in the order given (the
@@ -120,14 +112,14 @@ pub(super) fn publish(
     if manifest_paths.is_empty() {
         selections.push(select_single_package_manifest(
             &resolve_invocation(None)?,
-            &args.workspace_selection,
+            args.package.as_deref(),
             "publish",
         )?);
     } else {
         for path in &manifest_paths {
             selections.push(select_single_package_manifest(
                 &resolve_invocation(Some(path))?,
-                &args.workspace_selection,
+                args.package.as_deref(),
                 "publish",
             )?);
         }

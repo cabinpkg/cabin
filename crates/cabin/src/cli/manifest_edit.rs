@@ -10,19 +10,19 @@ use anyhow::{Context, Result};
 
 use cabin_manifest::edit::{self, DepTable, DocumentMut, Place};
 
-/// The manifest `cabin add` / `cabin remove` edits: the one `selection`
-/// picks, else the current package's.
+/// The manifest `cabin add` / `cabin remove` edits: that of `package`,
+/// else the current package's.
 ///
 /// The choice rests on which files exist and on what the manifest loader
 /// reads, which Verus has no model of.
 /// `add_and_remove_edit_the_current_workspace_package` covers it.
 pub(crate) fn selected_manifest(
     manifest_path: Option<&Path>,
-    selection: &super::WorkspaceSelectionArgs,
+    package: Option<&str>,
     command: &'static str,
 ) -> Result<PathBuf> {
     let invocation = super::resolve_invocation(manifest_path)?;
-    if selection.is_empty() {
+    if package.is_none() {
         let current = invocation.current_manifest();
         let parsed = cabin_manifest::load_manifest(current)
             .with_context(|| format!("failed to load manifest at {}", current.display()))?;
@@ -30,7 +30,7 @@ pub(crate) fn selected_manifest(
             return Ok(current.to_path_buf());
         }
     }
-    let selected = super::select_single_package_manifest(&invocation, selection, command)?;
+    let selected = super::select_single_package_manifest(&invocation, package, command)?;
     // A standalone manifest is written as named: replacing a symlink
     // there leaves its target alone.
     if selected.resolved_project.is_some() {

@@ -104,17 +104,17 @@ pub(crate) struct AddArgs {
     #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Option<PathBuf>,
 
-    /// Workspace package-selection flags.  Inside a workspace, a single
-    /// `--package <name>` chooses which member's manifest to edit; the
-    /// default is the package of the current directory.
-    #[command(flatten)]
-    pub workspace_selection: super::WorkspaceSelectionArgs,
+    /// The package whose manifest to edit, by its exact name.  Defaults
+    /// to that of `--manifest-path` or the current directory.  A workspace
+    /// root without `[package]` needs the flag.
+    #[arg(short = 'p', long, value_name = "PACKAGE", value_parser = super::parse_package_name)]
+    pub package: Option<String>,
 }
 
 pub(crate) fn add(args: &AddArgs, reporter: Reporter) -> Result<()> {
     let manifest_path = super::manifest_edit::selected_manifest(
         args.manifest_path.as_deref(),
-        &args.workspace_selection,
+        args.package.as_deref(),
         "add",
     )?;
     let mut doc = super::manifest_edit::read_document(&manifest_path)?;

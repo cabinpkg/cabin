@@ -981,16 +981,6 @@ pub(crate) struct WorkspaceSelectionArgs {
     pub exclude: Vec<String>,
 }
 
-impl WorkspaceSelectionArgs {
-    /// Whether no flag was given.
-    pub(crate) fn is_empty(&self) -> bool {
-        !self.workspace
-            && !self.default_members
-            && self.package.is_empty()
-            && self.exclude.is_empty()
-    }
-}
-
 #[derive(Debug, Args)]
 pub(crate) struct FetchArgs {
     /// Path to the cabin.toml manifest.
@@ -1057,24 +1047,24 @@ pub(crate) struct PackageArgs {
     #[arg(long, value_name = "FORMAT", default_value = "human")]
     pub format: ResolveFormat,
 
-    /// Workspace package-selection flags.  At a workspace root that is
-    /// not a package itself, or that declares `default-members`,
-    /// `cabin package` requires a single `--package <name>` selection.
-    #[command(flatten)]
-    pub workspace_selection: WorkspaceSelectionArgs,
+    /// The package to package, by its exact name.  Defaults to that of
+    /// `--manifest-path` or the current directory.  A workspace root may
+    /// need the flag.
+    #[arg(short = 'p', long, value_name = "PACKAGE", value_parser = parse_package_name)]
+    pub package: Option<String>,
 }
 
 #[derive(Debug, Args)]
 pub(crate) struct PublishArgs {
     /// Path to the cabin.toml manifest.  Each must point at a single
-    /// package; pure-workspace roots are rejected.  Repeat the flag
-    /// to publish several packages in one invocation, in exactly the
-    /// order given.  A remote batch stages and lint-checks everything
+    /// package, or at a workspace root with `--package`.  Repeat the
+    /// flag to publish several packages in one invocation, in exactly
+    /// the order given.  A remote batch stages and lint-checks everything
     /// before its first upload and authenticates once - which is what
     /// lets a trusted-publishing run exchange one OIDC token for its
     /// whole batch; the local `--registry-dir` flow writes each
-    /// package in order.  Repeated paths are incompatible with the
-    /// workspace selection flags.
+    /// package in order.  Repeated paths are incompatible with
+    /// `--package`.
     #[arg(short = 'm', long, value_name = "PATH")]
     pub manifest_path: Vec<PathBuf>,
 
@@ -1198,11 +1188,11 @@ pub(crate) struct PublishArgs {
     #[arg(long, value_name = "FORMAT", default_value = "human")]
     pub format: ResolveFormat,
 
-    /// Workspace package-selection flags.  At a workspace root that is
-    /// not a package itself, or that declares `default-members`,
-    /// `cabin publish` requires a single `--package <name>` selection.
-    #[command(flatten)]
-    pub workspace_selection: WorkspaceSelectionArgs,
+    /// The package to publish, by its exact name.  Defaults to that of
+    /// `--manifest-path` or the current directory.  A workspace root may
+    /// need the flag.
+    #[arg(short = 'p', long, value_name = "PACKAGE", value_parser = parse_package_name)]
+    pub package: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -1494,13 +1484,19 @@ impl Invocation {
         &self,
         selection: cabin_workspace::PackageSelection,
     ) -> Result<cabin_workspace::PackageSelection> {
-        let Some(member) = &self.member else {
-            return Ok(selection);
-        };
-        Ok(match cabin_manifest::load_manifest(member)?.package {
-            Some(package) => selection.inside_member(package.name.as_str().to_owned()),
+        Ok(match self.member_name()? {
+            Some(name) => selection.inside_member(name),
             None => selection,
         })
+    }
+
+    /// The name of the package in [`Self::member`].
+    fn member_name(&self) -> Result<Option<String>> {
+        let Some(member) = &self.member else {
+            return Ok(None);
+        };
+        let package = cabin_manifest::load_manifest(member)?.package;
+        Ok(package.map(|package| package.name.as_str().to_owned()))
     }
 }
 
@@ -1679,54 +1675,47 @@ struct SinglePackage {
 /// member the invocation is inside, which at the workspace root is the
 /// root's own package unless `default-members` is declared; without one
 /// the flag is required.  Outside a workspace the invocation manifest is
-/// the package, and workspace-selection flags are rejected.
+/// the package, and `--package` may name it.
 fn select_single_package_manifest(
     invocation: &Invocation,
-    selection: &WorkspaceSelectionArgs,
+    package: Option<&str>,
     command: &'static str,
 ) -> Result<SinglePackage> {
     let manifest_path = &invocation.manifest_path;
     let parsed = cabin_manifest::load_manifest(manifest_path)
         .with_context(|| format!("failed to load manifest at {}", manifest_path.display()))?;
-    let Some(workspace) = parsed.workspace else {
-        if !selection.is_empty() {
-            bail!(
-                "workspace package-selection flags are not valid for `cabin {command}` against a non-workspace manifest"
-            );
+    let name = match cabin_workspace::OnePackage::choose(
+        parsed.workspace.is_some(),
+        package.map(str::to_owned),
+        parsed.package.as_ref().map(|own| own.name.as_str()),
+        invocation.member_name()?,
+    ) {
+        cabin_workspace::OnePackage::Named(name) => name,
+        cabin_workspace::OnePackage::Standalone => {
+            return Ok(SinglePackage {
+                manifest_path: manifest_path.clone(),
+                root_manifest: manifest_path.clone(),
+                resolved_project: None,
+                workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
+            });
         }
-        return Ok(SinglePackage {
-            manifest_path: manifest_path.clone(),
-            root_manifest: manifest_path.clone(),
-            resolved_project: None,
-            workspace_dependencies: cabin_core::WorkspaceDependencies::new(),
-        });
+        cabin_workspace::OnePackage::Unclear => {
+            bail!("`cabin {command}` acts on one package; name it with `--package <name>`")
+        }
     };
-    let scoped = invocation.scope(build_workspace_selection(selection))?;
-    let name = match &scoped.mode {
-        cabin_workspace::SelectionMode::ExplicitPackages(names) if names.len() == 1 => &names[0],
-        _ => bail!(
-            "`cabin {command}` requires a single `--package <name>` selection inside a workspace; use `--package <name>` to pick the package to {command}"
-        ),
-    };
-    if !scoped.exclude.is_empty() {
-        bail!(
-            "`--exclude` is not valid for `cabin {command}`; pass exactly one `--package <name>`"
-        );
-    }
-    // The callers only need to identify the selected workspace
-    // member.
     let graph = cabin_workspace::load_workspace(manifest_path)?;
-    let idx = graph
-        .index_of(name)
-        .ok_or_else(|| anyhow::anyhow!("package `{name}` is not a member of this workspace"))?;
-    if !graph.primary_packages.contains(&idx) {
-        bail!("package `{name}` is not a member of this workspace");
-    }
+    let selection = cabin_workspace::PackageSelection {
+        mode: cabin_workspace::SelectionMode::ExplicitPackages(vec![name]),
+        exclude: Vec::new(),
+    };
+    let selected = cabin_workspace::resolve_package_selection(&graph, &selection)?.packages[0];
     Ok(SinglePackage {
-        manifest_path: graph.packages[idx].manifest_path.clone(),
+        manifest_path: graph.packages[selected].manifest_path.clone(),
         root_manifest: manifest_path.clone(),
-        resolved_project: Some(graph.packages[idx].package.clone()),
-        workspace_dependencies: workspace.dependencies,
+        resolved_project: Some(graph.packages[selected].package.clone()),
+        workspace_dependencies: parsed
+            .workspace
+            .map_or_default(|workspace| workspace.dependencies),
     })
 }
 

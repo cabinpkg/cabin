@@ -222,7 +222,7 @@ Commands that work on the packages of a workspace, such as `cabin build`, `cabin
 - For [`cabin fmt`](fmt.md) and [`cabin tidy`](tidy.md), `--exclude` takes a file or directory path
   instead of a package name.
 - `cabin add`, `cabin remove`, `cabin package` and `cabin publish` take at most one `--package` and
-  none of the other flags.
+  none of the other flags.  Outside a workspace it can only name the package itself.
 - For `cabin update`, `--package` names a [dependency to refresh](#per-command-notes).
 
 ```
@@ -286,10 +286,12 @@ conflicting ones (`fmt = "^10"` and `fmt = "^11"` in two members) fail resolutio
   even when the workspace has no versioned deps) and then unions selected members' versioned deps
   for the resolution.  The artifact cache itself remains workspace-flat - every required artifact is
   downloaded exactly once.
-- **`cabin package`** and **`cabin publish`** act on one package: the member they run in, or the one
-  `--package <name>` selects.  At the workspace root `--package` is required, unless the root has a
-  `[package]` of its own and the workspace declares no `default-members`.  Then they act on that
-  package.
+- **`cabin package`** and **`cabin publish`** act on one package: the one `--package <name>`
+  selects, or else the member that `--manifest-path` names or that they run in.  At the workspace
+  root `--package` is required, unless the root has a `[package]` of its own, the workspace lists no
+  `default-members`, and no other workspace encloses it.  Then they act on that package.  `cabin
+  publish` without `--package` also takes several manifests, as a
+  [batch](remote-registry.md#publishing-from-the-client).
 
 `-p / --package <name>` always matches by package name (the `[package].name` declared by the
 member).  Workspace member paths (`libs/core`) are never accepted by `--package`; they live only

@@ -259,6 +259,79 @@ fmt = { workspace = true }
         .stderr(predicate::str::contains("workspace = true"));
 }
 
+/// The commands that act on one package take `--package` with the name of
+/// a standalone manifest's package, as `cabin build` does, and no other
+/// way to select.
+#[test]
+fn package_selects_the_package_of_a_standalone_manifest() {
+    let dir = TempDir::new().unwrap();
+    dir.child("cabin.toml")
+        .write_str(
+            r#"[package]
+name = "acme/solo"
+version = "0.1.0"
+license = "MIT"
+"#,
+        )
+        .unwrap();
+    let run = |command: &[&str], selection: &[&str]| {
+        cabin()
+            .args(command)
+            .args(selection)
+            .current_dir(dir.path())
+            .assert()
+    };
+    for command in [
+        &["add", "acme/fmt@1"][..],
+        &["remove", "acme/fmt"],
+        &["package", "--output-dir", "packaged"],
+        &[
+            "publish",
+            "--dry-run",
+            "--no-verify",
+            "--output-dir",
+            "checked",
+        ],
+    ] {
+        for other in ["nope", "solo", "other/solo"] {
+            run(command, &["--package", other])
+                .failure()
+                .stderr(predicate::str::contains("available members: acme/solo"));
+        }
+        for refused in [
+            &["--workspace"][..],
+            &["--default-members"],
+            &["--exclude", "nope"],
+        ] {
+            run(command, refused)
+                .code(2)
+                .stderr(predicate::str::contains("unexpected argument"));
+        }
+        run(command, &["--package", "acme/solo"]).success();
+    }
+    for output in ["packaged", "checked"] {
+        dir.child(output)
+            .child("acme-solo-0.1.0.zip")
+            .assert(predicate::path::is_file());
+    }
+
+    // Nor does it take the name of a path dependency.
+    dir.child("near/cabin.toml")
+        .write_str("[package]\nname = \"near\"\nversion = \"0.1.0\"\n")
+        .unwrap();
+    run(&["add", "--path", "near"], &[]).success();
+    run(&["remove", "near"], &["--package", "near"])
+        .failure()
+        .stderr(predicate::str::contains("available members: acme/solo"));
+
+    // Its own name works also when the dependency is gone.
+    fs::remove_dir_all(dir.child("near").path()).unwrap();
+    run(&["remove", "near"], &["--package", "acme/solo"]).success();
+    dir.child("cabin.toml")
+        .assert(predicate::str::contains("near").not())
+        .assert(predicate::str::contains("acme/fmt").not());
+}
+
 /// Registry path safety.  A package called `../evil` must not
 /// be allowed to publish.
 #[test]

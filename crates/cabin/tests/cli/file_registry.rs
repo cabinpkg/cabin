@@ -1214,9 +1214,9 @@ fn a_manifest_path_file_names_a_batch() {
 }
 
 /// Repeated `--manifest-path` names an explicit batch; combining it
-/// with workspace selection flags is contradictory and refused.
+/// with `--package` is contradictory and refused.
 #[test]
-fn multiple_manifest_paths_refuse_workspace_selection_flags() {
+fn multiple_manifest_paths_refuse_package_selection() {
     let dir = TempDir::new().unwrap();
     let first = dir.path().join("first");
     write_simple_package(&first);

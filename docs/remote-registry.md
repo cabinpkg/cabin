@@ -717,7 +717,7 @@ Client-side behavior:
   `--format json` each package's report is one compact JSON object on its own line (JSON
   Lines), in publish order - the per-receipt streaming that keeps a mid-batch failure from
   swallowing earlier reports rules out one enclosing document.  Repeated
-  paths are incompatible with the workspace selection flags, which answer the different question
+  paths are incompatible with `--package`, which answers the different question
   "which member of this workspace".
 - When the response's optional `"verification"` field says `"pending"`, the report adds that the
   version was accepted and becomes resolvable after verification (typically within a few
