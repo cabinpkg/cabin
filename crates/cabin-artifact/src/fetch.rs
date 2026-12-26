@@ -1551,7 +1551,6 @@ version = "{version}"
     }
 
     /// A plan for one `fmt` archive below `dir`, and its digest.
-    #[cfg(unix)]
     fn fmt_plan(dir: &TempDir) -> (FetchPlan, String) {
         let archive = dir.child("archives/fmt.zip");
         let hex = write_archive(&archive, &[("cabin.toml", &manifest("fmt", "10.2.1"))]);
@@ -1565,6 +1564,39 @@ version = "{version}"
             }],
         };
         (plan, hex)
+    }
+
+    #[test]
+    fn a_failed_completion_marker_write_requires_a_fresh_extraction() {
+        let dir = TempDir::new().unwrap();
+        let (plan, hex) = fmt_plan(&dir);
+        let cache = cache_root(dir.path());
+        let tree = cache.source_dir(&hex);
+        let marker = extraction_marker_path(&tree);
+        fs::create_dir_all(&marker).unwrap();
+        assert_matches!(
+            fetch(&plan, &cache, FetchOptions::default()),
+            Err(ArtifactError::Io { path, .. }) if path == marker
+        );
+        assert!(tree.join("cabin.toml").is_file());
+
+        let stale = tree.join("interrupted");
+        fs::write(&stale, "stale").unwrap();
+        let frozen = FetchOptions {
+            frozen: true,
+            ..FetchOptions::default()
+        };
+        assert_matches!(
+            fetch(&plan, &cache, frozen),
+            Err(ArtifactError::FrozenCacheMiss { name, version })
+                if name == "fmt" && version == "10.2.1"
+        );
+        assert_eq!(fs::read_to_string(&stale).unwrap(), "stale");
+        fs::remove_dir(&marker).unwrap();
+        fetch(&plan, &cache, FetchOptions::default()).unwrap();
+        assert!(marker.is_file());
+        assert!(!stale.try_exists().unwrap());
+        assert_eq!(fetch(&plan, &cache, frozen).unwrap().packages.len(), 1);
     }
 
     #[cfg(unix)]
