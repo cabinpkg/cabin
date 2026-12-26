@@ -615,9 +615,7 @@ fn metadata_prints_valid_json_for_single_package() {
         .unwrap();
 
     let value = run_metadata(&manifest_path);
-    // The metadata view wraps the package list.  For a single-package
-    // manifest there is no [workspace], so `workspace` is null.
-    assert!(value["workspace"].is_null());
+    assert_eq!(value.get("workspace"), Some(&serde_json::Value::Null));
     let pkg = package_in(&value, "hello");
     assert_eq!(pkg["version"], "0.1.0");
     assert!(
@@ -1240,7 +1238,7 @@ fn metadata_includes_local_path_dependency() {
     write_path_dep_project(dir.path());
 
     let value = run_metadata(&dir.path().join("app/cabin.toml"));
-    assert!(value["workspace"].is_null());
+    assert_eq!(value.get("workspace"), Some(&serde_json::Value::Null));
     let app = package_in(&value, "app");
     let greet = package_in(&value, "greet");
     let app_deps = app["dependencies"].as_array().unwrap();
@@ -2294,7 +2292,7 @@ fn metadata_lockfile_field_is_null_when_no_lockfile() {
     write_app_with_dep(dir.path(), r#"fmt = ">=10.0.0 <11.0.0""#);
 
     let value = run_metadata(&dir.path().join("app/cabin.toml"));
-    assert!(value["lockfile"].is_null());
+    assert_eq!(value.get("lockfile"), Some(&serde_json::Value::Null));
 }
 
 #[test]
