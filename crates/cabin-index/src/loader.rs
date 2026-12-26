@@ -2436,27 +2436,37 @@ mod tests {
     /// the one per-target table the entry publishes.
     #[test]
     fn malformed_links_entries_are_rejected() {
-        // The grammar and uniqueness cases keep an empty `standards`
-        // table on purpose: their errors fire in the self-contained
-        // pass, before the cross-table row check ever runs.
-        for (label, standards, links) in [
-            ("bad key", r#"{ "targets": {} }"#, r#"{ "..": "z" }"#),
-            ("bad value", r#"{ "targets": {} }"#, r#"{ "z": "lib z" }"#),
-            ("empty value", r#"{ "targets": {} }"#, r#"{ "z": "" }"#),
+        for (standards, links, reason) in [
+            // The name check takes precedence over the missing row.
             (
-                "duplicate identity",
                 r#"{ "targets": {} }"#,
-                r#"{ "a": "z", "b": "z" }"#,
+                r#"{ "..": "z" }"#,
+                r#"target name "..""#,
             ),
             (
-                "no standards row",
+                r#"{ "targets": { "z": {} } }"#,
+                r#"{ "z": "lib z" }"#,
+                "invalid `links` value",
+            ),
+            (
+                r#"{ "targets": { "z": {} } }"#,
+                r#"{ "z": "" }"#,
+                "invalid `links` value",
+            ),
+            (
+                r#"{ "targets": { "a": {}, "b": {} } }"#,
+                r#"{ "a": "z", "b": "z" }"#,
+                "more than one target",
+            ),
+            (
                 r#"{ "targets": {} }"#,
                 r#"{ "z": "z" }"#,
+                "no `standards` row",
             ),
             (
-                "header-only claimant",
                 r#"{ "targets": { "z": { "header-only": true } } }"#,
                 r#"{ "z": "z" }"#,
+                "header-only",
             ),
         ] {
             let dir = TempDir::new().unwrap();
@@ -2479,9 +2489,9 @@ mod tests {
             let err = load(dir.path(), &["zlib"]).unwrap_err();
             assert_matches!(
                 &err,
-                IndexError::InvalidLinks { package, version, .. }
-                    if package == "zlib" && version == "1.3.1",
-                "{label}: expected InvalidLinks, got {err:?}"
+                IndexError::InvalidLinks { package, version, message }
+                    if package == "zlib" && version == "1.3.1" && message.contains(reason),
+                "{links}: expected {reason}, got {err:?}"
             );
         }
     }
