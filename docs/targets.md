@@ -956,8 +956,8 @@ build script itself, and a library a build script supplies as `external`, compil
 
 | Compiler | What Cabin passes |
 |----------|-------------------|
-| GCC | `-x c++-header` writes a `.gch`, from a file of Cabin's the header is forced into, so a `#pragma once` in the header does not warn; a source reads it through `-include` of a stub beside it. When GCC rejects the `.gch`, `-Winvalid-pch` says why and the stub stops the compile with `#error`, so a source never quietly compiles without it. |
-| Clang, Apple Clang | `-x c++-header` writes a `.pch`; a source reads it with `-include-pch`, and Clang stops the compile when it does not match. |
+| GCC | Cabin passes `-x c-header` for C or `-x c++-header` for C++ to produce a `.gch`. Cabin forces the header into a generated file to avoid a warning for `#pragma once`. A source reads the `.gch` through `-include` of a stub beside it. When GCC rejects the `.gch`, `-Winvalid-pch` says why and the stub stops the compile with `#error`, so a source never quietly compiles without it. |
+| Clang, Apple Clang | `-x c-header` for C or `-x c++-header` for C++ writes a `.pch`. A source reads it with `-include-pch`, and Clang stops the compile when it does not match. |
 | MSVC `cl.exe`, `clang-cl` | `/Yc` writes the `.pch` from a generated source; a source reads it with `/Yu`, `/FI`, and `/Fp`. The object the precompile writes is linked into the target, or archived into its library. |
 
 Some compiles do without the header:
@@ -966,8 +966,8 @@ Some compiles do without the header:
 - an Objective-C or Objective-C++ source, which cannot read a header precompiled as C or C++;
 - a C++ module source (`.cppm` and the other module extensions), including internal partitions,
   since forcing a header before the module source can make it ill-formed;
-- with GCC, every compile of a target that uses [C++ modules](#c-modules), since GCC reads no
-  precompiled header in a compile with modules enabled.  With Clang and MSVC, a source that
+- with GCC, C++ sources compiled with [modules](#c-modules) enabled.  GCC can still use the C
+  precompiled header for C sources in the same target.  With Clang and MSVC, a source that
   imports a module reads the precompiled header, and so does its scan;
 - every compile, when Cabin does not know how the compiler precompiles a header.
 
